@@ -53,6 +53,8 @@ struct Bolt {
     flight: f64,
     execution: f64,
     started: bool,
+    // Drawn at least once: its first frame already shows it in flight.
+    seen: bool,
     terminal: bool,
     impact: Option<(Option<usize>, [f64; 3])>,
     // Who fired it and with which class of round (the wire's ids), for the
@@ -769,8 +771,9 @@ impl Combat {
         let reach = cast(origin, direction, barrel.speed * barrel.span).unwrap_or(f64::INFINITY);
         let life = barrel.span.min(reach / barrel.speed);
         self.serial = self.serial.wrapping_add(1).max(1);
-        // Drawn first later in this frame, about half a tick after it fired.
-        let born = self.clock - 1. / 120.;
+        // Drawn first later in this frame, one tick into its flight (all of
+        // a flight shorter than that), as the world's rounds first show.
+        let born = self.clock - (life * 60. - 1e-3).clamp(0., 1.) / 60.;
         self.cosmetics.push(Cosmetic {
             key: self.serial,
             style: barrel.style,
@@ -1553,6 +1556,10 @@ impl Combat {
             if !bolt.active || bolt.predicted.is_some() {
                 continue;
             }
+            if !bolt.seen && tick >= bolt.flight {
+                bolt.seen = true;
+                bolt.flight = first_drawn_flight(bolt.flight, bolt.life, tick);
+            }
             if !bolt.aimed {
                 // Resolved at its first draw, against the shooter's body as
                 // drawn now; a muzzle far from the launch (a respawn, a
@@ -2058,6 +2065,16 @@ pub(super) fn census_rail_color(def: &bfe_content::Value) -> [f64; 3] {
     rail_color(def)
 }
 
+/// The flight tick a round is drawn from once it first shows, at the shown
+/// `tick`: by then it has flown one tick of its flight (all of a flight
+/// shorter than a tick), so its first frame shows the bolt out of the gun
+/// beside its muzzle flash, never a streak of no length that draws nothing.
+/// A round already further along keeps its own tick.
+fn first_drawn_flight(flight: f64, life: f64, tick: f64) -> f64 {
+    let lead = (life * 60. - 1e-3).clamp(0., 1.);
+    flight.min(tick - lead)
+}
+
 fn lookup_effect_released(effect_names: &[(String, usize)], name: &str) -> Option<usize> {
     effect_names.iter().find(|(n, _)| n == name).map(|(_, g)| *g)
 }
@@ -2069,6 +2086,23 @@ fn lookup_effect_swbf2(effect_names: &[(String, usize)], name: &str) -> Option<u
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_round_first_shows_one_tick_into_its_flight() {
+        // The player's own shot, judged three ticks before the shown tick and
+        // started there: drawn as having flown one tick (5 m at 300 m/s).
+        let close = |a: f64, b: f64| (a - b).abs() < 1e-9;
+        assert!(close(first_drawn_flight(313.151, 0.0709, 313.151), 312.151));
+        // A bot's bolt first shown a quarter of a tick after its launch.
+        assert!(close(first_drawn_flight(357., 0.1, 357.25), 356.25));
+        // A round further along keeps its own flight.
+        assert!(close(first_drawn_flight(355., 0.1, 357.5), 355.));
+        // A 2000 m/s round that strikes 21 m out (0.0106 s, under a tick):
+        // drawn once at its end, still inside its flight.
+        let flight = first_drawn_flight(334.933, 0.0106, 334.933);
+        let elapsed = (334.933 - flight) / 60.;
+        assert!(elapsed > 0.0105 && elapsed < 0.0106, "{elapsed}");
+    }
 
     #[test]
     fn effect_lookup_stays_exact_in_2004_and_case_insensitive_in_2005() {

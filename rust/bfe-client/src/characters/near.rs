@@ -1,8 +1,8 @@
-//! The 2005 game's soldier near rule, in third-person views: a soldier whose torso point lies nearer along the
-//! view than the near distance is not drawn, and within 1.2 m past it the soldier is drawn faded with that
-//! distance, never under 0.06 opacity. The cloth and the weapon it holds are drawn with the soldier's faded
-//! colour, so they fade with it: a camera pressed against a wall behind a caped hero sees through the cape.
-//! First-person views skip the rule.
+//! Both games' soldier near rule, in third-person views: a soldier whose torso point lies nearer along the view
+//! than the near distance is not drawn, and within 1.2 m past it the soldier is drawn faded with that distance,
+//! never under 0.06 opacity. The cloth and the weapon it holds are drawn with the soldier's faded colour, so they
+//! fade with it: a camera pressed against a wall behind a caped hero sees through the cape, and one pulled right
+//! in behind the player's own soldier does not draw him at all. First-person views skip the rule.
 
 use crate::render_bridge::Bridge;
 use bfe_render::instances as draw;
@@ -12,14 +12,14 @@ const FADE: f64 = 1.2;
 /// The least opacity a fading soldier is drawn with.
 const FLOOR: f64 = 0.06;
 
-/// A soldier's torso point above its feet: 1.4 m standing, 0.6 m crouched.
-pub(super) fn torso(feet: [f64; 3], crouch: bool) -> [f64; 3] {
-    [feet[0], feet[1] + if crouch { 0.6 } else { 1.4 }, feet[2]]
+/// A soldier's torso point above its feet by posture: 1.4 m standing, 0.6 m crouched, 0.2 m prone.
+pub(crate) fn torso(feet: [f64; 3], posture: usize) -> [f64; 3] {
+    [feet[0], feet[1] + [1.4, 0.6, 0.2][posture.min(2)], feet[2]]
 }
 
 /// How far a soldier has faded: 0 drawn whole, 1 not drawn. `forward` is the view's unit direction, `near` its
 /// near distance.
-pub(super) fn fade(torso: [f64; 3], eye: [f64; 3], forward: [f64; 3], near: f64) -> f64 {
+pub(crate) fn fade(torso: [f64; 3], eye: [f64; 3], forward: [f64; 3], near: f64) -> f64 {
     let depth: f64 = (0..3).map(|i| (torso[i] - eye[i]) * forward[i]).sum();
     let past = depth - near;
     if past < 0. {
@@ -33,14 +33,14 @@ pub(super) fn fade(torso: [f64; 3], eye: [f64; 3], forward: [f64; 3], near: f64)
 
 /// The view's forward direction and near distance, from the frame's projection and view matrices
 /// (column-major; the view's third row is the camera's back axis).
-pub(super) fn view(projection: &[f64], view: &[f64; 16]) -> ([f64; 3], f64) {
+pub(crate) fn view(projection: &[f64], view: &[f64; 16]) -> ([f64; 3], f64) {
     ([-view[2], -view[6], -view[10]], projection[14] / (projection[10] - 1.))
 }
 
 /// The blend each opaque program of a fading soldier draws with in the blended pass (ordinary alpha blending,
 /// depth tested and written), made once per program and sidedness.
 #[derive(Default)]
-pub(super) struct Blends(Vec<(u32, bool, f64)>);
+pub(crate) struct Blends(Vec<(u32, bool, f64)>);
 
 impl Blends {
     fn get(&mut self, bridge: &mut Bridge, program: u32, both_sides: bool) -> f64 {
@@ -68,7 +68,7 @@ impl Blends {
 
     /// Gives the records `first..end` a fading soldier wrote how far it has faded, moving its opaque ones to the
     /// blended pass with their own programs (alpha to coverage off: the fade is the coverage there).
-    pub(super) fn apply(&mut self, bridge: &mut Bridge, first: usize, end: usize, fade: f64) {
+    pub(crate) fn apply(&mut self, bridge: &mut Bridge, first: usize, end: usize, fade: f64) {
         for r in first..end.min(draw::MAX_RECORDS) {
             let at = draw::IN_RECORDS + r * draw::REC_STRIDE;
             let (kind, program, flags) = {
@@ -101,7 +101,7 @@ mod tests {
     #[test]
     fn a_soldier_fades_over_the_game_distances() {
         let eye = [0., 1.7, 0.];
-        let at = |depth: f64| fade(torso([0., 0.3, -depth], false), eye, AHEAD, 0.3);
+        let at = |depth: f64| fade(torso([0., 0.3, -depth], 0), eye, AHEAD, 0.3);
         assert_eq!(at(0.29), 1., "nearer than the near distance: not drawn");
         assert_eq!(at(1.5), 0., "1.2 m past the near distance: whole");
         assert_eq!(at(5.), 0.);
@@ -119,7 +119,8 @@ mod tests {
             let n = (x * x + y * y + z * z).sqrt();
             [x / n, y / n, z / n]
         };
-        assert!(fade(torso(feet, true), eye, down, 0.3) < fade(torso(feet, false), eye, down, 0.3));
+        assert!(fade(torso(feet, 1), eye, down, 0.3) < fade(torso(feet, 0), eye, down, 0.3));
+        assert!(fade(torso(feet, 2), eye, down, 0.3) < fade(torso(feet, 1), eye, down, 0.3), "prone: lower still");
     }
 
     #[test]

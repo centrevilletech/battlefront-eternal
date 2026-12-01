@@ -148,12 +148,14 @@ vec4 paintedGround(vec2 ground) {
 }
 #endif
 
-#if defined(BAKED) && defined(EXTENDED_LIGHT) && !defined(FAR)
+#if defined(EXTENDED_LIGHT) && !defined(FAR)
 // The 2005 game's unit shadows (stencil volumes of soldiers and vehicles,
-// darkened by a screen quad) fall on its baked surfaces too, at the map's
-// shadow intensity (0.5 without one), and never darken what the baked light
-// already shades: these surfaces read only the moving casters' own maps
-// (unitMaps, the two nearest cascades), drawn while bfeLightMeta.w is set.
+// darkened by a screen quad) fall on its world surfaces at the map's
+// shadow intensity (0.5 without one). A static surface's own shade from
+// buildings is already in its vertex colours, so world surfaces read only
+// the moving casters' own maps (unitMaps, the two nearest cascades) for
+// their sun shadow, drawn while bfeLightMeta.w is set. (Baked surfaces
+// have always read them this way; lit and terrain surfaces do now too.)
 #define BFE_UNIT_SHADOW
 #if !(defined(USE_SHADOWMAP) && NUM_DIR_LIGHT_SHADOWS > 0)
 struct BfeUnitShadowValues {
@@ -190,8 +192,8 @@ float bfeUnitMap(highp sampler2DShadow depthMap, int cascade) {
   result += wb.x * wb.y * texture(depthMap, vec3(b, reference));
   return result / 9.0;
 }
-float bfeUnitShade() {
-  if (bfeLightMeta.w < 0.5 || bfeTerrainLight.y < 0.5) return 1.0;
+float bfeUnitRaw() {
+  if (bfeLightMeta.w < 0.5) return 1.0;
   float linearDepth = vDepth / cascadeFar;
   if (linearDepth >= 1.0) return 1.0;
   vec2 near = cascades[0];
@@ -201,8 +203,12 @@ float bfeUnitShade() {
   float shadow = 1.0;
   if (second < 1.0) shadow -= (1.0 - bfeUnitMap(unitMaps[0], 0)) * (1.0 - second);
   if (second > 0.0 && fade > 0.0) shadow -= (1.0 - bfeUnitMap(unitMaps[1], 1)) * second * fade;
+  return shadow;
+}
+float bfeUnitShade() {
+  if (bfeTerrainLight.y < 0.5) return 1.0;
   float level = bfeTerrainLight.w >= 0.0 ? bfeTerrainLight.w : 0.5;
-  return mix(level, 1.0, shadow);
+  return mix(level, 1.0, bfeUnitRaw());
 }
 #endif
 
@@ -318,6 +324,11 @@ float sunShadow() { return 1.0; }
 #endif
 
 #ifdef EXTENDED_LIGHT
+// How far this pixel lies inside one of the map's authored shade regions
+// (set by bfeExtRegions). The game lights only moving objects by those
+// regions; a static world surface keeps the world ambient and light, its
+// shade being in its vertex colours.
+float bfeShadeW = 0.0;
 vec3 bfeExtRegions(vec3 n, vec3 baseAmb, float shadow, int shadowReg, out float dir0Scale, out float dir1Scale, out vec3 regDirect, out vec3 regSpecDir, out vec3 regSpecCol) {
   dir0Scale = 1.0;
   dir1Scale = 1.0;
@@ -326,8 +337,10 @@ vec3 bfeExtRegions(vec3 n, vec3 baseAmb, float shadow, int shadowReg, out float 
   regSpecCol = vec3(0.0);
   vec3 amb = baseAmb;
   int rCount = int(bfeLightMeta.x + 0.5);
-  for (int r = 0; r < 4; r++) {
+  for (int r = 0; r < 32; r++) {
     if (r >= rCount) break;
+    vec3 toSphere = vWorld - bfeRegionSphere[r].xyz;
+    if (dot(toSphere, toSphere) > bfeRegionSphere[r].w * bfeRegionSphere[r].w) continue;
     vec3 local = (bfeRegionInv[r] * vec4(vWorld, 1.0)).xyz;
     vec3 halfExt = bfeRegionHalf[r].xyz;
     float band = max(bfeRegionHalf[r].w, 0.01);
@@ -340,14 +353,7 @@ vec3 bfeExtRegions(vec3 n, vec3 baseAmb, float shadow, int shadowReg, out float 
     }
     float w = clamp(inside / band + 0.5, 0.0, 1.0);
     if (w > 0.0) {
-      vec4 ambTop = bfeRegionAmbTop[r];
-      vec4 ambBot = bfeRegionAmbBot[r];
-      dir0Scale = min(dir0Scale, mix(1.0, ambTop.w, w));
-      dir1Scale = min(dir1Scale, mix(1.0, ambBot.w, w));
-      if (bfeRegionDirCol[r].w > 0.5) {
-        vec3 rAmb = mix(ambTop.rgb, ambBot.rgb, 0.5 * (1.0 - n.y));
-        amb = mix(amb, rAmb, w);
-      }
+      if (bfeRegionDirCol[r].w > 0.5 || bfeRegionAmbTop[r].w < 1.0) bfeShadeW = max(bfeShadeW, w);
       if (bfeRegionDir[r].w > 0.5) {
         float rl = max(dot(n, -bfeRegionDir[r].xyz), 0.0);
         float rShadow = (r == shadowReg) ? shadow : 1.0;
@@ -358,6 +364,49 @@ vec3 bfeExtRegions(vec3 n, vec3 baseAmb, float shadow, int shadowReg, out float 
     }
   }
   return amb;
+}
+#endif
+
+#ifdef EXTENDED_LIGHT
+// The map's static local lights, as the game's lit program sums them: the
+// strongest point and the strongest spot that reach this pixel, each
+// max(dot(N, L), 0) times (1 - d^2 / range^2) times its colour, a spot also
+// faded between its outer and inner cone cosines. (The game picks its pair
+// a draw; here the strongest a pixel is the same pair on the lit surface.)
+vec3 bfeLocalLights(vec3 n) {
+  vec3 bestPoint = vec3(0.0);
+  vec3 bestSpot = vec3(0.0);
+  float bestPointLum = -1.0;
+  float bestSpotLum = -1.0;
+  int count = int(bfeLocalMeta.x + 0.5);
+  for (int i = 0; i < 64; i++) {
+    if (i >= count) break;
+    vec4 sphere = bfeLocalSphere[i];
+    float range = sphere.w;
+    if (range <= 0.0) continue;
+    vec3 delta = sphere.xyz - vWorld;
+    float d2 = dot(delta, delta);
+    if (d2 >= range * range) continue;
+    vec3 ldir = delta * inversesqrt(max(d2, 0.0001));
+    float ndl = max(dot(n, ldir), 0.0);
+    if (ndl <= 0.0) continue;
+    float reach = 1.0 - d2 / (range * range);
+    vec4 col = bfeLocalColor[i];
+    if (col.w < -1.5) {
+      vec3 c = ndl * reach * col.rgb;
+      float lum = max(c.r, max(c.g, c.b));
+      if (lum > bestPointLum) { bestPointLum = lum; bestPoint = c; }
+    } else {
+      vec4 dirCos = bfeLocalDir[i];
+      float cosang = dot(-ldir, dirCos.xyz);
+      float f = clamp((cosang - col.w) / max(dirCos.w - col.w, 0.0001), 0.0, 1.0);
+      if (f <= 0.0) continue;
+      vec3 c = ndl * reach * f * col.rgb;
+      float lum = max(c.r, max(c.g, c.b));
+      if (lum > bestSpotLum) { bestSpotLum = lum; bestSpot = c; }
+    }
+  }
+  return bestPoint + bestSpot;
 }
 #endif
 
@@ -414,6 +463,17 @@ void main() {
   #else
     float shadow = sunShadow();
   #endif
+  // On a 2005 world surface whose sun is static, the sun's own shadow
+  // comes from the moving casters only (see BFE_UNIT_SHADOW): the
+  // cascades' static depth would darken a shade the vertex colours
+  // already hold. A dynamic sun is not in the colours, so its surfaces
+  // keep the full cascade shadow, which also still serves a regional
+  // light's own shadow. (Lit surfaces outside the map's shade regions
+  // take the full cascade shadow again below.)
+  float bfeSunShade = shadow;
+  #if defined(EXTENDED_LIGHT) && !defined(FAR)
+    if (bfeTerrainLight.x < 0.5) bfeSunShade = bfeUnitShade();
+  #endif
 
   vec3 tint = vec3(1.0);
   #ifdef TINT
@@ -446,6 +506,9 @@ void main() {
         point += max(dot(normal, delta * inversesqrt(max(d2, 0.0001))), 0.0) * reach * zeroLights[2 * i + 1].rgb;
       }
     }
+  #endif
+  #if defined(EXTENDED_LIGHT) && !defined(NO_POINT) && !defined(FAR) && !defined(TERRAIN)
+    point += bfeLocalLights(normal);
   #endif
 
   float dir0Scale = 1.0;
@@ -485,7 +548,7 @@ void main() {
           ? max(dot(normal, -sunDirection), 0.0) : 0.0;
         vec3 terrainBack = terrainBackDynamic
           ? bfeBackLightColor.rgb * max(dot(normal, -bfeBackLightDir.xyz), 0.0) : vec3(0.0);
-        float terrainShadow = bfeTerrainLight.y > 0.5 ? shadow : 1.0;
+        float terrainShadow = bfeTerrainLight.y > 0.5 ? (terrainSunDynamic ? shadow : bfeUnitRaw()) : 1.0;
         vec3 litUnshadowed = vColor.rgb + sunColor * sunScale * terrainSun + terrainBack;
         vec3 normUnshadowed = litUnshadowed / max(max(litUnshadowed.r, max(litUnshadowed.g, litUnshadowed.b)), 1.0);
         if (terrainSunDynamic || terrainBackDynamic) {
@@ -509,7 +572,7 @@ void main() {
     // The 2005 game sums a surface's light and scales the sum down so that its brightest channel is at most 1
     // (its world vertex programs: max of the three channels, reciprocal, multiply), keeping the light's hue
     // where a clamp of each channel would turn it white.
-    vec3 bakedLight = vColor.rgb + vPoint;
+    vec3 bakedLight = vColor.rgb + point;
     light = bakedLight / max(max(bakedLight.r, max(bakedLight.g, bakedLight.b)), 1.0);
     #ifdef BFE_UNIT_SHADOW
       light *= bfeUnitShade();
@@ -528,8 +591,19 @@ void main() {
     #ifdef EXTENDED_LIGHT
       shadowReg = int(bfeLightMeta.z + 0.5) - 1;
       base = bfeExtRegions(normal, base, shadow, shadowReg, dir0Scale, dir1Scale, regDirect, regSpecDir, regSpecCol);
+      #ifndef FAR
+        // A static sun's own shade from buildings is in the vertex colours
+        // only inside the map's authored shade regions (interiors,
+        // overhangs): there the cascades would darken it twice,
+        // so only the moving casters shadow it. On open ground the full
+        // cascade shadow stays.
+        if (bfeTerrainLight.x < 0.5) {
+          float inShade = bfeShadeW;
+          bfeSunShade = mix(shadow, bfeUnitShade(), inShade);
+        }
+      #endif
     #endif
-    float sunShadowFactor = (shadowReg < 0) ? shadow : 1.0;
+    float sunShadowFactor = (shadowReg < 0) ? bfeSunShade : 1.0;
     float sunLit = dot(geoNormal, -sunDirection) > 0.0 ? max(dot(normal, -sunDirection), 0.0) : 0.0;
     vec3 direct = sunLit * sunColor * sunScale * sunShadowFactor * dir0Scale;
     #ifdef EXTENDED_LIGHT
@@ -565,7 +639,7 @@ void main() {
 
   #ifdef SPECULAR
     vec3 toEye = normalize(cameraPosition - vWorld);
-    float specSunShadow = shadow;
+    float specSunShadow = bfeSunShade;
     #ifdef EXTENDED_LIGHT
       if (bfeLightMeta.z > 0.5) specSunShadow = 1.0;
     #endif

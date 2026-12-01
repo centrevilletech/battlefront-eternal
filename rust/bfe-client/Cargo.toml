@@ -26,6 +26,7 @@ i-slint-core.workspace = true
 bfe-render = { path = "../bfe-render" }
 bfe-battle-ui = { path = "../bfe-battle-ui" }
 bfe-family = { path = "../bfe-family" }
+bfe-vectorize = { path = "../bfe-vectorize" }
 bfe-interface = { path = "../bfe-interface" }
 audio = { path = "../audio" }
 glow = "0.18"

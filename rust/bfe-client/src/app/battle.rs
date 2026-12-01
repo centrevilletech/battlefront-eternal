@@ -127,7 +127,7 @@ use bfe_battle_ui::{
     scoreboard::{
         AwardRow, BoardPage, BoardState, CharacterRecord, CharacterStatsEntry, MatchStateFlags,
         PersonalStatRow, PlayerListRow, ScoreRow, ScoreboardAction, ScoreboardController,
-        ScoreboardPort, TeamHeader, WorldScoreboardPort,
+        ScoreboardPad, ScoreboardPort, TeamHeader, WorldScoreboardPort,
     },
     shapes::{
         interface_height, root_anchor, to_interface, BattleUiAssets, GameFamily, HudBatchSurface,
@@ -1203,6 +1203,11 @@ pub struct BattleController {
     /// This frame's 2005 HUD lists the chat and shows its entry line itself, so the
     /// shared chat box stays away.
     pub(super) hud_lists_chat: bool,
+    /// This frame's 2005 board (Tab scoreboard or statistics) leaves the shared chat box this
+    /// band, `[x, y, width, height]` in logical pixels, so the box covers none of the board.
+    pub(super) hud_chat_band: Option<[f64; 4]>,
+    /// How black this frame's 2005 end display fade is: the shared chat box darkens with it.
+    pub(super) hud_end_darkness: f32,
     /// The map's boundary and the LEAVING BATTLEFIELD warning's state.
     leaving: super::leaving::LeavingFeed,
     /// The next online battle has been said in the log (the fade holds it for a moment and asks again
@@ -2019,6 +2024,8 @@ impl BattleController {
             page_battle,
             chat,
             hud_lists_chat: false,
+            hud_chat_band: None,
+            hud_end_darkness: 0.,
             leaving: Default::default(),
             rotation_told: false,
             frame_seconds: 0.,
@@ -2434,6 +2441,7 @@ impl BattleController {
                 destruction: settings.interface.get_string("destructionEffects") == "enhanced",
                 exhaust: settings.interface.get_string("exhaustEffects") == "enhanced",
                 rockets: settings.interface.get_string("rocketEffects") == "enhanced",
+                reticle: enhanced("reticleEffects"),
             });
         }
         let family = self.authority.family();
@@ -3288,6 +3296,11 @@ impl BattleController {
                 alpha_interp as f32,&mut self.chat,self.elapsed_s * 1000.0)
         } else {false};
         self.hud_lists_chat = mission_drawn && self.mission_screen.as_ref().is_some_and(|screen| screen.messages_drawn());
+        let shown = self.mission_screen.as_ref().filter(|_| mission_drawn);
+        self.hud_chat_band = shown.filter(|screen| screen.board_drawn()).map(|_| {
+            bfe_battle_ui::battle2::Screens::board_chat_band(self.page_size.map(f64::from))
+        });
+        self.hud_end_darkness = shown.map_or(0., |screen| screen.end_darkness());
         if mission_drawn {
             if !overlay_active && self.frames>2 {self.steady_frames+=1;}
         } else if let Some(observer) = self.scene.spectator.as_ref().filter(|_| !overlay_active) {
@@ -4306,6 +4319,20 @@ impl BattleController {
             self.sync_swbf2_context();
             self.input.wheel(-delta_y);
         }
+    }
+
+    /// The 2004 end table as what the player is looking at: `Some(true)` on the table itself,
+    /// `Some(false)` on its DETAILS or AWARDS.
+    pub fn end_board(&self) -> Option<bool> {
+        let covered = self.pause_menu.is_open || self.chat.is_open() || self.options_open;
+        (!covered && self.scoreboard_ctrl.model.state == BoardState::End)
+            .then(|| self.scoreboard_ctrl.model.page == BoardPage::Table)
+    }
+
+    /// A controller's face button over that table ([`ScoreboardController::pad`]); false when it
+    /// is not what the player is looking at.
+    pub fn end_board_pad(&mut self, button: ScoreboardPad) -> bool {
+        self.end_board().is_some() && self.scoreboard_ctrl.pad(button, &mut self.scoreboard_port, self.height)
     }
 
     /// Opens the pause menu on `Escape` or focus loss, or switches scoreboard pages for the gate.

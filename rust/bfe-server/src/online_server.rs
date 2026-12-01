@@ -170,6 +170,10 @@ pub struct OnlineServer {
     /// registration, the signalling connection and the relay allocations carry on across a battle
     /// change, and only these details change (see [`Self::next_battle`]).
     battle: RwLock<Option<NextBattle>>,
+    /// The operator's sponsor logo, announced by its hash and sent when the directory asks.
+    logo: Option<crate::sponsor_logo::SponsorLogo>,
+    /// When the logo was last sent and whether the directory refused it (see `logo_upload_due`).
+    logo_sent: Mutex<Option<(Instant, bool)>>,
 }
 
 /// One battle's details in the listing and in the answer to a match probe.
@@ -210,6 +214,14 @@ impl OnlineServer {
             .content
             .clone()
             .unwrap_or_else(|| "bfe-content-1".to_string());
+        // A logo that cannot be read or is not a valid one is told, and the server is listed without it.
+        let logo = match crate::sponsor_logo::load(config.sponsor.as_ref(), directory) {
+            Ok(logo) => logo,
+            Err(error) => {
+                eprintln!("Sponsor logo not announced: {error}");
+                None
+            }
+        };
         Ok(Self {
             id,
             identity,
@@ -233,6 +245,8 @@ impl OnlineServer {
             stop: Arc::new(AtomicBool::new(false)),
             worker: Mutex::new(None),
             battle: RwLock::new(None),
+            logo,
+            logo_sent: Mutex::new(None),
         })
     }
 
@@ -266,7 +280,7 @@ impl OnlineServer {
         let rotation: Vec<String> = rotation.iter().map(|entry| crate::config::played_entry(&self.config.data, entry)).collect();
         let games = crate::config::published_games(&rotation);
         let mut obj = serde_json::json!({
-            "name": self.config.name,
+            "name": listed_name(&self.config.name),
             "protocol": self.wire.protocol,
             "profile": self.wire.profile,
             "simulation": self.wire.simulation,
@@ -280,6 +294,10 @@ impl OnlineServer {
         });
         if let (Some(map), Some(games)) = (obj.as_object_mut(), games) {
             map.insert("games".to_string(), serde_json::json!(games));
+        }
+        // The logo's SHA-256: the directory lists it only for a server it sponsors.
+        if let (Some(map), Some(logo)) = (obj.as_object_mut(), self.logo.as_ref()) {
+            map.insert("logo".to_string(), Value::String(logo.sha256.clone()));
         }
         if let (Some(map), Ok(Value::Object(browser_map))) =
             (obj.as_object_mut(), serde_json::to_value(browser))
@@ -315,7 +333,10 @@ impl OnlineServer {
         let route = format!("/v1/servers/{}", self.id);
         let listing = self.listing();
         match self.master.request(&route, "PUT", Some(&listing), forced) {
-            Ok(_) => Ok(()),
+            Ok(reply) => {
+                self.send_logo_if_wanted(&reply);
+                Ok(())
+            }
             Err(err) => {
                 // Only fall back and mark `forced` down on transport-level failures (`status == None`),
                 // never on HTTP 4xx/5xx responses from the master (`if (!family || error.status) throw error`).
@@ -327,8 +348,34 @@ impl OnlineServer {
                 }
                 self.master
                     .request(&route, "PUT", Some(&listing), 0)
-                    .map(|_| ())
+                    .map(|reply| self.send_logo_if_wanted(&reply))
                     .map_err(|e| e.message)
+            }
+        }
+    }
+
+    /// Sends the logo's bytes when the directory's reply asks for them (`logoWanted`: a sponsored
+    /// server whose logo it does not hold yet), at most once a minute whatever the answer, ten
+    /// minutes after a refusal. What the directory says is logged without control characters and
+    /// cut short.
+    fn send_logo_if_wanted(&self, reply: &Value) {
+        if reply.get("logoWanted") != Some(&Value::Bool(true)) {
+            return;
+        }
+        let Some(logo) = self.logo.as_ref() else { return };
+        let Ok(mut sent) = self.logo_sent.lock() else { return };
+        let now = Instant::now();
+        if !logo_upload_due(*sent, now) {
+            return;
+        }
+        *sent = Some((now, false));
+        use base64::Engine as _;
+        let body = serde_json::json!({ "png": base64::engine::general_purpose::STANDARD.encode(&logo.png) });
+        match self.master.request(&format!("/v1/servers/{}/logo", self.id), "PUT", Some(&body), 0) {
+            Ok(_) => eprintln!("Sponsor logo sent to the directory ({} bytes).", logo.png.len()),
+            Err(error) => {
+                *sent = Some((now, true));
+                eprintln!("Sponsor logo not taken by the directory: {}", logged_text(&error.message));
             }
         }
     }
@@ -915,9 +962,11 @@ impl OnlineServer {
             self.refresh_bans()?;
         }
         let listing = self.listing();
-        self.master
+        let reply = self
+            .master
             .request("/v1/servers", "POST", Some(&listing), 0)
             .map_err(|e| e.message)?;
+        self.send_logo_if_wanted(&reply);
         self.listed.store(true, Ordering::Relaxed);
         self.learn_master_stun();
         let (events_tx, events_rx): (SyncSender<MasterEvent>, Receiver<MasterEvent>) = mpsc::sync_channel(64);
@@ -1114,12 +1163,68 @@ pub fn reachability_json(policy: &str, listed: bool, reflexive: &ReflexiveMap, h
     })
 }
 
+/// Whether a logo upload may start at `now`, given the last one (when, and whether refused): at
+/// least a minute after any upload, ten minutes after a refusal, so a directory that keeps asking
+/// (or answers slowly) never has the server sending in a loop.
+pub fn logo_upload_due(last: Option<(Instant, bool)>, now: Instant) -> bool {
+    last.is_none_or(|(at, refused)| now.saturating_duration_since(at) >= Duration::from_secs(if refused { 600 } else { 60 }))
+}
+
+/// Text from the directory as the log shows it: no control or direction characters (no terminal
+/// escapes, no false lines) and at most 200 characters.
+pub fn logged_text(text: &str) -> String {
+    bfe_online::text::display_text(text, 200)
+}
+
+
+/// The server's name as the directory lists it: at most 80 UTF-16 units (the directory's count;
+/// most emoji are two), cut at a whole character. A longer name was refused there and the server
+/// went unlisted.
+pub fn listed_name(name: &str) -> String {
+    let mut units = 0;
+    name.chars()
+        .take_while(|c| {
+            units += c.len_utf16();
+            units <= 80
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod reachability_tests {
     use super::*;
 
     fn entry(address: &str, port: u16) -> Option<CandidateEntry> {
         Some(CandidateEntry { address: address.into(), port, kind: Some("srflx".into()) })
+    }
+
+    #[test]
+    fn logo_uploads_never_loop_whatever_the_directory_answers() {
+        let start = Instant::now();
+        assert!(logo_upload_due(None, start));
+        // Taken, then asked again at once (a directory that keeps saying logoWanted): wait a minute.
+        assert!(!logo_upload_due(Some((start, false)), start + Duration::from_secs(20)));
+        assert!(logo_upload_due(Some((start, false)), start + Duration::from_secs(60)));
+        // Refused: ten minutes.
+        assert!(!logo_upload_due(Some((start, true)), start + Duration::from_secs(300)));
+        assert!(logo_upload_due(Some((start, true)), start + Duration::from_secs(600)));
+    }
+
+    #[test]
+    fn the_directory_s_words_are_logged_without_escapes_and_cut_short() {
+        let hostile = format!("\u{1b}]0;owned\u{7}\u{1b}[2J\nFAKE: server stopped\r{}", "x".repeat(5000));
+        let logged = logged_text(&hostile);
+        assert!(!logged.chars().any(|c| c.is_control()), "{logged:?}");
+        assert!(logged.chars().count() <= 200);
+        assert!(!logged_text("evil\u{202e}txt").contains('\u{202e}'));
+    }
+
+    #[test]
+    fn a_long_name_is_listed_cut_to_what_the_directory_takes() {
+        assert_eq!(listed_name("Short"), "Short");
+        assert_eq!(listed_name(&"n".repeat(81)), "n".repeat(80));
+        assert_eq!(listed_name(&"\u{6226}".repeat(81)).chars().count(), 80);
+        assert_eq!(listed_name(&"\u{1F680}".repeat(41)).chars().count(), 40, "two units each");
     }
 
     #[test]

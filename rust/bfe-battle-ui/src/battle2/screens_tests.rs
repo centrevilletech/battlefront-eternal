@@ -1500,3 +1500,57 @@ fn the_entry_line_stands_above_the_full_list_at_every_window_size() {
     screens.draw(&mut surface, &v, [1280., 720.], 0.);
     assert!(lettered(&surface, 963).is_none() && !surface.batch.draws.iter().any(|d| d.texture == 971));
 }
+
+#[test]
+fn a_chat_box_over_a_board_has_a_band_that_covers_no_table_or_button() {
+    // The board's panels and buttons on the 1024 by 768 plane.
+    let drawn = [
+        [26., 153., 480., 494.],
+        [518., 153., 480., 494.],
+        [28., 666., 56., 43.],
+        [90., 666., 56., 43.],
+        [764., 666., 231., 49.],
+    ];
+    let [x, y, w, h] = Screens::board_chat_band([1024., 768.]);
+    assert!(x >= 0. && y >= 0. && x + w <= 1024. && y + h <= 768.);
+    for [dx, dy, dw, dh] in drawn {
+        let apart = x + w <= dx || dx + dw <= x || y + h <= dy || dy + dh <= y;
+        assert!(apart, "band {:?} meets {:?}", [x, y, w, h], [dx, dy, dw, dh]);
+    }
+    // A wide window centres the plane and scales it by its height.
+    let wide = Screens::board_chat_band([1920., 1080.]);
+    let scale = 1080. / 768.;
+    let expect = [240. + x * scale, y * scale, w * scale, h * scale];
+    for (a, b) in wide.iter().zip(expect) {
+        assert!((a - b).abs() < 1e-9, "{wide:?} {expect:?}");
+    }
+}
+
+#[test]
+fn a_draw_says_whether_it_showed_a_board_and_how_dark_the_end_fade_was() {
+    let mut screens = Screens::new(Catalog::default(), "eternal");
+    let mut v = view();
+    draws(&mut screens, &v, 0.);
+    assert!(!screens.board_drawn && screens.end_darkness == 0.);
+    screens.input(&v, Action::Roster(true));
+    draws(&mut screens, &v, 0.);
+    assert!(screens.board_drawn);
+    screens.input(&v, Action::Roster(false));
+    // The result shows, then the fade darkens everything drawn: what draws over the battle
+    // afterwards (the shared chat box) must darken with it.
+    screens.end = Some(super::EndShow { won: Some(true), age: 1. });
+    draws(&mut screens, &v, 0.);
+    assert!(!screens.board_drawn && screens.end_darkness == 0.);
+    screens.end = Some(super::EndShow { won: Some(true), age: super::end::SHOWN + 0.5 });
+    draws(&mut screens, &v, 0.);
+    assert!((screens.end_darkness - 0.5).abs() < 1e-5);
+    // The spawn launcher's frames darken too.
+    v.phase = Phase::Spawn;
+    draws(&mut screens, &v, 0.);
+    assert!((screens.end_darkness - 0.5).abs() < 1e-5);
+    // The statistics come up on black, drawn over the fade.
+    v.phase = Phase::Ended(Outcome::Draw);
+    screens.end = Some(super::EndShow { won: Some(true), age: 9. });
+    draws(&mut screens, &v, 0.);
+    assert!(screens.board_drawn && screens.end_darkness == 0.);
+}

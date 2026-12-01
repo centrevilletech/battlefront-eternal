@@ -33,6 +33,7 @@ pub mod publications;
 pub mod hud;
 mod hud_feed;
 mod hud_target;
+mod reticle_vectors;
 
 pub mod models;
 

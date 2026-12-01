@@ -20,6 +20,8 @@ pub mod declared;
 pub mod direct;
 pub mod identity;
 pub mod lan;
+pub mod logo;
+pub mod text;
 pub mod master;
 pub mod mods;
 pub mod ping;

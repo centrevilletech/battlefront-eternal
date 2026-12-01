@@ -69,6 +69,10 @@ Windows, niceness 10 elsewhere); the steps they start inherit it.
 BFE_KEEP_COMPLETE=1 (the menu's background run of the optional work) keeps a
 complete record complete while the run goes on, so a run stopped for a battle
 does not leave the game looking unfinished; the end of the run records as usual.
+--additions runs none of the steps: it adds to content already prepared the
+files that were added since and that one quick tool makes (the 2004 end of
+battle's picture, which the common step writes in a new preparation), and
+leaves the preparation's record as it is.
 
 The first line a run prints describes the computer (system, cores, memory,
 free disk and the drive's kind where cheaply known) for a prepare.log a player
@@ -1431,6 +1435,8 @@ def main():
     parser.add_argument("--no-enhanced-sound", action="store_true", help="leave the Enhanced sound (the audio steps) out")
     parser.add_argument("--check", action="store_true", help="check the installation without writing any files")
     parser.add_argument("--maintain-sound", action="store_true", help="update prepared sound if its files changed")
+    parser.add_argument("--additions", action="store_true",
+                        help="add to prepared content the files added since it was prepared that one quick tool makes")
     parser.add_argument("--mod", action="store_true",
                         help="prepare a mod's add-on maps (BFE_MOD_ADDONS) into its own folder (tools/zero_mod1.py, zero_mod2.py)")
     args = parser.parse_args()
@@ -1443,6 +1449,8 @@ def main():
         emit("check", **report)
         return 0 if report["ok"] else 1
     prof = zero_family.profile()
+    if args.additions:
+        return add_missing(prof)
     if args.mod:
         return prepare_mod_folder(args, prof)
     if prof.id == zero_family.SWBF2:
@@ -1517,6 +1525,30 @@ def main():
         for folder in (texture_copies, compiled):
             shutil.rmtree(folder, ignore_errors=True)
         lock.close()
+
+
+def add_missing(prof):
+    """--additions: what content prepared by an earlier version lacks and one tool adds by itself, in
+    seconds, with nothing else run and the preparation's record left as it is: the picture the 2004 game
+    ends a battle with (tools/zero_end_picture.py). Content that has it, or none yet, is left alone."""
+    from zero_end_picture import FILE
+    if prof.id != zero_family.SWBF2 and (PUBLIC / "common" / "common.json").is_file() and not (PUBLIC / FILE).is_file():
+        if not zero_language.common_archive(GAME).is_file():
+            emit("error", message=f"No {prof.title} installation at {install_dir(GAME)}")
+            return 2
+        lock = hold_lock(PUBLIC / ".prepare.lock")
+        if lock is None:
+            emit("busy", message=f"Another preparation is already running in {PUBLIC}")
+            return 3
+        try:
+            result = run_tool("zero_end_picture.py")
+        finally:
+            lock.close()
+        if not result:
+            emit("error", message=why(result))
+            return 1
+    emit("finished", failed=[], failures=[], addOnFailures=[])
+    return 0
 
 
 def prepare_mod_folder(args, prof):

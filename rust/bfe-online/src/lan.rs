@@ -145,7 +145,10 @@ pub fn parse_server_packet(
     if !is_lower_hex_64(&info.id) {
         return None;
     }
-    if info.name.is_empty() || info.name.len() > 80 {
+    // The server sends at most 80 characters; counted as characters, so a name in a script of
+    // wide characters (three bytes each) is not refused.
+    // Nor one with a character that breaks a line or turns the direction of the text.
+    if info.name.is_empty() || info.name.chars().count() > 80 || info.name.chars().any(crate::text::is_hidden_control) {
         return None;
     }
     match info.port {
@@ -153,6 +156,8 @@ pub fn parse_server_packet(
         _ => return None,
     }
     info.address = Some(remote_ip.to_string());
+    // Only the online directory names a logo.
+    info.logo = None;
     Some(info)
 }
 
@@ -394,6 +399,32 @@ mod tests {
         let info: serde_json::Value = serde_json::from_slice(reply).unwrap();
         let direct: ServerEntry = serde_json::from_value(info["info"].clone()).unwrap();
         assert_eq!(server.name, direct.name);
+    }
+
+    #[test]
+    fn a_long_name_in_wide_characters_is_listed() {
+        let nonce = "0".repeat(32);
+        let reply = |name: &str| {
+            format!(r#"{{"magic":"BFE-LAN/1","type":"server","nonce":"{nonce}","info":{{"id":"{}","name":"{name}","port":18451}}}}"#, "ab".repeat(32))
+        };
+        let wide = "\u{6226}".repeat(80);
+        let server = parse_server_packet(reply(&wide).as_bytes(), &nonce, Ipv4Addr::LOCALHOST.into()).unwrap();
+        assert_eq!(server.name, wide, "80 characters of three bytes each");
+        assert!(parse_server_packet(reply(&"x".repeat(81)).as_bytes(), &nonce, Ipv4Addr::LOCALHOST.into()).is_none());
+    }
+
+    #[test]
+    fn a_name_with_line_breaks_or_direction_controls_is_refused() {
+        let nonce = "0".repeat(32);
+        let reply = |name: &str| {
+            serde_json::json!({"magic": "BFE-LAN/1", "type": "server", "nonce": nonce,
+                "info": {"id": "ab".repeat(32), "name": name, "port": 18451}}).to_string()
+        };
+        for bad in ["\n".repeat(80), "a\u{2028}b".into(), "a\u{2029}b".into(), "a\u{0085}b".into(), "evil\u{202e}gnp.exe".into(),
+            "a\u{2066}b".into(), "a\u{0090}b".into(), "a\tb".into()] {
+            assert!(parse_server_packet(reply(&bad).as_bytes(), &nonce, Ipv4Addr::LOCALHOST.into()).is_none(), "{bad:?}");
+        }
+        assert!(parse_server_packet(reply("Café 🚀 戦場").as_bytes(), &nonce, Ipv4Addr::LOCALHOST.into()).is_some());
     }
 
     #[test]

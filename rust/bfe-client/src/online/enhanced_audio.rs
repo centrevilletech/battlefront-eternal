@@ -47,6 +47,9 @@ pub fn load(items: Vec<Item>, base: usize) -> Receiver<Loaded> {
     receive
 }
 
+/// Bytes handed to the decoder at a time.
+const DECODE_CHUNK: usize = 256 * 1024;
+
 /// Decodes a whole FLAC, Ogg Opus or WAV file to channel-major PCM, at its
 /// own rate (`rate` 0) or converted to `rate`, scaled by `gain_db`.
 pub fn decode(bytes: &[u8], gain_db: f64, rate: u32) -> Result<Pcm, String> {
@@ -58,12 +61,21 @@ pub fn decode(bytes: &[u8], gain_db: f64, rate: u32) -> Result<Pcm, String> {
 pub fn decode_with(bytes: &[u8], gain_db: f64, rate: u32, compensate: bool) -> Result<Pcm, String> {
     use audio_decode::{Decoder, Step};
     let mut decoder = Decoder::new(rate, gain_db, compensate);
-    decoder.push(bytes, true)?;
+    let mut fed = 0;
     let mut planes: Vec<Vec<f32>> = Vec::new();
     let mut out_rate = 0.;
     loop {
         match decoder.step(1 << 15)? {
-            Step::NeedInput => return Err("truncated audio file".into()),
+            // The file goes in a piece at a time: the decoder holds only so
+            // much unread input, and refused a larger file given whole.
+            Step::NeedInput => {
+                if fed >= bytes.len() {
+                    return Err("truncated audio file".into());
+                }
+                let end = (fed + DECODE_CHUNK).min(bytes.len());
+                decoder.push(&bytes[fed..end], end == bytes.len())?;
+                fed = end;
+            }
             Step::Metadata => {
                 let mut info = decoder.info.clone().ok_or("missing audio metadata")?;
                 if info.frames.is_none() {
@@ -111,4 +123,42 @@ pub fn headphone_filters(left: &[u8], right: &[u8]) -> Result<(Vec<f32>, usize),
         }
     }
     Ok((filters, frames))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // A file over the decoder's 2 MiB of unread input decodes whole and sample for sample.
+    #[test]
+    fn a_file_over_the_decoders_input_budget_decodes_whole() {
+        let frames: u32 = 1_300_000;
+        let value = |i: u32| ((i % 200) as i16 - 100) * 100;
+        let mut wav = Vec::with_capacity(44 + frames as usize * 2);
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&(36 + frames * 2).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&48_000u32.to_le_bytes());
+        wav.extend_from_slice(&96_000u32.to_le_bytes());
+        wav.extend_from_slice(&2u16.to_le_bytes());
+        wav.extend_from_slice(&16u16.to_le_bytes());
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&(frames * 2).to_le_bytes());
+        for i in 0..frames {
+            wav.extend_from_slice(&value(i).to_le_bytes());
+        }
+        assert!(wav.len() > 2 * 1024 * 1024);
+        let pcm = decode(&wav, 0., 0).expect("decoded");
+        assert_eq!((pcm.channels, pcm.frames), (1, frames as usize));
+        for i in [0, 1, 1_048_575, frames - 1] {
+            // Signed 16-bit PCM reaches full scale on both sides.
+            let full = if value(i) < 0 { 32768. } else { 32767. };
+            assert!((pcm.sample.data[i as usize] - f32::from(value(i)) / full).abs() < 1e-6, "frame {i}");
+        }
+        // Cut short, it is still refused.
+        assert!(decode(&wav[..wav.len() - 100], 0., 0).is_err());
+    }
 }

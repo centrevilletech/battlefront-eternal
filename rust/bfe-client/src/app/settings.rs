@@ -1006,9 +1006,13 @@ mod tests {
     use super::*;
 
     fn test_paths() -> DesktopPaths {
+        // A folder of its own for every call. A name from the clock alone is not: macOS counts
+        // microseconds, and tests that start together read the same one.
+        static NEXT: AtomicU32 = AtomicU32::new(0);
         let dir = std::env::temp_dir().join(format!(
-            "bfe-player-migration-{}-{}",
+            "bfe-player-migration-{}-{}-{}",
             std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
@@ -1389,25 +1393,8 @@ mod tests {
     /// `ShellSettings`, and `pause_kv` across a round-trip to `player-settings.json`.
     #[test]
     fn round_trip_persisted_player_settings() {
-        let dir = std::env::temp_dir().join(format!(
-            "bfe-settings-test-{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        let paths = DesktopPaths {
-            user_data_dir: dir.clone(),
-            user_data: dir.clone(),
-            managed_content_dir: dir.join("game-data"),
-            content_root: dir.join("game-data"),
-            settings_file: dir.join("desktop-settings.json"),
-            player_settings_file: dir.join("player-settings.json"),
-            timings_file: dir.join("prepare-timings.json"),
-            prepare_log_file: dir.join("logs/prepare.log"),
-            update_root: None,
-            project_root: dir.clone(),
-        };
+        let paths = test_paths();
+        let dir = paths.user_data.clone();
         let mut store = AppSettingsStore::load(paths.clone());
         store.player.profile_name = "Commander Cody".to_string();
         store.player.privacy_notice_accepted = true;

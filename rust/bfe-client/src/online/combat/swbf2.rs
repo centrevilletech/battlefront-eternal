@@ -424,7 +424,10 @@ impl MissionEffects {
             } else {
                 b.position
             };
-            self.emit_launch(launch, b.id, at, b.direction, b.flight, effects);
+            // The flash lights on the frame its bolt first shows: a bolt
+            // already in flight (the player's own, judged a few ticks back
+            // and drawn from one tick in) flashes from the shown tick.
+            self.emit_launch(launch, b.id, at, b.direction, b.flight.max(tick), effects);
         }
         self.pending_launches.clear();
     }

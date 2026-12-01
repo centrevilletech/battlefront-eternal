@@ -696,6 +696,11 @@ pub struct ServerEntry {
     // Optional hosting sponsor attribution (`Hosting Generously Donated By`).
     #[serde(default)]
     pub sponsor: Option<RawSponsor>,
+    /// The sponsor logo's SHA-256, which the online directory names only for a server it
+    /// sponsors; the picture is fetched from that directory (`crate::logo`). Anything else in
+    /// the key is no logo, never a refused row.
+    #[serde(default, deserialize_with = "logo_hash", skip_serializing_if = "Option::is_none")]
+    pub logo: Option<String>,
     // Optional `sha-256 XX:XX:...` server key fingerprint.
     #[serde(default)]
     pub fingerprint: Option<String>,
@@ -738,6 +743,8 @@ impl ServerEntry {
             next: Option<crate::declared::NextBattle>,
         }
         let mut row: Self = crate::declared::read_row(bytes, None)?;
+        // Only the online directory names a logo; a server's own reply never does.
+        row.logo = None;
         let next = serde_json::from_slice::<Pending>(bytes).ok().and_then(|p| p.next);
         let statements = crate::declared::Statements::read(bytes);
         let query = row.query.as_deref().unwrap_or_default();
@@ -1485,6 +1492,13 @@ fn flag<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
     Ok(serde_json::Value::deserialize(d)? == serde_json::Value::Bool(true))
 }
 
+fn logo_hash<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    Ok(match serde_json::Value::deserialize(d)? {
+        serde_json::Value::String(hash) if crate::logo::is_logo_hash(&hash) => Some(hash),
+        _ => None,
+    })
+}
+
 fn null_text<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
     Ok(Option::<String>::deserialize(d)?.unwrap_or_default())
 }
@@ -1492,6 +1506,20 @@ fn null_text<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_logo_is_read_only_as_its_hash_and_never_refuses_the_row() {
+        let hash = "ab".repeat(32);
+        let row: ServerEntry = serde_json::from_str(&format!(r#"{{"id":"x","name":"S","logo":"{hash}"}}"#)).unwrap();
+        assert_eq!(row.logo.as_deref(), Some(hash.as_str()));
+        for odd in [r#"null"#, r#"7"#, r#""https://example.com/a.png""#, r#"{"sha256":"x"}"#, r#""../../x""#, r#"["a"]"#] {
+            let row: ServerEntry = serde_json::from_str(&format!(r#"{{"id":"x","name":"S","logo":{odd}}}"#)).unwrap();
+            assert_eq!(row.logo, None, "{odd}");
+            assert_eq!(row.name, "S");
+        }
+        let info = ServerEntry::read_info(format!(r#"{{"id":"x","name":"S","logo":"{hash}"}}"#).as_bytes()).unwrap();
+        assert_eq!(info.logo, None, "a server's own reply never names a logo");
+    }
 
     // Builds a 4-server fixture covering the client's sorting, filtering, and
     // compatibility cases:

@@ -11,9 +11,10 @@ has english, french, german, italian, spanish and uk_english), the fonts
 
 The Steam copy holds five folders: ENG, FRE, GER, ITA and SPA. ENG's
 archives are complete. Each of the others holds one picture: the victory
-and defeat banner in Common, the legal screen in Shell (neither is used
-here). Copies sold in one language are reported to hold that language's
-folder alone, complete: FRE and no ENG.
+and defeat banner in Common (tools/zero_end_picture.py takes it from the
+folder read here), the legal screen in Shell (not used). Copies sold in one
+language are reported to hold that language's folder alone, complete: FRE
+and no ENG.
 
 So the tools read English where a copy has it, and nothing changes for
 such a copy. Otherwise they read the folder whose archive is the largest (a

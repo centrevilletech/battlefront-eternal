@@ -402,6 +402,16 @@ impl Live {
         self.screens.messages_drawn
     }
 
+    /// The last frame drawn here showed a board (the Tab scoreboard or the statistics).
+    pub(super) fn board_drawn(&self) -> bool {
+        self.screens.board_drawn
+    }
+
+    /// How black the end display's fade made the last frame drawn here.
+    pub(super) fn end_darkness(&self) -> f32 {
+        self.screens.end_darkness
+    }
+
     pub(super) fn overlay(
         &self,
         receiver: &crate::online::receiver::Receiver,

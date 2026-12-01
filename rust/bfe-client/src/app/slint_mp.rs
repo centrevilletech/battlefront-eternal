@@ -50,6 +50,52 @@ pub(super) struct MpModels {
     /// Map count the filter's map options were built for: the extracted-map list only changes
     /// with the content index, so it is rebuilt when that count changes, not every frame.
     pub(super) map_options_key: Option<usize>,
+    /// Sponsored servers' logos, loaded off the interface thread.
+    pub(super) logos: std::cell::RefCell<SponsorLogos>,
+}
+
+/// The sponsor logos the server browser shows: asked for from the directory the list came from,
+/// loaded by `bfe_online::logo::LogoLoader` on its own thread, kept here once decoded. A logo
+/// not loaded (yet, or ever) is not drawn.
+#[derive(Default)]
+pub(super) struct SponsorLogos {
+    loader: Option<bfe_online::logo::LogoLoader>,
+    started: bool,
+    directory: String,
+    shelf: bfe_online::logo::LogoShelf<slint::Image>,
+}
+
+impl SponsorLogos {
+    /// Lets go of logos no listed server names, then takes the logos finished since the last frame.
+    fn poll(&mut self, listed: &std::collections::HashSet<&str>) {
+        self.shelf.keep_listed(listed);
+        let Some(loader) = self.loader.as_mut() else { return };
+        for (hash, result) in loader.poll() {
+            if let Ok(logo) = result {
+                let pixels = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(&logo.rgba, logo.width, logo.height);
+                self.shelf.insert(hash, slint::Image::from_rgba8(pixels));
+            }
+        }
+    }
+
+    /// The logo `hash` if loaded; otherwise asks for it (once, while the shelf has room) and answers `None`.
+    fn image(&mut self, hash: &str) -> Option<slint::Image> {
+        if let Some(image) = self.shelf.get(hash) {
+            return Some(image);
+        }
+        if !self.started {
+            self.started = true;
+            self.directory = bfe_online::master::resolve_master_url();
+            let dir = bfe_online::identity::default_data_dir().map(|d| bfe_online::logo::cache_dir(&d));
+            self.loader = dir.and_then(|dir| bfe_online::logo::LogoLoader::start(dir).ok());
+        }
+        if let Some(loader) = self.loader.as_mut() {
+            if self.shelf.has_room(loader.pending()) {
+                loader.want(&self.directory, hash);
+            }
+        }
+        None
+    }
 }
 
 impl MpModels {
@@ -77,6 +123,7 @@ impl MpModels {
             host_picture: Default::default(),
             preview_still: None,
             map_options_key: None,
+            logos: Default::default(),
         };
         let mp = root.global::<MpModel>();
         mp.set_notice_paragraphs(ModelRc::from(models.notice_paragraphs.clone()));
@@ -714,7 +761,7 @@ impl SlintHost {
             mp.set_password_draft("".into());
         }
         let (server, note) = prompt.map_or((String::new(), String::new()), |p| {
-            (p.server_name.clone(), p.message.clone().unwrap_or_default())
+            (bfe_online::text::display_text(&p.server_name, 80), p.message.clone().unwrap_or_default())
         });
         // Each ask (also a refused password asked again after a battle that never drew this page)
         // starts with an empty field.
@@ -820,6 +867,14 @@ impl SlintHost {
         let mut selected_idx: i32 = -1;
         let mut row_items = Vec::with_capacity(rows.len());
         let mut total_players: u32 = 0;
+        let mut logos = self.mp_models.logos.borrow_mut();
+        // The logos the directory names for the listed servers (a LAN list names none).
+        let listed: std::collections::HashSet<&str> = if source == Source::Lan {
+            Default::default()
+        } else {
+            browser.inner.servers().iter().filter_map(|s| s.logo.as_deref()).collect()
+        };
+        logos.poll(&listed);
         // The games this player has prepared, `[2004, 2005]`: what each row's
         // join is measured against.
         let prepared = shell.app.data.prepared_games();
@@ -887,14 +942,13 @@ impl SlintHost {
             // A 2004-only player hears of the 2005 game only where a playlist needs it.
             let games_text = if prepared[1] || games[1] { games_badge(games) } else { "" };
 
+            // A sponsored server's logo: only rows of the online directory name one.
+            let logo = if source == Source::Lan { None } else { s.logo.as_deref().and_then(|hash| logos.image(hash)) };
             row_items.push(BrowserRowItem {
+                has_logo: logo.is_some(),
+                logo: logo.unwrap_or_default(),
                 id: s.id.clone().into(),
-                name: (if s.name.is_empty() {
-                    "UNNAMED SERVER".to_string()
-                } else {
-                    s.name.clone()
-                })
-                .into(),
+                name: shown_name(&s.name).into(),
                 players_text: format!("{}/{}", s.players, s.max_players).into(),
                 fill_ratio: fill,
                 map_name: map_name_str.into(),
@@ -905,7 +959,7 @@ impl SlintHost {
                 location: (if s.location.is_empty() {
                     "-".to_string()
                 } else {
-                    s.location.clone()
+                    bfe_online::text::display_text(&s.location, 80)
                 })
                 .into(),
                 country: country_of(s).into(),
@@ -962,14 +1016,7 @@ impl SlintHost {
             let info = browser.describe(selected, &catalog);
             mp.set_has_selected_server(true);
             mp.set_preview_caption(info.preview_caption.into());
-            mp.set_info_name(
-                (if selected.name.is_empty() {
-                    "UNNAMED SERVER".to_string()
-                } else {
-                    selected.name.clone()
-                })
-                .into(),
-            );
+            mp.set_info_name(shown_name(&selected.name).into());
             // Which games its playlist needs, and, when that limits this player's
             // join, why, in one sentence before the server's own description.
             let prepared = shell.app.data.prepared_games();
@@ -980,7 +1027,7 @@ impl SlintHost {
                 _ if selected.description.is_empty() => join_sentence(join),
                 _ => format!("{} {}", join_sentence(join), selected.description),
             };
-            mp.set_info_description(description.into());
+            mp.set_info_description(bfe_online::text::display_text(&description, 400).into());
 
             let mut chips: Vec<SharedString> = info
                 .chips
@@ -1010,15 +1057,19 @@ impl SlintHost {
             sync_rows(&self.mp_models.info_facts, &facts);
             mp.set_info_country(info.country.into());
 
+            let logo = if source == Source::Lan { None } else { selected.logo.as_deref().and_then(|hash| logos.image(hash)) };
+            mp.set_info_has_logo(logo.is_some());
+            mp.set_info_logo(logo.clone().unwrap_or_default());
             if let Some(sponsor) = &info.sponsor {
                 mp.set_info_has_sponsor(true);
-                mp.set_info_sponsor_title(sponsor.name.clone().into());
+                mp.set_info_sponsor_title(bfe_online::text::display_text(&sponsor.name, 60).into());
                 mp.set_info_sponsor_display_link(
                     sponsor.display_link.clone().unwrap_or_default().into(),
                 );
                 mp.set_info_sponsor_url(sponsor.url.clone().unwrap_or_default().into());
             } else {
-                mp.set_info_has_sponsor(false);
+                // A sponsored server that names no sponsor still shows its logo.
+                mp.set_info_has_sponsor(logo.is_some());
                 mp.set_info_sponsor_title("".into());
                 mp.set_info_sponsor_display_link("".into());
                 mp.set_info_sponsor_url("".into());
@@ -1121,7 +1172,9 @@ impl SlintHost {
         if !mp.get_host_password_focused() && mp.get_host_password().as_str() != config.password.reveal() {
             mp.set_host_password(config.password.reveal().into());
         }
-        if !mp.get_host_name_focused() && mp.get_host_name().as_str() != config.server_name {
+        // A name typed past what the directory lists is cut back in the field at once.
+        let typed_past = mp.get_host_name().as_str().encode_utf16().count() > bfe_shell::screens::SERVER_NAME_MAX_UNITS;
+        if (!mp.get_host_name_focused() || typed_past) && mp.get_host_name().as_str() != config.server_name {
             mp.set_host_name(config.server_name.clone().into());
         }
         let index_of = |field: usize| {
@@ -1394,7 +1447,7 @@ impl SlintHost {
             }
             MpAction::OpenSponsorUrl(_url) => {}
             MpAction::HostNameEdited(val) => {
-                sh.app.host_config.server_name = val;
+                sh.app.host_config.server_name = bfe_shell::screens::clip_server_name(&val);
                 sh.app.host_form.error = None;
             }
             MpAction::HostPasswordEdited(typed) => {
@@ -1563,4 +1616,11 @@ fn swbf2_mode_name(data: &bfe_shell::data::ShellData, map: &str, era: &str, mode
         .and_then(|e| e.modes.iter().find(|m| m.code == mode))
         .map(|m| m.label.clone());
     ours.unwrap_or_else(|| bfe_family::swbf2::mode_name(mode).unwrap_or(mode).to_ascii_uppercase())
+}
+
+/// A server's name as the browser draws it: without breaks or direction controls, at most 80
+/// characters, `UNNAMED SERVER` when nothing is left.
+fn shown_name(name: &str) -> String {
+    let shown = bfe_online::text::display_text(name, 80);
+    if shown.is_empty() { "UNNAMED SERVER".to_string() } else { shown }
 }

@@ -12,11 +12,12 @@ cd "${repo_root}"
 
 manifest="rust/Cargo.toml"
 
-# The hosted Apple silicon runner has 7 GB of memory and three cores. Line
-# tables keep file and line in a panic's backtrace at a fraction of the size
-# of full debug information.
-export CARGO_PROFILE_DEV_DEBUG="${CARGO_PROFILE_DEV_DEBUG:-line-tables-only}"
-export CARGO_PROFILE_TEST_DEBUG="${CARGO_PROFILE_TEST_DEBUG:-line-tables-only}"
+# The hosted Apple silicon runner has 7 GB of memory and three cores, and the
+# client's library and its tests need about 5 GB each to compile: one at a time,
+# or the build spends most of an hour swapping (build/ci/memory.sh).
+. build/ci/memory.sh
+fit_the_build_in_memory
+trap stop_watching_memory EXIT
 
 echo "==> Step 1: cargo fmt --check"
 if cargo fmt --manifest-path "${manifest}" --all -- --check >/dev/null 2>&1; then
@@ -42,6 +43,7 @@ strict_clippy_crates=(
   bfe-storage
   xtask
   bfe-parity
+  bfe-vectorize
 )
 test_crates=(
   sim
@@ -74,6 +76,7 @@ test_crates=(
   bfe-storage
   xtask
   bfe-parity
+  bfe-vectorize
 )
 
 echo "==> Step 2: cargo clippy (-D warnings) on strict crate list: ${strict_clippy_crates[*]}"
@@ -100,7 +103,7 @@ fi
 
 echo "==> Step 4: Dedicated server startup smoke"
 smoke_tmp="$(mktemp -d "${TMPDIR:-/tmp}/bfe-ci-smoke.XXXXXX")"
-trap 'rm -rf "${smoke_tmp}"' EXIT
+trap 'stop_watching_memory; rm -rf "${smoke_tmp}"' EXIT
 cargo build --manifest-path "${manifest}" --locked -p bfe-server --bin bfeserver
 bfeserver_bin="${CARGO_TARGET_DIR:-rust/target}/debug/bfeserver"
 server_state="${smoke_tmp}/server-state"

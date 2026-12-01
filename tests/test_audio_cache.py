@@ -112,6 +112,9 @@ class AudioCacheTest(unittest.TestCase):
                                     ends.append((event['battle'], event['ok']))
                                     break
                         service.stdin.close()
+                        # A worker may answer only after the last battle is made: keep what the
+                        # service says until it ends.
+                        said.extend(line.strip() for line in service.stdout)
                         self.assertEqual(service.wait(60), 0)
                     finally:
                         watchdog.cancel()
@@ -121,7 +124,9 @@ class AudioCacheTest(unittest.TestCase):
                     for start in ('Enhanced sound service up: 2 workers within', 'Enhanced sound: first worker ready after', 'Enhanced sound: workers ready after',
                                   '[yarn] taken: 0 stream segments and 1 samples to make',
                                   '[yarn] Enhanced sound took 1 item runs', '[spindle] taken:'):
-                        self.assertTrue(any(line.startswith(start) for line in said), (start, said))
+                        # Anywhere in a line: the workers answer on a thread of their own, whose line can
+                        # run into one the service prints at the same moment.
+                        self.assertTrue(any(start in line for line in said), (start, said))
                 made[way] = {name: json.loads((audio / 'enhanced' / name / 'manifest.json').read_bytes())
                              for name in ('yarn', 'spindle')}
         self.assertEqual(made['served'], made['alone'])

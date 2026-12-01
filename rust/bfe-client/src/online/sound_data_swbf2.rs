@@ -354,6 +354,11 @@ impl Data {
             let names = names
                 .and_then(Value::as_array)
                 .map_or_else(|| names.into_iter().collect::<Vec<_>>(), |a| a.iter().collect());
+            // The game keeps its sounds and its stream sounds in lists in load order and finds a
+            // name (a sound to play, or an Inherit parent) by walking a list from its start, so the
+            // earliest definition of a name wins. Some banks define a voice line twice (the second
+            // time on another side's stream): the game plays the earlier one.
+            let first_wins = matches!(kind, "SoundProperties" | "SoundStreamProperties" | "SoundStream");
             let table = data.kinds.entry(kind.into()).or_default();
             for name in names {
                 let name = text(Some(name));
@@ -361,7 +366,9 @@ impl Data {
                     continue;
                 }
                 if let Some(&pos) = table.index.get(name) {
-                    table.entries[pos].1 = id;
+                    if !first_wins {
+                        table.entries[pos].1 = id;
+                    }
                 } else {
                     let pos = table.entries.len();
                     let owned: String = name.into();
@@ -3287,7 +3294,7 @@ mod tests {
     }
 
     #[test]
-    fn data_index_resolves_inherit_and_duplicate_names_in_order() {
+    fn data_index_resolves_inherit_and_keeps_the_first_of_duplicate_names() {
         let manifest = bfe_content::json::parse(
             r#"{
                 "objects": [
@@ -3317,15 +3324,41 @@ mod tests {
         let data = Data::new(manifest).unwrap();
         let table = data.table("SoundProperties");
         assert_eq!(table.len(), 3);
-        assert_eq!(table[0], ("0x00000001".to_string(), 2));
+        assert_eq!(table[0], ("0x00000001".to_string(), 0));
         assert_eq!(table[1], ("0x00000002".to_string(), 1));
         assert_eq!(table[2], ("0x00000003".to_string(), 1));
         let child = data.object("SoundProperties", "0x00000002").unwrap();
         assert_eq!(number(child.get("Gain")), 0.4);
         assert_eq!(number(child.get("Pitch")), 0.8);
         assert!(child.get("SampleList").is_some());
-        let overwritten = data.object("SoundProperties", "0x00000001").unwrap();
-        assert_eq!(number(overwritten.get("Gain")), 0.5);
+        let first = data.object("SoundProperties", "0x00000001").unwrap();
+        assert_eq!(number(first.get("Gain")), 0.4);
+    }
+
+    #[test]
+    fn a_voice_line_defined_twice_keeps_its_first_stream() {
+        let manifest = bfe_content::json::parse(
+            r#"{
+                "objects": [
+                    {"type": "SoundStreamProperties", "Name": "0x00000010", "Gain": 0.7},
+                    {"type": "SoundStreamProperties", "Name": "0x00000020", "Inherit": "0x00000010",
+                     "Stream": "0x0000aaaa", "SegmentList": [["0x00000001", 1.0]]},
+                    {"type": "SoundStreamProperties", "Name": "0x00000010", "Gain": 0.2},
+                    {"type": "SoundStreamProperties", "Name": "0x00000020", "Inherit": "0x00000010",
+                     "Stream": "0x0000bbbb", "SegmentList": [["0x00000002", 1.0]]},
+                    {"type": "Music", "Name": "0x00000030", "Gain": 0.1},
+                    {"type": "Music", "Name": "0x00000030", "Gain": 0.9}
+                ]
+            }"#,
+        )
+        .unwrap();
+        let data = Data::new(manifest).unwrap();
+        let line = data.object("SoundStreamProperties", "0x00000020").unwrap();
+        assert_eq!(text(line.get("Stream")), "0x0000aaaa");
+        assert_eq!(number(line.get("Gain")), 0.7);
+        assert_eq!(data.table("SoundStreamProperties").len(), 2);
+        // Kinds the rule was not read for keep the later definition, as before.
+        assert_eq!(number(data.object("Music", "0x00000030").unwrap().get("Gain")), 0.9);
     }
 
     #[test]

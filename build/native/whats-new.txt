@@ -2,7 +2,7 @@
 # The game shows them once after it updates (What's new), and before that in the update notice
 # and in Options, UPDATES. Lines starting with # are notes for whoever writes them and are not
 # shown. Write them for each preview in the change that merges it; no dashes between words.
-Battlefront II infantry and droidekas can leave spawn areas and climb stairs on Utapau and ten other maps
-Your own hero lightsaber swings respond at once online, including Maul, Grievous and Aayla Secura
-Scoreboard fixes, controller rumble per event with a Vibration setting, and Switch Pro defaults
-Update fixes for Debian and Windows installs, replacement mods offered for preparation, untextured props fixed
+Utapau lighting, shots that leave the muzzle, moving map props and sharper Enhanced reticles
+Battlefront II end of battle screens with music and fades, and chat that no longer covers the kill list
+Server browser shows long server names in full and sponsored servers' logos
+New main menu and logo, animated units on the class screen, and a steadier chase camera

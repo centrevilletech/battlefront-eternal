@@ -3,7 +3,8 @@ pub(crate) mod assets;
 mod body;
 pub(crate) mod cloth;
 mod drape;
-mod near;
+pub(crate) mod highlight;
+pub(crate) mod near;
 mod network;
 #[cfg(test)]
 mod probe;
@@ -768,7 +769,11 @@ impl Characters {
         let Some(model) = self.classes.get(class).copied().flatten() else {
             return 0..0;
         };
-        self.preview.draw(bridge, model, &self.models[model], parent, dt, view, projection, theme, build)
+        self.preview.draw(bridge, class, model, &self.models[model], parent, dt, view, projection, theme, build)
+    }
+    /// The next draw of the stage shows its body from the start.
+    pub fn restart_preview(&mut self) {
+        self.preview.restart();
     }
     /// The saberEffects setting: Enhanced tints each blade's glow strip with
     /// its colour and lengthens the swing trail, on the stage and in battle.
@@ -1809,7 +1814,7 @@ impl Characters {
             let m = &self.models[s.model];
             let body_visible = s.visible(shown, self.hidden_own, &self.hidden_crew, &camera);
             let fade = match &body_visible {
-                Some(state) if self.near_rule => near::fade(near::torso(s.feet(state), state.crouch), eye, forward, near),
+                Some(state) if self.near_rule => near::fade(near::torso(s.feet(state), usize::from(state.crouch)), eye, forward, near),
                 _ => 0.,
             };
             let body_visible = body_visible.filter(|_| fade < 1.);

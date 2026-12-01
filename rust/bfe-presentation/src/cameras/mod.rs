@@ -18,6 +18,12 @@ use math::*;
 use serde::Deserialize;
 use three::{Matrix4, Quaternion, Vector3};
 
+/// 1/s: how fast the 2004 own soldier's chase camera climbs after him when he
+/// rises (`soldier::Input::rise`). Measured on the original game's standing
+/// jump: he climbs about half a metre up the screen within 0.15 s of take-off and
+/// is back on his place as he lands.
+const SOLDIER_RISE: f64 = 8.0;
+
 pub trait Cast {
     fn random(&mut self) -> f64 {
         0.5
@@ -66,6 +72,9 @@ pub struct Phase {
     near_clearance: bool,
     authored_pilot_chase: bool,
     lens: lens::Lens,
+    /// Each definition's body scale for the own soldier's chase pull-in
+    /// (`soldier::Soldier::chase`); empty for a host that gives none.
+    chase: Vec<Option<f64>>,
 }
 // Cold registration refuses a new class with -1. Float-to-usize saturation
 // would otherwise select row zero; rejected and malformed ids use the empty
@@ -171,7 +180,20 @@ impl Phase {
             near_clearance: false,
             authored_pilot_chase: false,
             lens: lens::Lens::RELEASED,
+            chase: Vec::new(),
         }
+    }
+    /// Gives a definition's CollisionRootScale: the own soldier's chase camera
+    /// of that class pulls in toward a point inside a body of that size. A cold
+    /// call beside registration; an unknown id is ignored.
+    pub fn set_chase_scale(&mut self, definition: usize, scale: f64) {
+        if definition >= self.content.definitions.len() || !(scale.is_finite() && scale > 0.0) {
+            return;
+        }
+        if self.chase.len() <= definition {
+            self.chase.resize(definition + 1, None);
+        }
+        self.chase[definition] = Some(scale);
     }
     /// How every camera's authored horizontal angle becomes the drawn picture
     /// (`lens.rs`). The released rule until a display owner sets the player's:
@@ -194,9 +216,9 @@ impl Phase {
         self.turret.lens = lens;
         self.death.lens = lens;
     }
-    /// Enable or disable the 2005 game's round-robin parallel chase pullback
-    /// for the own-soldier chase camera. Defaults to `false` (2004 behavior
-    /// unchanged).
+    /// Marks the own-soldier chase camera as the 2005 game's: its obstruction
+    /// rays are cast one a drawn frame and its place trails at MoveTension.
+    /// Defaults to `false` (the 2004 game: all five rays every frame).
     pub fn set_near_clearance(&mut self, enabled: bool) {
         self.near_clearance = enabled;
         self.soldier.near_clearance = enabled;
@@ -499,6 +521,7 @@ impl Phase {
                     }),
                     crouch: 0.0,
                     follow: 0.0,
+                    rise: 0.0,
                 },
                 def,
                 &motion::Motion::new(),
@@ -729,6 +752,7 @@ impl Phase {
             );
         } else {
             mode = modes::SOLDIER as f64;
+            self.soldier.chase = self.chase.get(id).copied().flatten();
             self.soldier.frame::<T, C>(
                 dt,
                 &soldier::Input {
@@ -775,6 +799,8 @@ impl Phase {
                     crouch: if a[f::EYE_KIND] as u32 == eyes::DROIDEKA { a[f::EYE_ROLLED].clamp(0.0, 1.0) } else { 0.0 },
                     // The 2004 droideka's tracker: its sections' default tension, 30/s, times 0.9.
                     follow: if a[f::EYE_KIND] as u32 == eyes::DROIDEKA { 27.0 } else { 0.0 },
+                    // The 2004 soldier's camera height (2005 soldiers take their own trailing rule before this is read).
+                    rise: SOLDIER_RISE,
                 },
                 def,
                 &self.motion,

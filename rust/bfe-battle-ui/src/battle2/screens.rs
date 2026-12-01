@@ -61,6 +61,11 @@ pub struct Screens {
     draft: String,
     /// The most recent draw showed the playing HUD, with its message list and entry line.
     pub messages_drawn: bool,
+    /// The most recent draw showed a board (the Tab scoreboard or the statistics after the end).
+    pub board_drawn: bool,
+    /// How black the end display's fade made the most recent draw (0 without one; the statistics
+    /// on black count as 0, since they are drawn over it).
+    pub end_darkness: f32,
     /// Geometry and glyph layers omitted by the most recent draw budget.
     pub omitted_quads: usize,
     areas: Areas,
@@ -84,6 +89,8 @@ impl Screens {
             entry: None,
             draft: String::new(),
             messages_drawn: false,
+            board_drawn: false,
+            end_darkness: 0.,
             omitted_quads: 0,
             areas: Areas(Vec::with_capacity(256)),
             viewport: [1024., 768.],
@@ -121,6 +128,8 @@ impl Screens {
         self.areas.0.clear();
         self.omitted_quads = 0;
         self.messages_drawn = false;
+        self.board_drawn = false;
+        self.end_darkness = 0.;
         if viewport.iter().any(|n| !n.is_finite() || *n <= 0.) {
             return;
         }
@@ -132,12 +141,14 @@ impl Screens {
                 if self.end.is_some() {
                     super::end::black(&mut p, 1.);
                 }
-                scoreboard(&mut p, view, &mut self.menu, &mut self.areas, Some(outcome))
+                scoreboard(&mut p, view, &mut self.menu, &mut self.areas, Some(outcome));
+                self.board_drawn = true;
             }
             // The spawn launcher, shared by both games, is drawn while the player chooses.
             Phase::Spawn => {}
             Phase::Playing if self.menu.board => {
-                scoreboard(&mut p, view, &mut self.menu, &mut self.areas, None)
+                scoreboard(&mut p, view, &mut self.menu, &mut self.areas, None);
+                self.board_drawn = true;
             }
             Phase::Playing => {
                 super::playing::draw(
@@ -157,10 +168,27 @@ impl Screens {
         }
         if let Some(end) = self.end.filter(|_| !matches!(view.phase, Phase::Ended(_))) {
             super::end::draw(&mut p, end);
+            if end.won.is_some() {
+                self.end_darkness = end.darkness();
+            }
         }
         self.omitted_quads = p.omitted_quads;
     }
+
+    /// Where a chat box drawn over a board covers none of it, in the viewport's units: the strip
+    /// under the two team tables between the page buttons and DONE, as `[x, y, width, height]`.
+    pub fn board_chat_band(viewport: [f64; 2]) -> [f64; 4] {
+        let [w, h] = viewport;
+        let scale = (w / 1024.).min(h / 768.);
+        let [left, top] = [(w - 1024. * scale) * 0.5, (h - 768. * scale) * 0.5];
+        let [x, y, bw, bh] = BOARD_CHAT_BAND;
+        [left + x * scale, top + y * scale, bw * scale, bh * scale]
+    }
 }
+
+/// The free strip of a board on the 1024 by 768 plane: below the team tables (which end at 647),
+/// right of the page buttons (which end at 146) and left of DONE (from 764), to the bottom.
+const BOARD_CHAT_BAND: [f64; 4] = [154., 652., 602., 112.];
 
 fn button(
     p: &mut Painter<'_>,

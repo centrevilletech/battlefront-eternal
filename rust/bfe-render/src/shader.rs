@@ -131,36 +131,56 @@ const EXTRAS: &[(&str, &str, usize, &str)] = &[
 ];
 
 // Extended lighting block (BfeLight2, binding 2): second global directional light,
-// glow boost, and up to four world-space light/shadow regions (e.g. hangar interiors).
+// glow boost, the map's world-space light/shadow regions (e.g. hangar interiors)
+// and its static local lights.
 // Declared only by shaders with `#define EXTENDED_LIGHT`, leaving 2004 shaders untouched.
+// Every region and every static local light of a 2005 world fits (the most any
+// stock world has is 30 regions and 51 lights), so the block is filled once and
+// nothing in it changes as the eye moves; a world with more carries the ones
+// nearest the eye. A region's sphere (centre, radius) bounds it, its band
+// included, so a pixel skips the regions far from it.
+pub const MAX_LIGHT_REGIONS: usize = 32;
+pub const MAX_LOCAL_LIGHTS: usize = 64;
 pub const LIGHT2_BACK_DIR: usize = 0;
 pub const LIGHT2_BACK_COLOR: usize = 4;
 pub const LIGHT2_META: usize = 8;
 pub const LIGHT2_REGION_INV: usize = 12;
-pub const LIGHT2_REGION_HALF: usize = 76;
-pub const LIGHT2_REGION_AMB_TOP: usize = 92;
-pub const LIGHT2_REGION_AMB_BOT: usize = 108;
-pub const LIGHT2_REGION_DIR: usize = 124;
-pub const LIGHT2_REGION_DIR_COL: usize = 140;
-pub const LIGHT2_NEAR_FOG_COLOR: usize = 156;
-pub const LIGHT2_NEAR_FOG_RANGE: usize = 160;
-pub const LIGHT2_TERRAIN_LIGHT: usize = 164;
-pub const LIGHT2_FLOATS: usize = 168;
-pub const MAX_LIGHT_REGIONS: usize = 4;
+pub const LIGHT2_REGION_HALF: usize = LIGHT2_REGION_INV + 16 * MAX_LIGHT_REGIONS;
+pub const LIGHT2_REGION_AMB_TOP: usize = LIGHT2_REGION_HALF + 4 * MAX_LIGHT_REGIONS;
+pub const LIGHT2_REGION_AMB_BOT: usize = LIGHT2_REGION_AMB_TOP + 4 * MAX_LIGHT_REGIONS;
+pub const LIGHT2_REGION_DIR: usize = LIGHT2_REGION_AMB_BOT + 4 * MAX_LIGHT_REGIONS;
+pub const LIGHT2_REGION_DIR_COL: usize = LIGHT2_REGION_DIR + 4 * MAX_LIGHT_REGIONS;
+pub const LIGHT2_REGION_SPHERE: usize = LIGHT2_REGION_DIR_COL + 4 * MAX_LIGHT_REGIONS;
+pub const LIGHT2_NEAR_FOG_COLOR: usize = LIGHT2_REGION_SPHERE + 4 * MAX_LIGHT_REGIONS;
+pub const LIGHT2_NEAR_FOG_RANGE: usize = LIGHT2_NEAR_FOG_COLOR + 4;
+pub const LIGHT2_TERRAIN_LIGHT: usize = LIGHT2_NEAR_FOG_RANGE + 4;
+// The map's static local lights (points and spots): a count, then a sphere
+// (position, range), a colour (rgb, outer cone cosine, -2 for a point) and a
+// direction (xyz, inner cone cosine) a light.
+pub const LIGHT2_LOCAL_META: usize = LIGHT2_TERRAIN_LIGHT + 4;
+pub const LIGHT2_LOCAL_SPHERE: usize = LIGHT2_LOCAL_META + 4;
+pub const LIGHT2_LOCAL_COLOR: usize = LIGHT2_LOCAL_SPHERE + 4 * MAX_LOCAL_LIGHTS;
+pub const LIGHT2_LOCAL_DIR: usize = LIGHT2_LOCAL_COLOR + 4 * MAX_LOCAL_LIGHTS;
+pub const LIGHT2_FLOATS: usize = LIGHT2_LOCAL_DIR + 4 * MAX_LOCAL_LIGHTS;
 
 const LIGHT2_BLOCK: &str = "layout(std140) uniform BfeLight2 {
   vec4 bfeBackLightDir;
   vec4 bfeBackLightColor;
   vec4 bfeLightMeta;
-  mat4 bfeRegionInv[4];
-  vec4 bfeRegionHalf[4];
-  vec4 bfeRegionAmbTop[4];
-  vec4 bfeRegionAmbBot[4];
-  vec4 bfeRegionDir[4];
-  vec4 bfeRegionDirCol[4];
+  mat4 bfeRegionInv[32];
+  vec4 bfeRegionHalf[32];
+  vec4 bfeRegionAmbTop[32];
+  vec4 bfeRegionAmbBot[32];
+  vec4 bfeRegionDir[32];
+  vec4 bfeRegionDirCol[32];
+  vec4 bfeRegionSphere[32];
   vec4 bfeNearFogColor;
   vec4 bfeNearFogRange;
   vec4 bfeTerrainLight;
+  vec4 bfeLocalMeta;
+  vec4 bfeLocalSphere[64];
+  vec4 bfeLocalColor[64];
+  vec4 bfeLocalDir[64];
 };
 ";
 
@@ -321,6 +341,20 @@ fn extras(source: &str) -> String {
     out
 }
 
+/// The 2004 actor programs' colour output, which a record near the camera fades
+/// (instances::REC_FADE, 0 leaving every pixel as it was). The extended actor
+/// programs declare `bfeFade` themselves.
+fn fading(source: &str) -> std::borrow::Cow<'_, str> {
+    const OUTPUT: &str = "gl_FragColor = color;";
+    match source.find("void main() {") {
+        Some(main) if source[main..].contains(OUTPUT) && !source.contains("bfeFade") => {
+            let body = source[main..].replacen(OUTPUT, "gl_FragColor = vec4(color.rgb, color.a * (1.0 - bfeFade));", 1);
+            format!("{}uniform float bfeFade;\n{body}", &source[..main]).into()
+        }
+        _ => source.into(),
+    }
+}
+
 pub fn rewrite(source: &str, stage: Stage, kind: Kind) -> Result<String, String> {
     rewrite_lamps(source, stage, kind, false)
 }
@@ -335,6 +369,13 @@ pub fn rewrite_lamps(source: &str, stage: Stage, kind: Kind, lamps: bool) -> Res
         return Ok(source.to_string());
     }
     let instanced = kind == Kind::Skinned || kind == Kind::Rigid;
+    let faded;
+    let source = if instanced && stage == Stage::Fragment {
+        faded = fading(source);
+        faded.as_ref()
+    } else {
+        source
+    };
     // Shadow receivers read the BfeShadow block (World and instanced kinds;
     // a Classic source has no USE_SHADOWMAP and stays as it was).
     let shadows = (kind == Kind::World || instanced) && receives_shadows(source);
@@ -720,6 +761,25 @@ mod tests {
         let out = rewrite(vs, Stage::Vertex, Kind::Skinned).unwrap();
         assert!(out.contains("mat4 boneMatX = getBoneMatrix( skinIndex.x );"));
         assert!(out.contains("mat4 boneMatY = mat4( 0.0 ); if ( skinWeight.y != 0.0 ) boneMatY = getBoneMatrix( skinIndex.y );"));
+    }
+    #[test]
+    fn every_2004_actor_colour_program_fades_by_its_row() {
+        let mut faded = 0;
+        for spec in crate::programs::specs() {
+            if !matches!(spec.kind, Kind::Skinned | Kind::Rigid) {
+                continue;
+            }
+            let source = format!("{}{}", spec.fragment_prefix, spec.fragment.concat());
+            if !source.contains("gl_FragColor = color;") {
+                continue;
+            }
+            let out = rewrite(&source, Stage::Fragment, spec.kind).unwrap();
+            assert!(out.contains("float bfeFade;\n") && !out.contains("uniform float bfeFade;"), "{}", spec.key);
+            assert!(out.contains(&format!("bfeFade = bfeTexel({}).w;", ROW_EXTRA + 3)), "{}: read from the row", spec.key);
+            assert!(out.contains("color.a * (1.0 - bfeFade)"), "{}", spec.key);
+            faded += 1;
+        }
+        assert!(faded > 100, "the 2004 actor programs: {faded}");
     }
     #[test]
     fn an_extended_actor_takes_its_soldier_fade_from_its_row() {
