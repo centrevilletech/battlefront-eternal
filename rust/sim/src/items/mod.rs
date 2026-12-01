@@ -118,11 +118,16 @@ impl<'a, W: World + ?Sized> Cx<'a, W> {
     /// spawn: a new item, unless the world has no room for its
     /// kind (counted over the list, the gone not yet filtered included).
     pub fn spawn(&mut self, def: DefId, position: Vec3, velocity: Vec3, yaw: f64, owner: ItemOwner, team: f64) -> Option<Ref<Item>> {
+        // 2005 auto turrets count only those standing (turret_room).
+        if self.defs().turret(def).is_some() && self.w.turrets().is_some() && !self.turret_room(def, None) {
+            return None;
+        }
         let prepared = self.w.prepared_item(def);
+        let turret = self.defs().turret(def).is_some() && self.w.turrets().is_some();
         let (model,mine,life,health) = if let Some(info) = prepared {
             let mut live = 0;
             let mut index = 0;
-            while index < self.s().items.items.len() {
+            while !turret && index < self.s().items.items.len() {
                 let other = {
                     let store = self.s();
                     store.item.get(store.items.items[index]).map(|item| item.def)
@@ -137,7 +142,7 @@ impl<'a, W: World + ?Sized> Cx<'a, W> {
             (info.model,info.mine,info.life,info.health)
         } else {
             let base = self.item_def(def).base.clone();
-            let live = {
+            let live = if turret { 0 } else {
                 // Counting borrows rows and definitions together, read-only;
                 // no sibling pointer or mutable store loan crosses the scan.
                 let defs = self.defs();
@@ -190,6 +195,31 @@ impl<'a, W: World + ?Sized> Cx<'a, W> {
         Some(r)
     }
 
+    /// Whether a throw of `def` finds room in its pool. Any other item always
+    /// does here (its pool is judged in spawn, as before). A 2005 auto turret
+    /// counts only the turrets standing (a gone one awaiting the list's filter
+    /// is no longer one), less the one this throw replaces, so the room is
+    /// decided before anything is removed: a throw that would be refused
+    /// removes nothing of the thrower's.
+    fn turret_room(&mut self, def: DefId, replacing: Option<Ref<Item>>) -> bool {
+        if self.defs().turret(def).is_none() {
+            return true;
+        }
+        let Some(standing) = self.w.turrets().map(|states| states.len()) else { return true };
+        let freed = replacing.is_some_and(|r| {
+            let (store, defs) = (self.w.store(), self.w.definitions());
+            store.item.get(r).is_some_and(|i| i.gone != Some(true) && defs.turret(i.def).is_some())
+        });
+        let pool = match self.w.prepared_item(def) {
+            Some(info) => info.pool,
+            None => {
+                let base = self.item_def(def).base.clone();
+                self.defs().pool(&base)
+            }
+        };
+        (standing.saturating_sub(usize::from(freed)) as f64) < pool
+    }
+
     /// The state of a 2005 auto turret, taken out of the world's list.
     fn take_turret(&mut self, r: Ref<Item>) -> Option<TurretState> {
         let states = self.w.turrets()?;
@@ -230,7 +260,9 @@ impl<'a, W: World + ?Sized> Cx<'a, W> {
             let held = s.items.owned.get(key).cloned().unwrap_or_default();
             held.into_iter().filter(|&r| s.item.get(r).is_some_and(|i| i.gone != Some(true))).collect()
         };
-        if max_items > 0.0 && list.len() as f64 >= max_items {
+        let replacing = (max_items > 0.0 && list.len() as f64 >= max_items).then(|| list[0]);
+        if !self.turret_room(def, replacing) { return None; }
+        if replacing.is_some() {
             let oldest = list.remove(0);
             self.destroy(oldest);
         }
@@ -255,7 +287,9 @@ impl<'a, W: World + ?Sized> Cx<'a, W> {
                 for &item in list { if store.item.get(item).is_some_and(|i| i.gone != Some(true)) { work.push(item); } }
             }
         }
-        if most > 0.0 && work.len() as f64 >= most { self.destroy(work.remove(0)); }
+        let replacing = (most > 0.0 && work.len() as f64 >= most).then(|| work[0]);
+        if !self.turret_room(def, replacing) { return None; }
+        if replacing.is_some() { self.destroy(work.remove(0)); }
         let made = self.spawn(def,position,velocity,yaw,owner,team);
         if let Some(item) = made { work.push(item); }
         // Empty native entries retain their Vec as a tombstone. Re-adding
@@ -1527,6 +1561,33 @@ mod tests {
         let o = w.store.owner_snapshot.get(o).unwrap();
         assert_eq!((o.team, o.character), (1.0, Some(Ref::new(5, 1))));
         assert!(w.turrets.is_empty(), "its state went with it");
+    }
+
+    /// At the turret pool's bound only standing turrets count, and the room is
+    /// judged before anything is removed: a player re-throwing (MaxItems 1)
+    /// replaces his own turret, as anywhere else; one with none out is refused
+    /// and nothing of his or anyone's is touched.
+    #[test]
+    fn at_the_turret_pool_a_rethrow_replaces_and_a_first_throw_is_refused() {
+        let (mut w, turret) = turret_stand();
+        let key = w.strings.intern_str("portableturret:character:5:1");
+        let (mut work, mut spare) = (Vec::new(), Vec::new());
+        let mut cx = Cx::new(&mut w);
+        let his = cx.dispense_prepared(key, &mut work, &mut spare, 1.0, turret, [0.0, 0.5, 0.0], [0.0; 3], 0.0, ItemOwner::Null, 1.0).unwrap();
+        for n in 1..TURRET_POOL as usize {
+            cx.spawn(turret, [n as f64, 0.5, 0.0], [0.0; 3], 0.0, ItemOwner::Null, 2.0).unwrap();
+        }
+        let again = cx.dispense_prepared(key, &mut work, &mut spare, 1.0, turret, [0.0, 0.5, 1.0], [0.0; 3], 0.0, ItemOwner::Null, 1.0);
+        assert!(again.is_some(), "his re-throw replaces his own turret");
+        assert_eq!(at(&w, his).gone, Some(true));
+        assert_eq!(w.turrets.len(), TURRET_POOL as usize, "still the pool's worth standing");
+        // Another player, none of his own out: refused, nothing removed.
+        let other = w.strings.intern_str("portableturret:character:6:1");
+        let before = w.explosions.len();
+        let mut cx = Cx::new(&mut w);
+        assert!(cx.dispense_prepared(other, &mut work, &mut spare, 1.0, turret, [9.0, 0.5, 9.0], [0.0; 3], 0.0, ItemOwner::Null, 2.0).is_none());
+        assert_eq!(w.turrets.len(), TURRET_POOL as usize);
+        assert_eq!(w.explosions.len(), before, "nothing blew up");
     }
 
     /// A player who leaves or changes sides takes his
