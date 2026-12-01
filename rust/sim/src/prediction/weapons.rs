@@ -413,7 +413,8 @@ impl Session {
                 let def = weapon.level(defs.class(weapon.def));
                 if (weapon.deployed && def.get(K::Droid).truthy())
                     || (weapon.deployed
-                        && def.kind == WeaponBase::Detonator
+                        && (def.kind == WeaponBase::Detonator
+                            || def.get(K::Base).is_str("detonator"))
                         && def.get(K::TriggerAll).truthy())
                     || def.get(K::Base).is_str("shield")
                     || crate::units::infantry::special_action(defs.class(weapon.def))
@@ -495,13 +496,9 @@ mod detonator_filter_tests {
         .map(|(k, v)| (Rc::from(k), v))
         .collect();
         let mut defs = WeaponDefs::default();
-        defs.set(
-            DefId(0),
-            WeaponClass::new_for_family(
-                bfe_family::GameFamily::Swbf2,
-                Rc::new(JsObj { fields, def: None }),
-            ),
-        );
+        // Prediction sessions configure authored weapons through the legacy
+        // class constructor, so exercise that exact representation here.
+        defs.set(DefId(0), WeaponClass::new(Rc::new(JsObj { fields, def: None })));
         let mut weapon = Weapon::create(DefId(0), &defs, true);
         weapon.deployed = deployed;
         (defs, vec![weapon], [0.0, 0.0])
