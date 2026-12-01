@@ -713,8 +713,13 @@ pub fn update_buffered(c: &mut Combat, id: u32, u: &mut Unit, defs: &CombatDefs,
             let Some(i) = current(c, defs, ch) else { continue };
             let level = c.weapons[i].level(class_of(c, defs, i));
             if level.kind == WeaponBase::Detonator && level.get(K::TriggerAll).truthy() {
+                // The snapshot carries the deployed flag, so the player's
+                // own prediction knows this press detonates and does not
+                // predict another throw that never happens.
+                let deployed = world.detonator_deployed(i as u32, c);
+                c.weapons[i].deployed = deployed;
                 let trig = if ch == 0 { &mut input.primary } else { &mut input.secondary };
-                if trig.pressed && world.detonator_deployed(i as u32, c) {
+                if trig.pressed && deployed {
                     world.detonator_trigger(i as u32, u, c);
                     *trig = Trigger::default();
                 }
