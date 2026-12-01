@@ -1,0 +1,29 @@
+name: Save compiled dependencies
+description: >-
+  Cuts rust/target down to the compiled dependencies and saves them with Cargo's downloads. GitHub keeps
+  10 GB of caches for the repository, and a pull request's own caches serve only that pull request: call
+  this on main only.
+
+inputs:
+  key:
+    description: The key restore-cargo-deps gave
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Keep only the compiled dependencies
+      shell: bash
+      run: |
+        if [[ "${RUNNER_OS}" == Windows ]]; then python=python; else python=python3; fi
+        "${python}" build/ci/prune_target.py
+
+    - uses: actions/cache/save@v6
+      with:
+        # The same list as restore-cargo-deps.
+        path: |
+          ~/.cargo/registry/index/
+          ~/.cargo/registry/cache/
+          ~/.cargo/git/db/
+          rust/target/
+        key: ${{ inputs.key }}
