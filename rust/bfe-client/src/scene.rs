@@ -1776,6 +1776,7 @@ impl Scene {
                 live,
                 (ocean_mask, stormy),
             )?;
+            host.swbf2 = is_swbf2;
             host.set_scene_wide(&mut bridge, &mut resources, frame.as_ref().is_some_and(|f| f.wide))?;
             host.set_settings(&mut bridge, &mut resources, &crate::water_host::Settings::default())?;
             Some(host)

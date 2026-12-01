@@ -2410,6 +2410,7 @@ impl BattleController {
         let water = crate::water_host::Settings {
             quality: settings.interface.get_string("waterQuality"),
             ocean: settings.interface.get_string("oceanEffects"),
+            environment: settings.interface.get_string("environmentEffects"),
         };
         if let Err(err) = self.scene.set_water_settings(&water) { eprintln!("battle settings: water not applied: {err}"); }
         let saber_enhanced = settings.interface.get_string("saberEffects") == "enhanced";
