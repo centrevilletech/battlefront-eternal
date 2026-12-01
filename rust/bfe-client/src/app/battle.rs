@@ -1200,8 +1200,14 @@ pub struct BattleController {
     pub(super) page_battle: super::page_battle::PageBattle,
     /// `bfe-battle-ui` in-battle text chat controller (`All` / `Team`).
     pub chat: ChatController,
+    /// This frame's 2005 HUD lists the chat and shows its entry line itself, so the
+    /// shared chat box stays away.
+    pub(super) hud_lists_chat: bool,
     /// The map's boundary and the LEAVING BATTLEFIELD warning's state.
     leaving: super::leaving::LeavingFeed,
+    /// The next online battle has been said in the log (the fade holds it for a moment and asks again
+    /// every frame meanwhile).
+    rotation_told: bool,
     frame_seconds: f64,
     /// Scratch quad batch used when compositing overlays onto `scene.bridge.hud_model.batch`.
     pub overlay_batch: Batch,
@@ -2011,7 +2017,9 @@ impl BattleController {
             pause_page,
             page_battle,
             chat,
+            hud_lists_chat: false,
             leaving: Default::default(),
+            rotation_told: false,
             frame_seconds: 0.,
             overlay_batch: Batch::new(),
             size,
@@ -2765,7 +2773,10 @@ impl BattleController {
         if let BattleAuthority::Online { client, launch, .. } = &self.authority {
             if client.rotation_ready {
                 let launch = next_online_launch(launch, client.receiver.next_match.as_ref());
-                eprintln!("online match ready: map={} side={}", launch.map, launch.side);
+                if !self.rotation_told {
+                    eprintln!("online match ready: map={} side={}", launch.map, launch.side);
+                }
+                self.rotation_told = true;
                 return Ok(Some(BattleTransition::NextOnlineBattle { launch }));
             }
         }
@@ -2907,7 +2918,8 @@ impl BattleController {
                 // Stopped means what stops the world below: the pause menu or
                 // a hidden window. An unfocused window's world plays on and
                 // must keep getting commands (empty ones: input is shut).
-                let result_shown = self.playback.is_none() && self.mission_screen.is_some() && receiver.mission_score.is_some_and(|s| s.outcome.is_some());
+                // A decided 2005 battle goes on under its end display; it stops once the statistics show.
+                let result_shown = self.playback.is_none() && self.mission_screen.as_ref().and_then(|s| s.end_shown()).is_some_and(|end| end.stats_due());
                 let battle_dt = self.playback.as_ref().map_or(dt, |p| {
                     if p.paused || world.latest_tick() >= f64::from(p.duration) { 0. }
                     else { dt * f64::from(p.quarters) / 4. }
@@ -3221,6 +3233,12 @@ impl BattleController {
             }
         }
 
+        // A 2005 battle decided while the player chooses how to deploy shows its end display.
+        if self.mission_screen.is_some() && self.spawn_ctrl.is_open()
+            && self.authority.receiver().mission_score.is_some_and(|score| score.outcome.is_some())
+        {
+            self.spawn_ctrl.close(&mut self.spawn_port);
+        }
         if game_over && !self.scoreboard_ctrl.ended {
             self.sync_ports_cold(&settings.player.profile_name);
         }
@@ -3259,15 +3277,16 @@ impl BattleController {
         let mission_drawn = if let (Some(screen),Some(replicas)) =
             (&mut self.mission_screen,&self.scene.online) {
             let receiver = self.authority.receiver();
-            if receiver.mission_score.is_some_and(|s|s.outcome.is_some()) {
+            if screen.end_shown().is_some_and(|end| end.stats_due()) {
                 view = *screen.end_camera.get_or_insert(view);
             }
             screen.set_theme(&self.pause_page.theme);
             screen.apply_bindings(&settings.interface);
-            (self.scene.spectator.is_none() || receiver.mission_score.is_some_and(|s| s.outcome.is_some())) && !self.pause_menu.is_open && !self.chat.is_open() && !self.spawn_ctrl.is_open() && screen.draw_live(receiver,&replicas.hud,replicas.flags.anchors(),&view,
+            (self.scene.spectator.is_none() || receiver.mission_score.is_some_and(|s| s.outcome.is_some())) && !self.pause_menu.is_open && !self.spawn_ctrl.is_open() && screen.draw_live(receiver,&replicas.hud,replicas.flags.anchors(),&view,
                 self.spawn_ctrl.view.map_proj,&mut self.scene.bridge.hud_model.batch,self.size,
-                alpha_interp as f32)
+                alpha_interp as f32,&mut self.chat,self.elapsed_s * 1000.0)
         } else {false};
+        self.hud_lists_chat = mission_drawn && self.mission_screen.as_ref().is_some_and(|screen| screen.messages_drawn());
         if mission_drawn {
             if !overlay_active && self.frames>2 {self.steady_frames+=1;}
         } else if let Some(observer) = self.scene.spectator.as_ref().filter(|_| !overlay_active) {

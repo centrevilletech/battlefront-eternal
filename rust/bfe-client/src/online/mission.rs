@@ -478,7 +478,7 @@ impl Mission {
             *dest = None;
             return;
         };
-        self.notices.retain(|notice| notice.until > tick);
+        self.notices.retain(|notice| crate::local::mission_view::listed(notice.until, tick));
         let out = dest.get_or_insert_with(|| Box::new(Observation::new(self.admission.clone(), score, 64)));
         out.admission.clone_from(&self.admission);
         (out.tick, out.score) = (tick, score);

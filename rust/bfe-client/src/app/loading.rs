@@ -397,6 +397,11 @@ impl Work {
         self.handover >= 2
     }
 
+    /// The battle is admitted and set up: only the loading screen's clock still runs.
+    pub fn ready(&self) -> bool {
+        self.ready.is_some()
+    }
+
     pub fn handover(
         &mut self,
         timeline_done: bool,
