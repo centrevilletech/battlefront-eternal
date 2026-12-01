@@ -96,7 +96,7 @@ def movie_archive(folder, name="shell", core=None):
     """folder/<name>.mvs, else the same movie archive in a language the copy has (<name><suffix>.mvs,
     MOVIE_SUFFIX), spelled as on disk; None when the folder holds none. The unsuffixed name is taken first, so
     a copy that has it reads as it always did; among the others, the language core.lvl's text is in (core: a
-    function giving its bytes, read only when there is a choice), else the first by name."""
+    function giving its bytes, read only when there is a choice), else the one whose name sorts earliest."""
     if folder is None:
         return None
     exact = Path(folder) / f"{name}.mvs"

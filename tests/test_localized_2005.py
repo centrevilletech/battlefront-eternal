@@ -107,7 +107,7 @@ class LocalizedCopies(unittest.TestCase):
             french = lambda: locl_archive(french={"a": "b"})  # noqa: E731
             self.assertEqual(zero_language.movie_archive(movies, core=german).name, "shellgr.mvs")
             self.assertEqual(zero_language.movie_archive(movies, core=french).name, "SHELLFR.MVS")
-            # No text to go by: the first by name.
+            # No text to go by: the name that sorts earliest.
             self.assertEqual(zero_language.movie_archive(movies).name, "SHELLFR.MVS")
             self.assertEqual(zero_language.movie_archive(movies, "crawl").name, "crawl.mvs")
             write(movies / "Shell.Mvs", ucfb())
