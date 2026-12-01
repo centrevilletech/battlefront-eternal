@@ -11,6 +11,9 @@ pub(super) struct MapLoad {
     data: PreparedBackdrop,
     sequence: MapLoadSequence,
     ticks: u32,
+    /// The map's name and the loading word as the look writes them.
+    title: String,
+    label: String,
     word: Vec<u16>,
     lines: Vec<Vec<Vec<u16>>>,
     handles: Vec<glow::Texture>,
@@ -108,6 +111,9 @@ impl ShellHost {
         );
         self.release_map_load();
         self.suspend_movies();
+        self.prepare_loading_art();
+        let skin = self.loading_art.skin(&self.app.settings.menu_theme, 0);
+        let (title, label) = (skin.cased(&data.title), skin.cased(&data.label));
         self.loading_map = Some(map.to_string());
         audio.set_live(None);
         audio.set_shell(None);
@@ -125,7 +131,9 @@ impl ShellHost {
             textures.picture
         );
         self.map_load = Some(MapLoad {
-            word: data.label.encode_utf16().collect(),
+            word: label.encode_utf16().collect(),
+            title,
+            label,
             data,
             sequence,
             ticks: 0,
@@ -149,6 +157,20 @@ impl ShellHost {
         }
         if let MapLoadPhase::Showing(state) = load.sequence.phase(false, clock.fract()) {
             let rows = state.tip.map_or(&[][..], |i| load.lines[i].as_slice());
+            let mut skin = self
+                .loading_art
+                .skin(&self.app.settings.menu_theme, self.textures.get("load_led_0"));
+            // The map's own loading data names the lamps of the 2005 look.
+            if let Some(stock) = &mut skin.stock {
+                stock.lamp = load.textures.led;
+                stock.colours = load.data.colours;
+                stock.lamp_floor = load.data.bar.min_level;
+            }
+            // The overlay measures vector text; until it has, the game font's width stands in.
+            let word_width = match f64::from(self.loading_word_width) {
+                measured if measured > 0. => measured,
+                _ => self.fonts.medium.width(&load.word, 1., 0.),
+            };
             let show = BackdropDraw {
                 textures: load.textures,
                 state,
@@ -158,7 +180,7 @@ impl ShellHost {
                 leds: load.data.bar,
                 blink_rate: load.data.blink_rate,
                 tip_height: rows.len() as f64 * (self.fonts.small.height + 2.),
-                word_width: self.fonts.medium.width(&load.word, 1., 0.),
+                word_width,
                 ..Default::default()
             };
             let placement = draw_loading2(
@@ -167,7 +189,7 @@ impl ShellHost {
                 &show,
                 &load.data.title,
                 &load.data.label,
-                LookId::from_theme(Some(&self.app.settings.menu_theme)),
+                skin,
                 self.layout_size[0] as f64,
                 self.layout_size[1] as f64,
             );
@@ -201,9 +223,9 @@ impl ShellHost {
         let (placement, tip) = load.overlay?;
         Some((
             placement,
-            &load.data.title,
+            &load.title,
             tip.map_or("", |i| &load.data.tips[i].text),
-            &load.data.label,
+            &load.label,
         ))
     }
 }
