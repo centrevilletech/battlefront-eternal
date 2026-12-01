@@ -333,7 +333,7 @@ Getting the channels to the device:
   both. With Dolby Atmos for home theater on, Windows encodes its whole mix
   for the receiver, and the game's channels are a bed in it, not objects.
   (From the documentation; not tried on hardware.)
-- **macOS** (experimental, not supported yet). Audio MIDI Setup → the
+- **macOS** (Apple silicon). Audio MIDI Setup → the
   device → Configure Speakers.
 - **Linux.** The default device's channel count is usually the PulseAudio
   (or pipewire-pulse) default sample spec's, which is stereo even on a

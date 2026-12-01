@@ -137,9 +137,11 @@ What each kind does:
   stops within 5 m of a slow subject.
 - **Conquest.** With command posts, the released objective flow. Without
   them, as Deathmatch.
-- **Flags.** No flag model yet: a flag offense walks to its area and then
-  hunts; a flag defense defends its subject. Planned: pickup, carrying,
-  dropping and returning a flag.
+- **Flags.** Flag offense bots pick up lying flags, carry them and escort
+  friendly carriers (`rust/sim/src/ai/goals/controller.rs`, `FlagView` and
+  `see_flags` fed from `battle::ctf::Ctf`); flag defense guards its subject.
+  Remaining 2-flag CTF bot capture gaps on four map/era pairs are tracked in
+  the README's known gaps.
 
 The released targeting never starts a fight between two units flagged as
 heroes. The 2005 game adds Hero Assault's roster as ordinary classes, and a
@@ -148,8 +150,9 @@ heroes. The 2005 game adds Hero Assault's roster as ordinary classes, and a
 ## Subjects, names and regions
 
 - A goal's first argument is looked up when the table changes and every 30
-  passes otherwise, so a rebuilt object is found again; second arguments
-  name flags, which the bots do not carry yet, and are not looked up.
+  passes otherwise, so a rebuilt object is found again; second arguments name
+  flags for `CTFOffense` / `CTFDefense` goals (resolved against the battle's
+  `Ctf` flags in `controller.rs`).
 - A name is looked up as exact bytes, ignoring ASCII case, in the battle's
   mission object index with the index's own comparison, and follows the
   object's placement to its current life. An exact object handle suspends across a rebuild. A saved mission prop

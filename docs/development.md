@@ -12,8 +12,10 @@ and diagnostic reports are created by the corresponding host or tool; their
 example filenames are not checked-in assets.
 
 You need the pinned Rust toolchain (`1.99.0`, installed automatically by
-`rustup` from `rust/rust-toolchain.toml`), Python 3, and your own copy of the
-game.
+`rustup` from `rust/rust-toolchain.toml`), Python 3, and your own copy of
+*Star Wars: Battlefront* (2004), *Star Wars: Battlefront II* (2005) or both
+(see [CONTRIBUTING.md](../CONTRIBUTING.md#preparing-your-own-game-copy-for-testing)
+for `BFE_FAMILY=swbf2` commands alongside the 2004 examples below).
 
 ```bash
 cd rust
