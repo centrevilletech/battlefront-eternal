@@ -324,6 +324,14 @@ impl History {
             row[c::SCALE] = self.rows[index].mouse_scale;
             row[c::HAS_INVERT] = self.rows[index].invert.is_some() as u8 as f64;
             row[c::INVERT] = self.rows[index].invert.unwrap_or(false) as u8 as f64;
+            // A 2005 turret's stick and turn-key speed, as the world takes them (turn right
+            // turns yaw down, as the mouse does).
+            let held = self.rows[index].held;
+            let key_turn = f64::from(held & (1 << crate::generated_input::ClientHeld::TurnRight as u32) != 0)
+                - f64::from(held & (1 << crate::generated_input::ClientHeld::TurnLeft as u32) != 0);
+            let pad = self.flights[index].pad_axes;
+            row[c::RATE_TURN] = -(key_turn + pad[0].clamp(-1., 1.)).clamp(-1., 1.);
+            row[c::RATE_PITCH] = -pad[1].clamp(-1., 1.);
             phase.looks[n * l::STRIDE + l::X] = self.looks[index].x;
             phase.looks[n * l::STRIDE + l::Y] = self.looks[index].y;
         }

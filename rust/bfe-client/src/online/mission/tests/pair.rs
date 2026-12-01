@@ -1320,7 +1320,7 @@ fn an_online_gunner_mans_a_turret_and_both_clients_see_its_aim() {
     }).unwrap().expect("a standing turret near a post of the team");
     let aim = |crew: &Crew| crew.host.context.owned(|w| {
         let mut out = ([0.; 3], false, [0.; 4]);
-        w.turret_aims(|index, at, _, manned, aim| if index == turret { out = (at, manned, aim); });
+        w.turret_aims(|index, at, _, gunner, aim| if index == turret { out = (at, gunner.is_some(), aim); });
         out
     }).unwrap();
     let id_of = |table: &str, name: &str| crew.host.registry_descriptor[table].as_array().unwrap().iter()
@@ -1371,7 +1371,7 @@ fn an_online_gunner_mans_a_turret_and_both_clients_see_its_aim() {
     for _ in 0..30 { crew.act(&idle); }
     // Turn slowly one way, fast the other, fire, then rest for a second: both clients are shown the turret's aim.
     let start = aim(&crew).2;
-    let (mut most, mut mounted_weapon, mut seen) = ([0.0_f64; 2], 0u32, [0u32; 2]);
+    let (mut most, mut mounted_weapon, mut seen, mut ask_seen) = ([0.0_f64; 2], 0u32, [0u32; 2], 0u32);
     let mut previous: [Option<f64>; 2] = [None; 2];
     for tick in 0..480u32 {
         let mut acts: Vec<Act> = looks.iter().map(|look| Act { look: *look, ..Default::default() }).collect();
@@ -1381,9 +1381,20 @@ fn an_online_gunner_mans_a_turret_and_both_clients_see_its_aim() {
         if (300..360).contains(&tick) && tick % 20 < 10 { acts[gunner].held.push(trigger); }
         crew.act(&acts);
         let lease = crew.members[gunner].receiver.own.mount;
+        assert_eq!(crew.members[watcher].receiver.own.turret_ask, None, "watcher must never receive TURRET_AIM");
+        assert!(
+            crew.members[watcher].receiver.publications.iter().all(|f| f.row[r::SCHEMA] != bfe_sim::wire::turret_aim::SCHEMA),
+            "watcher stream must hold no TURRET_AIM record"
+        );
         if crew.members[gunner].receiver.own.mount_kind == k::TURRET {
             let receiver = &crew.members[gunner].receiver;
+            if let Some((id, _, _)) = lease {
+                if receiver.own.turret_ask.is_some_and(|(ask_tick, cur_id, _)| ask_tick == receiver.own.tick && cur_id == id) {
+                    ask_seen += 1;
+                }
+            }
             if let Ok(Some(m)) = bfe_sim::prediction::corrections::own_mounted(&receiver.checkpoint[..receiver.checkpoint_length]) {
+                assert_eq!((m.flags, m.value_count), (0, 6), "own mounted envelope keeps its released shape");
                 if m.mode == 3 && m.weapon_count == 1 { mounted_weapon += 1; }
             }
         }
@@ -1410,14 +1421,68 @@ fn an_online_gunner_mans_a_turret_and_both_clients_see_its_aim() {
     let mut turned = end[0] - start[0];
     while turned > std::f64::consts::PI { turned -= std::f64::consts::TAU; }
     while turned < -std::f64::consts::PI { turned += std::f64::consts::TAU; }
-    println!("TURRET {{\"query\":\"{query}\",\"turret\":{turret},\"post\":\"{post}\",\"serverStart\":{start:?},\"serverEnd\":{end:?},\"shownYaw\":{shown:?},\"largestStepPerTick\":{most:?},\"ticksSeen\":{seen:?},\"ticksWithMountedWeapon\":{mounted_weapon}}}");
+    println!("TURRET {{\"query\":\"{query}\",\"turret\":{turret},\"post\":\"{post}\",\"serverStart\":{start:?},\"serverEnd\":{end:?},\"shownYaw\":{shown:?},\"largestStepPerTick\":{most:?},\"ticksSeen\":{seen:?},\"ticksWithMountedWeapon\":{mounted_weapon},\"ticksWithAskField\":{ask_seen}}}");
     assert!(turned.abs() > 0.2, "the gunner's mouse turned the turret: {turned:.3} rad");
     assert!(mounted_weapon >= 400, "the gunner's checkpoint carries the turret's weapon (its HUD): {mounted_weapon} of 480 ticks");
+    assert!(ask_seen >= 400, "the gunner received TURRET_AIM for the manned 2005 turret: {ask_seen} of 480 ticks");
+    let class_cap = match bare.as_str() { "kas2" | "myg1" => 1.5, "geo1" => 1.85, _ => 2.85 };
+    let max_step = class_cap * 3. / 60. + 0.015;
     for i in 0..2 {
         assert!(seen[i] >= 470, "client {i} was shown the turret: {seen:?}");
+        // Shared snapshots arrive at 20 Hz (3 ticks per sample); the cap catches any return to the old 3.8 rad/s rate (0.19 rad / 3 ticks).
+        assert!(most[i] <= max_step, "client {i} yaw step {:.4} exceeded class cap {:.4} ({class_cap} rad/s)", most[i], max_step);
         let mut apart = shown[i] - end[0];
         while apart > std::f64::consts::PI { apart -= std::f64::consts::TAU; }
         while apart < -std::f64::consts::PI { apart += std::f64::consts::TAU; }
         assert!(apart.abs() < 1e-3, "client {i} rests on the server's aim: {:.4} against {:.4}", shown[i], end[0]);
+    }
+}
+
+// Bot gunners at 2005 turrets in a server world with full bots and no player: how long bots man
+// turrets and what their rounds hit, per map, three seeds of three minutes each. One `TURRETBOTS`
+// line per map; run before and after a change to the turret's turn rule.
+#[test]
+#[ignore = "requires BFE_SWBF2_PREPARED (a folder's prepared swbf2/.content)"]
+fn bot_gunners_at_2005_turrets_census() {
+    use bfe_sim::units::infantry::contact::Outcome;
+    use bfe_sim::world::admit::{mission::{MissionPreferences, MissionSelection}, Bots, Options};
+    let content = std::path::PathBuf::from(std::env::var_os("BFE_SWBF2_PREPARED").expect("BFE_SWBF2_PREPARED"));
+    let maps = std::env::var("BFE_TURRET_MAPS").unwrap_or_else(|_| "myg1,kas2".into());
+    for bare in maps.split(',') {
+        let (mut manned, mut hits, mut damage, mut hull_hits, mut kills) = (0u32, 0u32, 0.0_f64, 0u32, 0u32);
+        for seed in [1, 2, 3] {
+            let options = Options { family: GameFamily::Swbf2, map: bare.into(), mode: "con".into(), side: "rep".into(), seed,
+                bots: Bots::read("classic", "medium", "full"), ..Default::default() };
+            let selection = MissionSelection { family: GameFamily::Swbf2, map: bare.into(), era: "cw".into(), mode: "con".into(), seed };
+            let host = NativeWorldHost::developer_mission(&content, &options, &selection, MissionPreferences { bots_per_team: Some(16), ..Default::default() }, 1).unwrap();
+            let query = host.query.clone();
+            let mut crew = Crew::join(host, &prepared_root(), &query, bare, &[]);
+            let (mut contacts, mut strikes) = crew.host.context.owned(|w| (w.infantry_contacts().map_or(0, |c| c.latest), w.hull_strikes().map_or(0, |s| s.latest))).unwrap();
+            for _ in 0..10_800 {
+                crew.act(&[]);
+                crew.host.context.owned(|w| {
+                    let mut gunners = Vec::new();
+                    w.turret_aims(|_, _, _, gunner, _| if let Some(g) = gunner { gunners.push(g); });
+                    manned += gunners.len() as u32;
+                    if let Some(c) = w.infantry_contacts() {
+                        for event in c.since(contacts) {
+                            if event.outcome == Outcome::Hit && event.source.is_some_and(|s| gunners.contains(&s.slot)) && event.after < event.before {
+                                hits += 1;
+                                damage += event.before - event.after;
+                                kills += u32::from(event.after <= 0.);
+                            }
+                        }
+                        contacts = c.latest;
+                    }
+                    if let Some(s) = w.hull_strikes() {
+                        hull_hits += s.since(strikes).filter(|h| h.source.is_some_and(|s| gunners.contains(&s.slot))).count() as u32;
+                        strikes = s.latest;
+                    }
+                }).unwrap();
+            }
+        }
+        let minutes = f64::from(manned) / 3600.;
+        println!("TURRETBOTS {{\"map\":\"{bare}\",\"mannedMinutes\":{minutes:.2},\"soldierHits\":{hits},\"soldierKills\":{kills},\"soldierDamage\":{damage:.0},\"hullHits\":{hull_hits},\"hitsPerMannedMinute\":{:.2}}}",
+            if minutes > 0. { f64::from(hits + hull_hits) / minutes } else { 0. });
     }
 }

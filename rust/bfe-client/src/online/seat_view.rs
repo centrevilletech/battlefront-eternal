@@ -15,6 +15,8 @@ pub struct View {
     wrap: bool,
     turn_rate: f64,
     filter: f64,
+    /// A 2005 turret's turn rule (bfe_content::odf::swbf2_turret_turn): its speeds and ramps.
+    pub slew: Option<[f64; 4]>,
 }
 fn vector(v: &Value) -> [f64; 3] {
     std::array::from_fn(|i| v[i].as_f64().unwrap_or(0.))
@@ -49,6 +51,7 @@ impl View {
             wrap: row["wrapYaw"].as_bool().unwrap_or(false),
             turn_rate: row["turnRate"].as_f64().unwrap_or(2.),
             filter: row["filter"].as_f64().unwrap_or(10.),
+            slew: None,
         }
     }
     // The common camera phase consumes the same generated seat fields for
@@ -97,6 +100,13 @@ impl View {
         if turret {
             x[p::TURN_RATE] = self.turn_rate;
             x[p::FILTER] = self.filter;
+            if let Some([yaw_speed, pitch_speed, yaw_ramp, pitch_ramp]) = self.slew {
+                x[p::SLEW] = 1.;
+                x[p::YAW_SPEED] = yaw_speed;
+                x[p::PITCH_SPEED] = pitch_speed;
+                x[p::YAW_RAMP] = yaw_ramp;
+                x[p::PITCH_RAMP] = pitch_ramp;
+            }
         }
     }
 }

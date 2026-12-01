@@ -359,6 +359,9 @@ pub struct Controller {
     pub(super) fire_presses: [u32; 2],
     stance_tap: Option<u32>,
     full_ticks: u16,
+    /// The seat is a 2005 turret on a server that turns it by its class speeds: the look stick
+    /// is a speed (sent as the pad's axes), not mouse movement the turret would bank.
+    pub rate_turret: bool,
 }
 
 impl Controller {
@@ -432,17 +435,24 @@ impl Controller {
             ];
         } else {
             // A full push held keeps speeding up the turn to the acceleration's top.
-            let push = aim[0].hypot(aim[1]);
-            self.full_ticks = if push >= 0.9 { (self.full_ticks + 1).min(RAMP_TICKS) } else { 0 };
-            let ramp = f64::from(self.full_ticks) / f64::from(RAMP_TICKS);
-            let accel = 1. + f64::from(self.tuning.acceleration.min(100)) / 100. * ramp;
-            let aim = look_curve(aim, self.tuning);
-            let counts = 24. * gain * accel * (1. - self.assist.slowdown);
-            let mouse_sign = if cmd.invert == Some(true) { -1. } else { 1. };
-            let scale = if cmd.mouse_scale.is_finite() && cmd.mouse_scale > 0. { cmd.mouse_scale.min(2.) } else { 1. };
-            look.x += (aim[0] * counts + self.assist.follow[0]) / scale;
-            look.y +=
-                (aim[1] * counts * invert + self.assist.follow[1]) * mouse_sign / scale;
+            if self.rate_turret && seat == ControlContext::Turret {
+                // The stick asks for a speed, up to the turret's class speed at any sensitivity.
+                let aim = look_curve(aim, self.tuning);
+                flight.pad_axes = [(aim[0] * gain).clamp(-1., 1.), (aim[1] * gain * invert).clamp(-1., 1.), 0., 0.];
+                self.full_ticks = 0;
+            } else {
+                let push = aim[0].hypot(aim[1]);
+                self.full_ticks = if push >= 0.9 { (self.full_ticks + 1).min(RAMP_TICKS) } else { 0 };
+                let ramp = f64::from(self.full_ticks) / f64::from(RAMP_TICKS);
+                let accel = 1. + f64::from(self.tuning.acceleration.min(100)) / 100. * ramp;
+                let aim = look_curve(aim, self.tuning);
+                let counts = 24. * gain * accel * (1. - self.assist.slowdown);
+                let mouse_sign = if cmd.invert == Some(true) { -1. } else { 1. };
+                let scale = if cmd.mouse_scale.is_finite() && cmd.mouse_scale > 0. { cmd.mouse_scale.min(2.) } else { 1. };
+                look.x += (aim[0] * counts + self.assist.follow[0]) / scale;
+                look.y +=
+                    (aim[1] * counts * invert + self.assist.follow[1]) * mouse_sign / scale;
+            }
             for (on, flag) in [
                 (travel[1] < -0.1, Held::Forward),
                 (travel[1] > 0.1, Held::Backward),
@@ -664,6 +674,34 @@ mod tests {
         input.pad_button(PadKey::Ls, true);
         let ((cmd, ..), _) = input.sample_battle(1, 1, true, 1., 1., false);
         assert_ne!(cmd.actions & (1 << Action::Zoom as u8), 0);
+    }
+
+    // A 2005 turret the battle turns by its class speeds: the look stick asks for a speed (the
+    // pad's axes, never past full at any sensitivity) and moves no look, so nothing is banked;
+    // let go, it asks for nothing. Elsewhere (rate_turret off) the stick still moves the look.
+    #[test]
+    fn a_2005_turrets_look_stick_is_a_speed_at_any_sensitivity() {
+        use ControlContext::Turret;
+        for sensitivity in [100, 220] {
+            let mut input = BattleInput::default();
+            input.controller.occupy(Swbf2, Turret);
+            input.controller.rate_turret = true;
+            input.controller.tuning.sensitivity = sensitivity;
+            input.controller.axes = [0., 0., 1., 0.];
+            for _ in 0..60 {
+                let ((_, look, flight, _), _) = input.sample_battle(1, 1, true, 1., 1., false);
+                assert_eq!((look.x, look.y), (0., 0.));
+                assert!(flight.pad_axes[0] > 0.99 && flight.pad_axes[0] <= 1. && flight.pad_axes[1] == 0., "{:?}", flight.pad_axes);
+            }
+            input.controller.axes = [0.; 4];
+            let ((_, look, flight, _), _) = input.sample_battle(1, 1, true, 1., 1., false);
+            assert_eq!((look.x, look.y, flight.pad_axes), (0., 0., [0.; 4]));
+        }
+        let mut input = BattleInput::default();
+        input.controller.occupy(Swbf2, Turret);
+        input.controller.axes = [0., 0., 1., 0.];
+        let ((_, look, flight, _), _) = input.sample_battle(1, 1, true, 1., 1., false);
+        assert!(look.x > 0. && flight.pad_axes == [0.; 4], "{} {:?}", look.x, flight.pad_axes);
     }
 
     #[test]

@@ -62,6 +62,9 @@ pub struct Own {
     pub shield_on: bool,
     pub mount: Option<(u32, u32, usize)>,
     pub mount_kind: u32,
+    /// Asked yaw and pitch of the gunner's manned 2005 turret (`(tick, turret_id, [yaw, pitch])`),
+    /// tied to the tick of his own `BNO1` correction.
+    pub turret_ask: Option<(f64, u32, [f64; 2])>,
     pub flight: Option<u8>,
     pub flight_warning: u8,
     pub flight_can_land: bool,
@@ -639,6 +642,7 @@ impl Receiver {
                     }
                 });
                 self.own.mount = mount.map(|mount| (mount.id, mount.generation, mount.index as usize));
+                self.own.turret_ask = None;
                 self.own.remote = None;
                 self.own.remote_weapons = [None, None];
                 if let Ok(own_state) = bfe_sim::prediction::corrections::decode_own_player(Some(bytes), true) {
@@ -888,6 +892,7 @@ impl Receiver {
             self.swbf2_displays.clear();
             self.swbf2_combat_displays.clear();
             self.swbf2_throws.clear();
+            self.own.turret_ask = None;
             self.swbf2_summary_tick = 0.;
             if let Some(mission) = &mut self.mission { mission.reset(); }
             if let Some(space) = &mut self.space_online { space.reset(); }
@@ -973,6 +978,19 @@ impl Receiver {
                             }
                         }
                     }
+                    if kind == k::SUMMARY && row[r::SCHEMA] == bfe_sim::wire::turret_aim::SCHEMA {
+                        if shared_snapshot {
+                            self.fault = Some("a Battlefront II record this match does not carry");
+                            return;
+                        }
+                        if bytes.is_empty() {
+                            if self.own.turret_ask.is_some_and(|(_, cur_id, _)| cur_id == id) {
+                                self.own.turret_ask = None;
+                            }
+                        } else if let Some(ask) = bfe_sim::wire::turret_aim::decode(bytes) {
+                            self.own.turret_ask = Some((tick, id, ask));
+                        }
+                    }
                     if kind == k::SUMMARY && super::mission::Mission::carries(row[r::SCHEMA] as u16) {
                         // Only a battle whose registry named a mission has one.
                         // An empty field is its removal.
@@ -1050,6 +1068,7 @@ impl Receiver {
                     }
                 });
                 self.own.mount = mount.map(|mount| (mount.id, mount.generation, mount.index as usize));
+                self.own.turret_ask = None;
                 self.own.remote = None;
                 self.own.remote_weapons = [None, None];
                 if let Ok(own_state) = bfe_sim::prediction::corrections::decode_own_player(Some(bytes), true) {
@@ -2649,5 +2668,137 @@ mod tests {
         receiver.own.walker_mode = 0;
         receiver.own.grounded = false;
         assert!(!receiver.own_steady_for_change(false), "airborne droideka");
+    }
+
+    // An old client (without TURRET_AIM) on a new server skips the optional TURRET_AIM field
+    // inside BNO1 and keeps working in a manned turret through its ordinary own-player correction
+    // with no fault; a new client ties it to the BNO1 tick, ignores late reordered BNO1 datagrams,
+    // clears it on vacate and epoch change, and refuses TURRET_AIM if ever sent in shared BNS1.
+    #[test]
+    fn turret_aim_field_works_in_own_datagram_and_is_skipped_by_older_clients() {
+        use bfe_sim::{
+            combat::defs::WeaponDefs,
+            gen::{Posture, Soldier, Unit, UnitBody, WireField, WireOwn, WireSnapshot, WireStoreName, WireStoreSetup},
+            movement::soldier::swbf2::{ControlSpeed, State as Swbf2State, Tuning},
+            store::Strings,
+            wire::{
+                buffered::Encoder,
+                codec::own_datagram,
+                revisions::{plan, Checks, Support, Supports, Table, SUPPORTS, TURRET_AIM, WRITES},
+                store_capture::Capture as Maps,
+                store_own::{Capture, Facts},
+                turret_aim,
+            },
+        };
+        let mut strings = Strings::new();
+        let class = strings.intern_str("synthetic_gunner");
+        let setup = WireStoreSetup {
+            item_capacity: 1, remote_capacity: 1, entity_capacity: 4, record_capacity: 4, seat_capacity: 1,
+            classes: vec![WireStoreName { name: class, id: 1 }], ..Default::default()
+        };
+        let maps = Maps::new(&setup, &strings).unwrap();
+        let defs = WeaponDefs::default();
+        let mut cap = Capture::new(&defs);
+        let facts = Facts::default();
+        let row = ControlSpeed { forward: 1.0, strafe: 1.0, turn: 1.0 };
+        let tuning = Tuning {
+            stand: row, crouch: row, sprint: row, jump: row, jet: row, jetpack: None, roll: row, tumble: row,
+            sprint_accelerate_time: 0.4, energy_capacity: 70.0, energy_floor: 0.0, energy_restore: 4.0,
+            energy_restore_idle: 6.0, energy_drain_sprint: 9.0, energy_min_sprint: 12.0, energy_cost_jump: 3.0,
+            energy_cost_jump_sprint: None, energy_cost_roll: 11.0, jump_height: 1.2, jump_forward_speed_factor: 1.1,
+            jump_strafe_speed_factor: 0.9, roll_speed_factor: 1.7, roll_frames: 25, recover_from_tumble: false,
+            getup_front_seconds: 1.0, getup_back_seconds: 1.0,
+        };
+        let body = UnitBody::Soldier(Soldier {
+            position: [0., 0., 0.], settled: [0., 0., 0.], normal: [0., 1., 0.], posture: Posture::Stand, grounded: true, ..Default::default()
+        });
+        let schema = cap.foot_swbf2(&body, &Swbf2State::new(&tuning), None).unwrap();
+        cap.mount(3, 5., 1., 0., &[0.4, -0.1, 0.2, 0., 0., 0.], 0, &[], &defs).unwrap();
+        let mut unit = Unit { class_name: class, team: 1., alive: true, generation: 1., soldier: body, ..Default::default() };
+        unit.combat.health = 100.;
+        cap.envelope(&unit, schema, (0., 0.), 1., 1., &maps, &defs, &facts, None).unwrap();
+        let corr_bytes = cap.payload.value.clone();
+        let make_ask = |tick: f64, ask: [f64; 2]| {
+            let mut payload = Vec::new();
+            turret_aim::encode_into(ask, &mut payload);
+            WireField { id: 5., schema: turret_aim::SCHEMA, generation: tick, payload }
+        };
+        let own_pkt = |epoch: f64, tick: f64, summaries: Vec<WireField>, base_summaries: Vec<WireField>| {
+            own_datagram(&WireOwn {
+                epoch, tick, interval: 3., baseline_tick: if base_summaries.is_empty() { 0. } else { 3. },
+                ack_input: tick, own_parts: 1.,
+                correction: Some(WireField { id: 7., generation: 1., schema: 11., payload: corr_bytes.clone() }),
+                baseline_payload: (!base_summaries.is_empty()).then(|| corr_bytes.clone()),
+                summaries: Some(summaries),
+                baseline_summaries: (!base_summaries.is_empty()).then_some(base_summaries),
+                ..Default::default()
+            })
+            .unwrap()
+        };
+        let classes = vec![None, Some(tuning)];
+        let mut encoder = Encoder::new(8);
+        let empty_snap = |epoch: f64, tick: f64| WireSnapshot { tick, epoch, slots: vec![], world: vec![] };
+
+        // Old client (supports everything except TURRET_AIM) on new server (WRITES includes TURRET_AIM).
+        let older_supports: Vec<Support> = SUPPORTS.iter().copied().filter(|s| s.kind != TURRET_AIM).collect();
+        let older_plan = plan(&Table::of(WRITES), &Supports::of(&older_supports)).unwrap();
+        let mut old_client = Receiver::new(serde_json::Value::Null);
+        old_client.network.borrow_mut().check_records(Box::new(Checks::new(older_plan.clone(), classes.clone())));
+        (old_client.registry, old_client.welcomed, old_client.swbf2_plan) = (true, true, Some(older_plan));
+        let ask3 = make_ask(3., [0.5, -0.1]);
+        for part in encoder.encode(&empty_snap(1., 3.), None, 3., PositionBounds::LEGACY.width()).unwrap() {
+            old_client.message(false, part, 150.);
+        }
+        old_client.message(false, &own_pkt(1., 3., vec![ask3.clone()], vec![]), 150.);
+        assert_eq!(old_client.fault, None);
+        assert_eq!(old_client.own.turret_ask, None);
+        assert_eq!(old_client.own.mount, Some((5, 1, 0)));
+        assert_eq!(old_client.own.mount_kind, k::TURRET);
+        // Delta update and removal inside BNO1 also skip cleanly on the older client.
+        old_client.message(false, &own_pkt(1., 6., vec![make_ask(6., [0.2, 0.0])], vec![ask3.clone()]), 300.);
+        assert_eq!(old_client.fault, None);
+        old_client.message(false, &own_pkt(1., 9., vec![], vec![ask3.clone()]), 450.);
+        assert_eq!(old_client.fault, None);
+
+        // New client on new server: receives asked aim inside BNO1, ignores late reordered BNO1,
+        // clears on vacate and epoch change, and refuses TURRET_AIM in shared BNS1.
+        let new_plan = plan(&Table::of(WRITES), &Supports::of(SUPPORTS)).unwrap();
+        let mut new_client = Receiver::new(serde_json::Value::Null);
+        new_client.network.borrow_mut().check_records(Box::new(Checks::new(new_plan.clone(), classes.clone())));
+        (new_client.registry, new_client.welcomed, new_client.swbf2_plan) = (true, true, Some(new_plan.clone()));
+        for part in encoder.encode(&empty_snap(1., 3.), None, 3., PositionBounds::LEGACY.width()).unwrap() {
+            new_client.message(false, part, 150.);
+        }
+        new_client.message(false, &own_pkt(1., 3., vec![ask3.clone()], vec![]), 150.);
+        assert_eq!(new_client.fault, None);
+        assert_eq!(new_client.own.turret_ask, Some((3., 5, [0.5, -0.1])));
+        // Out-of-order: tick 9 arrives before tick 6; late tick 6 must NOT overwrite tick 9's ask.
+        new_client.message(false, &own_pkt(1., 9., vec![make_ask(9., [0.1, 0.0])], vec![ask3.clone()]), 300.);
+        assert_eq!(new_client.own.turret_ask, Some((9., 5, [0.1, 0.0])));
+        new_client.message(false, &own_pkt(1., 6., vec![make_ask(6., [-0.9, 0.2])], vec![ask3.clone()]), 350.);
+        assert_eq!(new_client.fault, None);
+        assert_eq!(new_client.own.turret_ask, Some((9., 5, [0.1, 0.0])));
+        // Vacate (no TURRET_AIM in tick 12) clears own.turret_ask immediately.
+        new_client.message(false, &own_pkt(1., 12., vec![], vec![ask3.clone()]), 450.);
+        assert_eq!(new_client.fault, None);
+        assert_eq!(new_client.own.turret_ask, None);
+        // Re-install and verify epoch change clears it.
+        new_client.message(false, &own_pkt(1., 15., vec![make_ask(15., [0.4, 0.0])], vec![ask3.clone()]), 550.);
+        assert_eq!(new_client.own.turret_ask, Some((15., 5, [0.4, 0.0])));
+        for part in encoder.encode(&empty_snap(2., 1.), None, 3., PositionBounds::LEGACY.width()).unwrap() {
+            new_client.message(false, part, 650.);
+        }
+        assert_eq!(new_client.fault, None);
+        assert_eq!(new_client.own.turret_ask, None);
+
+        // A shared BNS1 snapshot carrying TURRET_AIM is refused.
+        let mut shared_check = Receiver::new(serde_json::Value::Null);
+        shared_check.network.borrow_mut().check_records(Box::new(Checks::new(new_plan.clone(), classes)));
+        (shared_check.registry, shared_check.welcomed, shared_check.swbf2_plan) = (true, true, Some(new_plan));
+        let bad_snap = WireSnapshot { tick: 3., epoch: 1., slots: vec![], world: vec![ask3] };
+        for part in encoder.encode(&bad_snap, None, 3., PositionBounds::LEGACY.width()).unwrap() {
+            shared_check.message(false, part, 150.);
+        }
+        assert!(shared_check.fault.is_some(), "TURRET_AIM in shared BNS1 must fault");
     }
 }

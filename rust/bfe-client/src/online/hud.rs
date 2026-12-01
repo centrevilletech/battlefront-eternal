@@ -1272,6 +1272,45 @@ impl Hud {
             weapons: self.seat_weapons,
         })
     }
+    /// Collects mounted seat weapons (ground hull or turret) by trigger channel.
+    fn collect_seat_weapons(&mut self, receiver: &Receiver, weapons: impl IntoIterator<Item = bfe_sim::gen::Weapon>) {
+        self.seat_weapons = [None; 2];
+        // A turret's gunner holds its weapon as a hull's seat holds the seat's.
+        if !(receiver.own.mount.is_some() && matches!(receiver.own.mount_kind, k::VEHICLE | k::TURRET)) {
+            return;
+        }
+        for weapon in weapons {
+            let def_id = weapon.def.0 as usize;
+            if def_id <= self.infantry_weapons {
+                continue;
+            }
+            let Some(def) = self.weapons.get(def_id - 1) else {
+                continue;
+            };
+            if def.channel >= 2 {
+                continue;
+            }
+            let slot = &mut self.seat_weapons[def.channel];
+            if slot.is_some() {
+                continue;
+            }
+            *slot = Some(SeatWeapon {
+                definition: weapon.def.0,
+                clip: weapon.clip,
+                reserve: weapon.reserve,
+                bottomless: weapon.bottomless,
+                heats: def.row[W::HEAT_PER_SHOT] > 0.,
+                heat: weapon.heat,
+                overheated: weapon.overheated,
+                wait: weapon.wait,
+                shot_delay: def.row[W::SHOT_DELAY],
+                reload_left: weapon.reload_left,
+                reload_time: def.row[W::RELOAD_TIME],
+                charging: weapon.charging,
+                charge: weapon.charge,
+            });
+        }
+    }
     /// A manned turret as the 2005 screens draw its seat: the turret's weapon (its reticle,
     /// heat and refire), the turret's own health over its MaxHealth by its HealthTexture's
     /// gauge, and the small map turned to the aim. A turret has one seat and no seating chart.
@@ -1280,14 +1319,16 @@ impl Hud {
         let row = receiver.active().find(|row| {
             row[r::KIND] == k::TURRET as f64 && row[r::ID] == lease.0 as f64 && row[r::GENERATION] == lease.1 as f64
         })?;
-        let building = row[r::BUILDING] as usize;
+        // A turret record names its building; one that names none matches no building.
+        let building = row[r::BUILDING];
+        let building = if building.is_finite() && building >= 0. { building as usize } else { usize::MAX };
         let max = self.mounts.iter().find(|m| m.kind == k::TURRET as f64 && m.source == building).map_or(1000., |m| m.health);
         let position = self.targets.turrets().iter().find(|t| t.0 == building).map_or(receiver.own.position, |t| t.1);
         Some(GroundSeat {
             hull: (lease.0, lease.1),
             seat: 0,
             seats: 0,
-            health: (row[r::HEALTH] / if max > 0. { max } else { 1000. }).clamp(0., 1.),
+            health: if row[r::HEALTH].is_finite() { (row[r::HEALTH] / if max > 0. { max } else { 1000. }).clamp(0., 1.) } else { 0. },
             boost: None,
             flight_state: None,
             flight_can_land: false,
@@ -1848,8 +1889,6 @@ impl Hud {
         self.aimed = [None; 2];
         self.locks = [None; 2];
         self.seat_weapons = [None; 2];
-        // A turret's gunner holds its weapon as a hull's seat holds the seat's.
-        let in_hull = receiver.own.mount.is_some() && matches!(receiver.own.mount_kind, k::VEHICLE | k::TURRET);
         let mut any = false;
         self.scope = 0;
         self.scope_weapon = None;
@@ -1961,42 +2000,9 @@ impl Hud {
                 any = true;
             }
         }
-        // The weapons of the ground hull seat he holds (pilot or gunner, local
-        // or online): mounted definitions alone (id > infantry_weapons), the
-        // first of each trigger, as a seat selects none.
-        if in_hull {
-            for weapon in prediction.weapons() {
-                let def_id = weapon.def.0 as usize;
-                if def_id <= self.infantry_weapons {
-                    continue;
-                }
-                let Some(def) = self.weapons.get(def_id - 1) else {
-                    continue;
-                };
-                if def.channel >= 2 {
-                    continue;
-                }
-                let slot = &mut self.seat_weapons[def.channel];
-                if slot.is_some() {
-                    continue;
-                }
-                *slot = Some(SeatWeapon {
-                    definition: weapon.def.0,
-                    clip: weapon.clip,
-                    reserve: weapon.reserve,
-                    bottomless: weapon.bottomless,
-                    heats: def.row[W::HEAT_PER_SHOT] > 0.,
-                    heat: weapon.heat,
-                    overheated: weapon.overheated,
-                    wait: weapon.wait,
-                    shot_delay: def.row[W::SHOT_DELAY],
-                    reload_left: weapon.reload_left,
-                    reload_time: def.row[W::RELOAD_TIME],
-                    charging: weapon.charging,
-                    charge: weapon.charge,
-                });
-            }
-        }
+        // The weapons of the ground hull or turret seat held (pilot or gunner, local
+        // or online): mounted definitions alone (id > infantry_weapons), one per trigger.
+        self.collect_seat_weapons(receiver, prediction.weapons());
         let flight = flight_status(&receiver.own);
         for (at, value) in [
             H::FLIGHT_PILOT,
@@ -2957,19 +2963,27 @@ mod heading_tests {
 
     #[test]
     fn a_manned_turret_is_a_seat_with_its_health_place_aim_and_weapon() {
-        use super::{k, r, Receiver, SeatWeapon};
+        use super::{k, r, Receiver, W};
         let mut hud = empty_hud();
-        hud.targets = super::super::hud_target::Targets::new(Vec::new(), vec![(3, [10., 2., -40.], 4.)]);
+        hud.infantry_weapons = 1;
+        hud.weapons.push(super::Weapon { row: [0.; W::WORDS], channel: 0, scope: 0, scope_name: String::new(), sniper_scope: false, zoom_first_person: false });
+        let mut turret_row = [0.; W::WORDS];
+        turret_row[W::SHOT_DELAY] = 1.5;
+        hud.weapons.push(super::Weapon { row: turret_row, channel: 0, scope: 0, scope_name: String::new(), sniper_scope: false, zoom_first_person: false });
+        hud.targets = super::super::hud_target::Targets::new(Vec::new(), vec![(0, [99., 0., 99.], 4.), (3, [10., 2., -40.], 4.)]);
+        hud.mounts.push(super::MountHud { kind: k::TURRET as f64, source: 0, health: 500., icon: 0, target_icon: 0, seats: vec![], seat_keys: vec![],
+            has_energy: false, energy_bar: 0. });
         hud.mounts.push(super::MountHud { kind: k::TURRET as f64, source: 3, health: 4000., icon: 0, target_icon: 0, seats: vec![], seat_keys: vec![],
             has_energy: false, energy_bar: 0. });
-        hud.seat_weapons[0] = Some(SeatWeapon { definition: 9, clip: 1., reserve: f64::INFINITY, bottomless: true, heats: false, heat: 0.,
-            overheated: false, wait: 0., shot_delay: 1.5, reload_left: 0., reload_time: 0., charging: false, charge: 0. });
         hud.gunner_yaw = Some(1.2);
         let mut receiver = Receiver::new(serde_json::Value::Null);
         receiver.own.alive = true;
         receiver.own.id = 1.;
+        receiver.own.position = [1., 2., 3.];
         receiver.own.mount = Some((5, 1, 0));
         receiver.own.mount_kind = k::TURRET;
+        let weapon = bfe_sim::gen::Weapon { def: bfe_sim::store::DefId(2), clip: 1., reserve: f64::INFINITY, bottomless: true, ..Default::default() };
+        hud.collect_seat_weapons(&receiver, [weapon]);
         let mut row = [0.; r::STRIDE];
         row[r::KIND] = k::TURRET as f64;
         row[r::ID] = 5.;
@@ -2984,8 +2998,21 @@ mod heading_tests {
         assert_eq!(seat.yaw, 1.2);
         // One seat, so no seating chart and no seat-change hint; no boost.
         assert_eq!((seat.seats, seat.boost), (0, None));
-        assert_eq!(seat.weapons[0].map(|w| w.definition), Some(9));
+        assert_eq!(seat.weapons[0].map(|w| w.definition), Some(2));
+        // Hostile NaN health and negative/NaN building never produce NaN or match building 0.
+        for bad_building in [-1., f64::NAN] {
+            let mut bad = row;
+            bad[r::ID] = 6.;
+            bad[r::BUILDING] = bad_building;
+            bad[r::HEALTH] = f64::NAN;
+            receiver.insert_fact(k::TURRET, bad);
+            receiver.own.mount = Some((6, 1, 0));
+            let s = hud.ground_seat(&receiver).expect("hostile turret row still yields finite seat");
+            assert_eq!(s.health, 0.);
+            assert_eq!(s.position, [1., 2., 3.]);
+        }
         // A dead gunner has no seat.
+        receiver.own.mount = Some((5, 1, 0));
         receiver.own.alive = false;
         assert!(hud.ground_seat(&receiver).is_none());
     }

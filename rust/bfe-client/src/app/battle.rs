@@ -2563,6 +2563,24 @@ impl BattleController {
         swbf2_context(receiver, classes)
     }
 
+    /// The player works a 2005 turret (not a Space chair or a vehicle's gun) that the battle
+    /// turns by its class speeds: Instant Action always, online when the server's match names the
+    /// turret aim record. The look stick then asks for a speed instead of moving the aim.
+    pub(super) fn rate_turret(&self) -> bool {
+        use bfe_presentation::network_layout::net_kind as k;
+        use bfe_sim::wire::revisions::{Use, TURRET_AIM};
+        if self.authority.family() != GameFamily::Swbf2 {
+            return false;
+        }
+        let receiver = self.authority.receiver();
+        let turret = receiver.own.mount.is_some() && receiver.own.mount_kind == k::TURRET
+            && !receiver.in_space_chair() && !receiver.in_space_gunner();
+        turret && match &self.authority {
+            BattleAuthority::InstantAction { .. } => true,
+            _ => receiver.swbf2_plan.as_ref().is_some_and(|plan| matches!(plan.of(TURRET_AIM), Use::Revision(_))),
+        }
+    }
+
     pub(super) fn set_pad_captions(&mut self, [takeoff, accept, decline]: [&str; 3], hints: Vec<String>) {
         self.scene.set_flight_hud_key(takeoff);
         if let Some(live) = &mut self.mission_screen {

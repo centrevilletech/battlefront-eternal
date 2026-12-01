@@ -877,6 +877,7 @@ impl StandaloneWindowApp {
                         .occupy(b.authority.family(), b.controller_context());
                     b.input.controller.axes = self.pad.axes;
                     b.input.controller.tuning = self.pad.profile.tuning;
+                    b.input.controller.rate_turret = b.rate_turret();
                 }
             }
         } else {

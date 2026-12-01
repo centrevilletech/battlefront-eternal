@@ -88,6 +88,8 @@ pub struct Sender {
     pub(crate) edge_ack_lane: Lane,
     // The newest command's flight settings and pad, sent with its view.
     flight: Option<ClientFlightCommand>,
+    // A 2005 turret gunner's look stick as a speed (the pad's axes) when not flying.
+    turret_pad: [f64; 4],
     pointers: [Pointer; 128],
     pointer_at: usize,
     pointer_count: usize,
@@ -291,6 +293,7 @@ impl Sender {
             last_sent_swbf2: None,
             edge_ack_lane: Lane::Events,
             flight: None,
+            turret_pad: [0.; 4],
             pointers: [Pointer::default(); 128],
             pointer_at: 0,
             pointer_count: 0,
@@ -885,6 +888,7 @@ impl Sender {
             }
         }
         self.flight = flying.then(|| flight.clone());
+        self.turret_pad = if flying { [0.; 4] } else { flight.pad_axes };
         if self.local {
             self.cooldown = self.cooldown.saturating_sub(1);
             self.calm += 1;
@@ -1660,6 +1664,13 @@ impl Sender {
                     x[start + v::BUTTONS] = f64::from(flight.pad_buttons & 0xffff);
                 }
                 x[start + v::FLAGS] += flags;
+            } else if self.turret_pad.iter().any(|a| *a != 0.) {
+                // A 2005 turret gunner's look stick, as a turning speed: only sent when the
+                // server turns turrets by their class speeds (the controller sends looks otherwise).
+                x[start + v::FLAGS] += 16.;
+                for (out, axis) in x[start + v::AXES..start + v::AXES + 4].iter_mut().zip(self.turret_pad) {
+                    *out = axis.clamp(-1., 1.);
+                }
             }
             for state in &states[..commands] {
                 for n in [1., state.sequence, state.tick, 0.] {
