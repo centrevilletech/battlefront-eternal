@@ -2073,7 +2073,7 @@ mod tests {
             ("ChunkSection", "CHUNK1"), ("ChunkGeometryName", "Droid_Chunk1"), ("ChunkNodeName", "bone_neck"),
             ("ChunkOmega", "4.0 4.0 4.0"), ("ChunkSpeed", "8.0"), ("ChunkTrailEffect", "com_sfx_chunksmolder"),
             ("ChunkSection", "CHUNK2"), ("ChunkGeometryName", "droid_chunk2"), ("ChunkSpeed", "6"),
-            // A child class names the first slot again.
+            // A child class names slot one again.
             ("ChunkSection", "CHUNK1"), ("ChunkGeometryName", "head_chunk"), ("ChunkPhysics", "LEAF"),
         ]);
         let chunks = swbf2_chunks(&list).expect("two chunks");
