@@ -653,7 +653,8 @@ impl Weapon {
                     self.start_throw(index, class, swbf2, aim, draws, out);
                 } else {
                     self.start_burst(index, class, aim, None, swbf2, draws, out);
-                    self.wait = self.level(class).get(K::ShotDelay).num();
+                    // A class with no ShotDelay waits for none (see the single press below).
+                    self.wait = self.level(class).get(K::ShotDelay).or(0.0);
                 }
                 return;
             }
@@ -710,7 +711,10 @@ impl Weapon {
             if trigger.pressed && self.wait <= EPSILON {
                 self.start_burst(index, class, aim, trigger.seed, swbf2, draws, out);
                 let late = if trigger.late != 0.0 && !trigger.late.is_nan() { trigger.late } else { 0.0 };
-                self.wait = shot_delay.num() - js_min(late, shot_delay.or(0.0) * 0.5);
+                // A class with no ShotDelay (the 2005 stealth field, whose class has no such
+                // setting: its press toggles) waits for none. Undefined made the wait not a
+                // number: the weapon never fired again and no update could carry it.
+                self.wait = shot_delay.or(0.0) - js_min(late, shot_delay.or(0.0) * 0.5);
             }
         } else if trigger.held {
             if trigger.pressed && self.wait < 0.0 {
@@ -958,6 +962,29 @@ mod tests {
             if idle.is_none() && !weapon.busy() { idle = Some(tick); }
         }
         (left.expect("a throw"), idle.expect("an end to the throw"))
+    }
+
+    #[test]
+    fn a_single_press_weapon_without_a_shot_delay_keeps_a_number_and_fires_again() {
+        // The 2005 stealth field as the data gives it: a single-press weapon with heat, no
+        // clip and no ShotDelay at all. Its wait stays a number, and every press while it is
+        // cool fires.
+        let fields = [("base", Js::Str("invisibility".into())), ("TriggerSingle", Js::Num(1.0)), ("HeatPerShot", Js::Num(0.0)),
+            ("HeatRecoverRate", Js::Num(1.0)), ("HeatThreshold", Js::Num(0.01)), ("InitialSalvoDelay", Js::Num(0.3)), ("ammo", Js::Num(0.0))];
+        let fields = fields.into_iter().map(|(k, v)| (Rc::from(k), v)).collect();
+        let mut defs = WeaponDefs::default();
+        defs.set(DefId(0), WeaponClass::new_for_family(bfe_family::GameFamily::Swbf2, Rc::new(JsObj { fields, def: None })));
+        let class = defs.class(DefId(0));
+        let mut weapon = Weapon::create(DefId(0), &defs, true);
+        let aim = Aim { stick: 0.0, posture: None, zoomed: false, repair_target: false };
+        let mut out = Vec::new();
+        for tick in 0..120 {
+            let pressed = tick % 40 == 0;
+            let trigger = Trigger { held: pressed, pressed, seed: None, late: 0.0 };
+            weapon.update_for_family(0, class, bfe_family::GameFamily::Swbf2, 1.0 / 60.0, true, &trigger, false, &aim, &mut Draws, &mut out);
+            assert!(weapon.wait.is_finite() && weapon.salvo_wait.is_finite(), "tick {tick}: wait {} salvo {}", weapon.wait, weapon.salvo_wait);
+        }
+        assert_eq!(out.len(), 3, "one round for each of three presses");
     }
 
     #[test]

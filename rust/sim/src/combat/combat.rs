@@ -1100,7 +1100,7 @@ fn fire(c: &mut Combat, u: &mut Unit, defs: &CombatDefs, shot: &Shot, edges: &Ed
     let strength = level.get(K::KickStrength).clone();
     if strength.truthy() {
         c.kick.rate += KICK_RATE * strength.num() * DEG;
-        c.kick.hold += (1.0 / level.get(K::KickBuildup).or(2.0) + 2.0) * level.get(K::ShotDelay).num();
+        c.kick.hold += (1.0 / level.get(K::KickBuildup).or(2.0) + 2.0) * level.get(K::ShotDelay).or(0.0);
     }
 }
 
@@ -1946,5 +1946,71 @@ mod tests {
         fire(&mut combat, &mut unit, &defs, &shot, &edges, &mut world, &mut scratch);
         let (orig, _) = world.launches[0];
         assert!((orig.y - 1.5).abs() < 1e-6 && orig.z.abs() < 1e-6, "close target must fall back to origin: {orig:?}");
+    }
+
+    #[test]
+    fn a_weapon_with_kick_and_no_shot_delay_keeps_kick_hold_finite() {
+        use super::super::defs::{Js, JsObj, WeaponClass};
+        use super::super::weapons::{Admission, WeaponDraws};
+        use super::super::world::{CastHit, Droid};
+        use crate::gen::{RepairTarget, Weapon};
+        use crate::store::StrId;
+        use std::rc::Rc;
+
+        struct KickWorld { fired: u32 }
+        impl WeaponDraws for KickWorld {
+            fn draw(&mut self, _: u32) -> f64 { 0.5 }
+            fn legacy(&mut self, _: u32) -> f64 { 0.5 }
+            fn seeded(&mut self, _: f64, _: f64) {}
+            fn admit(&mut self, _: u32) -> Admission { Admission::Yes }
+        }
+        impl CombatWorld for KickWorld {
+            fn cast(&mut self, _: &Vector3, _: &Vector3, _: f64, _: bool) -> Option<CastHit> { None }
+            fn remote_of(&mut self, _: u32) -> Option<Droid> { None }
+            fn remote_enter(&mut self, _: Droid, _: &mut Unit, _: &mut Combat) {}
+            fn remote_kill(&mut self, _: Droid, _: &mut Unit, _: &mut Combat) {}
+            fn remote_launch(&mut self, _: u32, _: &Vector3, _: &Vector3, _: f64, _: f64, _: Option<f64>, _: &mut Unit, _: &mut Combat) {}
+            fn lock_on(&mut self, _: &Vector3, _: &Vector3, _: u32, _: &Weapon, _: Option<RepairTarget>, _: bool, _: f64) -> Option<RepairTarget> { None }
+            fn lock_key(&mut self, _: Option<RepairTarget>) -> StrId { StrId(0) }
+            fn repair(&mut self, _: u32, _: Option<RepairTarget>, _: f64, _: &mut Unit, _: &mut Combat) -> bool { false }
+            fn lock_pick(&mut self, _: u32, _: &Weapon, _: &Vector3, _: &Vector3) -> LockPick { LockPick::None }
+            fn fire_round(&mut self, _: &Vector3, _: &Vector3, _: &Shot, _: bool, _: Option<(f64, f64)>, _: &mut Unit, _: &mut Combat) {
+                self.fired += 1;
+            }
+            fn dispense(&mut self, _: u32, _: f64, _: &Vector3, _: &Vector3, _: f64, _: f64, _: &mut Unit, _: &mut Combat) -> bool { false }
+            fn melee_strike(&mut self, _: &mut Unit, _: &mut Combat) {}
+            fn arc_targets(&mut self) -> Vec<ArcTarget> { Vec::new() }
+            fn hurt_arc_target(&mut self, _: usize, _: f64, _: &Vector3, _: &mut Unit, _: &mut Combat) {}
+            fn arc_effect(&mut self, _: Option<&str>, _: &Vector3, _: &Vector3) {}
+            fn gun_at(&mut self, _: (f64, f64)) -> Option<Vector3> { None }
+            fn next_gun(&mut self, _: &mut Unit, _: &mut Combat) -> Option<Vector3> { None }
+            fn draw_combat(&mut self, _: bool) -> f64 { 0.5 }
+            fn text(&self, _: StrId) -> String { String::new() }
+        }
+
+        let mut defs = CombatDefs::default();
+        let ord = Js::Obj(Rc::new(JsObj { fields: vec![(Rc::from("base"), Js::Str("bolt".into()))], def: None }));
+        let fields = vec![
+            (Rc::from("base"), Js::Str("cannon".into())),
+            (Rc::from("channel"), Js::Num(0.0)),
+            (Rc::from("ordnance"), ord),
+            (Rc::from("KickStrength"), Js::Num(2.0)),
+        ];
+        defs.weapons.set(DefId(0), WeaponClass::new_for_family(bfe_family::GameFamily::Swbf2, Rc::new(JsObj { fields, def: None })));
+        let mut combat = Combat::default();
+        combat.weapons.push(Weapon::create(DefId(0), &defs.weapons, true));
+        combat.origin = [0.0, 1.5, 0.0];
+        combat.shot_dir = [0.0, 0.0, 1.0];
+        let mut unit = Unit::default();
+        let shot = Shot {
+            weapon: 0,
+            kind: ShotKind::Round { yaw: 0.0, pitch: 0.0, charge: 1.0, target_id: -1.0, target_generation: -1.0, admission: None },
+        };
+        let mut world = KickWorld { fired: 0 };
+        let mut scratch = ArcScratch::default();
+        fire(&mut combat, &mut unit, &defs, &shot, &Edges::default(), &mut world, &mut scratch);
+        assert_eq!(world.fired, 1);
+        assert!(combat.kick.hold.is_finite(), "kick.hold must stay finite without ShotDelay: {}", combat.kick.hold);
+        assert!(combat.kick.rate.is_finite());
     }
 }
