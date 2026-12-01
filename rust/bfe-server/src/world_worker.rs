@@ -2147,6 +2147,15 @@ impl NativeWorldHost {
     pub fn registry_message(&self) -> Value {
         use bfe_sim::wire::{mission, revisions};
         let mut message = json!({"type": "entity-registry", "registry": self.registry_descriptor});
+        // 2005 deployables' definitions (auto turrets, recon droid guns),
+        // numbered after the registry's combat ids; a client that does not
+        // know this field ignores it and still matches the registry.
+        if !self.defs.registry.deployed.is_empty() {
+            if let Some(fields) = message.as_object_mut() {
+                let paths: Vec<&str> = self.defs.registry.deployed.iter().map(|(path, _)| path.as_str()).collect();
+                fields.insert("deployed".to_string(), json!(paths));
+            }
+        }
         if let (Some(roster), Some(fields)) = (&self.roster, message.as_object_mut()) {
             let record = revisions::record_message(revisions::REGISTRY, mission::REVISION, roster.body());
             fields.insert("records".to_string(), json!([record]));

@@ -1460,6 +1460,154 @@ fn materialize_swbf2_ordnance_from_classes(classes: &Value, name: &str) -> Optio
     Some(coerce_swbf2_ordnance(&Value::Object(Rc::new(obj))))
 }
 
+/// The key under which a 2005 deployable (an auto turret, a recon droid)
+/// carries the weapons it fires, made from the side's class tables. The
+/// combat registry walk leaves it out (registry.rs), so a battle's combat
+/// ids stay what earlier builds name; its definitions are numbered after
+/// them in the deployed registry.
+pub const DEPLOYED_KEY: &str = "deployedDefinitions";
+
+/// A 2005 weapon class (`wpnc`) as a weapon record: its inherited properties
+/// as fields, its OrdnanceName's ordnance made from `ordc` (a destruct
+/// weapon's under `strike`, as the 2004 recon droid's is).
+fn materialize_swbf2_weapon_from_classes(classes: &Value, name: &str) -> Option<Value> {
+    let wpnc = classes.get("wpnc").and_then(Value::as_object)?;
+    let (base, pairs) = resolve_swbf2_class_entry(wpnc, name)?;
+    let mut obj = Object::new();
+    obj.set(Rc::from("class"), Value::str(name));
+    obj.set(Rc::from("weapon"), Value::str(name));
+    if !base.is_empty() {
+        obj.set(Rc::from("base"), Value::str(&base));
+    }
+    obj.set(Rc::from("properties"), pairs_to_value(&pairs));
+    for (k, v) in &pairs {
+        obj.set(Rc::from(k.as_str()), Value::str(v));
+    }
+    if let Some(ord) = pairs.iter().rev().find(|(k, _)| k == "OrdnanceName").map(|(_, v)| v.clone()) {
+        if let Some(o) = materialize_swbf2_ordnance_from_classes(classes, &ord) {
+            obj.set(Rc::from(if base == "destruct" { "strike" } else { "ordnance" }), o);
+        }
+    }
+    Some(coerce_odf_object_numbers_with_classes(&Value::Object(Rc::new(obj)), Some(classes), false))
+}
+
+fn parse_vec_fields(out: &mut Object, keys: &[(&str, usize)]) {
+    for &(key, n) in keys {
+        if let Some(vec) = out.get(key).and_then(Value::as_str).and_then(|s| parse_vec_array(s, n)) {
+            out.set(Rc::from(key), vec);
+        }
+    }
+}
+
+/// A 2005 marksman's auto turret (`portableturret`), as its dispenser's item:
+/// its LifeTime is the item's life, its angle limits are numbers, and its gun
+/// (WeaponName, with its ordnance) is made from the class tables.
+fn swbf2_turret_item(item: Value, side_classes: Option<&Value>) -> Value {
+    let Some(obj) = item.as_object() else {
+        return item;
+    };
+    let mut out = obj.clone();
+    if !out.has("LifeSpan") {
+        if let Some(life) = out.get("LifeTime").cloned() {
+            out.set(Rc::from("LifeSpan"), life);
+        }
+    }
+    parse_vec_fields(&mut out, &[("PitchLimits", 2), ("YawLimits", 2), ("AimerPitchLimits", 2), ("TrackCenter", 3), ("TrackOffset", 3)]);
+    let gun = out.get("WeaponName").and_then(Value::as_str).map(str::to_string);
+    if let Some(weapon) = side_classes.zip(gun).and_then(|(classes, name)| materialize_swbf2_weapon_from_classes(classes, &name)) {
+        let deployed = Object::from_written(vec![(Rc::from("weapon"), weapon)]);
+        out.set(Rc::from(DEPLOYED_KEY), Value::Object(Rc::new(deployed)));
+    }
+    Value::Object(Rc::new(out))
+}
+
+/// A 2005 recon droid (a remote weapon's `droid` ordnance without
+/// GuidedMissile), kept under `ordnance` where the combat registry already
+/// names it: its vectors as numbers, and its weapons by WeaponSection (each
+/// section's WeaponName, WeaponAmmo and WeaponChannel) made from the class
+/// tables, in section order.
+fn coerce_swbf2_recon_droid(val: &Value, side_classes: Option<&Value>) -> Value {
+    let coerced = coerce_swbf2_ordnance(val);
+    let Some(obj) = coerced.as_object() else {
+        return coerced;
+    };
+    let mut out = obj.clone();
+    // An authored value can carry a comment ("GravityScale" "1.0//2"): the
+    // game reads the number before it.
+    let commented: Vec<(Rc<str>, Value)> = out
+        .entries()
+        .filter_map(|(k, v)| {
+            let text = v.as_str()?;
+            let (number, _) = text.split_once("//")?;
+            Some((Rc::from(k), parse_odf_scalar(number.trim())))
+        })
+        .collect();
+    for (k, v) in commented {
+        out.set(k, v);
+    }
+    parse_vec_fields(
+        &mut out,
+        &[
+            ("EyePointOffset", 3),
+            ("TrackCenter", 3),
+            ("TrackOffset", 3),
+            ("DestructTrackOffset", 3),
+            ("PitchLimits", 2),
+            ("YawLimits", 2),
+            ("AimerPitchLimits", 2),
+            ("AimerYawLimits", 2),
+        ],
+    );
+    let pairs = read_property_pairs(val.get("properties"));
+    // (section, name, ammo, channel)
+    let mut sections: Vec<(i32, Option<String>, f64, f64)> = Vec::new();
+    let mut at: Option<usize> = None;
+    for (k, v) in &pairs {
+        match k.as_str() {
+            "WeaponSection" => {
+                let n = v.trim().parse::<i32>().unwrap_or(0);
+                at = Some(match sections.iter().position(|s| s.0 == n) {
+                    Some(i) => i,
+                    None => {
+                        sections.push((n, None, 0.0, 0.0));
+                        sections.len() - 1
+                    }
+                });
+            }
+            "WeaponName" | "WeaponAmmo" | "WeaponChannel" => {
+                let i = *at.get_or_insert_with(|| {
+                    sections.push((1, None, 0.0, 0.0));
+                    sections.len() - 1
+                });
+                let number = v.trim().parse::<f64>().ok().filter(|n| n.is_finite()).unwrap_or(0.0);
+                match k.as_str() {
+                    "WeaponName" => sections[i].1 = Some(v.clone()),
+                    "WeaponAmmo" => sections[i].2 = number,
+                    _ => sections[i].3 = number,
+                }
+            }
+            _ => {}
+        }
+    }
+    sections.sort_by_key(|s| s.0);
+    if let Some(classes) = side_classes {
+        let mut weapons = Vec::new();
+        for (section, name, ammo, channel) in &sections {
+            let Some(weapon) = name.as_deref().and_then(|n| materialize_swbf2_weapon_from_classes(classes, n)) else { continue };
+            let Some(mut w) = weapon.as_object().cloned() else { continue };
+            w.set(Rc::from("slot"), Value::Number(*section as f64));
+            w.set(Rc::from("ammo"), Value::Number(*ammo));
+            w.set(Rc::from("channel"), Value::Number(*channel));
+            weapons.push(Value::Object(Rc::new(w)));
+        }
+        if !weapons.is_empty() {
+            let deployed = Object::from_written(vec![(Rc::from("weapons"), Value::Array(Rc::new(weapons)))]);
+            out.set(Rc::from(DEPLOYED_KEY), Value::Object(Rc::new(deployed)));
+        }
+    }
+    Value::Object(Rc::new(out))
+}
+
 fn parse_pitch_yaw_pairs(pairs: &[(String, String)]) -> Vec<Value> {
     pairs
         .iter()
@@ -1565,10 +1713,25 @@ fn coerce_odf_object_numbers_with_classes(
                 .is_some_and(|n| n != 0.0 && n.is_finite())
         });
 
+    // A 2005 recon droid: a soldier's remote weapon whose ordnance is a
+    // droid that is not a guided missile. It stays where the combat registry
+    // names it; the battle reads it as the weapon's droid.
+    let recon_droid = allow_guided_droid
+        && !promote_to_item
+        && !promote_to_droid
+        && weapon_base == "remote"
+        && ord_base == "droid"
+        && obj.get("droid").is_none_or(Value::is_null);
     let mut out = Object::new();
     for (k, v) in obj.entries() {
         if promote_to_item && k == "ordnance" {
-            out.set(Rc::from("item"), coerce_swbf2_item(v));
+            let item = coerce_swbf2_item(v);
+            let turret = ord_base == "portableturret";
+            out.set(Rc::from("item"), if turret { swbf2_turret_item(item, side_classes) } else { item });
+            continue;
+        }
+        if recon_droid && k == "ordnance" {
+            out.set(Rc::from("ordnance"), coerce_swbf2_recon_droid(v, side_classes));
             continue;
         }
         if promote_to_droid && k == "ordnance" {
@@ -3341,6 +3504,96 @@ mod swbf2_tests {
         let craft_ord = craft_gun.get("ordnance").expect("craft weapon must keep its ordnance record");
         assert_eq!(craft_ord.get("GuidedMissile").and_then(Value::as_f64), Some(1.0));
         assert_eq!(craft_ord.get("BoostSpeed").and_then(Value::as_f64), Some(190.0));
+    }
+
+    fn deployable_classes() -> Value {
+        crate::json::parse(
+            r#"{
+                "wpnc": {
+                    "test_turret_gun": {"name": "test_turret_gun", "base": "cannon",
+                        "properties": [["MaxRange", "40"], ["ShotDelay", "1.7"], ["SalvoCount", "4"], ["OrdnanceName", "test_turret_bolt"]]},
+                    "test_droid_gun": {"name": "test_droid_gun", "base": "cannon",
+                        "properties": [["ShotDelay", "0.15"], ["OrdnanceName", "test_droid_bolt"]]},
+                    "test_droid_destruct": {"name": "test_droid_destruct", "base": "destruct",
+                        "properties": [["SalvoCount", "4"], ["OrdnanceName", "test_droid_strike"]]}
+                },
+                "ordc": {
+                    "test_turret_bolt": {"name": "test_turret_bolt", "base": "bolt", "properties": [["Velocity", "100.0"], ["LifeSpan", ".8"], ["MaxDamage", "100"]]},
+                    "test_droid_bolt": {"name": "test_droid_bolt", "base": "bolt", "properties": [["Velocity", "160.0"], ["LifeSpan", "0.8"]]},
+                    "test_droid_strike": {"name": "test_droid_strike", "base": "bolt", "properties": [["Velocity", "60.0"], ["LifeSpan", "5"]]}
+                },
+                "expc": {}
+            }"#,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_2005_auto_turret_item_carries_its_gun_and_its_life() {
+        let raw = crate::json::parse(
+            r#"{
+                "class": "test_marksman", "base": "soldier", "properties": [["MaxHealth", "300"]],
+                "weapons": [{
+                    "class": "test_turret_dispenser", "base": "dispenser", "MaxItems": "1.0",
+                    "ordnance": {"class": "test_turret", "base": "portableturret", "MaxHealth": "50.0", "LifeTime": "60.0",
+                        "PitchLimits": "-35 35", "MaxTurnSpeed": "3.8", "WeaponName": "test_turret_gun"}
+                }]
+            }"#,
+        )
+        .unwrap();
+        let unit = materialize_swbf2_unit_with_classes(&raw, Some(&deployable_classes()));
+        let gun = &unit.get("weapons").unwrap().as_array().unwrap()[0];
+        let item = gun.get("item").expect("the dispenser's turret is its item");
+        assert_eq!(item.get("base").and_then(Value::as_str), Some("portableturret"));
+        assert_eq!(item.get("LifeSpan").and_then(Value::as_f64), Some(60.0));
+        assert_eq!(item.get("PitchLimits").and_then(|v| v.at(0)).and_then(Value::as_f64), Some(-35.0));
+        let turret_gun = item.get(DEPLOYED_KEY).and_then(|d| d.get("weapon")).expect("the turret's gun");
+        assert_eq!(turret_gun.get("MaxRange").and_then(Value::as_f64), Some(40.0));
+        let bolt = turret_gun.get("ordnance").expect("its ordnance");
+        assert_eq!(bolt.get("Velocity").and_then(Value::as_f64), Some(100.0));
+    }
+
+    #[test]
+    fn a_2005_recon_droid_stays_the_weapons_ordnance_with_its_guns_by_section() {
+        let raw = crate::json::parse(
+            r#"{
+                "class": "test_officer", "base": "soldier", "properties": [["MaxHealth", "300"]],
+                "weapons": [{
+                    "class": "test_remote", "base": "remote", "SwitchImmediately": "1",
+                    "ordnance": {"class": "test_probe", "base": "droid", "MaxHealth": "100.0", "Acceleration": "25.0", "GravityScale": "1.0//2",
+                        "TrackOffset": "0.0 -0.25 1.8", "PitchLimits": "-50.0 50.0",
+                        "properties": [["WeaponSection", "1"], ["WeaponAmmo", "0"], ["WeaponChannel", "0"],
+                            ["WeaponSection", "2"], ["WeaponAmmo", "1"], ["WeaponChannel", "1"],
+                            ["WeaponSection", "1"], ["WeaponName", "test_droid_gun"],
+                            ["WeaponSection", "2"], ["WeaponName", "test_droid_destruct"]]}
+                }]
+            }"#,
+        )
+        .unwrap();
+        let unit = materialize_swbf2_unit_with_classes(&raw, Some(&deployable_classes()));
+        let gun = &unit.get("weapons").unwrap().as_array().unwrap()[0];
+        assert!(gun.get("droid").is_none(), "the registry keeps naming it under ordnance");
+        let droid = gun.get("ordnance").expect("the droid");
+        assert_eq!(droid.get("TrackOffset").and_then(|v| v.at(2)).and_then(Value::as_f64), Some(1.8));
+        assert_eq!(droid.get("GravityScale").and_then(Value::as_f64), Some(1.0), "the number before its comment");
+        let guns = droid.get(DEPLOYED_KEY).and_then(|d| d.get("weapons")).and_then(Value::as_array).expect("its guns");
+        assert_eq!(guns.len(), 2);
+        assert_eq!(guns[0].get("class").and_then(Value::as_str), Some("test_droid_gun"));
+        assert_eq!(guns[0].get("channel").and_then(Value::as_f64), Some(0.0));
+        assert!(guns[0].get("ordnance").is_some());
+        assert_eq!(guns[1].get("base").and_then(Value::as_str), Some("destruct"));
+        assert_eq!(guns[1].get("ammo").and_then(Value::as_f64), Some(1.0));
+        assert!(guns[1].get("strike").is_some(), "a destruct weapon's ordnance is its strike");
+
+        // The combat registry never enters a deployable's definitions; the
+        // deployed registry names them after it.
+        let content = Value::Object(Rc::new(Object::from_written(vec![(Rc::from("unit"), unit.clone())])));
+        let combat = crate::registry::combat_registry(&content).unwrap();
+        assert!(combat.iter().all(|(path, _)| !path.contains(DEPLOYED_KEY)));
+        assert!(combat.iter().any(|(path, _)| path.ends_with("\"ordnance\"]")), "the droid keeps its path");
+        let deployed = crate::registry::deployed_registry(&content).unwrap();
+        assert_eq!(deployed.len(), 2, "the droid gun's bolt and its strike: {deployed:?}");
+        assert!(deployed.iter().all(|(path, _)| path.contains(DEPLOYED_KEY)));
     }
 
     #[test]

@@ -176,6 +176,14 @@ fn read_server_message(bytes: &[u8]) -> Result<Message<'_>, &'static str> {
 /// A 2005 welcome's `flightCeiling`: a JSON number that is a finite IEEE
 /// binary32 (magnitude at most 3.4028234663852886e38) widened exactly, as a
 /// mission script supplies it; none when absent or anything else.
+/// The deployed definitions' paths an entity registry message names beside
+/// its registry (`deployed`); none from a server that names none.
+fn deployed_paths(message: &serde_json::Value) -> Vec<String> {
+    message.get("deployed").and_then(serde_json::Value::as_array)
+        .map(|paths| paths.iter().filter_map(|p| p.as_str().map(str::to_string)).collect())
+        .unwrap_or_default()
+}
+
 /// The words of a server line that says the battle waits for more players (an operator's line
 /// marked `"waiting": true`); none for any other chat line.
 fn waiting_line(bytes: &[u8]) -> Option<String> {
@@ -317,6 +325,9 @@ pub struct Receiver {
     pub latest: f64,
     pub complete: bool,
     pub registry: bool,
+    /// The deployed definitions the server names beside its registry (2005
+    /// deployables, numbered after the combat ids); empty when it names none.
+    pub deployed: Vec<String>,
     expected: serde_json::Value,
     bounds: PositionBounds,
     pub estimator: EstimatorState,
@@ -412,6 +423,7 @@ impl Receiver {
             latest: 0.,
             complete: false,
             registry: false,
+            deployed: Vec::new(),
             expected,
             bounds,
             estimator: EstimatorState { hz: 60., window: 64., at: 0., count: 0., offset: None, dropped: None, offsets: vec![0.; 64] },
@@ -1317,6 +1329,7 @@ impl Receiver {
                 }
                 wanted["contentEpoch"] = epoch.into();
                 if let Some(save)=&mut self.recording {save.registry(&wanted); }
+                self.deployed = deployed_paths(&value);
                 if value["registry"] != wanted {
                     self.fault = Some("entity content/input registry mismatch");
                     return;
@@ -1428,6 +1441,7 @@ impl Receiver {
                     self.fault = Some("entity content/input registry mismatch");
                     return;
                 }
+                self.deployed = deployed_paths(&value);
                 // A 2005 match's dictionaries travel as records beside the registry.
                 if let (Some(plan), Some(records)) = (&self.swbf2_plan, value.get("records")) {
                     let Some(records) = records.as_array().filter(|r| r.len() <= bfe_sim::wire::revisions::MAX_KINDS) else {

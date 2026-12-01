@@ -46,6 +46,8 @@ pub struct RegistryInput {
     pub weapons: Vec<String>,
     pub posts: Vec<String>,
     pub combat: Vec<(String, ContentValue)>,
+    /// The deployed registry (2005 deployables), numbered after `combat`.
+    pub deployed: Vec<(String, ContentValue)>,
 }
 impl RegistryInput {
     /// registryContent restricts sides to the mission before walking combat
@@ -74,7 +76,9 @@ impl RegistryInput {
             ("sideFx", ContentValue::Object(Rc::new(Object::from_written(side_fx))))];
         if let Some(props) = &battle.props { top.push(("props", props.clone())); }
         if let Some(vehicles) = &battle.vehicle_def { top.push(("vehicles", vehicles.clone())); }
-        let mut out = Self { combat: bfe_content::registry::combat_registry(&object(top)).map_err(error)?, ..Default::default() };
+        let walked = object(top);
+        let mut out = Self { combat: bfe_content::registry::combat_registry(&walked).map_err(error)?,
+            deployed: bfe_content::registry::deployed_registry(&walked).map_err(error)?, ..Default::default() };
         for (_, side) in entries(Some(&sides)) {
             for (class, def) in entries(side.get("units")) {
                 out.classes.push(class.to_string());
@@ -150,7 +154,7 @@ impl SourceDefinitions {
         // them protocol zero or borrowing another side's equal-looking mine.
         let combat = |values: &[ContentValue]| -> Vec<WireStoreDefinition> {
             values.iter().enumerate().filter_map(|(definition, value)| {
-                input.combat.iter().position(|(_, source)| source.same(value)).map(|id|
+                input.combat.iter().chain(input.deployed.iter()).position(|(_, source)| source.same(value)).map(|id|
                     WireStoreDefinition { definition: definition as u32, id: id as u32 + 1 })
             }).collect()
         };
@@ -162,6 +166,8 @@ impl SourceDefinitions {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Registry {
     pub classes: Vec<String>, pub weapons: Vec<String>, pub posts: Vec<String>, pub combat_paths: Vec<String>,
+    /// The deployed registry's paths, named beside the descriptor (never in it).
+    pub deployed_paths: Vec<String>,
     /// The battle's game: it chooses the registry's held code table.
     pub family: bfe_family::GameFamily,
 }
@@ -189,6 +195,13 @@ fn places(world: &World) -> usize {
     world.sim.store.spawning.teams.iter().map(|team| team.characters.len()).sum()
 }
 
+/// The items a battle's 2005 auto turrets can add at once: one for each place
+/// (a thrower keeps one, MaxItems 1) when an item is one; none otherwise.
+fn turret_items(values: &DefinitionValues, places: usize) -> usize {
+    let turret = values.items.iter().any(|item| item.get("base").and_then(ContentValue::as_str) == Some("portableturret"));
+    if turret { places } else { 0 }
+}
+
 /// Everything a 2005 battle's capture can publish at once: the bodies of its
 /// rosters' places, hulls, pooled items, turrets, remote droids (one per body
 /// when the battle has a remote weapon), and its world fields.
@@ -197,8 +210,8 @@ fn census(world: &World, cx: &Cx, values: &DefinitionValues) -> crate::wire::bou
     let pools = cx.battle.world.get("mission").and_then(|m| m.get("pools"));
     let pool = |name: &str, fallback: f64| pools.and_then(|p| p.get(name)).filter(|v| !matches!(v, ContentValue::Null))
         .map(|v| bfe_content::js::to_number(Some(v))).unwrap_or(fallback);
-    let items = pool("mine", 50.0) + pool("powerupitem", 25.0);
     let places = places(world);
+    let items = pool("mine", 50.0) + pool("powerupitem", 25.0) + turret_items(values, places) as f64;
     let bodies = 2 * places;
     let hulls = store.vehicle.slots() as usize;
     let fields = producers(world, cx, bodies, hulls).iter().map(|producer| producer.count).try_fold(0, usize::checked_add).unwrap_or(usize::MAX);
@@ -332,7 +345,11 @@ impl Session {
         let descriptor = registry.descriptor_text()?;
         let class = encode(&json!(player.class_name))?;
         let number = |n: f64| if n.is_finite() { bfe_content::js::number_to_string(n) } else { "null".into() };
-        Ok([format!("{{\"type\":\"entity-registry\",\"registry\":{descriptor}}}"),
+        // Deployed definitions travel beside the registry, never in it: a
+        // client that does not know them still matches the registry.
+        let deployed = if registry.deployed_paths.is_empty() { String::new() }
+            else { format!(",\"deployed\":{}", encode(&json!(registry.deployed_paths))?) };
+        Ok([format!("{{\"type\":\"entity-registry\",\"registry\":{descriptor}{deployed}}}"),
             format!("{{\"type\":\"welcome\",\"epoch\":1,\"snapshotMode\":\"snapshot-delta-v1\",\"unitId\":{},\"playerId\":{},\"generation\":{},\"team\":{},\"className\":{class},\"spectator\":false,\"teamSelect\":{},\"tick\":{}}}",
                 player.unit_id, player.unit_id, number(player.generation), number(player.team), player.team_select, number(player.tick))])
     }
@@ -404,12 +421,12 @@ pub fn create_registry(world: &mut World, cx: &mut Cx, input: &RegistryInput, ca
     let mut tables = tables.into_iter();
     let registry = Registry { classes: tables.next().unwrap_or_default(), weapons: tables.next().unwrap_or_default(),
         posts: tables.next().unwrap_or_default(), combat_paths: input.combat.iter().map(|(path, _)| path.clone()).collect(),
-        family: cx.options.family };
+        deployed_paths: input.deployed.iter().map(|(path, _)| path.clone()).collect(), family: cx.options.family };
     if registry.classes.is_empty() { return Err(error("entity registry has no classes")); }
     Ok(registry)
 }
 
-fn store_setup(cx: &mut Cx, registry: &Registry, definitions: &SourceDefinitions, player: &LocalPlayer) -> Result<Call, AdmitError> {
+fn store_setup(cx: &mut Cx, registry: &Registry, definitions: &SourceDefinitions, player: &LocalPlayer, turrets: usize) -> Result<Call, AdmitError> {
     let mut call = Call::default();
     let unbuilt = cx.intern(&mut call, "unbuilt"); let built = cx.intern(&mut call, "built"); let destroyed = cx.intern(&mut call, "destroyed");
     let mut names = |values: &[String]| values.iter().enumerate().map(|(i, name)|
@@ -421,7 +438,7 @@ fn store_setup(cx: &mut Cx, registry: &Registry, definitions: &SourceDefinitions
     let pools = cx.battle.world.get("mission").and_then(|m| m.get("pools"));
     let capacity = |name: &str, fallback| pools.and_then(|p| p.get(name)).filter(|v| !matches!(v, ContentValue::Null))
         .map(|v| bfe_content::js::to_number(Some(v))).unwrap_or(fallback);
-    let items = capacity("mine", 50.0) + capacity("powerupitem", 25.0);
+    let items = capacity("mine", 50.0) + capacity("powerupitem", 25.0) + turrets as f64;
     if !items.is_finite() || items < 0.0 || items > 256.0 || items.fract() != 0.0 { return Err(error("invalid item capture capacity")); }
     // The identities and rows capture tracks: the released 256 and 512 for a
     // 2004 battle, the wire's whole slot domain for a 2005 one.
@@ -495,7 +512,8 @@ pub fn create_host(world: &mut World, cx: &mut Cx, player: &LocalPlayer, input: 
     perform(world, cx, &mut calls, "input_mailbox_spawn", call, |world| {
         crate::input::module::input_mailbox_spawn_in(world, player.mailbox); Ok(())
     })?;
-    let call = store_setup(cx, &registry, &definitions, player)?;
+    let turrets = turret_items(values, places(world));
+    let call = store_setup(cx, &registry, &definitions, player, turrets)?;
     let source = key(world, cx, &mut calls, "wire_store_source_create", call, crate::wire::store_source::wire_store_source_create_in)?;
     // Its capture stage swaps with the committed one, so both hold as many fields.
     if swbf2 {
@@ -511,7 +529,7 @@ pub fn create_host(world: &mut World, cx: &mut Cx, player: &LocalPlayer, input: 
     // so publication never sees a half-attached canonical producer.
     let publication = key(world, cx, &mut calls, "wire_publish_create", scalar(&[runtime as f64, source as f64, stagger as f64, shots as f64, host as f64, combat as f64]),
         |world| crate::wire::publish_module::wire_publish_create_in(world, runtime, source, stagger, shots, host, combat))?;
-    let mut call = store_setup(cx, &registry, &definitions, player)?; call.args = vec![source as f64];
+    let mut call = store_setup(cx, &registry, &definitions, player, turrets)?; call.args = vec![source as f64];
     key(world, cx, &mut calls, "wire_store_source_configure", call, |world| crate::wire::store_source::wire_store_source_configure_in(world, source) as usize)?;
     perform(world, cx, &mut calls, "wire_host_op", scalar(&[host as f64, 0.0, 1.0, at, 0.0]), |world| {
         crate::wire::host::wire_host_op_in(world, host, 0, 1, at, 0.0); Ok(())
