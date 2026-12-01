@@ -1,18 +1,34 @@
 # Battlefront Eternal
 
-A fan-made engine, written in Rust, that plays *Star Wars: Battlefront* (2004)
-and *Star Wars: Battlefront II* (2005) from your own Steam or GOG copies.
-One OpenGL renderer, one 60 Hz simulation and a new sound engine that plays
-each battle's original mix exactly or as a spatial sound stage up to 7.1.4
-and on headphones. Instant Action against bots and online battles on
-dedicated servers, on Windows, Linux (x64 and ARM64) and macOS.
+A free, open-source (GPL-3.0-only) fan-made engine, written in Rust, that
+plays both *Star Wars: Battlefront* (2004) and *Star Wars: Battlefront II*
+(2005) from your own PC copies in one client, one launcher and one dedicated
+server. It runs all 17 maps (30 Conquest battles) of the 2004 game and all
+24 maps (87 of 89 Instant Action missions, including heroes, vehicles and
+Space battles) of the 2005 game, with up to 64 players online, a pure-Rust
+Lua 5.0 virtual machine (`rust/bfe-script`) for stock and mod mission scripts,
+a built-in mod manager, OpenGL Classic and Enhanced visuals, 48 kHz Classic
+and Enhanced spatial sound, controllers, replays and spectating, on Windows,
+Linux (x64 and ARM64) and macOS (Apple silicon).
 
-> **Battlefront II is playable.** 87 of the 2005 game's 89 Instant Action
-> missions on all 24 maps, with heroes, vehicles, Space battles and online
-> play. The two held back are Polis Massa's Conquest in both eras; the
-> [known gaps](#known-gaps-in-battlefront-ii) are listed below. Reports of
-> anything that does not match the 2005 game are very welcome
-> ([how to report](CONTRIBUTING.md)).
+## At a glance
+
+| Capability | Battlefront Eternal today |
+| --- | --- |
+| **Games supported** | *Star Wars: Battlefront* (2004) and *Star Wars: Battlefront II* (2005), one launcher, mixed playlists |
+| **Maps and missions** | **2004:** all 17 maps, 30 Conquest battles. **2005:** all 24 maps (ground and Space), 87 of 89 Instant Action missions (Conquest, 2-flag CTF, 1-flag CTF, Hunt, XL, Hero Assault, Space Assault; Polis Massa Conquest in both eras held back) |
+| **Online multiplayer** | Up to 64 players (32 a side), bots filling empty slots, 60 Hz encrypted UDP, server browser with measured ping, LAN, NAT hole punching and relay, spectating and replays |
+| **Dedicated servers** | `bfeserver`: headless Linux (x64 and ARM64, no GPU), systemd, Docker, LinuxGSM, or hosted from the app; single-game or mixed 2004/2005 playlists |
+| **Mods and Lua scripts** | Built-in **MODS** manager for both games (add-on maps, replacement mods, folders/ZIP/7z/RAR, one-switch Classic Only, online Get and join); 2005 stock and mod mission scripts run on `rust/bfe-script`, a sandboxed pure-Rust Lua 5.0.3 VM |
+| **Platforms** | Windows 10/11 (x64), Linux (x64 and ARM64), macOS (Apple silicon, signed and notarized); self-updating |
+| **Graphics, sound and input** | OpenGL ES 3.0 / OpenGL 3.3 (Classic and Enhanced modes), 48 kHz Classic and Enhanced spatial sound (up to 7.1.4 and binaural headphones), Xbox/PlayStation/Switch controllers, `.bfepack` content packs |
+| **Licence and game files** | Open source, GPL-3.0-only, written in Rust; players bring their own copies (Steam, GOG, EA app/Origin, Amazon, or retail PC install/disc) |
+
+See the full **[Feature matrix](docs/FEATURES.md)**, **[FAQ](#faq)**,
+**[Known gaps in Battlefront II](#known-gaps-in-battlefront-ii)** and
+**[Planned](#planned)** sections below. Reports of anything that does not
+match the 2004 or 2005 games are very welcome
+([how to report](CONTRIBUTING.md)).
 
 You bring the games: no original game files are included in this repository
 or distributed with the app. On first launch the app finds your copies and
@@ -300,6 +316,15 @@ mouse, keyboard or controller across all three menu looks.
   both games. Mod maps appear in Instant Action with a **MOD** badge and
   author credit; replacement mods toggle on and off in an explicit load order
   (a later mod wins any shared file, and conflicts are shown explicitly).
+- **Lua mission scripts.** Battlefront II (2005) add-on maps and replacement
+  `mission.lvl` mods run their own compiled Lua 5.0 mission scripts inside
+  `rust/bfe-script`, the engine's pure-Rust, sandboxed, deterministic Lua
+  5.0.3 virtual machine (`#![forbid(unsafe_code)]`). Battlefront (2004)
+  add-on Lua 4.0 scripts (`addme.script` and `mission.lvl`) are read during
+  preparation and played on the engine's Conquest rules. Custom eras and
+  extra modes from the Unofficial v1.3 Patch are not wired into the mission
+  list yet, and `shell.lvl` menu replacements have no effect because
+  Battlefront Eternal draws its own menus.
 - **Classic is never touched.** Every mod prepares in its own folder beside
   your game library, never inside it or your Steam/GOG install. One
   **CLASSIC ONLY** switch in the manager and on Instant Action turns every
@@ -366,7 +391,8 @@ additions as options, each one CLASSIC or ENHANCED in the menus:
 ## Getting started
 
 You need your own copy of *Star Wars: Battlefront* (2004), *Star Wars:
-Battlefront II* (2005) or both, from Steam or GOG. Download the app from
+Battlefront II* (2005) or both (Steam, GOG, EA app/Origin, Amazon, or a
+retail PC install or mounted disc). Download the app from
 <https://battlefronteternal.com>:
 
 - **Windows 10 and 11 (x64):** the installer. It installs for your user
@@ -382,13 +408,14 @@ Battlefront II* (2005) or both, from Steam or GOG. Download the app from
   ([docs/development.md](docs/development.md), "Building and running on
   macOS").
 
-On first launch the app looks for each game in Steam, GOG Galaxy and Heroic,
-says what it found, asks before preparing anything, and then prepares the
-maps, armies, interface and sound into your user folder. This happens once
-per game. Battlefront (2004) takes about 9 minutes on a 2011 quad-core PC
-(playable after about 5), longer with the optional Enhanced sound. For each
-game the preparing screen shows the time left, estimated for your computer. If it cannot find a game, choose the folder that holds
-`GameData`, or import data prepared on another computer.
+On first launch the app looks for each game in Steam, GOG Galaxy, Heroic,
+EA/Origin and Amazon installs, says what it found, asks before preparing
+anything, and then prepares the maps, armies, interface and sound into your
+user folder. This happens once per game. Battlefront (2004) takes about 9
+minutes on a 2011 quad-core PC (playable after about 5), longer with the
+optional Enhanced sound. For each game the preparing screen shows the time
+left, estimated for your computer. If it cannot find a game, choose the folder
+that holds `GameData`, or import data prepared on another computer.
 
 The app updates itself when it starts, without a reinstall or a password,
 and keeps your settings, identity and prepared data. Updates never interrupt
@@ -443,18 +470,19 @@ describes the design.
   either game or both, each marked with its game, and the screen shows how
   players reach the server (IPv4, IPv6 or the relay).
 - **Dedicated server:** `bfeserver` runs headless on a Linux machine (x64
-  or ARM64, no GPU). Run `bfeserver` with no arguments for its setup menu,
-  `bfeserver --serve` to serve, and `bfeserver --help` for the options. It
-  runs as a systemd service and prepares its own Battlefront (2004) data from
-  a copy of the game you put on the server. A server set up with the updater
+  or ARM64, no GPU), under systemd, Docker or LinuxGSM. Run `bfeserver` with
+  no arguments for its setup menu, `bfeserver --serve` to serve, and
+  `bfeserver --help` for the options. It prepares its own data for either
+  game or both from owned installations you put on the server (or uses a
+  copied `swbf2/.content` folder for 2005). A server set up with the updater
   follows the release channel by itself; otherwise the server archive's
   `install-server.sh` installs or updates it with one command
   ([server updates](docs/server-updates.md),
   [dedicated server](docs/native-server.md)). The game port (UDP and TCP
   18451 by default) must be open to players.
-- **Battlefront II on a dedicated server.** Give `install-server.sh --game`
-  your 2004 or 2005 installation, or the folder holding both installations.
-  You can also copy the app's prepared `swbf2/.content` folder to
+- **Mixed playlists on a dedicated server.** Give `install-server.sh --game`
+  your 2004 or 2005 installation, or a parent folder holding both
+  installations, or copy the app's prepared `swbf2/.content` folder to
   `<data>/swbf2/.content` on the server. One playlist can include battles
   from both games ([dedicated server](docs/native-server.md)).
 
@@ -511,6 +539,7 @@ and building the packages.
 
 ## Documentation
 
+- [Feature matrix](docs/FEATURES.md): implemented capabilities across Battlefront (2004) and Battlefront II (2005)
 - [Crate map](docs/crate-map.md) and [invariants](docs/invariants.md): read both before changing code
 - [Development and playtesting](docs/development.md)
 - [Desktop app, packages and first launch](docs/desktop.md) and [updates](docs/desktop-updates.md)
@@ -524,6 +553,26 @@ and building the packages.
 - [Mods](docs/MODS.md): installing, managing, hosting and authoring mods
 - [Game file formats](docs/formats.md), the [feature audit](docs/feature-audit.md) and the [parity page](docs/parity.md) with its [harness](docs/parity-harness.md)
 
+## FAQ
+
+**Does it support Battlefront II (2005)?**
+Yes. Battlefront Eternal plays both *Star Wars: Battlefront* (2004) and *Star Wars: Battlefront II* (2005) in one client, one launcher and one dedicated server, including mixed playlists from both games.
+
+**How many maps and modes?**
+Battlefront (2004) runs all 17 maps (the 16 original maps plus Jabba's Palace) and all 30 Conquest battles. Battlefront II (2005) runs all 24 maps (18 ground and 6 Space) and 87 of its 89 Instant Action missions across Conquest, 2-flag CTF, 1-flag CTF, Hunt, XL, Hero Assault and Space Assault; only Polis Massa Conquest in both eras is held back.
+
+**Do mods and custom maps work? Do their Lua scripts run?**
+Yes. The built-in **MODS** manager supports community add-on maps and replacement mods for both games from folders, ZIP, 7z and RAR archives, with one-switch **CLASSIC ONLY** and online **Get and join**. Battlefront II (2005) add-on maps and replacement `mission.lvl` mods run their compiled Lua 5.0 mission scripts on `rust/bfe-script`, the engine's sandboxed pure-Rust Lua 5.0.3 VM (2004 Lua 4.0 scripts are read at preparation; Unofficial v1.3 Patch custom eras/modes and `shell.lvl` menu scripts are not wired yet, and executables/DLLs are refused by design).
+
+**How many players online?**
+Up to 64 players (32 a side) per server, with bots filling empty slots, running on a 60 Hz server-authoritative encrypted UDP transport with a server browser, LAN discovery, NAT hole punching and a relay.
+
+**Can I run a dedicated server on Linux?**
+Yes. `bfeserver` is a headless native Rust server for Linux x64 and ARM64 that needs no GPU and hosts either game or mixed playlists of both, under systemd, Docker or LinuxGSM.
+
+**Which platforms?**
+Windows 10 and 11 (x64), Linux (x64 and ARM64, Debian/Ubuntu package or AppImage), and macOS on Apple silicon (macOS 12.3+, Developer ID signed and Apple notarized). All desktop builds update themselves; Intel Macs are not supported yet.
+
 ## Planned
 
 Planned work, not built yet:
@@ -535,8 +584,8 @@ Planned work, not built yet:
   Galactic Conquest, the campaign and split screen.
 - **Battlefront (2004):** Galactic Conquest and the Historical Campaign.
 - **Everything else:** vehicle cockpits in first person, an Intel Mac build,
-  signed Windows installers, easier dedicated server setup (including
-  preparing Battlefront II on the server) and leaderboards.
+  signed Windows installers, easier dedicated server setup (SteamCMD
+  acquisition and server-data bundles) and leaderboards.
 
 Dates depend on testing and are not promised. The
 [feature audit](docs/feature-audit.md) lists what the original game's data
@@ -548,13 +597,15 @@ holds that the engine does not do yet.
   movie decoder, a Rust crate of its own.
 - [rar-reader](https://github.com/centrevilletech/rar-reader): the safe-Rust
   RAR archive reader used by the mod manager, a Rust crate of its own.
+- [bfepack](https://github.com/centrevilletech/bfepack): the CLI and Rust
+  library for `.bfepack` content packs of either game or both.
 - [battlefront-eternal-server](https://github.com/centrevilletech/battlefront-eternal-server):
-  getting a dedicated server: an install script (`get-bfeserver.sh`) and a
-  Dockerfile.
+  getting a dedicated server for both games: an install script
+  (`get-bfeserver.sh`) and a Dockerfile.
 - [battlefront-eternal-master](https://github.com/centrevilletech/battlefront-eternal-master):
-  the server list and connection signaling.
+  the server list and connection signaling for both games.
 - [battlefront-eternal-relay](https://github.com/centrevilletech/battlefront-eternal-relay):
-  the relay service.
+  the relay service for both games.
 
 ## Contributing
 
