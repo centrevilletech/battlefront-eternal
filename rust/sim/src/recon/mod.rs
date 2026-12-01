@@ -199,6 +199,11 @@ pub trait World {
     ) -> Option<GuidedUnitHit> {
         None
     }
+    /// A standing 2005 auto turret along a guided missile flight segment: the
+    /// rocket meets it as it meets a wall (none: no turret stands).
+    fn cast_turret(&mut self, _store: &mut Store, _origin: Vector3, _direction: Vector3, _far: f64) -> Option<Hit> {
+        None
+    }
     /// Apply guided-rocket direct impact damage (`GuidedMissileDamage` / boosted)
     /// to a struck soldier before the detonation blast runs.
     #[allow(clippy::too_many_arguments)]
@@ -1305,6 +1310,12 @@ impl Authority {
         next_pos.add_scaled_vector(&dir, step_dist);
 
         let world_hit = world.cast(old_pos, dir, step_dist);
+        // A turret nearer than the wall stops the rocket as the wall would.
+        let world_hit = match (world_hit, world.cast_turret(store, old_pos, dir, step_dist)) {
+            (Some(w), Some(t)) if t.distance < w.distance => Some(t),
+            (None, Some(t)) => Some(t),
+            (w, _) => w,
+        };
         let unit_hit = world.cast_unit(store, old_pos, dir, step_dist, launch_owner);
         let struck_unit = match (&world_hit, &unit_hit) {
             (Some(w), Some(u)) if u.hit.distance <= w.distance => Some(*u),
@@ -2111,9 +2122,21 @@ mod one_droid_tests {
     struct Pad {
         who: Option<Ref<crate::gen::Character>>,
         explosions: Vec<u32>,
+        // A turret standing across the +z line at this z (a plane, for the test).
+        turret_z: Option<f64>,
+        blast_z: Vec<f64>,
     }
     impl World for Pad {
         fn cast(&mut self, _: Vector3, _: Vector3, _: f64) -> Option<Hit> { None }
+        fn cast_turret(&mut self, _: &mut Store, origin: Vector3, direction: Vector3, far: f64) -> Option<Hit> {
+            let z = self.turret_z?;
+            if direction.z <= 1e-6 || origin.z > z {
+                return None;
+            }
+            let at = (z - origin.z) / direction.z;
+            (at <= far).then(|| Hit { distance: at, point: Vector3::new(origin.x + direction.x * at, origin.y + direction.y * at, z),
+                normal: Vector3::new(0.0, 0.0, -1.0) })
+        }
         fn cast_unit(&mut self, _: &mut Store, _: Vector3, _: Vector3, _: f64, _: Ref<OwnerSnapshot>) -> Option<GuidedUnitHit> { None }
         fn direct_hit(&mut self, _: &mut Authority, _: &mut Store, _: Ref<Unit>, _: Nullable<HitPart>, _: f64, _: Vector3, _: Vector3, _: Ref<OwnerSnapshot>) {}
         fn blast_blocked(&mut self, _: Vector3, _: Vector3) -> bool { false }
@@ -2124,9 +2147,42 @@ mod one_droid_tests {
         }
         fn fire(&mut self, _: &mut Authority, _: &mut Store, _: u32, _: Vector3, _: Vector3, _: Ref<OwnerSnapshot>) {}
         fn fired(&mut self, _: &Store, _: Ref<ReconDroid>, _: Shot, _: Vector3) {}
-        fn explode(&mut self, _: &mut Authority, _: &mut Store, def: u32, _: Vector3, _: Ref<OwnerSnapshot>) {
+        fn explode(&mut self, _: &mut Authority, _: &mut Store, def: u32, at: Vector3, _: Ref<OwnerSnapshot>) {
             self.explosions.push(def);
+            self.blast_z.push(at.z);
         }
+    }
+
+    /// A piloted guided rocket meets a 2005 auto turret on its path as it
+    /// meets a wall: it blows up there instead of flying through.
+    #[test]
+    fn a_guided_rocket_blows_up_on_a_turret() {
+        let mut defs = Definitions::default();
+        defs.droids.push(DroidDef {
+            explosion: Some(71),
+            guided: Some(GuidedMissileDef {
+                min_speed: 12.0, max_speed: 18.0, boost_speed: 44.0, accel: 30.0, boost_accel: 90.0, energy_bar: 100.0,
+                energy_restore: -6.0, boost_drain: 18.0, pitch_rate: 0.9, turn_rate: 1.5, direct_damage: 250.0,
+                boost_damage: 600.0, boost_threshold: 0.75, explosion_critical: None,
+            }),
+            ..Default::default()
+        });
+        let mut auth = Authority::new(defs, 4, 4);
+        let mut store = Store::default();
+        let shooter = store.unit.insert(Unit { alive: true, generation: 1.0, ..Default::default() });
+        let owner = F3UnitKey { slot: shooter.slot, generation: shooter.gen, life: 1.0 };
+        let ctx = auth.attach(&mut store, 1, owner, 11).unwrap();
+        let token = auth.reserve(&store).unwrap();
+        let mut world = Pad { who: None, explosions: Vec::new(), turret_z: Some(6.0), blast_z: Vec::new() };
+        let r = auth.launch(&mut store, &mut world, ctx, token, 0, 1, Vector3::new(0.0, 2.0, 0.0), Vector3::new(0.0, 0.0, 10.0), 0.0, 1.0, true).unwrap();
+        for tick in 1..=120 {
+            auth.step(&mut store, &mut world, 1, tick as f64, 1.0 / 60.0, Input::default()).unwrap();
+            if store.recon_droid.get(r).is_none_or(|d| d.dead) {
+                break;
+            }
+        }
+        assert_eq!(world.explosions, [71], "it blew up");
+        assert!(world.blast_z.iter().all(|&z| z <= 6.0 && z > 5.0), "at the turret: {:?}", world.blast_z);
     }
 
     /// A 2005 player has one droid out. One still flying from
@@ -2144,7 +2200,7 @@ mod one_droid_tests {
             let shooter = store.unit.insert(Unit { alive: true, generation: 1.0, ..Default::default() });
             let owner = F3UnitKey { slot: shooter.slot, generation: shooter.gen, life: 1.0 };
             let ctx = auth.attach(&mut store, 1, owner, 5).unwrap();
-            let mut world = Pad { who: Some(player), explosions: Vec::new() };
+            let mut world = Pad { who: Some(player), explosions: Vec::new(), turret_z: None, blast_z: Vec::new() };
             let launch = |auth: &mut Authority, store: &mut Store, world: &mut Pad| {
                 let token = auth.reserve(store).unwrap();
                 auth.launch(store, world, ctx, token, 0, 1, Vector3::new(0.0, 2.0, 0.0), Vector3::new(0.0, 0.0, 5.0), 0.0, 1.0, false).unwrap()

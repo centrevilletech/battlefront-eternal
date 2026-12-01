@@ -319,6 +319,17 @@ impl<'a, W: World + ?Sized> Cx<'a, W> {
             }
             let any_unit = !hits.is_empty();
             self.w.recycle_piercing_query(hits);
+            // A 2005 piercing beam goes through a turret as through a soldier, hurting it.
+            if self.defs().swbf2_tuning(def).is_some() {
+                if let Some((item, _)) = self.turret_struck(position, direction, static_dist) {
+                    self.beam(r).damage = Some(damage);
+                    let team = self.s().item.get(item).map_or(0.0, |t| t.team);
+                    let amount = self.w.turret_damage(DefArg::Beam(r), owner, team);
+                    if amount > 0.0 {
+                        self.hurt(item, amount);
+                    }
+                }
+            }
             if let Some(body) = hit.and_then(|h| h.body) {
                 self.w.hit(body, DefArg::Beam(r), owner, direction, end);
             }
@@ -717,9 +728,9 @@ impl<'a, W: World + ?Sized> Cx<'a, W> {
                 }
             };
             // A 2005 auto turret nearer than what else the step meets stops a
-            // 2005 rocket, shell or bullet as it stops a bolt: its direct hit,
-            // then its blast.
-            if has_swbf2 && kind != RoundKind::Fatray {
+            // 2005 rocket, shell, bullet or arc as it stops a bolt: its direct
+            // hit, then its blast.
+            if has_swbf2 {
                 let reach = unit_hit.as_ref().map(|u| u.distance).or(hit.map(|h| h.distance)).unwrap_or(length);
                 if let Some((item, at)) = self.turret_struck(previous, ray, reach) {
                     let speed = math::length(velocity);
@@ -1328,9 +1339,13 @@ mod beam_tests {
         static_hit: Option<Hit>,
         pierce_hits: Vec<UnitHit>,
         damaged: Vec<(Ref<Unit>, f64)>,
+        // Standing 2005 auto turrets; each hit on one does 7 damage.
+        turrets: Vec<crate::items::TurretState>,
     }
 
     impl World for FakeBeamWorld {
+        fn turrets(&mut self) -> Option<&mut Vec<crate::items::TurretState>> { Some(&mut self.turrets) }
+        fn turret_damage(&mut self, _def: DefArg, _owner: OrdnanceOwner, _team: f64) -> f64 { 7.0 }
         fn store(&self) -> &Store { &self.store }
         fn store_mut(&mut self) -> &mut Store { &mut self.store }
         fn strings_mut(&mut self) -> &mut Strings { &mut self.strings }
@@ -1419,6 +1434,7 @@ mod beam_tests {
                 UnitHit { unit: u3, distance: 75.0, point: [0.0, 1.0, 75.0], normal: [0.0, 0.0, -1.0], part: Nullable::Value(HitPart::Body) },
             ],
             damaged: Vec::new(),
+            turrets: Vec::new(),
         };
         let mut cx = Cx::new(&mut world);
         cx.fire_round(DefId(0), [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], OrdnanceOwner::Player, None, None, BeamSource::Null, 0.0, None, None);
@@ -1432,6 +1448,76 @@ mod beam_tests {
         // 0.05 / 0.20 of 120 = 30 damage per pierced target on this tick.
         assert!((world.damaged[0].1 - 30.0).abs() < 1e-9);
         assert!((world.damaged[1].1 - 30.0).abs() < 1e-9);
+    }
+
+    /// A 2005 auto turret standing at `z` on the beam's or round's line (50
+    /// health, a half-metre sphere about 0.5 m up), in `world`.
+    fn stand_turret(world: &mut FakeBeamWorld, z: f64) -> Ref<crate::gen::Item> {
+        use crate::ordnance::defs::{ItemDef, TurretDef};
+        let def = DefId(world.defs.item.len() as u32);
+        let num = Field::Num;
+        world.defs.item.push(ItemDef {
+            base: Field::Str("portableturret".into()), gravity: num(1.0), rebound: num(0.0), friction: num(1.0),
+            life_span: Field::Undefined, max_health: num(50.0), health_type: Field::Undefined,
+            explosion_death: Field::Undefined, explosion_trigger: Field::Undefined, explosion_expire: Field::Undefined,
+            trigger_radius: Field::Undefined, suppress_radius: Field::Undefined,
+        });
+        world.defs.turrets.resize(def.0 as usize + 1, None);
+        world.defs.turrets[def.0 as usize] = Some(TurretDef::from_row(&[0.0; TurretDef::WORDS]));
+        let r = world.store.item.insert(crate::gen::Item { def, position: [0.0, 0.5, z], up: [0.0, 1.0, 0.0], radius: 0.5,
+            center: Some([0.0, 0.5, 0.0]), landed: true, health: 50.0, ..Default::default() });
+        world.store.items.items.push(r);
+        world.turrets.push(crate::items::TurretState { item: r, owner: OrdnanceOwner::Null, pitch: 0.0, cooldown: 0.0,
+            salvo: 0.0, salvo_wait: 0.0, shots: 0, engaged: false, look: 0.0 });
+        r
+    }
+
+    /// A 2005 piercing beam goes through a turret as through a soldier,
+    /// hurting it on the way.
+    #[test]
+    fn a_piercing_beam_hurts_a_turret_it_passes() {
+        let mut defs = Defs::default();
+        defs.ordnance.push(OrdnanceDef::read(|k| match k {
+            "base" => Field::Str("beam".into()),
+            "LifeSpan" => Field::Num(0.20),
+            "Damage" => Field::Num(120.0),
+            _ => Field::Undefined,
+        }));
+        defs.swbf2_tuning.push(Swbf2OrdnanceTuning { range: Some(250.0), pass_through: true, ..Default::default() });
+        let mut world = FakeBeamWorld { store: Store::default(), strings: Strings::default(), defs, cast_far: None,
+            static_hit: None, pierce_hits: Vec::new(), damaged: Vec::new(), turrets: Vec::new() };
+        let turret = stand_turret(&mut world, 20.0);
+        let mut cx = Cx::new(&mut world);
+        cx.fire_round(DefId(0), [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], OrdnanceOwner::Player, None, None, BeamSource::Null, 0.0, None, None);
+        cx.update(0.05);
+        assert_eq!(world.store.item.get(turret).unwrap().health, 43.0);
+    }
+
+    /// A 2005 rocket meets a turret on its line as it meets a wall: it stops
+    /// there and its hit hurts the turret.
+    #[test]
+    fn a_rocket_stops_on_a_turret() {
+        let mut defs = Defs::default();
+        defs.ordnance.push(OrdnanceDef::read(|k| match k {
+            "base" => Field::Str("missile".into()),
+            "Velocity" => Field::Num(60.0),
+            "LifeSpan" => Field::Num(4.0),
+            "TurnRate" => Field::Num(0.0),
+            _ => Field::Undefined,
+        }));
+        defs.swbf2_tuning.push(Swbf2OrdnanceTuning { acceleration: 0.0, ..Default::default() });
+        let mut world = FakeBeamWorld { store: Store::default(), strings: Strings::default(), defs, cast_far: None,
+            static_hit: None, pierce_hits: Vec::new(), damaged: Vec::new(), turrets: Vec::new() };
+        let turret = stand_turret(&mut world, 10.0);
+        let mut cx = Cx::new(&mut world);
+        cx.fire_round(DefId(0), [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], OrdnanceOwner::Player, None, None, BeamSource::Null, 0.0, None, None);
+        for _ in 0..30 {
+            cx.update(1.0 / 60.0);
+        }
+        let store = &world.store;
+        assert!(store.ordnance.rounds.iter().all(|&r| store.round.get(r).is_none_or(|o| o.dead || o.position[2] < 10.0)),
+            "the rocket did not fly on through the turret");
+        assert_eq!(world.store.item.get(turret).unwrap().health, 43.0);
     }
 
     #[test]
@@ -1457,6 +1543,7 @@ mod beam_tests {
             static_hit: None,
             pierce_hits: Vec::new(),
             damaged: Vec::new(),
+            turrets: Vec::new(),
         };
         let mut cx = Cx::new(&mut world);
         cx.fire_round(DefId(0), [0.0, 2.0, 0.0], [0.0, 0.0, 1.0], OrdnanceOwner::Player, None, None, BeamSource::Null, 1.0, None, None);

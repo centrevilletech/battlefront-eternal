@@ -93,6 +93,42 @@ fn turret_stray(r: Ref<Item>, shots: u32, axis: u32) -> f64 {
     f64::from(h) / 2147483648.0 - 1.0
 }
 
+/// How far along `direction` a ray from `start` enters a standing 2005 auto
+/// turret (its model's sphere about its middle); none for a gone one, one the
+/// ray misses or one it starts inside (its own rounds leave from inside).
+pub(crate) fn turret_entry(i: &Item, start: Vec3, direction: Vec3) -> Option<f64> {
+    if i.gone == Some(true) {
+        return None;
+    }
+    let middle = add_scaled(i.position, i.up, i.center.map_or(i.radius, |c| c[1]));
+    let from = sub(start, middle);
+    let b = dot(from, direction);
+    let c = dot(from, from) - i.radius * i.radius;
+    if c <= 0.0 {
+        return None;
+    }
+    let disc = b * b - c;
+    if disc < 0.0 {
+        return None;
+    }
+    let at = -b - disc.sqrt();
+    (at >= 0.0).then_some(at)
+}
+
+/// The nearest standing turret among `states` a ray meets within `far`
+/// (Cx::turret_struck for a caller holding the store and the list apart).
+pub(crate) fn turret_struck_among(store: &Store, states: &[TurretState], start: Vec3, direction: Vec3, far: f64) -> Option<(Ref<Item>, f64)> {
+    let mut best: Option<(Ref<Item>, f64)> = None;
+    for state in states {
+        let Some(at) = store.item.get(state.item).and_then(|i| turret_entry(i, start, direction)) else { continue };
+        if at > far || best.is_some_and(|(_, near)| near <= at) {
+            continue;
+        }
+        best = Some((state.item, at));
+    }
+    best
+}
+
 fn wrap_angle(a: f64) -> f64 {
     v8math::atan2(sin(a), cos(a))
 }
@@ -873,24 +909,8 @@ impl<'a, W: World + ?Sized> Cx<'a, W> {
         let mut index = 0;
         while let Some(r) = self.w.turrets().and_then(|states| states.get(index).map(|s| s.item)) {
             index += 1;
-            let Some(i) = self.w.store().item.get(r) else { continue };
-            if i.gone == Some(true) {
-                continue;
-            }
-            let middle = add_scaled(i.position, i.up, i.center.map_or(i.radius, |c| c[1]));
-            let reach = i.radius;
-            let from = sub(start, middle);
-            let b = dot(from, direction);
-            let c = dot(from, from) - reach * reach;
-            if c <= 0.0 {
-                continue;
-            }
-            let disc = b * b - c;
-            if disc < 0.0 {
-                continue;
-            }
-            let at = -b - disc.sqrt();
-            if at < 0.0 || at > far || best.is_some_and(|(_, near)| near <= at) {
+            let Some(at) = self.w.store().item.get(r).and_then(|i| turret_entry(i, start, direction)) else { continue };
+            if at > far || best.is_some_and(|(_, near)| near <= at) {
                 continue;
             }
             best = Some((r, at));

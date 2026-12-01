@@ -118,6 +118,15 @@ impl World for NativeWorld<'_, '_> {
         std::mem::swap(store, &mut self.w.sim.store);
         hit
     }
+    fn cast_turret(&mut self, store: &mut Store, origin: Vector3, direction: Vector3, far: f64) -> Option<Hit> {
+        let dir = a(direction);
+        let (_, at) = crate::items::turret_struck_among(store, &self.w.ordnance.turrets, a(origin), dir, far)?;
+        let mut point = origin;
+        point.add_scaled_vector(&direction, at);
+        let mut normal = direction;
+        normal.negate();
+        Some(Hit { distance: at, point, normal })
+    }
     fn direct_hit(
         &mut self,
         authority: &mut Authority,
