@@ -18,4 +18,14 @@ export global LogoArt {
             : look == "bf2" ? @image-url("../../art/logo-bf2-small.svg")
             : @image-url("../../art/logo-eternal-small.svg");
     }
+    public pure function large-shadow(look: string) -> image {
+        return look == "bf1" ? @image-url("../../art/logo-bf1-large-shadow.svg")
+            : look == "bf2" ? @image-url("../../art/logo-bf2-large-shadow.svg")
+            : @image-url("../../art/logo-eternal-large-shadow.svg");
+    }
+    public pure function small-shadow(look: string) -> image {
+        return look == "bf1" ? @image-url("../../art/logo-bf1-small-shadow.svg")
+            : look == "bf2" ? @image-url("../../art/logo-bf2-small-shadow.svg")
+            : @image-url("../../art/logo-eternal-small-shadow.svg");
+    }
 }

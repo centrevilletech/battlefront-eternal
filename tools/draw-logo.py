@@ -5,8 +5,11 @@ The website sets BATTLEFRONT in Saira (weight 900, width 125 percent), tilts it
 back in perspective over a stack of hard shadows, and lays the ETERNAL bar under
 its right end. The game cannot tilt text, so this turns that styling into vector
 art: glyph outlines from the shipped Saira, the same numbers as the site's CSS.
-It writes one SVG per menu look and size, and the proportions the game's logo
-component lays them out with. Only the colours differ between the looks.
+For each menu look and size it writes the sharp logo and, apart from it, its
+soft shadows: blurring is slow to render and loses nothing when drawn small and
+scaled up, so the game renders the shadows at a few pixels to the em. It also
+writes the proportions the game's logo component lays them out with. Only the
+colours differ between the looks.
 
 Requires fontTools, Brotli and uharfbuzz:  python3 tools/draw-logo.py
 """
@@ -166,6 +169,19 @@ class Face:
         return "".join(parts)
 
 
+def write(path, view, definitions, body):
+    defined = "\n".join(definitions)
+    path.write_text(f"""<?xml version="1.0" encoding="UTF-8"?>
+<!-- Written by tools/draw-logo.py from the shipped Saira (SIL OFL 1.1). Do not edit. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="{view[0]} {view[1]} {view[2]} {view[3]}" width="{view[2]}" height="{view[3]}">
+<defs>
+{defined}
+</defs>
+{body}
+</svg>
+""", encoding="utf-8", newline="\n")
+
+
 def main():
     word, tag = Face(*WORD_FACE), Face(*TAG_FACE)
     word_run, word_width = word.shape("BATTLEFRONT", TRACK)
@@ -217,9 +233,9 @@ def main():
                 for at, colour in look["word"])
             tag_stops = "".join(
                 f'<stop offset="{at}" stop-color="{look["tag"][i]}"/>' for at, i in TAG_STOPS)
-            layers = [
-                f'<g filter="url(#soft)"><use href="#w" transform="translate(0 {px(soft_y) * math.cos(TILT):.1f})" '
-                f'fill="{look["soft"][0]}" fill-opacity="{look["soft"][1]}"/></g>']
+            soft = (f'<g filter="url(#soft)"><use href="#w" transform="translate(0 {px(soft_y) * math.cos(TILT):.1f})" '
+                    f'fill="{look["soft"][0]}" fill-opacity="{look["soft"][1]}"/></g>')
+            layers = []
             for offset, colour in reversed(size["depth"]):
                 layers.append(f'<use href="#w" transform="translate(0 {px(offset) * math.cos(TILT):.1f})" '
                               f'fill="{look["depth"][colour]}"/>')
@@ -228,22 +244,20 @@ def main():
             layers.append(f'<path d="{tag_bar}" fill="url(#t)"/>')
             layers.append(f'<path d="{tag_text}" fill="{look["ink"]}"/>')
             body = "\n".join(layers)
-            svg = f"""<?xml version="1.0" encoding="UTF-8"?>
-<!-- Written by tools/draw-logo.py from the shipped Saira (SIL OFL 1.1). Do not edit. -->
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="{view[0]} {view[1]} {view[2]} {view[3]}" width="{view[2]}" height="{view[3]}">
-<defs>
-<path id="w" d="{letters}"/>
-<linearGradient id="g" gradientUnits="userSpaceOnUse" x1="0" y1="{y0:.1f}" x2="0" y2="{y1:.1f}">{stops}</linearGradient>
-<linearGradient id="t" gradientUnits="userSpaceOnUse" x1="0" y1="{tag_y * EM:.1f}" x2="0" y2="{(tag_y + tag_height) * EM:.1f}">{tag_stops}</linearGradient>
-<filter id="soft" {region}><feGaussianBlur stdDeviation="{px(soft_blur / 2):.1f}"/></filter>
-<filter id="drop" {region}><feDropShadow dx="0" dy="{DROP[0] * EM:.0f}" stdDeviation="{DROP[1] * EM:.0f}" flood-color="#000000" flood-opacity="{DROP[2]}"/></filter>
-</defs>
-<g filter="url(#drop)">
-{body}
-</g>
-</svg>
-"""
-            (ART / f"logo-{look_name}-{size_name}.svg").write_text(svg, encoding="utf-8", newline="\n")
+            word_path = f'<path id="w" d="{letters}"/>'
+            sharp = [word_path,
+                     f'<linearGradient id="g" gradientUnits="userSpaceOnUse" x1="0" y1="{y0:.1f}" x2="0" y2="{y1:.1f}">{stops}</linearGradient>',
+                     f'<linearGradient id="t" gradientUnits="userSpaceOnUse" x1="0" y1="{tag_y * EM:.1f}" x2="0" y2="{(tag_y + tag_height) * EM:.1f}">{tag_stops}</linearGradient>']
+            # The drop shadow of the whole logo, soft shadow included, without the logo
+            # itself; then the soft shadow, which lies under the letters.
+            shadows = sharp + [
+                f'<filter id="soft" {region}><feGaussianBlur stdDeviation="{px(soft_blur / 2):.1f}"/></filter>',
+                f'<filter id="drop" {region}><feGaussianBlur in="SourceAlpha" stdDeviation="{DROP[1] * EM:.0f}"/>'
+                f'<feOffset dy="{DROP[0] * EM:.0f}"/><feComponentTransfer><feFuncA type="linear" slope="{DROP[2]}"/>'
+                f'</feComponentTransfer></filter>']
+            write(ART / f"logo-{look_name}-{size_name}.svg", view, sharp, body)
+            write(ART / f"logo-{look_name}-{size_name}-shadow.svg", view, shadows,
+                  f'<g filter="url(#drop)">\n{soft}\n{body}\n</g>\n{soft}')
 
     images = []
     for size_name in SIZES:
@@ -251,6 +265,12 @@ def main():
         return look == "bf1" ? @image-url("../../art/logo-bf1-{size_name}.svg")
             : look == "bf2" ? @image-url("../../art/logo-bf2-{size_name}.svg")
             : @image-url("../../art/logo-eternal-{size_name}.svg");
+    }}""")
+    for size_name in SIZES:
+        images.append(f"""    public pure function {size_name}-shadow(look: string) -> image {{
+        return look == "bf1" ? @image-url("../../art/logo-bf1-{size_name}-shadow.svg")
+            : look == "bf2" ? @image-url("../../art/logo-bf2-{size_name}-shadow.svg")
+            : @image-url("../../art/logo-eternal-{size_name}-shadow.svg");
     }}""")
     joined = "\n".join(images)
     METRICS.write_text(f"""// Written by tools/draw-logo.py. Do not edit.

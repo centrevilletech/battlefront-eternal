@@ -148,6 +148,19 @@ export component Wordmark inherits Rectangle {
         height: root.height;
         transform-origin: { x: 0px, y: 0px };
         transform-scale: 1 + root.away * (root.corner-size / root.size - 1);
+        // The soft shadows are rendered at this many screen pixels to the em and scaled up:
+        // blurs are slow to render large, and this keeps screen changes smooth.
+        property <length> shadow-em: 28phx;
+        Image {
+            x: -LogoArt.bleed-side * root.size;
+            y: -LogoArt.bleed-top * root.size;
+            width: LogoArt.art-width * parent.shadow-em;
+            height: LogoArt.art-height * parent.shadow-em;
+            source: root.corner ? LogoArt.small-shadow(Theme.menu-theme) : LogoArt.large-shadow(Theme.menu-theme);
+            image-fit: contain;
+            transform-origin: { x: 0px, y: 0px };
+            transform-scale: root.size / parent.shadow-em;
+        }
         Image {
             x: -LogoArt.bleed-side * root.size;
             y: -LogoArt.bleed-top * root.size;
