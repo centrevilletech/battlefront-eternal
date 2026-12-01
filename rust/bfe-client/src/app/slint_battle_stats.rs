@@ -11,7 +11,7 @@ use super::{
 };
 use bfe_battle_ui::scoreboard::{BoardPage, BoardState, ScoreboardHitTarget, ScoreboardPort, SortMode};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
-use std::rc::Rc;
+use std::{io::Read, rc::Rc};
 
 /// The 2005 board's own pictures and words, read from the game's prepared files when its
 /// battle is admitted.
@@ -19,7 +19,7 @@ use std::rc::Rc;
 pub(in crate::app) struct BoardArt {
     /// The column pictures: points, kills, deaths, flags.
     pub icons: [slint::Image; 4],
-    /// Each side's emblem, by side key.
+    /// The teams' emblems, by the picture name the mission gives each team.
     pub emblems: std::collections::HashMap<String, slint::Image>,
     pub words: std::collections::HashMap<&'static str, String>,
 }
@@ -50,10 +50,6 @@ impl BoardArt {
         };
         let icons = ["points", "stats_kills", "stats_deaths", "stats_flags"]
             .map(|name| image(name).unwrap_or_default());
-        let emblems = ["rep", "cis", "all", "imp"]
-            .into_iter()
-            .filter_map(|side| Some((side.to_owned(), image(&format!("{side}_icon"))?)))
-            .collect();
         let words = WORDS
             .iter()
             .map(|&(key, english)| (key, catalog.localized(key).unwrap_or(english).to_owned()))
@@ -68,9 +64,34 @@ impl BoardArt {
             .collect();
         Self {
             icons,
-            emblems,
+            emblems: Default::default(),
             words,
         }
+    }
+
+    /// Read the emblem the mission names for a team, once.
+    pub(in crate::app) fn admit_emblem(
+        &mut self,
+        name: &str,
+        catalog: &bfe_render::hud_model2::catalog::Catalog,
+    ) {
+        if name.is_empty() || self.emblems.contains_key(name) {
+            return;
+        }
+        // An unreadable picture is remembered as none, so it is not read again every frame.
+        let emblem = catalog
+            .textures
+            .get(name)
+            .and_then(|path| {
+                let mut bytes = Vec::new();
+                std::fs::File::open(path)
+                    .and_then(|file| file.take((1 << 20) + 1).read_to_end(&mut bytes))
+                    .ok()?;
+                let picture = bfe_render::texture_image::decode_png(&bytes, 1024).ok()?;
+                Some(drawn_large(&picture.rgba, picture.width, picture.height))
+            })
+            .unwrap_or_default();
+        self.emblems.insert(name.to_owned(), emblem);
     }
 
     fn word(&self, key: &str, english: &str) -> SharedString {
@@ -80,6 +101,41 @@ impl BoardArt {
             .to_uppercase()
             .into()
     }
+}
+
+/// The side of an emblem as the board holds it, in pixels.
+const EMBLEM: u32 = 256;
+
+/// A team's small emblem drawn large for the list behind it: white, its coverage taken
+/// between the picture's pixels and its edge kept crisp. The screen colours it by the team.
+fn drawn_large(rgba: &[u8], width: u32, height: u32) -> slint::Image {
+    if width == 0 || height == 0 || rgba.len() < width as usize * height as usize * 4 {
+        return slint::Image::default();
+    }
+    let mut out = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(EMBLEM, EMBLEM);
+    // The two source pixels around an output pixel's centre and how far it lies between them.
+    let around = |at: u32, size: u32| {
+        let place = ((at as f32 + 0.5) * size as f32 / EMBLEM as f32 - 0.5).clamp(0., (size - 1) as f32);
+        let low = place as u32;
+        (low, (low + 1).min(size - 1), place - low as f32)
+    };
+    let cover = |x: u32, y: u32| f32::from(rgba[(y as usize * width as usize + x as usize) * 4 + 3]) / 255.;
+    for (index, pixel) in out.make_mut_slice().iter_mut().enumerate() {
+        let (x, y) = (index as u32 % EMBLEM, index as u32 / EMBLEM);
+        let (left, right, across) = around(x, width);
+        let (top, bottom, down) = around(y, height);
+        let upper = cover(left, top) + (cover(right, top) - cover(left, top)) * across;
+        let lower = cover(left, bottom) + (cover(right, bottom) - cover(left, bottom)) * across;
+        let alpha = ((upper + (lower - upper) * down - 0.3) / 0.4).clamp(0., 1.);
+        let smooth = alpha * alpha * (3. - 2. * alpha);
+        *pixel = slint::Rgba8Pixel {
+            r: 255,
+            g: 255,
+            b: 255,
+            a: (smooth * 255.).round() as u8,
+        };
+    }
+    slint::Image::from_rgba8(out)
 }
 
 /// The lists the 2005 screen repeats over, kept for the window's life.
@@ -426,8 +482,9 @@ pub(super) fn sync(
     for side in [1usize, 2] {
         let header = headers[side - 1].as_ref();
         let emblem = header
-            .and_then(|t| t.side.as_deref())
-            .and_then(|key| art.emblems.get(key));
+            .and_then(|t| t.logo.as_deref())
+            .and_then(|name| art.emblems.get(name))
+            .filter(|emblem| emblem.size().width > 0);
         let team = Stats2Team {
             name: team_name(side as i32),
             score: header

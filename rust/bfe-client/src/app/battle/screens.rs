@@ -355,6 +355,7 @@ impl Live {
                         bfe_battle_ui::battle2::Caption::Literal(text) => text.to_owned(),
                     };
                     header.reinforcements = team.headline();
+                    header.logo = Some(team.icon.to_owned());
                 }
                 for character in &mut port.characters {
                     if let Some(row) = v.scores.iter().find(|r| r.player as usize == character.slot) {
@@ -364,6 +365,9 @@ impl Live {
                 }
             },
         );
+        for name in port.teams.iter().flatten().filter_map(|team| team.logo.as_deref()) {
+            self.board.admit_emblem(name, &self.screens.catalog);
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
