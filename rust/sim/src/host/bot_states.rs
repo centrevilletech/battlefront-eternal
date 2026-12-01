@@ -63,6 +63,8 @@ pub struct BotStates {
     /// A spot to watch (x, z, radius): every second, one `SPOT` line on stdout per bot within the radius
     /// across the ground, with its state and what its controller holds.
     pub spot: Option<[f64; 3]>,
+    /// A `POST` line on stdout whenever a command post changes hands (tick, name, team before, team after).
+    pub post_log: bool,
 }
 
 fn yaw_step(a: f64, b: f64) -> f64 {
@@ -238,6 +240,9 @@ impl BotStates {
             let was = self.posts.insert(name, post.team);
             let Some(was) = was else { continue };
             if was == post.team { continue; }
+            if self.post_log {
+                println!("POST {tick} {} {was} -> {}", String::from_utf16_lossy(w.sim.strings.units(post.name)), post.team);
+            }
             let team = (post.team.max(0.0) as usize).min(TEAMS - 1);
             if post.team > 0.0 {
                 self.taken[minute][team] += 1;
