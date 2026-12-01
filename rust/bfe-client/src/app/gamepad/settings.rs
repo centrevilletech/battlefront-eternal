@@ -240,8 +240,13 @@ pub(super) fn hint_texts(profile: &Profile, face: Face) -> Vec<String> {
     ]
 }
 
-/// The connected pad in words, for the pages' first row and heading.
-pub(super) fn device(face: Option<Face>) -> String {
+/// The connected pad in words, for the pages' first row and heading: its own name when it
+/// gives one, else its button layout.
+pub(super) fn device(face: Option<Face>, name: &str) -> String {
+    let name: String = name.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(40).collect();
+    if face.is_some() && !name.is_empty() {
+        return name.to_uppercase();
+    }
     match face {
         None => "NONE CONNECTED",
         Some(Face::Xbox) => "XBOX LAYOUT",
@@ -252,8 +257,9 @@ pub(super) fn device(face: Option<Face>) -> String {
     .into()
 }
 
-/// What the two Options pages show for `family`'s seat `tab`, named for `face`.
-pub(super) fn page(profile: &Profile, family: GameFamily, tab: &str, face: Option<Face>) -> PadPage {
+/// What the two Options pages show for `family`'s seat `tab`, named for `face` (the pad's
+/// own name: `name`).
+pub(super) fn page(profile: &Profile, family: GameFamily, tab: &str, face: Option<Face>, name: &str) -> PadPage {
     let seat = ControlContext::from_tab(tab).unwrap_or(ControlContext::Infantry);
     let names = face.unwrap_or(Face::Xbox);
     let buttons = Key::BINDABLE
@@ -263,7 +269,7 @@ pub(super) fn page(profile: &Profile, family: GameFamily, tab: &str, face: Optio
             action: binding(family, seat, profile.logical(family, seat, key)).label_in(family).to_uppercase(),
         })
         .collect();
-    PadPage { device: device(face), rows: rows(profile.tuning, face), buttons }
+    PadPage { device: device(face, name), rows: rows(profile.tuning, face), buttons }
 }
 
 /// One change from the Options pages. Saves and returns true when the profile changed; a
@@ -349,7 +355,11 @@ mod tests {
         std::fs::write(&released, bytes).unwrap();
         let mut profile = Profile::load(&dir);
         let (game, seat) = (GameFamily::Swbf2, ControlContext::Infantry);
-        let shown = page(&profile, game, "infantry", Some(Face::Xbox));
+        let shown = page(&profile, game, "infantry", Some(Face::Xbox), "");
+        assert_eq!(shown.device, "XBOX LAYOUT");
+        let named = page(&profile, game, "infantry", Some(Face::PlayStation), " DualSense  Wireless Controller ");
+        assert_eq!(named.device, "DUALSENSE WIRELESS CONTROLLER");
+        assert_eq!(page(&profile, game, "infantry", None, "stale").device, "NONE CONNECTED");
         assert_eq!((shown.buttons[0].glyph.as_str(), shown.buttons[0].action.as_str()), ("A", "JUMP"));
         assert_eq!(rebind(&mut profile, game, seat, 1, Key::East, &dir), Ok(false));
         assert!(!dir.join(FILE).exists());
@@ -399,7 +409,7 @@ mod tests {
         std::fs::write(dir.join(FILE), br#"{"tuning":{"vibration":true}}"#).unwrap();
         profile = Profile::load(&dir);
         assert_eq!(profile.tuning.vibration, VibrationLevel::Medium);
-        let shown = page(&profile, GameFamily::Swbf2, "infantry", Some(Face::Nintendo));
+        let shown = page(&profile, GameFamily::Swbf2, "infantry", Some(Face::Nintendo), "");
         let vib = shown.rows.iter().find(|r| r.id == "pad.vibration").unwrap();
         assert_eq!(vib.value, "MEDIUM");
 
@@ -474,7 +484,7 @@ mod tests {
         assert!(reloaded.tuning.swap_confirm);
         assert_eq!(action_for(&reloaded, Key::South), Binding::Lock);
         assert_eq!(action_for(&reloaded, Key::Lb), Binding::Press(Action::NextPrimary));
-        let shown = page(&reloaded, GameFamily::Swbf2, "infantry", Some(Face::Nintendo));
+        let shown = page(&reloaded, GameFamily::Swbf2, "infantry", Some(Face::Nintendo), "");
         let confirm = shown.rows.iter().find(|r| r.id == "pad.swapConfirm").unwrap();
         assert_eq!(confirm.value, "A (RIGHT)");
 

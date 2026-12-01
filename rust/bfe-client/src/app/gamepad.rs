@@ -4,6 +4,9 @@
 mod browser;
 pub(crate) mod rumble;
 mod settings;
+mod sony;
+#[cfg(windows)]
+mod sony_hid;
 use super::{AppState, StandaloneWindowApp};
 pub(super) use browser::Purpose;
 use bfe_battle_ui::scoreboard::ScoreboardPad;
@@ -123,7 +126,15 @@ enum Input {
 struct Devices {
     gilrs: Gilrs,
     seat: Option<GamepadId>,
+    /// A PlayStation pad read from its own reports holds the seat (Windows).
+    report_seat: bool,
+    #[cfg(windows)]
+    reports: Option<sony_hid::Hid>,
     face: Face,
+    /// The seated pad's own name, for the Options pages.
+    name: String,
+    /// The triggers as buttons, measured from where each rests.
+    triggers: [sony::TriggerGate; 2],
     ff: Option<rumble::GilrsEffects>,
     ignore: Option<String>,
     except: Option<String>,
@@ -131,7 +142,8 @@ struct Devices {
 
 impl Devices {
     fn open() -> Result<Self, String> {
-        // Triggers count as pressed from half travel, as the console games read them.
+        // Triggers count as pressed from half travel, as the console games read them; the
+        // seat takes them from `sony::TriggerGate`, which measures from where each rests.
         let gilrs = gilrs::GilrsBuilder::new()
             .set_axis_to_btn(0.5, 0.25)
             .build()
@@ -139,7 +151,12 @@ impl Devices {
         let mut devices = Self {
             gilrs,
             seat: None,
+            report_seat: false,
+            #[cfg(windows)]
+            reports: sony_hid::Hid::open(),
             face: Face::Generic,
+            name: String::new(),
+            triggers: Default::default(),
             ff: None,
             ignore: std::env::var("SDL_GAMECONTROLLER_IGNORE_DEVICES").ok(),
             except: std::env::var("SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT").ok(),
@@ -150,12 +167,62 @@ impl Devices {
 
     /// A game controller the player can use: connected, not set aside for Steam Input, and
     /// either in the controller database or with a bottom face button (not a touchpad).
+    /// On Windows a PlayStation pad is read from its own reports instead (`sony`).
     fn usable(&self, id: GamepadId) -> bool {
         let pad = self.gilrs.gamepad(id);
         let (vendor, product) = (pad.vendor_id().unwrap_or(0), pad.product_id().unwrap_or(0));
         pad.is_connected()
+            && !self.report_seat
+            && !self.read_from_reports(vendor, product)
             && !ignored(self.ignore.as_deref(), self.except.as_deref(), vendor, product)
             && (pad.mapping_source() == gilrs::MappingSource::SdlMappings || pad.button_code(Button::South).is_some())
+    }
+
+    #[cfg(windows)]
+    fn read_from_reports(&self, vendor: u16, product: u16) -> bool {
+        self.reports.is_some() && sony::model(vendor, product).is_some()
+    }
+
+    #[cfg(not(windows))]
+    fn read_from_reports(&self, _vendor: u16, _product: u16) -> bool {
+        false
+    }
+
+    /// The PlayStation pad's reports, while no other pad holds the seat (Windows).
+    #[cfg(windows)]
+    fn next_report(&mut self) -> Option<Input> {
+        if self.seat.is_some() {
+            return None;
+        }
+        let (ignore, except) = (self.ignore.clone(), self.except.clone());
+        let skip = move |v, p| ignored(ignore.as_deref(), except.as_deref(), v, p);
+        match self.reports.as_mut()?.next(&skip)? {
+            sony_hid::Event::Attached(name) => {
+                self.clear_ff();
+                eprintln!("Game controller connected: {name}");
+                self.face = Face::PlayStation;
+                self.name = name;
+                self.triggers = Default::default();
+                self.report_seat = true;
+                Some(Input::Attached)
+            }
+            sony_hid::Event::Change(sony::Change::Button(key, down)) => Some(Input::Button(key, down)),
+            sony_hid::Event::Change(sony::Change::Stick(i, v)) => Some(Input::Stick(i, v)),
+            sony_hid::Event::Detached => {
+                self.report_seat = false;
+                self.attach_any();
+                Some(Input::Detached)
+            }
+        }
+    }
+
+    #[cfg(not(windows))]
+    fn next_report(&mut self) -> Option<Input> {
+        None
+    }
+
+    fn seated(&self) -> bool {
+        self.seat.is_some() || self.report_seat
     }
 
     fn clear_ff(&mut self) {
@@ -181,6 +248,8 @@ impl Devices {
         let pad = self.gilrs.gamepad(id);
         eprintln!("Game controller connected: {}", pad.name());
         self.face = Face::of(pad.vendor_id(), pad.name());
+        self.name = pad.name().trim().to_owned();
+        self.triggers = Default::default();
         self.seat = Some(id);
     }
 
@@ -194,7 +263,7 @@ impl Devices {
     fn next(&mut self) -> Option<Input> {
         while let Some(gilrs::Event { id, event, .. }) = self.gilrs.next_event() {
             match event {
-                EventType::Connected if self.seat.is_none() && self.usable(id) => {
+                EventType::Connected if !self.seated() && self.usable(id) => {
                     self.attach(id);
                     return Some(Input::Attached);
                 }
@@ -204,6 +273,18 @@ impl Devices {
                     self.attach_any();
                     return Some(Input::Detached);
                 }
+                // The triggers' value decides, from their rest (gilrs's own press and release
+                // count from zero, which a trigger read through a raw axis need not rest at).
+                EventType::ButtonChanged(button @ (Button::LeftTrigger2 | Button::RightTrigger2), value, _)
+                    if Some(id) == self.seat =>
+                {
+                    let i = usize::from(button == Button::RightTrigger2);
+                    if let Some(down) = self.triggers[i].feed(value) {
+                        return Some(Input::Button([Key::Lt, Key::Rt][i], down));
+                    }
+                }
+                EventType::ButtonPressed(Button::LeftTrigger2 | Button::RightTrigger2, _)
+                | EventType::ButtonReleased(Button::LeftTrigger2 | Button::RightTrigger2, _) => {}
                 EventType::ButtonPressed(button, _) | EventType::ButtonReleased(button, _)
                     if Some(id) == self.seat =>
                 {
@@ -226,7 +307,7 @@ impl Devices {
                 _ => {}
             }
         }
-        None
+        self.next_report()
     }
 }
 
@@ -261,6 +342,9 @@ pub(super) struct Pad {
     lock_seen: Option<(bool, bool)>,
     /// The map and scoreboard button held: its physical key, its logical key, since, scoreboard shown.
     board: Option<(Key, Key, Instant, bool)>,
+    /// Buttons a battle menu (the spawn screen, pause) took as a key, with that key: their
+    /// release goes back there even when the press closed the menu.
+    menu_held: Vec<(Key, &'static str)>,
     repeat: f32,
     letter: usize,
     alphabet: usize,
@@ -294,6 +378,7 @@ impl Pad {
             cursor: None,
             lock_seen: None,
             board: None,
+            menu_held: Vec::new(),
             repeat: 0.,
             letter: 0,
             alphabet: 0,
@@ -374,6 +459,15 @@ impl Pad {
             devices.shutdown();
         }
     }
+}
+
+/// The key a battle menu took for `key`'s press, taken back for its release.
+fn take_menu_release(held: &mut Vec<(Key, &'static str)>, key: Key, down: bool) -> Option<&'static str> {
+    if down {
+        return None;
+    }
+    let i = held.iter().position(|&(k, _)| k == key)?;
+    Some(held.swap_remove(i).1)
 }
 
 fn menu_key_for(key: Key, swap_confirm: bool) -> Key {
@@ -675,6 +769,13 @@ impl StandaloneWindowApp {
         }
         if gameplay && key != Key::Start {
             if let AppState::Battle(battle) = &mut self.state {
+                // Deploying with the pad closes the spawn screen on the press: its release
+                // still belongs to the screen, or the screen keeps the deploy key held and the
+                // next death deploys at once.
+                if let Some(code) = take_menu_release(&mut self.pad.menu_held, key, down) {
+                    battle.handle_key(code, false, false, &mut self.settings);
+                    return;
+                }
                 let seat = battle.controller_context();
                 let game = battle.authority.family();
                 if !down && !self.pad.active {
@@ -730,8 +831,20 @@ impl StandaloneWindowApp {
             AppState::Battle(battle) if !battle.options_open => {
                 if menu_key == Key::Start {
                     code = "Escape";
-                } else if battle.spawn_ctrl.is_open() && menu_key == Key::South {
-                    code = "Space";
+                } else if battle.spawn_ctrl.is_open() {
+                    // The spawn screen's own hint: A deploys, the shoulders step the posts.
+                    code = match menu_key {
+                        Key::South => "Space",
+                        Key::Rb => "Tab",
+                        Key::Lb => "TabBack",
+                        _ => code,
+                    };
+                }
+                if down {
+                    self.pad.menu_held.retain(|&(k, _)| k != key);
+                    self.pad.menu_held.push((key, code));
+                } else if let Some(held) = take_menu_release(&mut self.pad.menu_held, key, false) {
+                    code = held;
                 }
                 battle.handle_key(code, down, false, &mut self.settings);
             }
@@ -996,7 +1109,11 @@ impl StandaloneWindowApp {
         if !open {
             self.pad.list_cursor = None;
         }
+        // The shell keeps Instant Action as its screen behind a battle started from it: the
+        // shoulders step its game only while the shell is shown (in a battle they step the
+        // spawn screen's command posts).
         let shoulder = matches!(key, Key::Lb | Key::Rb)
+            && matches!(self.state, AppState::Shell)
             && ui.root.get_active_screen() == "ia"
             && self.shell.as_ref().is_some_and(|s| s.app.popup.is_none());
         if !open && !shoulder {
@@ -1070,8 +1187,9 @@ impl StandaloneWindowApp {
         if !ctrl.pad_capturing() {
             self.pad.rebind = None;
         }
-        let face = self.pad.devices.as_ref().filter(|d| d.seat.is_some()).map(|d| d.face);
-        let page = settings::page(&self.pad.profile, ctrl.pad.family, &ctrl.pad.tab, face);
+        let seated = self.pad.devices.as_ref().filter(|d| d.seated());
+        let (face, name) = (seated.map(|d| d.face), seated.map_or("", |d| d.name.as_str()));
+        let page = settings::page(&self.pad.profile, ctrl.pad.family, &ctrl.pad.tab, face, name);
         if page != ctrl.pad.page {
             ctrl.pad.page = page;
             ctrl.refresh_pad_screen();
@@ -1203,7 +1321,10 @@ impl StandaloneWindowApp {
                 )
             } else if matches!(&self.state, AppState::Battle(b) if b.spawn_ctrl.is_open() && !b.pause_menu.is_open)
             {
-                format!("{a} Deploy    {shoulder} Post    {start} Pause")
+            {
+                let lb = settings::glyph(Key::Lb, self.pad.face());
+                format!("{a} Deploy    {lb} {shoulder} Post    {start} Pause")
+            }
             } else {
                 format!("{a} Select    {b} Back    R stick Pointer")
             };
@@ -1293,6 +1414,37 @@ mod tests {
         assert_eq!(direction(0.09, -0.13), None);
         assert_eq!(direction(0.78, -0.23), Some(Key::Right));
         assert_eq!(direction(0.61, -0.88), Some(Key::Up));
+    }
+
+    // MENU CONFIRM on each pad family: BOTTOM confirms with the bottom button and backs out
+    // with the right one, RIGHT the other way round; exactly one face button confirms and one
+    // backs out either way, and the hint names the confirming button.
+    #[test]
+    fn menu_confirm_bottom_or_right_on_every_family() {
+        for face in [Face::Xbox, Face::PlayStation, Face::Nintendo, Face::Generic] {
+            let [south, east, ..] = face.names();
+            for (swap, confirm, back) in [(false, Key::South, Key::East), (true, Key::East, Key::South)] {
+                let faces = [Key::South, Key::East, Key::West, Key::North];
+                let codes: Vec<_> = faces.iter().map(|&k| menu_key_for(k, swap).menu()).collect();
+                assert_eq!(codes.iter().filter(|c| **c == Some("Enter")).count(), 1, "{face:?} {swap}");
+                assert_eq!(codes.iter().filter(|c| **c == Some("Escape")).count(), 1, "{face:?} {swap}");
+                assert_eq!(menu_key_for(confirm, swap).menu(), Some("Enter"), "{face:?} {swap}");
+                assert_eq!(menu_key_for(back, swap).menu(), Some("Escape"), "{face:?} {swap}");
+                let shown = menu_glyphs_for(face, swap)[0];
+                assert_eq!(shown, if swap { east } else { south }, "{face:?}");
+            }
+        }
+    }
+
+    // A button a battle menu took is let go there, once, whatever the screen is by then.
+    #[test]
+    fn a_menu_press_is_let_go_where_it_was_taken() {
+        let mut held = vec![(Key::South, "Space"), (Key::Rb, "Tab")];
+        assert_eq!(take_menu_release(&mut held, Key::South, true), None);
+        assert_eq!(take_menu_release(&mut held, Key::South, false), Some("Space"));
+        assert_eq!(take_menu_release(&mut held, Key::South, false), None);
+        assert_eq!(take_menu_release(&mut held, Key::West, false), None);
+        assert_eq!(held, [(Key::Rb, "Tab")]);
     }
 
     #[test]
