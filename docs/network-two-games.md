@@ -34,9 +34,7 @@ features will fill in without another protocol change.
 
 A 2004 battle uses the same messages with protocol 5 and `bfe-sim-36` as
 it did in Preview 391 with protocol 4 and `bfe-sim-30`. This applies to
-every rotation, including one that also plays 2005 maps. A change of unit at
-a command post is a spawn asked while the soldier lives: the same message,
-which servers before `bfe-sim-36` ignore.
+every rotation, including one that also plays 2005 maps.
 
 - The hellos, the admission and its refusal texts, `/info`, the LAN reply,
   the master listing, the entity registry, the welcome and the match
@@ -952,10 +950,8 @@ the home flag taken from its stand, and Space bombs that fall at 9.8 m/s² times
 their class's `Gravity` while Space bolts and missiles fly without falling;
 `bfe-sim-35` added the 2005 collision barriers applying only to the mover kind
 they were made for, and the 2005 droideka's own rolling rules; `bfe-sim-36`
-adds the 2005 bots' route planner and Conquest post choice, the hero taken
-without a death, the change of unit at a command post in both games (two
-optional client records in 2005, kinds 33 and 34), 2005 droids blown apart,
-damage and death regions, Hoth's Empire start, the 2005 roll's airborne mover,
+adds the 2005 bots' route planner and Conquest post choice, 2005 droids blown
+apart, damage and death regions, Hoth's Empire start, the 2005 roll's airborne mover,
 the 2004 crouch key from prone, the 2005 walkers' turn speeds and leg rules,
 and the 2005 detpack's detonation click. Older release
 pairs can keep playing together. A mixed-version join shows the update
