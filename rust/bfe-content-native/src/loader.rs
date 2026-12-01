@@ -1270,13 +1270,16 @@ pub(crate) fn material_swbf2_extended(
 pub(crate) fn truth(value: &Value) -> bool {
     !matches!(value, Value::Null | Value::Bool(false)) && value.as_f64() != Some(0.0)
 }
+/// A side's pieces: its models and its own texture table (name to path).
+pub(crate) type PiecePack = (bfe_content::models::ModelMap, BTreeMap<String, String>);
+
 /// One side's pieces pack (`pieces/<side>/`): its models and its own texture
 /// table. None when the side has none (no `chunks.json`, or no models); an
 /// error when the pack is there but damaged, which the loader logs and skips.
 pub(crate) fn read_piece_pack(
     textures: &Library,
     side: &str,
-) -> Result<Option<(bfe_content::models::ModelMap, BTreeMap<String, String>)>, String> {
+) -> Result<Option<PiecePack>, String> {
     let dir = format!("pieces/{side}");
     let file = |name: &str| textures.read(&format!("{dir}/{name}"));
     let Ok(json) = file("chunks.json") else { return Ok(None) };
