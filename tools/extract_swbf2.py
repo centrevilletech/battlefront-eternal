@@ -1732,12 +1732,13 @@ def extract_side_swbf2(side, units, shared, manifest=None):
         write_text_lf(out / "craftrigs.json", json.dumps({"models": {
             m: {"bones": bind_bones(folded_skeletons[m]), "parts": rig_records.get(m, [])} for m in craft_models}}))
 
-    # The pieces a droid, droideka or hull of this side comes apart in (its
-    # ChunkGeometryName models). Presentation only: chunks.json and its
-    # buffers, beside weapons.json, which the gameplay fingerprint reads.
+    # The pieces a droid, droideka or hull of this side comes apart in, and the
+    # ones its death explosion throws (their ChunkGeometryName models).
+    # Presentation only: chunks.json and its buffers, beside weapons.json,
+    # which the gameplay fingerprint reads.
     chunk_models = set()
     for d in defs.values():
-        for k, v in d.get("properties") or ():
+        for k, v in [*(d.get("properties") or ()), *((d.get("explosion") or {}).get("properties") or ())]:
             if k.lower() == "chunkgeometryname" and v.split() and v.split()[0].lower() in folded_models:
                 chunk_models.add(v.split()[0].lower())
     chunk_models = sorted(chunk_models)

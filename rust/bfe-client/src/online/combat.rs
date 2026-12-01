@@ -315,6 +315,9 @@ fn number(v: &bfe_content::Value, key: &str) -> f64 {
 /// Pending effects from here up are Enhanced destruction (this plus the
 /// explosion's combat definition), not effect groups.
 const ENHANCED_DEATH: usize = usize::MAX / 2;
+/// Pending effects from here up to ENHANCED_DEATH are a 2005 explosion's own
+/// pieces (this plus its combat definition).
+const CHUNK_BURST: usize = usize::MAX / 4;
 /// A wreck's half size: a hull's, then a building's (m).
 const WRECK_HALF: [[f64; 3]; 2] = [[1.8, 0.9, 1.8], [1.1, 1.2, 1.1]];
 /// The Enhanced destruction of a 2005 battle's explosions, by combat
@@ -1280,6 +1283,10 @@ impl Combat {
                 if self.enhanced_rockets && !quiet {
                     self.defer(extra, position, id, stamp, false);
                 }
+                // A 2005 explosion's own pieces (NumChunks), Classic and Enhanced alike.
+                if self.debris.bursts(definition) {
+                    self.defer(Some(CHUNK_BURST + definition), position, id, stamp, false);
+                }
                 // Enhanced destruction (2005): a blast, or a hull's wreck, at
                 // the explosion's own tick.
                 if self.destruction.enhanced && self.enhanced_deaths.get(definition).is_some_and(Option::is_some) {
@@ -1519,6 +1526,8 @@ impl Combat {
                     // (Ordnance.deferSniperImpact); the trace plays it.
                     if let Some(definition) = group.and_then(|g| g.checked_sub(ENHANCED_DEATH)) {
                         self.enhanced_death(definition, position);
+                    } else if let Some(definition) = group.and_then(|g| g.checked_sub(CHUNK_BURST)) {
+                        self.debris.burst(definition, position, id);
                     } else if rail && self.enhanced_sniper && self.rail_impacts.len() < self.rail_impacts.capacity() {
                         self.rail_impacts.push((group, position, id));
                     } else {
