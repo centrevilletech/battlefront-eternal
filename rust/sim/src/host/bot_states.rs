@@ -60,6 +60,9 @@ pub struct BotStates {
     neutralised: [u32; TEAMS],
     first_capture: Option<u32>,
     seconds_run: u32,
+    /// A spot to watch (x, z, radius): every second, one `SPOT` line on stdout per bot within the radius
+    /// across the ground, with its state and what its controller holds.
+    pub spot: Option<[f64; 3]>,
 }
 
 fn yaw_step(a: f64, b: f64) -> f64 {
@@ -191,11 +194,14 @@ impl BotStates {
             self.seconds[team][state] += 1;
             let agent = c.agent.as_ref().map_or(-1.0, |a| a.fsm.state);
             *self.plans[state].entry(format!("{goal}/{plan} post {post} agent{agent}")).or_default() += 1;
-            if state >= SPINNING {
-                let key = (state, (at[0] / CELL).floor() as i32, (at[2] / CELL).floor() as i32);
-                let cell = self.cells.entry(key).or_insert((0, 0.0));
-                cell.0 += 1;
-                cell.1 += at[1];
+            let watched = self.spot.is_some_and(|[x, z, r]| (at[0] - x).hypot(at[2] - z) <= r);
+            if state >= SPINNING || watched {
+                if state >= SPINNING {
+                    let key = (state, (at[0] / CELL).floor() as i32, (at[2] / CELL).floor() as i32);
+                    let cell = self.cells.entry(key).or_insert((0, 0.0));
+                    cell.0 += 1;
+                    cell.1 += at[1];
+                }
                 let helper = c.agent.as_ref().map_or("-", |a| match (a.helper_arrived(), a.helper_failed()) {
                     (true, true) => "AF",
                     (true, false) => "A",
@@ -210,7 +216,14 @@ impl BotStates {
                 let key = format!("fsm{} agent{agent} cmd{} {goal}/{plan} post {post} at{far} helper {helper} exec{}:{} req{}", c.fsm.state,
                     c.commands.current.kind, c.executor_status(), u8::from(route),
                     request.map_or("-".into(), |d| format!("{:.0}", d.min(99.0))));
-                *self.detail[state].entry(key).or_default() += 1;
+                if watched {
+                    let s = c.request.steering_target;
+                    println!("SPOT {tick} slot {} team {team} at [{:.1},{:.1},{:.1}] {} {key} steer [{:.1},{:.1},{:.1}]",
+                        r.slot, at[0], at[1], at[2], STATES[state], s.x, s.y, s.z);
+                }
+                if state >= SPINNING {
+                    *self.detail[state].entry(key).or_default() += 1;
+                }
             }
         }
     }
