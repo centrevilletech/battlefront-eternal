@@ -210,7 +210,9 @@ impl Phase {
         let v = &self.engine.voices[id];
         let shape = if self.engine.enhanced {
             if self.family == bfe_family::GameFamily::Swbf2 {
-                self.acoustics.shape_swbf2(v.category, v.mode3d, v.distance, v.curve, v.occluded.unwrap_or(0.0))
+                let mut shape = self.acoustics.shape_swbf2(v.category, v.mode3d, v.distance, v.curve, v.occluded.unwrap_or(0.0));
+                if v.protected { shape.send *= crate::swbf2::OWN_WEAPON_SEND; }
+                shape
             } else {
                 self.acoustics.shape(v.category, v.mode3d, v.distance, v.occluded.unwrap_or(0.0))
             }

@@ -210,8 +210,14 @@ impl Phase {
                 .unwrap_or(swbf2.ambience.dry);
             (next_space, space_changed, preset)
         };
+        // The game hands a space's reverb preset to the sound device only through EAX, which a
+        // device without it (today's DirectSound) ignores: there every sound plays dry. Classic
+        // plays dry; Enhanced keeps its own rooms.
+        if !self.engine.enhanced {
+            self.space_send = 0.0;
+        }
         if space_changed {
-            self.space_send = preset.send;
+            self.space_send = if self.engine.enhanced { preset.send } else { 0.0 };
             self.original_room = preset.room;
             self.original_room_mask = preset.mask;
             if !self.engine.enhanced {

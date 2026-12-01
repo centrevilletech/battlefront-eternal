@@ -203,6 +203,11 @@ impl Default for Swbf2Class {
     }
 }
 
+/// Enhanced: the share of the room a player's own weapon sends (his voices are the protected
+/// ones). Half the room (-6 dB of tail) keeps his own shots close in a reverberant hall; Classic
+/// plays dry, as the game does without EAX.
+pub const OWN_WEAPON_SEND: f64 = 0.5;
+
 /// Complete 2005 audio extension state carried on `Phase` (boxed, absent for 2004).
 pub struct Swbf2State {
     pub active: bool,
@@ -816,6 +821,9 @@ impl Phase {
             } else {
                 Shape { send: self.space_send, ..Shape::default() }
             };
+            if self.engine.enhanced && v.protected {
+                shape.send *= OWN_WEAPON_SEND;
+            }
             if v.mode3d {
                 if let Some(pos) = v.position {
                     let space_gain = self
