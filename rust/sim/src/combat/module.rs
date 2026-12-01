@@ -1202,6 +1202,17 @@ impl Content {
 
 pub(crate) fn defs_ref(owner:&CombatOwner)->&CombatDefs { &owner.content.as_ref().expect("prepared combat content").defs }
 
+/// Tests give a prepared battle one more weapon class (`fields` over a cannon).
+#[cfg(test)]
+pub(crate) fn test_weapon(owner: &mut CombatOwner, fields: &[(&str, f64)]) -> DefId {
+    let defs = Rc::make_mut(&mut content(owner).defs);
+    let id = DefId(u32::try_from(defs.weapons.classes.len()).expect("few weapon classes"));
+    let mut all = vec![("base".into(), Js::Str("cannon".into()))];
+    all.extend(fields.iter().map(|(k, v)| ((*k).into(), Js::Num(*v))));
+    defs.weapons.set(id, WeaponClass::new(Rc::new(JsObj { fields: all, def: None })));
+    id
+}
+
 #[cfg(test)]
 #[test]
 fn a_lethal_arc_keeps_the_casting_weapon_in_the_mission_journal() {

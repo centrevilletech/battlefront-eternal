@@ -1067,4 +1067,25 @@ mod tests {
         assert!(read_section_into(&[SECTION_RECORDS as u8 + 1], &mut buf).is_err());
         assert!(read_section_into(&bytes[..used - 1], &mut buf).is_err());
     }
+
+    // Review of c9/stats, finding 6c: a receiver refuses a players' stats field that names
+    // another field than its record, or holds a bonus past the nine medals.
+    #[test]
+    fn a_stats_field_is_refused_for_another_records_id_or_a_bonus_past_the_medals() {
+        use bfe_presentation::network::RecordChecks;
+        use super::super::mission::{write_tallies, Tallies, Tally, PERSONAL_SLOTS, TALLY_REVISION};
+        let checks = Checks::new(plan(&Table::of(WRITES), &supports()).unwrap(), Vec::new());
+        let payload = |field: u8, bonus: u16| {
+            let mut rows = [None; PERSONAL_SLOTS];
+            rows[3] = Some(Tally { bonus, ..Tally::default() });
+            let mut out = TALLY_REVISION.to_le_bytes().to_vec();
+            write_tallies(&Tallies { field, rows }, &mut out);
+            out
+        };
+        let schema = field_schema(PLAYER_STATS);
+        assert_eq!(checks.field(schema, 1, &payload(1, 0x1ff)), Ok(()));
+        assert!(checks.field(schema, 0, &payload(1, 0)).is_err());
+        assert!(checks.field(schema, 1, &payload(1, 1 << 9)).is_err());
+        assert!(checks.field(schema, 1, &payload(1, 0x8000)).is_err());
+    }
 }

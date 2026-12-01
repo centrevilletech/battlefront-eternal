@@ -512,4 +512,19 @@ mod tests {
         assert_eq!(tally_of(&mut rows, Ref::new(2, 2)).flags, 0);
         assert_eq!(rows.len(), 1);
     }
+
+    // Review of c9/stats, finding 6d: the next character in a place inherits no medal state.
+    #[test]
+    fn a_reused_place_inherits_no_progress_medal_or_bonus() {
+        let net = MedalCareer::Network;
+        let mut rows = Vec::new();
+        let first = tally_of(&mut rows, Ref::new(5, 1));
+        first.score(36, 10, &net);
+        first.count(0, 3, 10, &net);
+        first.bonus = first.bonuses(&net);
+        assert_eq!((first.medals[8], first.bonus & 1 << 8 != 0), (1, true));
+        let next = *tally_of(&mut rows, Ref::new(5, 2));
+        assert_eq!(next, PlayerTally::new(Ref::new(5, 2)));
+        assert_eq!((next.progress, next.earned, next.medals, next.bonus), ([0; MEDALS], [0; MEDALS], [0; MEDALS], 0));
+    }
 }

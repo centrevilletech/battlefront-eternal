@@ -3841,6 +3841,7 @@ fn producer_overflow_counts_every_missed_event_and_expires_the_native_timer_once
 }
 
 pub(super) mod acceptance;
+mod medals;
 mod memory;
 mod soldier_fault;
 

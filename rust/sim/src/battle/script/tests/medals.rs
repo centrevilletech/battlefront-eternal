@@ -1,0 +1,154 @@
+//! The 2005 medals inside a battle world: who holds a bonus, what it gives, when counting stops,
+//! and what a network battle takes from a player's preferences.
+
+use super::*;
+use crate::battle::rules::awards::{
+    credit_soldier_medal, Credit, MedalCareer, GUARDIAN_DEFENSE, MEDALS, WAR_HERO_OFFENSE,
+};
+use crate::combat::powers::LifeKey;
+use crate::units::infantry::contact::Weapon;
+
+/// The arena's first living soldier of `team`, made a person (or a bot).
+fn member(w: &mut Root, team: f64, human: bool) -> (Ref<Unit>, Ref<Character>) {
+    let (unit, character) = w.sim.store.unit.iter()
+        .find(|(_, u)| u.team == team && u.alive && !u.dead && !u.removed && u.character.is_some())
+        .map(|(r, u)| (r, u.character.unwrap()))
+        .unwrap();
+    w.sim.store.character.get_mut(character).unwrap().human = human;
+    w.sim.store.unit.get_mut(unit).unwrap().human = human;
+    (unit, character)
+}
+
+/// The damage a soldier deals and takes, as multiples.
+fn scales(w: &Root, unit: Ref<Unit>) -> (f64, f64) {
+    let life = LifeKey::of(unit, w.sim.store.unit.get(unit).unwrap());
+    let effects = &w.combat.power_effects;
+    (effects.damage_scale(Some(life), None), effects.damage_scale(None, Some(life)))
+}
+
+fn rules(w: &mut Root) -> &mut crate::battle::rules::events::EventDriven {
+    crate::battle::f4_tail::event_rules_mut(w).unwrap()
+}
+
+fn tally(w: &Root, who: Ref<Character>) -> Option<crate::battle::rules::awards::PlayerTally> {
+    w.event_rules().unwrap().player_tallies().iter().find(|t| t.character == who).copied()
+}
+
+#[test]
+fn a_legendary_career_buffs_its_player_and_never_a_bot() {
+    let mut w = combat_arena();
+    let (player, pc) = member(&mut w, 1., true);
+    let (bot, bc) = member(&mut w, 2., false);
+    let r = rules(&mut w);
+    r.set_medal_career(MedalCareer::Career([64; MEDALS]));
+    // A row for each, as a flag captured or a hero's points make one.
+    r.credit_life_points(bc, 0);
+    r.credit_life_points(pc, 0);
+    tick_world(&mut w, 1. / 60.);
+    tick_world(&mut w, 1. / 60.);
+    assert_eq!((tally(&w, pc).unwrap().bonus, tally(&w, bc).unwrap().bonus), (0x1ff, 0));
+    assert_eq!(scales(&w, player), (WAR_HERO_OFFENSE, GUARDIAN_DEFENSE));
+    assert_eq!(scales(&w, bot), (1., 1.));
+}
+
+#[test]
+fn a_bonus_lost_at_death_leaves_the_next_life_unbuffed() {
+    let mut w = combat_arena();
+    let (player, pc) = member(&mut w, 1., true);
+    // War Hero (36 points) in a network battle: the damage bonus at once.
+    rules(&mut w).set_medal_career(MedalCareer::Network);
+    rules(&mut w).credit_life_points(pc, 36);
+    tick_world(&mut w, 1. / 60.);
+    tick_world(&mut w, 1. / 60.);
+    assert_eq!(scales(&w, player).0, WAR_HERO_OFFENSE);
+    // Past the grace the bonus goes at death; the same body's next life starts without the buff.
+    for _ in 0..crate::battle::rules::awards::BONUS_GRACE_TICKS {
+        tick_world(&mut w, 1. / 60.);
+    }
+    w.battle.rule_events.as_mut().unwrap().push(crate::battle::rules::events::Event::MissionSoldierKilled {
+        victim: pc, victim_team: 1, human: true, hero: false, credit: None, death: Default::default(),
+    });
+    tick_world(&mut w, 1. / 60.);
+    assert_eq!(tally(&w, pc).unwrap().bonus, 0);
+    let unit = w.sim.store.unit.get_mut(player).unwrap();
+    unit.generation += 1.;
+    (unit.alive, unit.combat.dead) = (true, false);
+    tick_world(&mut w, 1. / 60.);
+    assert_eq!(scales(&w, player), (1., 1.));
+}
+
+#[test]
+fn every_medal_stops_counting_when_the_boards_freeze() {
+    let mut w = combat_arena();
+    let (_, pc) = member(&mut w, 1., true);
+    let pistol = crate::combat::module::test_weapon(&mut w.combat, &[("ScoreForMedalsType", 0.)]);
+    let kill = |w: &mut Root| {
+        let credit = Credit { character: Some(pc), team: 1, human: true };
+        credit_soldier_medal(w, credit, 2, Some((Some(Weapon::RangedClass(pistol)), false)));
+    };
+    // Decided but not yet shown: kills count as points do.
+    w.sim.store.battle.over = true;
+    kill(&mut w);
+    assert_eq!(tally(&w, pc).map(|t| t.progress[0]), Some(1));
+    // From the frozen boards on nothing counts.
+    w.sim.store.battle.game_over = true;
+    kill(&mut w);
+    assert_eq!(tally(&w, pc).map(|t| t.progress[0]), Some(1));
+}
+
+#[test]
+fn a_network_battle_ignores_the_career_a_player_sends() {
+    use crate::abi::context::Context;
+    let career = Some([64; MEDALS]);
+    let (files, options, selection) = flat_files(FlatMission::invented(), 23, false);
+    let context = Context::new();
+    let preferences = crate::world::admit::mission::MissionPreferences { career, ..Default::default() };
+    context.world_network_mission_content(&files, &options, &selection, preferences).unwrap();
+    context.owned(|w| assert_eq!(w.event_rules().unwrap().medal_career(), MedalCareer::Network));
+    // Instant Action takes it.
+    let (files, options, selection) = flat_files(FlatMission::invented(), 23, false);
+    let mut world = Root::new();
+    crate::world::admit::mission::admit_developer_mission(&mut world, &files, &options, &selection,
+        crate::world::admit::mission::MissionPreferences { career, ..Default::default() }).unwrap();
+    assert_eq!(world.event_rules().unwrap().medal_career(), MedalCareer::Career([64; MEDALS]));
+}
+
+// Review of c9/stats, finding 4: no cap on how many holders are buffed.
+#[test]
+fn a_holder_past_the_sixty_fourth_row_is_buffed_too() {
+    let mut w = combat_arena();
+    let (player, pc) = member(&mut w, 1., true);
+    let r = rules(&mut w);
+    r.set_medal_career(MedalCareer::Career([64; MEDALS]));
+    for slot in 0..64 {
+        r.credit_life_points(Ref::new(10_000 + slot, 1), 0);
+    }
+    r.credit_life_points(pc, 0);
+    tick_world(&mut w, 1. / 60.);
+    tick_world(&mut w, 1. / 60.);
+    assert_eq!(scales(&w, player), (WAR_HERO_OFFENSE, GUARDIAN_DEFENSE));
+}
+
+// Review of c9/stats, finding 8: the medal's buff and a power's share one slot. The game sets the
+// slot to the medal's value every frame while the bonus is held, so a power's shorter buff on that
+// soldier gives way to it.
+#[test]
+fn a_held_medal_buff_outlasts_a_power_buff_on_the_same_soldier() {
+    use crate::combat::powers::Buff;
+    let mut w = combat_arena();
+    let (player, pc) = member(&mut w, 1., true);
+    let life = LifeKey::of(player, w.sim.store.unit.get(player).unwrap());
+    w.combat.power_effects.reserve(player.slot as usize + 1);
+    w.combat.power_effects.give(life, Some(Buff { seconds: 10., value: 2. }), Some(Buff { seconds: 10., value: 0.25 }), None);
+    assert_eq!(scales(&w, player), (2., 0.25));
+    rules(&mut w).set_medal_career(MedalCareer::Network);
+    rules(&mut w).credit_life_points(pc, 36);
+    tick_world(&mut w, 1. / 60.);
+    tick_world(&mut w, 1. / 60.);
+    // 36 points: War Hero's damage and Guardian's defense (earned at 24) replace the power's.
+    assert_eq!(scales(&w, player), (WAR_HERO_OFFENSE, GUARDIAN_DEFENSE));
+    // A power given while the medal is held does not take the slot from it.
+    w.combat.power_effects.give(life, Some(Buff { seconds: 20., value: 3. }), None, None);
+    tick_world(&mut w, 1. / 60.);
+    assert_eq!(scales(&w, player).0, WAR_HERO_OFFENSE);
+}
