@@ -155,6 +155,8 @@ pub fn parse_server_packet(
         _ => return None,
     }
     info.address = Some(remote_ip.to_string());
+    // Only the online directory names a logo.
+    info.logo = None;
     Some(info)
 }
 

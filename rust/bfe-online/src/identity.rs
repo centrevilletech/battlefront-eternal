@@ -55,7 +55,7 @@ pub fn default_consent_path() -> Option<PathBuf> {
 // 1. `$XDG_DATA_HOME/battlefront-eternal` when `XDG_DATA_HOME` is non-empty on Unix.
 // 2. `%APPDATA%/battlefront-eternal` on Windows when `APPDATA` is set.
 // 3. `$HOME/.local/share/battlefront-eternal` as the standard freedesktop fallback.
-fn default_data_dir() -> Option<PathBuf> {
+pub fn default_data_dir() -> Option<PathBuf> {
     if let Some(dir) = env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
         return Some(PathBuf::from(dir).join("battlefront-eternal"));
     }
