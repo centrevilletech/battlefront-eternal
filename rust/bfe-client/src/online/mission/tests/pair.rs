@@ -1063,13 +1063,21 @@ impl Crew {
         let defs = content.defs().unwrap();
         let descriptor = crate::online::replicas::registry_descriptor(&defs.registry, GameFamily::Swbf2);
         let bounds = bfe_sim::wire::bounds::for_battle(GameFamily::Swbf2, &content.content.battle.map_data).unwrap();
-        let plan = revisions::plan(&Table::of(WRITES), &Supports::of(revisions::SUPPORTS)).unwrap();
+        // The table the server names: a map without terrain (Mygeeto, the Death Star, Kamino...) is hosted
+        // as a Space battlefield, whose table carries the Space records.
+        let table = Table::of(if host.has_space() { WRITES_SPACE } else { WRITES });
+        let plan = revisions::plan(&table, &Supports::of(revisions::SUPPORTS)).unwrap();
         let now = 1000.;
         let mut members = Vec::new();
         for peer in peers {
             let mut receiver = Box::new(Receiver::with_bounds(descriptor.clone(), bounds));
             receiver.clock = crate::online::clock::Clock::online();
             receiver.control_family = GameFamily::Swbf2;
+            if let Some(space) = &replay.space {
+                let meta = space.meta.clone();
+                receiver.space = Some(crate::local::space::History::new(meta.counts));
+                receiver.space_online = Some(Box::new(crate::online::space_receiver::OnlineSpace::new(meta, bounds)));
+            }
             receiver.network.borrow_mut().check_records(Box::new(Checks::new(plan.clone(), replay.swbf2_classes.clone())));
             receiver.swbf2_plan = Some(plan.clone());
             let text = |receiver: &mut Receiver, value: serde_json::Value| receiver.message(true, &serde_json::to_vec(&value).unwrap(), now);
