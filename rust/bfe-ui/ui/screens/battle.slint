@@ -484,7 +484,7 @@ export component BattleSpawnScreen inherits Rectangle {
             border-color: #7affb0.mix(parent.edge, pin.emphasis);
         }
 
-        // The picked post's text grows heavier by a second copy easing out beside the first: a
+        // The picked post's text grows heavier by a second copy easing out beside it: a
         // heavier face has other widths and would show both while it came in.
         for line[row] in [pin.label, pin.label2] : Text {
             y: parent.first + (row + 0.5) * parent.pitch - self.height / 2;

@@ -91,12 +91,12 @@ fn check(view: &MapView, placed: &MapLabels) {
 }
 
 const SIX: [(&str, f64, f64); 6] = [
-    ("Rear Gate", -0.52, 0.38),
-    ("Chamber", 0.14, 0.55),
-    ("Forward Flank", 0.52, 0.18),
-    ("Courtyard", 0.02, -0.36),
-    ("Rear Flank", -0.4, -0.4),
-    ("Walkway", 0.5, -0.5),
+    ("Stone Gate", -0.52, 0.38),
+    ("Granary", 0.14, 0.55),
+    ("Northern Watch", 0.52, 0.18),
+    ("Market Square", 0.02, -0.36),
+    ("Ferry Dock", -0.4, -0.4),
+    ("Causeway", 0.5, -0.5),
 ];
 
 const LONG: [(&str, f64, f64); 8] = [
@@ -206,7 +206,7 @@ fn a_post_without_a_name_gets_no_label() {
 
 #[test]
 fn a_long_name_breaks_where_its_lines_come_out_even() {
-    assert_eq!(wrap_name("Rear Flank", 40., &measure), ["Rear Flank".to_string(), String::new()]);
+    assert_eq!(wrap_name("Ferry Dock", 40., &measure), ["Ferry Dock".to_string(), String::new()]);
     assert_eq!(wrap_name("Northern Landing Complex", 8., &measure), ["Northern".to_string(), "Landing Complex".to_string()]);
     assert_eq!(wrap_name("Twin-Towers", 5., &measure), ["Twin-".to_string(), "Towers".to_string()]);
     assert_eq!(wrap_name("Unbreakable", 2., &measure), ["Unbreakable".to_string(), String::new()]);
@@ -236,7 +236,7 @@ fn labels_kept_stay_while_a_new_post_takes_a_free_place() {
     for (post, label) in view.posts.iter_mut().zip(&first.labels) {
         post.kept.clone_from(label);
     }
-    // A walker comes up beside the Courtyard.
+    // A walker comes up beside the square.
     let mut walker = view.posts[3].clone();
     walker.caption = "Walker".into();
     walker.anchor[0] += 60.;

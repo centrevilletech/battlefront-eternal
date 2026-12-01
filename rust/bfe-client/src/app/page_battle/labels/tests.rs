@@ -48,12 +48,12 @@ fn posts(at: &[(&str, f64, f64)]) -> Vec<SpawnPostEntry> {
 }
 
 const MAP: [(&str, f64, f64); 6] = [
-    ("Rear Gate", -0.47, 0.42),
-    ("Chamber", 0.13, 0.55),
-    ("Forward Flank", 0.46, 0.14),
-    ("Courtyard", 0.0, -0.32),
-    ("Rear Flank", -0.38, -0.38),
-    ("Walkway", 0.45, -0.46),
+    ("Stone Gate", -0.47, 0.42),
+    ("Granary", 0.13, 0.55),
+    ("Northern Watch", 0.46, 0.14),
+    ("Market Square", 0.0, -0.32),
+    ("Ferry Dock", -0.38, -0.38),
+    ("Causeway", 0.45, -0.46),
 ];
 
 fn update(labels: &mut Labels, stage: &Stage, posts: &[SpawnPostEntry], picked: Option<&str>) {
@@ -271,7 +271,7 @@ fn a_moving_post_carries_its_label_and_a_new_one_moves_no_other() {
     assert_eq!(labels.placed, was, "a post that walks keeps every label's place");
     let after = labels.live(&stage.rig, stage.rig.rest(), 5).unwrap();
     assert!(after.rect[0] < before.rect[0] - 20., "its label walks with it");
-    all.push(posts(&[("AT-TE", -0.05, 0.1)]).remove(0));
+    all.push(posts(&[("Crawler", -0.05, 0.1)]).remove(0));
     all[6].name = "transport-1".into();
     update(&mut labels, &stage, &all, None);
     assert_eq!(labels.placed.labels[..6], was.labels[..]);
