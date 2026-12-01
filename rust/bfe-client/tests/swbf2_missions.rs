@@ -441,6 +441,15 @@ fn battle(root: &std::path::Path, mission: &str, seed: u32, ticks: u32, report: 
             report.diagnostics = text;
         }
     }
+    let battle_faults = runtime.battle_faults();
+    let (pub_faults, pub_reason) = runtime.publication_faults();
+    if report.error.is_none() && (battle_faults > 0 || pub_faults > 0) {
+        report.error = Some(format!(
+            "battle_faults={battle_faults} publication_faults={pub_faults}: {}",
+            pub_reason.unwrap_or("")
+        ));
+        report.stage = "fault";
+    }
     runtime.close();
 }
 
@@ -463,4 +472,5 @@ fn swbf2_mission_battle() {
         report.stage = "panic";
     }
     println!("{}", report.line(&mission, seed));
+    assert_ne!(report.stage, "fault", "{mission} recorded faults: {:?}", report.error);
 }

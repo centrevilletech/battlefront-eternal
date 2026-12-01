@@ -113,7 +113,12 @@ fn run(root: &str, battle: &str, ticks: usize) {
         "cost {map} ticks {ticks} mean {mean:.3} p95 {p95:.3} max {max:.3} ms; allocations per tick {:.1}",
         steady_allocations as f64 / (ticks - 60) as f64
     );
+    let battle_faults = runtime.battle_faults();
+    let (pub_faults, pub_reason) = runtime.publication_faults();
+    let pub_reason = pub_reason.map(str::to_owned);
     runtime.close();
+    assert_eq!(battle_faults, 0, "{map} recorded {battle_faults} battle faults");
+    assert_eq!(pub_faults, 0, "{map} recorded {pub_faults} publication faults: {:?}", pub_reason);
 }
 
 #[test]
