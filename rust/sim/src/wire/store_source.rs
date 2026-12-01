@@ -688,7 +688,8 @@ impl Source {
             // too, and its mission's and space's with what they describe.
             let complete: &[f64] = &[6., 7., 8., 9., 10., f64::from(crate::movement::soldier::swbf2::body::DISPLAY_SCHEMA),
                 f64::from(super::mission::STATE_SCHEMA), f64::from(super::mission::SYSTEM_SCHEMA), f64::from(super::mission::FLAG_SCHEMA),
-                f64::from(super::mission::HERO_OFFER_SCHEMA), f64::from(super::mission::SPECIALIST_SCHEMA), f64::from(super::world_anim::SCHEMA),
+                f64::from(super::mission::HERO_OFFER_SCHEMA), f64::from(super::mission::SPECIALIST_SCHEMA),
+                f64::from(super::mission::TALLY_SCHEMA), f64::from(super::world_anim::SCHEMA),
                 f64::from(super::space::FIGHTER_SCHEMA), f64::from(super::space::FRIGATES_SCHEMA),
                 f64::from(super::space::ORDNANCE_SCHEMA), f64::from(super::space::PROPS_SCHEMA),
                 super::melee::SCHEMA, super::thrown::SCHEMA];

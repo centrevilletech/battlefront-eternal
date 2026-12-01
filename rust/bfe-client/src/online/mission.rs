@@ -102,6 +102,8 @@ pub struct Mission {
     state: Option<wire::Match>,
     timer: Option<MissionTimer>,
     personal: Box<[Option<i32>; SLOTS]>,
+    /// Flags captured, hero points and medals by roster slot (a server that sends them).
+    tallies: Box<[Option<wire::Tally>; SLOTS]>,
     goals: Box<[Option<Goal>; wire::OBJECTIVE_FIELDS * wire::OBJECTIVE_ROWS]>,
     systems: Box<[Option<System>; wire::SYSTEMS]>,
     /// Capture the Flag: each flag's place and its look, as their fields last said.
@@ -173,6 +175,7 @@ impl Mission {
             state: None,
             timer: None,
             personal: Box::new([None; SLOTS]),
+            tallies: Box::new([None; SLOTS]),
             goals: Box::new([None; wire::OBJECTIVE_FIELDS * wire::OBJECTIVE_ROWS]),
             systems: Box::new([None; wire::SYSTEMS]),
             flags: Default::default(),
@@ -227,6 +230,7 @@ impl Mission {
         self.begun = false;
         (self.state, self.timer, self.held) = (None, None, [None; 2]);
         self.personal.fill(None);
+        self.tallies.fill(None);
         self.goals.fill(None);
         self.systems.fill(None);
         self.flags = Default::default();
@@ -245,6 +249,7 @@ impl Mission {
     /// Whether `schema` is one of the mission's world fields.
     pub fn carries(schema: u16) -> bool {
         schema == wire::STATE_SCHEMA || schema == wire::SYSTEM_SCHEMA || schema == wire::FLAG_SCHEMA || schema == wire::HERO_OFFER_SCHEMA || schema == wire::SPECIALIST_SCHEMA
+            || schema == wire::TALLY_SCHEMA
     }
 
     /// Installs one world field, checked whole again: its revision and body,
@@ -265,6 +270,13 @@ impl Mission {
                     self.flags[usize::from(index)].1 = Some(FlagLook { team, map_scale: map_scale.map(f64::from), map_icon: text(map_icon), geometry: text(geometry) });
                 }
             }
+            return Ok(());
+        }
+        if schema == wire::TALLY_SCHEMA {
+            let tallies = wire::read_tallies(body)?;
+            if u32::from(tallies.field) != id { return Err(INVALID); }
+            let at = usize::from(tallies.field) * wire::PERSONAL_SLOTS;
+            self.tallies[at..at + wire::PERSONAL_SLOTS].copy_from_slice(&tallies.rows);
             return Ok(());
         }
         if schema == wire::SPECIALIST_SCHEMA {
@@ -362,6 +374,12 @@ impl Mission {
         }
         if schema == wire::SPECIALIST_SCHEMA {
             *self.specialists.get_mut(id as usize).ok_or(INVALID)? = Default::default();
+            return Ok(());
+        }
+        if schema == wire::TALLY_SCHEMA {
+            let field = usize::try_from(id).ok().filter(|field| *field < wire::PERSONAL_FIELDS).ok_or(INVALID)?;
+            let at = field * wire::PERSONAL_SLOTS;
+            self.tallies[at..at + wire::PERSONAL_SLOTS].fill(None);
             return Ok(());
         }
         if schema == wire::HERO_OFFER_SCHEMA {
@@ -523,6 +541,8 @@ impl Mission {
         out.local_character = receiver.roster.local.filter(|_| matches!(team, 1 | 2)).map(|slot| (slot, team));
         out.personal.clear();
         out.personal.extend(self.personal.iter().enumerate().filter_map(|(slot, points)| Some((slot, (*points)?))));
+        out.tallies.clear();
+        out.tallies.extend(self.tallies.iter().enumerate().filter_map(|(slot, tally)| Some((slot, (*tally)?))));
         out.objectives.clear();
         out.objectives.extend(self.goals.iter().enumerate().filter_map(|(id, goal)| Some((id, (*goal)?))).filter(|(_, goal)| goal.active)
             .map(|(id, goal)| Objective { id: id as u32, team: goal.team.into(), key: goal.key, complete: goal.completed }));

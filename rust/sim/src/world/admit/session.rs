@@ -307,6 +307,7 @@ fn mission_producers(world: &World, players: usize) -> Vec<crate::wire::bounds::
         state(players.div_ceil(m::PERSONAL_SLOTS).min(m::CLASSES_FIELDS), m::CLASSES_BYTES),
         state(players.div_ceil(m::PERSONAL_SLOTS).min(m::LEAVING_FIELDS), m::LEAVING_BYTES),
         state(1, m::CLASS_ROOM_BYTES),
+        Producer { schema: m::TALLY_SCHEMA, count: players.div_ceil(m::PERSONAL_SLOTS).min(m::PERSONAL_FIELDS), largest: m::TALLY_BYTES },
         Producer { schema: m::SPECIALIST_SCHEMA, count: (1..=2).filter(|&team|
             world.event_rules().is_some_and(|rules| rules.specialists(&world.sim.store, team).iter().any(Option::is_some))).count(),
             largest: m::SPECIALIST_BYTES },

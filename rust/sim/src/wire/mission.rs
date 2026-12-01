@@ -607,6 +607,60 @@ pub fn read_flag(body: &[u8]) -> Result<Flag<'_>, &'static str> {
     Ok(flag)
 }
 
+/// The player tally fields' schema (`PLAYER_STATS`, optional: a client without it shows no
+/// flags, hero points or medals, as before).
+pub const TALLY_SCHEMA: u16 = field_schema(super::revisions::PLAYER_STATS);
+/// The revision of the tally record.
+pub const TALLY_REVISION: u16 = 1;
+/// A tally field at its largest: revision, field, mask and every slot's flags, hero points and medals.
+pub const TALLY_BYTES: usize = 2 + 1 + 4 + PERSONAL_SLOTS * (2 + 4 + crate::battle::rules::awards::MEDALS);
+
+/// One roster slot's tallies on the wire: flags captured, points scored as a hero, and the
+/// count of each medal earned.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Tally {
+    pub flags: u16,
+    pub hero_points: i32,
+    pub medals: [u8; crate::battle::rules::awards::MEDALS],
+}
+
+/// The tallies of the roster slots from `32 * field` (field id `field`); none for a slot with
+/// nothing counted.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Tallies {
+    pub field: u8,
+    pub rows: [Option<Tally>; PERSONAL_SLOTS],
+}
+
+/// Writes a tally field's body, after its revision.
+pub fn write_tallies(tallies: &Tallies, out: &mut Vec<u8>) {
+    out.push(tallies.field);
+    let mask = tallies.rows.iter().enumerate().filter(|(_, row)| row.is_some()).fold(0u32, |mask, (slot, _)| mask | 1 << slot);
+    out.extend(mask.to_le_bytes());
+    for row in tallies.rows.iter().flatten() {
+        out.extend(row.flags.to_le_bytes());
+        out.extend(row.hero_points.to_le_bytes());
+        out.extend(row.medals);
+    }
+}
+
+/// Reads a tally field's body, after its revision: a field of the battle's, at least one slot.
+pub fn read_tallies(body: &[u8]) -> Result<Tallies, &'static str> {
+    let mut r = Reader(body);
+    let (field, mask) = (r.u8()?, r.u32()?);
+    if usize::from(field) >= PERSONAL_FIELDS || mask == 0 { return Err(INVALID); }
+    let mut rows = [None; PERSONAL_SLOTS];
+    for (slot, row) in rows.iter_mut().enumerate() {
+        if mask & 1 << slot == 0 { continue; }
+        let (flags, hero_points) = (r.u16()?, r.i32()?);
+        let mut medals = [0; crate::battle::rules::awards::MEDALS];
+        for medal in &mut medals { *medal = r.u8()?; }
+        *row = Some(Tally { flags, hero_points, medals });
+    }
+    r.end()?;
+    Ok(Tallies { field, rows })
+}
+
 /// Writes a hero offer field's body, after its revision.
 pub fn write_hero_offer(offer: &HeroOffer<'_>, out: &mut Vec<u8>) {
     out.extend(offer.slot.to_le_bytes());
@@ -954,6 +1008,21 @@ impl Bank {
         }
         for (field, rows) in personal.iter().enumerate().filter(|(_, rows)| rows.iter().any(Option::is_some)) {
             self.state(State::Personal(Personal { field: field as u8, rows: *rows }));
+        }
+
+        // What the boards count beside the points, by roster slot, in fields of their own kind.
+        let mut tallies = [[None; PERSONAL_SLOTS]; PERSONAL_FIELDS];
+        for row in view.rules.player_tallies() {
+            if let Some(slot) = view.battle.characters.iter().position(|c| *c == row.character) {
+                if let Some(at) = tallies.get_mut(slot / PERSONAL_SLOTS) {
+                    at[slot % PERSONAL_SLOTS] = Some(Tally { flags: row.flags, hero_points: row.hero_points, medals: row.medals });
+                }
+            }
+        }
+        for (field, rows) in tallies.iter().enumerate().filter(|(_, rows)| rows.iter().any(Option::is_some)) {
+            let tallies = Tallies { field: field as u8, rows: *rows };
+            const { assert!(TALLY_REVISION == REVISION) };
+            self.add(TALLY_SCHEMA, u32::from(tallies.field), 60., |out| write_tallies(&tallies, out));
         }
 
         // Who waits for a body, for every roster slot: a field with nobody in

@@ -76,6 +76,9 @@ pub const HERO_OFFER: Kind = 30;
 pub const HERO_DECLINE: Kind = 31;
 /// Match point requirements, living units and mission maxima for the deployment screen.
 pub const SPECIALISTS: Kind = 32;
+/// Each roster slot's flags captured, points as a hero and medals, for the boards. Optional:
+/// a client without it shows none, as clients before it did.
+pub const PLAYER_STATS: Kind = 33;
 /// A human changes unit at the command post they stand in (the Enter/Use key and their deployment screen). The
 /// client writes it.
 pub const POST_CHANGE: Kind = 34;
@@ -100,7 +103,8 @@ pub fn writer(kind: Kind) -> Option<Writer> {
     match kind {
         INPUT | PILOT | HERO_DECLINE | HERO_ACCEPT | POST_CHANGE => Some(Writer::Client),
         SOLDIER | SOLDIER_DISPLAY | COMBAT | COMBAT_DISPLAY | THROWN | ROSTER_POINTS | FIGHTER | SYSTEM | FRIGATES | ORDNANCE
-        | SPACE_PROPS | MATCH_STATE | NOTICE | SIT_OUT | BOARD | REGISTRY | FLAG | HERO_OFFER | SPECIALISTS | WORLD_ANIM | TURRET_AIM => Some(Writer::Server),
+        | SPACE_PROPS | MATCH_STATE | NOTICE | SIT_OUT | BOARD | REGISTRY | FLAG | HERO_OFFER | SPECIALISTS
+        | PLAYER_STATS | WORLD_ANIM | TURRET_AIM => Some(Writer::Server),
         _ => None,
     }
 }
@@ -151,6 +155,7 @@ pub const WRITES: &[Entry] = &[
     Entry { kind: HERO_OFFER, revision: super::mission::REVISION, required: false },
     Entry { kind: HERO_DECLINE, revision: 1, required: false },
     Entry { kind: SPECIALISTS, revision: 1, required: false },
+    Entry { kind: PLAYER_STATS, revision: super::mission::TALLY_REVISION, required: false },
     Entry { kind: POST_CHANGE, revision: 1, required: false },
     Entry { kind: WORLD_ANIM, revision: super::world_anim::REVISION, required: false },
     Entry { kind: HERO_ACCEPT, revision: 1, required: false },
@@ -179,6 +184,7 @@ pub const WRITES_SPACE: &[Entry] = &[
     Entry { kind: HERO_OFFER, revision: super::mission::REVISION, required: false },
     Entry { kind: HERO_DECLINE, revision: 1, required: false },
     Entry { kind: SPECIALISTS, revision: 1, required: false },
+    Entry { kind: PLAYER_STATS, revision: super::mission::TALLY_REVISION, required: false },
     Entry { kind: POST_CHANGE, revision: 1, required: false },
     // A battle without terrain writes its world animation clocks here too
     // (optional: a client that does not know it follows the Space record).
@@ -215,6 +221,7 @@ pub const SUPPORTS: &[Support] = &[
     Support { kind: HERO_OFFER, min: super::mission::REVISION, max: super::mission::REVISION },
     Support { kind: HERO_DECLINE, min: 1, max: 1 },
     Support { kind: SPECIALISTS, min: 1, max: 1 },
+    Support { kind: PLAYER_STATS, min: super::mission::TALLY_REVISION, max: super::mission::TALLY_REVISION },
     Support { kind: POST_CHANGE, min: 1, max: 1 },
     Support { kind: WORLD_ANIM, min: super::world_anim::REVISION, max: super::world_anim::REVISION },
     Support { kind: HERO_ACCEPT, min: 1, max: 1 },
@@ -728,6 +735,11 @@ impl bfe_presentation::network::RecordChecks for Checks {
                 Ok(())
             }
             (SPECIALISTS, super::mission::REVISION) if id < 2 => super::mission::read_specialists(body).map(drop),
+            (PLAYER_STATS, super::mission::TALLY_REVISION) => {
+                let tallies = super::mission::read_tallies(body)?;
+                if u32::from(tallies.field) != id { return Err(RECORD); }
+                Ok(())
+            }
             (WORLD_ANIM, super::world_anim::REVISION) => super::world_anim::validate(id, body),
             (HERO_OFFER, super::mission::REVISION) => {
                 let offer = super::mission::read_hero_offer(body)?;

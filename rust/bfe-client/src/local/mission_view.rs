@@ -325,6 +325,8 @@ pub struct Observation {
     pub(crate) hit_marker: Option<(u32, bool)>,
     pub(crate) slots: [Option<Slot>; 2],
     pub(crate) personal: Vec<(usize, i32)>,
+    /// Flags captured, hero points and medals by roster slot, for the boards.
+    pub(crate) tallies: Vec<(usize, bfe_sim::wire::mission::Tally)>,
     pub(crate) objectives: Vec<Objective>,
     pub(crate) systems: Vec<System>,
     pub(crate) notices: Vec<NoticeAt>,
@@ -392,6 +394,7 @@ impl Observation {
             hit_marker: None,
             slots: [None; 2],
             personal: Vec::with_capacity(capacity),
+            tallies: Vec::with_capacity(capacity),
             objectives: Vec::with_capacity(bfe_sim::battle::script::state::MAX_OBJECTIVES),
             systems: Vec::new(),
             notices: Vec::with_capacity(32),
@@ -435,6 +438,7 @@ impl Observation {
         out.locked = self.locked;
         out.hit_marker = self.hit_marker;
         out.personal.clone_from(&self.personal);
+        out.tallies.clone_from(&self.tallies);
         out.objectives.clone_from(&self.objectives);
         out.systems.clone_from(&self.systems);
         out.notices.clone_from(&self.notices);
@@ -675,6 +679,13 @@ impl History {
                 .position(|c| *c == row.character)
             {
                 out.personal.push((id, row.points));
+            }
+        }
+        out.tallies.clear();
+        for row in view.rules.player_tallies() {
+            if let Some(id) = view.battle.characters.iter().position(|c| *c == row.character) {
+                let tally = bfe_sim::wire::mission::Tally { flags: row.flags, hero_points: row.hero_points, medals: row.medals };
+                out.tallies.push((id, tally));
             }
         }
         out.objectives.clear();
