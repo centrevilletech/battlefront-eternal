@@ -335,7 +335,11 @@ impl<'a> GoalCore<'a> {
                 // A failed walk reads as arrived; the same destination is walked to again after a while.
                 let failed = self.core.controllers[ci].agent.as_ref().is_some_and(|a| a.helper_arrived() && a.helper_failed());
                 let again = walk_again(&mut state.failed_at, failed && !fresh && !far, self.core.now(w));
-                if fresh || far || again {
+                // The game turns a stuck walk into the random walk at once, whatever the goal: while the helper
+                // reports the bot stuck, the goal sends no new walk (one would clear the report before the
+                // recovery could start).
+                let stuck = self.core.controllers[ci].executor_status() != 0.0;
+                if (fresh || far || again) && !stuck {
                     self.core.helper_goto(w, ci, point, GotoMode::Route);
                     state.dest = Some(point);
                     state.failed_at = None;
