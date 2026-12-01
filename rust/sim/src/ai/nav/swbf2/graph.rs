@@ -902,11 +902,25 @@ impl Swbf2Graph {
         walled: &mut dyn FnMut(Vec3, bool) -> bool,
     ) -> Option<(HubRoute, bool)> {
         let plain = self.best_hub_route_2d(from, to, mask, can_jet)?;
+        Some(self.unwalled_from(plain, from, to, mask, can_jet, walled))
+    }
+
+    /// [`Self::best_hub_route_2d_unwalled`] from the plain route already planned for the same ends (a caller that
+    /// planned it does not plan it twice).
+    pub fn unwalled_from(
+        &mut self,
+        plain: HubRoute,
+        from: Vec3,
+        to: Vec3,
+        mask: u32,
+        can_jet: bool,
+        walled: &mut dyn FnMut(Vec3, bool) -> bool,
+    ) -> (HubRoute, bool) {
         let (s_hub, _, q, s_att, e_att) = plain;
         let inside = s_att.kind == 1 || self.contains_hub_2d(s_hub, from);
         let first = if q.hops == 0 { to } else { self.hubs[s_hub].pos() };
         if inside || (q.hops == 0 && s_att.kind == 2) || !walled(first, true) {
-            return Some((plain, false));
+            return (plain, false);
         }
         let (_, e_cands) = self.attach_endpoints_2d(to, mask, can_jet, false);
         // The other hubs nearest first (by distance from their disc's edge, then index), in the candidate list the
@@ -938,10 +952,10 @@ impl Swbf2Graph {
             }
             tests += 1;
             if !walled(self.hubs[hub].pos(), false) {
-                return Some(((hub, e_hub, q, Swbf2Attach::default(), e_att), true));
+                return ((hub, e_hub, q, Swbf2Attach::default(), e_att), true);
             }
         }
-        Some((plain, false))
+        (plain, false)
     }
 
     /// Whether `hub`'s best route to `e_hub` (of length `best`) goes straight on to `back`: an arc joins the two and

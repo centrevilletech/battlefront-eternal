@@ -1297,7 +1297,7 @@ impl super::super::route::MapNavigation {
                 .as_ref()
                 .and_then(|s| s.graph.as_ref())
                 .and_then(|g| g.best_hub_route_2d(start, dest, mask, can_jet));
-            let Some((s_hub, e_hub, q, _, _)) = route_info else {
+            let Some(plain) = route_info else {
                 self.swbf2
                     .as_mut()
                     .unwrap()
@@ -1306,6 +1306,7 @@ impl super::super::route::MapNavigation {
                 self.fail_walk(h, unit);
                 return;
             };
+            let (s_hub, e_hub, q, _, _) = plain;
             let dist_sq = h2(start.x, start.z, dest.x, dest.z);
             let straight = v8math::sqrt(dist_sq);
             let jump_single = q.hops == 1
@@ -1358,7 +1359,7 @@ impl super::super::route::MapNavigation {
                 .swbf2
                 .as_mut()
                 .and_then(|s| s.graph.as_mut())
-                .and_then(|g| Swbf2Cursor::init_graph(g, start, dest, mask, can_jet, clearance, rev, &mut walled));
+                .map(|g| Swbf2Cursor::init_graph_from(g, plain, start, dest, mask, can_jet, clearance, rev, &mut walled));
             let Some(cursor) = cursor else {
                 self.swbf2
                     .as_mut()

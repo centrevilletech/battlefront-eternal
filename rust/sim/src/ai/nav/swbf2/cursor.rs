@@ -76,11 +76,28 @@ impl Swbf2Cursor {
         revision: u64,
         walled: &mut dyn FnMut(Vec3, bool) -> bool,
     ) -> Option<Self> {
+        let plain = graph.best_hub_route_2d(start, destination, mask, can_jet)?;
+        Some(Self::init_graph_from(graph, plain, start, destination, mask, can_jet, clearance, revision, walled))
+    }
+
+    /// [`Self::init_graph`] from the plain route already planned for the same ends.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn init_graph_from(
+        graph: &mut Swbf2Graph,
+        plain: super::graph::HubRoute,
+        start: Vec3,
+        destination: Vec3,
+        mask: u32,
+        can_jet: bool,
+        clearance: f64,
+        revision: u64,
+        walled: &mut dyn FnMut(Vec3, bool) -> bool,
+    ) -> Self {
         let ((s_hub, e_hub, q, s_att, e_att), detour) =
-            graph.best_hub_route_2d_unwalled(start, destination, mask, can_jet, walled)?;
+            graph.unwalled_from(plain, start, destination, mask, can_jet, walled);
         // Same hub or same corridor: walk directly to the exact destination (a detour hub is walked to first).
         if q.hops == 0 && !detour {
-            return Some(Self::direct(destination, revision));
+            return Self::direct(destination, revision);
         }
         let secondary = if e_att.kind != 1 {
             e_att.arc.and_then(|arc_idx| {
@@ -95,7 +112,7 @@ impl Swbf2Cursor {
             None
         };
         let inside_start_hub = s_att.kind == 1 || graph.contains_hub_2d(s_hub, start);
-        Some(Self {
+        Self {
             revision,
             mask,
             can_jet,
@@ -112,7 +129,7 @@ impl Swbf2Cursor {
             finished: false,
             steps: 0,
             detour,
-        })
+        }
     }
 
     /// Advance by one graph leg, returning `(waypoint, arc, arc_flags, is_final)`.
