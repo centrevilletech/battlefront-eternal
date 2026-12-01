@@ -206,7 +206,8 @@ pub fn turret_fire_points(class: &[(String, String)], instance: &[(String, Strin
 /// `ChunkGeometryName` belong to no chunk. None when the class has none.
 pub fn swbf2_chunks(pairs: &[(String, String)]) -> Option<Value> {
     const SLOTS: usize = 10;
-    let mut slots: Vec<Option<Vec<(Rc<str>, Value)>>> = vec![None; SLOTS];
+    type Chunk = Vec<(Rc<str>, Value)>;
+    let mut slots: Vec<Option<Chunk>> = vec![None; SLOTS];
     let mut slot = 0usize;
     for (key, raw) in pairs {
         if key.eq_ignore_ascii_case("ChunkSection") {
