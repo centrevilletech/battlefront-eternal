@@ -1485,7 +1485,7 @@ mod tests {
         // no tick on any path produces a non-finite number: nothing needs rolling back.
         let bases = ["cannon", "launcher", "grenade", "dispenser", "detonator", "remote", "repair"];
         let values = [Js::Undefined, Js::Num(f64::NAN), Js::Num(f64::INFINITY), Js::Num(f64::NEG_INFINITY), Js::Num(-3.0),
-            Js::Num(0.0), Js::Num(1.0), Js::Num(1e300), Js::Str("x".into())];
+            Js::Num(0.0), Js::Num(1e-9), Js::Num(1.0), Js::Num(1e300), Js::Str("x".into())];
         let paths = [Path::Infantry, Path::Mounted, Path::Recon, Path::Prediction];
         let draws = [0.0, 0.5, 0.999];
         let mut runs = 0u32;

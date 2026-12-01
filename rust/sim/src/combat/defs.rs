@@ -546,6 +546,8 @@ fn numbers(value: &Js) -> Vec<f64> {
 
 const MAX_WEAPON_DELAY: f64 = 3600.0;
 const MAX_WEAPON_COUNT: f64 = 256.0;
+/// The shortest repair tool delay (s): at most two repair steps in a 60 Hz tick.
+const MIN_REPAIR_DELAY: f64 = 0.01;
 
 /// Validate and normalize one weapon level's numeric fields at load.
 /// Missing optional fields take the game's default silently (0 faults);
@@ -585,6 +587,12 @@ fn validate_level_vals(kind: &WeaponBase, vals: &mut [Js], faults: &mut u32) {
         _ => (0.0, false),
     };
     check_nonneg(vals, K::ShotDelay, Some(delay_default), delay_default, MAX_WEAPON_DELAY, delay_positive, faults);
+    // A repair tool repeats its tick loop once per ShotDelay: a tiny delay would make one tick run
+    // millions of times. Below the floor it is raised to the floor and counted.
+    if matches!(kind, WeaponBase::Repair) && vals[K::ShotDelay as usize].num() < MIN_REPAIR_DELAY {
+        vals[K::ShotDelay as usize] = Js::Num(MIN_REPAIR_DELAY);
+        *faults = faults.saturating_add(1);
+    }
     let initial_default = if kind.thrown() { 0.3 } else { 0.0 };
     check_nonneg(vals, K::InitialSalvoDelay, Some(initial_default), initial_default, MAX_WEAPON_DELAY, false, faults);
     check_nonneg(vals, K::ReloadTime, Some(0.6), 0.6, MAX_WEAPON_DELAY, false, faults);
@@ -883,6 +891,16 @@ mod turret_dispenser_tests {
         let repair_zero = make(vec![("base", Js::Str("repair".into())), ("ShotDelay", Js::Num(0.0))]);
         assert_eq!(repair_zero.data_faults(), 1);
         assert_eq!(repair_zero.base().get(K::ShotDelay).num(), 0.125);
+
+        // A tiny repair delay would run the repair loop millions of times in one tick: raised to the
+        // floor and counted. A delay at the floor or above is kept.
+        let repair_tiny = make(vec![("base", Js::Str("repair".into())), ("ShotDelay", Js::Num(1e-9))]);
+        assert_eq!(repair_tiny.data_faults(), 1);
+        assert_eq!(repair_tiny.base().get(K::ShotDelay).num(), MIN_REPAIR_DELAY);
+        let repair_floor = make(vec![("base", Js::Str("repair".into())), ("ShotDelay", Js::Num(MIN_REPAIR_DELAY))]);
+        assert_eq!(repair_floor.data_faults(), 0);
+        let repair_sound = make(vec![("base", Js::Str("repair".into())), ("ShotDelay", Js::Num(0.1))]);
+        assert_eq!((repair_sound.data_faults(), repair_sound.base().get(K::ShotDelay).num()), (0, 0.1));
 
         // Explicit -1 RoundsPerClip is valid bottomless in 2004 (0 faults).
         let bottomless_2004 = make(vec![("base", Js::Str("cannon".into())), ("RoundsPerClip", Js::Num(-1.0))]);
