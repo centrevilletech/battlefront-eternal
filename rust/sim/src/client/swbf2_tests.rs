@@ -160,9 +160,9 @@ fn ledge() -> (u32, collision::State) {
         has_terrain: true,
         kill_y: -200.,
     };
-    let mut owner = collision::CollisionOwner::new();
-    let world = owner.native_install(&map, &buildings, Some(&terrain)).unwrap().world;
-    (world, owner.state)
+    let mut installed = collision::CollisionOwner::new();
+    let world = installed.native_install(&map, &buildings, Some(&terrain)).unwrap().world;
+    (world, installed.state)
 }
 
 // A roll that leaves the ledge goes on rolling while it falls; a client that restores the
@@ -174,14 +174,14 @@ fn a_roll_off_a_ledge_replays_to_the_authority_exactly() {
         Actions { roll: tick == 58, ..Actions::default() });
     let tuning = tuning();
     let (world, mut collision) = ledge();
-    let mut owner = MovementOwner::new();
-    owner.select_family(GameFamily::Swbf2).unwrap();
+    let mut movement = MovementOwner::new();
+    movement.select_family(GameFamily::Swbf2).unwrap();
     let mut soldier = Soldier { grounded: true, normal: [0.0, 1.0, 0.0], ..class() };
     let mut state = State::new(&tuning);
     let mut history = Vec::new();
     for tick in 0..RUN {
         let (input, actions) = command(tick);
-        tick_soldier_in(&mut owner, &mut collision, &mut soldier, &input, DT, world as usize, -1,
+        tick_soldier_in(&mut movement, &mut collision, &mut soldier, &input, DT, world as usize, -1,
             Some(Step { actions, tuning: &tuning, state: &mut state, override_: None })).unwrap();
         history.push(Step0 { bytes: own_bytes(&soldier, &state), soldier: soldier.clone(), state });
     }
