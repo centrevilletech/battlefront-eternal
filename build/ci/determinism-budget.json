@@ -60,10 +60,10 @@
   "sim": {
     "f32::max": 1,
     "f64::hypot": 13,
-    "f64::max": 76,
-    "f64::min": 22,
+    "f64::max": 71,
+    "f64::min": 19,
     "f64::powi": 22,
-    "f64::round": 8,
+    "f64::round": 6,
     "hash-order iteration (functions)": 2,
     "std::collections::HashMap::iter": 1,
     "std::collections::HashMap::values": 2,

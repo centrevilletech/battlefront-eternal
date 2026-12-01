@@ -4,12 +4,8 @@ use crate::{
     ai::nav::{
         executor::PathExecutor,
         math::Vec3,
-        swbf2::{
-            graph::Swbf2Hub,
-            walk::{
-                drive_limit, ProbeKind, Survey, DEEP_DROP, DEEP_DROP_LIMIT, DROP, FLOOR_LIMIT, MAX_DROP,
-                PARAPET_DROP,
-            },
+        swbf2::walk::{
+            drive_limit, ProbeKind, DEEP_DROP, DEEP_DROP_LIMIT, DROP, MAX_DROP, PARAPET_DROP,
         },
     },
     movement::{
@@ -18,7 +14,13 @@ use crate::{
     },
     world::owner::World,
 };
+#[cfg(test)]
+use crate::ai::nav::swbf2::{
+    graph::Swbf2Hub,
+    walk::{Survey, FLOOR_LIMIT},
+};
 use three::Vector3;
+#[cfg(test)]
 mod interior;
 mod steering;
 mod work;
@@ -231,20 +233,6 @@ struct JumpMotion {
 }
 
 impl JumpMotion {
-    fn from_body(s: &crate::gen::Soldier) -> Self {
-        Self {
-            speed: s.max_speed,
-            strafe: s.max_strafe,
-            turn: s.max_turn,
-            pitch: s.max_pitch,
-            jump: s.max_jump,
-            accel: s.accel,
-            scale: s.collision_rule.scale,
-            threshold: s.collision_rule.threshold,
-            pitch_limits: s.pitch_limits,
-        }
-    }
-
     fn apply(self, mover: &mut Mover) {
         mover.max_speed = self.speed;
         mover.max_strafe = self.strafe;
@@ -341,7 +329,7 @@ impl GroundProbe {
         self.work
     }
 
-    fn new(world: &mut World) -> Self {
+    pub(super) fn new(world: &mut World) -> Self {
         let mut movement = MovementOwner::new();
         movement
             .flags_mut()
@@ -510,6 +498,7 @@ impl GroundProbe {
     }
 
     /// The survey drives a body without a limit on its work.
+    #[cfg_attr(not(test), allow(dead_code))]
     fn drive(
         &mut self,
         world: &mut World,
@@ -655,6 +644,7 @@ impl GroundProbe {
     }
 }
 
+#[cfg(test)]
 pub(super) struct GroundSurvey<'a> {
     world: &'a mut World,
     pub(super) probe: GroundProbe,
@@ -665,6 +655,7 @@ pub(super) struct GroundSurvey<'a> {
     jump_motions: Option<Vec<JumpMotion>>,
 }
 
+#[cfg(test)]
 impl<'a> GroundSurvey<'a> {
     pub fn new(world: &'a mut World, bounds: Option<&bfe_content::Value>) -> Self {
         let y = |key| bounds?.get(key)?.at(1)?.as_f64();
@@ -713,112 +704,7 @@ impl<'a> GroundSurvey<'a> {
     }
 }
 
-/// Admissible indoor paths include the space an open door leaves. Restore the
-/// live collision and keep the affected corridors pending until checked.
-pub(super) fn survey_map(
-    world: &mut World,
-    bounds: Option<&bfe_content::Value>,
-    sectors: Option<&bfe_content::Value>,
-    doors: &[usize],
-    classes: &[bfe_content::defs::ClassDef],
-    graph: &crate::ai::nav::swbf2::Swbf2Graph,
-    barriers: &mut crate::ai::nav::barriers::BarrierSet,
-) -> Result<(crate::ai::nav::swbf2::walk::Floors, GroundProbe), String> {
-    use crate::ai::nav::{
-        barriers::{inside, BarrierSet},
-        swbf2::walk::Floors,
-    };
-    let sectors = interior::Sector::read(sectors)?;
-    let world_id = crate::units::f3::collision_world_in(&world.units);
-    let door_places: Vec<(usize, usize, u8)> = {
-        let order = world
-            .collision
-            .state
-            .worlds
-            .get(world_id)
-            .map_or(&[][..], |scene| &scene.order);
-        doors
-            .iter()
-            .filter_map(|&id| {
-                let place = order.iter().position(|&b| b as usize == id)?;
-                (place < crate::collision::MAX_BODIES).then_some((
-                    id,
-                    place,
-                    world.movement.flags_mut()[place],
-                ))
-            })
-            .collect()
-    };
-    let boxes = door_places
-        .iter()
-        .map(|&(id, _, _)| world.collision.state.bodies[id].bounds)
-        .collect::<Vec<_>>();
-    // Doorway barriers remain active in the live navigation.
-    let mut opened = (!boxes.is_empty()).then(|| {
-        let mut list = barriers.list.clone();
-        for bar in &mut list {
-            if boxes.iter().any(|bb| {
-                inside(
-                    bar,
-                    (bb[0] + bb[3]) * 0.5,
-                    (bb[1] + bb[4]) * 0.5,
-                    (bb[2] + bb[5]) * 0.5,
-                    0.5,
-                )
-            }) {
-                bar.flags = 0;
-            }
-        }
-        BarrierSet::with_cell(list, barriers.cell)
-    });
-    for &(_, place, _) in &door_places {
-        world.movement.flags_mut()[place] = 0;
-    }
-    let mut survey = GroundSurvey::new(world, bounds);
-    if graph.arcs.iter().any(|arc| arc.jump()) {
-        let profiles = survey.jump_motions.as_mut().unwrap();
-        for class in classes {
-            if class.body.is_none() || class.walker_clips.is_some() {
-                continue;
-            }
-            let body = crate::units::class::soldier_body(
-                &class.record,
-                0.,
-                class.getup_time,
-                class.dive_time,
-            );
-            let profile = JumpMotion::from_body(&body);
-            if !profiles.contains(&profile) {
-                if profiles.len() == 32 {
-                    survey.jump_motions = None;
-                    break;
-                }
-                profiles.push(profile);
-            }
-        }
-    }
-    survey.sectors = sectors;
-    survey.doors = boxes
-        .iter()
-        .map(|bb| Vec3::new((bb[0] + bb[3]) * 0.5, bb[1], (bb[2] + bb[5]) * 0.5))
-        .collect();
-    let result = Floors::build(graph, opened.as_mut().unwrap_or(barriers), &mut survey);
-    for &(_, place, on) in &door_places {
-        survey.world.movement.flags_mut()[place] = on;
-    }
-    let mut floors = result?;
-    if !boxes.is_empty() {
-        let places = door_places
-            .iter()
-            .map(|&(_, place, _)| place)
-            .collect::<Vec<_>>();
-        floors.record_open_doors(&places, &boxes);
-        floors.changed_bodies(&boxes);
-        floors.restore_open_passages(survey.world.movement.flags_mut());
-    }
-    Ok((floors, survey.probe))
-}
-
+#[cfg(test)]
 impl Survey for GroundSurvey<'_> {
     fn floors(&mut self, hub: &Swbf2Hub, out: &mut Vec<Vec3>) {
         // Offset samples recover a hub whose centre is just inside a doorframe.

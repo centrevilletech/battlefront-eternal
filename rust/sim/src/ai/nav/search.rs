@@ -188,6 +188,13 @@ impl BarrierSearch {
         }
     }
 
+    pub fn reserve(&mut self) {
+        let cap = (v8math::max(self.node_capacity, 0.0) as usize).min(4096);
+        self.nodes.reserve(cap);
+        self.closed.reserve(cap);
+        self.scratch.reserve(32);
+    }
+
     pub fn full(&self) -> bool {
         self.live + self.external >= self.node_capacity
     }
@@ -473,6 +480,51 @@ impl BarrierSearch {
                 0.5
             };
             out[k] = Vec3::new(p.x, self.start.y + t * (self.goal.y - self.start.y), p.z);
+        }
+        Some(count)
+    }
+
+    /// Copy the full local barrier path (start, interior corners, goal) in
+    /// forward order into `out`, linearly interpolating `y` between `start`
+    /// and `goal`, without allocating.
+    pub fn collect_path(&self, out: &mut [Vec3; 32]) -> Option<usize> {
+        if !self.success {
+            return None;
+        }
+        let mut rev = [Vec3::default(); 32];
+        let mut count = 0usize;
+        let mut n = self.heap.top();
+        while let Some(i) = n {
+            let node = self.nodes[i];
+            if count >= rev.len() {
+                return None;
+            }
+            rev[count] = Vec3::new(node.x, node.y, node.z);
+            count += 1;
+            n = node.parent;
+        }
+        if count == 0 {
+            return None;
+        }
+        let dx = self.goal.x - self.start.x;
+        let dz = self.goal.z - self.start.z;
+        let span2 = dx * dx + dz * dz;
+        for k in 0..count {
+            let p = rev[count - 1 - k];
+            let y = if k == 0 {
+                self.start.y
+            } else if k + 1 == count {
+                self.goal.y
+            } else {
+                let raw = if span2 > 1e-6 {
+                    ((p.x - self.start.x) * dx + (p.z - self.start.z) * dz) / span2
+                } else {
+                    0.5
+                };
+                let t = v8math::min(v8math::max(raw, 0.0), 1.0);
+                self.start.y + t * (self.goal.y - self.start.y)
+            };
+            out[k] = Vec3::new(p.x, y, p.z);
         }
         Some(count)
     }

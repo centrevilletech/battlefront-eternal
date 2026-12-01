@@ -590,6 +590,7 @@ impl BarrierSet {
     /// True if segment `s -> e` crosses the uninflated body (`r = 0`) of any
     /// solid barrier matching `mask` that does not contain `s`. Unreachable from
     /// 2004 paths; used by 2005 local correction legs.
+    #[cfg(test)]
     pub(crate) fn segment_crosses_solid_body_outside_start(
         &mut self,
         s: Vec3,

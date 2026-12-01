@@ -1880,7 +1880,7 @@ fn run_flat_battle(mission: FlatMission, seed: u32) -> (u32, u32, Wide, Wide) {
     let mut saw_respawn = false;
     let mut prev_dead = false;
 
-    for step_idx in 1..=9000u32 {
+    for step_idx in 1..=12000u32 {
         let ordnance = flat_step(&mut world, admitted.units, &mut clock, step_idx);
 
         if ordnance > 0
