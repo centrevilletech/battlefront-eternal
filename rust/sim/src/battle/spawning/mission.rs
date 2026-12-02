@@ -123,6 +123,8 @@ impl Waves {
         // The wait that ends on the tick of a wave has missed that wave.
         let waves = if own > 0 {
             if own < next { 0 } else { (own - next) / self.period + 1 }
+        } else if self.missed(s, c) {
+            0
         } else {
             let ahead = num(spawn.wave) - s.spawning.wave;
             if ahead <= 0.0 {
@@ -132,6 +134,15 @@ impl Waves {
             (ahead as u32).saturating_sub(1)
         };
         Some(next.saturating_add(waves.saturating_mul(self.period)).saturating_add(self.stagger))
+    }
+
+    /// Whether a player of a network battle was not ready when the wave he
+    /// was prepared for came: as in the 2005 game, he comes with the next wave
+    /// on his team's clock once he chooses, never between waves. A player who
+    /// has not yet had a wave of his own (one who joins) is not held.
+    pub(crate) fn missed(&self, s: &Store, c: &Character) -> bool {
+        let wave = c.spawn.as_ref().filter(|spawn| !spawn.ready && spawn.timer <= 0.0).map(|spawn| num(spawn.wave));
+        self.network && c.human && c.unit.is_none() && wave.is_some_and(|wave| wave > 0.0 && wave <= s.spawning.wave)
     }
 
     pub(crate) fn update<W: SpawningWorld + ?Sized>(
@@ -453,14 +464,21 @@ mod tests {
                 waves.advance(&mut s);
                 sp_mut(ch_mut(&mut s, player)).timer = f64::from(left) / 60.0;
             }
-            // His wait over, he is prepared for the next wave, whenever it comes.
+            // His wait over, he is prepared for the next wave, whenever it comes, and chooses.
             let next = s.spawning.wave + 1.0;
             sp_mut(ch_mut(&mut s, player)).wave = Some(next);
+            sp_mut(ch_mut(&mut s, player)).ready = true;
+            // A teammate prepared for the same wave who has not chosen.
+            let late = waiting(&mut s, 0.0, next);
+            assert!(!waves.missed(&s, ch(&s, late)));
             while waves.tick < wave + 30 {
                 assert_eq!(due(&waves, &s), Some(wave + 30), "fell at {fell}, at {}", waves.tick);
                 waves.advance(&mut s);
             }
             assert_eq!(waves.opens_in(&s, ch(&s, player)), Some(0));
+            // Not ready when the wave came, the teammate waits for the next one on the team's clock.
+            assert!(waves.missed(&s, ch(&s, late)));
+            assert_eq!(waves.opens_in(&s, ch(&s, late)).map(|ticks| waves.tick + ticks), Some(wave + 900 + 30));
             // A teammate who deploys takes a slot before him.
             waves.next_slot[1] = waves.tick + 30;
             assert_eq!(waves.opens_in(&s, ch(&s, player)), Some(30));

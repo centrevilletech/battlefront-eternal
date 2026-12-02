@@ -381,7 +381,7 @@ pub struct MissionLauncher {
     /// game shows them once he has chosen, centred on the screen.
     pub deploy_due: Option<f64>,
     /// Seconds to the spawn wave the player can still make while he holds no pick (he took his back to
-    /// choose again): the server deploys him with it if he picks before it comes, at once after it.
+    /// choose again): the server deploys him with it if he picks before it comes, else with the wave after it.
     pub deploy_next: Option<f64>,
     /// The game's line under that count ("Change Unit or Spawn Point").
     pub ready_note: String,
@@ -546,7 +546,7 @@ mod spawn_wait_tests {
         wait.step(true, false, None, frame);
         assert!(wait.browsing && !wait.hidden(true, false, None), "the page stays while he chooses");
         assert_eq!(shown_count(wait.browsing, None, Some(8.)), (Some(8.), true), "the wave he can still make");
-        assert_eq!(shown_count(wait.browsing, None, None), (None, true), "his wave has gone: no count, he goes on his pick");
+        assert_eq!(shown_count(wait.browsing, None, None), (None, true), "no count from the server: none shows");
         // Confirming: chosen again; the server's count is his pick's.
         wait.picked();
         assert!(!wait.browsing && !wait.page_back);

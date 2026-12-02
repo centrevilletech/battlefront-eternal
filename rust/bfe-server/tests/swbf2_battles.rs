@@ -678,7 +678,7 @@ fn a_scripted_battle_deploys_its_players_with_its_waves() {
 
 /// A player who has chosen and waits for his wave may choose again, and may
 /// take his choice back (Back on the page that waits): the wave passes
-/// without him, and once it has, his next choice deploys him at once.
+/// without him, and his next choice waits for the wave after it.
 #[test]
 fn a_waiting_player_chooses_again_or_takes_his_choice_back() {
     use bfe_family::GameFamily;
@@ -717,12 +717,16 @@ fn a_waiting_player_chooses_again_or_takes_his_choice_back() {
     player.turn(vec![back()]);
     assert_eq!(player.idle(20), Some(waits));
     let now = player.host.tick;
-    // His wave has come and gone: as at the battle's start, nothing but his choice holds him now.
-    assert_eq!(player.idle(waits.due + 60 - now), Some(Deployment { due: 0, chosen: false }));
-    let chosen = player.turn(vec![choice()]);
-    let mut back_in = chosen;
-    while back_in.1.is_none() && back_in.0 < chosen.0 + 60 { back_in = player.turn(vec![]); }
-    assert!(back_in.1.is_some() && back_in.0 > waits.due + 60, "he deploys on his choice: {back_in:?}");
+    // His wave has come and gone: the count shows the next wave on his team's clock.
+    let after = player.idle(waits.due + 60 - now).expect("he still waits");
+    assert!(!after.chosen && after.due >= waits.due + 900, "{after:?} after {waits:?}");
+    // Chosen once more, he comes with that wave, never between waves.
+    player.turn(vec![choice()]);
+    let again = player.idle(20).expect("he waits again");
+    assert_eq!(again, Deployment { chosen: true, ..after });
+    let mut back_in = player.turn(vec![]);
+    while back_in.1.is_none() && back_in.0 < again.due + 60 { back_in = player.turn(vec![]); }
+    assert_eq!(back_in.0, again.due, "he deploys with the next wave: {back_in:?}");
     let _ = fs::remove_dir_all(&root);
 }
 

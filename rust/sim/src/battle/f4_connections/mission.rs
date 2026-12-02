@@ -156,7 +156,9 @@ pub(crate) fn cancel(w: &mut World, character: Ref<Character>) -> bool {
 /// A choice that replaces one he has made keeps the wave he waits for; it is
 /// refused, and his earlier choice stands, unless he could deploy as it at
 /// the wave: a hero only while the hero is offered to him, a post only while
-/// his team may come out of it.
+/// his team may come out of it. A player who was not ready when his wave came
+/// (he took his choice back, or chose too late) is held for the next wave on
+/// his team's clock, as the 2005 game holds him, never let in between waves.
 pub(super) fn request(
     w: &mut World,
     entry: &mut Entry,
@@ -183,6 +185,9 @@ pub(super) fn request(
     let full = w.event_rules().is_some_and(|rules| {
         rules.waves.as_ref().is_some_and(|waves| !waves.can_choose(&w.sim.store, team, class, character, rules.personal_points()))
     });
+    // Not ready when his wave came, he comes with the next one on his team's clock.
+    let missed = w.event_rules().and_then(|rules| rules.waves.as_ref())
+        .is_some_and(|waves| waves.missed(&w.sim.store, w.sim.store.character.get(character).expect("the player's character")));
     let store = &mut w.sim.store;
     let c = store.character.get(character).expect("the player's character");
     let again = spawning::chosen_human(c);
@@ -229,6 +234,10 @@ pub(super) fn request(
         // A 2005 player keeps his name as the hero: the screens show the hero's by his class.
         |_| None,
     );
+    if missed {
+        let next = store.spawning.wave + 1.0;
+        if let Some(spawn) = store.character.get_mut(character).and_then(|c| c.spawn.as_mut()) { spawn.wave = Some(next); }
+    }
     entry.view.class_name = Some(class);
     // The ordinary class he had before stays his to fall back on (spawning::mission::Waves::earlier).
     if let Some(earlier) = earlier {
