@@ -4,5 +4,5 @@
 # The game shows them once after it updates (What's new), in the update notice, and in Options,
 # UPDATES under separate NEW and BUG FIXES headings. Lines starting with # are comments and are
 # not shown. Write them for each preview in the change that merges it; no dashes between words.
-Fixed: Battlefront II rockets leave the launcher on time instead of late, offline and online
+New: Your Battlefront II rocket is drawn the moment it leaves the launcher, offline and online
 Fixed: Enhanced Battlefront II walker and turret lasers keep their full width
