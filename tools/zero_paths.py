@@ -236,6 +236,20 @@ def install_dir(game):
     return p
 
 
+def install_root(game):
+    """The folder the copy is installed in: the one holding GameData in a normal install (what paths shown to the
+    player and recorded in prepared files start from, "GameData/..."), or the mounted disc or folder holding
+    Data/_LVL_PC or _LVL_PC directly. A copy at the root of a drive has no folders above it to count."""
+    folder = install_dir(game)
+    return folder.parent if folder.name.lower() == "gamedata" else folder
+
+
+def shown_from_install(text, game):
+    """text with the install root's own path taken out of it, for the player (paths from GameData on)."""
+    root = str(install_root(game))
+    return text.replace(root if root.endswith(os.sep) else root + os.sep, "")
+
+
 def _has_lvl_markers(folder, prof):
     if not folder.is_dir():
         return False

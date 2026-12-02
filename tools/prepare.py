@@ -116,7 +116,7 @@ import zero_family
 import zero_language
 import zero_memory
 from zero_addon import add_ons, missions
-from zero_paths import GAME, PUBLIC, install_dir, resolve, write_text_lf
+from zero_paths import GAME, PUBLIC, install_dir, install_root, resolve, shown_from_install, write_text_lf
 from zero_retry import replace, rmtree
 
 TOOLS = Path(__file__).resolve().parent
@@ -320,7 +320,7 @@ def why(result):
     that isn't part of a traceback's frames, paths from GameData on."""
     for line in reversed(getattr(result, "tail", None) or []):
         if not line.startswith(("Traceback", 'File "', "^", "~")):
-            return line.replace(str(GAME.parents[2]) + os.sep, "")[:300]
+            return shown_from_install(line, GAME)[:300]
     return "It stopped with an error. The preparation log has the details."
 
 
@@ -358,7 +358,7 @@ def plainly(error, during):
     path = getattr(error, "filename", None)
     reason = (getattr(error, "strerror", None) or str(error).strip() or type(error).__name__).rstrip(".")
     ours = path is not None and str(path).startswith(str(PUBLIC))
-    shown = str(path).replace(str(GAME.parents[2]) + os.sep, "") if path is not None else None
+    shown = shown_from_install(str(path), GAME) if path is not None else None
     if shown and shown in reason:
         shown = None
     advice = ("Check that the drive has free space and that Battlefront Eternal can write to that folder, then choose "
@@ -1339,7 +1339,7 @@ def maintain_sound(args, *, locked=False):
                     ok = True
                     if damaged:
                         game = prepared_game()
-                        install = game.parents[len(zero_family.profile().data_subpath)]
+                        install = install_root(game)
                         env = dict(os.environ, BFE_GAME_DIR=str(install), BFE_SOUND_REPAIR="1")
                         unchanged = saved.get("blockedManifests", {})
                         if unchanged and saved.get(scope) != inputs(scope):

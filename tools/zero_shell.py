@@ -63,7 +63,7 @@ from zero_spawn_screen import display_text
 from zero_texture import decode_texture, safe_name
 
 ROOT = Path(__file__).resolve().parents[1]
-from zero_paths import GAME, resolve, write_text_lf  # noqa: E402
+from zero_paths import GAME, install_root, resolve, write_text_lf  # noqa: E402
 from zero_retry import replace  # noqa: E402
 from zero_paths import PUBLIC  # noqa: E402
 
@@ -465,7 +465,7 @@ def write_movie_index(catalog, game=GAME, public=PUBLIC):
     WebM copies an earlier version of the preparation made are removed."""
     out = public / "common" / "shell" / "movies"
     out.mkdir(parents=True, exist_ok=True)
-    install = game.parents[2]
+    install = install_root(game)
     from zero_addon import mod_add_ons
     mod_folders = [(add_on.name, add_on.folder) for add_on in mod_add_ons()]
     movies = {}

@@ -99,6 +99,9 @@ ALLOWED = {
         "a fresh receipt records this machine's absolute game folder; a "
         "resumed one keeps the spelling it recorded, compared only by "
         "same-file when resuming on the same machine",
+    ("zero_paths", "root = str(install_root(game))"):
+        "the install folder taken out of a message shown to the player "
+        "(paths from GameData on); never recorded",
     ("zero_paths", 'os.environ["BFE_GAME_DIR"] = str(parent)'):
         "a child-process environment value naming a folder on this "
         "machine in its own spelling",
