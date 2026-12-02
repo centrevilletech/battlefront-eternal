@@ -541,8 +541,17 @@ impl ShellApp {
                 ("never", "Direct only, no relay"),
             ],
             9 => {
+                // The games this host has battles of: a player who owns one game is not offered
+                // the other's (empty) map list. With neither, both stay listed.
+                let (swbf1, swbf2) = self.host_offers();
+                let has = |family: &GameFamily| match family {
+                    GameFamily::Swbf1 => !swbf1.is_empty(),
+                    GameFamily::Swbf2 => !swbf2.is_empty(),
+                };
+                let neither = swbf1.is_empty() && swbf2.is_empty();
                 return [GameFamily::Swbf1, GameFamily::Swbf2]
                     .iter()
+                    .filter(|family| neither || has(family))
                     .map(|family| (family.as_str().to_string(), host::game_name(*family).to_string()))
                     .collect();
             }
@@ -1073,7 +1082,7 @@ impl ShellApp {
                     // `CREDITS` opens a notice popup describing Battlefront Eternal.
                     "credits" => {
                         self.sound_queue.push("shell_menu_enter");
-                        let mut message = "BATTLEFRONT ETERNAL\nA fan-made mod for the Steam versions of\nStar Wars: Battlefront (2004) and Battlefront II (2005).\nBattlefront II support is planned.".to_string();
+                        let mut message = "BATTLEFRONT ETERNAL\nA fan-made engine that plays\nStar Wars: Battlefront (2004) and Battlefront II (2005)\nfrom your own copies of the games.".to_string();
                         // The installed mods' authors are credited here too.
                         if !self.mod_credits.is_empty() {
                             message.push_str("\n\nMODS\n");
@@ -1284,8 +1293,16 @@ impl ShellApp {
     /// playlist's first) and sets `pending_action = Some(ShellAction::LaunchMultiplayer(launch))`.
     pub fn execute_host(&mut self) {
         if self.host_config.playlist.is_empty() {
+            // An emptied playlist hosts the ready-made list of the games this host has, as the
+            // screen opens with: the 2004 list for a host with the 2005 game alone was empty,
+            // and the server then started on a 2004 battle he does not have.
             let (swbf1, swbf2) = self.host_offers();
-            self.host_config.playlist = host::ReadyMade::AllSwbf1.build(&swbf1, &swbf2);
+            let ready = match (swbf1.is_empty(), swbf2.is_empty()) {
+                (false, false) => host::ReadyMade::Mixed,
+                (true, false) => host::ReadyMade::AllSwbf2,
+                _ => host::ReadyMade::AllSwbf1,
+            };
+            self.host_config.playlist = ready.build(&swbf1, &swbf2);
         }
         if let Some(first) = self.host_config.playlist.first().cloned() {
             let era = first.era.clone().unwrap_or_else(|| "cw".to_string());
