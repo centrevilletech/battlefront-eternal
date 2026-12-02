@@ -791,6 +791,8 @@ fn prepare_builds_isolated_tool_environment_with_bundled_binaries() {
         assert_eq!(win_out["BFE_FAMILY"], "swbf1");
         assert_eq!(win_out["BFE_GAME_DIR"], r"C:\games\swbf1");
         assert_eq!(win_out["BFE_CONTENT_DIR"], r"C:\data\content");
+        // The tools read and write text as UTF-8 whatever the system's code page.
+        assert_eq!(win_out["PYTHONUTF8"], "1");
 
         let win_bf2 = tool_env(&ToolEnvOptions {
             family: GameFamily::Swbf2,

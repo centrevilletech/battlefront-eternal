@@ -230,6 +230,10 @@ pub fn tool_env(opts: &ToolEnvOptions) -> BTreeMap<String, String> {
     set_var(&mut next, is_win, "PYTHONUNBUFFERED", "1".to_string());
     set_var(&mut next, is_win, "PYTHONDONTWRITEBYTECODE", "1".to_string());
     set_var(&mut next, is_win, "PYTHONIOENCODING", "utf-8".to_string());
+    // UTF-8 mode: files, pipes and the other programs' output read and written as UTF-8 whatever
+    // the system's code page, so a user or folder name in other than English letters reads back
+    // as it was written (Windows would otherwise use its ANSI code page, cp1252 in Western Europe).
+    set_var(&mut next, is_win, "PYTHONUTF8", "1".to_string());
 
     // Strip ambient Python variables that could hijack the bundled interpreter.
     take_var(&mut next, is_win, "PYTHONHOME");
