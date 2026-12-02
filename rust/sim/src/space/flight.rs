@@ -655,6 +655,13 @@ impl SpaceFlightProfile {
         self.landed_height
             .unwrap_or(-self.contact_bounds_min[1] + PROVISIONAL_GEAR_CLEARANCE_Y)
     }
+
+    /// How far the craft's collision box reaches from its origin seen from
+    /// above, whatever its heading: the room it takes on a deck.
+    pub fn footprint_radius(&self) -> f64 {
+        let (lo, hi) = (self.contact_bounds_min, self.contact_bounds_max);
+        v8math::hypot(v8math::max(-lo[0], hi[0]), v8math::max(-lo[2], hi[2]))
+    }
 }
 
 /// A 2005 flyer class's LandedHeight: the class reader sets it from the model
@@ -3196,9 +3203,53 @@ impl SpaceFighter {
     }
 }
 
-/// Checks whether a pad's footprint is clear of all live fighters.
-pub fn pad_is_clear(pad: &SpaceVehiclePad, fighters: &[SpaceFighter]) -> bool {
+/// A craft's floor seen from above: its collision box's corners on the
+/// ground plane, turned by its heading, and the heights the box spans.
+fn footprint(position: [f64; 3], quaternion: [f64; 4], profile: &SpaceFlightProfile) -> ([[f64; 2]; 4], [[f64; 2]; 2], [f64; 2]) {
+    let flat = |v: [f64; 3]| {
+        let l = v8math::max(v8math::hypot(v[0], v[2]), 1e-9);
+        [v[0] / l, v[2] / l]
+    };
+    let r = flat(rotate_vec(quaternion, [1.0, 0.0, 0.0]));
+    let n = flat(rotate_vec(quaternion, [0.0, 0.0, 1.0]));
+    let (lo, hi) = (profile.contact_bounds_min, profile.contact_bounds_max);
+    let corner = |x: f64, z: f64| [position[0] + r[0] * x + n[0] * z, position[2] + r[1] * x + n[1] * z];
+    (
+        [corner(lo[0], lo[2]), corner(hi[0], lo[2]), corner(hi[0], hi[2]), corner(lo[0], hi[2])],
+        [r, n],
+        [position[1] + profile.contact_bounds_min[1], position[1] + profile.contact_bounds_max[1]],
+    )
+}
+
+/// Whether two craft would share floor: their collision boxes, turned by
+/// their headings, overlap seen from above (separating axes) and in height.
+pub fn footprints_overlap(
+    a: ([f64; 3], [f64; 4], &SpaceFlightProfile),
+    b: ([f64; 3], [f64; 4], &SpaceFlightProfile),
+) -> bool {
+    let (ca, axa, ya) = footprint(a.0, a.1, a.2);
+    let (cb, axb, yb) = footprint(b.0, b.1, b.2);
+    if ya[1] < yb[0] || yb[1] < ya[0] {
+        return false;
+    }
+    let span = |c: &[[f64; 2]; 4], ax: [f64; 2]| {
+        c.iter().map(|p| p[0] * ax[0] + p[1] * ax[1]).fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), d| (v8math::min(l, d), v8math::max(h, d)))
+    };
+    axa.iter().chain(axb.iter()).all(|&ax| {
+        let (sa, sb) = (span(&ca, ax), span(&cb, ax));
+        sa.0 < sb.1 && sb.0 < sa.1
+    })
+}
+
+/// Checks whether a pad is clear to make its next craft: no live craft
+/// within [`PROVISIONAL_PAD_CLEAR_RADIUS`] of it, and none whose box overlaps
+/// the box of the craft the pad would make there (a transport landed beside a
+/// pad reaches over it from well outside that radius).
+pub fn pad_is_clear(pad: &SpaceVehiclePad, fighters: &[SpaceFighter], profiles: &[SpaceFlightProfile]) -> bool {
     let r2 = PROVISIONAL_PAD_CLEAR_RADIUS * PROVISIONAL_PAD_CLEAR_RADIUS;
+    let made = profiles.get(pad.profile_index).map(|p| {
+        ([pad.position[0], pad.position[1] + p.rest_height(), pad.position[2]], quat_from_yaw(pad.yaw), p)
+    });
     !fighters.iter().any(|f| {
         if !f.alive {
             return false;
@@ -3206,7 +3257,13 @@ pub fn pad_is_clear(pad: &SpaceVehiclePad, fighters: &[SpaceFighter]) -> bool {
         let dx = f.position[0] - pad.position[0];
         let dy = f.position[1] - pad.position[1];
         let dz = f.position[2] - pad.position[2];
-        dx * dx + dy * dy + dz * dz < r2
+        if dx * dx + dy * dy + dz * dz < r2 {
+            return true;
+        }
+        match (made, profiles.get(f.profile_index)) {
+            (Some(made), Some(p)) => footprints_overlap(made, (f.position, f.quaternion, p)),
+            _ => false,
+        }
     })
 }
 
@@ -3229,7 +3286,7 @@ pub fn step_vehicle_pads(
             .iter()
             .filter(|f| f.pad_index == pad_idx && f.alive)
             .count() as u32;
-        if active_for_pad >= pad.spawn_count || !pad_is_clear(pad, fighters) {
+        if active_for_pad >= pad.spawn_count || !pad_is_clear(pad, fighters, profiles) {
             pad.respawn_timer = pad.spawn_time;
             continue;
         }
