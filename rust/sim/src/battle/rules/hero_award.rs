@@ -80,6 +80,9 @@ struct Team {
     fielded: bool,
     /// When a human took the hero (the Accept key), for how long the hero waits for him.
     taken_at: Option<u32>,
+    /// The spawn-protection entry of the soldier he left to take the hero: the hero's body carries it (a take
+    /// is not a spawn at a post, so it never gives a new window).
+    protection: Option<u32>,
     /// An open offer: to whom, since when, and the body they had then (a new body ends the offer).
     offer: Option<(Ref<Character>, u32, Option<Ref<Unit>>)>,
     declined: Vec<Ref<Character>>,
@@ -125,6 +128,12 @@ impl HeroAward {
     pub(crate) fn offer_to(&mut self, team: usize, character: Ref<Character>) {
         self.teams[team].unlocked = true;
         self.teams[team].offer = Some((character, self.tick, None));
+    }
+
+    /// The spawn-protection entry a hero's body carries from the soldier its holder left to take it (none: no
+    /// protection).
+    pub(crate) fn carried_protection(&self, character: Ref<Character>) -> Option<u32> {
+        self.teams.iter().find(|t| t.holder == Some(character)).and_then(|t| t.protection)
     }
 
     /// A change of unit at a post replaced `character`'s soldier with `unit`: an offer open to him stays open (the
@@ -449,6 +458,7 @@ fn step_team(w: &mut World, award: &mut HeroAward, t: usize) {
     }
     state.holder = Some(chosen);
     state.taken_at = None;
+    state.protection = None;
     state.fielded = false;
     // A bot chosen leaves its body at once, the quiet way the game takes a soldier off for the hero, and
     // comes back as the hero.
@@ -588,6 +598,8 @@ impl World {
             return false;
         }
         let Some(&character) = self.sim.store.spawning.characters.get(place) else { return false };
+        let body = live_body(self, character);
+        let protection = body.and_then(|b| f3::spawn_entry_in(&self.units, b.slot));
         let Some(award) = self.battle.hero_award.as_mut() else { return false };
         let tick = award.tick;
         let Some(team) = award.teams.iter_mut().find(|t| t.offer.is_some_and(|(c, _, _)| c == character)) else {
@@ -597,7 +609,8 @@ impl World {
         team.holder = Some(character);
         team.taken_at = Some(tick);
         team.fielded = false;
-        if let Some(body) = live_body(self, character) {
+        team.protection = protection;
+        if let Some(body) = body {
             leave_quietly(self, body);
         }
         true

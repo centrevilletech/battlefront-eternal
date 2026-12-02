@@ -387,6 +387,8 @@ fn apply_with(
 ) -> Result<StrId, &'static str> {
     let living = w.sim.store.spawning.teams.iter().find(|t| t.index == plan.team).map(|t| t.living);
     let effects = w.combat.power_effects.take(plan.old_life);
+    // His spawn protection runs on from where it was (or he has none): a change is not a spawn.
+    let protection = f3::spawn_entry_in(&w.units, plan.old_unit.slot);
     super::hero_award::leave_quietly(w, plan.old_unit);
     let (new, restored) = match make(w, &plan.carry, plan.class, plan.post) {
         Some(unit) => (unit, false),
@@ -414,6 +416,7 @@ fn apply_with(
         row.living = count;
     }
     place(w, &plan.carry, new, effects, plan.water_contact);
+    f3::carry_spawn_in(&mut w.units, new.slot, protection);
     if let Some(award) = w.battle.hero_award.as_mut() {
         award.soldier_replaced(plan.character, new);
     }
@@ -1058,6 +1061,64 @@ mod fallback_tests {
             Some(character),
             "open hero offer stays attached to the player"
         );
+    }
+
+    // With the host's spawn protection at 10 s, a player who changes unit at his post every second for 30 s
+    // is covered only for his spawn's first 10 s: a change carries his protection exactly (the tick his soldier
+    // entered), it never starts a new window, so hits land after the first window ends. The stand-in maker
+    // makes each body as a real spawn does, arming protection from the current tick.
+    #[test]
+    fn changing_unit_every_second_never_starts_a_new_spawn_protection_window() {
+        let (mut w, plan, old_class, new_class, post) = setup_plan();
+        let character = plan.character;
+        f3::set_spawn_protection_in(&mut w.units, 10);
+        let start = 6000u32;
+        f3::set_tick_in(&mut w.units, start);
+        w.sim.store.unit.get_mut(plan.old_unit).unwrap().human = true;
+        f3::note_spawn_in(&mut w.units, plan.old_unit.slot);
+        let make = |w: &mut World, carry: &Carry, class: StrId, _post: StrId| {
+            w.sim.store.character.get_mut(carry.character).unwrap().class_name = Some(class);
+            let unit = w.sim.store.unit.insert(Unit {
+                alive: true,
+                human: true,
+                generation: 1.0,
+                team: 1.0,
+                class_name: class,
+                character: Some(carry.character),
+                combat: Combat { health: 300.0, max_health: 300.0, team: 1.0, ..Default::default() },
+                soldier: UnitBody::Soldier(Soldier { position: carry.at, previous: carry.at, settled: carry.at, grounded: true, ..Default::default() }),
+                ..Default::default()
+            });
+            w.sim.store.character.get_mut(carry.character).unwrap().unit = Some(unit);
+            f3::adopt_for_test_in(w, unit);
+            // A new body enters as a spawn does: protection armed from this tick.
+            f3::note_spawn_in(&mut w.units, unit.slot);
+            Some(unit)
+        };
+        let protected = |w: &World| {
+            let body = w.sim.store.character.get(character).unwrap().unit.unwrap();
+            f3::spawn_protected_in(&w.units, body.slot, w.sim.store.unit.get(body).unwrap())
+        };
+        assert!(protected(&w), "his spawn is covered");
+        let mut plan = Some(plan);
+        for second in 1..=30u32 {
+            let tick = start + second * 60;
+            f3::set_tick_in(&mut w.units, tick);
+            let mut p = plan.take().unwrap_or_else(|| {
+                let old_unit = w.sim.store.character.get(character).unwrap().unit.unwrap();
+                let u = w.sim.store.unit.get(old_unit).unwrap();
+                let (at, yaw) = { let p = u.position(); ([p.x, p.y, p.z], u.aim_yaw()) };
+                let carry = measure(&mut w, character, old_unit, at, yaw).expect("carry measured");
+                let old_life = LifeKey::of(old_unit, w.sim.store.unit.get(old_unit).unwrap());
+                let old = w.sim.store.unit.get(old_unit).unwrap().class_name;
+                Plan { character, old_unit, old_class: old, old_life, post, class: old_class, team: 1.0, tick, carry, water_contact: None }
+            });
+            p.class = if second % 2 == 1 { new_class } else { old_class };
+            p.tick = tick;
+            w.battle.post_change_at.clear();
+            apply_with(&mut w, p, make).expect("the change is made");
+            assert_eq!(protected(&w), second < 10, "second {second}: covered only inside his spawn's 10 s");
+        }
     }
 
     #[test]

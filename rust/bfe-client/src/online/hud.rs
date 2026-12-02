@@ -2436,7 +2436,13 @@ struct SpawnCountdown {
     from: Option<f64>,
     /// Whether this HUD has seen the player without a living soldier (so the next life is new).
     primed: bool,
+    /// The server tick of the last state showing his previous life alive.
+    seen: f64,
 }
+
+/// A new life that follows the last living state of the one before within this many server ticks replaced
+/// that soldier in place (a change of unit at a post): no respawn is that quick.
+const REPLACED_WITHIN: f64 = 30.;
 
 impl SpawnCountdown {
     fn left(
@@ -2451,12 +2457,16 @@ impl SpawnCountdown {
             return 0.;
         };
         if self.life != Some(life) {
+            let replaced = self.life.is_some() && tick - self.seen <= REPLACED_WITHIN;
             self.from = match opening_spawn {
                 Some((opening_life, at)) if opening_life == life => Some(at),
+                // His soldier replaced in place: the server's protection runs on from its own start.
+                _ if replaced => self.from,
                 _ => (self.primed || self.life.is_some()).then_some(tick),
             };
             self.life = Some(life);
         }
+        self.seen = tick;
         match self.from.filter(|_| seconds > 0) {
             Some(from) => (f64::from(seconds) - ((tick - from).max(0.) / 60.).floor()).max(0.),
             None => 0.,
@@ -2508,6 +2518,24 @@ mod spawn_countdown_tests {
         let mut auto_early_frame = SpawnCountdown::default();
         assert_eq!(auto_early_frame.left(5, None, 0., opening), 0.);
         assert_eq!(auto_early_frame.left(5, Some((1., 1.)), 165., opening), 4.);
+    }
+
+    // A change of unit at a post replaces the soldier alive within a tick or two: the count runs on from his
+    // spawn (the server carries his protection), it never starts again; a change after it ran out shows none.
+    #[test]
+    fn a_change_at_a_post_does_not_start_the_count_again() {
+        let mut c = SpawnCountdown::default();
+        assert_eq!(c.left(10, None, 100., None), 0.);
+        assert_eq!(c.left(10, Some((1., 1.)), 110., None), 10.);
+        assert_eq!(c.left(10, Some((1., 1.)), 230., None), 8.);
+        assert_eq!(c.left(10, Some((1., 2.)), 232., None), 8., "changed: the count runs on");
+        assert_eq!(c.left(10, Some((1., 2.)), 470., None), 4.);
+        assert_eq!(c.left(10, Some((1., 3.)), 471., None), 4., "changed again");
+        assert_eq!(c.left(10, Some((1., 3.)), 900., None), 0.);
+        assert_eq!(c.left(10, Some((1., 4.)), 901., None), 0., "changed after the protection: none");
+        // A death and a new spawn still counts again.
+        assert_eq!(c.left(10, None, 1200., None), 0.);
+        assert_eq!(c.left(10, Some((1., 5.)), 1500., None), 10.);
     }
 }
 

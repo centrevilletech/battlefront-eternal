@@ -46,6 +46,20 @@ impl SpawnProtection {
         self.entered[slot] = Some(tick);
     }
 
+    /// A slot's recorded entry: the world tick its body entered on, or none.
+    pub fn entry(&self, slot: u32) -> Option<u32> {
+        self.entered.get(slot as usize).copied().flatten()
+    }
+
+    /// Gives a slot exactly the entry another body had (a body that replaces his soldier in place, or his hero
+    /// after a take): his protection runs on from that tick, or he has none; never a new window.
+    pub fn carry(&mut self, slot: u32, entry: Option<u32>) {
+        match entry {
+            Some(tick) => self.spawned(slot, tick),
+            None => self.clear(slot),
+        }
+    }
+
     /// Clears a slot's recorded entry (e.g. an awarded hero take gets no protection window).
     pub fn clear(&mut self, slot: u32) {
         if let Some(entry) = self.entered.get_mut(slot as usize) {

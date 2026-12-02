@@ -2200,6 +2200,16 @@ pub(crate) fn note_spawn_in(units: &mut super::owner::Units, slot: u32) {
         state.spawn_protection.spawned(slot, tick);
     }
 }
+/// A body slot's spawn-protection entry (the world tick it entered on), or none.
+pub(crate) fn spawn_entry_in(units: &super::owner::Units, slot: u32) -> Option<u32> {
+    units.state.as_ref().and_then(|state| state.spawn_protection.entry(slot))
+}
+/// Gives a body slot exactly another body's spawn-protection entry (or none): never a new window.
+pub(crate) fn carry_spawn_in(units: &mut super::owner::Units, slot: u32, entry: Option<u32>) {
+    if let Some(state) = units.state.as_mut() {
+        state.spawn_protection.carry(slot, entry);
+    }
+}
 /// Clears any recorded spawn-protection entry for a body slot (e.g. awarded hero take).
 pub(crate) fn clear_spawn_in(units: &mut super::owner::Units, slot: u32) {
     if let Some(state) = units.state.as_mut() {

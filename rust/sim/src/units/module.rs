@@ -592,7 +592,9 @@ impl UnitsWorld for ModuleWorld<'_, '_> {
             None => unit.hero,
         };
         if awarded_hero {
-            super::f3::clear_spawn_in(&mut self.w.units, slot);
+            // A take is not a spawn: the hero carries the protection of the soldier his holder left, or none.
+            let carried = unit.character.and_then(|c| self.w.battle.hero_award.as_ref()?.carried_protection(c));
+            super::f3::carry_spawn_in(&mut self.w.units, slot, carried);
         } else {
             super::f3::note_spawn_in(&mut self.w.units, slot);
         }
