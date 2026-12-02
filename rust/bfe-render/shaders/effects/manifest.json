@@ -3251,6 +3251,33 @@
       "source": "expanded"
     },
     {
+      "key": "effects/sun-s2",
+      "material": "effects/sun",
+      "selector": {
+        "side": 2,
+        "shadows": false,
+        "defines": {}
+      },
+      "kind": "World",
+      "vertex": "sun-s2.vert",
+      "fragment": "sun-s2.frag",
+      "attributes": {
+        "position": 0,
+        "uv": 2
+      },
+      "uniforms": {
+        "projectionMatrix": 16,
+        "viewMatrix": 16,
+        "sunAim": 4,
+        "sunDisc": 4,
+        "sunRing0": 4,
+        "sunRing1": 4,
+        "sunRing2": 4,
+        "sunRadii": 3
+      },
+      "source": "expanded"
+    },
+    {
       "key": "effects/storm-sky-s0",
       "material": "effects/storm-sky",
       "selector": {

@@ -34,6 +34,7 @@ mod characters;
 mod water_host;
 mod ocean_host;
 mod storm_host;
+mod sun_host;
 mod sky_host;
 mod world_anim;
 

@@ -71,8 +71,8 @@ complete record complete while the run goes on, so a run stopped for a battle
 does not leave the game looking unfinished; the end of the run records as usual.
 --additions runs none of the steps: it adds to content already prepared the
 files that were added since and that one quick tool makes (the 2004 end of
-battle's picture, which the common step writes in a new preparation), and
-leaves the preparation's record as it is.
+battle's picture and either game's list of its maps' suns, which the common
+step writes in a new preparation), and leaves the preparation's record as it is.
 
 The first line a run prints describes the computer (system, cores, memory,
 free disk and the drive's kind where cheaply known) for a prepare.log a player
@@ -1548,23 +1548,37 @@ def main():
 def add_missing(prof):
     """--additions: what content prepared by an earlier version lacks and one tool adds by itself, in
     seconds, with nothing else run and the preparation's record left as it is: the picture the 2004 game
-    ends a battle with (tools/zero_end_picture.py). Content that has it, or none yet, is left alone."""
+    ends a battle with (tools/zero_end_picture.py) and, for either game, the list of the suns its maps
+    draw in the sky (tools/zero_sun.py). Content that has them, or none yet, is left alone."""
     from zero_end_picture import FILE
-    if prof.id != zero_family.SWBF2 and (PUBLIC / "common" / "common.json").is_file() and not (PUBLIC / FILE).is_file():
+    from zero_sun import FILE as SUNS
+    if not (PUBLIC / "common" / "common.json").is_file():
+        emit("finished", failed=[], failures=[], addOnFailures=[])
+        return 0
+    tools = []
+    if prof.id != zero_family.SWBF2 and not (PUBLIC / FILE).is_file():
         if not zero_language.common_archive(GAME).is_file():
             emit("error", message=f"No {prof.title} installation at {install_dir(GAME)}")
             return 2
+        tools.append("zero_end_picture.py")
+    if not (PUBLIC / SUNS).is_file():
+        if not GAME.is_dir():
+            emit("error", message=f"No {prof.title} installation at {install_dir(GAME)}")
+            return 2
+        tools.append("zero_sun.py")
+    if tools:
         lock = hold_lock(PUBLIC / ".prepare.lock")
         if lock is None:
             emit("busy", message=f"Another preparation is already running in {PUBLIC}")
             return 3
         try:
-            result = run_tool("zero_end_picture.py")
+            for tool in tools:
+                result = run_tool(tool)
+                if not result:
+                    emit("error", message=why(result))
+                    return 1
         finally:
             lock.close()
-        if not result:
-            emit("error", message=why(result))
-            return 1
     emit("finished", failed=[], failures=[], addOnFailures=[])
     return 0
 

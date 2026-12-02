@@ -11,9 +11,9 @@ const HAZE: [f64; 3] = [0.065, 0.085, 0.11];
 
 #[derive(Clone, Copy, Default)]
 pub struct Light { pub texture: u32, pub flash: f64, pub position: [f64; 3] }
-struct Item { slot: usize, fields: Vec<(&'static str, usize, usize)>, follow: Option<[f64; 2]> }
+pub(crate) struct Item { pub(crate) slot: usize, fields: Vec<(&'static str, usize, usize)>, follow: Option<[f64; 2]> }
 impl Item {
-    fn set(&self, bridge: &mut Bridge, name: &str, values: &[f64]) {
+    pub(crate) fn set(&self, bridge: &mut Bridge, name: &str, values: &[f64]) {
         if let Some((_, at, count)) = self.fields.iter().find(|(n, _, _)| *n == name) {
             bridge.r.far.input[*at..*at + count].copy_from_slice(&values[..*count]);
         }
@@ -34,7 +34,7 @@ pub struct StormHost {
 fn member(name: &str) -> usize {
     shader::FRAME_OFFSETS[shader::FRAME_MEMBERS.iter().position(|(n, _)| *n == name).expect("frame member")]
 }
-fn item(bridge: &mut Bridge, key: &'static str, geometry: &Geometry, texture: Option<u32>, flags: u32,
+pub(crate) fn item(bridge: &mut Bridge, key: &'static str, geometry: &Geometry, texture: Option<u32>, flags: u32,
     blend: &[u32; 6], order: f64, slot: &mut usize) -> Result<Item, String> {
     let spec = programs::spec(key)?;
     let program = bridge.add_owned_program(key)?;

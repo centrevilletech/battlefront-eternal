@@ -78,8 +78,10 @@ fn view(s: Option<&Value>, index: usize, flying: bool, turn_rate: f64) -> Record
     // front. Other complete arcs remain unlimited, as seatView did.
     let wrap = index > 0 && yaw.is_some_and(|y| y[0]>0.0 && y[0]<=PI && y[1]>=PI && y[1]<2.0*PI);
     let yaw = if index==0 {None} else {yaw.filter(|y| wrap || y[0]>-PI+1e-4 && y[1]<PI-1e-4)};
+    let force_mode = num(setting(s, "ForceMode"), 0.0) as i32;
+    let force_mode = if force_mode == 1 || force_mode == 2 { force_mode as u8 } else { 0 };
     record!({"eye":eye,"center":center,"offset":offset,"tilt":num(key("TiltValue"),0.0)*DEG,
-        "aimTension":rate("AimTension"),"moveTension":tension,
+        "aimTension":rate("AimTension"),"moveTension":tension,"forceMode":force_mode,
         "firstFov":num(key("FirstPersonFOV"),48.0)*DEG,"thirdFov":num(key("ThirdPersonFOV"),48.0)*DEG,
         "yawFactor":num(key("YawTurnFactor"),1.0),"pitchFactor":num(key("PitchTurnFactor"),1.0),
         "turnRate":num(key("TurnRate"),if index>0 {2.0} else {turn_rate}),"pitchLimits":pitch,"yawLimits":yaw,"wrapYaw":wrap})
@@ -119,6 +121,15 @@ mod tests {
         assert_eq!(view["eye"], serde_json::json!([0., 1.5, 0.]));
         assert_eq!(view["center"], view["eye"]);
         assert_eq!(view["offset"], serde_json::json!([0., 2.7, 3.]));
+        assert_eq!(view["forceMode"], serde_json::json!(0));
+    }
+
+    #[test]
+    fn seat_and_turret_views_read_force_mode_by_name_or_hash() {
+        let named = bfe_content::json::parse(r#"{"ForceMode":"1"}"#).unwrap();
+        assert_eq!(super::turret_view(Some(&named))["forceMode"], serde_json::json!(1));
+        let hashed = bfe_content::json::parse(r#"{"9d1f5707":"2"}"#).unwrap();
+        assert_eq!(super::turret_view(Some(&hashed))["forceMode"], serde_json::json!(2));
     }
 }
 /// Vehicle constructor, its marker/muzzle ordering, and seatView. The HullRig

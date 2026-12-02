@@ -57,6 +57,87 @@ fn array<T: serde::de::DeserializeOwned>(v: &Value) -> Result<T, String> {
     serde_json::from_value(v.clone()).map_err(|e| e.to_string())
 }
 
+const WALKER_CAMERA_KEYS: &[&str] = &[
+    "EyePointOffset",
+    "TrackCenter",
+    "TrackOffset",
+    "TiltValue",
+    "FirstPersonFOV",
+    "ThirdPersonFOV",
+    "ForceMode",
+    "AimTension",
+    "MoveTension",
+    "MoveTensionX",
+    "MoveTensionY",
+    "MoveTensionZ",
+];
+
+fn walker_camera_key(key: &str) -> Option<&'static str> {
+    WALKER_CAMERA_KEYS
+        .iter()
+        .copied()
+        .find(|name| key.eq_ignore_ascii_case(name) || key.eq_ignore_ascii_case(&bfe_content::odf::fnv(name)))
+}
+
+/// Overlay 2005 walker `WALKERSECTION` camera keys onto the client's camera-construction JSON
+/// without changing the shared simulation seat records.
+fn overlay_swbf2_walker_cameras(pairs: &[(String, String)], class_json: &mut Value) {
+    let Some(seats) = class_json.get_mut("seats").and_then(Value::as_array_mut) else { return };
+    if seats.len() < 2 {
+        return;
+    }
+    let chunk_hash = bfe_content::odf::fnv("ChunkSection");
+    let mut section: usize = 0;
+    let mut turrets: usize = 0;
+    let mut seen_walker = false;
+    let mut per_seat: Vec<Vec<(&'static str, String)>> = vec![Vec::new(); seats.len()];
+    for (key, value) in pairs {
+        if key.eq_ignore_ascii_case("ChunkSection") || key.eq_ignore_ascii_case(&chunk_hash) {
+            break;
+        }
+        if key.eq_ignore_ascii_case("WalkerSection") {
+            seen_walker = true;
+            if value.eq_ignore_ascii_case("BODY") {
+                section = 0;
+            } else {
+                turrets += 1;
+                section = turrets;
+            }
+            continue;
+        }
+        if section >= per_seat.len() {
+            continue;
+        }
+        if let Some(canonical) = walker_camera_key(key) {
+            per_seat[section].push((canonical, value.clone()));
+        }
+    }
+    if !seen_walker || turrets == 0 {
+        return;
+    }
+    for (idx, keys) in per_seat.into_iter().enumerate() {
+        let Some(settings) = seats[idx].get_mut("settings").and_then(Value::as_object_mut) else { continue };
+        settings.retain(|k, _| walker_camera_key(k).is_none());
+        for (name, val) in keys {
+            settings.insert(name.to_string(), Value::String(val));
+        }
+    }
+}
+
+fn swbf2_unit_pairs(content: &BattleContent, class_name: &str) -> Option<Vec<(String, String)>> {
+    if content.family != bfe_family::GameFamily::Swbf2 {
+        return None;
+    }
+    let unit = content.content.battle.sides.iter().find_map(|side| {
+        side.units
+            .as_object()?
+            .entries()
+            .find(|(name, _)| name.eq_ignore_ascii_case(class_name))
+            .map(|(_, def)| def)
+    })?;
+    Some(bfe_content::map::read_property_pairs(unit.get("properties")))
+}
+
 #[cfg(test)]
 mod heading_tests {
     use super::*;
@@ -96,6 +177,44 @@ mod heading_tests {
         let q = three::Quaternion::new(0., (yaw * 0.5).sin(), 0., (yaw * 0.5).cos());
         assert!((camera_angles(&q, false).y - yaw).abs() < 1e-12);
         assert!((camera_angles(&q, true).y - (std::f64::consts::PI - yaw)).abs() < 1e-12);
+    }
+
+    #[test]
+    fn swbf2_walker_turret_camera_keys_overlay_without_changing_seat_records() {
+        let force_hash = bfe_content::odf::fnv("ForceMode");
+        let pairs: Vec<(String, String)> = [
+            ("WALKERSECTION", "BODY"),
+            ("ThirdPersonFOV", "60"),
+            ("FirstPersonFOV", "43"),
+            ("WALKERSECTION", "TURRET1"),
+            ("ThirdPersonFOV", "55"),
+            (&force_hash, "1"),
+            ("WALKERSECTION", "TURRET2"),
+            ("ThirdPersonFOV", "55"),
+            ("FirstPersonFOV", "52"),
+            (&force_hash, "1"),
+            ("ChunkSection", "tail"),
+            ("ThirdPersonFOV", "99"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+        let mut class_json = json!({
+            "seats": [
+                {"name": "BODY", "settings": {"ThirdPersonFOV": "60", "FirstPersonFOV": "43", "MaxHealth": "7500"}},
+                {"name": "SEAT2", "settings": {"ThirdPersonFOV": "55", "9d1f5707": "1"}},
+                {"name": "SEAT3", "settings": {"9d1f5707": "1"}}
+            ]
+        });
+        overlay_swbf2_walker_cameras(&pairs, &mut class_json);
+        assert_eq!(class_json["seats"][0]["settings"]["ThirdPersonFOV"], json!("60"));
+        assert_eq!(class_json["seats"][0]["settings"]["FirstPersonFOV"], json!("43"));
+        assert_eq!(class_json["seats"][0]["settings"]["MaxHealth"], json!("7500"));
+        assert_eq!(class_json["seats"][1]["settings"]["ThirdPersonFOV"], json!("55"));
+        assert_eq!(class_json["seats"][1]["settings"]["ForceMode"], json!("1"));
+        assert_eq!(class_json["seats"][2]["settings"]["ThirdPersonFOV"], json!("55"));
+        assert_eq!(class_json["seats"][2]["settings"]["FirstPersonFOV"], json!("52"));
+        assert_eq!(class_json["seats"][2]["settings"]["ForceMode"], json!("1"));
     }
 }
 // Authored JSON uses floating numbers, whereas rig indices are integral. The
@@ -217,7 +336,11 @@ impl Hulls {
             });
             let motion = bfe_sim::vehicles::build::ground_motion(&class.record, t.clips.as_ref());
             let (lo, hi) = bfe_sim::vehicles::build::local_bounds(&t.shape.positions, &t.shape.indices);
-            let bytes=bfe_pose::rig::construction::vehicle(&serde_json::to_vec(&integers(json!({"class":authored_json(&class.record),"rig":authored_json(&t.rig),"muzzleTips":t.muzzle_tips,"animated":animated,"hasClips":t.clips.is_some(),"turnRate":motion.turn_rate,"wheelRadii":t.wheel_radii,"bounds":[lo[0],lo[1],lo[2],hi[0],hi[1],hi[2]]}))).map_err(|e|e.to_string())?)?;
+            let mut class_json = authored_json(&class.record);
+            if let Some(pairs) = swbf2_unit_pairs(content, defs.names.text(class.name)) {
+                overlay_swbf2_walker_cameras(&pairs, &mut class_json);
+            }
+            let bytes=bfe_pose::rig::construction::vehicle(&serde_json::to_vec(&integers(json!({"class":class_json,"rig":authored_json(&t.rig),"muzzleTips":t.muzzle_tips,"animated":animated,"hasClips":t.clips.is_some(),"turnRate":motion.turn_rate,"wheelRadii":t.wheel_radii,"bounds":[lo[0],lo[1],lo[2],hi[0],hi[1],hi[2]]}))).map_err(|e|e.to_string())?)?;
             let records: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
             let nodes = records["nodes"].as_array().ok_or("invalid vehicle node records")?;
             let bones:Vec<_>=nodes[1..1+bone_count].iter().map(|node|{let p=node["pose"].as_array().unwrap();json!({"parent":node["parent"].as_i64().unwrap_or(-1)-1,"position":&p[..3],"quaternion":&p[3..7],"scale":&p[7..10],"bind":[p[3],p[4],p[5],p[6],p[0],p[1],p[2]]})}).collect();
@@ -567,6 +690,10 @@ impl Hulls {
         x[f::SEAT_PITCH] = self.owner.stream_in[at + bfe_presentation::layout::vehicle_seat_input::PITCH];
         view.seat(x);
         Some(slot.rig)
+    }
+    pub fn seat_force_mode(&self, id: f64, generation: f64, seat: usize) -> u8 {
+        let Some(&slot) = self.bound.get(&(id as u32, generation as u32)) else { return 0; };
+        self.models[self.slots[slot].model].views.get(seat).map_or(0, |v| v.force_mode)
     }
     pub fn rider(&self, rig: usize, seat: usize) -> Option<(&str, &str, bool)> {
         let slot = self.slots.iter().find(|s| s.rig == rig)?;

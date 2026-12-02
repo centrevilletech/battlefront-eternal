@@ -39,6 +39,9 @@ pub struct View {
 pub struct MapCamera {
     pub position: [f64; 3],
     pub first_person: bool,
+    /// Authored ForceMode on the currently occupied vehicle seat or turret
+    /// (0: player choice, 1: forced third person, 2: forced first person).
+    pub forced_view: u8,
     yaw: f64,
     pitch: f64,
     time: f64,
@@ -101,6 +104,7 @@ impl MapCamera {
         Ok(Self {
             position,
             first_person: false,
+            forced_view: 0,
             yaw: 0.0,
             pitch: -0.4,
             time: 0.0,
@@ -153,6 +157,22 @@ impl MapCamera {
 
     pub fn subject_eye(&self) -> [f64; 3] {
         self.subject_eye
+    }
+    /// Effective perspective for the current frame, honoring ForceMode on the occupied seat.
+    pub fn effective_first_person(&self) -> bool {
+        match self.forced_view {
+            1 => false,
+            2 => true,
+            _ => self.first_person,
+        }
+    }
+    /// Toggles between first- and third-person views unless the occupied seat locks ForceMode.
+    pub fn toggle_perspective(&mut self) -> bool {
+        if self.forced_view == 1 || self.forced_view == 2 {
+            return false;
+        }
+        self.first_person = !self.first_person;
+        true
     }
     // Boarding loads flightFirstPerson. Leaving keeps the active view, as
     // VehicleDriver.exit does; later ground toggles do not change that setting.
@@ -620,6 +640,7 @@ pub struct Scene {
     water_soldiers: Vec<(u32, [f64; 3], [f64; 3])>,
     storm: Option<crate::storm_host::StormHost>,
     flyers: Option<crate::sky_host::SkyHost>,
+    sun: Option<crate::sun_host::SunHost>,
     pub online: Option<Box<crate::online::replicas::Replicas>>,
     pub(crate) infantry: infantry::Admission,
 }
@@ -1180,6 +1201,17 @@ impl Scene {
                 .ok_or_else(|| format!("missing foliage texture {}", class.texture))?;
             foliage_images.push(content.textures.load(path)?);
         }
+        // The haze's squares (the fog band's and the placed dust classes')
+        // are uploaded with the foliage's; one the map lacks is left out.
+        let haze = &content.map["atmosphere"];
+        let haze_names = haze["fogCloud"]["texture"].as_str().into_iter().chain(
+            haze["dust"]["classes"].as_object().into_iter().flat_map(|classes| classes.values()).filter_map(|class| class["texture"].as_str()),
+        );
+        for path in haze_names.filter_map(|name| layers.get(&name.to_lowercase())).cloned().collect::<Vec<_>>() {
+            if let Ok(id) = content.textures.load(&path) {
+                foliage_images.push(id);
+            }
+        }
         let mut placed = if live {
             bfe_content_native::placed::admit_live(&content)?
         } else if content.static_inspection {
@@ -1662,6 +1694,12 @@ impl Scene {
             {
                 authored["treeCanopies"] = canopy.clone();
             }
+            // In a battle only: a map looked at outside one has no view distance to keep to.
+            if live && mesh.material.kind == MaterialKind::Terrain {
+                if let Some(reach) = ground_reach(&content.map) {
+                    authored["groundReach"] = serde_json::json!(reach);
+                }
+            }
             let record: bfe_render::static_world::Record =
                 serde_json::from_value(authored.clone()).map_err(|e| e.to_string())?;
             for row in vertices
@@ -1860,6 +1898,11 @@ impl Scene {
         crate::loading_work::frame().await;
         bridge.r.core.state.reset();
         let flyers = crate::sky_host::SkyHost::new(&mut bridge, &mut resources, &content, &textures, &mut far_slot)?;
+        // The sun is only drawn: a sun that cannot be made is left out, the battle goes on.
+        let sun = crate::sun_host::SunHost::new(&mut bridge, &content, &mut far_slot).unwrap_or_else(|error| {
+            eprintln!("map sun: left out ({error})");
+            None
+        });
         bridge.r.far.prepare_frame_capacity();
         crate::loading_work::frame().await;
         bridge.r.core.state.reset();
@@ -2091,6 +2134,7 @@ impl Scene {
                 water_soldiers: Vec::new(),
                 storm,
                 flyers,
+                sun,
                 online,
                 infantry,
                 characters,
@@ -2470,6 +2514,7 @@ impl Scene {
         if let Some(storm) = &mut self.storm { storm.enabled = settings.ocean == "enhanced"; }
         if let Some(flyers) = &mut self.flyers { flyers.set_enhanced(settings.ocean == "enhanced"); }
         crate::static_scene::join_sky_seams(&self.static_content, &mut self.bridge, settings.ocean == "enhanced");
+        if let Some(sun) = &mut self.sun { sun.enhanced = settings.ocean == "enhanced"; }
         match &mut self.water {
             Some(host) => host.set_settings(&mut self.bridge, &mut self.resources, settings),
             None => Ok(()),
@@ -2725,7 +2770,7 @@ impl Scene {
                         Some(crate::local::flight_view::OwnSpaceOverride::Pilot { class, .. }) => Some(*class),
                         _ => crate::local::flight_view::mounted(frame).map(|h| h.class),
                     };
-                    resources.sound.swbf2_set_own_mount(mount_class, camera.first_person);
+                    resources.sound.swbf2_set_own_mount(mount_class, camera.effective_first_person());
                     fleet.place_props(&mut self.static_content, frame, alpha);
                 } else if own_override.is_some() {
                     piloting = true;
@@ -2980,6 +3025,9 @@ impl Scene {
         self.bridge.r.core.input[..shader::FRAME_FLOATS].copy_from_slice(&view.values);
         let static_timer = self.bridge.r.core.profile.clock();
         crate::static_scene::place_skies(&self.static_content, &mut self.bridge, &view.values, true);
+        if let Some(sun) = &self.sun {
+            if matches!(component, Component::All | Component::Sky) { sun.frame(&mut self.bridge); } else { sun.hide(&mut self.bridge.r.far.input); }
+        }
         if matches!(component, Component::All | Component::Sky) {
             let far = self.far_reach * self.distance_scale;
             if let Some(flyers) = &mut self.flyers {
@@ -3655,6 +3703,41 @@ impl Scene {
         }
         Ok(bytes)
     }
+}
+
+/// A map's battlefield, its centre (x, z) and radius (every command post and
+/// spawn point lies inside), and the far end of the map's own near scene.
+/// The game never draws the near ground past that range, and outside the
+/// battlefield it is unshaped filler: with a longer view distance the
+/// terrain shaders still end it there, and the far ground or the sky shows
+/// past it as in the game.
+fn ground_reach(map: &serde_json::Value) -> Option<[f64; 4]> {
+    // A map with water keeps its ground as far as the view distance says: its water sheet runs
+    // on under the ground and would show where the ground ended.
+    if !map["water"].is_null() {
+        return None;
+    }
+    let end = map["distance"]["nearScene"][3].as_f64().filter(|v| v.is_finite() && *v > 0.3)?;
+    let posts = map["commandPosts"].as_array().into_iter().flatten().filter_map(|post| {
+        Some([post["matrix"][12].as_f64()?, post["matrix"][14].as_f64()?])
+    });
+    let spawns = map["spawns"].as_object().into_iter().flat_map(|paths| paths.values()).filter_map(|path| path.as_array()).flatten().filter_map(|point| {
+        Some([point[0].as_f64()?, point[2].as_f64()?])
+    });
+    let points: Vec<[f64; 2]> = posts.chain(spawns).filter(|p| p[0].is_finite() && p[1].is_finite()).collect();
+    if points.is_empty() {
+        return None;
+    }
+    let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+    for p in &points {
+        for k in 0..2 {
+            lo[k] = lo[k].min(p[k]);
+            hi[k] = hi[k].max(p[k]);
+        }
+    }
+    let centre = [(lo[0] + hi[0]) * 0.5, (lo[1] + hi[1]) * 0.5];
+    let radius = points.iter().map(|p| (p[0] - centre[0]).hypot(p[1] - centre[1])).fold(0., f64::max);
+    Some([centre[0], centre[1], radius, end])
 }
 
 // Sky layers have their own admission; every nonempty world material is drawn.
@@ -4425,6 +4508,23 @@ mod camera_tests {
     }
 
     #[test]
+    fn forced_view_overrides_perspective_and_blocks_toggling_without_losing_choice() {
+        let mut camera = MapCamera::new([0.; 3], [1280, 720]).unwrap();
+        camera.first_person = true;
+        camera.forced_view = 1;
+        assert!(!camera.effective_first_person());
+        assert!(!camera.toggle_perspective());
+        assert!(camera.first_person);
+        camera.forced_view = 2;
+        assert!(camera.effective_first_person());
+        assert!(!camera.toggle_perspective());
+        camera.forced_view = 0;
+        assert!(camera.effective_first_person());
+        assert!(camera.toggle_perspective());
+        assert!(!camera.effective_first_person());
+    }
+
+    #[test]
     fn following_a_subject_preserves_the_camera_phase_pose() {
         use bfe_presentation::layout::camera_output as o;
         let mut camera = MapCamera::new([0.; 3], [1280, 720]).unwrap();
@@ -4574,6 +4674,23 @@ mod camera_tests {
         assert_eq!(active.volume.inverse, metas[0].inverse);
         // Outside the suppression sphere -> global sun shadows stay active.
         assert!(select_regional_shadow(&metas, [19.0, 0.0, 0.0]).is_none());
+    }
+
+    #[test]
+    fn ground_reach_circles_every_post_and_spawn_point() {
+        let map = serde_json::json!({
+            "distance": {"nearScene": [60.0, 170.0, 70.0, 220.0]},
+            "commandPosts": [{"matrix": [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, -100.0, 5.0, 0.0, 1.0]}],
+            "spawns": {"cp1": [[100.0, 2.0, 0.0, 0.5], [0.0, 2.0, 60.0, 0.5]]},
+        });
+        assert_eq!(ground_reach(&map), Some([0.0, 30.0, (100.0f64 * 100.0 + 30.0 * 30.0).sqrt(), 220.0]));
+        // No near-scene range, or nothing that marks the battlefield: no rule.
+        assert_eq!(ground_reach(&serde_json::json!({"commandPosts": [], "spawns": {}, "distance": {"nearScene": [60.0, 170.0, 70.0, 220.0]}})), None);
+        assert_eq!(ground_reach(&serde_json::json!({"spawns": {"cp1": [[1.0, 2.0, 3.0]]}})), None);
+        // A map with water: no rule.
+        let mut wet = map.clone();
+        wet["water"] = serde_json::json!({"height": 0.0});
+        assert_eq!(ground_reach(&wet), None);
     }
 
     #[test]

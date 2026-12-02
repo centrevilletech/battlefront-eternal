@@ -66,6 +66,7 @@ pub(crate) struct SeatCameraSpec {
     pub move_tension: [f64; 6],
     pub first_fov: f64,
     pub third_fov: f64,
+    pub force_mode: u8,
 }
 
 impl Default for SeatCameraSpec {
@@ -79,6 +80,7 @@ impl Default for SeatCameraSpec {
             move_tension: [30.0; 6],
             first_fov: DEFAULT_FOV,
             third_fov: DEFAULT_FOV,
+            force_mode: 0,
         }
     }
 }
@@ -218,6 +220,11 @@ fn apply_seat_prop(seat: &mut SeatCameraSpec, has_eye: &mut bool, has_center: &m
             if deg > 0.0 {
                 seat.third_fov = deg * DEG;
             }
+        }
+    } else if key.eq_ignore_ascii_case("ForceMode") || key.eq_ignore_ascii_case("9d1f5707") {
+        if let Some(mode) = parse_f64_value(value) {
+            let mode = mode as i32;
+            seat.force_mode = if mode == 1 || mode == 2 { mode as u8 } else { 0 };
         }
     }
 }
@@ -508,7 +515,6 @@ impl ChaseSolver {
     ) -> ChaseOutput {
         let dt = if dt.is_finite() { dt.clamp(0.0, 0.25) } else { 0.0 };
         let fresh = self.mount != Some(mount_key);
-        let view_changed = !fresh && self.first_person != first_person;
         let carried = self.carried.take().filter(|p| fresh && p.x.is_finite() && p.y.is_finite() && p.z.is_finite());
         let sec = if seat == 0 {
             &spec.body
@@ -517,6 +523,12 @@ impl ChaseSolver {
                 .get(seat as usize - 1)
                 .unwrap_or(&spec.body)
         };
+        let first_person = match sec.force_mode {
+            1 => false,
+            2 => true,
+            _ => first_person,
+        };
+        let view_changed = !fresh && self.first_person != first_person;
 
         let nose = norm(rotate(Vector3::new(0.0, 0.0, 1.0), unbanked_q));
         let hull_up = norm(rotate(UP, unbanked_q));
@@ -1353,6 +1365,7 @@ impl Fleet {
                     let v = Vector3::new(velocity[0], velocity[1], velocity[2]);
                     let facing = if v.length_sq() > 1e-8 { look_basis(norm(v), UP) } else { unbanked_q };
                     self.chase.reset();
+                    camera.forced_view = rocket.body.force_mode;
                     let out = self.rocket_chase.step(
                         rocket,
                         0,
@@ -1390,6 +1403,16 @@ impl Fleet {
                     // camera starts, and it eases out to its point from there.
                     self.chase.carry(Vector3::new(camera.position[0], camera.position[1], camera.position[2]));
                 }
+                camera.forced_view = if frame.mount_seat == 0 {
+                    craft.camera.body.force_mode
+                } else {
+                    craft
+                        .camera
+                        .seats
+                        .get(frame.mount_seat as usize - 1)
+                        .unwrap_or(&craft.camera.body)
+                        .force_mode
+                };
                 let out = self.chase.step(
                     &craft.camera,
                     frame.mount_seat,
@@ -1415,7 +1438,7 @@ impl Fleet {
                     let _ = writeln!(
                         trace,
                         "{dt:.6},{:?},{},{},{:.4},{:.4},{:.4},{:.5},{:.5},{:.5},{:.5},{:.5},{:.5},{:.4},{:.4},{:.4},{:.5},{:.5},{:.5},{:.4}",
-                        hull.state, frame.mount_seat, u8::from(camera.first_person),
+                        hull.state, frame.mount_seat, u8::from(self.chase.first_person),
                         unbanked_pos.x, unbanked_pos.y, unbanked_pos.z, f.x, f.y, f.z, u.x, u.y, u.z,
                         out.position.x, out.position.y, out.position.z, look.x, look.y, look.z, out.hfov,
                     );
@@ -1431,7 +1454,7 @@ impl Fleet {
                 view.values[EYE..EYE + 3]
                     .copy_from_slice(&[out.position.x, out.position.y, out.position.z]);
                 camera.drawn_view(view);
-                if camera.first_person {
+                if self.chase.first_person {
                     continue;
                 }
             }
@@ -1441,7 +1464,7 @@ impl Fleet {
         // own body came first): drawn where the prediction puts it.
         if let (false, Some(&OwnSpaceOverride::Pilot { class, matrix, .. })) = (own_pilot_drawn, own_override) {
             if let Some(index) = self.craft.iter().position(|c| c.class == class) {
-                if !camera.first_person {
+                if !camera.effective_first_person() {
                     self.push_drawn(index, matrix, 1.0);
                 }
             }

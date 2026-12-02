@@ -182,6 +182,7 @@ pub struct Replicas {
     near_blends: near::Blends,
     pub rain: Option<Box<super::weather::Rain>>,
     pub snow: Option<Box<super::weather::Snow>>,
+    pub atmosphere: Option<Box<super::atmosphere::Atmosphere>>,
     pub steam: Option<Box<super::steam::Steam>>,
     pub fountains: Option<Box<super::fountains::Fountains>>,
     pub trails: Box<super::trails::Trails>,
@@ -817,7 +818,11 @@ impl Replicas {
         let snow = super::weather::Snow::new(content, bridge, textures, renderer, resources.collision.clone(), resources.world, snow_at)?.map(Box::new);
         crate::loading_work::frame().await;
         bridge.r.core.state.reset();
-        let steam_at = snow.as_ref().map_or(snow_at, |s| s.end());
+        // The map's haze and placed clouds, their floats after the snow's.
+        let atmosphere_at = snow.as_ref().map_or(snow_at, |s| s.end());
+        let atmosphere = super::atmosphere::Atmosphere::new(content, bridge, textures, resources.collision.clone(), resources.world, atmosphere_at)?.map(Box::new);
+        bridge.r.core.state.reset();
+        let steam_at = atmosphere.as_ref().map_or(atmosphere_at, |a| a.end());
         let steam = super::steam::Steam::new(content, bridge, textures, renderer, steam_at)?.map(Box::new);
         crate::loading_work::frame().await;
         bridge.r.core.state.reset();
@@ -865,6 +870,7 @@ impl Replicas {
             jets,
             rain,
             snow,
+            atmosphere,
             steam,
             fountains,
             trails,
@@ -2196,6 +2202,12 @@ impl Replicas {
         }
         if let Some(snow) = &mut self.snow {
             snow.frame(dt, eye, camera, gpu, bridge);
+        }
+        if let Some(atmosphere) = &mut self.atmosphere {
+            atmosphere.frame(dt, eye, camera, bridge);
+            if self.frame.is_multiple_of(600) && crate::app::bench::fx().is_some() {
+                eprintln!("fx-haze fog={} clouds={} frames={}", atmosphere.drawn[0], atmosphere.drawn[1], atmosphere.frames);
+            }
         }
         // With the bench's fx key, how often each was drawn, every 600 frames.
         if self.frame % 600 == 0 && crate::app::bench::fx().is_some() {

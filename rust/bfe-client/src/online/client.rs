@@ -449,9 +449,9 @@ impl World for Client {
     }
     fn step(&mut self, c: &ClientCommand, look: &ClientLook, flight: &ClientFlightCommand, actions: &ViewActions, _: f64) -> Result<(), String> {
         self.camera.set_flight_mode(self.receiver.uses_flight_controls());
-        if actions.perspective { self.camera.first_person = !self.camera.first_person; }
+        if actions.perspective { self.camera.toggle_perspective(); }
         let mut command = c.clone();
-        command.first_person = Some(self.camera.first_person);
+        command.first_person = Some(self.camera.effective_first_person());
         let c = &command;
         if !self.receiver.own.alive && c.actions & 1 != 0 {
             self.sender.spawned = false;

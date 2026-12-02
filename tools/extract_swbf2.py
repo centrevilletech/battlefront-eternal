@@ -1928,6 +1928,9 @@ def extract_common_swbf2(shared):
     }))
     if cloth_by_model:
         write_text_lf(out / "cloth.json", json.dumps(cloth_by_model))
+    # The sun each map draws in its sky, from the maps' own archives.
+    from zero_sun import write_suns
+    write_suns(GAME, PUBLIC)
     print(f"  swbf2 common: fonts={len(fonts)} anim_banks={len(anim_banks)} zaf={len(anim_skeletons)} cloth={sum(len(v) for v in cloth_by_model.values())}", flush=True)
 
 

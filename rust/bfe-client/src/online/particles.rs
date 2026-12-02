@@ -609,8 +609,11 @@ impl Particles {
                 }
                 x[7] = row[d::SIZE] as f32;
                 x[8] = row[d::ROTATION] as f32;
-                x[9] = row[d::SHAPE] as f32;
-                x[10] = row[d::LENGTH] as f32;
+                // The shader's shape vector: half size, rotation, streak
+                // length, shape (a spark is a streak of its length, a flat
+                // billboard a quad on its two axes).
+                x[9] = row[d::LENGTH] as f32;
+                x[10] = row[d::SHAPE] as f32;
             }
             b.add(&mut self.sequence);
         }

@@ -1490,13 +1490,10 @@ impl PrepareSession {
         Self::spawn(opts, None, Some(log_file), Run::SoundMaintenance)
     }
 
-    /// Adds to prepared 2004 content the files added since it was prepared that one quick tool
+    /// Adds to prepared content of either game the files added since it was prepared that one quick tool
     /// makes from the installation (`prepare.py --additions`): no step runs, nothing is cleared
     /// and the preparation's record stays as it is.
     pub fn start_additions(opts: PrepareSpawnOptions, log_file: PathBuf) -> Result<Self, String> {
-        if opts.family != GameFamily::Swbf1 {
-            return Err("Only the 2004 game's content has files to add.".into());
-        }
         Self::spawn(opts, None, Some(log_file), Run::Additions)
     }
 
@@ -1523,6 +1520,15 @@ impl PrepareSession {
             }
             // Sound maintenance of a 2005 tree validates no install, but it takes the tree's lock like every other writer.
             GameFamily::Swbf2 if run == Run::SoundMaintenance => {
+                let tools = swbf2_tree::swbf2_tools(Some(&opts.toolchain.tools))?;
+                let session = swbf2_tree::complete_session(&opts.content_dir, &tools)?;
+                checked_dir = Some(session.tree.dir);
+                swbf2_lock = Some(session.lock);
+            }
+            // Files added to a 2005 tree that plays: its lock is taken as it is, nothing of its record changes,
+            // and the tools read the copy the player has now.
+            GameFamily::Swbf2 if run == Run::Additions => {
+                child_game = swbf2_tree::identify_install(&opts.game_dir)?.root.clone();
                 let tools = swbf2_tree::swbf2_tools(Some(&opts.toolchain.tools))?;
                 let session = swbf2_tree::complete_session(&opts.content_dir, &tools)?;
                 checked_dir = Some(session.tree.dir);
