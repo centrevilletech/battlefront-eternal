@@ -912,9 +912,9 @@ def run_strict_shader_checks(
     if proc.returncode != 0:
         raise RuntimeError(f"render-smoke --dump-shaders failed (exit {proc.returncode}): {proc.stderr.strip()}")
     stages, texts, findings = shader_lint.lint_dump(dump)
-    if stages != 8 * EXPECTED_TOTAL_VARIANTS:
+    if stages != 12 * EXPECTED_TOTAL_VARIANTS:
         raise RuntimeError(f"the shader dump holds {stages} stages, not two of each of "
-                           f"{EXPECTED_TOTAL_VARIANTS} programs in four forms")
+                           f"{EXPECTED_TOTAL_VARIANTS} programs in six forms")
     if findings:
         shown = "; ".join(f"{path.relative_to(dump)}:{line}: {message}" for path, line, message, _ in findings[:5])
         raise RuntimeError(f"{len(findings)} shader texts a strict compiler refuses, e.g. {shown}")

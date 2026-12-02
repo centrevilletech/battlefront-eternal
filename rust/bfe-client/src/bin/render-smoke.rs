@@ -243,19 +243,23 @@ impl JsonlSink {
 }
 
 /// `--dump-shaders DIR`: every catalog program's two stages as a driver's compiler gets them,
-/// one file a stage, in each form a context can ask for: `es300/` (GLSL ES 3.00 as authored:
-/// an embedded context, or a desktop one with ES 3 compatibility), `es310/` (the same with
-/// texture gather and depth clamping, which change a few programs) and `gl330/` (desktop GLSL
-/// 3.30 with and without the half-float packing extension: `gl330/` and `gl330-nopack/`).
+/// one file a stage, in each of the six forms a context can make the builder ask for. Four are
+/// GLSL ES 3.00 as authored (an embedded context, or a desktop one with ES 3 compatibility):
+/// `es/`, and with texture gather (`es-gather/`), depth clamping (`es-clamp/`) or both
+/// (`es-gather-clamp/`), which each change a few programs. Two are desktop GLSL 3.30, with
+/// and without the half-float packing extension (`gl330/`, `gl330-nopack/`): a desktop context
+/// always clamps depth and never has gather without ES compatibility.
 /// Needs no display: tools/renderer-smoke-native.py lints these with a strict preprocessor
 /// and the reference compiler. A key's `/` becomes `__` in the file name.
 fn dump_shaders(dir: &Path) -> Result<(), String> {
     use bfe_render::programs::{driver_sources, specs, Dialect};
     let dialects = [
-        ("es300", Dialect { es: true, packing: false, gather: false, depth_clamp: false }),
-        ("es310", Dialect { es: true, packing: false, gather: true, depth_clamp: true }),
+        ("es", Dialect { es: true, packing: false, gather: false, depth_clamp: false }),
+        ("es-gather", Dialect { es: true, packing: false, gather: true, depth_clamp: false }),
+        ("es-clamp", Dialect { es: true, packing: false, gather: false, depth_clamp: true }),
+        ("es-gather-clamp", Dialect { es: true, packing: false, gather: true, depth_clamp: true }),
         ("gl330", Dialect { es: false, packing: true, gather: false, depth_clamp: true }),
-        ("gl330-nopack", Dialect { es: false, packing: false, gather: false, depth_clamp: false }),
+        ("gl330-nopack", Dialect { es: false, packing: false, gather: false, depth_clamp: true }),
     ];
     let mut files = 0usize;
     for (name, dialect) in dialects {
