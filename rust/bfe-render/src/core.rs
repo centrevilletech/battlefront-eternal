@@ -9,7 +9,7 @@
 // three drew in between, and each pass changes only what differs from what
 // the last draw left (GlState), counting every call it makes.
 use crate::math::{self, Frustum, Mat4};
-use crate::shader::{self, Kind, Stage, FRAME_FLOATS, FRAME_LIGHT_COUNT, LAMP_TABLE_WIDTH, LIGHT2_FLOATS, MAX_LIGHTS, SHADOW_FLOATS, WORLD_LAMP_UNIFORMS};
+use crate::shader::{self, Kind, FRAME_FLOATS, FRAME_LIGHT_COUNT, LAMP_TABLE_WIDTH, LIGHT2_FLOATS, MAX_LIGHTS, SHADOW_FLOATS, WORLD_LAMP_UNIFORMS};
 use glow::HasContext;
 
 // Fixed texture units.
@@ -624,11 +624,9 @@ impl<C: HasContext, M: MultiDraw> Core<C, M> {
         let _hitch = crate::hitch::span("program build");
         let gl = &self.gl;
         let world_lamps = lamps && kind == Kind::World && shader::reads_lamps(fs);
-        let vs = shader::rewrite_lamps(vs, Stage::Vertex, kind, lamps)?;
-        let fs = shader::rewrite_lamps(fs, Stage::Fragment, kind, lamps)?;
         let desktop = shader::desktop_glsl(gl.version().is_embedded, gl.supported_extensions().contains("GL_ARB_ES3_compatibility"));
         let packing = gl.supported_extensions().contains("GL_ARB_shading_language_packing");
-        let (vs, fs) = if desktop { (shader::to_desktop_glsl(&vs, packing), shader::to_desktop_glsl(&fs, packing)) } else { (vs, fs) };
+        let (vs, fs) = shader::for_driver(vs, fs, kind, lamps, desktop, packing)?;
         unsafe {
             let program = gl.create_program()?;
             let mut shaders = vec![];

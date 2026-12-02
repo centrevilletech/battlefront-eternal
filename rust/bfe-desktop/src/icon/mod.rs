@@ -19,8 +19,11 @@ use bfe_content::layout::family_dir;
 use bfe_family::GameFamily;
 use sha2::{Digest, Sha256};
 
-/// Changes whenever the design or its framing changes, so every player's icon is made again.
-pub const RECIPE: &str = "bfe-icon-a-1";
+/// Changes whenever the design or its framing changes, so every player's icon is made again,
+/// and whenever a fault that made bakes fail is fixed: a failed bake is remembered for its
+/// content, so only a new recipe has it tried again. (2: the Battlefront II shaders that
+/// strict graphics drivers refused, which failed every bake that draws a 2005 unit there.)
+pub const RECIPE: &str = "bfe-icon-a-2";
 /// How long a bake may take before the packaged icon is kept for this content.
 pub const BAKE_TIMEOUT: Duration = Duration::from_secs(150);
 const DONE: &str = "done";
