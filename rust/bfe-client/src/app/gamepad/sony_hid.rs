@@ -36,7 +36,7 @@ impl Hid {
         Some(Self { api, pad: None, next_scan: Instant::now(), changes: Default::default(), detached: false })
     }
 
-    /// Opens the first PlayStation pad found: its name for the Options pages.
+    /// Opens a PlayStation pad when one is plugged in: its name for the Options pages.
     /// `skip`: a pad Steam (or the player) asked games to leave alone, by maker and product.
     fn scan(&mut self, skip: &dyn Fn(u16, u16) -> bool) -> Option<String> {
         let now = Instant::now();
