@@ -287,9 +287,36 @@ class ExtractSwbf2Tests(unittest.TestCase):
         self.assertEqual((extract_swbf2.collision_cleared(wall), extract_swbf2.collision_cleared(None)), (0, 0))
         meshes = {"veil": [([(0, 0, 0), (4, 0, 0), (0, 4, 0)], [(0, 1, 2)], 0), ([(0, 0, 1), (4, 0, 1), (0, 4, 1)], [(0, 1, 2)], 0x11)]}
         polys = new_polys()
-        extract_swbf2._place_collision("veil", IDENTITY, meshes, {}, None, polys, 0x22)
+        extract_swbf2._place_collision("veil", IDENTITY, meshes, {}, None, polys, veil)
         extract_swbf2._place_collision("veil", IDENTITY, meshes, {}, None, polys)
         self.assertEqual(bytes(polys["masks"]), bytes([0x1D, 0x11, 0, 0x11]))
+
+    def test_soldiers_meet_only_the_pieces_their_class_names_and_not_vehicle_only_pieces(self):
+        import extract_swbf2
+        from extract import new_polys
+        from xform import IDENTITY
+        box = lambda name: {"name": name, "kind": 4, "size": [1.0, 1.0, 1.0], "matrix": IDENTITY, "mask": 0}
+        meshes = {"street": [([(0, 0, 0), (4, 0, 0), (0, 4, 0)], [(0, 1, 2)], 0)]}
+        shapes = {"street": [box("p_cube"), box("p_cube1")], "planter": [box("p_vehicle_1"), box("p_rim")]}
+        # A building whose street boxes stop vehicles only; soldiers and shots meet its mesh.
+        street = {"props": [("VehicleCollision", "p_cube"), ("VehicleCollision", "p_cube1"),
+                            ("SoldierCollision", "collisionmesh"), ("OrdnanceCollision", "CollisionMesh")]}
+        polys = new_polys()
+        extract_swbf2._place_collision("street", IDENTITY, meshes, shapes, None, polys, street)
+        masks = bytes(polys["masks"])
+        self.assertEqual(masks[0], 0x3F & ~0x02)
+        self.assertEqual(set(masks[1:]), {0x3F & ~0x11})
+        # A planter whose vehicle box is for vehicles only: soldiers and shots meet the rest, vehicles that box alone.
+        planter = {"props": [("VehicleCollisionOnly", "p_vehicle_1"), ("VehicleCollisionOnly", "p_missing")]}
+        polys = new_polys()
+        extract_swbf2._place_collision("planter", IDENTITY, {}, shapes, None, polys, planter)
+        per_box = len(polys["masks"]) // 2
+        self.assertEqual(set(polys["masks"][:per_box]), {0x3F & ~0x11})
+        self.assertEqual(set(polys["masks"][per_box:]), {0x3F & ~0x02})
+        # A class without collision lists keeps every piece as the archive has it.
+        polys = new_polys()
+        extract_swbf2._place_collision("planter", IDENTITY, {}, shapes, None, polys, {"props": [("GeometryName", "planter")]})
+        self.assertEqual(set(polys["masks"]), {0})
 
     def test_prop_joint_streams_use_matching_indices_and_weights(self):
         from extract_swbf2 import _write_prop_attributes
