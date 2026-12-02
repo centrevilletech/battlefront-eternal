@@ -2,10 +2,12 @@
 //!
 //! The 2005 game's rule: a soldier on foot (not a hero) who stands in the capture region of a spawn post his own
 //! team holds, facing it (the cosine between where he looks and the post's centre above 0.15), and presses the
-//! Enter/Use key gets his deployment screen while he lives. The class picked there replaces his soldier where
-//! he stands, facing as he faced, with the same share of health, ammunition, shield, energy, jet fuel, weapon
-//! heat and active power effects (a hero class comes full); the old soldier is gone without a death, a
-//! reinforcement or points. Closing the screen keeps the soldier as he was.
+//! Enter/Use key gets his deployment screen while he lives. The class picked there replaces his soldier,
+//! facing as he faced, with the same share of health, shield, energy, jet fuel, weapon heat and active power
+//! effects (a hero class comes full); the old soldier is gone without a death, a reinforcement or points.
+//! Closing the screen keeps the soldier as he was. In Classic the new soldier comes as the stock game's does
+//! (filmed twice): at the post's spawn point (of its points the one nearest him), with the new class's full
+//! load of ammunition. In Enhanced he stays where he stands and carries his share of ammunition too.
 //!
 //! The change is one atomic step of the world's: `plan` reads and checks everything without mutating the world
 //! (standing still and free on the ground, a friendly spawnable post faced, a different class of his team he may
@@ -68,6 +70,9 @@ struct Carry {
     character: Ref<Character>,
     at: [f64; 3],
     yaw: f64,
+    /// The new soldier's feet are `at` itself (Enhanced, and every 2004 change); else (a Classic 2005 change)
+    /// `at` is the post's spawn point he is set down at, as a spawn there is.
+    exact: bool,
     /// The old soldier's share of health.
     health: f64,
     kept: Kept,
@@ -357,20 +362,43 @@ fn plan(w: &mut World, character: Ref<Character>, unit: Ref<Unit>, class: StrId,
     let standing_soldier = matches!(&u.soldier, UnitBody::Soldier(body) if body.posture == Posture::Stand);
     let old_life = LifeKey::of(unit, u);
     let water_contact = u.water_contact.clone();
-    match target_body {
-        ClassBody::Droideka { ball_radius } => {
-            if !room_for_a_droideka(w, at, yaw, ball_radius) {
-                return Err("not enough room to unfold here");
+    // Classic 2005 (the stock game, filmed): the new soldier comes at the post's spawn point, facing the way he
+    // faced, with the new class's full load. Enhanced (and every 2004 change) keeps him where he stands with his
+    // shares, so there must be room for the new body at his feet.
+    let at_post = classic_at_post(w, post, at);
+    if at_post.is_none() {
+        match target_body {
+            ClassBody::Droideka { ball_radius } => {
+                if !room_for_a_droideka(w, at, yaw, ball_radius) {
+                    return Err("not enough room to unfold here");
+                }
             }
-        }
-        ClassBody::Soldier => {
-            if !room_for_a_soldier(w, at, yaw, standing_soldier) {
-                return Err("not enough room to stand here");
+            ClassBody::Soldier => {
+                if !room_for_a_soldier(w, at, yaw, standing_soldier) {
+                    return Err("not enough room to stand here");
+                }
             }
         }
     }
-    let carry = measure(w, character, unit, at, yaw)?;
+    let mut carry = measure(w, character, unit, at, yaw)?;
+    if let Some(spot) = at_post {
+        carry.at = spot;
+        carry.exact = false;
+        carry.kept.ammo = [None; 2];
+    }
     Ok(Plan { character, old_unit: unit, old_class, old_life, post, class, team, tick, carry, water_contact })
+}
+
+/// The spawn point of `post` a Classic 2005 change sets the new soldier down at (the one nearest `near`, where
+/// the old one stands); none in Enhanced and in a 2004 battle (there he stays where he stood).
+fn classic_at_post(w: &World, post: StrId, near: [f64; 3]) -> Option<[f64; 3]> {
+    // The 2005 game's rule, online and in Instant Action alike.
+    if crate::battle::f4_tail::enhanced(&w.battle) || w.movement.family() != bfe_family::GameFamily::Swbf2 {
+        return None;
+    }
+    let s = &w.sim.store;
+    let post = s.command_posts.posts.iter().copied().find(|&r| s.post.get(r).is_some_and(|p| p.name == post))?;
+    Some(crate::battle::spawning::change_point(s, post, near))
 }
 
 /// Applies an already-validated `Plan`: replaces the old body at its exact feet and carries every measured share
@@ -493,11 +521,11 @@ fn realize(w: &mut World, carry: &Carry, class: StrId, post: StrId) -> Option<Re
             spawn.ready = false;
         }
     }
-    w.units.exact_spawn = true;
+    w.units.exact_spawn = carry.exact;
     let made = if crate::battle::f4_connections::plays_mission(&w.battle, character) {
         let s = &w.sim.store;
         let post = s.command_posts.posts.iter().copied().find(|&r| s.post.get(r).is_some_and(|p| p.name == post));
-        post.and_then(|post| crate::battle::f4_connections::realize_now(w, character, class, post, carry.at, carry.yaw))
+        post.and_then(|post| crate::battle::f4_connections::realize_now(w, character, class, post, carry.at, carry.yaw, carry.exact))
     } else {
         crate::battle::f4_connections::spawn_at(w, character, class, post, [carry.at[0], carry.at[1], carry.at[2], carry.yaw])
     };
@@ -608,7 +636,7 @@ fn measure(w: &mut World, character: Ref<Character>, unit: Ref<Unit>, at: [f64; 
             kept.fuel = prev.kept.fuel;
         }
     }
-    Ok(Carry { character, at, yaw, health, kept })
+    Ok(Carry { character, at, yaw, exact: true, health, kept })
 }
 
 /// One tick: a player held for his own choice (the hero taken) is free again once he stands, or once he is
