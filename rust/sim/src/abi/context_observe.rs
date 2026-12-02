@@ -92,6 +92,16 @@ impl Context {
         })
     }
 
+    /// Total simulation boundary faults recorded in this battle (0 in a sound one).
+    pub fn world_battle_faults(&self) -> Result<u32, Error> {
+        self.world(|w| w.battle_faults())
+    }
+
+    /// Soldiers whose movement state a step refused so far in this battle (0 in a sound one).
+    pub fn world_soldier_movement_faults(&self) -> Result<u32, Error> {
+        self.world(|w| w.soldier_movement_faults())
+    }
+
     /// The authored turret's current registry life for a seat request.
     pub fn turret_life(&self, index: usize) -> Result<Option<f64>, Error> {
         // matrix-b

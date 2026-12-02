@@ -102,6 +102,7 @@ impl Context {
     /// publication host. One call a battle, before `world_step_init`.
     pub fn world_admit(&self, files: &dyn Files, options: &Options) -> Result<Admitted, Error> {
         let admitted = self.owned(|w| admit::admit(w, files, options))?.map_err(admit_error)?;
+        self.host(|host| host.bind_deployed_dispensers(self))?.map_err(Error::host)?;
         self.world_host_admitted_random(options.seed, admitted.handles.player)?;
         Ok(admitted)
     }
@@ -118,6 +119,12 @@ impl Context {
         let admitted = self
             .owned(|w| admit::admit_for_family(w, files, family, options, mission, spawn_screen))?
             .map_err(admit_error)?;
+        // Without the spawn screen admission places the player's body again (a new
+        // life): bind that life's dispensers now, as a direct mission deployment
+        // does, or its first throw finds them bound to the old life and stops the world.
+        if !spawn_screen {
+            self.host(|host| host.bind_deployed_dispensers(self))?.map_err(Error::host)?;
+        }
         self.world_host_admitted_random(options.seed, admitted.handles.player)?;
         Ok(admitted)
     }
@@ -164,5 +171,45 @@ mod mission_tests {
             checked
         }).unwrap();
         assert!(checked > 0);
+    }
+
+    #[test]
+    #[ignore = "requires prepared 2004 content in BFE_CONTENT_DIR"]
+    fn swbf1_direct_admit_binds_dispensers_to_the_playing_life() {
+        let root = std::env::var_os("BFE_CONTENT_DIR").expect("prepared 2004 content");
+        let files = bfe_content::files::DirFiles::from_resolved_root(std::path::Path::new(&root), bfe_family::GameFamily::Swbf1);
+        for use_for_family in [false, true] {
+            let options = Options {
+                family: bfe_content::GameFamily::Swbf1,
+                map: "nab2".into(),
+                side: "all".into(),
+                unit: Some("all_inf_pilot".into()),
+                seed: 7,
+                ..Default::default()
+            };
+            let context = Context::new();
+            if use_for_family {
+                context.world_admit_for_family(&files, bfe_content::GameFamily::Swbf1, &options, None, false).unwrap();
+            } else {
+                context.world_admit(&files, &options).unwrap();
+            }
+            let checked = context.owned(|world| {
+                let items = crate::units::f3::items_read(&world.units);
+                let weapons = &crate::combat::module::defs_ref(&world.combat).weapons;
+                let mut checked = 0;
+                for (r, body) in world.sim.store.unit.iter().filter(|(_, body)| body.human) {
+                    for gun in &body.combat.weapons {
+                        for (level, data) in weapons.class(gun.def).levels.iter().enumerate() {
+                            if data.obj.get("item").truthy() {
+                                assert!(items.owned_key(r.slot, body.generation, gun.def, level as u32).is_some());
+                                checked += 1;
+                            }
+                        }
+                    }
+                }
+                checked
+            }).unwrap();
+            assert!(checked > 0, "pilot must carry a bound dispenser (use_for_family={use_for_family})");
+        }
     }
 }

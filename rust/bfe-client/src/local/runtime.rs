@@ -194,6 +194,11 @@ pub trait Engine {
     fn refused(&self) -> u64 {
         0
     }
+    /// Faults the world counted in this battle. An engine with no world of its own counts none; a
+    /// world that cannot be read is an error, never a 0.
+    fn battle_faults(&self) -> Result<u32, String> {
+        Ok(0)
+    }
     fn host_counters(&self) -> HostCounters {
         HostCounters::default()
     }
@@ -423,6 +428,20 @@ impl<E: Engine> Runtime<E> {
     }
     pub fn tick(&self) -> f64 {
         self.clock.tick()
+    }
+    /// The player's team as the world last published it (0 before any publication).
+    pub fn own_team(&self) -> u8 {
+        self.receiver.as_ref().map_or(self.own.team, |r| r.own.team)
+    }
+    /// The player's skipped updates so far: how many publications had a fault
+    /// for him, and the earliest reason.
+    pub fn publication_faults(&self) -> (u32, Option<&str>) {
+        (self.faults.total, self.faults.earliest.as_deref())
+    }
+    /// Total simulation boundary faults recorded on the world in this battle (an error when the
+    /// world cannot be read: a test must fail then, not read 0).
+    pub fn battle_faults(&self) -> Result<u32, String> {
+        self.engine.battle_faults()
     }
     pub fn refusals(&self) -> u64 {
         self.refused.saturating_add(self.engine.refused())

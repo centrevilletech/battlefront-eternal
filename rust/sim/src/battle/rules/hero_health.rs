@@ -21,7 +21,7 @@ fn awarded(s: &Store, character: Ref<Character>) -> Option<Ref<Unit>> {
 }
 
 pub(crate) fn advance(w: &mut World, dt: f64) {
-    if dt <= 0.0 || w.sim.store.battle.over {
+    if !dt.is_finite() || dt <= 0.0 || w.sim.store.battle.over {
         return;
     }
     for i in 0..w.sim.store.spawning.characters.len() {

@@ -81,6 +81,9 @@ impl Building {
         world.show(self);
     }
     pub fn set_health(&mut self, value: f64, settings: &Settings, world: &mut impl World) {
+        if !value.is_finite() {
+            return;
+        }
         if value > 0.0 {
             self.health = min(value, settings.max_health);
             if self.health >= settings.max_health && !self.alive() { self.built(settings, world); }
@@ -125,7 +128,8 @@ impl Building {
     pub fn damage_base(&mut self, amount: f64, attacker: Identity, settings: &Settings, world: &mut impl World) {
         if !self.alive() || !(amount > 0.0) { return; }
         self.last_attacker = attacker;
-        self.set_health(self.health - amount, settings, world);
+        let next = if amount.is_finite() { self.health - amount } else { 0.0 };
+        self.set_health(next, settings, world);
     }
     pub fn regenerate(&mut self, dt: f64, settings: &Settings, world: &mut impl World) {
         if settings.regenerates && self.add_health > 0.0 && self.health < settings.max_health {
@@ -304,7 +308,8 @@ fn from(v: PbSettings) -> Self {
 
 /// Health and reserve arithmetic shared with canonical Unit/hull services.
 pub fn supply_health(current: f64, maximum: f64, amount: f64) -> Option<f64> {
-    (amount > 0.0 && current < maximum).then(|| min(current + amount, maximum))
+    (amount.is_finite() && amount > 0.0 && current.is_finite() && maximum.is_finite() && current < maximum)
+        .then(|| min(current + amount, maximum))
 }
 pub fn supply_reserve(bottomless: bool, ammo: f64, clip: f64, per_shot: f64, reserve: f64, amount: f64) -> Option<f64> {
     if !(amount > 0.0) || bottomless || !(ammo > 0.0) { return None; }

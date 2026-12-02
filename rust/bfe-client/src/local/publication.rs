@@ -369,6 +369,9 @@ impl<'a> Publication<'a> {
 pub struct Faults {
     run: u32,
     logged: Option<String>,
+    /// Publications with a fault for the player since the battle began, and the earliest reason.
+    pub total: u32,
+    pub earliest: Option<String>,
 }
 impl Faults {
     pub const LIMIT: u32 = 60;
@@ -377,6 +380,10 @@ impl Faults {
             self.run = 0;
             return Ok(());
         };
+        self.total = self.total.saturating_add(1);
+        if self.earliest.is_none() {
+            self.earliest = Some(message.clone());
+        }
         self.run += 1;
         if self.run >= Self::LIMIT {
             return Err(format!("the player's updates failed for a second: {message}"));

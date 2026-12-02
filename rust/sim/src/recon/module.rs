@@ -359,6 +359,9 @@ impl World for NativeWorld<'_, '_> {
         }
         std::mem::swap(store, &mut self.w.sim.store);
     }
+    fn weapon_fault(&mut self, detail: &'static str) {
+        self.w.record_fault(crate::world::owner::FaultKind::WeaponTick, detail);
+    }
     // RemoteDroids.onFired is a notification after the native fire returns.
     // Sample its position and class now, since subsequent movement or slot
     // reuse must not rename a shot already recorded by the world journal.
@@ -624,8 +627,8 @@ pub(crate) fn spawned_in(world_ctx: &mut crate::world::owner::World, owner: Ref<
     authority.mark_context(reference);
     publish_active_in(world_ctx, authority);
 }
-pub(crate) fn weapon_in(world_ctx: &mut crate::world::owner::World, definition: DefId) -> (u32, bool) {
-    f3::recon_services_in(&mut world_ctx.units).weapons[definition.0 as usize].expect("prepared remote weapon")
+pub(crate) fn weapon_opt_in(world_ctx: &mut crate::world::owner::World, definition: DefId) -> Option<(u32, bool)> {
+    f3::recon_services_in(&mut world_ctx.units).weapons.get(definition.0 as usize).copied().flatten()
 }
 /// Only changed contexts can alter a soldier's remote gate. Refresh this bit
 /// before a later aimer; full droid geometry waits for the outer publication.

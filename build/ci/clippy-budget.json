@@ -134,7 +134,7 @@
     "clippy::needless_lifetimes": 1,
     "clippy::needless_option_as_deref": 1,
     "clippy::needless_range_loop": 16,
-    "clippy::needless_return": 23,
+    "clippy::needless_return": 22,
     "clippy::needless_update": 6,
     "clippy::neg_cmp_op_on_partial_ord": 157,
     "clippy::neg_multiply": 1,

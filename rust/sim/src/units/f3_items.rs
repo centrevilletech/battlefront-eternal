@@ -34,6 +34,13 @@ pub(crate) struct Frame {
 struct Powerup { health: [f64;5], ammo: [f64;5] }
 #[derive(Clone, Copy, Default)]
 struct Supply { add_health: f64, health_effect: StrId, ammo_effect: StrId }
+impl Supply {
+    /// Whether a health power-up heals this class. Only a negative `AddHealth` refuses it; a class with no
+    /// `AddHealth` (read as not a number) or with 0 or more heals, in both games.
+    fn heals(&self) -> bool {
+        self.add_health.is_nan() || self.add_health >= 0.0
+    }
+}
 pub(crate) struct Items {
     classes: Vec<Option<PreparedItem>>,
     powerups: Vec<Powerup>,
@@ -446,11 +453,11 @@ pub(crate) fn give_in(world_ctx: &mut crate::world::owner::World, index: usize, 
         let unit = world_ctx.sim.store.unit.get_mut(r).unwrap();
         let profile = super::f3::items_in(&mut world_ctx.units).supplies[unit.class_def.0 as usize];
         let amount = amounts.health[scale];
-        let health = amount != 0.0 && !amount.is_nan() && unit.combat.health < unit.combat.max_health && !(profile.add_health < 0.0);
-        if health { unit.combat.health = v8math::min(unit.combat.health + amount,unit.combat.max_health); }
+        let health = amount != 0.0 && amount.is_finite() && unit.combat.health < unit.combat.max_health && profile.heals();
+        if health { unit.combat.health = v8math::max(0.0, v8math::min(unit.combat.health + amount, unit.combat.max_health)); }
         let mut ammo = false;
         let amount = amounts.ammo[scale];
-        if amount != 0.0 && !amount.is_nan() {
+        if amount != 0.0 && amount.is_finite() {
             let defs = crate::combat::module::defs_in(&mut world_ctx.combat);
             for weapon in &mut unit.combat.weapons {
                 let level = weapon.level(defs.weapons.class(weapon.def));
@@ -467,11 +474,11 @@ pub(crate) fn give_in(world_ctx: &mut crate::world::owner::World, index: usize, 
         let scale = super::f3_hulls::health_scale_in(&world_ctx.units, r) as usize;
         let v = world_ctx.sim.store.vehicle.get(r).unwrap();
         let amount = amounts.health[scale];
-        let health = amount != 0.0 && !amount.is_nan() && v.health < v.max_health;
+        let health = amount != 0.0 && amount.is_finite() && v.health < v.max_health;
         let next = v8math::min(v.health + amount,v.max_health);
         if health { super::f3_hulls::mutate_in(world_ctx, r,next,None,services.expect("pickup hull world services")); }
         let amount = amounts.ammo[scale];
-        let ammo = amount != 0.0 && !amount.is_nan() && crate::vehicles::module::f2::firing::supply_in(world_ctx, r,amount,true);
+        let ammo = amount != 0.0 && amount.is_finite() && crate::vehicles::module::f2::firing::supply_in(world_ctx, r,amount,true);
         // givePowerup can change only ammunition on an undamaged hull.
         // Its dirty mounted rows still need the shared outer publication.
         if ammo { crate::vehicles::module::f2::pending_in(&mut world_ctx.fleet); }
@@ -519,6 +526,19 @@ mod tests {
         items.bind(&mut sim, row(3, 1.0, his));
         assert!(items.current(his) && !items.current(stock));
         assert_eq!(items.take(3, 1.0, DefId(2), 0).key, his);
+    }
+
+    #[test]
+    fn a_health_power_up_heals_a_class_without_add_health_and_refuses_only_a_negative_one() {
+        // Admission reads the class's AddHealth as the content's Number(value): absent is not a number.
+        let read = |v: Option<&bfe_content::Value>| Supply { add_health: bfe_content::js::to_number(v), ..Default::default() };
+        let absent = read(None);
+        assert!(absent.add_health.is_nan());
+        assert!(absent.heals(), "a class with no AddHealth heals from a health power-up");
+        for (value, heals) in [(0.0, true), (10.0, true), (-5.0, false)] {
+            let with = read(Some(&bfe_content::Value::Number(value)));
+            assert_eq!(with.heals(), heals, "AddHealth {value}");
+        }
     }
 
     #[test]

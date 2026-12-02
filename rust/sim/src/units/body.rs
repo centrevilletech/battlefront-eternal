@@ -178,14 +178,25 @@ impl Droideka {
             _ => return amount,
         }
         let shield = self.shield.as_mut().unwrap();
+        if !shield.value.is_finite() {
+            shield.value = 0.0;
+            shield.on = false;
+            return amount;
+        }
         let taken = v8math::min(shield.value, on_shield);
         shield.value -= taken;
         if taken > 0.0 {
             hit(self, taken);
         }
         let shield = self.shield.as_mut().unwrap();
-        if shield.value <= 0.0 {
+        if shield.value.is_nan() || shield.value <= 0.0 {
             shield.on = false;
+        }
+        if !amount.is_finite() {
+            return if amount > 0.0 { amount } else { 0.0 };
+        }
+        if !on_shield.is_finite() {
+            return amount;
         }
         amount * (1.0 - taken / on_shield)
     }

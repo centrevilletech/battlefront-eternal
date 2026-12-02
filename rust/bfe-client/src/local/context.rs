@@ -584,6 +584,9 @@ impl Engine for Native {
     fn refused(&self) -> u64 {
         self.refused.saturating_add(self.commands.refused)
     }
+    fn battle_faults(&self) -> Result<u32, String> {
+        self.context.value.world_battle_faults().map_err(|error| error.to_string())
+    }
     fn host_counters(&self) -> HostCounters {
         self.counters
     }

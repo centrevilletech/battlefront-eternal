@@ -256,6 +256,9 @@ pub trait World {
     );
     /// Append the remoteShot presentation notification after native fire.
     fn fired(&mut self, store: &Store, droid: Ref<ReconDroid>, shot: Shot, at: Vector3);
+    /// A droid weapon's tick input was refused where it entered. A battle counts it on its fault
+    /// counters; a prediction refuses its replay. No default, so no host drops it silently.
+    fn weapon_fault(&mut self, detail: &'static str);
     fn explode(
         &mut self,
         authority: &mut Authority,
@@ -929,11 +932,11 @@ impl Authority {
         let Some(d) = store.recon_droid.get_mut(r) else {
             return;
         };
-        if d.dead || !(amount > 0.0) {
+        if d.dead || amount.is_nan() || amount <= 0.0 {
             return;
         }
-        d.health -= amount;
-        let dead = d.health <= 0.0;
+        d.health = if amount.is_finite() { d.health - amount } else { 0.0 };
+        let dead = d.health.is_nan() || d.health <= 0.0;
         self.mark_droid(r);
         if dead {
             self.kill(store, world, r);
@@ -1524,9 +1527,11 @@ impl Authority {
         let context = store.recon_droid.get(r).unwrap().context;
         let zoom = store.recon_context.get(context).unwrap().zoom
             && self.zoom_limit(store, context, true) > 1.0;
-        let mut draws = Draws(ClassicRandom::from_state(
-            store.recon_context.get(context).unwrap().seed,
-        ));
+        let mut draws = Draws(
+            ClassicRandom::from_state(store.recon_context.get(context).unwrap().seed),
+            0,
+            "",
+        );
         self.shots.clear();
         let d = store.recon_droid.get_mut(r).unwrap();
         for w in &mut d.weapons {
@@ -1562,6 +1567,9 @@ impl Authority {
         // That nested work must observe the generator state after Arsenal.update.
         // It must not restart from the state preceding the shot list.
         store.recon_context.get_mut(context).unwrap().seed = draws.0.state;
+        for _ in 0..draws.1 {
+            world.weapon_fault(draws.2);
+        }
         for i in 0..self.shots.len() {
             let shot = self.shots[i];
             let d = store.recon_droid.get(r).unwrap();
@@ -1818,7 +1826,8 @@ pub struct Blast {
 // The context seed is committed before recursive hit and blast services run.
 // Client prediction retains a separate private stream for its replay session.
 // Sharing the interface does not share those independent generator states.
-struct Draws(ClassicRandom);
+// Input faults are held while the store is lent out and handed to the world right after the update.
+struct Draws(ClassicRandom, u32, &'static str);
 impl WeaponDraws for Draws {
     fn draw(&mut self, _: u32) -> f64 {
         self.0.uniform()
@@ -1829,6 +1838,10 @@ impl WeaponDraws for Draws {
     fn seeded(&mut self, _: f64, _: f64) {}
     fn admit(&mut self, _: u32) -> Admission {
         Admission::Yes
+    }
+    fn record_weapon_fault(&mut self, detail: &'static str) {
+        self.1 = self.1.saturating_add(1);
+        self.2 = detail;
     }
 }
 
@@ -1909,6 +1922,9 @@ mod guided_tests {
         }
         fn fire(&mut self, _: &mut Authority, _: &mut Store, _: u32, _: Vector3, _: Vector3, _: Ref<OwnerSnapshot>) {}
         fn fired(&mut self, _: &Store, _: Ref<ReconDroid>, _: Shot, _: Vector3) {}
+        fn weapon_fault(&mut self, detail: &'static str) {
+            self.events.push(format!("weapon fault:{detail}"));
+        }
         fn explode(&mut self, _: &mut Authority, _: &mut Store, def: u32, at: Vector3, _: Ref<OwnerSnapshot>) {
             self.events.push(format!("explode:{def}"));
             self.explosions.push((def, at));

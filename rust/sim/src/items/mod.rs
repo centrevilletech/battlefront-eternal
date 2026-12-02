@@ -154,6 +154,9 @@ impl<'a, W: World + ?Sized> Cx<'a, W> {
     /// spawn: a new item, unless the world has no room for its
     /// kind (counted over the list, the gone not yet filtered included).
     pub fn spawn(&mut self, def: DefId, position: Vec3, velocity: Vec3, yaw: f64, owner: ItemOwner, team: f64) -> Option<Ref<Item>> {
+        if !self.w.item_publishable(def) {
+            return None;
+        }
         // 2005 auto turrets count only those standing (turret_room).
         if self.defs().turret(def).is_some() && self.w.turrets().is_some() && !self.turret_room(def, None) {
             return None;
@@ -449,6 +452,9 @@ impl<'a, W: World + ?Sized> Cx<'a, W> {
 
     /// hurt: damage to one item (a mine at 0 health pops).
     pub fn hurt(&mut self, r: Ref<Item>, amount: f64) {
+        if amount.is_nan() || amount <= 0.0 {
+            return;
+        }
         let turret = {
             let (store, defs) = (self.w.store(), self.w.definitions());
             store.item.get(r).is_some_and(|i| defs.turret(i.def).is_some())
@@ -458,10 +464,11 @@ impl<'a, W: World + ?Sized> Cx<'a, W> {
             if i.gone == Some(true) || !(i.mine || turret) || !i.health.is_finite() {
                 return;
             }
-            i.health -= amount;
+            i.health = if amount.is_finite() { i.health - amount } else { 0.0 };
         }
         self.w.item_changed(r,false);
-        if self.item(r).health <= 0.0 {
+        let h = self.item(r).health;
+        if h.is_nan() || h <= 0.0 {
             self.destroy(r);
         }
     }

@@ -31,6 +31,10 @@ impl<T> Pool<T> {
     }
     /// The live values, in slot order.
     pub fn values(&self) -> impl Iterator<Item = &T> { self.rows.iter().filter_map(|row| row.value.as_deref()) }
+    /// The live values, in slot order (as `values`).
+    pub fn iter(&self) -> impl Iterator<Item = &T> {
+        self.values()
+    }
     pub fn remove(&mut self, key: usize) -> bool {
         let Some(index)=self.index(key) else{return false};let row=&mut self.rows[index];
         if row.value.take().is_none() {return false;}

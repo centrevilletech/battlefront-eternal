@@ -242,19 +242,25 @@ pub fn hit<W: ImpactWorld + ?Sized>(
     if head {
         world.head_effect(&point);
     }
-    if scale <= 0.0 {
+    if !scale.is_finite() || scale <= 0.0 {
         return;
     }
     if head && !world.impact_protected(unit) {
         world.head_credit(combat.last_attacker);
     }
     let amount = packet.damage * scale;
+    let typed = packet.scales[health as usize];
+    let body_damage = amount * typed;
+    if !amount.is_finite() || !body_damage.is_finite() || body_damage <= 0.0 {
+        return;
+    }
+    let shield_raw = amount * packet.shield;
+    let shield_damage = if shield_raw.is_finite() && shield_raw > 0.0 { shield_raw } else { 0.0 };
     let from = direction.map(|d| {
         let mut p = point;
         p.add_scaled_vector(&d, -30.0);
         p
     });
-    let typed = packet.scales[health as usize];
     let info = DamageInfo {
         amount: Some(amount),
         typed: Some(typed),
@@ -268,8 +274,8 @@ pub fn hit<W: ImpactWorld + ?Sized>(
         combat,
         unit,
         defs,
-        amount * typed,
-        amount * packet.shield,
+        body_damage,
+        shield_damage,
         Some(point),
         owner,
         &info,
@@ -281,12 +287,16 @@ pub fn hit<W: ImpactWorld + ?Sized>(
 /// `Damage` x `ShieldScale` (x the team factor `scale`) comes off the shield
 /// and nothing reaches health, even when it empties the shield.
 pub fn bubble_hit<W: ImpactWorld + ?Sized>(combat: &Combat, unit: &mut Unit, packet: &HitPacket, scale: f64, point: Vector3, world: &mut W) {
-    if combat.dead || scale <= 0.0 || world.impact_protected(unit) {
+    if combat.dead || !scale.is_finite() || scale <= 0.0 || world.impact_protected(unit) {
+        return;
+    }
+    let on_shield = packet.damage * scale * packet.shield;
+    if !on_shield.is_finite() || on_shield <= 0.0 {
         return;
     }
     let UnitBody::Droideka(droideka) = &mut unit.soldier else { return };
     let mut taken = None;
-    droideka.absorb(1.0, packet.damage * scale * packet.shield, |_, amount| taken = Some(amount));
+    droideka.absorb(1.0, on_shield, |_, amount| taken = Some(amount));
     if let Some(taken) = taken {
         let left = droideka.shield.as_ref().map_or(0.0, |s| s.value);
         world.impact_shield(taken, left, Some(point), false);

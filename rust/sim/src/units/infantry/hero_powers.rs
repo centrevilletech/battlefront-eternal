@@ -362,6 +362,7 @@ mod tests {
             fn legacy(&mut self, _weapon: u32) -> f64 { 0.5 }
             fn seeded(&mut self, _seed: f64, _value: f64) {}
             fn admit(&mut self, _weapon: u32) -> Admission { Admission::Yes }
+            fn record_weapon_fault(&mut self, detail: &'static str) { panic!("weapon input fault: {detail}") }
         }
 
         let mut w = World::new();

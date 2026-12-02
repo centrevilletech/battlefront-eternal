@@ -63,6 +63,8 @@ fn developer_local_missions_publish() {
             journal.resources.admission_digest
         );
         assert_eq!(rt.tick(), 30.0);
+        assert_eq!(rt.battle_faults(), Ok(0), "{map} recorded battle faults");
+        assert_eq!(rt.publication_faults().0, 0, "{map} recorded publication faults: {:?}", rt.publication_faults().1);
         rt.close();
     }
 }
@@ -148,6 +150,8 @@ fn recorded_match_repeats() {
         }
         assert!(deployed, "the recorded match never fielded the connected player");
         assert_eq!(runtime.refusals(), 0);
+        assert_eq!(runtime.battle_faults(), Ok(0), "recorded match produced battle faults");
+        assert_eq!(runtime.publication_faults().0, 0, "recorded match produced publication faults: {:?}", runtime.publication_faults().1);
         runtime.close();
         if run == 1 { first = checkpoints; } else { assert_eq!(first, checkpoints); }
     }

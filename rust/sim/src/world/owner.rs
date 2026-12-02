@@ -4,6 +4,79 @@
 use crate::abi::Sim;
 pub use crate::ai::nav::swbf2::NavWalkStatus;
 
+/// Which boundary refused bad data or state during a battle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FaultKind {
+    Damage,
+    Health,
+    WeaponData,
+    UnpublishableItem,
+    UnpublishableRemote,
+    WeaponTick,
+}
+
+impl FaultKind {
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Damage => "damage",
+            Self::Health => "health",
+            Self::WeaponData => "weapon data",
+            Self::UnpublishableItem => "unpublishable item",
+            Self::UnpublishableRemote => "unpublishable remote",
+            Self::WeaponTick => "weapon tick",
+        }
+    }
+}
+
+/// Per-battle simulation fault counters held on [`World`]. Zero allocation on
+/// the tick path, no process-wide state, reset cleanly for every battle.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BattleFaults {
+    total: u32,
+    pub damage: u32,
+    pub health: u32,
+    pub weapon_data: u32,
+    pub unpublishable_item: u32,
+    pub unpublishable_remote: u32,
+    pub weapon_tick: u32,
+}
+
+impl BattleFaults {
+    pub const fn new() -> Self {
+        Self {
+            total: 0,
+            damage: 0,
+            health: 0,
+            weapon_data: 0,
+            unpublishable_item: 0,
+            unpublishable_remote: 0,
+            weapon_tick: 0,
+        }
+    }
+
+    pub const fn total(&self) -> u32 {
+        self.total
+    }
+
+    pub fn record(&mut self, kind: FaultKind, detail: &str) -> u32 {
+        self.total = self.total.saturating_add(1);
+        let slot = match kind {
+            FaultKind::Damage => &mut self.damage,
+            FaultKind::Health => &mut self.health,
+            FaultKind::WeaponData => &mut self.weapon_data,
+            FaultKind::UnpublishableItem => &mut self.unpublishable_item,
+            FaultKind::UnpublishableRemote => &mut self.unpublishable_remote,
+            FaultKind::WeaponTick => &mut self.weapon_tick,
+        };
+        *slot = slot.saturating_add(1);
+        let count = *slot;
+        if count <= 8 || count % 600 == 0 {
+            eprintln!("battle fault ({}): {}; {count} of this kind", kind.label(), detail);
+        }
+        self.total
+    }
+}
+
 // One initializer list checks COLD's completeness and initializes its boxed
 // twin field by field. Adding an owner cannot leave uninitialized heap data.
 macro_rules! cold_fields {
@@ -24,6 +97,7 @@ macro_rules! cold_fields {
             ordnance: crate::ordnance::module::OrdnanceOwnerState::new(),
             cameras: crate::cameras::Owner::new(),
             space: None,
+            faults: BattleFaults::new(),
             warmed: false,
         }
     };
@@ -67,12 +141,33 @@ pub struct World {
     pub(crate) ordnance: crate::ordnance::module::OrdnanceOwnerState,
     pub(crate) cameras: crate::cameras::Owner,
     pub(crate) space: Option<Box<crate::space::SpaceBattlefield>>,
+    pub(crate) faults: BattleFaults,
     pub(crate) warmed: bool,
 }
 impl World {
     pub const COLD: Self = cold_fields!(cold_value);
     pub fn space(&self) -> Option<&crate::space::SpaceBattlefield> { self.space.as_deref() }
     pub fn space_mut(&mut self) -> Option<&mut crate::space::SpaceBattlefield> { self.space.as_deref_mut() }
+    /// Total battle faults refused at simulation boundaries in this battle (0 in a sound one).
+    pub fn battle_faults(&self) -> u32 { self.faults.total() }
+    /// Breakdown of battle faults by boundary kind.
+    pub fn fault_counts(&self) -> BattleFaults { self.faults }
+    /// Record a boundary refusal on this battle without allocating.
+    pub(crate) fn record_fault(&mut self, kind: FaultKind, detail: &str) -> u32 {
+        self.faults.record(kind, detail)
+    }
+    /// Whether every active wire publication source on this world can publish item `def`.
+    pub(crate) fn item_publishable(&self, def: u32) -> bool {
+        self.wire.as_deref().is_none_or(|wire| {
+            wire.sources.iter().all(|source| source.capture.item_id(def) != 0.0)
+        })
+    }
+    /// Whether every active wire publication source on this world can publish recon droid `class`.
+    pub(crate) fn remote_publishable(&self, class: u32) -> bool {
+        self.wire.as_deref().is_none_or(|wire| {
+            wire.sources.iter().all(|source| source.capture.remote_id(class).is_some())
+        })
+    }
     /// Sim's old construction order: tick output, wire box, kind blocks, events.
     /// Repeated admission leaves every retained bank and logical identity intact.
     pub fn warm(&mut self) {
@@ -299,5 +394,26 @@ mod tests {
         assert_eq!(b.sim.store.battle.stats.time, 0.0);
         b.sim.store.battle.stats.time = 9.0;
         assert_eq!(a.sim.store.battle.stats.time, 23.0);
+    }
+
+    #[test]
+    fn battle_faults_are_per_world_and_reset_for_each_battle() {
+        let mut a = World::new();
+        let b = World::new();
+        assert_eq!(a.battle_faults(), 0);
+        assert_eq!(b.battle_faults(), 0);
+        assert_eq!(a.record_fault(FaultKind::Damage, "test nan damage"), 1);
+        assert_eq!(a.record_fault(FaultKind::Health, "test nan health"), 2);
+        assert_eq!(a.battle_faults(), 2);
+        assert_eq!(a.fault_counts().damage, 1);
+        assert_eq!(a.fault_counts().health, 1);
+        assert_eq!(b.battle_faults(), 0, "separate battle must start at zero faults");
+        assert!(b.item_publishable(0));
+        assert!(b.remote_publishable(0));
+
+        let ctx = crate::abi::context::Context::new();
+        assert_eq!(ctx.world_battle_faults().unwrap(), 0);
+        ctx.owned(|w| w.record_fault(FaultKind::WeaponData, "bad delay")).unwrap();
+        assert_eq!(ctx.world_battle_faults().unwrap(), 1);
     }
 }

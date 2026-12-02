@@ -249,6 +249,18 @@ pub(crate) fn rider_mount_in(world_ctx: &mut crate::world::owner::World, body: R
 /// Vehicle.damage/setHealth can be entered by hits, repair and native physics.
 /// A working row comes from F2's retained pool rather than cloning its class.
 pub(crate) fn mutate_in(world_ctx: &mut crate::world::owner::World, r: Ref<Vehicle>, value: f64, attacker: Option<OrdnanceOwner>, services: WorldServices<'_>) {
+    if attacker.is_some() {
+        if value.is_nan() || value == f64::NEG_INFINITY {
+            world_ctx.record_fault(crate::world::owner::FaultKind::Damage, "non-finite vehicle damage");
+            return;
+        }
+        if value <= 0.0 {
+            return;
+        }
+    } else if !value.is_finite() {
+        world_ctx.record_fault(crate::world::owner::FaultKind::Health, "non-finite vehicle health");
+        return;
+    }
     let index = world_ctx.sim.store.vehicles.vehicles.iter().position(|&v| v == r).expect("ordered fleet hull");
     let mut hull = f2::take_hull_in(world_ctx, r, index);
     // The retained spare may last have served a ground-only read. Preserve
@@ -275,7 +287,12 @@ pub(crate) fn struck_in(world_ctx: &mut crate::world::owner::World, body: Ref<Bo
     let scale = crate::combat::impacts::team_damage(team, human, v.team.unwrap_or(0.0), false, f3::friendly_fire_in(&world_ctx.units));
     let spot = point.map_or(1.0, |point| weak_spot(world_ctx, v, &point));
     let before = v.health;
-    mutate_in(world_ctx, r, packet.damage * typed * scale * spot, Some(owner), services);
+    let amount = packet.damage * typed * scale * spot;
+    if !amount.is_finite() {
+        world_ctx.record_fault(crate::world::owner::FaultKind::Damage, "non-finite vehicle strike damage");
+        return;
+    }
+    mutate_in(world_ctx, r, amount, Some(owner), services);
     if world_ctx.movement.family() == bfe_family::GameFamily::Swbf2 {
         strike_in(world_ctx, r, owner, before, spot > 1.0);
     }
@@ -333,6 +350,10 @@ pub(crate) fn blast_in(world_ctx: &mut crate::world::owner::World, packet: Blast
         let distance = crate::ordnance::blast_distance(array(at), array(center), radius);
         let typed = packet.hit.scales[binding(world_ctx.units.hulls.get_or_insert_with(Hulls::default), r).health as usize];
         let damage = packet.hit.damage * crate::ordnance::defs::falloff(distance, packet.inner, packet.outer) * typed;
+        if !damage.is_finite() {
+            world_ctx.record_fault(crate::world::owner::FaultKind::Damage, "non-finite vehicle blast damage");
+            continue;
+        }
         if !(damage > 0.0) { continue; }
         let world = f3::collision_world_in(&world_ctx.units);
         if super::native::blast_sight_blocked_in(world_ctx, world, array(at), array(center), Some(body)) { continue; }
@@ -340,7 +361,12 @@ pub(crate) fn blast_in(world_ctx: &mut crate::world::owner::World, packet: Blast
         // An earlier death can change an owner's current team. Sample it
         // per reached hull, as Game.teamDamage does in the live JS loop.
         let scale = crate::combat::impacts::team_damage(team, human, target_team, false, f3::friendly_fire_in(&world_ctx.units));
-        mutate_in(world_ctx, r, damage * scale, Some(owner), services.reborrow());
+        let amount = damage * scale;
+        if !amount.is_finite() {
+            world_ctx.record_fault(crate::world::owner::FaultKind::Damage, "non-finite scaled vehicle blast damage");
+            continue;
+        }
+        mutate_in(world_ctx, r, amount, Some(owner), services.reborrow());
     }
 }
 

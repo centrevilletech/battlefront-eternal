@@ -3516,6 +3516,7 @@ fn native_reliable_edges_spawn_suicide_and_respawn_on_the_assigned_team() {
     assert!(respawned.alive);
     assert_eq!(respawned.team, f64::from(welcome.team));
     assert!(respawned.generation > spawned.generation);
+    assert_eq!(host.context.world_battle_faults().unwrap(), 0, "server battle recorded faults");
     host.remove_player("human");
 }
 
@@ -3639,6 +3640,7 @@ fn budget_limited_client_spawns_and_keeps_getting_whole_snapshots() {
     let alive_at = alive_at.expect("the player spawned");
     assert!(alive_at - spawn_at.unwrap() <= 1000., "spawned after {} ms", alive_at - spawn_at.unwrap());
     assert!(own_after_alive.expect("own datagram after the spawn") - alive_at <= 100. + 3. * tick_ms);
+    assert_eq!(host.context.world_battle_faults().unwrap(), 0, "server battle recorded faults");
     host.remove_player("human");
 }
 
@@ -3714,6 +3716,7 @@ fn native_reliable_team_switch_publishes_and_spawns_the_other_side() {
             .any(|(_, _, unit)| unit.alive && unit.human && unit.team == f64::from(team)),
         "reliable spawn must create the human's body on the new team"
     );
+    assert_eq!(host.context.world_battle_faults().unwrap(), 0, "server battle recorded faults");
     host.remove_player("human");
 }
 

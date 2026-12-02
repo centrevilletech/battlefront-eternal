@@ -1077,6 +1077,14 @@ impl World for JsWorld<'_, '_> {
     fn watched_hull(&mut self, index: usize) -> bool {
         crate::units::f3::active_in(&self.w.units) && crate::units::f3::items_in(&mut self.w.units).targets[index].hull.is_some()
     }
+    fn item_publishable(&mut self, def: DefId) -> bool {
+        if self.w.item_publishable(def.0) {
+            true
+        } else {
+            self.w.record_fault(crate::world::owner::FaultKind::UnpublishableItem, "item definition absent from wire registry");
+            false
+        }
+    }
 }
 
 impl OrdnanceOwnerState {

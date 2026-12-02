@@ -127,6 +127,8 @@ pub trait CombatWorld: WeaponDraws {
     fn remote_of(&mut self, weapon: u32) -> Option<Droid>;
     fn remote_enter(&mut self, droid: Droid, unit: &mut Unit, combat: &mut Combat);
     fn remote_kill(&mut self, droid: Droid, unit: &mut Unit, combat: &mut Combat);
+    /// remoteLaunch: `false` only when the droid is refused because it cannot be published (the
+    /// throw is handed back); every other outcome, no free droid slot among them, spends it.
     #[allow(clippy::too_many_arguments)]
     fn remote_launch(
         &mut self,
@@ -138,7 +140,7 @@ pub trait CombatWorld: WeaponDraws {
         admission: Option<f64>,
         unit: &mut Unit,
         combat: &mut Combat,
-    );
+    ) -> bool;
 
     // ---- A repair tool (lockOn, repair).
     #[allow(clippy::too_many_arguments)]
