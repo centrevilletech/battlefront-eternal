@@ -2650,3 +2650,35 @@ fn a_person_beside_a_large_craft_boards_it_not_a_small_one_whose_middle_is_neare
     // Clear of both hulls, the nearer hull wins.
     assert_eq!(w.space_nearest_boardable([-6.0, 0.0, 0.0], 1), Some(0));
 }
+
+/// A deck south of an opening at z = 0 (team 1's), its craft landed at `xs`
+/// on the row where incoming craft set down, and one more craft (the last
+/// one) in flight far off, choosing a spot.
+fn landing_row(xs: &[f64]) -> (Box<World>, usize) {
+    let z = -(PROVISIONAL_EXIT_INSIDE + 10.0);
+    let mut craft: Vec<[f64; 3]> = xs.iter().map(|&x| [x, 0.0, z]).collect();
+    craft.push([0.0, 0.0, -400.0]);
+    let (mut w, _) = deck(&craft, &[], &[]);
+    let space = w.space_mut().unwrap();
+    space.bounds.forcefields.push(opening([0.0, 5.0, 0.0]));
+    space.pilots = PilotBots::build(&space.bounds, &space.pads, &space.fighters, &space.profiles, &parse("{}").unwrap(), 64, 0);
+    let me = craft.len() - 1;
+    fly(&mut w, me, [0.0, 300.0, 600.0]);
+    (w, me)
+}
+
+#[test]
+fn a_full_deck_offers_no_landing_spot_and_a_free_side_is_taken() {
+    // Hulls 5 m round each: five craft across the row leave no room anywhere.
+    let (w, me) = landing_row(&[-15.0, -7.5, 0.0, 7.5, 15.0]);
+    let space = w.space().unwrap();
+    let f = space.fighters[me].clone_view();
+    assert_eq!(space.pilots.routes.exits[0].team, 1);
+    assert_eq!(space.pilots.landing_spot(&w, &f, 0), None, "the deck is full");
+    // Two craft on the west side: the spot is on the east side, clear of both hulls.
+    let (w, me) = landing_row(&[-15.0, -7.5]);
+    let space = w.space().unwrap();
+    let f = space.fighters[me].clone_view();
+    let spot = space.pilots.landing_spot(&w, &f, 0).expect("room on the east side");
+    assert!(spot[0] - (-7.5) >= 10.0, "{spot:?}");
+}

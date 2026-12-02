@@ -394,6 +394,8 @@ pub struct PilotCensus {
     pub return_timeouts: u32,
     /// Landing spots given up because another craft set down there first.
     pub landing_spots_retaken: u32,
+    /// Returns and raids given up because the deck was full.
+    pub landing_decks_full: u32,
     /// Ship objects given up because no side had a clear line to them.
     pub objects_unreachable: u32,
     /// Dives begun on ship objects, and runs broken off.
@@ -1777,7 +1779,7 @@ impl PilotBots {
                     // Choose the way in once: home to a free pad of the team (else
                     // the side of the deck), or a transport to the enemy deck.
                     let choice = if bot.phase == PilotPhase::Return {
-                        self.routes.nearest_exit(f.team, f.position).map(|e| (e, self.landing_spot(world, &f, e)))
+                        self.routes.nearest_exit(f.team, f.position).and_then(|e| Some((e, self.landing_spot(world, &f, e)?)))
                     } else {
                         self.routes
                             .exits
@@ -1785,7 +1787,7 @@ impl PilotBots {
                             .enumerate()
                             .filter(|(_, e)| e.team != f.team && e.team > 0)
                             .min_by(|a, b| dist(a.1.outside, f.position).total_cmp(&dist(b.1.outside, f.position)))
-                            .map(|(i, _)| (i, self.landing_spot(world, &f, i)))
+                            .and_then(|(i, _)| Some((i, self.landing_spot(world, &f, i)?)))
                     };
                     // The spot search weighs at most the admitted craft slots.
                     let craft = world.space().map_or(0, |s| s.fighters.len());
@@ -1799,6 +1801,7 @@ impl PilotBots {
                             bot.track = self.routes.exits[exit].track(spot, pv.reach + PROVISIONAL_TRACK_MARGIN);
                             bot.step = 1;
                         }
+                        // No way in, or the deck there is full: back to the fight.
                         None => bot.phase = PilotPhase::Fight,
                     }
                 } else if let Some(exit) = self.routes.exits.get(bot.exit).cloned() {
@@ -1819,9 +1822,22 @@ impl PilotBots {
                             // over the spot. Off the axis halfway in: go round again.
                             // A spot another craft has set down on since is given up
                             // for the next free one.
-                            if bot.step >= 2 && Self::spot_taken(world, &f, bot.spot) {
-                                bot.spot = self.landing_spot(world, &f, bot.exit);
-                                bump(&mut self.census.landing_spots_retaken, 1);
+                            // Checked when the bot thinks, not every tick.
+                            if bot.step >= 2 && think && Self::spot_taken(world, &f, bot.spot) {
+                                match self.landing_spot(world, &f, bot.exit) {
+                                    Some(spot) => {
+                                        bot.spot = spot;
+                                        bot.track = exit.track(spot, pv.reach + PROVISIONAL_TRACK_MARGIN);
+                                        bump(&mut self.census.landing_spots_retaken, 1);
+                                    }
+                                    None => {
+                                        // The deck filled up: back to the fight, outside.
+                                        bot.phase = PilotPhase::Fight;
+                                        bot.step = 0;
+                                        bot.since = tick;
+                                        bump(&mut self.census.landing_decks_full, 1);
+                                    }
+                                }
                             }
                             let outside = pv.approach(&self.routes, bot.exit);
                             let depth = exit.depth(f.position);
@@ -2017,13 +2033,15 @@ impl PilotBots {
     /// nor sets down on or into another craft. Bounded: nine tracks, each
     /// searched inward in eight steps for the landing region, against the pads,
     /// at most the admitted craft slots (the caller counts any more) and the
-    /// bot slots.
-    fn landing_spot(&self, world: &World, f: &CraftView, exit: usize) -> [f64; 3] {
+    /// bot slots. None when the deck is full: every track's spot lies within
+    /// a hull's room of a craft there or coming (a pad's track only makes a
+    /// spot less wanted, it never refuses one).
+    fn landing_spot(&self, world: &World, f: &CraftView, exit: usize) -> Option<[f64; 3]> {
         let e = &self.routes.exits[exit];
         let fallback = routes::PROVISIONAL_EXIT_INSIDE + 10.0;
-        let Some(space) = world.space.as_deref() else { return e.track_point(0.0, fallback) };
+        let Some(space) = world.space.as_deref() else { return Some(e.track_point(0.0, fallback)) };
         let me = space.profiles.get(f.profile_index).map_or(0.0, |p| p.footprint_radius());
-        let mut best = (f64::NEG_INFINITY, e.track_point(0.0, fallback));
+        let mut best: Option<(f64, [f64; 3])> = None;
         for k in 0..9 {
             let track = (k as f64 - 4.0) / 4.0 * v8math::max(0.0, e.half[0] - 15.0);
             // The first depth on this track inside the landing region, a little past its edge.
@@ -2032,19 +2050,23 @@ impl PilotBots {
                 .find(|d| space.bounds.landing_zone_at(e.track_point(track, *d)).is_some())
                 .map_or(fallback, |d| d + 8.0);
             let spot = e.track_point(track, depth);
-            let mut gap = f64::INFINITY;
+            let mut clear = f64::INFINITY;
+            for (at, room) in self.deck_holders(space, f.id) {
+                clear = v8math::min(clear, v8math::hypot(at[0] - spot[0], at[2] - spot[2]) - room - me);
+            }
+            if clear < 0.0 {
+                continue;
+            }
+            let mut gap = clear;
             for pad in space.pads.iter().filter(|p| e.depth(p.position) > 0.0 && e.near(p.position, 0.0)) {
                 let half = space.profiles.get(pad.profile_index).map_or(0.0, |p| v8math::max(-p.contact_bounds_min[0], p.contact_bounds_max[0]));
                 gap = v8math::min(gap, (e.track(pad.position, 0.0) - track).abs() - half - me);
             }
-            for (at, room) in self.deck_holders(space, f.id) {
-                gap = v8math::min(gap, v8math::hypot(at[0] - spot[0], at[2] - spot[2]) - room - me);
-            }
-            if gap > best.0 {
-                best = (gap, spot);
+            if best.is_none_or(|(g, _)| gap > g) {
+                best = Some((gap, spot));
             }
         }
-        best.1
+        best.map(|(_, spot)| spot)
     }
 
     /// Deck floor held by others than craft `own`: each craft landed or
