@@ -2270,6 +2270,54 @@ mod tests {
         let _ = fs::remove_dir_all(&outer);
     }
 
+    /// Power lost in the middle of a swap: the old library moved aside into the staging folder,
+    /// the new one not yet in its place. The staging folder's core is done, so nothing removes
+    /// it, and the next start finishes the swap: each game's library is complete again.
+    #[test]
+    fn a_swap_stopped_half_way_is_finished_by_the_next_start() {
+        let ver = checkout_content_version().unwrap();
+        let tools = swbf2_tree::swbf2_tools(None).unwrap();
+        let outer = temp_root("halfswap");
+        let live = outer.join("game-data");
+        fs::create_dir_all(&live).unwrap();
+        write_invented_swbf1(&live, &ver, true);
+        write_invented_swbf2(&live, &tools, tools.generation, true);
+        let game = outer.join("game");
+
+        // 2005: the old tree moved aside, then the power went.
+        let stage = create_staging_dir(&live, GameFamily::Swbf2).unwrap();
+        write_invented_swbf2(&stage, &tools, tools.generation, true);
+        // The new tree's mesh, the size its record lists.
+        fs::write(family_dir(&stage, GameFamily::Swbf2).join("maps/zz2/geom.bin"), b"invented-2005-NEW!").unwrap();
+        mark_core_done(&stage, GameFamily::Swbf2, &game, &live).unwrap();
+        fs::rename(family_dir(&live, GameFamily::Swbf2), stage.join(".old-swbf2")).unwrap();
+        assert!(!matches!(inspect_swbf2_content(&live, None).record, Swbf2Record::Complete));
+        // The next start: the cleanup keeps it, the finishing takes it and swaps it in.
+        cleanup_stale_staging(&live);
+        let found = take_finished_cores(&live);
+        assert_eq!(found.iter().map(|(path, _)| path.clone()).collect::<Vec<_>>(), vec![stage.clone()]);
+        commit_staged_family(&stage, &live, GameFamily::Swbf2, None).unwrap();
+        assert_eq!(inspect_swbf2_content(&live, None).record, Swbf2Record::Complete);
+        assert_eq!(fs::read(family_dir(&live, GameFamily::Swbf2).join("maps/zz2/geom.bin")).unwrap(), b"invented-2005-NEW!");
+        assert!(!stage.exists());
+
+        // 2004: the swap moves each folder in turn; the power went after the maps were moved aside.
+        let stage = create_staging_dir(&live, GameFamily::Swbf1).unwrap();
+        write_invented_swbf1(&stage, &ver, true);
+        fs::write(stage.join("maps/zz1/geom.bin"), b"new-2004").unwrap();
+        mark_core_done(&stage, GameFamily::Swbf1, &game, &live).unwrap();
+        fs::create_dir_all(stage.join(".old-backup")).unwrap();
+        fs::rename(live.join("maps"), stage.join(".old-backup/maps")).unwrap();
+        cleanup_stale_staging(&live);
+        assert_eq!(take_finished_cores(&live).len(), 1);
+        commit_staged_family(&stage, &live, GameFamily::Swbf1, None).unwrap();
+        assert_eq!(fs::read(live.join("maps/zz1/geom.bin")).unwrap(), b"new-2004");
+        assert!(live.join("common").is_dir() && live.join(".prepare.json").is_file());
+        assert_eq!(inspect_swbf2_content(&live, None).record, Swbf2Record::Complete, "the 2005 tree untouched");
+        assert!(!stage.exists());
+        let _ = fs::remove_dir_all(&outer);
+    }
+
     /// A probe, not a check of this tree: what YOUR GAME CONTENT and EXPORT see of the library at
     /// `BFE_PROBE_LIBRARY` (with the tools at `BFE_PROBE_TOOLS`), one line, failing when a game
     /// named in `BFE_PROBE_EXPECT` (`swbf1`, `swbf2`) does not play. Run with `--ignored`.
