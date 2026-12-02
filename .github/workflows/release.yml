@@ -52,8 +52,51 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # Whether the CI workflow already passed on exactly these files: its last job leaves an artifact
+  # named ci-pass-<tree> (ci.yml, job passed). A pull request's run tests the merge of the branch
+  # into main, so when main has not moved since, the merged commit has the tree it tested. Only a
+  # run of ci.yml from a branch of this repository counts, never one from a fork. When there is
+  # none, the build jobs run the test suites as they always did.
+  tested:
+    name: Tested tree
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      tested: ${{ steps.find.outputs.tested }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Find a passed CI run of this tree
+        id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tree="$(git rev-parse 'HEAD^{tree}')"
+          echo "tree ${tree}"
+          tested=false
+          runs="$(gh api "repos/${GITHUB_REPOSITORY}/actions/artifacts?name=ci-pass-${tree}&per_page=100" \
+            --jq '.artifacts[] | select(.expired == false and .workflow_run.head_repository_id == .workflow_run.repository_id) | .workflow_run.id')" || runs=""
+          for run in ${runs}; do
+            path="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${run}" --jq '.path')" || continue
+            if [[ "${path}" == .github/workflows/ci.yml ]]; then
+              echo "CI passed on this tree: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${run}"
+              tested=true
+              break
+            fi
+          done
+          if [[ "${tested}" != true ]]; then
+            echo "No passed CI run of this tree: the build jobs run the test suites."
+          fi
+          echo "tested=${tested}" >> "$GITHUB_OUTPUT"
+
   linux-x64:
     name: Build & Package (Linux x86_64)
+    needs: tested
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     outputs:
@@ -126,6 +169,7 @@ jobs:
           PY
 
       - name: Run native Rust test suites
+        if: needs.tested.outputs.tested != 'true'
         working-directory: rust
         # Several test binaries link at once, each holding its debug information in memory, and the
         # hosted runner runs out of memory and is shut down mid-build. No debug information and one
@@ -233,6 +277,7 @@ jobs:
 
   linux-arm64:
     name: Build & Package (Linux ARM64)
+    needs: tested
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     steps:
@@ -300,6 +345,7 @@ jobs:
           PY
 
       - name: Run native Rust test suites
+        if: needs.tested.outputs.tested != 'true'
         working-directory: rust
         # The client's library and its tests need about 9 GB each to compile: two build jobs can
         # still start them side by side, more than the runner has, and it is shut down mid-build.
@@ -386,6 +432,7 @@ jobs:
 
   windows:
     name: Build & Package (Windows x64 MSVC)
+    needs: tested
     runs-on: windows-latest
     timeout-minutes: 90
     steps:
@@ -433,6 +480,7 @@ jobs:
           PY
 
       - name: Run native Rust test suites
+        if: needs.tested.outputs.tested != 'true'
         working-directory: rust
         shell: bash
         run: cargo test --locked --target x86_64-pc-windows-msvc -p bfe-client -p bfe-content-native -p bfe-transport -p bfe-online -p bfe-shell -p bfe-video -p bfe-desktop -p bfe-interface -p bfe-battle-ui -p bfe-server --lib --tests

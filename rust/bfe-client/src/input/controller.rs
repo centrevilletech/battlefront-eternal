@@ -305,6 +305,9 @@ pub struct Tuning {
     /// Swap menu confirm and back between South (bottom) and East (right).
     /// Useful for Nintendo Switch controllers when players prefer A (right) to confirm.
     pub swap_confirm: bool,
+    /// Windows: read PlayStation pads from their own reports (Direct) rather than through
+    /// the system's game controller interface (Standard). Does nothing elsewhere.
+    pub playstation_direct: bool,
 }
 
 impl Default for Tuning {
@@ -318,6 +321,7 @@ impl Default for Tuning {
             curve: 20,
             acceleration: 40,
             swap_confirm: false,
+            playstation_direct: true,
         }
     }
 }

@@ -663,6 +663,24 @@ impl SpawnModel {
         self.set_post(Some(name), PostChangeReason::Cycle, true)
     }
 
+    /// Steps back to the eligible command post before the chosen one (a pad's left
+    /// shoulder; the right shoulder is `cycle_post`). The next forward step follows on from it.
+    pub fn cycle_post_back(&mut self, port: &dyn SpawnPort) -> bool {
+        if self.state != SpawnState::Choosing {
+            return false;
+        }
+        let eligible = self.eligible_posts(port);
+        let n = eligible.len();
+        if n == 0 {
+            return false;
+        }
+        let at = eligible.iter().position(|p| Some(p.name.as_str()) == self.post.as_deref());
+        let i = at.map_or(n - 1, |i| (i + n - 1) % n);
+        self.post_cycle[(self.team as usize).min(2)] = (i + 1) % n;
+        let name = eligible[i].name.clone();
+        self.set_post(Some(name), PostChangeReason::Cycle, true)
+    }
+
     /// Selects a command post clicked on the map (`SpawnModel.selectPost`).
     /// Only posts currently eligible for the picked team are accepted.
     pub fn select_post(&mut self, port: &dyn SpawnPort, name: &str) -> bool {
