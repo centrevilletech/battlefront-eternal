@@ -468,19 +468,19 @@ class InventoryTests(unittest.TestCase):
             game.mkdir()
             other = Path(tmp) / "other"
             other.mkdir()
-            self.assertTrue(products._same_game(str(game), game))
-            self.assertTrue(products._same_game(os.path.join(str(game), "."), game))
-            self.assertTrue(products._same_game(str(game) + os.sep, game))
-            self.assertFalse(products._same_game(str(other), game))
-            self.assertFalse(products._same_game(".", game))
-            self.assertFalse(products._same_game("game", game))
-            self.assertFalse(products._same_game("", game))
-            self.assertFalse(products._same_game(None, game))
-            self.assertFalse(products._same_game("a\u0000b", game))
+            self.assertTrue(products.same_game(str(game), game))
+            self.assertTrue(products.same_game(os.path.join(str(game), "."), game))
+            self.assertTrue(products.same_game(str(game) + os.sep, game))
+            self.assertFalse(products.same_game(str(other), game))
+            self.assertFalse(products.same_game(".", game))
+            self.assertFalse(products.same_game("game", game))
+            self.assertFalse(products.same_game("", game))
+            self.assertFalse(products.same_game(None, game))
+            self.assertFalse(products.same_game("a\u0000b", game))
             if os.name == "nt":
                 swapped = str(game).replace("\\", "/")
-                self.assertTrue(products._same_game(swapped, game))
-                self.assertTrue(products._same_game(str(game).upper(), game))
+                self.assertTrue(products.same_game(swapped, game))
+                self.assertTrue(products.same_game(str(game).upper(), game))
 
     def test_receipt_with_a_damaged_game_spelling_starts_an_empty_plan(self):
         import prepare

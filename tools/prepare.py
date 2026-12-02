@@ -115,6 +115,7 @@ import zero_addon
 import zero_family
 import zero_language
 import zero_memory
+from zero_outputs2 import same_game
 from zero_addon import add_ons, missions
 from zero_paths import GAME, PUBLIC, install_dir, install_root, resolve, shown_from_install, write_text_lf
 from zero_retry import replace, rmtree
@@ -171,8 +172,11 @@ class State:
         except (OSError, ValueError):
             self.data = {}
         loaded_done = list(self.data.get("done", [])) if isinstance(self.data.get("done"), list) else None
-        if self.data.get("version") != STATE_VERSION or self.data.get("game") != str(GAME):
+        # The same copy by another spelling (letter case, a short 8.3 name, a link or junction on the way) keeps
+        # its progress, recorded under the spelling of this run, which the client compares next.
+        if self.data.get("version") != STATE_VERSION or not same_game(self.data.get("game"), GAME):
             self.data = {"version": STATE_VERSION, "game": str(GAME), "done": []}
+        self.data["game"] = str(GAME)
         if self.data.get("mapImportVersion") != MAP_IMPORT_VERSION:
             # Reuse armies, audio and HUD; only map products and their
             # derived catalog/environment/texture stages need rebuilding.

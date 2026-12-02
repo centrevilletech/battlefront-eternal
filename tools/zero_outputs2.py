@@ -169,12 +169,13 @@ def destination_origin(root, *, initializing=False, client_handover=None):
     return origin
 
 
-def _same_game(saved, game):
+def same_game(saved, game):
     """The recorded folder is this one: an absolute spelling of the same
     folder (the same spelling, or reached by another: a link, another case
     or separator on a folding disk, an 8.3 alias), as the client's own
     record check reads it. A relative or unreadable spelling names no copy
-    here, and a damaged one only loses the resume, never the run."""
+    here, and a damaged one only loses the resume, never the run. Both
+    games' records use it."""
     if not isinstance(saved, str) or not saved or not os.path.isabs(saved):
         return False
     if saved == str(game):
@@ -195,7 +196,7 @@ class Receipt:
             saved = json.loads(path.read_bytes())
         except (FileNotFoundError, ValueError):
             saved = {}
-        if (not isinstance(saved, dict) or saved.get("family") != "swbf2" or not _same_game(saved.get("game"), game)
+        if (not isinstance(saved, dict) or saved.get("family") != "swbf2" or not same_game(saved.get("game"), game)
                 or saved.get("version") != STATE_VERSION or not isinstance(saved.get("done"), list)
                 or not all(isinstance(k, str) for k in saved["done"])):
             saved = {}

@@ -83,6 +83,10 @@ ALLOWED = {
     ("prepare", '"game": str(GAME)'):
         "the preparation state records this machine's absolute game "
         "folder, compared only when resuming on the same machine",
+    ("prepare", 'self.data["game"] = str(GAME)'):
+        "a resumed preparation of the same copy reached by another spelling "
+        "records this run's spelling of this machine's game folder, which "
+        "the client compares next on the same machine",
     ("prepare", 'files["@installation"] = [str(game)'):
         "the health inventory records this machine's absolute install "
         "folder and is read back on the same machine",

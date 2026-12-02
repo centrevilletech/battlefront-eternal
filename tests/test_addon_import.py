@@ -11,6 +11,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import prepare  # noqa: E402
@@ -344,6 +345,29 @@ class PreparedStateTests(unittest.TestCase):
             path.write_text(json.dumps({"version": prepare.STATE_VERSION, "game": str(prepare.GAME), "done": ["catalog", "common"],
                                         "mapImportVersion": prepare.MAP_IMPORT_VERSION, "muzzleVersion": prepare.SIDE_EXPORT_VERSION, "commonVersion": prepare.COMMON_VERSION}))
             self.assertEqual(prepare.State(path, installed=[]).data["done"], ["catalog", "common"])
+
+    def test_the_same_copy_by_another_spelling_keeps_its_progress(self):
+        """A 2004 preparation resumed through another spelling of the same copy (a link or junction on the way, a
+        short 8.3 name, another letter case on Windows) went back to the start."""
+        with tempfile.TemporaryDirectory() as root:
+            game = Path(root) / "Star Wars Battlefront" / "GameData" / "Data" / "_LVL_PC"
+            game.mkdir(parents=True)
+            alias = Path(root) / "another spelling"
+            try:
+                alias.symlink_to(game, target_is_directory=True)
+            except OSError as error:
+                self.skipTest(f"Cannot create links here: {error}")
+            path = Path(root) / ".prepare.json"
+            record = {"version": prepare.STATE_VERSION, "game": str(alias), "done": ["catalog", "common"],
+                      "mapImportVersion": prepare.MAP_IMPORT_VERSION, "muzzleVersion": prepare.SIDE_EXPORT_VERSION,
+                      "commonVersion": prepare.COMMON_VERSION}
+            path.write_text(json.dumps(record), encoding="utf-8")
+            with mock.patch.object(prepare, "GAME", game):
+                state = prepare.State(path, installed=[])
+                self.assertEqual(state.data["done"], ["catalog", "common"])
+                self.assertEqual(state.data["game"], str(game))
+                path.write_text(json.dumps(dict(record, game=str(Path(root) / "another copy"))), encoding="utf-8")
+                self.assertEqual(prepare.State(path, installed=[]).data["done"], [])
 
 
 if __name__ == "__main__":
