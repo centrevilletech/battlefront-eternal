@@ -551,9 +551,11 @@ float getSpotAttenuation( const in float coneCosine, const in float penumbraCosi
     void paint(inout vec4 sum, sampler2D layer, float weight, float scale, vec2 ground, vec2 dx, vec2 dy) {
       if (weight > 0.002) sum += weight * textureGrad(layer, ground / scale, dx / scale, dy / scale);
     }
-    vec4 paintedGround(vec2 ground) {
-      vec2 dx = dFdx(ground);
-      vec2 dy = dFdy(ground);
+    // `soften` widens the gradients (1: as authored): far ground reads its
+    // layers from smaller levels, so their repeat fades into their own colour.
+    vec4 paintedGround(vec2 ground, float soften) {
+      vec2 dx = dFdx(ground) * soften;
+      vec2 dy = dFdy(ground) * soften;
       vec4 sum = vec4(0.0);
       paint(sum, layerMap0, vWeights0.x, layerScale0.x, ground, dx, dy);
       #if TERRAIN_LAYERS > 1
@@ -763,7 +765,7 @@ float getSpotAttenuation( const in float coneCosine, const in float penumbraCosi
           vec4 texel = texture2D(map, (ground - farOrigin) / layerScales);
         #else
           #ifdef TERRAIN_LAYERS
-            vec4 texel = paintedGround(ground);
+            vec4 texel = paintedGround(ground, 1.0 + terrainShade * 23.0 * smoothstep(60.0, 220.0, vDepth));
           #else
             vec4 texel = mix(texture2D(map, ground / layerScales.x), texture2D(layer1Map, ground / layerScales.y), vColor.a);
           #endif
