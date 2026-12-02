@@ -4801,8 +4801,8 @@ mod tests {
     // behind and ahead, past walls, onto a floor near the deck, never into the
     // air beside a landed craft.
     #[test]
-    fn a_person_getting_out_takes_the_first_clear_side_with_a_deck_under_it() {
-        let (_, _, bounds, _) = synthetic_world();
+    fn a_person_getting_out_takes_the_earliest_clear_side_with_a_deck_under_it() {
+        let bounds = synthetic_world().2;
         let mut profile = synthetic_fighter_profile();
         profile.contact_bounds_min = [-3.0, -1.0, -4.0];
         profile.contact_bounds_max = [3.0, 1.0, 4.0];
@@ -4815,24 +4815,25 @@ mod tests {
             expire_time_field: 30.0, decay_time: 8.0, respawn_timer: 5.0, floor_y: 0.0,
         };
         let mut craft = SpaceFighter::spawned_on_pad(0, 1, 0, &pad, 0, &profile, 0.0, Some(0), None);
+        // One collision world at a time (each is large).
+        let exit_in = |craft: &SpaceFighter, rects: &[[[f32; 3]; 4]], landed: bool| {
+            let (mut coll, world) = rect_world(rects);
+            craft.dismount_on_deck(&profile, &bounds, &mut coll, world, landed)
+        };
         // A wall 4 m to the right: the person leaves by the left, on the deck.
-        let (mut coll, world) = rect_world(&[floor(-20.0, 20.0), wall]);
-        let exit = craft.dismount_on_deck(&profile, &bounds, &mut coll, world, true).expect("a clear side");
+        let exit = exit_in(&craft, &[floor(-20.0, 20.0), wall], true).expect("a clear side");
         assert!((exit[0] + 4.5).abs() < 1e-6 && exit[1].abs() < 1e-6 && exit[2].abs() < 1e-6, "{exit:?}");
         // No deck on the left either: behind the craft.
-        let (mut coll, world) = rect_world(&[floor(-1.0, 20.0), wall]);
-        let exit = craft.dismount_on_deck(&profile, &bounds, &mut coll, world, true).expect("a clear side");
+        let exit = exit_in(&craft, &[floor(-1.0, 20.0), wall], true).expect("a clear side");
         assert!(exit[0].abs() < 1e-6 && (exit[2] + 5.5).abs() < 1e-6, "{exit:?}");
         // Nowhere: walls round and no deck: the person stays aboard.
-        let (mut coll, world) = rect_world(&[wall]);
-        assert!(craft.dismount_on_deck(&profile, &bounds, &mut coll, world, true).is_none());
+        assert!(exit_in(&craft, &[wall], true).is_none());
         // Banked on its side in the air over the hangar: still beside the hull, not in it.
         let half = std::f64::consts::FRAC_1_SQRT_2;
         craft.quaternion = [0.0, 0.0, half, half];
         craft.position = [0.0, 6.0, 0.0];
         assert!(craft.right()[1].abs() > 0.99, "banked");
-        let (mut coll, world) = rect_world(&[floor(-20.0, 20.0), wall]);
-        let exit = craft.dismount_on_deck(&profile, &bounds, &mut coll, world, false).expect("a clear side");
+        let exit = exit_in(&craft, &[floor(-20.0, 20.0), wall], false).expect("a clear side");
         assert!((v8math::hypot(exit[0], exit[2]) - 4.5).abs() < 1e-6, "{exit:?}");
         assert!((craft.dismount_position(&profile)[0] - 4.5).abs() < 1e-6, "level right whatever the bank");
     }
