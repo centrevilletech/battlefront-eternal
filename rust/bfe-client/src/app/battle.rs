@@ -4770,7 +4770,9 @@ impl BattleController {
     }
 
     /// Projects window pixels into the shared interface plane for overlay input.
-    pub fn handle_cursor_move(&mut self, x_px: f64, y_px: f64) {
+    /// `takes_focus`: the pointer has the menus' highlight (it really moved since the last key
+    /// or pad press, pointer_gate.rs); otherwise the pause menu's pointer moves without focusing.
+    pub fn handle_cursor_move(&mut self, x_px: f64, y_px: f64, takes_focus: bool) {
         self.cursor_px = [x_px, y_px];
         let pt = to_interface(
             x_px,
@@ -4780,7 +4782,7 @@ impl BattleController {
             self.height,
         );
         if self.pause_menu.is_open {
-            self.pause_menu.move_pointer(pt[0], pt[1], self.height);
+            self.pause_menu.move_pointer(pt[0], pt[1], self.height, takes_focus);
         } else if self.spawn_page_shown() {
             if self.page_battle.spawn {self.page_battle.pointer(self.page_cursor());}
             self.spawn_ctrl.input.move_cursor(pt[0], pt[1], self.height);

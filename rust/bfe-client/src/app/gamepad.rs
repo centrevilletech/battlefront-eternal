@@ -473,6 +473,11 @@ pub(super) struct Pad {
 }
 
 impl Pad {
+    /// The pad is the input in use and hid the cursor (not its own pointer, not an event it sent).
+    pub(super) fn hides_cursor(&self) -> bool {
+        self.active && !self.pointer && !self.synthetic
+    }
+
     pub(super) fn new(dir: &Path, name: &str) -> Self {
         let directory = settings::directory(dir, name);
         let profile = settings::Profile::load(&directory);
