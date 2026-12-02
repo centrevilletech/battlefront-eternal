@@ -166,6 +166,7 @@ pub struct HudOwnSummary {
     pub class_id: u16,
     pub post_id: u16,
     pub spawned_once: bool,
+    pub spawn_protected: bool,
     pub ended: bool,
     pub dead_time: f64,
     pub post_count: usize,
@@ -186,6 +187,7 @@ impl Default for HudOwnSummary {
             class_id: 0,
             post_id: 0,
             spawned_once: false,
+            spawn_protected: false,
             ended: false,
             dead_time: 0.0,
             post_count: 0,
@@ -1652,7 +1654,8 @@ impl Hud {
                 self.own_summary.phase = bytes[9];
                 self.own_summary.class_id = u16::from_le_bytes([bytes[10], bytes[11]]);
                 self.own_summary.post_id = u16::from_le_bytes([bytes[12], bytes[13]]);
-                self.own_summary.spawned_once = bytes[14] != 0;
+                (self.own_summary.spawned_once, self.own_summary.spawn_protected) =
+                    decode_own_spawn_flags(bytes[14]);
                 self.own_summary.ended = bytes[15] != 0;
                 self.own_summary.dead_time = f64::from_le_bytes(bytes[16..24].try_into().unwrap());
                 let mut at = 24usize;
@@ -1827,7 +1830,19 @@ impl Hud {
         }
         x[H::BATTLE] = 1.;
         let life = receiver.own.alive.then_some((receiver.own.id, receiver.own.generation));
-        x[H::SPAWN_PROTECTION] = self.spawn_countdown.left(receiver.spawn_protection, life, receiver.own.tick, receiver.opening_spawn);
+        let server_protected = life
+            .filter(|&cur| {
+                self.own_summary.valid
+                    && (f64::from(self.own_summary.unit_id), f64::from(self.own_summary.generation)) == cur
+            })
+            .map(|_| self.own_summary.spawn_protected);
+        x[H::SPAWN_PROTECTION] = self.spawn_countdown.left(
+            receiver.spawn_protection,
+            life,
+            receiver.own.tick,
+            receiver.opening_spawn,
+            server_protected,
+        );
         x[H::COUNTDOWN] = self.countdown;x[H::LOSING]=self.losing as u8 as f64;x[H::GAME_OVER]=self.game_over as u8 as f64;
         // The 2004 game starts its end display (the VICTORY or DEFEAT picture), the end music and
         // the seven-second end sequence together, at game over (two seconds after the battle is
@@ -2429,6 +2444,10 @@ fn flight_status(own: &super::receiver::Own) -> [f64; 4] {
 /// frame clock, so a hitch or a slow frame never stretches it). Only a life this HUD saw begin
 /// is counted: after a reconnect into a living soldier the protection may long be over, so it
 /// shows none. The server decides the damage; this is only what the player sees.
+fn decode_own_spawn_flags(byte: u8) -> (bool, bool) {
+    ((byte & 1) != 0, (byte & 2) != 0)
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct SpawnCountdown {
     life: Option<(f64, f64)>,
@@ -2451,6 +2470,7 @@ impl SpawnCountdown {
         life: Option<(f64, f64)>,
         tick: f64,
         opening_spawn: Option<((f64, f64), f64)>,
+        server_protected: Option<bool>,
     ) -> f64 {
         let Some(life) = life else {
             (self.life, self.from, self.primed) = (None, None, true);
@@ -2467,6 +2487,10 @@ impl SpawnCountdown {
             self.life = Some(life);
         }
         self.seen = tick;
+        if server_protected == Some(false) {
+            self.from = None;
+            return 0.;
+        }
         match self.from.filter(|_| seconds > 0) {
             Some(from) => (f64::from(seconds) - ((tick - from).max(0.) / 60.).floor()).max(0.),
             None => 0.,
@@ -2481,43 +2505,62 @@ mod spawn_countdown_tests {
     // Off shows nothing; on, a new life counts 5, 4, ... down to 0 a second of server ticks at a
     // time, and the next life starts again; a life already running when this HUD sees the player
     // without an opening autoSpawn welcome (a reconnect) shows none; an opening autoSpawn life
-    // counts down from the welcome's spawn tick.
+    // counts down from the welcome's spawn tick; when the server reports protection ended
+    // (`Some(false)`), the countdown drops to 0 immediately for the rest of that life.
     #[test]
     fn a_new_life_counts_the_hosts_seconds_down() {
         let mut c = SpawnCountdown::default();
-        assert_eq!(c.left(5, None, 100., None), 0.);
-        assert_eq!(c.left(0, Some((1., 1.)), 110., None), 0.);
+        assert_eq!(c.left(5, None, 100., None, None), 0.);
+        assert_eq!(c.left(0, Some((1., 1.)), 110., None, Some(false)), 0.);
         let mut c = SpawnCountdown::default();
-        assert_eq!(c.left(5, None, 100., None), 0.);
-        assert_eq!(c.left(5, Some((1., 1.)), 110., None), 5.);
-        assert_eq!(c.left(5, Some((1., 1.)), 169., None), 5.);
-        assert_eq!(c.left(5, Some((1., 1.)), 170., None), 4.);
-        assert_eq!(c.left(5, Some((1., 1.)), 409., None), 1.);
-        assert_eq!(c.left(5, Some((1., 1.)), 410., None), 0.);
-        assert_eq!(c.left(5, None, 500., None), 0.);
-        assert_eq!(c.left(5, Some((1., 2.)), 600., None), 5.);
+        assert_eq!(c.left(5, None, 100., None, None), 0.);
+        assert_eq!(c.left(5, Some((1., 1.)), 110., None, Some(true)), 5.);
+        assert_eq!(c.left(5, Some((1., 1.)), 169., None, Some(true)), 5.);
+        assert_eq!(c.left(5, Some((1., 1.)), 170., None, Some(true)), 4.);
+        assert_eq!(c.left(5, Some((1., 1.)), 409., None, Some(true)), 1.);
+        assert_eq!(c.left(5, Some((1., 1.)), 410., None, Some(false)), 0.);
+        assert_eq!(c.left(5, None, 500., None, None), 0.);
+        assert_eq!(c.left(5, Some((1., 2.)), 600., None, None), 5.);
         // The next life straight after this one, without a frame between, is new as well.
-        assert_eq!(c.left(5, Some((1., 3.)), 900., None), 5.);
+        assert_eq!(c.left(5, Some((1., 3.)), 900., None, Some(true)), 5.);
         let mut reconnected = SpawnCountdown::default();
-        assert_eq!(reconnected.left(5, Some((1., 1.)), 5000., None), 0., "a reconnect into a running life");
-        assert_eq!(reconnected.left(5, Some((1., 1.)), 5060., None), 0.);
-        assert_eq!(reconnected.left(5, Some((1., 2.)), 6000., None), 5., "its next life counts");
+        assert_eq!(reconnected.left(5, Some((1., 1.)), 5000., None, Some(true)), 0., "a reconnect into a running life");
+        assert_eq!(reconnected.left(5, Some((1., 1.)), 5060., None, Some(true)), 0.);
+        assert_eq!(reconnected.left(5, Some((1., 2.)), 6000., None, Some(true)), 5., "its next life counts");
 
         // An autoSpawn server places the player straight onto the field at welcome tick 100:
         // the opening life counts down from tick 100 even when the opening snapshot arrives alive.
         let opening = Some(((1., 1.), 100.));
         let mut auto_live = SpawnCountdown::default();
-        assert_eq!(auto_live.left(5, Some((1., 1.)), 108., opening), 5.);
-        assert_eq!(auto_live.left(5, Some((1., 1.)), 159., opening), 5.);
-        assert_eq!(auto_live.left(5, Some((1., 1.)), 160., opening), 4.);
-        assert_eq!(auto_live.left(5, Some((1., 1.)), 400., opening), 0.);
-        assert_eq!(auto_live.left(5, Some((1., 2.)), 600., opening), 5., "next life uses its own tick");
+        assert_eq!(auto_live.left(5, Some((1., 1.)), 108., opening, Some(true)), 5.);
+        assert_eq!(auto_live.left(5, Some((1., 1.)), 159., opening, Some(true)), 5.);
+        assert_eq!(auto_live.left(5, Some((1., 1.)), 160., opening, Some(true)), 4.);
+        assert_eq!(auto_live.left(5, Some((1., 1.)), 400., opening, Some(false)), 0.);
+        assert_eq!(auto_live.left(5, Some((1., 2.)), 600., opening, None), 5., "next life uses its own tick");
 
         // Even if a HUD frame ran before the opening snapshot arrived, the opening autoSpawn life
         // still anchors to the welcome's spawn tick rather than the later snapshot tick.
         let mut auto_early_frame = SpawnCountdown::default();
-        assert_eq!(auto_early_frame.left(5, None, 0., opening), 0.);
-        assert_eq!(auto_early_frame.left(5, Some((1., 1.)), 165., opening), 4.);
+        assert_eq!(auto_early_frame.left(5, None, 0., opening, None), 0.);
+        assert_eq!(auto_early_frame.left(5, Some((1., 1.)), 165., opening, Some(true)), 4.);
+    }
+
+    #[test]
+    fn server_ended_protection_clears_countdown_immediately_and_restarts_next_life() {
+        assert_eq!(super::decode_own_spawn_flags(0), (false, false));
+        assert_eq!(super::decode_own_spawn_flags(1), (true, false));
+        assert_eq!(super::decode_own_spawn_flags(3), (true, true));
+        let mut c = SpawnCountdown::default();
+        assert_eq!(c.left(10, None, 100., None, None), 0.);
+        assert_eq!(c.left(10, Some((4., 1.)), 110., None, None), 10.);
+        assert_eq!(c.left(10, Some((4., 1.)), 140., None, Some(true)), 10.);
+        // Server clears protection on attack (own spawn summary bit 1 drops to 0).
+        assert_eq!(c.left(10, Some((4., 1.)), 141., None, Some(false)), 0.);
+        // Stays 0 for the rest of that life even if a later frame has no fresh summary.
+        assert_eq!(c.left(10, Some((4., 1.)), 142., None, None), 0.);
+        // Next life starts a fresh countdown.
+        assert_eq!(c.left(10, None, 300., None, None), 0.);
+        assert_eq!(c.left(10, Some((4., 2.)), 360., None, Some(true)), 10.);
     }
 
     // A change of unit at a post replaces the soldier alive within a tick or two: the count runs on from his
@@ -2525,17 +2568,20 @@ mod spawn_countdown_tests {
     #[test]
     fn a_change_at_a_post_does_not_start_the_count_again() {
         let mut c = SpawnCountdown::default();
-        assert_eq!(c.left(10, None, 100., None), 0.);
-        assert_eq!(c.left(10, Some((1., 1.)), 110., None), 10.);
-        assert_eq!(c.left(10, Some((1., 1.)), 230., None), 8.);
-        assert_eq!(c.left(10, Some((1., 2.)), 232., None), 8., "changed: the count runs on");
-        assert_eq!(c.left(10, Some((1., 2.)), 470., None), 4.);
-        assert_eq!(c.left(10, Some((1., 3.)), 471., None), 4., "changed again");
-        assert_eq!(c.left(10, Some((1., 3.)), 900., None), 0.);
-        assert_eq!(c.left(10, Some((1., 4.)), 901., None), 0., "changed after the protection: none");
+        assert_eq!(c.left(10, None, 100., None, None), 0.);
+        assert_eq!(c.left(10, Some((1., 1.)), 110., None, None), 10.);
+        assert_eq!(c.left(10, Some((1., 1.)), 230., None, None), 8.);
+        assert_eq!(c.left(10, Some((1., 2.)), 232., None, None), 8., "changed: the count runs on");
+        assert_eq!(c.left(10, Some((1., 2.)), 470., None, None), 4.);
+        assert_eq!(c.left(10, Some((1., 3.)), 471., None, None), 4., "changed again");
+        assert_eq!(c.left(10, Some((1., 3.)), 900., None, None), 0.);
+        assert_eq!(c.left(10, Some((1., 4.)), 901., None, None), 0., "changed after the protection: none");
         // A death and a new spawn still counts again.
-        assert_eq!(c.left(10, None, 1200., None), 0.);
-        assert_eq!(c.left(10, Some((1., 5.)), 1500., None), 10.);
+        assert_eq!(c.left(10, None, 1200., None, None), 0.);
+        assert_eq!(c.left(10, Some((1., 5.)), 1500., None, None), 10.);
+        // The server says he attacked: none for the rest of the life, also across a change.
+        assert_eq!(c.left(10, Some((1., 5.)), 1560., None, Some(false)), 0.);
+        assert_eq!(c.left(10, Some((1., 6.)), 1561., None, None), 0.);
     }
 }
 

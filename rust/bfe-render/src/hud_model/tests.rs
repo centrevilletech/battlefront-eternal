@@ -416,3 +416,50 @@ fn the_end_of_battle_is_the_pictures_half_at_the_middle_and_words_without_it() {
     assert!(h.batch.count >= 1);
     assert_ne!(&h.batch.uv[..8], &[0., 0., 0., 0.5, 1., 0., 1., 0.5]);
 }
+#[test]
+fn spawn_protection_countdown_sits_left_of_health_bar_in_yellow_leaving_health_bar_unchanged() {
+    let setup = |left: f64| {
+        let mut h = model();
+        h.input[H::ARSENAL] = 1.;
+        h.input[H::HEALTH] = 1.;
+        h.input[H::SPAWN_PROTECTION] = left;
+        h.event(C::WAKE, 0., 0., 0., 0.);
+        h.input[H::DT] = 0.1;
+        h.update();
+        for d in b'0'..=b'9' {
+            h.fonts[2].glyphs.insert(
+                d as u16,
+                Glyph { page: 1, advance: 10., bounds: [0., 0., 10., 18.], uv: [0., 0., 1., 1.] },
+            );
+        }
+        h.build(0);
+        h
+    };
+    let bare = setup(0.);
+    let protected = setup(10.);
+    // Health bar quads are bit-for-bit identical whether spawn protection is active or not.
+    let base_quads = bare.batch.count;
+    assert!(base_quads > 0);
+    assert_eq!(protected.batch.count, base_quads + 2, "two digits for 10");
+    assert_eq!(&bare.batch.position[..base_quads * 12], &protected.batch.position[..base_quads * 12]);
+    assert_eq!(&bare.batch.tint[..base_quads * 16], &protected.batch.tint[..base_quads * 16]);
+    assert_eq!(&bare.batch.uv[..base_quads * 8], &protected.batch.uv[..base_quads * 8]);
+
+    // Countdown glyphs sit in the top-right quadrant just left of the health bar and are yellow.
+    let health_min_x = bare.batch.position[..base_quads * 12]
+        .chunks(3)
+        .map(|p| p[0])
+        .fold(f32::INFINITY, f32::min);
+    let digit_positions = &protected.batch.position[base_quads * 12..protected.batch.count * 12];
+    let digit_max_x = digit_positions.chunks(3).map(|p| p[0]).fold(f32::NEG_INFINITY, f32::max);
+    let digit_min_x = digit_positions.chunks(3).map(|p| p[0]).fold(f32::INFINITY, f32::min);
+    let digit_min_y = digit_positions.chunks(3).map(|p| p[1]).fold(f32::INFINITY, f32::min);
+    assert!(digit_min_x > 0., "countdown sits in the right half of the HUD: {digit_min_x}");
+    assert!(digit_max_x < health_min_x, "countdown sits left of the health bar: {digit_max_x} vs {health_min_x}");
+    assert!(digit_min_y > 0., "countdown sits in the top half of the HUD: {digit_min_y}");
+    let tint = &protected.batch.tint[base_quads * 16..base_quads * 16 + 4];
+    let expected = alpha(YELLOW, 204. / 255.).map(|v| v as f32);
+    for (got, want) in tint.iter().zip(expected.iter()) {
+        assert!((got - want).abs() < 1e-6, "countdown tint {tint:?} vs {expected:?}");
+    }
+}
