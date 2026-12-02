@@ -582,6 +582,30 @@ def prepare_opening(args, *, initializing=False):
             # Each reads its side and the shared archives into memory: at most two at once.
             steps.append(step(f"pieces:{side}", "extra", f"Wreck pieces of army {side}", 1, True, build_pieces,
                               group=("pieces", lambda: 2)))
+        # The pulse values of each map's energy materials (presentation only), as the pieces: an
+        # optional step after the map, in energy/<map>.json, listed with the shared files and never
+        # in the receipt's plan; until it has run the game draws those materials without a pulse.
+        for map_id in manifests_by_map:
+            def build_energy(m=map_id):
+                work = products.new_workspace(PUBLIC)
+                try:
+                    result = run_tool("extract.py", m, "--only", "energy", env=dict(os.environ, BFE_CONTENT_DIR=str(work)))
+                    if not result:
+                        return result
+                    marker = f"energy/{m}.json"
+                    rows = [row for row in products.inventory(work, verify_links=False).get("*", []) if row[0] == marker]
+                    if not rows:
+                        return Ran(False, [f"No {marker} was written."])
+                    with pieces_lock:
+                        installed = products.publish_shared(PUBLIC, work, rows)
+                        shared_out.update((row[0], row) for row in installed)
+                        record_shared()
+                    return result
+                except (OSError, ValueError) as error:
+                    return Ran(False, [str(error)])
+                finally:
+                    shutil.rmtree(work, ignore_errors=True)
+            steps.append(step(f"energy:{map_id}", "extra", f"Energy materials of {map_id}", 1, True, build_energy))
         # Drawing-only props attached to placed objects (Jabba on his bed, the rancor in its pit):
         # an optional step after the map, in attached/<map>/, listed with the shared files and never
         # in the receipt's plan or the content fingerprint, so existing libraries gain them quietly
@@ -704,7 +728,7 @@ def prepare_opening(args, *, initializing=False):
             return all(not banks or sound_of.get(script) in banks for script, banks in missions_of.get(key, ()))
 
         optional_off = args.core_only or deferring_extras()
-        plan = [s[0] for s in steps if (not optional_off if s[0].startswith(("water:", "pieces:", "attached:"))
+        plan = [s[0] for s in steps if (not optional_off if s[0].startswith(("water:", "pieces:", "energy:", "attached:"))
                                         else s[1] != "extra" or not (args.core_only or args.no_enhanced_sound))]
         done = set(state.data["done"]) & keys
         pending, skipped = [], []
@@ -722,6 +746,8 @@ def prepare_opening(args, *, initializing=False):
                 cached = (PUBLIC / "water" / key[6:] / "water.json").is_file()
             elif key.startswith("pieces:"):
                 cached = pieces_listed(PUBLIC, key[7:], prior.get("*"))
+            elif key.startswith("energy:"):
+                cached = (PUBLIC / "energy" / f"{key[7:]}.json").is_file()
             elif key.startswith("attached:"):
                 cached = attached_listed(PUBLIC, key[9:], prior.get("*"))
             else:
@@ -758,9 +784,10 @@ def prepare_opening(args, *, initializing=False):
             for field in ("extras", "missions"):
                 if field in saved_receipt:
                     state.data[field] = saved_receipt[field]
-        # The water, pieces and attached props stay out of the recorded plan: a build that does not know them plays the tree.
+        # The water, the pieces, the energy values and the attached props stay out of the recorded plan: a
+        # build that does not know them plays the tree.
         state.data.update(swbf2Version=PREPARED_VERSION, missionInputs=inputs, outputs=outputs,
-                          plan=[key for key in plan if not key.startswith(("water:", "pieces:", "attached:"))])
+                          plan=[key for key in plan if not key.startswith(("water:", "pieces:", "energy:", "attached:"))])
         if pending:
             state.data["previousOutputs"] = {**{k: v for k, v in prior.items() if k not in outputs},
                                              "*": sorted(known_shared.values())}
@@ -771,10 +798,10 @@ def prepare_opening(args, *, initializing=False):
                 if phase == "extra":
                     outputs[key] = []
                 state.mark(key)
-            elif (keep or key.startswith(("water:", "pieces:", "attached:"))) and phase == "extra":
+            elif (keep or key.startswith(("water:", "pieces:", "energy:", "attached:"))) and phase == "extra":
                 # Optional: the game keeps playing the Classic sound for it (or its world without
-                # the water, or its units without pieces); the receipt says it is missing (extras),
-                # and a later run tries it again.
+                # the water, its units without pieces, or its energy materials without a pulse); the
+                # receipt says it is missing (extras), and a later run tries it again.
                 optional_failures.append({"id": key, "label": label, "error": why(result)})
             else:
                 errors.append({"id": key, "label": label, "error": why(result), "cause": cause(result)})
