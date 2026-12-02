@@ -627,6 +627,16 @@ impl EventDriven {
                 let human = s.character.get(tally.character).is_some_and(|c| c.human);
                 tally.bonus = if human { tally.bonuses(&self.career) } else { 0 };
             }
+            if let Some(script) = self.handler.script() {
+                let rates = script.host().post_rules.rates;
+                for i in 0..s.battle.team_ids.len() {
+                    let team = s.battle.team_ids[i];
+                    let slot = team as usize;
+                    if team >= 1.0 && team.fract() == 0.0 && slot < rates.len() {
+                        s.battle.bleed.set(team, f64::from(rates[slot]));
+                    }
+                }
+            }
             if let Some(bots) = self.bots.as_deref_mut() {
                 bots.see_flags(self.ctf.as_deref());
                 let table = self.handler.ai_goals().unwrap_or(&crate::ai::goals::NO_GOALS);
