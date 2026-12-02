@@ -385,7 +385,11 @@ fn step_team(w: &mut World, award: &mut HeroAward, t: usize) {
         }
         let holds = w.sim.store.character.get(r).is_some_and(|c| c.class_name == Some(hero_name) && c.unit.is_none());
         if holds {
-            set_class(w, r, 0.0);
+            // A player who picked the hero while it was offered to him goes back to his earlier ordinary pick.
+            let classes = &w.sim.store.spawning.teams[t].classes;
+            let earlier = w.event_rules().and_then(|rules| rules.waves.as_ref()).and_then(|waves| waves.earlier(r))
+                .and_then(|class| classes.iter().position(|k| k.name == class && !k.hero));
+            set_class(w, r, earlier.map_or(0.0, |i| i as f64));
         }
     }
 

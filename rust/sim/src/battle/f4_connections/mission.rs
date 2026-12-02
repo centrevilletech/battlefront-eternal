@@ -525,9 +525,13 @@ mod tests {
         assert!(request(&mut w, &mut entry, human, None, None));
         assert_eq!((pick(&w), entry.view.class_name), ((Some(scout), true), Some(scout)));
 
-        // Offered: he picks the hero.
+        // Offered: he picks the hero; the offer ends (declined here, or run out) before his wave.
         w.battle.hero_award.as_mut().unwrap().offer_for_test(1, human);
         assert!(request(&mut w, &mut entry, human, Some(champion), None));
         assert_eq!(pick(&w), (Some(champion), true));
+        assert!(w.decline_hero_offer(0));
+        crate::battle::rules::hero_award::advance(&mut w);
+        assert_eq!(pick(&w), (Some(scout), true), "his earlier pick, still ready for his wave");
+        assert_eq!(w.sim.store.character.get(human).unwrap().hero, Some(false));
     }
 }
