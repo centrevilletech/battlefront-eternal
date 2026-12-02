@@ -346,18 +346,40 @@ def encode_one(encoder, job):
     return job, job.target.stat().st_size, None
 
 
+def running(pid):
+    """Whether a process of this id is running. On Windows os.kill(pid, 0) is not a check: 0 is the Ctrl+C event,
+    which it tries to send, and it never answers that the process is gone; the system is asked instead."""
+    if os.name == "nt":
+        import ctypes
+        from ctypes import wintypes
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+        kernel32.GetExitCodeProcess.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD))
+        kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+        if not 0 < pid <= 0xFFFFFFFF:
+            return False
+        handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return ctypes.get_last_error() == 5  # Access denied: another user's process, running.
+        try:
+            code = wintypes.DWORD()
+            return not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)) or code.value == 259  # STILL_ACTIVE
+        finally:
+            kernel32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except (OSError, OverflowError):
+        pass
+    return True
+
+
 def stale(path):
     """A temporary file whose run is gone (interrupted)."""
     match = TEMPORARY.fullmatch(path.name)
-    if not match:
-        return False
-    try:
-        os.kill(int(match[1]), 0)
-    except ProcessLookupError:
-        return True
-    except (OSError, OverflowError):
-        pass
-    return False
+    return bool(match) and not running(int(match[1]))
 
 
 def finish(folder, encoder, log):
