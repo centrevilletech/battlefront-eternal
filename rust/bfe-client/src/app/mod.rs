@@ -71,6 +71,8 @@ mod page_pause;
 mod page_browser;
 mod page_surfaces;
 mod frame_log;
+mod icon_bake;
+mod icon_host;
 mod frame_pacer;
 mod resize_guard;
 mod display_mode;
@@ -277,7 +279,9 @@ pub fn run(with_audio: bool) {
             // Scripted and bench runs have nobody to click a dialog away.
             // Nor a start another version handed off to (BFE_LAUNCH_TOKEN): it waits for
             // this one to exit on an error and then runs itself, which a dialog would hold up.
+            // Nor the icon bake, which must never show anything.
             let attended = opts.script.is_none()
+                && opts.bake_icon.is_none()
                 && std::env::var_os("BFE_BENCH").is_none()
                 && std::env::var_os("BFE_LAUNCH_TOKEN").is_none();
             if let Err(err) = run_standalone_game(opts, with_audio) {
@@ -323,6 +327,10 @@ fn new_event_loop() -> Result<EventLoop<()>, String> {
 
 /// Runs the standalone native game (`Startup` -> `StartupLoader` -> `Shell` -> `Battle`).
 pub fn run_standalone_game(opts: StandaloneOptions, with_audio: bool) -> Result<(), String> {
+    // The icon bake (`--bake-icon`): its own hidden window, nothing else of the game starts.
+    if let Some(dir) = &opts.bake_icon {
+        return icon_bake::run(&opts, dir);
+    }
     // 1. Resolve application data paths and load `DesktopSettings`, `bfe_interface::Settings`,
     //    and `PersistedPlayerSettings`.
     let paths = current_desktop_paths();
@@ -488,6 +496,7 @@ pub fn run_standalone_game(opts: StandaloneOptions, with_audio: bool) -> Result<
         last_frame: Instant::now(),
         frame_log: frame_log::FrameLog::default(),
         startup_log: frame_log::StartupLog::default(),
+        icon: icon_host::IconHost::default(),
         frame_phase: frame_log::Phase::Other,
         pacer: frame_pacer::FramePacer::new(0.),
         display: Default::default(),
@@ -690,6 +699,8 @@ struct StandaloneWindowApp {
     frame_log: frame_log::FrameLog,
     /// The frames from the first to the menu (`startup:` lines in the log).
     startup_log: frame_log::StartupLog,
+    /// The icon made from the player's game files (started after the menu's first frame).
+    icon: icon_host::IconHost,
     frame_phase: frame_log::Phase,
     /// The frameLimit setting's deadlines, and the settings revision they
     /// were read at.
@@ -1938,6 +1949,79 @@ impl StandaloneWindowApp {
     }
 }
 
+/// A window with its current OpenGL context, as the game and the icon bake open it.
+pub(crate) struct GlFrame {
+    pub window: Window,
+    pub display: glutin::display::Display,
+    pub context: glutin::context::PossiblyCurrentContext,
+    pub surface: glutin::surface::Surface<glutin::surface::WindowSurface>,
+    pub wayland: bool,
+}
+
+/// Opens `attrs` as a window with an 8-bit RGBA, 24-bit depth, 8-bit stencil single-sample
+/// config and an OpenGL ES 3.0 context (desktop OpenGL 3.3 when asked or as the fallback).
+pub(crate) fn open_gl_window(event_loop: &ActiveEventLoop, attrs: winit::window::WindowAttributes, desktop_gl: bool) -> Result<GlFrame, String> {
+    let template = ConfigTemplateBuilder::new()
+        .with_alpha_size(8)
+        .with_depth_size(24)
+        .with_stencil_size(8);
+    let (window, config) = DisplayBuilder::new()
+        .with_window_attributes(Some(attrs))
+        .build(event_loop, template, |configs| {
+            configs
+                .reduce(|a, b| {
+                    if b.num_samples() == 0 && a.num_samples() != 0 {
+                        b
+                    } else {
+                        a
+                    }
+                })
+                .expect("GL config")
+        })
+        .map_err(|e| e.to_string())?;
+    let window = window.ok_or("window was not created")?;
+    eprintln!("startup: window {:.3} s after start", frame_log::since_start(Instant::now()));
+    let raw_handle = window.window_handle().map_err(|e| e.to_string())?.as_raw();
+    let wayland = matches!(raw_handle, raw_window_handle::RawWindowHandle::Wayland(_));
+    let display = config.display();
+
+    // Prefer OpenGL ES 3.0 (the shaders are GLSL ES 3.00), falling back to desktop OpenGL 3.3.
+    let context_api = if desktop_gl {
+        ContextApi::OpenGl(Some(Version::new(3, 3)))
+    } else {
+        ContextApi::Gles(Some(Version::new(3, 0)))
+    };
+    let ctx_attrs = ContextAttributesBuilder::new()
+        .with_context_api(context_api)
+        .build(Some(raw_handle));
+    let fallback_attrs = ContextAttributesBuilder::new()
+        .with_context_api(ContextApi::OpenGl(Some(Version::new(3, 3))))
+        .build(Some(raw_handle));
+
+    let not_current = unsafe {
+        display
+            .create_context(&config, &ctx_attrs)
+            .or_else(|_| display.create_context(&config, &fallback_attrs))
+    }
+    .map_err(|e| format!("The graphics driver offers neither OpenGL ES 3.0 nor OpenGL 3.3, which the game needs ({e}). Update the graphics driver; a GPU older than OpenGL 3.3 cannot run it."))?;
+
+    let surface_attrs = window
+        .build_surface_attributes(Default::default())
+        .map_err(|e| e.to_string())?;
+    let surface = unsafe { display.create_window_surface(&config, &surface_attrs) }
+        .map_err(|e| e.to_string())?;
+    let context = not_current
+        .make_current(&surface)
+        .map_err(|e| e.to_string())?;
+    let _ = surface.set_swap_interval(&context, SwapInterval::DontWait);
+    Ok(GlFrame { window, display, context, surface, wayland })
+}
+
+/// A `glow` handle on the display's current context.
+pub(crate) fn gl_context(display: &glutin::display::Display) -> glow::Context {
+    unsafe { glow::Context::from_loader_function_cstr(|name| display.get_proc_address(name)) }
+}
+
 impl ApplicationHandler for StandaloneWindowApp {
     /// Initializes the OS window, GL surface/context, and [`ShellHost`] on first resume.
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
@@ -1973,64 +2057,10 @@ impl ApplicationHandler for StandaloneWindowApp {
                 attrs = attrs.with_fullscreen(Some(Fullscreen::Borderless(None)));
             }
 
-            // Request an 8-bit RGBA, 24-bit depth, 8-bit stencil single-sample config.
-            let template = ConfigTemplateBuilder::new()
-                .with_alpha_size(8)
-                .with_depth_size(24)
-                .with_stencil_size(8);
-            let (window, config) = DisplayBuilder::new()
-                .with_window_attributes(Some(attrs))
-                .build(event_loop, template, |configs| {
-                    configs
-                        .reduce(|a, b| {
-                            if b.num_samples() == 0 && a.num_samples() != 0 {
-                                b
-                            } else {
-                                a
-                            }
-                        })
-                        .expect("GL config")
-                })
-                .map_err(|e| e.to_string())?;
-            let window = window.ok_or("window was not created")?;
-            eprintln!("startup: window {:.3} s after start", frame_log::since_start(Instant::now()));
-            let raw_handle = window.window_handle().map_err(|e| e.to_string())?.as_raw();
-            self.wayland = matches!(raw_handle, raw_window_handle::RawWindowHandle::Wayland(_));
-            let display = config.display();
-
-            // Prefer OpenGL ES 3.0 (the shaders are GLSL ES 3.00), falling back to desktop OpenGL 3.3.
-            let context_api = if self.opts.desktop_gl {
-                ContextApi::OpenGl(Some(Version::new(3, 3)))
-            } else {
-                ContextApi::Gles(Some(Version::new(3, 0)))
-            };
-            let ctx_attrs = ContextAttributesBuilder::new()
-                .with_context_api(context_api)
-                .build(Some(raw_handle));
-            let fallback_attrs = ContextAttributesBuilder::new()
-                .with_context_api(ContextApi::OpenGl(Some(Version::new(3, 3))))
-                .build(Some(raw_handle));
-
-            let not_current = unsafe {
-                display
-                    .create_context(&config, &ctx_attrs)
-                    .or_else(|_| display.create_context(&config, &fallback_attrs))
-            }
-            .map_err(|e| format!("The graphics driver offers neither OpenGL ES 3.0 nor OpenGL 3.3, which the game needs ({e}). Update the graphics driver; a GPU older than OpenGL 3.3 cannot run it."))?;
-
-            let surface_attrs = window
-                .build_surface_attributes(Default::default())
-                .map_err(|e| e.to_string())?;
-            let surface = unsafe { display.create_window_surface(&config, &surface_attrs) }
-                .map_err(|e| e.to_string())?;
-            let context = not_current
-                .make_current(&surface)
-                .map_err(|e| e.to_string())?;
-            let _ = surface.set_swap_interval(&context, SwapInterval::DontWait);
-
-            let make_gl = || unsafe {
-                glow::Context::from_loader_function_cstr(|name| display.get_proc_address(name))
-            };
+            let GlFrame { window, display, context, surface, wayland } =
+                open_gl_window(event_loop, attrs, self.opts.desktop_gl)?;
+            self.wayland = wayland;
+            let make_gl = || gl_context(&display);
             if bench::capture_world(&self.opts, make_gl)? {
                 surface.swap_buffers(&context).map_err(|e| e.to_string())?;
                 event_loop.exit();
@@ -3113,7 +3143,15 @@ impl StandaloneWindowApp {
                 self.startup_log.frame(now, true)
             }
             AppState::StartupLoader(_) => self.startup_log.frame(now, false),
-            _ => self.startup_log.menu(now),
+            _ => {
+                self.startup_log.menu(now);
+                // Only after the menu has drawn: the bake runs in a process of its own.
+                let content = self.shell.as_ref().and_then(|s| s.content_dir.clone());
+                self.icon.on_menu_frame(content.as_deref(), &self.settings.paths.user_data);
+            }
+        }
+        if let Some(window) = &self.window {
+            self.icon.apply(window);
         }
         self.frame_phase = match &self.state {
             AppState::BattleLoading { .. } => frame_log::Phase::Loading,

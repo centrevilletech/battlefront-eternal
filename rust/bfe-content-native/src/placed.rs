@@ -84,6 +84,7 @@ pub fn admit_map(map: &AdmittedMap) -> Result<Placements, String> {
         &map.admission.collision,
         Some(&map.admission.world_animations),
         None,
+        None,
         0,
         None,
     )
@@ -105,6 +106,7 @@ pub fn admit_map_at(map: &AdmittedMap, time_s: f64) -> Result<Placements, String
         map.admission.props_attributes_buf.as_deref(),
         &map.admission.collision,
         Some(&map.admission.world_animations),
+        None,
         Some(time_s),
         0,
         None,
@@ -227,9 +229,27 @@ pub fn swbf2_destructible_look(base: &str, has_wreck: bool) -> bool {
     base == "destructablebuilding" || (base == "prop" && has_wreck)
 }
 
+fn has_swbf2_anim_bank(desc: &Value, map_anim_banks: Option<&Authored>) -> bool {
+    let Some(banks) = map_anim_banks
+        .and_then(|m| m.get("banks"))
+        .and_then(Authored::as_object)
+    else {
+        return false;
+    };
+    let candidate = desc["settings"]["AnimationName"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .or_else(|| desc["model"].as_str().filter(|s| !s.is_empty()));
+    let Some(bank) = candidate else {
+        return false;
+    };
+    banks.entries().any(|(k, _)| k.eq_ignore_ascii_case(bank))
+}
+
 fn admit_selected_swbf2(content: &BattleContent,mode:u8, selection:Option<(usize,usize)>, time_s: Option<f64>) -> Result<Placements, String> {
     let swbf2 = content.content.battle.swbf2.as_ref();
     let world_anims = swbf2.map(|s| &s.map_admission.world_animations);
+    let map_anim_banks = swbf2.and_then(|s| s.map_admission.map_anim_banks.as_ref());
     let props_attributes = (!content.prop_attributes.is_empty())
         .then_some(content.prop_attributes.as_slice())
         .or_else(|| swbf2.and_then(|s| s.map_admission.props_attributes_buf.as_deref()));
@@ -239,6 +259,7 @@ fn admit_selected_swbf2(content: &BattleContent,mode:u8, selection:Option<(usize
         props_attributes,
         &content.content.collision,
         world_anims,
+        map_anim_banks,
         time_s,
         mode,
         selection,
@@ -251,6 +272,7 @@ fn admit_swbf2_from_sources(
     props_attributes: Option<&[u8]>,
     collision: &MapCollision,
     world_anims: Option<&WorldAnimations>,
+    map_anim_banks: Option<&Authored>,
     time_s: Option<f64>,
     mode: u8,
     selection: Option<(usize, usize)>,
@@ -332,8 +354,8 @@ fn admit_swbf2_from_sources(
             || mode == 2 && base != "armedbuilding" {
             continue;
         }
-        // Defer 2005 doors/animated props only when authored prop clips exist;
-        // rigid or clip-less doors render at their bind pose until animated clips land.
+        // Defer 2005 doors/animated props when authored prop clips or a map
+        // animation bank exist; clip-less doors/props keep their static bind pose.
         if mode!=3 && matches!(base, "animatedprop" | "door") {
             let has_clips = desc["model"]
                 .as_str()
@@ -344,7 +366,8 @@ fn admit_swbf2_from_sources(
                             .and_then(|o| o.iter().find(|(k, _)| k.eq_ignore_ascii_case(n)).map(|(_, v)| v))
                     })
                 })
-                .is_some_and(|v| !v.is_null());
+                .is_some_and(|v| !v.is_null())
+                || has_swbf2_anim_bank(desc, map_anim_banks);
             if has_clips {
                 result.deferred += 1;
                 continue;
@@ -857,7 +880,7 @@ mod tests {
         let collision = MapCollision::load(&[], &[], &[], &[], &[]).unwrap();
 
         // 2005 path: vertices stay at model space y = 2.5..3.0, bone attachment & joint index preserved.
-        let p2 = admit_swbf2_from_sources(Some(&props), Some(&pack), None, &collision, None, None, 0, None).unwrap();
+        let p2 = admit_swbf2_from_sources(Some(&props), Some(&pack), None, &collision, None, None, None, 0, None).unwrap();
         assert_eq!(p2.parts.len(), 1);
         assert_eq!(p2.parts[0].attachment.as_deref(), Some("aimer_y"));
         assert_eq!(p2.parts[0].positions, vec![0.0, 2.5, 0.0, 1.0, 2.5, 0.0, 0.0, 3.0, 0.5]);
@@ -936,7 +959,7 @@ mod tests {
         ] {
             let props = make_props(record);
             let pack = make_pack(&props);
-            let out = admit_swbf2_from_sources(Some(&props), Some(&pack), None, &collision, None, None, 0, None).unwrap();
+            let out = admit_swbf2_from_sources(Some(&props), Some(&pack), None, &collision, None, None, None, 0, None).unwrap();
             let (joints, remainder) = out.parts[0].joints.as_chunks::<4>();
             assert_eq!(joints.len(), 3);
             assert!(remainder.is_empty());
@@ -958,6 +981,7 @@ mod tests {
             Some(&pack1),
             Some(&attrs1),
             &collision,
+            None,
             None,
             None,
             0,
@@ -993,6 +1017,7 @@ mod tests {
             &collision,
             None,
             None,
+            None,
             0,
             None,
         )
@@ -1020,6 +1045,7 @@ mod tests {
             &collision,
             None,
             None,
+            None,
             0,
             None,
         )
@@ -1032,6 +1058,7 @@ mod tests {
             Some(&pack1),
             None,
             &collision,
+            None,
             None,
             None,
             0,
@@ -1050,6 +1077,7 @@ mod tests {
             Some(&pack3_nw),
             Some(&attrs3),
             &collision,
+            None,
             None,
             None,
             0,
@@ -1132,11 +1160,55 @@ mod tests {
             &collision,
             None,
             None,
+            None,
             1,
             None,
         )
         .unwrap();
         assert_eq!(live.parts.len(), 1);
         assert_eq!(live.parts[0].model, "invented_crate");
+    }
+
+    #[test]
+    fn swbf2_defers_animatedprop_when_map_anim_bank_matches() {
+        let collision = MapCollision::load(&[], &[], &[], &[], &[]).unwrap();
+        let props = bfe_content::json::parse(
+            r#"{
+                "models": {
+                    "jabba_rig": {
+                        "parts": [{"texture": "t"}],
+                        "bones": [{"name": "dummy_root", "parent": -1, "local": [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]}],
+                        "box": [[0,0,0],[1,1,1]],
+                        "sphere": [0.5,0.5,0.5,1.0]
+                    }
+                },
+                "instances": [{
+                    "name": "",
+                    "base": "animatedprop",
+                    "model": "jabba_rig",
+                    "settings": {"AnimationName": "Jabba_Rig"},
+                    "matrix": [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]
+                }]
+            }"#,
+        )
+        .unwrap();
+        let rec = props.get("models").unwrap().get("jabba_rig").unwrap().get("parts").unwrap().at(0).unwrap().clone();
+        let mut pack = ModelMap::default();
+        pack.set(
+            "jabba_rig",
+            std::rc::Rc::new(vec![ModelPart {
+                record: rec,
+                data: vec![0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0],
+                index: vec![0, 1, 2],
+                sphere_center: bfe_content::three::Vector3::new(0.5, 0.5, 0.0),
+                sphere_radius: 1.0,
+            }]),
+        );
+        let banks = bfe_content::json::parse(r#"{"banks":{"jabba_rig":{"clips":[]}}}"#).unwrap();
+        let deferred = admit_swbf2_from_sources(Some(&props), Some(&pack), None, &collision, None, Some(&banks), None, 1, None).unwrap();
+        assert_eq!(deferred.parts.len(), 0);
+        assert_eq!(deferred.deferred, 1);
+        let look = admit_swbf2_from_sources(Some(&props), Some(&pack), None, &collision, None, Some(&banks), None, 3, Some((0, 0))).unwrap();
+        assert_eq!(look.parts.len(), 1);
     }
 }

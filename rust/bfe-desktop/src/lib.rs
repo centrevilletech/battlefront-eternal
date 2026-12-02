@@ -9,6 +9,7 @@ use basis_transcode as _;
 pub mod archive;
 pub mod discover;
 pub mod host;
+pub mod icon;
 pub mod launch;
 pub mod linux_integration;
 pub mod mods;

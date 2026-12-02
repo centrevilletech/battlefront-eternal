@@ -74,9 +74,10 @@ export component GateScreen inherits Rectangle {
         text: root.prompt-text;
         opacity: root.prompt-opacity;
     }
+    // A click anywhere begins, but the screen is not a button: the pointer keeps its arrow
+    // (a hand over the empty screen read as a stray control).
     TouchArea {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
-        mouse-cursor: pointer;
         clicked => { root.unlocked(); }
     }
 }

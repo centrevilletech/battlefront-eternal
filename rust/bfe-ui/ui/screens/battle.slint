@@ -1039,8 +1039,12 @@ component BattleChat inherits Rectangle {
 }
 
 export component BattleScreen inherits Rectangle {
+    // The spawn screen's foot: its columns end 2.8vh above the bottom (bfe-shell SpawnLayout).
+    property <length> foot: 2.8 * Theme.vh;
     public pure function controls-at(px: length, py: length) -> bool {
-        if (BattleModel.spectate-available && px >= self.width - 170px && py >= self.height - 46px) {
+        // The Spectate tag's corner (the tag is narrower than this box at every look and size).
+        if (BattleModel.spectate-available && px >= self.width - Theme.bfe-edge - 320px
+            && py >= self.height - root.foot - Theme.button-small-height) {
             return true;
         }
         if (BattleModel.pause-open) {
@@ -1123,11 +1127,11 @@ export component BattleScreen inherits Rectangle {
         }
     }
 
+    // The tag keeps the page's own corner: the spawn screen's side edge and its foot. It takes
+    // the width its label needs (a fixed width let a wide, spaced label run past the screen's edge).
     if BattleModel.spectate-available : PageButton {
-        x: parent.width - self.width - 12px;
-        y: parent.height - self.height - 10px;
-        width: 150px;
-        height: 32px;
+        x: parent.width - Theme.bfe-edge - self.width;
+        y: parent.height - root.foot - self.height;
         variant: ButtonVariant.small;
         label: "Spectate [F6]";
         activated => { BattleModel.spectate(); }

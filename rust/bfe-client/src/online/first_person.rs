@@ -271,7 +271,7 @@ impl Views {
                 // that fired it, a throw for the grenade bank (a grenade or
                 // a dispenser letting go), not the gun in the other hand.
                 ("shot", Some(thrown)) => (thrown as f64, 1.),
-                ("shot", _) if prediction.ahead() && !event.repair && !event.melee && ahead(event.weapon_id) => continue,
+                ("shot", _) if prediction.shots_ahead() && !event.repair && !event.melee && ahead(event.weapon_id) => continue,
                 ("shot", _) => (units.input[f::FIRST_PERSON_SHOWN], 0.),
                 ("weaponAction", _) if event.prepare => {
                     let held = prediction

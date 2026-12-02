@@ -816,7 +816,7 @@ struct CraftRig {
     /// Each rig bone's parts as one model, in that bone's space.
     bones: Vec<(usize, Model)>,
     /// Parts hung from no bone the rig knows, in the model's space.
-    unboned: Option<Model>,
+    unboned: Vec<Model>,
 }
 
 impl CraftRig {
@@ -853,13 +853,14 @@ impl CraftRig {
         node.matrix = Matrix4::default();
         let names = found.bone_names();
         let mut models = Vec::new();
-        let mut unboned = None;
+        let mut unboned = Vec::new();
         for (bone, parts) in found.groups() {
             let key = found.group_name(bone);
             let model = Model::from_parts(content, bridge, textures, &key, &parts, cascades)?;
-            match (bone.and_then(|i| rig.by_name.get(names[i])), model) {
+            match (bone.and_then(|i| rig.by_name.named(Some(names[i]))), model) {
                 (Some(i), Some(model)) if i < rig.bones.len() => models.push((i, model)),
-                (_, model) => unboned = model.or(unboned),
+                (_, Some(model)) => unboned.push(model),
+                (_, None) => {}
             }
         }
         let mut out = Self {
@@ -908,7 +909,8 @@ impl CraftRig {
     }
 
     fn rows(&self) -> usize {
-        self.bones.iter().map(|(_, m)| m.rows.len()).sum::<usize>() + self.unboned.as_ref().map_or(0, |m| m.rows.len())
+        self.bones.iter().map(|(_, m)| m.rows.len()).sum::<usize>()
+            + self.unboned.iter().map(|m| m.rows.len()).sum::<usize>()
     }
 }
 
@@ -1472,7 +1474,7 @@ impl Fleet {
                 (records, bones) = craft.model.append(bridge, &d.matrix.elements, records, bones);
                 continue;
             };
-            if let Some(model) = &rig.unboned {
+            for model in &rig.unboned {
                 (records, bones) = model.append(bridge, &d.matrix.elements, records, bones);
             }
             for (i, (_, model)) in rig.bones.iter().enumerate() {
@@ -1687,9 +1689,10 @@ mod tests {
             duration: 2.0 / 30.0,
             rig,
             bones: Vec::new(),
-            unboned: None,
+            unboned: Vec::new(),
         };
-        let wing = craft.rig.by_name.get("wing").unwrap();
+        let wing = craft.rig.by_name.named(Some("Wing")).unwrap();
+        assert_eq!(craft.rig.by_name.named(Some("WING")), Some(wing));
         for (lift, degrees) in [(0.0, 0.0), (0.5, 15.0), (1.0, 30.0), (1.4, 30.0)] {
             craft.pose_at(lift);
             let m = craft.bone_matrix(wing).elements;

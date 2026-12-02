@@ -115,6 +115,9 @@ pub struct ResolveTargetOptions {
     pub project_root: PathBuf,
     /// Packaged `resourcesPath`, if running from a packaged build.
     pub resources_path: Option<PathBuf>,
+    /// The icon folder made from the player's own game files (`crate::icon::current`), used
+    /// before the packaged icon when it holds the file this platform needs.
+    pub baked_icon: Option<PathBuf>,
 }
 
 /// Resolves the executable path, working directory, launch arguments, and icon
@@ -144,7 +147,9 @@ pub fn resolve_executable_target(opts: &ResolveTargetOptions) -> ShortcutTarget 
 
     let is_win = opts.platform == "win32" || opts.platform == "windows";
     let icon_name = if is_win { "icon.ico" } else { "icon.png" };
+    let baked_name = if is_win { crate::icon::ICO_NAME.to_string() } else { crate::icon::png_name(256) };
     let icon_candidates = [
+        opts.baked_icon.as_ref().map(|d| d.join(&baked_name)),
         opts.resources_path.as_ref().map(|r| r.join(icon_name)),
         opts.exec_path.parent().map(|p| p.join(icon_name)),
         Some(opts.project_root.join(icon_name)),
