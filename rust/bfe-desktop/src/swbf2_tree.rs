@@ -341,7 +341,7 @@ impl<'a> Ops<'a> {
 /// do not accept. A drive or share path whose every name is an ordinary one means the same
 /// place without that prefix.
 #[cfg(windows)]
-fn simplify(path: PathBuf) -> PathBuf {
+pub(crate) fn simplify(path: PathBuf) -> PathBuf {
     use std::ffi::OsStr;
     use std::path::Prefix;
     let ordinary = |name: &OsStr| {
@@ -380,7 +380,7 @@ fn simplify(path: PathBuf) -> PathBuf {
 }
 
 #[cfg(not(windows))]
-fn simplify(path: PathBuf) -> PathBuf {
+pub(crate) fn simplify(path: PathBuf) -> PathBuf {
     path
 }
 

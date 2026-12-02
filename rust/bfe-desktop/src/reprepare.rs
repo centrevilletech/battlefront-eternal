@@ -1546,12 +1546,23 @@ fn sum_tree_bytes(path: &Path, seen: &mut BTreeSet<String>, total: &mut f64) {
     }
 }
 
+/// The folder staging folders of `content_root` go in: beside the folder it physically is, so a
+/// staged library and the live one are on one drive and swap by renaming. A content folder reached
+/// through a junction or a link to another drive staged on the drive the link is on, and the swap
+/// at the end of a whole preparation failed ("not the same device").
+fn staging_parent(content_root: &Path) -> Option<PathBuf> {
+    match fs::canonicalize(content_root) {
+        Ok(physical) => swbf2_tree::simplify(physical).parent().map(Path::to_path_buf),
+        Err(_) => content_root.parent().map(Path::to_path_buf),
+    }
+}
+
 /// Creates a fresh sibling staging folder beside `content_root` (on the same
 /// filesystem, outside any prepared tree) for a beside-and-swap re-preparation.
 pub fn create_staging_dir(content_root: &Path, family: GameFamily) -> Result<PathBuf, String> {
-    let parent = content_root
-        .parent()
+    let parent = staging_parent(content_root)
         .ok_or_else(|| format!("{} has no parent folder for staging.", content_root.display()))?;
+    let parent = parent.as_path();
     fs::create_dir_all(parent)
         .map_err(|e| format!("Could not prepare staging parent {}: {e}", parent.display()))?;
     let pid = std::process::id();
@@ -1617,7 +1628,7 @@ pub fn core_done(stage_dir: &Path) -> Option<CoreDone> {
 /// preparation holds their lock), oldest name first, each with its record. Each call counts a
 /// try; one tried [`CORE_DONE_TRIES`] times loses its record (and the next cleanup removes it).
 pub fn take_finished_cores(content_root: &Path) -> Vec<(PathBuf, CoreDone)> {
-    let Some(parent) = content_root.parent() else {
+    let Some(parent) = staging_parent(content_root) else {
         return Vec::new();
     };
     let Ok(entries) = fs::read_dir(parent) else {
@@ -1669,7 +1680,7 @@ fn staging_in_use(path: &Path) -> bool {
 /// in `content_root`'s parent directory. Active runs whose `.prepare.lock` is
 /// held are left untouched, and so is any whose core is done ([`CORE_DONE_FILE`]).
 pub fn cleanup_stale_staging(content_root: &Path) {
-    let Some(parent) = content_root.parent() else {
+    let Some(parent) = staging_parent(content_root) else {
         return;
     };
     let Ok(entries) = fs::read_dir(parent) else {
@@ -2324,6 +2335,28 @@ mod tests {
         cleanup_stale_staging(&live);
         assert!(!finished.exists());
 
+        let _ = fs::remove_dir_all(&outer);
+    }
+
+    /// A content folder reached through a link (on Windows a junction, often to another drive)
+    /// stages beside the folder it really is, so the finished library swaps in by renaming on one
+    /// drive; the cleanup and the finishing of a staged core look there too.
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_content_folder_stages_beside_the_folder_it_really_is() {
+        let outer = temp_root("linked");
+        let real = outer.join("other drive").join("bfe-data");
+        fs::create_dir_all(&real).unwrap();
+        fs::create_dir_all(outer.join("profile")).unwrap();
+        let live = outer.join("profile").join("game-data");
+        std::os::unix::fs::symlink(&real, &live).unwrap();
+        let stage = create_staging_dir(&live, GameFamily::Swbf2).unwrap();
+        assert_eq!(stage.parent(), Some(fs::canonicalize(outer.join("other drive")).unwrap().as_path()));
+        mark_core_done(&stage, GameFamily::Swbf2, &outer.join("game"), &live).unwrap();
+        assert_eq!(take_finished_cores(&live).len(), 1);
+        fs::remove_file(stage.join(CORE_DONE_FILE)).unwrap();
+        cleanup_stale_staging(&live);
+        assert!(!stage.exists(), "a stopped run's folder there is found and removed");
         let _ = fs::remove_dir_all(&outer);
     }
 
