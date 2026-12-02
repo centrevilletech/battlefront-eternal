@@ -359,6 +359,11 @@ impl StartupContentState {
         let saved = store.desktop.chosen_content_dir.as_deref()
             .or(store.desktop.content_dir.as_deref())
             .map(Path::new);
+        // A 2005 library whose record an earlier version left unfinished with every file there is
+        // complete again before anything reads it: the saved one, and the one in the default place.
+        for dir in saved.into_iter().chain([store.paths.content_root.as_path(), store.paths.managed_content_dir.as_path()]) {
+            super::games::restore_swbf2(dir, tools_opt);
+        }
         if let Some(dir) = saved {
             if !is_usable_content_dir(dir) && super::games::prepared_games(dir, tools_opt).swbf2 {
                 if let Ok(changed) = bfe_desktop::reprepare::normalize_swbf2_library_in_place(dir) {
@@ -391,6 +396,8 @@ impl StartupContentState {
                         .find(|path| bfe_content::layout::family_dir(path, bfe_family::GameFamily::Swbf2).is_dir())
                         .unwrap_or(&store.paths.managed_content_dir)
                 }).to_path_buf();
+                // (The folder the 2004 search found may be none of those looked at above.)
+                super::games::restore_swbf2(&root, tools_opt);
                 let swbf2 = super::games::find_swbf2(
                     &root,
                     store.desktop.game_dir_for(bfe_family::GameFamily::Swbf2),

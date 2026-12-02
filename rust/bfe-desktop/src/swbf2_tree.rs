@@ -2125,3 +2125,6 @@ pub fn replace_record(session: &Swbf2Session, bytes: &[u8]) -> Result<(), String
         format!("Could not publish {}: {e}", path.display())
     })
 }
+
+mod restore;
+pub use restore::restore_shared_step;

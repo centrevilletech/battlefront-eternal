@@ -10,6 +10,8 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
+mod restore;
+
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
 #[test]

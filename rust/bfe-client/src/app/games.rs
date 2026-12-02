@@ -63,6 +63,34 @@ pub fn find_swbf2(
     found_from(record, installs)
 }
 
+/// Before a start reads the 2005 library in `content_root`: a record an earlier version left
+/// unfinished though none of the library's files was missing is completed again from those files
+/// ([`swbf2_tree::restore_shared_step`]), so the library opens to the menu instead of going back
+/// to the preparing screen. Any other library is left as it is. Never stops a start: a library
+/// it cannot put right is continued by the tools as before.
+pub fn restore_swbf2(content_root: &Path, tools_dir: Option<&Path>) -> bool {
+    if !GameFamily::Swbf2.is_available() {
+        return false;
+    }
+    let Ok(tools) = swbf2_tree::swbf2_tools(tools_dir) else {
+        return false;
+    };
+    match swbf2_tree::restore_shared_step(content_root, &tools) {
+        Ok(true) => {
+            eprintln!(
+                "game content: the Battlefront II library in {} was complete on disk; its record says so again",
+                content_root.display()
+            );
+            true
+        }
+        Ok(false) => false,
+        Err(error) => {
+            eprintln!("game content: the Battlefront II library's record was left as it is: {error}");
+            false
+        }
+    }
+}
+
 /// What a tree's record means at a start: an older generation this build plays is brought up
 /// to date by itself when a copy of the game is found, and plays as it is when none is (a tree
 /// imported from a pack).
