@@ -4,7 +4,9 @@
 # The game shows them once after it updates (What's new), in the update notice, and in Options,
 # UPDATES under separate NEW and BUG FIXES headings. Lines starting with # are comments and are
 # not shown. Write them for each preview in the change that merges it; no dashes between words.
+New: The sun stands in the sky on the maps that have one, in both games
+New: Battlefront (2004) maps have their haze, dust and drifting clouds back, such as the cloud sea below Rhen Var: Citadel
 New: Battlefront (2004) vehicles use their own chase cameras, closer in as in the original
-New: Vehicle cameras tilt with the hull on slopes in both games
-Fixed: Seats and turrets the games lock to one view stay in that view
-Fixed: The Hailfire and the snail tank no longer show their own hull in first person
+Fixed: Battlefront II opens straight to the menu again instead of checking your copy at every start
+Fixed: Installed games add Jabba, the Rancor and other late extras to a library prepared earlier
+Fixed: A longer view distance no longer shows flat filler ground the original never drew
