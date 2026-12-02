@@ -855,6 +855,65 @@ fn online_player_sees_every_listed_class_open_on_both_teams() {
 // the server's hull without a snap, the watcher is shown the hull where the
 // server has it, and both see it turn at the walker class's turn speeds.
 // `BFE_WALKER_MISSION` names another battle. One `WALKER {json}` line.
+// Hoth's one-flag mission destroys its shields at its start (`echoback2` and
+// five more). A joined client's own collision must not keep a building the
+// server destroyed: its prediction would stop where the server's soldier runs
+// on, and pull him back. `BFE_BUILDINGS_MISSION` names another battle. One
+// `BUILDINGS {json}` line: what the server destroyed, and how many of those still
+// stand in the client's collision.
+#[test]
+#[ignore = "requires prepared Battlefront II content (BFE_SWBF2_PREPARED)"]
+fn a_joined_client_collides_only_with_buildings_the_server_has_standing() {
+    use std::collections::BTreeMap;
+    let prepared = std::path::PathBuf::from(std::env::var("BFE_SWBF2_PREPARED").expect("BFE_SWBF2_PREPARED"));
+    let root = prepared.parent().and_then(|p| p.parent()).expect("BFE_SWBF2_PREPARED should be <root>/swbf2/.content").to_path_buf();
+    let dir = std::env::temp_dir().join(format!("bfe-client-buildings-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let identity = ServerIdentity::load(&dir).unwrap();
+    let mission = std::env::var("BFE_BUILDINGS_MISSION").unwrap_or_else(|_| "swbf2/hot1:gcw:1flag".into());
+    let config = ServerConfig {
+        data: root.to_string_lossy().into_owned(),
+        rotation: vec![mission.clone()],
+        ai: "off".into(),
+        game_port: Some(0),
+        discovery: false,
+        gate: bfe_test_gate::OPEN,
+        auto_spawn: true,
+        auto_assign_teams: true,
+        ..Default::default()
+    };
+    let server = LocalDedicatedServer::start(&config, &identity, |_| false, |_, _, _, _, _, _| {}).unwrap();
+    let mut player = Player::join(&server, &root, &dir.join("player.key"), Duration::from_millis(50));
+    // Each building's state as the server's summaries say it (`200000` plus its number).
+    let mut states: BTreeMap<usize, String> = BTreeMap::new();
+    let (start, mut ticks) = (Instant::now(), 0u32);
+    while ticks < 600 {
+        assert!(start.elapsed() < Duration::from_secs(90), "the player plays 600 ticks: {ticks}");
+        if !player.turn(|_| (ClientCommand::default(), ClientLook::default())) { continue; }
+        for field in player.receiver.publications.iter() {
+            if field.row[r::KIND] != f64::from(k::SUMMARY) || field.row[r::SCHEMA] != 7. { continue; }
+            let Ok(serde_json::Value::Array(row)) = serde_json::from_slice::<serde_json::Value>(&field.bytes[..field.length]) else { continue };
+            if let (Some(index), Some(state)) = (row.first().and_then(serde_json::Value::as_f64), row.get(1).and_then(serde_json::Value::as_str)) {
+                if field.row[r::ID] == 200_000. + index && (0.0..65536.0).contains(&index) { states.insert(index as usize, state.to_string()); }
+            }
+        }
+        player.sender.preview(&player.receiver);
+        player.replay.frame(&player.receiver, &player.sender);
+        player.receiver.publications.clear();
+        if player.receiver.own.alive { ticks += 1; }
+    }
+    let destroyed: Vec<usize> = states.iter().filter(|(_, s)| *s == "destroyed").map(|(i, _)| *i).collect();
+    let collision = player.replay.collision.borrow();
+    let standing: Vec<usize> = destroyed.iter().copied()
+        .filter(|&i| player.replay.props().built_body(i).is_some_and(|body| collision.body_enabled(body))).collect();
+    println!("BUILDINGS {{\"mission\":\"{mission}\",\"summaries\":{},\"destroyed\":{destroyed:?},\"stillStandingForTheClient\":{standing:?}}}", states.len());
+    assert!(!destroyed.is_empty(), "the mission destroys buildings at its start");
+    assert!(standing.is_empty(), "the client's collision keeps buildings the server destroyed: {standing:?}");
+    drop(collision);
+    drop(server);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 #[ignore = "requires prepared Battlefront II content (BFE_SWBF2_PREPARED)"]
 fn an_online_walker_driver_is_predicted_and_a_watcher_sees_it_turn() {
