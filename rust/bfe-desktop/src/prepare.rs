@@ -332,8 +332,13 @@ pub fn prepared_from(state: Option<&PrepareState>, game: Option<&Path>, platform
     if recorded == comparable_path(&expected, platform) {
         return true;
     }
-    crate::discover::find_swbf1_lvl_pc(game_dir)
-        .is_some_and(|actual| recorded == comparable_path(&actual, platform))
+    let actual = crate::discover::find_swbf1_lvl_pc(game_dir);
+    if actual.as_ref().is_some_and(|actual| recorded == comparable_path(actual, platform)) {
+        return true;
+    }
+    // The same folder by another spelling (a short 8.3 name, a link or a junction on the way, a
+    // long-path prefix): its prepared files are this copy's, not outputs to clear.
+    same_file::is_same_file(state_game, actual.as_deref().unwrap_or(&expected)).unwrap_or(false)
 }
 
 /// Checks whether `state` was prepared for `family` from the given `game`
