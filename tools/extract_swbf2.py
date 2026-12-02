@@ -1935,7 +1935,8 @@ def run_extraction(args):
     only = "map" if args.skip_shared else args.only
     manifests = [zero_family.preparation_manifest(json.loads(path.read_text(encoding="utf-8")))
                  for path in args.manifest or ()]
-    if not manifests and only not in ("side", "common") and args.map in OPENING_MISSIONS:
+    # The haze reads the world alone: no mission record is needed for it.
+    if not manifests and only not in ("side", "common", "haze") and args.map in OPENING_MISSIONS:
         if zero_family.script_tool() or not args.side:
             manifests = [opening_manifest(args.map)]
     manifest = manifests[0] if manifests else None
