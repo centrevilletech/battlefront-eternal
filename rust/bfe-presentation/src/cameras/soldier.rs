@@ -141,10 +141,10 @@ pub struct Input {
     /// along the aim and up and down (0: it keeps up at once).
     pub follow: f64,
     /// 1/s: with no `follow`, the rate at which the chase camera catches up
-    /// with the soldier's own movement (halved when prone): across and along
-    /// the ground, and in height when he rises above it (a jump, a step up, a
-    /// slope); when he drops below it the camera keeps up at once. Turning
-    /// the view is never trailed (0: it always keeps up at once).
+    /// with the soldier's rise (halved when prone): in height when he rises
+    /// above it (a jump, a step up, a slope); when he drops below it, and
+    /// across and along the ground, the camera keeps up at once. Turning the
+    /// view is never trailed (0: it always keeps up at once).
     pub rise: f64,
 }
 pub fn v(a: [f64; 3]) -> V {
@@ -392,11 +392,13 @@ impl Soldier {
         }
     }
 }
-/// The 2004 game's own soldier: the camera trails his own movement
-/// (`Input::rise`), so he runs a little away from it, slides out to the side in
-/// a dive and climbs up the screen in a jump, and it catches up when he stops.
-/// In height it never hangs above him (he lands on his place). Turning and a
-/// stance change keep their own timing, so only his feet count here.
+/// The 2004 game's own soldier: the camera trails his rise (`Input::rise`), so
+/// he climbs up the screen in a jump and the camera catches up as he comes
+/// down; it never hangs above him (he lands on his place). Across and along the
+/// ground it keeps up at once: a trail there is a world-space offset that the
+/// instant turn of the view swings to the side, so every start, stop, strafe
+/// and turn slid the soldier across the screen, and online it filtered the
+/// prediction's own correction easing a second time (the body felt late).
 fn rise_lag<M: Math>(lag: V, moved: V, input: &Input, dt: f64) -> V {
     if input.rise <= 0.0 {
         return V::new(0.0, 0.0, 0.0);
@@ -408,7 +410,7 @@ fn rise_lag<M: Math>(lag: V, moved: V, input: &Input, dt: f64) -> V {
     } else {
         // Never above him: only a lag below his feet is kept.
         let below = if left.y < 0.0 { left.y } else { 0.0 };
-        V::new(left.x * k, below * k, left.z * k)
+        V::new(0.0, below * k, 0.0)
     }
 }
 pub fn pivot<M: Math>(feet: V, yaw: f64, center: V) -> V {
