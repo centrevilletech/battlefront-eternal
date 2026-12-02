@@ -288,6 +288,12 @@ pub fn run(with_audio: bool) {
             // One game at a time per player's data folder: a second start would prepare into the
             // same library as the one already running.
             if attended && !instance::claim(&bfe_desktop::paths::user_data_dir()) {
+                // The running game brings its window forward; one that does not answer (an older
+                // version) is named in words instead.
+                if instance::ask_focus(&bfe_desktop::paths::user_data_dir()) {
+                    eprintln!("game: brought the running game's window forward");
+                    std::process::exit(0);
+                }
                 eprintln!("{}", instance::ALREADY_RUNNING);
                 folder_dialog::fatal_message(instance::ALREADY_RUNNING);
                 std::process::exit(0);
@@ -2612,6 +2618,11 @@ impl ApplicationHandler for StandaloneWindowApp {
         let Some(window) = &self.window else {
             return;
         };
+        // A second start of the game asked for this window.
+        if instance::focus_asked() {
+            window.set_minimized(false);
+            window.focus_window();
+        }
         if self.unpaced || self.loading() {
             event_loop.set_control_flow(ControlFlow::Poll);
             window.request_redraw();
