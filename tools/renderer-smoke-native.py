@@ -76,6 +76,7 @@ EXPECTED_SUB_FAMILIES = {
         "sprite": 2,
         "square": 2,
         "storm": 8,
+        "sun": 1,
         "trail": 2,
         "view": 3,
         "volume": 4,
