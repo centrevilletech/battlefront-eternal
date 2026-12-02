@@ -204,6 +204,21 @@ impl Props {
                 }
             }
         }
+        if receiver.space_online.is_none() {
+            // A building on the ground collides with the look its state
+            // summary says stands, as on the server: a shield the mission
+            // destroys at its start stops nobody. A turret's building sends
+            // no summary (its record above says its look); a door's body
+            // follows its door state below.
+            for building in &self.rows {
+                let Some(look) = building.live.and_then(|at| receiver.building_looks.get(at).copied().flatten()) else { continue };
+                for (index, kernel) in building.looks.iter().enumerate() {
+                    if let Some(kernel) = kernel {
+                        collision.enable_body(*kernel, index == usize::from(look));
+                    }
+                }
+            }
+        }
         if let Some(space) = &receiver.space_online {
             // A Space building's collision is the body of the look its summary says stands
             // (a destroyed frigate with no destroyed shape has none), as on the server.
@@ -288,6 +303,42 @@ mod tests {
         for body in [0, 1, 3, 5] {
             assert_eq!(props.building_for_body(body), None);
         }
+    }
+
+    /// Hoth's one-flag mission destroys its shields at its start: a client
+    /// told so by their state summaries walks where they stood, as the
+    /// server's soldier does, and one rebuilt stops him again.
+    #[test]
+    fn a_ground_building_collides_with_the_look_its_summary_says_stands() {
+        let mut coll = CollisionOwner::new();
+        let [built, destroyed, other] = [0, 1, 2].map(|_| coll.body_new(0, 0) as u32);
+        for body in [built, other] {
+            coll.enable_body(body, true);
+        }
+        let mut props = Props {
+            rows: vec![
+                Building { instance: 3, live: Some(5), world_animated: false, looks: [Some(built), Some(destroyed), None], local_bounds: [None; 3], anim_object: None },
+                Building { instance: 4, live: Some(6), world_animated: false, looks: [Some(other), None, None], local_bounds: [None; 3], anim_object: None },
+            ],
+            space_rows: Vec::new(),
+            ground_doors: false,
+            ground_anims: None,
+        };
+        let mut receiver = Receiver::new(serde_json::json!({}));
+        let summary = |index: usize, state: &str| format!("[{index},\"{state}\",0,1,null,0,0,0,0,false,false]").into_bytes();
+        receiver.receive_building_summary(200_005, &summary(5, "destroyed"));
+        // A summary that names another number than its id, or no state, changes nothing.
+        receiver.receive_building_summary(200_006, &summary(5, "destroyed"));
+        receiver.receive_building_summary(200_006, &summary(6, "gone"));
+        props.frame(&receiver, &mut coll);
+        assert!(!coll.body_enabled(built) && coll.body_enabled(destroyed), "the destroyed look stands");
+        assert!(coll.body_enabled(other), "a building without a summary keeps its body");
+        receiver.receive_building_summary(200_005, &summary(5, "built"));
+        props.frame(&receiver, &mut coll);
+        assert!(coll.body_enabled(built) && !coll.body_enabled(destroyed), "rebuilt, it stops him again");
+        receiver.receive_building_summary(200_006, &summary(6, "destroyed"));
+        props.frame(&receiver, &mut coll);
+        assert!(!coll.body_enabled(other), "destroyed without a destroyed shape, nothing stands");
     }
 
     // When a terrain battle's world animation

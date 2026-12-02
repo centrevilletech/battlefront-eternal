@@ -334,6 +334,11 @@ pub struct Receiver {
     /// A 2005 ground battle's world animation clocks as its server last sent
     /// them (`wire::world_anim`); None before any, or from a server that sends none.
     pub world_anim_clocks: Option<Vec<(u16, u8, u32)>>,
+    /// A battle on the ground: the look each building's state summary says
+    /// stands (0 built, 1 destroyed, 2 unbuilt), by its place in the
+    /// battle's building list; `None` before its summary arrives. A Space
+    /// battle keeps these in `space_online`.
+    pub(crate) building_looks: Vec<Option<u8>>,
     pub chat: bfe_battle_ui::ChatLog,
     flight: bfe_sim::prediction::corrections::FlightState,
     pub next_match: Option<super::rotation::NextMatch>,
@@ -431,6 +436,23 @@ pub struct Receiver {
     early_at: usize,
     early_count: usize,
 }
+
+/// Notes in `looks` the look a ground building's state summary (`200000`
+/// plus its number: its number, then its state's name) says stands. A
+/// summary this build cannot read changes nothing.
+fn note_building_look(looks: &mut Vec<Option<u8>>, id: u32, bytes: &[u8]) {
+    /// More buildings than any map holds: a number past it is not one.
+    const MOST: usize = 4096;
+    use serde::de::IgnoredAny as Rest;
+    let Some(index) = id.checked_sub(super::hud_feed::BUILDING_STATE_ID).map(|at| at as usize).filter(|at| *at < MOST) else { return };
+    let Ok((number, state, ..)) = serde_json::from_slice::<(usize, &str, Rest, Rest, Rest, Rest, Rest, Rest, Rest, Rest, Rest)>(bytes) else { return };
+    let Some(look) = ["built", "destroyed", "unbuilt"].iter().position(|name| *name == state).filter(|_| number == index) else { return };
+    if looks.len() <= index {
+        looks.resize(index + 1, None);
+    }
+    looks[index] = Some(look as u8);
+}
+
 impl Receiver {
     pub(crate) fn replay_bounds(&self)->PositionBounds { self.bounds }
     pub(crate) fn enable_local_infantry_view(&mut self) {
@@ -491,6 +513,7 @@ impl Receiver {
             doors: Default::default(),
             ground_doors: None,
             world_anim_clocks: None,
+            building_looks: Vec::new(),
             space_online: None,
             latest: 0.,
             complete: false,
@@ -922,6 +945,12 @@ impl Receiver {
         self.swbf2_plan.as_ref().is_some_and(|plan| plan.kinds.iter().any(|(kind, used)| *kind == WORLD_ANIM && matches!(used, Use::Revision(_))))
     }
 
+    /// A ground building's state summary, as the receive loop notes it.
+    #[cfg(test)]
+    pub(crate) fn receive_building_summary(&mut self, id: u32, bytes: &[u8]) {
+        note_building_look(&mut self.building_looks, id, bytes);
+    }
+
     fn swbf2_state(&mut self, bytes: &[u8], now: f64) {
         // A 2005 match's checkpoint parts are datagrams of their own, read by
         // the match's plan.
@@ -960,6 +989,7 @@ impl Receiver {
             if let Some(doors) = self.ground_doors.as_mut() { doors.reset(); }
             // The next battle's world animation clocks come with its own snapshots.
             self.world_anim_clocks = None;
+            self.building_looks.clear();
             self.publications.reset();
             self.roster.reset();
         }
@@ -1077,6 +1107,8 @@ impl Receiver {
                     if kind == k::SUMMARY && row[r::SCHEMA] == 7. {
                         if let Some(space) = self.space_online.as_mut() {
                             space.receive_building_summary(id, bytes);
+                        } else {
+                            note_building_look(&mut self.building_looks, id, bytes);
                         }
                     }
                     if kind == k::SUMMARY && super::space_receiver::OnlineSpace::carries(row[r::SCHEMA] as u16) {
