@@ -1477,6 +1477,10 @@ impl StandaloneWindowApp {
                     .map(|(family, _)| model.expected_bytes(*family))
                     .sum();
                 let fresh = needed > 0.;
+                // A run that continues or updates a library does part of the work: the time a whole
+                // preparation takes is not its time, so none is said until the tools have planned
+                // (their plan says which steps are done already).
+                let seconds = |family| if resumed { 0. } else { seconds(family) };
                 let mut queue = first_run::PrepQueue {
                     running: games[0].0,
                     next: games[1..].iter().map(|(f, g)| (*f, g.clone(), seconds(*f))).collect(),
@@ -1660,14 +1664,17 @@ impl StandaloneWindowApp {
                     self.settings.desktop.enhanced_sound = Some(true);
                     let _ = self.settings.save_desktop();
                 }
-                let seconds = |family| model.expected_seconds(family);
+                // Work on the library in place does part of a preparation (the Enhanced sound added,
+                // what is missing made): no whole preparation's time is said for it.
+                let in_place = !target.is_beside_and_swap();
+                let seconds = |family| if in_place { 0. } else { model.expected_seconds(family) };
                 let queue = first_run::PrepQueue {
                     running: games[0].0,
                     next: games[1..]
                         .iter()
                         .map(|(f, g)| (*f, g.clone(), seconds(*f)))
                         .collect(),
-                    resumed: !target.is_beside_and_swap(),
+                    resumed: in_place,
                     expected: seconds(games[0].0),
                     needed: model.expected_bytes(games[0].0),
                     book: pace::load_book(&self.settings.paths.user_data),

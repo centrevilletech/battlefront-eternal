@@ -576,7 +576,14 @@ class StopAndResumeTests(unittest.TestCase):
         import zero_outputs2
         source = game / "mission.lvl"
         ran, events = [], []
+        # What this run's plan said of each step before any step event (None: still to do).
+        self.plans = []
         install_shared = zero_outputs2.publish_shared
+
+        def emitted(kind, **fields):
+            events.append((kind, fields.get("key"), fields.get("status")))
+            if kind == "plan":
+                self.plans.append({step["key"]: step.get("status") for step in fields["steps"]})
 
         def extract(tool, *args, env=None):
             if tool == "enhance_audio.py" and args[0] == "--plan-streams":
@@ -661,7 +668,7 @@ class StopAndResumeTests(unittest.TestCase):
               mock.patch("zero_mission2.write_interface", side_effect=interface_files),
               mock.patch("prepare.maintain_sound"), mock.patch("prepare.has_modules", return_value=True),
               mock.patch("prepare.ffmpeg_ok", return_value=True),
-              mock.patch("prepare.emit", side_effect=lambda kind, **f: events.append((kind, f.get("key"), f.get("status"))))):
+              mock.patch("prepare.emit", side_effect=emitted)):
             args = SimpleNamespace(jobs=1, core_only=False, no_enhanced_sound=False)
             if stop:
                 with self.assertRaises(Stop):
@@ -713,6 +720,23 @@ class StopAndResumeTests(unittest.TestCase):
         self.assertEqual(json.loads(files["audio/index.json"]),
                          {"maps": {"loom": "loomcw", "spool": "spoolcw"},
                           "missions": {"loomc_spin": "loomcw", "spoolc_spin": "spoolcw"}})
+
+    def test_the_plan_says_which_steps_an_earlier_run_left_done(self):
+        # The preparing screen counts the time of what is left to do from the plan. A run that
+        # continues or updates a library must say in the plan itself what is done already: said only
+        # step by step afterwards, a 4 minute update read "about 32 min left".
+        root = self.game / "planned"
+        self.prepare(self.game, root, stop=("extract", "spool"))
+        (fresh,) = self.plans
+        self.assertEqual((fresh["map:loom"], fresh["map:spool"], fresh["common"]), (None, None, None))
+        self.prepare(self.game, root)
+        (plan,) = self.plans
+        self.assertEqual((plan["map:loom"], plan["map:spool"], plan["common"]), ("done", None, None))
+        # A whole library: every step of its core is said done, and the step events still follow.
+        _, events = self.prepare(self.game, root)
+        (plan,) = self.plans
+        self.assertEqual({plan[key] for key in ("map:loom", "map:spool", "common")}, {"done"})
+        self.assertLess(events.index(("plan", None, None)), events.index(("step", "map:loom", "done")))
 
     def test_a_stop_inside_the_first_map_keeps_nothing_of_it(self):
         def before(root, receipt):

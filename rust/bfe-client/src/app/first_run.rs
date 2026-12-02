@@ -1372,6 +1372,9 @@ pub struct PrepQueue {
     pub next: Vec<(bfe_family::GameFamily, PathBuf, f64)>,
     /// This run continues one that was stopped before it finished.
     pub resumed: bool,
+    /// The running game's library was whole and this version prepares part of it again by itself
+    /// ([`recorded_complete`] when its run started): an update, which the screen calls one.
+    pub updating: bool,
     /// The bytes the running game's preparation is expected to write in all.
     pub needed: f64,
     /// The time left last shown for the running game, and when ([`steady_left`]).
@@ -1566,8 +1569,23 @@ const READY_SLOW: &str = "PLAY NOW starts the game now with what is ready; the r
 /// What to do when the run is slow or silent before the game can play.
 const STILL_WORKING: &str = "It keeps going. COPY DETAILS copies what this computer did, to send with a bug report.";
 
+/// The preparing screen of a library that was whole before this version: why it is at work again.
+pub const UPDATING_DETAIL: &str = "This version of Battlefront Eternal prepares some of the game's files anew. This happens once, now. The rest of your prepared files is kept, and nothing is changed in your game folder.";
+
+/// Whether the library of `family` in the content folder `root` is recorded as whole. Read when
+/// a preparation of it starts by itself: a whole library the tools then work on again is being
+/// brought up to date for this version (the tools mark it unfinished as they begin, so a stopped
+/// update reads as a stopped preparation afterwards, which it is).
+pub fn recorded_complete(root: &Path, family: bfe_family::GameFamily) -> bool {
+    let record = bfe_content::layout::family_dir(root, family).join(bfe_content::layout::prepare_state_file(family));
+    std::fs::read_to_string(record)
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .is_some_and(|record| record["complete"] == true)
+}
+
 /// What the player can do while preparation runs, and what closing the window does.
-pub const MEANWHILE: &str = "You can use your computer meanwhile. If you close this window, the work done so far is kept and preparation continues where it stopped the next time you start Battlefront Eternal.";
+pub const MEANWHILE: &str ="You can use your computer meanwhile. If you close this window, the work done so far is kept and preparation continues where it stopped the next time you start Battlefront Eternal.";
 
 /// The preparing screen: [`progress_view`] with the game's name, the games before and after it,
 /// the time left for all of them, and what the player can do meanwhile.
@@ -1695,7 +1713,11 @@ pub fn preparing_view(snapshot: &PrepareSnapshot, queue: &PrepQueue) -> SetupVie
             "Preparing the game's own files for this engine: maps, armies and movies. This happens once. Nothing is changed in your game folder. The Enhanced sound is off: you can add it later."
         }
         .into();
-        if queue.resumed {
+        if queue.updating {
+            // Nothing stopped: the library was whole, and this version makes some of its files anew.
+            v.title = format!("UPDATING {}", game_name(queue.running).to_uppercase());
+            v.detail = UPDATING_DETAIL.into();
+        } else if queue.resumed {
             v.detail = format!("Continuing where the last preparation stopped: the work done before is kept. {}", v.detail);
         }
     }
@@ -2471,6 +2493,47 @@ mod tests {
         }];
         let queue = PrepQueue { expected: 17. * 60., ..Default::default() };
         assert_eq!(row(&preparing_view(&done, &queue)), "Preparing now \u{00b7} almost done");
+    }
+
+    /// A whole library at work again because of this version: the screen calls it an update, not
+    /// a preparation that stopped, and says no time until the tools have planned what is left
+    /// (the page read "continuing where the last preparation stopped" and "about 32 min left"
+    /// for an update of four minutes).
+    #[test]
+    fn an_update_is_called_one_and_is_not_given_a_whole_preparations_time() {
+        if !bfe_family::GameFamily::Swbf2.is_available() {
+            return;
+        }
+        let snapshot = bfe_desktop::prepare::create_snapshot();
+        let row = |view: &SetupView| view.facts.iter().find(|f| f.value.starts_with("Preparing now")).map(|f| f.value.clone()).unwrap_or_default();
+        let updating = PrepQueue { running: bfe_family::GameFamily::Swbf2, resumed: true, updating: true, ..Default::default() };
+        let view = preparing_view(&snapshot, &updating);
+        assert_eq!(view.title, "UPDATING BATTLEFRONT II (2005)");
+        assert_eq!(view.detail, UPDATING_DETAIL);
+        assert!(!view.detail.contains("stopped"), "{}", view.detail);
+        assert_eq!(row(&view), "Preparing now");
+        assert!(view.progress.as_ref().is_some_and(|p| p.estimating && !p.numbers.contains("left")), "{:?}", view.progress.as_ref().map(|p| &p.numbers));
+        // A preparation that did stop still says so.
+        let stopped = PrepQueue { running: bfe_family::GameFamily::Swbf2, resumed: true, ..Default::default() };
+        let view = preparing_view(&snapshot, &stopped);
+        assert_eq!(view.title, "PREPARING BATTLEFRONT II (2005)");
+        assert!(view.detail.starts_with("Continuing where the last preparation stopped"), "{}", view.detail);
+    }
+
+    #[test]
+    fn a_library_is_whole_when_its_record_says_complete() {
+        let root = std::env::temp_dir().join(format!("bfe-recorded-complete-{}", std::process::id()));
+        for family in [bfe_family::GameFamily::Swbf1, bfe_family::GameFamily::Swbf2] {
+            let tree = bfe_content::layout::family_dir(&root, family);
+            std::fs::create_dir_all(&tree).unwrap();
+            let record = tree.join(bfe_content::layout::prepare_state_file(family));
+            assert!(!recorded_complete(&root, family), "no record");
+            for (text, whole) in [(r#"{"complete":true,"done":["common"]}"#, true), (r#"{"complete":false}"#, false), (r#"{"done":["common"]}"#, false), ("not a record", false)] {
+                std::fs::write(&record, text).unwrap();
+                assert_eq!(recorded_complete(&root, family), whole, "{text}");
+            }
+        }
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

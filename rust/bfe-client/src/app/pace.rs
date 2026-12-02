@@ -848,6 +848,23 @@ mod tests {
         assert!(estimate.fraction > 0. && estimate.fraction < 1.);
     }
 
+    /// An update of a whole library: the plan says most steps are done from an earlier run (no
+    /// time of this run's), and the time left is the time of the few that are not.
+    #[test]
+    fn steps_an_earlier_run_left_done_are_not_counted_as_work_left() {
+        let plan = |kept: bool| {
+            let mut snap = create_snapshot();
+            snap.steps = (0..30)
+                .map(|n| step(&format!("map:m{n:02}"), if kept && n > 1 { "done" } else { "pending" }, None, None))
+                .chain((0..12).map(|n| step(&format!("audio:b{n:02}"), if kept { "done" } else { "pending" }, None, None)))
+                .collect();
+            estimate(&snap, GameFamily::Swbf2, &PaceBook::default(), PC, 0.)
+        };
+        let (whole, update) = (plan(false), plan(true));
+        assert!(update.left > 0. && update.left * 3. < whole.left, "an update of two maps {} s, a whole preparation {} s", update.left, whole.left);
+        assert!(update.fraction > 0.5 && whole.fraction == 0., "{} {}", update.fraction, whole.fraction);
+    }
+
     #[test]
     fn the_reference_computer_is_expected_to_take_what_it_took() {
         let reference = Computer { cores: 50., score: REFERENCE_SCORE };
