@@ -1752,6 +1752,8 @@ impl Infantry {
         }
         self.heroes.get(unit.slot as usize).and_then(Option::as_ref)
             .is_some_and(|h| h.class == index && h.input_lock != combo::InputLockMask::NONE)
+    }
+
     pub(super) fn melee_attacked(&self, id: u32) -> bool {
         self.heroes
             .get(id as usize)

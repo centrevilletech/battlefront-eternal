@@ -6481,6 +6481,8 @@ pub(crate) mod tests {
             .expect("non-terrain 2005 map without vehicle_pack must build SpaceClientData");
         assert!(data.profiles.is_empty() && data.pads.is_empty());
         assert_eq!(data.world_anims.objects.len(), 1);
+    }
+
     #[test]
     fn space_fighter_and_remote_turret_fire_end_human_spawn_protection_and_ignore_bots() {
         let mut profile = SpaceFlightProfile::default();
