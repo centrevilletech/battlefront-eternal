@@ -77,6 +77,7 @@ const KNOWN: &[&str] = &[
     "FirePointName", "FireNodeName", "AimerPitchLimits", "AimerYawLimits", "AimerYawRate", "AimerPitchRate",
     "HierarchyLevel", "FireOutsideLimits", "BarrelNodeName", "BarrelRecoil", "BarrelLength", "PitchLimits",
     "YawLimits", "EyePointOffset", "TrackCenter", "TrackOffset", "TiltValue", "FirstPersonFOV", "ThirdPersonFOV",
+    "ForceMode", "AimTension", "MoveTension", "MoveTensionX", "MoveTensionY", "MoveTensionZ",
     "PitchTurnFactor", "YawTurnFactor", "TurretNodeName", "ChunkSection", "GeometryName", "AddSpringBody",
     "BodySpringLength", "BodyVelocitySpringFactor", "BodyVelocityDampFactor", "BodyOmegaXSpringFactor",
     "BodyOmegaXDampFactor", "BodyOmegaZSpringFactor", "BodyOmegaZDampFactor", "LegPairCount", "LegBoneLeft",
@@ -232,7 +233,11 @@ fn seats(properties: &[(String, String)]) -> Vec<SeatRec> {
                 body.settings.set(Rc::from("MaxHealth"), text(value));
             }
         }
-        if key == "ControlSection" && value == "BODY" && seats.last().is_some_and(|s| s.name == "BODY") {
+        let walker_section = key.eq_ignore_ascii_case("WalkerSection");
+        if (key == "ControlSection" || walker_section)
+            && value.eq_ignore_ascii_case("BODY")
+            && seats.last().is_some_and(|s| s.name.eq_ignore_ascii_case("BODY"))
+        {
             continue;
         }
         // A class with no control sections keeps each seat under a vehicle position of its own (the pilot's,
@@ -245,8 +250,8 @@ fn seats(properties: &[(String, String)]) -> Vec<SeatRec> {
         let new_position = seat_position.is_some_and(|p| {
             seats.last().is_some_and(|s| !s.weapons.is_empty() && s.position.as_deref().is_some_and(|held| held != p))
         });
-        if key == "ControlSection" || seats.is_empty() || new_position {
-            let name = if key == "ControlSection" {
+        if key == "ControlSection" || walker_section || seats.is_empty() || new_position {
+            let name = if key == "ControlSection" || walker_section {
                 value.clone()
             } else if new_position {
                 format!("SEAT{}", seats.len() + 1)
@@ -1374,6 +1379,28 @@ mod tests {
         assert_eq!(seats[0].settings.get(PILOT_EXPOSED).and_then(Value::as_str), Some("0"));
         assert_eq!(seats[1].settings.get(PILOT_EXPOSED).and_then(Value::as_str), Some("1"));
         assert_eq!(fnv("IsPilotExposed"), PILOT_EXPOSED);
+    }
+
+    #[test]
+    fn walker_section_keeps_camera_keys_on_their_own_seat_without_losing_hull_health() {
+        let force_hash = fnv("ForceMode");
+        let seats = seats(&pairs(&[
+            ("WALKERSECTION", "BODY"),
+            ("VehiclePosition", "common.vehiclepositions.pilot"),
+            ("ThirdPersonFOV", "60"),
+            ("WeaponName", "zed_front"),
+            ("WALKERSECTION", "TURRET1"),
+            ("ThirdPersonFOV", "55"),
+            ("VehiclePosition", "common.vehiclepositions.gunner"),
+            (&force_hash, "1"),
+            ("WeaponName", "zed_rear"),
+            ("MaxHealth", "7500"),
+        ]));
+        assert_eq!(seats.len(), 2);
+        assert_eq!(seats[0].settings.get("ThirdPersonFOV").and_then(Value::as_str), Some("60"));
+        assert_eq!(seats[0].settings.get("MaxHealth").and_then(Value::as_str), Some("7500"));
+        assert_eq!(seats[1].settings.get("ThirdPersonFOV").and_then(Value::as_str), Some("55"));
+        assert_eq!(seats[1].settings.get("ForceMode").and_then(Value::as_str), Some("1"));
     }
 
     #[test]
