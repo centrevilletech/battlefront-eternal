@@ -143,6 +143,29 @@ def write_menu_missions(root, listed, prepared):
         replace(temp.name, path)
 
 
+def normalized_in_place(root, actual, prior):
+    """Unify any legacy generation-14 gameplay JSONs (pre-393 soldier weapon channels and the four lowercased ODF
+    spellings) in place via atomic rename, so untouched maps and sides converge to generation 15 without being
+    extracted again. Returns the inventory and the recorded rows as they are after it: a file it rewrote has a
+    new size, which its step, kept, records (with the size from before, the next start finds the file changed
+    and prepares the library again). A row is carried over only where the record matched the file before."""
+    import zero_normalize2
+    rewritten = set(zero_normalize2.normalize_swbf2_tree(root)["changed"])
+    if not rewritten:
+        return actual, prior
+    before = {row[0]: row[1] for rows in actual.values() for row in rows}
+    actual = products.inventory(root)
+    after = {row[0]: row[1] for rows in actual.values() for row in rows}
+
+    def carried(row):
+        if (isinstance(row, list) and len(row) == 2 and row[0] in rewritten and row[0] in after
+                and before.get(row[0]) == row[1]):
+            return [row[0], after[row[0]]]
+        return row
+    return actual, {key: [carried(row) for row in rows] if isinstance(rows, list) else rows
+                    for key, rows in prior.items()}
+
+
 def prepared_missions(listed=None):
     """Mission scripts to prepare, by map: the opening battles' maps first, then the list's order."""
     by_map = {map_id: [script] for map_id, script in OPENING_MISSIONS.items()}
@@ -392,11 +415,6 @@ def prepare_opening(args, *, initializing=False):
         state.data["done"] = []
     elif version != PREPARED_VERSION:
         state.data["done"] = still_done(state.data["done"], version)
-    # Unify any legacy generation-14 gameplay JSONs (pre-393 soldier weapon
-    # channels and the four lowercased ODF spellings) in place via atomic rename
-    # so untouched maps and sides converge to generation 15 without re-extracting.
-    import zero_normalize2
-    zero_normalize2.normalize_swbf2_tree(PUBLIC)
     prior = state.data.get("outputs")
     if not isinstance(prior, dict):
         prior = {}
@@ -406,6 +424,8 @@ def prepare_opening(args, *, initializing=False):
     # The files the inventory leaves out (the list of suns) are no part of what a step recorded either: a
     # receipt that lists them, and a library that has them unlisted, both keep their shared step.
     prior = {key: products.listed(rows) for key, rows in prior.items()}
+    actual, prior = normalized_in_place(PUBLIC, actual, prior)
+    import zero_normalize2  # Its check of an army's records, below.
     outputs = {}
     errors = []
     optional_failures = []  # optional steps that failed in a run keeping the receipt complete

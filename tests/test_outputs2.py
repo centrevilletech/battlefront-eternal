@@ -353,6 +353,34 @@ class InventoryTests(unittest.TestCase):
             (Path(tmp) / "desktop.ini").write_bytes(b"made up")
             self.assertEqual(products.destination_origin(Path(tmp)), "empty")
 
+    def test_files_normalized_in_place_are_recorded_at_their_new_size(self):
+        """An update from generation 14 rewrites legacy gameplay records in place. The steps it keeps must record
+        the rewritten files' sizes, or the next start finds them changed and prepares the library again."""
+        import zero_mission2
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            units = root / "sides" / "rep" / "units.json"
+            units.parent.mkdir(parents=True)
+            units.write_text(json.dumps({"units": {"rep_inf_ep3_rifleman": {"base": "soldier", "properties": [
+                ["acceleration", "6.0"], ["MaxSpeed", "7.0"]]}}}, indent=1), encoding="utf-8")
+            (root / "sides" / "rep" / "classes.json").write_text("{}", encoding="utf-8")
+            other = root / "sides" / "cis" / "units.json"
+            other.parent.mkdir(parents=True)
+            other.write_text('{"units": {}}', encoding="utf-8")
+            actual = products.inventory(root)
+            # The record matched the legacy file; the other army's record was already wrong.
+            prior = {"side:rep": [list(row) for row in actual["side:rep"]], "side:cis": [["sides/cis/units.json", 1]]}
+            size = units.stat().st_size
+            actual, prior = zero_mission2.normalized_in_place(root, actual, prior)
+            self.assertNotEqual(units.stat().st_size, size)
+            self.assertIn('"Acceleration"', units.read_text(encoding="utf-8"))
+            self.assertEqual(actual["side:rep"], products.inventory(root)["side:rep"])
+            self.assertTrue(products.matches(prior["side:rep"], actual["side:rep"]))
+            self.assertIn(["sides/rep/units.json", units.stat().st_size], prior["side:rep"])
+            self.assertFalse(products.matches(prior["side:cis"], actual["side:cis"]))
+            # Nothing legacy: nothing changes.
+            self.assertEqual(zero_mission2.normalized_in_place(root, actual, prior), (actual, prior))
+
     def test_only_links_are_refused_among_windows_reparse_points(self):
         """OneDrive keeps every file and folder it syncs as a reparse point, as do deduplication and compression:
         those are the files themselves. Only a name surrogate (a symbolic link, a junction) leads elsewhere."""
