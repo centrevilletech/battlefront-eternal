@@ -353,6 +353,80 @@ fn prepare_blast(w: &mut Root) {
     f3::f3_blast_binding_in(w);
 }
 
+/// The notices a tick wrote: (death records, bodies blown apart).
+fn death_and_blow_apart_notices(w: &Root) -> (usize, usize) {
+    use crate::gen::{F3BodyEvent, F3BodyNotice, EVENT_F3_BODY, EVENT_F3_DEATH};
+    let words = w.sim.events.snapshot();
+    let end = 1 + words[0] as usize;
+    let (mut at, mut deaths, mut apart) = (1, 0, 0);
+    while at + 2 <= end {
+        let (code, length) = (words[at] as u32, words[at + 1] as usize);
+        let record = &words[at + 2..at + 2 + length];
+        if code == EVENT_F3_DEATH {
+            deaths += 1;
+        } else if code == EVENT_F3_BODY && record.len() >= F3BodyNotice::WORDS {
+            let notice = F3BodyNotice::take(&record[..F3BodyNotice::WORDS], &record[F3BodyNotice::WORDS..]);
+            if notice.event == F3BodyEvent::BlowApart {
+                apart += 1;
+            }
+        }
+        at += 2 + length;
+    }
+    (deaths, apart)
+}
+
+// The three quiet exits (a hero take and a change of unit at a post, both the game's quiet way off the field,
+// and leaving to spectate) are no death: a body set to blow apart with a class explosion leaves whole, drops
+// nothing, writes no death record and no kill, and the soldier beside it is
+// unhurt. An ordinary death of the same body does all of it, so the setup is real.
+#[test]
+fn a_quiet_exit_drops_nothing_blows_nothing_apart_and_writes_no_death() {
+    let run = |exit: Option<&str>| {
+        let mut w = world();
+        let (leaver, leaver_c) = soldier(&mut w, 1.0);
+        let (near, _) = soldier(&mut w, 1.0);
+        w.sim.store.unit.get_mut(leaver).unwrap().human = true;
+        w.sim.store.character.get_mut(leaver_c).unwrap().human = true;
+        prepare_blast(&mut w);
+        w.sim.calls.result(F3ImpactRules::WORDS, |r, h| F3ImpactRules { friendly_fire: true }.put(r, h));
+        f3::f3_impact_rules_in(&mut w);
+        w.sim.calls.result(F3UnitItems::WORDS, |r, h| F3UnitItems { explosion: Some(0), ..Default::default() }.put(r, h));
+        crate::units::f3_items::f3_unit_items_in(&mut w);
+        let combat = &mut w.sim.store.unit.get_mut(leaver).unwrap().combat;
+        combat.chunks = 1.0;
+        combat.blow_apart = true;
+        prepare_tail(&mut w);
+        let events = record(&mut w);
+        let (before, _) = death_and_blow_apart_notices(&w);
+        match exit {
+            Some("hero take") | Some("unit change") => rules::hero_award::leave_quietly(&mut w, leaver),
+            Some(_) => {
+                // Spectating ends the body the same way the voluntary respawn does, marked quiet.
+                w.battle.quiet_exit = Some(leaver);
+                f3::with_services_in(&mut w, |w, services| {
+                    crate::combat::live::ordered_damage_in(w, leaver, f64::INFINITY, Attacker::Null, services.unwrap());
+                });
+                w.battle.quiet_exit = None;
+            }
+            None => damage(&mut w, leaver, Attacker::Null),
+        }
+        let (deaths, apart) = death_and_blow_apart_notices(&w);
+        tick(&mut w, 1.0);
+        let killed = events.borrow().iter().filter(|e| matches!(e, Event::UnitKilled { .. })).count();
+        let left = w.sim.store.unit.get(leaver).unwrap();
+        assert!(!left.alive, "{exit:?}: the body is gone");
+        (deaths - before, apart, killed, w.sim.store.unit.get(near).unwrap().combat.health, ())
+    };
+    let (deaths, apart, killed, near, _) = run(None);
+    assert!(deaths >= 1 && apart == 1 && killed >= 1 && near < 100.0, "an ordinary death: {deaths} {apart} {killed} {near}");
+    // The body's drop is rolled after its death record, on the same path: no record, no drop.
+    for exit in ["hero take", "unit change", "spectate"] {
+        let (deaths, apart, killed, near, _) = run(Some(exit));
+        assert_eq!((deaths, apart, killed), (0, 0, 0), "{exit}: no death record, no pieces, no kill");
+        assert_eq!(near, 100.0, "{exit}: the soldier beside it is unhurt");
+    }
+}
+
 #[test]
 fn native_blast_chain_reports_nested_victim_before_its_source() {
     let mut w = world();

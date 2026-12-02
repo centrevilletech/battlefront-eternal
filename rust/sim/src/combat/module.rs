@@ -964,6 +964,11 @@ impl CombatWorld for JsWorld<'_, '_> {
             }
         });
         unit.controller = controller;
+        // A quiet exit (a hero take, a change of unit, spectating) is no death: no death record, no kill line,
+        // and its body drops nothing.
+        if self.w.battle.quiet_exit == Some(self.r) {
+            return;
+        }
         F3DeathNotice {
             key,
             attacker,
@@ -991,6 +996,11 @@ impl CombatWorld for JsWorld<'_, '_> {
     }
 
     fn blown_apart(&mut self, health: f64, unit: &mut Unit, combat: &mut Combat) {
+        // A quiet exit leaves whole: no death blast, no pieces.
+        if self.w.battle.quiet_exit == Some(self.r) {
+            combat.blow_apart = false;
+            return;
+        }
         let reference = self.r;
         self.changing(unit, combat, |w, recon| super::live::blow_apart_in(w, reference, health, recon));
         return;
