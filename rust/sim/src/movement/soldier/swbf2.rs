@@ -27,9 +27,6 @@ const PROVISIONAL_FORWARD_ROLL_SIDE_RATIO: f64 = 1.0;
 const PROVISIONAL_STANDING_BRAKE: f64 = STAND_MODE.brake;
 const PROVISIONAL_CROUCH_BRAKE: f64 = CROUCH_MODE.brake;
 const PROVISIONAL_ROLL_POSTURE: Posture = Posture::Crouch;
-/// How much of a back diagonal's backward part a roll keeps: the stock captures show S plus a side key rolling
-/// sideways and only a little back, never straight back (the share itself is read by eye from them).
-const ROLL_BACK_SHARE: f64 = 0.5;
 const SWBF2_AIR_DRAG: f64 = 0.012;
 const SWBF2_HARD_LANDING: f64 = 1.5;
 const SWBF2_FALL_WINDOW: f64 = 1.0;
@@ -770,7 +767,7 @@ impl Mover {
                 if f > 0.0 && s.abs() <= PROVISIONAL_FORWARD_ROLL_SIDE_RATIO * f { RollDirection::Forward }
                 else if s < 0.0 { RollDirection::Left } else { RollDirection::Right }
             });
-            self.launch_roll(&trig, f, s, self.max_speed * tuning.roll_speed_factor);
+            self.boost_roll(&trig, self.max_speed * tuning.roll_speed_factor);
             self.posture = PROVISIONAL_ROLL_POSTURE;
             self.state_time = 0.0;
             state.unsupported_time = None;
@@ -1144,32 +1141,17 @@ impl Mover {
         self.set_air(Air::Jump);
     }
 
-    /// A roll's push: the game rolls a soldier the way his keys point relative
-    /// to his view, whatever way he was moving (stock captures: forward,
-    /// sideways and the forward diagonals as pressed, from standing, walking,
-    /// sprinting or crouched; a back diagonal rolls sideways and only a little
-    /// back). He goes at the roll speed, or at his own speed if he was faster.
-    fn launch_roll(&mut self, trig: &Trig, f: f64, s: f64, target: f64) {
+    fn boost_roll(&mut self, trig: &Trig, target: f64) {
         let forward = V3::new(trig.sin0, 0.0, trig.cos0);
         let side = V3::new(-trig.cos0, 0.0, trig.sin0);
-        let ahead = if f < 0.0 { f * ROLL_BACK_SHARE } else { f };
-        let (dx, dz) = (forward.x * ahead + side.x * s, forward.z * ahead + side.z * s);
-        let length = v8math::sqrt(dx * dx + dz * dz);
         let along = self.velocity.dot(forward);
         let across = self.velocity.dot(side);
-        if length <= 1e-6 || length.is_nan() {
-            // A roll forced without keys (a power, a script) carries on the way he moves.
-            let speed_sq = along * along + across * across;
-            if speed_sq > 0.01 && speed_sq < target * target {
-                let gain = target / speed_sq.sqrt() - 1.0;
-                self.velocity.add_scaled(forward, js_max(along, 0.0) * gain);
-                self.velocity.add_scaled(side, across * gain);
-            }
-            return;
+        let speed_sq = along * along + across * across;
+        if speed_sq > 0.01 && speed_sq < target * target {
+            let gain = target / speed_sq.sqrt() - 1.0;
+            self.velocity.add_scaled(forward, js_max(along, 0.0) * gain);
+            self.velocity.add_scaled(side, across * gain);
         }
-        let speed = js_max(target, v8math::sqrt(along * along + across * across));
-        self.velocity.x = dx / length * speed;
-        self.velocity.z = dz / length * speed;
     }
 
     fn roll_tick(&mut self, input: &Input, dt: f64, mut trig: Trig, scene: &mut Scene,

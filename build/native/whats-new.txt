@@ -9,6 +9,6 @@ New: Battlefront II auto turrets and recon droids can be deployed
 New: Take the hero or change unit at a command post without dying
 New: Hosts can turn on spawn protection and set the Battlefront II spawn wave
 Fixed: Battlefront II lava, acid and open space hurt, and the Empire can start on Hoth
-Fixed: Battlefront II soldiers walk Theed's streets and climb stairs such as Jabba's Palace, and a roll goes where you steer
+Fixed: Battlefront II soldiers walk Theed's streets and climb stairs such as Jabba's Palace
 Fixed: Battlefront II turrets turn at their own speed with the mouse or a stick
 Fixed: Battlefront II gates, bridges and lifts move and carry what stands on them

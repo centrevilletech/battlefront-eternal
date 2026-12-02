@@ -196,19 +196,24 @@ fn exact_spend_and_overdraw_are_distinct_and_recovery_clears_exhaustion() {
 }
 
 #[test]
-fn roll_goes_the_way_the_keys_point_whatever_the_motion_and_uses_the_class_steering_row() {
+fn roll_boosts_existing_motion_once_and_uses_the_class_steering_row() {
     for (vx, vz) in [(0., 0.), (0., 0.05), (3., 4.), (-3., 4.), (3., -4.), (0., 14.)] {
         let mut rig = Rig::new(false);
         rig.mover().velocity = V3::new(vx, 0., vz);
         let input = Input { forward: 1., ..Input::default() };
         assert!(!rig.tick(input, ROLL));
-        // Along the keys at the roll speed (12 m/s here) or his own speed if faster, then the tick's air drag and
-        // the roll row's push along the stick.
-        let speed = js_max(12.0, v8math::sqrt(vx * vx + vz * vz));
-        let drag = v8math::exp(-SWBF2_AIR_DRAG * speed * DT);
+        let gain = if vx.abs() == 3.0 { 12.0 / 5.0 - 1.0 } else { 0. };
+        // The boosted speed, then the tick's air drag and the roll row's push along the stick.
+        let boosted = V3::new(vx * (1. + gain), 0., vz + js_max(vz, 0.) * gain);
+        let drag = v8math::exp(-SWBF2_AIR_DRAG * boosted.length() * DT);
         let push = rig.tuning.roll.forward * rig.mover().accel * DT;
-        near(rig.mover().velocity.x, 0.0);
-        near(rig.mover().velocity.z, speed * drag + push);
+        near(rig.mover().velocity.x, boosted.x * drag);
+        if vz == 0.05 {
+            // Ground contact can remove this small residual. It cannot become a boost.
+            assert!(rig.mover().velocity.z.abs() <= vz);
+        } else {
+            near(rig.mover().velocity.z, boosted.z * drag + push);
+        }
         assert_eq!(rig.state.roll.unwrap().direction, RollDirection::Forward);
         near(rig.state.energy, rig.tuning.energy_capacity - rig.tuning.energy_cost_roll);
         assert_eq!(rig.state.hit_posture(Posture::Stand), Posture::Crouch);
@@ -394,37 +399,11 @@ fn expired_restored_roll_finishes_before_displacement() {
 }
 
 #[test]
-fn a_roll_from_standing_goes_the_way_the_keys_point() {
-    // Stock 2005 captures: a roll from standing still rolls fully, sideways for a side key.
+fn zero_speed_roll_never_normalizes_a_zero_vector() {
     let mut rig = Rig::new(false);
     assert!(!rig.tick(Input { right: 1., ..Input::default() }, ROLL));
-    let v = rig.mover().velocity;
-    assert!(v.x < -11.0, "rolls to his right (-x at yaw 0): {v:?}");
-    near(v.z, 0.0);
-    assert!(rig.mover().position.x < -0.15);
-}
-
-#[test]
-fn a_roll_turns_away_from_his_motion_to_where_the_keys_point() {
-    // Running forward, then a left key with the roll: he rolls left, not on forward.
-    let mut rig = Rig::new(false);
-    rig.mover().velocity = V3::new(0., 0., 8.);
-    assert!(!rig.tick(Input { right: -1., ..Input::default() }, ROLL));
-    let v = rig.mover().velocity;
-    assert!(v.x > 11.0, "rolls to his left (+x at yaw 0): {v:?}");
-    assert!(v.z.abs() < 0.5, "no forward carry: {v:?}");
-    // A back diagonal rolls sideways and a little back: half the backward part of the keys.
-    let mut rig = Rig::new(false);
-    let k = std::f64::consts::FRAC_1_SQRT_2;
-    assert!(!rig.tick(Input { forward: -k, right: k, ..Input::default() }, ROLL));
-    let v = rig.mover().velocity;
-    assert!(v.x < -9.0 && v.z < -3.0 && v.z > -6.5, "sideways and a little back: {v:?}");
-    // A diagonal forward rolls on the diagonal.
-    let mut rig = Rig::new(false);
-    rig.mover().velocity = V3::new(-6., 0., 6.);
-    assert!(!rig.tick(Input { forward: k, right: -k, ..Input::default() }, ROLL));
-    let v = rig.mover().velocity;
-    assert!(v.x > 7.0 && v.z > 7.0 && (v.x - v.z).abs() < 0.6, "on the forward-left diagonal: {v:?}");
+    assert_eq!(rig.mover().position, V3::ZERO);
+    assert_eq!(rig.mover().velocity, V3::ZERO);
 }
 
 #[test]
@@ -766,6 +745,34 @@ fn roll_direction_gate_rejects_backwards_and_short_stick() {
         rig.tick(Input { forward, right, ..Input::default() }, ROLL);
         assert_eq!(rig.state.roll.map(|r| r.direction), expected);
         assert_eq!(rig.state.energy < rig.tuning.energy_capacity, expected.is_some());
+    }
+}
+
+#[test]
+fn s_alone_or_no_direction_never_rolls_from_any_start() {
+    // Stock captures: S alone and the roll key alone give no roll standing, walking, sprinting or crouched, and
+    // walking backward then rolling gives none either.
+    let sprint = Actions { sprint: true, roll: false, ai: false };
+    let starts: [(&str, Input, Actions); 4] = [
+        ("standing", Input::default(), Actions::default()),
+        ("walking back", Input { forward: -1., ..Input::default() }, Actions::default()),
+        ("sprinting", Input { forward: 1., ..Input::default() }, sprint),
+        ("crouched", Input::default(), Actions::default()),
+    ];
+    for (start, lead, actions) in starts {
+        for press in [Input { forward: -1., ..Input::default() }, Input::default()] {
+            let mut rig = Rig::new(false);
+            if start == "crouched" {
+                rig.mover().posture = Posture::Crouch;
+            }
+            for _ in 0..60 {
+                rig.tick(lead, actions);
+            }
+            let energy = rig.state.energy;
+            rig.tick(press, ROLL);
+            assert!(rig.state.roll.is_none(), "{start}: no roll for forward {}", press.forward);
+            assert!(rig.state.energy > energy - rig.tuning.energy_cost_roll * 0.5, "{start}: no roll charged");
+        }
     }
 }
 
