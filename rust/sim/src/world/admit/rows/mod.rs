@@ -147,6 +147,9 @@ pub struct Definitions {
     pub ordnance: Vec<(String, Value)>,
     pub items: Vec<(String, Value)>,
     pub recon: Vec<(String, Value)>,
+    /// How many times a recon class's place was searched for in the whole
+    /// battle: once for each class, however many bodies are prepared after.
+    pub recon_walks: u32,
 }
 
 /// The shared context the builders are driven through. Besides the

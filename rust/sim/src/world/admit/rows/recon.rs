@@ -184,7 +184,13 @@ impl Classes {
         for (id,source) in self.definitions.iter().enumerate() {
             // Session resolves these paths to the same Rc, with the already
             // allocated recon index. No model or class-name id is inferred.
-            let key=format!("recon:{}",definition_path(cx.battle,source)?);
+            // A class already published (the same object, checked above, in
+            // the same battle) keeps the path it was found at: the battle is
+            // searched once per class a battle, not again for every body.
+            let key=match cx.definitions.recon.get(id) {
+                Some((key,_))=>key.clone(),
+                None=>format!("recon:{}",definition_path(cx.battle,source,&mut cx.definitions.recon_walks)?),
+            };
             if let Some((_,prior))=cx.ids.classes.iter().find(|(prior,_)|prior==&key) {
                 if *prior!=id as f64 {return Err(error("recon path has a different assigned id"));}
             }else{cx.ids.classes.push((key.clone(),id as f64));}
@@ -250,7 +256,8 @@ impl Classes {
 // Combat's path helpers are private to its module. Use the same root order for
 // this owner's recon receipts; paths describe identity, never assign ids.
 // Shared subtrees choose their first occurrence, including played-side data.
-fn definition_path(battle:&bfe_content::battle::Battle,target:&Value)->Result<String,AdmitError> {
+fn definition_path(battle:&bfe_content::battle::Battle,target:&Value,walks:&mut u32)->Result<String,AdmitError> {
+    *walks=walks.saturating_add(1);
     fn visit(value:&Value,target:&Value,path:&mut Vec<String>,seen:&mut std::collections::HashSet<usize>)->bool {
         let Some(key)=identity(value) else{return false};
         if value.same(target) {return true}
