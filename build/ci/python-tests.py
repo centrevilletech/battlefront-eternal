@@ -33,13 +33,6 @@ POSIX_ONLY = {
     "test_macos_packaging": "the macOS packaging tools run on macOS only",
     "test_family_profile.FamilyProfileTests.test_a_program_that_records_behind_an_argument_is_run_with_it": SCRIPT_AS_PROGRAM,
     "test_family_profile.FamilyProfileTests.test_read_mission_manifest_calls_script_tool": SCRIPT_AS_PROGRAM,
-    "test_family_profile.FamilyProfileTests.test_swbf2_check_": SCRIPT_AS_PROGRAM,
-    "test_family_profile.FamilyProfileTests.test_swbf2_language_and_check_without_language_folders": SCRIPT_AS_PROGRAM,
-    "test_family_profile.FamilyProfileTests.test_swbf2_mounted_disc_direct_data_folder_passes": SCRIPT_AS_PROGRAM,
-    "test_localized_2005.LocalizedCopies.test_each_language_passes_with_its_own_movies": SCRIPT_AS_PROGRAM,
-    "test_localized_2005.LocalizedCopies.test_a_copy_without_movies_prepares_with_a_note": SCRIPT_AS_PROGRAM,
-    "test_localized_2005.LocalizedCopies.test_a_damaged_movie_is_a_note_not_a_failure": SCRIPT_AS_PROGRAM,
-    "test_localized_2005.LocalizedCopies.test_the_steam_layout_still_reads_shell_mvs": SCRIPT_AS_PROGRAM,
     "test_language.Check.test_a_common_folder_spelled_otherwise_passes_and_records_canonically":
         "it expects the spelling on disk of a folder asked for by another spelling; Windows answers to both",
     "test_outputs2.InventoryTests.test_an_owned_tree_with_an_unreadable_product_reports_a_competing_writer":

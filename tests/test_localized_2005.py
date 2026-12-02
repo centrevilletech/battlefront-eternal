@@ -17,7 +17,7 @@ sys.path.insert(0, str(HERE))
 import prepare_check  # noqa: E402
 import zero_family  # noqa: E402
 import zero_language  # noqa: E402
-from test_addon_import import chunk, ucfb, write  # noqa: E402
+from test_addon_import import chunk, recorder_env, ucfb, write  # noqa: E402
 from test_language import text as locl_archive  # noqa: E402
 
 # The 2005 game's maps and armies as a disc copy lays them out (names only).
@@ -63,7 +63,7 @@ def disc_copy(root, language="french", movies=True, upper=False):
 
 class LocalizedCopies(unittest.TestCase):
     def check(self, game, tool):
-        with mock.patch.dict(os.environ, {"BFE_SCRIPT_TOOL": str(tool)}):
+        with mock.patch.dict(os.environ, recorder_env(tool)):
             return prepare_check.check(game, family="swbf2")
 
     def test_each_language_passes_with_its_own_movies(self):
