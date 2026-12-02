@@ -223,10 +223,10 @@ fn a_droideka_camera_glides_to_rest_when_its_ball_stops_dead() {
 
 // A 2004 soldier's jump: the camera's height climbs after him on the way up,
 // so he rises up the screen, and closes on him as he comes back down; it never
-// hangs above him, so he lands on his place with no dip. In a side dive it
-// trails him across and catches up once he stops; turning is never trailed.
+// hangs above him, so he lands on his place with no dip. Across and along the
+// ground (a dive, a run that turns) it keeps up at once; turning is never trailed.
 #[test]
-fn a_2004_soldier_camera_trails_his_jump_and_dive_and_never_hangs_above_him() {
+fn a_2004_soldier_camera_trails_his_jump_only_and_never_hangs_above_him() {
     use bfe_presentation::cameras::{motion::Motion, soldier, Camera};
     let (def, motion) = (soldier::Def::default(), Motion::default());
     let mut world = World { casts: 0, random: 0, wall: false };
@@ -254,18 +254,27 @@ fn a_2004_soldier_camera_trails_his_jump_and_dive_and_never_hangs_above_him() {
     assert!(low < -0.3, "the camera trails him on the way up: {low}");
     assert!(gaps.iter().all(|gap| *gap <= 1e-12), "never above him: {gaps:?}");
     assert!(gaps.last().unwrap().abs() < 1e-12, "lands on his place: {gaps:?}");
-    // A side dive at 7.65 m/s for 0.85 s, then still.
+    // A side dive at 7.65 m/s for 0.85 s, then a run that turns as it goes:
+    // across and along the ground the camera keeps up at once, so the body
+    // never slides across the view (it did by up to a metre, online too).
     let mut x = 0.;
     for _ in 0..51 {
         x += 7.65 * dt;
         camera.frame::<V8, _>(dt, &input(x, 0., 0.), &def, &motion, &mut cam, &mut world);
+        assert!(((rest.x + x) - cam.p.x).abs() < 1e-9 && (cam.p.z - rest.z).abs() < 1e-9, "no trail across the ground");
     }
-    let trailing = (rest.x + x) - cam.p.x;
-    assert!(trailing > 0.5, "he slides out to the side of the view: {trailing}");
-    for _ in 0..60 {
-        camera.frame::<V8, _>(dt, &input(x, 0., 0.), &def, &motion, &mut cam, &mut world);
+    let (mut z, mut yaw) = (0_f64, 0_f64);
+    let at = |x: f64, z: f64, yaw: f64| soldier::Input { feet: Vector3::new(x, 0., z), ..input(0., 0., yaw) };
+    for _ in 0..120 {
+        yaw += 0.02;
+        x += 6. * dt * yaw.sin();
+        z += 6. * dt * yaw.cos();
+        camera.frame::<V8, _>(dt, &at(x, z, yaw), &def, &motion, &mut cam, &mut world);
+        // Where a camera with no history puts the eye for the same soldier.
+        let (mut untrailed, mut fresh) = (cam, soldier::Soldier::new());
+        fresh.frame::<V8, _>(dt, &at(x, z, yaw), &def, &motion, &mut untrailed, &mut world);
+        assert!(untrailed.p.distance_to(&cam.p) < 1e-9, "running and turning, the eye keeps to the body: {}", untrailed.p.distance_to(&cam.p));
     }
-    assert!(((rest.x + x) - cam.p.x).abs() < 0.01, "caught up a second after he stops");
     // Turning on the spot moves the camera round him at once.
     for _ in 0..300 {
         camera.frame::<V8, _>(dt, &input(x, 0., 0.), &def, &motion, &mut cam, &mut world);
