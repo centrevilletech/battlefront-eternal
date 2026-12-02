@@ -1490,8 +1490,8 @@ fn a_client_and_server_join_across_the_optional_haze_pack() {
     let _ = std::fs::remove_dir_all(&with_dir);
 }
 
-/// The same on real prepared content: Dagobah (its FogCloud band) and Hoth (its placed snow
-/// dust and mist), each way round, 180 ticks of play.
+/// The same on real prepared content: Dagobah (its FogCloud band) and Kamino (its placed
+/// mist), each way round, 180 ticks of play.
 #[test]
 #[ignore = "requires BFE_SWBF2_PREPARED and BFE_SWBF2_PREPARED_WITH_HAZE"]
 fn a_client_and_server_join_across_the_optional_haze_pack_on_prepared_maps() {
@@ -1503,7 +1503,7 @@ fn a_client_and_server_join_across_the_optional_haze_pack_on_prepared_maps() {
     let root_of = |p: &std::path::Path| p.parent().and_then(std::path::Path::parent).expect("<root>/swbf2/.content").to_path_buf();
     let (base_root, with_root) = (root_of(&base_content), root_of(&with_content));
     let textures = crate::scene::TextureOptions { compressed: false, max_size: 4096, capabilities: 0 };
-    for (map, era, side) in [("dag1", "cw", "rep"), ("hot1", "gcw", "imp")] {
+    for (map, era, side) in [("dag1", "cw", "rep"), ("kam1", "cw", "rep")] {
         let options = Options {
             family: GameFamily::Swbf2,
             map: map.into(),
