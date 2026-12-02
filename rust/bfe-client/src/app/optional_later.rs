@@ -40,6 +40,9 @@ struct Record {
     /// for again at every start.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     attached_tried: Vec<String>,
+    /// 2005 maps whose haze pack a finished background run could not build.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    haze_tried: Vec<String>,
 }
 
 impl Record {
@@ -68,6 +71,7 @@ fn write(user_data: &Path, record: &Record) {
         && record.games.is_empty()
         && record.pieces_tried.is_empty()
         && record.attached_tried.is_empty()
+        && record.haze_tried.is_empty()
     {
         let _ = std::fs::remove_file(path);
     } else if let Ok(body) = serde_json::to_vec(record) {
@@ -261,6 +265,34 @@ pub fn swbf2_pieces_missing(content: &Path, generation: u32) -> Vec<String> {
 /// set pieces (`attached/<map>/props.json` listed at exact sizes in the receipt).
 pub fn swbf2_attached_missing(content: &Path, generation: u32) -> Vec<String> {
     swbf2_optional_missing(content, generation, "map:", "attached/", "props.json")
+}
+
+/// Whether a prepared 2005 tree in `content` has a map without its optional drawing-only haze
+/// pack (`haze/<map>/haze.json` listed at exact sizes in the receipt).
+pub fn swbf2_haze_missing(content: &Path, generation: u32) -> Vec<String> {
+    swbf2_optional_missing(content, generation, "map:", "haze/", "haze.json")
+}
+
+/// Leaves the haze packs a prepared 2005 tree in `content` lacks to the menu's background run
+/// ([`swbf2_haze_missing`]), unless a finished run already tried every such map. Meanwhile the
+/// maps draw as they did before, without their haze.
+pub fn note_swbf2_haze(user_data: &Path, content: &Path, generation: Option<u32>) {
+    let Some(generation) = generation else { return };
+    let tried = record_for(user_data, content).haze_tried;
+    let untried = swbf2_haze_missing(content, generation).into_iter().any(|map| !tried.contains(&map));
+    if untried && !pending_for(user_data, content, GameFamily::Swbf2) {
+        eprintln!("game content: the 2005 maps' haze is built in the background");
+        remember(user_data, content, GameFamily::Swbf2);
+    }
+}
+
+/// A background 2005 run finished: the maps it still left without a haze pack are not asked for
+/// again.
+pub fn haze_tried(user_data: &Path, content: &Path, generation: Option<u32>) {
+    let Some(generation) = generation else { return };
+    let mut record = record_for(user_data, content);
+    record.haze_tried = swbf2_haze_missing(content, generation);
+    write(user_data, &record);
 }
 
 /// The 2005 output generation of the tools in `project_root` (their content-version.json), or,
@@ -551,6 +583,32 @@ mod tests {
         )
         .unwrap();
         assert_eq!(tools_generation(&dir), Some(9), "a checkout's own tools");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_prepared_2005_map_without_its_haze_is_left_to_the_background_once() {
+        let dir = std::env::temp_dir().join(format!("bfe-optional-haze-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let content = dir.join("game-data");
+        let tree = content.join("swbf2").join(".content");
+        std::fs::create_dir_all(tree.join("haze/dag1")).unwrap();
+        let receipt = |rows: &str| {
+            let text = format!(r#"{{"swbf2Version":15,"complete":true,"done":["map:dag1","map:end1"],"outputs":{{"*":[{rows}]}}}}"#);
+            std::fs::write(tree.join(".prepare-swbf2.json"), text).unwrap();
+        };
+        receipt("");
+        assert_eq!(swbf2_haze_missing(&content, 15), ["dag1", "end1"]);
+        assert!(swbf2_haze_missing(&content, 14).is_empty(), "an older tree is prepared again, not patched");
+        note_swbf2_haze(&dir, &content, Some(15));
+        assert!(pending_for(&dir, &content, GameFamily::Swbf2));
+        forget(&dir, &content, GameFamily::Swbf2);
+        std::fs::write(tree.join("haze/dag1/haze.json"), "{}").unwrap();
+        receipt(r#"["haze/dag1/haze.json",2]"#);
+        assert_eq!(swbf2_haze_missing(&content, 15), ["end1"]);
+        haze_tried(&dir, &content, Some(15));
+        note_swbf2_haze(&dir, &content, Some(15));
+        assert!(!pending_for(&dir, &content, GameFamily::Swbf2), "a map a finished run could not build is not asked again");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

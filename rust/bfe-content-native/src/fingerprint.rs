@@ -695,6 +695,19 @@ mod presentation_tests {
         assert_eq!(fingerprint(&attached), base);
     }
 
+    // The map's haze pack (haze/<map>/) is drawing only and never enters the 2005 fingerprint.
+    #[test]
+    fn a_2005_fingerprint_leaves_out_the_optional_haze_pack() {
+        let base = fingerprint(&arena());
+        let mut haze = arena();
+        haze.insert(
+            "haze/arena/haze.json",
+            br#"{"atmosphere":{"fogCloud":{"texture":"fluffy","range":[40,90]},"dust":null},"textures":{"fluffy":"textures/fluffy.png"}}"#.to_vec(),
+        );
+        haze.insert("haze/arena/textures/fluffy.png", vec![1u8; 32]);
+        assert_eq!(fingerprint(&haze), base);
+    }
+
     #[test]
     #[ignore = "requires BFE_SWBF2_PREPARED and BFE_SWBF2_PREPARED_WITH_ATTACHED"]
     fn all_shipped_2005_maps_keep_identical_fingerprints_with_optional_attached_set_pieces() {
@@ -715,9 +728,11 @@ mod presentation_tests {
         assert_eq!(maps.len(), 24, "expected 24 shipped 2005 maps, found {maps:?}");
         let mut checked_missions = 0usize;
         for map in &maps {
+            // The tree with the optional drawing-only packs: attached set pieces, haze or both.
             assert!(
-                with_dir.join("attached").join(map).join("props.json").is_file(),
-                "missing attached/{map}/props.json in WITH tree"
+                with_dir.join("attached").join(map).join("props.json").is_file()
+                    || with_dir.join("haze").join(map).join("haze.json").is_file(),
+                "missing attached/{map}/props.json and haze/{map}/haze.json in WITH tree"
             );
             let raw = std::fs::read(base_dir.join("maps").join(map).join("map.json")).unwrap();
             let world = parsed(&raw).unwrap();

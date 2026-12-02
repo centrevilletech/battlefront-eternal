@@ -752,6 +752,16 @@ impl Loader {
                 metadata["water"] = water;
             }
         }
+        // The map's haze from its optional drawing-only pack (haze/<map>/): drawn only, never
+        // read by the battle or hashed by the fingerprint. Its textures join the texture table.
+        let mut haze_textures = BTreeMap::new();
+        if metadata.get("atmosphere").is_none_or(Value::is_null) {
+            let layers = content.battle.swbf2.as_ref().map_or(&[][..], |s| s.map_admission.active_layers.as_slice());
+            if let Some((haze, table)) = crate::haze::read(|path| textures.read(path), map, layers) {
+                metadata["atmosphere"] = haze;
+                haze_textures = table;
+            }
+        }
         if let Some(path) = pack.get("spaceDust").and_then(|d| d.get("Texture")).and_then(Authored::as_str).and_then(|name| effect_textures.get(name)) {
             match textures.load(path) {
                 Ok(image) => metadata["spaceDustImage"] = image.into(),
@@ -959,6 +969,7 @@ impl Loader {
 
         let (buildings_bvh, terrain_bvh) = build_collision_bvhs(&content.collision)?;
         any.push(effect_textures);
+        any.push(haze_textures);
         let texture_paths = collect_texture_paths(any);
         let prop_attributes = swbf2_battle.map_admission.props_attributes_buf.as_deref()
             .map(<[u8]>::to_vec).unwrap_or_default();

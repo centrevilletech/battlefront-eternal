@@ -1205,7 +1205,9 @@ impl Scene {
         let haze_names = haze["fogCloud"]["texture"].as_str().into_iter().chain(
             haze["dust"]["classes"].as_object().into_iter().flat_map(|classes| classes.values()).filter_map(|class| class["texture"].as_str()),
         );
-        for path in haze_names.filter_map(|name| layers.get(&name.to_lowercase())).cloned().collect::<Vec<_>>() {
+        // A 2005 map's haze comes from its own pack, its textures in the content's table.
+        let haze_path = |name: &str| layers.get(&name.to_lowercase()).or_else(|| content.texture_paths.get(&name.to_lowercase())).cloned();
+        for path in haze_names.filter_map(haze_path).collect::<Vec<_>>() {
             if let Ok(id) = content.textures.load(&path) {
                 foliage_images.push(id);
             }

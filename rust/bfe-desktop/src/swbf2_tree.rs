@@ -1351,7 +1351,7 @@ fn all_products_listed(ops: &Ops, root: &Path, relative: &str, expected: &BTreeS
         // The Enhanced sound keeps its own records; the water of a world without a terrain grid,
         // the pieces units break into and the drawing-only attached props are listed with the
         // shared files once their optional steps end, and one stopped before that is written again.
-        if path == "audio/enhanced" || path == "water" || path == "pieces" || path == "attached" {
+        if path == "audio/enhanced" || path == "water" || path == "pieces" || path == "attached" || path == "haze" {
             continue;
         }
         // The list of suns: the menu's content additions write it into a tree prepared before it

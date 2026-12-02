@@ -221,6 +221,11 @@ class ScriptChainTests(unittest.TestCase):
                     (out / "attached" / args[0]).mkdir(parents=True, exist_ok=True)
                     (out / "attached" / args[0] / "props.json").write_text('{"models":{},"instances":[]}')
                     return True
+                if stage == "haze":
+                    # The optional haze step after the map: this world has no haze.
+                    (out / "haze" / args[0]).mkdir(parents=True, exist_ok=True)
+                    (out / "haze" / args[0] / "haze.json").write_text('{"atmosphere":null}')
+                    return True
                 ran.append(stage)
                 if stage == "map":
                     chain = script_chain("loom", recording(), script_index(source.read_bytes()))
@@ -365,6 +370,11 @@ class ScriptChainTests(unittest.TestCase):
                     (out / "attached" / args[0]).mkdir(parents=True, exist_ok=True)
                     (out / "attached" / args[0] / "props.json").write_text('{"models":{},"instances":[]}')
                     return True
+                if stage == "haze":
+                    # The optional haze step after the map: this world has no haze.
+                    (out / "haze" / args[0]).mkdir(parents=True, exist_ok=True)
+                    (out / "haze" / args[0] / "haze.json").write_text('{"atmosphere":null}')
+                    return True
                 ran.append(stage)
                 if stage == "map":
                     chain = script_chain("loom", recording(), script_index(source.read_bytes()))
@@ -411,7 +421,7 @@ class ScriptChainTests(unittest.TestCase):
                 self.assertEqual((data["swbf2Version"], data["complete"]), (PREPARED_VERSION, True))
                 self.assertEqual(data["plan"], ["effects:loom", "map:loom", "common", "audio:fabric"])
                 outputs = data["outputs"]
-                self.assertEqual(set(outputs), {"effects:loom", "map:loom", "common", "audio:fabric", "water:loom", "attached:loom", "*"})
+                self.assertEqual(set(outputs), {"effects:loom", "map:loom", "common", "audio:fabric", "water:loom", "attached:loom", "haze:loom", "*"})
                 listed = {entry[0]: entry[1:] for files in outputs.values() for entry in files}
                 self.assertEqual(listed["maps/loom/anim_banks.bin"], [0])
                 self.assertEqual(listed["common/common.json"], [2])
@@ -432,7 +442,7 @@ class ScriptChainTests(unittest.TestCase):
                 self.assertEqual([entry[0] for entry in outputs["*"] if not entry[0].startswith("scripts/")],
                                  ["attached/loom/props.json", "audio/fabric/bank.bin", "audio/fabric/sound.json",
                                   "audio/index.json", "audio/streams/weft.bin", "audio/streams/weft.json",
-                                  "water/loom/water.json"])
+                                  "haze/loom/haze.json", "water/loom/water.json"])
                 self.assertFalse(any(rel.startswith(("audio/enhanced/", ".")) for rel in listed))
                 self.assertEqual(run(), [])
 
@@ -614,6 +624,13 @@ class StopAndResumeTests(unittest.TestCase):
                     return False
                 put_file(out, f"attached/{map_id}/props.bin", b"vertices")
                 put_file(out, f"attached/{map_id}/props.json", b'{"instances":[],"models":{}}')
+                return True
+            if stage == "haze":
+                map_id = args[0]
+                if self.track_attached:
+                    ran.append(f"haze:{map_id}")
+                put_file(out, f"haze/{map_id}/textures/fluffy.png", b"png")
+                put_file(out, f"haze/{map_id}/haze.json", b'{"atmosphere":{"fogCloud":{"texture":"fluffy"},"dust":null}}')
                 return True
             if stage in ("side", "pieces"):
                 side = args[args.index("--side") + 1]
@@ -898,6 +915,24 @@ class AttachedStepTests(StopAndResumeTests):
         self.assertTrue(receipt["complete"], "attached set pieces are optional: the game plays without them")
         self.assertNotIn("attached:loom", receipt["done"])
         self.assertFalse((self.root / "attached").exists())
+        self.assertIn("haze:loom", receipt["done"], "the other optional packs still build")
+
+    def test_the_haze_pack_is_listed_with_shared_files_kept_out_of_plan_and_kept_whole(self):
+        self.track_attached = True
+        ran, _ = self.prepare(self.game, self.root)
+        self.assertIn("haze:loom", ran)
+        receipt = self.receipt()
+        self.assertTrue(receipt["complete"])
+        self.assertFalse([key for key in receipt["plan"] if key.startswith("haze:")], "older builds refuse a planned step")
+        shared = {row[0]: row[1] for row in receipt["outputs"]["*"]}
+        self.assertEqual(shared.get("haze/loom/textures/fluffy.png"), 3)
+        self.assertIn("haze/loom/haze.json", shared)
+        self.assertFalse(any(rel.startswith("maps/") for rel in shared), "the map's own files are not touched")
+        ran, _ = self.prepare(self.game, self.root)
+        self.assertNotIn("haze:loom", ran, "listed and whole: kept")
+        (self.root / "haze/loom/textures/fluffy.png").write_bytes(b"x")
+        ran, _ = self.prepare(self.game, self.root)
+        self.assertIn("haze:loom", ran, "a file not at its listed size is built again")
 
 
 if __name__ == "__main__":

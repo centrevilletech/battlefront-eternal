@@ -1210,6 +1210,7 @@ impl StandaloneWindowApp {
                     let generation = optional_later::tools_generation(&self.settings.paths.project_root);
                     optional_later::pieces_tried(&self.settings.paths.user_data, &folder, generation);
                     optional_later::attached_tried(&self.settings.paths.user_data, &folder, generation);
+                    optional_later::haze_tried(&self.settings.paths.user_data, &folder, generation);
                 }
                 startup::record_sound_update(&folder, &self.settings);
             } else {
