@@ -2379,7 +2379,16 @@ mod tests {
             assert!(running.join("prepared-map.json").is_file(), "{family:?}: a running preparation's folder stays");
             assert!(take_finished_cores(&live).is_empty());
             drop(held);
-            cleanup_stale_staging(&live);
+            // A process another test starts holds copies of this process's open files between its
+            // fork and its exec, so a lock just let go can look held for a moment: the next start's
+            // cleanup is run again until it has run once with the lock free.
+            for _ in 0..400 {
+                cleanup_stale_staging(&live);
+                if !running.exists() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
             assert!(!running.exists(), "{family:?}: once it has ended, its folder is a leftover");
         }
         let _ = fs::remove_dir_all(&outer);
