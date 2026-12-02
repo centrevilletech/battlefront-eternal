@@ -126,6 +126,20 @@ fn notices_come_once_and_in_order() {
     assert_eq!(mission.notices.len(), NOTICES);
 }
 
+#[test]
+fn post_change_refusal_notice_is_captured_without_entering_feed() {
+    let mut mission = mission();
+    let body = |sequence: u32, text: &str| json!({"sequence": sequence, "tick": 10, "until": 310, "text": text});
+    let text = format!("{}not enough room to unfold here", bfe_sim::battle::rules::post_change::REFUSED);
+    mission.notice(&body(1, &text), |_| None).unwrap();
+    assert!(mission.notices.is_empty(), "refusal reason does not enter the general notice feed");
+    assert_eq!(mission.take_change_refused().as_deref(), Some("not enough room to unfold here"));
+    assert_eq!(mission.take_change_refused(), None, "taking clears the refusal");
+    mission.notice(&body(2, &text), |_| None).unwrap();
+    mission.reset();
+    assert_eq!(mission.take_change_refused(), None, "epoch reset clears any pending refusal");
+}
+
 // A field the authority removes clears what it held: an emptied chunk, a
 // finished objective block and a system it stops naming leave no stale state.
 #[test]
@@ -517,7 +531,7 @@ fn a_hero_offer_shows_its_seconds_left_until_its_field_goes() {
     mission.install(wire::HERO_OFFER_SCHEMA, 3, &payload).unwrap();
     let mut sights = Vec::new();
     mission.hero_offer_sights(1_200, &mut sights);
-    assert_eq!(sights, [bfe_sim::battle::rules::hero_award::HeroOfferSight { place: 3, hero: "Mesa Rider".into(), class: "mesa_rider".into(), seconds: 20.0 }]);
+    assert_eq!(sights, [bfe_sim::battle::rules::hero_award::HeroOfferSight { place: 3, hero: "Mesa Rider".into(), class: "mesa_rider".into(), seconds: 20.0, taken: false }]);
     mission.hero_offer_sights(2_500, &mut sights);
     assert_eq!(sights[0].seconds, 0.0, "past its end it shows none left");
     mission.remove(wire::HERO_OFFER_SCHEMA, 3).unwrap();

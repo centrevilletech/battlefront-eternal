@@ -299,6 +299,7 @@ pub fn f4_roster_command_in(w: &mut Root) -> Option<&[f64]> {
         // Team indices cross the command boundary as numbers. Invalid or
         // oversized choices reject before Classic's dense team/name lookup.
         let valid_team = input.team == 1.0 || input.team == 2.0;
+        let mut reserved = None;
         match input.op {
             RoOperation::Reserve if !valid_team => owner.result.full = true,
             RoOperation::SwitchTeam if !valid_team => {},
@@ -322,6 +323,7 @@ pub fn f4_roster_command_in(w: &mut Root) -> Option<&[f64]> {
                 };
                 match result {
                     Ok(r) => {
+                        reserved = Some(r);
                         shell.character.get_mut(r).unwrap().hero=Some(false);
                         owner.result.handle = f4_core::character_handle_in(&mut world.w.battle, r);
                         owner.result.flag = true;
@@ -376,12 +378,28 @@ pub fn f4_roster_command_in(w: &mut Root) -> Option<&[f64]> {
             RoOperation::Create => {},
         }
         let w = world.w;
+        let touched = match input.op {
+            RoOperation::Release | RoOperation::SwitchTeam if owner.result.flag => target,
+            RoOperation::Reserve if owner.result.flag => reserved,
+            _ => None,
+        };
         if input.op != RoOperation::Counts {
             f4_core::roster_slots_in(&mut w.battle, &mut shell);
         f4_core::mark_tail_in(&mut w.battle, &shell);
         }
         std::mem::swap(&mut shell, &mut w.sim.store);
         owner.shell = Some(shell);
+        // A player leaving a place, changing team or a new player taking it: nothing of a change of unit stays
+        // with the place, and in a mission battle the team switch releases a hero he took, as a classic one does.
+        if let Some(r) = touched {
+            super::rules::post_change::forget(w, r);
+            if input.op == RoOperation::SwitchTeam && !owner.classic {
+                let team = w.sim.store.character.get(r).map(|c| c.team as usize);
+                if let Some(award) = w.battle.hero_award.as_mut() {
+                    award.roster_changed(r, team);
+                }
+            }
+        }
     });
     {
         w.battle.roster = Some(owner);

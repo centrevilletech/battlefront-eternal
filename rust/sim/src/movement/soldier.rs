@@ -177,7 +177,7 @@ const AIR_DRIVE: f64 = 0.2;
 const STEEP_DRIVE: f64 = 0.01;
 const BRAKE: f64 = 0.6;
 const SLOPE_PULL: f64 = 0.4;
-const STEEP_NORMAL: f64 = 0.75;
+pub(crate) const STEEP_NORMAL: f64 = 0.75;
 pub const GROUND_NORMAL: f64 = 0.6;
 const LEAVING: f64 = 0.1;
 const JUMP_KICK: f64 = 0.25;
@@ -293,7 +293,23 @@ const STAND_STEP: f64 = 0.57;
 const CROUCH_STEP: f64 = 0.45;
 const PRONE_STEP: f64 = 0.1375;
 const SLACK: f64 = 0.02;
-const STAND_CLEAR: [f64; 2] = [0.55, 1.35];
+pub(crate) const STAND_SLACK: f64 = SLACK;
+pub(crate) const STAND_CLEAR: [f64; 2] = [0.55, 1.35];
+
+/// A standing soldier's collision spheres at `at` facing `yaw`: lower and upper centre and radius.
+pub(crate) fn standing_parts(at: [f64; 3], yaw: f64) -> [([f64; 3], f64); 2] {
+    let (sin, cos) = (v8math::sin(yaw), v8math::cos(yaw));
+    std::array::from_fn(|i| {
+        let part = STAND_PARTS[i];
+        ([at[0] + sin * part.z, at[1] + part.y, at[2] + cos * part.z], part.r)
+    })
+}
+
+/// A soldier's parts in `posture` for one with his feet at `at`, facing `yaw`: each centre and its radius.
+pub(crate) fn parts_at(posture: Posture, at: [f64; 3], yaw: f64) -> impl Iterator<Item = ([f64; 3], f64)> {
+    let (sin, cos) = (v8math::sin(yaw), v8math::cos(yaw));
+    parts_of(posture).iter().map(move |part| ([at[0] + sin * part.z, at[1] + part.y, at[2] + cos * part.z], part.r))
+}
 const STEP_HEIGHT: f64 = 0.45;
 /// Headroom above STEP_HEIGHT for the 2005 tread probe to hit an upward-sloped tread.
 const SWBF2_STEP_PROBE_MARGIN: f64 = 0.25;

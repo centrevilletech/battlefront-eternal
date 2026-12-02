@@ -581,7 +581,11 @@ fn sync_spawn_model(bm: &BattleModel<'_>, lists: &BattleLists, battle: &BattleCo
     bm.set_spawn_h((layout.spawn[3] - layout.spawn[1]) as f32);
     bm.set_spawn_label("SPAWN".into());
     bm.set_can_spawn(can_spawn);
-    bm.set_class_limit_text(port.mission.specialist_note(model.team, model.class_index).into());
+    let class_note = battle
+        .change_refused()
+        .map(str::to_uppercase)
+        .unwrap_or_else(|| port.mission.specialist_note(model.team, model.class_index));
+    bm.set_class_limit_text(class_note.into());
 
     bm.set_objectives_x(layout.objectives[0] as f32);
     bm.set_objectives_y(layout.objectives[1] as f32);

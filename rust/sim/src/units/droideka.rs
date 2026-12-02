@@ -62,7 +62,7 @@ const LEG_EASE: f64 = 3.2;
 const BUILDING_RADIUS: f64 = 1.4;
 const BUILDING_AHEAD: f64 = 0.4363;
 /// normal.y above which a deployed contact is ground.
-const GROUND: f64 = 0.7;
+pub(crate) const GROUND: f64 = 0.7;
 /// normal.y above which the ball is lifted straight up out of a contact
 /// rather than pushed along its normal.
 const BALL_GROUND: f64 = 0.6;
@@ -783,22 +783,35 @@ impl Pass {
     }
 }
 
+/// Whether a droideka mode is standing deployed and alive (neither dead/dying nor folded/rolled/unfolding).
+pub(crate) fn deployed(mode: f64) -> bool {
+    mode < FOLD && mode != DEATH && mode != DEAD
+}
+
 /// roomToStand(): headroom straight up, and on each of four axes at 1.5 m
 /// up at least one side clear for 1.5 m.
-fn room_to_stand(d: &Droideka, world: &mut dyn UnitsWorld) -> bool {
-    let p = v3(d.position);
-    let from = Vector3 { x: p.x, y: p.y + 1.5, z: p.z };
-    if world.cast(&Vector3 { x: p.x, y: p.y + 0.7, z: p.z }, &UP, 1.1 * 2.2).is_some() {
+pub(crate) fn room_to_stand_at(
+    at: [f64; 3],
+    mut cast: impl FnMut(&Vector3, &Vector3, f64) -> Option<super::world::CastHit>,
+) -> bool {
+    let from = Vector3 { x: at[0], y: at[1] + 1.5, z: at[2] };
+    if cast(&Vector3 { x: at[0], y: at[1] + 0.7, z: at[2] }, &UP, 1.1 * 2.2).is_some() {
         return false;
     }
     for [x, z] in [[1.0, 0.0], [0.0, 1.0], [0.707, 0.707], [0.707, -0.707]] {
-        let plus = world.cast(&from, &Vector3 { x, y: 0.0, z }, HEADROOM).is_none();
-        let minus = world.cast(&from, &Vector3 { x: -x, y: 0.0, z: -z }, HEADROOM).is_none();
+        let plus = cast(&from, &Vector3 { x, y: 0.0, z }, HEADROOM).is_none();
+        let minus = cast(&from, &Vector3 { x: -x, y: 0.0, z: -z }, HEADROOM).is_none();
         if !plus && !minus {
             return false;
         }
     }
     true
+}
+
+/// roomToStand(): headroom straight up, and on each of four axes at 1.5 m
+/// up at least one side clear for 1.5 m.
+fn room_to_stand(d: &Droideka, world: &mut dyn UnitsWorld) -> bool {
+    room_to_stand_at(d.position, |origin, direction, far| world.cast(origin, direction, far))
 }
 
 /// sampleMuzzles(dt): the hidden gun rig at its place, posed by its own
@@ -908,4 +921,14 @@ mod tests {
         assert!((whole - 0.04 * 16.0).abs() < 1e-6, "{whole}");
         assert!(steps.iter().all(|step| (step - whole / frames as f64).abs() < 1e-6), "{steps:?}");
     }
+}
+
+/// The deployed droideka's two spheres against what it stands among, for one with its feet at `at` and its legs
+/// along `yaw` (`ball` its radius, `margin` shrunk from each radius): p_building's centre and radius, then the ball's.
+pub(crate) fn standing_spheres(at: [f64; 3], yaw: f64, ball: f64, margin: f64) -> [([f64; 3], f64); 2] {
+    let (sin, cos) = (v8math::sin(yaw), v8math::cos(yaw));
+    [
+        ([at[0] + sin * BUILDING_AHEAD, at[1] + BUILDING_RADIUS, at[2] + cos * BUILDING_AHEAD], BUILDING_RADIUS - margin),
+        ([at[0], at[1] + ball, at[2]], ball - margin),
+    ]
 }

@@ -52,6 +52,17 @@ pub struct Input<'a> {
     pub flight_mode: bool,
 }
 
+/// Result of asking the local world to change the player's unit at a command post.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ChangeOutcome {
+    /// A 2005 mission world applied the change immediately.
+    Changed,
+    /// The rule refused the change with this human-readable reason (zero world mutation).
+    Refused(String),
+    /// A 2004 world approved the rule check; queue `HsCommandKind::Change` for the next players step.
+    UseCommand,
+}
+
 // This trait fixes the runtime boundary while cold setup and Context bodies
 // develop independently. Production must use Context; observers in tests
 // check host ordering and errors, never replace a gameplay solver.
@@ -91,6 +102,15 @@ pub trait Engine {
     /// The player declines the hero offered to the battle's character at `place`; whether an offer was open.
     fn decline_hero_offer(&mut self, _place: usize) -> Result<bool, String> {
         Ok(false)
+    }
+    /// The player takes the hero offered to the battle's character at `place`; whether an offer was open.
+    fn accept_hero_offer(&mut self, _place: usize) -> Result<bool, String> {
+        Ok(false)
+    }
+    /// The player changes unit to `class` at the command post they stand in: applied immediately (2005),
+    /// refused with a reason, or approved to run in the players step (2004).
+    fn change_unit_at_post(&mut self, _class: &str) -> Result<ChangeOutcome, String> {
+        Ok(ChangeOutcome::UseCommand)
     }
     fn door_frame(&self, _out: &mut Vec<bfe_sim::space::SpaceDoorSnapshot>) -> Result<(), String> { Ok(()) }
     fn publish(&mut self, facts: &[f64]) -> Result<Publication<'_>, String>;
@@ -379,6 +399,27 @@ impl<E: Engine> Runtime<E> {
     /// The Decline key: the hero offered to the player passes on at once (an offer already ended is no fault).
     pub fn decline_hero_offer(&mut self, place: usize) -> Result<(), String> {
         self.engine.decline_hero_offer(place).map(|_| ())
+    }
+
+    /// The deployment screen's choice after the Enter/Use key at a command post: the world replaces the player's
+    /// soldier where he stands with `class`, returning `Some(reason)` when the rule refuses it.
+    pub fn change_unit(&mut self, team: u8, class_name: &str) -> Result<Option<String>, String> {
+        // A 2005 soldier is changed from here (his mission connection holds him), done or refused; the world spawns
+        // the class itself. A 2004 soldier is checked here so refusals report their reason immediately, and
+        // accepted changes run inside the players step where his store is live.
+        match self.engine.change_unit_at_post(class_name)? {
+            ChangeOutcome::Changed => Ok(None),
+            ChangeOutcome::Refused(why) => Ok(Some(why)),
+            ChangeOutcome::UseCommand => {
+                self.engine.human_command(HsCommandKind::Change, team, class_name, "")?;
+                Ok(None)
+            }
+        }
+    }
+
+    /// The Accept key: the hero offered to the player is theirs and their soldier leaves without a death.
+    pub fn accept_hero_offer(&mut self, place: usize) -> Result<(), String> {
+        self.engine.accept_hero_offer(place).map(|_| ())
     }
 
     // Native admission publishes tick zero to establish the controlled

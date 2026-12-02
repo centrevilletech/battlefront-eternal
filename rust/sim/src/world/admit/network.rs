@@ -257,6 +257,37 @@ impl Context {
     /// Declines any hero offer currently open to `player` on the authoritative world so the
     /// award passes the hero on to the next eligible teammate on the next tick.
     pub fn world_network_decline_hero_offer(&self, player: u32) -> Result<bool, Error> {
+        self.world_network_hero_answer(player, false)
+    }
+
+    /// Takes the hero offer open to `player` on the authoritative world: their soldier leaves the
+    /// field without a death and their next life may be the hero.
+    pub fn world_network_accept_hero_offer(&self, player: u32) -> Result<bool, Error> {
+        self.world_network_hero_answer(player, true)
+    }
+
+    /// `player` changes unit at the command post they stand in, to `class` (the 2005 game's rule, checked
+    /// by the world before anything is stored): their soldier is replaced where he stands by that class, which
+    /// the world spawns at that post itself. Whether the rule allowed it.
+    pub fn world_network_change_unit(&self, player: u32, class: &str) -> Result<bool, Error> {
+        Ok(self.world_network_change_unit_result(player, class)?.is_ok())
+    }
+
+    /// Same as `world_network_change_unit`, returning the refusal reason when the rule refuses so the server
+    /// can inform the player without mutating the world.
+    pub fn world_network_change_unit_result(&self, player: u32, class: &str) -> Result<Result<(), &'static str>, Error> {
+        self.owned(|w| {
+            let Some(p) = w.input.players.pool.get(player as usize) else { return Err("no player") };
+            let Some(target) = p.character.clone() else { return Err("no character") };
+            let via = crate::battle::rules::post_change::Via { target: target.clone(), ordinal: p.ordinal, auto_respawn: p.auto_respawn };
+            let Some(character) = crate::battle::f4_core::resolve_character_ref(&w.battle, &w.sim.store, &target) else {
+                return Err("no character");
+            };
+            w.change_unit_at_post(character, class, Some(via)).map(|_| ())
+        })
+    }
+
+    fn world_network_hero_answer(&self, player: u32, accept: bool) -> Result<bool, Error> {
         self.owned(|w| {
             let Some(handle) = w
                 .input
@@ -282,7 +313,7 @@ impl Context {
             else {
                 return false;
             };
-            w.decline_hero_offer(place)
+            if accept { w.accept_hero_offer(place) } else { w.decline_hero_offer(place) }
         })
     }
 

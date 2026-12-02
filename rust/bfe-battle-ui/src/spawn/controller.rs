@@ -122,6 +122,13 @@ impl SpawnScreenController {
         self.pick_camera_shot(port);
     }
 
+    /// Returns a committed choice back to `Choosing` immediately (for example when the world
+    /// refuses a post class change and keeps the screen open).
+    pub fn uncommit(&mut self) {
+        self.commit_timer = 0.0;
+        self.model.uncommit();
+    }
+
     /// Closes the spawn screen and restores controls and camera (`close()`).
     pub fn close(&mut self, port: &mut dyn SpawnPort) {
         if !self.model.is_open() {

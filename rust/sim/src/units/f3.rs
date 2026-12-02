@@ -2154,6 +2154,11 @@ fn begin_events_in(world_ctx: &mut crate::world::owner::World) {
 pub(super) fn with_rows_in<T>(store: &mut Store, state: &mut State, run: impl FnOnce(&mut Store,&mut Ownership)->T) -> T {
     run(store, &mut state.owner)
 }
+pub(super) fn owner_ref(state: &State) -> &Ownership {
+    &state.owner
+}
+pub(crate) use super::f3_construction::{can_make_in, class_body_in, ClassBody};
+
 /// Whether a body of `class` waits in its pool, so taking one needs no new id.
 pub(crate) fn pooled_in(world_ctx: &crate::world::owner::World, class: crate::store::StrId) -> bool {
     world_ctx.units.state.as_ref().is_some_and(|state|state.owner.available(class))
@@ -2679,4 +2684,31 @@ mod native_sensor_masks {
         assert_eq!(w.units.state.as_ref().unwrap().swbf2_effects.len(), 0);
         assert!(w.units.state.as_ref().unwrap().swbf2_effects.capacity() >= initial_cap);
     }
+}
+
+/// A new body put exactly where an old one stood on the ground (a change of unit at a command post): no ground
+/// search from above (which would find a roof, an overhang or a vehicle), standing still, its hit shapes made at
+/// that place now so nothing in the same tick sees them elsewhere.
+pub(crate) fn place_exactly_in(world_ctx: &mut crate::world::owner::World, unit: Ref<Unit>, at: [f64; 3]) {
+    invalidate_bounds_in(&mut world_ctx.units, unit.slot);
+    module::with_unit_in(world_ctx, unit, |world, u| {
+        match &mut u.soldier {
+            crate::gen::UnitBody::Soldier(s) => {
+                s.position = at;
+                s.previous = at;
+                s.settled = at;
+                s.velocity = [0.0; 3];
+                s.grounded = true;
+                s.air = None;
+            }
+            crate::gen::UnitBody::Droideka(d) => {
+                d.position = at;
+                d.previous = at;
+                d.settled = at;
+                d.velocity = [0.0; 3];
+                d.grounded = true;
+            }
+        }
+        u.update_spheres(unit.slot, world);
+    });
 }

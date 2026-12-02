@@ -310,6 +310,32 @@ impl Engine for Native {
     fn decline_hero_offer(&mut self, place: usize) -> Result<bool, String> {
         self.context.value.owned(|w| w.decline_hero_offer(place)).map_err(|e| e.to_string())
     }
+    fn accept_hero_offer(&mut self, place: usize) -> Result<bool, String> {
+        self.context.value.owned(|w| w.accept_hero_offer(place)).map_err(|e| e.to_string())
+    }
+    fn change_unit_at_post(&mut self, class: &str) -> Result<super::runtime::ChangeOutcome, String> {
+        let player = self.handles.player;
+        self.context
+            .value
+            .owned(|w| match w.change_local_unit_at_post(class) {
+                Ok(_) => super::runtime::ChangeOutcome::Changed,
+                // A 2004 player: check the rule before queueing the players-step command so refusals carry their reason.
+                Err(bfe_sim::battle::rules::post_change::NOT_A_MISSION_PLAYER) => {
+                    match w.check_player_change_unit(player, class) {
+                        Ok(()) => super::runtime::ChangeOutcome::UseCommand,
+                        Err(why) => {
+                            eprintln!("post change refused: {why}");
+                            super::runtime::ChangeOutcome::Refused(why.to_owned())
+                        }
+                    }
+                }
+                Err(why) => {
+                    eprintln!("post change refused: {why}");
+                    super::runtime::ChangeOutcome::Refused(why.to_owned())
+                }
+            })
+            .map_err(|e| e.to_string())
+    }
     // The admission's own impact rule export, run again on the live world.
     fn friendly_fire(&mut self, on: bool) -> Result<(), String> {
         let rules = bfe_sim::gen::F3ImpactRules { friendly_fire: on };

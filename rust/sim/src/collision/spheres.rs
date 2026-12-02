@@ -816,6 +816,18 @@ pub fn overlaps_sphere_masked(s: &mut State, world: usize, center: [f64; 3], rad
     false
 }
 
+/// overlapsSphere without the terrain: whether any triangle of the buildings or of an enabled body comes within
+/// the radius of the center (what a droideka's spheres meet; its terrain is met by its own ground test).
+pub fn overlaps_built_masked(s: &State, world: usize, center: [f64; 3], radius: f64, enabled: &[u8], category: u8) -> bool {
+    let bounds = sphere_bounds(center, radius);
+    if tree_overlaps(s, s.worlds[world].tree, &bounds, center, radius * radius, category) { return true; }
+    let w = &s.worlds[world];
+    w.order.iter().enumerate().any(|(place, &slot)| {
+        let slot = slot as usize;
+        enabled[place] != 0 && box_intersects(&s.bodies[slot].bounds, &bounds) && overlaps_body_masked(s, slot, center, radius, category)
+    })
+}
+
 /// CollisionWorld.ground(x, z, top): the terrain's height and its face
 /// normal (turned up) straight under (x, z), searched down from `top`, or
 /// None where there is no terrain.

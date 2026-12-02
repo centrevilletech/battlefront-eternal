@@ -282,7 +282,9 @@ pub(crate) fn hero_offer_fields<'a>(offers: &'a [crate::battle::rules::hero_awar
         let hero = Some(offer.hero.as_str()).filter(|hero| !hero.is_empty() && hero.len() <= MAX_TEXT)?;
         let class = Some(offer.class.as_str()).filter(|class| !class.is_empty() && class.len() <= MAX_TEXT)?;
         let left = (offer.seconds.max(0.0) * 60.0).round();
-        Some(HeroOffer { slot, due: tick.saturating_add(if left.is_finite() { left as u32 } else { 0 }), hero, class })
+        // A hero taken and not yet fielded ends at tick 0: no question, only its deployment row.
+        let due = if offer.taken { 0 } else { tick.saturating_add(if left.is_finite() { left as u32 } else { 0 }) };
+        Some(HeroOffer { slot, due, hero, class })
     })
 }
 

@@ -30,6 +30,24 @@ fn phase_in(units: &mut super::owner::Units) -> &mut Phase {
 units.phase.get_or_insert_with(|| Phase { world: 0, scratch: cb::Scratch::default(), droideka_classes: Vec::new(), droidekas: Vec::new() })
 }
 
+/// A 2005 droideka's current energy and its capacity, when one stands in `slot`.
+pub(crate) fn droideka_energy_in(units: &super::owner::Units, slot: u32) -> Option<(f64, f64)> {
+    let dk = units.phase.as_ref()?.droidekas.get(slot as usize)?.as_ref()?;
+    let bar = dk.swbf2_energy_bar().filter(|&b| b > 0.0)?;
+    Some((dk.swbf2_state.energy, bar))
+}
+
+/// Sets a 2005 droideka's energy to `share` of its capacity, and stops any ball sprint.
+pub(crate) fn set_droideka_energy_in(units: &mut super::owner::Units, slot: u32, share: f64) -> bool {
+    let Some(dk) = units.phase.as_mut().and_then(|p| p.droidekas.get_mut(slot as usize)).and_then(Option::as_mut) else {
+        return false;
+    };
+    let Some(bar) = dk.swbf2_energy_bar().filter(|&b| b > 0.0) else { return false };
+    dk.swbf2_state.energy = v8math::min(v8math::max(share, 0.0), 1.0) * bar;
+    dk.swbf2_state.sprinting = false;
+    true
+}
+
 // Unit's public id is also its canonical slab slot in the owning battle.
 // Look up the current slot generation rather than trusting a JS body mirror.
 // Commands validate gameplay life separately before reaching this helper.
@@ -661,6 +679,10 @@ impl UnitsWorld for ModuleWorld<'_, '_> {
 
     fn sample_muzzles(&mut self, id: u32, unit: &mut Unit, h: f64) {
         if unit.walker { assert!(muzzles::sample_in(&mut self.w.units,id, unit, h), "prepared droideka rig"); }
+    }
+
+    fn exact_spawn(&self) -> bool {
+        self.w.units.exact_spawn
     }
 }
 

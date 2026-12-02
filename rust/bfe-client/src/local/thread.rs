@@ -141,6 +141,12 @@ pub enum WorldMessage {
     /// The player declines the hero offered to them (the Decline key): the battle's character list place the
     /// offer names. The battle passes the hero on at once.
     DeclineHero(usize),
+    /// The player takes the hero offered to them (the Accept key): their soldier leaves the field without a
+    /// death and their deployment screen opens with the hero.
+    AcceptHero(usize),
+    /// The deployment screen's choice after the Enter/Use key at a command post: the player's soldier changes to the
+    /// class where they stand.
+    ChangeUnit { team: u8, class_name: String },
     /// Terminates the 60 Hz world thread cleanly.
     Shutdown,
 }
@@ -344,6 +350,7 @@ struct SharedState {
     combat_records_published: AtomicU64,
     context_poisoned: AtomicBool,
     fault: Mutex<Option<String>>,
+    change_refused: Mutex<Option<String>>,
 }
 
 impl SharedState {
@@ -392,6 +399,7 @@ impl SharedState {
             combat_records_published: AtomicU64::new(0),
             context_poisoned: AtomicBool::new(false),
             fault: Mutex::new(None),
+            change_refused: Mutex::new(None),
         }
     }
 
@@ -744,6 +752,8 @@ impl WorldThread {
                 | WorldMessage::Spawn { .. }
                 | WorldMessage::Respawn
                 | WorldMessage::Spectate
+                | WorldMessage::AcceptHero(_)
+                | WorldMessage::ChangeUnit { .. }
                 | WorldMessage::Shutdown
         );
         match self.shared.commands.lock() {
@@ -876,6 +886,11 @@ impl WorldThread {
         self.shared.paused.load(Ordering::Acquire)
     }
 
+    /// Takes and clears the latest post-change refusal reason from the world thread (non-blocking).
+    pub fn take_change_refused(&self) -> Option<String> {
+        self.shared.change_refused.try_lock().ok().and_then(|mut guard| guard.take())
+    }
+
     /// Cleanly stops the 60 Hz world thread and joins it.
     pub fn shutdown(&mut self) {
         self.shared.shutdown.store(true, Ordering::Release);
@@ -971,6 +986,20 @@ fn run_world_loop<E: Engine>(mut runtime: Box<Runtime<E>>, shared: Arc<SharedSta
                 WorldMessage::Spectate => runtime.spectate_human(),
                 WorldMessage::FriendlyFire(on) => runtime.set_friendly_fire(on),
                 WorldMessage::DeclineHero(place) => runtime.decline_hero_offer(place),
+                WorldMessage::AcceptHero(place) => runtime.accept_hero_offer(place),
+                WorldMessage::ChangeUnit { team, class_name } => {
+                    spawn_reply_pending = true;
+                    match runtime.change_unit(team, &class_name) {
+                        Ok(None) => Ok(()),
+                        Ok(Some(reason)) => {
+                            if let Ok(mut guard) = shared.change_refused.lock() {
+                                *guard = Some(reason);
+                            }
+                            Ok(())
+                        }
+                        Err(err) => Err(err),
+                    }
+                }
                 WorldMessage::Shutdown => {
                     shared.shutdown.store(true, Ordering::Release);
                     break 'battle;

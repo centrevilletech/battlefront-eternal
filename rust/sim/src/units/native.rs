@@ -83,6 +83,11 @@ impl DroidekaBody {
         DroidekaParts { def: self.def, clips: self.clips.clone(), rig: None }
     }
 
+    /// The 2005 droideka's energy capacity, when this body plays in a 2005 battle.
+    pub fn swbf2_energy_bar(&self) -> Option<f64> {
+        self.def.swbf2.as_ref().map(|s| s.energy_bar)
+    }
+
     // Droideka.touchPolygons consumes the same ordered triangles as page
     // prediction. Convert one borrowed triangle on the stack, not an entire
     // gather into a second set of growable vectors at each collision pass.

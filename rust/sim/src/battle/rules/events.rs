@@ -347,6 +347,13 @@ impl EventDriven {
     pub fn team_points(&self) -> &[u32; TEAM_COUNT] { &self.scores }
     pub fn score_limit(&self) -> Option<u32> { self.score_limit }
     pub fn personal_points(&self) -> &[PersonalScore] { &self.personal }
+    /// Sets `who`'s points (for tests: a class locked by points).
+    pub(crate) fn set_personal_points(&mut self, who: Ref<Character>, points: i32) {
+        match self.personal.iter_mut().find(|row| row.character == who) {
+            Some(row) => row.points = points,
+            None => self.personal.push(PersonalScore { character: who, points }),
+        }
+    }
     pub(crate) fn reset_personal_points(&mut self, who: Ref<Character>) {
         self.personal.retain(|row| row.character != who);
     }

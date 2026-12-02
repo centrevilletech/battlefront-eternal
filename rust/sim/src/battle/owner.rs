@@ -38,6 +38,13 @@ pub(crate) struct BattleOwner {
     pub(crate) spectate_exit: bool,
     /// The body leaving for spectating while its death runs: no death, reinforcement or match point is charged.
     pub(crate) quiet_exit: Option<crate::store::Ref<crate::gen::Unit>>,
+    /// The tick of each player's last change of unit (post_change), for its least interval.
+    pub(crate) post_change_at: Vec<(crate::store::Ref<crate::gen::Character>, u32)>,
+    /// The soldiers made by a change of unit (their unit and life) and the shares carried to them.
+    pub(crate) post_change_chain: Vec<super::rules::post_change::Chain>,
+    /// Humans taken off the field for a choice of their own (the hero, a change of unit): no automatic respawn
+    /// until they spawn.
+    pub(crate) held_choice: Vec<crate::store::Ref<crate::gen::Character>>,
 }
 impl BattleOwner {
     pub(crate) const fn new() -> Self {
@@ -45,7 +52,7 @@ impl BattleOwner {
             tail: None, rule_events: None, death_tickets: super::rules::DeathTickets::Conquest, hero_award: None, ground_doors: None,
             rule_factory: None, prepared_mission: None, rule_request: None, map_goal_regions: None, roster: None, connections: None,
             goal_handles: None, melee_driver: None, soldier_phase: crate::units::f3::released_step_in, bot_phase: crate::ai::owned::entry::native_phase_in::<false>, parked_goal_bots: Vec::new(), goal_installations: 0,
-            spectate_exit: false, quiet_exit: None }
+            spectate_exit: false, quiet_exit: None, post_change_at: Vec::new(), post_change_chain: Vec::new(), held_choice: Vec::new() }
     }
 }
 

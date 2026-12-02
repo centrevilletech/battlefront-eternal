@@ -771,6 +771,7 @@ pub fn f4_tail_in(w: &mut Root) {
         super::rules::hero_health::advance(w,input.dt);
         super::rules::hero_award::advance(w);
     }
+    super::rules::post_change::advance(w);
     let mut state = {
         w.battle.tail
             .take()
@@ -788,6 +789,7 @@ pub fn f4_tail_in(w: &mut Root) {
             // for a network player. That player belongs to his connection's
             // body, even when the retained Character reference is identical.
             character: if input.server { None } else { state.owner.prepared.local_character },
+            exact: None,
         };
         let mut actions = Actions { w,
             services:services.reborrow(),
@@ -836,6 +838,7 @@ pub(crate) fn spawning<T>(w: &mut Root,
     let mut lifecycle = Native {
         local,
         character: state.owner.prepared.local_character,
+        exact: None,
     };
     let mut actions = Actions { w,
         services:services.reborrow(),
@@ -861,8 +864,10 @@ pub(crate) fn owns_player_in(w: &mut Root, unit:crate::store::Ref<Unit>)->bool {
     super::f4_core::owns_lifecycle_in(&mut w.battle) && state(&mut w.battle).owner.local==Some(unit)
 }
 pub(crate) fn auto_respawn_in(w: &mut Root, services:f3::WorldServices<'_>) {
+    // A player taken off for a choice of his own (the hero, a change of unit) chooses on his screen.
+    if w.battle.tail.as_ref().and_then(|s| s.owner.prepared.local_character).is_some_and(|c| w.battle.held_choice.contains(&c)) { return; }
     let mut state = w.battle.tail.take().expect("idle battle tail");
-    let mut lifecycle=Native{local:state.owner.local,character:state.owner.prepared.local_character};
+    let mut lifecycle=Native{local:state.owner.local,character:state.owner.prepared.local_character,exact:None};
     let mut shell = state.shell.take().expect("retained tail shell");
     std::mem::swap(&mut shell, &mut w.sim.store);
     state.human.auto_respawn(w,&mut shell,&mut state.owner.prepared,services,&mut lifecycle,state.owner.local);
@@ -876,7 +881,7 @@ pub(crate) fn auto_respawn_in(w: &mut Root, services:f3::WorldServices<'_>) {
 /// choices. Network spawn points use the connection ordinal's fixed uniform;
 /// choosing a fallback post uses one half, never a gameplay RNG draw.
 pub(crate) fn connection_spawn(w: &mut Root, character:crate::store::Ref<Character>, previous:Option<crate::store::Ref<Unit>>,
-    class:StrId, post:Option<StrId>,ordinal:f64,mut services:f3::WorldServices<'_>)->Option<(crate::store::Ref<Unit>,StrId)> {
+    class:StrId, post:Option<StrId>,ordinal:f64,placed:Option<[f64;4]>,mut services:f3::WorldServices<'_>)->Option<(crate::store::Ref<Unit>,StrId)> {
     let team=w.sim.store.character.get(character)?.team;
     let mut state=w.battle.tail.take().expect("idle battle tail");
     let result=(|| {
@@ -884,13 +889,15 @@ pub(crate) fn connection_spawn(w: &mut Root, character:crate::store::Ref<Charact
     if !state.human.human.prepared.rosters.get(team as usize).is_some_and(|r|r.contains(&class))
         && super::rules::hero_award::offered_class(w,character).is_none_or(|(_,hero)|hero!=class) {return None;}
     let awaiting_post_load = state.owner.tail.rules.awaiting_post_load();
-    let mut lifecycle=Native{local:None,character:None};let mut human=super::native_human::NoHuman;
+    let mut lifecycle=Native{local:None,character:None,exact:None};let mut human=super::native_human::NoHuman;
     let mut actions=Actions{w,services:services.reborrow(),lifecycle:&mut lifecycle,human:&mut human,local:None,effects:state.effects};
     let mut world=super::owned_world::World{prepared:&mut state.owner.prepared,services:&mut actions,local:None,classic:state.owner.classic};
     let choices=&mut state.human.human.choices;
     let mut shell=state.shell.take().expect("retained tail shell");
     std::mem::swap(&mut shell,&mut world.services.w.sim.store);
     let choice=(|| {
+    // A change of unit at a post: the new soldier is made where the old one stood (no spawn point of its own).
+    if let (Some(point), Some(name)) = (placed, post) { return Some((point, name)); }
     // Landed transports use the original ground-normal admission test.
     choices.begin_with(&mut shell,&mut world,|world,at,body| {
         let w = &mut *world.services.w;
@@ -915,6 +922,7 @@ pub(crate) fn connection_spawn(w: &mut Root, character:crate::store::Ref<Charact
     let was_alive=previous.and_then(|r|w.sim.store.unit.get(r)).is_some_and(|u|u.alive);
     let unit=super::f4_factory::player(w,&F4PlayerRequest{character:Some(character),body:previous,class_name:class,
         post:Some(name),position,yaw:point[3],local:false},world.services.services.reborrow())?;
+    if placed.is_some() { f3::place_exactly_in(w, unit, [point[0], point[1], point[2]]); }
     let c=w.sim.store.character.get_mut(character).unwrap();c.unit=Some(unit);c.class_name=Some(class);
     if let Some(spawn)=&mut c.spawn {spawn.ready=false;spawn.timer=f64::INFINITY;}
     if !was_alive {if let Some(team)=w.sim.store.spawning.teams.iter_mut().find(|row|row.index==team) {team.living+=1.0;}}
@@ -958,7 +966,7 @@ pub fn f4_unit_spawn_in(w: &mut Root)->i32 {
     };
     super::f4_live::count_external(&mut w.battle, F4UnitSpawn::WORDS);
     let outer=f3::external_in(w);
-    let state=state(&mut w.battle);let mut lifecycle=Native{local:state.owner.local,character:state.owner.prepared.local_character};
+    let state=state(&mut w.battle);let mut lifecycle=Native{local:state.owner.local,character:state.owner.prepared.local_character,exact:None};
     let unit=f3::with_services_in(w, |w, services|lifecycle.spawn(w,character,Some(input.class_name),post,input.position,Some(input.yaw),services.expect("native spawn body services")));
     super::f4_core::mark_tail_in(&mut w.battle, &w.sim.store);outer.finish(w, true);
     unit.map_or(-1,|r|r.slot as i32)
@@ -979,6 +987,8 @@ impl State {
                     .and_then(|class| Command::spawn(class, c.post, strings)),
                 HsCommandKind::Suicide => Some(Command::Suicide),
                 HsCommandKind::Cancel => Some(Command::Cancel),
+                // A change of unit is the players step's (post_change), never the battle tail's.
+                HsCommandKind::Change => None,
             };
             if let Some(command) = command {
                 self.commands.push(command);
@@ -1153,3 +1163,24 @@ mod native_commands {
 
 #[cfg(test)]
 pub(super) mod rule_tests;
+
+/// The Instant Action player's body as the battle tail keeps it, and the character it plays.
+pub(crate) fn local_body(battle: &BattleOwner) -> Option<(crate::store::Ref<Unit>, Option<crate::store::Ref<Character>>)> {
+    let state = battle.tail.as_ref()?;
+    Some((state.owner.local?, state.owner.prepared.local_character))
+}
+
+/// Whether `class` is in `team`'s roster as the battle tail keeps it (a 2004 battle's rosters).
+pub(crate) fn roster_has(battle: &BattleOwner, team: f64, class: StrId) -> bool {
+    battle.tail.as_ref().and_then(|state| state.human.human.prepared.rosters.get(team as usize)).is_some_and(|r| r.contains(&class))
+}
+
+/// The class of `team`'s roster in the battle tail that `same` picks (a 2004 battle's rosters).
+pub(crate) fn roster_named(battle: &BattleOwner, team: f64, same: impl Fn(&StrId) -> bool) -> Option<StrId> {
+    battle.tail.as_ref().and_then(|state| state.human.human.prepared.rosters.get(team as usize))?.iter().copied().find(|c| same(c))
+}
+
+/// `team`'s roster as the battle tail keeps it (a 2004 battle's), for tests and tools.
+pub(crate) fn roster_of(battle: &BattleOwner, team: f64) -> Option<&[StrId]> {
+    battle.tail.as_ref().and_then(|state| state.human.human.prepared.rosters.get(team as usize)).map(Vec::as_slice)
+}

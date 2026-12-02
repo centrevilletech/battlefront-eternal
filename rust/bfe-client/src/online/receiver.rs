@@ -42,6 +42,10 @@ pub struct Own {
     pub dive: f64,
     pub fuel: f64,
     pub lock: f64,
+    /// Standing on ground, settled at its current feet, and (for 2005 soldiers) not busy rolling/tumbling/recovering.
+    pub grounded: bool,
+    pub settled: bool,
+    pub swbf2_busy: bool,
     /// A 2005 hero's power lock target (unit slot and life) while one holds,
     /// from his own soldier body.
     pub power_lock: Option<(u16, u32)>,
@@ -84,6 +88,13 @@ impl Own {
             self.air = body.air;
             self.dive = body.numbers[3];
             self.lock = body.numbers[5];
+            self.grounded = body.grounded;
+            self.settled = body.flags & 1 == 0
+                || body.vectors[0]
+                    .iter()
+                    .zip(body.vectors[3])
+                    .all(|(a, b)| a.is_finite() && b.is_finite() && (a - b).abs() <= 1e-4);
+            self.swbf2_busy = false;
         }
     }
 }
@@ -710,6 +721,10 @@ impl Receiver {
                         self.own.posture = (body.mode >= 11) as usize;
                         self.own.air = 0;
                         self.own.dive = 0.;
+                        self.own.lock = 0.;
+                        self.own.grounded = body.flags & 1 != 0;
+                        self.own.settled = true;
+                        self.own.swbf2_busy = false;
                     }
                 } else if head.body_schema == 7 {
                     if bfe_sim::prediction::corrections::decode_compact_flight_into(
@@ -725,6 +740,9 @@ impl Receiver {
                         self.own.velocity = self.flight.vectors[1];
                         self.own.yaw = self.flight.seat[0].value;
                         self.own.pitch = self.flight.seat[1].value;
+                        self.own.grounded = false;
+                        self.own.settled = false;
+                        self.own.swbf2_busy = false;
                         use bfe_sim::gen::ClientFlightEnumField as field;
                         self.own.flight = Some(self.flight.enums[field::State as usize]);
                         self.own.flight_warning = self.flight.enums[field::Warning as usize];
@@ -734,6 +752,9 @@ impl Receiver {
                     }
                 } else if head.body_schema == 10 {
                     if let Ok(body) = bfe_sim::prediction::corrections::decode_ground(head.body.get(bytes), true, [true; 2]) {
+                        self.own.grounded = false;
+                        self.own.settled = false;
+                        self.own.swbf2_busy = false;
                         self.own.position = body.position;
                         self.own.velocity = body.velocity;
                         self.own.yaw = body.seat[0].value;
@@ -1099,10 +1120,12 @@ impl Receiver {
                         body.and_then(|b| swbf2_body::revision_body(b).ok()).and_then(|b| b.get(..swbf2_body::compact_len(b)?))
                     };
                     self.own.apply_compact_soldier(compact);
-                    // After the movement state: his power lock, while one holds.
-                    self.own.power_lock = body.filter(|_| head.body_schema == swbf2_body::SCHEMA)
+                    // After the movement state: his busy flags and his power lock, while one holds.
+                    let suffix = body.filter(|_| head.body_schema == swbf2_body::SCHEMA)
                         .and_then(|b| swbf2_body::revision_body(b).ok())
-                        .and_then(|b| b.get(swbf2_body::compact_len(b)?..))
+                        .and_then(|b| b.get(swbf2_body::compact_len(b)?..));
+                    self.own.swbf2_busy = suffix.is_some_and(swbf2_body::busy);
+                    self.own.power_lock = suffix
                         .and_then(|suffix| swbf2_body::split_lock(suffix).ok())
                         .and_then(|(_, lock)| lock);
                 } else if head.body_schema == bfe_sim::wire::space::OWN_BODY_SCHEMA {
@@ -1112,6 +1135,9 @@ impl Receiver {
                             Ok(bfe_sim::wire::space::OwnSpaceBody::Pilot(p)) => {
                                 self.own.position = p.position;
                                 self.own.velocity = p.velocity;
+                                self.own.grounded = false;
+                                self.own.settled = false;
+                                self.own.swbf2_busy = false;
                                 self.own.flight = Some(p.state);
                                 self.own.flight_can_land = p.can_land;
                                 self.own.flight_warning = u8::from(p.oob_warning);
@@ -1122,6 +1148,9 @@ impl Receiver {
                             Ok(bfe_sim::wire::space::OwnSpaceBody::Chair(c)) => {
                                 self.own.position = c.feet;
                                 self.own.velocity = [0.; 3];
+                                self.own.grounded = false;
+                                self.own.settled = false;
+                                self.own.swbf2_busy = false;
                                 if let Some(history) = &mut self.space {
                                     space.apply_own_to_latest(self.own.team, self.mission.as_deref(), history);
                                 }
@@ -1150,6 +1179,10 @@ impl Receiver {
                         self.own.posture = (body.mode >= 11) as usize;
                         self.own.air = 0;
                         self.own.dive = 0.;
+                        self.own.lock = 0.;
+                        self.own.grounded = body.flags & 1 != 0;
+                        self.own.settled = true;
+                        self.own.swbf2_busy = false;
                     }
                 } else if head.body_schema == 7 {
                     if bfe_sim::prediction::corrections::decode_compact_flight_into(
@@ -1165,6 +1198,9 @@ impl Receiver {
                         self.own.velocity = self.flight.vectors[1];
                         self.own.yaw = self.flight.seat[0].value;
                         self.own.pitch = self.flight.seat[1].value;
+                        self.own.grounded = false;
+                        self.own.settled = false;
+                        self.own.swbf2_busy = false;
                         use bfe_sim::gen::ClientFlightEnumField as field;
                         self.own.flight = Some(self.flight.enums[field::State as usize]);
                         self.own.flight_warning = self.flight.enums[field::Warning as usize];
@@ -1178,6 +1214,9 @@ impl Receiver {
                         self.own.velocity = body.velocity;
                         self.own.yaw = body.seat[0].value;
                         self.own.pitch = body.seat[1].value;
+                        self.own.grounded = false;
+                        self.own.settled = false;
+                        self.own.swbf2_busy = false;
                     }
                 }
                 self.own_fact.fill(0.);
@@ -1712,6 +1751,37 @@ impl Receiver {
     /// Latest `0x0205` hero combat display for `(slot, life)`, if present.
     pub fn swbf2_combat_display(&self, slot: u32, life: u32) -> Option<bfe_sim::wire::melee::Display> {
         self.swbf2_combat_displays.get(&slot).filter(|(known, _)| *known == life).map(|(_, display)| *display)
+    }
+    /// Whether the player's own living body is standing steady, grounded, deployed and free of incapacitations
+    /// to change unit at a command post (mirrors `bfe_sim::battle::rules::post_change::steady`).
+    pub fn own_steady_for_change(&self, held_by_creature: bool) -> bool {
+        let own = &self.own;
+        if !own.alive
+            || own.mount.is_some()
+            || own.remote.is_some()
+            || own.vehicle != 0.
+            || own.flight.is_some()
+            || held_by_creature
+        {
+            return false;
+        }
+        if self
+            .swbf2_combat_display(own.id as u32, own.generation as u32)
+            .is_some_and(|d| d.choked.is_some() || d.tumble.is_some())
+        {
+            return false;
+        }
+        if own.walker {
+            own.grounded && own.walker_mode < 11 && own.walker_mode != 3 && own.walker_mode != 4
+        } else {
+            own.grounded
+                && own.settled
+                && own.air == 0
+                && own.dive == 0.
+                && own.lock.is_finite()
+                && own.lock <= 0.
+                && !own.swbf2_busy
+        }
     }
     /// Latest `0x0206` thrown lightsaber field for `(slot, life)`, if present.
     pub fn swbf2_throw(&self, slot: u32, life: u32) -> Option<bfe_sim::wire::thrown::Throw> {
@@ -2496,5 +2566,88 @@ mod tests {
         let mut receiver = Receiver::new(serde_json::json!({"contentEpoch":1}));
         receiver.message(true, br#"{"type":"entity-registry","registry":{"contentEpoch":1}}"#, 0.);
         assert!(receiver.deployed_agrees(&[]) && !receiver.deployed_agrees(&local));
+    }
+
+    #[test]
+    fn own_steady_for_change_checks_body_and_incapacitations() {
+        let mut receiver = Receiver::new(serde_json::Value::Null);
+        receiver.own = Own {
+            id: 7.,
+            generation: 2.,
+            alive: true,
+            grounded: true,
+            settled: true,
+            ..Default::default()
+        };
+        assert!(receiver.own_steady_for_change(false), "steady soldier");
+        assert!(!receiver.own_steady_for_change(true), "held by a creature");
+
+        receiver.own.grounded = false;
+        assert!(!receiver.own_steady_for_change(false), "ungrounded soldier");
+        receiver.own.grounded = true;
+
+        receiver.own.settled = false;
+        assert!(!receiver.own_steady_for_change(false), "unsettled soldier");
+        receiver.own.settled = true;
+
+        receiver.own.air = 1;
+        assert!(!receiver.own_steady_for_change(false), "airborne soldier");
+        receiver.own.air = 0;
+
+        receiver.own.dive = 0.25;
+        assert!(!receiver.own_steady_for_change(false), "diving soldier");
+        receiver.own.dive = 0.;
+
+        receiver.own.lock = 0.2;
+        assert!(!receiver.own_steady_for_change(false), "movement-locked soldier");
+        receiver.own.lock = 0.;
+
+        receiver.own.swbf2_busy = true;
+        assert!(!receiver.own_steady_for_change(false), "rolling/tumbling/recovering 2005 soldier");
+        receiver.own.swbf2_busy = false;
+
+        receiver.own.mount = Some((1, 1, 0));
+        assert!(!receiver.own_steady_for_change(false), "seated");
+        receiver.own.mount = None;
+
+        receiver.own.remote = Some((1, 1, 0));
+        assert!(!receiver.own_steady_for_change(false), "piloting recon droid");
+        receiver.own.remote = None;
+
+        receiver.swbf2_combat_displays.insert(
+            7,
+            (2, bfe_sim::wire::melee::Display { choked: Some(0), ..Default::default() }),
+        );
+        assert!(!receiver.own_steady_for_change(false), "Force choked");
+        receiver.swbf2_combat_displays.insert(
+            7,
+            (
+                2,
+                bfe_sim::wire::melee::Display {
+                    tumble: Some(bfe_sim::wire::melee::TumblePose {
+                        phase: 2,
+                        flags: 0,
+                        origin: 10.,
+                        angle_origin: 0.,
+                        spin_rate: 0.,
+                        heading: 0.,
+                    }),
+                    ..Default::default()
+                },
+            ),
+        );
+        assert!(!receiver.own_steady_for_change(false), "tumbling");
+        receiver.swbf2_combat_displays.clear();
+
+        receiver.own.walker = true;
+        receiver.own.walker_mode = 0;
+        assert!(receiver.own_steady_for_change(false), "deployed grounded droideka");
+        for blocked_mode in [3u8, 4, 11, 12, 13] {
+            receiver.own.walker_mode = blocked_mode;
+            assert!(!receiver.own_steady_for_change(false), "droideka mode {blocked_mode}");
+        }
+        receiver.own.walker_mode = 0;
+        receiver.own.grounded = false;
+        assert!(!receiver.own_steady_for_change(false), "airborne droideka");
     }
 }

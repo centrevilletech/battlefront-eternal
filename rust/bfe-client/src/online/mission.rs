@@ -131,6 +131,8 @@ pub struct Mission {
     /// A field of this epoch has come: until then, the notices that came with
     /// the welcome are this epoch's.
     begun: bool,
+    /// Latest post-change refusal reason delivered on a personal text notice.
+    change_refused: Option<String>,
 }
 
 const INVALID: &str = "invalid Battlefront II mission record";
@@ -189,7 +191,13 @@ impl Mission {
             hit_life: None,
             previous_lock: None,
             begun: false,
+            change_refused: None,
         }
+    }
+
+    /// Takes and clears the latest post-change refusal reason sent by the authority.
+    pub fn take_change_refused(&mut self) -> Option<String> {
+        self.change_refused.take()
     }
 
     /// What the authority says of the player's own soldier leaving the
@@ -230,6 +238,7 @@ impl Mission {
         self.specialists = Default::default();
         self.poses.fill(None);
         self.own_leaving = None;
+        self.change_refused = None;
         (self.hit, self.hit_life, self.previous_lock) = (None, None, None);
     }
 
@@ -337,7 +346,7 @@ impl Mission {
     pub fn hero_offer_sights(&self, tick: u32, out: &mut Vec<bfe_sim::battle::rules::hero_award::HeroOfferSight>) {
         out.clear();
         out.extend(self.hero_offers.iter().map(|(slot, due, hero, class)| bfe_sim::battle::rules::hero_award::HeroOfferSight {
-            place: usize::from(*slot), hero: hero.clone(), class: class.clone(), seconds: f64::from(due.saturating_sub(tick)) / 60.0,
+            place: usize::from(*slot), hero: hero.clone(), class: class.clone(), seconds: f64::from(due.saturating_sub(tick)) / 60.0, taken: *due == 0,
         }));
     }
 
@@ -402,6 +411,14 @@ impl Mission {
         let notice = wire::Notice::read(body)?;
         if notice.sequence <= self.sequence { return Err(INVALID); }
         self.sequence = notice.sequence;
+        if let wire::Cue::Text(key) = &notice.cue {
+            if let Some(reason) = key.strip_prefix(bfe_sim::battle::rules::post_change::REFUSED) {
+                if !reason.is_empty() {
+                    self.change_refused = Some(reason.to_owned());
+                }
+                return Ok(());
+            }
+        }
         let participant = |actor: wire::Actor| Participant { slot: actor.slot.into(), human: actor.human, class: Some(actor.class).filter(|id| *id != 0) };
         let value = match &notice.cue {
             // The authority sent it to whom it is for.

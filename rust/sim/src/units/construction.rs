@@ -69,6 +69,14 @@ impl Construction {
         self.ready.iter().any(|body|body.unit.class_name==class &&
             (body.local.is_none() || body.local==Some(owner)))
     }
+    /// Whether the retired list has room for a local class replacement.
+    pub fn has_retired_room(&self) -> bool {
+        self.retired.len() < self.retired.capacity()
+    }
+    /// The body kind of any prepared cold row for `class` (Soldier vs Droideka).
+    pub fn body_of(&self, class: StrId) -> Option<&crate::gen::UnitBody> {
+        self.ready.iter().find(|body| body.unit.class_name == class).map(|body| &body.unit.soldier)
+    }
     /// PlayerBodies keeps an inactive body's native state and class buffers.
     /// The old row is moved, never cloned or rebuilt when that class returns.
     pub fn recycle_local(&mut self, owner:&mut Ownership, cookie:u32, source:Ref<Unit>) {

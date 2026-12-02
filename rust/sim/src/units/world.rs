@@ -95,6 +95,8 @@ pub trait UnitsWorld {
     /// `None` for 2004 (`GameFamily::Swbf1`), which runs the legacy fixed box.
     fn carried_in_space(&self, _slot: u32, _life: f64) -> bool { false }
     fn map_world_bounds(&self) -> Option<super::damage::MapWorldBounds> { None }
+    /// Whether this spawn places the body at exact feet with no downward raycast (a change of unit at a post).
+    fn exact_spawn(&self) -> bool { false }
     /// remove()'s onRemoved: the factory takes the body back into its
     /// class's pool (UnitFactory.release).
     fn release(&mut self, id: u32, unit: &Unit);

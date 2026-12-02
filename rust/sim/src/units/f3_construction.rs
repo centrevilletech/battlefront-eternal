@@ -157,6 +157,57 @@ pub fn f3_factory_player_bind_in(world_ctx: &mut crate::world::owner::World) {
     world_ctx.units.factory.as_mut().expect("prepared unit service").bind_player(&world_ctx.sim.store,input);
 }
 
+/// Body shape of a prepared or live unit class, for read-only placement checks before spawning.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum ClassBody {
+    Soldier,
+    Droideka { ball_radius: f64 },
+}
+
+fn body_kind(body: &UnitBody) -> ClassBody {
+    match body {
+        UnitBody::Soldier(_) => ClassBody::Soldier,
+        UnitBody::Droideka(d) => ClassBody::Droideka { ball_radius: d.ball_radius },
+    }
+}
+
+/// Read-only check matching `player_in`: whether `character` has a player binding and the factory can
+/// realize a body of `class` right now without touching the world.
+pub(crate) fn can_make_in(
+    world_ctx: &crate::world::owner::World,
+    character: Ref<Character>,
+    previous: Option<Ref<Unit>>,
+    class: StrId,
+    local: bool,
+) -> bool {
+    let Some(f) = world_ctx.units.factory.as_ref() else { return false };
+    let Some(state) = world_ctx.units.state.as_ref() else { return false };
+    let Some(binding) = f.players.iter().find(|row| row.character == character && row.local == local) else {
+        return false;
+    };
+    let old = previous.or(binding.body);
+    if let Some(reference) = old {
+        let Some(unit) = world_ctx.sim.store.unit.get(reference) else { return false };
+        if unit.class_name == class {
+            return true;
+        }
+        return if local {
+            f.construction.has_retired_room() && f.construction.local_available(class, reference)
+        } else {
+            f.construction.can_acquire(&world_ctx.sim.store, f3::owner_ref(state), class)
+        };
+    }
+    f.construction.can_acquire(&world_ctx.sim.store, f3::owner_ref(state), class)
+}
+
+/// Read-only body kind of `class`, checking both prepared cold rows and live/pooled store rows.
+pub(crate) fn class_body_in(world_ctx: &crate::world::owner::World, class: StrId) -> Option<ClassBody> {
+    if let Some(body) = world_ctx.units.factory.as_ref().and_then(|f| f.construction.body_of(class)) {
+        return Some(body_kind(body));
+    }
+    world_ctx.sim.store.unit.iter().find(|(_, u)| u.class_name == class).map(|(_, u)| body_kind(&u.soldier))
+}
+
 /// spawnUnit's human branch and NetworkWorld.spawn both return a spawned
 /// body. A connection changes pooled bodies; the viewpoint retains its Unit.
 /// Removal precedes acquisition so the old body's corpse enters its pool at

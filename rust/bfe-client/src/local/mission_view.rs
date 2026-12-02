@@ -339,6 +339,11 @@ pub struct Observation {
 }
 
 impl Observation {
+    /// Whether the player carries a flag (a flag carrier changes no unit).
+    pub(crate) fn carries_flag(&self) -> bool {
+        self.local_character.is_some_and(|(place, _)| self.flags.iter().any(|f| f.carrier.is_some_and(|(c, _)| c == place)))
+    }
+
     /// The battle's flags as the HUD shows them (Capture the Flag; empty otherwise).
     pub fn flags(&self) -> &[bfe_sim::battle::ctf::FlagSight] {
         &self.flags

@@ -93,6 +93,19 @@ pub fn split_lock(suffix: &[u8]) -> Result<(&[u8], Option<(u16, u32)>), &'static
     Ok((state, read_lock(tail)?))
 }
 
+/// Whether a 2005 soldier suffix says the soldier is rolling, tumbling, unsupported or in a landing lock
+/// (not standing free on the ground, so a change of unit at a post is not offered). Truncated bytes return true.
+pub fn busy(suffix: &[u8]) -> bool {
+    let Some(&moves) = suffix.get(8) else { return true };
+    if moves & (ROLL | TUMBLING | UNSUPPORTED) != 0 {
+        return true;
+    }
+    let at = 9 + 8 * usize::from(moves & SPRINT != 0);
+    let Some(raw) = suffix.get(at..at + 8).and_then(|s| <[u8; 8]>::try_from(s).ok()) else { return true };
+    let land_cooldown = f64::from_le_bytes(raw);
+    !land_cooldown.is_finite() || land_cooldown > 0.0
+}
+
 /// Suffix bytes for `state`.
 pub fn suffix_len(state: &State) -> usize {
     21 + 8 * usize::from(state.sprint_time.is_some()) + 8 * usize::from(state.roll.is_some())
@@ -473,5 +486,17 @@ mod tests {
         assert_eq!(compact_len(&[0]), Some(124));
         assert_eq!(compact_len(&[3]), Some(149));
         assert_eq!(compact_len(&[4]), None);
+    }
+
+    #[test]
+    fn busy_reports_roll_tumble_unsupported_and_landing_lock() {
+        assert!(!busy(&bits(&idle(10.0))));
+        assert!(!busy(&bits(&State { sprint_time: Some(0.2), ..idle(10.0) })), "sprinting on the ground is not busy");
+        assert!(busy(&bits(&State { land_cooldown: 0.1, ..idle(10.0) })));
+        assert!(busy(&bits(&State { sprint_time: Some(0.2), land_cooldown: 0.1, ..idle(10.0) })));
+        assert!(busy(&bits(&State { roll: Some(Roll { direction: RollDirection::Left, elapsed: 0.1 }), ..idle(10.0) })));
+        assert!(busy(&bits(&State { tumble: Some(thrown()), ..idle(10.0) })));
+        assert!(busy(&bits(&State { unsupported_time: Some(0.05), ..idle(10.0) })));
+        assert!(busy(&[]), "truncated suffix fails closed");
     }
 }

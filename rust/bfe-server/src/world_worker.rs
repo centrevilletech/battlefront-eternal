@@ -1,6 +1,5 @@
 //! Native authoritative world host (`SnapshotHost` in
 //! `src/runtime/snapshot-host.js`, and `createMultiplayerWorld`).
-
 use crate::udp_peer::{ACK_MAGIC, INPUT_MAGIC};
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
@@ -33,6 +32,8 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::Path;
 
+/// The least time between two hero answers or changes of unit from one peer, in milliseconds.
+const RECORD_GAP_MS: f64 = 250.0;
 /// Canonical 7 view property names expected by `InputMailbox` (`src/sim/wasm/runtime/input-mailbox.js`
 /// and `rust/sim/src/input/owner.rs`).
 const VIEW_FIELD_NAMES: [&str; 7] = [
@@ -1288,6 +1289,9 @@ pub struct NativeWorldHost {
     flight_ceiling: Option<f64>,
     /// Each 2005 client's plan of the match, by peer id.
     plans: HashMap<String, bfe_sim::wire::revisions::Plan>,
+    /// When each peer's last hero answer and last change of unit were taken (milliseconds): one of each kind
+    /// per RECORD_GAP_MS.
+    answered_at: HashMap<String, [f64; 2]>,
     /// The classes a scripted 2005 battle's teams may choose, as joining
     /// clients are told them; none in every other battle.
     roster: Option<bfe_sim::wire::mission::Roster>,
@@ -1870,6 +1874,7 @@ impl NativeWorldHost {
             gate,
             flight_ceiling: None,
             plans: HashMap::new(),
+            answered_at: HashMap::new(),
             roster: None,
             notices: Default::default(),
             weapon_ids: HashMap::new(),
@@ -2649,6 +2654,7 @@ impl NativeWorldHost {
     /// Removes a disconnected player from the world roster (`leave(client)`).
     pub fn remove_player(&mut self, peer_id: &str) {
         self.plans.remove(peer_id);
+        self.answered_at.remove(peer_id);
         self.notices.leave(peer_id);
         if let Some(native_id) = self.native_by_client.remove(peer_id) {
             self.client_by_native.remove(&native_id);
@@ -2820,7 +2826,7 @@ impl NativeWorldHost {
         body: &Value,
         now_ms: f64,
     ) -> bool {
-        use bfe_sim::wire::revisions::{Use, HERO_DECLINE};
+        use bfe_sim::wire::revisions::{Use, HERO_ACCEPT, HERO_DECLINE, POST_CHANGE};
         self.last_now_ms = self.last_now_ms.max(now_ms);
         if self.family != GameFamily::Swbf2 || !self.world_admitted {
             return false;
@@ -2832,8 +2838,25 @@ impl NativeWorldHost {
         if !negotiated {
             return false;
         }
+        // A person answers an offer or changes unit a few times a minute: one such record per RECORD_GAP_MS a
+        // peer, the rest dropped before the world reads them.
+        // Hero answers and changes of unit have a gap each (a decline then a change is two people's worth).
+        if matches!(kind, HERO_DECLINE | HERO_ACCEPT | POST_CHANGE) {
+            let bucket = usize::from(kind == POST_CHANGE);
+            if self.answered_at.get(peer_id).is_some_and(|at| now_ms - at[bucket] < RECORD_GAP_MS) {
+                return false;
+            }
+            match self.answered_at.get_mut(peer_id) {
+                Some(at) => at[bucket] = now_ms,
+                None => {
+                    let mut at = [f64::NEG_INFINITY; 2];
+                    at[bucket] = now_ms;
+                    self.answered_at.insert(peer_id.to_owned(), at);
+                }
+            }
+        }
         match (kind, revision) {
-            (HERO_DECLINE, 1) => {
+            (HERO_DECLINE, 1) | (HERO_ACCEPT, 1) => {
                 if !body.as_object().is_some_and(|o| o.is_empty()) {
                     return false;
                 }
@@ -2843,9 +2866,36 @@ impl NativeWorldHost {
                 let Some(&player) = self.player_by_native.get(native_id) else {
                     return false;
                 };
-                self.context
-                    .world_network_decline_hero_offer(player)
-                    .unwrap_or(false)
+                let answer = if kind == HERO_ACCEPT {
+                    self.context.world_network_accept_hero_offer(player)
+                } else {
+                    self.context.world_network_decline_hero_offer(player)
+                };
+                answer.unwrap_or(false)
+            }
+            (POST_CHANGE, 1) => {
+                // Exactly one field, the class name (1 to 64 bytes).
+                if !body.as_object().is_some_and(|o| o.len() == 1) {
+                    return false;
+                }
+                let Some(class) = body.get("class").and_then(Value::as_str).filter(|c| !c.is_empty() && c.len() <= 64) else {
+                    return false;
+                };
+                let Some(&player) = self.native_by_client.get(peer_id).and_then(|id| self.player_by_native.get(id)) else {
+                    return false;
+                };
+                match self.context.world_network_change_unit_result(player, class) {
+                    Ok(Ok(())) => true,
+                    Ok(Err(reason)) => {
+                        let cue = bfe_sim::wire::mission::Cue::Text(format!(
+                            "{}{reason}",
+                            bfe_sim::battle::rules::post_change::REFUSED,
+                        ));
+                        self.notices.tell(peer_id, self.tick, &cue);
+                        false
+                    }
+                    Err(_) => false,
+                }
             }
             _ => false,
         }

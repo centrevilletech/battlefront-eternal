@@ -140,6 +140,11 @@ pub struct HudPostMeta {
     pub position: [f64; 3],
     pub team: u8,
     pub active: bool,
+    /// The class's SwitchClassRadius (2005): changing unit within it of the post object.
+    pub switch_radius: f64,
+    /// It names a spawn path or spawn points (a post its team spawns at). The one shipped 2005 post a change could
+    /// be asked at without one is Endor's bunker panel (a SwitchClassRadius, no capture region, no spawn path).
+    pub spawnable: bool,
 }
 
 /// Decoded `Summaries::own` (`SCHEMA == 3.`) record for the local player's spawn screen state.
@@ -424,6 +429,8 @@ pub struct Hud {
     pub own_summary: HudOwnSummary,
     pub auto_build: bool,
     flight_key: String,
+    /// The Use key the 2004 change-unit prompt names.
+    use_key: String,
     pub scope: u32,
     pub scope_weapon: Option<usize>,
     pub zoom_first_person: bool,
@@ -823,7 +830,60 @@ impl Prepared {
             .to_string();
         let map_name = content.content.battle.world.get("name").and_then(bfe_content::Value::as_str).unwrap_or("");
         let post_names = super::post_names::post_names(family, map_name, &descs.iter().map(super::post_names::facts).collect::<Vec<_>>(), &word);
-        for (index,desc) in descs.iter().enumerate().take(hud_model::MAX_POSTS){let name=desc.get("name").and_then(bfe_content::Value::as_str).map(str::to_string).unwrap_or_else(||format!("#{index}"));let Some(id)=defs.registry.posts.iter().position(|n|*n==name).map(|i|i+1)else{continue;};let d=authored_json(desc);let mut row=[0.;P::WORDS];row[P::X]=d["matrix"][12].as_f64().unwrap_or(0.);row[P::Z]=d["matrix"][14].as_f64().unwrap_or(0.);row[P::MAPPED]=(d.get("mapTexture").is_none()||(d["mapTexture"].as_str().is_some_and(|s|!s.is_empty())&&d["mapScale"].as_f64().unwrap_or(1.)>0.))as u8 as f64;row[P::ACTIVE]=1.;row[P::TEAM]=d["team"].as_f64().unwrap_or(0.);row[P::TEXTURE]=asset(d["mapTexture"].as_str().unwrap_or(""),&mut result)?as f64;row[P::SCALE]=d["mapScale"].as_f64().unwrap_or(2.5);let region=desc.get("capture").filter(|v|v.truthy()).map(bfe_content::regions::build_region);let named=post_names[index].clone();let label=named.title;let y=d["matrix"][13].as_f64().unwrap_or(0.);result.post_meta.push(HudPostMeta{id,name:name.clone(),display_name:label.clone(),position:[row[P::X],y,row[P::Z]],team:row[P::TEAM]as u8,active:true});let building=!name.starts_with('#')&&objectives.contains(&name.as_str());result.posts.push(Post{id,row,label,map:named.map,region,counts:[[0.;PC::WORDS];8],count:0,building,seen:None,mobile:None});}
+        let ai_mission = bfe_content::mission::select_ai_mission(
+            content.content.battle.ai_mission.as_ref(),
+            content.content.battle.world.get("mission"),
+        );
+        let ai_records = ai_mission
+            .as_ref()
+            .and_then(|m| m.get("posts"))
+            .and_then(bfe_content::Value::as_array)
+            .unwrap_or(&[]);
+        let world_spawns = content.content.battle.world.get("spawns");
+        let post_spawnable = |desc: &bfe_content::Value, index: usize, position: [f64; 3]| -> bool {
+            use bfe_content::Value as V;
+            let world_name = desc.get("name").and_then(V::as_str).map(str::to_string).unwrap_or_else(|| format!("#{index}"));
+            let record = ai_records
+                .iter()
+                .find(|r| r.get("name").and_then(V::as_str).is_some_and(|n| n.to_lowercase() == world_name.to_lowercase()))
+                .or_else(|| {
+                    if desc.get("name").and_then(V::as_str).is_some() {
+                        None
+                    } else {
+                        ai_records.iter().find(|r| {
+                            r.get("name").and_then(V::as_str).is_none()
+                                && r.get("position").and_then(V::as_array).is_some_and(|p| {
+                                    let d = |i: usize| bfe_content::js::to_number(p.get(i)) - position[i];
+                                    (d(0) * d(0) + d(1) * d(1) + d(2) * d(2)).sqrt() < 0.01
+                                })
+                        })
+                    }
+                });
+            match record {
+                Some(record) => {
+                    let has_path = record
+                        .get("spawnPath")
+                        .filter(|v| v.truthy())
+                        .and_then(|p| p.get("present"))
+                        .is_some_and(V::truthy);
+                    let class_points = bfe_content::js::to_number(record.get("classSpawnPoints"));
+                    has_path || (class_points.is_finite() && class_points > 0.0)
+                }
+                None => desc.get("spawnPath").filter(|v| v.truthy()).is_some_and(|path| {
+                    if desc.get("spawnPoints").and_then(V::as_array).is_some_and(|p| !p.is_empty()) {
+                        return true;
+                    }
+                    let wanted = path.as_str().unwrap_or("").to_lowercase();
+                    world_spawns
+                        .and_then(V::as_object)
+                        .and_then(|o| o.entries().find(|(k, _)| k.to_lowercase() == wanted))
+                        .and_then(|(_, v)| v.as_array())
+                        .is_some_and(|p| !p.is_empty())
+                }),
+            }
+        };
+        let is_swbf2 = content.content.battle.family == bfe_family::GameFamily::Swbf2;
+        for (index,desc) in descs.iter().enumerate().take(hud_model::MAX_POSTS){let name=desc.get("name").and_then(bfe_content::Value::as_str).map(str::to_string).unwrap_or_else(||format!("#{index}"));let Some(id)=defs.registry.posts.iter().position(|n|*n==name).map(|i|i+1)else{continue;};let d=authored_json(desc);let mut row=[0.;P::WORDS];row[P::X]=d["matrix"][12].as_f64().unwrap_or(0.);row[P::Z]=d["matrix"][14].as_f64().unwrap_or(0.);row[P::MAPPED]=(d.get("mapTexture").is_none()||(d["mapTexture"].as_str().is_some_and(|s|!s.is_empty())&&d["mapScale"].as_f64().unwrap_or(1.)>0.))as u8 as f64;row[P::ACTIVE]=1.;row[P::TEAM]=d["team"].as_f64().unwrap_or(0.);row[P::TEXTURE]=asset(d["mapTexture"].as_str().unwrap_or(""),&mut result)?as f64;row[P::SCALE]=d["mapScale"].as_f64().unwrap_or(2.5);let region=desc.get("capture").filter(|v|v.truthy()).map(bfe_content::regions::build_region);let named=post_names[index].clone();let label=named.title;let y=d["matrix"][13].as_f64().unwrap_or(0.);let position=[row[P::X],y,row[P::Z]];result.post_meta.push(HudPostMeta{id,name:name.clone(),display_name:label.clone(),position,team:row[P::TEAM]as u8,active:true,switch_radius:if is_swbf2{d["switchClassRadius"].as_f64().unwrap_or(0.)}else{0.},spawnable:post_spawnable(desc,index,position)});let building=!name.starts_with('#')&&objectives.contains(&name.as_str());result.posts.push(Post{id,row,label,map:named.map,region,counts:[[0.;PC::WORDS];8],count:0,building,seen:None,mobile:None});}
         // Vehicle pads reserve transport-N identities in the same registry as
         // placed posts. Their live position and owner come from hull records;
         // capture summaries only describe placed posts.
@@ -851,7 +911,7 @@ impl Prepared {
             // Mobile posts are additional spawn choices, not a second icon.
             row[P::MAPPED] = 0.;
             row[P::SCALE] = 2.5;
-            result.post_meta.push(HudPostMeta { id, name, display_name: label.clone(), position: [0.; 3], team: 0, active: false });
+            result.post_meta.push(HudPostMeta { id, name, display_name: label.clone(), position: [0.; 3], team: 0, active: false, switch_radius: 0., spawnable: true });
             result.posts.push(Post { id, row, map: label.clone(), label, region: None, counts: [[0.; PC::WORDS]; 8], count: 0,
                 building: false, seen: None, mobile: Some((slot, classes)) });
         }
@@ -1092,6 +1152,7 @@ impl Prepared {
             own_summary: HudOwnSummary::default(),
             auto_build: true,
             flight_key: String::new(),
+            use_key: String::new(),
             scope: 0,
             scope_weapon: None,
             zoom_first_person: false,
@@ -1129,6 +1190,9 @@ impl Prepared {
             .and_then(|codes| codes.first())
             .map_or("", String::as_str);
         hud.set_flight_key(bridge, &bfe_interface::key_name(code));
+        // The change of unit at a post (an addition to 2004 battles): its prompt in the tool-tip line.
+        bridge.hud_model.input[H::POST_CHANGE_TEXT] =
+            bridge.hud_model_text(&format!("{} TO CHANGE UNIT", bfe_interface::key_name("KeyE")), false) as f64;
         Ok(hud)
     }
 }
@@ -1297,6 +1361,37 @@ impl Hud {
             .map(|c| c[PC::TEAM] as u8);
         Some(((1. - post.row[P::PROGRESS]).clamp(0., 1.), toward as u8, contested))
     }
+    /// The post a soldier of `team` at `at`, looking along yaw and pitch, may change unit at (the 2005
+    /// game's rule, `bfe_sim::battle::rules::post_change`): its capture region holds him, his team holds
+    /// it, and he faces its centre. Its name.
+    pub fn change_unit_post(&self, team: u8, at: [f64; 3], yaw: f64, pitch: f64) -> Option<&str> {
+        let look = three::Vector3::new(yaw.sin() * pitch.cos(), pitch.sin(), yaw.cos() * pitch.cos());
+        let here = three::Vector3::new(at[0], at[1], at[2]);
+        let own = |post: &&Post| post.mobile.is_none() && post.row[P::TEAM] == f64::from(team) && post.row[P::ACTIVE] != 0.;
+        let facing = |post: &Post, near: bool| {
+            let meta = self.post_meta.iter().find(|meta| meta.id == post.id)?;
+            let [x, y, z] = meta.position;
+            let centre = three::Vector3::new(x, y, z);
+            // Both passes require a post the team can spawn at (matching `post_change::spawns_at`).
+            let inside = meta.spawnable && if near { here.distance_to(&centre) < meta.switch_radius } else { post.holds(at) };
+            (inside && bfe_sim::battle::rules::post_change::facing(&here, &look, &centre)).then_some(meta.name.as_str())
+        };
+        self.posts.iter().filter(own).find_map(|post| facing(post, false))
+            .or_else(|| self.posts.iter().filter(own).find_map(|post| facing(post, true)))
+    }
+    /// For the bench: the nearest post `team` holds (not a mobile one), its centre and whether its
+    /// capture region holds `at`.
+    pub(crate) fn nearest_own_post(&self, team: u8, at: [f64; 3]) -> Option<(&str, [f64; 3], bool)> {
+        self.posts
+            .iter()
+            .filter(|post| post.mobile.is_none() && post.row[P::TEAM] == f64::from(team) && post.row[P::ACTIVE] != 0.)
+            .filter_map(|post| self.post_meta.iter().find(|meta| meta.id == post.id).map(|meta| (post, meta)))
+            .min_by(|a, b| {
+                let d = |p: [f64; 3]| (p[0] - at[0]).powi(2) + (p[2] - at[2]).powi(2);
+                d(a.1.position).total_cmp(&d(b.1.position))
+            })
+            .map(|(post, meta)| (meta.name.as_str(), meta.position, post.holds(at)))
+    }
     /// Every post as its last summary gave it, for the bench's telemetry:
     /// name, owner, active, the team it turns toward, capture and neutralize
     /// progress, and [team, head count] for each team standing in it.
@@ -1313,6 +1408,17 @@ impl Hud {
     pub fn team_look(&self, viewer: u8, team: usize) -> usize {
         self.radar.color_relation(viewer, team) as usize
     }
+    /// The 2004 change-unit prompt (an addition to 2004 battles) names the player's own Use key.
+    pub fn set_use_key(&mut self, bridge: &mut Bridge, key: &str) {
+        // An unbound Use key keeps the prompt it has; the text is built only when the key changes.
+        if key.is_empty() || self.use_key == key {
+            return;
+        }
+        self.use_key.clear();
+        self.use_key.push_str(key);
+        bridge.hud_model.input[H::POST_CHANGE_TEXT] = bridge.hud_model_text(&format!("{key} TO CHANGE UNIT"), false) as f64;
+    }
+
     // BattleHud.promptLine uses the first physical key of the flight binding.
     // This cold update follows settings changes; no text is built per frame.
     pub fn set_flight_key(&mut self, bridge: &mut Bridge, key: &str) {
@@ -2758,6 +2864,7 @@ mod heading_tests {
             own_summary: super::HudOwnSummary::default(),
             auto_build: false,
             flight_key: String::new(),
+            use_key: String::new(),
             scope: 0,
             scope_weapon: None,
             sharp: None,

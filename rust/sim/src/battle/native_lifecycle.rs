@@ -13,6 +13,8 @@ use crate::{
 pub struct Native {
     pub local: Option<Ref<Unit>>,
     pub character: Option<Ref<Character>>,
+    /// A change of unit at a post: the human's new body stands exactly here (feet), not on a spawn point's ground.
+    pub exact: Option<[f64; 3]>,
 }
 /// The AI reads the rows changed before its hook. The callback may submit a
 /// qualified objective or controller command, but never reimports the tables.
@@ -82,6 +84,9 @@ impl Lifecycle for Native {
             f3::spawn_native_in(w, unit, character, at, yaw.unwrap_or(0.0), services.reborrow());
             unit
         };
+        if let Some(feet) = self.exact.filter(|_| human) {
+            f3::place_exactly_in(w, unit, feet);
+        }
         let class = w.sim.store.unit.get(unit).unwrap().class_name;
         let c = w.sim.store.character.get_mut(character).unwrap();
         c.unit = Some(unit);

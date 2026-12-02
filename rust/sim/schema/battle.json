@@ -54,7 +54,8 @@
       "team",
       "spawn",
       "suicide",
-      "cancel"
+      "cancel",
+      "change"
     ],
     "BrOperation": [
       "update",
@@ -741,6 +742,10 @@
         "captureTime": {
           "type": "f64",
           "js": "rules.captureTime",
+          "mirror": false
+        },
+        "switchClassRadius": {
+          "type": "f64",
           "mirror": false
         },
         "position": "vec3",
