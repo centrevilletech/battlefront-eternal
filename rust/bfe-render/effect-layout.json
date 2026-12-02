@@ -409,7 +409,8 @@
       "waders": 32,
       "surfaceRange": 2,
       "fogColor": 3,
-      "fogRange": 2
+      "fogRange": 2,
+      "groundReach": 4
     }
   },
   "waterReflection": {
@@ -443,7 +444,8 @@
       "fresnel": 2,
       "surfaceRange": 2,
       "fogColor": 3,
-      "fogRange": 2
+      "fogRange": 2,
+      "groundReach": 4
     }
   },
   "waterTextured": {
@@ -466,7 +468,8 @@
       "cameraRange": 2,
       "surfaceRange": 2,
       "fogColor": 3,
-      "fogRange": 2
+      "fogRange": 2,
+      "groundReach": 4
     }
   },
   "waterRings": {

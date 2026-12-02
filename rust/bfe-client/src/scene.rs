@@ -1689,7 +1689,7 @@ impl Scene {
             }
             // In a battle only: a map looked at outside one has no view distance to keep to.
             if live && mesh.material.kind == MaterialKind::Terrain {
-                if let Some(reach) = ground_reach(&content.map) {
+                if let Some(reach) = ground_reach(&content.map, content.family == bfe_content_native::GameFamily::Swbf2) {
                     authored["groundReach"] = serde_json::json!(reach);
                 }
             }
@@ -1859,10 +1859,16 @@ impl Scene {
             // A weather of anything but quads storms (storms()).
             let rain = &content.map["weather"]["precipitation"];
             let stormy = rain.is_object() && !rain["Type"][0].as_str().unwrap_or("").eq_ignore_ascii_case("quads");
+            // In a battle the water keeps to the ground's rule: outside the battlefield it ends at
+            // the map's own range whatever the view distance, and the far water starts there.
+            let mut water_record = water_data.clone();
+            if let Some(reach) = ground_reach(&content.map, is_swbf2).filter(|_| live && water_record["look"].is_object()) {
+                water_record["look"]["groundReach"] = serde_json::json!(reach);
+            }
             let mut host = crate::water_host::WaterHost::new(
                 &mut bridge,
                 &mut resources,
-                water_data,
+                &water_record,
                 &water,
                 &textures,
                 &mut far_slot,
@@ -3702,10 +3708,18 @@ fn far_scene_reach(map: &serde_json::Value, is_swbf2: bool) -> f64 {
 /// battlefield it is unshaped filler: with a longer view distance the
 /// terrain shaders still end it there, and the far ground or the sky shows
 /// past it as in the game.
-fn ground_reach(map: &serde_json::Value) -> Option<[f64; 4]> {
-    // A map with water keeps its ground as far as the view distance says: its water sheet runs
-    // on under the ground and would show where the ground ended.
-    if !map["water"].is_null() {
+fn ground_reach(map: &serde_json::Value, is_swbf2: bool) -> Option<[f64; 4]> {
+    // A 2005 map with flat water: the water sheets keep the same rule (water_resources'
+    // groundReach), so the sheet that runs on under the ground ends with it. Not where the map
+    // has no far scene (Dagobah, Naboo, Yavin 4): past its own range there is only the sky dome,
+    // whose lower half would show below the horizon from high up, and the 2005 game's look there
+    // is not known yet. A 2004 map with water and a sea keep the whole view distance, as before.
+    let water = &map["water"];
+    if !water.is_null()
+        && (!is_swbf2
+            || far_scene_reach(map, true) <= map["distance"]["nearScene"][3].as_f64().unwrap_or(f64::INFINITY)
+            || bfe_environment::content::recipe(bfe_environment::layout::environment_recipe::WATER as u32, water)["ocean"].as_bool().unwrap_or(false))
+    {
         return None;
     }
     let end = map["distance"]["nearScene"][3].as_f64().filter(|v| v.is_finite() && *v > 0.3)?;
@@ -4693,14 +4707,25 @@ mod camera_tests {
             "commandPosts": [{"matrix": [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, -100.0, 5.0, 0.0, 1.0]}],
             "spawns": {"cp1": [[100.0, 2.0, 0.0, 0.5], [0.0, 2.0, 60.0, 0.5]]},
         });
-        assert_eq!(ground_reach(&map), Some([0.0, 30.0, (100.0f64 * 100.0 + 30.0 * 30.0).sqrt(), 220.0]));
+        assert_eq!(ground_reach(&map, false), Some([0.0, 30.0, (100.0f64 * 100.0 + 30.0 * 30.0).sqrt(), 220.0]));
+        assert_eq!(ground_reach(&map, true), ground_reach(&map, false));
         // No near-scene range, or nothing that marks the battlefield: no rule.
-        assert_eq!(ground_reach(&serde_json::json!({"commandPosts": [], "spawns": {}, "distance": {"nearScene": [60.0, 170.0, 70.0, 220.0]}})), None);
-        assert_eq!(ground_reach(&serde_json::json!({"spawns": {"cp1": [[1.0, 2.0, 3.0]]}})), None);
-        // A map with water: no rule.
+        assert_eq!(ground_reach(&serde_json::json!({"commandPosts": [], "spawns": {}, "distance": {"nearScene": [60.0, 170.0, 70.0, 220.0]}}), true), None);
+        assert_eq!(ground_reach(&serde_json::json!({"spawns": {"cp1": [[1.0, 2.0, 3.0]]}}), true), None);
+        // A 2005 map with flat water and a far scene past its own range keeps the rule (its water
+        // sheets follow it too), as Kashyyyk does.
         let mut wet = map.clone();
         wet["water"] = serde_json::json!({"height": 0.0});
-        assert_eq!(ground_reach(&wet), None);
+        wet["distance"]["farScene"] = serde_json::json!([5000.0, 5000.0]);
+        assert_eq!(ground_reach(&wet, true), ground_reach(&map, true));
+        // One whose far scene does not reach past its own range (Dagobah, Felucia, Naboo, Yavin 4)
+        // keeps the whole view distance, and so does a 2004 map with water.
+        for far in [serde_json::json!([0.0]), serde_json::json!([0.0, 0.0]), serde_json::json!([10.0, 20.0])] {
+            wet["distance"]["farScene"] = far;
+            assert_eq!(ground_reach(&wet, true), None);
+        }
+        wet["distance"]["farScene"] = serde_json::json!([5000.0, 5000.0]);
+        assert_eq!(ground_reach(&wet, false), None);
     }
 
     #[test]
