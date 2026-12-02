@@ -678,13 +678,14 @@ impl StartupContentState {
             eprintln!("preparation: {} has optional work left for later; recording the core and opening the game", family.as_str());
             queue.deferring = true;
         }
-        // A whole library that a start prepares again by itself: this version changed what is
-        // prepared, and the screen says it is updating (what the player starts from YOUR GAME
-        // CONTENT, a rebuild beside the library and PLAY NOW's short run are something else).
+        // A whole library of earlier tools that a start prepares again by itself: this version
+        // changed what is prepared, and the screen says it is updating (what the player starts
+        // from YOUR GAME CONTENT, a rebuild beside the library and PLAY NOW's short run are
+        // something else, and so is a library of these tools that has lost files).
         queue.updating = !queue.deferring
             && !queue.from_manage
             && !queue.rebuild_beside
-            && super::first_run::recorded_complete(target_dir, family);
+            && super::first_run::whole_from_earlier_tools(target_dir, family, super::games::tools_dir(store).as_deref());
         if queue.updating {
             eprintln!("preparation: the {} library was complete; this version updates it", family.as_str());
         }

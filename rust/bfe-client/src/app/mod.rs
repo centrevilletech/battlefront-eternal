@@ -1723,6 +1723,11 @@ impl StandaloneWindowApp {
                 model.recheck(&self.settings);
             }
             Action::Details => model.show_details = !model.show_details,
+            Action::OpenLogs => {
+                if let Some(dir) = self.settings.paths.prepare_log_file.parent() {
+                    open_folder(dir);
+                }
+            }
             Action::Dismiss => {
                 model.message = None;
                 model.cursor = 0;
@@ -1831,6 +1836,9 @@ impl StandaloneWindowApp {
     /// `music_volume`, and `interface_volume`.
     /// A battle that cannot go on: back to the main menu (Multiplayer for an online
     /// battle) with the reason in a notice the player closes like any other.
+    /// Back to the menus from a battle that cannot go on, with `error` shown: a sentence for the
+    /// player (an error in the program's or the driver's own text goes through
+    /// [`Self::battle_stopped`] first).
     fn leave_failed_battle(&mut self, online: bool, error: String) {
         eprintln!("battle stopped: {error}; back to the menu");
         let content_dir = self
@@ -1848,9 +1856,24 @@ impl StandaloneWindowApp {
                 shell.app.stack.push(ScreenId::Multiplayer);
             }
             shell.app.rebuild_cached_rows();
-            shell.app.popup = Some(PopupState::Notice { message: format!("BATTLE ERROR: {error}") });
+            shell.app.popup = Some(PopupState::Notice { message: error });
         }
         release_freed_memory();
+    }
+
+    /// A running battle stopped on `error`, the program's or the graphics driver's own text: it
+    /// is kept in battle-errors.log (this program has no console on Windows) and the player
+    /// reads what happened in plain words.
+    fn battle_stopped(&mut self, error: &str) -> String {
+        let renderer = self.shell.as_ref().map_or("", |shell| shell.gpu_renderer()).to_owned();
+        battle_fault::record(
+            &self.settings.paths.prepare_log_file.with_file_name(battle_fault::LOG),
+            &bfe_desktop::prepare::run_header(&self.settings.paths.content_root),
+            "a battle that was running",
+            &renderer,
+            error,
+        );
+        battle_fault::stopped_message(battle_fault::fault(error))
     }
     /// Leaves a battle sat out for the server list, with the reason when the
     /// session ended on its own.
@@ -3406,6 +3429,15 @@ impl StandaloneWindowApp {
             if let (Some(gate), Some(shell)) = (&mut self.gate, &self.shell) {
                 let mut press = None;
                 match &self.state {
+                    // A start that stopped (a failed preparation, no room on the drive): pictured
+                    // once its page is drawn, and the scripted run ends there with what it says.
+                    AppState::StartupLoader(StartupContentState::FirstRun(model)) if model.stopped => {
+                        if gate.stopped_seen.get_or_insert_with(Instant::now).elapsed().as_secs_f64() >= 1. {
+                            gate.save_shell_shot(shell, "00-first-run-stopped.png")?;
+                            let view = model.view();
+                            return Err(format!("the start stopped on \"{}\": {}", view.title, view.detail));
+                        }
+                    }
                     AppState::StartupLoader(StartupContentState::FirstRun(model)) if !gate.confirmed => {
                         let primary = model.primary_action();
                         if matches!(model.actions().get(primary), Some((_, first_run::Action::Prepare))) {
@@ -3748,7 +3780,7 @@ impl StandaloneWindowApp {
                             if let Some(shell) = &mut self.shell {
                                 shell.app.push_screen(ScreenId::HostDialog);
                                 shell.app.popup = Some(PopupState::Notice {
-                                    message: format!("HOST ERROR: {err}"),
+                                    message: format!("The server could not start: {err}"),
                                 });
                             }
                             self.state = AppState::Shell;
@@ -3758,7 +3790,7 @@ impl StandaloneWindowApp {
                             if let Some(shell) = &mut self.shell {
                                 shell.app.push_screen(ScreenId::HostDialog);
                                 shell.app.popup = Some(PopupState::Notice {
-                                    message: "HOST ERROR: host start worker disconnected"
+                                    message: "The server could not start: it stopped while it was starting. Try again; if it happens again, please report it."
                                         .to_string(),
                                 });
                             }
@@ -4061,7 +4093,9 @@ impl StandaloneWindowApp {
                         Err(error) if self.gate.is_some() => return Err(error),
                         Err(error) => {
                             let online = matches!(battle.authority, BattleAuthority::Online { .. });
-                            self.leave_failed_battle(online, error);
+                            eprintln!("battle error: {error}");
+                            let message = self.battle_stopped(&error);
+                            self.leave_failed_battle(online, message);
                             return Ok(());
                         }
                     };

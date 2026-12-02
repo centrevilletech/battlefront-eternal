@@ -86,6 +86,9 @@ pub struct GateDriver {
     pub confirm_seen: Option<Instant>,
     pub confirmed: bool,
     pub preparing_shot: bool,
+    /// When the start first showed a page that stopped it (a failed preparation): the script
+    /// pictures the page a moment later and ends, where it used to wait for its time limit.
+    pub stopped_seen: Option<Instant>,
     /// Combat seconds from completed rounds, excluding admission and shell time.
     target_combat_seconds: f64,
     /// Output directory where PNG screenshots and `gate-summary.json` are written.
@@ -161,6 +164,7 @@ impl GateDriver {
             confirm_seen: None,
             confirmed: false,
             preparing_shot: false,
+            stopped_seen: None,
             target_map,
             target_combat_seconds: 0.0,
             screenshot_dir: dir,
@@ -553,8 +557,10 @@ impl GateDriver {
                     }
                     return Ok(None);
                 }
-                // Back in the menus after quitting: the run is over.
+                // Back in the menus after quitting: the run is over. A still of them first: what
+                // a player who owns this game alone, or both, is shown there.
                 if self.phase_frames >= 8 && elapsed >= 0.25 {
+                    self.save_shell_shot(shell, "18-menus-after-battle.png")?;
                     if wait > 0. {
                         eprintln!("[gate] menus after the battle: optional work {} after {elapsed:.0} s",
                             if later { "still running" } else { "finished" });

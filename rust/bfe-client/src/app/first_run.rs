@@ -209,6 +209,9 @@ pub enum Action {
     Sound,
     Pick(usize),
     Details,
+    /// Open the folder of the preparation's logs in the system's file browser: the failure
+    /// page says to see the log and had no way to it.
+    OpenLogs,
     Dismiss,
     /// EXPORT CONTENT's choice: both games (`None`) or one.
     Export(Option<bfe_family::GameFamily>),
@@ -273,6 +276,11 @@ pub struct Setup {
     /// A preparation that was stopped before it finished: it continues once the copies are
     /// checked, without asking again.
     pub resume: bool,
+    /// The games with a whole library made by earlier tools in a folder this program prepares
+    /// into, read when the page was made ([`whole_from_earlier_tools`]): a start that prepares
+    /// one of them again by itself is bringing it up to date, and the page says that instead of
+    /// "stopped".
+    pub whole: Vec<bfe_family::GameFamily>,
     /// What a stopped screen is about.
     pub stop: StopKind,
     /// What TRY AGAIN prepares on a stopped screen: the game that stopped and those after it.
@@ -314,6 +322,7 @@ impl Setup {
             check2: None,
             check2_session: None,
             resume: false,
+            whole: Vec::new(),
             stop: StopKind::General,
             retry: Vec::new(),
             back: None,
@@ -352,6 +361,19 @@ impl Setup {
         model.copies = copies;
         model.copies2 = copies2;
         model.enhanced_sound = store.desktop.enhanced_sound.unwrap_or(true);
+        let folders: Vec<PathBuf> = store
+            .desktop
+            .chosen_content_dir
+            .iter()
+            .chain(store.desktop.content_dir.iter())
+            .map(PathBuf::from)
+            .chain([store.paths.managed_content_dir.clone()])
+            .collect();
+        let tools = super::games::tools_dir(store);
+        model.whole = [bfe_family::GameFamily::Swbf1, bfe_family::GameFamily::Swbf2]
+            .into_iter()
+            .filter(|family| folders.iter().any(|folder| whole_from_earlier_tools(folder, *family, tools.as_deref())))
+            .collect();
         model.recheck(store);
         model
     }
@@ -635,6 +657,8 @@ impl Setup {
                 actions.push(button("GAME CONTENT", Action::ManageContent));
                 actions.push(button("BACK TO MENU", Action::MainMenu));
             }
+            // The page says to see the preparation log: the way to it, and to what to send.
+            actions.push(button("OPEN LOG FOLDER", Action::OpenLogs));
             if !self.logs.is_empty() {
                 actions.push(button(
                     if self.show_details {
@@ -956,11 +980,7 @@ impl Setup {
                     let sound = (plan_seconds(bfe_family::GameFamily::Swbf1, check, true, &self.book)
                         - plan_seconds(bfe_family::GameFamily::Swbf1, check, false, &self.book))
                         .max(0.);
-                    let adds = if sound > 0. {
-                        format!(" Adds about {}.", clock(sound))
-                    } else {
-                        String::new()
-                    };
+                    let adds = sound_time_note(if self.resume { 0. } else { sound }, self.enhanced_sound);
                     v.sound = Some(SetupSound {
                         action: index,
                         checked: self.enhanced_sound,
@@ -1064,6 +1084,9 @@ impl Setup {
         let failed = shown.contains(&"bad");
         let unchecked = !failed && shown.contains(&"unchecked") && !shown.contains(&"good");
         let preparing = self.games_to_prepare();
+        // Every game this start prepares by itself has a whole library: this version brings it
+        // up to date, and nothing stopped.
+        let update = self.resume && !preparing.is_empty() && preparing.iter().all(|(family, _)| self.whole.contains(family));
         v.listing = true;
         v.busy = !checked;
         v.error = failed && preparing.is_empty();
@@ -1115,13 +1138,23 @@ impl Setup {
         } else if failed && preparing.is_empty() {
             "Battlefront Eternal looked at the game before converting anything, and found what would stop it. Nothing was changed.".into()
         } else {
-            let seconds: f64 = preparing.iter().map(|(family, _)| self.expected_seconds(*family)).sum();
+            // A run that continues or updates does part of the work: a whole preparation's time
+            // is not its time, so none is said.
+            let seconds: f64 = if self.resume { 0. } else { preparing.iter().map(|(family, _)| self.expected_seconds(*family)).sum() };
             let time = if seconds > 0. { format!(" and takes about {} on this computer{}", clock(seconds), decided_by()) } else { String::new() };
-            let mut text = format!(
-                "Next, Battlefront Eternal prepares {} own files for this engine. This happens once{time}. Nothing is changed in your game folder{}.",
-                if plural { "the games'" } else { "the game's" },
-                if plural { "s" } else { "" }
-            );
+            let mut text = if update {
+                format!(
+                    "This version of Battlefront Eternal prepares some of {} files anew. This happens once, now. The rest of your prepared files is kept, and nothing is changed in your game folder{}.",
+                    if plural { "the games'" } else { "the game's" },
+                    if plural { "s" } else { "" }
+                )
+            } else {
+                format!(
+                    "Next, Battlefront Eternal prepares {} own files for this engine. This happens once{time}. Nothing is changed in your game folder{}.",
+                    if plural { "the games'" } else { "the game's" },
+                    if plural { "s" } else { "" }
+                )
+            };
             if failed {
                 let broken = if s1 == Some("bad") { Swbf1 } else { Swbf2 };
                 text = format!(
@@ -1133,7 +1166,7 @@ impl Setup {
             }
             text
         };
-        if self.resume && checked && !failed {
+        if self.resume && checked && !failed && !update {
             found.insert(0, "Preparation stopped before it finished last time. The work done is kept, and it continues now where it stopped.".into());
         }
         v.detail = format!("{}\n{next}", found.join(" "));
@@ -1205,7 +1238,7 @@ impl Setup {
                 })
                 .sum::<f64>()
                 .max(0.);
-            let adds = if sound > 0. { format!(" Adds about {}.", clock(sound)) } else { String::new() };
+            let adds = sound_time_note(if self.resume { 0. } else { sound }, self.enhanced_sound);
             v.sound = Some(SetupSound {
                 action: index,
                 checked: self.enhanced_sound,
@@ -1363,6 +1396,10 @@ pub fn sound_update_view(snapshot: &PrepareSnapshot, elapsed: f64) -> SetupView 
 /// Step states that are not work.
 const IDLE_STEPS: &[&str] = bfe_desktop::prepare::IDLE_STATUSES;
 
+/// The state of a phase of the progress row with a failed step in it (the row's other states:
+/// 0 waiting, 1 done, 2 running, 3 off, 4 unavailable).
+pub const PHASE_FAILED: u8 = 5;
+
 /// The games a preparation run works through: the ones done, the one running, the ones after it
 /// (each with its expected seconds).
 #[derive(Clone, Debug, Default)]
@@ -1372,8 +1409,9 @@ pub struct PrepQueue {
     pub next: Vec<(bfe_family::GameFamily, PathBuf, f64)>,
     /// This run continues one that was stopped before it finished.
     pub resumed: bool,
-    /// The running game's library was whole and this version prepares part of it again by itself
-    /// ([`recorded_complete`] when its run started): an update, which the screen calls one.
+    /// The running game's library was whole, the work of earlier tools, and this version prepares
+    /// part of it again by itself ([`whole_from_earlier_tools`] when its run started): an update,
+    /// which the screen calls one.
     pub updating: bool,
     /// The bytes the running game's preparation is expected to write in all.
     pub needed: f64,
@@ -1572,16 +1610,50 @@ const STILL_WORKING: &str = "It keeps going. COPY DETAILS copies what this compu
 /// The preparing screen of a library that was whole before this version: why it is at work again.
 pub const UPDATING_DETAIL: &str = "This version of Battlefront Eternal prepares some of the game's files anew. This happens once, now. The rest of your prepared files is kept, and nothing is changed in your game folder.";
 
-/// Whether the library of `family` in the content folder `root` is recorded as whole. Read when
-/// a preparation of it starts by itself: a whole library the tools then work on again is being
-/// brought up to date for this version (the tools mark it unfinished as they begin, so a stopped
-/// update reads as a stopped preparation afterwards, which it is).
+/// Whether the library of `family` in the content folder `root` is recorded as whole.
 pub fn recorded_complete(root: &Path, family: bfe_family::GameFamily) -> bool {
     let record = bfe_content::layout::family_dir(root, family).join(bfe_content::layout::prepare_state_file(family));
     std::fs::read_to_string(record)
         .ok()
         .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
         .is_some_and(|record| record["complete"] == true)
+}
+
+/// Whether the library of `family` in the content folder `root` is recorded as whole and as the
+/// work of other tools than this program's (`tools`: their folder, or none for the versions this
+/// build carries). Read when a preparation of it starts by itself: such a library is being
+/// brought up to date for this version (the tools mark it unfinished as they begin, so a stopped
+/// update reads as a stopped preparation afterwards, which it is). A whole library of these very
+/// tools that a start works on has lost files instead: that is not an update.
+pub fn whole_from_earlier_tools(root: &Path, family: bfe_family::GameFamily, tools: Option<&Path>) -> bool {
+    if !recorded_complete(root, family) {
+        return false;
+    }
+    match family {
+        bfe_family::GameFamily::Swbf2 => {
+            let record = bfe_content::layout::family_dir(root, family).join(bfe_content::layout::prepare_state_file(family));
+            let recorded = std::fs::read_to_string(record).ok().and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok());
+            match (recorded, bfe_desktop::swbf2_tree::swbf2_tools(tools)) {
+                (Some(record), Ok(now)) => record["swbf2Version"] != json!(now.generation),
+                _ => false,
+            }
+        }
+        bfe_family::GameFamily::Swbf1 => {
+            let now = match tools {
+                Some(dir) => bfe_content::prepare::read_content_version(dir),
+                None => bfe_content::prepare::checkout_content_version(),
+            };
+            match (bfe_content::prepare::read_prepare_state(Some(root)), now) {
+                (Some(made), Ok(now)) => {
+                    made.version != Some(now.state)
+                        || made.map_import_version != Some(now.maps)
+                        || made.muzzle_version != Some(now.sides)
+                        || made.common_version != Some(now.common)
+                }
+                _ => false,
+            }
+        }
+    }
 }
 
 /// What the player can do while preparation runs, and what closing the window does.
@@ -1626,16 +1698,17 @@ pub fn preparing_view(snapshot: &PrepareSnapshot, queue: &PrepQueue) -> SetupVie
     // or the work's own time left once that reaches nothing.
     let early = (!pace.measured && shown.is_none() && queue.expected > 0.).then(|| (queue.expected - pace.elapsed).max(60.));
     let left = shown.or(pace.measured.then_some(pace.left)).or(early);
+    let doing = if queue.updating { "Updating now" } else { "Preparing now" };
     let running_now = if let Some(words) = &slow_words {
-        format!("Preparing now \u{00b7} {words}")
+        format!("{doing} \u{00b7} {words}")
     } else if numbers.contains("taking longer than expected") {
-        "Preparing now \u{00b7} taking longer than expected".to_string()
+        format!("{doing} \u{00b7} taking longer than expected")
     } else {
         match left {
-            Some(left) if left > 0. => format!("Preparing now \u{00b7} {}", left_text(left)),
+            Some(left) if left > 0. => format!("{doing} \u{00b7} {}", left_text(left)),
             // Everything planned is done but the tools have not said they finished.
-            Some(_) => "Preparing now \u{00b7} almost done".to_string(),
-            None => "Preparing now".to_string(),
+            Some(_) => format!("{doing} \u{00b7} almost done"),
+            None => doing.to_string(),
         }
     };
     if early.is_some() {
@@ -1866,6 +1939,16 @@ fn progress_view_with(
         v.detail=if snapshot.enhanced_sound {"Every battlefield is in. Now the HUD, the enhanced sound, textures and the menu movies."}else{"Every battlefield is in. Now the HUD, textures and the menu movies."}.into();
     }
     let Work { fraction, left, over, known, elapsed, running, overrun, measured, .. } = work(snapshot, family, book);
+    // A run that ended with failed steps did not do all its work: the bar shows the share of the
+    // steps that finished, never the full bar and "100%" a failure page used to show.
+    let failed = snapshot.steps.iter().filter(|s| s.status == "failed").count();
+    let fraction = if over && failed > 0 {
+        let counted = snapshot.steps.iter().filter(|s| !IDLE_STEPS.contains(&s.status.as_str())).count();
+        let done = snapshot.steps.iter().filter(|s| s.status == "done").count();
+        (done as f64 / counted.max(1) as f64).min(0.99)
+    } else {
+        fraction
+    };
     let left = shown_left.unwrap_or(left);
     // The preparing screen shows a time only once it rests on this run's pace.
     let estimating_time = steady && !measured;
@@ -1920,6 +2003,9 @@ fn progress_view_with(
             .collect();
         if matching.iter().any(|s| s.status == "running") {
             phases[i] = 2;
+        } else if matching.iter().any(|s| s.status == "failed") {
+            // Not done: the phase a failure page must point at (it was lit like a finished one).
+            phases[i] = PHASE_FAILED;
         } else if !matching.is_empty() && matching.iter().all(|s| s.status == "off") {
             phases[i] = 3;
         } else if !matching.is_empty() && matching.iter().all(|s| s.status == "unavailable") {
@@ -2006,6 +2092,19 @@ fn phase(key: &str) -> &str {
         key
     }
 }
+/// What the ENHANCED SOUND box says of its time: with the box set the time above already holds
+/// it (the page read "takes about 13 min" and then "adds about 10 min", as if they added up to
+/// 23), with the box clear it is what setting it adds.
+fn sound_time_note(seconds: f64, set: bool) -> String {
+    if seconds <= 0. {
+        String::new()
+    } else if set {
+        format!(" About {} of the time above.", clock(seconds))
+    } else {
+        format!(" Adds about {}.", clock(seconds))
+    }
+}
+
 /// What decides how long a preparation takes, after the found card's time: this computer's
 /// processor, the cores the tools run on (a weak computer's long time explained).
 fn decided_by() -> String {
@@ -2505,19 +2604,60 @@ mod tests {
             return;
         }
         let snapshot = bfe_desktop::prepare::create_snapshot();
-        let row = |view: &SetupView| view.facts.iter().find(|f| f.value.starts_with("Preparing now")).map(|f| f.value.clone()).unwrap_or_default();
+        let row = |view: &SetupView| view.facts.iter().find(|f| f.value.contains(" now")).map(|f| f.value.clone()).unwrap_or_default();
         let updating = PrepQueue { running: bfe_family::GameFamily::Swbf2, resumed: true, updating: true, ..Default::default() };
         let view = preparing_view(&snapshot, &updating);
         assert_eq!(view.title, "UPDATING BATTLEFRONT II (2005)");
         assert_eq!(view.detail, UPDATING_DETAIL);
         assert!(!view.detail.contains("stopped"), "{}", view.detail);
-        assert_eq!(row(&view), "Preparing now");
+        assert_eq!(row(&view), "Updating now");
         assert!(view.progress.as_ref().is_some_and(|p| p.estimating && !p.numbers.contains("left")), "{:?}", view.progress.as_ref().map(|p| &p.numbers));
         // A preparation that did stop still says so.
         let stopped = PrepQueue { running: bfe_family::GameFamily::Swbf2, resumed: true, ..Default::default() };
         let view = preparing_view(&snapshot, &stopped);
         assert_eq!(view.title, "PREPARING BATTLEFRONT II (2005)");
         assert!(view.detail.starts_with("Continuing where the last preparation stopped"), "{}", view.detail);
+    }
+
+    /// The failure page pointed at nothing: the phase of the failed step was lit like a finished
+    /// one and the bar stood at 100%. And it says to see the log: it now has the way to it.
+    #[test]
+    fn a_failed_steps_phase_is_marked_the_bar_is_not_full_and_the_log_can_be_opened() {
+        let mut snapshot = bfe_desktop::prepare::create_snapshot();
+        let step = |id: &str, status: &str| bfe_desktop::prepare::PrepareStep {
+            id: id.into(),
+            kind: "core".into(),
+            label: id.into(),
+            status: status.into(),
+            detail: None,
+            cached: false,
+            seconds: Some(1.),
+            started_at: Some(0),
+            progress: None,
+            size: None,
+        };
+        snapshot.steps = vec![step("map:tat2", "done"), step("side:all", "done"), step("shell", "done"), step("common", "failed")];
+        snapshot.finished_at = Some(10);
+        snapshot.status = "failed".into();
+        let progress = progress_view(&snapshot).progress.unwrap();
+        // GALAXY, ARMIES (the armies and the shared step), INTERFACE, BATTLEFIELDS.
+        assert_eq!(progress.phases[1], PHASE_FAILED, "{:?}", progress.phases);
+        assert_eq!((progress.phases[2], progress.phases[3]), (1, 1), "{:?}", progress.phases);
+        assert!(progress.fraction < 1., "{}", progress.fraction);
+        assert!(progress.numbers.starts_with("75%"), "{}", progress.numbers);
+        // A run that ended well still shows the whole bar.
+        snapshot.steps[3].status = "done".into();
+        assert_eq!(progress_view(&snapshot).progress.unwrap().fraction, 1.);
+
+        let page = Setup::failure("It stopped.".into(), None, Vec::new());
+        assert!(page.actions().iter().any(|(label, action)| label == "OPEN LOG FOLDER" && matches!(action, Action::OpenLogs)));
+    }
+
+    #[test]
+    fn the_sound_box_says_its_time_is_part_of_the_time_above_when_it_is_set() {
+        assert_eq!(sound_time_note(600., true), " About 10 min of the time above.");
+        assert_eq!(sound_time_note(600., false), " Adds about 10 min.");
+        assert_eq!(sound_time_note(0., true), "");
     }
 
     #[test]
@@ -2533,6 +2673,20 @@ mod tests {
                 assert_eq!(recorded_complete(&root, family), whole, "{text}");
             }
         }
+        // Whole and the work of earlier tools: a start that prepares it again updates it. Whole
+        // and of these tools (it has lost files), or not whole (it was stopped): no update.
+        let record_of = |family| bfe_content::layout::family_dir(&root, family).join(bfe_content::layout::prepare_state_file(family));
+        let now = bfe_desktop::swbf2_tree::swbf2_tools(None).unwrap().generation;
+        for (generation, complete, update) in [(now - 1, true, true), (now, true, false), (now - 1, false, false)] {
+            std::fs::write(record_of(bfe_family::GameFamily::Swbf2), json!({"complete": complete, "swbf2Version": generation}).to_string()).unwrap();
+            assert_eq!(whole_from_earlier_tools(&root, bfe_family::GameFamily::Swbf2, None), update, "generation {generation}, complete {complete}");
+        }
+        let version = bfe_content::prepare::checkout_content_version().unwrap();
+        let made = |maps: u32| json!({"complete": true, "version": version.state, "mapImportVersion": maps, "muzzleVersion": version.sides, "commonVersion": version.common}).to_string();
+        std::fs::write(record_of(bfe_family::GameFamily::Swbf1), made(version.maps)).unwrap();
+        assert!(!whole_from_earlier_tools(&root, bfe_family::GameFamily::Swbf1, None));
+        std::fs::write(record_of(bfe_family::GameFamily::Swbf1), made(version.maps - 1)).unwrap();
+        assert!(whole_from_earlier_tools(&root, bfe_family::GameFamily::Swbf1, None));
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -2551,9 +2705,15 @@ mod tests {
         assert!(view.detail.contains("continues now where it stopped"), "{}", view.detail);
         let row = view.facts.iter().find(|f| f.name == "BATTLEFRONT (2004)").map(|f| f.value.clone());
         assert_eq!(row.as_deref(), Some("Ready"));
+        // A whole preparation's time is not the time of what is left of one.
+        assert!(!view.detail.contains("takes about"), "{}", view.detail);
         // Without a game being added, a game that is not there is said so.
         setup.only = None;
         assert!(setup.view().detail.contains("Battlefront (2004) not found"));
+        // The same start on a library that was whole: this version updates it, nothing stopped.
+        setup.whole = vec![bfe_family::GameFamily::Swbf2];
+        let detail = setup.view().detail;
+        assert!(detail.contains("prepares some of the game's files anew") && !detail.contains("stopped") && !detail.contains("takes about"), "{detail}");
     }
 
     #[test]

@@ -61,6 +61,15 @@ pub fn join_message(fault: Fault, error: &str) -> String {
     }
 }
 
+/// What the player reads when a battle that was running stopped on an error of the program or
+/// of the driver (the error itself is in the log).
+pub fn stopped_message(fault: Fault) -> String {
+    match fault {
+        Fault::Graphics => format!("The battle stopped: {GRAPHICS}"),
+        Fault::Other => "The battle stopped because of a fault in Battlefront Eternal. The reason is saved in battle-errors.log in the game's log folder. Please report it with that file.".to_string(),
+    }
+}
+
 /// Appends a failed battle start to the log at `log`: the program's version and the system
 /// (`header`, the preparation log's own first line), what was starting, the graphics driver and
 /// the error as it came. Best effort: a log that cannot be written stops nothing.
@@ -98,6 +107,15 @@ mod tests {
         assert_eq!(fault("maps/cor1/map.json: No such file or directory"), Fault::Other);
         assert_eq!(fault("the server is full"), Fault::Other);
         assert_eq!(fault("hardlink: not permitted"), Fault::Other);
+    }
+
+    /// A battle that stopped while it ran showed "BATTLE ERROR:" and the error as it came.
+    #[test]
+    fn a_battle_that_stopped_is_said_in_plain_words_with_the_way_to_its_reason() {
+        let graphics = stopped_message(fault(DRIVER));
+        assert!(graphics.starts_with("The battle stopped: the graphics driver") && !graphics.contains("0:193"), "{graphics}");
+        let other = stopped_message(fault("index out of bounds: the len is 3 but the index is 7"));
+        assert!(other.contains("battle-errors.log") && !other.contains("index out of bounds"), "{other}");
     }
 
     #[test]
