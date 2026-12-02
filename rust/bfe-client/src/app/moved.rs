@@ -7,7 +7,23 @@ use bfe_desktop::{
     moved,
 };
 use bfe_family::GameFamily;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+/// Where a preparation started from a first start's screen writes when that screen was not
+/// opened from the menu: the saved library when its folder holds one and takes new files (it is
+/// continued or brought up to date in place, wherever the player keeps it: a drive of its own, a
+/// folder they chose), else the default data folder. A saved library in a folder other than the
+/// default one was otherwise prepared again from nothing in the default folder.
+pub fn library_or_default(store: &AppSettingsStore) -> PathBuf {
+    store
+        .desktop
+        .chosen_content_dir
+        .as_deref()
+        .or(store.desktop.content_dir.as_deref())
+        .map(PathBuf::from)
+        .filter(|dir| holds_library(dir) && super::games::can_write(dir).is_ok())
+        .unwrap_or_else(|| store.paths.managed_content_dir.clone())
+}
 
 /// Whether `dir` holds a library of either game, finished or not.
 fn holds_library(dir: &Path) -> bool {
@@ -177,6 +193,33 @@ mod tests {
         fs::create_dir_all(&steam).unwrap();
         assert!(!adopt_found(&mut reopened, GameFamily::Swbf2, &[found(root.join("gog"))]));
         assert_eq!(reopened.desktop.game_dir_for(GameFamily::Swbf2), Some(text(&steam).as_str()));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// A preparation from a first start's screen continues the saved library where it is (a
+    /// drive of its own, here after its letter changed), not a new one in the default folder.
+    #[test]
+    fn a_preparation_continues_the_saved_library_where_the_player_keeps_it() {
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("bfe-client-library-{}-{nanos}", std::process::id()));
+        let user_data = root.join("user");
+        fs::create_dir_all(&user_data).unwrap();
+        let own = root.join("drive-f").join("BFE").join("game-data");
+        let write = |chosen: &Path| {
+            fs::write(user_data.join("desktop-settings.json"), serde_json::json!({"chosenContentDir": text(chosen)}).to_string()).unwrap();
+            store_in(&user_data)
+        };
+        // Nothing there yet: a new library goes to the default folder.
+        assert_eq!(library_or_default(&write(&own)), user_data.join("game-data"));
+        // A 2005 library there (its tree, finished or not), or a 2004 one (its record): continued there.
+        fs::create_dir_all(own.join("swbf2").join(".content")).unwrap();
+        assert_eq!(library_or_default(&write(&own)), own);
+        fs::remove_dir_all(own.join("swbf2")).unwrap();
+        fs::write(own.join(".prepare.json"), b"{}").unwrap();
+        assert_eq!(library_or_default(&write(&own)), own);
+        // No saved library: the default folder.
+        fs::write(user_data.join("desktop-settings.json"), b"{}").unwrap();
+        assert_eq!(library_or_default(&store_in(&user_data)), user_data.join("game-data"));
         let _ = fs::remove_dir_all(&root);
     }
 
