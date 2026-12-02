@@ -694,7 +694,8 @@ fn kill_occupant(
     weapon: Option<crate::units::infantry::contact::Weapon>,
 ) {
     let Some(unit) = living_occupant(world, pilot.owner) else { return; };
-    apply_space_damage(world, unit, f64::MAX, attacker, weapon, crate::combat::world::DamageKind::Ordered);
+    // A craft destroyed kills its crew outright, as a ground vehicle's does: no buff can scale it down.
+    apply_space_damage(world, unit, f64::INFINITY, attacker, weapon, crate::combat::world::DamageKind::Ordered);
 }
 
 #[inline]
@@ -6387,7 +6388,7 @@ pub(crate) mod tests {
         assert_eq!(run(true), run(false));
     }
 
-    // Non-blocker 10: a non-terrain 2005 map without a vehicle pack still
+    // A non-terrain 2005 map without a vehicle pack still
     // produces SpaceClientData (matching SpaceBattlefield::should_attach),
     // with empty profiles/pads and live world animations.
     #[test]
