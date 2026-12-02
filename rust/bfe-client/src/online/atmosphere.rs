@@ -28,6 +28,8 @@ pub struct Atmosphere {
     at: usize,
     collision: Collision,
     world: u32,
+    /// The map's own near scene: where it starts to fade and where it ends.
+    range: Option<[f64; 2]>,
     /// Squares drawn in the last frame: the fog's, then the placed clouds'.
     pub drawn: [usize; 2],
     /// Frames anything of the haze was drawn.
@@ -99,7 +101,10 @@ impl Atmosphere {
             batches.push((batch, tint));
         }
         bridge.fx_reserve((at + batches.len() * BATCH_FLOATS) as u32);
-        Ok(Some(Self { phase, batches, at, collision, world, drawn: [0; 2], frames: 0 }))
+        // Where the map's own near scene starts to fade and where it ends.
+        let near = &content.map["distance"]["nearScene"];
+        let range = near[1].as_f64().zip(near[3].as_f64()).filter(|(start, end)| start.is_finite() && end.is_finite() && *start >= 0. && *end > *start).map(|(start, end)| [start, end]);
+        Ok(Some(Self { phase, batches, at, collision, world, range, drawn: [0; 2], frames: 0 }))
     }
 
     pub fn end(&self) -> usize {
@@ -134,17 +139,42 @@ impl Atmosphere {
         let Some(atmosphere) = self.phase.atmosphere.as_ref() else {
             return;
         };
+        // With a view distance longer than the map's own, the haze keeps the map's range: each
+        // square fades over the map's own near scene as it does at the game's setting (the
+        // shader's own fade, the frame's, is then past it and leaves the square alone).
+        let fade = bfe_render::shader::FRAME_OFFSETS[bfe_render::shader::FRAME_MEMBERS.iter().position(|(name, _)| *name == "fade").expect("frame member")];
+        let own = self.range.filter(|range| camera.len() > fade + 1 && camera[fade + 1] > range[1]);
         let mut draws = bridge.r.effects.input[render::IN_DRAWS] as usize;
         let mut any = false;
         for (k, ((batch, tint), squares)) in self.batches.iter().zip(&atmosphere.batches).enumerate() {
-            let count = squares.count.min(squares::CAPACITY);
-            if count == 0 || draws == render::MAX_DRAWS {
+            let gathered = squares.count.min(squares::CAPACITY);
+            if gathered == 0 || draws == render::MAX_DRAWS {
                 continue;
             }
             let at = self.at + k * BATCH_FLOATS;
             let data = &mut bridge.r.effects.data;
-            data[at..at + count * 4].copy_from_slice(&squares.center[..count * 4]);
-            data[at + count * 4..at + count * 6].copy_from_slice(&squares.spin[..count * 2]);
+            // The squares that draw, in their order; a square's turn and alpha wait past the last
+            // centre's place until the count is known.
+            let (spins, mut count) = (at + squares::CAPACITY * 4, 0);
+            for i in 0..gathered {
+                let (centre, mut alpha) = (&squares.center[i * 4..i * 4 + 4], squares.spin[i * 2 + 1]);
+                if let Some([start, end]) = own {
+                    let depth = -(camera[18] * f64::from(centre[0]) + camera[22] * f64::from(centre[1]) + camera[26] * f64::from(centre[2]) + camera[30]);
+                    let near = ((end - depth) / (end - start).max(1.)).clamp(0., 1.);
+                    alpha *= (near * near) as f32;
+                    if alpha < 0.002 {
+                        continue;
+                    }
+                }
+                data[at + count * 4..at + count * 4 + 4].copy_from_slice(centre);
+                data[spins + count * 2] = squares.spin[i * 2];
+                data[spins + count * 2 + 1] = alpha;
+                count += 1;
+            }
+            if count == 0 {
+                continue;
+            }
+            data.copy_within(spins..spins + count * 2, at + count * 4);
             let axes = &result[st::STRIDE + k * sb::STRIDE..];
             let values = tint.iter().chain(&axes[sb::AXIS_U..sb::AXIS_U + 3]).chain(&axes[sb::AXIS_V..sb::AXIS_V + 3]);
             for (slot, value) in data[at + count * 6..at + count * 6 + VALUES].iter_mut().zip(values) {
