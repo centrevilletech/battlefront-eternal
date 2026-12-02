@@ -92,6 +92,14 @@ pub fn run_bounded_update_check(
     }
 }
 
+/// Whether the prepared `family` tree in `root` was made with the Enhanced sound (`extras.enhancedSound` in its
+/// record), when the record says.
+fn recorded_enhanced_sound(root: &Path, family: bfe_family::GameFamily) -> Option<bool> {
+    let path = bfe_content::layout::family_dir(root, family).join(bfe_content::layout::prepare_state_file(family));
+    let record: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
+    record["extras"]["enhancedSound"].as_bool()
+}
+
 fn has_prepared_sound(dir: &Path, swbf2: bool, enhanced: bool) -> bool {
     enhanced && dir.join("audio/enhanced").is_dir()
         || !swbf2 && (dir.join("audio/index.json").is_file()
@@ -604,6 +612,13 @@ impl StartupContentState {
         }
         let write_dir = queue.staging.as_deref().unwrap_or(target_dir);
         let mut options = super::first_run::options_for(family, game_dir, write_dir, store, false);
+        // A tree prepared without the Enhanced sound (its tools were not there) is brought up to date the same
+        // way unless the player chose it since: asking again for steps this computer cannot run would end the
+        // update on "tools missing" with a 2005 game that played before it.
+        if store.desktop.enhanced_sound.is_none() && recorded_enhanced_sound(target_dir, family) == Some(false) {
+            eprintln!("preparation: {} was prepared without the Enhanced sound; it stays so", family.as_str());
+            options.enhanced_sound = false;
+        }
         if queue.deferring {
             options.env.insert("BFE_DEFER_EXTRAS".into(), "1".into());
         }
@@ -1356,6 +1371,20 @@ mod tests {
         std::fs::write(root.join(".prepare.json"), b"{}").unwrap();
         assert!(has_prepared_sound(&root, false, false));
         assert!(!has_prepared_sound(&root, true, false));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_2005_tree_says_whether_it_was_prepared_with_the_enhanced_sound() {
+        let root = env::temp_dir().join(format!("bfe-recorded-sound-{}", std::process::id()));
+        let tree = bfe_content::layout::family_dir(&root, bfe_family::GameFamily::Swbf2);
+        std::fs::create_dir_all(&tree).unwrap();
+        let record = tree.join(bfe_content::layout::prepare_state_file(bfe_family::GameFamily::Swbf2));
+        assert_eq!(recorded_enhanced_sound(&root, bfe_family::GameFamily::Swbf2), None);
+        for (text, want) in [(r#"{"extras":{"enhancedSound":false}}"#, Some(false)), (r#"{"extras":{"enhancedSound":true}}"#, Some(true)), ("{}", None)] {
+            std::fs::write(&record, text).unwrap();
+            assert_eq!(recorded_enhanced_sound(&root, bfe_family::GameFamily::Swbf2), want, "{text}");
+        }
         std::fs::remove_dir_all(root).unwrap();
     }
     /// Verifies that the fallback font atlas produces valid non-empty RGBA pixels and glyph entries.
