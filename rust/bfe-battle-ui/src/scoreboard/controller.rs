@@ -108,7 +108,7 @@ impl ScoreboardController {
     fn peek_released(&mut self) -> bool {
         let tab_held = self.input.held.contains("Tab");
         if self.model.family == GameFamily::Swbf2 {
-            return !tab_held;
+            return self.input.tab.step_held_only(tab_held);
         }
         self.input.tab.step(tab_held, self.input.time)
     }

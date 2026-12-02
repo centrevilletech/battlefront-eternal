@@ -134,6 +134,8 @@ pub enum ScoreboardAction {
 pub struct TabHold {
     pub opened_at: f64,
     tapped: bool,
+    /// `Tab` was held since the table opened (the 2005 rule closes it on the release after that).
+    held_seen: bool,
 }
 
 impl TabHold {
@@ -141,6 +143,17 @@ impl TabHold {
     pub fn start(&mut self, now: f64) {
         self.opened_at = now;
         self.tapped = false;
+        self.held_seen = false;
+    }
+
+    /// The 2005 game's rule for one frame: the table shows while `Tab` is held, however short the press, and
+    /// closes on the first frame `Tab` is up after it was held. A table opened some other way (a script) stays.
+    pub fn step_held_only(&mut self, held: bool) -> bool {
+        if held {
+            self.held_seen = true;
+            return false;
+        }
+        self.held_seen
     }
 
     /// Whether the peek table was tapped (`Tab` released within `HOLD` seconds of opening).

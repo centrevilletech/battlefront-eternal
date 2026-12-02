@@ -611,7 +611,7 @@ mod spawn_wait_tests {
                 frame(&mut c, &mut port, &surface, route);
                 frame(&mut c, &mut port, &surface, route);
                 assert!(!c.model.is_open(), "{family:?} {how}: released, the board closes");
-                // A tap pins it open; the next press and release closes it.
+                // A tap: the 2004 board stays pinned open; the 2005 board shows only while Tab is held.
                 assert!(c.peek(&port, &surface, false, false));
                 let _ = c.input.key("Tab", true, false, false, false, |_, _| None);
                 frame(&mut c, &mut port, &surface, route);
@@ -619,7 +619,7 @@ mod spawn_wait_tests {
                 for _ in 0..60 {
                     frame(&mut c, &mut port, &surface, route);
                 }
-                assert!(c.model.is_open(), "{family:?} {how}: tapped, the board stays");
+                assert_eq!(c.model.is_open(), family == GameFamily::Swbf1, "{family:?} {how}: tapped");
             }
         }
         // On the visible spawn page Tab steps the posts.
