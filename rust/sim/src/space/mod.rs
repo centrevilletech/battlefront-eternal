@@ -2359,8 +2359,15 @@ impl SpaceBattlefield {
                     let dist = world.collision.ray_hit(self.collision_world as u32, ray, aim_range, body.map_or(-1, |i| i as i32))
                         .filter(|(code, _)| *code != MISS).map_or(aim_range, |(_, hit)| hit.distance);
                     let reticle = std::array::from_fn(|axis| pos[axis] + fwd[axis] * dist);
+                    // The 2005 game's AutoAimSize only picks a player's HUD target: no shot
+                    // is pulled toward a craft, a bot's or a player's. Enhanced keeps the pull
+                    // for people only, as an aim assist.
+                    let seat = self.profiles[profile_idx].weapons[widx].seat;
+                    let assisted = self.fighters[idx].occupant(seat).is_some_and(|p| p.is_human)
+                        && world.ai.battle().is_some_and(|b| b.combat.enhanced.is_some());
+                    let pull: &[LockCandidate] = if assisted { &self.lock_candidates } else { &[] };
                     let (emitted, origin, direction) = try_fire_fighter_weapon(&mut self.fighters[idx], &self.profiles[profile_idx],
-                        widx, dt, held, input.boost, reticle, &self.lock_candidates, &mut self.rng, &mut self.ordnance);
+                        widx, dt, held, input.boost, reticle, pull, &mut self.rng, &mut self.ordnance);
                     if emitted > 0 {
                         if let Some(pilot) = self.fighters[idx].occupant(seat) {
                             if let Some(u) = crate::combat::owners::resolve(&world.sim.store, pilot.owner) {
