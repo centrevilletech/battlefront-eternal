@@ -78646,6 +78646,7 @@
         "fogRange": 2,
         "terrainShade": 1,
         "layerScales": 2,
+        "groundReach": 4,
         "farOrigin": 2,
         "map": 32
       },
@@ -78744,6 +78745,11 @@
         {
           "name": "layerScales",
           "type": 35664,
+          "size": 1
+        },
+        {
+          "name": "groundReach",
+          "type": 35666,
           "size": 1
         },
         {
@@ -78978,6 +78984,7 @@
         "fogColor": 3,
         "fogRange": 2,
         "layerScales": 2,
+        "groundReach": 4,
         "farOrigin": 2,
         "map": 32
       },
@@ -79067,6 +79074,11 @@
         {
           "name": "layerScales",
           "type": 35664,
+          "size": 1
+        },
+        {
+          "name": "groundReach",
+          "type": 35666,
           "size": 1
         },
         {
@@ -81462,6 +81474,7 @@
         "fogRange": 2,
         "terrainShade": 1,
         "layerScales": 2,
+        "groundReach": 4,
         "farOrigin": 2,
         "map": 32
       },
@@ -81560,6 +81573,11 @@
         {
           "name": "layerScales",
           "type": 35664,
+          "size": 1
+        },
+        {
+          "name": "groundReach",
+          "type": 35666,
           "size": 1
         },
         {
@@ -81892,6 +81910,7 @@
         "fogColor": 3,
         "fogRange": 2,
         "layerScales": 2,
+        "groundReach": 4,
         "farOrigin": 2,
         "map": 32
       },
@@ -81981,6 +82000,11 @@
         {
           "name": "layerScales",
           "type": 35664,
+          "size": 1
+        },
+        {
+          "name": "groundReach",
+          "type": 35666,
           "size": 1
         },
         {
@@ -131732,6 +131756,7 @@
         "zeroLightCount": 5,
         "terrainShade": 1,
         "layerScales": 2,
+        "groundReach": 4,
         "farOrigin": 2,
         "bakedLit": 3,
         "layer1Map": 32,
@@ -131824,6 +131849,7 @@
         "zeroLightCount": 5,
         "terrainShade": 1,
         "layerScales": 2,
+        "groundReach": 4,
         "farOrigin": 2,
         "bakedLit": 3,
         "layer1Map": 32,
@@ -131922,6 +131948,7 @@
         "zeroLightCount": 5,
         "terrainShade": 1,
         "layerScales": 2,
+        "groundReach": 4,
         "farOrigin": 2,
         "bakedLit": 3,
         "layer1Map": 32,
@@ -132020,6 +132047,7 @@
         "zeroLightCount": 5,
         "terrainShade": 1,
         "layerScales": 2,
+        "groundReach": 4,
         "farOrigin": 2,
         "bakedLit": 3,
         "layer1Map": 32,
@@ -132118,6 +132146,7 @@
         "zeroLightCount": 5,
         "terrainShade": 1,
         "layerScales": 2,
+        "groundReach": 4,
         "farOrigin": 2,
         "bakedLit": 3,
         "layer1Map": 32,
@@ -132214,6 +132243,7 @@
         "zeroLightCount": 5,
         "terrainShade": 1,
         "layerScales": 2,
+        "groundReach": 4,
         "farOrigin": 2,
         "bakedLit": 3,
         "layer1Map": 32,
@@ -132316,6 +132346,7 @@
         "zeroLightCount": 5,
         "terrainShade": 1,
         "layerScales": 2,
+        "groundReach": 4,
         "farOrigin": 2,
         "bakedLit": 3,
         "layer1Map": 32,
@@ -132418,6 +132449,7 @@
         "zeroLightCount": 5,
         "terrainShade": 1,
         "layerScales": 2,
+        "groundReach": 4,
         "farOrigin": 2,
         "bakedLit": 3,
         "layer1Map": 32,
@@ -133104,6 +133136,7 @@
         "map": 32,
         "terrainShade": 1,
         "layerScales": 2,
+        "groundReach": 4,
         "farOrigin": 2,
         "bakedLit": 3
       },
@@ -133181,6 +133214,7 @@
         "map": 32,
         "terrainShade": 1,
         "layerScales": 2,
+        "groundReach": 4,
         "farOrigin": 2,
         "bakedLit": 3
       },
@@ -153833,6 +153867,7 @@
         "bump": 1,
         "terrainShade": 1,
         "layerScales": 2,
+        "groundReach": 4,
         "farOrigin": 2,
         "bakedLit": 3,
         "layer1Map": 32,
@@ -153932,6 +153967,7 @@
         "bump": 1,
         "terrainShade": 1,
         "layerScales": 2,
+        "groundReach": 4,
         "farOrigin": 2,
         "bakedLit": 3,
         "layer1Map": 32,
@@ -154043,6 +154079,7 @@
         "bump": 1,
         "terrainShade": 1,
         "layerScales": 2,
+        "groundReach": 4,
         "farOrigin": 2,
         "bakedLit": 3,
         "layer1Map": 32,
@@ -154154,6 +154191,7 @@
         "bump": 1,
         "terrainShade": 1,
         "layerScales": 2,
+        "groundReach": 4,
         "farOrigin": 2,
         "bakedLit": 3,
         "layer1Map": 32,
@@ -154260,6 +154298,7 @@
         "bump": 1,
         "terrainShade": 1,
         "layerScales": 2,
+        "groundReach": 4,
         "farOrigin": 2,
         "bakedLit": 3,
         "layer1Map": 32,
@@ -154362,6 +154401,7 @@
         "bump": 1,
         "terrainShade": 1,
         "layerScales": 2,
+        "groundReach": 4,
         "farOrigin": 2,
         "bakedLit": 3,
         "layer1Map": 32,
@@ -154476,6 +154516,7 @@
         "bump": 1,
         "terrainShade": 1,
         "layerScales": 2,
+        "groundReach": 4,
         "farOrigin": 2,
         "bakedLit": 3,
         "layer1Map": 32,
@@ -154590,6 +154631,7 @@
         "bump": 1,
         "terrainShade": 1,
         "layerScales": 2,
+        "groundReach": 4,
         "farOrigin": 2,
         "bakedLit": 3,
         "layer1Map": 32,
@@ -154699,6 +154741,7 @@
         "bump": 1,
         "terrainShade": 1,
         "layerScales": 2,
+        "groundReach": 4,
         "farOrigin": 2,
         "bakedLit": 3,
         "layer1Map": 32,
@@ -154806,6 +154849,7 @@
         "bump": 1,
         "terrainShade": 1,
         "layerScales": 2,
+        "groundReach": 4,
         "farOrigin": 2,
         "bakedLit": 3,
         "layer1Map": 32,
@@ -154925,6 +154969,7 @@
         "bump": 1,
         "terrainShade": 1,
         "layerScales": 2,
+        "groundReach": 4,
         "farOrigin": 2,
         "bakedLit": 3,
         "layer1Map": 32,
@@ -155044,6 +155089,7 @@
         "bump": 1,
         "terrainShade": 1,
         "layerScales": 2,
+        "groundReach": 4,
         "farOrigin": 2,
         "bakedLit": 3,
         "layer1Map": 32,
@@ -155158,6 +155204,7 @@
         "bump": 1,
         "terrainShade": 1,
         "layerScales": 2,
+        "groundReach": 4,
         "farOrigin": 2,
         "bakedLit": 3,
         "layer1Map": 32,
@@ -155266,6 +155313,7 @@
         "bump": 1,
         "terrainShade": 1,
         "layerScales": 2,
+        "groundReach": 4,
         "farOrigin": 2,
         "bakedLit": 3,
         "layer1Map": 32,
@@ -155386,6 +155434,7 @@
         "bump": 1,
         "terrainShade": 1,
         "layerScales": 2,
+        "groundReach": 4,
         "farOrigin": 2,
         "bakedLit": 3,
         "layer1Map": 32,
@@ -155506,6 +155555,7 @@
         "bump": 1,
         "terrainShade": 1,
         "layerScales": 2,
+        "groundReach": 4,
         "farOrigin": 2,
         "bakedLit": 3,
         "layer1Map": 32,
@@ -155621,6 +155671,7 @@
         "bump": 1,
         "terrainShade": 1,
         "layerScales": 2,
+        "groundReach": 4,
         "farOrigin": 2,
         "bakedLit": 3,
         "layer1Map": 32,
@@ -155727,6 +155778,7 @@
         "bump": 1,
         "terrainShade": 1,
         "layerScales": 2,
+        "groundReach": 4,
         "farOrigin": 2,
         "bakedLit": 3,
         "layer1Map": 32,
@@ -155845,6 +155897,7 @@
         "bump": 1,
         "terrainShade": 1,
         "layerScales": 2,
+        "groundReach": 4,
         "farOrigin": 2,
         "bakedLit": 3,
         "layer1Map": 32,
@@ -155963,6 +156016,7 @@
         "bump": 1,
         "terrainShade": 1,
         "layerScales": 2,
+        "groundReach": 4,
         "farOrigin": 2,
         "bakedLit": 3,
         "layer1Map": 32,

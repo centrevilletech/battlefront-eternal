@@ -64,6 +64,9 @@ uniform sampler2D bumpMap;
 #endif
 #ifdef TERRAIN
 uniform vec2 layerScales;
+// The battlefield's centre (x, z) and radius, and the far end of the map's
+// own near scene (0: no rule).
+uniform vec4 groundReach;
 uniform vec2 farOrigin;
 uniform vec3 bakedLit;
 #ifndef FAR
@@ -117,9 +120,11 @@ in vec4 vWeights1;
 void paint(inout vec4 sum, sampler2D layer, float weight, float scale, vec2 ground, vec2 dx, vec2 dy) {
   if (weight > 0.002) sum += weight * textureGrad(layer, ground / scale, dx / scale, dy / scale);
 }
-vec4 paintedGround(vec2 ground) {
-  vec2 dx = dFdx(ground);
-  vec2 dy = dFdy(ground);
+// `soften` widens the gradients (1: as authored): far ground reads its layers
+// from smaller levels, so their repeat fades into their own colour.
+vec4 paintedGround(vec2 ground, float soften) {
+  vec2 dx = dFdx(ground) * soften;
+  vec2 dy = dFdy(ground) * soften;
   vec4 sum = vec4(0.0);
   paint(sum, layerMap0, vWeights0.x, layerScale0.x, ground, dx, dy);
   #if TERRAIN_LAYERS > 1
@@ -424,6 +429,11 @@ void main() {
     #ifdef EXTENDED_LIGHT
       if (bfeLocalMeta.z > 0.0) farStart = min(farStart, bfeLocalMeta.z);
     #endif
+    #ifdef TERRAIN
+      // The far ground likewise: outside the battlefield the near ground
+      // ends at the map's own range however long the view distance.
+      if (groundReach.w > 0.0 && fade.y > groundReach.w) farStart = min(farStart, groundReach.w * fade.x / fade.y);
+    #endif
     if (vDepth < farStart) discard;
   #endif
   #ifdef TERRAIN
@@ -432,7 +442,7 @@ void main() {
       vec4 texel = texture(map, (ground - farOrigin) / layerScales);
     #else
       #ifdef TERRAIN_LAYERS
-        vec4 texel = paintedGround(ground);
+        vec4 texel = paintedGround(ground, 1.0 + terrainShade * 23.0 * smoothstep(60.0, 220.0, vDepth));
       #else
         vec4 texel = mix(texture(map, ground / layerScales.x), texture(layer1Map, ground / layerScales.y), vColor.a);
       #endif
@@ -691,6 +701,16 @@ void main() {
       }
     #endif
     float near = clamp((fade.y - vDepth) / max(fade.y - fade.x, 1.0), 0.0, 1.0);
+    #ifdef TERRAIN
+      // A view distance longer than the map's own (groundReach.w): outside
+      // the battlefield the ground still ends where the game ended it, over
+      // the same share of the range, and what the game showed past it (the
+      // far ground, or the sky) shows as it did.
+      if (groundReach.w > 0.0 && fade.y > groundReach.w) {
+        float end = mix(fade.y, groundReach.w, smoothstep(groundReach.z, groundReach.z + 80.0, distance(vWorld.xz, groundReach.xy)));
+        near = min(near, clamp((end - vDepth) / max(end * (1.0 - fade.x / fade.y), 1.0), 0.0, 1.0));
+      }
+    #endif
     #ifdef BLENDED
       color.a *= near * near;
     #else

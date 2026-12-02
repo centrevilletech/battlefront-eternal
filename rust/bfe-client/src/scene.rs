@@ -617,8 +617,7 @@ pub struct Scene {
     // The soldiers on foot, gathered each frame for the water's waders.
     water_soldiers: Vec<(u32, [f64; 3], [f64; 3])>,
     storm: Option<crate::storm_host::StormHost>,
-    flyers: Option<crate::sky_host::SkyHost>,
-    pub online: Option<Box<crate::online::replicas::Replicas>>,
+    flyers: Option<crate::sky_host::SkyHost>,    pub online: Option<Box<crate::online::replicas::Replicas>>,
     pub(crate) infantry: infantry::Admission,
 }
 // Graphics.sceneTarget: the near scene is drawn over the far scene's image
@@ -1664,7 +1663,7 @@ impl Scene {
             {
                 authored["treeCanopies"] = canopy.clone();
             }
-            if !is_swbf2 && mesh.material.kind == MaterialKind::Terrain && !mesh.material.far {
+            if mesh.material.kind == MaterialKind::Terrain {
                 if let Some(reach) = ground_reach(&content.map) {
                     authored["groundReach"] = serde_json::json!(reach);
                 }
@@ -1860,8 +1859,7 @@ impl Scene {
         } else { None };
         crate::loading_work::frame().await;
         bridge.r.core.state.reset();
-        let flyers = crate::sky_host::SkyHost::new(&mut bridge, &mut resources, &content, &textures, &mut far_slot)?;
-        bridge.r.far.prepare_frame_capacity();
+        let flyers = crate::sky_host::SkyHost::new(&mut bridge, &mut resources, &content, &textures, &mut far_slot)?;        bridge.r.far.prepare_frame_capacity();
         crate::loading_work::frame().await;
         bridge.r.core.state.reset();
         bridge.r.foliage.prepare_frame_caches();
@@ -3644,15 +3642,13 @@ impl Scene {
     }
 }
 
-/// For a map with terrain but no far ground: its battlefield's centre (x, z)
-/// and radius (every command post and spawn point lies inside) and the far
-/// end of the map's own near scene. The game never draws the ground past
-/// that range, and outside the battlefield it is unshaped filler: with a
-/// longer view distance the terrain shader still ends it there.
+/// A map's battlefield, its centre (x, z) and radius (every command post and
+/// spawn point lies inside), and the far end of the map's own near scene.
+/// The game never draws the near ground past that range, and outside the
+/// battlefield it is unshaped filler: with a longer view distance the
+/// terrain shaders still end it there, and the far ground or the sky shows
+/// past it as in the game.
 fn ground_reach(map: &serde_json::Value) -> Option<[f64; 4]> {
-    if !map["distance"]["lowRes"].is_null() {
-        return None;
-    }
     let end = map["distance"]["nearScene"][3].as_f64().filter(|v| v.is_finite() && *v > 0.3)?;
     let posts = map["commandPosts"].as_array().into_iter().flatten().filter_map(|post| {
         Some([post["matrix"][12].as_f64()?, post["matrix"][14].as_f64()?])
@@ -4593,6 +4589,19 @@ mod camera_tests {
         assert_eq!(active.volume.inverse, metas[0].inverse);
         // Outside the suppression sphere -> global sun shadows stay active.
         assert!(select_regional_shadow(&metas, [19.0, 0.0, 0.0]).is_none());
+    }
+
+    #[test]
+    fn ground_reach_circles_every_post_and_spawn_point() {
+        let map = serde_json::json!({
+            "distance": {"nearScene": [60.0, 170.0, 70.0, 220.0]},
+            "commandPosts": [{"matrix": [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, -100.0, 5.0, 0.0, 1.0]}],
+            "spawns": {"cp1": [[100.0, 2.0, 0.0, 0.5], [0.0, 2.0, 60.0, 0.5]]},
+        });
+        assert_eq!(ground_reach(&map), Some([0.0, 30.0, (100.0f64 * 100.0 + 30.0 * 30.0).sqrt(), 220.0]));
+        // No near-scene range, or nothing that marks the battlefield: no rule.
+        assert_eq!(ground_reach(&serde_json::json!({"commandPosts": [], "spawns": {}, "distance": {"nearScene": [60.0, 170.0, 70.0, 220.0]}})), None);
+        assert_eq!(ground_reach(&serde_json::json!({"spawns": {"cp1": [[1.0, 2.0, 3.0]]}})), None);
     }
 
     #[test]

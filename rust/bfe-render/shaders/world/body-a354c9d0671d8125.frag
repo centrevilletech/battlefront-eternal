@@ -514,13 +514,13 @@ float getSpotAttenuation( const in float coneCosine, const in float penumbraCosi
     uniform sampler2D layer1Map;
     uniform sampler2D detailMap;
     uniform vec2 layerScales;
+    uniform vec4 groundReach;
     uniform vec2 farOrigin;
     uniform vec3 bakedLit;
   #endif
   #ifdef TERRAIN_LAYERS
     // Every map layer a patch paints with, summed by per-vertex weight.
     uniform vec4 layerScale0;
-    uniform vec4 groundReach;
     uniform vec4 layerScale1;
     varying vec4 vWeights0;
     varying vec4 vWeights1;
@@ -757,7 +757,16 @@ float getSpotAttenuation( const in float coneCosine, const in float penumbraCosi
       #endif
       #ifdef FAR
         // Reject the hidden near portion before any material texture fetches.
-        if (vDepth < fade.x) discard;
+        #ifdef TERRAIN
+          // The far ground starts where the map's own near scene starts to
+          // fade, however long the view distance: outside the battlefield
+          // the near ground ends there too, and inside it draws over this.
+          float farStart = fade.x;
+          if (groundReach.w > 0.0 && fade.y > groundReach.w) farStart = groundReach.w * fade.x / fade.y;
+          if (vDepth < farStart) discard;
+        #else
+          if (vDepth < fade.x) discard;
+        #endif
       #endif
       #ifdef TERRAIN
         vec2 ground = vWorld.xz;
@@ -909,11 +918,11 @@ float getSpotAttenuation( const in float coneCosine, const in float penumbraCosi
       #else
         float near = clamp((fade.y - vDepth) / max(fade.y - fade.x, 1.0), 0.0, 1.0);
         #ifdef TERRAIN_LAYERS
-          // A view distance longer than the map's own (groundReach.w, on a
-          // map with no far ground): outside the battlefield the ground
-          // still ends where the game ended it, over the same share of the
-          // range, and the sky behind it shows as it always did.
-          if (fade.y > groundReach.w) {
+          // A view distance longer than the map's own (groundReach.w):
+          // outside the battlefield the ground still ends where the game
+          // ended it, over the same share of the range, and what the game
+          // showed past it (the far ground, or the sky) shows as it did.
+          if (groundReach.w > 0.0 && fade.y > groundReach.w) {
             float end = mix(fade.y, groundReach.w, smoothstep(groundReach.z, groundReach.z + 80.0, distance(vWorld.xz, groundReach.xy)));
             near = min(near, clamp((end - vDepth) / max(end * (1.0 - fade.x / fade.y), 1.0), 0.0, 1.0));
           }
