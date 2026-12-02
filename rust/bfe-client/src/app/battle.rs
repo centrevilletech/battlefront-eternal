@@ -626,6 +626,31 @@ mod spawn_wait_tests {
         assert!(!OverlayRoute { spawn_open: true, spawn_hidden: false, board_open: false }.tab_opens_board("Tab", true, false));
     }
 
+    // The board over the wait for the wave, in both games: it keeps the pointer, the clicks and the wheel,
+    // Back keys do not pull the page back under it (nor keep the earlier pick), and the pad's buttons are the
+    // board's; with the board closed the wait is as before.
+    #[test]
+    fn the_board_over_the_wave_wait_keeps_the_input_and_the_page_stays_put_away() {
+        for family in [GameFamily::Swbf1, GameFamily::Swbf2] {
+            let over = OverlayRoute { spawn_open: true, spawn_hidden: true, board_open: true };
+            assert!(!over.spawn_visible() && over.board_over_wait(), "{family:?}");
+            assert!(over.board_takes_pointer());
+            assert!(!over.back_reaches_page("Backspace") && !over.back_reaches_page("Escape"));
+            assert!(!over.pad_on_spawn_page());
+            // The scoreboard told the page is visible would close itself: it is told it is not.
+            let (mut c, mut port, surface) = board(family);
+            assert!(c.peek(&port, &surface, over.spawn_visible(), false));
+            c.update(FRAME, &mut port, &surface, over.spawn_visible(), false);
+            assert!(c.model.is_open(), "{family:?}: the board over the wait stays open");
+            // Without the board: Back brings the page back, the pad speaks the page's keys once it is back.
+            let wait = OverlayRoute { board_open: false, ..over };
+            assert!(wait.back_reaches_page("Backspace") && wait.back_reaches_page("Escape"));
+            assert!(!wait.board_takes_pointer() && !wait.pad_on_spawn_page());
+            let back = OverlayRoute { spawn_hidden: false, ..wait };
+            assert!(back.spawn_visible() && back.pad_on_spawn_page());
+        }
+    }
+
     // Only a chosen deployment that still waits hides the page; the player bringing it back shows it.
     #[test]
     fn only_a_waiting_choice_hides_the_page() {
@@ -3999,7 +4024,7 @@ impl BattleController {
         // PageTheme is a compositor over the finished battle, just as its
         // CSS overlay is over the canvas. Defer only the pause UI until its
         // backdrop has been filtered; the renderer still draws the world.
-        let page_spawn=self.page_battle.spawn&&self.spawn_page_shown()&&!self.pause_menu.is_open&&!self.mission_board_open();
+        let page_spawn=self.page_battle.spawn&&self.spawn_page_shown()&&!self.pause_menu.is_open&&!self.any_board_open();
         let page_score=self.page_battle.scoreboard&&self.scoreboard_ctrl.model.is_open()&&!self.pause_menu.is_open;
         let pause_groups=self.scene.bridge.r.hud.input[render_hud::IN_GROUPS];
         if (self.authority.family() == GameFamily::Swbf2 && !mission_drawn && self.scene.spectator.is_none()) || self.pause_menu.is_open||page_spawn||page_score {self.scene.bridge.r.hud.input[render_hud::IN_GROUPS]=0.;}
@@ -4159,7 +4184,7 @@ impl BattleController {
         self.scene.bridge.hud_model.input[H::FOV] = 60.0;
 
 
-        let spawn_open = self.spawn_ctrl.is_open();
+        let route = self.overlay_route();
         let menu_open = self.pause_menu.is_open;
 
         // When the Escape pause menu is open, it hides the live HUD and draws over a dark scrim.
@@ -4171,8 +4196,9 @@ impl BattleController {
         }
 
         // When the spawn screen is open, synchronize HUD inputs, draw the tactical map,
-        // team emblems, class/post panels, and cursor pointer.
-        if spawn_open {
+        // team emblems, class/post panels, and cursor pointer. A board opened over the wait for the wave is
+        // updated and drawn below instead (the hidden page draws nothing).
+        if route.spawn_open && !route.board_over_wait() {
             self.spawn_ctrl.update(
                 dt,
                 &mut self.spawn_port,
@@ -4262,7 +4288,7 @@ impl BattleController {
                     dt,
                     &mut self.scoreboard_port,
                     &surface,
-                    spawn_open,
+                    route.spawn_visible(),
                     menu_open,
                 );
             }
@@ -4560,7 +4586,7 @@ impl BattleController {
         self.sync_input_settings(settings);
         self.sync_swbf2_context();
         // The 2005 boards are Slint pages routed as the scoreboard (no live-screen input of their own).
-        let spawn_visible = self.spawn_ctrl.is_open() && !self.spawn_waiting_hidden();
+        let spawn_visible = self.overlay_route().spawn_visible();
         let overlays = shortcuts::Overlays {
             chat: self.chat.is_open(), pause: self.pause_menu.is_open,
             spawn: spawn_visible, scoreboard: self.any_board_open(),
@@ -4701,14 +4727,16 @@ impl BattleController {
         // Waiting for the wave with only the count up: Escape (the 2004 and 2005 games' Back; the pad's Back
         // arrives as Escape) or Backspace brings the spawn page back to pick another unit or post, and the wait
         // goes on underneath.
-        if spawn_wait_back_key(code) && down && !repeat && !self.pause_menu.is_open && self.spawn_waiting_hidden() {
+        // With a board over the wait the keys are the board's: the page is not pulled back under it.
+        let route = self.overlay_route();
+        if route.back_reaches_page(code) && down && !repeat && !self.pause_menu.is_open && route.spawn_hidden {
             self.spawn_page_back();
             self.input.clear();
             return;
         }
         // Back again on that page without choosing: he is ready with his earlier pick, as before.
-        if spawn_wait_back_key(code) && down && !repeat && !self.pause_menu.is_open && !self.chat.is_open()
-            && self.spawn_ctrl.is_open() && self.keep_spawn_pick()
+        if route.back_reaches_page(code) && down && !repeat && !self.pause_menu.is_open && !self.chat.is_open()
+            && self.keep_spawn_pick()
         {
             self.input.clear();
             return;
@@ -4749,7 +4777,7 @@ impl BattleController {
         }
 
         // 4. Spawn screen input when open (not while it is put away for the wave: then no key acts on it).
-        if self.spawn_ctrl.is_open() && !self.spawn_waiting_hidden() {
+        if self.overlay_route().spawn_visible() {
             let fh = self.scene.bridge.hud_model.fonts[0].height;
             let (height, model, view, port) = (
                 self.height,
@@ -4899,11 +4927,11 @@ impl BattleController {
         );
         if self.pause_menu.is_open {
             self.pause_menu.move_pointer(pt[0], pt[1], self.height, takes_focus);
+        } else if self.overlay_route().board_takes_pointer() {
+            self.scoreboard_ctrl.input.move_cursor(pt[0], pt[1]);
         } else if self.spawn_page_shown() {
             if self.page_battle.spawn {self.page_battle.pointer(self.page_cursor());}
             self.spawn_ctrl.input.move_cursor(pt[0], pt[1], self.height);
-        } else if self.scoreboard_ctrl.model.is_open() {
-            self.scoreboard_ctrl.input.move_cursor(pt[0], pt[1]);
         }
     }
 
@@ -4949,7 +4977,8 @@ impl BattleController {
             }
             return;
         }
-        if self.spawn_ctrl.is_open() {
+        // An open board takes the click before the spawn page (a board over the wave's wait).
+        if self.spawn_ctrl.is_open() && !self.overlay_route().board_takes_pointer() {
             // Put away for the wave: no click acts on the hidden page (and none fires).
             if self.spawn_waiting_hidden() {return;}
             if self.page_battle.spawn && self.page_battle.button(self.page_cursor(),button,down) {return;}
@@ -5026,24 +5055,24 @@ impl BattleController {
     /// the player's active weapon slot in `self.input` during 3D combat.
     pub fn handle_wheel(&mut self, delta_y: f64, settings: &mut AppSettingsStore) {
         if self.scene.spectator.is_some() && !self.is_overlay_open() { return; }
-        let spawn_visible = self.spawn_ctrl.is_open() && !self.spawn_waiting_hidden();
-        if !spawn_visible && !self.scoreboard_ctrl.model.is_open() && delta_y != 0. {
+        let route = self.overlay_route();
+        if !route.spawn_visible() && !route.board_open && delta_y != 0. {
             let trigger = if delta_y < 0. { InputTrigger::WheelUp } else { InputTrigger::WheelDown };
             if self.handle_overlay_binding(trigger, true, false, settings) {
                 self.handle_overlay_binding(trigger, false, false, settings);
                 return;
             }
         }
-        if self.spawn_waiting_hidden() {
-            // Put away for the wave: the wheel turns nothing on the hidden page.
-        } else if self.spawn_ctrl.is_open() {
-            self.spawn_ctrl
-                .input
-                .wheel(&self.spawn_ctrl.model, delta_y, true);
-        } else if self.scoreboard_ctrl.model.is_open() {
+        if route.board_takes_pointer() {
             self.scoreboard_ctrl
                 .model
                 .scroll(if delta_y > 0.0 { 1 } else { -1 });
+        } else if route.spawn_hidden {
+            // Put away for the wave: the wheel turns nothing on the hidden page.
+        } else if route.spawn_open {
+            self.spawn_ctrl
+                .input
+                .wheel(&self.spawn_ctrl.model, delta_y, true);
         } else if !self.pause_menu.is_open {
             // `delta_y` follows DOM `WheelEvent.deltaY` (`< 0` up, `> 0` down), whereas
             // `Input::wheel(y)` expects `> 0` for `WheelUp` (`NextPrimary`) and `< 0` for `WheelDown`.
