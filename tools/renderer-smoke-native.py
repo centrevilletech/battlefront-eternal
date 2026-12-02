@@ -666,6 +666,26 @@ def write_synthetic_content(root: Path) -> None:
     (actors_dir / "trooper_index.bin").write_bytes(b"")
 
 
+def driver_messages(variant_results: list[dict]) -> dict:
+    """What the driver's compiler and linker said about the programs they accepted: how many
+    programs drew a message, and every distinct message with its numbers taken out (lines,
+    columns, counts), most frequent first. Warnings do not fail the smoke; a driver that
+    warns is one step from a driver that refuses, so they are kept for whoever reads the run."""
+    import re
+    from collections import Counter
+
+    distinct: Counter[str] = Counter()
+    programs = 0
+    for variant in variant_results:
+        log = variant.get("driverLog") or []
+        programs += bool(log)
+        for line in "\n".join(log).splitlines():
+            if line.strip():
+                distinct[re.sub(r"\d+", "N", line.strip())] += 1
+    return {"programsWithDriverMessages": programs,
+            "driverMessages": [{"count": count, "message": message} for message, count in distinct.most_common(40)]}
+
+
 def run_render_smoke(
     repo_root: Path,
     render_smoke_bin: Path,
@@ -722,6 +742,9 @@ def run_render_smoke(
             str(families_png),
             "--png-dir",
             str(families_dir),
+            # BFE_SMOKE_CONTEXT=es|desktop: that kind of context alone (a driver compiles a
+            # shader with a different compiler for each).
+            *(["--context", env["BFE_SMOKE_CONTEXT"]] if env.get("BFE_SMOKE_CONTEXT") else []),
         ],
         env=env,
         text=True,
@@ -838,6 +861,7 @@ def run_render_smoke(
         {
             "step": "render-smoke",
             "ok": True,
+            **driver_messages(variant_results),
             "renderer": run_summary["renderer"],
             "vendor": run_summary["vendor"],
             "version": run_summary["version"],

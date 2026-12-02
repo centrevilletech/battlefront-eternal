@@ -96,6 +96,9 @@ struct Args {
     png: Option<PathBuf>,
     /// Optional directory path for per-family PNGs (`family-<name>.png`).
     png_dir: Option<PathBuf>,
+    /// `--context desktop` (`Some(true)`) or `--context es` (`Some(false)`): that kind of
+    /// context alone; `None` takes OpenGL ES 3.0 where there is one, else desktop OpenGL.
+    desktop: Option<bool>,
 }
 
 /// On-disk shader manifest structure (`rust/bfe-render/shaders/*/manifest.json`).
@@ -304,6 +307,7 @@ fn parse_args() -> Result<Args, String> {
     let mut output = None;
     let mut png = None;
     let mut png_dir = None;
+    let mut desktop = None;
 
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
@@ -337,6 +341,13 @@ fn parse_args() -> Result<Args, String> {
             "--png-dir" => {
                 png_dir = Some(PathBuf::from(it.next().ok_or("missing --png-dir value")?))
             }
+            "--context" => {
+                desktop = Some(match it.next().as_deref() {
+                    Some("desktop") => true,
+                    Some("es") => false,
+                    _ => return Err("--context takes es or desktop".into()),
+                })
+            }
             other => return Err(format!("unknown argument {other}")),
         }
     }
@@ -354,6 +365,7 @@ fn parse_args() -> Result<Args, String> {
         output,
         png,
         png_dir,
+        desktop,
     })
 }
 
@@ -524,7 +536,19 @@ fn run() -> Result<(), String> {
     let mut sink = JsonlSink::new(args.output.as_deref())?;
     let families = load_shader_manifests()?;
 
-    let headless = headless()?;
+    // `--context es|desktop` asks for one kind of context and no other (a driver compiles a
+    // shader with a different compiler for each); without it, as the icon bake asks.
+    #[cfg(not(target_os = "macos"))]
+    let headless = match args.desktop {
+        Some(desktop) => bfe_client::headless::headless_of(desktop)?,
+        None => headless()?,
+    };
+    // (macOS gives one kind: the system's core profile.)
+    #[cfg(target_os = "macos")]
+    let headless = {
+        let _ = args.desktop;
+        headless()?
+    };
     let mut load = || headless.gl();
 
     // Query the active OpenGL strings so the JSONL log records the exact
@@ -562,6 +586,7 @@ fn run() -> Result<(), String> {
     // Running on a cold `Bridge` guarantees `cached == false`, `shaders == 2`,
     // and `links == 1` for every variant in the catalog.
     let mut cold_bridge = Bridge::new_boxed(load(), Ranges::new(load()));
+    cold_bridge.r.core.driver_notes = Some(Vec::new());
     sink.emit(&json!({
         "stage": "fixtures",
         "backend": args.backend,
@@ -599,6 +624,8 @@ fn run() -> Result<(), String> {
             let res = cold_bridge.add_owned_program(key);
             let ms = round_ms(t0.elapsed().as_secs_f64() * 1000.0);
             family_compile_ms += ms;
+            // What the driver's compiler and linker said about a program they accepted.
+            let driver_log = cold_bridge.r.core.driver_notes.as_mut().map(std::mem::take).unwrap_or_default();
 
             // Check both the GL error state and `Core::fault` after every link.
             let gl_err = unsafe { cold_bridge.r.core.gl.get_error() };
@@ -654,7 +681,8 @@ fn run() -> Result<(), String> {
                 "links": record.links,
                 "cached": record.cached,
                 "fallback": record.fallback,
-                "error": record.error
+                "error": record.error,
+                "driverLog": driver_log
             }))?;
             variants.push(record);
         }
