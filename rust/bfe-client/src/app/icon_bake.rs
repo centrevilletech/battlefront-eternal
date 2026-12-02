@@ -25,7 +25,7 @@ use crate::scene::{Scene, TextureOptions};
 const SIDE: i32 = 1280;
 /// 2005 battle droid classes on the B1 model, the Engineer Droid's orange shoulders first.
 const CLASSES: [&str; 5] = ["cis_inf_engineer", "cis_inf_sniper", "cis_inf_marine", "cis_inf_pilot", "cis_inf_rocketeer"];
-/// Clone Wars maps tried in order; the first prepared one that lists a droid class is used.
+/// Clone Wars maps tried in order; the earliest prepared one that lists a droid class is used.
 const MAPS: [&str; 15] = ["tat2", "nab2", "geo1", "kas2", "mus1", "uta1", "fel1", "kam1", "myg1", "cor1", "dag1", "yav1", "pol1", "tan1", "dea1"];
 
 /// Runs the bake; `Ok` when the folder holds the whole icon set. Nothing is ever shown: the

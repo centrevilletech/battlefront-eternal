@@ -24,7 +24,7 @@ impl Headless {
 }
 
 /// A surfaceless EGL context via `EGL_EXT_device_enumeration` + `EGL_EXT_platform_device`:
-/// the first device that gives one (a GPU's, else Mesa's software `llvmpipe` device; under
+/// the earliest listed device that gives one (a GPU's, else Mesa's software `llvmpipe` device; under
 /// `LIBGL_ALWAYS_SOFTWARE=1` Mesa offers only the software one).
 #[cfg(not(target_os = "macos"))]
 pub fn headless() -> Result<Headless, String> {
