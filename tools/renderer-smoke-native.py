@@ -5,7 +5,7 @@ This script exercises the native Rust renderer, shader catalog, content loader,
 and window host on Linux without prepared retail game files:
 
 1. Cross-checks the shader manifest catalog (`rust/bfe-render/shaders/*/manifest.json`)
-   across all 6 families (`world`: 916, `actors`: 554, `effects`: 152,
+   across all 6 families (`world`: 916, `actors`: 554, `effects`: 153,
    `interface`: 15, `post-hud`: 14, `utility`: 24; total 1,675).
 2. Runs `render-smoke` under software GL (`LIBGL_ALWAYS_SOFTWARE=1`) to compile
    and link all 1,675 shader variants through `bfe-render`'s own program builder
@@ -39,11 +39,11 @@ import zlib
 # Expected shader family order, variant counts, and sub-family breakdown shared
 # with `tools/renderer-smoke-manifests.mjs`.
 EXPECTED_FAMILY_ORDER = ("world", "actors", "effects", "interface", "post-hud", "utility")
-EXPECTED_TOTAL_VARIANTS = 1675
+EXPECTED_TOTAL_VARIANTS = 1676
 EXPECTED_FAMILY_COUNTS = {
     "world": 916,
     "actors": 554,
-    "effects": 152,
+    "effects": 153,
     "interface": 15,
     "post-hud": 14,
     "utility": 24,
