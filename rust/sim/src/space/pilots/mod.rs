@@ -392,6 +392,8 @@ pub struct PilotCensus {
     /// given up after the time limit.
     pub approach_rounds: u32,
     pub return_timeouts: u32,
+    /// Landing spots given up because another craft set down there first.
+    pub landing_spots_retaken: u32,
     /// Ship objects given up because no side had a clear line to them.
     pub objects_unreachable: u32,
     /// Dives begun on ship objects, and runs broken off.
@@ -1815,6 +1817,12 @@ impl PilotBots {
                             // along the opening's axis by following the line (a point
                             // on the axis a little ahead), through the opening, then
                             // over the spot. Off the axis halfway in: go round again.
+                            // A spot another craft has set down on since is given up
+                            // for the next free one.
+                            if bot.step >= 2 && Self::spot_taken(world, &f, bot.spot) {
+                                bot.spot = self.landing_spot(world, &f, bot.exit);
+                                bump(&mut self.census.landing_spots_retaken, 1);
+                            }
                             let outside = pv.approach(&self.routes, bot.exit);
                             let depth = exit.depth(f.position);
                             let above = add(bot.spot, [0.0, PROVISIONAL_SPOT_HEIGHT, 0.0]);
@@ -1859,7 +1867,9 @@ impl PilotBots {
                                 // At the spot's depth, land where it is rather than run on
                                 // toward the back of the hangar.
                                 let deep = depth > exit.depth(bot.spot) - PROVISIONAL_SPOT_REACH;
+                                // Never set down over another craft's hull.
                                 if (flat < lead || behind || deep) && !bot.action_down
+                                    && !Self::spot_taken(world, &f, f.position)
                                     && matches!(world.space_landing_permission(seat), SpaceLandingPermission::Allowed { .. })
                                 {
                                     input.takeoff_or_land = true;
@@ -2000,15 +2010,19 @@ impl PilotBots {
     }
 
     /// Where a craft coming in through `exit` sets down: inside the landing
-    /// region past the opening, in the gap across it farthest from every pad's
-    /// track and every craft on the deck, so it neither blocks a takeoff nor
-    /// lands where a pad brings its next craft. Bounded: nine tracks, each
-    /// searched inward in eight steps for the landing region, against the pads
-    /// and at most the admitted craft slots (the caller counts any more).
+    /// region past the opening, in the gap across it with the most room
+    /// between its hull and every pad's craft (across the track), every craft
+    /// on the deck or setting down, and every spot another bot is flying in to,
+    /// so it neither blocks a takeoff, lands where a pad brings its next craft,
+    /// nor sets down on or into another craft. Bounded: nine tracks, each
+    /// searched inward in eight steps for the landing region, against the pads,
+    /// at most the admitted craft slots (the caller counts any more) and the
+    /// bot slots.
     fn landing_spot(&self, world: &World, f: &CraftView, exit: usize) -> [f64; 3] {
         let e = &self.routes.exits[exit];
         let fallback = routes::PROVISIONAL_EXIT_INSIDE + 10.0;
         let Some(space) = world.space.as_deref() else { return e.track_point(0.0, fallback) };
+        let me = space.profiles.get(f.profile_index).map_or(0.0, |p| p.footprint_radius());
         let mut best = (f64::NEG_INFINITY, e.track_point(0.0, fallback));
         for k in 0..9 {
             let track = (k as f64 - 4.0) / 4.0 * v8math::max(0.0, e.half[0] - 15.0);
@@ -2020,16 +2034,45 @@ impl PilotBots {
             let spot = e.track_point(track, depth);
             let mut gap = f64::INFINITY;
             for pad in space.pads.iter().filter(|p| e.depth(p.position) > 0.0 && e.near(p.position, 0.0)) {
-                gap = v8math::min(gap, (e.track(pad.position, 0.0) - track).abs());
+                let half = space.profiles.get(pad.profile_index).map_or(0.0, |p| v8math::max(-p.contact_bounds_min[0], p.contact_bounds_max[0]));
+                gap = v8math::min(gap, (e.track(pad.position, 0.0) - track).abs() - half - me);
             }
-            for o in space.fighters.iter().take(MAX_CRAFT).filter(|o| o.alive && o.id != f.id && o.state == SpaceFlightState::Landed) {
-                gap = v8math::min(gap, v8math::hypot(o.position[0] - spot[0], o.position[2] - spot[2]));
+            for (at, room) in self.deck_holders(space, f.id) {
+                gap = v8math::min(gap, v8math::hypot(at[0] - spot[0], at[2] - spot[2]) - room - me);
             }
             if gap > best.0 {
                 best = (gap, spot);
             }
         }
         best.1
+    }
+
+    /// Deck floor held by others than craft `own`: each craft landed or
+    /// setting down, and each spot another bot's craft is flying in to land
+    /// on, with the room its hull takes ([`SpaceFlightProfile::footprint_radius`]).
+    /// At most the admitted craft slots and the bot slots.
+    fn deck_holders<'a>(&'a self, space: &'a super::SpaceBattlefield, own: usize) -> impl Iterator<Item = ([f64; 3], f64)> + 'a {
+        let room = move |profile: usize| space.profiles.get(profile).map_or(0.0, |p| p.footprint_radius());
+        let resting = space.fighters.iter().take(MAX_CRAFT)
+            .filter(move |o| o.alive && o.id != own && matches!(o.state, SpaceFlightState::Landed | SpaceFlightState::Landing))
+            .map(move |o| (o.position, room(o.profile_index)));
+        let coming = self.bots.iter()
+            .filter(move |b| b.active && b.craft != own && matches!(b.phase, PilotPhase::Return | PilotPhase::Raid) && b.step >= 1)
+            .filter_map(move |b| {
+                let o = space.fighters.get(b.craft).filter(|o| o.alive && o.generation == b.craft_gen && o.state == SpaceFlightState::Flying)?;
+                Some((b.spot, room(o.profile_index)))
+            });
+        resting.chain(coming)
+    }
+
+    /// Whether a craft landed or setting down now holds the deck at `spot`
+    /// (its hull within reach of craft `f`'s there).
+    fn spot_taken(world: &World, f: &CraftView, spot: [f64; 3]) -> bool {
+        let Some(space) = world.space.as_deref() else { return false };
+        let me = space.profiles.get(f.profile_index).map_or(0.0, |p| p.footprint_radius());
+        space.fighters.iter().take(MAX_CRAFT)
+            .filter(|o| o.alive && o.id != f.id && matches!(o.state, SpaceFlightState::Landed | SpaceFlightState::Landing))
+            .any(|o| v8math::hypot(o.position[0] - spot[0], o.position[2] - spot[2]) < me + space.profiles.get(o.profile_index).map_or(0.0, |p| p.footprint_radius()))
     }
 
     /// Steering, throttle and triggers (cannon, missile, lock) for an attack.
