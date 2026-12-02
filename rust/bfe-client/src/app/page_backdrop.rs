@@ -71,6 +71,32 @@ struct Side {
     failures: usize,
     /// The layer that showed the side's last frame.
     shown: Option<u64>,
+    /// The 2005 movies' own black bands (a wide picture in a 4:3 frame): the share of the height
+    /// left out at the top and as much at the bottom, so the picture fills the side. None until a
+    /// frame of a movie shows enough to tell.
+    bands: Option<f64>,
+    /// The movie playing has had its bands measured.
+    measured: bool,
+}
+
+/// The share of a frame's height a letterboxed movie leaves black at the top and as much at the
+/// bottom: rows whose brightest pixel is near black, counted in from both edges. None when the
+/// frame is too dark to tell (a fade, a night scene); 0 when the picture reaches the edges.
+fn letterbox(frame: &bfe_shell::movies::Frame) -> Option<f64> {
+    let (width, height) = (frame.width as usize, frame.height as usize);
+    let luma = &frame.planes[0];
+    if width == 0 || height < 8 || luma.len() < width * height {
+        return None;
+    }
+    let brightest = |row: usize| luma[row * width..(row + 1) * width].iter().copied().max().unwrap_or(0);
+    if brightest(height / 2) < 64 {
+        return None;
+    }
+    let dark = |row: &usize| brightest(*row) < 24;
+    let top = (0..height / 4).take_while(dark).count();
+    let bottom = (0..height / 4).map(|r| height - 1 - r).take_while(dark).count();
+    let share = top.min(bottom) as f64 / height as f64;
+    Some(if share >= 0.04 { share } else { 0. })
 }
 #[derive(Default)]
 pub(super) struct PageBackdrop {
@@ -158,6 +184,15 @@ impl PageBackdrop {
                 if side.shown != Some(layer.serial) {
                     side.shown = Some(layer.serial);
                     side.failures = 0;
+                    side.measured = false;
+                }
+                // The 2004 movies fill their frames and are drawn as they always were. A new movie
+                // keeps the last one's bands until one of its own frames tells.
+                if side.game == Game::Bf2 && !side.measured {
+                    if let Some(bands) = letterbox(frame) {
+                        side.bands = Some(bands);
+                        side.measured = true;
+                    }
                 }
                 if side.clips.len() > 1
                     && retry
@@ -179,8 +214,11 @@ impl PageBackdrop {
     }
     /// Upscale at the movie's aspect, then crop as object-fit: cover does.
     /// This avoids stretching a 4:3 movie into a tall side panel.
+    /// A letterboxed 2005 movie is upscaled taller by its bands, so the picture between them fills
+    /// the side's height.
     pub fn output_size(&self, side: usize, size: [i32; 2]) -> [i32; 2] {
-        let height = size[1].max(1);
+        let kept = 1. - 2. * self.sides[side].bands.unwrap_or(0.);
+        let height = ((f64::from(size[1].max(1)) / kept).round() as i32).max(1);
         [
             ((height as f64 * self.sides[side].aspect.max(1.)).round() as i32).max(1),
             height,
@@ -189,11 +227,13 @@ impl PageBackdrop {
     pub fn frames(&self, handles: [u32; 2], size: [i32; 2]) -> [FrameTexture; 2] {
         let panel_aspect = f64::from(size[0].max(1)) * 0.56 / f64::from(size[1].max(1));
         std::array::from_fn(|side| {
-            let aspect = self.sides[side].aspect.max(1.);
+            let bands = self.sides[side].bands.unwrap_or(0.);
+            // The picture between the bands: wider for its height than the whole frame.
+            let aspect = self.sides[side].aspect.max(1.) / (1. - 2. * bands);
             let visible = (panel_aspect / aspect).min(1.);
             FrameTexture {
                 texture: handles[side],
-                uv: [(1. - visible) / 2., 0., (1. + visible) / 2., 1.],
+                uv: [(1. - visible) / 2., bands, (1. + visible) / 2., 1. - bands],
             }
         })
     }
@@ -295,6 +335,30 @@ mod tests {
         );
         assert_eq!(plan([&none, &none]), [(Game::Bf1, Vec::new()), (Game::Bf1, Vec::new())]);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A wide picture in a 4:3 frame: its black bands are measured, a dark frame is not taken for
+    /// one, and a full picture keeps all of its height.
+    #[test]
+    fn a_letterboxed_movie_s_bands_are_measured_from_a_bright_frame() {
+        let frame = |bands: usize, light: u8| {
+            let (w, h) = (16usize, 120usize);
+            let mut luma = vec![light; w * h];
+            luma[..bands * w].fill(8);
+            luma[(h - bands) * w..].fill(8);
+            bfe_shell::movies::Frame {
+                planes: [luma, vec![128; w * h / 4], vec![128; w * h / 4]],
+                width: w as u32,
+                height: h as u32,
+                pts: 0.,
+                duration: 1.,
+                decode_ms: 0.,
+            }
+        };
+        assert_eq!(letterbox(&frame(15, 200)), Some(0.125));
+        assert_eq!(letterbox(&frame(15, 30)), None, "too dark to tell");
+        assert_eq!(letterbox(&frame(0, 200)), Some(0.));
+        assert_eq!(letterbox(&frame(2, 200)), Some(0.), "a thin dark edge is part of the picture");
     }
 
     /// The 2005 list arriving while the menu plays: only the side whose plan changed starts again.
