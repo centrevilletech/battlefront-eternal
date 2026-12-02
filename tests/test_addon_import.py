@@ -374,7 +374,10 @@ class PreparedStateTests(unittest.TestCase):
                 state = prepare.State(path, installed=[])
                 self.assertEqual(state.data["done"], ["catalog", "common"])
                 self.assertEqual(state.data["game"], str(game))
-                path.write_text(json.dumps(dict(record, game=str(Path(root) / "another copy"))), encoding="utf-8")
+                # Another copy that is there (a folder that is gone is a copy that moved here).
+                other = Path(root) / "another copy"
+                other.mkdir()
+                path.write_text(json.dumps(dict(record, game=str(other))), encoding="utf-8")
                 self.assertEqual(prepare.State(path, installed=[]).data["done"], [])
 
 
