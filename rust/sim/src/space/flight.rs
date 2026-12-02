@@ -2063,7 +2063,7 @@ impl SpaceFighter {
     /// Where a person getting out stands, the craft's hulls shown to soldiers
     /// in `collision`: beside it to its right, else left, behind, ahead (that
     /// order), each [`Self::dismount_position`]'s reach out on the ground plane,
-    /// at the earliest of them whose way out from the craft's middle at chest
+    /// at the earliest of them whose way out past the craft's own hull at chest
     /// height ([`EXIT_CHEST_HEIGHT`]) meets no wall, other hull or hangar field,
     /// and that has a floor within [`EXIT_DECK_ABOVE`] over and
     /// [`EXIT_DECK_BELOW`] under the deck the craft rests on (the person stands
@@ -2085,12 +2085,22 @@ impl SpaceFighter {
         let end = v8math::max(PROVISIONAL_DISMOUNT_MIN_OFFSET, v8math::max(-lo[2], hi[2]) + PROVISIONAL_DISMOUNT_WING_PAD);
         let deck = self.position[1] - profile.rest_height();
         let ignore = self.kernel_body.map_or(-1, |k| k as i32);
-        let ways = [(right, side), ([-right[0], 0.0, -right[2]], side), ([-nose[0], 0.0, -nose[2]], end), (nose, end)];
-        for (dir, reach) in ways {
-            let from = [self.position[0], deck + EXIT_CHEST_HEIGHT, self.position[2]];
-            let to = [from[0] + dir[0] * (reach + EXIT_BODY_ROOM), from[1], from[2] + dir[2] * (reach + EXIT_BODY_ROOM)];
+        // Each way with how far the hull itself reaches that way: what stands
+        // under or round the craft inside its own outline (a raised pad's
+        // frame) is climbed over, only what lies past the hull counts.
+        let ways = [
+            (right, side, hi[0]),
+            ([-right[0], 0.0, -right[2]], side, -lo[0]),
+            ([-nose[0], 0.0, -nose[2]], end, -lo[2]),
+            (nose, end, hi[2]),
+        ];
+        for (dir, reach, hull) in ways {
+            let inner = v8math::max(0.0, v8math::min(hull, reach));
+            let from = [self.position[0] + dir[0] * inner, deck + EXIT_CHEST_HEIGHT, self.position[2] + dir[2] * inner];
+            let length = reach - inner + EXIT_BODY_ROOM;
+            let to = [from[0] + dir[0] * length, from[1], from[2] + dir[2] * length];
             let ray = Ray { ox: from[0], oy: from[1], oz: from[2], dx: dir[0], dy: 0.0, dz: dir[2] };
-            if collision.ray_hit(collision_world as u32, ray, reach + EXIT_BODY_ROOM, ignore).is_some_and(|(code, _)| code != MISS)
+            if collision.ray_hit(collision_world as u32, ray, length, ignore).is_some_and(|(code, _)| code != MISS)
                 || bounds.forcefield_blocks_segment(from, to).is_some()
             {
                 continue;
