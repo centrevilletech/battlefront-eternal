@@ -13,6 +13,7 @@ pub(super) struct Work {
 
 impl Work {
     /// The admission survey finishes every check.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn unlimited() -> Self {
         Self {
             limit: usize::MAX,

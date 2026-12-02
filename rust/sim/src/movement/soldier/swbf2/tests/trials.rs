@@ -159,7 +159,7 @@ fn flat_ground_action_distances_and_held_sprint() {
     };
     let results = measure(make_rig, &timing);
     let bounds = [
-        [6.4, 6.6],
+        [6.1, 6.25],
         [0.68, 0.72],
         [9.62499, 9.62501],
         [3.75, 3.75 + DT],

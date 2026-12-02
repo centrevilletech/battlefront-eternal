@@ -15,7 +15,6 @@ pub struct Recording<'a> {
 pub struct Stage<'a> {
     pub name: &'a str,
     pub backdrop: &'a str,
-    pub keys: Vec<&'a str>,
     tick: u32,
     phase: Phase,
     mode: Mode,

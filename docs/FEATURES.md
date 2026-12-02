@@ -13,7 +13,7 @@ Amazon, or retail PC install/disc).
 | --- | --- | --- |
 | **Game supported** | Yes (one launcher, mixed playlists with 2005) | Yes (one launcher, mixed playlists with 2004) |
 | **Maps** | Yes (all 17 maps: 16 original maps plus Jabba's Palace) | Yes (all 24 maps: 18 ground maps and 6 Space maps) |
-| **Instant Action missions and modes** | Yes (all 30 Conquest battles across both eras) | Yes (87 of 89 Instant Action missions: Conquest, 2-flag CTF, 1-flag CTF, Hunt, XL, Hero Assault, Space Assault; Polis Massa Conquest in both eras held back) |
+| **Instant Action missions and modes** | Yes (all 30 Conquest battles across both eras) | Yes (all 89 Instant Action missions: Conquest, 2-flag CTF, 1-flag CTF, Hunt, XL, Hero Assault, Space Assault) |
 | **Heroes and villains** | Yes (AI heroes as in the 2004 game, with melee combat) | Yes (playable heroes and villains, lightsaber combos, blocking, bolt deflection, thrown saber, Force powers) |
 | **Vehicles** | Yes (speeders, hover tanks, walkers, command walkers, turrets, atmospheric starfighters, snowspeeder tow cable, mobile spawn points) | Yes (hovers, walkers, ground flyers, turrets, starfighters, bombers, gunships, energy boost, hull weak spots) |
 | **Space battles** | Not in the 2004 game (atmospheric starfighters on ground maps: Yes) | Yes (all 6 Space maps: capital ship hangars, takeoff/landing, boarding, destructible shields and ship systems, Space Assault and 1-flag CTF) |
@@ -38,14 +38,13 @@ Amazon, or retail PC install/disc).
 
 ## Known gaps
 
-- **Battlefront II held-back missions:** Polis Massa Conquest in both eras
-  (`swbf2/pol1:cw:con` and `swbf2/pol1:gcw:con`) is held back while its bots
-  learn to take command posts; Polis Massa 2-flag CTF is playable in both eras.
-- **Battlefront II bots and audio:** bots still stall on some Conquest maps
-  (Mustafar and Jabba's Palace) and do not yet capture flags in 2-flag CTF on
-  four map/era pairs (Geonosis CW, Mustafar GCW, Mygeeto both eras, Polis Massa
-  CW); human players can capture flags on every CTF map. Some 2005 mission
-  sounds are still unresolved.
+- **Battlefront II bots and audio:** bots still stand around more on some
+  maps (about half the time in 15-minute bot battles of Naboo's Conquest,
+  about 40% on Jabba's Palace, about a third on Mustafar and Tantive IV); no
+  hour-long bot battle of 2-flag CTF on Mygeeto reached the five captures that
+  end it, and in Space 1-flag CTF bot battles the bots never captured the flag;
+  human players can capture flags on every CTF map. Some 2005 mission sounds
+  are still unresolved.
 - **Mods:** executables (`.exe`, `.msi`) and injected libraries (`.dll`,
   `.asi`) are refused by design. Replacement `shell.lvl` menus have no effect
   because Battlefront Eternal draws its own menus, and custom eras and modes

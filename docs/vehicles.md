@@ -669,6 +669,30 @@ side difference (`legSide`) draws that pair's legs toward `leftfoot_up` or
 `rightfoot_up`, so on a slope both of an AT-ST's feet reach the snow; a client
 works it out for the hulls it draws from the ground under them (`feelLegs`).
 
+A 2005 walker with one leg pair (the AT-RT, the AT-ST) walks by two more of
+that game's rules. It stands still while its feet are up to 0.1 m below the
+floor, where the 2004 rule settles it to exactly 0.1 m every step (on uneven
+ground that rule made it twitch up and down several times a second), and with
+its feet over the floor it falls by its speed, to be lifted back by the next
+step, where the 2004 rule stops the fall at the floor. And on a
+map with terrain it feels ahead: two level lines from 0.85 x
+`LegRayHitLength` over its origin, 0.68 of that length along its heading
+(against it when it backs) and 0.6 to either side; it is moved back by the
+part of each line the terrain blocks. Without them a rise the walker could not
+step onto was found by its legs' rays from up to 5 m above its feet and it was
+lifted onto the top in one step, then slid or fell back (on Felucia it bobbed
+up and down by metres against the bigger roots and banks).
+
+A 2005 walker's leg rays meet a map triangle only from its front, as that
+game's ray test does: a ray that starts inside a slab passes its underside.
+
+A 2005 walker turns at most its class's `StoppedTurnSpeed` a second while
+nothing pushes it, its `ForwardTurnSpeed` while its stick does (more than a
+tenth of the way) and its `BoostTurnSpeed` while it boosts, on the turn keys
+and when it follows the mouse alike: the AT-RT 0.8, 0.6 and 0.4, the AT-ST
+0.5, 0.5 and 0.3, the AT-TE 0.13 and the AT-AT 0.05 and 0.03 radians a
+second. A 2004 walker turns at its `MaxTurnSpeed`.
+
 Against walls a ground hull is a chain of probe spheres in its collision box,
 pushed out of what they meet (`Vehicle.pushWalls`; the port's own, not the
 original's). A walker against another hull (a moving body) gives way only as

@@ -4,7 +4,7 @@ use crate::gen::{AiPostPolicy, Character, F4Handle, PostRef, SpawnPost, Store, V
 use crate::store::Ref;
 use super::scratch::List;
 use crate::battle::{commands::Commands, posts::{post_ref,spawn_post}};
-use super::super::{control::{goals::{ObjectivePost,ObjectiveScratch,select_objective_rows},world::{Draws,TeamTable}},nav::math::Vec3};
+use super::super::{control::{goals::{ObjectivePost,ObjectiveScratch,select_objective_rows,select_objective_swbf2},world::{Draws,TeamTable}},nav::math::Vec3};
 
 pub trait Facts {
     fn building_alive(&self, building: Ref<crate::gen::Building>) -> bool;
@@ -27,6 +27,8 @@ pub struct Population {
     scratch: ObjectiveScratch,
     publications: Vec<Publication>,
     enhanced: bool,
+    /// A 2005 battle: Classic picks posts by the 2005 game's Conquest rule.
+    pub swbf2: bool,
     threat_at: Vec<Option<f64>>,
     poll_at: f64,
     candidates: Vec<usize>, weights: Vec<f64>, distances: Vec<f64>, spawns: Vec<usize>,
@@ -34,7 +36,7 @@ pub struct Population {
 impl Population {
     pub fn new(posts: usize, characters: usize, enhanced: bool) -> Self {
         let mut scratch=ObjectiveScratch::default();scratch.reserve(posts);
-        Self { policies:Vec::with_capacity(posts),scratch,publications:Vec::with_capacity(characters.saturating_mul(characters).saturating_add(35)), enhanced,
+        Self { policies:Vec::with_capacity(posts),scratch,publications:Vec::with_capacity(characters.saturating_mul(characters).saturating_add(35)), enhanced, swbf2: false,
             threat_at:Vec::with_capacity(posts),poll_at:0.,candidates:Vec::with_capacity(posts),
             weights:Vec::with_capacity(posts),distances:Vec::with_capacity(posts),spawns:Vec::with_capacity(posts) }
     }
@@ -66,8 +68,13 @@ impl Population {
             if !self.candidates.is_empty() { return None; }
         }
         let policies=&self.policies;
-        let index=select_objective_rows(policies.len(),&|i| row(store,&policies[i],facts),&mut self.scratch,
-            team,faction,random,&|a,b|teams.relation(a,b),driver,mask,exclude_previous,previous)?;
+        let index=if self.swbf2 {
+            select_objective_swbf2(policies.len(),&|i| row(store,&policies[i],facts),&mut self.scratch,
+                team,faction,random,&|a,b|teams.relation(a,b),driver,mask,exclude_previous,previous)?
+        } else {
+            select_objective_rows(policies.len(),&|i| row(store,&policies[i],facts),&mut self.scratch,
+                team,faction,random,&|a,b|teams.relation(a,b),driver,mask,exclude_previous,previous)?
+        };
         Some(self.policies[index].post)
     }
     /// ClassicObjectives.request: a bot passenger inherits a bot driver's

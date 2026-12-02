@@ -36,6 +36,7 @@ pub(super) struct BattleLists {
     award_lines: Rc<VecModel<BattleStatLineModel>>,
     pause_rows: Rc<VecModel<BattlePauseActionModel>>,
     pause_players: Rc<VecModel<ListEntry>>,
+    stats2: super::slint_battle_stats::Stats2Lists,
     // A player row's cells are a model of their own, so the rows are rebuilt only when the names change.
     player_names: RefCell<Vec<String>>,
 }
@@ -56,7 +57,9 @@ impl BattleLists {
             pause_rows: Rc::default(),
             pause_players: Rc::default(),
             player_names: RefCell::default(),
+            stats2: Default::default(),
         };
+        lists.stats2.bind(root);
         bm.set_classes(ModelRc::from(lists.classes.clone()));
         bm.set_chat_lines(ModelRc::from(lists.chat_lines.clone()));
         bm.set_objectives(ModelRc::from(lists.objectives.clone()));
@@ -263,6 +266,8 @@ pub(super) fn sync_battle(root: &GameUi, lists: &BattleLists, battle: &mut Battl
     let status = battle.playback.as_ref().map(|p| p.label(match &battle.authority { super::battle::BattleAuthority::InstantAction { world,.. }=>world.latest_tick() as u32, _=>0 })).unwrap_or_default();
     if bm.get_replay_status().as_str() != status { bm.set_replay_status(status.into()); }
     bm.set_scoreboard_visible(scoreboard_visible);
+    let swbf2 = battle.authority.family() == bfe_family::GameFamily::Swbf2;
+    root.global::<super::slint_ui::Stats2Model>().set_active(swbf2);
     bm.set_pause_open(pause_open);
     bm.set_waiting_prompt_visible(waiting_prompt_visible);
     bm.set_waiting_prompt_opacity(waiting_prompt_opacity);
@@ -280,7 +285,11 @@ pub(super) fn sync_battle(root: &GameUi, lists: &BattleLists, battle: &mut Battl
         sync_spawn_model(&bm, lists, battle);
     }
     if scoreboard_visible {
-        sync_scoreboard_model(&bm, lists, battle);
+        if swbf2 {
+            super::slint_battle_stats::sync(root, &lists.stats2, &lists.detail_lines, battle);
+        } else {
+            sync_scoreboard_model(&bm, lists, battle);
+        }
     }
     if pause_open {
         sync_pause_model(&bm, lists, battle);
@@ -312,9 +321,13 @@ fn sync_chat_model(root: &GameUi, lists: &BattleLists, battle: &BattleController
         lists.chat_caret.stop();
     }
     bm.set_chat_open(open);
-    // Over a 2005 board the box keeps to the strip under the tables; the end display's fade
-    // darkens it with everything else.
-    let band = battle.hud_chat_band.map(|band| band.map(|n| n as f32));
+    // Over a 2005 board the box keeps to the strip above its page tabs, left of the title, so it
+    // covers none of the board; the end display's fade darkens it with everything else.
+    let board = battle.authority.family() == bfe_family::GameFamily::Swbf2
+        && battle.page_battle.scoreboard
+        && battle.scoreboard_ctrl.model.is_open()
+        && !battle.pause_menu.is_open;
+    let band = board.then(|| super::slint_battle_stats::chat_band(battle).map(|n| n as f32));
     bm.set_chat_in_band(band.is_some());
     if let Some([x, y, width, height]) = band {
         bm.set_chat_band_x(x);
@@ -657,7 +670,7 @@ fn sync_scoreboard_model(bm: &BattleModel<'_>, lists: &BattleLists, battle: &mut
     let port = &battle.scoreboard_port;
 
     let page_str = match model.page {
-        BoardPage::Table => "table",
+        BoardPage::Table | BoardPage::Players => "table",
         BoardPage::Details => "details",
         BoardPage::Awards => "awards",
     };
@@ -965,6 +978,11 @@ pub(super) fn drain_battle_actions(
             BattleUiAction::SpawnFigureUp => {
                 battle.page_battle.drag_end();
             }
+            BattleUiAction::ScoreSelectPage(page)
+                if battle.authority.family() == bfe_family::GameFamily::Swbf2 =>
+            {
+                battle.select_stats_page(&page);
+            }
             BattleUiAction::ScoreSelectPage(page) => {
                 let target = match page.as_str() {
                     "table" => Some(ScoreboardAction::Back),
@@ -978,7 +996,7 @@ pub(super) fn drain_battle_actions(
                         ScoreboardAction::Back => current != BoardPage::Table,
                         ScoreboardAction::Details => current != BoardPage::Details,
                         ScoreboardAction::Awards => current != BoardPage::Awards,
-                        ScoreboardAction::Done | ScoreboardAction::Accept => false,
+                        _ => false,
                     };
                     if valid {
                         battle.scoreboard_ctrl.act(
@@ -993,7 +1011,7 @@ pub(super) fn drain_battle_actions(
                 let mode = match key.as_str() {
                     "kills" => Some(SortMode::Kills),
                     "deaths" => Some(SortMode::Deaths),
-                    "cp" => Some(SortMode::Points),
+                    "cp" | "points" => Some(SortMode::Points),
                     "name" => Some(SortMode::Name),
                     _ => None,
                 };
@@ -1013,7 +1031,10 @@ pub(super) fn drain_battle_actions(
             BattleUiAction::ScoreRowClicked(slot, tid) => {
                 let side = if tid == 2 { 2 } else { 1 };
                 let idx = slot.max(0) as usize;
-                if battle.scoreboard_ctrl.model.select(side, idx) {
+                let model = &mut battle.scoreboard_ctrl.model;
+                if model.page == BoardPage::Players {
+                    model.select_player(idx as isize);
+                } else if model.select(side, idx) {
                     battle
                         .scoreboard_ctrl
                         .sounds
@@ -1051,15 +1072,27 @@ pub(super) fn drain_battle_actions(
                     .act(act, &mut battle.scoreboard_port, battle.height);
             }
             BattleUiAction::ScoreMidFootClicked => {
+                let action = if battle.authority.family() == bfe_family::GameFamily::Swbf2 {
+                    ScoreboardAction::Players
+                } else {
+                    ScoreboardAction::Details
+                };
                 battle.scoreboard_ctrl.act(
-                    ScoreboardAction::Details,
+                    action,
                     &mut battle.scoreboard_port,
                     battle.height,
                 );
             }
             BattleUiAction::ScoreRightFootClicked => {
+                let action = if battle.authority.family() != bfe_family::GameFamily::Swbf2 {
+                    ScoreboardAction::Awards
+                } else if battle.scoreboard_ctrl.model.page == BoardPage::Players {
+                    ScoreboardAction::TeamStats
+                } else {
+                    ScoreboardAction::Details
+                };
                 battle.scoreboard_ctrl.act(
-                    ScoreboardAction::Awards,
+                    action,
                     &mut battle.scoreboard_port,
                     battle.height,
                 );
@@ -1222,6 +1255,10 @@ pub(super) fn sync_spawn_hotspots(battle: &mut BattleController) {
 }
 
 pub(super) fn sync_scoreboard_hotspots(battle: &mut BattleController) {
+    if battle.authority.family() == bfe_family::GameFamily::Swbf2 {
+        super::slint_battle_stats::hotspots(battle);
+        return;
+    }
     let w = battle.page_size[0].max(1) as f64;
     let h = battle.page_size[1].max(1) as f64;
     let ih = battle.height;
@@ -1265,6 +1302,7 @@ pub(super) fn sync_scoreboard_hotspots(battle: &mut BattleController) {
             regions.push((
                 to_if(r),
                 match page {
+                    BoardPage::Players => continue,
                     BoardPage::Table => ScoreboardHitTarget::Back,
                     BoardPage::Details => ScoreboardHitTarget::Details,
                     BoardPage::Awards => ScoreboardHitTarget::Awards,

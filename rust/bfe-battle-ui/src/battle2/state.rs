@@ -130,6 +130,18 @@ pub struct Team<'a> {
     pub show_score: bool,
 }
 
+impl Team<'_> {
+    /// The figure beside the team's name on the game's statistics: its points in a mode that
+    /// counts them, else its reinforcements.
+    pub fn headline(&self) -> i32 {
+        if self.show_score {
+            self.score
+        } else {
+            self.reinforcements.unwrap_or(self.score)
+        }
+    }
+}
+
 #[derive(serde::Deserialize, Clone, Copy, Debug)]
 #[serde(bound(deserialize = "'de: 'a"))]
 pub struct Slot<'a> {

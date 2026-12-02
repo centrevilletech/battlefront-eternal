@@ -121,7 +121,8 @@ impl PageBattle {
             Ok(Self {
             // The 2005 game always takes the launcher: the Classic view is the 2004 game's own screen.
             spawn: gpu.is_some() && (swbf2 || page_view(front, &settings.interface.get_string("spawnScreenView"))),
-            scoreboard: gpu.is_some() && !swbf2 && page_view(front, &settings.interface.get_string("scoreboardView")),
+            // The 2005 game's boards have only their page screens.
+            scoreboard: gpu.is_some() && (swbf2 || page_view(front, &settings.interface.get_string("scoreboardView"))),
             room: !swbf2,
             rig: rig::Rig::new(),
             gpu,

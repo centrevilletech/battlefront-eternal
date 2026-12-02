@@ -555,8 +555,8 @@ What the data alone cannot give, measured twice: by a scripted soldier in our si
 | 2005 | `tat2` | standing jump airtime (s) | 0.85 | 0.87 | 0.03 | equal | ticks with the body above where it stood | frames from the backdrop leaving its resting place to its return |
 | 2005 | `tat2` | running jump, first 0.95 s (m) | 8.818 | 7.8 | 1.5 | equal | ground covered from the jump key, forward held | player marker on the in-game map over time |
 | 2005 | `geo1` | sprinting jump, first 1.00 s (m) | 13.08 | 11.98 | 2.1 | equal | ground covered from the jump key, sprint held | player marker on the in-game map over time |
-| 2005 | `tat2` | forward roll (m) | 8.187 | 9.3 | 1.5 | equal | ground covered from the roll key to rest after a 0.16 s run-up | player marker on the in-game map over time |
-| 2005 | `tat2` | side roll right (m) | 9.431 | 8.5 | 1.5 | equal | ground covered from the roll key to rest, direction 0.2 s before | player marker on the in-game map over time |
+| 2005 | `tat2` | forward roll (m) | 7.833 | 9.3 | 1.5 | equal | ground covered from the roll key to rest after a 0.16 s run-up | player marker on the in-game map over time |
+| 2005 | `tat2` | side roll right (m) | 8.973 | 8.5 | 1.5 | equal | ground covered from the roll key to rest, direction 0.2 s before | player marker on the in-game map over time |
 | 2005 | `tat2` | roll cost (%) | 20.833 | 20.85 | 0.25 | equal | share of a full energy bar spent by the roll | pixels the energy bar lost at the roll, of its full width |
 | 2005 | `tat2` | empty to full (s) | none | 8.03 | 0.05 | not measured |  | frames from the empty energy bar to the full one, keys released |
 

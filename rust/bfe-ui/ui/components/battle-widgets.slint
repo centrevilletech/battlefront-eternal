@@ -1129,7 +1129,7 @@ export component BattleObjectivesCard inherits Surface {
     }
 }
 
-component ScoreSignalMeter inherits Rectangle {
+export component ScoreSignalMeter inherits Rectangle {
     in property <int> bars: 0;
     in property <int> tone: 0;
     in property <string> label: "";
@@ -1167,7 +1167,7 @@ component ScoreSignalMeter inherits Rectangle {
 
 // The header bar of a scoreboard list or stat sheet: the screen's accent fill (the 2005 look's steel capsule with
 // its red line, the 2004 look's right-hand cut), the same bar the earlier build draws over the table and the sheets.
-component BoardBar inherits Rectangle {
+export component BoardBar inherits Rectangle {
     in property <length> cut: 0px;
     background: transparent;
 

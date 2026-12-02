@@ -134,15 +134,20 @@ pub struct HoverClass {
     pub springs: Vec<Spring>,
 }
 
+/// A stick pushes a 2005 walker when its square is over this.
+const THRUST_SQUARED: f64 = 0.01;
+
 /// A walker's legs (the class's `fx.legs`, tools/zero_vehicle.py): each
 /// pair's feet in the hull's frame, the rays' length, whether the pair
-/// stands at its feet's mean (WalkerOrientRoll), the walker's width.
+/// stands at its feet's mean (WalkerOrientRoll), the walker's width, and
+/// whether it walks by the 2005 game's rules (`walker::stand_on_legs`).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Legs {
     pub ray_length: f64,
     pub orient_roll: bool,
     pub width: f64,
     pub pairs: Vec<[[f64; 3]; 2]>,
+    pub swbf2: bool,
 }
 
 /// What a hull's tick reads of its input (an idle stick, the player's
@@ -217,6 +222,9 @@ pub struct Hull {
     pub water_depth: f64,
     pub hover_class: Option<HoverClass>,
     pub legs: Option<Legs>,
+    /// A 2005 walker's turn speeds (radians a second): standing, pushed by
+    /// its stick, boosting. None: it turns at its turn rate.
+    pub turn_speeds: Option<[f64; 3]>,
     /// A 2005 ground hull's boost (its class's), its energy, whether it boosts
     /// this tick and whether its bar is spent (it boosts again only once the
     /// bar has refilled to the class's threshold).
@@ -451,7 +459,8 @@ impl Hull {
             return;
         }
         let keys = clamp(or_zero(input.turn) + if keyboard_steers { or_zero(input.right) } else { 0.0 }, -1.0, 1.0);
-        let delta = -keys * self.turn_rate * dt;
+        let rate = self.turn_speed(input, keyboard_steers);
+        let delta = -keys * rate * dt;
         self.seats[0].aim_yaw += delta;
         let network = self.seats[0].lease.is_some_and(|l| l.network_human);
         let i = self.seat_index;
@@ -461,7 +470,7 @@ impl Hull {
             }
         }
         let error = angle(self.seats[0].aim_yaw - self.yaw);
-        let wanted = clamp(error * 5.0, -self.turn_rate, self.turn_rate);
+        let wanted = clamp(error * 5.0, -rate, rate);
         self.yaw_rate += (wanted - self.yaw_rate) * (1.0 - math::exp(-9.0 * dt));
         let step = self.yaw_rate * dt;
         self.yaw += if sign(step) == sign(error) && abs(step) > abs(error) { error } else { step };
@@ -469,6 +478,18 @@ impl Hull {
         if self.driver && self.seat_index != 0 {
             self.clamp_aim(self.seat_index);
         }
+    }
+
+    /// The most a hull turns a second. A 2005 walker turns as that game
+    /// turns one: at its StoppedTurnSpeed with no thrust on its stick, its
+    /// ForwardTurnSpeed while the stick pushes it (more than a tenth of the
+    /// way), its BoostTurnSpeed while it boosts.
+    fn turn_speed(&self, input: &Input, keyboard_steers: bool) -> f64 {
+        let Some([stopped, forward, boost]) = self.turn_speeds else { return self.turn_rate };
+        let side = if keyboard_steers { 0.0 } else { or_zero(input.right) };
+        let stick = or_zero(input.forward);
+        let pushed = stick * stick + side * side > THRUST_SQUARED;
+        if self.boosting { boost } else if pushed { forward } else { stopped }
     }
 
     /// One step of a 2005 ground hull's boost energy, as the hover and walker
@@ -735,5 +756,26 @@ mod boost_tests {
             hull.boost_step(&b, true, 0.5);
         }
         assert!(hull.boosting && hull.energy == 1.0);
+    }
+}
+
+#[cfg(test)]
+mod turn_speed_tests {
+    use super::{Hull, Input};
+
+    #[test]
+    fn a_2005_walker_turns_at_its_standing_pushed_and_boosting_speeds() {
+        let mut hull = Hull { turn_rate: 2.0, turn_speeds: Some([0.8, 0.6, 0.4]), ..Hull::default() };
+        let still = Input::default();
+        let pushed = Input { forward: 1.0, ..Input::default() };
+        let barely = Input { forward: 0.05, ..Input::default() };
+        assert_eq!(hull.turn_speed(&still, true), 0.8);
+        assert_eq!(hull.turn_speed(&barely, true), 0.8, "a stick under a tenth does not push it");
+        assert_eq!(hull.turn_speed(&pushed, true), 0.6);
+        hull.boosting = true;
+        assert_eq!(hull.turn_speed(&pushed, true), 0.4);
+        // A hull without them turns at its turn rate.
+        let other = Hull { turn_rate: 2.0, ..Hull::default() };
+        assert_eq!(other.turn_speed(&pushed, true), 2.0);
     }
 }

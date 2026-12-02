@@ -451,6 +451,8 @@ impl ClassicScoreboardView {
                 self.awards_page.draw(surface, batch, m, None);
                 self.draw_back(surface, batch, m, &layout, model);
             }
+            // The 2004 board has no player list page of its own.
+            BoardPage::Players => {}
             BoardPage::Table => {
                 for side in [1usize, 2usize] {
                     self.draw_side(surface, batch, m, side, &layout, model, port);

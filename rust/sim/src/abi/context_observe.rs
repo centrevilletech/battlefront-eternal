@@ -577,6 +577,9 @@ impl Context {
             fn line_of_walk(&mut self, a: Vec3, b: Vec3, _unit: &NavUnit) -> bool {
                 crate::ai::owned::live::crosses(self.w, a, b, 0)
             }
+            fn wall_between(&mut self, a: Vec3, b: Vec3, within: f64) -> bool {
+                crate::ai::owned::live::wall_between(self.w, a, b, within)
+            }
         }
 
         self.world(|w| {
@@ -706,9 +709,7 @@ impl Context {
                 if intent.jump {
                     jumps += 1;
                 }
-                if let Some(c) = helper.cursor.as_ref() {
-                    max_recoveries = max_recoveries.max(c.recovery_attempts);
-                }
+                max_recoveries = max_recoveries.max(helper.replans);
 
                 // Write consumed avoidance back and step the real soldier mover.
                 let consumed_avoid = unit.soldier.and_then(|s| s.avoidance).unwrap_or_default();

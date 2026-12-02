@@ -15,6 +15,11 @@ pub(super) struct Names {
     profile: String,
     classes: std::collections::BTreeMap<u16, String>,
     buildings: Vec<String>,
+    /// The localized names of the hero classes. The battle's roster gives a character its hero's
+    /// name with the class and leaves the name on it once the character is no longer that hero.
+    heroes: Vec<String>,
+    /// Each roster place's last name that was no hero's, and whether a person held the place.
+    own: std::collections::BTreeMap<usize, (bool, String)>,
 }
 
 impl Names {
@@ -24,16 +29,30 @@ impl Names {
         buildings: &[(String, u8)],
         catalog: &bfe_render::hud_model2::catalog::Catalog,
     ) -> Self {
-        let classes = classes.iter().filter_map(|c| {
-            let id = u16::try_from(c.registry_id).ok()?;
+        let localized = |c: &crate::online::hud::HudClassMeta| {
             let key = format!("entity.{}", c.class_name.replacen('_', ".", 1));
-            Some((id, catalog.localized(&key).unwrap_or(&c.display_name).to_owned()))
-        }).collect();
+            catalog.localized(&key).unwrap_or(&c.display_name).to_owned()
+        };
+        let heroes = classes.iter().filter(|c| c.class_name.contains("_hero_")).map(localized).collect();
+        let classes = classes.iter()
+            .filter_map(|c| Some((u16::try_from(c.registry_id).ok()?, localized(c))))
+            .collect();
         let buildings = buildings.iter().map(|(class, _)| {
             let key = format!("entity.{}", class.replacen('_', ".", 1));
             catalog.localized(&key).unwrap_or_default().to_owned()
         }).collect();
-        Self { profile: profile.to_owned(), classes, buildings }
+        Self { profile: profile.to_owned(), classes, buildings, heroes, own: Default::default() }
+    }
+
+    /// Notes the name a roster place carries while it is not a hero's.
+    pub(super) fn remember(&mut self, slot: usize, human: bool, wire: &str) {
+        let wire = wire.trim();
+        if wire.is_empty() || wire == "LOCAL" || self.heroes.iter().any(|hero| hero == wire) {
+            return;
+        }
+        if self.own.get(&slot).is_none_or(|(held, name)| *held != human || name != wire) {
+            self.own.insert(slot, (human, wire.to_owned()));
+        }
     }
 
     /// The localized name of the class with this registry id.
@@ -46,13 +65,20 @@ impl Names {
             &self.profile
         } else {
             let wire = wire.trim();
-            if !wire.is_empty() && (actor.human || wire != "LOCAL") {
+            let class = actor.class.and_then(|id| self.class(id));
+            // A hero's name belongs to whoever plays him now: a character of another class shows
+            // its own name again, or, for a bot never seen under it, its class as an unnamed bot does.
+            let stale = class.is_some_and(|class| class != wire) && self.heroes.iter().any(|hero| hero == wire);
+            if stale {
+                match self.own.get(&actor.slot) {
+                    Some((held, own)) if *held == actor.human => own,
+                    _ if actor.human => wire,
+                    _ => class.unwrap_or(wire),
+                }
+            } else if !wire.is_empty() && (actor.human || wire != "LOCAL") {
                 wire
             } else {
-                actor
-                    .class
-                    .and_then(|id| self.classes.get(&id))
-                    .map_or("", String::as_str)
+                class.unwrap_or("")
             }
         }
     }
@@ -771,6 +797,8 @@ mod tests {
             profile: "Juniper".into(),
             buildings: Vec::new(),
             classes: [(3, "Birch".into()), (9, "Elm".into())].into(),
+            heroes: Vec::new(),
+            own: Default::default(),
         };
         let bot = mission::Participant { slot: 4, human: false, class: Some(3) };
         let unspawned_bot = mission::Participant { slot: 5, human: false, class: None };
@@ -785,6 +813,33 @@ mod tests {
         // Remote humans keep their wire name; local player uses profile.
         assert_eq!(names.name(7, guest, "Guest"), "Guest");
         assert_eq!(names.name(4, guest, "LOCAL"), "Juniper");
+    }
+
+    #[test]
+    fn a_hero_name_shows_only_on_the_character_playing_him() {
+        let mut names = Names {
+            profile: "Juniper".into(),
+            buildings: Vec::new(),
+            classes: [(3, "Birch".into()), (9, "Warden".into())].into(),
+            heroes: vec!["Warden".into()],
+            own: Default::default(),
+        };
+        let bot = |slot, class| mission::Participant { slot, human: false, class: Some(class) };
+        names.remember(4, false, "DX 178");
+        // The character playing the hero carries his name, which replaces nothing remembered.
+        names.remember(4, false, "Warden");
+        assert_eq!(names.name(7, bot(4, 9), "Warden"), "Warden");
+        // Once it is another class again it shows its own name, whatever the roster still says.
+        assert_eq!(names.name(7, bot(4, 3), "Warden"), "DX 178");
+        // A bot never seen under its own name shows its class, so the hero is listed once.
+        assert_eq!(names.name(7, bot(5, 3), "Warden"), "Birch");
+        // A person keeps their name; one never seen keeps what the roster says.
+        let guest = mission::Participant { human: true, ..bot(4, 3) };
+        assert_eq!(names.name(7, guest, "Warden"), "Warden");
+        names.remember(4, true, "Guest");
+        assert_eq!(names.name(7, guest, "Warden"), "Guest");
+        // A class that is no hero's is a name like any other.
+        assert_eq!(names.name(7, bot(5, 9), "Birch"), "Birch");
     }
 
     #[test]

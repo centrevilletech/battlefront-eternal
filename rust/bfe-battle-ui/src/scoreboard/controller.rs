@@ -138,7 +138,7 @@ impl ScoreboardController {
 
     /// Steps back from `DETAILS`/`AWARDS` to `Table`, or closes `Peek` (`back`).
     pub fn back(&mut self, port: &dyn ScoreboardPort, height: f64) {
-        if self.model.page != BoardPage::Table {
+        if self.model.page != self.model.root_page() {
             self.model.back(port);
         } else {
             self.close(port, height);
@@ -152,11 +152,54 @@ impl ScoreboardController {
     /// `model.back(port)` first while clearing the intermediate `Table` transition event
     /// (`passing = true`) so only the target page's enter sound plays.
     pub fn act(&mut self, action: ScoreboardAction, port: &mut dyn ScoreboardPort, height: f64) {
-        if !self.model.is_open() {
+        // The 2004 board knows the 2005 board's player list key not at all, and its own Return
+        // only as DONE on the end table: anything else is not even input to it.
+        let end_table = self.model.state == BoardState::End && self.model.page == BoardPage::Table;
+        let foreign = match action {
+            ScoreboardAction::Turn => true,
+            ScoreboardAction::Confirm => !end_table,
+            _ => false,
+        };
+        if !self.model.is_open() || (foreign && self.model.family != GameFamily::Swbf2) {
             return;
         }
         self.model.touch();
+        let action = match action {
+            ScoreboardAction::Confirm if self.model.family == GameFamily::Swbf2 => {
+                match (self.model.state, self.model.page) {
+                    (BoardState::End, BoardPage::Table) => ScoreboardAction::Done,
+                    (_, BoardPage::Table) => ScoreboardAction::Details,
+                    (_, BoardPage::Players) => ScoreboardAction::TeamStats,
+                    _ => ScoreboardAction::Back,
+                }
+            }
+            ScoreboardAction::Turn
+                if self.model.family == GameFamily::Swbf2 && self.model.state == BoardState::End =>
+            {
+                if self.model.page == BoardPage::Table {
+                    ScoreboardAction::Details
+                } else {
+                    ScoreboardAction::Back
+                }
+            }
+            action => action,
+        };
         match action {
+            // The 2004 board: DONE on the end table, nothing during play.
+            ScoreboardAction::Confirm => {
+                if self.model.state == BoardState::End && self.model.page == BoardPage::Table {
+                    self.quit(port);
+                }
+            }
+            ScoreboardAction::Turn => {}
+            ScoreboardAction::Players => {
+                self.model.show_page(BoardPage::Players);
+                self.drain_model_events(port, height);
+            }
+            ScoreboardAction::TeamStats => {
+                self.model.show_page(BoardPage::Table);
+                self.drain_model_events(port, height);
+            }
             ScoreboardAction::Back => self.back(port, height),
             ScoreboardAction::Done => {
                 self.quit(port);
@@ -177,11 +220,6 @@ impl ScoreboardController {
                 self.model.show_awards();
                 self.drain_model_events(port, height);
             }
-            ScoreboardAction::Accept => {
-                if self.model.state == BoardState::End && self.model.page == BoardPage::Table {
-                    self.quit(port);
-                }
-            }
         }
     }
 
@@ -190,7 +228,8 @@ impl ScoreboardController {
     /// DETAILS and AWARDS back returns to the table. Returns false when the end table is not up
     /// (the table during play keeps its keys).
     pub fn pad(&mut self, button: ScoreboardPad, port: &mut dyn ScoreboardPort, height: f64) -> bool {
-        if self.model.state != BoardState::End {
+        // The 2005 end screens keep their own pad keys (confirm takes the page's next step).
+        if self.model.state != BoardState::End || self.model.family != GameFamily::Swbf1 {
             return false;
         }
         self.model.touch();
@@ -311,5 +350,124 @@ impl ScoreboardController {
         self.drain_model_events(port, height);
         self.view
             .update(dt, &mut self.model, port, surface, self.input.cursor);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scoreboard::{CharacterStatsEntry, SortMode, WorldScoreboardPort};
+
+    fn port(family: GameFamily, network: bool) -> WorldScoreboardPort {
+        let mut port = WorldScoreboardPort::new();
+        port.family = family;
+        port.network = network;
+        let one = |slot, team, name: &str, points, kills, human, local| CharacterStatsEntry {
+            slot,
+            team,
+            name: name.into(),
+            points,
+            kills,
+            human,
+            local,
+            ..CharacterStatsEntry::default()
+        };
+        port.characters = vec![
+            one(0, 1, "Aster", 0, 0, false, false),
+            one(1, 1, "Kestrel", 0, 0, true, true),
+            one(2, 1, "Wren", 5, 0, false, false),
+            one(3, 2, "Linden", 0, 3, true, false),
+            one(4, 2, "Rowan", 0, 0, false, false),
+        ];
+        port
+    }
+
+    fn names(model: &ScoreboardModel, side: usize) -> Vec<&str> {
+        model.lists[side - 1].iter().map(|r| r.name.as_str()).collect()
+    }
+
+    #[test]
+    fn a_2005_team_list_starts_by_points_then_the_player_ahead_of_level_bots() {
+        let port = port(GameFamily::Swbf2, false);
+        let mut c = ScoreboardController::new(768.0);
+        c.model.open(BoardState::Peek, &port);
+        assert_eq!(c.model.mode, SortMode::Points);
+        assert_eq!(names(&c.model, 1), ["Wren", "Kestrel", "Aster"]);
+        assert_eq!(names(&c.model, 2), ["Linden", "Rowan"]);
+        // A column the player picked stays picked when the board opens again.
+        c.model.sort_by(SortMode::Name, &port);
+        c.model.close();
+        c.model.open(BoardState::Peek, &port);
+        assert_eq!(c.model.mode, SortMode::Name);
+        // The 2004 board keeps its own start.
+        let mut old = ScoreboardController::new(768.0);
+        old.model.open(BoardState::Peek, &self::port(GameFamily::Swbf1, false));
+        assert_eq!(old.model.mode, SortMode::Kills);
+        assert_eq!(old.model.page, BoardPage::Table);
+    }
+
+    #[test]
+    fn a_2005_network_battle_opens_the_player_list_and_back_steps_out_through_it() {
+        let mut port = port(GameFamily::Swbf2, true);
+        let mut c = ScoreboardController::new(768.0);
+        c.model.open(BoardState::Peek, &port);
+        assert_eq!(c.model.page, BoardPage::Players);
+        // People only, the player's own row selected.
+        assert_eq!(c.model.players.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Kestrel", "Linden"]);
+        assert_eq!(c.model.player_selected, 0);
+        c.model.move_selection(5);
+        assert_eq!(c.model.player_selected, 1);
+        c.act(ScoreboardAction::TeamStats, &mut port, 768.0);
+        assert_eq!(c.model.page, BoardPage::Table);
+        c.act(ScoreboardAction::Details, &mut port, 768.0);
+        assert_eq!(c.model.page, BoardPage::Details);
+        for page in [BoardPage::Table, BoardPage::Players] {
+            c.back(&port, 768.0);
+            assert_eq!((c.model.page, c.model.is_open()), (page, true));
+        }
+        c.back(&port, 768.0);
+        assert!(!c.model.is_open());
+        // Offline and in the 2004 game the key opens the team table.
+        for (family, network) in [(GameFamily::Swbf2, false), (GameFamily::Swbf1, true)] {
+            c.model.open(BoardState::Peek, &self::port(family, network));
+            assert_eq!(c.model.page, BoardPage::Table);
+            c.model.close();
+        }
+    }
+
+    #[test]
+    fn confirm_with_nothing_under_the_pointer_takes_the_2005_boards_next_step_and_ends_the_2004_end_table() {
+        let mut port = port(GameFamily::Swbf2, false);
+        let mut c = ScoreboardController::new(768.0);
+        c.model.open(BoardState::End, &port);
+        c.act(ScoreboardAction::Details, &mut port, 768.0);
+        c.act(ScoreboardAction::Confirm, &mut port, 768.0);
+        assert_eq!(c.model.page, BoardPage::Table);
+        for page in [BoardPage::Details, BoardPage::Table] {
+            c.act(ScoreboardAction::Turn, &mut port, 768.0);
+            assert_eq!(c.model.page, page);
+        }
+        assert_eq!(port.restarted_count, 0);
+        c.act(ScoreboardAction::Confirm, &mut port, 768.0);
+        assert_eq!(port.restarted_count, 1);
+        // The 2004 board: nothing during play, DONE on the end table (Return is DONE there).
+        let mut old = self::port(GameFamily::Swbf1, false);
+        let mut c = ScoreboardController::new(768.0);
+        c.model.open(BoardState::Peek, &old);
+        c.model.idle = 7.0;
+        c.act(ScoreboardAction::Confirm, &mut old, 768.0);
+        c.act(ScoreboardAction::Turn, &mut old, 768.0);
+        assert_eq!((old.restarted_count, c.model.page, c.model.idle), (0, BoardPage::Table, 7.0));
+        assert!(c.model.is_open());
+        c.model.close();
+        c.model.open(BoardState::End, &old);
+        c.act(ScoreboardAction::Details, &mut old, 768.0);
+        c.model.idle = 7.0;
+        c.act(ScoreboardAction::Confirm, &mut old, 768.0);
+        c.act(ScoreboardAction::Turn, &mut old, 768.0);
+        assert_eq!((old.restarted_count, c.model.page, c.model.idle), (0, BoardPage::Details, 7.0));
+        c.act(ScoreboardAction::Back, &mut old, 768.0);
+        c.act(ScoreboardAction::Confirm, &mut old, 768.0);
+        assert_eq!(old.restarted_count, 1);
     }
 }

@@ -1,11 +1,11 @@
 //! Presentation resources acquired once from the selected mission's family root.
 use super::ScreenArt;
 use crate::{app::shell::ShellHost, resources::Ranges, scene::Scene};
-use bfe_battle_ui::battle2::{Screens, Style};
+use bfe_battle_ui::battle2::Screens;
 use bfe_render::{
     core::Core,
     hud_model2::catalog::child,
-    interface::{Asset, Font},
+    interface::Asset,
 };
 use std::{io::Read, path::Path};
 
@@ -31,11 +31,11 @@ pub(in crate::app::battle) struct Live {
     pub team_labels: Option<[String; 2]>,
     pub(super) names: super::view::Names,
     pub end_camera: Option<crate::scene::View>,
+    /// The boards' own pictures and words.
+    pub board: crate::app::slint_battle_stats::BoardArt,
     /// The battle tick the battle was decided on, as first shown (the end display's clock).
     pub(super) decided: Option<u32>,
     pub(super) feed: super::launcher::Feed,
-    fonts: [Option<[Font; 4]>; 3],
-    look: usize,
 }
 
 fn register(core: &mut Gl, assets: &mut Vec<Asset>, image: glow::Texture, w: u32, h: u32) -> u32 {
@@ -73,31 +73,12 @@ fn upload(core: &mut Gl, assets: &mut Vec<Asset>, path: &Path) -> Result<(u32, u
     ))
 }
 
-fn page_font(core: &mut Gl, assets: &mut Vec<Asset>, data: &[u8]) -> Result<Font, String> {
-    let (alpha, mut font) = crate::app::page_font::atlas(data)?;
-    let texture = ShellHost::upload_page_font(&core.gl, &alpha)?;
-    let id = register(core, assets, texture, 1024, 1024);
-    for glyph in font.glyphs.values_mut() {
-        glyph.page = id;
-    }
-    Ok(font)
-}
-
-fn look(theme: &str) -> usize {
-    match theme {
-        "bf1" => 0,
-        "bf2" => 1,
-        _ => 2,
-    }
-}
-
 impl Live {
     pub fn admit(
         scene: &mut Scene,
         root: &Path,
         map: &str,
         mode: &str,
-        theme: &str,
         profile: &str,
     ) -> Result<Self, String> {
         let canonical_root = root.canonicalize().map_err(|e| e.to_string())?;
@@ -108,57 +89,18 @@ impl Live {
             .or_else(|| std::env::var("LC_MESSAGES").ok())
             .or_else(|| std::env::var("LANG").ok())
             .unwrap_or_default();
-        let mut screens = Screens::open(root, locale.split('.').next().unwrap_or(""), theme)?;
+        let mut screens = Screens::open(root, locale.split('.').next().unwrap_or(""))?;
         let classes = scene.online.as_ref().map_or(&[][..], |r| r.hud.class_meta.as_slice());
         let buildings = scene.online.as_ref().map_or(&[][..], |r| r.hud.building_classes.as_slice());
         let names = super::view::Names::new(profile, classes, buildings, &screens.catalog);
         let core = &mut scene.bridge.r.core;
         let assets = &mut scene.bridge.hud_model.assets;
         let bitmap = ScreenArt::bitmap_fonts(root, |path| upload(core, assets, path))?;
-        let mut page = bfe_shell::page::Page::new(
-            page_font(
-                core,
-                assets,
-                include_bytes!("../../../../assets/fonts/saira-400.ttf"),
-            )?,
-            page_font(
-                core,
-                assets,
-                include_bytes!("../../../../assets/fonts/saira-900.ttf"),
-            )?,
-        );
-        page.regular = page_font(
-            core,
-            assets,
-            include_bytes!("../../../../assets/fonts/saira-400.ttf"),
-        )?;
-        page.medium = page_font(
-            core,
-            assets,
-            include_bytes!("../../../../assets/fonts/saira-500.ttf"),
-        )?;
-        page.bold = page_font(
-            core,
-            assets,
-            include_bytes!("../../../../assets/fonts/saira-700.ttf"),
-        )?;
-        page.title = page_font(
-            core,
-            assets,
-            include_bytes!("../../../../assets/fonts/saira-800.ttf"),
-        )?;
-        let mut fonts = ["bf1", "bf2", "eternal"]
-            .map(|role| Some(ScreenArt::font_roles(role, &page, &bitmap, &bitmap)));
-        let active = look(theme);
         let texture = ShellHost::upload_rgba(&core.gl, 1, 1, &[255; 4])?;
         let solid = register(core, assets, texture, 1, 1);
-        let mut art = ScreenArt::load(
-            &screens.catalog,
-            fonts[active].take().unwrap(),
-            solid,
-            |path| upload(core, assets, path),
-        )?;
-        art.set_game_fonts(ScreenArt::font_roles("bf1", &page, &bitmap, &bitmap));
+        // The battle HUD's text is the game's own fonts; its boards are page screens.
+        let fonts = [bitmap.tiny, bitmap.small, bitmap.medium, bitmap.large];
+        let mut art = ScreenArt::load(&screens.catalog, fonts, solid, |path| upload(core, assets, path))?;
         let catalog = &mut screens.catalog;
         load_map_hud_catalog(root, map, &mut catalog.meshes, &mut catalog.bounds, |key, path| {
             catalog.textures.insert(key.to_owned(), path.to_owned());
@@ -272,7 +214,9 @@ impl Live {
             "ass" => bfe_battle_ui::battle2::Mode::SpaceAssault,
             _ => bfe_battle_ui::battle2::Mode::Other,
         };
+        let board = crate::app::slint_battle_stats::BoardArt::load(&screens.catalog);
         Ok(Self {
+            board,
             flight,
             seated: Default::default(),
             target_memory: Default::default(),
@@ -287,8 +231,6 @@ impl Live {
             mode,
             map_name,
             map_image,
-            fonts,
-            look: active,
             end_camera: None,
             decided: None,
             team_labels: None,
@@ -321,15 +263,6 @@ impl Live {
         });
     }
 
-    pub fn set_theme(&mut self, theme: &str) {
-        let next = look(theme);
-        if next != self.look {
-            let roles = self.fonts[next].take().unwrap();
-            self.fonts[self.look] = Some(std::mem::replace(&mut self.art.fonts, roles));
-            self.screens.style = Style::for_theme(theme);
-            self.look = next;
-        }
-    }
 }
 
 #[derive(serde::Deserialize)]

@@ -27,7 +27,7 @@ pub use layout::{
     STRING_PAD,
 };
 pub use model::{
-    compare_rows, BoardPage, BoardState, DetailsSubject, RowCursor, ScoreboardEvent,
+    compare_rows, compare_rows_swbf2, BoardPage, BoardState, DetailsSubject, RowCursor, ScoreboardEvent,
     ScoreboardModel, SortMode, ABOVE_PLAYER, IDLE_QUIT, IDLE_STEP,
 };
 pub use pages::{Flight, FlightPoint, StatsPage, StatsPageRow};
