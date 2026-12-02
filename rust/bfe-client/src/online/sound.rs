@@ -312,6 +312,7 @@ pub struct Sound {
     pub voice_decoded: u64,
     voice_segments: Vec<bool>,
     posts: Vec<(usize,[f64;post::STRIDE])>,
+    post_counts: Vec<[f64; 16]>,
     post_building: Vec<bool>,
     runtime: Runtime,
     pending: Vec<Shot>,
@@ -425,6 +426,7 @@ impl Sound {
             decoded: 0,
             voice_decoded: 0,
             voice_segments: prepared.voice_segments,
+            post_counts: vec![[0.; 16]; prepared.posts.len()],
             posts: prepared.posts,
             post_building: prepared.post_building,
             runtime: prepared.runtime,
@@ -589,9 +591,15 @@ impl Sound {
                 v.category, v.mode3d as u8, (v.distance * 10.).round() / 10., v.audible, v.level_target.value(),
                 v.cutoff.round(), (v.occluded.unwrap_or(0.) * 100.).round() / 100., v.real as u8]))
             .collect();
+        let placed_foley: Vec<_> = e.voices.iter()
+            .filter(|v| !v.done && v.category == audio_control::engine::FOLEY && v.emitter == usize::MAX)
+            .map(|v| serde_json::json!([name(v.sound), v.mode3d as u8, (v.distance * 10.).round() / 10.,
+                v.audible, v.level_target.value(), (v.pitch * 1000.).round() / 1000., v.real as u8]))
+            .collect();
         serde_json::json!({ "live": live, "heard": heard, "stats": e.stats, "streams": streams,
             "stage": p.director.stage, "track": track, "worstUs": worst, "voAsked": self.vo_asked,
             "occlusion": occlusion, "doppler": [fastest, moving as f64, fastest_kind], "wv": weapons,
+            "pv": placed_foley,
             "fires": self.event_counts[audio_control::layout::event_kind::FIRE],
             "space": p.swbf2().and_then(|s| s.ambience.current_space) })
     }
@@ -1174,6 +1182,9 @@ impl Sound {
             self.pending.clear();
             self.pending_effects.clear();
             self.held.clear();
+            for row in &mut self.post_counts {
+                row.fill(0.);
+            }
         }
         if let Some(events) = receiver.contacts.as_deref() {
             use audio_control::engine::NONE;
@@ -1338,7 +1349,13 @@ impl Sound {
                 && field.row[r::SCHEMA] == 2.
                 && field.length >= 23
             {
-                apply_post_summary(&mut self.posts, &self.post_building, &mut self.pending_effects, &field.bytes[..field.length]);
+                apply_post_summary(
+                    &mut self.posts,
+                    &mut self.post_counts,
+                    &self.post_building,
+                    &mut self.pending_effects,
+                    &field.bytes[..field.length],
+                );
             }
             // applyWorldPresentation, schema 7: a building's state leads its
             // record, after its place among the live buildings. Only "built"
@@ -1626,9 +1643,12 @@ impl Sound {
             }
         }
         for (slot, (_, row)) in self.posts.iter().enumerate() {
-            runtime.phase.posts[slot] = *row;
+            if slot < runtime.phase.posts.len() {
+                runtime.phase.posts[slot] = *row;
+                runtime.phase.post_counts[slot] = self.post_counts[slot];
+            }
         }
-        runtime.phase.post_count = self.posts.len();
+        runtime.phase.post_count = self.posts.len().min(runtime.phase.posts.len());
         let mut seen = [false; OWN + 1];
         // Build the current pilot relation once. Looking through every unit
         // for every hull turns this frame into O(vehicles * actors), despite
@@ -3218,7 +3238,13 @@ fn registered(table: &[usize], id: usize) -> Option<usize> {
 /// died goes inactive with its owner kept and is lost by that owner, as the
 /// local battle's CommandPost.destroy event is. The
 /// first sample of a post only initializes it.
-fn apply_post_summary(posts: &mut [(usize, [f64; post::STRIDE])], building: &[bool], effects: &mut Vec<[f64; event::STRIDE]>, b: &[u8]) {
+fn apply_post_summary(
+    posts: &mut [(usize, [f64; post::STRIDE])],
+    post_counts: &mut [[f64; 16]],
+    building: &[bool],
+    effects: &mut Vec<[f64; event::STRIDE]>,
+    b: &[u8],
+) {
     let id = u16::from_le_bytes([b[0], b[1]]) as usize;
     let Some((slot, (_, p))) = posts.iter_mut().enumerate().find(|(_, p)| p.0 == id) else { return };
     let old = p[post::TEAM];
@@ -3239,6 +3265,23 @@ fn apply_post_summary(posts: &mut [(usize, [f64; post::STRIDE])], building: &[bo
     p[post::CONTESTED] = b[20] as f64;
     p[post::PROGRESS] = f64::from_le_bytes(b[4..12].try_into().unwrap());
     p[post::NEUTRALIZE] = f64::from_le_bytes(b[12..20].try_into().unwrap());
+    if let Some(counts) = post_counts.get_mut(slot) {
+        counts.fill(0.);
+        if b.len() >= 23 {
+            let n = b[22] as usize;
+            for i in 0..n {
+                let at = 23 + i * 3;
+                if at + 3 > b.len() {
+                    break;
+                }
+                let t = b[at] as usize;
+                let count = u16::from_le_bytes([b[at + 1], b[at + 2]]) as f64;
+                if t < counts.len() {
+                    counts[t] = count;
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -3253,20 +3296,74 @@ mod post_tests {
         b
     }
 
+    fn summary_with_counts(
+        id: u16,
+        team: u8,
+        progress: f64,
+        neutralize: f64,
+        contested: u8,
+        active: u8,
+        counts: &[(u8, u16)],
+    ) -> Vec<u8> {
+        let mut b = Vec::with_capacity(23 + counts.len() * 3);
+        b.extend_from_slice(&id.to_le_bytes());
+        b.push(team);
+        b.push(0); // toward
+        b.extend_from_slice(&progress.to_le_bytes());
+        b.extend_from_slice(&neutralize.to_le_bytes());
+        b.push(contested);
+        b.push(active);
+        b.push(counts.len() as u8);
+        for &(t, n) in counts {
+            b.push(t);
+            b.extend_from_slice(&n.to_le_bytes());
+        }
+        b
+    }
+
     #[test]
     fn a_destroyed_building_post_is_announced_lost_by_its_owner() {
         let mut posts = vec![(1, [0.; post::STRIDE]), (2, [0.; post::STRIDE])];
+        let mut counts = vec![[0.; 16]; 2];
         let building = [true, false];
         let mut events = Vec::with_capacity(8);
-        for id in [1, 2] { apply_post_summary(&mut posts, &building, &mut events, &summary(id, 2, 1)); }
+        for id in [1, 2] {
+            apply_post_summary(&mut posts, &mut counts, &building, &mut events, &summary(id, 2, 1));
+        }
         assert!(events.is_empty(), "the first sample only initializes");
-        apply_post_summary(&mut posts, &building, &mut events, &summary(2, 2, 0));
+        apply_post_summary(&mut posts, &mut counts, &building, &mut events, &summary(2, 2, 0));
         assert!(events.is_empty(), "a post without a building going inactive is not a loss");
-        apply_post_summary(&mut posts, &building, &mut events, &summary(1, 2, 0));
+        apply_post_summary(&mut posts, &mut counts, &building, &mut events, &summary(1, 2, 0));
         assert_eq!(events.len(), 1);
         assert_eq!((events[0][event::OWNER], events[0][event::VALUE], events[0][event::SECONDS]), (0., 2., 2.));
-        apply_post_summary(&mut posts, &building, &mut events, &summary(1, 2, 0));
+        apply_post_summary(&mut posts, &mut counts, &building, &mut events, &summary(1, 2, 0));
         assert_eq!(events.len(), 1, "announced once");
+    }
+
+    #[test]
+    fn post_summary_decodes_team_counts_and_clears_stale_entries() {
+        let mut posts = vec![(1, [0.; post::STRIDE])];
+        let mut counts = vec![[0.; 16]; 1];
+        let building = [false];
+        let mut events = Vec::with_capacity(8);
+        let pkt = summary_with_counts(1, 2, 0.0, 0.35, 0, 1, &[(1, 2), (2, 1)]);
+        apply_post_summary(&mut posts, &mut counts, &building, &mut events, &pkt);
+        assert_eq!(counts[0][1], 2.0);
+        assert_eq!(counts[0][2], 1.0);
+        assert_eq!(posts[0].1[post::NEUTRALIZE], 0.35);
+
+        let empty = summary_with_counts(1, 0, 0.4, 0.0, 0, 1, &[(1, 1)]);
+        apply_post_summary(&mut posts, &mut counts, &building, &mut events, &empty);
+        assert_eq!(counts[0][1], 1.0);
+        assert_eq!(counts[0][2], 0.0, "absent teams must clear to zero");
+        assert_eq!(events.len(), 1, "team 2 -> 0 transition emits lost event");
+        assert_eq!((events[0][event::VALUE], events[0][event::SECONDS]), (2.0, 2.0));
+
+        let captured = summary_with_counts(1, 1, 0.0, 0.0, 0, 1, &[]);
+        apply_post_summary(&mut posts, &mut counts, &building, &mut events, &captured);
+        assert_eq!(counts[0][1], 0.0);
+        assert_eq!(events.len(), 2, "team 0 -> 1 transition emits capture event");
+        assert_eq!((events[1][event::VALUE], events[1][event::SECONDS]), (1.0, 0.0));
     }
 }
 
