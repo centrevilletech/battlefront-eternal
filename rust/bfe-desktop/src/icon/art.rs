@@ -706,8 +706,8 @@ mod tests {
     fn a_missing_picture_becomes_the_theme_plate_not_a_failure() {
         let inputs = Inputs { unit: Some(unit()), swbf1_backdrop: None, swbf2_title: None, emblem: None };
         let icon = compose(Design::Both, &inputs, 96).unwrap();
-        // The top-left corner area is the theme's dark plate, not empty.
-        let p = icon.at(20, 20);
+        // Above the droid, inside the ring: the theme's dark plate, not empty.
+        let p = icon.at(48, 8);
         assert!(p[3] > 0.99 && p[0] < 0.2 && p[2] < 0.2);
         // Without its own subject a design fails (the bake then keeps the packaged icon).
         assert!(compose(Design::Swbf1Only, &inputs, 96).is_err());
