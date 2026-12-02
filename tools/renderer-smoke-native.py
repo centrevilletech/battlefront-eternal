@@ -12,6 +12,11 @@ and window host on Linux without prepared retail game files:
    and draw one representative scene for each family with RGBA8 framebuffer
    readback verification, written to a contact sheet PNG.
 
+Before either, `run_strict_shader_checks` reads every program's two stages, as a
+driver's compiler gets them in each form a context can ask for, the strict way
+(tools/shader_lint.py) and with the reference compiler when it is installed:
+software OpenGL compiles what several Windows drivers refuse.
+
 `write_synthetic_content` also builds the synthetic map that
 tools/platform-smoke-native.py runs the release client on.
 """
@@ -858,6 +863,56 @@ def run_render_smoke(
     )
 
 
+def run_strict_shader_checks(
+    render_smoke_bin: Path,
+    work_dir: Path,
+    records: list[dict],
+    glslang: str | None,
+    require_glslang: bool,
+) -> None:
+    """Every catalog program's two stages, as a driver's compiler gets them in each form a context
+    can ask for, read the strict way (tools/shader_lint.py) and by the reference compiler.
+
+    Software OpenGL compiles what several Windows drivers refuse (a name that is not defined in
+    `#if`, for one), so compiling under Mesa alone proves nothing about them. This step needs no
+    display. The reference compiler is used when it is installed, and must be with
+    `--require-glslang` (CI)."""
+    import shader_lint
+
+    t0 = time.monotonic()
+    dump = work_dir / "shaders"
+    proc = subprocess.run([str(render_smoke_bin), "--dump-shaders", str(dump)], capture_output=True, text=True)
+    if proc.returncode != 0:
+        raise RuntimeError(f"render-smoke --dump-shaders failed (exit {proc.returncode}): {proc.stderr.strip()}")
+    stages, texts, findings = shader_lint.lint_dump(dump)
+    if stages != 8 * EXPECTED_TOTAL_VARIANTS:
+        raise RuntimeError(f"the shader dump holds {stages} stages, not two of each of "
+                           f"{EXPECTED_TOTAL_VARIANTS} programs in four forms")
+    if findings:
+        shown = "; ".join(f"{path.relative_to(dump)}:{line}: {message}" for path, line, message, _ in findings[:5])
+        raise RuntimeError(f"{len(findings)} shader texts a strict compiler refuses, e.g. {shown}")
+    found = glslang or shutil.which("glslangValidator")
+    if found is None and require_glslang:
+        raise RuntimeError("glslangValidator is not installed (the glslang-tools package)")
+    refused = 0
+    if found is not None:
+        _, complaints = shader_lint.validate_dump(dump, found, jobs=os.cpu_count() or 2)
+        if complaints:
+            shown = "; ".join(f"{path.relative_to(dump)}: {said}" for path, said, _ in complaints[:5])
+            raise RuntimeError(f"the reference compiler refuses {len(complaints)} shader texts, e.g. {shown}")
+        refused = len(complaints)
+    records.append({
+        "step": "strict-shaders",
+        "ok": True,
+        "stages": stages,
+        "distinctTexts": texts,
+        "strictFindings": len(findings),
+        "referenceCompiler": found,
+        "referenceRefused": refused,
+        "elapsedMs": round((time.monotonic() - t0) * 1000.0, 1),
+    })
+
+
 def resolve_binary(explicit: str | None, candidates: list[Path]) -> Path | None:
     if explicit:
         path = Path(explicit)
@@ -899,6 +954,12 @@ def main() -> int:
     )
     parser.add_argument("--width", type=int, default=320, help="Viewport width per component")
     parser.add_argument("--height", type=int, default=180, help="Viewport height per component")
+    parser.add_argument("--glslang", default=os.environ.get("BFE_GLSLANG"),
+                        help="glslangValidator for the strict shader check (default: the one on PATH)")
+    parser.add_argument("--require-glslang", action="store_true",
+                        help="Fail when glslangValidator is not installed (CI)")
+    parser.add_argument("--shaders-only", action="store_true",
+                        help="Run only the strict shader check (needs no display)")
     args = parser.parse_args()
 
     repo_root = Path(__file__).resolve().parent.parent
@@ -942,22 +1003,23 @@ def main() -> int:
             content_dir = tmp_path / "content"
             work_dir = tmp_path / "work"
             work_dir.mkdir(parents=True, exist_ok=True)
-            write_synthetic_content(content_dir)
-
-            run_render_smoke(
-                repo_root,
-                render_smoke_bin,
-                content_dir,
-                work_dir,
-                args.width,
-                args.height,
-                args.backend,
-                env,
-                stream_lines,
-                records,
-            )
-            png_path.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(work_dir / "render-smoke-families.png", png_path)
+            run_strict_shader_checks(render_smoke_bin, work_dir, records, args.glslang, args.require_glslang)
+            if not args.shaders_only:
+                write_synthetic_content(content_dir)
+                run_render_smoke(
+                    repo_root,
+                    render_smoke_bin,
+                    content_dir,
+                    work_dir,
+                    args.width,
+                    args.height,
+                    args.backend,
+                    env,
+                    stream_lines,
+                    records,
+                )
+                png_path.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(work_dir / "render-smoke-families.png", png_path)
     except Exception as exc:
         records.append({"step": "error", "ok": False, "error": str(exc)})
         all_lines = stream_lines + [json.dumps(r) for r in records]
