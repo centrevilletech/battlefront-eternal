@@ -332,7 +332,8 @@ def validate_dump(folder, glslang, jobs=8):
         copy = scratch / f"{number}{files[0].suffix}"
         copy.write_text(renamed.sub(lambda found: REFERENCE_ONLY_NAMES[found.group()], text), encoding="utf-8",
                         errors="surrogateescape", newline="\n")
-        result = subprocess.run([str(glslang), str(copy)], capture_output=True, text=True)
+        result = subprocess.run([str(glslang), str(copy)], capture_output=True, text=True, encoding="utf-8",
+                                errors="replace")
         said = [row for row in (result.stdout + result.stderr).splitlines() if row.startswith(("ERROR", "WARNING"))]
         copy.unlink()
         return (files[0], said[0] if said else f"exit {result.returncode}", len(files)) if result.returncode or said else None

@@ -326,7 +326,7 @@ def install_unlisted(root, work):
                 target = root / path.relative_to(work)
                 check_existing(target, directory=False)
                 target.parent.mkdir(parents=True, exist_ok=True)
-                path.replace(target)
+                replace(path, target)
 
 
 def group(rel):
