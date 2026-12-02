@@ -13,6 +13,7 @@ import zero_outputs2 as products
 
 from zero_family import SWBF2, profile, read_mission_manifest, read_script_globals
 from zero_paths import GAME, resolve
+from zero_retry import replace, rmdir, rmtree, unlink
 
 
 PREPARED_VERSION = json.loads(Path(__file__).with_name("content-version.json").read_bytes())["swbf2"]
@@ -127,7 +128,7 @@ def listed_missions(game=None):
 
 def write_menu_missions(root, listed, prepared):
     """List the missions from the owned game in their original order, including unfinished maps."""
-    held = set(Path(__file__).with_name("swbf2-held-missions.txt").read_text().splitlines())
+    held = set(Path(__file__).with_name("swbf2-held-missions.txt").read_text(encoding="utf-8").splitlines())
     rows = []
     for row in listed:
         mission_id = f"swbf2/{row['map']}:{row['era']}:{row['mode']}"
@@ -139,7 +140,30 @@ def write_menu_missions(root, listed, prepared):
     if not path.is_file() or path.read_bytes() != data:
         with tempfile.NamedTemporaryFile(dir=root, delete=False) as temp:
             temp.write(data)
-        Path(temp.name).replace(path)
+        replace(temp.name, path)
+
+
+def normalized_in_place(root, actual, prior):
+    """Unify any legacy generation-14 gameplay JSONs (pre-393 soldier weapon channels and the four lowercased ODF
+    spellings) in place via atomic rename, so untouched maps and sides converge to generation 15 without being
+    extracted again. Returns the inventory and the recorded rows as they are after it: a file it rewrote has a
+    new size, which its step, kept, records (with the size from before, the next start finds the file changed
+    and prepares the library again). A row is carried over only where the record matched the file before."""
+    import zero_normalize2
+    rewritten = set(zero_normalize2.normalize_swbf2_tree(root)["changed"])
+    if not rewritten:
+        return actual, prior
+    before = {row[0]: row[1] for rows in actual.values() for row in rows}
+    actual = products.inventory(root)
+    after = {row[0]: row[1] for rows in actual.values() for row in rows}
+
+    def carried(row):
+        if (isinstance(row, list) and len(row) == 2 and row[0] in rewritten and row[0] in after
+                and before.get(row[0]) == row[1]):
+            return [row[0], after[row[0]]]
+        return row
+    return actual, {key: [carried(row) for row in rows] if isinstance(rows, list) else rows
+                    for key, rows in prior.items()}
 
 
 def prepared_missions(listed=None):
@@ -377,12 +401,12 @@ def prepare_opening(args, *, initializing=False):
     if origin in ("early", "empty"):
         state.save(swbf2Version=PREPARED_VERSION, complete=False)
     if rebuilding_old:
-        (PUBLIC / ".prepare.json").unlink()
+        unlink(PUBLIC / ".prepare.json")
     for path in leftovers:
         if path.is_dir():
-            path.rmdir()
+            rmdir(path)
         else:
-            path.unlink()
+            unlink(path)
     products.clear_workspaces(PUBLIC)
     clear_stream_sessions(PUBLIC)
     clean_temporaries(PUBLIC / "audio/enhanced")
@@ -391,11 +415,6 @@ def prepare_opening(args, *, initializing=False):
         state.data["done"] = []
     elif version != PREPARED_VERSION:
         state.data["done"] = still_done(state.data["done"], version)
-    # Unify any legacy generation-14 gameplay JSONs (pre-393 soldier weapon
-    # channels and the four lowercased ODF spellings) in place via atomic rename
-    # so untouched maps and sides converge to generation 15 without re-extracting.
-    import zero_normalize2
-    zero_normalize2.normalize_swbf2_tree(PUBLIC)
     prior = state.data.get("outputs")
     if not isinstance(prior, dict):
         prior = {}
@@ -405,6 +424,8 @@ def prepare_opening(args, *, initializing=False):
     # The files the inventory leaves out (the list of suns) are no part of what a step recorded either: a
     # receipt that lists them, and a library that has them unlisted, both keep their shared step.
     prior = {key: products.listed(rows) for key, rows in prior.items()}
+    actual, prior = normalized_in_place(PUBLIC, actual, prior)
+    import zero_normalize2  # Its check of an army's records, below.
     outputs = {}
     errors = []
     optional_failures = []  # optional steps that failed in a run keeping the receipt complete
@@ -503,16 +524,16 @@ def prepare_opening(args, *, initializing=False):
                         for old in sorted((PUBLIC / "water" / m).rglob("*"), reverse=True):
                             if old.is_dir():
                                 if not any(old.iterdir()):
-                                    old.rmdir()
+                                    rmdir(old)
                             elif old.relative_to(PUBLIC).as_posix() not in wanted:
-                                old.unlink()
+                                unlink(old)
                         shared_out.update((row[0], row) for row in installed)
                         record_shared()
                     return result
                 except (OSError, ValueError) as error:
                     return Ran(False, [str(error)])
                 finally:
-                    shutil.rmtree(work, ignore_errors=True)
+                    rmtree(work, ignore_errors=True)
             steps.append(step(f"water:{map_key[4:]}", "extra", f"{map_key[4:]} water", 1, True, build_water))
         # The pieces each side's droids, droidekas and hulls come apart in (presentation only): an
         # optional step after the side, in pieces/<side>/, listed with the shared files and never in
@@ -548,16 +569,16 @@ def prepare_opening(args, *, initializing=False):
                         for old in sorted((PUBLIC / "pieces" / s).rglob("*"), reverse=True):
                             if old.is_dir():
                                 if not any(old.iterdir()):
-                                    old.rmdir()
+                                    rmdir(old)
                             elif old.relative_to(PUBLIC).as_posix() not in wanted:
-                                old.unlink()
+                                unlink(old)
                         shared_out.update((row[0], row) for row in installed)
                         record_shared()
                     return result
                 except (OSError, ValueError) as error:
                     return Ran(False, [str(error)])
                 finally:
-                    shutil.rmtree(work, ignore_errors=True)
+                    rmtree(work, ignore_errors=True)
             # Each reads its side and the shared archives into memory: at most two at once.
             steps.append(step(f"pieces:{side}", "extra", f"Wreck pieces of army {side}", 1, True, build_pieces,
                               group=("pieces", lambda: 2)))
@@ -594,16 +615,16 @@ def prepare_opening(args, *, initializing=False):
                         for old in sorted((PUBLIC / "attached" / m).rglob("*"), reverse=True):
                             if old.is_dir():
                                 if not any(old.iterdir()):
-                                    old.rmdir()
+                                    rmdir(old)
                             elif old.relative_to(PUBLIC).as_posix() not in wanted:
-                                old.unlink()
+                                unlink(old)
                         shared_out.update((row[0], row) for row in installed)
                         record_shared()
                     return result
                 except (OSError, ValueError) as error:
                     return Ran(False, [str(error)])
                 finally:
-                    shutil.rmtree(work, ignore_errors=True)
+                    rmtree(work, ignore_errors=True)
             steps.append(step(f"attached:{map_key[4:]}", "extra", f"Attached set pieces of {map_key[4:]}", 1, True,
                               build_attached, group=("attached", lambda: 2)))
         def common_and_first_person():
@@ -620,7 +641,7 @@ def prepare_opening(args, *, initializing=False):
                 result = run_tool("zero_fp2.py", "--game", GAME, "--out", scratch, *flags,
                                   env=dict(os.environ, BFE_CONTENT_DIR=scratch))
                 if result:
-                    (Path(scratch) / "firstperson").replace(work / "firstperson")
+                    replace(Path(scratch) / "firstperson", work / "firstperson")
             # The loading screen the menus need to offer a battle, and the battle's HUD.
             return write_interface(GAME, work) if result else result
 
@@ -801,7 +822,7 @@ def prepare_opening(args, *, initializing=False):
                 result = Ran(False, [str(error)])
             finally:
                 if work:
-                    shutil.rmtree(work, ignore_errors=True)
+                    rmtree(work, ignore_errors=True)
             finish(item, result, started)
 
         core = sorted((s for s in pending if s[1] == "core"), key=run_order)
@@ -836,7 +857,7 @@ def prepare_opening(args, *, initializing=False):
                     if rel in needed or rel.split("/", 1)[0] not in ("audio", "scripts"):
                         kept.append(row)
                     elif any(products.matches([rows.get(rel)], [row]) for rows in (known_shared, shared_out)):
-                        (PUBLIC / rel).unlink()
+                        unlink(PUBLIC / rel)
                     else:
                         raise ValueError(f"Existing file was not produced by this preparation: {rel}")
                 shared_out.clear()

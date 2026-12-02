@@ -33,6 +33,7 @@ mod folder_dialog;
 mod gpu_probe;
 mod host_check;
 mod host_watch;
+mod instance;
 mod content_manage;
 mod first_run;
 pub(crate) mod gamepad;
@@ -281,10 +282,25 @@ pub fn run(with_audio: bool) {
             // Nor a start another version handed off to (BFE_LAUNCH_TOKEN): it waits for
             // this one to exit on an error and then runs itself, which a dialog would hold up.
             // Nor the icon bake, which must never show anything.
-            let attended = opts.script.is_none()
-                && opts.bake_icon.is_none()
-                && std::env::var_os("BFE_BENCH").is_none()
-                && std::env::var_os("BFE_LAUNCH_TOKEN").is_none();
+            let player = opts.script.is_none() && opts.bake_icon.is_none() && std::env::var_os("BFE_BENCH").is_none();
+            let handed_off = std::env::var_os("BFE_LAUNCH_TOKEN").is_some();
+            let attended = player && !handed_off;
+            // One game at a time per player's data folder: a second start would prepare into the
+            // same library as the one already running.
+            if attended && !instance::claim(&bfe_desktop::paths::user_data_dir()) {
+                // The running game brings its window forward; one that does not answer (an older
+                // version) is named in words instead.
+                if instance::ask_focus(&bfe_desktop::paths::user_data_dir()) {
+                    eprintln!("game: brought the running game's window forward");
+                    std::process::exit(0);
+                }
+                eprintln!("{}", instance::ALREADY_RUNNING);
+                folder_dialog::fatal_message(instance::ALREADY_RUNNING);
+                std::process::exit(0);
+            }
+            if player && handed_off {
+                instance::claim_after_handoff(&bfe_desktop::paths::user_data_dir());
+            }
             if let Err(err) = run_standalone_game(opts, with_audio) {
                 eprintln!("{err}");
                 if attended { folder_dialog::fatal_message(&err); }
@@ -2602,6 +2618,11 @@ impl ApplicationHandler for StandaloneWindowApp {
         let Some(window) = &self.window else {
             return;
         };
+        // A second start of the game asked for this window.
+        if instance::focus_asked() {
+            window.set_minimized(false);
+            window.focus_window();
+        }
         if self.unpaced || self.loading() {
             event_loop.set_control_flow(ControlFlow::Poll);
             window.request_redraw();

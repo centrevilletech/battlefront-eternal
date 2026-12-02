@@ -230,6 +230,10 @@ pub fn tool_env(opts: &ToolEnvOptions) -> BTreeMap<String, String> {
     set_var(&mut next, is_win, "PYTHONUNBUFFERED", "1".to_string());
     set_var(&mut next, is_win, "PYTHONDONTWRITEBYTECODE", "1".to_string());
     set_var(&mut next, is_win, "PYTHONIOENCODING", "utf-8".to_string());
+    // UTF-8 mode: files, pipes and the other programs' output read and written as UTF-8 whatever
+    // the system's code page, so a user or folder name in other than English letters reads back
+    // as it was written (Windows would otherwise use its ANSI code page, cp1252 in Western Europe).
+    set_var(&mut next, is_win, "PYTHONUTF8", "1".to_string());
 
     // Strip ambient Python variables that could hijack the bundled interpreter.
     take_var(&mut next, is_win, "PYTHONHOME");
@@ -325,11 +329,28 @@ pub fn prepared_from(state: Option<&PrepareState>, game: Option<&Path>, platform
     };
     let recorded = comparable_path(Path::new(state_game), platform);
     let expected = game_dir.join("GameData").join("Data").join("_LVL_PC");
+    let swbf1 = crate::discover::find_swbf1_lvl_pc(game_dir);
+    // On a disk that ignores letter case (Windows, macOS) the 2004 spelling of a 2005 copy's
+    // folder, `GameData/Data/_LVL_PC`, names its `GameData/data/_lvl_pc`: a copy that holds the
+    // 2005 game there and not the 2004 game is not this game's, and no record of it (the 2005
+    // game's) is this game's, whatever the spelling rule.
+    if swbf1.is_none() && crate::discover::is_swbf2_lvl_pc(&expected) {
+        return false;
+    }
     if recorded == comparable_path(&expected, platform) {
         return true;
     }
-    crate::discover::find_swbf1_lvl_pc(game_dir)
-        .is_some_and(|actual| recorded == comparable_path(&actual, platform))
+    // Only a folder found to hold the 2004 game is compared further, by its spellings and then
+    // by what it is.
+    let Some(actual) = swbf1 else {
+        return false;
+    };
+    if recorded == comparable_path(&actual, platform) {
+        return true;
+    }
+    // The same 2004 folder by another spelling (a short 8.3 name, a link or a junction on the
+    // way, a long-path prefix): its prepared files are this copy's, not outputs to clear.
+    same_file::is_same_file(state_game, &actual).unwrap_or(false)
 }
 
 /// Checks whether `state` was prepared for `family` from the given `game`
@@ -512,9 +533,9 @@ pub fn clear_prepared_for(content: Option<&Path>, game: Option<&Path>, platform:
     for entry in PREPARED_OUTPUTS {
         let target = content_dir.join(entry);
         if target.is_dir() {
-            let _ = fs::remove_dir_all(&target);
+            let _ = crate::busy::remove_dir_all(&target);
         } else if target.exists() {
-            let _ = fs::remove_file(&target);
+            let _ = crate::busy::remove_file(&target);
         }
     }
     true

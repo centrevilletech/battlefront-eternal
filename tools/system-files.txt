@@ -1,0 +1,18 @@
+# Files an operating system or a file browser drops into a folder it shows: Windows Explorer's
+# thumbnail caches and folder settings, the macOS Finder's folder settings and the copies of a Mac
+# file's extra data on a disk that cannot keep it, the KDE file manager's folder settings.
+#
+# They are never prepared content. The preparation tools (tools/zero_outputs2.py) and the client's
+# library check (rust/bfe-desktop/src/swbf2_tree.rs, which builds this file in) both leave a regular
+# file of one of these names out of a library's inventory, so a player who looked inside the
+# library still has a prepared library, and the two sides never disagree about one.
+#
+# One name per line, matched without regard to letter case; a trailing * matches any name that
+# begins with what comes before it. Names are plain ASCII.
+Thumbs.db
+ehthumbs.db
+ehthumbs_vista.db
+desktop.ini
+.DS_Store
+._*
+.directory

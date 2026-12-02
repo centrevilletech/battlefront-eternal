@@ -35,6 +35,7 @@ from zero_mod_replace import (build_virtual_game, extra_string_archives, extract
                               load_replaces, merge_extra_strings, no_effect_notes, overlay_inventory,
                               prune_manifest_deltas, sound_affected_maps)
 from zero_paths import GAME, PUBLIC, child, resolve
+from zero_retry import replace, rmtree
 
 RECEIPT_VERSION = 2
 SHELL = ("common", "shell", "shell.json")
@@ -204,7 +205,7 @@ def write_root_catalog(public, base, entries):
     target.parent.mkdir(parents=True, exist_ok=True)
     temp = target.with_name("shell.json.part")
     temp.write_text(json.dumps(shell, indent=1) + "\n", encoding="utf-8")
-    temp.replace(target)
+    replace(temp, target)
 
 
 def write_root_sound_index(public, base):
@@ -228,7 +229,7 @@ def write_root_sound_index(public, base):
     target.parent.mkdir(parents=True, exist_ok=True)
     temp = target.with_name("index.json.part")
     temp.write_text(json.dumps(index, indent=1, sort_keys=True), encoding="utf-8")
-    temp.replace(target)
+    replace(temp, target)
 
 
 def mission_rows(entries, maps, finished):
@@ -495,8 +496,8 @@ def prepare_mod(args):
             done.discard("environment")
         run(steps)
     finally:
-        shutil.rmtree(scratch, ignore_errors=True)
-        shutil.rmtree(PUBLIC / ".locks", ignore_errors=True)
+        rmtree(scratch, ignore_errors=True)
+        rmtree(PUBLIC / ".locks", ignore_errors=True)
 
     finished = set(state["done"])
     addon_entries = map_entries(PUBLIC, maps) if maps else []

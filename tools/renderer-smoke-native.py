@@ -725,6 +725,8 @@ def run_render_smoke(
         ],
         env=env,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         capture_output=True,
     )
     if proc.returncode != 0:
@@ -881,7 +883,8 @@ def run_strict_shader_checks(
 
     t0 = time.monotonic()
     dump = work_dir / "shaders"
-    proc = subprocess.run([str(render_smoke_bin), "--dump-shaders", str(dump)], capture_output=True, text=True)
+    proc = subprocess.run([str(render_smoke_bin), "--dump-shaders", str(dump)], capture_output=True, text=True,
+                          encoding="utf-8", errors="replace")
     if proc.returncode != 0:
         raise RuntimeError(f"render-smoke --dump-shaders failed (exit {proc.returncode}): {proc.stderr.strip()}")
     stages, texts, findings = shader_lint.lint_dump(dump)

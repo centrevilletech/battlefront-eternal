@@ -11,6 +11,7 @@ from zero_hud_icon import extent, parts, raster
 from zero_outputs2 import check_existing, named_image_matches
 from zero_texture import SWBF2_DECODABLE, decode_texture, write_png
 from zero_paths import write_text_lf  # noqa: E402
+from zero_retry import replace  # noqa: E402
 
 
 BITMAP_FIELDS = {"maptexture", "icontexture", "healthtexture"}
@@ -109,15 +110,15 @@ def publish(directory, images, catalog):
             write_png(candidate, width, height, rgba)
             file = hashlib.sha256(candidate.read_bytes()).hexdigest() + ".png"
             paths[name] = file
-            candidate.replace(work / file)
+            replace(candidate, work / file)
         for file in work.iterdir():
             target = directory / file.name
             check_existing(target, directory=False)
-            file.replace(target)
+            replace(file, target)
         catalog["textures"] = paths
         candidate = work / record.name
         write_text_lf(candidate, json.dumps(catalog, sort_keys=True))
-        candidate.replace(record)
+        replace(candidate, record)
 
 
 def catalog_current(directory):

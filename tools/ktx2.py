@@ -38,6 +38,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 from zero_paths import PUBLIC, write_text_lf  # noqa: E402
+from zero_retry import replace  # noqa: E402
 CACHE = Path.home() / ".cache" / "bf-tools"
 MANIFEST = "ktx2.json"
 MINIMUM = (4, 4)  # `ktx create --assign-tf` arrived in KTX-Software 4.4
@@ -73,7 +74,8 @@ def ktx_version(path):
     """The version of KTX-Software's `ktx` at `path` as (text, (major, minor)),
     or None if it isn't one."""
     try:
-        run = subprocess.run([str(path), "--version"], capture_output=True, text=True, timeout=60)
+        run = subprocess.run([str(path), "--version"], capture_output=True, text=True, encoding="utf-8",
+                             errors="replace", timeout=60)
     except (OSError, subprocess.SubprocessError):
         return None
     found = re.search(r"ktx version: (v?(\d+)\.(\d+)\S*)", run.stdout + run.stderr)
@@ -168,7 +170,7 @@ def entry(ktx2, width, height, sha1, size):
 
 def read_manifest(directory):
     try:
-        manifest = json.loads((directory / MANIFEST).read_text())
+        manifest = json.loads((directory / MANIFEST).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
     return manifest if isinstance(manifest, dict) and manifest.get("version") == 1 else {}
@@ -325,12 +327,13 @@ def encode_one(encoder, job):
     folder = shared_copies()
     shared = folder / shared_name(encoder, job.sha1) if folder else None
     if shared is not None and copy_shared(shared, temporary):
-        os.replace(temporary, job.target)
+        replace(temporary, job.target)
         job.copied = True
         return job, job.target.stat().st_size, None
     command = [encoder.path, "create", *FLAGS, "--threads", "1", str(job.png), str(temporary)]
     try:
-        run = subprocess.run(command, capture_output=True, text=True)
+        # The encoder may name a file in the system's code page: a message, never a reason to stop.
+        run = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace")
     except OSError as error:
         return job, None, str(error)
     if run.returncode or not temporary.is_file():
@@ -339,22 +342,44 @@ def encode_one(encoder, job):
         return job, None, lines[-1] if lines else f"ktx exited with {run.returncode}"
     if shared is not None:
         keep_shared(temporary, shared)
-    os.replace(temporary, job.target)
+    replace(temporary, job.target)
     return job, job.target.stat().st_size, None
+
+
+def running(pid):
+    """Whether a process of this id is running. On Windows os.kill(pid, 0) is not a check: 0 is the Ctrl+C event,
+    which it tries to send, and it never answers that the process is gone; the system is asked instead."""
+    if os.name == "nt":
+        import ctypes
+        from ctypes import wintypes
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+        kernel32.GetExitCodeProcess.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD))
+        kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+        if not 0 < pid <= 0xFFFFFFFF:
+            return False
+        handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return ctypes.get_last_error() == 5  # Access denied: another user's process, running.
+        try:
+            code = wintypes.DWORD()
+            return not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)) or code.value == 259  # STILL_ACTIVE
+        finally:
+            kernel32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except (OSError, OverflowError):
+        pass
+    return True
 
 
 def stale(path):
     """A temporary file whose run is gone (interrupted)."""
     match = TEMPORARY.fullmatch(path.name)
-    if not match:
-        return False
-    try:
-        os.kill(int(match[1]), 0)
-    except ProcessLookupError:
-        return True
-    except (OSError, OverflowError):
-        pass
-    return False
+    return bool(match) and not running(int(match[1]))
 
 
 def finish(folder, encoder, log):
@@ -374,10 +399,10 @@ def finish(folder, encoder, log):
     }
     text = json.dumps(manifest, indent=2) + "\n"
     target = folder.path / MANIFEST
-    if not target.is_file() or target.read_text() != text:
+    if not target.is_file() or target.read_text(encoding="utf-8") != text:
         temporary = folder.path / f".{MANIFEST}.{os.getpid()}.tmp"
         write_text_lf(temporary, text)
-        os.replace(temporary, target)
+        replace(temporary, target)
     note = f", {folder.failed} failed" if folder.failed else ""
     note += f", {folder.removed} stale removed" if folder.removed else ""
     log(f"ktx2: {shown(folder.path)}: {folder.encoded} encoded, {folder.unchanged} unchanged, "

@@ -9,6 +9,7 @@ import tempfile
 
 from ucfb import child, chunks, node_name
 from zero_family import SWBF2, profile
+from zero_retry import replace
 
 
 _ASCII_CASE = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
@@ -66,7 +67,7 @@ def write_if_changed(path, data):
     with tempfile.TemporaryDirectory(dir=path.parent) as directory:
         temp = Path(directory) / "body"
         temp.write_bytes(data)
-        temp.replace(path)
+        replace(temp, path)
 
 
 @dataclass

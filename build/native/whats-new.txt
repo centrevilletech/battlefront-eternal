@@ -4,10 +4,8 @@
 # The game shows them once after it updates (What's new), in the update notice, and in Options,
 # UPDATES under separate NEW and BUG FIXES headings. Lines starting with # are comments and are
 # not shown. Write them for each preview in the change that merges it; no dashes between words.
-New: The sun stands in the sky on the maps that have one, in both games
-New: Battlefront (2004) maps have their haze, dust and drifting clouds back, such as the cloud sea below Rhen Var: Citadel
-New: A battle that cannot start says why in plain words and keeps the details in a log for a report
-Fixed: Battlefront II battles start on graphics drivers that answered "cannot be played yet" or a shader error
-Fixed: Battlefront II opens to the menu again where the last preview sent it back to preparing or to "Something went wrong"
-Fixed: Preparing Battlefront II on Windows no longer stops at the loading screens with a valid copy
-Fixed: Installed games add Jabba, the Rancor and other late extras to a library prepared earlier
+New: Starting Battlefront Eternal while it is already running brings its window forward, instead of preparing the same files a second time
+Fixed: A game library you looked into with Explorer or Finder opens to the menu again, instead of being refused or prepared again
+Fixed: Preparing on Windows no longer stops when an antivirus scan or Explorer holds a file for a moment, or under a user name with accents
+Fixed: A library with only Battlefront II stays ready after an update, gets its sound updates, and no longer shows the 2004 game as not prepared
+Fixed: A library with both games gets the sound updates of both

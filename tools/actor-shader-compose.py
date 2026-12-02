@@ -182,7 +182,7 @@ def observed(manifest):
     for row in manifest['programs']:
         cell = cell_of(row) if not row.get('derived') else None
         if cell:
-            pool[cell] = Variant({st: ''.join((ROOT / p).read_text() for p in chunks.parts(row, st)) for st in STAGES},
+            pool[cell] = Variant({st: ''.join((ROOT / p).read_text(encoding="utf-8") for p in chunks.parts(row, st)) for st in STAGES},
                                  row['uniforms'], row['attributes'], row)
     return pool
 
@@ -223,7 +223,7 @@ def build():
         row = next(r for r in base if r.get('selector') and r['selector']['mode'] == mode)
         template[mode] = {k: row[k] for k in row if k not in ('selector',)}
     rows, derived = derived_rows(pool, template)
-    sources = {r['key']: {st: ''.join((ROOT / p).read_text() for p in chunks.parts(r, st)) for st in STAGES} for r in base}
+    sources = {r['key']: {st: ''.join((ROOT / p).read_text(encoding="utf-8") for p in chunks.parts(r, st)) for st in STAGES} for r in base}
     sources.update(derived)
     return manifest, rows, sources
 
@@ -236,11 +236,11 @@ def main(argv):
         for old in (ROOT / 'shared').glob('*.glsl'):
             old.unlink()
         for name, text in files.items():
-            (ROOT / name).write_text(text)
+            (ROOT / name).write_text(text, encoding="utf-8")
         for row in manifest['programs']:
             for st in STAGES:
                 row[st] = lists[row['key']][st]
-        (ROOT / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
+        (ROOT / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n', encoding="utf-8")
         print('derived', len(rows), 'rows;', len(files), 'chunks')
     elif argv[1:] == ['--check']:
         on_disk = {r['key']: r for r in chunks.load()['programs'] if r.get('derived')}
@@ -249,7 +249,7 @@ def main(argv):
         for r in rows:
             d = on_disk.get(r['key'])
             if d and (d['selector'] != r['selector'] or d['uniforms'] != r['uniforms'] or d['attributes'] != r['attributes']
-                      or {st: ''.join((ROOT / p).read_text() for p in chunks.parts(d, st)) for st in STAGES} != sources[r['key']]):
+                      or {st: ''.join((ROOT / p).read_text(encoding="utf-8") for p in chunks.parts(d, st)) for st in STAGES} != sources[r['key']]):
                 problems.append(f'derived row differs: {r["key"]}')
         if problems:
             print('\n'.join(problems[:20])); return 1

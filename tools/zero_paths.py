@@ -14,6 +14,7 @@ from pathlib import Path, PurePath
 from uuid import uuid4
 
 import zero_family
+from zero_retry import replace, unlink
 
 FAMILY = zero_family.current()
 PROFILE = zero_family.profile(FAMILY)
@@ -114,11 +115,11 @@ def atomic_write(path, data, label, *, sync=False):
             if sync:
                 handle.flush()
                 os.fsync(handle.fileno())
-        part.replace(path)
+        replace(part, path)
         if sync:
             sync_folder(path.parent)
     finally:
-        part.unlink(missing_ok=True)
+        unlink(part, missing_ok=True)
 
 
 def sync_folder(folder):
@@ -144,7 +145,7 @@ def replace_durably(part, path):
     rename on disk after it."""
     with open(part, "r+b") as handle:
         os.fsync(handle.fileno())
-    Path(part).replace(path)
+    replace(part, path)
     sync_folder(Path(path).parent)
 
 
@@ -168,15 +169,28 @@ def child(base, *parts):
     return at
 
 
-# What Windows marks a junction with (IO_REPARSE_TAG_MOUNT_POINT): a folder that leads to another, which
-# os.lstat does not call a link. Other marked folders (a cloud drive's placeholders) lead nowhere else.
-JUNCTION = 0xA0000003
+# The reparse tags of a name surrogate (a symbolic link, a junction or another mount point) carry this bit.
+NAME_SURROGATE = 0x20000000
+
+
+def is_link(info):
+    """Whether lstat information (os.lstat, Path.lstat, os.DirEntry.stat(follow_symlinks=False)) is that of a
+    link: a symbolic link, or on Windows a junction or another name surrogate, which lead somewhere else.
+
+    Any other Windows reparse point is the file or folder itself: OneDrive's files and folders, a deduplicated
+    or a compressed file. Those carry the reparse point attribute too and are refused nowhere, as the client's
+    library check (Rust's FileType::is_symlink) does not refuse them."""
+    if stat.S_ISLNK(info.st_mode):
+        return True
+    if not getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+        return False
+    return bool(getattr(info, "st_reparse_tag", 0) & NAME_SURROGATE)
 
 
 def beneath(root, relative):
     """root/relative for a name that comes from game data, refused (ValueError) unless the file stays under
     root: the name has no drive or leading separator and no "..", and no folder on the way to it is a link (a
-    symbolic link or a Windows junction), which would lead somewhere else.
+    symbolic link, a Windows junction or another name surrogate: is_link), which would lead somewhere else.
 
     Decided from the parts of the name and from what each folder is, never by comparing two spellings of a
     path the system resolved. Path.resolve() of a file that does not exist yet answers on Windows with or
@@ -195,7 +209,7 @@ def beneath(root, relative):
             info = at.lstat()
         except (FileNotFoundError, NotADirectoryError):
             break  # Not made yet: nothing below it either.
-        if stat.S_ISLNK(info.st_mode) or getattr(info, "st_reparse_tag", 0) == JUNCTION:
+        if is_link(info):
             raise ValueError(f"output path passes through a link: {relative}")
     return Path(root).joinpath(*parts)
 
@@ -220,6 +234,20 @@ def install_dir(game):
         if len(p.parents) >= 1:
             return p.parent
     return p
+
+
+def install_root(game):
+    """The folder the copy is installed in: the one holding GameData in a normal install (what paths shown to the
+    player and recorded in prepared files start from, "GameData/..."), or the mounted disc or folder holding
+    Data/_LVL_PC or _LVL_PC directly. A copy at the root of a drive has no folders above it to count."""
+    folder = install_dir(game)
+    return folder.parent if folder.name.lower() == "gamedata" else folder
+
+
+def shown_from_install(text, game):
+    """text with the install root's own path taken out of it, for the player (paths from GameData on)."""
+    root = str(install_root(game))
+    return text.replace(root if root.endswith(os.sep) else root + os.sep, "")
 
 
 def _has_lvl_markers(folder, prof):

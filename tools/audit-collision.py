@@ -213,7 +213,7 @@ def main():
     gaps = sum(entry["count"] for report in reports.values() for bucket in ("missing", "partial") for entry in report[bucket].values())
     print(f"\n{len(reports)} maps audited, {gaps} placed objects with retail collision {'missing from' if gaps else 'all present in'} the extract")
     if args.json:
-        args.json.write_text(json.dumps(reports, indent=1))
+        args.json.write_text(json.dumps(reports, indent=1), encoding="utf-8")
     return 1 if gaps else 0
 
 

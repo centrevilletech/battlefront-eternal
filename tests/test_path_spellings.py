@@ -83,6 +83,10 @@ ALLOWED = {
     ("prepare", '"game": str(GAME)'):
         "the preparation state records this machine's absolute game "
         "folder, compared only when resuming on the same machine",
+    ("prepare", 'self.data["game"] = str(GAME)'):
+        "a resumed preparation of the same copy reached by another spelling "
+        "records this run's spelling of this machine's game folder, which "
+        "the client compares next on the same machine",
     ("prepare", 'files["@installation"] = [str(game)'):
         "the health inventory records this machine's absolute install "
         "folder and is read back on the same machine",
@@ -99,6 +103,9 @@ ALLOWED = {
         "a fresh receipt records this machine's absolute game folder; a "
         "resumed one keeps the spelling it recorded, compared only by "
         "same-file when resuming on the same machine",
+    ("zero_paths", "root = str(install_root(game))"):
+        "the install folder taken out of a message shown to the player "
+        "(paths from GameData on); never recorded",
     ("zero_paths", 'os.environ["BFE_GAME_DIR"] = str(parent)'):
         "a child-process environment value naming a folder on this "
         "machine in its own spelling",

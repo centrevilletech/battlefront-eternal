@@ -15,6 +15,7 @@ from uuid import uuid4
 
 import zero_language
 from zero_paths import GAME, PUBLIC, read_archive
+from zero_retry import replace
 from zero_texture import decode_texture, write_png
 from ucfb import child, chunks, cstr_at, iter_archives
 
@@ -50,7 +51,7 @@ def write_end_picture(data, public):
     part = path.with_name(f".bfe-end-picture-{uuid4().hex}.part")
     try:
         write_png(part, *picture)
-        part.replace(path)
+        replace(part, path)
     finally:
         part.unlink(missing_ok=True)
     print(f"  end of battle: picture {picture[0]}x{picture[1]}", flush=True)
