@@ -1001,7 +1001,10 @@ fn radar(p: &mut Painter<'_>, v: &BattleView<'_>, f: f32) -> Option<[f64; 4]> {
     let solid = p.surface.solid_texture();
     p.image(rect, solid, UV, BACKDROP, mask);
     let center = point(pose.map, f);
-    let heading = -f64::from(pose.yaw.angle_at(f));
+    // Battlefield facing is (sin yaw, cos yaw) with +Z south and -Z north; rotating
+    // the north-up map by (yaw - PI) puts the viewer's facing straight up and turns
+    // the map counter-clockwise when the viewer turns right.
+    let heading = f64::from(pose.yaw.angle_at(f)) - std::f64::consts::PI;
     let (sin, cos) = heading.sin_cos();
     let rotate = |dx: f64, dy: f64| [cos * dx - sin * dy, sin * dx + cos * dy];
     let local = rotate_z(translate(p.matrix, x, y, 0.), heading);

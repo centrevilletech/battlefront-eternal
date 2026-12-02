@@ -151,7 +151,8 @@ impl Live {
                 std::fs::File::open(&map_dir).map_err(|e| e.to_string())?,
             ))
             .map_err(|e| e.to_string())?;
-            let key = format!("{map}_map");
+            let world = if record.world.is_empty() { map } else { record.world.as_str() };
+            let key = format!("{world}_map");
             if let Some(file) = record
                 .textures
                 .get(&key)
@@ -267,6 +268,8 @@ impl Live {
 
 #[derive(serde::Deserialize)]
 struct MapImages {
+    #[serde(default)]
+    world: String,
     #[serde(default)]
     textures: std::collections::HashMap<String, serde_json::Value>,
 }
