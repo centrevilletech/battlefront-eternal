@@ -868,6 +868,7 @@ mod detpack {
         fn legacy(&mut self, _: u32) -> f64 { 0.5 }
         fn seeded(&mut self, _: f64, _: f64) {}
         fn admit(&mut self, _: u32) -> Admission { Admission::Yes }
+        fn record_weapon_fault(&mut self, detail: &'static str) { panic!("weapon input fault: {detail}") }
     }
 
     fn def() -> Rc<JsObj> {

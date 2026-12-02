@@ -1073,7 +1073,7 @@ mod native_commands {
         s.command_posts.posts.push(own_zone);
         choices.raw_post(own_zone, None);
         choices.begin(&mut s, &mut StubPosts, |_, _| None);
-        f3::set_tick_in(&mut w.units, 1.0);
+        f3::set_tick_in(&mut w.units, 1);
         assert_eq!(pick_connection_post(&choices, &w.units, true, 1.0, None, None), Some(1));
 
         // After ScriptPostLoad (awaiting_post_load == false): pre-start fallback is off, so a joiner

@@ -2188,6 +2188,9 @@ mod one_droid_tests {
         }
         fn fire(&mut self, _: &mut Authority, _: &mut Store, _: u32, _: Vector3, _: Vector3, _: Ref<OwnerSnapshot>) {}
         fn fired(&mut self, _: &Store, _: Ref<ReconDroid>, _: Shot, _: Vector3) {}
+        fn weapon_fault(&mut self, detail: &'static str) {
+            panic!("weapon fault: {detail}");
+        }
         fn explode(&mut self, _: &mut Authority, _: &mut Store, def: u32, at: Vector3, _: Ref<OwnerSnapshot>) {
             self.explosions.push(def);
             self.blast_z.push(at.z);

@@ -268,8 +268,6 @@ pub(crate) fn try_collision_world_in(units: &super::owner::Units) -> Option<usiz
     units.state.as_ref().map(|s| s.world)
 }
 pub(crate) fn tick_in(units: &super::owner::Units) -> f64 { units.state.as_ref().expect("prepared unit service").tick }
-#[cfg(test)]
-pub(crate) fn set_tick_in(units: &mut super::owner::Units, tick: f64) { units.state.as_mut().expect("prepared unit service").tick = tick; }
 pub(crate) fn registered_viewpoint_in(units: &super::owner::Units) -> Option<Ref<Unit>> {units.state.as_ref().expect("prepared unit service").viewpoint}
 pub(crate) fn viewpoint_in(units: &super::owner::Units) -> Ref<Unit> { units.state.as_ref().expect("prepared unit service").viewpoint.expect("registered player viewpoint") }
 pub(crate) fn built_in(units: &super::owner::Units) -> & [Ref<Unit>] { units.state.as_ref().expect("prepared unit service").owner.built() }

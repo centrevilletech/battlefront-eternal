@@ -1180,12 +1180,8 @@ fn dispense(c: &mut Combat, u: &mut Unit, defs: &CombatDefs, shot: &Shot, world:
     velocity.multiply_scalar(level.get(K::Velocity).nn(10.0) * strength).add(&body(u).velocity);
     let most = level.get(K::MaxItems).or(0.0);
     let heat = level.get(K::HeatPerShot).or(0.0);
-    let turret = level.turret_dispenser;
     let (origin, yaw, team) = (v(c.origin), body(u).aim_yaw, c.team);
-    // A deployable turret is no item this battle can make or publish: the
-    // throw places nothing and gives the charge back, rather than leaving
-    // an item no client can be told about (which stopped the battle).
-    let made = !turret && world.dispense(i as u32, most, &origin, &velocity, yaw, team, u, c);
+    let made = world.dispense(i as u32, most, &origin, &velocity, yaw, team, u, c);
     if !made {
         let w = &mut c.weapons[i];
         if !w.bottomless {
@@ -2058,6 +2054,7 @@ mod tests {
             fn legacy(&mut self, _: u32) -> f64 { 0.5 }
             fn seeded(&mut self, _: f64, _: f64) {}
             fn admit(&mut self, _: u32) -> Admission { Admission::Yes }
+            fn record_weapon_fault(&mut self, detail: &'static str) { panic!("weapon input fault: {detail}") }
         }
         impl CombatWorld for RefusingWorld {
             fn cast(&mut self, _: &Vector3, _: &Vector3, _: f64, _: bool) -> Option<CastHit> { None }
@@ -2065,7 +2062,7 @@ mod tests {
             fn remote_of(&mut self, _: u32) -> Option<Droid> { None }
             fn remote_enter(&mut self, _: Droid, _: &mut Unit, _: &mut Combat) {}
             fn remote_kill(&mut self, _: Droid, _: &mut Unit, _: &mut Combat) {}
-            fn remote_launch(&mut self, _: u32, _: &Vector3, _: &Vector3, _: f64, _: f64, _: Option<f64>, _: &mut Unit, _: &mut Combat) {}
+            fn remote_launch(&mut self, _: u32, _: &Vector3, _: &Vector3, _: f64, _: f64, _: Option<f64>, _: &mut Unit, _: &mut Combat) -> bool { true }
             fn lock_on(&mut self, _: &Vector3, _: &Vector3, _: u32, _: &Weapon, _: Option<RepairTarget>, _: bool, _: f64) -> Option<RepairTarget> { None }
             fn lock_key(&mut self, _: Option<RepairTarget>) -> StrId { StrId(0) }
             fn repair(&mut self, _: u32, _: Option<RepairTarget>, _: f64, _: &mut Unit, _: &mut Combat) -> bool { false }
