@@ -498,5 +498,21 @@ class RetailAuditTests(unittest.TestCase):
         json.dumps(screen)  # fully JSON-able, hashes and all
 
 
+class WindowsResolvedFormTests(unittest.TestCase):
+    """Windows' Python resolves a file not written yet whose folder exists to \\\\?\\C:\\...: the 2005 loading
+    pictures of an update failed "output path escapes the family root" on Windows that way."""
+
+    def test_a_path_inside_the_root_is_inside_with_or_without_the_extended_prefix(self):
+        from pathlib import PureWindowsPath as P
+        root = P("C:\\Users\\R\\AppData\\Roaming\\Battlefront Eternal\\game-data\\swbf2\\.content\\.locks\\products-ab")
+        dest = "common\\shell\\load\\dea1\\" + "8" * 64 + "\\dea_2.png"
+        self.assertTrue(zero_hud2.inside(P("\\\\?\\" + str(root)) / dest, root))
+        self.assertTrue(zero_hud2.inside(root / dest, P("\\\\?\\" + str(root))))
+        self.assertTrue(zero_hud2.inside(P("\\\\?\\UNC\\srv\\share\\lib\\a.png"), P("\\\\srv\\share\\lib")))
+        self.assertFalse(zero_hud2.inside(P("\\\\?\\C:\\Users\\R\\elsewhere\\a.png"), root))
+        self.assertFalse(zero_hud2.inside(P("\\\\?\\D:\\x\\a.png"), P("C:\\x")))
+        self.assertTrue(zero_hud2.inside(Path("/srv/lib/a.png"), Path("/srv/lib")))
+
+
 if __name__ == "__main__":
     unittest.main()
