@@ -8,8 +8,9 @@ BFE_CONTENT_DIR moves the output, public/ by default, to another folder
 """
 
 import os
+import stat
 from contextlib import contextmanager
-from pathlib import Path
+from pathlib import Path, PurePath
 from uuid import uuid4
 
 import zero_family
@@ -165,6 +166,38 @@ def child(base, *parts):
             return None
         at = at / name
     return at
+
+
+# What Windows marks a junction with (IO_REPARSE_TAG_MOUNT_POINT): a folder that leads to another, which
+# os.lstat does not call a link. Other marked folders (a cloud drive's placeholders) lead nowhere else.
+JUNCTION = 0xA0000003
+
+
+def beneath(root, relative):
+    """root/relative for a name that comes from game data, refused (ValueError) unless the file stays under
+    root: the name has no drive or leading separator and no "..", and no folder on the way to it is a link (a
+    symbolic link or a Windows junction), which would lead somewhere else.
+
+    Decided from the parts of the name and from what each folder is, never by comparing two spellings of a
+    path the system resolved. Path.resolve() of a file that does not exist yet answers on Windows with or
+    without the long-path prefix (two backslashes, a question mark, a backslash) depending on whether the
+    file's folder appeared between its two lookups, as it does when another thread is writing beside it, and a
+    path with the prefix never compares as lying under one without it. The root itself may be reached through
+    links (a content folder on another drive): only what lies below it is checked."""
+    name = PurePath(relative)
+    parts = name.parts
+    if not parts or name.anchor or ".." in parts:
+        raise ValueError(f"output path escapes the family root: {relative}")
+    at = Path(root)
+    for part in parts[:-1]:
+        at = at / part
+        try:
+            info = at.lstat()
+        except (FileNotFoundError, NotADirectoryError):
+            break  # Not made yet: nothing below it either.
+        if stat.S_ISLNK(info.st_mode) or getattr(info, "st_reparse_tag", 0) == JUNCTION:
+            raise ValueError(f"output path passes through a link: {relative}")
+    return Path(root).joinpath(*parts)
 
 
 def resolve(base, *parts):

@@ -255,11 +255,47 @@ def relative_name(name):
     return name
 
 
+# Drawing-only extras the receipt does not list: the list of suns, which a preparation writes with the shared
+# step and the menu's content additions add to a library prepared before it existed (tools/zero_sun.py). A
+# library plays with or without them, so they never decide whether a step is done. The client's own check of a
+# library leaves the same folder out (UNLISTED in rust/bfe-desktop/src/swbf2_tree.rs): one rule on both sides.
+UNLISTED = ("common/sky",)
+
+
+def unlisted(rel):
+    return any(rel == top or rel.startswith(top + "/") for top in UNLISTED)
+
+
+def listed(rows):
+    """A receipt's rows of one step without those of files the inventory leaves out (a receipt written
+    before the inventory left them out lists the suns with the shared step)."""
+    if not isinstance(rows, list):
+        return rows
+    return [row for row in rows if not (isinstance(row, list) and row and isinstance(row[0], str) and unlisted(row[0]))]
+
+
+def install_unlisted(root, work):
+    """Move the unlisted files a step wrote in its working folder into the library (the shared step's list
+    of suns), so a new preparation has them at once."""
+    for top in UNLISTED:
+        source = work / top
+        if not source.is_dir():
+            continue
+        for path in sorted(source.rglob("*")):
+            info = path.lstat()
+            check_kind(path, info)
+            if stat.S_ISREG(info.st_mode) and not path.name.startswith(".bfe-"):
+                target = root / path.relative_to(work)
+                check_existing(target, directory=False)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                path.replace(target)
+
+
 def group(rel):
     top, *parts = rel.split("/")
     low = top.lower()
     if (low in MACHINERY or low.startswith(".bfe-family.json.") and low.endswith(".tmp")
-            or (top == "audio" and parts[:1] == ["enhanced"])):
+            or (top == "audio" and parts[:1] == ["enhanced"]) or unlisted(rel)):
         return None
     if top == "maps" and len(parts) >= 3 and parts[1] == "effects":
         return "effects:" + parts[0]
@@ -268,8 +304,12 @@ def group(rel):
     return "common" if top in ("common", "firstperson") else "*"
 
 
+# What an addition of the suns stopped half way leaves beside the list (tools/zero_sun.py).
+SUNS_PART = re.compile(r"common/sky/\.bfe-suns-[0-9a-f]{32}\.part")
+
+
 def interrupted_file(rel):
-    return rel == ".prepare-swbf2.tmp" or original_part(rel)
+    return rel == ".prepare-swbf2.tmp" or original_part(rel) or SUNS_PART.fullmatch(rel) is not None
 
 
 def interrupted_directory(rel):

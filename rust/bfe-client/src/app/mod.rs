@@ -51,6 +51,7 @@ mod slint_pictures;
 mod slint_setup;
 mod slint_ui;
 mod sound_repair;
+mod battle_fault;
 mod content_additions;
 mod optional_later;
 mod sound_stage;
@@ -3874,16 +3875,30 @@ impl StandaloneWindowApp {
                             // A server that refused the password: its prompt again, saying why.
                             let asked = joined.as_ref().is_some_and(|launch| shell.app.password_refused(launch, &error));
                             if !asked {
-                                // Damaged sound files say so in plain words; an Instant Action battle that
-                                // cannot load is named in words and the player is back at the picker; the
-                                // reason goes to the log only.
+                                // The error itself (a driver's compiler line, a file name) is kept in a
+                                // log beside the preparation's: this program has no console on Windows.
+                                let what = match &planned {
+                                    Some((family, map)) => format!("{} {map}", family.as_str()),
+                                    None => "online join".to_owned(),
+                                };
+                                battle_fault::record(
+                                    &self.settings.paths.prepare_log_file.with_file_name(battle_fault::LOG),
+                                    &bfe_desktop::prepare::run_header(&root),
+                                    &what,
+                                    shell.gpu_renderer(),
+                                    &error,
+                                );
+                                // Damaged sound files say so in plain words. A battle that stopped while
+                                // loading is named with what happened, never as one this version does not
+                                // play (it does) and never in the loader's or the driver's own text.
+                                let fault = battle_fault::fault(&error);
                                 let message = match (plain, &planned) {
                                     (Some(plain), _) => plain.to_owned(),
                                     (None, Some((family, map))) => {
                                         eprintln!("instant action: {map} not played: {error}");
-                                        shell.app.cannot_play_message(*family, map)
+                                        battle_fault::battle_message(fault, &shell.app.battle_title(*family, map))
                                     }
-                                    (None, None) => format!("ADMISSION FAILED: {error}"),
+                                    (None, None) => battle_fault::join_message(fault, &error),
                                 };
                                 // A server that runs a newer version: the refusal offers the
                                 // update and the join in one step instead of a dead end.

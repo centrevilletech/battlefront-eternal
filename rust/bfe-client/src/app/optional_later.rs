@@ -253,9 +253,15 @@ pub fn swbf2_attached_missing(content: &Path, generation: u32) -> Vec<String> {
     swbf2_optional_missing(content, generation, "map:", "attached/", "props.json")
 }
 
-/// The 2005 output generation of the tools in `project_root` (their content-version.json).
+/// The 2005 output generation of the tools in `project_root` (their content-version.json), or,
+/// where `project_root` has no tools folder (an installed package keeps its tools under
+/// `resources/`), the generation this build carries, as the startup check reads it
+/// ([`super::games::tools_dir`]). Without this fallback an installed game never noted a
+/// missing optional pack, so the menu never built one.
 pub fn tools_generation(project_root: &Path) -> Option<u32> {
-    bfe_desktop::swbf2_tree::swbf2_tools(Some(&project_root.join("tools"))).ok().map(|tools| tools.generation)
+    let dir = project_root.join("tools");
+    let dir = dir.join("content-version.json").is_file().then_some(dir);
+    bfe_desktop::swbf2_tree::swbf2_tools(dir.as_deref()).ok().map(|tools| tools.generation)
 }
 
 /// Leaves the pieces of a prepared 2005 tree in `content` that lacks some to the menu's
@@ -507,6 +513,23 @@ mod tests {
         attached_tried(&dir, &content, Some(15));
         note_swbf2_attached(&dir, &content, Some(15));
         assert!(!pending_for(&dir, &content, GameFamily::Swbf2));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_installed_game_without_a_tools_folder_beside_it_reads_the_generation_it_carries() {
+        let dir = std::env::temp_dir().join(format!("bfe-optional-tools-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("resources/tools")).unwrap();
+        let carried = bfe_desktop::swbf2_tree::swbf2_tools(None).unwrap().generation;
+        assert_eq!(tools_generation(&dir), Some(carried), "an installed package: tools under resources/");
+        std::fs::create_dir_all(dir.join("tools")).unwrap();
+        std::fs::write(
+            dir.join("tools/content-version.json"),
+            r#"{"state":2,"maps":16,"sides":3,"common":2,"swbf2":9,"swbf2Lock":"stdin","swbf2Outputs":1}"#,
+        )
+        .unwrap();
+        assert_eq!(tools_generation(&dir), Some(9), "a checkout's own tools");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

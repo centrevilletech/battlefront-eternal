@@ -1,3 +1,10 @@
+// How many of the sun's shadow maps this program reads. A program built
+// without shadows is given no count, so it is said here: a name that is not
+// defined is an error in `#if` for a strict compiler, wherever it stands in
+// the expression (after `&&` too), and several drivers' compilers are strict.
+#ifndef NUM_DIR_LIGHT_SHADOWS
+#define NUM_DIR_LIGHT_SHADOWS 0
+#endif
 layout(location = 0) out highp vec4 pc_fragColor;
 
 uniform mat4 viewMatrix;

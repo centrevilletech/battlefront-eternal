@@ -353,7 +353,10 @@ class RunTests(unittest.TestCase):
         self.failing = {"map:geo1"}
         code, state = self.run_main()
         self.assertEqual(state["failed"], ["map:geo1"])
-        self.assertEqual(state["failures"], [{"key": "map:geo1", "label": "Geonosis: Spire", "reason": "no archive for map:geo1"}])
+        # With whose fault it most likely is: the step's last words name no file of the game and no refusal
+        # of the system, so the screen does not send the player to repair the copy.
+        self.assertEqual(state["failures"], [{"key": "map:geo1", "label": "Geonosis: Spire", "reason": "no archive for map:geo1",
+                                              "cause": "program"}])
         self.assertEqual(state["addOnFailures"], [])
         self.assertEqual(self.statuses()["map:geo1"], "failed")
         self.assertEqual(code, 0, "only the catalog, common and shell stop the tool with an error")

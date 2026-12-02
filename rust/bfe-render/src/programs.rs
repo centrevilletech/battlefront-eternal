@@ -57,6 +57,41 @@ pub fn sources(s: &Spec) -> (String, String) {
     (format!("{PREFIX}{VERTEX}{}{}", s.vertex_prefix, vertex), format!("{PREFIX}{FRAGMENT}{}{}", s.fragment_prefix, fragment))
 }
 
+/// What of a context decides a catalog program's text: whether it compiles GLSL ES 3.00 as it is
+/// (an embedded context, or a desktop one with GL_ARB_ES3_compatibility), and the three
+/// abilities a few programs ask about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Dialect {
+    /// GLSL ES 3.00 as authored; otherwise the desktop GLSL 3.30 spelling.
+    pub es: bool,
+    /// GL_ARB_shading_language_packing (desktop GLSL only).
+    pub packing: bool,
+    /// Texture gather (GLSL ES 3.10).
+    pub gather: bool,
+    /// Depth clamping.
+    pub depth_clamp: bool,
+}
+
+/// A catalog program's text for a context before the frame rewrite, and whether its draws
+/// clamp depth: what `add_owned_program` hands the builder.
+fn context_sources(s: &Spec, gather: bool, depth_clamp: bool) -> (String, String, bool) {
+    let (mut vs, mut fs) = sources(s);
+    // Keep the ES 3.0 path on contexts without gather support.
+    if matches!(s.key, "post-hud/motion" | "post-hud/resolve") && gather {
+        vs = vs.replacen("#version 300 es", "#version 310 es", 1);
+        fs = fs.replacen("#version 300 es", "#version 310 es\n#define BFE_GATHER_DEPTH", 1);
+    }
+    let clamp = depth_clamp && water_raster_depth(s.key, &mut vs, &mut fs);
+    (vs, fs, clamp)
+}
+
+/// A catalog program's two stages exactly as a driver's compiler gets them from a context of
+/// `dialect`. No context is needed: the shader checks read every variant in every dialect.
+pub fn driver_sources(s: &Spec, dialect: Dialect) -> Result<(String, String), String> {
+    let (vs, fs, _) = context_sources(s, dialect.gather, dialect.depth_clamp);
+    crate::shader::for_driver(&vs, &fs, s.kind, s.lamps, !dialect.es, dialect.packing)
+}
+
 // Water extends through the near plane. Hardware depth clamping preserves
 // that coverage without writing fragment depth, allowing early rejection of
 // water hidden by opaque surfaces. Other contexts retain the shader path.
@@ -86,18 +121,12 @@ impl<G: HasContext, M: MultiDraw> Core<G, M> {
         if let Some((_, id)) = self.owned_programs.iter().find(|(k, _)| k == key) { return Ok(*id); }
         let started = std::time::Instant::now();
         let s = spec(key)?;
-        let (mut vs, mut fs) = sources(s);
-        // Keep the ES 3.0 path on contexts without gather support.
         let version = self.gl.version();
         let gather = if version.is_embedded { (version.major, version.minor) >= (3, 1) }
             else { self.gl.supported_extensions().contains("GL_ARB_ES3_1_compatibility") };
-        if matches!(key, "post-hud/motion" | "post-hud/resolve") && gather {
-            vs = vs.replacen("#version 300 es", "#version 310 es", 1);
-            fs = fs.replacen("#version 300 es", "#version 310 es\n#define BFE_GATHER_DEPTH", 1);
-        }
         let clamp_supported = (!version.is_embedded && (version.major, version.minor) >= (3, 2))
             || self.gl.supported_extensions().contains("GL_EXT_depth_clamp");
-        let clamp = clamp_supported && water_raster_depth(key, &mut vs, &mut fs);
+        let (vs, fs, clamp) = context_sources(s, gather, clamp_supported);
         let attributes = s.attributes.iter().map(|(n, l)| (n.to_string(), *l)).collect::<Vec<_>>();
         let uniforms = s.uniforms.iter().map(|(n, _)| n.to_string()).collect::<Vec<_>>();
         let id = self.add_program_lamps(s.kind, &vs, &fs, &attributes, &uniforms, s.lamps)?;
@@ -176,6 +205,40 @@ impl<G: HasContext, M: MultiDraw> Core<G, M> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_program_built_without_shadows_still_says_how_many_shadow_maps_it_reads() {
+        // A name that is not defined is an error in `#if` for a strict compiler, wherever it
+        // stands in the expression: every 2005 battle stopped at its first such program on the
+        // drivers that are strict (software OpenGL reads the name as 0, or not at all after `&&`).
+        let es = Dialect { es: true, packing: false, gather: false, depth_clamp: false };
+        let mut tested = 0;
+        for s in specs() {
+            let (_, fragment) = driver_sources(s, es).unwrap();
+            let mut defined = false;
+            for line in fragment.lines().map(str::trim) {
+                defined |= line.starts_with("#define NUM_DIR_LIGHT_SHADOWS");
+                if (line.starts_with("#if ") || line.starts_with("#elif ")) && line.contains("NUM_DIR_LIGHT_SHADOWS") {
+                    assert!(defined, "{}: `{line}` before the count is defined", s.key);
+                    tested += 1;
+                }
+            }
+        }
+        assert!(tested > 600, "the programs that test the count: {tested}");
+    }
+    #[test]
+    fn the_shader_dump_is_what_the_builder_compiles() {
+        // Desktop GLSL differs from the authored text in its first line (and the half-float
+        // functions, where the driver lacks them): the same body either way.
+        let s = spec("post-hud/copy").unwrap();
+        let es = driver_sources(s, Dialect { es: true, packing: false, gather: false, depth_clamp: false }).unwrap();
+        let desktop = driver_sources(s, Dialect { es: false, packing: true, gather: false, depth_clamp: false }).unwrap();
+        assert!(es.1.starts_with("#version 300 es\n") && desktop.1.starts_with("#version 330 core\n"));
+        assert_eq!(es.1.trim_start_matches("#version 300 es"), desktop.1.trim_start_matches("#version 330 core"));
+        // Texture gather moves two programs to GLSL ES 3.10; no other program's text changes.
+        let gather = Dialect { es: true, packing: false, gather: true, depth_clamp: false };
+        assert!(driver_sources(spec("post-hud/resolve").unwrap(), gather).unwrap().1.starts_with("#version 310 es\n#define BFE_GATHER_DEPTH\n"));
+        assert_eq!(driver_sources(s, gather).unwrap(), es);
+    }
     #[test]
     fn body_variants_apply_their_declared_feature_prefixes() {
         let s = spec("interface/model-skin-color").unwrap();

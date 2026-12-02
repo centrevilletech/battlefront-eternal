@@ -349,8 +349,8 @@ def read_record(path):
 
 def prepare_opening(args, *, initializing=False):
     """Prepare every listed mission together so an army shared by several has every roster."""
-    from prepare import (Ran, SoundStage, clear_stream_sessions, deferring_extras, emit, ffmpeg_ok, has_modules,
-                         plainly, run_steps, run_tool, sound_step_cores, step, stream_session, why)
+    from prepare import (Ran, SoundStage, cause, clear_stream_sessions, deferring_extras, emit, ffmpeg_ok,
+                         has_modules, plainly, run_steps, run_tool, sound_step_cores, step, stream_session, why)
     from zero_fx2 import add_step as add_effect_step, pack_current as effects_current
     from zero_paths import PUBLIC
     from zero_scripts2 import script_chain, script_index
@@ -402,6 +402,9 @@ def prepare_opening(args, *, initializing=False):
     previous = state.data.pop("previousOutputs", None)
     if isinstance(previous, dict):
         prior = {**previous, **prior}
+    # The files the inventory leaves out (the list of suns) are no part of what a step recorded either: a
+    # receipt that lists them, and a library that has them unlisted, both keep their shared step.
+    prior = {key: products.listed(rows) for key, rows in prior.items()}
     outputs = {}
     errors = []
     optional_failures = []  # optional steps that failed in a run keeping the receipt complete
@@ -753,8 +756,11 @@ def prepare_opening(args, *, initializing=False):
                 # and a later run tries it again.
                 optional_failures.append({"id": key, "label": label, "error": why(result)})
             else:
-                errors.append({"id": key, "label": label, "error": why(result)})
-            emit("step", key=key, status="done" if result else "failed", phase=phase, label=label, weight=weight)
+                errors.append({"id": key, "label": label, "error": why(result), "cause": cause(result)})
+            # A failed step says why in the log too, not only in the receipt.
+            reason = {} if result else {"reason": why(result)}
+            emit("step", key=key, status="done" if result else "failed", phase=phase, label=label, weight=weight,
+                 **reason)
 
         def install(key, work):
             """Check what a step wrote in its working folder and install it: its own products, then the
@@ -777,6 +783,7 @@ def prepare_opening(args, *, initializing=False):
                 return Ran(False, [f"Incomplete effect pack for {key}."])
             own = products.publish(PUBLIC, work, key, written.get(key, []), actual.get(key, []), prior.get(key),
                                    record=record)
+            products.install_unlisted(PUBLIC, work)
             installed = products.publish_shared(PUBLIC, work, shared_rows)
             outputs[key] = own
             shared_out.update((row[0], row) for row in installed)
@@ -836,7 +843,8 @@ def prepare_opening(args, *, initializing=False):
                 shared_out.update((row[0], row) for row in kept)
                 record_shared()
             except (OSError, ValueError) as error:
-                errors.append({"id": "*", "label": "Shared sound and scripts", "error": str(error)})
+                errors.append({"id": "*", "label": "Shared sound and scripts", "error": str(error),
+                               "cause": cause(Ran(False, [str(error)]))})
         run_steps([s for s in pending if s[1] == "extra"], args.jobs, finish, workers=2)
     if keep:
         # Optional steps whose tools this computer lacks leave the sound Classic, not the game unprepared.

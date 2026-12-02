@@ -396,11 +396,13 @@ jobs:
         with:
           persist-credentials: false
 
+      # glslang-tools: the reference GLSL compiler, for the strict check of every shader.
       - name: Install Mesa software OpenGL and Xvfb dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             libfontconfig1-dev libasound2-dev \
+            glslang-tools \
             libegl1 \
             libegl-mesa0 \
             libgl1-mesa-dri \
@@ -433,9 +435,12 @@ jobs:
         run: |
           cargo build --manifest-path rust/Cargo.toml --locked -p bfe-client --bin render-smoke
 
+      # Before anything is drawn, every shader is read the strict way and by the reference
+      # compiler: software OpenGL compiles what several Windows drivers refuse.
       - name: Run native software-OpenGL renderer smoke
         run: |
           python3 tools/renderer-smoke-native.py \
+            --require-glslang \
             --output renderer-smoke-native.jsonl \
             --png-out renderer-smoke-native.png
 
