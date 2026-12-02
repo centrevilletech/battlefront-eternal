@@ -16,6 +16,7 @@ sys.path.insert(0, str(HERE))
 import prepare  # noqa: E402
 import zero_end_picture  # noqa: E402
 import zero_family  # noqa: E402
+import zero_sun  # noqa: E402
 from test_addon_import import chunk, ucfb, write  # noqa: E402
 from zero_texture import A8R8G8B8  # noqa: E402
 
@@ -82,33 +83,64 @@ class Additions(unittest.TestCase):
     def run_additions(self, family=zero_family.SWBF1):
         def tool(script, *args, **kwargs):
             self.ran.append(script)
+            if script == "zero_sun.py":
+                zero_sun.write_suns(self.game, self.content)
+                return prepare.Ran(True)
             data = zero_end_picture.zero_language.common_archive(self.game, family=zero_family.SWBF1).read_bytes()
             zero_end_picture.write_end_picture(data, self.content)
             return prepare.Ran(True)
 
         common = prepare.zero_language.common_archive
         with mock.patch.object(prepare, "PUBLIC", self.content), \
+                mock.patch.object(prepare, "GAME", self.game), \
                 mock.patch.object(prepare, "run_tool", tool), \
                 mock.patch.object(prepare, "emit", lambda kind, **fields: self.events.append(kind)), \
                 mock.patch.object(prepare.zero_language, "common_archive",
                                   lambda *a, **k: common(self.game, family=zero_family.SWBF1)):
             return prepare.add_missing(zero_family.profile(family))
 
-    def test_adds_the_picture_once_and_leaves_the_record(self):
+    def test_adds_the_picture_and_the_suns_once_and_leaves_the_record(self):
         self.assertEqual(self.run_additions(), 0)
-        self.assertEqual(self.ran, ["zero_end_picture.py"])
+        self.assertEqual(self.ran, ["zero_end_picture.py", "zero_sun.py"])
         self.assertTrue((self.content / zero_end_picture.FILE).is_file())
+        self.assertEqual(json.loads((self.content / zero_sun.FILE).read_text()), {"maps": {}, "version": zero_sun.VERSION})
         self.assertEqual((self.content / ".prepare.json").read_bytes(), self.record)
         self.assertEqual(self.run_additions(), 0)
-        self.assertEqual(self.ran, ["zero_end_picture.py"], "nothing runs once the picture is there")
+        self.assertEqual(self.ran, ["zero_end_picture.py", "zero_sun.py"], "nothing runs once both are there")
         self.assertEqual(self.events, ["finished", "finished"])
 
-    def test_nothing_for_the_second_game_or_an_unprepared_folder(self):
+    def test_the_second_game_gets_its_suns_alone_and_an_unprepared_folder_nothing(self):
         self.assertEqual(self.run_additions(zero_family.SWBF2), 0)
+        self.assertEqual(self.ran, ["zero_sun.py"])
+        self.assertFalse((self.content / "common/end").exists())
+        (self.content / zero_sun.FILE).unlink()
         (self.content / "common/common.json").unlink()
         self.assertEqual(self.run_additions(), 0)
-        self.assertEqual(self.ran, [])
+        self.assertEqual(self.ran, ["zero_sun.py"], "nothing runs in a folder with no prepared content")
         self.assertFalse((self.content / "common/end").exists())
+
+
+class Suns(unittest.TestCase):
+    """tools/zero_sun.py: a map's SunFlare settings as the list of suns gives them."""
+
+    def test_a_flare_with_the_games_defaults_filled_in(self):
+        flare = zero_sun.sun_flare([[
+            ["SunFlare", [], [
+                ["Angle", [90.0, 0.0], []],
+                ["Color", [255.0, 170.0, 100.0], []],
+                ["Size", [5.0], []],
+                ["HaloMiddleRing", [3.0, 255.0, 170.0, 100.0, 200.0], []],
+            ]],
+        ]])
+        for got, want in zip(flare["direction"], [-1.0, 0.0, 0.0]):
+            self.assertAlmostEqual(got, want)
+        self.assertEqual(flare["color"], [255.0, 170.0, 100.0, 255.0])
+        self.assertEqual((flare["size"], flare["flareOuts"], flare["flareOutAlpha"]), (5.0, 40, 70.0))
+        self.assertEqual(flare["rings"][1], {"radius": 3.0, "color": [255.0, 170.0, 100.0, 200.0]})
+        self.assertEqual([ring["radius"] for ring in flare["rings"]], [0.0, 3.0, 40.0])
+
+    def test_a_map_without_one_has_no_sun(self):
+        self.assertIsNone(zero_sun.sun_flare([[["Effect", ["FogCloud"], []]]]))
 
 
 if __name__ == "__main__":

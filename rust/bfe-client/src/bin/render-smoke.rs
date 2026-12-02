@@ -32,7 +32,7 @@ const FAMILY_ORDER: [&str; 6] = [
 ];
 
 /// Expected total variant count across all six shader families.
-const EXPECTED_TOTAL_VARIANTS: usize = 1675;
+const EXPECTED_TOTAL_VARIANTS: usize = 1676;
 
 /// Expected variant count for each individual shader family.
 /// If a family manifest gains or loses variants without updating the native
@@ -41,7 +41,7 @@ const EXPECTED_TOTAL_VARIANTS: usize = 1675;
 const EXPECTED_FAMILY_COUNTS: [(&str, usize); 6] = [
     ("world", 916),
     ("actors", 554),
-    ("effects", 152),
+    ("effects", 153),
     ("interface", 15),
     ("post-hud", 14),
     ("utility", 24),
