@@ -185,12 +185,24 @@ pub struct System {
 
 /// The two best targets for a pilot at `me`, best first (`None` where there
 /// is none). `systems` are the enemy objects still worth attacking.
+/// Enhanced only: how hard each craft is pressed (bots chasing it, a person
+/// flying it), and the chooser's own current target (not counted against it).
+#[derive(Clone, Copy)]
+pub struct Pressure<'a> {
+    pub per_craft: &'a [f64],
+    pub own: PilotTarget,
+}
+
+/// `pressure` is None under Classic (the released scores); under Enhanced a
+/// craft's score grows with the bots already chasing it and ship objects
+/// weigh less, so bots spread over the enemy and go for objectives.
 pub fn choose(
     traffic: &[Traffic],
     systems: &[System],
     loadout: &Loadout,
     me: &Traffic,
     forward: [f64; 3],
+    pressure: Option<Pressure>,
 ) -> [PilotTarget; 2] {
     let mut ranked: [(f64, PilotTarget); 2] = [(f64::INFINITY, PilotTarget::None); 2];
     let mut offer = |score: f64, t: PilotTarget| {
@@ -209,12 +221,18 @@ pub fn choose(
                 continue;
             }
             let ahead = dot(unit(sub(t.position, me.position)), forward);
-            let score = d * (1.6 - 0.6 * ahead) * weight;
-            offer(score, PilotTarget::Craft { index: t.id, generation: t.generation });
+            let target = PilotTarget::Craft { index: t.id, generation: t.generation };
+            let mut score = d * (1.6 - 0.6 * ahead) * weight;
+            if let Some(p) = pressure {
+                let others = p.per_craft.get(t.id).copied().unwrap_or(0.0) - if p.own == target { 1.0 } else { 0.0 };
+                score *= 1.0 + super::ENHANCED_PRESSURE_WEIGHT * v8math::max(0.0, others);
+            }
+            offer(score, target);
         }
     }
     if loadout.hits_buildings {
-        let weight = if loadout.bomber { PROVISIONAL_BOMBER_SYSTEM_WEIGHT } else { PROVISIONAL_SYSTEM_WEIGHT };
+        let weight = if loadout.bomber { PROVISIONAL_BOMBER_SYSTEM_WEIGHT } else { PROVISIONAL_SYSTEM_WEIGHT }
+            * if pressure.is_some() { super::ENHANCED_SYSTEM_SHARE } else { 1.0 };
         for s in systems.iter().filter(|s| s.team != me.team) {
             // What its weapons do there now: against the shield while it is
             // up, against the object once it is down.

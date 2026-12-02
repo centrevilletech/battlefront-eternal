@@ -36,7 +36,7 @@ use crate::gen::{F3UnitKey, Unit, UnitBody};
 use crate::store::Ref;
 use crate::world::owner::World;
 use steer::{escape_from, heading, hull_reach, lead, traffic_escape, Traffic};
-use targets::{choose, craft_alive, drop_over, object_reach, object_weapon, usable, Loadout, System};
+use targets::{choose, Pressure, craft_alive, drop_over, object_reach, object_weapon, usable, Loadout, System};
 use three::Vector3;
 use vec::{add, clamp, dist, dot, len, scale, sub, unit};
 
@@ -81,6 +81,25 @@ pub const PROVISIONAL_SEAT_CHOICES: usize = 4;
 /// The most craft the pilots scan: the battle's admitted fighter slots. More
 /// are counted (`PilotCensus::craft_truncated`) and left out.
 pub const MAX_CRAFT: usize = super::MAX_PREPARED_FIGHTERS;
+
+/// Enhanced only: a craft a person flies counts as this many bots already
+/// chasing it, so bots spread over the enemy rather than all turn on him.
+pub const ENHANCED_HUMAN_PRESSURE: f64 = 1.0;
+/// Enhanced only: each bot already chasing a craft makes it this much farther
+/// (as a share of its distance score) for the next bot choosing a target.
+pub const ENHANCED_PRESSURE_WEIGHT: f64 = 0.75;
+/// Enhanced only: ship objects (critical systems, guns, shields) weigh this
+/// share of their Classic score, so bots attack and defend objectives more.
+pub const ENHANCED_SYSTEM_SHARE: f64 = 0.6;
+/// Enhanced only: after this long on one craft a bot breaks off (it shuns that
+/// craft as a bot giving up does) and chooses again.
+pub const ENHANCED_BOUT_LIMIT_S: f64 = 8.0;
+
+/// Whether the battle runs the Enhanced AI setting (lane l2ai's test, the
+/// battle's combat layer carries the Enhanced state).
+pub fn enhanced(world: &World) -> bool {
+    world.ai.battle().is_some_and(|b| b.combat.enhanced.is_some())
+}
 /// The most ship objects the target scan keeps; more are counted
 /// (`PilotCensus::systems_truncated`) and left out.
 pub const MAX_SYSTEMS: usize = 256;
@@ -254,6 +273,8 @@ struct Bot {
     target: PilotTarget,
     /// Tick of the latest shot (or lock) at the target, or of its choice.
     shot_tick: u32,
+    /// Tick the current target was chosen (Enhanced's break-off).
+    engaged_tick: u32,
     /// A craft given up for lack of a shot, ignored until `shun_until`.
     shunned: PilotTarget,
     shun_until: u32,
@@ -402,6 +423,8 @@ pub struct PilotCensus {
     pub landing_spots_retaken: u32,
     /// Returns and raids given up because the deck was full.
     pub landing_decks_full: u32,
+    /// Enhanced only: dogfights broken off after `ENHANCED_BOUT_LIMIT_S`.
+    pub enhanced_break_offs: u32,
     /// Ship objects given up because no side had a clear line to them.
     pub objects_unreachable: u32,
     /// Dives begun on ship objects, and runs broken off.
@@ -475,6 +498,10 @@ pub struct PilotBots {
     loadouts: Vec<Loadout>,
     traffic: Vec<Traffic>,
     systems: Vec<System>,
+    /// Enhanced only (the battle's AI setting, read each tick): per craft, how
+    /// many bots chase it this tick, plus [`ENHANCED_HUMAN_PRESSURE`] when a
+    /// person flies it; empty under Classic.
+    pressure: Vec<f64>,
     /// Bots the goal controller keeps on foot: per unit slot, the life held.
     held: Vec<Option<f64>>,
     pub routes: Routes,
@@ -580,6 +607,7 @@ impl PilotBots {
             loadouts: profiles.iter().map(Loadout::of).collect(),
             traffic: Vec::with_capacity(fighters.len().min(MAX_CRAFT)),
             systems: Vec::with_capacity(MAX_SYSTEMS.min(buildings)),
+            pressure: Vec::with_capacity(fighters.len().min(MAX_CRAFT)),
             held: vec![None; unit_slots],
             routes: Routes::build(bounds, pads, map),
             tick: 0,
@@ -698,6 +726,7 @@ impl PilotBots {
         self.lure = self.lure_radius(world);
         self.snapshot(world);
         self.reserve_for_humans(world);
+        self.count_pressure(world);
         let slots = world.sim.store.unit.slots() as usize;
         if slots > self.bots.len() {
             bump(&mut self.census.unclaimed_slots, count(slots - self.bots.len()));
@@ -758,6 +787,31 @@ impl PilotBots {
     }
 
     /// The craft aloft and the enemy systems worth attacking, this tick.
+    /// Enhanced only: how hard each craft is pressed this tick (see
+    /// [`Self::pressure`]). One pass over the bots and one over the craft;
+    /// nothing under Classic.
+    fn count_pressure(&mut self, world: &World) {
+        self.pressure.clear();
+        if !enhanced(world) {
+            return;
+        }
+        let Some(space) = world.space() else { return };
+        let n = space.fighters.len().min(MAX_CRAFT);
+        self.pressure.resize(n, 0.0);
+        for f in space.fighters.iter().take(n) {
+            if f.alive && f.pilot.is_some_and(|p| p.is_human) {
+                self.pressure[f.id] = ENHANCED_HUMAN_PRESSURE;
+            }
+        }
+        for b in self.bots.iter().filter(|b| b.active) {
+            if let PilotTarget::Craft { index, .. } = b.target {
+                if let Some(p) = self.pressure.get_mut(index) {
+                    *p += 1.0;
+                }
+            }
+        }
+    }
+
     fn snapshot(&mut self, world: &World) {
         self.traffic.clear();
         let Some(space) = world.space() else { return };
@@ -1752,6 +1806,13 @@ impl PilotBots {
                     if bot.no_shot(tick) {
                         bot.give_up(tick);
                         bump(&mut self.census.dogfights_given_up, 1);
+                    } else if !self.pressure.is_empty()
+                        && matches!(bot.target, PilotTarget::Craft { .. })
+                        && tick.saturating_sub(bot.engaged_tick) as f64 * super::SPACE_FIXED_DT > ENHANCED_BOUT_LIMIT_S
+                    {
+                        // Enhanced: a pass, then break off and choose again.
+                        bot.give_up(tick);
+                        bump(&mut self.census.enhanced_break_offs, 1);
                     }
                     // A pilot keeps to a run on a ship object until it breaks off.
                     let committed = matches!(bot.target, PilotTarget::Building { .. })
@@ -1759,7 +1820,8 @@ impl PilotBots {
                     if think && !committed {
                         bump(&mut self.census.target_searches, 1);
                         let me = Traffic { id: f.id, generation: 0, team: f.team, position: f.position, velocity: f.velocity, reach: 0.0 };
-                        let ranked = choose(&self.traffic, &self.systems, &loadout, &me, f.forward);
+                        let pressure = (!self.pressure.is_empty()).then_some(Pressure { per_craft: &self.pressure, own: bot.target });
+                        let ranked = choose(&self.traffic, &self.systems, &loadout, &me, f.forward, pressure);
                         // A craft behind a hull is not seen: one sight ray per pick.
                         let chosen = ranked.into_iter().find(|t| match *t {
                             PilotTarget::Craft { index, .. } => !bot.shuns(*t, tick) && craft_in_sight(world, seat.fighter, index),
@@ -1771,6 +1833,7 @@ impl PilotBots {
                             bot.run = Run::Approach;
                             bot.aiming = false;
                             bot.shot_tick = tick;
+                            bot.engaged_tick = tick;
                         }
                     }
                     let (w, t, fire) = self.attack(world, bot, &f, &loadout, dt);

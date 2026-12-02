@@ -166,26 +166,26 @@ fn weapons_are_used_on_what_their_flags_allow_and_bombers_prefer_systems() {
     let systems = [object(40, 1, 50.0), object(41, 2, 300.0)];
     let traffic = [enemy, friend];
     // The fighter's weapons hurt an object little: the craft ranks first.
-    let pick = choose(&traffic, &systems, &lf, &me, [0.0, 0.0, 1.0]);
+    let pick = choose(&traffic, &systems, &lf, &me, [0.0, 0.0, 1.0], None);
     assert_eq!(pick[0], PilotTarget::Craft { index: 7, generation: 3 });
     assert_eq!(pick[1], PilotTarget::Building { index: 41, life: 41.0 });
     // The bomber goes for the object, never its own team's 40.
-    let pick = choose(&traffic, &systems, &lb, &me, [0.0, 0.0, 1.0]);
+    let pick = choose(&traffic, &systems, &lb, &me, [0.0, 0.0, 1.0], None);
     assert_eq!(pick[0], PilotTarget::Building { index: 41, life: 41.0 }, "never the own team's system 40");
     // Of two objects at the same distance, the one its own guns cover ranks
     // after; one whose shield is nearly gone ranks first.
     let covered = System { exposure: 1.9, ..object(42, 2, 300.0) };
     let open = object(43, 2, 300.0);
-    assert_eq!(choose(&[], &[covered, open], &lb, &me, [0.0, 0.0, 1.0])[0], PilotTarget::Building { index: 43, life: 43.0 });
+    assert_eq!(choose(&[], &[covered, open], &lb, &me, [0.0, 0.0, 1.0], None)[0], PilotTarget::Building { index: 43, life: 43.0 });
     let fresh = System { shield: 7700.0, left: 1.0, ..object(44, 2, 280.0) };
     let nearly = System { shield: 340.0, left: 0.045, ..object(45, 2, 600.0) };
-    assert_eq!(choose(&[], &[fresh, nearly], &lb, &me, [0.0, 0.0, 1.0])[0], PilotTarget::Building { index: 45, life: 45.0 });
+    assert_eq!(choose(&[], &[fresh, nearly], &lb, &me, [0.0, 0.0, 1.0], None)[0], PilotTarget::Building { index: 45, life: 45.0 });
     // A hull section carries the shared shield only while it is up.
     let section = System { hull: true, shield: 0.0, ..object(46, 2, 100.0) };
-    assert_eq!(choose(&[], &[section], &lb, &me, [0.0, 0.0, 1.0])[0], PilotTarget::None);
+    assert_eq!(choose(&[], &[section], &lb, &me, [0.0, 0.0, 1.0], None)[0], PilotTarget::None);
     // A weapon that does an object next to nothing leaves it alone.
     let feeble = SpaceFlightProfile { weapons: vec![SpaceWeaponSpec { max_damage: 1.0, shot_delay: 1.0, ..weapon(1, false, true, 0.0, 870.0) }], ..Default::default() };
-    assert_eq!(choose(&[], &[open], &Loadout::of(&feeble), &me, [0.0, 0.0, 1.0])[0], PilotTarget::None);
+    assert_eq!(choose(&[], &[open], &Loadout::of(&feeble), &me, [0.0, 0.0, 1.0], None)[0], PilotTarget::None);
 }
 
 #[test]
@@ -224,7 +224,7 @@ fn a_lock_weapon_counts_only_against_objects_that_can_be_locked() {
         left: 1.0,
     };
     let (near, far) = (object(41, false, 300.0), object(42, true, 700.0));
-    let pick = |systems: &[System], l: &Loadout| choose(&[], systems, l, &me, [0.0, 0.0, 1.0])[0];
+    let pick = |systems: &[System], l: &Loadout| choose(&[], systems, l, &me, [0.0, 0.0, 1.0], None)[0];
     // The nearer object cannot be locked: the fighter takes the farther one,
     // and nothing when the nearer is all there is.
     assert_eq!(pick(&[near, far], &lf), PilotTarget::Building { index: 42, life: 42.0 });
