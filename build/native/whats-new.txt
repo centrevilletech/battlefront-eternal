@@ -10,5 +10,5 @@ New: Battlefront II scoreboards with team emblems, awards and network player lis
 New: Naboo's night sky shows its star field
 Fixed: PlayStation controllers on Windows no longer fire or turn by themselves, and RB/LB change the spawn command post
 Fixed: Battlefront II walkers turn at their own speeds
+Fixed: The mouse works on every button of the Mods screens, and confirm boxes keep their safe answer
 Fixed: Battlefront II soldiers roll over bumps and off ledges
-Fixed: A detpack goes off with one click

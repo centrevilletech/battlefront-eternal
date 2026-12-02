@@ -856,11 +856,17 @@ impl PauseMenu {
     /// Moves the menu pointer in interface coordinates (`512, 384` center) and updates hover focus.
     ///
     /// Clamps the cursor to `[0..1024, 0..height]` and checks [`Self::hit`] against the most
-    /// recently drawn quad hotspots so hovering a row, confirm button, or `BACK` focuses it.
-    pub fn move_pointer(&mut self, x: f64, y: f64, height: f64) {
+    /// recently drawn quad hotspots so hovering a row or `BACK` focuses it. `takes_focus`: the
+    /// pointer has the menus' highlight (it really moved since the last key or pad press);
+    /// otherwise it only moves. A confirm's buttons never take focus from hover: the question
+    /// keeps its safe answer focused, and only a click (or the keys) answers it.
+    pub fn move_pointer(&mut self, x: f64, y: f64, height: f64, takes_focus: bool) {
         self.pointer[0] = x.clamp(0.0, W);
         self.pointer[1] = y.clamp(0.0, height);
         self.pointer_visible = true;
+        if !takes_focus {
+            return;
+        }
         if let Some(target) = self.hit(self.pointer[0], self.pointer[1]) {
             match target {
                 PauseHitTarget::MainRow(idx) => {
@@ -881,14 +887,7 @@ impl PauseMenu {
                         *selected = idx;
                     }
                 }
-                PauseHitTarget::ConfirmButton(idx) => {
-                    self.back_focused = false;
-                    if let Some(PauseScreenState::Confirm { focused_button, .. }) =
-                        self.stack.last_mut()
-                    {
-                        *focused_button = idx;
-                    }
-                }
+                PauseHitTarget::ConfirmButton(_) => {}
                 PauseHitTarget::BackButton => {
                     self.back_focused = true;
                 }
@@ -907,7 +906,7 @@ impl PauseMenu {
         surface: &dyn BattleUiSurface,
         settings: &dyn PauseSettingsLookup,
     ) -> Option<PauseHitTarget> {
-        self.move_pointer(x, y, surface.height());
+        self.move_pointer(x, y, surface.height(), true);
         let target = self.hit(x, y)?;
         match target {
             PauseHitTarget::MainRow(idx) => {
@@ -981,6 +980,44 @@ impl PauseMenu {
         }
         if let Some(w) = &mut self.waiting_time {
             *w += dt;
+        }
+    }
+}
+
+#[cfg(test)]
+mod pointer_tests {
+    use super::*;
+
+    fn square(target: PauseHitTarget, x: f64, y: f64) -> PauseHotspot {
+        PauseHotspot { target, corners: [[x, y], [x + 50.0, y], [x + 50.0, y + 20.0], [x, y + 20.0]] }
+    }
+
+    fn focused_button(menu: &PauseMenu) -> Option<usize> {
+        match menu.stack.last() {
+            Some(PauseScreenState::Confirm { focused_button, .. }) => Some(*focused_button),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn hover_never_moves_a_confirm_off_its_safe_answer_and_rows_follow_only_a_pointer_in_use() {
+        let mut menu = PauseMenu::new();
+        let mut spots = vec![square(PauseHitTarget::MainRow(3), 100.0, 100.0)];
+        menu.set_theme_hotspots(&mut spots);
+        // Rows: a pointer that has not really moved since the keys (takes_focus false) moves nothing.
+        menu.focused_row = 0;
+        menu.move_pointer(110.0, 110.0, 768.0, false);
+        assert_eq!(menu.focused_row, 0);
+        menu.move_pointer(111.0, 110.0, 768.0, true);
+        assert_eq!(menu.focused_row, 3);
+        // A confirm: NO (1) focused; the pointer resting or moving over YES leaves it on NO.
+        menu.stack.push(PauseScreenState::Confirm { kind: ConfirmKind::Quit, message: String::new(), focused_button: 1 });
+        let mut spots = vec![square(PauseHitTarget::ConfirmButton(0), 300.0, 300.0)];
+        menu.set_theme_hotspots(&mut spots);
+        for takes_focus in [false, true] {
+            menu.move_pointer(310.0, 305.0, 768.0, takes_focus);
+            menu.move_pointer(311.0, 305.0, 768.0, takes_focus);
+            assert_eq!(focused_button(&menu), Some(1));
         }
     }
 }
