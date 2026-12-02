@@ -340,6 +340,7 @@ impl Live {
             state,
             receiver,
             hud,
+            false,
             projection,
             self.mode,
             &self.map_name,
