@@ -606,6 +606,21 @@ fn a_tree_whose_shared_step_left_out_the_loading_screen_or_the_battle_interface_
 }
 
 #[test]
+fn a_tree_with_the_additions_list_of_suns_still_plays() {
+    let s = Scratch::new("suns");
+    let game = install(&s.join("game"));
+    let dir = swbf2_dir(&s.join("tree"));
+    tree(&dir, &game, same);
+    assert_eq!(found(&dir, &game), Swbf2Record::Complete);
+    // The menu's content additions write the list of suns outside the record.
+    put(&dir, "common/sky/suns.json", br#"{"maps":{}}"#);
+    assert_eq!(found(&dir, &game), Swbf2Record::Complete);
+    // Any other unlisted file in the shared folder still asks for a preparation pass.
+    put(&dir, "common/stray.json", b"{}");
+    assert_eq!(found(&dir, &game), Swbf2Record::Resumable);
+}
+
+#[test]
 fn the_record_and_its_inventory_decide_for_start_verify_export_and_import() {
     let s = Scratch::new("records");
     let game = install(&s.join("game"));

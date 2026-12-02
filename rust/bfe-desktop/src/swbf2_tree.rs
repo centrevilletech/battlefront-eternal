@@ -1293,6 +1293,11 @@ fn all_products_listed(ops: &Ops, root: &Path, relative: &str, expected: &BTreeS
         if path == "audio/enhanced" || path == "water" || path == "pieces" || path == "attached" {
             continue;
         }
+        // The list of suns: the menu's content additions write it into a tree prepared before it
+        // existed, outside the record (drawing only). A tree with it still plays.
+        if path == "common/sky" {
+            continue;
+        }
         let listed = match kind {
             // A leftover still needs a preparation pass. It is never an expected product.
             Kind::File => !publication_file(&path) && expected.contains(path.as_str()),
