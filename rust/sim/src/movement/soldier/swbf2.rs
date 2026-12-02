@@ -1157,7 +1157,7 @@ impl Mover {
         let length = v8math::sqrt(dx * dx + dz * dz);
         let along = self.velocity.dot(forward);
         let across = self.velocity.dot(side);
-        if !(length > 1e-6) {
+        if length <= 1e-6 || length.is_nan() {
             // A roll forced without keys (a power, a script) carries on the way he moves.
             let speed_sq = along * along + across * across;
             if speed_sq > 0.01 && speed_sq < target * target {

@@ -6485,17 +6485,19 @@ pub(crate) mod tests {
 
     #[test]
     fn space_fighter_and_remote_turret_fire_end_human_spawn_protection_and_ignore_bots() {
-        let mut profile = SpaceFlightProfile::default();
-        profile.weapons = vec![SpaceWeaponSpec {
-            name: "laser".into(),
-            channel: 0,
-            seat: 0,
-            shot_delay: 0.1,
-            velocity: 400.0,
-            life_span: 1.0,
-            max_damage: 25.0,
+        let profile = SpaceFlightProfile {
+            weapons: vec![SpaceWeaponSpec {
+                name: "laser".into(),
+                channel: 0,
+                seat: 0,
+                shot_delay: 0.1,
+                velocity: 400.0,
+                life_span: 1.0,
+                max_damage: 25.0,
+                ..Default::default()
+            }],
             ..Default::default()
-        }];
+        };
         let mut w = round_scene(profile, &[(1, [0.0, 20.0, 0.0])], false, |w| {
             add_synthetic_building(w, 0, 1.0, 500.0, [0.0, 0.0, 50.0], [None; 3], false);
             let mut matrix = Matrix4::default().elements;

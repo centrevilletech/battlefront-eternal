@@ -1712,8 +1712,7 @@ mod live {
         assert!(protected(&a.w, caster), "idle tick keeps protection");
 
         // 2. Windup Force Push (SHOVE, 15-tick windup) clears protection on the press tick.
-        let mut press = Forward::default();
-        press.power = PowerInput { selected: Some(0), pressed: true, held: true };
+        let press = Forward { power: PowerInput { selected: Some(0), pressed: true, held: true }, ..Default::default() };
         world::forward_in(&mut a.w, &mut NoHost, caster, kit, press, &mut energy, &t);
         assert!(!protected(&a.w, caster), "windup Force power ends protection on the press tick");
 
@@ -1726,8 +1725,7 @@ mod live {
 
         // 3. Instant 0-windup Force power (Request::Fire) clears protection on that tick.
         arm(&mut a.w, caster);
-        let mut instant = Forward::default();
-        instant.power = PowerInput { selected: Some(2), pressed: true, held: true };
+        let instant = Forward { power: PowerInput { selected: Some(2), pressed: true, held: true }, ..Default::default() };
         world::forward_in(&mut a.w, &mut NoHost, caster, kit, instant, &mut energy, &t);
         assert!(!protected(&a.w, caster), "instant Force power cast ends protection on that tick");
 
