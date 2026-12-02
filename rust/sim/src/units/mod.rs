@@ -29,6 +29,7 @@ pub mod registry;
 pub mod separate;
 pub mod shapes;
 pub mod soldier;
+pub mod spawn_protection;
 pub mod unit;
 pub mod water;
 pub mod world;

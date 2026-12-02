@@ -525,11 +525,13 @@ fn apply_space_damage(
     amount: f64,
     attacker: Attacker,
     weapon: Option<crate::units::infantry::contact::Weapon>,
+    // A weapon's hit on a soldier (which spawn protection stops), or the crew's death with a craft.
+    kind: crate::combat::world::DamageKind,
 ) {
     with_space_strike(world, unit, weapon, |world| {
         f3::with_services_in(world, |world, services| {
             if let Some(services) = services {
-                crate::combat::live::damage_in(world, unit, amount, attacker, services);
+                crate::combat::live::burn_damage_in(world, unit, amount, attacker, Some(services), kind);
             }
         });
     });
@@ -583,7 +585,7 @@ fn soldier_hit(
     let scale = packet.scales.get(category).copied().unwrap_or(0.0);
     let amount = packet.raw_damage * scale * relation;
     if amount > 0.0 {
-        apply_space_damage(world, soldier.unit, amount, resolve_attacker(packet.attacker_unit), weapon);
+        apply_space_damage(world, soldier.unit, amount, resolve_attacker(packet.attacker_unit), weapon, crate::combat::world::DamageKind::Hit);
     }
 }
 
@@ -691,7 +693,7 @@ fn kill_occupant(
     weapon: Option<crate::units::infantry::contact::Weapon>,
 ) {
     let Some(unit) = living_occupant(world, pilot.owner) else { return; };
-    apply_space_damage(world, unit, f64::MAX, attacker, weapon);
+    apply_space_damage(world, unit, f64::MAX, attacker, weapon, crate::combat::world::DamageKind::Ordered);
 }
 
 #[inline]
@@ -5078,6 +5080,85 @@ pub(crate) mod tests {
         assert!(w.space_step_tick(SPACE_FIXED_DT));
         assert!(w.space().unwrap().hidden_dead_crew.is_empty());
         assert!(hidden(&w).is_empty());
+    }
+
+    // A destroyed enclosed space craft kills its spawn-protected human pilot before hiding dead
+    // crew (never leaving a living invisible soldier), while a space weapon hitting a protected
+    // human soldier on foot deals no damage until protection ends.
+    #[test]
+    fn space_fighter_destruction_kills_a_protected_pilot_while_space_hits_stop() {
+        let mut w = round_scene(SpaceFlightProfile::default(), &[(2, [0.0, 0.0, 20.0])], true, |_| vec![]);
+        name_craft(&mut w);
+        let shooter = add_synthetic_soldier(&mut w, 1.0, [0.0, 0.0, -20.0]);
+        let pilot = add_synthetic_soldier(&mut w, 2.0, [0.0, 0.0, 20.0]);
+        let on_foot = add_synthetic_soldier(&mut w, 2.0, [0.0, 1.0, 0.0]);
+        w.sim.store.unit.get_mut(pilot).unwrap().human = true;
+        w.sim.store.unit.get_mut(on_foot).unwrap().human = true;
+        prepare_synthetic_tail(&mut w);
+        f3::set_spawn_protection_in(&mut w.units, 10);
+        f3::set_tick_in(&mut w.units, 100);
+        f3::note_spawn_in(&mut w.units, pilot.slot);
+        f3::note_spawn_in(&mut w.units, on_foot.slot);
+        assert!(w.space_step_tick(SPACE_FIXED_DT));
+
+        // Enemy space projectile hitting a spawn-protected human on foot is blocked.
+        let before_hp = w.sim.store.unit.get(on_foot).unwrap().combat.health;
+        let fire_at_foot = |w: &mut World| {
+            w.space_mut().unwrap().ordnance.spawn(SpaceProjectile {
+                active: true,
+                owner_unit: None,
+                owner_team: 1,
+                owner_is_ai: false,
+                emitter: None,
+                weapon_index: 0,
+                position: [0.0, 1.0, 2.0],
+                velocity: [0.0, 0.0, -300.0],
+                life_span: 1.0,
+                base_damage: 40.0,
+                scales: [1.0; 5],
+                ..Default::default()
+            });
+            assert!(w.space_step_tick(SPACE_FIXED_DT));
+        };
+        assert!(
+            f3::spawn_protected_in(&w.units, on_foot.slot, w.sim.store.unit.get(on_foot).unwrap()),
+            "on-foot human must be spawn-protected before space hit"
+        );
+        fire_at_foot(&mut w);
+        assert_eq!(w.sim.store.unit.get(on_foot).unwrap().combat.health, before_hp, "space hit blocked while protected");
+        f3::set_tick_in(&mut w.units, 700);
+        assert!(
+            !f3::spawn_protected_in(&w.units, on_foot.slot, w.sim.store.unit.get(on_foot).unwrap()),
+            "on-foot human protection must have expired at tick 700"
+        );
+        fire_at_foot(&mut w);
+        assert!(w.sim.store.unit.get(on_foot).unwrap().combat.health < before_hp, "space hit lands once protection ends");
+
+        // Reset tick back inside pilot's protection window and destroy the enclosed fighter.
+        f3::set_tick_in(&mut w.units, 200);
+        assert!(
+            f3::spawn_protected_in(&w.units, pilot.slot, w.sim.store.unit.get(pilot).unwrap()),
+            "pilot must still be spawn-protected when the fighter is destroyed"
+        );
+        let key = w.space_unit_key(pilot).unwrap();
+        let owner = w.space_launch_owner(&key).unwrap();
+        let space = w.space_mut().unwrap();
+        space.fighters[0].pilot = Some(SpacePilotId { owner, team: 2, is_human: true, repair_capable: false });
+        let health = space.fighters[0].health;
+        let body = space.fighters[0].kernel_body.unwrap() as usize;
+        let craft_ref = w.fleet.collision.as_ref().unwrap().kernel_reference(body).unwrap();
+        let packet = crate::combat::impacts::HitPacket { damage: health * 10.0, scales: [1.0; 5], shield: 1.0 };
+        f3::with_services_in(&mut w, |w, services| {
+            crate::combat::live::hit_body_packet_in(w, craft_ref, packet, crate::gen::OrdnanceOwner::Unit(shooter), None, None, services.unwrap());
+        });
+        assert!(
+            f3::spawn_protected_in(&w.units, pilot.slot, w.sim.store.unit.get(pilot).unwrap()),
+            "pilot protection window still covers the tick of fighter destruction"
+        );
+        assert!(w.space_step_tick(SPACE_FIXED_DT));
+        let pilot_after = w.sim.store.unit.get(pilot).unwrap();
+        assert!(pilot_after.combat.dead, "destroyed space fighter kills its protected human pilot");
+        assert!(!f3::wire_visible_in(&w.units, &w.fleet, &w.sim.store, pilot, pilot_after), "dead pilot is hidden");
     }
 
     #[test]

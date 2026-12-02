@@ -162,7 +162,8 @@
       "leavingText": "u32",
       "killTemplates": "f64x4",
       "postChange": "bool",
-      "postChangeText": "f64"
+      "postChangeText": "f64",
+      "spawnProtection": "f64"
     },
     "HudWeapon": {
       "$layout": true,

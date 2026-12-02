@@ -97,7 +97,7 @@ impl<F:Lifecycle,H:HumanDriver> Services for Actions<'_, '_,F,H> {
     fn prepare_record(&mut self,s:&mut Store,r:Ref<Character>) {super::f4_core::prepare_record(&mut self.w.battle, s,r);}
     fn point(&mut self,s:&mut Store,r:Option<Ref<Character>>) {super::f4_core::point(&mut self.w.battle, s,r);}
     fn kill(&mut self,s:&mut Store,r:Ref<Unit>) {
-        with_store_in(self.w,s,|w|crate::combat::live::damage_in(w, r,f64::INFINITY,Attacker::Null,self.services.reborrow()));
+        with_store_in(self.w,s,|w|crate::combat::live::ordered_damage_in(w, r,f64::INFINITY,Attacker::Null,self.services.reborrow()));
     }
     fn kill_droid(&mut self,s:&mut Store,r:Ref<Unit>) {
         with_store_in(self.w,s,|w|crate::recon::module::kill_piloted_in(w, r,self.services.reborrow()));

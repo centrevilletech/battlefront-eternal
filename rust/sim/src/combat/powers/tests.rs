@@ -1610,4 +1610,73 @@ mod live {
         assert_eq!(health(&a.w, a.others[1]), 1000.0);
         assert_eq!(health(&a.w, a.others[2]), 1000.0);
     }
+
+    #[test]
+    fn spawn_protection_blocks_push_choke_and_poison_until_it_ends() {
+        const VENOM: &str = r#"{"class":"inv_power_venom","base":"cannon","slot":4,"channel":1,
+         "ammo":4,"RoundsPerClip":"1","InitialSalvoDelay":"0.1","ShotDelay":"0.5",
+         "ordnance":{"base":"emitterordnance","Radius":"9","ConeLength":"0","ConeAngle":"120",
+         "ApplyOnOwnerIfOnOthers":"0","AffectFriends":"0","AffectEnemies":"1",
+         "DebuffDamageTimer":"2","DebuffDamageRate":"30"}}"#;
+
+        let class = hero(&[SHOVE, GRIP, VENOM]);
+        let mut target = soldier(2.0, [0.0, 0.0, 4.0], 0.0);
+        target.human = true;
+        let mut a = arena(&class, soldier(1.0, [0.0, 0.0, 0.0], 0.0), vec![target]);
+        let victim = a.others[0];
+        let kit = world::powers_in(&a.w).unwrap().kit_of("inv_hero").unwrap();
+        let t = tuning(500.0);
+        let mut energy = State::new(&t);
+
+        f3::set_spawn_protection_in(&mut a.w.units, 3);
+        f3::note_spawn_in(&mut a.w.units, victim.slot);
+
+        // Push cone leaves the protected player un-thrown.
+        cast(&mut a, 0, 20, &mut energy, &t);
+        assert_eq!(velocity(&a.w, victim), ([0.0, 0.0, 0.0], None), "protected player is not thrown by push");
+        // Recovery before next power.
+        for _ in 0..30 {
+            world::forward_in(&mut a.w, &mut NoHost, a.caster.reference(), kit, Forward::default(), &mut energy, &t);
+            world::finish_tick_in(&mut a.w, 1.0 / 60.0);
+        }
+
+        // Poison aura does not poison the protected player.
+        cast(&mut a, 2, 10, &mut energy, &t);
+        assert!(world::effects_in(&a.w).poisoned(victim).is_none(), "protected player is not poisoned");
+        for _ in 0..35 {
+            world::forward_in(&mut a.w, &mut NoHost, a.caster.reference(), kit, Forward::default(), &mut energy, &t);
+            world::finish_tick_in(&mut a.w, 1.0 / 60.0);
+        }
+
+        // Held choke neither holds nor hurts the protected player.
+        cast(&mut a, 1, 9 + 20, &mut energy, &t);
+        assert!(world::held_in(&a.w, victim).is_none(), "protected player is not held by choke");
+        assert_eq!(health(&a.w, victim), 1000.0, "protected player takes no choke damage");
+        for _ in 0..=HOLD_RELEASE_TICKS {
+            world::forward_in(&mut a.w, &mut NoHost, a.caster.reference(), kit, Forward::default(), &mut energy, &t);
+            world::finish_tick_in(&mut a.w, 1.0 / 60.0);
+        }
+
+        // Once protection ticks expire, all three land normally.
+        f3::set_tick_in(&mut a.w.units, 180);
+
+        cast(&mut a, 2, 10, &mut energy, &t);
+        assert!(world::effects_in(&a.w).poisoned(victim).is_some(), "unprotected player is poisoned");
+        for _ in 0..35 {
+            world::forward_in(&mut a.w, &mut NoHost, a.caster.reference(), kit, Forward::default(), &mut energy, &t);
+            world::finish_tick_in(&mut a.w, 1.0 / 60.0);
+        }
+
+        cast(&mut a, 1, 9 + 20, &mut energy, &t);
+        assert!(world::held_in(&a.w, victim).is_some_and(|h| h.by == a.caster), "unprotected player is choked");
+        assert!(health(&a.w, victim) < 1000.0, "unprotected player takes choke damage");
+        for _ in 0..=HOLD_RELEASE_TICKS {
+            world::forward_in(&mut a.w, &mut NoHost, a.caster.reference(), kit, Forward::default(), &mut energy, &t);
+            world::finish_tick_in(&mut a.w, 1.0 / 60.0);
+        }
+
+        cast(&mut a, 0, 20, &mut energy, &t);
+        let (v, air) = velocity(&a.w, victim);
+        assert!(v[2] > 5.0 && air == Some(Air::Thrown), "unprotected player is thrown: {v:?} {air:?}");
+    }
 }

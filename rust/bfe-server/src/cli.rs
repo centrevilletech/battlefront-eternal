@@ -12,6 +12,8 @@ Commands:
                    (default {\"action\":\"status\"})
   --version        print the version
   --check-content  check the configured playlist against its prepared game data
+  --players [--since YYYY-MM-DD]
+                   list who played (from operator.sqlite, read only)
   --contract       print the network contract (protocol, profile, simulation) as JSON
   -h, --help       print this help
 
@@ -19,6 +21,16 @@ Options:
   --dir DIR        state directory: config.json, identity, operator database.
                    Default: $BFE_STATE_DIR, else $XDG_DATA_HOME/bfeserver,
                    else ~/.local/share/bfeserver
+
+Battle rules for this run (over config.json, which keeps its own values):
+  --team-damage on|off       a hit from one's own team hurts (\"friendlyFire\")
+  --spawn-protection SECONDS a player's soldier takes no damage that long after it
+                             enters, 0 to 10, 0 none (\"spawnProtection\")
+  --spawn-wave SECONDS       seconds between Battlefront II spawn waves, 0 to 30,
+                             0 at once, 15 the game's (\"spawnWave\")
+  --randomize [on|off]       play the rotation in a random order, or (off) in its own
+                             order (\"randomize\")
+  Each takes its value after a space or an equals sign (--spawn-wave=5).
 
 Environment:
   BFE_STATE_DIR        state directory when --dir is not given
@@ -43,6 +55,8 @@ pub enum Command {
     Version,
     Contract,
     CheckContent,
+    /// `--players [--since DATE]`: who played, read from operator.sqlite.
+    Players(Option<String>),
     MissionRecorder(Vec<String>),
     Help,
 }
@@ -51,6 +65,42 @@ pub enum Command {
 pub struct Cli {
     pub command: Command,
     pub dir: Option<PathBuf>,
+    /// Battle rules given on the command line, over config.json for this run.
+    pub rules: RuleFlags,
+}
+
+/// Battle rules from the command line; `None` (or false) leaves config.json's value.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RuleFlags {
+    pub team_damage: Option<bool>,
+    pub spawn_protection: Option<u8>,
+    pub spawn_wave: Option<u8>,
+    pub randomize: Option<bool>,
+}
+
+impl RuleFlags {
+    /// Puts these rules over a loaded configuration.
+    pub fn apply(&self, config: &mut crate::config::ServerConfig) {
+        if let Some(on) = self.team_damage {
+            config.friendly_fire = on;
+        }
+        if let Some(seconds) = self.spawn_protection {
+            config.spawn_protection = seconds;
+        }
+        if let Some(seconds) = self.spawn_wave {
+            config.spawn_wave = seconds;
+        }
+        if let Some(on) = self.randomize {
+            config.randomize = on;
+        }
+    }
+}
+
+// A whole number of seconds from 0 to `max` for `flag`.
+fn seconds(flag: &str, value: Option<String>, max: u8) -> Result<u8, String> {
+    let value = value.filter(|v| !v.starts_with("--")).ok_or_else(|| format!("missing value for {flag}"))?;
+    value.trim().parse::<u8>().ok().filter(|n| *n <= max)
+        .ok_or_else(|| format!("{flag} takes whole seconds from 0 to {max}, not \"{value}\""))
 }
 
 /// Parses the arguments after the program name. Anything not listed in [`USAGE`] is an error,
@@ -58,14 +108,44 @@ pub struct Cli {
 pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Cli, String> {
     let mut command = None;
     let mut dir = None;
-    let mut it = args.into_iter().peekable();
+    let mut rules = RuleFlags::default();
+    // `--flag=value` is the same as `--flag value` for the flags that take a value.
+    let args = args.into_iter().flat_map(|arg| match arg.split_once('=') {
+        Some((flag, value)) if matches!(flag, "--team-damage" | "--spawn-protection" | "--spawn-wave" | "--randomize" | "--since") => {
+            vec![flag.to_string(), value.to_string()]
+        }
+        _ => vec![arg],
+    });
+    let mut it = args.peekable();
     while let Some(arg) = it.next() {
         match arg.as_str() {
-            "-h" | "--help" => return Ok(Cli { command: Command::Help, dir }),
+            "-h" | "--help" => return Ok(Cli { command: Command::Help, dir, rules }),
+            "--team-damage" => {
+                rules.team_damage = Some(match it.next().as_deref() {
+                    Some("on") => true,
+                    Some("off") => false,
+                    Some(other) if !other.starts_with("--") => return Err(format!("--team-damage takes on or off, not \"{other}\"")),
+                    _ => return Err("missing value for --team-damage (on or off)".to_string()),
+                })
+            }
+            "--spawn-protection" => rules.spawn_protection = Some(seconds(&arg, it.next(), 10)?),
+            "--spawn-wave" => rules.spawn_wave = Some(seconds(&arg, it.next(), 30)?),
+            // On by itself; `on` or `off` after it say which (off turns a config file's order back).
+            "--randomize" => {
+                rules.randomize = Some(it.next_if(|next| next == "on" || next == "off").as_deref() != Some("off"))
+            }
             "--serve" => set(Command::Serve, &mut command)?,
             "--version" => set(Command::Version, &mut command)?,
             "--contract" => set(Command::Contract, &mut command)?,
             "--check-content" => set(Command::CheckContent, &mut command)?,
+            "--players" => {
+                let since = if it.next_if(|next| next == "--since").is_some() {
+                    Some(it.next().filter(|v| !v.starts_with('-')).ok_or("missing date for --since")?)
+                } else {
+                    None
+                };
+                set(Command::Players(since), &mut command)?
+            }
             "--mission-recorder" => {
                 set(Command::MissionRecorder(it.collect()), &mut command)?;
                 break;
@@ -89,7 +169,11 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Cli, String> {
             }
         }
     }
-    Ok(Cli { command: command.unwrap_or(Command::Menu), dir })
+    let command = command.unwrap_or(Command::Menu);
+    if rules != RuleFlags::default() && command != Command::Serve {
+        return Err("the battle rule flags go with --serve".to_string());
+    }
+    Ok(Cli { command, dir, rules })
 }
 
 /// The loopback port of /admin and /healthz from `PORT`: 18450 when unset, an error when it is
@@ -125,6 +209,42 @@ mod tests {
 
     fn p(args: &[&str]) -> Result<Cli, String> {
         parse(args.iter().map(|s| s.to_string()))
+    }
+
+    // The battle rule flags go with --serve, within their ranges, and put themselves over the
+    // configuration; nothing given changes nothing.
+    #[test]
+    fn battle_rule_flags_apply_over_the_configuration() {
+        let cli = p(&["--serve", "--team-damage", "off", "--spawn-protection", "5", "--spawn-wave", "0", "--randomize"]).unwrap();
+        let mut config = crate::config::ServerConfig::default();
+        cli.rules.apply(&mut config);
+        assert_eq!((config.friendly_fire, config.spawn_protection, config.spawn_wave, config.randomize), (false, 5, 0, true));
+        let mut plain = crate::config::ServerConfig::default();
+        p(&["--serve"]).unwrap().rules.apply(&mut plain);
+        assert_eq!((plain.friendly_fire, plain.spawn_protection, plain.spawn_wave, plain.randomize), (true, 0, 15, false));
+        for bad in [&["--serve", "--spawn-protection", "11"][..], &["--serve", "--spawn-wave", "31"], &["--serve", "--team-damage", "maybe"],
+            &["--spawn-wave", "5"], &["--serve", "--spawn-wave"], &["--serve", "--spawn-protection", "-1"],
+            &["--serve", "--spawn-protection", "1.5"], &["--serve", "--team-damage"], &["--serve", "--randomize", "maybe"],
+            &["--serve", "--team-damage", "--serve"]] {
+            assert!(p(bad).is_err(), "{bad:?}");
+        }
+        // `--flag=value`; `--randomize off` turns a config file's random order back; errors in words.
+        let cli = p(&["--serve", "--team-damage=off", "--spawn-protection=5", "--spawn-wave=0", "--randomize=off"]).unwrap();
+        let mut config = crate::config::ServerConfig { randomize: true, ..Default::default() };
+        cli.rules.apply(&mut config);
+        assert_eq!((config.friendly_fire, config.spawn_protection, config.spawn_wave, config.randomize), (false, 5, 0, false));
+        assert_eq!(p(&["--serve", "--randomize", "on"]).unwrap().rules.randomize, Some(true));
+        assert_eq!(p(&["--serve", "--team-damage", "maybe"]).unwrap_err(), "--team-damage takes on or off, not \"maybe\"");
+        assert_eq!(p(&["--players", "--since=2026-11-01"]).unwrap().command, Command::Players(Some("2026-11-01".into())));
+    }
+
+    // Who played: the report, with or without a first day.
+    #[test]
+    fn the_players_report_takes_an_optional_first_day() {
+        assert_eq!(p(&["--players"]).unwrap().command, Command::Players(None));
+        assert_eq!(p(&["--players", "--since", "2026-11-01", "--dir", "/s"]).unwrap().command, Command::Players(Some("2026-11-01".into())));
+        assert!(p(&["--players", "--since"]).is_err());
+        assert!(p(&["--players", "--serve"]).is_err());
     }
 
     #[test]

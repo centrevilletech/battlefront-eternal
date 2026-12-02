@@ -103,7 +103,7 @@ impl HeroAward {
         Self { settings, specialist_scores: false, mission_scores_kills: false, tick: 0, draw: seed, teams: Default::default(), points: Vec::new(), posts: Default::default() }
     }
 
-    fn add_points(&mut self, character: Ref<Character>, points: i32) {
+    pub(crate) fn add_points(&mut self, character: Ref<Character>, points: i32) {
         match self.points.iter_mut().find(|(c, _)| *c == character) {
             Some((_, total)) => *total = total.saturating_add(points),
             None => self.points.push((character, points)),
@@ -133,6 +133,11 @@ impl HeroAward {
     /// tools).
     pub(crate) fn sides(&self) -> [(Option<Ref<Character>>, Option<Ref<Character>>, bool); 3] {
         std::array::from_fn(|t| self.teams.get(t).map_or((None, None, false), |team| (team.offer.map(|(c, _, _)| c), team.holder, team.fielded)))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn holder_of(&self, team: usize) -> Option<Ref<Character>> {
+        self.teams.get(team)?.holder
     }
 
     fn points(&self, character: Ref<Character>) -> i32 {
@@ -469,7 +474,8 @@ pub(crate) fn leave_quietly_with(w: &mut World, unit: Ref<Unit>, step: Option<f3
     let leave = |w: &mut World, mut services: f3::WorldServices<'_>| {
         crate::vehicles::module::f2::live_seats::leave_voluntary_in(w, unit, services.reborrow());
         w.battle.quiet_exit = Some(unit);
-        crate::combat::live::damage_in(w, unit, f64::INFINITY, Attacker::Null, services);
+        // Ordered by the battle: it lands under spawn protection too.
+        crate::combat::live::ordered_damage_in(w, unit, f64::INFINITY, Attacker::Null, services);
         w.battle.quiet_exit = None;
     };
     match step {

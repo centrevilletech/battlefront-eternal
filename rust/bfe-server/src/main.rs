@@ -326,7 +326,7 @@ fn menu(directory: &Path, operator_port: u16) -> Result<(), String> {
         }
         if choice == "0" {
             let _ = config.save_to_dir(directory);
-            if let Err(err) = serve(directory, operator_port) {
+            if let Err(err) = serve(directory, operator_port, &cli::RuleFlags::default()) {
                 eprintln!("{err}");
             }
             break;
@@ -556,7 +556,7 @@ fn launch_match(
 }
 
 /// Runs the headless dedicated server (`bfeserver --serve` or the menu's Start server).
-fn serve(directory: &Path, operator_port: u16) -> Result<(), String> {
+fn serve(directory: &Path, operator_port: u16, rules: &cli::RuleFlags) -> Result<(), String> {
     // SAFETY: `handle_signal` is an `extern "C"` function that only performs an atomic store to
     // `SHUTDOWN_REQUESTED`, which is async-signal-safe under POSIX for `SIGINT` and `SIGTERM`.
     unsafe {
@@ -574,7 +574,12 @@ fn serve(directory: &Path, operator_port: u16) -> Result<(), String> {
     // Why no match can start, for stderr and the health page; `fault` when the config is broken.
     let mut not_started: Option<(&str, String)> = None;
     let mut config = match ServerConfig::load_for_data(directory, std::env::var("BFE_DATA_DIR").ok()) {
-        Ok(config) => config,
+        Ok(config) => {
+            for line in config.unknown_settings() {
+                eprintln!("bfeserver: {}: {line}", bfe_server::config::config_path_in(directory).display());
+            }
+            config
+        }
         Err(err) => {
             not_started = Some(("fault", err));
             ServerConfig::default()
@@ -584,6 +589,9 @@ fn serve(directory: &Path, operator_port: u16) -> Result<(), String> {
     for bad in config.apply_env(|name| std::env::var(name).ok()) {
         eprintln!("bfeserver: ignoring unusable environment value {bad}");
     }
+    // Whether the config file loaded; a broken one serves the defaults but never records players.
+    let config_loaded = not_started.is_none();
+    rules.apply(&mut config);
     // The gate is never read from a file: it is the one this program was built
     // with, which plays both games.
     config.gate = bfe_family::Gate::BUILT;
@@ -610,6 +618,13 @@ fn serve(directory: &Path, operator_port: u16) -> Result<(), String> {
             directory.display()
         )
     })?);
+    // Who plays: journal lines and operator.sqlite rows, written off the world thread
+    // (`recordPlayers`), by a recorder that starts only after the store has made the file.
+    let mut players_handle = if bfe_server::players::wanted(config_loaded, config.record_players, operator.is_open()) {
+        bfe_server::players::install(directory)
+    } else {
+        None
+    };
 
     let control = Arc::new(ServiceControl {
         started_at,
@@ -630,6 +645,7 @@ fn serve(directory: &Path, operator_port: u16) -> Result<(), String> {
     )?;
 
     if not_started.is_none() {
+        rotation::randomize_order(&mut config, rotation::random_below);
         rotation::skip_missing_first(&mut config);
     }
     if let Some((status, why)) = not_started {
@@ -681,11 +697,21 @@ fn serve(directory: &Path, operator_port: u16) -> Result<(), String> {
         }
         if restart && control.status() == "fault" {
             let retry = ServerConfig::load_checked(directory).and_then(|mut saved| {
+                for line in saved.unknown_settings() {
+                    eprintln!("bfeserver: {}: {line}", bfe_server::config::config_path_in(directory).display());
+                }
                 for bad in saved.apply_env(|name| std::env::var(name).ok()) {
                     eprintln!("bfeserver: ignoring unusable environment value {bad}");
                 }
+                rules.apply(&mut saved);
                 saved.gate = bfe_family::Gate::BUILT;
                 bfe_server::config::check_families(&saved.rotation, saved.gate)?;
+                // As at startup: the random order, then an initial entry with content.
+                rotation::randomize_order(&mut saved, rotation::random_below);
+                rotation::skip_missing_first(&mut saved);
+                if players_handle.is_none() && bfe_server::players::wanted(true, saved.record_players, operator.is_open()) {
+                    players_handle = bfe_server::players::install(directory);
+                }
                 launch_match(directory, &saved, &operator, &control, started_at,
                     bfe_server::local_server::MatchStart::New(None), None)?;
                 config = saved.clone();
@@ -784,8 +810,9 @@ fn serve(directory: &Path, operator_port: u16) -> Result<(), String> {
         local.close();
         println!("bfeserver unregistered local game and LAN discovery listeners");
     }
-    // Step 3: Close the loopback `/admin` + `/healthz` listener and flush `operator.sqlite` (`OperatorStore::close`).
+    // Step 3: Close the loopback `/admin` + `/healthz` listener, drain player records, and flush `operator.sqlite` (`OperatorStore::close`).
     op_http.close();
+    bfe_server::players::close(players_handle);
     operator.close();
     println!("bfeserver stopped");
     let _ = io::stdout().flush();
@@ -887,6 +914,16 @@ fn main() {
             }
             return;
         }
+        Command::Players(since) => {
+            match bfe_server::players::report(&cli.dir.unwrap_or_else(state_dir), since.as_deref()) {
+                Ok(text) => print!("{text}"),
+                Err(error) => {
+                    eprintln!("bfeserver: {error}");
+                    std::process::exit(1);
+                }
+            }
+            return;
+        }
         Command::CheckContent => {
             if let Err(error) = check_saved_content(&cli.dir.unwrap_or_else(state_dir)) {
                 eprintln!("bfeserver: {error}");
@@ -901,6 +938,7 @@ fn main() {
         _ => {}
     }
 
+    let rules = cli.rules.clone();
     let directory = cli.dir.unwrap_or_else(state_dir);
     let _ = fs::create_dir_all(&directory);
     #[cfg(unix)]
@@ -940,7 +978,7 @@ fn main() {
             }
         }
         Command::Serve => {
-            if let Err(err) = serve(&directory, operator_port) {
+            if let Err(err) = serve(&directory, operator_port, &rules) {
                 eprintln!("{err}");
                 std::process::exit(1);
             }

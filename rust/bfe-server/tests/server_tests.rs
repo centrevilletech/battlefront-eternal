@@ -1025,6 +1025,7 @@ fn local_dedicated_server_full_join_entity_registry_welcome_and_publication_repl
             spectator: false,
             team_select: true,
             tick: 5,
+            auto_spawn: false,
         },
     );
     assert_eq!(welcome.get("type").and_then(Value::as_str), Some("welcome"));

@@ -427,8 +427,8 @@ impl EventDriven {
         }
         if let Some(rules) = self.handler.script() {
             let host = rules.host();
-            self.waves = Some(crate::battle::spawning::mission::Waves::new(host.setup.spawn_wave_delay.unwrap_or(10.0),
-                host.setup.spawn_slot_delay.unwrap_or(0.25), host.config.network, &host.setup.teams));
+            self.waves = Some(crate::battle::spawning::mission::Waves::hosted(host.setup.spawn_wave_delay.unwrap_or(10.0),
+                host.setup.spawn_slot_delay.unwrap_or(0.25), host.config.network, host.config.network_wave_seconds, &host.setup.teams));
         }
         if mission {
             self.handler.reserve_delivery(limit, self.command_limit)?;

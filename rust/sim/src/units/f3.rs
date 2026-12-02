@@ -96,6 +96,7 @@ pub(super) struct State {
     hit_policies: Vec<Option<crate::combat::impacts::HitPacket>>,
     blasts: Vec<Option<u32>>,
     friendly_fire: bool,
+    spawn_protection: super::spawn_protection::SpawnProtection,
     // Notifications reuse the shared generated event stream. An epoch resets
     // only at an outer entry; aimer commands append to their surrounding phase.
     event_epoch: u32,
@@ -608,6 +609,7 @@ pub fn f3_init_in(world_ctx: &mut crate::world::owner::World, world: u32, level:
             hit_policies: Vec::new(),
             blasts: Vec::new(),
             friendly_fire: true,
+            spawn_protection: Default::default(),
             event_epoch: 0, running: false, failed:false, movement_faults: 0, controls_consumed: false,
             history: Some(crate::combat::history::History::new(48)),
             random_states,
@@ -1602,6 +1604,8 @@ fn mutate_combat_in(world_ctx: &mut crate::world::owner::World, reference: Ref<U
                     F3OptionalState::Null => Some(None),
                     F3OptionalState::Value => Some(Some(three::Vector3::new(i.point[0],i.point[1],i.point[2]))),
                 }),
+                // A command's damage is one the battle orders (a respawn or suicide): it always lands.
+                kind: crate::combat::world::DamageKind::Ordered,
             };
             let source = command.source.map(|p| three::Vector3::new(p[0], p[1], p[2]));
             cb::damage_with(
@@ -2102,6 +2106,46 @@ pub(crate) fn health_scale_in(units: &super::owner::Units, slot: u32) -> crate::
 pub(crate) fn friendly_fire_in(units: &super::owner::Units) -> bool {
     units.state.as_ref().expect("prepared unit service").friendly_fire
 }
+/// The host's spawn protection seconds for this battle (0: none).
+pub(crate) fn set_spawn_protection_in(units: &mut super::owner::Units, seconds: u8) {
+    if let Some(state) = units.state.as_mut() {
+        state.spawn_protection.set(seconds);
+    }
+}
+/// The host's spawn protection seconds this battle was admitted with (0: none).
+#[cfg(test)]
+pub(crate) fn spawn_protection_seconds_in(units: &super::owner::Units) -> u8 {
+    units.state.as_ref().map_or(0, |state| state.spawn_protection.seconds())
+}
+/// The world tick the unit service is on, as a whole count.
+fn whole_tick(state: &State) -> u32 {
+    state.tick as u32
+}
+/// A soldier entered the battle on this world tick.
+pub(crate) fn note_spawn_in(units: &mut super::owner::Units, slot: u32) {
+    if let Some(state) = units.state.as_mut() {
+        let tick = whole_tick(state);
+        state.spawn_protection.spawned(slot, tick);
+    }
+}
+/// Clears any recorded spawn-protection entry for a body slot (e.g. awarded hero take).
+pub(crate) fn clear_spawn_in(units: &mut super::owner::Units, slot: u32) {
+    if let Some(state) = units.state.as_mut() {
+        state.spawn_protection.clear(slot);
+    }
+}
+/// Whether this soldier's life is still under the host's spawn protection on this world tick.
+/// Awarded heroes (`unit.hero`) never receive spawn protection: protection is for a spawn at a post.
+pub(crate) fn spawn_protected_in(units: &super::owner::Units, slot: u32, unit: &Unit) -> bool {
+    units.state.as_ref().is_some_and(|state| state.spawn_protection.covers(slot, unit.human && !unit.hero, whole_tick(state)))
+}
+/// Puts the unit service on world tick `tick` (tests that hit between steps).
+#[cfg(test)]
+pub(crate) fn set_tick_in(units: &mut super::owner::Units, tick: u32) {
+    if let Some(state) = units.state.as_mut() {
+        state.tick = f64::from(tick);
+    }
+}
 
 #[cfg(test)]
 pub(crate) fn set_friendly_fire_for_test_in(units: &mut super::owner::Units, enabled: bool) {
@@ -2193,7 +2237,11 @@ pub(crate) fn spawn_native_in(world_ctx: &mut crate::world::owner::World, unit: 
     let u=world_ctx.sim.store.unit.get_mut(unit).expect("acquired native body");
     u.team=team;u.combat.team=team;u.character=Some(character);u.controller=None;
     module::lifecycle_owned_in(world_ctx, unit.slot,Some((at,yaw)),Some(services.reborrow()));
-    world_ctx.sim.store.unit.get_mut(unit).unwrap().hero=hero==Some(true);
+    let awarded_hero = hero == Some(true);
+    world_ctx.sim.store.unit.get_mut(unit).unwrap().hero = awarded_hero;
+    if awarded_hero {
+        clear_spawn_in(&mut world_ctx.units, unit.slot);
+    }
     crate::recon::module::spawned_in(world_ctx, unit,services.recon);changed_in(world_ctx, unit);
 
     })();

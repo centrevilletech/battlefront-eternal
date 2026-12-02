@@ -156,6 +156,11 @@ pub(super) fn construct(world: &mut World, content: &Content, defs: &bfe_content
     world.units.map_world_bounds = (content.battle.family == bfe_content::GameFamily::Swbf2)
         .then(|| crate::units::damage::MapWorldBounds::from_swbf2_map(&content.battle.world));
     run_stages(world, content, cx, rows, &mut admitted, &ORDER)?;
+    // The host's spawn protection, for every admission (local, network, mission): kept beside the
+    // team damage rule once the unit service is prepared, nothing at all when off.
+    if cx.options.bots.spawn_protection > 0 {
+        crate::units::f3::set_spawn_protection_in(&mut world.units, cx.options.bots.spawn_protection);
+    }
     world.space = if crate::space::SpaceBattlefield::should_attach(content) {
         Some(Box::new(crate::space::SpaceBattlefield::build(world, content, cx, doors)))
     } else {

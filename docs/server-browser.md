@@ -19,6 +19,9 @@ seconds after the last one.
 | `rotation` | The playlist, the current battle first (`swbf1/<map>:<side>:<mode>` or `swbf2/<map>:<era>:<mode>`) | `config.json` `rotation` |
 | `bots` | Whether bots fill the teams (`ai: "off"` fields none), or null | `config.json` `ai` |
 | `autoAssignTeams` | Whether the server assigns teams (no team switch), or null | `config.json` |
+| `friendlyFire` | Team damage on or off, or null | `config.json` |
+| `spawnProtection` | Seconds a player's soldier takes no damage after it enters (0: none), or null | `config.json` |
+| `spawnWave` | Seconds between the spawn waves of its Battlefront II battles (0: at once), or null; only a server whose playlist has one | `config.json` |
 | `uptime` | Seconds since the service started (it restarts for each update), or null | The service |
 | `query` | The battle parameters needed to load and join (map, side, bots, seed, match token only). A Battlefront II (2005) battle names its map first, as `swbf2/<map>`, and adds `mode` when it is not conquest | The battle |
 | `mods`, `allowClientMods` | Active mods required by the server's rotation (omitted on unmodded servers), and whether client cosmetic mods are permitted ([MODS.md](MODS.md)) | `config.json` `modsDir` and `allowClientMods` |

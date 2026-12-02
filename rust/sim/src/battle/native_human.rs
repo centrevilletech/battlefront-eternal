@@ -202,7 +202,7 @@ impl<F: Lifecycle> PlayerServices for World<'_, Actions<'_, '_, F, NoHuman>> {
                 self.services.services.reborrow(),
             );
             w.battle.quiet_exit = spectating.then_some(unit);
-            crate::combat::live::damage_in(
+            crate::combat::live::ordered_damage_in(
                 w,unit,
                 f64::INFINITY,
                 Attacker::Null,

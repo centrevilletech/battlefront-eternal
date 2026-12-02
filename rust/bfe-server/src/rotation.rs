@@ -41,6 +41,38 @@ fn present_from(config: &ServerConfig, first: usize) -> usize {
     index
 }
 
+/// The operator's random order (`randomize`): the rotation shuffled for this run of the
+/// service, `draw(n)` giving a number below `n`; nothing happens with it off.
+pub fn randomize_order(config: &mut ServerConfig, mut draw: impl FnMut(usize) -> usize) {
+    if !config.randomize {
+        return;
+    }
+    for last in (1..config.rotation.len()).rev() {
+        let pick = draw(last + 1).min(last);
+        config.rotation.swap(last, pick);
+    }
+}
+
+/// A uniform number below `n` from the system's random source; if the source fails,
+/// returns `n - 1` so Fisher-Yates leaves the entry in place instead of shifting every entry.
+pub fn random_below(n: usize) -> usize {
+    let bound = u32::try_from(n).unwrap_or(u32::MAX);
+    if bound <= 1 {
+        return 0;
+    }
+    let reject = u32::MAX - (u32::MAX % bound);
+    for _ in 0..32 {
+        let Ok(bytes) = bfe_transport::crypto::random::<4>() else {
+            return n - 1;
+        };
+        let draw = u32::from_le_bytes(bytes);
+        if draw < reject {
+            return (draw % bound) as usize;
+        }
+    }
+    n - 1
+}
+
 /// Turns the rotation the service starts with to its first entry with content.
 /// The saved configuration keeps its order.
 pub fn skip_missing_first(config: &mut ServerConfig) {
@@ -145,6 +177,45 @@ mod tests {
         let next = rotation.schedule(&config, true, now).unwrap();
         assert!(next.query.starts_with("?map=nab2&side=rep"));
         assert_ne!(next.token, admitted.token);
+    }
+
+    // Random order: off keeps the operator's order; on deals the same entries in the order
+    // the draws give (here always slot 0: each trailing entry swaps with index 0).
+    #[test]
+    fn randomize_deals_the_rotation_in_a_drawn_order_only_when_on() {
+        let entries: Vec<String> = ["a", "b", "c", "d"].iter().map(|e| format!("swbf1/{e}:rep:conquest")).collect();
+        let mut off = ServerConfig { rotation: entries.clone(), ..ServerConfig::default() };
+        randomize_order(&mut off, |_| 0);
+        assert_eq!(off.rotation, entries);
+        let mut on = ServerConfig { rotation: entries.clone(), randomize: true, ..ServerConfig::default() };
+        randomize_order(&mut on, |_| 0);
+        let shown: Vec<&str> = on.rotation.iter().map(|e| &e[6..7]).collect();
+        assert_eq!(shown, ["b", "c", "d", "a"]);
+        assert!((0..50).all(|_| random_below(4) < 4));
+        assert_eq!(random_below(0), 0);
+        assert_eq!(random_below(1), 0);
+        // Empty and single-entry rotations are untouched and never panic.
+        for len in [0usize, 1] {
+            let start = entries[..len].to_vec();
+            let mut small = ServerConfig { rotation: start.clone(), randomize: true, ..ServerConfig::default() };
+            randomize_order(&mut small, |_| 0);
+            assert_eq!(small.rotation, start);
+        }
+        // Randomized mixed 2004/2005 rotation followed by skip_missing_first lands on a present battle.
+        let dir = std::env::temp_dir().join(format!("bfe-rotation-rand-mixed-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("maps/nab2")).unwrap();
+        std::fs::write(dir.join("maps.json"), br#"[{"id":"nab2"}]"#).unwrap();
+        let mut mixed = ServerConfig {
+            data: dir.to_string_lossy().into_owned(),
+            rotation: vec!["swbf1/nab2:rep:conquest".into(), "swbf2/kam9:gcw:hunt".into()],
+            randomize: true,
+            ..ServerConfig::default()
+        };
+        randomize_order(&mut mixed, |_| 0);
+        assert_eq!(mixed.rotation[0], "swbf2/kam9:gcw:hunt", "shuffled missing 2005 battle to slot 0");
+        skip_missing_first(&mut mixed);
+        assert_eq!(mixed.rotation[0], "swbf1/nab2:rep:conquest", "skip_missing_first turns to present entry");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     // A rotation that names a 2005 battle passes over what this server has no

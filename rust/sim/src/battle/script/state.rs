@@ -167,6 +167,9 @@ pub struct MarkerSight {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScriptRulesConfig {
     pub network: bool,
+    /// The host's spawn wave in seconds for a network battle (`None`: the 2005 game's 15 s; 0:
+    /// players spawn once ready), see `spawning::mission::wave_rule`.
+    pub network_wave_seconds: Option<u32>,
     /// Battle seed used to seed the deterministic script RNG stream.
     pub seed: u32,
     /// Primary team 1 index (default `1`).
@@ -218,6 +221,7 @@ impl Default for ScriptRulesConfig {
     fn default() -> Self {
         Self {
             network: false,
+            network_wave_seconds: None,
             seed: 1,
             own_team: 1,
             foe_team: 2,

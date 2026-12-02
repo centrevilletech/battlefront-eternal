@@ -411,6 +411,8 @@ pub struct Hud {
     seat: Option<Option<(u32, u32, u32)>>,
     radar: super::radar::Teams,pub map:Option<[f64;5]>,posts:Vec<Post>,max_health:Vec<f64>,unit_defs:Vec<[f64;U::WORDS]>,
     pub countdown:f64,
+    // The host's spawn protection seconds left for the player's own soldier.
+    spawn_countdown: SpawnCountdown,
     pub losing:bool,
     pub over: bool,
     pub game_over:bool,
@@ -1138,7 +1140,7 @@ impl Prepared {
             quads: 0,
             frames: 0,
             teams: [[0.; 4]; 8],
-            seat: None,radar:self.radar,map:self.map,posts,max_health:self.max_health,unit_defs:self.unit_defs,countdown:f64::NAN,losing:false,
+            seat: None,radar:self.radar,map:self.map,posts,max_health:self.max_health,unit_defs:self.unit_defs,countdown:f64::NAN,spawn_countdown:SpawnCountdown::default(),losing:false,
             over: false,
             game_over: false,
             finished: false,
@@ -1818,6 +1820,8 @@ impl Hud {
             }
         }
         x[H::BATTLE] = 1.;
+        let life = receiver.own.alive.then_some((receiver.own.id, receiver.own.generation));
+        x[H::SPAWN_PROTECTION] = self.spawn_countdown.left(receiver.spawn_protection, life, receiver.own.tick, receiver.opening_spawn);
         x[H::COUNTDOWN] = self.countdown;x[H::LOSING]=self.losing as u8 as f64;x[H::GAME_OVER]=self.game_over as u8 as f64;
         // The 2004 game starts its end display (the VICTORY or DEFEAT picture), the end music and
         // the seven-second end sequence together, at game over (two seconds after the battle is
@@ -2413,6 +2417,94 @@ fn flight_status(own: &super::receiver::Own) -> [f64; 4] {
     [1., state, warning, own.flight_can_land as u8 as f64]
 }
 
+/// The host's spawn protection on the player's HUD: the whole seconds left (the host's seconds
+/// less the whole seconds gone, as the 2004 HUD counts them), counted in the server's own ticks
+/// from an opening state that shows the soldier's life alive here (never by this computer's
+/// frame clock, so a hitch or a slow frame never stretches it). Only a life this HUD saw begin
+/// is counted: after a reconnect into a living soldier the protection may long be over, so it
+/// shows none. The server decides the damage; this is only what the player sees.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct SpawnCountdown {
+    life: Option<(f64, f64)>,
+    /// The server tick of an opening state showing this life, when this HUD saw it begin.
+    from: Option<f64>,
+    /// Whether this HUD has seen the player without a living soldier (so the next life is new).
+    primed: bool,
+}
+
+impl SpawnCountdown {
+    fn left(
+        &mut self,
+        seconds: u8,
+        life: Option<(f64, f64)>,
+        tick: f64,
+        opening_spawn: Option<((f64, f64), f64)>,
+    ) -> f64 {
+        let Some(life) = life else {
+            (self.life, self.from, self.primed) = (None, None, true);
+            return 0.;
+        };
+        if self.life != Some(life) {
+            self.from = match opening_spawn {
+                Some((opening_life, at)) if opening_life == life => Some(at),
+                _ => (self.primed || self.life.is_some()).then_some(tick),
+            };
+            self.life = Some(life);
+        }
+        match self.from.filter(|_| seconds > 0) {
+            Some(from) => (f64::from(seconds) - ((tick - from).max(0.) / 60.).floor()).max(0.),
+            None => 0.,
+        }
+    }
+}
+
+#[cfg(test)]
+mod spawn_countdown_tests {
+    use super::SpawnCountdown;
+
+    // Off shows nothing; on, a new life counts 5, 4, ... down to 0 a second of server ticks at a
+    // time, and the next life starts again; a life already running when this HUD sees the player
+    // without an opening autoSpawn welcome (a reconnect) shows none; an opening autoSpawn life
+    // counts down from the welcome's spawn tick.
+    #[test]
+    fn a_new_life_counts_the_hosts_seconds_down() {
+        let mut c = SpawnCountdown::default();
+        assert_eq!(c.left(5, None, 100., None), 0.);
+        assert_eq!(c.left(0, Some((1., 1.)), 110., None), 0.);
+        let mut c = SpawnCountdown::default();
+        assert_eq!(c.left(5, None, 100., None), 0.);
+        assert_eq!(c.left(5, Some((1., 1.)), 110., None), 5.);
+        assert_eq!(c.left(5, Some((1., 1.)), 169., None), 5.);
+        assert_eq!(c.left(5, Some((1., 1.)), 170., None), 4.);
+        assert_eq!(c.left(5, Some((1., 1.)), 409., None), 1.);
+        assert_eq!(c.left(5, Some((1., 1.)), 410., None), 0.);
+        assert_eq!(c.left(5, None, 500., None), 0.);
+        assert_eq!(c.left(5, Some((1., 2.)), 600., None), 5.);
+        // The next life straight after this one, without a frame between, is new as well.
+        assert_eq!(c.left(5, Some((1., 3.)), 900., None), 5.);
+        let mut reconnected = SpawnCountdown::default();
+        assert_eq!(reconnected.left(5, Some((1., 1.)), 5000., None), 0., "a reconnect into a running life");
+        assert_eq!(reconnected.left(5, Some((1., 1.)), 5060., None), 0.);
+        assert_eq!(reconnected.left(5, Some((1., 2.)), 6000., None), 5., "its next life counts");
+
+        // An autoSpawn server places the player straight onto the field at welcome tick 100:
+        // the opening life counts down from tick 100 even when the opening snapshot arrives alive.
+        let opening = Some(((1., 1.), 100.));
+        let mut auto_live = SpawnCountdown::default();
+        assert_eq!(auto_live.left(5, Some((1., 1.)), 108., opening), 5.);
+        assert_eq!(auto_live.left(5, Some((1., 1.)), 159., opening), 5.);
+        assert_eq!(auto_live.left(5, Some((1., 1.)), 160., opening), 4.);
+        assert_eq!(auto_live.left(5, Some((1., 1.)), 400., opening), 0.);
+        assert_eq!(auto_live.left(5, Some((1., 2.)), 600., opening), 5., "next life uses its own tick");
+
+        // Even if a HUD frame ran before the opening snapshot arrived, the opening autoSpawn life
+        // still anchors to the welcome's spawn tick rather than the later snapshot tick.
+        let mut auto_early_frame = SpawnCountdown::default();
+        assert_eq!(auto_early_frame.left(5, None, 0., opening), 0.);
+        assert_eq!(auto_early_frame.left(5, Some((1., 1.)), 165., opening), 4.);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2856,6 +2948,7 @@ mod heading_tests {
             max_health: Vec::new(),
             unit_defs: Vec::new(),
             countdown: 0.,
+            spawn_countdown: super::SpawnCountdown::default(),
             losing: false,
             over: false,
             game_over: false,

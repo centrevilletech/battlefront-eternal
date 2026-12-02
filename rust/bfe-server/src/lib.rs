@@ -34,6 +34,7 @@ pub mod network_contract;
 pub mod notices;
 pub mod online_server;
 pub mod operator;
+pub mod players;
 mod sockets;
 pub mod sponsor_logo;
 pub mod udp_peer;

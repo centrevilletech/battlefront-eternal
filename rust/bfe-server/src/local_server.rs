@@ -208,6 +208,9 @@ fn released_world_loop(w: &mut NativeWorldHost, state: WorldLoop) {
     // The score table peers sitting the battle out were sent, and which.
     let mut board = crate::lobby::Board::default();
     let mut final_board = false;
+    // Who played (crate::players): the battle this loop runs, and whether its end was told.
+    let played = crate::players::Battle::of_query(&w.query);
+    let mut end_told = false;
     while !stop_c.load(Ordering::Relaxed) {
         for cmd in world_rx.try_iter().take(128) {
             match cmd {
@@ -263,6 +266,8 @@ fn released_world_loop(w: &mut NativeWorldHost, state: WorldLoop) {
                             !auto_assign_teams && !spectator,
                         ) {
                             Ok(player_welcome) => {
+                                crate::players::note(crate::players::Event::Join { battle: played.clone(), key: id.clone(), name: name.clone(),
+                                    kind: if spectator { crate::players::Kind::Spectator } else { crate::players::Kind::Player } });
                                 w.set_plan(&id, plan);
                                 let cur_info = info_c.read().unwrap_or_else(|e| e.into_inner()).clone();
                                 let welcome_msg = w.welcome_message(
@@ -291,7 +296,8 @@ fn released_world_loop(w: &mut NativeWorldHost, state: WorldLoop) {
                             }
                         }
                     }
-                    WorldPeerEvent::SatOut { id, reason, .. } => {
+                    WorldPeerEvent::SatOut { id, name, reason } => {
+                        crate::players::note(crate::players::Event::Join { battle: played.clone(), key: id.clone(), name, kind: crate::players::Kind::SitOut });
                         // No world for this peer: the sit-out notice in place of the
                         // registry and welcome, the score table, and any announced next
                         // battle, which it may have content for.
@@ -312,6 +318,7 @@ fn released_world_loop(w: &mut NativeWorldHost, state: WorldLoop) {
                         }
                     }
                     WorldPeerEvent::Left { id } => {
+                        crate::players::note(crate::players::Event::Leave { battle: played.clone(), key: id.clone(), tally: tally_of(w, &id) });
                         hold.told.remove(&id);
                         board.forget(&id);
                         faults.forget(&id);
@@ -481,6 +488,10 @@ fn released_world_loop(w: &mut NativeWorldHost, state: WorldLoop) {
 
             tick_c.store(w.tick as u64, Ordering::Relaxed);
             finished_c.store(w.ended, Ordering::Release);
+            if w.ended && !end_told {
+                end_told = true;
+                note_end(w, &played, false);
+            }
             let mut updated_info = build_info_json(
                 &server_id,
                 &server_name,
@@ -501,6 +512,10 @@ fn released_world_loop(w: &mut NativeWorldHost, state: WorldLoop) {
             *info_c.write().unwrap_or_else(|e| e.into_inner()) = updated_info;
         }
     }
+    // A battle the server stops before its end (a restart, a rotation, a shutdown) closes its visits.
+    if !end_told {
+        note_end(w, &played, true);
+    }
 }
 
 fn swbf2_world_loop(w: &mut NativeWorldHost, state: WorldLoop) {
@@ -513,6 +528,9 @@ fn swbf2_world_loop(w: &mut NativeWorldHost, state: WorldLoop) {
     let mut faults = FaultWatch::default();
     let mut board = crate::lobby::Board::default();
     let mut final_board = false;
+    // Who played (crate::players): the battle this loop runs, and whether its end was told.
+    let played = crate::players::Battle::of_query(&w.query);
+    let mut end_told = false;
     while !stop_c.load(Ordering::Relaxed) {
         for cmd in world_rx.try_iter().take(128) {
             match cmd {
@@ -562,6 +580,8 @@ fn swbf2_world_loop(w: &mut NativeWorldHost, state: WorldLoop) {
                             !auto_assign_teams && !spectator,
                         ) {
                             Ok(player_welcome) => {
+                                crate::players::note(crate::players::Event::Join { battle: played.clone(), key: id.clone(), name: name.clone(),
+                                    kind: if spectator { crate::players::Kind::Spectator } else { crate::players::Kind::Player } });
                                 w.set_plan(&id, plan);
                                 let cur_info = info_c.read().unwrap_or_else(|e| e.into_inner()).clone();
                                 let welcome_msg = w.welcome_message(
@@ -588,7 +608,8 @@ fn swbf2_world_loop(w: &mut NativeWorldHost, state: WorldLoop) {
                             }
                         }
                     }
-                    WorldPeerEvent::SatOut { id, reason, .. } => {
+                    WorldPeerEvent::SatOut { id, name, reason } => {
+                        crate::players::note(crate::players::Event::Join { battle: played.clone(), key: id.clone(), name, kind: crate::players::Kind::SitOut });
                         let query = info_c.read().unwrap_or_else(|e| e.into_inner()).get("query").and_then(Value::as_str).unwrap_or("").to_string();
                         let token = crate::lobby::match_token(&query).to_string();
                         let notice = crate::lobby::sit_out_message(&token, &u.battle, reason);
@@ -604,6 +625,7 @@ fn swbf2_world_loop(w: &mut NativeWorldHost, state: WorldLoop) {
                         }
                     }
                     WorldPeerEvent::Left { id } => {
+                        crate::players::note(crate::players::Event::Leave { battle: played.clone(), key: id.clone(), tally: tally_of(w, &id) });
                         hold.told.remove(&id);
                         board.forget(&id);
                         faults.forget(&id);
@@ -756,6 +778,10 @@ fn swbf2_world_loop(w: &mut NativeWorldHost, state: WorldLoop) {
 
             tick_c.store(w.tick as u64, Ordering::Relaxed);
             finished_c.store(w.ended, Ordering::Release);
+            if w.ended && !end_told {
+                end_told = true;
+                note_end(w, &played, false);
+            }
             let mut updated_info = build_info_json(
                 &server_id,
                 &server_name,
@@ -773,6 +799,9 @@ fn swbf2_world_loop(w: &mut NativeWorldHost, state: WorldLoop) {
             }
             *info_c.write().unwrap_or_else(|e| e.into_inner()) = updated_info;
         }
+    }
+    if !end_told {
+        note_end(w, &played, true);
     }
 }
 
@@ -1583,6 +1612,41 @@ fn handle_info_request(stream: &mut TcpStream, info: &Arc<RwLock<Value>>) -> std
 
 /// Each battle peer's measured round trip in milliseconds, by the roster slot
 /// of its character: the sit-out score table's ping column.
+/// A connected peer's tally in this battle (its row of the score table), if it has a player there.
+fn tally_of(w: &crate::world_worker::NativeWorldHost, peer: &str) -> Option<crate::players::Tally> {
+    let player = *w.native_by_client.get(peer).and_then(|native| w.player_by_native.get(native))?;
+    let tick = w.tick;
+    w.context.owned(|world| {
+        let slot = bfe_sim::world::lobby::player_slot(world, player)?;
+        let table = bfe_sim::world::lobby::table(world, tick);
+        table.rows.iter().find(|row| row.slot == slot).map(|row| crate::players::Tally { kills: row.kills, deaths: row.deaths, points: row.points })
+    }).ok().flatten()
+}
+
+/// Tells the recorder a battle ended (or, `stopped`, that the server stopped it before its end):
+/// how many human players it had, and each connected player's tally, all from one score table.
+fn note_end(w: &crate::world_worker::NativeWorldHost, battle: &crate::players::Battle, stopped: bool) {
+    let tick = w.tick;
+    let players: Vec<(String, u32)> = (1u32..=256)
+        .filter_map(|native| {
+            let peer = w.client_by_native.get(&native)?;
+            let player = *w.player_by_native.get(&native)?;
+            Some((peer.clone(), player))
+        })
+        .collect();
+    let (humans, tallies) = w.context.owned(|world| {
+        let table = bfe_sim::world::lobby::table(world, tick);
+        let humans = table.rows.iter().filter(|row| row.human).count();
+        let tallies: Vec<(String, crate::players::Tally)> = players.iter().filter_map(|(peer, player)| {
+            let slot = bfe_sim::world::lobby::player_slot(world, *player)?;
+            table.rows.iter().find(|row| row.slot == slot)
+                .map(|row| (peer.clone(), crate::players::Tally { kills: row.kills, deaths: row.deaths, points: row.points }))
+        }).collect();
+        (humans, tallies)
+    }).unwrap_or_default();
+    crate::players::note(crate::players::Event::End { battle: battle.clone(), humans: u32::try_from(humans).unwrap_or(u32::MAX), tallies, stopped });
+}
+
 fn lobby_pings(w: &crate::world_worker::NativeWorldHost, u: &UdpGameServer) -> Vec<(u16, u16)> {
     let mut pings = Vec::with_capacity(w.native_by_client.len());
     for (id, peer) in &u.peers {
@@ -1593,6 +1657,41 @@ fn lobby_pings(w: &crate::world_worker::NativeWorldHost, u: &UdpGameServer) -> V
         }
     }
     pings
+}
+
+#[cfg(test)]
+mod listed_query_capture {
+    // The battle queries this server lists (the `query` of its /info, LAN reply and directory
+    // heartbeat), built by the same calls a starting battle makes: the rotation entry's query,
+    // the operator's rules, the match token, then the browser information. Run with
+    // `--ignored --nocapture`; the directory's tests are made from these lines.
+    #[test]
+    #[ignore = "prints the battle queries bfeserver lists"]
+    fn capture_listed_battle_queries() {
+        use serde_json::json;
+        let names = crate::browser_info::map_names("/nonexistent");
+        let cases = [
+            ("2004-default", "swbf1/nab2:rep:conquest", json!({})),
+            ("2004-all-rules", "swbf1/bes2:imp:conquest", json!({"ai": "classic", "aiDifficulty": "hard", "aiUnitsPerTeam": 8,
+                "padAimAssist": true, "friendlyFire": false, "spawnProtection": 5})),
+            ("2005-con-all-rules", "swbf2/tat2:gcw:con", json!({"ai": "enhanced", "aiDifficulty": "easy", "padAimAssist": true,
+                "friendlyFire": false, "spawnProtection": 10, "spawnWave": 5, "modeRules": {"conquestAiUnits": 20, "conquestTimer": 15,
+                "conquestReinforcements": 150, "heroes": 1, "heroUnlock": 1, "heroPoints": 12, "heroSeconds": 45, "heroAssign": 2,
+                "heroReturn": 90}})),
+            ("2005-ass", "swbf2/spa6:cw:ass", json!({"ai": "classic", "modeRules": {"assaultAiUnits": 16, "assaultScore": 250, "heroes": 0}})),
+            ("2005-hunt", "swbf2/geo1:cw:hunt", json!({"ai": "off", "spawnWave": 0, "modeRules": {"huntTimer": 5, "huntScore": 40}})),
+            ("2005-eli-default", "swbf2/tat2:gcw:eli", json!({})),
+        ];
+        for (name, entry, rules) in cases {
+            let mut value = rules;
+            value["rotation"] = json!([entry]);
+            let config = crate::config::ServerConfig::from_json_value(&value).unwrap();
+            let first = crate::config::query_for_rotation(entry, &config.ai).unwrap();
+            let query = super::with_match_param(&super::battle_query(&first, &config), &super::random_match_hex());
+            let listed = crate::browser_info::browser_info(&config, &query, 0, &names, 0).query.unwrap();
+            println!("LISTED {name} {listed}");
+        }
+    }
 }
 
 #[cfg(test)]
