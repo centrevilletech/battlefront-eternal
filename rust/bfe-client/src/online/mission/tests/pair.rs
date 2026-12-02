@@ -1313,3 +1313,131 @@ fn an_online_gunner_mans_a_turret_and_both_clients_see_its_aim() {
         assert!(apart.abs() < 1e-3, "client {i} rests on the server's aim: {:.4} against {:.4}", shown[i], end[0]);
     }
 }
+
+#[test]
+fn a_client_and_server_join_across_optional_attached_set_pieces() {
+    use bfe_content::files::DirFiles;
+    use bfe_content_native::fingerprint::hash_for_family;
+    let base_dir = std::env::temp_dir().join(format!("bfe-pair-attached-base-{}", std::process::id()));
+    let with_dir = std::env::temp_dir().join(format!("bfe-pair-attached-with-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base_dir);
+    let _ = std::fs::remove_dir_all(&with_dir);
+    let base_root = common::minimal_content_dir(&base_dir);
+    common::invented_mission(&GameFamily::Swbf2.content_dir(&base_root), &["cw"]);
+    let with_root = common::minimal_content_dir(&with_dir);
+    common::invented_mission(&GameFamily::Swbf2.content_dir(&with_root), &["cw"]);
+    let attached_dir = GameFamily::Swbf2.content_dir(&with_root).join("attached/yard");
+    std::fs::create_dir_all(&attached_dir).unwrap();
+    let verts: [f32; 24] = [0., 0., 0., 0., 1., 0., 0., 0., 1., 0., 0., 0., 1., 0., 1., 0., 0., 1., 0., 0., 1., 0., 0., 1.];
+    let vbytes: Vec<u8> = verts.iter().flat_map(|v| v.to_le_bytes()).collect();
+    let ibytes: Vec<u8> = [0u32, 1, 2].iter().flat_map(|i| i.to_le_bytes()).collect();
+    std::fs::write(attached_dir.join("props.bin"), &vbytes).unwrap();
+    std::fs::write(attached_dir.join("props_index.bin"), &ibytes).unwrap();
+    std::fs::write(
+        attached_dir.join("props.json"),
+        r#"{"family":"swbf2","models":{"statue":[{"vertexOffset":0,"vertexCount":3,"indexOffset":0,"indexCount":3,"flags":1}]},"skeletons":{"statue":[{"name":"root","parent":-1,"local":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]}]},"textures":{},"instances":[{"base":"prop","model":"statue","matrix":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]}]}"#,
+    )
+    .unwrap();
+
+    let query = "?map=swbf2/yard&side=rep&ai=off&seed=1&mode=eli";
+    let content_query = bfe_family::swbf2::content_query(query, "yard").unwrap();
+    let textures = crate::scene::TextureOptions { compressed: false, max_size: 4096, capabilities: 0 };
+    for (server_root, client_root, client_expects_attached) in [
+        (&base_root, &with_root, true),
+        (&with_root, &base_root, false),
+    ] {
+        let host = NativeWorldHost::load_battle(server_root, GameFamily::Swbf2, query, 1, OPEN).unwrap();
+        let client_folder = GameFamily::Swbf2.content_dir(client_root);
+        let client_fp = hash_for_family(&DirFiles::from_resolved_root(&client_folder, GameFamily::Swbf2), GameFamily::Swbf2, &content_query).unwrap();
+        assert_eq!(host.fingerprint, client_fp, "optional attached pack must not change the 2005 fingerprint");
+        let content = crate::scene::Scene::online_content_swbf2(&client_folder, "yard", &content_query, textures, None).unwrap();
+        assert_eq!(content.attached_props.is_some(), client_expects_attached);
+        let mut pair = Pair::join(host, client_root, query, "yard", 1000.);
+        let mut judge = Judge::default();
+        for _ in 0..60 {
+            pair.turn(&[], vec![]);
+            judge.see(&pair);
+        }
+        judge.verdict(50);
+    }
+    let _ = std::fs::remove_dir_all(&base_dir);
+    let _ = std::fs::remove_dir_all(&with_dir);
+}
+
+#[test]
+#[ignore = "requires BFE_SWBF2_PREPARED and BFE_SWBF2_PREPARED_WITH_ATTACHED"]
+fn a_client_and_server_join_across_optional_attached_set_pieces_on_jabbas_palace() {
+    use bfe_content::files::DirFiles;
+    use bfe_content_native::fingerprint::hash_for_family;
+    use bfe_sim::world::admit::{mission::{MissionPreferences, MissionSelection}, Bots, Options};
+    let base_content = std::path::PathBuf::from(std::env::var_os("BFE_SWBF2_PREPARED").expect("BFE_SWBF2_PREPARED"));
+    let with_content = std::path::PathBuf::from(
+        std::env::var_os("BFE_SWBF2_PREPARED_WITH_ATTACHED").expect("BFE_SWBF2_PREPARED_WITH_ATTACHED"),
+    );
+    let root_of = |p: &std::path::Path| p.parent().and_then(std::path::Path::parent).expect("<root>/swbf2/.content").to_path_buf();
+    let (base_root, with_root) = (root_of(&base_content), root_of(&with_content));
+    let options = Options {
+        family: GameFamily::Swbf2,
+        map: "tat3".into(),
+        mode: "con".into(),
+        side: "imp".into(),
+        seed: 1,
+        bots: Bots::read("classic", "medium", "full"),
+        ..Default::default()
+    };
+    let selection = MissionSelection { family: GameFamily::Swbf2, map: "tat3".into(), era: "gcw".into(), mode: "con".into(), seed: 1 };
+    let textures = crate::scene::TextureOptions { compressed: false, max_size: 4096, capabilities: 0 };
+
+    for (label, server_content, client_root, client_expects_attached) in [
+        ("client-with-attached -> server-without-attached", &base_content, &with_root, true),
+        ("client-without-attached -> server-with-attached", &with_content, &base_root, false),
+    ] {
+        let host = NativeWorldHost::developer_mission(
+            server_content,
+            &options,
+            &selection,
+            MissionPreferences { bots_per_team: Some(4), ..Default::default() },
+            1,
+        )
+        .unwrap();
+        let query = host.query.clone();
+        let content_query = bfe_family::swbf2::content_query(&query, "tat3").unwrap();
+        let client_folder = GameFamily::Swbf2.content_dir(client_root);
+        let client_fp = hash_for_family(
+            &DirFiles::from_resolved_root(&client_folder, GameFamily::Swbf2),
+            GameFamily::Swbf2,
+            &content_query,
+        )
+        .unwrap();
+        assert_eq!(host.fingerprint, client_fp, "{label}: fingerprint mismatch");
+        let content = crate::scene::Scene::online_content_swbf2(&client_folder, "tat3", &content_query, textures, None).unwrap();
+        assert_eq!(content.attached_props.is_some(), client_expects_attached, "{label}: attached pack presence");
+        if client_expects_attached {
+            let models: Vec<String> = content
+                .attached_props
+                .as_ref()
+                .unwrap()
+                .props
+                .get("instances")
+                .and_then(bfe_content::Value::as_array)
+                .unwrap()
+                .iter()
+                .filter_map(|i| i.get("model").and_then(bfe_content::Value::as_str).map(str::to_owned))
+                .collect();
+            assert!(models.iter().any(|m| m == "tat3_bldg_jabba"), "{label}: Jabba missing: {models:?}");
+            assert!(models.iter().any(|m| m == "tat3_bldg_rancor"), "{label}: Rancor missing: {models:?}");
+        }
+        let defs = content.defs().unwrap();
+        let client_registry = crate::online::replicas::registry_descriptor(&defs.registry, GameFamily::Swbf2);
+        assert_eq!(host.registry_descriptor, client_registry, "{label}: registry mismatch");
+        let mut pair = Pair::join_as(host, client_root, &query, "tat3", 1000., false);
+        let mut judge = Judge::default();
+        for _ in 0..180 {
+            pair.turn(&[], vec![]);
+            judge.see(&pair);
+        }
+        assert_eq!(pair.receiver.error(), None, "{label}: receiver error");
+        judge.verdict(120);
+        println!("ATTACHED_CROSS_JOIN OK {label} fp={client_fp}");
+    }
+}

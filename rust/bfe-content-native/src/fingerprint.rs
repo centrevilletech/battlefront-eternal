@@ -677,6 +677,64 @@ mod presentation_tests {
             assert_ne!(fingerprint(&with(path, text)), base, "{path}: {text}");
         }
     }
+
+    // Optional drawing-only attached set pieces live beside the map under attached/<map>/
+    // and never enter the 2005 fingerprint.
+    #[test]
+    fn a_2005_fingerprint_leaves_out_optional_attached_set_pieces() {
+        let base = fingerprint(&arena());
+        let mut attached = arena();
+        attached.insert(
+            "attached/arena/props.json",
+            br#"{"family":"swbf2","models":{"jabba":[]},"skeletons":{},"textures":{"skin":"textures/skin.png"},"instances":[{"base":"animatedprop","model":"jabba","matrix":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]}]}"#.to_vec(),
+        );
+        attached.insert("attached/arena/props.bin", vec![0u8; 96]);
+        attached.insert("attached/arena/props_index.bin", vec![0u8; 12]);
+        attached.insert("attached/arena/props_attributes.bin", vec![0u8; 24]);
+        attached.insert("attached/arena/textures/skin.png", vec![1u8; 32]);
+        assert_eq!(fingerprint(&attached), base);
+    }
+
+    #[test]
+    #[ignore = "requires BFE_SWBF2_PREPARED and BFE_SWBF2_PREPARED_WITH_ATTACHED"]
+    fn all_shipped_2005_maps_keep_identical_fingerprints_with_optional_attached_set_pieces() {
+        use bfe_content::files::DirFiles;
+        let base_dir = std::path::PathBuf::from(std::env::var_os("BFE_SWBF2_PREPARED").expect("BFE_SWBF2_PREPARED"));
+        let with_dir = std::path::PathBuf::from(
+            std::env::var_os("BFE_SWBF2_PREPARED_WITH_ATTACHED").expect("BFE_SWBF2_PREPARED_WITH_ATTACHED"),
+        );
+        let base_files = DirFiles::from_resolved_root(&base_dir, GameFamily::Swbf2);
+        let with_files = DirFiles::from_resolved_root(&with_dir, GameFamily::Swbf2);
+        let mut maps: Vec<String> = std::fs::read_dir(base_dir.join("maps"))
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+            .filter_map(|e| e.file_name().into_string().ok())
+            .collect();
+        maps.sort();
+        assert_eq!(maps.len(), 24, "expected 24 shipped 2005 maps, found {maps:?}");
+        let mut checked_missions = 0usize;
+        for map in &maps {
+            assert!(
+                with_dir.join("attached").join(map).join("props.json").is_file(),
+                "missing attached/{map}/props.json in WITH tree"
+            );
+            let raw = std::fs::read(base_dir.join("maps").join(map).join("map.json")).unwrap();
+            let world = parsed(&raw).unwrap();
+            let missions = world.get("missions").and_then(Value::as_object).unwrap();
+            let mut mnames: Vec<String> = missions.entries().map(|(k, _)| k.to_owned()).collect();
+            mnames.sort();
+            assert!(!mnames.is_empty(), "{map} has no missions");
+            for mission in mnames {
+                let query = format!("map={map}&mission={mission}");
+                let fp_base = hash_for_family(&base_files, GameFamily::Swbf2, &query).unwrap();
+                let fp_with = hash_for_family(&with_files, GameFamily::Swbf2, &query).unwrap();
+                assert_eq!(fp_base, fp_with, "{query}: fingerprint changed with attached/{map}/");
+                checked_missions += 1;
+            }
+        }
+        println!("ALL_24_MAPS_FINGERPRINTS_IDENTICAL maps={} missions={checked_missions}", maps.len());
+    }
 }
 
 #[cfg(test)]
