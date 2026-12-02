@@ -359,6 +359,7 @@ fn turret_aim_travels_only_in_gunners_own_datagram_and_skips_for_older_clients()
             Actor {
                 present: true, spectator: false, unit: Some((f64::from(peer), 1.)),
                 position: Some([0., 0., 0.]), ack: 1., ack_tick: 1., discarded_input: 0., discarded_actions: 0.,
+                spawn_protected: false,
             }
         }
         fn summaries(&mut self, _: u32, _: f64, fields: &mut Fields) -> codec::Result<()> { fields.clear(); Ok(()) }
