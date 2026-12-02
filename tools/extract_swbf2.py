@@ -2125,6 +2125,10 @@ def extract_attached_swbf2(name, shared):
           f"textures={len(tex_paths)}", flush=True)
 
 
+# The name hash of the sky's height fog range (SkyInfo), which the shared name table lacks.
+HEIGHT_FOG_KEY = "d6c706f2"
+
+
 def haze_swbf2(data, records, classes_by_lower):
     """A 2005 world's haze in the 2004 world's form (zero_atmosphere): the fx config's FogCloud band
     and the dusteffect objects placed, each copy with the layer it is placed in (None: the base
@@ -2177,6 +2181,13 @@ def extract_haze_swbf2(name, shared):
             records.extend((layer, rec) for rec in instance_records(data, wb, we, zero_swbf2.property_name))
     atmosphere = haze_swbf2(data, records, classes_by_lower)
     record = {"atmosphere": atmosphere}
+    # The sky's second fog range (a setting the shared name table does not name): fog by height, two
+    # heights, clear above the higher and full below the lower, in the sky's FogColor; the game fogs every
+    # world vertex by the thicker of it and the distance fog. Dagobah and Mustafar set it.
+    sky_info = [entry for config in configs(data, b"sky_") for entry in section(config, "SkyInfo")]
+    height_fog = value(sky_info, HEIGHT_FOG_KEY)
+    if height_fog and len(height_fog) >= 2 and all(isinstance(v, float) for v in height_fog[:2]):
+        record["fogHeight"] = [float(height_fog[0]), float(height_fog[1])]
     if atmosphere:
         textures = {}
         for source in [data, *shared]:
@@ -2185,7 +2196,7 @@ def extract_haze_swbf2(name, shared):
     dust = (atmosphere or {}).get("dust") or {}
     print(f"  swbf2 haze {name}: fog band={bool((atmosphere or {}).get('fogCloud'))} "
           f"dust classes={len(dust.get('classes') or {})} placed={len(dust.get('instances') or [])} "
-          f"textures={len(record.get('textures') or {})}", flush=True)
+          f"textures={len(record.get('textures') or {})} height fog={record.get('fogHeight')}", flush=True)
     write_text_lf(out / "haze.json", json.dumps(record, sort_keys=True, separators=(",", ":")))
 
 

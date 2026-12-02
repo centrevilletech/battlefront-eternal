@@ -4197,12 +4197,16 @@ fn build_light2(
     out[shader::LIGHT2_META..shader::LIGHT2_META + 4].copy_from_slice(&[initial.len() as f64, GLOW_2005, 0., 0.]);
 
     // 3. Near-scene linear fog from the sky's fog range and colour. The game
-    // enables near-scene fog whenever fogNear < fogFar (fogNear may be negative).
-    if let (Some(near), Some(far)) = (
-        lighting["fogNear"].as_f64().filter(|v| v.is_finite()),
-        lighting["fogFar"].as_f64().filter(|v| v.is_finite()),
-    ) {
-        if near < far {
+    // enables near-scene fog whenever fogNear < fogFar (fogNear may be negative), or when the
+    // sky's fog by height clears above where it is full (the range's last two values; the
+    // shaders fog by the thicker of the two, as the game's vertex fog takes the smaller of
+    // its two clear factors).
+    let distance = lighting["fogNear"].as_f64().filter(|v| v.is_finite()).zip(lighting["fogFar"].as_f64().filter(|v| v.is_finite())).filter(|(near, far)| near < far);
+    let height = lighting["fogHeight"][0].as_f64().zip(lighting["fogHeight"][1].as_f64()).filter(|(clear, full)| clear.is_finite() && full.is_finite() && clear > full);
+    if distance.is_some() || height.is_some() {
+        let (near, far) = distance.unwrap_or((1e9, 2e9));
+        let (clear, full) = height.unwrap_or((0., 0.));
+        {
             let rgb = lighting["fogColor"]
                 .as_array()
                 .filter(|a| a.len() >= 3)
@@ -4216,7 +4220,7 @@ fn build_light2(
             out[shader::LIGHT2_NEAR_FOG_COLOR..shader::LIGHT2_NEAR_FOG_COLOR + 4]
                 .copy_from_slice(&[rgb[0], rgb[1], rgb[2], 1.0]);
             out[shader::LIGHT2_NEAR_FOG_RANGE..shader::LIGHT2_NEAR_FOG_RANGE + 4]
-                .copy_from_slice(&[near, far, 0.0, 0.0]);
+                .copy_from_slice(&[near, far, clear, full]);
         }
     }
     // 4. Terrain lighting flags: whether the primary sun and secondary back
@@ -4714,6 +4718,12 @@ mod camera_tests {
         let (l2, _) = build_light2(&marsh, &bfe_content::Value::Null, None);
         assert_eq!(l2[shader::LIGHT2_NEAR_FOG_COLOR..shader::LIGHT2_NEAR_FOG_COLOR + 4], [0.2, 0.4, 0.2, 1.0]);
         assert_eq!(l2[shader::LIGHT2_NEAR_FOG_RANGE..shader::LIGHT2_NEAR_FOG_RANGE + 2], [-15.0, 75.0]);
+
+        // Dagobah: no distance fog, fog by height (clear above -1.7, full below -5).
+        let swamp = serde_json::json!({"lighting": {"fogColor": [95.0, 111.0, 126.0], "fogNear": 0.0, "fogFar": 0.0, "fogHeight": [-1.7, -5.0]}});
+        let (l2, _) = build_light2(&swamp, &bfe_content::Value::Null, None);
+        assert_eq!(l2[shader::LIGHT2_NEAR_FOG_COLOR + 3], 1.0);
+        assert_eq!(l2[shader::LIGHT2_NEAR_FOG_RANGE..shader::LIGHT2_NEAR_FOG_RANGE + 4], [1e9, 2e9, -1.7, -5.0]);
     }
 
     #[test]
