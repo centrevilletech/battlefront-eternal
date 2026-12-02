@@ -565,6 +565,27 @@ fn movie_game_candidates(content_dir: &Path, settings: &AppSettingsStore) -> Vec
     candidates
 }
 
+/// The 2005 game's menu movies: its archives, named by the list its preparation wrote
+/// (`swbf2/.content/movies/manifest.json`). Empty when the 2005 game is not here or that list is
+/// not prepared yet (the menu then plays the 2004 game's movies, as before).
+fn open_movies_2005(content_dir: &Path, settings: &AppSettingsStore) -> bfe_shell::movies::MovieLibrary {
+    let family = bfe_family::GameFamily::Swbf2;
+    let listed = bfe_content::layout::family_dir(content_dir, family).join("movies/manifest.json");
+    if !listed.is_file() {
+        return Default::default();
+    }
+    let library = bfe_shell::movies::MovieLibrary::open(
+        family,
+        Some(content_dir),
+        &movie_game_candidates_for(content_dir, family, settings),
+    );
+    match library.game_dir() {
+        Some(game) => eprintln!("Movies: 2005 menu movies: {} in {}", library.backdrop().len(), game.display()),
+        None => eprintln!("Movies: the 2005 game's movie archives were not found; the menus play the 2004 movies"),
+    }
+    library
+}
+
 /// The movie search for `family`: the 2004 game's is [`movie_game_candidates`] itself.
 fn movie_game_candidates_for(
     content_dir: &Path,
@@ -650,6 +671,9 @@ pub struct ShellHost {
     told_mods_off: std::collections::BTreeSet<String>,
     /// The front end's movies for 2004 (`swbf1`), in the player's own game archives.
     pub(super) movie_library: bfe_shell::movies::MovieLibrary,
+    /// The 2005 game's menu movies (`swbf2`), once its preparation has listed them: the backdrop's
+    /// sides follow which of the two games have movies (`page_backdrop::plan`).
+    movie_library_2005: bfe_shell::movies::MovieLibrary,
     pub movies: bfe_shell::movies::MoviePlayer,
     right_movies: bfe_shell::movies::MoviePlayer,
     backdrop: super::page_backdrop::PageBackdrop,
@@ -865,6 +889,7 @@ impl ShellHost {
             session_note: None,
             told_mods_off: std::collections::BTreeSet::new(),
             movie_library: Default::default(),
+            movie_library_2005: Default::default(),
             movies: Default::default(),
             right_movies: Default::default(),
             backdrop: Default::default(),
@@ -1231,7 +1256,12 @@ impl ShellHost {
             Some(game) => eprintln!("Movies: {} archives in {}", self.movie_library.archive_count(), game.display()),
             None => eprintln!("Movies: no game folder with Movies/shell.mvs found; the menus play without movies"),
         }
-        self.backdrop.start(&self.movie_library,&mut self.movies,&mut self.right_movies);
+        self.movie_library_2005 = open_movies_2005(content_dir, settings);
+        self.backdrop.start(
+            [&self.movie_library, &self.movie_library_2005],
+            &mut self.movies,
+            &mut self.right_movies,
+        );
         self.movie_clock = std::time::Instant::now();
         self.app = app;
         self.read_mod_status(&settings.paths.user_data.join("mods"));
@@ -1578,6 +1608,19 @@ impl ShellHost {
     /// Resolves the localized planet title (`planet_name`) and loading prompt string
     /// (`data.load.text`), resets `self.loading_time = 0.0`, and schedules the loading
     /// screen sound effects (`loading_timeline.sounds()`) on `ShellAudioMixer`.
+    /// The 2005 game's list of menu movies may have come in (the menu's background run finished):
+    /// opens it again and moves the backdrop's sides to what is prepared now, without a restart.
+    pub(super) fn refresh_backdrop(&mut self, settings: &AppSettingsStore) {
+        let Some(content_dir) = self.content_dir.clone() else {
+            return;
+        };
+        self.movie_library_2005 = open_movies_2005(&content_dir, settings);
+        let libraries = [&self.movie_library, &self.movie_library_2005];
+        if self.backdrop.follow(libraries, &mut self.movies, &mut self.right_movies) {
+            eprintln!("Movies: the menu's sides follow the games prepared now");
+        }
+    }
+
     /// A battle shows no menu movie: its decoder threads end and their frames are freed until
     /// the menus are back (`step_and_draw` resumes them).
     fn suspend_movies(&mut self) {
@@ -1916,9 +1959,10 @@ impl ShellHost {
         // Movie timestamps use wall time, independent of the simulation/UI dt clamp. Time the menu was not
         // stepped (a battle, a file dialog, a stalled frame) is not playback time: taken whole it made the
         // backdrop race through that many seconds of film on the way back, at several times its speed.
+        let libraries = [&self.movie_library, &self.movie_library_2005];
         if std::mem::take(&mut self.movies_suspended) {
-            self.movies.resume(&self.movie_library);
-            self.right_movies.resume(&self.movie_library);
+            self.movies.resume(self.backdrop.library(0, libraries));
+            self.right_movies.resume(self.backdrop.library(1, libraries));
             self.preview_movies.resume(&self.movie_library);
         }
         let screen = self.app.current_screen();
@@ -1930,7 +1974,7 @@ impl ShellHost {
         let movie_dt = now.duration_since(self.movie_clock).as_secs_f64().min(MOVIE_STEP_MAX);
         self.movie_clock = now;
         trace_movie_rate(&mut self.movie_trace, self.movies.stats.decoded + self.right_movies.stats.decoded, now);
-        self.backdrop.update(&self.movie_library,movie_dt,&mut self.movies,&mut self.right_movies);
+        self.backdrop.update(libraries, movie_dt, &mut self.movies, &mut self.right_movies);
         self.preview_movies.update(&self.movie_library, movie_dt);
         if std::mem::take(&mut self.movies.intro_ended) {
             let (_, events) = self.app.media.finish_intro(None);
