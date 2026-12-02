@@ -1040,11 +1040,32 @@ fn read_outputs(value: &Value) -> Option<Vec<(String, Vec<Listed>)>> {
             if parts.len() > 3 || !content_path_ok(&path) || !seen.insert(path.to_ascii_lowercase()) {
                 return None;
             }
+            // A record written before the inventory left them out lists the suns with the shared
+            // step: the row is read as well formed and then stands for nothing.
+            if unlisted(&path) {
+                continue;
+            }
             listed.push(Listed { path, size, sha256 });
         }
         out.push((step.clone(), listed));
     }
     Some(out)
+}
+
+/// Drawing-only extras outside the record: the list of suns, which a preparation writes with
+/// the shared step and the menu's content additions add to a tree prepared before it existed.
+/// A tree plays with or without them, so they never decide whether it is complete: a file
+/// there needs no row, and a row there (records written before this rule list the suns) needs
+/// no file. The tools' inventory leaves the same folders out (`UNLISTED` in
+/// tools/zero_outputs2.py): one rule on both sides, or the client opens a library the tools
+/// then take for unfinished.
+pub(crate) const UNLISTED: &[&str] = &["common/sky"];
+
+/// Whether `path` (relative, `/` separated) is one of [`UNLISTED`] or inside one.
+pub(crate) fn unlisted(path: &str) -> bool {
+    UNLISTED
+        .iter()
+        .any(|top| path.strip_prefix(top).is_some_and(|rest| rest.is_empty() || rest.starts_with('/')))
 }
 
 /// A path inside the tree that can be prepared content: safe, and not the tree's machinery.
@@ -1295,7 +1316,7 @@ fn all_products_listed(ops: &Ops, root: &Path, relative: &str, expected: &BTreeS
         }
         // The list of suns: the menu's content additions write it into a tree prepared before it
         // existed, outside the record (drawing only). A tree with it still plays.
-        if path == "common/sky" {
+        if unlisted(&path) {
             continue;
         }
         let listed = match kind {

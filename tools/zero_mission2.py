@@ -402,6 +402,9 @@ def prepare_opening(args, *, initializing=False):
     previous = state.data.pop("previousOutputs", None)
     if isinstance(previous, dict):
         prior = {**previous, **prior}
+    # The files the inventory leaves out (the list of suns) are no part of what a step recorded either: a
+    # receipt that lists them, and a library that has them unlisted, both keep their shared step.
+    prior = {key: products.listed(rows) for key, rows in prior.items()}
     outputs = {}
     errors = []
     optional_failures = []  # optional steps that failed in a run keeping the receipt complete
@@ -777,6 +780,7 @@ def prepare_opening(args, *, initializing=False):
                 return Ran(False, [f"Incomplete effect pack for {key}."])
             own = products.publish(PUBLIC, work, key, written.get(key, []), actual.get(key, []), prior.get(key),
                                    record=record)
+            products.install_unlisted(PUBLIC, work)
             installed = products.publish_shared(PUBLIC, work, shared_rows)
             outputs[key] = own
             shared_out.update((row[0], row) for row in installed)

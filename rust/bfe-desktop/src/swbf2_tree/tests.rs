@@ -620,6 +620,89 @@ fn a_tree_with_the_additions_list_of_suns_still_plays() {
     assert_eq!(found(&dir, &game), Swbf2Record::Resumable);
 }
 
+/// A Python that runs the preparation tools here (3.11 or newer), if there is one.
+fn python() -> Option<PathBuf> {
+    let named = std::env::var_os("BFE_CI_PYTHON").map(PathBuf::from);
+    named.into_iter().chain(["python3", "python"].map(PathBuf::from)).find(|program| {
+        std::process::Command::new(program)
+            .args(["-c", "import sys; raise SystemExit(sys.version_info < (3, 11))"])
+            .output()
+            .is_ok_and(|output| output.status.success())
+    })
+}
+
+/// The steps of the tree `dir` that the preparation tools would run again because their files
+/// are not the ones the record lists, as the tools' own inventory reads the tree
+/// (tools/zero_outputs2.py, the comparison of tools/zero_mission2.py).
+fn steps_the_tools_would_redo(python: &Path, dir: &Path) -> Vec<String> {
+    const SCRIPT: &str = r#"
+import json, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import zero_outputs2 as products
+root = Path(sys.argv[2])
+receipt = json.loads((root / ".prepare-swbf2.json").read_bytes())
+actual = products.inventory(root)
+prior = {key: products.listed(rows) for key, rows in receipt["outputs"].items()}
+print(json.dumps(sorted(key for key in set(prior) | set(actual)
+                        if not products.matches(prior.get(key), actual.get(key, [])))))
+"#;
+    let tools = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools");
+    let output = std::process::Command::new(python)
+        .args(["-B", "-c", SCRIPT])
+        .arg(&tools)
+        .arg(dir)
+        .output()
+        .expect("start the preparation tools' Python");
+    assert!(output.status.success(), "the tools' inventory: {}", String::from_utf8_lossy(&output.stderr));
+    serde_json::from_slice(&output.stdout).expect("the tools' answer")
+}
+
+/// The client's check and the tools' inventory leave the same files out of a record. Where they
+/// disagree the client opens a library to the menu and the tools' next run in the menu's
+/// background takes its shared step for changed and records the library unfinished (or the
+/// other way round: the tools finish a library the client then sends back to preparation).
+#[test]
+fn the_client_and_the_tools_leave_the_same_files_out_of_a_record() {
+    let python = python();
+    // Where the tests run for every change there is a Python: the tools' side is never skipped.
+    assert!(
+        python.is_some() || !(cfg!(target_os = "linux") && std::env::var_os("CI").is_some()),
+        "no Python 3.11 to run the preparation tools' side of this test"
+    );
+    let s = Scratch::new("both-sides");
+    let game = install(&s.join("game"));
+    let suns = br#"{"maps":{},"version":1}"#;
+    let listed = |fields: &mut serde_json::Map<String, Value>| {
+        // As a preparation that wrote the suns with its shared step recorded them.
+        fields["outputs"]["common"].as_array_mut().unwrap().push(json!(["common/sky/suns.json", suns.len()]));
+    };
+    type Case<'a> = (&'a str, &'a dyn Fn(&Path), bool, bool);
+    let cases: [Case; 7] = [
+        ("as prepared before the suns existed", &|_| {}, false, true),
+        ("the menu added the suns, unlisted", &|dir| put(dir, "common/sky/suns.json", suns), false, true),
+        ("an addition stopped half way left its part file", &|dir| put(dir, "common/sky/.bfe-suns-0123456789abcdef0123456789abcdef.part", b"{"), false, true),
+        ("the record lists the suns and they are there", &|dir| put(dir, "common/sky/suns.json", suns), true, true),
+        ("the record lists the suns and they are gone", &|_| {}, true, true),
+        ("an unlisted file elsewhere in the shared folder", &|dir| put(dir, "common/stray.json", b"{}"), false, false),
+        ("a folder that only starts with the same letters", &|dir| put(dir, "common/skyline/suns.json", suns), false, false),
+    ];
+    for (number, (what, change, in_record, whole)) in cases.iter().enumerate() {
+        let dir = swbf2_dir(&s.join(&format!("tree-{number}")));
+        if *in_record { tree(&dir, &game, listed) } else { tree(&dir, &game, same) }
+        change(&dir);
+        let client = found(&dir, &game) == Swbf2Record::Complete;
+        assert_eq!(client, *whole, "{what}: the client's check");
+        if let Some(python) = &python {
+            let again = steps_the_tools_would_redo(python, &dir);
+            assert_eq!(again.is_empty(), *whole, "{what}: the tools would run {again:?} again");
+        }
+    }
+    if python.is_none() {
+        eprintln!("no Python 3.11 here: only the client's side of this test ran");
+    }
+}
+
 #[test]
 fn the_record_and_its_inventory_decide_for_start_verify_export_and_import() {
     let s = Scratch::new("records");

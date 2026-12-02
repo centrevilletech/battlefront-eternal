@@ -278,6 +278,52 @@ class InventoryTests(unittest.TestCase):
             self.assertEqual({p.relative_to(root).as_posix() for p in remove if p.is_file()}, set(temps))
             self.assertEqual(actual["*"], [["audio/notes.part", 0], ["audio/weave/tmpextra123/notes", 0]])
 
+    def test_the_list_of_suns_is_outside_the_record(self):
+        """The menu's content additions write the suns into a library prepared before they existed. Listed
+        with the shared step they made that step differ from its receipt, so the next run took a complete
+        library for unfinished and ran the step again. They are in no step's list, on disk or in a receipt."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            rows = {"common/common.json": b"{}", "common/hud/presentation.json": b"{}", "audio/index.json": b"{}"}
+            for name, data in rows.items():
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                (root / name).write_bytes(data)
+            before = products.inventory(root)
+            part = root / "common/sky/.bfe-suns-0123456789abcdef0123456789abcdef.part"
+            part.parent.mkdir()
+            (root / "common/sky/suns.json").write_bytes(b'{"maps": {}}')
+            part.write_bytes(b"{")
+            leftovers = []
+            self.assertEqual(products.inventory(root, leftovers=leftovers), before)
+            self.assertEqual(leftovers, [part])
+            self.assertEqual(products.inventory(root, verify_links=False), before)
+            for rel, outside in (("common/sky", True), ("common/sky/suns.json", True), ("common/skyline/a.json", False),
+                                 ("common/common.json", False), ("maps/sky/map.json", False)):
+                self.assertEqual(products.unlisted(rel), outside, rel)
+                self.assertEqual(products.group(rel) is None, outside, rel)
+            # A receipt written when the shared step listed the suns compares as one that never did.
+            recorded = [*before["common"], ["common/sky/suns.json", 12]]
+            self.assertFalse(products.matches(recorded, before["common"]))
+            self.assertTrue(products.matches(products.listed(recorded), before["common"]))
+            self.assertIsNone(products.listed(None))
+            # Still part of the shared step by name only: a folder that merely starts the same is listed.
+            (root / "common/skyline").mkdir()
+            (root / "common/skyline/a.json").write_bytes(b"{}")
+            self.assertIn(["common/skyline/a.json", 2], products.inventory(root)["common"])
+
+    def test_a_step_installs_the_unlisted_files_it_wrote(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, work = Path(tmp) / "library", Path(tmp) / "library/.locks/products-abcdefgh"
+            (work / "common/sky").mkdir(parents=True)
+            (work / "common/sky/suns.json").write_bytes(b'{"maps": {"a": 1}}')
+            (work / "common/sky/.bfe-suns-0123456789abcdef0123456789abcdef.part").write_bytes(b"{")
+            (root / "common/sky").mkdir(parents=True)
+            (root / "common/sky/suns.json").write_bytes(b"old")
+            products.install_unlisted(root, work)
+            self.assertEqual((root / "common/sky/suns.json").read_bytes(), b'{"maps": {"a": 1}}')
+            self.assertEqual([p.name for p in (root / "common/sky").iterdir()], ["suns.json"])
+            products.install_unlisted(root, Path(tmp) / "nothing-written")
+
     def test_links_are_rejected_before_reading_files_beyond_them(self):
         with tempfile.TemporaryDirectory() as tmp:
             parent = Path(tmp)
