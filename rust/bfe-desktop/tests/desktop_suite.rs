@@ -52,8 +52,8 @@ use bfe_desktop::steam::client::{
     decide_steam_relaunch, find_overlay_library, launched_under_steam, prepare_steam_environment,
 };
 use bfe_desktop::steam::shortcut::{
-    ensure_steam_shortcut, inspect_steam_shortcut, upsert_shortcut_in_list, ResolveTargetOptions,
-    ShortcutTarget, SHORTCUT_NAME,
+    ensure_steam_shortcut, inspect_steam_shortcut, resolve_executable_target, upsert_shortcut_in_list,
+    ResolveTargetOptions, ShortcutTarget, SHORTCUT_NAME,
 };
 use bfe_desktop::steam::vdf::{
     compute_shortcut_app_id, compute_shortcut_game_id, parse_shortcuts_vdf,
@@ -1592,6 +1592,7 @@ fn unreadable_steam_shortcuts_survive_registration() {
         packaged: true,
         project_root: dir.path().into(),
         resources_path: None,
+        baked_icon: None,
     };
     let write = || {
         let result = ensure_steam_shortcut(&opts, Some(dir.path()), &[dir.path().to_path_buf()]);
@@ -1821,7 +1822,19 @@ fn steam_vdf_roundtrips_and_manages_non_steam_shortcuts_and_overlay() {
         packaged: true,
         project_root: tmp.path().to_path_buf(),
         resources_path: None,
+        baked_icon: None,
     };
+
+    // The icon made from the player's game files comes first: a PNG on Linux, the .ico on Windows.
+    let baked = tmp.path().join("baked");
+    fs::create_dir_all(&baked).unwrap();
+    let with_baked = ResolveTargetOptions { baked_icon: Some(baked.clone()), ..target_opts.clone() };
+    assert_eq!(resolve_executable_target(&with_baked).icon, icon_path.to_string_lossy(), "nothing baked yet");
+    fs::write(baked.join("icon-256.png"), "PNG").unwrap();
+    fs::write(baked.join("icon.ico"), "ICO").unwrap();
+    assert_eq!(resolve_executable_target(&with_baked).icon, baked.join("icon-256.png").to_string_lossy());
+    let windows = ResolveTargetOptions { platform: "win32".into(), ..with_baked };
+    assert_eq!(resolve_executable_target(&windows).icon, baked.join("icon.ico").to_string_lossy());
 
     // Inspect before registration (`registered == false`), then register and re-inspect (`registered == true`).
     let before = inspect_steam_shortcut(&target_opts, Some(tmp.path()), &[]);

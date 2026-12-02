@@ -1459,6 +1459,7 @@ impl ShellHost {
                 packaged: true,
                 project_root,
                 resources_path: None,
+                baked_icon: bfe_desktop::icon::current(&bfe_desktop::paths::user_data_dir()),
             },
             home,
         )

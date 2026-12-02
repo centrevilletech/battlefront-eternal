@@ -130,7 +130,12 @@ pub fn target_from_env(env: &BTreeMap<String, String>, exe: Option<&Path>) -> Op
         .iter()
         .find_map(|key| env.get(*key).filter(|v| !v.is_empty()))
         .map(PathBuf::from)?;
-    let icon = exe?.parent()?.join("resources/assets/icon-512.png");
+    let packaged = exe?.parent()?.join("resources/assets/icon-512.png");
+    // The icon made from the player's own game files, once there is one (crate::icon).
+    let icon = crate::icon::current(&crate::paths::user_data_dir())
+        .map(|dir| dir.join(crate::icon::png_name(512)))
+        .filter(|p| p.is_file())
+        .unwrap_or(packaged);
     let home = PathBuf::from(env.get("HOME").filter(|v| !v.is_empty())?);
     let data = env
         .get("XDG_DATA_HOME")
