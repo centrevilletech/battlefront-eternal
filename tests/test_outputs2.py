@@ -324,6 +324,35 @@ class InventoryTests(unittest.TestCase):
             self.assertEqual([p.name for p in (root / "common/sky").iterdir()], ["suns.json"])
             products.install_unlisted(root, Path(tmp) / "nothing-written")
 
+    def test_files_a_file_browser_drops_are_never_products(self):
+        """Explorer's thumbnails and folder settings, the Finder's: a library a player looked inside is still
+        theirs, its inventory unchanged (the client's check reads the same list: swbf2_tree's test runs both)."""
+        from zero_mission2 import PREPARED_VERSION
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".prepare-swbf2.json").write_text(json.dumps({"family": "swbf2", "swbf2Version": PREPARED_VERSION}))
+            products_ = {"common/common.json": b"{}", "common/shell/load2.json": b"{}",
+                         "common/shell/load/dea1/dea_1.png": b"png", "maps/zz1/map.json": b"{}"}
+            for rel, data in products_.items():
+                (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                (root / rel).write_bytes(data)
+            before = products.inventory(root)
+            for folder in ("", "common", "common/shell", "common/shell/load/dea1", "maps", "maps/zz1"):
+                for name in ("Thumbs.db", "DESKTOP.INI", ".DS_Store", "._dea_1.png"):
+                    (root / folder / name).write_bytes(b"made up")
+            self.assertEqual(products.destination_origin(root), "dedicated")
+            self.assertEqual(products.inventory(root), before)
+            self.assertTrue(products.system_file("thumbs.DB") and not products.system_file("Thumbs.db.json"))
+            # A folder of such a name is not a system file.
+            (root / "maps" / "Thumbs.db").unlink()
+            (root / "maps" / "Thumbs.db").mkdir()
+            (root / "maps" / "Thumbs.db" / "map.json").write_bytes(b"{}")
+            self.assertIn("map:Thumbs.db", products.inventory(root))
+        with tempfile.TemporaryDirectory() as tmp:
+            # A new library folder a file browser has shown is still a new one.
+            (Path(tmp) / "desktop.ini").write_bytes(b"made up")
+            self.assertEqual(products.destination_origin(Path(tmp)), "empty")
+
     def test_links_are_rejected_before_reading_files_beyond_them(self):
         with tempfile.TemporaryDirectory() as tmp:
             parent = Path(tmp)

@@ -56,6 +56,7 @@ def verify_server_archive(archive_path: Path) -> None:
         'tools/prepare_server.py',
         'tools/swbf2-held-missions.txt',
         'tools/swbf2-property-names.txt',
+        'tools/system-files.txt',
         'tools/content-version.json',
         'toolchain/python/bin/python3',
         'legal/LICENSE',

@@ -25,6 +25,40 @@ INTERFACE_RECORDS = ("common/shell/load2.json", "common/hud/presentation.json")
 LOADING_SCREEN = {"load2.json", "load"}
 
 
+def _system_files():
+    names, prefixes = set(), []
+    text = Path(__file__).with_name("system-files.txt").read_text(encoding="utf-8")
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if not line.isascii():
+            raise ValueError(f"system-files.txt names a file in other than ASCII: {line!r}")
+        if line.endswith("*"):
+            prefixes.append(line[:-1].lower())
+        else:
+            names.add(line.lower())
+    return frozenset(names), tuple(prefixes)
+
+
+SYSTEM_NAMES, SYSTEM_PREFIXES = _system_files()
+
+
+def system_file(name):
+    """Whether a file of this name is one an operating system or a file browser drops into a folder it shows
+    (Thumbs.db, desktop.ini, .DS_Store, ...): tools/system-files.txt, which the client's library check builds
+    in, so that both leave the same files out of a library. Never a product, never a reason to prepare again."""
+    if not name.isascii():
+        return False
+    low = name.lower()
+    return low in SYSTEM_NAMES or low.startswith(SYSTEM_PREFIXES)
+
+
+def _system_entry(path):
+    """A regular file of a system file's name (a folder of that name is not one)."""
+    return system_file(path.name) and stat.S_ISREG(path.lstat().st_mode)
+
+
 class PayloadReadError(OSError):
     """An interior read failed after the receipts and marker identified the 2005 tree."""
 
@@ -46,7 +80,7 @@ def destination_origin(root, *, initializing=False, client_handover=None):
     check_existing(root, directory=True)
     if not root.exists():
         return "empty"
-    names = {p.name for p in root.iterdir()}
+    names = {p.name for p in root.iterdir() if not _system_entry(p)}
     for name in (".prepare.lock", ".prepare-swbf2.json", ".prepare.json", ".bfe-family.json"):
         check_existing(root / name, directory=False)
     if not names or initializing and names == {".prepare.lock"}:
@@ -113,11 +147,12 @@ def destination_origin(root, *, initializing=False, client_handover=None):
                 # screen, which writes only its manifest and its pictures there.
                 shell = parent / "shell"
                 if "shell" in {p.name for p in parent.iterdir()} and (
-                        not shell.is_dir() or {p.name for p in shell.iterdir()} - LOADING_SCREEN):
+                        not shell.is_dir()
+                        or {p.name for p in shell.iterdir() if not _system_entry(p)} - LOADING_SCREEN):
                     refuse("the folder contains the 2004 shell")
                 rows = [parent]
             else:
-                rows = list(parent.iterdir())
+                rows = [p for p in parent.iterdir() if not _system_entry(p)]
             for directory in rows:
                 with check_payload():
                     check_existing(directory, directory=True)
@@ -330,7 +365,10 @@ def inventory(root, *, verify_links=True, leftovers=None):
             for child in children:
                 path = Path(child.path)
                 rel = path.relative_to(root).as_posix()
-                check_kind(path, info := child.stat(follow_symlinks=False))
+                info = child.stat(follow_symlinks=False)
+                if stat.S_ISREG(info.st_mode) and system_file(child.name):
+                    continue
+                check_kind(path, info)
                 if rel.lower() == "bfe-content-manifest.json":
                     raise ValueError(f"Reserved archive name in prepared content: {rel}")
                 if interrupted_file(rel) and stat.S_ISREG(info.st_mode):
