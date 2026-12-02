@@ -60,6 +60,7 @@ mod slint_options;
 mod slint_mp;
 mod slint_mods;
 mod mods_manager;
+mod moved;
 pub mod script;
 pub mod settings;
 pub mod shell;
