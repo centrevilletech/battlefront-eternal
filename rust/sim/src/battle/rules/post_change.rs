@@ -1064,8 +1064,8 @@ mod fallback_tests {
     }
 
     // With the host's spawn protection at 10 s, a player who changes unit at his post every second for 30 s
-    // is covered only for his spawn's first 10 s: a change carries his protection exactly (the tick his soldier
-    // entered), it never starts a new window, so hits land after the first window ends. The stand-in maker
+    // is covered only for 10 s from his spawn: a change carries his protection exactly (the tick his soldier
+    // entered), it never starts a new window, so hits land once that one window has ended. The stand-in maker
     // makes each body as a real spawn does, arming protection from the current tick.
     #[test]
     fn changing_unit_every_second_never_starts_a_new_spawn_protection_window() {
