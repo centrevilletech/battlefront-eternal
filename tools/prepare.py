@@ -323,6 +323,34 @@ def why(result):
     return "It stopped with an error. The preparation log has the details."
 
 
+# What a system says when it, not the game's files and not these tools, stopped a step: no room, no
+# permission, a file another program holds, no memory.
+COMPUTER_FAULTS = ("no space left", "errno 28", "winerror 112", "disk full", "disk quota", "errno 122",
+                   "permission denied", "errno 13", "access is denied", "winerror 5]", "being used by another process",
+                   "winerror 32", "read-only file system", "errno 30", "write protected", "winerror 19]",
+                   "memoryerror", "cannot allocate memory", "winerror 8]", "winerror 1455")
+
+
+def cause(result):
+    """Whose fault a failed step most likely is, for the advice the player is given with it: "computer" when
+    the system refused (no room on the drive, a file another program holds, no permission, no memory), "copy"
+    when the step's last words name a file of the game (missing, cut or unreadable), else "program": a fault of
+    the preparation itself. Only a fault of the copy is cured by repairing the copy, so only then is the
+    player sent to verify the game's files."""
+    text = "\n".join(str(line) for line in (getattr(result, "tail", None) or []))
+    low = text.lower()
+    if any(mark in low for mark in COMPUTER_FAULTS):
+        return "computer"
+    try:
+        if str(install_dir(GAME)) in text:
+            return "copy"
+    except (IndexError, OSError, ValueError):
+        pass
+    if str(GAME) in text:
+        return "copy"
+    return "program"
+
+
 def plainly(error, during):
     """A failed run's message for the player: what it was doing, the file it was at (the game's from GameData on)
     and why, and what to do. Never empty and never a bare exception name alone."""
@@ -1723,7 +1751,7 @@ def prepare_all(args, *, stream_session=None):
                     say(f"optional step {key} failed, left for a later run: {why(result)}")
                 else:
                     failed.append(key)
-                    failures.append({"key": key, "label": label, "reason": why(result)})
+                    failures.append({"key": key, "label": label, "reason": why(result), "cause": cause(result)})
             emit("step", key=key, label=label, phase=phase, weight=weight, status=status,
                  seconds=round(time.time() - started, 1))
 

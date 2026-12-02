@@ -781,6 +781,11 @@ fn finish_battle_options(
 }
 
 impl ShellHost {
+    /// The graphics driver's name of this computer's adapter, for a fault's log.
+    pub(crate) fn gpu_renderer(&self) -> &str {
+        &self.gpu_renderer
+    }
+
     /// Initializes the front-end GL pass with a built-in fallback font so the
     /// startup loader can render immediately before `common.json` is loaded.
     pub fn new(

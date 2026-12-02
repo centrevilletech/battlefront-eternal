@@ -117,11 +117,9 @@ impl ShellApp {
         }
     }
 
-    /// What the player reads when an Instant Action battle cannot be loaded: the
-    /// map by name and that it cannot be played yet, never the loader's own text.
-    pub fn cannot_play_message(&self, family: GameFamily, map: &str) -> String {
-        let name = self
-            .data
+    /// A battle's map as the menus name it ("CORUSCANT"), for a sentence about it.
+    pub fn battle_title(&self, family: GameFamily, map: &str) -> String {
+        self.data
             .maps
             .iter()
             .find(|m| m.family == family && m.id == map)
@@ -130,7 +128,15 @@ impl ShellApp {
                 GameFamily::Swbf2 => bfe_family::swbf2::map_title(map).map(str::to_ascii_uppercase),
                 GameFamily::Swbf1 => bfe_family::swbf1::map_title(map).map(str::to_ascii_uppercase),
             })
-            .unwrap_or_else(|| map.to_ascii_uppercase());
+            .unwrap_or_else(|| map.to_ascii_uppercase())
+    }
+
+    /// What the player reads when an Instant Action battle is one this version does not play
+    /// (its game is not available here, or it has no loading screen): the map by name and
+    /// that it cannot be played yet. A battle that stops while it loads is another matter and
+    /// says so in other words (the client's `battle_fault`).
+    pub fn cannot_play_message(&self, family: GameFamily, map: &str) -> String {
+        let name = self.battle_title(family, map);
         format!("{name} cannot be played yet in this version. Choose another battle.")
     }
 
