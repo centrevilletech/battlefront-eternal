@@ -87,11 +87,14 @@ jobs:
         with:
           persist-credentials: false
 
+      # The Python tests' packages as wheels, at the versions Ubuntu 24.04 packages: from the
+      # distribution's mirror they pulled in SciPy and SymPy and once took seven minutes.
       - name: Install Linux audio headers and the Python tests' packages
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libfontconfig1-dev libasound2-dev \
-            python3-numpy python3-fonttools python3-pil
+          sudo apt-get install -y --no-install-recommends libfontconfig1-dev libasound2-dev
+          python3 -m pip install --user --break-system-packages --only-binary :all: \
+            numpy==1.26.4 fonttools==4.46.0 pillow==10.2.0
 
       - name: Install Rust toolchain
         run: bash build/ci/install-rust.sh
