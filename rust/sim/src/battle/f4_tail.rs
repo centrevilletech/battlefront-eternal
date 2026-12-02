@@ -939,6 +939,8 @@ pub(crate) fn auto_respawn_in(w: &mut Root, services:f3::WorldServices<'_>) {
 /// MultiplayerWorld.spawn uses the same prepared post facts as local human
 /// choices. Network spawn points use the connection ordinal's fixed uniform;
 /// choosing a fallback post uses one half, never a gameplay RNG draw.
+/// `placed`: a change of unit at a post, made where the old soldier stood.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn connection_spawn(w: &mut Root, character:crate::store::Ref<Character>, previous:Option<crate::store::Ref<Unit>>,
     class:StrId, post:Option<StrId>,ordinal:f64,placed:Option<[f64;4]>,mut services:f3::WorldServices<'_>)->Option<(crate::store::Ref<Unit>,StrId)> {
     let team=w.sim.store.character.get(character)?.team;

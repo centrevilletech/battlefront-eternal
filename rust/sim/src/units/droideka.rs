@@ -899,6 +899,16 @@ pub fn take_animator(a: &mut RigAnimator, rig: &DroidekaRig) {
     a.roll_center = arr(&r.roll_center);
 }
 
+/// The deployed droideka's two spheres against what it stands among, for one with its feet at `at` and its legs
+/// along `yaw` (`ball` its radius, `margin` shrunk from each radius): p_building's centre and radius, then the ball's.
+pub(crate) fn standing_spheres(at: [f64; 3], yaw: f64, ball: f64, margin: f64) -> [([f64; 3], f64); 2] {
+    let (sin, cos) = (v8math::sin(yaw), v8math::cos(yaw));
+    [
+        ([at[0] + sin * BUILDING_AHEAD, at[1] + BUILDING_RADIUS, at[2] + cos * BUILDING_AHEAD], BUILDING_RADIUS - margin),
+        ([at[0], at[1] + ball, at[2]], ball - margin),
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -921,14 +931,4 @@ mod tests {
         assert!((whole - 0.04 * 16.0).abs() < 1e-6, "{whole}");
         assert!(steps.iter().all(|step| (step - whole / frames as f64).abs() < 1e-6), "{steps:?}");
     }
-}
-
-/// The deployed droideka's two spheres against what it stands among, for one with its feet at `at` and its legs
-/// along `yaw` (`ball` its radius, `margin` shrunk from each radius): p_building's centre and radius, then the ball's.
-pub(crate) fn standing_spheres(at: [f64; 3], yaw: f64, ball: f64, margin: f64) -> [([f64; 3], f64); 2] {
-    let (sin, cos) = (v8math::sin(yaw), v8math::cos(yaw));
-    [
-        ([at[0] + sin * BUILDING_AHEAD, at[1] + BUILDING_RADIUS, at[2] + cos * BUILDING_AHEAD], BUILDING_RADIUS - margin),
-        ([at[0], at[1] + ball, at[2]], ball - margin),
-    ]
 }
