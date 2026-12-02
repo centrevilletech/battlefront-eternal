@@ -668,7 +668,7 @@ mod tests {
             human: true,
             class_name: Some(guard),
             class_index: Nullable::Value(1.0),
-            spawn: Some(Spawn { timer: 0.0, ready: true, wave: Some(1.0), ordinal: Some(-1.0), post: post_ref(Some(SpawnPost::Post(gate))), ..Default::default() }),
+            spawn: Some(Spawn { timer: 0.0, ready: true, wave: Some(1.0), ordinal: Some(-1.0), post: post_ref(Some(SpawnPost::Post(gate))) }),
             ..Default::default()
         });
         s.spawning.characters.push(human);

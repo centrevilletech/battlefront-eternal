@@ -66,6 +66,10 @@ const OFFER_SECONDS: u32 = 30;
 const RESPAWN_WAIT: f64 = 0.0001;
 const TICKS_PER_SECOND: u32 = 60;
 
+/// One team's hero as tests and tools see it: whom an offer is open to, who holds the hero, and whether he is
+/// on the field.
+pub(crate) type TeamSide = (Option<Ref<Character>>, Option<Ref<Character>>, bool);
+
 #[derive(Clone, Debug, Default)]
 struct Team {
     unlocked: bool,
@@ -137,7 +141,7 @@ impl HeroAward {
 
     /// For each team: whom an offer is open to, who holds the hero, and whether he is on the field (tests and
     /// tools).
-    pub(crate) fn sides(&self) -> [(Option<Ref<Character>>, Option<Ref<Character>>, bool); 3] {
+    pub(crate) fn sides(&self) -> [TeamSide; 3] {
         std::array::from_fn(|t| self.teams.get(t).map_or((None, None, false), |team| (team.offer.map(|(c, _, _)| c), team.holder, team.fielded)))
     }
 

@@ -165,7 +165,7 @@ impl Screens {
     /// One frame; `open` is whether the spawn screen is open as the frame starts.
     pub(crate) fn frame(&mut self, f: &Facts, mut open: bool) -> Acts {
         let mut acts = Acts::default();
-        let mut close = |open: &mut bool, acts: &mut Acts| {
+        let close = |open: &mut bool, acts: &mut Acts| {
             if *open {
                 *open = false;
                 acts.close = true;

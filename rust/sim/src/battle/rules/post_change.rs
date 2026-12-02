@@ -447,9 +447,8 @@ fn room_for_a_droideka(w: &mut World, at: [f64; 3], yaw: f64, ball: f64) -> bool
         return false;
     }
     let foot_origin = Vector3::new(at[0], at[1] + ball, at[2]);
-    let supported = crate::units::native::cast_in(w, world, &foot_origin, &DOWN, ball + 2.0 * STAND_SLACK)
-        .is_some_and(|hit| hit.normal.y > crate::units::droideka::GROUND);
-    supported
+    crate::units::native::cast_in(w, world, &foot_origin, &DOWN, ball + 2.0 * STAND_SLACK)
+        .is_some_and(|hit| hit.normal.y > crate::units::droideka::GROUND)
 }
 
 /// Whether a standing soldier at `at` facing `yaw` has room to stand. A soldier already settled in standing
