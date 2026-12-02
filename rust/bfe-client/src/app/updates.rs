@@ -184,7 +184,8 @@ impl UpdateUi {
             if let Some(target) = after.strip_prefix("join-address:") {
                 shell.app.push_screen(ScreenId::Multiplayer);
                 match bfe_shell::screens::direct_connect_entry(target) {
-                    Ok(server) => shell.app.join_browser_server(server, MultiplayerKind::Lan, &mut shell.browser),
+                    // By its address, as DIRECT CONNECT joins it: the entry's battle is a placeholder.
+                    Ok(server) => shell.app.join_direct_server(server, false),
                     Err(message) => shell.app.popup = Some(PopupState::Notice { message }),
                 }
             } else if let Some(id) = after.strip_prefix("join-server:") {

@@ -1485,6 +1485,25 @@ mod tests {
         assert!(matches!(app.take_action(), Some(ShellAction::LaunchMultiplayer(_))));
     }
 
+    // A direct address has no listed playlist: its entry carries a placeholder battle of the
+    // 2004 game until the server names its own. A player with only the 2005 game joins it all
+    // the same, as DIRECT CONNECT does and as a join taken up again after an update does.
+    #[test]
+    fn a_direct_address_is_joined_whatever_game_its_placeholder_battle_is_of() {
+        let mut browser = ServerBrowser::default();
+        let mut app = ShellApp::new(test_shell_data(), None);
+        app.profile.name = "PLAYER".to_string();
+        app.data.maps.retain(|map| map.family != GameFamily::Swbf1);
+        app.data.maps.push(swbf2_test_map("tat2", "FIELD OF ASH"));
+        assert_eq!(app.data.prepared_games(), [false, true]);
+        let server = direct_connect_entry("192.0.2.7:3658").unwrap();
+        // The list's JOIN reads the placeholder as a server of the other game.
+        app.join_browser_server(server.clone(), MultiplayerKind::Lan, &mut browser);
+        assert_eq!(app.take_action(), Some(ShellAction::AddGame(GameFamily::Swbf1)));
+        app.join_direct_server(server, false);
+        assert!(matches!(app.take_action(), Some(ShellAction::LaunchMultiplayer(_))));
+    }
+
     // Verifies the end-to-end singleplayer flow: unlocking `Gate`, opening
     // `Singleplayer` -> `InstantAction`, adding a single-era map (`geo1:cw`)
     // and a two-era map (`bes2`, both eras ticked), and launching with Enter.

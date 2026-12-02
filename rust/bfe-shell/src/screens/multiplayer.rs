@@ -1203,6 +1203,16 @@ impl ShellApp {
         }
     }
 
+    /// Joins a server named by its address. Such an entry has no advertised playlist (its battle
+    /// is a placeholder until the server names its own during admission), so nothing about the
+    /// games it needs is read from it: the list's JOIN would take the placeholder for a server of
+    /// the 2004 game and send a player who has only the 2005 game to add the other.
+    pub fn join_direct_server(&mut self, server: ServerEntry, watch: bool) {
+        if self.require_profile_for(PendingMpAction::Join(Box::new(server.clone()), MultiplayerKind::Lan, watch)) {
+            self.launch_join(&server, MultiplayerKind::Lan, watch);
+        }
+    }
+
     /// Submit the address and choose a role before opening the authenticated connection.
     pub fn submit_direct(&mut self, watch: bool) {
         let address = self
@@ -1219,13 +1229,7 @@ impl ShellApp {
             Ok(server) => {
                 self.stack.pop();
                 self.rebuild_cached_rows();
-                if !self.require_profile_for(PendingMpAction::Join(
-                    Box::new(server.clone()),
-                    MultiplayerKind::Lan, watch,
-                )) {
-                    return;
-                }
-                self.launch_join(&server, MultiplayerKind::Lan, watch);
+                self.join_direct_server(server, watch);
             }
             Err(msg) => {
                 self.sound_queue.push("shell_menu_error");
