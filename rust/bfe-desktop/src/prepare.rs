@@ -722,6 +722,35 @@ pub fn push_log(snapshot: &mut PrepareSnapshot, line: &str) {
     snapshot.logs = next;
 }
 
+/// How many logs of earlier runs are kept beside a run's log.
+const EARLIER_LOGS: u32 = 3;
+
+/// The name `log` is kept under once `age` newer runs have written theirs: `prepare.log` becomes
+/// `prepare.1.log`, then `prepare.2.log`.
+fn earlier_log(log: &Path, age: u32) -> PathBuf {
+    let stem = log.file_stem().and_then(|s| s.to_str()).unwrap_or("log");
+    let name = match log.extension().and_then(|e| e.to_str()) {
+        Some(extension) => format!("{stem}.{age}.{extension}"),
+        None => format!("{stem}.{age}"),
+    };
+    log.with_file_name(name)
+}
+
+/// Before a run writes its log: the logs of the runs before it move one place back, the oldest
+/// of [`EARLIER_LOGS`] dropped. A run used to write over the last one's log, so TRY AGAIN after
+/// a failure (a check, then the preparation) destroyed the only record of that failure before
+/// anybody could send it. A log that cannot be moved (another program has it open) is written
+/// over as before.
+fn keep_earlier_logs(log: &Path) {
+    if fs::metadata(log).map_or(true, |meta| meta.len() == 0) {
+        return;
+    }
+    for age in (1..EARLIER_LOGS).rev() {
+        let _ = fs::rename(earlier_log(log, age), earlier_log(log, age + 1));
+    }
+    let _ = fs::rename(log, earlier_log(log, 1));
+}
+
 /// Recomputes `total`, `done`, and `percent` from `snapshot.steps`.
 ///
 /// Excludes steps whose status is in [`IDLE_STATUSES`] (`unavailable`, `off`, `left-out`).
@@ -1654,6 +1683,7 @@ impl PrepareSession {
 
         let log = log_file.and_then(|path| {
             fs::create_dir_all(path.parent()?).ok()?;
+            keep_earlier_logs(&path);
             fs::File::create(path).ok().map(|file| Arc::new(Mutex::new(file)))
         });
         // What a stranger's log needs first: this program's version, the system, its cores and
@@ -1973,6 +2003,51 @@ mod tool_protocol_tests {
         );
         assert_eq!(snap.done, 1);
         assert_eq!(snap.percent, 1.);
+    }
+
+    /// The tools' plan says which steps an earlier run left done: they are done from the first
+    /// moment, so a continued or updated preparation is never counted as if every step were still
+    /// to do. A later plan keeps what this run has done since.
+    #[test]
+    fn a_plan_says_which_steps_an_earlier_run_left_done() {
+        let mut snap = create_snapshot();
+        let plan = json!({"event":"plan","steps":[
+            {"key":"map:nab2","phase":"core","label":"Naboo","weight":3,"available":true,"status":"done","cached":true},
+            {"key":"map:tat2","phase":"core","label":"Tatooine","weight":3,"available":true},
+            {"key":"audio:tat","phase":"extra","label":"Sound","weight":6,"available":true,"status":"off"}
+        ]});
+        apply_event(&mut snap, &plan, 10);
+        let states: Vec<_> = snap.steps.iter().map(|s| (s.id.as_str(), s.status.as_str(), s.cached)).collect();
+        assert_eq!(states, [("map:nab2", "done", true), ("map:tat2", "pending", false), ("audio:tat", "off", false)]);
+        assert_eq!((snap.done, snap.total), (1, 2));
+        assert_eq!(snap.steps[0].seconds, None);
+        apply_event(&mut snap, &json!({"event":"step","key":"map:tat2","status":"start"}), 20);
+        apply_event(&mut snap, &plan, 30);
+        assert_eq!((snap.steps[0].status.as_str(), snap.steps[1].status.as_str()), ("done", "running"));
+    }
+
+    /// TRY AGAIN after a failure must not destroy the failure's log: a run's log moves one place
+    /// back when the next run starts, and three earlier ones are kept.
+    #[test]
+    fn a_runs_log_is_kept_when_the_next_run_starts() {
+        let dir = std::env::temp_dir().join(format!("bfe-earlier-logs-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("prepare.log");
+        // Nothing to keep before the first run, and an empty log is not worth a place.
+        keep_earlier_logs(&log);
+        fs::write(&log, "").unwrap();
+        keep_earlier_logs(&log);
+        assert!(!dir.join("prepare.1.log").exists());
+        for run in 1..=5 {
+            fs::write(&log, format!("run {run}")).unwrap();
+            keep_earlier_logs(&log);
+            assert!(!log.exists(), "the next run starts a new log");
+        }
+        let kept = |age: u32| fs::read_to_string(earlier_log(&log, age)).unwrap_or_default();
+        assert_eq!([kept(1), kept(2), kept(3)], ["run 5", "run 4", "run 3"]);
+        assert!(!dir.join("prepare.4.log").exists());
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
