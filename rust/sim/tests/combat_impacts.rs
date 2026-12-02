@@ -476,3 +476,48 @@ fn a_thrown_soldier_killed_by_a_blast_is_sent_off_and_pushed() {
     expected.add(&Vector3::new(1.0 - 5.0, 3.0 + 6.0, 0.0));
     assert!(soldier_velocity(&u).distance_to(&expected) < 1e-9, "{:?} {expected:?}", soldier_velocity(&u));
 }
+
+/// The 2005 tank and walker blasts (the game's own numbers: Damage,
+/// DamageRadiusInner/Outer, Push and its radii) on a standing soldier on open
+/// ground, at measured distances from the impact: the share of the damage falls
+/// in a straight line from the inner to the outer radius, measured to his body's
+/// sphere less half its radius, as the 2005 game measures it. BFE_BLAST_TABLE=1
+/// prints the table.
+#[test]
+fn tank_and_walker_blasts_by_distance_from_a_standing_soldier() {
+    // name, damage, inner, outer, push, push inner, push outer
+    let blasts = [
+        ("AT-TE recoilless and turret cannon", 400.0, 2.5, 7.5, 7.5, 0.0, 0.0),
+        ("AT-ST chin cannon, AAT main cannon", 400.0, 4.5, 6.5, 5.0, 4.5, 4.5),
+        ("AT-AT chin cannon", 400.0, 4.5, 6.5, 10.0, 4.5, 4.5),
+        ("AT-AT head laser", 50.0, 1.0, 2.0, 0.0, 0.0, 0.0),
+        ("AT-TE laser", 50.0, 1.0, 2.0, 0.0, 0.0, 0.0),
+        ("fighter tank and AAT missiles", 400.0, 1.5, 3.0, 5.0, 2.0, 2.0),
+        ("AT-RT and snail tank mortar", 400.0, 1.5, 2.5, 5.0, 1.5, 1.5),
+        ("rocket launcher (soldier)", 400.0, 1.0, 3.0, 10.0, 4.0, 4.0),
+    ];
+    let print = std::env::var_os("BFE_BLAST_TABLE").is_some();
+    let (center, radius) = (1.0, 1.4626);
+    for (name, damage, inner, outer, push, push_inner, push_outer) in blasts {
+        let packet = BlastPacket { hit: HitPacket { damage, scales: [1.0; 5], shield: 1.0 }, inner, outer, push, push_inner, push_outer };
+        let mut row = Vec::new();
+        for step in 0..=20 {
+            let ground = step as f64 * 0.5;
+            let (mut u, mut c, defs) = actor();
+            c.health = 1.0e6;
+            c.max_health = 1.0e6;
+            // The impact on the ground, 0.2 m off it as a shell sets its blast off.
+            let at = Vector3::new(ground, 0.2, 0.0);
+            combat::explode_prepared(&mut c, &mut u, &defs, &packet, HealthScale::Person, &at, Attacker::Null, 1.0, &mut World::default());
+            let dealt = 1.0e6 - c.health;
+            let d = v8math::hypot(ground, center - 0.2) - 0.5 * radius;
+            let share = if d < inner { 1.0 } else if d < outer && outer > inner { (outer - d) / (outer - inner) } else { 0.0 };
+            assert!((dealt - damage * share).abs() < 1e-6, "{name} at {ground} m: {dealt} against {}", damage * share);
+            let UnitBody::Soldier(s) = &u.soldier else { panic!() };
+            row.push(format!("{ground:.1} m {dealt:.0} ({:.1} m/s)", v8math::hypot(s.velocity[0], s.velocity[1])));
+        }
+        if print {
+            println!("{name}: {}", row.join(", "));
+        }
+    }
+}
