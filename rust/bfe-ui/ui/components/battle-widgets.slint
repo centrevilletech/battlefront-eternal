@@ -280,6 +280,23 @@ export component BattleTeamCard inherits Rectangle {
     property <length> badge-y: root.text-y + root.name-size + 0.4 * Theme.vh;
     property <length> inner-x: root.border + root.pad-x;
     property <length> inner-w: root.width - 2 * root.inner-x;
+    // The name shares its line with the count: a long name (a 2004 side's full title, or a
+    // translated one such as GALAKTISCHES IMPERIUM) is set smaller until it fits beside it,
+    // to 60% of the plate's size; a longer one wraps to two lines at half size, as the map's
+    // post labels do. Only a single word longer than that is cut.
+    property <length> name-room: root.inner-w - count.preferred-width - 1.2 * Theme.vw;
+    // 8% to spare: set smaller, a face's widths round up a little against the measure.
+    property <float> name-scale: 0.92 * root.name-room / max(1px, name-measure.preferred-width);
+    property <bool> name-wraps: root.name-scale < 0.6;
+    property <length> name-fit: root.name-size * (root.name-wraps ? 0.5 : min(1.0, root.name-scale));
+    name-measure := Text {
+        visible: false;
+        text: root.model.name;
+        font-family: Theme.font-family;
+        font-size: root.name-size;
+        font-weight: 900;
+        letter-spacing: 0.12 * root.name-size;
+    }
 
     Surface {
         width: 100%;
@@ -315,22 +332,26 @@ export component BattleTeamCard inherits Rectangle {
         }
 
         Text {
-            x: root.inner-x;
-            y: root.text-y;
-            width: root.inner-w;
-            height: root.name-size;
+            x: root.right-aligned ? root.inner-x + root.inner-w - self.width : root.inner-x;
+            // Two lines end where the one line ends, clear of the state badge under it.
+            y: root.text-y + root.name-size - self.height;
+            width: max(0px, root.name-room);
+            // The display face's line box is about 1.4 times its size: room for two of them.
+            height: root.name-wraps ? 3 * root.name-fit : root.name-size;
             text: root.model.name;
             font-family: Theme.font-family;
-            font-size: root.name-size;
+            font-size: root.name-fit;
             font-weight: 900;
-            letter-spacing: 0.12 * root.name-size;
+            letter-spacing: 0.12 * root.name-fit;
             color: root.model.own ? Theme.bfe-team-own : Theme.bfe-team-foe;
             horizontal-alignment: root.right-aligned ? right : left;
-            vertical-alignment: center;
-            overflow: elide;
+            vertical-alignment: root.name-wraps ? bottom : center;
+            wrap: root.name-wraps ? word-wrap : no-wrap;
+            // An elided text is set on one line: a wrapped name is clipped instead.
+            overflow: root.name-wraps ? clip : elide;
         }
 
-        Text {
+        count := Text {
             x: root.inner-x;
             y: root.content-y + (root.content-h - self.height) * 0.5;
             width: root.inner-w;
