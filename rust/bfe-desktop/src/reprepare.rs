@@ -16,6 +16,7 @@ use bfe_family::GameFamily;
 use serde_json::Value;
 
 use crate::archive::hardlink_key;
+use crate::busy;
 use crate::prepare::PREPARED_OUTPUTS;
 use crate::swbf2_tree::{self, Swbf2Record};
 
@@ -1218,7 +1219,7 @@ fn atomic_replace_bytes(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let stamp = ATOMIC_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let tmp = parent.join(format!(".{name}.{}.{stamp}.tmp", std::process::id()));
     fs::write(&tmp, bytes).map_err(|e| format!("could not write {}: {e}", tmp.display()))?;
-    if let Err(err) = fs::rename(&tmp, path) {
+    if let Err(err) = busy::rename(&tmp, path) {
         let _ = fs::remove_file(&tmp);
         return Err(format!("could not replace {}: {err}", path.display()));
     }
@@ -1604,7 +1605,7 @@ pub fn mark_core_done(stage_dir: &Path, family: GameFamily, game: &Path, target:
     let body = serde_json::to_vec(&record).map_err(std::io::Error::other)?;
     let temp = stage_dir.join(format!("{CORE_DONE_FILE}.tmp"));
     fs::write(&temp, body)?;
-    fs::rename(temp, stage_dir.join(CORE_DONE_FILE))
+    busy::rename(&temp, &stage_dir.join(CORE_DONE_FILE))
 }
 
 /// The record of a staging folder whose core is done, if it has one that reads.
@@ -1655,7 +1656,7 @@ pub fn discard_staging(stage_dir: &Path) -> bool {
         eprintln!("game content: kept {} (its core is done; the next start finishes it)", stage_dir.display());
         return false;
     }
-    fs::remove_dir_all(stage_dir).is_ok()
+    busy::remove_dir_all(stage_dir).is_ok()
 }
 
 fn staging_in_use(path: &Path) -> bool {
@@ -1774,9 +1775,9 @@ fn commit_staged_swbf1(
         let live = content_root.join(entry);
         if live.exists() {
             let saved = backup_dir.join(entry);
-            if let Err(err) = fs::rename(&live, &saved) {
+            if let Err(err) = busy::rename(&live, &saved) {
                 for done in backed_up.iter().rev() {
-                    let _ = fs::rename(backup_dir.join(done), content_root.join(done));
+                    let _ = busy::rename(&backup_dir.join(done), &content_root.join(done));
                 }
                 return Err(format!(
                     "Could not move previous 2004 {entry} aside ({err}). Your existing library was kept."
@@ -1791,12 +1792,12 @@ fn commit_staged_swbf1(
         let fresh = stage_dir.join(entry);
         if fresh.exists() {
             let live = content_root.join(entry);
-            if let Err(err) = fs::rename(&fresh, &live) {
+            if let Err(err) = busy::rename(&fresh, &live) {
                 for done in installed.iter().rev() {
-                    let _ = fs::rename(content_root.join(done), stage_dir.join(done));
+                    let _ = busy::rename(&content_root.join(done), &stage_dir.join(done));
                 }
                 for done in backed_up.iter().rev() {
-                    let _ = fs::rename(backup_dir.join(done), content_root.join(done));
+                    let _ = busy::rename(&backup_dir.join(done), &content_root.join(done));
                 }
                 return Err(format!(
                     "Could not install prepared 2004 {entry} ({err}). Your existing library was restored."
@@ -1806,7 +1807,7 @@ fn commit_staged_swbf1(
         }
     }
 
-    let _ = fs::remove_dir_all(stage_dir);
+    let _ = busy::remove_dir_all(stage_dir);
     Ok(())
 }
 
@@ -1835,23 +1836,23 @@ fn commit_staged_swbf2(
 
     let had_live = live_dir.exists();
     if had_live {
-        fs::rename(&live_dir, &backup_dir).map_err(|e| {
+        busy::rename(&live_dir, &backup_dir).map_err(|e| {
             format!(
                 "Could not move previous 2005 content aside ({e}). Your existing library was kept."
             )
         })?;
     }
 
-    if let Err(err) = fs::rename(&staged_tree.dir, &live_dir) {
+    if let Err(err) = busy::rename(&staged_tree.dir, &live_dir) {
         if had_live {
-            let _ = fs::rename(&backup_dir, &live_dir);
+            let _ = busy::rename(&backup_dir, &live_dir);
         }
         return Err(format!(
             "Could not install prepared 2005 content ({err}). Your existing library was restored."
         ));
     }
 
-    let _ = fs::remove_dir_all(stage_dir);
+    let _ = busy::remove_dir_all(stage_dir);
     Ok(())
 }
 

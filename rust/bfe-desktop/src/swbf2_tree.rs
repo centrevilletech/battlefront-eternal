@@ -309,12 +309,12 @@ impl<'a> Ops<'a> {
 
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
         self.check(Op::Rename, to)?;
-        fs::rename(from, to)
+        crate::busy::rename(from, to)
     }
 
     fn remove_file(&self, path: &Path) -> io::Result<()> {
         self.check(Op::Remove, path)?;
-        match fs::remove_file(path) {
+        match crate::busy::remove_file(path) {
             Err(error) if !absent(&error) => Err(error),
             _ => Ok(()),
         }
@@ -322,7 +322,7 @@ impl<'a> Ops<'a> {
 
     fn remove_dir(&self, path: &Path) -> io::Result<()> {
         self.check(Op::Remove, path)?;
-        match fs::remove_dir(path) {
+        match crate::busy::remove_dir(path) {
             Err(error) if !absent(&error) => Err(error),
             _ => Ok(()),
         }
@@ -2158,7 +2158,7 @@ pub fn replace_record(session: &Swbf2Session, bytes: &[u8]) -> Result<(), String
     Ops::REAL
         .write_new(&temp, bytes)
         .map_err(|e| format!("Could not write {}: {e}", temp.display()))?;
-    fs::rename(&temp, &path).map_err(|e| {
+    crate::busy::rename(&temp, &path).map_err(|e| {
         let _ = fs::remove_file(&temp);
         format!("Could not publish {}: {e}", path.display())
     })

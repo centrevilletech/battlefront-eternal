@@ -512,9 +512,9 @@ pub fn clear_prepared_for(content: Option<&Path>, game: Option<&Path>, platform:
     for entry in PREPARED_OUTPUTS {
         let target = content_dir.join(entry);
         if target.is_dir() {
-            let _ = fs::remove_dir_all(&target);
+            let _ = crate::busy::remove_dir_all(&target);
         } else if target.exists() {
-            let _ = fs::remove_file(&target);
+            let _ = crate::busy::remove_file(&target);
         }
     }
     true
