@@ -31,7 +31,7 @@ pub struct Atmosphere {
     /// Squares drawn in the last frame: the fog's, then the placed clouds'.
     pub drawn: [usize; 2],
     /// Frames anything of the haze was drawn.
-    pub frames: u64,
+    pub frames: u32,
 }
 
 impl Atmosphere {
@@ -159,6 +159,6 @@ impl Atmosphere {
             any = true;
         }
         bridge.r.effects.input[render::IN_DRAWS] = draws as f64;
-        self.frames += u64::from(any);
+        self.frames = self.frames.wrapping_add(u32::from(any));
     }
 }
