@@ -210,10 +210,13 @@ pub fn free_bytes(dir: &Path) -> Option<f64> {
     Some(stat.f_bavail as f64 * stat.f_frsize as f64)
 }
 
-/// Free space is not asked of the system here; preparation reports a full disk when it meets one.
+/// Free bytes on the drive that holds `dir` (or its nearest existing parent), as Windows says it:
+/// what this user may still write there. Without it a preparation on a nearly full drive ran
+/// for minutes and stopped on the first file that did not fit, with nothing said beforehand.
 #[cfg(not(unix))]
-pub fn free_bytes(_dir: &Path) -> Option<f64> {
-    None
+pub fn free_bytes(dir: &Path) -> Option<f64> {
+    let existing = dir.ancestors().find(|parent| parent.exists())?;
+    bfe_desktop::archive::free_space(existing).map(|bytes| bytes as f64)
 }
 
 /// Whether Battlefront Eternal can write in `dir`, made if missing: a small file is written and
@@ -255,6 +258,18 @@ mod tests {
 
     // A tree of an older generation this build plays plays as it is with no copy of the game
     // (a pack's), and with one it is brought up to date by itself at the start.
+    /// The check before a preparation needs the drive's free space on every system the game runs
+    /// on (Windows gave none: a nearly full drive was found out minutes into the work), also for
+    /// a library folder that is not made yet.
+    #[test]
+    fn the_free_space_of_a_folder_not_made_yet_is_its_drives() {
+        let missing = std::env::temp_dir().join(format!("bfe-free-{}", std::process::id())).join("not").join("made");
+        assert!(!missing.exists());
+        let free = free_bytes(&missing).expect("the system says how much is free");
+        assert!(free > 0., "{free}");
+        assert!(free_bytes(&std::env::temp_dir()).is_some());
+    }
+
     #[test]
     fn an_older_playable_tree_plays_and_updates_when_the_game_is_found() {
         let copy = GameInstall { dir: "/games/swbf2".into(), family: GameFamily::Swbf2, source: "steam".into(), how: "Steam".into(), chosen: false };
