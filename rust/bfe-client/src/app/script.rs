@@ -110,6 +110,24 @@ pub struct GateDriver {
     pub last_combat_instant: Option<Instant>,
     /// Per-battle frame-rate and frame-time summary objects written to `gate-summary.json`.
     pub battles: Vec<serde_json::Value>,
+    /// What the menus offered when the run reached them: the games that are prepared and what
+    /// Instant Action lists of each (`offered` in `gate-summary.json`). The first-start matrix
+    /// (build/first-start-matrix.sh) checks it against the games the player owns.
+    pub offered: serde_json::Value,
+}
+
+/// What the menus of `shell` offer: which games are prepared, the games Instant Action lets
+/// the player pick, and how many maps it lists of each.
+fn menu_offer(shell: &ShellHost) -> serde_json::Value {
+    use bfe_family::GameFamily::{Swbf1, Swbf2};
+    let prepared = shell.app.data.prepared_games();
+    let games: Vec<&str> = shell.app.ia_game_picker_options().iter().map(|(family, _)| family.as_str()).collect();
+    let maps = |family| bfe_shell::screens::picker::maps_of(&shell.app.data, family).len();
+    serde_json::json!({
+        "prepared": {"swbf1": prepared[0], "swbf2": prepared[1]},
+        "instantActionGames": games,
+        "instantActionMaps": {"swbf1": maps(Swbf1), "swbf2": maps(Swbf2)},
+    })
 }
 
 impl GateDriver {
@@ -156,6 +174,7 @@ impl GateDriver {
             combat_frame_ms: Vec::with_capacity(32_768),
             last_combat_instant: None,
             battles: Vec::with_capacity(4),
+            offered: serde_json::Value::Null,
         }
     }
 
@@ -464,6 +483,8 @@ impl GateDriver {
                 let menu_first = std::env::var("BFE_GATE_MENU_FIRST").ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.);
                 if self.phase_frames >= 8 && elapsed >= menu_first.max(0.25) {
                     self.save_shell_shot(shell, "02-gate.png")?;
+                    self.offered = menu_offer(shell);
+                    eprintln!("[gate] the menus offer {}", self.offered);
                     shell.app.unlock_gate();
                     self.transition_to(GatePhase::Launch);
                 }
@@ -674,6 +695,7 @@ impl GateDriver {
             && self.steady_frames_measured > 0;
         let summary = serde_json::json!({
             "status": if passed { "PASS" } else { "FAIL" },
+            "offered": self.offered,
             "glErrors": self.gl_errors,
             "audio": {"eventCounts":self.audio_events.to_vec(),"stationLoops":self.station_loops,"voiceDecoded":self.voice_decodes,"frames":self.audio_frames,"peak":self.audio_peak},
             "presented": crate::online::replicas::presented::SHOWN.iter().zip(self.presented).map(|(name, count)| (name.to_string(), serde_json::Value::from(count))).collect::<serde_json::Map<_, _>>(),
