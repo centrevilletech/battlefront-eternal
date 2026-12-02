@@ -1,8 +1,8 @@
 # Network contract for both games
 
 The client and dedicated server in this release use application protocol 5
-and simulation revision `bfe-sim-36`. Preview 398 used protocol 5
-and `bfe-sim-35`, Preview 396 protocol 5 and `bfe-sim-34`, Preview 394 protocol 5 and `bfe-sim-33`, Preview 393 protocol 5 and `bfe-sim-31`; Preview 391 used protocol 4 and `bfe-sim-30`. Both programs must be from a compatible release to play
+and simulation revision `bfe-sim-37`. The release before it used protocol 5 and
+`bfe-sim-36`, Preview 398 protocol 5 and `bfe-sim-35`, Preview 396 protocol 5 and `bfe-sim-34`, Preview 394 protocol 5 and `bfe-sim-33`, Preview 393 protocol 5 and `bfe-sim-31`; Preview 391 used protocol 4 and `bfe-sim-30`. Both programs must be from a compatible release to play
 online. Both games play online.
 
 Three things are kept apart below: what a 2004 battle exchanges (exactly what
@@ -32,7 +32,7 @@ features will fill in without another protocol change.
 
 ## A 2004 battle
 
-A 2004 battle uses the same messages with protocol 5 and `bfe-sim-36` as
+A 2004 battle uses the same messages with protocol 5 and `bfe-sim-37` as
 it did in Preview 391 with protocol 4 and `bfe-sim-30`. This applies to
 every rotation, including one that also plays 2005 maps.
 
@@ -972,9 +972,14 @@ the home flag taken from its stand, and Space bombs that fall at 9.8 m/s² times
 their class's `Gravity` while Space bolts and missiles fly without falling;
 `bfe-sim-35` added the 2005 collision barriers applying only to the mover kind
 they were made for, and the 2005 droideka's own rolling rules; `bfe-sim-36`
-adds the 2005 bots' route planner and Conquest post choice, the 2005 roll's
+added the 2005 bots' route planner and Conquest post choice, the 2005 roll's
 airborne mover, the 2004 crouch key from prone, the 2005 walkers' turn speeds and leg rules,
-and the 2005 detpack's detonation click. Older release
+and the 2005 detpack's detonation click; `bfe-sim-37` adds the 2005 death and
+damage regions, droids blown apart, deployed auto turrets and recon droids,
+the step onto level stair treads, the hero taken without a death and the change
+of unit at a post, turrets turned at their class speeds, world animations,
+medals and award weapons, the host's spawn protection and spawn wave, a
+waiting player's new pick and the refusal of bad weapon data. Older release
 pairs can keep playing together. A mixed-version join shows the update
 message before either peer enters a match.
 
