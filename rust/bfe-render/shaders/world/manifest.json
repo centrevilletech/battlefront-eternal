@@ -78473,6 +78473,7 @@
         "shadowStrength": 1,
         "terrainShade": 1,
         "bakedLit": 3,
+        "groundReach": 4,
         "layerScale0": 4,
         "farMap": 32,
         "detailMap": 32,
@@ -78584,6 +78585,11 @@
         {
           "name": "bakedLit",
           "type": 35665,
+          "size": 1
+        },
+        {
+          "name": "groundReach",
+          "type": 35666,
           "size": 1
         },
         {
@@ -78785,6 +78791,7 @@
         "resolution": 2,
         "shadowStrength": 1,
         "bakedLit": 3,
+        "groundReach": 4,
         "layerScale0": 4,
         "layerScale1": 4,
         "farMap": 32,
@@ -78891,6 +78898,11 @@
         {
           "name": "bakedLit",
           "type": 35665,
+          "size": 1
+        },
+        {
+          "name": "groundReach",
+          "type": 35666,
           "size": 1
         },
         {
@@ -79102,6 +79114,7 @@
         "resolution": 2,
         "shadowStrength": 1,
         "bakedLit": 3,
+        "groundReach": 4,
         "layerScale0": 4,
         "layerScale1": 4,
         "farMap": 32,
@@ -79212,6 +79225,11 @@
           "size": 1
         },
         {
+          "name": "groundReach",
+          "type": 35666,
+          "size": 1
+        },
+        {
           "name": "layerScale0",
           "type": 35666,
           "size": 1
@@ -79296,6 +79314,7 @@
         "resolution": 2,
         "shadowStrength": 1,
         "bakedLit": 3,
+        "groundReach": 4,
         "layerScale0": 4,
         "farMap": 32,
         "detailMap": 32,
@@ -79402,6 +79421,11 @@
           "size": 1
         },
         {
+          "name": "groundReach",
+          "type": 35666,
+          "size": 1
+        },
+        {
           "name": "layerScale0",
           "type": 35666,
           "size": 1
@@ -79466,6 +79490,7 @@
         "resolution": 2,
         "shadowStrength": 1,
         "bakedLit": 3,
+        "groundReach": 4,
         "layerScale0": 4,
         "farMap": 32,
         "detailMap": 32,
@@ -79573,6 +79598,11 @@
           "size": 1
         },
         {
+          "name": "groundReach",
+          "type": 35666,
+          "size": 1
+        },
+        {
           "name": "layerScale0",
           "type": 35666,
           "size": 1
@@ -79642,6 +79672,7 @@
         "resolution": 2,
         "shadowStrength": 1,
         "bakedLit": 3,
+        "groundReach": 4,
         "layerScale0": 4,
         "farMap": 32,
         "detailMap": 32,
@@ -79749,6 +79780,11 @@
           "size": 1
         },
         {
+          "name": "groundReach",
+          "type": 35666,
+          "size": 1
+        },
+        {
           "name": "layerScale0",
           "type": 35666,
           "size": 1
@@ -79818,6 +79854,7 @@
         "resolution": 2,
         "shadowStrength": 1,
         "bakedLit": 3,
+        "groundReach": 4,
         "layerScale0": 4,
         "farMap": 32,
         "detailMap": 32,
@@ -79924,6 +79961,11 @@
           "size": 1
         },
         {
+          "name": "groundReach",
+          "type": 35666,
+          "size": 1
+        },
+        {
           "name": "layerScale0",
           "type": 35666,
           "size": 1
@@ -79988,6 +80030,7 @@
         "resolution": 2,
         "shadowStrength": 1,
         "bakedLit": 3,
+        "groundReach": 4,
         "layerScale0": 4,
         "farMap": 32,
         "detailMap": 32,
@@ -80092,6 +80135,11 @@
           "size": 1
         },
         {
+          "name": "groundReach",
+          "type": 35666,
+          "size": 1
+        },
+        {
           "name": "layerScale0",
           "type": 35666,
           "size": 1
@@ -80146,6 +80194,7 @@
         "resolution": 2,
         "shadowStrength": 1,
         "bakedLit": 3,
+        "groundReach": 4,
         "layerScale0": 4,
         "layerScale1": 4,
         "farMap": 32,
@@ -80256,6 +80305,11 @@
           "size": 1
         },
         {
+          "name": "groundReach",
+          "type": 35666,
+          "size": 1
+        },
+        {
           "name": "layerScale0",
           "type": 35666,
           "size": 1
@@ -80341,6 +80395,7 @@
         "shadowStrength": 1,
         "terrainShade": 1,
         "bakedLit": 3,
+        "groundReach": 4,
         "layerScale0": 4,
         "layerScale1": 4,
         "farMap": 32,
@@ -80459,6 +80514,11 @@
           "size": 1
         },
         {
+          "name": "groundReach",
+          "type": 35666,
+          "size": 1
+        },
+        {
           "name": "layerScale0",
           "type": 35666,
           "size": 1
@@ -80538,6 +80598,7 @@
         "resolution": 2,
         "shadowStrength": 1,
         "bakedLit": 3,
+        "groundReach": 4,
         "layerScale0": 4,
         "layerScale1": 4,
         "farMap": 32,
@@ -80648,6 +80709,11 @@
           "size": 1
         },
         {
+          "name": "groundReach",
+          "type": 35666,
+          "size": 1
+        },
+        {
           "name": "layerScale0",
           "type": 35666,
           "size": 1
@@ -80732,6 +80798,7 @@
         "resolution": 2,
         "shadowStrength": 1,
         "bakedLit": 3,
+        "groundReach": 4,
         "layerScale0": 4,
         "layerScale1": 4,
         "farMap": 32,
@@ -80842,6 +80909,11 @@
           "size": 1
         },
         {
+          "name": "groundReach",
+          "type": 35666,
+          "size": 1
+        },
+        {
           "name": "layerScale0",
           "type": 35666,
           "size": 1
@@ -80927,6 +80999,7 @@
         "shadowStrength": 1,
         "terrainShade": 1,
         "bakedLit": 3,
+        "groundReach": 4,
         "layerScale0": 4,
         "farMap": 32,
         "detailMap": 32,
@@ -81043,6 +81116,11 @@
           "size": 1
         },
         {
+          "name": "groundReach",
+          "type": 35666,
+          "size": 1
+        },
+        {
           "name": "layerScale0",
           "type": 35666,
           "size": 1
@@ -81119,6 +81197,7 @@
         "shadowStrength": 1,
         "terrainShade": 1,
         "bakedLit": 3,
+        "groundReach": 4,
         "layerScale0": 4,
         "directionalShadowMatrix": {
           "type": 16,
@@ -81307,6 +81386,11 @@
         {
           "name": "bakedLit",
           "type": 35665,
+          "size": 1
+        },
+        {
+          "name": "groundReach",
+          "type": 35666,
           "size": 1
         },
         {
@@ -81529,6 +81613,7 @@
         "cascadeFar": 1,
         "shadowStrength": 1,
         "bakedLit": 3,
+        "groundReach": 4,
         "layerScale0": 4,
         "layerScale1": 4,
         "directionalShadowMatrix": {
@@ -81712,6 +81797,11 @@
         {
           "name": "bakedLit",
           "type": 35665,
+          "size": 1
+        },
+        {
+          "name": "groundReach",
+          "type": 35666,
           "size": 1
         },
         {
@@ -81944,6 +82034,7 @@
         "cascadeFar": 1,
         "shadowStrength": 1,
         "bakedLit": 3,
+        "groundReach": 4,
         "layerScale0": 4,
         "layerScale1": 4,
         "directionalShadowMatrix": {
@@ -82131,6 +82222,11 @@
           "size": 1
         },
         {
+          "name": "groundReach",
+          "type": 35666,
+          "size": 1
+        },
+        {
           "name": "layerScale0",
           "type": 35666,
           "size": 1
@@ -82236,6 +82332,7 @@
         "cascadeFar": 1,
         "shadowStrength": 1,
         "bakedLit": 3,
+        "groundReach": 4,
         "layerScale0": 4,
         "directionalShadowMatrix": {
           "type": 16,
@@ -82419,6 +82516,11 @@
           "size": 1
         },
         {
+          "name": "groundReach",
+          "type": 35666,
+          "size": 1
+        },
+        {
           "name": "layerScale0",
           "type": 35666,
           "size": 1
@@ -82504,6 +82606,7 @@
         "cascadeFar": 1,
         "shadowStrength": 1,
         "bakedLit": 3,
+        "groundReach": 4,
         "layerScale0": 4,
         "directionalShadowMatrix": {
           "type": 16,
@@ -82688,6 +82791,11 @@
           "size": 1
         },
         {
+          "name": "groundReach",
+          "type": 35666,
+          "size": 1
+        },
+        {
           "name": "layerScale0",
           "type": 35666,
           "size": 1
@@ -82778,6 +82886,7 @@
         "cascadeFar": 1,
         "shadowStrength": 1,
         "bakedLit": 3,
+        "groundReach": 4,
         "layerScale0": 4,
         "directionalShadowMatrix": {
           "type": 16,
@@ -82962,6 +83071,11 @@
           "size": 1
         },
         {
+          "name": "groundReach",
+          "type": 35666,
+          "size": 1
+        },
+        {
           "name": "layerScale0",
           "type": 35666,
           "size": 1
@@ -83052,6 +83166,7 @@
         "cascadeFar": 1,
         "shadowStrength": 1,
         "bakedLit": 3,
+        "groundReach": 4,
         "layerScale0": 4,
         "directionalShadowMatrix": {
           "type": 16,
@@ -83235,6 +83350,11 @@
           "size": 1
         },
         {
+          "name": "groundReach",
+          "type": 35666,
+          "size": 1
+        },
+        {
           "name": "layerScale0",
           "type": 35666,
           "size": 1
@@ -83320,6 +83440,7 @@
         "cascadeFar": 1,
         "shadowStrength": 1,
         "bakedLit": 3,
+        "groundReach": 4,
         "layerScale0": 4,
         "directionalShadowMatrix": {
           "type": 16,
@@ -83501,6 +83622,11 @@
           "size": 1
         },
         {
+          "name": "groundReach",
+          "type": 35666,
+          "size": 1
+        },
+        {
           "name": "layerScale0",
           "type": 35666,
           "size": 1
@@ -83576,6 +83702,7 @@
         "cascadeFar": 1,
         "shadowStrength": 1,
         "bakedLit": 3,
+        "groundReach": 4,
         "layerScale0": 4,
         "layerScale1": 4,
         "directionalShadowMatrix": {
@@ -83763,6 +83890,11 @@
           "size": 1
         },
         {
+          "name": "groundReach",
+          "type": 35666,
+          "size": 1
+        },
+        {
           "name": "layerScale0",
           "type": 35666,
           "size": 1
@@ -83869,6 +84001,7 @@
         "shadowStrength": 1,
         "terrainShade": 1,
         "bakedLit": 3,
+        "groundReach": 4,
         "layerScale0": 4,
         "layerScale1": 4,
         "directionalShadowMatrix": {
@@ -84064,6 +84197,11 @@
           "size": 1
         },
         {
+          "name": "groundReach",
+          "type": 35666,
+          "size": 1
+        },
+        {
           "name": "layerScale0",
           "type": 35666,
           "size": 1
@@ -84164,6 +84302,7 @@
         "cascadeFar": 1,
         "shadowStrength": 1,
         "bakedLit": 3,
+        "groundReach": 4,
         "layerScale0": 4,
         "layerScale1": 4,
         "directionalShadowMatrix": {
@@ -84351,6 +84490,11 @@
           "size": 1
         },
         {
+          "name": "groundReach",
+          "type": 35666,
+          "size": 1
+        },
+        {
           "name": "layerScale0",
           "type": 35666,
           "size": 1
@@ -84456,6 +84600,7 @@
         "cascadeFar": 1,
         "shadowStrength": 1,
         "bakedLit": 3,
+        "groundReach": 4,
         "layerScale0": 4,
         "layerScale1": 4,
         "directionalShadowMatrix": {
@@ -84643,6 +84788,11 @@
           "size": 1
         },
         {
+          "name": "groundReach",
+          "type": 35666,
+          "size": 1
+        },
+        {
           "name": "layerScale0",
           "type": 35666,
           "size": 1
@@ -84749,6 +84899,7 @@
         "shadowStrength": 1,
         "terrainShade": 1,
         "bakedLit": 3,
+        "groundReach": 4,
         "layerScale0": 4,
         "directionalShadowMatrix": {
           "type": 16,
@@ -84942,6 +85093,11 @@
           "size": 1
         },
         {
+          "name": "groundReach",
+          "type": 35666,
+          "size": 1
+        },
+        {
           "name": "layerScale0",
           "type": 35666,
           "size": 1
@@ -85033,6 +85189,7 @@
         "shadowStrength": 1,
         "terrainShade": 1,
         "bakedLit": 3,
+        "groundReach": 4,
         "layerScale0": 4,
         "directionalShadowMatrix": {
           "type": 16,
@@ -85274,6 +85431,11 @@
           "size": 1
         },
         {
+          "name": "groundReach",
+          "type": 35666,
+          "size": 1
+        },
+        {
           "name": "layerScale0",
           "type": 35666,
           "size": 1
@@ -85354,6 +85516,7 @@
         "cascadeFar": 1,
         "shadowStrength": 1,
         "bakedLit": 3,
+        "groundReach": 4,
         "layerScale0": 4,
         "layerScale1": 4,
         "directionalShadowMatrix": {
@@ -85590,6 +85753,11 @@
           "size": 1
         },
         {
+          "name": "groundReach",
+          "type": 35666,
+          "size": 1
+        },
+        {
           "name": "layerScale0",
           "type": 35666,
           "size": 1
@@ -85690,6 +85858,7 @@
         "cascadeFar": 1,
         "shadowStrength": 1,
         "bakedLit": 3,
+        "groundReach": 4,
         "layerScale0": 4,
         "layerScale1": 4,
         "directionalShadowMatrix": {
@@ -85927,6 +86096,11 @@
           "size": 1
         },
         {
+          "name": "groundReach",
+          "type": 35666,
+          "size": 1
+        },
+        {
           "name": "layerScale0",
           "type": 35666,
           "size": 1
@@ -86032,6 +86206,7 @@
         "cascadeFar": 1,
         "shadowStrength": 1,
         "bakedLit": 3,
+        "groundReach": 4,
         "layerScale0": 4,
         "directionalShadowMatrix": {
           "type": 16,
@@ -86265,6 +86440,11 @@
           "size": 1
         },
         {
+          "name": "groundReach",
+          "type": 35666,
+          "size": 1
+        },
+        {
           "name": "layerScale0",
           "type": 35666,
           "size": 1
@@ -86350,6 +86530,7 @@
         "cascadeFar": 1,
         "shadowStrength": 1,
         "bakedLit": 3,
+        "groundReach": 4,
         "layerScale0": 4,
         "directionalShadowMatrix": {
           "type": 16,
@@ -86584,6 +86765,11 @@
           "size": 1
         },
         {
+          "name": "groundReach",
+          "type": 35666,
+          "size": 1
+        },
+        {
           "name": "layerScale0",
           "type": 35666,
           "size": 1
@@ -86674,6 +86860,7 @@
         "cascadeFar": 1,
         "shadowStrength": 1,
         "bakedLit": 3,
+        "groundReach": 4,
         "layerScale0": 4,
         "directionalShadowMatrix": {
           "type": 16,
@@ -86908,6 +87095,11 @@
           "size": 1
         },
         {
+          "name": "groundReach",
+          "type": 35666,
+          "size": 1
+        },
+        {
           "name": "layerScale0",
           "type": 35666,
           "size": 1
@@ -86998,6 +87190,7 @@
         "cascadeFar": 1,
         "shadowStrength": 1,
         "bakedLit": 3,
+        "groundReach": 4,
         "layerScale0": 4,
         "directionalShadowMatrix": {
           "type": 16,
@@ -87231,6 +87424,11 @@
           "size": 1
         },
         {
+          "name": "groundReach",
+          "type": 35666,
+          "size": 1
+        },
+        {
           "name": "layerScale0",
           "type": 35666,
           "size": 1
@@ -87316,6 +87514,7 @@
         "cascadeFar": 1,
         "shadowStrength": 1,
         "bakedLit": 3,
+        "groundReach": 4,
         "layerScale0": 4,
         "directionalShadowMatrix": {
           "type": 16,
@@ -87547,6 +87746,11 @@
           "size": 1
         },
         {
+          "name": "groundReach",
+          "type": 35666,
+          "size": 1
+        },
+        {
           "name": "layerScale0",
           "type": 35666,
           "size": 1
@@ -87622,6 +87826,7 @@
         "cascadeFar": 1,
         "shadowStrength": 1,
         "bakedLit": 3,
+        "groundReach": 4,
         "layerScale0": 4,
         "layerScale1": 4,
         "directionalShadowMatrix": {
@@ -87859,6 +88064,11 @@
           "size": 1
         },
         {
+          "name": "groundReach",
+          "type": 35666,
+          "size": 1
+        },
+        {
           "name": "layerScale0",
           "type": 35666,
           "size": 1
@@ -87965,6 +88175,7 @@
         "shadowStrength": 1,
         "terrainShade": 1,
         "bakedLit": 3,
+        "groundReach": 4,
         "layerScale0": 4,
         "layerScale1": 4,
         "directionalShadowMatrix": {
@@ -88210,6 +88421,11 @@
           "size": 1
         },
         {
+          "name": "groundReach",
+          "type": 35666,
+          "size": 1
+        },
+        {
           "name": "layerScale0",
           "type": 35666,
           "size": 1
@@ -88310,6 +88526,7 @@
         "cascadeFar": 1,
         "shadowStrength": 1,
         "bakedLit": 3,
+        "groundReach": 4,
         "layerScale0": 4,
         "layerScale1": 4,
         "directionalShadowMatrix": {
@@ -88547,6 +88764,11 @@
           "size": 1
         },
         {
+          "name": "groundReach",
+          "type": 35666,
+          "size": 1
+        },
+        {
           "name": "layerScale0",
           "type": 35666,
           "size": 1
@@ -88652,6 +88874,7 @@
         "cascadeFar": 1,
         "shadowStrength": 1,
         "bakedLit": 3,
+        "groundReach": 4,
         "layerScale0": 4,
         "layerScale1": 4,
         "directionalShadowMatrix": {
@@ -88889,6 +89112,11 @@
           "size": 1
         },
         {
+          "name": "groundReach",
+          "type": 35666,
+          "size": 1
+        },
+        {
           "name": "layerScale0",
           "type": 35666,
           "size": 1
@@ -88995,6 +89223,7 @@
         "shadowStrength": 1,
         "terrainShade": 1,
         "bakedLit": 3,
+        "groundReach": 4,
         "layerScale0": 4,
         "directionalShadowMatrix": {
           "type": 16,
@@ -89235,6 +89464,11 @@
         {
           "name": "bakedLit",
           "type": 35665,
+          "size": 1
+        },
+        {
+          "name": "groundReach",
+          "type": 35666,
           "size": 1
         },
         {
@@ -97335,6 +97569,7 @@
         "shadowStrength": 1,
         "terrainShade": 1,
         "bakedLit": 3,
+        "groundReach": 4,
         "layerScale0": 4,
         "directionalShadowMatrix": {
           "type": 16,
@@ -97548,6 +97783,11 @@
         {
           "name": "bakedLit",
           "type": 35665,
+          "size": 1
+        },
+        {
+          "name": "groundReach",
+          "type": 35666,
           "size": 1
         },
         {
@@ -99468,6 +99708,7 @@
         "cascadeFar": 1,
         "shadowStrength": 1,
         "bakedLit": 3,
+        "groundReach": 4,
         "layerScale0": 4,
         "layerScale1": 4,
         "directionalShadowMatrix": {
@@ -99676,6 +99917,11 @@
         {
           "name": "bakedLit",
           "type": 35665,
+          "size": 1
+        },
+        {
+          "name": "groundReach",
+          "type": 35666,
           "size": 1
         },
         {
@@ -103548,6 +103794,7 @@
         "cascadeFar": 1,
         "shadowStrength": 1,
         "bakedLit": 3,
+        "groundReach": 4,
         "layerScale0": 4,
         "layerScale1": 4,
         "directionalShadowMatrix": {
@@ -103757,6 +104004,11 @@
         {
           "name": "bakedLit",
           "type": 35665,
+          "size": 1
+        },
+        {
+          "name": "groundReach",
+          "type": 35666,
           "size": 1
         },
         {
@@ -104417,6 +104669,7 @@
         "cascadeFar": 1,
         "shadowStrength": 1,
         "bakedLit": 3,
+        "groundReach": 4,
         "layerScale0": 4,
         "directionalShadowMatrix": {
           "type": 16,
@@ -104622,6 +104875,11 @@
         {
           "name": "bakedLit",
           "type": 35665,
+          "size": 1
+        },
+        {
+          "name": "groundReach",
+          "type": 35666,
           "size": 1
         },
         {
@@ -107557,6 +107815,7 @@
         "cascadeFar": 1,
         "shadowStrength": 1,
         "bakedLit": 3,
+        "groundReach": 4,
         "layerScale0": 4,
         "directionalShadowMatrix": {
           "type": 16,
@@ -107763,6 +108022,11 @@
         {
           "name": "bakedLit",
           "type": 35665,
+          "size": 1
+        },
+        {
+          "name": "groundReach",
+          "type": 35666,
           "size": 1
         },
         {
@@ -109189,6 +109453,7 @@
         "cascadeFar": 1,
         "shadowStrength": 1,
         "bakedLit": 3,
+        "groundReach": 4,
         "layerScale0": 4,
         "directionalShadowMatrix": {
           "type": 16,
@@ -109395,6 +109660,11 @@
         {
           "name": "bakedLit",
           "type": 35665,
+          "size": 1
+        },
+        {
+          "name": "groundReach",
+          "type": 35666,
           "size": 1
         },
         {
@@ -110925,6 +111195,7 @@
         "cascadeFar": 1,
         "shadowStrength": 1,
         "bakedLit": 3,
+        "groundReach": 4,
         "layerScale0": 4,
         "directionalShadowMatrix": {
           "type": 16,
@@ -111130,6 +111401,11 @@
         {
           "name": "bakedLit",
           "type": 35665,
+          "size": 1
+        },
+        {
+          "name": "groundReach",
+          "type": 35666,
           "size": 1
         },
         {
@@ -112025,6 +112301,7 @@
         "cascadeFar": 1,
         "shadowStrength": 1,
         "bakedLit": 3,
+        "groundReach": 4,
         "layerScale0": 4,
         "directionalShadowMatrix": {
           "type": 16,
@@ -112228,6 +112505,11 @@
         {
           "name": "bakedLit",
           "type": 35665,
+          "size": 1
+        },
+        {
+          "name": "groundReach",
+          "type": 35666,
           "size": 1
         },
         {
@@ -114145,6 +114427,7 @@
         "cascadeFar": 1,
         "shadowStrength": 1,
         "bakedLit": 3,
+        "groundReach": 4,
         "layerScale0": 4,
         "layerScale1": 4,
         "directionalShadowMatrix": {
@@ -114354,6 +114637,11 @@
         {
           "name": "bakedLit",
           "type": 35665,
+          "size": 1
+        },
+        {
+          "name": "groundReach",
+          "type": 35666,
           "size": 1
         },
         {
@@ -114964,6 +115252,7 @@
         "shadowStrength": 1,
         "terrainShade": 1,
         "bakedLit": 3,
+        "groundReach": 4,
         "layerScale0": 4,
         "layerScale1": 4,
         "directionalShadowMatrix": {
@@ -115184,6 +115473,11 @@
           "size": 1
         },
         {
+          "name": "groundReach",
+          "type": 35666,
+          "size": 1
+        },
+        {
           "name": "layerScale0",
           "type": 35666,
           "size": 1
@@ -115285,6 +115579,7 @@
         "cascadeFar": 1,
         "shadowStrength": 1,
         "bakedLit": 3,
+        "groundReach": 4,
         "layerScale0": 4,
         "layerScale1": 4,
         "directionalShadowMatrix": {
@@ -115494,6 +115789,11 @@
         {
           "name": "bakedLit",
           "type": 35665,
+          "size": 1
+        },
+        {
+          "name": "groundReach",
+          "type": 35666,
           "size": 1
         },
         {
@@ -120798,6 +121098,7 @@
         "cascadeFar": 1,
         "shadowStrength": 1,
         "bakedLit": 3,
+        "groundReach": 4,
         "layerScale0": 4,
         "layerScale1": 4,
         "directionalShadowMatrix": {
@@ -121007,6 +121308,11 @@
         {
           "name": "bakedLit",
           "type": 35665,
+          "size": 1
+        },
+        {
+          "name": "groundReach",
+          "type": 35666,
           "size": 1
         },
         {
@@ -122180,6 +122486,7 @@
         "shadowStrength": 1,
         "terrainShade": 1,
         "bakedLit": 3,
+        "groundReach": 4,
         "layerScale0": 4,
         "directionalShadowMatrix": {
           "type": 16,
@@ -122395,6 +122702,11 @@
         {
           "name": "bakedLit",
           "type": 35665,
+          "size": 1
+        },
+        {
+          "name": "groundReach",
+          "type": 35666,
           "size": 1
         },
         {
@@ -131424,6 +131736,7 @@
         "bakedLit": 3,
         "layer1Map": 32,
         "detailMap": 32,
+        "groundReach": 4,
         "layerScale0": 4,
         "layerMap0": 32,
         "layerMap1": 32,
@@ -131515,6 +131828,7 @@
         "bakedLit": 3,
         "layer1Map": 32,
         "detailMap": 32,
+        "groundReach": 4,
         "layerScale0": 4,
         "layerMap0": 32,
         "layerMap1": 32,
@@ -131612,6 +131926,7 @@
         "bakedLit": 3,
         "layer1Map": 32,
         "detailMap": 32,
+        "groundReach": 4,
         "layerScale0": 4,
         "layerMap0": 32,
         "layerMap1": 32,
@@ -131709,6 +132024,7 @@
         "bakedLit": 3,
         "layer1Map": 32,
         "detailMap": 32,
+        "groundReach": 4,
         "layerScale0": 4,
         "layerMap0": 32,
         "layerMap1": 32,
@@ -131806,6 +132122,7 @@
         "bakedLit": 3,
         "layer1Map": 32,
         "detailMap": 32,
+        "groundReach": 4,
         "layerScale0": 4,
         "layerMap0": 32,
         "layerMap1": 32,
@@ -131901,6 +132218,7 @@
         "bakedLit": 3,
         "layer1Map": 32,
         "detailMap": 32,
+        "groundReach": 4,
         "layerScale0": 4,
         "layerMap0": 32,
         "layerMap1": 32,
@@ -132002,6 +132320,7 @@
         "bakedLit": 3,
         "layer1Map": 32,
         "detailMap": 32,
+        "groundReach": 4,
         "layerScale0": 4,
         "layerMap0": 32,
         "layerMap1": 32,
@@ -132103,6 +132422,7 @@
         "bakedLit": 3,
         "layer1Map": 32,
         "detailMap": 32,
+        "groundReach": 4,
         "layerScale0": 4,
         "layerMap0": 32,
         "layerMap1": 32,
@@ -153517,6 +153837,7 @@
         "bakedLit": 3,
         "layer1Map": 32,
         "detailMap": 32,
+        "groundReach": 4,
         "layerScale0": 4,
         "layerScale1": 4,
         "layerMap0": 32,
@@ -153615,6 +153936,7 @@
         "bakedLit": 3,
         "layer1Map": 32,
         "detailMap": 32,
+        "groundReach": 4,
         "layerScale0": 4,
         "layerScale1": 4,
         "layerMap0": 32,
@@ -153725,6 +154047,7 @@
         "bakedLit": 3,
         "layer1Map": 32,
         "detailMap": 32,
+        "groundReach": 4,
         "layerScale0": 4,
         "layerScale1": 4,
         "layerMap0": 32,
@@ -153835,6 +154158,7 @@
         "bakedLit": 3,
         "layer1Map": 32,
         "detailMap": 32,
+        "groundReach": 4,
         "layerScale0": 4,
         "layerScale1": 4,
         "layerMap0": 32,
@@ -153940,6 +154264,7 @@
         "bakedLit": 3,
         "layer1Map": 32,
         "detailMap": 32,
+        "groundReach": 4,
         "layerScale0": 4,
         "layerScale1": 4,
         "layerMap0": 32,
@@ -154041,6 +154366,7 @@
         "bakedLit": 3,
         "layer1Map": 32,
         "detailMap": 32,
+        "groundReach": 4,
         "layerScale0": 4,
         "layerScale1": 4,
         "layerMap0": 32,
@@ -154154,6 +154480,7 @@
         "bakedLit": 3,
         "layer1Map": 32,
         "detailMap": 32,
+        "groundReach": 4,
         "layerScale0": 4,
         "layerScale1": 4,
         "layerMap0": 32,
@@ -154267,6 +154594,7 @@
         "bakedLit": 3,
         "layer1Map": 32,
         "detailMap": 32,
+        "groundReach": 4,
         "layerScale0": 4,
         "layerScale1": 4,
         "layerMap0": 32,
@@ -154375,6 +154703,7 @@
         "bakedLit": 3,
         "layer1Map": 32,
         "detailMap": 32,
+        "groundReach": 4,
         "layerScale0": 4,
         "layerScale1": 4,
         "layerMap0": 32,
@@ -154481,6 +154810,7 @@
         "bakedLit": 3,
         "layer1Map": 32,
         "detailMap": 32,
+        "groundReach": 4,
         "layerScale0": 4,
         "layerScale1": 4,
         "layerMap0": 32,
@@ -154599,6 +154929,7 @@
         "bakedLit": 3,
         "layer1Map": 32,
         "detailMap": 32,
+        "groundReach": 4,
         "layerScale0": 4,
         "layerScale1": 4,
         "layerMap0": 32,
@@ -154717,6 +155048,7 @@
         "bakedLit": 3,
         "layer1Map": 32,
         "detailMap": 32,
+        "groundReach": 4,
         "layerScale0": 4,
         "layerScale1": 4,
         "layerMap0": 32,
@@ -154830,6 +155162,7 @@
         "bakedLit": 3,
         "layer1Map": 32,
         "detailMap": 32,
+        "groundReach": 4,
         "layerScale0": 4,
         "layerScale1": 4,
         "layerMap0": 32,
@@ -154937,6 +155270,7 @@
         "bakedLit": 3,
         "layer1Map": 32,
         "detailMap": 32,
+        "groundReach": 4,
         "layerScale0": 4,
         "layerScale1": 4,
         "layerMap0": 32,
@@ -155056,6 +155390,7 @@
         "bakedLit": 3,
         "layer1Map": 32,
         "detailMap": 32,
+        "groundReach": 4,
         "layerScale0": 4,
         "layerScale1": 4,
         "layerMap0": 32,
@@ -155175,6 +155510,7 @@
         "bakedLit": 3,
         "layer1Map": 32,
         "detailMap": 32,
+        "groundReach": 4,
         "layerScale0": 4,
         "layerScale1": 4,
         "layerMap0": 32,
@@ -155289,6 +155625,7 @@
         "bakedLit": 3,
         "layer1Map": 32,
         "detailMap": 32,
+        "groundReach": 4,
         "layerScale0": 4,
         "layerScale1": 4,
         "layerMap0": 32,
@@ -155394,6 +155731,7 @@
         "bakedLit": 3,
         "layer1Map": 32,
         "detailMap": 32,
+        "groundReach": 4,
         "layerScale0": 4,
         "layerScale1": 4,
         "layerMap0": 32,
@@ -155511,6 +155849,7 @@
         "bakedLit": 3,
         "layer1Map": 32,
         "detailMap": 32,
+        "groundReach": 4,
         "layerScale0": 4,
         "layerScale1": 4,
         "layerMap0": 32,
@@ -155628,6 +155967,7 @@
         "bakedLit": 3,
         "layer1Map": 32,
         "detailMap": 32,
+        "groundReach": 4,
         "layerScale0": 4,
         "layerScale1": 4,
         "layerMap0": 32,

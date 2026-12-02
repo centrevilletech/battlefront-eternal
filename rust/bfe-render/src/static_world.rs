@@ -24,6 +24,11 @@ pub struct Record {
     pub scales: Vec<f64>,
     pub layers: Vec<String>,
     pub low_res_scale: Option<f64>,
+    /// Near terrain of a map with no far ground: the battlefield's centre
+    /// (x, z) and radius, and how far the game itself ever drew this ground.
+    /// Outside the battlefield the ground ends at that range even when the
+    /// view distance is set longer.
+    pub ground_reach: Option<[f64; 4]>,
 }
 
 /// Extended material overrides used only on the 2005 static-world admission path.
@@ -318,6 +323,8 @@ impl Material {
                 values.insert("bakedLit",lit.map(|v|v as f32).to_vec());
             }
             values.insert("layerScale0",(0..4).map(scales).collect()); values.insert("layerScale1",(4..8).map(scales).collect());
+            // No reach: a range no view distance passes, so the rule never acts.
+            values.insert("groundReach",record.ground_reach.map_or(vec![0.,0.,0.,1e30],|r|r.map(|v|v as f32).to_vec()));
         }
         Ok(Self { key: selector.key.clone(), flags: side | if f&2!=0 { 4 } else { 0 } | 8 | if f&1!=0 && kind!="unlit" && !record.far && !record.terrain { 16 } else { 0 } | if record.terrain { 32 } else { 0 },
             receive_shadow: kind!="baked" && kind!="unlit", blend, values, samplers: textures })

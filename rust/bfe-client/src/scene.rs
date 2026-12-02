@@ -1664,6 +1664,11 @@ impl Scene {
             {
                 authored["treeCanopies"] = canopy.clone();
             }
+            if !is_swbf2 && mesh.material.kind == MaterialKind::Terrain && !mesh.material.far {
+                if let Some(reach) = ground_reach(&content.map) {
+                    authored["groundReach"] = serde_json::json!(reach);
+                }
+            }
             let record: bfe_render::static_world::Record =
                 serde_json::from_value(authored.clone()).map_err(|e| e.to_string())?;
             for row in vertices
@@ -3637,6 +3642,38 @@ impl Scene {
         }
         Ok(bytes)
     }
+}
+
+/// For a map with terrain but no far ground: its battlefield's centre (x, z)
+/// and radius (every command post and spawn point lies inside) and the far
+/// end of the map's own near scene. The game never draws the ground past
+/// that range, and outside the battlefield it is unshaped filler: with a
+/// longer view distance the terrain shader still ends it there.
+fn ground_reach(map: &serde_json::Value) -> Option<[f64; 4]> {
+    if !map["distance"]["lowRes"].is_null() {
+        return None;
+    }
+    let end = map["distance"]["nearScene"][3].as_f64().filter(|v| v.is_finite() && *v > 0.3)?;
+    let posts = map["commandPosts"].as_array().into_iter().flatten().filter_map(|post| {
+        Some([post["matrix"][12].as_f64()?, post["matrix"][14].as_f64()?])
+    });
+    let spawns = map["spawns"].as_object().into_iter().flat_map(|paths| paths.values()).filter_map(|path| path.as_array()).flatten().filter_map(|point| {
+        Some([point[0].as_f64()?, point[2].as_f64()?])
+    });
+    let points: Vec<[f64; 2]> = posts.chain(spawns).filter(|p| p[0].is_finite() && p[1].is_finite()).collect();
+    if points.is_empty() {
+        return None;
+    }
+    let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+    for p in &points {
+        for k in 0..2 {
+            lo[k] = lo[k].min(p[k]);
+            hi[k] = hi[k].max(p[k]);
+        }
+    }
+    let centre = [(lo[0] + hi[0]) * 0.5, (lo[1] + hi[1]) * 0.5];
+    let radius = points.iter().map(|p| (p[0] - centre[0]).hypot(p[1] - centre[1])).fold(0., f64::max);
+    Some([centre[0], centre[1], radius, end])
 }
 
 // Sky layers have their own admission; every nonempty world material is drawn.

@@ -521,6 +521,7 @@ float getSpotAttenuation( const in float coneCosine, const in float penumbraCosi
   #ifdef TERRAIN_LAYERS
     // Every map layer a patch paints with, summed by per-vertex weight.
     uniform vec4 layerScale0;
+    uniform vec4 groundReach;
     uniform vec4 layerScale1;
     varying vec4 vWeights0;
     varying vec4 vWeights1;
@@ -845,6 +846,16 @@ float getSpotAttenuation( const in float coneCosine, const in float penumbraCosi
         #endif
       #else
         float near = clamp((fade.y - vDepth) / max(fade.y - fade.x, 1.0), 0.0, 1.0);
+        #ifdef TERRAIN_LAYERS
+          // A view distance longer than the map's own (groundReach.w, on a
+          // map with no far ground): outside the battlefield the ground
+          // still ends where the game ended it, over the same share of the
+          // range, and the sky behind it shows as it always did.
+          if (fade.y > groundReach.w) {
+            float end = mix(fade.y, groundReach.w, smoothstep(groundReach.z, groundReach.z + 80.0, distance(vWorld.xz, groundReach.xy)));
+            near = min(near, clamp((end - vDepth) / max(end * (1.0 - fade.x / fade.y), 1.0), 0.0, 1.0));
+          }
+        #endif
         #ifdef BLENDED
           color.a *= near * near;
         #else
