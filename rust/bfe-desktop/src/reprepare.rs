@@ -1560,8 +1560,15 @@ fn staging_parent(content_root: &Path) -> Option<PathBuf> {
 /// Creates a fresh sibling staging folder beside `content_root` (on the same
 /// filesystem, outside any prepared tree) for a beside-and-swap re-preparation.
 pub fn create_staging_dir(content_root: &Path, family: GameFamily) -> Result<PathBuf, String> {
-    let parent = staging_parent(content_root)
-        .ok_or_else(|| format!("{} has no parent folder for staging.", content_root.display()))?;
+    // A library at the top of a drive plays, but has no folder beside it to rebuild in: said
+    // before anything is done, with what to choose instead.
+    let parent = staging_parent(content_root).ok_or_else(|| {
+        format!(
+            "Your game library is the top of a drive ({0}), and a rebuild prepares the new library in a folder beside the old one, which the top of a drive does not have. Nothing was changed. Move the library into a folder on that drive, for example {1}, choose that folder with CHOOSE GAME FOLDER in YOUR GAME CONTENT, and rebuild from there.",
+            content_root.display(),
+            content_root.join("Battlefront Eternal").display()
+        )
+    })?;
     let parent = parent.as_path();
     fs::create_dir_all(parent)
         .map_err(|e| format!("Could not prepare staging parent {}: {e}", parent.display()))?;
@@ -2336,6 +2343,16 @@ mod tests {
         assert!(!finished.exists());
 
         let _ = fs::remove_dir_all(&outer);
+    }
+
+    /// A library at the top of a drive is told plainly, before anything is made, that a rebuild
+    /// needs a folder beside it and which folder to choose instead.
+    #[test]
+    fn a_rebuild_of_a_library_at_the_top_of_a_drive_says_what_to_choose_instead() {
+        let top = Path::new(std::path::MAIN_SEPARATOR_STR);
+        let error = create_staging_dir(top, GameFamily::Swbf2).unwrap_err();
+        assert!(error.contains("top of a drive") && error.contains("Nothing was changed"), "{error}");
+        assert!(error.contains(&top.join("Battlefront Eternal").display().to_string()), "{error}");
     }
 
     /// A content folder reached through a link (on Windows a junction, often to another drive)
