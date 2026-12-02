@@ -308,6 +308,12 @@ struct Bot {
 }
 
 /// A census count saturates at `u32::MAX`: it is a diagnostic and never decides anything.
+/// Whether a craft in `state` holds the deck under it: landed, setting down,
+/// or rising from it.
+fn holds_deck(state: SpaceFlightState) -> bool {
+    matches!(state, SpaceFlightState::Landed | SpaceFlightState::Landing | SpaceFlightState::TakingOff)
+}
+
 fn bump(count: &mut u32, by: u32) {
     *count = count.saturating_add(by);
 }
@@ -1651,9 +1657,11 @@ impl PilotBots {
                     }
                 }
                 SpaceFlightState::Flying => {
-                    // Slow down over the deck, then ask to land.
+                    // Slow down over the deck, then ask to land, never over another craft.
                     throttle = 0.0;
-                    if !bot.action_down && matches!(world.space_landing_permission(seat), SpaceLandingPermission::Allowed { .. }) {
+                    if !bot.action_down && !Self::spot_taken(world, &f, f.position)
+                        && matches!(world.space_landing_permission(seat), SpaceLandingPermission::Allowed { .. })
+                    {
                         input.takeoff_or_land = true;
                         bump(&mut self.census.land_presses, 1);
                     }
@@ -2076,7 +2084,7 @@ impl PilotBots {
     fn deck_holders<'a>(&'a self, space: &'a super::SpaceBattlefield, own: usize) -> impl Iterator<Item = ([f64; 3], f64)> + 'a {
         let room = move |profile: usize| space.profiles.get(profile).map_or(0.0, |p| p.footprint_radius());
         let resting = space.fighters.iter().take(MAX_CRAFT)
-            .filter(move |o| o.alive && o.id != own && matches!(o.state, SpaceFlightState::Landed | SpaceFlightState::Landing))
+            .filter(move |o| o.alive && o.id != own && holds_deck(o.state))
             .map(move |o| (o.position, room(o.profile_index)));
         let coming = self.bots.iter()
             .filter(move |b| b.active && b.craft != own && matches!(b.phase, PilotPhase::Return | PilotPhase::Raid) && b.step >= 1)
@@ -2093,7 +2101,7 @@ impl PilotBots {
         let Some(space) = world.space.as_deref() else { return false };
         let me = space.profiles.get(f.profile_index).map_or(0.0, |p| p.footprint_radius());
         space.fighters.iter().take(MAX_CRAFT)
-            .filter(|o| o.alive && o.id != f.id && matches!(o.state, SpaceFlightState::Landed | SpaceFlightState::Landing))
+            .filter(|o| o.alive && o.id != f.id && holds_deck(o.state))
             .any(|o| v8math::hypot(o.position[0] - spot[0], o.position[2] - spot[2]) < me + space.profiles.get(o.profile_index).map_or(0.0, |p| p.footprint_radius()))
     }
 

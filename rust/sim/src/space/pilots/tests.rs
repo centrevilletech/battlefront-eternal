@@ -2682,3 +2682,15 @@ fn a_full_deck_offers_no_landing_spot_and_a_free_side_is_taken() {
     let spot = space.pilots.landing_spot(&w, &f, 0).expect("room on the east side");
     assert!(spot[0] - (-7.5) >= 10.0, "{spot:?}");
 }
+
+#[test]
+fn a_craft_taking_off_still_holds_its_spot() {
+    let (mut w, me) = landing_row(&[-15.0, -7.5, 0.0, 7.5, 15.0]);
+    for i in 0..5 {
+        w.space_mut().unwrap().fighters[i].state = SpaceFlightState::TakingOff;
+    }
+    let space = w.space().unwrap();
+    let f = space.fighters[me].clone_view();
+    assert_eq!(space.pilots.landing_spot(&w, &f, 0), None, "rising craft still hold the deck");
+    assert!(PilotBots::spot_taken(&w, &f, space.fighters[2].position), "no setting down over a rising craft");
+}
