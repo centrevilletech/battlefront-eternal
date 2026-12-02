@@ -1691,17 +1691,13 @@ pub fn cleanup_stale_staging(content_root: &Path) {
     }
 }
 
-#[cfg(unix)]
+/// Whether a preparation holds the lock file at `path`. On Windows the tools and the 2005 tree
+/// lock one or two bytes of it: a lock of the whole file overlaps them and is refused the same way.
 fn is_lock_held(path: &Path) -> bool {
     let Ok(file) = fs::OpenOptions::new().read(true).open(path) else {
         return false;
     };
     matches!(file.try_lock(), Err(fs::TryLockError::WouldBlock))
-}
-
-#[cfg(not(unix))]
-fn is_lock_held(_path: &Path) -> bool {
-    false
 }
 
 /// Verifies a staged preparation in `stage_dir` and atomically swaps it into
@@ -2328,6 +2324,31 @@ mod tests {
         cleanup_stale_staging(&live);
         assert!(!finished.exists());
 
+        let _ = fs::remove_dir_all(&outer);
+    }
+
+    /// A second start of the game (a double click while one is preparing) leaves alone the
+    /// staging folder a running preparation holds the lock of, on every platform; it was removed
+    /// under the running preparation on Windows, which never saw the lock held.
+    #[test]
+    fn a_second_start_leaves_a_running_preparations_staging_folder_alone() {
+        let outer = temp_root("inuse");
+        let live = outer.join("game-data");
+        fs::create_dir_all(&live).unwrap();
+        for (family, lock) in [(GameFamily::Swbf1, ".prepare.lock"), (GameFamily::Swbf2, "swbf2/.content/.prepare.lock")] {
+            let running = create_staging_dir(&live, family).unwrap();
+            fs::create_dir_all(running.join(lock).parent().unwrap()).unwrap();
+            let held = fs::File::create(running.join(lock)).unwrap();
+            held.try_lock().unwrap();
+            fs::write(running.join("prepared-map.json"), b"half way").unwrap();
+            assert!(staging_in_use(&running), "{family:?}");
+            cleanup_stale_staging(&live);
+            assert!(running.join("prepared-map.json").is_file(), "{family:?}: a running preparation's folder stays");
+            assert!(take_finished_cores(&live).is_empty());
+            drop(held);
+            cleanup_stale_staging(&live);
+            assert!(!running.exists(), "{family:?}: once it has ended, its folder is a leftover");
+        }
         let _ = fs::remove_dir_all(&outer);
     }
 
