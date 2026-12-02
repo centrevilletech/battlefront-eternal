@@ -1883,7 +1883,7 @@ def extract_energy_swbf2(name, shared):
             material = part.get("material") or {}
             params, texture = material.get("energy"), part.get("texture")
             if params and texture:
-                # The first definition of a texture and flags wins, as for the models.
+                # The earliest definition of a texture and flags wins, as for the models.
                 rows.setdefault((texture.lower(), material.get("swbf2Flags", 0)), params)
     out = PUBLIC / "energy"
     out.mkdir(parents=True, exist_ok=True)

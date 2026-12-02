@@ -235,7 +235,7 @@ fn the_client_cannot_steer_a_change() {
     b.pose(place);
     let before = b.soldier(place).unwrap();
     let class = b.other_class(place, &before.class);
-    // A third class for the client's own spawn edge (the first one of the roster that is neither).
+    // A third class for the client's own spawn edge (the earliest one of the roster that is neither).
     let roster = b.host.context.owned(|w| w.probe_roster(place)).unwrap();
     let third = roster.iter().find(|(n, hero)| !hero && *n != class && *n != before.class).map(|(n, _)| n.clone()).unwrap_or_else(|| class.clone());
     let third_id = b.class_id(&third);

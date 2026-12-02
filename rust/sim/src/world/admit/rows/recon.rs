@@ -296,7 +296,7 @@ mod tests {
 
     /// The published-prefix replay counts a 2005
     /// droid's strikes (its guns kept beside the registry) as admission does,
-    /// so the second side's droid takes the next strike id, not the first's.
+    /// so the second side's droid takes the next strike id, not the other side's.
     #[test]
     fn a_replayed_2005_droid_keeps_its_strike_ids() {
         let droid = |side: &str| parse(&format!(r#"{{"class":"{side}_probe","base":"droid",
