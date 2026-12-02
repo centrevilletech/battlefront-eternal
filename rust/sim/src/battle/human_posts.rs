@@ -139,11 +139,32 @@ impl Choices {
         let chosen=v8math::min(v8math::floor(uniform(world)*count as f64),count as f64-1.0) as usize;
         self.rows.iter().enumerate().filter(|(_,p)|Self::friendly(p,team,&mut |a,b|relation(world,a,b))).nth(chosen).map(|(i,_)|i)
     }
-    /// Game.spawnPosts' fallback is limited to placed posts with raw paths.
-    /// An own post wins; otherwise the first active placed path is retained.
+    /// Game.spawnPosts' fallback is limited to placed posts with non-empty raw paths.
+    /// An own post wins; otherwise an active placed path is retained.
     pub fn fallback(&self,team:f64)->Option<usize> {
-        let raw=|p:&Candidate|match p.key {Key::Post(SpawnPost::Post(r))=>self.raw.iter().any(|p|p.post==r && p.points.is_some()),_=>false};
+        let raw=|p:&Candidate|match p.key {Key::Post(SpawnPost::Post(r))=>self.raw.iter().any(|p|p.post==r && p.points.as_ref().is_some_and(|pts|!pts.is_empty())),_=>false};
         self.rows.iter().position(|p|p.facts.owner==team && raw(p)).or_else(||self.rows.iter().position(raw))
+    }
+    /// Pre-start admission fallback for a 2005 battle before ScriptPostLoad hands out opening
+    /// posts. Every tier accepts only a post owned by `team` (never neutral, allied, or enemy)
+    /// and never picks a post with an empty raw point list.
+    pub fn pre_start_fallback(&self, team: f64) -> Option<usize> {
+        let non_empty_raw = |p: &Candidate| match p.key {
+            Key::Post(SpawnPost::Post(r)) => self.raw.iter().any(|raw| {
+                raw.post == r && raw.points.as_ref().is_some_and(|pts| !pts.is_empty())
+            }),
+            _ => false,
+        };
+        let has_empty_raw = |p: &Candidate| match p.key {
+            Key::Post(SpawnPost::Post(r)) => self.raw.iter().any(|raw| {
+                raw.post == r && raw.points.as_ref().is_some_and(Vec::is_empty)
+            }),
+            _ => false,
+        };
+        self.rows.iter().position(|p| p.facts.owner == team && non_empty_raw(p))
+            .or_else(|| self.rows.iter().position(|p| {
+                matches!(p.key, Key::Post(SpawnPost::Post(_))) && p.facts.owner == team && !has_empty_raw(p)
+            }))
     }
     pub fn point<W:PostsWorld>(&mut self,s:&Store,index:usize,team:f64,world:&mut W,
         mut relation:impl FnMut(f64,f64)->f64,uniform:impl FnMut()->f64)->Option<[f64;4]> {

@@ -125,6 +125,9 @@ impl<F:Lifecycle,H:HumanDriver> Services for Actions<'_, '_,F,H> {
     fn republish(&mut self,s:&mut Store,r:Ref<Character>) {
         with_store_in(self.w,s,|w|{self.lifecycle.republish(w,r,self.services.reborrow());});
     }
+    fn settle_spawn(&mut self,at:[f64;3])->[f64;3] {
+        settle_spawn_in(self.w, at)
+    }
     fn cast_spawn(&mut self,from:Vector3,direction:Vector3,span:f64,body:Ref<Body>)->Option<Vector3> {
         crate::units::native::ordnance_cast_in(self.w, f3::collision_world_in(&self.w.units),array(from),array(direction),span,Some(body),true,false)
             .map(|h|Vector3::new(h.point[0],h.point[1],h.point[2]))
@@ -184,6 +187,26 @@ use super::rules::objects::ObjectServices;
 impl<F: Lifecycle, H: HumanDriver> ObjectServices for Actions<'_, '_, F, H> {
     fn add_landing_region(&mut self, name: &str) -> RuleResult<()> {
         self.w.space_add_landing_region(name).map(|_| ()).ok_or(RuleError::NotAvailable)
+    }
+    fn script_death_region(&mut self, name: &str, add: bool) -> RuleResult<()> {
+        if !add {
+            // In the 2005 game, RemoveRegion removes matching entries whether added as a death or landing region.
+            let removed_landing = self.w.space_remove_landing_region(name);
+            let removed_death = self.w.fleet.map.as_mut()
+                .is_some_and(|map| map.script_death_region(name, false).is_ok());
+            return if removed_landing || removed_death {
+                Ok(())
+            } else if self.w.fleet.map.is_none() && self.w.space.is_none() {
+                Err(RuleError::NotAvailable)
+            } else {
+                Err(RuleError::UnknownName)
+            };
+        }
+        let map = self.w.fleet.map.as_mut().ok_or(RuleError::NotAvailable)?;
+        map.script_death_region(name, true).map_err(|e| match e {
+            crate::vehicles::native::ScriptRegionError::UnknownName => RuleError::UnknownName,
+            crate::vehicles::native::ScriptRegionError::LimitReached => RuleError::LimitReached,
+        })
     }
     fn passage_barrier(&mut self, name: &str, enabled: bool) -> bool {
         // A Space door's passage barrier follows its door; any other named
@@ -343,3 +366,76 @@ pub(super) fn object_state(w:&Root, s: &Store, object: &ObjectHandle) -> RuleRes
         };
         Ok(ObjectState { alive, team, health })
     }
+
+/// The 2005 game's spawn placement: from the spawn point a cast 10 m up (to just under a roof, else 9.9 m), then a
+/// cast 20 m down onto the nearest floor. Where a roof of any kind is within the 10 m (`roof`), this keeps the point
+/// as authored (our collision's faces do not tell a roof from a floor as the game's do); in the open, the point is
+/// set on the floor found 9.9 m above it and down (`floor`, its distance from there). A point under the terrain in
+/// the open (Dagobah's capture the flag post) so comes up onto the ground, as the game's spawns there do.
+pub(crate) fn settle_spawn_in(w: &mut Root, at: [f64; 3]) -> [f64; 3] {
+    let world = f3::collision_world_in(&w.units);
+    use crate::units::native::fixed_cast_in;
+    // Above: anything but the terrain, of any category; below: what a soldier stands on.
+    let roof = fixed_cast_in(w, world, at, [0.0, 1.0, 0.0], 10.0, u8::MAX, true).is_some();
+    let top = [at[0], at[1] + 9.9, at[2]];
+    let floor = if roof {
+        None
+    } else {
+        fixed_cast_in(w, world, top, [0.0, -1.0, 0.0], 20.0, bfe_content::collision::mask::SOLDIER, false)
+    };
+    settle_spawn(roof, floor, at)
+}
+
+pub(crate) fn settle_spawn(roof: bool, floor: Option<f64>, at: [f64;3]) -> [f64;3] {
+    match floor {
+        Some(d) if !roof => [at[0], at[1] + 9.9 - d, at[2]],
+        _ => at,
+    }
+}
+
+#[cfg(test)]
+mod settle_tests {
+    use super::settle_spawn;
+
+    #[test]
+    fn a_spawn_point_under_the_terrain_in_the_open_comes_up_onto_it() {
+        // Dagobah: the point 6.2 m under the terrain (1.89); from 9.9 m up the terrain is 3.66 m down.
+        let at = settle_spawn(false, Some(9.9 - 6.24), [-35.54, -4.35, -35.54]);
+        assert!((at[1] - 1.89).abs() < 1e-9, "{at:?}");
+        // On the ground in the open: the same height.
+        assert!((settle_spawn(false, Some(9.9 + 0.01), [0.0, 3.78, 0.0])[1] - 3.77).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_spawn_point_under_a_roof_or_over_nothing_stays_as_authored() {
+        assert_eq!(settle_spawn(true, None, [0.0, 23.73, 0.0]), [0.0, 23.73, 0.0], "in a hall (Polis Massa, Echo Base)");
+        assert_eq!(settle_spawn(false, None, [1.0, 2.0, 3.0]), [1.0, 2.0, 3.0], "no floor within reach");
+    }
+
+    #[test]
+    fn fixed_cast_settle_lifts_open_sky_spawns_and_leaves_roofed_spawns_alone() {
+        use super::settle_spawn_in;
+        use bfe_content::install::CollisionKernel;
+        let mut w = crate::world::owner::World::new();
+        // Floor quad at y = 2.0 over x,z in [-10, 10], plus roof quad at y = 6.0 over x in [20, 40], z in [-10, 10].
+        let verts: [f32; 24] = [
+            -10.0, 2.0, -10.0,  10.0, 2.0, -10.0,  10.0, 2.0, 10.0,  -10.0, 2.0, 10.0,
+             20.0, 6.0, -10.0,  40.0, 6.0, -10.0,  40.0, 6.0, 10.0,   20.0, 6.0, 10.0,
+        ];
+        let indices: [u32; 12] = [0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7];
+        let bvh = bfe_content::bvh::build(bfe_content::bvh::Positions::F32(&verts), &indices);
+        let pos = w.collision.positions(&verts);
+        let tree = w.collision.tree(pos, &indices, &bvh);
+        let world = w.collision.world_new(tree, -1, -1);
+        crate::units::f3::f3_init_in(&mut w, world, f64::NAN, 0);
+
+        // Open sky above (0, 2, 0): a point at y = 5.0 settles down onto the floor at y = 2.0.
+        let settled = settle_spawn_in(&mut w, [0.0, 5.0, 0.0]);
+        assert!((settled[1] - 2.0).abs() < 1e-4, "open point above floor settles to 2.0: {settled:?}");
+        // Under the roof at (30, 1, 0): the roof at y = 6 is within 10 m overhead, so it stays at y = 1.0.
+        let roofed = settle_spawn_in(&mut w, [30.0, 1.0, 0.0]);
+        assert_eq!(roofed, [30.0, 1.0, 0.0], "roofed point must stay as authored");
+        // Over void at (100, 1, 0): no floor within 20 m, stays as authored.
+        assert_eq!(settle_spawn_in(&mut w, [100.0, 1.0, 0.0]), [100.0, 1.0, 0.0]);
+    }
+}

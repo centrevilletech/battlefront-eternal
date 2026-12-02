@@ -88,6 +88,9 @@ pub struct Native {
 }
 
 impl Native {
+    /// The battle's world, for tests and tools that read it beside the runtime that steps it.
+    pub fn world_context(&self) -> Context { self.context.value.clone() }
+
     pub fn use_mission_spawn_screen(&mut self) {
         self.automatic_deployment = false;
     }

@@ -692,6 +692,11 @@ pub(super) fn prepare<T>(
         .map(|(key, value)| (key.into(), value.clone())).collect());
     mission.set("teams".into(), teams);
     mission.set("era".into(), ContentValue::str(&selection.era));
+    // The regions the script made deadly before the battle runs (AddDeathRegion in its setup).
+    if !setup.death_regions.is_empty() {
+        let names = setup.death_regions.iter().map(|name| ContentValue::str(name)).collect();
+        mission.set("deathRegions".into(), ContentValue::Array(Rc::new(names)));
+    }
     for (key, height) in [
         ("maxFlyHeight", setup.max_fly_height),
         ("maxPlayerFlyHeight", setup.max_player_fly_height),

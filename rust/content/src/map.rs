@@ -468,6 +468,7 @@ fn validate_spawns_strict(spawns: &Object, label: &str) -> Result<(), String> {
 }
 
 fn validate_regions_strict(regions: &[Value], label: &str) -> Result<(), String> {
+    crate::regions::validate_region_limits(regions, label)?;
     for (i, reg) in regions.iter().enumerate() {
         let obj = reg
             .as_object()
@@ -2784,5 +2785,20 @@ mod tests {
         );
         let err = MapAdmission::load(&f, GameFamily::Swbf2, "plan_map", Some("pm_a"), &[]).err().unwrap();
         assert!(err.contains("planning.bin"), "expected planning.bin in error: {err}");
+    }
+
+    #[test]
+    fn region_count_and_name_length_are_capped() {
+        let one = crate::json::parse(r#"{"name":"r","type":"box","size":[1,1,1],"center":[0,0,0]}"#).unwrap();
+        let at_cap: Vec<Value> = vec![one.clone(); crate::regions::MAX_REGIONS];
+        assert!(validate_regions_strict(&at_cap, "regions").is_ok());
+        assert!(crate::regions::validate_region_limits(&at_cap, "regions").is_ok());
+        let over_cap: Vec<Value> = vec![one; crate::regions::MAX_REGIONS + 1];
+        assert!(validate_regions_strict(&over_cap, "regions").is_err(), "over-cap regions must be rejected");
+        assert!(crate::regions::validate_region_limits(&over_cap, "regions").is_err());
+        let long_name = "a".repeat(crate::regions::MAX_REGION_NAME_LEN + 1);
+        let long_reg = crate::json::parse(&format!(r#"{{"name":"{long_name}","type":"box","size":[1,1,1],"center":[0,0,0]}}"#)).unwrap();
+        assert!(validate_regions_strict(std::slice::from_ref(&long_reg), "regions").is_err(), "over-cap region name must be rejected");
+        assert!(crate::regions::validate_region_limits(&[long_reg], "regions").is_err());
     }
 }

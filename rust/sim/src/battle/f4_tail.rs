@@ -186,6 +186,7 @@ pub struct HumanBody {
     pub aim_pitch: f64,
     pub team: u32,
     pub alive: bool,
+    pub health: f64,
     /// The vehicle's place in the store and the seat's index.
     pub seat: Option<(u32, u32)>,
 }
@@ -324,6 +325,13 @@ impl Root {
         }).collect()
     }
 
+    /// The damage a second a 2005 damage region a sphere (centre `c`, radius `r`) reaches into does to a kind of
+    /// health (0 person, 1 animal, 2 droid, 3 vehicle, 4 building); 0 elsewhere. An observation for tests and
+    /// tools; nothing in a battle reads it.
+    pub fn region_damage_at(&self, c: [f64; 3], r: f64, kind: usize) -> f64 {
+        self.fleet.map.as_ref().map_or(0.0, |m| m.region_damage(&three::Vector3::new(c[0], c[1], c[2]), r, kind))
+    }
+
     /// The 2005 navigation's refused ground routes so far, counted by
     /// [`crate::ai::nav::swbf2::RouteRefusal`] in its order; None without it.
     pub fn route_refusals(&self) -> Option<[u32; 6]> {
@@ -412,7 +420,7 @@ impl Root {
             let crate::gen::UnitBody::Soldier(soldier) = &body.soldier else { continue };
             let seat = body.seat.and_then(|l| s.seat_lease.get(l)).and_then(|l| Some((l.vehicle?.slot, l.index as u32)));
             return Some(HumanBody { position: soldier.position, aim_yaw: soldier.aim_yaw, aim_pitch: soldier.aim_pitch,
-                team: c.team.max(0.) as u32, alive: body.alive && !body.combat.dead, seat });
+                team: c.team.max(0.) as u32, alive: body.alive && !body.combat.dead, health: body.combat.health, seat });
         }
         None
     }
@@ -875,6 +883,7 @@ pub(crate) fn connection_spawn(w: &mut Root, character:crate::store::Ref<Charact
     // The team's roster, or the hero while the battle offers it to this character.
     if !state.human.human.prepared.rosters.get(team as usize).is_some_and(|r|r.contains(&class))
         && super::rules::hero_award::offered_class(w,character).is_none_or(|(_,hero)|hero!=class) {return None;}
+    let awaiting_post_load = state.owner.tail.rules.awaiting_post_load();
     let mut lifecycle=Native{local:None,character:None};let mut human=super::native_human::NoHuman;
     let mut actions=Actions{w,services:services.reborrow(),lifecycle:&mut lifecycle,human:&mut human,local:None,effects:state.effects};
     let mut world=super::owned_world::World{prepared:&mut state.owner.prepared,services:&mut actions,local:None,classic:state.owner.classic};
@@ -889,7 +898,7 @@ pub(crate) fn connection_spawn(w: &mut Root, character:crate::store::Ref<Charact
         crate::units::native::ordnance_cast_in(w, world_id,[at.x,at.y,at.z],[0.,-1.,0.],12.,Some(body),true,false)
             .map(|hit|(three::Vector3::new(hit.point[0],hit.point[1],hit.point[2]),three::Vector3::new(hit.normal[0],hit.normal[1],hit.normal[2])))
     });
-    let index=choices.choose(team,post,|a,b|f3::relation_in(&world.services.w.units,a,b),||0.5)?;
+    let index=pick_connection_post(choices,&world.services.w.units,awaiting_post_load,team,post,previous)?;
     let point=choices.point_with(&shell,index,team,&mut world,|world,a,b|f3::relation_in(&world.services.w.units,a,b),||(ordinal*0.381966)%1.0)?;
     let name=choices.name(index);
     Some((point, name))
@@ -898,9 +907,14 @@ pub(crate) fn connection_spawn(w: &mut Root, character:crate::store::Ref<Charact
     state.shell=Some(shell);
     let (point,name)=choice?;
     let w=&mut *world.services.w;
+    let position=if w.battle.has_rule_events() {
+        super::native_actions::settle_spawn_in(w,[point[0],point[1],point[2]])
+    } else {
+        [point[0],point[1],point[2]]
+    };
     let was_alive=previous.and_then(|r|w.sim.store.unit.get(r)).is_some_and(|u|u.alive);
     let unit=super::f4_factory::player(w,&F4PlayerRequest{character:Some(character),body:previous,class_name:class,
-        post:Some(name),position:[point[0],point[1],point[2]],yaw:point[3],local:false},world.services.services.reborrow())?;
+        post:Some(name),position,yaw:point[3],local:false},world.services.services.reborrow())?;
     let c=w.sim.store.character.get_mut(character).unwrap();c.unit=Some(unit);c.class_name=Some(class);
     if let Some(spawn)=&mut c.spawn {spawn.ready=false;spawn.timer=f64::INFINITY;}
     if !was_alive {if let Some(team)=w.sim.store.spawning.teams.iter_mut().find(|row|row.index==team) {team.living+=1.0;}}
@@ -913,6 +927,21 @@ pub(crate) fn connection_spawn(w: &mut Root, character:crate::store::Ref<Charact
     })();
     w.battle.tail=Some(state);
     result
+}
+
+fn pick_connection_post(
+    choices: &super::human_posts::Choices,
+    units: &crate::units::owner::Units,
+    awaiting_post_load: bool,
+    team: f64,
+    post: Option<StrId>,
+    previous: Option<crate::store::Ref<Unit>>,
+) -> Option<usize> {
+    choices.choose(team, post, |a, b| f3::relation_in(units, a, b), || 0.5).or_else(|| {
+        (previous.is_none() && awaiting_post_load)
+            .then(|| choices.pre_start_fallback(team))
+            .flatten()
+    })
 }
 
 /// StubAI's body request is an explicit command outside the owned AI span.
@@ -987,6 +1016,138 @@ mod native_commands {
         assert_eq!(state(&mut w.battle).commands.len(), 2);
         assert!(f4_tail_write_commands_in(&mut w, &[]));
         assert_eq!(super::super::f4_live::tail_input(&mut w.battle).human_count, 0);
+    }
+
+    #[test]
+    fn a_2004_joiner_with_no_post_is_refused_and_2005_pre_start_never_picks_an_enemy_post() {
+        use super::super::human_posts::Choices;
+        use super::super::mobile::Pad;
+        use super::super::world::PostsWorld;
+
+        struct StubPosts;
+        impl PostsWorld for StubPosts {
+            fn capture_team(&mut self, t: f64) -> f64 { t }
+            fn building_alive(&mut self, _: crate::store::Ref<Building>) -> bool { true }
+            fn pad(&mut self, _: &Store, _: f64) -> Pad { unreachable!() }
+            fn vehicle_position(&mut self, _: &Store, _: crate::store::Ref<Vehicle>) -> [f64; 3] { unreachable!() }
+            fn class_spawn_world(&mut self, _: &Store, _: crate::store::Ref<MobilePost>) -> Vec<[f64; 4]> { unreachable!() }
+        }
+
+        let mut w = Root::new();
+        f3::f3_init_in(&mut w, 0, f64::NAN, 0);
+        let mut s = Store::default();
+        let enemy = s.post.insert(Post {
+            name: StrId(1), active: true, team: 2.0, position: [10.0, 0.0, 0.0],
+            ai: Some(PostAi { spawn_path: Some(SpawnPath { present: true, points: vec![[10.0, 0.0, 0.0, 0.0]] }), ..PostAi::default() }),
+            ..Post::default()
+        });
+        s.command_posts.posts.push(enemy);
+        let mut choices = Choices::new(2, 0, 0);
+        choices.raw_post(enemy, Some(vec![[10.0, 0.0, 0.0, 0.0]]));
+        choices.begin(&mut s, &mut StubPosts, |_, _| None);
+
+        // 2004 battle (RuleSet::Conquest): awaiting_post_load is false, so a joiner with no post is refused.
+        assert!(!RuleSet::Conquest.awaiting_post_load());
+        assert_eq!(pick_connection_post(&choices, &w.units, false, 1.0, None, None), None);
+
+        // 2005 pre-start (awaiting_post_load == true) with only an enemy post: still refused.
+        assert_eq!(pick_connection_post(&choices, &w.units, true, 1.0, None, None), None);
+
+        // 2005 pre-start (Hoth pattern): team 1 owns an invisible control zone without a spawn path,
+        // while team 2 owns the path posts. Pre-start picks team 1's own post even when tick_in == 1.0
+        // (first tick's tail before ScriptPostLoad runs).
+        let own_zone = s.post.insert(Post {
+            name: StrId(2), active: true, team: 1.0, position: [251.0, -44.0, 83.0],
+            ..Post::default()
+        });
+        s.command_posts.posts.push(own_zone);
+        choices.raw_post(own_zone, None);
+        choices.begin(&mut s, &mut StubPosts, |_, _| None);
+        f3::set_tick_in(&mut w.units, 1.0);
+        assert_eq!(pick_connection_post(&choices, &w.units, true, 1.0, None, None), Some(1));
+
+        // After ScriptPostLoad (awaiting_post_load == false): pre-start fallback is off, so a joiner
+        // with no friendly spawn-path post is refused.
+        assert_eq!(pick_connection_post(&choices, &w.units, false, 1.0, None, None), None);
+
+        // Real ScriptRules lifecycle: Cold -> Loaded (awaiting_post_load == true) -> Active (false).
+        let chain = super::super::script::ScriptChain::new(
+            "01_arena_match",
+            vec![
+                super::super::script::ScriptChunk {
+                    name: "01_arena_match".to_string(),
+                    bytes: include_bytes!("../../tests/lua/01_arena_match.luac").as_slice().into(),
+                },
+                super::super::script::ScriptChunk {
+                    name: "01_arena_roster".to_string(),
+                    bytes: include_bytes!("../../tests/lua/01_arena_roster.luac").as_slice().into(),
+                },
+            ],
+        );
+        let script = super::super::script::ScriptRules::new(
+            chain,
+            super::super::script::ScriptRulesConfig::default(),
+        ).unwrap();
+        let mut rules = RuleSet::EventDriven(super::super::rules::events::EventDriven::new(script, 64, 8));
+        assert!(rules.awaiting_post_load(), "Cold script awaits post-load");
+        let RuleSet::EventDriven(mode) = &mut rules else { unreachable!() };
+        mode.mission_mut().unwrap().run_load().unwrap();
+        assert!(rules.awaiting_post_load(), "Loaded script still awaits post-load");
+        let RuleSet::EventDriven(mode) = &mut rules else { unreachable!() };
+        mode.mission_mut().unwrap().run_post_load_in_scope().unwrap();
+        assert!(!rules.awaiting_post_load(), "Active script has finished post-load");
+    }
+
+    #[test]
+    fn neutral_raw_post_is_never_picked_by_pre_start_fallback() {
+        use super::super::human_posts::Choices;
+        use super::super::mobile::Pad;
+        use super::super::world::PostsWorld;
+
+        struct StubPosts;
+        impl PostsWorld for StubPosts {
+            fn capture_team(&mut self, t: f64) -> f64 { t }
+            fn building_alive(&mut self, _: crate::store::Ref<Building>) -> bool { true }
+            fn pad(&mut self, _: &Store, _: f64) -> Pad { unreachable!() }
+            fn vehicle_position(&mut self, _: &Store, _: crate::store::Ref<Vehicle>) -> [f64; 3] { unreachable!() }
+            fn class_spawn_world(&mut self, _: &Store, _: crate::store::Ref<MobilePost>) -> Vec<[f64; 4]> { unreachable!() }
+        }
+
+        let mut s = Store::default();
+        let neutral = s.post.insert(Post {
+            name: StrId(1), active: true, team: 0.0, position: [5.0, 0.0, 0.0],
+            ai: Some(PostAi { spawn_path: Some(SpawnPath { present: true, points: vec![[5.0, 0.0, 0.0, 0.0]] }), ..PostAi::default() }),
+            ..Post::default()
+        });
+        let allied = s.post.insert(Post {
+            name: StrId(4), active: true, team: 3.0, position: [7.0, 0.0, 0.0],
+            ai: Some(PostAi { spawn_path: Some(SpawnPath { present: true, points: vec![[7.0, 0.0, 0.0, 0.0]] }), ..PostAi::default() }),
+            ..Post::default()
+        });
+        let enemy = s.post.insert(Post {
+            name: StrId(2), active: true, team: 2.0, position: [10.0, 0.0, 0.0],
+            ai: Some(PostAi { spawn_path: Some(SpawnPath { present: true, points: vec![[10.0, 0.0, 0.0, 0.0]] }), ..PostAi::default() }),
+            ..Post::default()
+        });
+        s.command_posts.posts.extend([neutral, allied, enemy]);
+        let mut choices = Choices::new(4, 0, 0);
+        choices.raw_post(neutral, Some(vec![[5.0, 0.0, 0.0, 0.0]]));
+        choices.raw_post(allied, Some(vec![[7.0, 0.0, 0.0, 0.0]]));
+        choices.raw_post(enemy, Some(vec![[10.0, 0.0, 0.0, 0.0]]));
+        choices.begin(&mut s, &mut StubPosts, |_, _| None);
+
+        // With only neutral, allied, and enemy raw posts, team 1 must NOT be placed at any of them.
+        assert_eq!(choices.pre_start_fallback(1.0), None, "neutral/allied/enemy raw posts must never be picked");
+
+        // When team 1 owns an invisible control zone (no spawn path), it wins over the neutral raw post.
+        let own_zone = s.post.insert(Post {
+            name: StrId(3), active: true, team: 1.0, position: [251.0, -44.0, 83.0],
+            ..Post::default()
+        });
+        s.command_posts.posts.push(own_zone);
+        choices.raw_post(own_zone, None);
+        choices.begin(&mut s, &mut StubPosts, |_, _| None);
+        assert_eq!(choices.pre_start_fallback(1.0), Some(3), "own placed post must win over neutral raw post");
     }
 }
 

@@ -3949,3 +3949,68 @@ fn each_mode_reports_its_own_score_target_to_the_view_and_wire() {
     let (con, m) = run(6, ScriptRulesConfig::strict(27));
     assert_eq!((con, m.points_shown, m.reinforcements), (None, [false, false], [Some(120), Some(120)]));
 }
+
+#[test]
+fn setup_add_death_region_is_capped_at_runtime_limit() {
+    let mut rules = ScriptRules::new(probe_chain("regions", FIXTURE_RNG_DET), ScriptRulesConfig::strict(11)).unwrap();
+    let add = rules.vm.get_global("AddDeathRegion").unwrap();
+    let mut results = Vec::new();
+    for i in 0..crate::vehicles::native::SCRIPTED_DEATH {
+        let name = ScriptValue::String(rules.vm.intern_str(&format!("d{i}")).unwrap());
+        rules.vm.call_into(&mut rules.host, add, &[name], &mut results).unwrap();
+        assert!(matches!(results.as_slice(), [ScriptValue::Bool(true)]));
+    }
+    let extra = ScriptValue::String(rules.vm.intern_str("overflow").unwrap());
+    rules.vm.call_into(&mut rules.host, add, &[extra], &mut results).unwrap();
+    assert!(matches!(results.as_slice(), [ScriptValue::Bool(false)]), "33rd setup AddDeathRegion must fail: {results:?}");
+    assert_eq!(rules.host.setup.death_regions.len(), crate::vehicles::native::SCRIPTED_DEATH);
+    let diag = rules.host.diagnostics.errors.last().expect("limit diagnostic");
+    assert_eq!(diag.kind, DiagnosticKind::RefusedWrite);
+}
+
+#[test]
+fn script_rules_mid_tick_toggles_update_map_rules_and_report_limit() {
+    use crate::battle::rules::events::{RuleActions, RuleError, RuleResult};
+    struct MapActions { map: crate::vehicles::native::MapRules }
+    impl RuleActions for MapActions {
+        fn score(&self, _: f64) -> Option<u32> { None }
+        fn start_timer(&mut self, _: StrId, _: f64) -> bool { false }
+        fn script_death_region(&mut self, name: &str, add: bool) -> RuleResult<()> {
+            self.map.script_death_region(name, add).map_err(|e| match e {
+                crate::vehicles::native::ScriptRegionError::UnknownName => RuleError::UnknownName,
+                crate::vehicles::native::ScriptRegionError::LimitReached => RuleError::LimitReached,
+            })
+        }
+    }
+    let json = bfe_content::json::parse(r#"{"scriptRegions":[
+        {"name":"turbine","type":"box","size":[5,5,5],"center":[0,0,0]}]}"#).unwrap();
+    let mut actions = MapActions { map: crate::vehicles::native::MapRules::from_json(&json, -110.0) };
+    let mut rules = ScriptRules::new(probe_chain("toggle", FIXTURE_RNG_DET), ScriptRulesConfig::strict(11)).unwrap();
+    rules.host.phase = ScriptPhase::Tick;
+    let add = rules.vm.get_global("AddDeathRegion").unwrap();
+    let rem = rules.vm.get_global("RemoveRegion").unwrap();
+    let turbine = ScriptValue::String(rules.vm.intern_str("turbine").unwrap());
+    let mut out = Vec::new();
+
+    super::adapter::enter_actions_scope(&mut actions, || {
+        rules.vm.call_into(&mut rules.host, add, &[turbine], &mut out).unwrap();
+        assert!(matches!(out.as_slice(), [ScriptValue::Bool(true)]));
+    });
+    assert!(actions.map.in_script_death_region(&three::Vector3::new(0.0, 0.0, 0.0)));
+
+    super::adapter::enter_actions_scope(&mut actions, || {
+        rules.vm.call_into(&mut rules.host, rem, &[turbine], &mut out).unwrap();
+        assert!(matches!(out.as_slice(), [ScriptValue::Bool(true)]));
+    });
+    assert!(!actions.map.in_script_death_region(&three::Vector3::new(0.0, 0.0, 0.0)));
+
+    super::adapter::enter_actions_scope(&mut actions, || {
+        for _ in 0..crate::vehicles::native::SCRIPTED_DEATH {
+            rules.vm.call_into(&mut rules.host, add, &[turbine], &mut out).unwrap();
+            assert!(matches!(out.as_slice(), [ScriptValue::Bool(true)]));
+        }
+        rules.vm.call_into(&mut rules.host, add, &[turbine], &mut out).unwrap();
+        assert!(matches!(out.as_slice(), [ScriptValue::Bool(false)]));
+    });
+    assert_eq!(rules.host.diagnostics.errors.last().unwrap().kind, DiagnosticKind::RefusedWrite);
+}

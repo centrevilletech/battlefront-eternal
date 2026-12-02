@@ -62,6 +62,8 @@ pub trait SpawningWorld: PostsWorld {
     /// Whether a soldier is set down clear of the hulls standing on the map: a spawn point a living hull covers
     /// is passed over for the next point of its path. The 2005 game's missions keep clear; a 2004 battle does not.
     fn avoids_hulls(&mut self) -> bool { false }
+    /// Settles a 2005 spawn point onto the floor before hull-clearance checks; 2004 worlds leave it unchanged.
+    fn settle_spawn(&mut self, at: [f64; 3]) -> [f64; 3] { at }
     /// Clock reads only active/team/ally count. Native owners avoid building
     /// complete spawn paths merely to count locals; capture hosts can retain
     /// their full source observation sequence through the default reader.

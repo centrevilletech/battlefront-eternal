@@ -82,6 +82,7 @@ pub(crate) fn register_all(vm: &mut ScriptVm<HostState>) -> Result<(), ScriptErr
         ("DisableBarriers", host_disable_barriers),
         ("BlockPlanningGraphArcs", host_block_planning_graph_arcs),
         ("AddDeathRegion", host_add_death_region),
+        ("RemoveRegion", host_remove_region),
         // Group 5: Events & callbacks (family-checked release forms)
         ("OnCharacterDeath", host_on_character_death),
         ("ReleaseCharacterDeath", host_release_character_death),
@@ -1234,10 +1235,40 @@ fn host_enable_barriers(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), Sc
 }
 
 fn host_add_death_region(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
+    script_death_region(ctx, true, "AddDeathRegion")
+}
+
+fn host_remove_region(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
+    script_death_region(ctx, false, "RemoveRegion")
+}
+
+/// AddDeathRegion(name) and RemoveRegion(name): the world's region of that name kills whatever enters it,
+/// or no longer does. Before the battle runs, the setup keeps the names for admission.
+fn script_death_region(ctx: &mut ScriptCallCtx<'_, HostState>, add: bool, op: &str) -> Result<(), ScriptError> {
     charge(ctx)?;
-    check_string_id(ctx, 0)?;
-    record_rule_error(ctx.host_mut(), RuleError::NotAvailable, "mission region or navigation");
-    ctx.push_return(ScriptValue::Bool(false))
+    let name = check_string(ctx, 0)?;
+    if matches!(ctx.host().phase, ScriptPhase::PostLoad | ScriptPhase::Tick) {
+        let result = with_actions(|actions| actions.script_death_region(&name, add))
+            .unwrap_or(Err(RuleError::NotAvailable));
+        if let Err(error) = result {
+            record_rule_error(ctx.host_mut(), error, op);
+            return ctx.push_return(ScriptValue::Bool(false));
+        }
+    } else {
+        if add {
+            let regions = &mut ctx.host_mut().setup.death_regions;
+            if regions.len() >= crate::vehicles::native::SCRIPTED_DEATH {
+                record_rule_error(ctx.host_mut(), RuleError::LimitReached, op);
+                return ctx.push_return(ScriptValue::Bool(false));
+            }
+            regions.push(name);
+        } else {
+            let setup = &mut ctx.host_mut().setup;
+            setup.death_regions.retain(|region| !region.eq_ignore_ascii_case(&name));
+            setup.landing_regions.retain(|region| !region.eq_ignore_ascii_case(&name));
+        }
+    }
+    ctx.push_return(ScriptValue::Bool(true))
 }
 
 // ---------------------------------------------------------------------------

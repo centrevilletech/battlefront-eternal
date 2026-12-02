@@ -153,6 +153,20 @@ impl RuleSet {
         }
     }
 
+    /// True while a 2005 mission script is installed and has not yet run `ScriptPostLoad`
+    /// to hand out opening command posts. Always false for 2004 Conquest battles.
+    pub(crate) fn awaiting_post_load(&self) -> bool {
+        match self {
+            Self::Conquest => false,
+            Self::EventDriven(mode) => mode.mission().is_some_and(|(script, _)| {
+                matches!(
+                    script.host().lifecycle,
+                    super::script::LifecycleState::Cold | super::script::LifecycleState::Loaded
+                )
+            }),
+        }
+    }
+
     pub(super) fn tick<W: RulesWorld + ?Sized>(
         &mut self,
         s: &mut Store,
