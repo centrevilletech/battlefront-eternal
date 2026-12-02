@@ -479,20 +479,6 @@ jobs:
         shell: bash
         run: python build/native/fetch-toolchain.py win x64
 
-      # The preparation's checks that only Windows can fail, run by the Python the installer ships:
-      # eight threads writing pictures into one new folder (the path check that stopped valid
-      # copies in preview 417 compared two spellings Windows gives one file), a destination past
-      # 260 characters, and names that would leave the folder. No game files.
-      - name: The preparation's path checks on Windows
-        shell: bash
-        run: |
-          toolchain/win-x64/python/python.exe -B -m unittest -v \
-            tests.test_interface_2005_export.LoadingScreenTests.test_pictures_written_side_by_side_into_one_new_folder \
-            tests.test_interface_2005_export.LoadingScreenTests.test_output_check_does_not_read_how_a_resolved_path_is_spelled \
-            tests.test_interface_2005_export.LoadingScreenTests.test_a_destination_past_260_characters_under_a_shorter_root \
-            tests.test_interface_2005_export.LoadingScreenTests.test_output_names_that_would_leave_the_root \
-            tests.test_shader_lint
-
       - name: Two synthetic battles through enhance_audio.py --serve
         shell: bash
         run: |
@@ -510,13 +496,46 @@ jobs:
           path: ${{ runner.temp }}/sound-work/*.log
           if-no-files-found: warn
 
+  # The preparation tools' own tests on Windows, run by the Python the installer ships: the program
+  # that prepares a player's game there. These tests ran on Linux alone, where the faults of
+  # Windows cannot show (the path check that stopped valid copies in preview 417 compared two
+  # spellings Windows gives one file, under eight threads). Wine is no stand-in either: a fault
+  # of the first-start work passed on Linux and under Wine and failed on this runner. The tests
+  # written for POSIX alone are left out by name with their reasons (build/ci/python-tests.py).
+  # No game files: it is the part of build/first-start-matrix.sh that needs none.
+  windows-tools:
+    name: Windows preparation tools (the installer's Python)
+    if: ${{ inputs.package_run_id == '' }}
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Cache toolchain downloads (win-x64)
+        uses: actions/cache@v6
+        with:
+          path: toolchain/.downloads
+          key: toolchain-win-x64-${{ hashFiles('build/native/fetch-toolchain.py', 'build/toolchain/ffmpeg.json') }}
+
+      - name: Fetch pinned content preparation toolchain (win-x64)
+        shell: bash
+        run: python build/native/fetch-toolchain.py win x64
+
+      - name: The preparation and packaging tools' tests with the installer's Python
+        shell: bash
+        run: |
+          export PATH="$PWD/toolchain/win-x64/bin:$PATH"
+          toolchain/win-x64/python/python.exe -B build/ci/python-tests.py
+
   # A mark that every job above passed for this tree (the files, not the commit): an artifact named
   # ci-pass-<tree>. The release workflow looks for it and skips its own run of the same tests when a
   # run of this workflow from a branch of this repository left it (release.yml, job tested). It
   # carries nothing but the tree and the run.
   passed:
     name: CI passed
-    needs: [linux, linux-lint, linux-arm64, windows, windows-app, renderer-smoke-native, windows-sound-smoke]
+    needs: [linux, linux-lint, linux-arm64, windows, windows-app, renderer-smoke-native, windows-sound-smoke, windows-tools]
     if: ${{ inputs.package_run_id == '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
