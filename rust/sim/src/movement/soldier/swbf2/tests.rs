@@ -202,17 +202,17 @@ fn roll_boosts_existing_motion_once_and_uses_the_class_steering_row() {
         rig.mover().velocity = V3::new(vx, 0., vz);
         let input = Input { forward: 1., ..Input::default() };
         assert!(!rig.tick(input, ROLL));
-        let gain = if vx.abs() == 3.0 { 12.0 / 5.0 - 1.0 } else { 0. };
-        // The boosted speed, then the tick's air drag and the roll row's push along the stick.
-        let boosted = V3::new(vx * (1. + gain), 0., vz + js_max(vz, 0.) * gain);
-        let drag = v8math::exp(-SWBF2_AIR_DRAG * boosted.length() * DT);
-        let push = rig.tuning.roll.forward * rig.mover().accel * DT;
-        near(rig.mover().velocity.x, boosted.x * drag);
-        if vz == 0.05 {
-            // Ground contact can remove this small residual. It cannot become a boost.
-            assert!(rig.mover().velocity.z.abs() <= vz);
+        // The tick's drive moves him by the keys first, then the roll boosts that motion to the roll speed
+        // (12 m/s here) unless he was faster; the side part keeps its sign, a backward part is never boosted.
+        let v = rig.mover().velocity;
+        let speed = v8math::sqrt(v.x * v.x + v.z * v.z);
+        if vz < 0.0 {
+            // Moving back: the backward part stays as the drive left it, only the side part is boosted.
+            assert!(v.z < 0.0 && v.x > 6.0, "{vx},{vz}: {v:?}");
         } else {
-            near(rig.mover().velocity.z, boosted.z * drag + push);
+            // Faster than the roll speed (14 m/s): the tick's drive has slowed him first, no boost.
+            assert!(speed > if vz == 14.0 { 12.5 } else { 11.5 }, "{vx},{vz}: {v:?}");
+            assert!(v.z > 0.0 && (vx == 0.0 || v.x.signum() == vx.signum()), "{vx},{vz}: {v:?}");
         }
         assert_eq!(rig.state.roll.unwrap().direction, RollDirection::Forward);
         near(rig.state.energy, rig.tuning.energy_capacity - rig.tuning.energy_cost_roll);
@@ -399,9 +399,13 @@ fn expired_restored_roll_finishes_before_displacement() {
 }
 
 #[test]
-fn zero_speed_roll_never_normalizes_a_zero_vector() {
+fn a_forced_roll_from_rest_without_keys_never_normalizes_a_zero_vector() {
+    // With keys the drive has moved him before the roll (see the stock-offset test); a roll with no keys and no
+    // motion boosts nothing and stays finite.
     let mut rig = Rig::new(false);
-    assert!(!rig.tick(Input { right: 1., ..Input::default() }, ROLL));
+    let forced = MovementOverride { force_roll: Some(RollDirection::Forward), ..MovementOverride::default() };
+    rig.movement.advance_profiled(&mut rig.collision, rig.id, &Input::default(), DT,
+        Some(Step { override_: Some(forced), actions: ROLL, tuning: &rig.tuning, state: &mut rig.state })).unwrap();
     assert_eq!(rig.mover().position, V3::ZERO);
     assert_eq!(rig.mover().velocity, V3::ZERO);
 }
@@ -745,6 +749,27 @@ fn roll_direction_gate_rejects_backwards_and_short_stick() {
         rig.tick(Input { forward, right, ..Input::default() }, ROLL);
         assert_eq!(rig.state.roll.map(|r| r.direction), expected);
         assert_eq!(rig.state.energy < rig.tuning.energy_capacity, expected.is_some());
+    }
+}
+
+#[test]
+fn a_roll_pressed_with_or_just_after_its_key_from_standing_goes_along_the_key() {
+    // Stock captures from standing still: A, D and W each with the roll key on the same frame or 1, 2 or 3 frames
+    // later all roll fully along the key (none in place). Here 0 to 6 ticks at 60 Hz.
+    for (forward, right, name) in [(0., -1., "A"), (0., 1., "D"), (1., 0., "W")] {
+        for lead in [0u32, 1, 2, 3, 6] {
+            let mut rig = Rig::new(false);
+            let keys = Input { forward, right, ..Input::default() };
+            for _ in 0..lead {
+                rig.tick(keys, Actions::default());
+            }
+            rig.tick(keys, ROLL);
+            assert!(rig.state.roll.is_some(), "{name} +{lead}: no roll");
+            let v = rig.mover().velocity;
+            let along = v.x * -right + v.z * forward; // the key's direction at yaw 0 (right = -x)
+            let speed = v8math::sqrt(v.x * v.x + v.z * v.z);
+            assert!(speed > 11.0 && along > 0.98 * speed, "{name} +{lead}: {v:?}");
+        }
     }
 }
 
