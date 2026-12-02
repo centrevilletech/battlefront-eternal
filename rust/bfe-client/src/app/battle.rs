@@ -3380,6 +3380,7 @@ impl BattleController {
         // CSS overlay is over the canvas. Defer only the pause UI until its
         // backdrop has been filtered; the renderer still draws the world.
         let page_spawn=self.page_battle.spawn&&self.spawn_ctrl.is_open()&&!self.pause_menu.is_open;
+        self.scene.stage_backdrop=page_spawn;
         let page_score=self.page_battle.scoreboard&&self.scoreboard_ctrl.model.is_open()&&!self.pause_menu.is_open;
         let pause_groups=self.scene.bridge.r.hud.input[render_hud::IN_GROUPS];
         if (self.authority.family() == GameFamily::Swbf2 && !mission_drawn && self.scene.spectator.is_none()) || self.pause_menu.is_open||page_spawn||page_score {self.scene.bridge.r.hud.input[render_hud::IN_GROUPS]=0.;}

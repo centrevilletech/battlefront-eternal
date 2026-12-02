@@ -394,14 +394,16 @@ impl Scene {
                 &mut self.resources,
                 &mut self.bridge,
             );
-            resources.present_holograms(
-                receiver,
-                dt.min(8. / 60.),
-                camera.position,
-                &camera.snapshot().values,
-                &world.elements,
-                &mut self.bridge,
-            );
+            if !self.stage_backdrop {
+                resources.present_holograms(
+                    receiver,
+                    dt.min(8. / 60.),
+                    camera.position,
+                    &camera.snapshot().values,
+                    &world.elements,
+                    &mut self.bridge,
+                );
+            }
             self.bridge
                 .r
                 .core

@@ -562,6 +562,9 @@ pub struct Scene {
     profile_start: Option<std::time::Instant>,
     /// This frame's last passes draw into the window itself, not the canvas (see `set_direct`).
     pub direct: bool,
+    /// The battle is the spawn stage's backdrop this frame: the command posts' holograms stay
+    /// out of it (the picked post's one stood in the screen's middle, behind the soldier).
+    pub stage_backdrop: bool,
     profile_rss_after: bool,
     bloom: bool,
     soft_focus: bool,
@@ -2079,7 +2082,7 @@ impl Scene {
                 depth_target,
                 depth_source, depth_color_source, depth_sample, depth_color,
                 render_scale: 1., render_size: size, adaptive_scale:1., resolution_target:0.,resolution_limit:0.,resolution_configured:false,resolution_last_frame:None, resolution:bfe_sim::client::timing::Timing::new(), resolution_fence:None,resolution_queries:None,resolution_query_active:false,resolution_gpu_ms:f64::NAN,resolution_scene_ms:f64::NAN,resolution_cpu_ms:f64::NAN,resolution_cpu_sample:None,resolution_timestamps:None,
-                profile_start: None, profile_rss_after: false, direct: false,
+                profile_start: None, profile_rss_after: false, direct: false, stage_backdrop: false,
                 post_images, post_mode: 0, temporal_motion:None, blur_downsize:content.map["post"]["blur"]["downsize"].as_f64().filter(|v|v.is_finite()&&*v>0.).unwrap_or(0.25), bloom_downsize: hdr.map_or(0.25, |h| h.downsize), bloom: false, soft_focus: false, vehicle_blur:false,vehicle_speed:0.,
                 reduced_far_terrain: false, shadows_enabled: shadow_count>0, shadow_bones:bones, shadow_groups, shadow_size, features, bump_mapping: true, terrain_detail: true,
                 depth_texture,
@@ -2762,7 +2765,9 @@ impl Scene {
             resources.present_shields(dt.min(8./60.), camera.position, &camera.snapshot().values, self.render_size, self.depth_texture, &mut self.bridge);
             resources.set_scene_wide(self.frame.as_ref().is_some_and(|frame| frame.wide));
             resources.present_weather(dt.min(8./60.), camera.position, &camera.snapshot().values, self.render_size, &mut self.resources, &mut self.bridge);
-            resources.present_holograms(receiver, dt.min(8./60.), camera.position, &camera.snapshot().values, &world.elements, &mut self.bridge);
+            if !self.stage_backdrop {
+                resources.present_holograms(receiver, dt.min(8./60.), camera.position, &camera.snapshot().values, &world.elements, &mut self.bridge);
+            }
             self.bridge.r.core.profile.cpu("environment effects", effects_timer);
             let hud_timer = self.bridge.r.core.profile.clock();
             resources.lights.frame(dt.min(8./60.), camera.position, camera.far());
