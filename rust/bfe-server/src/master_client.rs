@@ -146,15 +146,13 @@ impl MasterClient {
         value: Option<&Value>,
         family: u8,
     ) -> Result<Value, MasterHttpError> {
-        let (status, kind, raw) = self.exchange(path, method, value, family)?;
+        let raw = self.request_text(path, method, value, family)?;
         if raw.trim().is_empty() {
             return Ok(serde_json::json!({}));
         }
-        // An answer that is not the directory's JSON (a page of something in front of it) is
-        // told as what it is, with its status: never as the parser's words alone.
-        serde_json::from_str(&raw).map_err(|_| MasterHttpError {
-            message: not_json(status, &kind, &raw),
-            status: Some(status),
+        serde_json::from_str(&raw).map_err(|e| MasterHttpError {
+            message: e.to_string(),
+            status: None,
         })
     }
 
@@ -166,18 +164,6 @@ impl MasterClient {
         value: Option<&Value>,
         family: u8,
     ) -> Result<String, MasterHttpError> {
-        self.exchange(path, method, value, family).map(|(_, _, raw)| raw)
-    }
-
-    /// One signed request: the answer's status, content type and body. An answer of 400 or
-    /// more, and a redirect (never followed), is an error that keeps its status.
-    fn exchange(
-        &self,
-        path: &str,
-        method: &str,
-        value: Option<&Value>,
-        family: u8,
-    ) -> Result<(u16, String, String), MasterHttpError> {
         let body = match value {
             Some(v) => serde_json::to_string(v).map_err(|e| MasterHttpError {
                 message: e.to_string(),
@@ -233,31 +219,13 @@ impl MasterClient {
             }
         };
 
-        let mut response = response_res.map_err(|e| {
-            let text = e.to_string();
-            MasterHttpError {
-                message: if text.to_ascii_lowercase().contains("redirect") {
-                    format!("the directory's address answered with a redirect, not followed ({text}): check the directory address")
-                } else {
-                    text
-                },
-                status: None,
-            }
+        let mut response = response_res.map_err(|e| MasterHttpError {
+            message: e.to_string(),
+            status: None,
         })?;
 
         // Enforce the 1 MiB response body cap (`size > 1 << 20` in `requestOver`).
         let status = response.status().as_u16();
-        let kind = response
-            .headers()
-            .get("content-type")
-            .and_then(|v| v.to_str().ok())
-            .map(|v| bfe_online::text::display_text(v, 60))
-            .unwrap_or_default();
-        let location = response
-            .headers()
-            .get("location")
-            .and_then(|v| v.to_str().ok())
-            .map(|v| bfe_online::text::display_text(v, 120));
         let mut reader = response
             .body_mut()
             .with_config()
@@ -274,15 +242,13 @@ impl MasterClient {
         })?;
 
         // Preserve `status` on HTTP >= 400 so `OnlineServer.beat` can distinguish HTTP rejections from family routing errors.
-        // An answer that is not the directory's JSON keeps its status too: it is an answer, not a
-        // network failure.
         if status >= 400 {
             let parsed: Value = if raw.trim().is_empty() {
                 Value::Null
             } else {
-                serde_json::from_str(&raw).map_err(|_| MasterHttpError {
-                    message: not_json(status, &kind, &raw),
-                    status: Some(status),
+                serde_json::from_str(&raw).map_err(|e| MasterHttpError {
+                    message: e.to_string(),
+                    status: None,
                 })?
             };
             let err_msg = parsed
@@ -295,18 +261,7 @@ impl MasterClient {
                 status: Some(status),
             });
         }
-        // A redirect is never followed (the request is signed for this directory only): it is
-        // not an answer, whatever its body.
-        if (300..400).contains(&status) {
-            return Err(MasterHttpError {
-                message: match location {
-                    Some(to) => format!("the directory's address answered HTTP {status}, a redirect to {to} (not followed: check the directory address)"),
-                    None => format!("the directory's address answered HTTP {status}, a redirect (not followed: check the directory address)"),
-                },
-                status: Some(status),
-            });
-        }
-        Ok((status, kind, raw))
+        Ok(raw)
     }
 
     /// Requests a single-use signal ticket via `POST /v1/signal-ticket` and opens the `/v1/signal`
@@ -650,52 +605,6 @@ fn ws_loop(
         }
     }
     socket.close();
-}
-
-/// What an answer that is not JSON was, for the log: its status, its content type and, for a web
-/// page (a proxy's error page, a site in place of the directory), its title, else its first words.
-fn not_json(status: u16, kind: &str, raw: &str) -> String {
-    let lower = raw.to_ascii_lowercase();
-    let title = lower.find("<title>").and_then(|at| {
-        let from = at + "<title>".len();
-        lower[from..].find("</title>").map(|len| &raw[from..from + len])
-    });
-    let what = match title {
-        Some(title) => format!("a web page titled \"{}\"", bfe_online::text::display_text(title, 80)),
-        None => format!("\"{}\"", bfe_online::text::display_text(raw, 80)),
-    };
-    let kind = if kind.is_empty() { String::new() } else { format!(", {kind}") };
-    format!("the directory's address answered HTTP {status}{kind} with {what}, not the directory's JSON (a proxy or another site in front of it?)")
-}
-
-#[cfg(test)]
-mod answer_tests {
-    use super::*;
-    use crate::sponsor_logo::review_tests::serve;
-
-    fn answer(head: &str, body: &str) -> MasterHttpError {
-        let (port, _) = serve(format!("{head}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()));
-        let client = MasterClient::new(&format!("http://127.0.0.1:{port}"), ServerIdentity::generate().unwrap(), true).unwrap();
-        client.request("/v1/servers/x/logo", "PUT", Some(&serde_json::json!({"png": "AAAA"})), 0).unwrap_err()
-    }
-
-    /// A logo upload answered by a page in front of the directory (a proxy's "413", a site) is
-    /// logged as that page with its status, never as "expected value at line 1 column 1", and
-    /// keeps its status (an answer, not a network failure).
-    #[test]
-    fn an_answer_that_is_not_the_directorys_json_says_what_it_was() {
-        let page = "<html>\r\n<head><title>413 Request Entity Too Large</title></head>\r\n<body>nginx</body></html>";
-        let e = answer("HTTP/1.1 413 Request Entity Too Large\r\nContent-Type: text/html", page);
-        assert_eq!(e.status, Some(413));
-        assert!(e.message.contains("HTTP 413") && e.message.contains("413 Request Entity Too Large") && e.message.contains("text/html"), "{}", e.message);
-        assert!(!e.message.contains("line 1 column 1"), "{}", e.message);
-        let e = answer("HTTP/1.1 200 OK\r\nContent-Type: text/plain", "ok\u{1b}[2J thanks");
-        assert_eq!(e.status, Some(200));
-        assert!(e.message.contains("HTTP 200") && e.message.contains("ok") && !e.message.contains('\u{1b}'), "{}", e.message);
-        // The directory's own refusal is still told in its words.
-        let e = answer("HTTP/1.1 403 Forbidden\r\nContent-Type: application/json", r#"{"error":"logo not shown"}"#);
-        assert_eq!((e.status, e.message.as_str()), (Some(403), "logo not shown"));
-    }
 }
 
 #[cfg(test)]
