@@ -1855,7 +1855,7 @@ impl Scene {
         // Adding descriptors alone leaves the retained submission list empty.
         bridge.r.world.sort(false);
         let mut water_host = if !water_data.is_null() {
-            let far_reach = content.map["distance"]["farScene"][1].as_f64().unwrap_or(3000.);
+            let far_reach = far_scene_reach(&content.map, is_swbf2);
             // A weather of anything but quads storms (storms()).
             let rain = &content.map["weather"]["precipitation"];
             let stormy = rain.is_object() && !rain["Type"][0].as_str().unwrap_or("").eq_ignore_ascii_case("quads");
@@ -1962,14 +1962,7 @@ impl Scene {
         let mut projection = Matrix4::default();
         let top = far_near * (60.0f64.to_radians() * 0.5).tan();
         let right = top * size[0] as f64 / size[1] as f64;
-        let far_reach = if is_swbf2 {
-            content.map["distance"]["farScene"][1]
-                .as_f64()
-                .unwrap_or(3000.)
-                .max(content.map["distance"]["lowRes"]["maxDistance"].as_f64().unwrap_or(0.))
-        } else {
-            content.map["distance"]["farScene"][1].as_f64().unwrap_or(3000.)
-        };
+        let far_reach = far_scene_reach(&content.map, is_swbf2);
         projection.make_perspective(-right, right, top, -top, far_near, far_reach, CoordinateSystem::WebGL);
         deferred += static_content.deferred;
         eprintln!(
@@ -3678,6 +3671,31 @@ impl Scene {
     }
 }
 
+/// How far the far scene reaches. The 2004 game: the second value of the sky's
+/// FarSceneRange (3000 m without one). The 2005 game reads one value `v` as
+/// the range `v / 2 .. 3v / 2`, two as they are, and draws no far scene at all
+/// when the range starts at 0 or before (Dagobah, Naboo, Yavin 4: the near
+/// scene and the sky are all there is): the far image then holds nothing past
+/// the map's own near scene. With a far scene, its low-detail ground may reach
+/// further (LowResTerrain's MaxDistance).
+fn far_scene_reach(map: &serde_json::Value, is_swbf2: bool) -> f64 {
+    let range = &map["distance"]["farScene"];
+    if !is_swbf2 {
+        return range[1].as_f64().unwrap_or(3000.);
+    }
+    let values: Vec<f64> = range.as_array().into_iter().flatten().filter_map(serde_json::Value::as_f64).collect();
+    let (start, end) = match values.as_slice() {
+        [] => return 3000.,
+        [v] => (v * 0.5, v * 1.5),
+        [start, end, ..] => (*start, *end),
+    };
+    if start > 0. {
+        end.max(map["distance"]["lowRes"]["maxDistance"].as_f64().unwrap_or(0.))
+    } else {
+        map["distance"]["nearScene"][3].as_f64().filter(|v| v.is_finite() && *v > 0.3).unwrap_or(500.)
+    }
+}
+
 /// A map's battlefield, its centre (x, z) and radius (every command post and
 /// spawn point lies inside), and the far end of the map's own near scene.
 /// The game never draws the near ground past that range, and outside the
@@ -4647,6 +4665,21 @@ mod camera_tests {
         assert_eq!(active.volume.inverse, metas[0].inverse);
         // Outside the suppression sphere -> global sun shadows stay active.
         assert!(select_regional_shadow(&metas, [19.0, 0.0, 0.0]).is_none());
+    }
+
+    #[test]
+    fn the_2005_far_scene_reads_one_value_as_a_range_and_a_zero_start_as_none() {
+        let map = |far: serde_json::Value| serde_json::json!({"distance": {"nearScene": [20.0, 30.0, 60.0, 80.0], "farScene": far, "lowRes": {"maxDistance": 1500.0}}});
+        // Dagobah, Naboo (one value 0) and Yavin 4 (0, 0): no far scene; the far image ends with the near scene.
+        assert_eq!(far_scene_reach(&map(serde_json::json!([0.0])), true), 80.);
+        assert_eq!(far_scene_reach(&map(serde_json::json!([0.0, 0.0])), true), 80.);
+        // Mygeeto's one value 1000: 500 to 1500.
+        assert_eq!(far_scene_reach(&map(serde_json::json!([1000.0])), true), 1500.);
+        assert_eq!(far_scene_reach(&map(serde_json::json!([450.0, 1000.0])), true), 1500., "low-detail ground reaching further");
+        assert_eq!(far_scene_reach(&map(serde_json::json!([5000.0, 5000.0])), true), 5000.);
+        // The 2004 game as before.
+        assert_eq!(far_scene_reach(&map(serde_json::json!([0.0])), false), 3000.);
+        assert_eq!(far_scene_reach(&map(serde_json::json!([400.0, 1400.0])), false), 1400.);
     }
 
     #[test]
