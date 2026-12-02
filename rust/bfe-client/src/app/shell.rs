@@ -1201,6 +1201,9 @@ impl ShellHost {
         let about = AboutInfo::from_content_dir(&family_dir, release.as_deref());
         let mut app = ShellApp::new(data.clone(), Some(&about));
         settings.apply_to_shell_app(&mut app);
+        // A game never chosen is not mentioned on the version line.
+        app.set_added_games([bfe_family::GameFamily::Swbf1, bfe_family::GameFamily::Swbf2]
+            .map(|family| settings.desktop.game_dir_for(family).is_some()));
 
         // Start front-end shell audio mixer and queue initial transition cues.
         let mut shell_audio = ShellAudioMixer::new(&data, Some(&family_dir));
