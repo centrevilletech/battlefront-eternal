@@ -730,6 +730,53 @@ fn a_waiting_player_chooses_again_or_takes_his_choice_back() {
     let _ = fs::remove_dir_all(&root);
 }
 
+/// A player who joins a battle under way takes a place another player left
+/// while prepared for a wave that has since passed: that wave is not his, so
+/// his opening pick deploys him at once, never held for the next wave.
+#[test]
+fn a_player_who_joins_a_battle_under_way_deploys_on_his_opening_pick() {
+    use bfe_family::GameFamily;
+    let root = temp_dir("joins-under-way");
+    let content = GameFamily::Swbf2.content_dir(&root);
+    common::invented_mission(&content, &["cw"]);
+    common::replace_mission_script(&content, "cw", include_bytes!("../../../tests/fixtures/mission-scripts/vigil.luac"));
+    let mut host = NativeWorldHost::load_battle(&root, GameFamily::Swbf2, "?map=swbf2/yard&side=rep&ai=off&seed=1&mode=eli", 1, OPEN).unwrap();
+    let welcome = host.add_player("one", "One", false, false, true).unwrap();
+    host.handle_start("one", 1000.);
+    let classes = host.registry_descriptor["classes"].as_array().unwrap().clone();
+    let id = classes.iter().find(|entry| entry[1].as_str() == Some(&welcome.class_name)).unwrap()[0].as_u64().unwrap() as u16;
+    let choice = || (3u8, [id.to_le_bytes(), 0u16.to_le_bytes()].concat());
+    let mut player = Lone { host, now: 1000., life: welcome.generation, edge: 0 };
+    player.idle(40);
+    let mut deployed = player.turn(vec![choice()]);
+    while deployed.1.is_none() && deployed.0 < 200 { deployed = player.turn(vec![]); }
+    assert!(deployed.1.is_some(), "his choice deploys him");
+    // He falls, waits out his own four seconds and is prepared for a wave; he leaves before it comes.
+    for _ in 0..40 { player.turn(vec![]); }
+    let mut fallen = player.turn(vec![(4, vec![])]);
+    for _ in 0..4 {
+        if fallen.1.is_some() { fallen = player.turn(vec![]); }
+    }
+    assert_eq!(fallen.1, None, "he fell");
+    let waits = player.idle(250).expect("he waits for a wave");
+    player.host.remove_player("one");
+    // The battle goes on past that wave without anyone in it.
+    while player.host.tick < waits.due + 120 {
+        player.now += 1000. / 60.;
+        let _ = player.host.step(player.now, (1_700_000_000_000.0 + player.now) as _).unwrap();
+    }
+    // A new player joins in that place and picks at once.
+    let welcome = player.host.add_player("one", "One", false, false, true).unwrap();
+    player.host.handle_start("one", player.now);
+    (player.life, player.edge) = (welcome.generation, 0);
+    player.idle(20);
+    let chosen = player.turn(vec![choice()]);
+    let mut back_in = chosen;
+    while back_in.1.is_none() && back_in.0 < chosen.0 + 900 { back_in = player.turn(vec![]); }
+    assert!(back_in.1.is_some() && back_in.0 <= chosen.0 + 60, "his opening pick deploys him at once: chose at {}, in at {back_in:?}", chosen.0);
+    let _ = fs::remove_dir_all(&root);
+}
+
 /// A scripted battle takes every player its teams have room for: each one's
 /// body steps from the tick it spawns on, however many bodies the battle was
 /// admitted with, and a player past the last is refused alone.

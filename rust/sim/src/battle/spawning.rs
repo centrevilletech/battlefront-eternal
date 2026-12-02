@@ -1120,6 +1120,10 @@ fn finish_spawn<W:SpawningWorld + ?Sized>(s:&mut Store,r:Ref<Character>,t:f64,po
         release(&mut s.spawning, post, human, own);
         sp_mut(ch_mut(s, r)).ordinal = Some(-1.0);
     }
+    // A player's wave is spent once he is in: his next one is set when he is prepared again.
+    if ch(s, r).human {
+        sp_mut(ch_mut(s, r)).wave = Some(0.0);
+    }
     unit
 }
 

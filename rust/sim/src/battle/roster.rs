@@ -249,6 +249,8 @@ pub fn reserve_with<W: RosterWorld + ?Sized>(s: &mut Store, team: f64, id: Playe
     let spawn = c.spawn.as_mut().expect("a Character the spawn manager made");
     spawn.ready = false;
     spawn.timer = f64::INFINITY;
+    // The wave the place's last holder was prepared for is not his: he joins with none of his own.
+    spawn.wave = Some(0.0);
     world.reassigned(s, r);
     Ok(r)
 }

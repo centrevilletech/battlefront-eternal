@@ -49,6 +49,8 @@ pub(crate) fn bind(w: &mut World, player: u32) -> Result<Ref<Character>, &'stati
     // The mission owns the personal countdown after an actual death.
     if spawn.timer == f64::INFINITY {
         spawn.timer = 0.;
+        // A place taken by a joining player: the wave its last holder was prepared for is not his.
+        spawn.wave = Some(0.0);
     }
     let connections = w.battle.connections.as_mut().unwrap();
     connections.rows[character.slot as usize].as_mut().ok_or("missing mission connection")?.mission = Some(player);
