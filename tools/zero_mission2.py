@@ -631,7 +631,9 @@ def prepare_opening(args, *, initializing=False):
                 except (OSError, ValueError) as error:
                     return Ran(False, [str(error)])
                 finally:
-                    shutil.rmtree(work, ignore_errors=True)
+                    # The retrying removal (zero_retry), as the other steps' scratch folders: on Windows a scan or
+                    # Explorer may hold a file there for a moment.
+                    rmtree(work, ignore_errors=True)
             steps.append(step(f"energy:{map_id}", "extra", f"Energy materials of {map_id}", 1, True, build_energy))
         # Drawing-only props attached to placed objects (Jabba on his bed, the rancor in its pit):
         # an optional step after the map, in attached/<map>/, listed with the shared files and never
