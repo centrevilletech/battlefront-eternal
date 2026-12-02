@@ -179,7 +179,13 @@ class AudioCacheTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             target = Path(directory) / 'shared.json'
             real = Path.replace
-            refusals = iter([PermissionError(13, 'Access is denied')] * 2)
+            # The answer Windows gives while another program holds the file: only that one is waited
+            # out, on any system this test runs on.
+            def refusal():
+                error = PermissionError(13, 'Access is denied')
+                error.winerror = 5
+                return error
+            refusals = iter([refusal(), refusal()])
 
             def flaky(self, other):
                 error = next(refusals, None)
