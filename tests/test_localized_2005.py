@@ -76,7 +76,9 @@ class LocalizedCopies(unittest.TestCase):
                     self.assertEqual(report["notes"], [])
                     self.assertEqual(report["language"]["text"], language)
                     movies = zero_family.profile("swbf2").archives(game)["movies"]
-                    self.assertEqual(movies.name.lower(), f"shell{suffix}.mvs")
+                    # Spelled as on disk on every file system (the 2004 movie index records the path).
+                    self.assertEqual(movies.name, f"shell{suffix}.mvs".upper() if upper else f"shell{suffix}.mvs")
+                    self.assertEqual(movies.parent.name, "MOVIES" if upper else "movies")
                     self.assertTrue(movies.is_file())
 
     def test_a_copy_without_movies_prepares_with_a_note(self):

@@ -81,7 +81,7 @@ class FamilyProfile:
     def archives(self, game):
         """The archives the front end and preparation read under game."""
         import zero_language
-        from zero_paths import resolve
+        from zero_paths import child, resolve
         game = Path(game)
         found = {
             "common": zero_language.common_archive(game, family=self.id),
@@ -91,7 +91,7 @@ class FamilyProfile:
             "sound": resolve(game, self.sound_dir, "shell.lvl"),
             "bank": resolve(game, self.sound_dir, "common.bnk"),
             # shell.mvs, else the copy's own language's (shellfr.mvs in a French copy): zero_language.
-            "movies": (zero_language.movie_archive(resolve(game, self.movies_dir), core=lambda: resolve(game, "core.lvl").read_bytes())
+            "movies": (zero_language.movie_archive(child(game, self.movies_dir),core=lambda: resolve(game, "core.lvl").read_bytes())
                        or resolve(game, self.movies_dir, "shell.mvs")),
             "mission": resolve(game, "mission.lvl"),
         }

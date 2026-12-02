@@ -97,11 +97,10 @@ def movie_archive(folder, name="shell", core=None):
     MOVIE_SUFFIX), spelled as on disk; None when the folder holds none. The unsuffixed name is taken first, so
     a copy that has it reads as it always did; among the others, the language core.lvl's text is in (core: a
     function giving its bytes, read only when there is a choice), else the one whose name sorts earliest."""
+    # Always from the folder's listing, never the name asked for: the 2004 movie index records the archive's
+    # path, and a file system that ignores case (Windows, macOS) would otherwise give back the asked spelling.
     if folder is None:
         return None
-    exact = Path(folder) / f"{name}.mvs"
-    if exact.is_file():
-        return exact
     try:
         entries = sorted((entry for entry in Path(folder).iterdir() if entry.is_file()), key=lambda entry: entry.name.lower())
     except OSError:
@@ -111,7 +110,10 @@ def movie_archive(folder, name="shell", core=None):
     for entry in entries:
         stem, dot, extension = entry.name.lower().rpartition(".")
         if dot and extension == "mvs" and stem.startswith(name.lower()) and stem[len(name):] in suffixes:
-            found.setdefault(stem[len(name):], entry)
+            suffix = stem[len(name):]
+            # Two spellings of one name (only where case matters): the one spelled as asked.
+            if suffix not in found or entry.name == f"{name}{suffix}.mvs":
+                found[suffix] = entry
     if "" in found:
         return found[""]
     if len(found) > 1 and core is not None:
