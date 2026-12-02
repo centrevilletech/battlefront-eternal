@@ -479,6 +479,20 @@ jobs:
         shell: bash
         run: python build/native/fetch-toolchain.py win x64
 
+      # The preparation's checks that only Windows can fail, run by the Python the installer ships:
+      # eight threads writing pictures into one new folder (the path check that stopped valid
+      # copies in preview 417 compared two spellings Windows gives one file), a destination past
+      # 260 characters, and names that would leave the folder. No game files.
+      - name: The preparation's path checks on Windows
+        shell: bash
+        run: |
+          toolchain/win-x64/python/python.exe -B -m unittest -v \
+            tests.test_interface_2005_export.LoadingScreenTests.test_pictures_written_side_by_side_into_one_new_folder \
+            tests.test_interface_2005_export.LoadingScreenTests.test_output_check_does_not_read_how_a_resolved_path_is_spelled \
+            tests.test_interface_2005_export.LoadingScreenTests.test_a_destination_past_260_characters_under_a_shorter_root \
+            tests.test_interface_2005_export.LoadingScreenTests.test_output_names_that_would_leave_the_root \
+            tests.test_shader_lint
+
       - name: Two synthetic battles through enhance_audio.py --serve
         shell: bash
         run: |
