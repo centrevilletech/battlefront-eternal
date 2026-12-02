@@ -4,8 +4,8 @@
 # The game shows them once after it updates (What's new), in the update notice, and in Options,
 # UPDATES under separate NEW and BUG FIXES headings. Lines starting with # are comments and are
 # not shown. Write them for each preview in the change that merges it; no dashes between words.
-New: Starting Battlefront Eternal while it is already running says so, instead of preparing the same files a second time
+New: Starting Battlefront Eternal while it is already running brings its window forward, instead of preparing the same files a second time
 Fixed: A game library you looked into with Explorer or Finder opens to the menu again, instead of being refused or prepared again
-Fixed: Preparing on Windows no longer stops when an antivirus scan or Explorer holds one of its files for a moment
-Fixed: Preparing works under a Windows user name with accents, spaces or an apostrophe
-Fixed: A library that holds only Battlefront II stays ready to play after an update and gets the update's sound changes
+Fixed: Preparing on Windows no longer stops when an antivirus scan or Explorer holds a file for a moment, or under a user name with accents
+Fixed: A library with only Battlefront II stays ready after an update, gets its sound updates, and no longer shows the 2004 game as not prepared
+Fixed: A library with both games gets the sound updates of both
