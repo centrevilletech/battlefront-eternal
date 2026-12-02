@@ -38,6 +38,10 @@ pub const PROVISIONAL_SPACE_EJECT_KILLS_PILOT: bool = true;
 /// starfighter without overlapping an existing parked hull (metres).
 pub const PROVISIONAL_PAD_CLEAR_RADIUS: f64 = 8.0;
 
+/// How near its own pad an empty landed craft must stand to wait there
+/// without expiring (metres, ground plane).
+pub const PROVISIONAL_HOME_RADIUS: f64 = 2.5;
+
 /// Provisional trick cooldown between consecutive maneuvers (seconds).
 pub const PROVISIONAL_TRICK_COOLDOWN: f64 = 0.5;
 
@@ -3159,8 +3163,9 @@ impl SpaceFighter {
 
         // Abandonment expiry timer when unoccupied away from home pad.
         if self.alive && !self.occupied() {
-            let at_home = (self.position[0] - pad.position[0]).abs() < PROVISIONAL_PAD_CLEAR_RADIUS
-                && (self.position[2] - pad.position[2]).abs() < PROVISIONAL_PAD_CLEAR_RADIUS
+            // Home is its own pad, not anywhere near it: a craft parked off
+            // its pad (its hull may cover the next pad) is abandoned as any other.
+            let at_home = v8math::hypot(self.position[0] - pad.position[0], self.position[2] - pad.position[2]) < PROVISIONAL_HOME_RADIUS
                 && self.state == SpaceFlightState::Landed;
             if !at_home {
                 self.empty_timer += dt;
@@ -4820,6 +4825,28 @@ mod tests {
         let exit = craft.dismount_on_deck(&profile, &bounds, &mut coll, world, false).expect("a clear side");
         assert!((v8math::hypot(exit[0], exit[2]) - 4.5).abs() < 1e-6, "{exit:?}");
         assert!((craft.dismount_position(&profile)[0] - 4.5).abs() < 1e-6, "level right whatever the bank");
+    }
+
+    // An empty craft parked off its own pad (its hull may reach over the next
+    // pad) is abandoned as any other: it expires and decays. On its pad it waits.
+    #[test]
+    fn an_empty_craft_parked_off_its_pad_expires() {
+        let (mut coll, world_id, bounds, mut flags) = synthetic_world();
+        let profile = synthetic_fighter_profile();
+        let pad = SpaceVehiclePad {
+            name: "pad".into(), team: 1, profile_index: 0, control_zone: String::new(), position: [0.0, 0.0, 0.0],
+            yaw: 0.0, matrix: Matrix4::default().elements, spawn_count: 1, spawn_time: 5.0, expire_time_enemy: 1.0,
+            expire_time_field: 1.0, decay_time: 1.0, respawn_timer: 5.0, floor_y: 0.0,
+        };
+        let mut home = SpaceFighter::spawned_on_pad(0, 1, 0, &pad, 0, &profile, 0.0, Some(0), None);
+        let mut off = home.clone();
+        off.position[0] += 6.0;
+        for _ in 0..240 {
+            home.step_tick(1.0 / 60.0, &profile, &pad, &bounds, &mut coll, world_id, &mut flags);
+            off.step_tick(1.0 / 60.0, &profile, &pad, &bounds, &mut coll, world_id, &mut flags);
+        }
+        assert!(home.alive && home.health == home.max_health, "on its pad it waits");
+        assert!(!off.alive || off.health < off.max_health, "6 m off its pad it decays: {}", off.health);
     }
 
     #[test]
