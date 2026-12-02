@@ -248,6 +248,12 @@ impl Clocks {
             self.shot_from = Some(tick);
         }
     }
+    /// The world's count of this soldier's rounds, taken as already played:
+    /// a soldier whose shots this client draws from his own trigger fires
+    /// from those, and the world's word of each round is not a second shot.
+    pub fn fired_elsewhere(&mut self, counter: f64) {
+        self.fire = counter;
+    }
     /// A thrown weapon pressed at `tick`: its throw plays from there.
     pub fn throw_pressed(&mut self, tick: u32) {
         if self.throw_from.is_none_or(|from| from < tick) {

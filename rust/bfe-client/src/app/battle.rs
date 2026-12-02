@@ -3079,7 +3079,7 @@ impl BattleController {
                 sender.preview(receiver);
                 sender.ease_walker_turn(receiver, dt);
                 if receiver.infantry_view.is_some() {
-                    replay.present_local_infantry(receiver, sender);
+                    replay.present_local(receiver, sender);
                 } else {
                     replay.frame(receiver, sender);
                     sender.note_replayed_state(replay.body.as_ref().and_then(|_| replay.swbf2_state()));

@@ -1300,7 +1300,7 @@ impl Sound {
             }
         }
         // The player's own rounds fired in this frame's replay are heard now.
-        self.replaying = prediction.is_some_and(|p| p.ahead());
+        self.replaying = prediction.is_some_and(|p| p.shots_ahead());
         let swbf2 = self.runtime.phase.family() == bfe_family::GameFamily::Swbf2;
         if let Some(prediction) = prediction {
             for shot in &prediction.shots {
