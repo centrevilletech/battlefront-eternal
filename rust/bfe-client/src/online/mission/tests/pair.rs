@@ -1441,3 +1441,103 @@ fn a_client_and_server_join_across_optional_attached_set_pieces_on_jabbas_palace
         println!("ATTACHED_CROSS_JOIN OK {label} fp={client_fp}");
     }
 }
+
+/// A map's haze pack (haze/<map>/) is drawing only: a client with it joins a server without
+/// it and the reverse, the fingerprints equal, and only the client with the pack has the haze.
+#[test]
+fn a_client_and_server_join_across_the_optional_haze_pack() {
+    use bfe_content::files::DirFiles;
+    use bfe_content_native::fingerprint::hash_for_family;
+    let base_dir = std::env::temp_dir().join(format!("bfe-pair-haze-base-{}", std::process::id()));
+    let with_dir = std::env::temp_dir().join(format!("bfe-pair-haze-with-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base_dir);
+    let _ = std::fs::remove_dir_all(&with_dir);
+    let base_root = common::minimal_content_dir(&base_dir);
+    common::invented_mission(&GameFamily::Swbf2.content_dir(&base_root), &["cw"]);
+    let with_root = common::minimal_content_dir(&with_dir);
+    common::invented_mission(&GameFamily::Swbf2.content_dir(&with_root), &["cw"]);
+    let haze_dir = GameFamily::Swbf2.content_dir(&with_root).join("haze/yard");
+    std::fs::create_dir_all(haze_dir.join("textures")).unwrap();
+    std::fs::write(haze_dir.join("textures/fluffy.png"), [0u8; 8]).unwrap();
+    std::fs::write(
+        haze_dir.join("haze.json"),
+        r#"{"atmosphere":{"fogCloud":{"texture":"fluffy","range":[60,100],"color":[168,172,180,128],"velocity":[5,0],"rotation":0.1,"height":16,"size":28,"density":60,"cell":256},"dust":null},"textures":{"fluffy":"textures/fluffy.png"}}"#,
+    )
+    .unwrap();
+
+    let query = "?map=swbf2/yard&side=rep&ai=off&seed=1&mode=eli";
+    let content_query = bfe_family::swbf2::content_query(query, "yard").unwrap();
+    let textures = crate::scene::TextureOptions { compressed: false, max_size: 4096, capabilities: 0 };
+    for (server_root, client_root, client_has_haze) in [(&base_root, &with_root, true), (&with_root, &base_root, false)] {
+        let host = NativeWorldHost::load_battle(server_root, GameFamily::Swbf2, query, 1, OPEN).unwrap();
+        let client_folder = GameFamily::Swbf2.content_dir(client_root);
+        let client_fp = hash_for_family(&DirFiles::from_resolved_root(&client_folder, GameFamily::Swbf2), GameFamily::Swbf2, &content_query).unwrap();
+        assert_eq!(host.fingerprint, client_fp, "the optional haze pack must not change the 2005 fingerprint");
+        let content = crate::scene::Scene::online_content_swbf2(&client_folder, "yard", &content_query, textures, None).unwrap();
+        assert_eq!(content.map["atmosphere"].is_object(), client_has_haze);
+        if client_has_haze {
+            assert_eq!(content.texture_paths.get("fluffy").map(String::as_str), Some("haze/yard/textures/fluffy.png"));
+        }
+        let mut pair = Pair::join(host, client_root, query, "yard", 1000.);
+        let mut judge = Judge::default();
+        for _ in 0..60 {
+            pair.turn(&[], vec![]);
+            judge.see(&pair);
+        }
+        judge.verdict(50);
+    }
+    let _ = std::fs::remove_dir_all(&base_dir);
+    let _ = std::fs::remove_dir_all(&with_dir);
+}
+
+/// The same on real prepared content: Dagobah (its FogCloud band) and Hoth (its placed snow
+/// dust and mist), each way round, 180 ticks of play.
+#[test]
+#[ignore = "requires BFE_SWBF2_PREPARED and BFE_SWBF2_PREPARED_WITH_HAZE"]
+fn a_client_and_server_join_across_the_optional_haze_pack_on_prepared_maps() {
+    use bfe_content::files::DirFiles;
+    use bfe_content_native::fingerprint::hash_for_family;
+    use bfe_sim::world::admit::{mission::{MissionPreferences, MissionSelection}, Bots, Options};
+    let base_content = std::path::PathBuf::from(std::env::var_os("BFE_SWBF2_PREPARED").expect("BFE_SWBF2_PREPARED"));
+    let with_content = std::path::PathBuf::from(std::env::var_os("BFE_SWBF2_PREPARED_WITH_HAZE").expect("BFE_SWBF2_PREPARED_WITH_HAZE"));
+    let root_of = |p: &std::path::Path| p.parent().and_then(std::path::Path::parent).expect("<root>/swbf2/.content").to_path_buf();
+    let (base_root, with_root) = (root_of(&base_content), root_of(&with_content));
+    let textures = crate::scene::TextureOptions { compressed: false, max_size: 4096, capabilities: 0 };
+    for (map, era, side) in [("dag1", "cw", "rep"), ("hot1", "gcw", "imp")] {
+        let options = Options {
+            family: GameFamily::Swbf2,
+            map: map.into(),
+            mode: "con".into(),
+            side: side.into(),
+            seed: 1,
+            bots: Bots::read("classic", "medium", "full"),
+            ..Default::default()
+        };
+        let selection = MissionSelection { family: GameFamily::Swbf2, map: map.into(), era: era.into(), mode: "con".into(), seed: 1 };
+        for (label, server_content, client_root, client_has_haze) in [
+            ("client-with-haze -> server-without-haze", &base_content, &with_root, true),
+            ("client-without-haze -> server-with-haze", &with_content, &base_root, false),
+        ] {
+            let host = NativeWorldHost::developer_mission(server_content, &options, &selection, MissionPreferences { bots_per_team: Some(4), ..Default::default() }, 1).unwrap();
+            let query = host.query.clone();
+            let content_query = bfe_family::swbf2::content_query(&query, map).unwrap();
+            let client_folder = GameFamily::Swbf2.content_dir(client_root);
+            let client_fp = hash_for_family(&DirFiles::from_resolved_root(&client_folder, GameFamily::Swbf2), GameFamily::Swbf2, &content_query).unwrap();
+            assert_eq!(host.fingerprint, client_fp, "{map} {label}: fingerprint mismatch");
+            let content = crate::scene::Scene::online_content_swbf2(&client_folder, map, &content_query, textures, None).unwrap();
+            assert_eq!(content.map["atmosphere"].is_object(), client_has_haze, "{map} {label}: haze presence");
+            let defs = content.defs().unwrap();
+            let client_registry = crate::online::replicas::registry_descriptor(&defs.registry, GameFamily::Swbf2);
+            assert_eq!(host.registry_descriptor, client_registry, "{map} {label}: registry mismatch");
+            let mut pair = Pair::join_as(host, client_root, &query, map, 1000., false);
+            let mut judge = Judge::default();
+            for _ in 0..180 {
+                pair.turn(&[], vec![]);
+                judge.see(&pair);
+            }
+            assert_eq!(pair.receiver.error(), None, "{map} {label}: receiver error");
+            judge.verdict(120);
+            println!("HAZE_CROSS_JOIN OK {map} {label} fp={client_fp}");
+        }
+    }
+}
