@@ -49,6 +49,9 @@ LITERALS = (
 # (module, text on the site's source line) -> why the host spelling is
 # correct there. Every entry must match a live site; see the test.
 ALLOWED = {
+    ("zero_hud2", "text = str(path)"):
+        "a resolved path's host spelling read to drop Windows' extended-length "
+        "prefix before two resolved paths are compared; never written anywhere",
     ("zero_mod2", "MOD_SIDE_DIR] = str(joined)"):
         "the folder of a mod run's joined army archives, handed to the steps "
         "it starts in their environment; never written into a prepared file",
