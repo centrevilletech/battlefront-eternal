@@ -60,6 +60,7 @@ pub(crate) mod holograms;
 mod lights;
 pub mod particles;
 
+pub mod atmosphere;
 pub mod steam;
 pub mod trails;
 pub mod turrets;
