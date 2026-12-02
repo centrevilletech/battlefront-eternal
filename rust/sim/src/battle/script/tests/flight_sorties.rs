@@ -1254,6 +1254,7 @@ fn prepared_space_landing_heights() {
             let zones: Vec<_> = b.world.space().unwrap().bounds.landing_zones.clone();
             let pads: Vec<_> = b.world.space().unwrap().pads.clone();
             for id in crafts {
+                let (parked, parked_turn) = { let f = &b.world.space().unwrap().fighters[id]; (f.position, f.quaternion) };
                 // Inside each hangar: 20 m and 35 m ahead of each pad (the way its craft face), over that pad's deck.
                 for pad in &pads {
                     let m = &pad.matrix;
@@ -1272,7 +1273,9 @@ fn prepared_space_landing_heights() {
                         }
                         put_soldier(&mut b.world, key.reference(), at_seat);
                         let Some(seat) = b.world.space_board_seat(&key, id, 0) else {
-                            println!("LAND {map} {side} {cls} could not board");
+                            let u = b.world.sim.store.unit.get(key.reference()).map(|u| (u.alive, u.combat.dead));
+                            let f = &b.world.space().unwrap().fighters[id];
+                            println!("LAND {map} {side} {cls} could not board player={u:?} craft_state={:?} pilot={}", f.state, f.pilot.is_some());
                             break;
                         };
                         let floor = spot[1];
@@ -1309,11 +1312,21 @@ fn prepared_space_landing_heights() {
                             pad.name, pad.team, spot[0], spot[2], floor, ray_y.map_or("-".into(), |y| format!("{y:.2}")));
                         let (Some(ticks), SpaceFlightState::Landed) = (landed, state) else {
                             println!("{head} not landed state={state:?} y={:.2}", craft[1]);
-                            // Set down where it hangs, so the next landing starts from a seat that can be left.
-                            if let Some(f) = b.world.space_mut().unwrap().fighters.get_mut(id).filter(|f| f.alive) {
-                                f.state = SpaceFlightState::Landed;
+                            // Set down level on the deck at this point (an exit needs a deck under it), a tick
+                            // to place its hull there, and out; with no clear side there, the same on its
+                            // own pad. The next landing then starts from a seat that can be left.
+                            for at in [[spot[0], floor + rest, spot[2]], parked] {
+                                if let Some(f) = b.world.space_mut().unwrap().fighters.get_mut(id).filter(|f| f.alive) {
+                                    f.state = SpaceFlightState::Landed;
+                                    f.position = at;
+                                    f.quaternion = parked_turn;
+                                    f.velocity = [0.; 3];
+                                }
+                                b.advance();
+                                if b.world.space_leave_seat(seat).is_some() {
+                                    break;
+                                }
                             }
-                            b.world.space_leave_seat(seat);
                             continue;
                         };
                         let Some(exit) = b.world.space_leave_seat(seat) else {
