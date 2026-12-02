@@ -2078,7 +2078,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    // Review of c9/stats, finding 5: a mod's map is judged by the mod's own map.json.
+    // A mod's map is judged by the mod's own map.json.
     #[test]
     fn a_2004_side_is_judged_by_the_map_its_battle_plays() {
         use bfe_content::mods::{ModKind, ModMission, ModRecord, ModState, MOD_RECORD_FILE, MOD_RECORD_SCHEMA, MOD_STATE_FILE};

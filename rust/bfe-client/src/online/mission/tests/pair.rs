@@ -1610,8 +1610,7 @@ fn a_client_joining_mid_battle_places_the_animated_props_where_the_server_has_th
     assert!(exact >= 460, "{exact}");
 }
 
-// The real mission callbacks in the real phase order (review 2, blockers 1
-// and 2): Mustafar's DingDong callbacks (PlayAnimRise, PlayAnimDrop) and the
+// The real mission callbacks in the real phase order: Mustafar's DingDong callbacks (PlayAnimRise, PlayAnimDrop) and the
 // Death Star's Panel-Chasm ones (PlayAnimExtend, PlayAnimRetract) run in a
 // tick's tail, at every phase of the publication cadence and both ways. The
 // server names the world animation record on these maps without terrain too,
@@ -1710,8 +1709,7 @@ fn until_jump(host: &mut NativeWorldHost, now: &mut f64, name: &str, slot: u32, 
 // line while it was down: moving world props are not vehicle hulls, so every
 // ground vehicle kind on Kashyyyk (hover tank, speederbike, treaded tank) is
 // carried/pushed by it and ends outside the gate, never straddling it nor
-// perched atop the 1 m blade (review 2, blocker 3; walkers are also covered
-// by sim's `moving_world_props_carry_hovers_and_push_walkers_unlike_vehicle_hulls`).
+// perched atop the 1 m blade (walkers are also covered by sim's `moving_world_props_carry_hovers_and_push_walkers_unlike_vehicle_hulls`).
 #[test]
 #[ignore = "requires BFE_SWBF2_PREPARED (a folder's prepared swbf2/.content)"]
 fn a_rising_sea_gate_leaves_every_vehicle_kind_beside_it() {
@@ -1765,7 +1763,7 @@ fn a_rising_sea_gate_leaves_every_vehicle_kind_beside_it() {
 }
 
 // A prop that jumps in one tick never leaves a soldier or deployed item inside
-// it (review 2, blocker 4), tested on all three maps' real props with the
+// it, tested on all three maps' real props with the
 // scripts' real call orders:
 // - Kashyyyk (gate01): PlayAnimUp -> PlayAnimDown (rewinds lowering, snaps shut
 //   through the breach where the soldier stands): put out past nearest side;

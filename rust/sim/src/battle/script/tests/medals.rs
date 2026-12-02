@@ -113,7 +113,7 @@ fn a_network_battle_ignores_the_career_a_player_sends() {
     assert_eq!(world.event_rules().unwrap().medal_career(), MedalCareer::Career([64; MEDALS]));
 }
 
-// Review of c9/stats, finding 4: no cap on how many holders are buffed.
+// No cap on how many holders are buffed.
 #[test]
 fn a_holder_past_the_sixty_fourth_row_is_buffed_too() {
     let mut w = combat_arena();
@@ -129,7 +129,7 @@ fn a_holder_past_the_sixty_fourth_row_is_buffed_too() {
     assert_eq!(scales(&w, player), (WAR_HERO_OFFENSE, GUARDIAN_DEFENSE));
 }
 
-// Review of c9/stats, finding 8: the medal's buff and a power's share one slot. The game sets the
+// The medal's buff and a power's share one slot. The game sets the
 // slot to the medal's value every frame while the bonus is held, so a power's shorter buff on that
 // soldier gives way to it.
 #[test]

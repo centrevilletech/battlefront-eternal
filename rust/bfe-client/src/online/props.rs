@@ -290,7 +290,7 @@ mod tests {
         }
     }
 
-    // Non-blocker 7 & Finding 12: when a terrain battle's world animation
+    // When a terrain battle's world animation
     // clocks clear (EPOCH_CHANGED or empty WORLD_ANIM removal), its animated
     // prop collision bodies return to base_matrix instead of staying stale.
     #[test]

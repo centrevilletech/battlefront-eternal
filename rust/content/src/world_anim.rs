@@ -665,8 +665,8 @@ mod tests {
         assert!(err.contains("cycle"), "expected cycle error: {err}");
     }
 
-    // Each limit refuses one past it and admits the most within it
-    // (review findings 6 and 12): keys in a channel, bindings and children.
+    // Each limit refuses one past it and admits the most within it: keys in a
+    // channel, bindings and children.
     #[test]
     fn world_animations_past_a_limit_are_refused() {
         let key = |time: f64| WorldAnimKey { time, value: [0.0; 3], kind: 1, tangents: [0.0; 6] };

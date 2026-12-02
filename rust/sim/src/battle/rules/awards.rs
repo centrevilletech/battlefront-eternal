@@ -638,7 +638,7 @@ mod tests {
         assert_eq!(rows.len(), 1);
     }
 
-    // Review of c9/stats, finding 6d: the next character in a place inherits no medal state.
+    // The next character in a place inherits no medal state.
     #[test]
     fn a_reused_place_inherits_no_progress_medal_or_bonus() {
         let net = MedalCareer::Network;

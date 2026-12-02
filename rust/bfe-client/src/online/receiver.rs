@@ -2476,7 +2476,7 @@ mod tests {
 
     // A 2005 battle's next epoch (the next battle on the server) forgets the
     // world animation clocks of the last one; its own arrive with its first
-    // snapshot that has any (review finding 3).
+    // snapshot that has any.
     #[test]
     fn a_new_epoch_forgets_the_world_animation_clocks() {
         use bfe_sim::gen::{WireField, WireSnapshot};

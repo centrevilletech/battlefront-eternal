@@ -837,7 +837,7 @@ mod tests {
     }
 
     // A group that turns the hierarchy off leaves the hook where a client
-    // joining then places it, and its body with it (review finding 7).
+    // joining then places it, and its body with it.
     #[test]
     fn a_server_and_a_joining_client_agree_when_a_group_turns_a_hierarchy_off() {
         let mut coll = CollisionOwner::new();
@@ -864,7 +864,7 @@ mod tests {
     }
 
     // A client told a group stopped puts its objects' bodies back where they
-    // were placed (review finding 7).
+    // were placed.
     #[test]
     fn a_client_puts_a_body_back_when_its_group_stops() {
         let mut coll = CollisionOwner::new();
@@ -907,7 +907,7 @@ mod tests {
     //   it was placed, never where a group the server no longer applies to it
     //   would put it.
     // A call in the tail shows on the wire and in the simulation on the same
-    // (the next) tick (review 2, blockers 1 and 2).
+    // (the next) tick.
     #[test]
     fn what_a_tick_publishes_places_every_client_as_the_server_whatever_the_tail_calls() {
         let mut server_coll = CollisionOwner::new();
@@ -1001,7 +1001,7 @@ mod tests {
         assert!(runtime.groups[0].time_s.is_finite());
     }
 
-    // Non-blocker 5: a later playing group with `disable_hierarchies = false`
+    // A later playing group with `disable_hierarchies = false`
     // clears the flag left by a paused `disable_hierarchies = true` group, and
     // `mark_followable` omits the earlier disabling group from old Space records.
     #[test]
@@ -1053,7 +1053,7 @@ mod tests {
         assert_eq!(server.record_clock(1, 120), Some((1, 60)));
     }
 
-    // Non-blocker 6: wrapped u32 origins and tick-0 previous poses use one
+    // Wrapped u32 origins and tick-0 previous poses use one
     // consistent signed modular arithmetic rule in pose_from_clocks and sync_from_applied.
     #[test]
     fn clock_elapsed_time_stays_consistent_across_tick_wrap_and_before_origin() {
@@ -1073,7 +1073,7 @@ mod tests {
         assert_eq!(now0[12], 0.0);
     }
 
-    // Finding 12: zero-length clips and singular (zero-determinant) base
+    // Zero-length clips and singular (zero-determinant) base
     // matrices stay finite and NaN-free across stepping and hierarchy propagation.
     #[test]
     fn zero_length_clips_and_singular_base_matrices_stay_finite_and_nan_free() {

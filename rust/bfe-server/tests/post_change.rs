@@ -199,7 +199,7 @@ fn shares(s: &SoldierProbe) -> [Option<f64>; 2] {
     })
 }
 
-/// Finding 2 (one step): POST_CHANGE alone, with no spawn from the client, replaces the soldier where he stands
+/// In one step: POST_CHANGE alone, with no spawn from the client, replaces the soldier where he stands
 /// within a tick or two: new class and life, same place, no death, no reinforcement, health share carried.
 #[test]
 #[ignore = "requires prepared Battlefront II content (BFE_SWBF2_PREPARED)"]
@@ -225,7 +225,7 @@ fn a_change_at_a_post_is_one_step_of_the_world() {
     assert!((after.health / after.max_health - 0.5).abs() < 0.01, "half health carried: {}/{}", after.health, after.max_health);
 }
 
-/// Finding 2 (no steering): after POST_CHANGE the client's own team switch and spawn at another post change
+/// No steering: after POST_CHANGE the client's own team switch and spawn at another post change
 /// nothing: same team, at the old place.
 #[test]
 #[ignore = "requires prepared Battlefront II content (BFE_SWBF2_PREPARED)"]
@@ -249,7 +249,7 @@ fn the_client_cannot_steer_a_change() {
     assert!(close(after.position, before.position) < 1.5, "at the old place: {:?} {:?}", after.position, before.position);
 }
 
-/// Round 4, finding 2: the change is done when the world has taken the record: the new soldier stands, where
+/// The change is done when the world has taken the record: the new soldier stands, where
 /// the old one stood, before any tick runs (no spawn waits for a later tick or wave).
 #[test]
 #[ignore = "requires prepared Battlefront II content (BFE_SWBF2_PREPARED)"]
@@ -267,7 +267,7 @@ fn a_change_is_done_when_the_record_returns() {
     assert_eq!(b.host.context.owned(|w| w.probe_change_entries(place)).unwrap(), 2, "kept: the least interval's mark and the shares carried");
 }
 
-/// Round 4, finding 2: nothing of a change outlives its player: none after a refusal, and none once he has left
+/// Nothing of a change outlives its player: none after a refusal, and none once he has left
 /// (his place handed to a bot, or to a later player).
 #[test]
 #[ignore = "requires prepared Battlefront II content (BFE_SWBF2_PREPARED)"]
@@ -329,7 +329,7 @@ fn a_change_the_rules_refuse_leaves_the_soldier_untouched() {
     assert_eq!(b.soldier(place).map(|s| s.generation), Some(changed.generation));
 }
 
-/// Finding 3: hostile POST_CHANGE records with new names cost the world no memory, and records closer than the
+/// Hostile POST_CHANGE records with new names cost the world no memory, and records closer than the
 /// server's gap are dropped before the world reads them.
 #[test]
 #[ignore = "requires prepared Battlefront II content (BFE_SWBF2_PREPARED)"]
@@ -364,7 +364,7 @@ fn hostile_change_records_cost_nothing() {
     assert_eq!(b.soldier(place).map(|s| s.generation), Some(before.generation));
 }
 
-/// Finding 1: the ammunition carried is the game's share of spare magazines and the loaded one's part: an empty
+/// The ammunition carried is the game's share of spare magazines and the loaded one's part: an empty
 /// soldier stays empty, a nearly empty magazine is not a full one, and changing A to B to A never adds rounds.
 #[test]
 #[ignore = "requires prepared Battlefront II content (BFE_SWBF2_PREPARED)"]
@@ -415,7 +415,7 @@ fn a_change_carries_ammunition_exactly_and_never_adds_any() {
     }
 }
 
-/// Finding 4: a hero taken (HERO_ACCEPT) comes back to the team when the player leaves, changes team, or does
+/// A hero taken (HERO_ACCEPT) comes back to the team when the player leaves, changes team, or does
 /// not come back as it within the offer's time.
 #[test]
 #[ignore = "requires prepared Battlefront II content (BFE_SWBF2_PREPARED)"]
@@ -518,7 +518,7 @@ fn survey_posts_without_a_spawn_table() {
     assert_eq!(without, vec!["end1:gcw:con panel".to_string()]);
 }
 
-/// Round 5, blocker 1: no change in a jump or on jets (a soldier changes on the ground); the soldier is untouched.
+/// No change in a jump or on jets (a soldier changes on the ground); the soldier is untouched.
 #[test]
 #[ignore = "requires prepared Battlefront II content (BFE_SWBF2_PREPARED)"]
 fn no_change_in_a_jump_or_on_jets() {
@@ -536,7 +536,7 @@ fn no_change_in_a_jump_or_on_jets() {
     }
 }
 
-/// Round 5, blocker 2: a change spends no reinforcement and is allowed when the team's count is at or below its
+/// A change spends no reinforcement and is allowed when the team's count is at or below its
 /// living soldiers.
 #[test]
 #[ignore = "requires prepared Battlefront II content (BFE_SWBF2_PREPARED)"]
@@ -562,7 +562,7 @@ fn a_change_spends_no_reinforcement_even_at_the_last_ones() {
     assert_eq!(after.tickets, count, "no reinforcement spent");
 }
 
-/// Round 5, blocker 3: a flag carrier cannot change unit (in one- and two-flag battles), and the flag stays his.
+/// A flag carrier cannot change unit (in one- and two-flag battles), and the flag stays his.
 #[test]
 #[ignore = "requires prepared Battlefront II content (BFE_SWBF2_PREPARED)"]
 fn a_flag_carrier_cannot_change_unit() {
@@ -581,7 +581,7 @@ fn a_flag_carrier_cannot_change_unit() {
     }
 }
 
-/// Round 5 non-blocker 4: an open hero offer stays open across a change of unit, whatever class is picked.
+/// An open hero offer stays open across a change of unit, whatever class is picked.
 #[test]
 #[ignore = "requires prepared Battlefront II content (BFE_SWBF2_PREPARED)"]
 fn a_change_keeps_an_open_hero_offer_whatever_the_class() {
@@ -632,7 +632,7 @@ fn spot(b: &Battle, place: usize, kind: &str) -> Option<([f64; 3], f64, u8)> {
     Some((feet, yaw, u8::from(kind.contains("crouched"))))
 }
 
-/// Round 6, E: poses `place` at the spot, lets him settle for 30 ticks, asks for `class`, and steps 30 ticks more.
+/// Poses `place` at the spot, lets him settle for 30 ticks, asks for `class`, and steps 30 ticks more.
 /// A change made puts the new body exactly at the old feet (position, previous and settled); made or refused,
 /// nobody has moved 30 ticks later or is inside anything. Whether the change was made, and why not.
 fn holds(b: &mut Battle, place: usize, (feet, yaw, posture): ([f64; 3], f64, u8), class: &str, label: &str) -> Result<String, &'static str> {
@@ -673,7 +673,7 @@ const MAPS: [&str; 15] = [
     "?map=dag1&era=gcw&mode=con&side=all&seed=3&ai=off",
 ];
 
-/// Round 6, blockers 1 and 3 (E): a trooper's change, at every kind of awkward spot, holds for 30 ticks after it:
+/// A trooper's change, at every kind of awkward spot, holds for 30 ticks after it:
 /// under the Mos Eisley overhang, under a parked vehicle, at a ledge's edge, crouched under a low ceiling (never
 /// stood up into it), by a waist-high parapet, on a 40 degree slope and on stairs.
 #[test]
@@ -748,7 +748,7 @@ fn become_(b: &mut Battle, place: usize, droideka: bool, class: &str) {
 
 const DROIDEKA_SPOTS: [&str; 5] = ["a wall", "a waist-high parapet", "a 40 degree slope", "stairs", "a ledge's edge"];
 
-/// Round 6, blocker 3 (E): a trooper becomes a droideka (and back) only where the droideka's own rule for standing
+/// A trooper becomes a droideka (and back) only where the droideka's own rule for standing
 /// finds room: allowed on open ground, and by a wall, a parapet, on a slope, stairs, or a ledge either refused or
 /// made where it holds for 30 ticks, never inside anything.
 #[test]
@@ -798,7 +798,7 @@ fn a_droideka_change_holds_its_spot_or_is_refused() {
     }
 }
 
-/// Round 6, blockers 2 and 4 (B): no change while his body is not standing still on the ground or something has
+/// No change while his body is not standing still on the ground or something has
 /// taken its control away, nor to the class he already is: refused, and his body untouched.
 #[test]
 #[ignore = "requires prepared Battlefront II content (BFE_SWBF2_PREPARED); several battles"]
@@ -840,7 +840,7 @@ fn no_change_unless_he_stands_still_and_free() {
     }
 }
 
-/// Round 6, C: what carries goes as shares and is never refilled: a droideka's shield (none from a trooper, its
+/// What carries goes as shares and is never refilled: a droideka's shield (none from a trooper, its
 /// own share back through a trooper), energy, heat, jet fuel, and a burn and a poison continue on the new body
 /// (and do not snap back to full on subsequent ticks).
 #[test]
@@ -939,7 +939,7 @@ fn published(p: &Option<bfe_server::world_worker::DecodedPublication>) -> Vec<u8
     p.iter().flat_map(|p| p.shared.iter().flat_map(|g| g.parts.concat()).chain(p.own_packets.iter().flat_map(|o| o.bytes.clone()))).collect()
 }
 
-/// Round 6, A: a refused change leaves the world exactly as no request at all, tick for tick: two battles played
+/// A refused change leaves the world exactly as no request at all, tick for tick: two battles played
 /// alike, one asked for refused changes (his own class; while landing; crouched under a low ceiling; droideka by a
 /// wall), the other not.
 #[test]
@@ -1019,7 +1019,7 @@ fn a_refused_change_leaves_the_world_as_no_request() {
     assert!(dk_checked, "droideka refused against a wall was checked for identical digest");
 }
 
-/// Round 6, A: a refused change tells its player why (his screen stays open with the reason).
+/// A refused change tells its player why (his screen stays open with the reason).
 #[test]
 #[ignore = "requires prepared Battlefront II content (BFE_SWBF2_PREPARED)"]
 fn a_refused_change_tells_its_player_why() {

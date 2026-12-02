@@ -2687,7 +2687,7 @@ mod tests {
         assert!(err.contains("cycle"), "expected hierarchy cycle error: {err}");
 
         // 20b. World animations past the limits every server and client share
-        // are refused at load, never cut short (review finding 6): 32 groups
+        // are refused at load, never cut short: 32 groups
         // load, 33 do not, nor 33 spread over the map and a layer.
         let with_groups = |base: usize, layer: usize| {
             let groups = |from: usize, count: usize| (from..from + count).map(|i| format!(r#""g{i}":{{"bindings":[]}}"#)).collect::<Vec<_>>().join(",");

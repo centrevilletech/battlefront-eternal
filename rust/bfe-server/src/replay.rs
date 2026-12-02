@@ -127,8 +127,8 @@ mod tests {
 
     // A 2005 battle on a map without terrain (the Death Star's Conquest, not a
     // Space Assault) is written with the Space record table, so a recording
-    // of it names the Space record that carries its world animations (review
-    // finding 5); one on a map with terrain is written with the other.
+    // of it names the Space record that carries its world animations; one on
+    // a map with terrain is written with the other.
     #[test]
     #[ignore = "requires BFE_SWBF2_PREPARED (a folder's prepared swbf2/.content)"]
     fn a_recording_names_the_table_its_battle_is_written_with() {

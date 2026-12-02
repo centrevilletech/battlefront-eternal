@@ -842,7 +842,7 @@ mod tests {
     fn supports() -> Supports { Supports::of(SUPPORTS) }
 
     // Every kind a server of this build writes has its entry, the ones a
-    // battle on the ground writes included (review finding 4).
+    // battle on the ground writes included.
     #[test]
     fn every_written_kind_has_its_entry() {
         for entry in WRITES.iter().chain(WRITES_SPACE) {
@@ -853,8 +853,7 @@ mod tests {
 
     // A battle without terrain writes the world animation record too, so a
     // client of this build places props from it there as well; it stays
-    // optional, so a client that does not know it skips it (review 2,
-    // blocker 1).
+    // optional, so a client that does not know it skips it.
     #[test]
     fn both_tables_name_the_world_animation_record_as_optional() {
         for table in [WRITES, WRITES_SPACE] {
@@ -1145,7 +1144,7 @@ mod tests {
         assert!(read_section_into(&bytes[..used - 1], &mut buf).is_err());
     }
 
-    // Review of c9/stats, finding 6c: a receiver refuses a players' stats field that names
+    // A receiver refuses a players' stats field that names
     // another field than its record, or holds a bonus past the nine medals.
     #[test]
     fn a_stats_field_is_refused_for_another_records_id_or_a_bonus_past_the_medals() {

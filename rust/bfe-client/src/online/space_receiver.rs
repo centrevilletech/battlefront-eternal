@@ -2727,7 +2727,7 @@ mod tests {
         assert_eq!((t2.building, t2.alive, t2.health), (7, true, Some(120.0)));
     }
 
-    // Blocker 1 & Non-blocker 6: on a non-terrain map with partly overlapping
+    // On a non-terrain map with partly overlapping
     // groups (`open` binds [left, right], `lamp` binds [lamp, left]), when the
     // server omits `lamp` from the filtered Space record (`FRIGATES`), a client
     // of this build takes pose AND collision (`world_anim_matrix`) from

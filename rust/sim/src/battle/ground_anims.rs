@@ -959,7 +959,7 @@ mod tests {
     // groups' order; a paused group rewound stays where it stood until it
     // plays; one paused before it ever placed anything places nothing. A
     // client joining at any of these ticks places it the same from the
-    // clocks (review finding 11).
+    // clocks.
     #[test]
     fn an_object_stands_where_the_group_that_placed_it_last_left_it() {
         let mut server = platform();
@@ -1004,7 +1004,7 @@ mod tests {
 
     // A client of a map without terrain hears a group the mission rewound and
     // played on the very tick it hears it: the tick before stands at the
-    // clip's start too, not at its end (review finding 1).
+    // clip's start too, not at its end.
     #[test]
     fn a_group_heard_on_its_starting_tick_stands_at_its_start_the_tick_before() {
         let mut client = platform();
@@ -1022,8 +1022,7 @@ mod call_tests {
 
     // A mission calling every tick (a timer, an event firing again): Play on
     // a playing group plays on, Pause on a paused one keeps it, Rewind on a
-    // paused one moves nothing; the platform rises as from one call
-    // (review finding 12).
+    // paused one moves nothing; the platform rises as from one call.
     #[test]
     fn a_mission_calling_every_tick_moves_the_props_as_one_call_does() {
         let (mut once, mut spam) = (platform(), platform());
@@ -1051,7 +1050,7 @@ mod call_tests {
 
     // A battle with no world animations (a 2004 battle, a world not yet
     // admitted, as a ScriptInit call meets it) answers every call false and
-    // has no clocks (review finding 12).
+    // has no clocks.
     #[test]
     fn a_battle_without_world_animations_answers_every_call_false() {
         let mut world = World::new();

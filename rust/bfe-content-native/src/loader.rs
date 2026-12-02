@@ -1908,7 +1908,7 @@ mod energy_tests {
     }
 
     // A file naming more materials than any map has is refused whole, not
-    // read row by row (review finding 9).
+    // read row by row.
     #[test]
     fn an_energy_file_past_the_limit_is_refused_whole() {
         let row = serde_json::json!({"texture": "t", "flags": 33554448, "floor": 64, "speed": 25});

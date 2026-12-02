@@ -983,7 +983,7 @@ mod census_tests {
     }
 
     // A battle on the ground whose map animates props counts the field of its
-    // world animation clocks at its largest (review finding 4).
+    // world animation clocks at its largest.
     #[test]
     fn a_battle_with_world_animations_counts_their_field() {
         let empty = || value("{}");
