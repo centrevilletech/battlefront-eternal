@@ -36,6 +36,7 @@ presses.stats	STATS LINE:	`	false
 options-controls	vehicle	VEHICLE
 mouseSensitivity	MOUSE SENSITIVITY	5.0
 invertMouse	INVERT Y AXIS	NO
+turretTurnAssist	MOUSE TURN ASSIST	YES
 holds.firePrimary	PRIMARY FIRE:	MOUSE BUTTON 1	false
 holds.fireSecondary	SECONDARY FIRE:	MOUSE BUTTON 2, ALT	false
 axes.forward+	ACCELERATE:	W, UP	false

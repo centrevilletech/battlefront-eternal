@@ -585,8 +585,9 @@ pub fn controls_window(surface_height: f64) -> ControlsWindow {
 
 /// Computes `controlsWindow(surface)` and `bindingsLook(surface, extra)`.
 ///
-/// When `flying` is true (`"starfighter"` tab), shifts the bindings list top down by
-/// `extra = 24.5` units to make room for the third top option row (`flightResponseCurve`).
+/// When `flying` is true (the `"starfighter"` and `"vehicle"` tabs), shifts the bindings list top
+/// down by `extra = 24.5` units to make room for the third top option row (`flightResponseCurve`,
+/// `turretTurnAssist`).
 pub fn controls_window_for_tab(surface_height: f64, flying: bool) -> ControlsWindow {
     // Outer window top starts at `y = 89` (just under the `y = 79` tab bar) and reaches `surface.height`.
     let top = 89.0;
@@ -642,18 +643,18 @@ pub fn bindings_look_for_tab(surface_height: f64, flying: bool) -> ListLook {
 /// Builds the top option rows above the `CONFIG BINDINGS` list on `CONTROL OPTIONS`
 /// (`rows()` in `controlsPage`).
 ///
-/// Shows `mouseSensitivity` and `invertMouse` on `INFANTRY` / `VEHICLE` tabs, or
+/// Shows `mouseSensitivity` and `invertMouse` on `INFANTRY`, those and `turretTurnAssist` on
+/// `VEHICLE` (the 2005 game keeps Mouse Turn Assist with the turret controls), or
 /// `flightSensitivity`, `flightInvertY`, and `flightResponseCurve` on `STARFIGHTER`.
 fn build_controls_top_items(
-    flying: bool,
+    tab: &str,
     settings: &Settings,
     strings: &HashMap<String, String>,
 ) -> Vec<OptionsItem> {
-    // Starfighter tab exposes 3 flight tuning controls; infantry/vehicle tabs expose 2 mouse controls.
-    let keys: &[&str] = if flying {
-        &["flightSensitivity", "flightInvertY", "flightResponseCurve"]
-    } else {
-        &["mouseSensitivity", "invertMouse"]
+    let keys: &[&str] = match tab {
+        "starfighter" => &["flightSensitivity", "flightInvertY", "flightResponseCurve"],
+        "vehicle" => &["mouseSensitivity", "invertMouse", "turretTurnAssist"],
+        _ => &["mouseSensitivity", "invertMouse"],
     };
     let mut items = Vec::with_capacity(keys.len());
     for &key in keys {
@@ -724,7 +725,8 @@ fn build_controls_binding_entries(
 /// `"CONFIG BINDINGS"` heading, two-column scrollable bindings list, `BACK`, and
 /// `RESET TO DEFAULTS`.
 pub fn controls_page(settings: &Settings, ctx: &OptionsContext, active_tab: &str) -> MenuScreen {
-    let flying = active_tab == "starfighter";
+    // The vehicle and starfighter tabs show three rows above the bindings list.
+    let flying = active_tab != "infantry";
     let cw = controls_window_for_tab(ctx.surface_height, flying);
 
     // Outer frame panel spanning from below the tab bar to the bottom of the surface.
@@ -758,7 +760,7 @@ pub fn controls_page(settings: &Settings, ctx: &OptionsContext, active_tab: &str
     let top_opts = OptionsWidget::with_layout(
         "rows",
         OptionsLayoutKind::Controls,
-        build_controls_top_items(flying, settings, &ctx.strings),
+        build_controls_top_items(active_tab, settings, &ctx.strings),
         ctx.surface_height,
     );
 
@@ -930,9 +932,9 @@ impl OptionsController {
             }
         } else if screen_id == "options-controls" {
             // On `CONTROL OPTIONS`, refresh the top sensitivity rows, the bindings list, and tab state.
-            let flying = self.controls_tab == "starfighter";
-            // Rebuild the 2 mouse rows (`infantry`/`vehicle`) or 3 flight rows (`starfighter`).
-            let new_top = build_controls_top_items(flying, &self.settings, &self.context.strings);
+            // Three rows above the list on the vehicle and starfighter tabs, two on infantry.
+            let flying = self.controls_tab != "infantry";
+            let new_top = build_controls_top_items(&self.controls_tab, &self.settings, &self.context.strings);
             if let Some(Widget::Options(opts)) = top.widget_mut("rows") {
                 let sel = opts.selected.min(new_top.len().saturating_sub(1));
                 opts.items = new_top;

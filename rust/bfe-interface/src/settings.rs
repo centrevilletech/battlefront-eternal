@@ -503,7 +503,7 @@ impl SettingDefault {
 /// All 60 keys and defaults from `DEFAULTS`, in exact source order.
 /// Settings of the 2005 game a complete record writes only once the player changes them, so a
 /// settings file keeps the released build's bytes until then.
-pub const UNWRITTEN_AT_DEFAULT: [&str; 9] = [
+pub const UNWRITTEN_AT_DEFAULT: [&str; 10] = [
     "bloomSwbf2",
     "reticleEffects",
     "spawnCountEffects",
@@ -513,6 +513,7 @@ pub const UNWRITTEN_AT_DEFAULT: [&str; 9] = [
     "flightFieldOfView",
     "weaponFieldOfView",
     "interfaceScale",
+    "turretTurnAssist",
 ];
 
 /// Resolves the effective logical UI scale factor from physical window dimensions,
@@ -553,7 +554,7 @@ pub const PRESET_FOLLOWERS: [&str; 2] = ["exhaustEffects", "rocketEffects"];
 /// The field of view settings, which a profile writes only once the player changes them.
 pub const FIELD_OF_VIEW_KEYS: [&str; 4] = ["fieldOfView", "vehicleFieldOfView", "flightFieldOfView", "weaponFieldOfView"];
 
-pub const DEFAULTS: [SettingDefault; 71] = [
+pub const DEFAULTS: [SettingDefault; 72] = [
     // Simulation rate (`"60"` Hz fixed tick) and video preset / pacing / upscaling.
     // 1. Fixed 60 Hz gameplay simulation tick rate.
     SettingDefault::s("physicsRate", "60"),
@@ -665,6 +666,8 @@ pub const DEFAULTS: [SettingDefault; 71] = [
     SettingDefault::n("mouseSensitivity", 5.0),
     // 40. Ground/vehicle vertical mouse look inversion.
     SettingDefault::b("invertMouse", false),
+    // 40b. The 2005 turret's Mouse Turn Assist (the game's default: on).
+    SettingDefault::b("turretTurnAssist", true),
     // 41. Top-right FPS and frame-timing stats line visibility.
     SettingDefault::b("showStats", true),
     // Profile name (`PROFILE MANAGEMENT`) and front-end visual theme (`"bf1"`, `"bf2"`, `"eternal"`).
@@ -1672,7 +1675,7 @@ mod tests {
     // Verifies all 59 DEFAULTS keys, preset cascading, `physicsRate` lock, `mouseScale`, and `adoptHardwareDefaults`.
     #[test]
     fn settings_defaults_presets_and_hardware_rules_match_js() {
-        assert_eq!(DEFAULTS.len(), 71);
+        assert_eq!(DEFAULTS.len(), 72);
         let mut s = Settings::new();
         assert!(s.fresh);
         assert_eq!(s.get_string("physicsRate"), "60");

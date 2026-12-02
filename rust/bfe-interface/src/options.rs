@@ -637,7 +637,7 @@ impl OptionSpec {
 }
 
 /// All 57 option specifications in exact `src/menus/options.js` order.
-pub const OPTIONS: [OptionSpec; 69] = [
+pub const OPTIONS: [OptionSpec; 70] = [
     // 1..6: Starfighter & key bindings
     // 1. `flightFirstPerson`: starfighter cockpit camera preference (`game` page, live toggle).
     // Default: `false` (3rd-person chase camera); toggles cockpit view in starfighters.
@@ -1456,10 +1456,22 @@ pub const OPTIONS: [OptionSpec; 69] = [
         ApplyMode::Live,
         Some("invert"),
     ),
+    // `turretTurnAssist`: the 2005 game's turret "Mouse Turn Assist" (`NO`/`YES`). Default: `true`
+    // (`YES`), the game's own: a mouse swept faster than a 2005 turret turns is kept, and the
+    // turret turns on after the mouse stops until it has turned that far. `NO`: the turret
+    // follows the mouse up to its speed and nothing beyond it is kept. Shown on the `VEHICLE` tab.
+    OptionSpec::toggle_yes_no(
+        "turretTurnAssist",
+        "controls",
+        "MOUSE TURN ASSIST",
+        None,
+        ApplyMode::Live,
+        None,
+    ),
 ];
 
 /// Keys in [`OPTIONS`] (`OPTION_KEYS`), in exact table order.
-pub const OPTION_KEYS: [&str; 69] = [
+pub const OPTION_KEYS: [&str; 70] = [
     // 1..6: Starfighter camera, key binding maps, and flight controls.
     "flightFirstPerson",
     "keyBindings",
@@ -1536,6 +1548,7 @@ pub const OPTION_KEYS: [&str; 69] = [
     // 56..57: Ground/vehicle mouse sensitivity and Y-axis inversion.
     "mouseSensitivity",
     "invertMouse",
+    "turretTurnAssist",
 ];
 
 /// Settings keys edited by the profile screen (`PROFILE_KEYS`).
@@ -1754,7 +1767,7 @@ mod tests {
 
     #[test]
     fn every_settings_key_is_present_with_default_and_page() {
-        assert_eq!(DEFAULTS.len(), 71);
+        assert_eq!(DEFAULTS.len(), 72);
         for def in DEFAULTS {
             assert!(
                 default_for(def.key).is_some(),

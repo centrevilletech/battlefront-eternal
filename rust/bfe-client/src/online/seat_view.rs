@@ -79,6 +79,14 @@ impl View {
     // publishes only class limits, preserving optional full-circle yaw arcs.
     // A passenger's canonical baseline and a turret's six checkpoint scalars
     // are supplied separately by the currently qualified mounted lease.
+    /// A 2005 turret's top turn speed over its mouse gain (`bfe_pose::slew::Rule`): the share of a
+    /// tick's mouse that turns it at its top speed in that tick. None for a turret without the rule.
+    pub fn mouse_speed_share(&self) -> Option<f64> {
+        let [yaw_speed, ..] = self.slew?;
+        let gain = if self.turn_rate.is_finite() && self.turn_rate > 0. { self.turn_rate } else { yaw_speed };
+        Some(yaw_speed / gain).filter(|share| share.is_finite() && *share > 0.)
+    }
+
     pub fn preview(&self, x: &mut [f64], turret: bool) {
         let (has, low, high, wrap, pitch_low, pitch_high) = if turret {
             (p::HAS_YAW_ARC, p::ARC_LOW, p::ARC_HIGH, p::WRAP_YAW, p::TURRET_PITCH_LOW, p::TURRET_PITCH_HIGH)

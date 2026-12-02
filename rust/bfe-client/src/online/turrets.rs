@@ -125,6 +125,9 @@ pub struct Turrets {
     preview: Box<bfe_presentation::network::preview::Phase>,
     /// The aim of the turret the player mans as this frame shows it (the minimap's heading).
     pub gunner_yaw: Option<f64>,
+    /// The turret the player mans, when the battle turns it by its class speeds: its top speed over
+    /// its mouse gain (`seat_view::View::mouse_speed_share`), for the Mouse Turn Assist.
+    pub gunner_share: Option<f64>,
 }
 
 /// Whether the battle turns 2005 turrets by their class speeds: online when the match's record
@@ -499,7 +502,7 @@ impl Turrets {
                 heard: AimHistory::default(),
             });
         }
-        Ok(Self { owner, rows, visible: 0, hidden: None, preview: Box::new(Default::default()), gunner_yaw: None })
+        Ok(Self { owner, rows, visible: 0, hidden: None, preview: Box::new(Default::default()), gunner_yaw: None, gunner_share: None })
     }
     pub fn source(&self, id: f64, generation: f64) -> Option<usize> {
         self.rows.iter().position(|t| t.id == id && t.generation == generation && t.shown)
@@ -527,6 +530,7 @@ impl Turrets {
     }
     pub fn frame(&mut self, receiver: &Receiver, history: &super::replay::History, dt: f64, effects: &mut HullEffects) {
         self.gunner_yaw = None;
+        self.gunner_share = None;
         let slew_on = rule_on(receiver);
         for row in receiver.active().filter(|r| r[r::KIND] == k::TURRET as f64) {
             if let Some((index, turret)) = self.rows.iter_mut().enumerate().find(|(_, t)| t.building == Some(row[r::BUILDING] as usize)) {
@@ -589,6 +593,7 @@ impl Turrets {
                     input[t::YAW] = shown[0];
                     input[t::PITCH] = shown[1];
                     self.gunner_yaw = Some(heading);
+                    self.gunner_share = turret.aim.mouse_speed_share().filter(|_| slew_on);
                     input[t::GUN_YAW] = mount.values[4];
                     input[t::GUN_PITCH] = mount.values[5];
                 }
