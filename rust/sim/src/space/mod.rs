@@ -55,7 +55,7 @@ use combat::{
 };
 use flight::{
     attach_vehicle_pack_to_profile, parse_flight_profile, placed_prop_ci, step_vehicle_pads,
-    HullMeets, SpaceFighter, SpaceFlightProfile, SpaceFlightState, SpaceLockTargetKind, SpaceOrdnanceKind,
+    HullMeets, SpaceFighter, SpaceFlightProfile, SpaceFlightState, EXIT_HULL_TOP_PAD, SpaceLockTargetKind, SpaceOrdnanceKind,
     SpacePilotId, SpacePilotInput, SpaceTrick, SpaceVehiclePad,
 };
 use objects::{
@@ -2043,6 +2043,31 @@ impl SpaceBattlefield {
     }
 
     /// Shows `meets` the bodies of every craft's hull that stop it.
+    /// Where a person getting out of craft `idx` stands
+    /// ([`SpaceFighter::dismount_on_deck`]), the hulls shown to soldiers for the
+    /// search and the earlier view put back. `landed` false: the eject hold in
+    /// the air.
+    fn exit_point(&mut self, collision: &mut CollisionOwner, idx: usize, landed: bool) -> Option<[f64; 3]> {
+        let prev = self.shown_hulls;
+        if prev != HullMeets::Soldiers {
+            self.show_hulls(collision, HullMeets::Soldiers);
+        }
+        let f = &self.fighters[idx];
+        let out = f.dismount_on_deck(&self.profiles[f.profile_index], &self.bounds, collision, self.collision_world, landed);
+        if prev != HullMeets::Soldiers {
+            self.show_hulls(collision, prev);
+        }
+        out
+    }
+
+    /// Where a person goes who must leave craft `idx` though no side is clear
+    /// (a bot put out of its seat, an eject): on the hull's top, never in it.
+    fn hull_top(&self, idx: usize) -> [f64; 3] {
+        let f = &self.fighters[idx];
+        let top = self.profiles[f.profile_index].contact_bounds_max[1];
+        [f.position[0], f.position[1] + top + EXIT_HULL_TOP_PAD, f.position[2]]
+    }
+
     fn show_hulls(&mut self, collision: &mut CollisionOwner, meets: HullMeets) {
         for f in &self.fighters {
             f.show_hull(&self.profiles[f.profile_index], collision, meets);
@@ -2257,7 +2282,8 @@ impl SpaceBattlefield {
             }
             if let Some(pilot) = notice.dismounted_pilot {
                 if let Some(r) = crate::combat::owners::resolve(&world.sim.store, pilot.owner) {
-                    let exit = self.fighters[idx].dismount_position(&self.profiles[profile_idx]);
+                    let landed = self.fighters[idx].state == SpaceFlightState::Landed;
+                    let exit = self.exit_point(&mut world.collision, idx, landed).unwrap_or_else(|| self.hull_top(idx));
                     if let Some(u) = world.sim.store.unit.get_mut(r) {
                         if let UnitBody::Soldier(body) = &mut u.soldier { place_rider(body, exit, [0.0;3]); }
                     }
@@ -3471,7 +3497,7 @@ impl World {
                     self.space_reseat_bot(bot, Some(receipt), state);
                 }
                 None => {
-                    let exit = f.dismount_position(&space.profiles[f.profile_index]);
+                    let exit = space.exit_point(&mut self.collision, fighter, true).unwrap_or_else(|| space.hull_top(fighter));
                     if let Some(r) = crate::combat::owners::resolve(&self.sim.store, bot.owner) {
                         if let Some(UnitBody::Soldier(s)) = self.sim.store.unit.get_mut(r).map(|u| &mut u.soldier) {
                             place_rider(s, exit, [0.0; 3]);
@@ -3595,14 +3621,15 @@ impl World {
         self.space_unit_key(view.unit?)
     }
 
-    /// Leave a landed ship at the outer wing on its current deck.
+    /// Leave a landed ship beside it on its deck ([`SpaceFighter::dismount_on_deck`]);
+    /// None (still aboard) when no side is clear.
     pub fn space_leave_seat(&mut self, seat: SpaceSeat) -> Option<[f64; 3]> {
         let unit = living_occupant(self, seat.owner)?;
         let space = self.space.as_mut()?;
-        let f = space.fighters.get_mut(seat.fighter)?;
+        let f = space.fighters.get(seat.fighter)?;
         if !f.alive || f.generation != seat.generation || f.state != SpaceFlightState::Landed || f.occupant(seat.seat)?.owner != seat.owner { return None; }
-        let p = &space.profiles[f.profile_index];
-        let exit = f.dismount_position(p);
+        let exit = space.exit_point(&mut self.collision, seat.fighter, true)?;
+        let f = &mut space.fighters[seat.fighter];
         *f.occupant_mut(seat.seat)? = None;
         if seat.seat == 0 { f.pending_input = Default::default(); }
         if let UnitBody::Soldier(s) = &mut self.sim.store.unit.get_mut(unit)?.soldier { place_rider(s, exit, [0.0;3]); }
