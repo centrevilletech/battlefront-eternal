@@ -223,7 +223,7 @@ fn apply_seat_prop(seat: &mut SeatCameraSpec, has_eye: &mut bool, has_center: &m
         }
     } else if key.eq_ignore_ascii_case("ForceMode") || key.eq_ignore_ascii_case("9d1f5707") {
         if let Some(mode) = parse_f64_value(value) {
-            let mode = mode.round() as i32;
+            let mode = mode as i32;
             seat.force_mode = if mode == 1 || mode == 2 { mode as u8 } else { 0 };
         }
     }

@@ -207,12 +207,16 @@ impl Vehicle {
         inverse.invert();
         let local = transformed(cam.p, &inverse);
         let b = i.bounds;
-        self.enclosed = local.x > b[0] + 0.15
-            && local.x < b[3] - 0.15
-            && local.y > b[1] + 0.15
-            && local.y < b[4] - 0.15
-            && local.z > b[2] + 0.15
-            && local.z < b[5] - 0.15;
+        // Enclosed or unmanned cockpits (no visible rider head) always hide the exterior hull in
+        // first person, even when EyePointOffset sits behind the chassis bounds (e.g. hailfire).
+        // Open saddles with a visible rider hide the hull only if the head sits inside the bounds.
+        self.enclosed = i.eye_node.is_none()
+            || (local.x > b[0] + 0.15
+                && local.x < b[3] - 0.15
+                && local.y > b[1] + 0.15
+                && local.y < b[4] - 0.15
+                && local.z > b[2] + 0.15
+                && local.z < b[5] - 0.15);
         cam.q = look_basis(scale(i.preview.unwrap_or(i.direction), -1.0), up);
     }
     // Where it rests: behind the heading (half the nose's pitch) and above.
@@ -778,5 +782,22 @@ mod tests {
         phase.set_authored_pilot_chase(true);
         phase.reset_cameras();
         assert!(phase.vehicle.authored_pilot_chase);
+
+        // Unmanned/enclosed cockpit with EyePointOffset behind the chassis bounds (e.g. hailfire)
+        // must still hide the exterior hull in first person; an open saddle with a visible rider
+        // above the bounds keeps the exterior hull visible.
+        let mut hailfire_spec = seat_spec([0.0, 6.25, -7.0], [0.0, -1.0, 6.0], 10.0);
+        hailfire_spec.eye = V::new(0.0, 3.0, -5.0);
+        let mut hailfire_fp = pilot_input(false, hailfire_spec);
+        hailfire_fp.first = true;
+        hailfire_fp.eye_node = None;
+        v.frame::<V8, _>(&hailfire_fp, &mut cam, 1.0 / 60.0, &mut world);
+        assert!(v.enclosed, "enclosed/unmanned cockpit hides hull even when eye is behind bounds");
+
+        let mut open_saddle = pilot_input(true, bike);
+        open_saddle.first = true;
+        open_saddle.eye_node = Some(V::new(0.0, 2.5, 0.0));
+        v.frame::<V8, _>(&open_saddle, &mut cam, 1.0 / 60.0, &mut world);
+        assert!(!v.enclosed, "open saddle rider above hull bounds keeps exterior hull visible");
     }
 }

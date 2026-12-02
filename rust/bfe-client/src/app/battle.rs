@@ -3004,10 +3004,8 @@ impl BattleController {
                 camera.set_flight_mode(receiver.uses_flight_controls());
                 let mut held_now = 0;
                 for (mut cmd, look, flight, actions, extra) in step_cmds.into_iter().flatten() {
-                    if actions.perspective && camera.toggle_perspective() {
-                        if receiver.uses_flight_controls() {
-                            settings.interface.set("flightFirstPerson", camera.first_person);
-                        }
+                    if actions.perspective && camera.toggle_perspective() && receiver.uses_flight_controls() {
+                        settings.interface.set("flightFirstPerson", camera.first_person);
                     }
                     // A stopped world takes one more command, the empty one
                     // that lets go of the held keys, and then none until it runs:
