@@ -322,6 +322,7 @@ mod tests {
         }
     }
 
+    #[cfg(not(target_os = "macos"))]
     fn fake_bake(dir: &Path) -> Result<Duration, String> {
         write_set(dir, &art::theme_plate(64)).map(|_| Duration::from_millis(5))
     }
