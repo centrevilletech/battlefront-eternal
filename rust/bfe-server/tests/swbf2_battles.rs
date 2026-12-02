@@ -798,7 +798,7 @@ fn a_player_the_wave_brings_in_moves_on_his_first_commands() {
 /// the server, one every tick; the turns from his body appearing until the
 /// server moves it, holding forward from that turn on.
 fn turns_until_he_moves_leading(player: &mut Lone, forward: usize, lead: u32, bodiless: u32, pick: (u8, Vec<u8>)) -> Option<u32> {
-    let mut send = |player: &mut Lone, held: &[usize], edges: Vec<(u8, Vec<u8>)>| {
+    let send = |player: &mut Lone, held: &[usize], edges: Vec<(u8, Vec<u8>)>| {
         let edges: Vec<_> = edges.into_iter().map(|(kind, payload)| { player.edge += 1; (player.edge, kind, payload) }).collect();
         player.host.handle_input("one", &input_packet(player.life, player.host.tick + lead, held, &edges), player.now);
         player.now += 1000. / 60.;
