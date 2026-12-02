@@ -56,9 +56,11 @@ impl Battle {
 
     fn start_seeded((map, era, side): (&str, &str, &str), mode: &str, class: &str, bots: u32, flying: Flying, seed: u32) -> Result<Self, String> {
         let files = bfe_content::files::DirFiles::from_resolved_root(prepared_root(), bfe_family::GameFamily::Swbf2);
+        // BFE_SPACE_AI=enhanced: the battle runs the Enhanced AI setting.
+        let enhanced = std::env::var("BFE_SPACE_AI").is_ok_and(|v| v == "enhanced");
         let options = Options {
             family: GameFamily::Swbf2, mode: mode.into(), practice_target: None, map: map.into(),
-            side: side.into(), unit: Some(class.into()), seed, heroes: false, enhanced: false,
+            side: side.into(), unit: Some(class.into()), seed, heroes: false, enhanced,
             name: None, bots: Bots::default(),
         };
         let selection = MissionSelection {
@@ -753,6 +755,54 @@ fn run_pilot(bots: u32, flying: Flying) -> PilotRun {
         run.ending, run.kill_tick, run.award, run.own_hull, run.sensor_hull, b.human_hits.len());
     b.print_hits(6);
     run
+}
+
+// Measurement, not a check: the standard pilot sortie (`pilot`: walk to the
+// V-wing, take off, attack the CIS sensor from a flank, break off when hurt,
+// fly home and land) with both teams' bots flying, over seeds (BFE_SEEDS,
+// default 1..=12), under the AI setting BFE_SPACE_AI (classic or enhanced).
+// One SORTIE line per seed: how it ended and when (seconds from boarding),
+// the sensor hull the human took, his award, and hits on his craft by source.
+#[test]
+#[ignore = "requires the prepared Space Assault mission; prints a table"]
+fn prepared_space_sortie_survival() {
+    if !prepared() {
+        return;
+    }
+    let ai = std::env::var("BFE_SPACE_AI").unwrap_or_else(|_| "classic".into());
+    let seeds: Vec<u32> = std::env::var("BFE_SEEDS").ok()
+        .map_or_else(|| (1..=12).collect(), |s| s.split(',').filter_map(|v| v.parse().ok()).collect());
+    for seed in seeds {
+        let Ok(mut b) = Battle::start_seeded(("spa6", "cw", "rep"), "ass", PILOT, POPULATION, Flying::Both, seed) else { continue };
+        // Start beside the craft the sortie flies (the script's walk is not what is measured).
+        b.advance();
+        let key = b.world.space_player_unit(b.admitted.handles.player).unwrap();
+        let seat_at = {
+            let space = b.world.space().unwrap();
+            space.fighters.iter()
+                .find(|f| f.alive && f.team == 1 && space.profiles[f.profile_index].class_name.contains("vwing"))
+                .map(|f| f.seat_world_position(&space.profiles[f.profile_index], 0))
+        };
+        if let Some(at) = seat_at {
+            put_soldier(&mut b.world, key.reference(), at);
+        }
+        let Ok(run) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| pilot(&mut b))) else {
+            println!("SORTIE ai={ai} seed={seed} ending=script_failed");
+            continue;
+        };
+        let (how, at) = match run.ending {
+            Ending::Completed { tick, .. } => ("home", tick),
+            Ending::CraftLost { tick, phase } => (if phase < 4 { "lost_on_the_way" } else { "lost" }, tick),
+            Ending::NoTransport { tick } => ("no_craft", tick),
+            Ending::NotDelivered { tick } => ("not_delivered", tick),
+        };
+        let mut by: std::collections::BTreeMap<String, f64> = std::collections::BTreeMap::new();
+        for (_, hull, _, from) in &b.human_hits {
+            *by.entry(from.clone()).or_default() += hull;
+        }
+        println!("SORTIE ai={ai} seed={seed} ending={how} t={:.1} sensor_hull_by_human={:.0}/{:.0} kill={} award={:?} hits={} by={by:?}",
+            f64::from(at) / 60., run.own_hull, run.sensor_hull, run.kill_tick.is_some(), run.award, b.human_hits.len());
+    }
 }
 
 fn run_marine(bots: u32, flying: Flying) -> MarineRun {
