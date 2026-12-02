@@ -294,6 +294,10 @@ impl ScoreboardInput {
             return false;
         }
         self.held.insert(code.to_string());
+        if code == "Tab" {
+            // A press let go before the next frame (a quick tap, a slow frame) still counts as held.
+            self.tab.held_seen = true;
+        }
         if !act || !active {
             return false;
         }

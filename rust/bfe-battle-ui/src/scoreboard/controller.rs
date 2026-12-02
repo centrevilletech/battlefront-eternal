@@ -445,6 +445,14 @@ mod tests {
             let _ = c.input.key("Tab", false, false, true, true, |_, _| None);
             c.input.time = 0.9;
             assert!(c.peek_released(), "{family:?}: a hold closes on release");
+            // Pressed and let go before any frame looked (a quick tap, a slow frame): the 2005 board closes too.
+            let mut c = ScoreboardController::new(768.0);
+            c.model.open(BoardState::Peek, &port);
+            c.input.tab.start(0.0);
+            let _ = c.input.key("Tab", true, false, false, false, |_, _| None);
+            let _ = c.input.key("Tab", false, false, true, true, |_, _| None);
+            c.input.time = 0.016;
+            assert_eq!(!c.peek_released(), tapped_open, "{family:?}: a tap within one frame");
         }
     }
 
