@@ -1664,6 +1664,7 @@ impl Infantry {
                 blast_pending: false,
                 offhand_gun_salvo: false,
                 offhand_gun_anim: None,
+                endurance: false,
             });
             let _ = class;
         } else if let Some(life) = slot.as_mut() {
@@ -1721,6 +1722,7 @@ impl Infantry {
             blast_pending: false,
             offhand_gun_salvo: false,
             offhand_gun_anim: None,
+            endurance: false,
         });
         if let Some(acceleration) = class.acceleration {
             body.accel = acceleration;

@@ -420,7 +420,7 @@ mod tests {
 
         // A class locked by points, then one at its maximum, is refused: the scout stands.
         assert!(!request(&mut w, &mut entry, human, Some(guard), None), "locked");
-        let credit = |w: &mut Root, delta| f4_tail::event_rules_mut(w).unwrap().credit_match_points(human, delta);
+        let credit = |w: &mut Root, delta| f4_tail::event_rules_mut(w).unwrap().credit_match_points(human, delta, false);
         credit(&mut w, 8);
         assert!(!request(&mut w, &mut entry, human, Some(guard), None), "the bot holds the only guard");
         assert_eq!((spawn(&w), entry.view.class_name), ((Some(scout), true, Some(3.0), at(gate_post)), Some(scout)));

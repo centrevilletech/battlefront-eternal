@@ -362,6 +362,8 @@ fn real_rocket_rounds_credit_demolition_on_direct_and_blast_finish_never_wreck_b
         let body_slot = w.collision.native_body(collision_world as u32, crate::collision::Body {
             tree: box_tree as usize,
             moving: true,
+            prop: false,
+            prop_closed: false,
             offset: 0.0,
             bounds: [pos[0] - 1.5, pos[1], pos[2] - 1.5, pos[0] + 1.5, pos[1] + 4.0, pos[2] + 1.5],
             matrix,

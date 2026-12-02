@@ -375,7 +375,7 @@ macro_rules! session_host_oracle {
 
 #[test]
 fn deployed_definitions_travel_beside_the_registry_never_in_it() {
-    let bare = Registry { classes: vec!["a".into()], weapons: Vec::new(), posts: Vec::new(), combat_paths: vec!["[\"sides\",\"a\"]".into()], deployed_paths: Vec::new(), family: Default::default() };
+    let bare = Registry { classes: vec!["a".into()], weapons: Vec::new(), posts: Vec::new(), combat_paths: vec!["[\"sides\",\"a\"]".into()], deployed_paths: Vec::new(), ..Default::default() };
     let deployed = Registry { deployed_paths: vec!["[\"sides\",\"a\",\"item\"]".into()], ..bare.clone() };
     let player = LocalPlayer { unit_id: 7, generation: 2.0, team: 1.0, class_name: "a".into(), ..Default::default() };
     let without = Session::welcome(&bare, &player).unwrap();

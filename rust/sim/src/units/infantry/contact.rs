@@ -1451,6 +1451,7 @@ mod tests {
                 weapon: Some(Weapon::MeleeBinding(17)),
                 credit: None,
                 reflected: false,
+                critical: false,
             };
             let hit = |w: &mut World, attacker: Ref<Unit>, victim: Ref<Unit>, at: u32| {
                 crate::units::f3::set_tick_in(&mut w.units, at);
