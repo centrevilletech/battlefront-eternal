@@ -155,7 +155,8 @@ cat <<EOF
   - Clippy -D warnings on unchanged strict crates
   - the audio null-device test, the server's start and the test gate check (build/ci/linux.sh)
   - the Python tests when no Python file changed
-  - Linux arm64, Windows, the app and renderer smokes, and the macOS check of the project Mac
+  - Linux arm64, Windows (the crates, and the preparation tools with the installer's Python),
+    the app and renderer smokes, and the macOS check of the project Mac
 Before a release, by hand (it needs both games): build/first-start-matrix.sh, the start of every
-kind of player with the packaged client; --quick takes about 8 minutes.
+kind of player with the packaged client; --quick takes about 6 minutes.
 EOF

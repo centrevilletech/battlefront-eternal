@@ -6,13 +6,18 @@
 #   build/first-start-matrix.sh --work DIR --game2004 DIR --game2005 DIR \
 #       [--linux APP] [--windows APP --wine PROGRAM] \
 #       [--previous-linux APP] [--previous-windows APP] \
-#       [--quick] [--cases REGEX] [--jobs N] [--display] [--size WxH]
+#       [--quick] [--cases REGEX] [--jobs N] [--display] [--size WxH] [--no-enhanced-sound]
 #
 # APP is an unpacked package: the folder that holds bfe-client (bfe-client.exe) beside resources/,
 # as build/native/stage.py lays it out and as the AppImage and the Windows installer hold it.
 # --game2004 and --game2005 are the installed games (the folders that hold GameData); they are
 # only read. DIR of --work keeps the libraries of the previous preview between runs (several GB
-# a game) and gets this run's results under out/<time>/.
+# a game) and gets this run's results under out/<time>/. A kept library is put back without the
+# tools' record of the sound it verified (that record lies outside it, with the user's caches):
+# the start that follows is the start of a library copied from another computer or moved.
+# --no-enhanced-sound prepares every library without the Enhanced sound, as a player who clears
+# that box: for a slow rig (under Wine the sound stages take hours and the previous preview
+# gives them up as too slow). Such libraries are kept apart from the ones with it.
 #
 # The matrix, for each system given (Linux; Windows, run under Wine):
 #
@@ -35,20 +40,33 @@
 # record is complete. An unfinished library must open with NO preparation; so must an upgraded
 # one unless the build under test prepares a newer generation.
 #
-# Time, on a 50 core machine: about 8 minutes with --quick (the Linux half from the kept
-# libraries, no fresh preparation); a full run about 40 minutes for Linux and two hours for
-# Windows under Wine, and as much again when the previous preview's libraries are not kept yet.
+# Time, measured on 2 December 2026 on a 50 core build machine that other work shared: --quick
+# (the Linux half from the kept libraries: 7 starts, no fresh preparation) 5 min 44 s; the whole
+# Linux half (15 starts, three players at once, the previous preview preparing its three
+# libraries too) 29 min 16 s. Under Wine a fresh 2005 start alone took 10 min 14 s and the whole
+# Windows half takes hours: the Enhanced sound of both games is made there twice. On a 4 core
+# machine with a graphics card (--display --jobs 1): a fresh 2005 start, from the game found to
+# the end of its battle, 4 min 13 s; the 2004 and both-games fresh starts 23 min (the menu after
+# a minute and a half, then the other game and the Enhanced sound behind it); the seven starts
+# from kept libraries 3 min 38 s.
 #
-# What it cannot show: a graphics driver. Without --display it draws with software OpenGL in a
-# virtual display, and Wine is not Windows' own driver stack either. What stands in for that is
-# the strict reading of every shader (tools/shader_lint.py in the renderer smoke) and, with
-# --display on a machine with a graphics card, that card's driver. It does not join a server:
-# the join rules have their own tests.
+# What it cannot show:
+#   - Windows itself. Wine is not Windows: a fault of the first-start work (the state of a 2005
+#     preparation read as the 2004 game's) passed on Linux and under Wine and failed on GitHub's
+#     Windows runner. What needs no game runs on that runner in pull request CI: the preparation
+#     tools' own tests with the Python the installer ships (job windows-tools), the Windows
+#     crates' tests, the app smoke and the installer's package smoke. The starts themselves need
+#     the games, so a real Windows machine that has them: this script has run on none.
+#   - A graphics driver, unless it is given one. Without --display it draws with software OpenGL
+#     in a virtual display. With --display on a machine with a graphics card it is that card's
+#     driver (run so on an NVIDIA card on Linux). For the drivers nobody here has, the strict
+#     reading of every shader stands in (tools/shader_lint.py in the renderer smoke).
+#   - A join: the join rules have their own tests.
 set -uo pipefail
 
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 work= game2004= game2005= app_linux= app_windows= prev_linux= prev_windows= wine=${WINE:-wine}
-quick=0 cases=. jobs=3 display=0 size=640x360
+quick=0 cases=. jobs=3 display=0 size=640x360 sound=1
 battle2004=${BFE_MATRIX_BATTLE_2004:-nab2} battle2005=${BFE_MATRIX_BATTLE_2005:-swbf2/tat2:gcw:eli}
 while [ $# -gt 0 ]; do
   case $1 in
@@ -56,8 +74,9 @@ while [ $# -gt 0 ]; do
     --linux) app_linux=$2; shift 2;; --windows) app_windows=$2; shift 2;; --wine) wine=$2; shift 2;;
     --previous-linux) prev_linux=$2; shift 2;; --previous-windows) prev_windows=$2; shift 2;;
     --quick) quick=1; shift;; --cases) cases=$2; shift 2;; --jobs) jobs=$2; shift 2;;
+    --no-enhanced-sound) sound=0; shift;;
     --display) display=1; shift;; --size) size=$2; shift 2;;
-    -h|--help) sed -n '2,45p' "$0"; exit 0;;
+    -h|--help) sed -n '2,64p' "$0"; exit 0;;
     *) echo "unknown argument $1 (see --help)" >&2; exit 2;;
   esac
 done
@@ -155,6 +174,8 @@ new_lane() { # new_lane PLATFORM OWN
     WINEPREFIX="$root/prefix" timeout 60 "${wine}server" -k > /dev/null 2>&1
   fi
   steam_library "$steam" "$2"
+  # --no-enhanced-sound: the one setting a player's cleared ENHANCED SOUND box writes.
+  [ "$sound" = 1 ] || { mkdir -p "$userdata" && printf '{"enhancedSound": false}\n' > "$userdata/desktop-settings.json"; }
 }
 
 # What a start left, judged: appends PASS or FAIL lines for NAME to the results.
@@ -288,6 +309,7 @@ lane() { # lane PLATFORM OWN APP PREVIOUS
   wanted "$platform-$own-upgraded" || wanted "$platform-$own-unfinished" || return 0
   [ -n "$previous" ] || { echo "SKIP $platform-$own-upgraded and -unfinished: no package of the previous preview given" | tee -a "$out/results.txt"; return 0; }
   kept=$work/kept/$platform-$own-$(version_of "$previous")
+  [ "$sound" = 1 ] || kept=$kept-nosound
   if [ ! -f "$kept/ready" ]; then
     [ "$quick" = 0 ] || { echo "SKIP $platform-$own-upgraded and -unfinished: the previous preview's library is not kept yet (run once without --quick)" | tee -a "$out/results.txt"; return 0; }
     # The previous preview prepares its own library, to the end (its Enhanced sound too).
