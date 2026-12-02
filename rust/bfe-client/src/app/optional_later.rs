@@ -36,6 +36,10 @@ struct Record {
     /// at every start (a later preparation the player starts still builds them).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pieces_tried: Vec<String>,
+    /// 2005 maps whose attached set pieces a finished background run could not build: not asked
+    /// for again at every start.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    attached_tried: Vec<String>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Clone)]
@@ -50,7 +54,11 @@ fn read(user_data: &Path) -> Option<Record> {
 
 fn write(user_data: &Path, record: &Record) {
     let path = user_data.join(FILE);
-    if record.families.is_empty() && record.games.is_empty() && record.pieces_tried.is_empty() {
+    if record.families.is_empty()
+        && record.games.is_empty()
+        && record.pieces_tried.is_empty()
+        && record.attached_tried.is_empty()
+    {
         let _ = std::fs::remove_file(path);
     } else if let Ok(body) = serde_json::to_vec(record) {
         let _ = bfe_storage::write_text_record(&path, &body, |text| serde_json::from_str::<Record>(text).is_ok());
@@ -177,14 +185,13 @@ pub fn note_swbf2_water(user_data: &Path, content: &Path, generation: Option<u32
     }
 }
 
-/// Whether a prepared 2005 tree in `content` has a side without the pieces its units break into
-/// (prepared before they existed, or their step stopped): the menu's background run builds just
-/// those, and the game plays meanwhile as it did before them.
-/// Only a complete tree of the current tools generation (`generation`) is asked: an older one
-/// gets its pieces at its next preparation, never from a background run that would redo its
-/// core. A side counts as having its pieces when the receipt lists its `pieces/<side>/` files
-/// (with `chunks.json`) and each is there at its listed size, so a damaged pack is rebuilt.
-pub fn swbf2_pieces_missing(content: &Path, generation: u32) -> Vec<String> {
+fn swbf2_optional_missing(
+    content: &Path,
+    generation: u32,
+    step_prefix: &str,
+    dir_prefix: &str,
+    marker: &str,
+) -> Vec<String> {
     let Ok(tree) = bfe_desktop::swbf2_tree::locate(content) else {
         return Vec::new();
     };
@@ -199,26 +206,51 @@ pub fn swbf2_pieces_missing(content: &Path, generation: u32) -> Vec<String> {
     {
         return Vec::new();
     }
-    let shared = record.pointer("/outputs/*").and_then(serde_json::Value::as_array).map(Vec::as_slice).unwrap_or_default();
-    let listed = |side: &str| {
-        let prefix = format!("pieces/{side}/");
+    let shared = record
+        .pointer("/outputs/*")
+        .and_then(serde_json::Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let listed = |name: &str| {
+        let prefix = format!("{dir_prefix}{name}/");
         let rows: Vec<(&str, f64)> = shared
             .iter()
             .filter_map(|row| Some((row.get(0)?.as_str()?, row.get(1)?.as_f64()?)))
             .filter(|(rel, _)| rel.starts_with(&prefix))
             .collect();
-        rows.iter().any(|(rel, _)| rel.strip_prefix(&prefix) == Some("chunks.json"))
+        rows.iter().any(|(rel, _)| rel.strip_prefix(&prefix) == Some(marker))
             && rows.iter().all(|(rel, size)| {
                 std::fs::metadata(tree.dir.join(rel)).is_ok_and(|m| m.is_file() && m.len() as f64 == *size)
             })
     };
-    let done = record.get("done").and_then(serde_json::Value::as_array).map(Vec::as_slice).unwrap_or_default();
+    let done = record
+        .get("done")
+        .and_then(serde_json::Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
     done.iter()
         .filter_map(serde_json::Value::as_str)
-        .filter_map(|step| step.strip_prefix("side:"))
-        .filter(|side| !listed(side))
+        .filter_map(|step| step.strip_prefix(step_prefix))
+        .filter(|name| !listed(name))
         .map(str::to_string)
         .collect()
+}
+
+/// Whether a prepared 2005 tree in `content` has a side without the pieces its units break into
+/// (prepared before they existed, or their step stopped): the menu's background run builds just
+/// those, and the game plays meanwhile as it did before them.
+/// Only a complete tree of the current tools generation (`generation`) is asked: an older one
+/// gets its pieces at its next preparation, never from a background run that would redo its
+/// core. A side counts as having its pieces when the receipt lists its `pieces/<side>/` files
+/// (with `chunks.json`) and each is there at its listed size, so a damaged pack is rebuilt.
+pub fn swbf2_pieces_missing(content: &Path, generation: u32) -> Vec<String> {
+    swbf2_optional_missing(content, generation, "side:", "pieces/", "chunks.json")
+}
+
+/// Whether a prepared 2005 tree in `content` has a map without its optional drawing-only attached
+/// set pieces (`attached/<map>/props.json` listed at exact sizes in the receipt).
+pub fn swbf2_attached_missing(content: &Path, generation: u32) -> Vec<String> {
+    swbf2_optional_missing(content, generation, "map:", "attached/", "props.json")
 }
 
 /// The 2005 output generation of the tools in `project_root` (their content-version.json).
@@ -238,11 +270,32 @@ pub fn note_swbf2_pieces(user_data: &Path, content: &Path, generation: Option<u3
     }
 }
 
+/// Leaves the optional attached set pieces of a prepared 2005 tree in `content` to the menu's
+/// background run ([`swbf2_attached_missing`]), unless a finished run already tried every such map.
+pub fn note_swbf2_attached(user_data: &Path, content: &Path, generation: Option<u32>) {
+    let Some(generation) = generation else { return };
+    let tried = record_for(user_data, content).attached_tried;
+    let untried = swbf2_attached_missing(content, generation).into_iter().any(|map| !tried.contains(&map));
+    if untried && !pending_for(user_data, content, GameFamily::Swbf2) {
+        eprintln!("game content: the 2005 attached set pieces are built in the background");
+        remember(user_data, content, GameFamily::Swbf2);
+    }
+}
+
 /// A background 2005 run finished: the sides it still left without pieces are not asked for again.
 pub fn pieces_tried(user_data: &Path, content: &Path, generation: Option<u32>) {
     let Some(generation) = generation else { return };
     let mut record = record_for(user_data, content);
     record.pieces_tried = swbf2_pieces_missing(content, generation);
+    write(user_data, &record);
+}
+
+/// A background 2005 run finished: the maps it still left without attached set pieces are not
+/// asked for again.
+pub fn attached_tried(user_data: &Path, content: &Path, generation: Option<u32>) {
+    let Some(generation) = generation else { return };
+    let mut record = record_for(user_data, content);
+    record.attached_tried = swbf2_attached_missing(content, generation);
     write(user_data, &record);
 }
 
@@ -414,6 +467,45 @@ mod tests {
         // A finished run that could not build rep: not asked for again at the next start.
         pieces_tried(&dir, &content, Some(15));
         note_swbf2_pieces(&dir, &content, Some(15));
+        assert!(!pending_for(&dir, &content, GameFamily::Swbf2));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_prepared_2005_map_without_its_attached_set_pieces_is_left_to_the_background() {
+        let dir = std::env::temp_dir().join(format!("bfe-optional-attached-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let content = dir.join("game-data");
+        let tree = content.join("swbf2").join(".content");
+        std::fs::create_dir_all(tree.join("maps/tat3")).unwrap();
+        let receipt = |version: u32, complete: bool, rows: &str| {
+            let text = format!(
+                r#"{{"swbf2Version":{version},"complete":{complete},"done":["map:tat3","map:geo1","side:cis"],"outputs":{{"*":[{rows}]}}}}"#
+            );
+            std::fs::write(tree.join(".prepare-swbf2.json"), text).unwrap();
+        };
+        assert!(swbf2_attached_missing(&content, 15).is_empty());
+        receipt(15, true, "");
+        assert_eq!(swbf2_attached_missing(&content, 15), ["tat3", "geo1"]);
+        receipt(14, true, "");
+        assert!(swbf2_attached_missing(&content, 15).is_empty());
+        receipt(15, false, "");
+        assert!(swbf2_attached_missing(&content, 15).is_empty());
+        receipt(15, true, "");
+        note_swbf2_attached(&dir, &content, Some(15));
+        assert!(pending_for(&dir, &content, GameFamily::Swbf2));
+        forget(&dir, &content, GameFamily::Swbf2);
+        for map in ["tat3", "geo1"] {
+            std::fs::create_dir_all(tree.join("attached").join(map)).unwrap();
+            std::fs::write(tree.join("attached").join(map).join("props.json"), r#"{"instances":[]}"#).unwrap();
+        }
+        assert_eq!(swbf2_attached_missing(&content, 15), ["tat3", "geo1"], "unlisted files");
+        receipt(15, true, r#"["attached/tat3/props.json",16],["attached/geo1/props.json",16]"#);
+        assert!(swbf2_attached_missing(&content, 15).is_empty());
+        receipt(15, true, r#"["attached/tat3/props.json",16],["attached/geo1/props.json",16],["attached/tat3/props.bin",40]"#);
+        assert_eq!(swbf2_attached_missing(&content, 15), ["tat3"], "listed file missing");
+        attached_tried(&dir, &content, Some(15));
+        note_swbf2_attached(&dir, &content, Some(15));
         assert!(!pending_for(&dir, &content, GameFamily::Swbf2));
         let _ = std::fs::remove_dir_all(&dir);
     }

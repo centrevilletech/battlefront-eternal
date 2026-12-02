@@ -216,19 +216,22 @@ impl Animated {
         let mut views = Vec::new();
         let mut traps = Vec::new();
         let mut grab_clips = Vec::new();
-        let Some(data) = content.content.battle.props.as_ref() else {
-            return Ok(Self { owner, space_doors, views, traps, holds: vec![], grab_clips, held_clips: vec![], riders: vec![], rider_clips: Default::default() });
-        };
         let is_swbf2 = content.content.battle.family == bfe_content::GameFamily::Swbf2;
         let mut swbf2_samples: Option<std::rc::Rc<[f32]>> = None;
-        for (source, desc) in data
-            .get("instances")
-            .and_then(Value::as_array)
-            .unwrap_or(&[])
-            .iter()
-            .enumerate()
-        {
-            if space_doors.iter().any(|door| door.skin.instance == source) { continue; }
+        let sources = [
+            (false, content.content.battle.props.as_ref()),
+            (true, is_swbf2.then(|| content.attached_props.as_ref().map(|a| &a.props)).flatten()),
+        ];
+        for (is_attached, maybe_data) in sources {
+            let Some(data) = maybe_data else { continue };
+            for (source, desc) in data
+                .get("instances")
+                .and_then(Value::as_array)
+                .unwrap_or(&[])
+                .iter()
+                .enumerate()
+            {
+            if !is_attached && space_doors.iter().any(|door| door.skin.instance == source) { continue; }
             let base = desc.get("base").and_then(Value::as_str);
             if is_swbf2 {
                 if base != Some("animatedprop") {
@@ -437,11 +440,16 @@ impl Animated {
                 grab_nodes: grabs.iter().map(|g| rig.named(g.get("node").and_then(Value::as_str)).map_or(-1,|id|ids[id as usize] as i32)).collect(),
                 time,
             });
+            let look = if is_attached {
+                bfe_content_native::placed::admit_attached_look(content, source)?
+            } else {
+                bfe_content_native::placed::admit_look(content, source, 0)?
+            };
             let admission = crate::static_scene::moving_props(
                 bridge,
                 content,
                 textures,
-                bfe_content_native::placed::admit_look(content, source, 0)?,
+                look,
                 bridge.shadow_cascades())?;
             views.push(View {
                 death_camera: anim.get("deathCamera").is_some_and(Value::truthy),
@@ -451,7 +459,9 @@ impl Animated {
                 rows: admission.records,
                 bone: owner.bone_start(false, index),
             });
+            }
         }
+        if let Some(data) = content.content.battle.props.as_ref() {
         for (source, desc) in data.get("instances").and_then(Value::as_array).unwrap_or(&[]).iter().enumerate() {
             if desc.get("base").and_then(Value::as_str) != Some("trap") { continue; }
             let Some(name) = desc.get("model").and_then(Value::as_str) else { continue; };
@@ -486,6 +496,7 @@ impl Animated {
             traps.push(TrapView { building, view: View { death_camera: false, skin: vec![0.; inverses.len()*16], rig, inverses,
                 rows: admission.records, bone: owner.bone_start(true,index) }, pad_rows: pad.records, pad_bones: pad.bones,
                 phase: 0, started: 0. });
+        }
         }
         let holds = vec![None; views.len()];
         let held_clips = vec![None; views.len()];

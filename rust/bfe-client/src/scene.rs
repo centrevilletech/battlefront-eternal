@@ -1185,6 +1185,12 @@ impl Scene {
         } else {
             bfe_content_native::placed::admit(&content)?
         };
+        if content.attached_props.is_some() {
+            let mode = if live { 1 } else if content.static_inspection { 3 } else { 0 };
+            let extra = bfe_content_native::placed::admit_attached(&content, mode)?;
+            placed.parts.extend(extra.parts);
+            placed.deferred += extra.deferred;
+        }
         if live {
             if let Some(space) = content.content.battle.swbf2.as_ref() {
                 let map = &space.map_admission;

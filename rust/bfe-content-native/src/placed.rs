@@ -66,6 +66,44 @@ pub fn admit_turrets(content:&BattleContent)->Result<Placements,String>{admit_se
 /// Admit one building look for the state-driven client owner.
 pub fn admit_look(content:&BattleContent, instance:usize, look:usize)->Result<Placements,String>{admit_selected(content,3,Some((instance,look)))}
 pub fn admit_trap_pad(content:&BattleContent, instance:usize)->Result<Placements,String>{admit_selected(content,3,Some((instance,3)))}
+/// Admit optional drawing-only 2005 attached props (`attached/<map>/`) for the scene pass.
+pub fn admit_attached(content: &BattleContent, mode: u8) -> Result<Placements, String> {
+    admit_attached_selected(content, mode, None)
+}
+/// Admit one optional drawing-only 2005 attached prop look for the animated prop owner.
+pub fn admit_attached_look(content: &BattleContent, instance: usize) -> Result<Placements, String> {
+    admit_attached_selected(content, 3, Some((instance, 0)))
+}
+fn admit_attached_selected(
+    content: &BattleContent,
+    mode: u8,
+    selection: Option<(usize, usize)>,
+) -> Result<Placements, String> {
+    if content.family != GameFamily::Swbf2 {
+        return Ok(Placements { parts: vec![], deferred: 0 });
+    }
+    let Some(attached) = content.attached_props.as_ref() else {
+        return Ok(Placements { parts: vec![], deferred: 0 });
+    };
+    let map_anim_banks = content
+        .content
+        .battle
+        .swbf2
+        .as_ref()
+        .and_then(|s| s.map_admission.map_anim_banks.as_ref());
+    let attrs = (!attached.attributes.is_empty()).then_some(attached.attributes.as_slice());
+    admit_swbf2_from_sources(
+        Some(&attached.props),
+        Some(&attached.models),
+        attrs,
+        &content.content.collision,
+        None,
+        map_anim_banks,
+        None,
+        mode,
+        selection,
+    )
+}
 /// Admit placements directly from an `AdmittedMap` without requiring a roster.
 pub fn admit_map(map: &AdmittedMap) -> Result<Placements, String> {
     if map.admission.family == GameFamily::Swbf1 {

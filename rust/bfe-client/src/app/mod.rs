@@ -1183,9 +1183,10 @@ impl StandaloneWindowApp {
                 eprintln!("optional work: {} finished in the background", family.as_str());
                 optional_later::forget(&self.settings.paths.user_data, &folder, family);
                 if family == bfe_family::GameFamily::Swbf2 {
-                    // Sides it could not build pieces for are not asked for again at every start.
+                    // Sides and maps it could not build optional packs for are not asked for again at every start.
                     let generation = optional_later::tools_generation(&self.settings.paths.project_root);
                     optional_later::pieces_tried(&self.settings.paths.user_data, &folder, generation);
+                    optional_later::attached_tried(&self.settings.paths.user_data, &folder, generation);
                 }
                 startup::record_sound_update(&folder, &self.settings);
             } else {

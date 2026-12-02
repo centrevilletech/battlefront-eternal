@@ -179,6 +179,27 @@ class PlacedAttachments(unittest.TestCase):
         self.assertEqual(placed_attachments(self.records, self.classes, self.skeletons, self.models), [])
         self.assertEqual(placed_attachments(self.records, self.classes, {}, self.models), [])
 
+    def test_swbf2_placed_attachments_expands_geometry_and_skips_lights_and_foliage(self):
+        from extract_swbf2 import _placed_attachments
+        classes = {
+            "bed": {"base": "prop", "props": [
+                ("GeometryName", "bedframe"),
+                ("AttachOdf", "jabba"), ("AttachToHardPoint", "hp_jabba"),
+                ("AttachOdf", "torch"), ("AttachToHardPoint", "hp_light"),
+                ("AttachOdf", "fern.odf"), ("AttachToHardPoint", "hp_fern"),
+            ]},
+            "jabba": {"base": "animatedprop", "props": [("GeometryName", "jabba_msh")]},
+            "torch": {"base": "light", "props": [("GeometryName", "torch_msh")]},
+            "fern": {"base": "grasspatch", "props": [("GeometryName", "fern_msh")]},
+        }
+        hp = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 1.5, 2.5, -3.0, 1]
+        skeletons = {"bedframe": {"names": ["hp_jabba", "hp_light", "hp_fern"], "model": [hp, hp, hp]}}
+        models = {"jabba_msh": [{"part": 1}], "torch_msh": [{"part": 1}], "fern_msh": [{"part": 1}]}
+        out = _placed_attachments(self.records, classes, skeletons, models)
+        self.assertEqual(len(out), 1)
+        self.assertEqual(out[0]["class"], "jabba")
+        self.assertEqual(out[0]["xfrm"][9:12], [11.5, 22.5, 27.0])
+
 
 if __name__ == "__main__":
     unittest.main()
