@@ -513,6 +513,7 @@ impl Mission {
         out.systems.extend(self.systems.iter().flatten());
         self.flag_sights(&mut out.flags);
         self.hero_offer_sights(tick, &mut out.hero_offers);
+        self.deploy_refused_notices(receiver, tick);
         out.notices.clear();
         out.notices.extend(self.notices.iter());
 
@@ -631,6 +632,46 @@ impl Mission {
         }
         if self.hit.is_some_and(|(at, critical)| tick.saturating_sub(at) > if critical { 90 } else { 30 }) {
             self.hit = None;
+        }
+    }
+
+    // A refused 2005 auto turret throw at the turret pool cap: the authority
+    // publishes a schema-8 "deployRefused" record naming the thrower's life,
+    // shown as a HUD notice to that thrower alone.
+    fn deploy_refused_notices(&mut self, receiver: &Receiver, tick: u32) {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct DeployRefused<'a> {
+            kind: &'a str,
+            #[serde(default)]
+            owner_id: u32,
+            #[serde(default)]
+            owner_generation: u32,
+            #[serde(default)]
+            label: &'a str,
+        }
+        if !receiver.own.alive {
+            return;
+        }
+        let own = (receiver.own.id as u32, receiver.own.generation as u32);
+        for field in receiver
+            .publications
+            .iter()
+            .filter(|f| f.row[r::KIND] == f64::from(k::COMBAT) && f.row[r::SCHEMA] == 8.)
+        {
+            let Ok(ev) = serde_json::from_slice::<DeployRefused>(&field.bytes[..field.length]) else {
+                continue;
+            };
+            if ev.kind == "deployRefused" && ev.label == "turret" && (ev.owner_id, ev.owner_generation) == own {
+                if self.notices.len() == NOTICES {
+                    self.notices.pop_front();
+                }
+                self.notices.push_back(NoticeAt {
+                    sequence: self.sequence,
+                    until: tick.saturating_add(wire::NOTICE_TICKS),
+                    value: Notice::message(None, crate::local::mission_view::TURRET_LIMIT_NOTICE),
+                });
+            }
         }
     }
 

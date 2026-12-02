@@ -1547,6 +1547,7 @@ impl BattleController {
         receiver.registry = true;
         receiver.welcomed = true;
         receiver.own.id = admitted.player_id;
+        receiver.deployed_local = true;
 
         let replay = Box::new(
             replicas

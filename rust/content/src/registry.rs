@@ -135,7 +135,10 @@ pub fn combat_registry(content: &Value) -> Result<Vec<(String, Value)>, String> 
             _ => unreachable!(),
         };
         // Object.keys(value).sort(): UTF-16 order (array indices as text).
+        // A deployable's own definitions are left to the deployed registry,
+        // so these ids stay what builds before deployables name.
         let mut keys = keys;
+        keys.retain(|k| k != crate::battle::DEPLOYED_KEY);
         keys.sort_by(|a, b| utf16_cmp(a, b));
         for key in keys {
             let child = match value {
@@ -150,6 +153,80 @@ pub fn combat_registry(content: &Value) -> Result<Vec<(String, Value)>, String> 
         Ok(())
     }
     visit(content, &mut Vec::new(), &mut seen, &mut out)?;
+    Ok(out)
+}
+
+/// The deployed registry: the 2005 deployables' definitions the combat
+/// registry leaves out, numbered after it (id = combat count + index + 1).
+/// The same sorted walk, its own first-met rule: each deployable turret
+/// (`portableturret`, a dispenser's item) and each combat definition under
+/// a deployable's DEPLOYED_KEY. Empty for a battle without deployables, as
+/// for every 2004 battle. A server names these paths beside its registry;
+/// a client uses the ids only when its own list is the same.
+pub fn deployed_registry(content: &Value) -> Result<Vec<(String, Value)>, String> {
+    let mut out: Vec<(String, Value)> = Vec::new();
+    let mut seen: HashSet<usize> = HashSet::new();
+    fn identity(v: &Value) -> Option<usize> {
+        match v {
+            Value::Object(o) => Some(Rc::as_ptr(o) as *const u8 as usize),
+            Value::Array(a) => Some(Rc::as_ptr(a) as *const u8 as usize),
+            _ => None,
+        }
+    }
+    fn path_text(path: &[String]) -> String {
+        let mut text = String::from("[");
+        for (i, p) in path.iter().enumerate() {
+            if i > 0 {
+                text.push(',');
+            }
+            crate::dump::string(&mut text, p);
+        }
+        text.push(']');
+        text
+    }
+    fn visit(value: &Value, path: &mut Vec<String>, deployed: bool, seen: &mut HashSet<usize>, out: &mut Vec<(String, Value)>) -> Result<(), String> {
+        let Some(id) = identity(value) else { return Ok(()) };
+        if seen.contains(&id) || path.len() > 32 {
+            return Ok(());
+        }
+        seen.insert(id);
+        let keys: Vec<String> = match value {
+            Value::Array(items) => {
+                if let Some(first) = items.first() {
+                    if !matches!(first, Value::Null | Value::Object(_) | Value::Array(_)) {
+                        return Ok(());
+                    }
+                }
+                (0..items.len()).map(|i| i.to_string()).collect()
+            }
+            Value::Object(o) => {
+                let turret = matches!(o.get("base"), Some(Value::String(b)) if &**b == "portableturret");
+                if turret || (deployed && is_combat_definition(o)) {
+                    if out.len() >= 4096 {
+                        return Err("deployed definition registry capacity exceeded".into());
+                    }
+                    out.push((path_text(path), value.clone()));
+                }
+                o.keys().map(str::to_string).collect()
+            }
+            _ => unreachable!(),
+        };
+        let mut keys = keys;
+        keys.sort_by(|a, b| utf16_cmp(a, b));
+        for key in keys {
+            let child = match value {
+                Value::Array(items) => items[key.parse::<usize>().expect("an index")].clone(),
+                Value::Object(o) => o.get(&key).cloned().expect("an own key"),
+                _ => unreachable!(),
+            };
+            let inside = deployed || key == crate::battle::DEPLOYED_KEY;
+            path.push(key);
+            visit(&child, path, inside, seen, out)?;
+            path.pop();
+        }
+        Ok(())
+    }
+    visit(content, &mut Vec::new(), false, &mut seen, &mut out)?;
     Ok(out)
 }
 
@@ -186,6 +263,21 @@ pub struct EntityRegistry {
     pub classes: Vec<String>,
     pub weapons: Vec<String>,
     pub posts: Vec<String>,
+    /// The deployed registry (`deployed_registry`): id = combat.len() + index + 1.
+    pub deployed: Vec<(String, Value)>,
+}
+
+impl EntityRegistry {
+    /// Every definition a wire id can name: the combat registry, then the
+    /// deployed one (id = index + 1).
+    pub fn definitions(&self) -> impl Iterator<Item = &(String, Value)> {
+        self.combat.iter().chain(self.deployed.iter())
+    }
+    /// Whether the deployed paths a server names are this registry's own:
+    /// only then are its ids after the combat registry's used.
+    pub fn deployed_named(&self, named: &[String]) -> bool {
+        named.len() == self.deployed.len() && named.iter().zip(&self.deployed).all(|(a, (b, _))| a == b)
+    }
 }
 
 /// The battle's posts as the registry names them (entity-spawn-posts.js
@@ -246,5 +338,6 @@ pub fn entity_registry(c: &Content) -> Result<EntityRegistry, String> {
         return Err("entity registry has no classes".into());
     }
     let combat = combat_registry(&content)?;
-    Ok(EntityRegistry { combat, classes, weapons, posts })
+    let deployed = deployed_registry(&content)?;
+    Ok(EntityRegistry { combat, classes, weapons, posts, deployed })
 }

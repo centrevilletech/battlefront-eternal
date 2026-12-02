@@ -164,6 +164,10 @@ pub struct Combat {
     effects: super::effects::Spawner,
     gpu_indices: Vec<Option<usize>>,
     definitions: Vec<Option<usize>>,
+    /// The combat registry's size: ids after it are deployed ones, used only
+    /// when the server names the same deployed paths (`deployed`).
+    combat_count: usize,
+    deployed: Vec<String>,
     styles: Vec<Style>,
     quads: Vec<usize>,
     bolts: Vec<Bolt>,
@@ -458,7 +462,9 @@ impl Combat {
         if swbf2 {
             ordnance.set_swbf2_bolts(true);
         }
-        let mut definitions = vec![None; defs.registry.combat.len() + 1];
+        // The deployed registry's rounds (a 2005 auto turret's, a recon
+        // droid's) follow the combat ids, used when the server names them.
+        let mut definitions = vec![None; defs.registry.combat.len() + defs.registry.deployed.len() + 1];
         let mut styles = Vec::new();
         let mut quads = Vec::new();
         // Ordnance's bounded quad handles map to renderer batches. Effects may
@@ -481,7 +487,7 @@ impl Combat {
         // visual resources. Keep an explicit map so omitted unsupported or
         // model-less definitions cannot shift every later style association.
         let mut budget = crate::loading_work::Budget::new();
-        for (id, (_, def)) in defs.registry.combat.iter().enumerate() {
+        for (id, (_, def)) in defs.registry.definitions().enumerate() {
             if budget.tick().await {
                 bridge.r.core.state.reset();
             }
@@ -724,7 +730,9 @@ impl Combat {
             cosmetics: Vec::with_capacity(COSMETICS),
             barrels,
             trace: std::env::var_os("BFE_HUD_TRACE").is_some(),
-            names: std::iter::once(String::new()).chain(defs.registry.combat.iter().map(|(name, _)| name.clone())).collect(),
+            names: std::iter::once(String::new()).chain(defs.registry.definitions().map(|(name, _)| name.clone())).collect(),
+            combat_count: defs.registry.combat.len(),
+            deployed: defs.registry.deployed.iter().map(|(path, _)| path.clone()).collect(),
             visible: 0,
             refused: 0,
             effect_names,
@@ -1091,6 +1099,11 @@ impl Combat {
             self.ordnance.net_input[n::KIND] = nk::RESET as f64;
             net_count = 1;
         }
+        // Deployed ids (past the combat registry) only when the server names
+        // what this client does; a disagreeing server's are left undrawn.
+        let deployed = receiver.deployed_agrees(&self.deployed);
+        let combat_count = self.combat_count;
+        let known = |definition: usize| definition <= combat_count || deployed;
         for field in receiver.publications.iter() {
             let row = &field.row;
             if row[wire::KIND] != wk::COMBAT as f64 {
@@ -1117,6 +1130,9 @@ impl Combat {
                     super::water::shot_end(self.shown_water.as_ref(), &mut self.scratch);
                 }
                 let source = &self.scratch;
+                if !known(source.definition as usize) {
+                    continue;
+                }
                 // Reject unavailable styles before claiming a retained slot.
                 let Some(style) = self.definitions.get(source.definition as usize).copied().flatten() else {
                     continue;
@@ -1290,6 +1306,9 @@ impl Combat {
                 }
             } else if schema == 5 && bytes.len() == 33 {
                 let definition = u32::from_le_bytes(bytes[4..8].try_into().unwrap()) as usize;
+                if !known(definition) {
+                    continue;
+                }
                 let group = self
                     .definitions
                     .get(definition)
@@ -1328,6 +1347,9 @@ impl Combat {
                 }
                 let style = if schema == 6 {
                     let definition = u32::from_le_bytes(bytes[4..8].try_into().unwrap()) as usize;
+                    if !known(definition) {
+                        continue;
+                    }
                     let Some(style) = self.definitions.get(definition).copied().flatten() else {
                         continue;
                     };

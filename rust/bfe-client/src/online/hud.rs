@@ -915,7 +915,11 @@ impl Prepared {
                 &mut result,
             )?;
             let mut rem_weapons = [None, None];
-            if let Some(w_list) = def.get("weapons").and_then(bfe_content::Value::as_array) {
+            // A 2005 droid's guns are kept beside the registry (DEPLOYED_KEY).
+            let guns = def.get("weapons").filter(|v| v.truthy()).or_else(|| {
+                def.get(bfe_content::battle::DEPLOYED_KEY).and_then(|d| d.get("weapons")).filter(|v| v.truthy())
+            });
+            if let Some(w_list) = guns.and_then(bfe_content::Value::as_array) {
                 for (slot, weapon) in w_list.iter().enumerate().take(2) {
                     let d = authored_json(weapon);
                     let index = result.weapons.len();

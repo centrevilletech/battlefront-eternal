@@ -2011,4 +2011,80 @@ mod tests {
         damage_with(&mut c, &mut d, &defs, f64::INFINITY, 100.0, None, Attacker::Null, &info, &mut w);
         assert!(c.dead && c.health == 0.0 && !c.health.is_nan(), "droideka health={} dead={}", c.health, c.dead);
     }
+
+    /// A refused dispenser throw restores the clip and heat so the player
+    /// keeps his ammunition.
+    #[test]
+    fn a_refused_dispense_keeps_clip_and_heat() {
+        use super::super::defs::{Js, JsObj, WeaponClass};
+        use super::super::weapons::{Admission, WeaponDraws};
+        use super::super::world::{CastHit, Droid};
+        use crate::gen::{RepairTarget, Weapon};
+        use crate::store::StrId;
+        use std::rc::Rc;
+
+        struct RefusingWorld;
+        impl WeaponDraws for RefusingWorld {
+            fn draw(&mut self, _: u32) -> f64 { 0.5 }
+            fn legacy(&mut self, _: u32) -> f64 { 0.5 }
+            fn seeded(&mut self, _: f64, _: f64) {}
+            fn admit(&mut self, _: u32) -> Admission { Admission::Yes }
+        }
+        impl CombatWorld for RefusingWorld {
+            fn cast(&mut self, _: &Vector3, _: &Vector3, _: f64, _: bool) -> Option<CastHit> { None }
+            fn aim_reach(&mut self, _: &Unit, _: &Vector3, _: &Vector3, far: f64, _: f64) -> f64 { far }
+            fn remote_of(&mut self, _: u32) -> Option<Droid> { None }
+            fn remote_enter(&mut self, _: Droid, _: &mut Unit, _: &mut Combat) {}
+            fn remote_kill(&mut self, _: Droid, _: &mut Unit, _: &mut Combat) {}
+            fn remote_launch(&mut self, _: u32, _: &Vector3, _: &Vector3, _: f64, _: f64, _: Option<f64>, _: &mut Unit, _: &mut Combat) {}
+            fn lock_on(&mut self, _: &Vector3, _: &Vector3, _: u32, _: &Weapon, _: Option<RepairTarget>, _: bool, _: f64) -> Option<RepairTarget> { None }
+            fn lock_key(&mut self, _: Option<RepairTarget>) -> StrId { StrId(0) }
+            fn repair(&mut self, _: u32, _: Option<RepairTarget>, _: f64, _: &mut Unit, _: &mut Combat) -> bool { false }
+            fn lock_pick(&mut self, _: u32, _: &Weapon, _: &Vector3, _: &Vector3) -> LockPick { LockPick::None }
+            fn fire_round(&mut self, _: &Vector3, _: &Vector3, _: &Shot, _: bool, _: Option<(f64, f64)>, _: &mut Unit, _: &mut Combat) {}
+            fn dispense(&mut self, _: u32, _: f64, _: &Vector3, _: &Vector3, _: f64, _: f64, _: &mut Unit, _: &mut Combat) -> bool { false }
+            fn melee_strike(&mut self, _: &mut Unit, _: &mut Combat) {}
+            fn arc_targets(&mut self) -> Vec<ArcTarget> { Vec::new() }
+            fn hurt_arc_target(&mut self, _: usize, _: f64, _: &Vector3, _: &mut Unit, _: &mut Combat) {}
+            fn has_lightning(&mut self, _: &str) -> bool { false }
+            fn fired(&mut self, _: &Shot, _: &mut Unit, _: &mut Combat) {}
+            fn damaged(&mut self, _: f64, _: Attacker, _: &DamageInfo, _: Option<Vector3>, _: &mut Unit, _: &mut Combat) {}
+            fn died(&mut self, _: &mut Unit, _: &mut Combat) {}
+            fn blown_apart(&mut self, _: f64, _: &mut Unit, _: &mut Combat) {}
+            fn respawn(&mut self, _: &mut Unit, _: &mut Combat) {}
+            fn presentation(&mut self, _: &Presentation) {}
+            fn next_gun(&mut self, _: &mut Unit, _: &mut Combat) -> Option<Vector3> { None }
+            fn gun_at(&mut self, _: (f64, f64)) -> Option<Vector3> { None }
+            fn shield_hit(&mut self, _: f64, _: f64, _: Option<Vector3>, _: bool) {}
+            fn draw_combat(&mut self, _: bool) -> f64 { 0.5 }
+            fn text(&self, _: StrId) -> String { String::new() }
+            fn battle_family(&self) -> bfe_family::GameFamily { bfe_family::GameFamily::Swbf2 }
+        }
+        let mut defs = CombatDefs::default();
+        let w_fields = vec![
+            (Rc::from("base"), Js::Str("dispenser".into())),
+            (Rc::from("RoundsPerClip"), Js::Num(1.0)),
+            (Rc::from("HeatPerShot"), Js::Num(0.25)),
+            (Rc::from("MaxItems"), Js::Num(1.0)),
+            (Rc::from("Velocity"), Js::Num(10.0)),
+        ];
+        defs.weapons.set(DefId(0), WeaponClass::new(Rc::new(JsObj { fields: w_fields, def: None })));
+        let mut combat = Combat::default();
+        let mut weapon = Weapon::create(DefId(0), &defs.weapons, true);
+        // Simulate the firing step having already spent one shot's clip and added heat.
+        weapon.clip = 1.0 - weapon.per_shot;
+        weapon.heat = 0.25;
+        combat.weapons.push(weapon);
+        combat.origin = [0.0, 1.5, 0.0];
+        combat.shot_dir = [0.0, 0.0, 1.0];
+        let mut unit = Unit { human: true, ..Default::default() };
+        let shot = Shot {
+            weapon: 0,
+            kind: ShotKind::Round { yaw: 0.0, pitch: 0.0, charge: 1.0, target_id: -1.0, target_generation: -1.0, admission: None },
+        };
+        let mut world = RefusingWorld;
+        dispense(&mut combat, &mut unit, &defs, &shot, &mut world);
+        assert!((combat.weapons[0].clip - 1.0).abs() < 1e-9, "clip restored: {}", combat.weapons[0].clip);
+        assert!((combat.weapons[0].heat - 0.0).abs() < 1e-9, "heat restored: {}", combat.weapons[0].heat);
+    }
 }

@@ -604,6 +604,12 @@ impl CombatWorld for JsWorld<'_, '_> {
             world.finish();
         });
         crate::units::f3::items_in(&mut self.w.units).restore(frame);
+        if !made
+            && self.w.movement.family() == bfe_family::GameFamily::Swbf2
+            && service.item.is_some_and(|d| crate::ordnance::module::is_turret_item_in(&self.w.ordnance, d))
+        {
+            crate::ordnance::module::record_deploy_refused_in(&mut self.w.ordnance, self.r.slot, self.life as u32);
+        }
         return made;
     }
 

@@ -281,6 +281,8 @@ pub fn f4_roster_command_in(w: &mut Root) -> Option<&[f64]> {
     let length = source.len().min(name.len());
     name[..length].copy_from_slice(&source[..length]);
     let outer = f3::external_in(w);
+    // The player whose place was released or moved to the other side.
+    let mut departed: Option<Ref<crate::gen::Character>> = None;
     f3::with_services_in(w, |w, services| {
         let mut services=services.expect("native roster body services");
         let mut shell = owner.shell.take().unwrap();
@@ -335,15 +337,21 @@ pub fn f4_roster_command_in(w: &mut Root) -> Option<&[f64]> {
                         owner.players.release(&mut shell, r, &mut world);
                     }
                     owner.result.flag = true;
+                    departed = Some(r);
                 }
             }
             RoOperation::SwitchTeam => {
                 if let Some(r) = target {
+                    let before = shell.character.get(r).map(|c| c.team);
                     owner.result.flag = if owner.classic {
                         roster::switch_team_with(&mut shell, r, input.team, &mut world)
                     } else {
                         owner.players.switch_team(&mut shell, r, input.team)
                     };
+                    // A switch to the side he is on changes nothing: he keeps
+                    // what he deployed.
+                    let moved = before != shell.character.get(r).map(|c| c.team);
+                    if owner.result.flag && moved { departed = Some(r); }
                 }
             }
             RoOperation::Counts => {
@@ -379,6 +387,9 @@ pub fn f4_roster_command_in(w: &mut Root) -> Option<&[f64]> {
         w.battle.roster = Some(owner);
     }
     outer.finish(w, true);
+    if let Some(character) = departed {
+        withdraw_deployed(w, character);
+    }
     let owner = state(&mut w.battle);
     owner.output.begin(1, F4RosterResult::WORDS);
     let (row, heap) = owner.output.row(0);
@@ -389,6 +400,29 @@ pub fn f4_roster_command_in(w: &mut Root) -> Option<&[f64]> {
 
 
 
+
+/// A 2005 player who leaves the battle or changes sides takes what he
+/// deployed with him: his auto turrets and his recon droids go at once,
+/// without blasts, so nothing of his old side fights on for him. He also
+/// gives up the credit of whatever he fired that is still on its way: a
+/// leaver's place (the same character) goes to a bot or the next joiner, and
+/// a switcher's old rounds would score their kills on his new teammates as
+/// his. Those rounds keep their side as fired; they credit nobody.
+fn withdraw_deployed(w: &mut Root, character: Ref<crate::gen::Character>) {
+    if w.movement.family() != bfe_family::GameFamily::Swbf2 {
+        return;
+    }
+    crate::items::module::withdraw_turrets_in(w, character);
+    crate::recon::module::withdraw_in(w, character);
+    let snapshots = &mut w.sim.store.owner_snapshot;
+    for slot in 0..snapshots.slots() {
+        if let Some((_, o)) = snapshots.at_mut(slot) {
+            if o.character == Some(character) {
+                o.character = None;
+            }
+        }
+    }
+}
 
 impl super::stats::TextWorld for World<'_, '_> { fn text_nonempty(&self,id:StrId)->bool { !self.w.sim.strings.units(id).is_empty() } }
 

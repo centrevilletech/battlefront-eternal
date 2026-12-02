@@ -50,14 +50,14 @@ impl Classes {
     pub fn prepare(&mut self, weapon: &Value, definitions: &mut impl Definitions,
         muzzle: Option<Vec3>) -> Result<Calls, AdmitError> {
         let mut calls = Vec::new();
-        let Some(def) = weapon.get("droid").filter(|v| v.truthy()) else { return Ok(calls) };
+        let Some(def) = droid_of(weapon) else { return Ok(calls) };
         let def_identity = identity(def).ok_or_else(|| error("recon droid class is not an object"))?;
         let id = match self.definitions.iter().position(|known| identity(known) == Some(def_identity)) {
             Some(i) => i as u32,
             None => {
                 let id = self.definitions.len() as u32; self.definitions.push(def.clone());
                 let mut loadout = Vec::new();
-                if let Some(guns) = def.get("weapons").filter(|v| v.truthy()) {
+                if let Some(guns) = droid_guns(def) {
                     for gun in guns.as_array().ok_or_else(|| error("recon weapons are not an array"))? {
                         let weapon_id = definitions.weapon(gun)?; loadout.push(weapon_id);
                         for (index, level) in weapon_levels(gun)?.iter().enumerate() {
@@ -91,7 +91,8 @@ impl Classes {
                 // The class value includes its full authored weapons. The loadout
                 // beside it contains the separate combat definition handles.
                 let value = value_words(Some(def), &mut |text| definitions.intern(text));
-                let explosion = def.get("explosion").filter(|v| v.truthy()).map(|v| definitions.explosion(v)).transpose()?;
+                // A 2005 droid names its blast ExplosionName.
+                let explosion = droid_blast(def).map(|v| definitions.explosion(v)).transpose()?;
                 let row = F3ReconClass { id, value, loadout, explosion, muzzle: muzzle.unwrap_or([0.0;3]) };
                 let encoded = call(F3ReconClass::WORDS,|r,h| row.put(r,h));
                 definitions.emit("f3_recon_class", &encoded);
@@ -195,6 +196,32 @@ impl Classes {
     pub fn strikes(&self) -> &[Value] {&self.strikes}
 }
 
+/// The droid a remote weapon launches: the droid it names (every 2004 remote
+/// weapon), or a 2005 recon droid, which is its remote weapon's ordnance (no
+/// guided missile), its weapons made from the class tables beside it.
+pub fn droid_of(weapon: &Value) -> Option<&Value> {
+    let recon2005 = || {
+        let remote = weapon.get("base").and_then(Value::as_str) == Some("remote");
+        weapon.get("ordnance").filter(|o| remote && o.get("base").and_then(Value::as_str) == Some("droid")
+            && !o.get("GuidedMissile").is_some_and(Value::truthy))
+    };
+    weapon.get("droid").filter(|v| v.truthy()).or_else(recon2005)
+}
+
+/// A droid class's guns: its own `weapons`, or a 2005 droid's, kept beside
+/// the registry (DEPLOYED_KEY). Admission and the published-prefix replay
+/// read them alike, so both count the same strikes.
+pub fn droid_guns(def: &Value) -> Option<&Value> {
+    def.get("weapons").filter(|v| v.truthy())
+        .or_else(|| def.get(bfe_content::battle::DEPLOYED_KEY).and_then(|d| d.get("weapons")).filter(|v| v.truthy()))
+}
+
+/// A droid class's blast: `explosion`, or a 2005 droid's ExplosionName.
+/// Admission (damage) and the wire's explosion table (drawing) read it alike.
+pub fn droid_blast(def: &Value) -> Option<&Value> {
+    def.get("explosion").filter(|v| v.truthy()).or_else(|| def.get("ExplosionName").filter(|v| v.as_object().is_some()))
+}
+
 impl Classes {
     /// Restore the published class prefix. Base guns retain source identity;
     /// merged charges retain their own allocations for strike numbering.
@@ -205,7 +232,7 @@ impl Classes {
         let mut cache=Self::default();
         for def in values {
             cache.definitions.push(def.clone());
-            if let Some(guns)=def.get("weapons").and_then(Value::as_array) {
+            if let Some(guns)=droid_guns(def).and_then(Value::as_array) {
                 for gun in guns {
                     for level in weapon_levels(gun)? {
                         if level.get("strike").is_some_and(Value::truthy)
@@ -257,4 +284,35 @@ fn definition_path(battle:&bfe_content::battle::Battle,target:&Value)->Result<St
         if visit(root,target,&mut path,&mut seen) {return serde_json::to_string(&path).map_err(|e|error(e.to_string()));}
     }
     Err(error("recon definition is not retained by the shared battle"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(text: &str) -> Value {
+        bfe_content::json::parse(text).unwrap()
+    }
+
+    /// The published-prefix replay counts a 2005
+    /// droid's strikes (its guns kept beside the registry) as admission does,
+    /// so the second side's droid takes the next strike id, not the first's.
+    #[test]
+    fn a_replayed_2005_droid_keeps_its_strike_ids() {
+        let droid = |side: &str| parse(&format!(r#"{{"class":"{side}_probe","base":"droid",
+            "deployedDefinitions":{{"weapons":[{{"class":"{side}_destruct","base":"destruct","strike":{{"class":"{side}_strike","base":"bolt"}}}}]}}}}"#));
+        let classes = Classes::from_published(&[droid("rep"), droid("cis")]).unwrap();
+        assert_eq!(classes.strikes().len(), 2);
+    }
+
+    /// A 2005 droid's blast is its ExplosionName, for the wire's
+    /// explosion table as for admission; a 2004 droid's is `explosion`.
+    #[test]
+    fn a_droids_blast_is_found_by_either_name() {
+        let old = parse(r#"{"base":"droid","explosion":{"class":"boom"}}"#);
+        let new = parse(r#"{"base":"droid","ExplosionName":{"class":"boom2"}}"#);
+        assert_eq!(droid_blast(&old).and_then(|v| v.get("class")).and_then(Value::as_str), Some("boom"));
+        assert_eq!(droid_blast(&new).and_then(|v| v.get("class")).and_then(Value::as_str), Some("boom2"));
+        assert!(droid_blast(&parse(r#"{"ExplosionName":"boom3"}"#)).is_none(), "a name only is no blast");
+    }
 }

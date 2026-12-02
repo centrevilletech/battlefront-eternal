@@ -58,7 +58,9 @@ impl DroidDef {
             gravity: def.get("GravityScale").nn(1.0),
             spring: def.get("LiftSpring").nn(5.0),
             damp: def.get("LiftDamp").nn(2.0),
-            acceleration: def.get("Acceleraton").nn(70.0),
+            // The 2005 game reads Acceleration and the 2004 spelling Acceleraton
+            // into one rate; a 2004 droid names only the latter.
+            acceleration: if def.get("Acceleraton").is_nullish() { def.get("Acceleration").nn(70.0) } else { def.get("Acceleraton").nn(70.0) },
             speed: def.get("MaxSpeed").nn(9.0),
             strafe: def.get("MaxStrafeSpeed").nn(7.0),
             turn: def.get("MaxTurnSpeed").nn(2.0),
@@ -87,6 +89,7 @@ impl DroidDef {
             explosion,
             loadout,
             guided,
+            single: def.get(bfe_content::battle::DEPLOYED_KEY).truthy(),
         }
     }
 }

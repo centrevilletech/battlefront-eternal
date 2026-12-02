@@ -256,6 +256,12 @@ impl World {
         battle.state.navigation.nav_walk_stop(unit);
         self.ai.return_battle(battle);
     }
+
+    /// Collect refused 2005 auto turret throws `(unit_slot, unit_generation)`
+    /// recorded since `*cursor`, advancing `*cursor`.
+    pub fn collect_deploy_refused(&self, cursor: &mut u32, out: &mut Vec<(u32, u32)>) {
+        crate::ordnance::module::collect_deploy_refused_in(&self.ordnance, cursor, out);
+    }
 }
 
 #[cfg(test)]

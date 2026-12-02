@@ -63,6 +63,9 @@ impl Player {
     ) -> Result<(), String> {
         receiver.registry = false;
         receiver.welcomed = false;
+        // A recording's deployed ids are its server's: they are used only
+        // when its registry names this client's deployed paths.
+        receiver.deployed_local = false;
         if let Some(plan) = &self.plan {
             receiver
                 .network

@@ -67,7 +67,7 @@ fn source_definitions_keep_owner_order_and_object_identity() {
 
 #[test]
 fn welcome_text_matches_property_order_and_escaping() {
-    let registry = Registry { classes: vec!["quote\"\\\n".into()], weapons: Vec::new(), posts: Vec::new(), combat_paths: vec!["[\"sides\",\"a\"]".into()], family: Default::default() };
+    let registry = Registry { classes: vec!["quote\"\\\n".into()], weapons: Vec::new(), posts: Vec::new(), combat_paths: vec!["[\"sides\",\"a\"]".into()], deployed_paths: Vec::new(), family: Default::default() };
     let player = LocalPlayer { unit_id: 7, generation: 2.0, team: 1.0, class_name: "quote\"\\\n".into(), team_select: true, ..Default::default() };
     let packets = Session::welcome(&registry, &player).unwrap();
     assert_eq!(packets[1], r#"{"type":"welcome","epoch":1,"snapshotMode":"snapshot-delta-v1","unitId":7,"playerId":7,"generation":2,"team":1,"className":"quote\"\\\n","spectator":false,"teamSelect":true,"tick":0}"#);
@@ -371,4 +371,19 @@ macro_rules! session_host_oracle {
             println!("recorded session inputs: {battles} battles, {count} native host calls/handles, {player_rows} player rows; {missing_direct} direct rows absent from recording");
         }
     };
+}
+
+#[test]
+fn deployed_definitions_travel_beside_the_registry_never_in_it() {
+    let bare = Registry { classes: vec!["a".into()], weapons: Vec::new(), posts: Vec::new(), combat_paths: vec!["[\"sides\",\"a\"]".into()], deployed_paths: Vec::new(), family: Default::default() };
+    let deployed = Registry { deployed_paths: vec!["[\"sides\",\"a\",\"item\"]".into()], ..bare.clone() };
+    let player = LocalPlayer { unit_id: 7, generation: 2.0, team: 1.0, class_name: "a".into(), ..Default::default() };
+    let without = Session::welcome(&bare, &player).unwrap();
+    let with = Session::welcome(&deployed, &player).unwrap();
+    let registry = |text: &str| serde_json::from_str::<serde_json::Value>(text).unwrap()["registry"].clone();
+    // An earlier client compares only the registry: it is the same.
+    assert_eq!(registry(&without[0]), registry(&with[0]));
+    let message: serde_json::Value = serde_json::from_str(&with[0]).unwrap();
+    assert_eq!(message["deployed"], serde_json::json!(["[\"sides\",\"a\",\"item\"]"]));
+    assert!(serde_json::from_str::<serde_json::Value>(&without[0]).unwrap().get("deployed").is_none());
 }

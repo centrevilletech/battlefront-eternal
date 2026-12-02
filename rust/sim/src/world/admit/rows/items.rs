@@ -48,9 +48,64 @@ impl ItemRows {
             self.calls.append(&mut rounds.calls);
             self.calls.push(ExportCall::new("items_def", vec![next as f64], row).with_strings(strings));
             prepared(Prepared::Item, DefId(next as u32), &def, strings, &mut self.calls)?;
+            // A 2005 auto turret's gun: its ordnance joins the shared table
+            // (its calls first), then the turret's own row.
+            if let Some((ordnance, mut turret)) = turret_parts(&def) {
+                let ord = rounds.definition_with(&ordnance, strings, prepared)?;
+                self.calls.append(&mut rounds.calls);
+                turret[0] = ord.0 as f64;
+                self.calls.push(ExportCall::new("items_turret", vec![next as f64], turret));
+            }
         }
         Ok(id)
     }
+}
+
+fn number(value: Option<&Value>, default: f64) -> f64 {
+    match value {
+        Some(Value::Number(n)) if n.is_finite() => *n,
+        // An authored pair (SalvoDelay ".15 .3") is read for its first number.
+        Some(Value::String(s)) => s.split_whitespace().next().and_then(|t| t.parse::<f64>().ok()).filter(|n| n.is_finite()).unwrap_or(default),
+        _ => default,
+    }
+}
+
+fn flag(value: Option<&Value>, default: bool) -> bool {
+    value.map_or(default, |v| number(Some(v), 0.0) != 0.0)
+}
+
+/// A 2005 auto turret item's gun ordnance and its `items_turret` row
+/// (TurretDef::from_row; the ordnance id at 0 is filled by the caller).
+/// None for any other item, so no 2004 item changes.
+fn turret_parts(def: &Value) -> Option<(Value, Vec<f64>)> {
+    if def.get("base").and_then(Value::as_str) != Some("portableturret") { return None; }
+    let gun = def.get(bfe_content::battle::DEPLOYED_KEY)?.get("weapon")?;
+    let ordnance = gun.get("ordnance").filter(|o| o.as_object().is_some())?.clone();
+    let limits = def.get("PitchLimits").and_then(Value::as_array);
+    let limit = |i: usize, default: f64| limits.and_then(|l| l.get(i)).map_or(default, |v| number(Some(v), default));
+    let degrees = std::f64::consts::PI / 180.0;
+    let row = vec![
+        0.0,
+        number(gun.get("MinRange"), 0.0),
+        number(gun.get("MaxRange"), 40.0),
+        number(gun.get("ShotDelay"), 1.0),
+        v8math::max(number(gun.get("SalvoCount"), 1.0), 1.0),
+        v8math::max(number(gun.get("SalvoDelay"), 0.0), 0.0),
+        // A self-piloted turret has no PC player: its own rates.
+        number(def.get("MaxTurnSpeed"), 2.0),
+        number(def.get("MaxPitchSpeed"), 2.0),
+        limit(0, -35.0) * degrees,
+        limit(1, 35.0) * degrees,
+        number(gun.get("MinSpread"), 0.0),
+        number(gun.get("MaxSpread"), 0.0),
+        f64::NAN,
+        flag(gun.get("TargetPerson"), true) as u8 as f64,
+        flag(gun.get("TargetDroid"), true) as u8 as f64,
+        flag(gun.get("TargetVehicle"), true) as u8 as f64,
+        flag(gun.get("TargetBuilding"), false) as u8 as f64,
+    ];
+    debug_assert_eq!(row.len(), crate::ordnance::defs::TurretDef::WORDS);
+    Some((ordnance, row))
 }
 
 /// Items constructor's `{...POOLS, ...pools}` followed by ItemsSim.sendPools.

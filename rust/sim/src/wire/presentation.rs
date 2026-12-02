@@ -512,8 +512,8 @@ pub fn event_payload_into_for_family(
     }
     if input.at != words.len() { return Err((Error::Shape, 0)); }
     let valid_kind = matches!(&kind, EventValue::String(id) if text(strings, *id).is_ok_and(|s| one_of(s, &["weaponAction","endWeaponAction","shot","remoteShot","shieldHit","deathBlast","blowApart","remoteBlast","effect","lightning","vo","bounce","pickup","serve","towAttach","towRelease","squad"])
-        // Battlefront II power and melee contact events are that game's alone.
-        || (family == bfe_family::GameFamily::Swbf2 && one_of(s, &["power", "contact"]))));
+        // Battlefront II power, melee contact and deploy refusal events are that game's alone.
+        || (family == bfe_family::GameFamily::Swbf2 && one_of(s, &["power", "contact", "deployRefused"]))));
     if !valid_kind { return Err((Error::EventKind, 0)); }
     let clamped = EventValue::Number(jsrt::js_max(-50., amount));
     // Blow-apart replaces only the first amount entry. A missing amount is
@@ -779,6 +779,29 @@ mod tests {
         assert_eq!(
             event_payload_for_family(bfe_family::GameFamily::Swbf2, &contact_words, &strings).unwrap(),
             br#"{"kind":"contact","action":"hit","weaponId":3000000007,"ownerId":12,"ownerGeneration":4,"targetId":31,"targetGeneration":2,"position":[-5,0.5,7.25],"name":"left"}"#
+        );
+    }
+
+    #[test]
+    fn deploy_refused_presentation_is_swbf2_only() {
+        let mut strings = Strings::default();
+        let refused_kind = strings.intern_str("deployRefused").0 as f64;
+        let kind_key = strings.intern_str("kind").0 as f64;
+        let owner_key = strings.intern_str("ownerId").0 as f64;
+        let owner_gen_key = strings.intern_str("ownerGeneration").0 as f64;
+        let label_key = strings.intern_str("label").0 as f64;
+        let turret = strings.intern_str("turret").0 as f64;
+        let words = [
+            3., refused_kind, 0., 4.,
+            kind_key, 3., refused_kind,
+            owner_key, 1., 12.,
+            owner_gen_key, 1., 4.,
+            label_key, 3., turret,
+        ];
+        assert_eq!(event_payload(&words, &strings), Err((Error::EventKind, 0)), "a 2004 battle refuses deployRefused");
+        assert_eq!(
+            event_payload_for_family(bfe_family::GameFamily::Swbf2, &words, &strings).unwrap(),
+            br#"{"kind":"deployRefused","ownerId":12,"ownerGeneration":4,"label":"turret"}"#
         );
     }
     #[test]

@@ -182,6 +182,7 @@ impl<E: Engine> Runtime<E> {
         let mut receiver = Receiver::with_bounds(admission.registry, admission.wire_bounds);
         receiver.control_family = admission.family;
         receiver.registry = true;
+        receiver.deployed_local = true;
         receiver.welcomed = true;
         receiver.own.id = admission.player_id;
         let welcome_bytes = admission.publication;

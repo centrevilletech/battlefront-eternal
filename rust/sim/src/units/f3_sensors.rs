@@ -307,9 +307,15 @@ pub(crate) fn arc_targets_in(world_ctx: &mut crate::world::owner::World, owner: 
     }
     // A mine need not have landed to attract lightning. The acquisition
     // snapshot keeps it even if an earlier link subsequently destroys it.
+    // In 2005, standing auto turrets also attract arc weapons (respecting
+    // friendly fire as soldiers do).
+    let swbf2 = world_ctx.movement.family() == bfe_family::GameFamily::Swbf2;
+    let ff = f3::friendly_fire_in(&world_ctx.units);
     for &reference in &world_ctx.sim.store.items.items {
         let item = world_ctx.sim.store.item.get(reference).expect("arc item");
-        if !item.mine || item.gone == Some(true) { continue; }
+        let is_turret = swbf2 && crate::ordnance::module::is_turret_item_in(&world_ctx.ordnance, item.def);
+        if (!item.mine && !is_turret) || item.gone == Some(true) { continue; }
+        if is_turret && crate::combat::impacts::team_damage(team, human, item.team, false, ff) <= 0.0 { continue; }
         let relation = f3::relation_in(&world_ctx.units, team, item.team);
         out.push(ArcTarget {origin:v3(item.position),center:None,radius:None,relation});
         targets.push(ArcVictim::Item(reference));
@@ -1211,5 +1217,63 @@ mod shield_bubble {
         combat::explode_prepared(&mut combat, &mut unit, &defs, &blast, HealthScale::Droid, &Vector3::new(0.5, 0.5, 0.5), Attacker::Null, 1.0, &mut w);
         assert!(combat.dead && combat.blow_apart);
         assert!(w.draws >= 1);
+    }
+
+    #[test]
+    fn an_arc_weapon_acquires_enemy_2005_turrets_and_skips_friendly_ones() {
+        use crate::combat::live::ArcVictim;
+        use crate::ordnance::defs::{Defs, Field, ItemDef, TurretDef};
+        use crate::recon::{Authority as ReconAuth, Definitions as ReconDefs};
+        let mut w = crate::world::owner::World::new();
+        crate::units::f3::f3_init_in(&mut w, 0, 0.0, 0);
+        w.movement.select_family(bfe_family::GameFamily::Swbf2).unwrap();
+        let mut defs = Defs::default();
+        defs.item.push(ItemDef {
+            base: Field::Str("portableturret".into()),
+            gravity: Field::Num(1.0),
+            rebound: Field::Num(0.0),
+            friction: Field::Num(1.0),
+            life_span: Field::Num(60.0),
+            max_health: Field::Num(50.0),
+            health_type: Field::Undefined,
+            explosion_death: Field::Undefined,
+            explosion_trigger: Field::Undefined,
+            explosion_expire: Field::Undefined,
+            trigger_radius: Field::Undefined,
+            suppress_radius: Field::Undefined,
+        });
+        defs.turrets.push(Some(TurretDef::from_row(&[0.0; TurretDef::WORDS])));
+        *crate::ordnance::module::defs_in(&mut w.ordnance) = defs;
+        let shooter = w.sim.store.unit.insert(Unit { alive: true, team: 1.0, human: true, ..Default::default() });
+        let enemy_turret = w.sim.store.item.insert(crate::gen::Item {
+            def: DefId(0),
+            position: [0.0, 0.0, 6.0],
+            team: 2.0,
+            landed: true,
+            health: 50.0,
+            ..Default::default()
+        });
+        let ally_turret = w.sim.store.item.insert(crate::gen::Item {
+            def: DefId(0),
+            position: [0.0, 0.0, 4.0],
+            team: 1.0,
+            landed: true,
+            health: 50.0,
+            ..Default::default()
+        });
+        w.sim.store.items.items.push(enemy_turret);
+        w.sim.store.items.items.push(ally_turret);
+        let auth = ReconAuth::new(ReconDefs::default(), 4, 4);
+        let (mut out, mut victims) = (Vec::new(), Vec::new());
+        crate::units::f3::set_friendly_fire_for_test_in(&mut w.units, false);
+        super::arc_targets_in(&mut w, shooter, 1.0, true, &mut out, &mut victims, &auth);
+        assert_eq!(out.len(), 1, "only the enemy standing turret is acquired when friendly fire is off");
+        assert!(matches!(victims[0], ArcVictim::Item(r) if r == enemy_turret));
+        crate::units::f3::set_friendly_fire_for_test_in(&mut w.units, true);
+        super::arc_targets_in(&mut w, shooter, 1.0, true, &mut out, &mut victims, &auth);
+        assert_eq!(out.len(), 2, "friendly fire enabled acquires both enemy and friendly turrets");
+        w.movement.select_family(bfe_family::GameFamily::Swbf1).unwrap();
+        super::arc_targets_in(&mut w, shooter, 1.0, true, &mut out, &mut victims, &auth);
+        assert_eq!(out.len(), 0, "the 2004 game does not acquire portable turrets");
     }
 }

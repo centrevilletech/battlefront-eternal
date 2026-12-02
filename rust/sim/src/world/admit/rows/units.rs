@@ -284,7 +284,9 @@ pub fn unit_items(def: &Value, class: DefId, explosion: Option<u32>,
 pub fn dispenser_binding(key: F3UnitKey, character: Option<Ref<crate::gen::Character>>, weapon: DefId, level: u32, def: &Value,
     mut intern: impl FnMut(&str) -> StrId) -> F3DispenserBinding {
     let name = def.get("class").and_then(Value::as_str).unwrap_or("");
-    let owned_key = crate::items::owned_key_text(name, character, key.slot, key.generation, key.life);
+    // A 2005 auto turret's dispenser counts in the player's one turret list.
+    let turret = def.get("item").and_then(|item| item.get("base")).and_then(Value::as_str) == Some("portableturret");
+    let owned_key = crate::items::owned_key_text(crate::items::owned_list_name(name, turret), character, key.slot, key.generation, key.life);
     F3DispenserBinding { key, weapon, level, name: intern(name), owned_key: intern(&owned_key) }
 }
 
@@ -701,7 +703,10 @@ fn item_binding(content:&Content,def:&Value,id:DefId)->ItemBinding {
     let base=def.get("base").and_then(Value::as_str).unwrap_or("undefined");
     // An explicit null replaces the default pool in the mission spread,
     // then the prepare call turns that nullish entry into Infinity.
+    // 2005 auto turrets have one fixed pool, the one the capture is sized for:
+    // no mission widens it.
     let pool=match content.battle.world.get("mission").and_then(|v|v.get("pools")).and_then(|v|v.get(base)) {
+        _ if base=="portableturret"=>Some(crate::items::TURRET_POOL),
         Some(Value::Null)=>None,
         Some(value)=>Some(bfe_content::js::to_number(Some(value))),
         None=>match base {"mine"=>Some(50.0),"powerupitem"=>Some(25.0),_=>None},
@@ -869,7 +874,7 @@ pub fn prepare_unit_services(cx:&mut super::Cx<'_>,class:&ClassDef,_key:F3UnitKe
         services.calls.append(&mut services.bindings.combat.calls);
         if let Some(guns)=class.record.get("weapons").and_then(Value::as_array) {
             for gun in guns {
-                let muzzle=gun.get("droid").map(|def|super::recon::muzzle(&content.battle,def));
+                let muzzle=super::recon::droid_of(gun).map(|def|super::recon::muzzle(&content.battle,def));
                 weapons.prepare(gun,&mut services,muzzle)?;
             }
         }
@@ -928,6 +933,32 @@ pub fn dispenser_calls(cx:&mut super::Cx<'_>,class:&ClassDef,key:F3UnitKey,chara
         }
         Ok(((),calls))
     })?;Ok(calls)
+}
+
+#[cfg(test)]
+mod turret_list_tests {
+    use crate::gen::F3UnitKey;
+    use crate::store::{DefId, Ref, Strings};
+
+    /// A player's 2005 auto turrets count in one
+    /// list, whichever side's dispenser threw them; a mine dispenser keeps
+    /// its own list by its class.
+    #[test]
+    fn both_sides_turret_dispensers_count_in_one_list_for_a_player() {
+        let parse = |text: &str| bfe_content::json::parse(text).unwrap();
+        let rep = parse(r#"{"class":"rep_weap_inf_autoturret_dispenser","base":"dispenser","item":{"base":"portableturret"}}"#);
+        let cis = parse(r#"{"class":"cis_weap_inf_autoturret_dispenser","base":"dispenser","item":{"base":"portableturret"}}"#);
+        let mines = parse(r#"{"class":"rep_weap_inf_mine_dispenser","base":"dispenser","item":{"base":"mine"}}"#);
+        let mut strings = Strings::default();
+        let character = Some(Ref::new(4, 2));
+        let mut key = |def: &bfe_content::Value, life: f64| {
+            super::dispenser_binding(F3UnitKey { slot: 7, generation: 1, life }, character, DefId(1), 0, def, |n| strings.intern_str(n)).owned_key
+        };
+        // On the Republic's side in one life, the CIS's in a later one.
+        let (first, second) = (key(&rep, 1.0), key(&cis, 2.0));
+        assert_eq!(first, second, "one list across the team change");
+        assert_ne!(key(&mines, 1.0), first);
+    }
 }
 
 #[cfg(test)]

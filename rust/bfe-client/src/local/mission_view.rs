@@ -440,6 +440,9 @@ impl Observation {
     }
 }
 
+/// Notice shown on the 2005 HUD when a player's auto turret throw is refused at the turret pool cap.
+pub(crate) const TURRET_LIMIT_NOTICE: &str = "Turret limit reached";
+
 /// The last complete tick is retained even when the window skips publications.
 pub(crate) struct History {
     pub current: Observation,
@@ -448,6 +451,8 @@ pub(crate) struct History {
     local_life: Option<LifeId>,
     hit_cursor: u32,
     strike_cursor: u32,
+    deploy_refused_cursor: u32,
+    deploy_refused_scratch: Vec<(u32, u32)>,
     delivered: u32,
     sequence: u32,
     sampled: bool,
@@ -480,6 +485,8 @@ impl History {
             local_life: None,
             hit_cursor: 0,
             strike_cursor: 0,
+            deploy_refused_cursor: 0,
+            deploy_refused_scratch: Vec::with_capacity(4),
             delivered: 0,
             sequence: 0,
             sampled: false,
@@ -701,6 +708,14 @@ impl History {
             }
         }
         self.delivered = view.host.last_notification_sequence();
+        world.collect_deploy_refused(&mut self.deploy_refused_cursor, &mut self.deploy_refused_scratch);
+        if let Some(local) = self.local_life {
+            for &(slot, generation) in &self.deploy_refused_scratch {
+                if slot == local.slot && generation == local.generation {
+                    notice(Notice::message(None, TURRET_LIMIT_NOTICE));
+                }
+            }
+        }
         let participant = |life| out.roster.get(world.screen_character(life)?).copied().flatten();
         // The host lists the deaths it delivered on this rules tick. A death that
         // waited behind a script refusal arrives a tick late and still shows once.
