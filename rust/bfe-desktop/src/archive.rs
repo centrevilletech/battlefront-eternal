@@ -368,7 +368,7 @@ fn walk_content_dir(
         }
         if meta.is_dir() {
             walk_content_dir(&full, &rel, out)?;
-        } else if meta.is_file() {
+        } else if meta.is_file() && !swbf2_tree::is_system_file(&name) {
             safe_path(&rel, true)?;
             out.push((rel, full.clone(), meta.len(), hardlink_key(&full, &meta)));
         }

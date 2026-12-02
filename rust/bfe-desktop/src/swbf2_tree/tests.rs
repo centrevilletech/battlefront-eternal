@@ -705,6 +705,95 @@ fn the_client_and_the_tools_leave_the_same_files_out_of_a_record() {
     }
 }
 
+/// A file of every name [`SYSTEM_FILES`] lists (a name of its own for a prefix).
+fn system_file_names() -> Vec<String> {
+    SYSTEM_FILES
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .map(|entry| entry.strip_suffix('*').map_or_else(|| entry.to_string(), |prefix| format!("{prefix}dea_1.png")))
+        .collect()
+}
+
+/// What the preparation tools make of the tree in `dir`: whose it is (`destination_origin`) and
+/// which steps' inventories differ from the record's (`inventory` against `outputs`).
+fn tools_view(python: &Path, dir: &Path) -> Value {
+    const SCRIPT: &str = "import json, sys\n\
+        from pathlib import Path\n\
+        sys.path.insert(0, sys.argv[1])\n\
+        import zero_outputs2 as p\n\
+        root = Path(sys.argv[2])\n\
+        origin = p.destination_origin(root)\n\
+        actual = p.inventory(root)\n\
+        record = root / '.prepare-swbf2.json'\n\
+        recorded = json.loads(record.read_bytes())['outputs'] if record.exists() else {}\n\
+        keys = set(actual) | {k for k, v in recorded.items() if v}\n\
+        print(json.dumps({'origin': origin, 'differ': sorted(k for k in keys if not p.matches(recorded.get(k), actual.get(k, [])))}))\n";
+    let tools = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools");
+    let out = std::process::Command::new(python)
+        .args(["-c", SCRIPT])
+        .arg(&tools)
+        .arg(dir)
+        .env("BFE_FAMILY", "swbf2")
+        .env("PYTHONUTF8", "1")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "the tools refused {}: {}", dir.display(), String::from_utf8_lossy(&out.stderr));
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+#[test]
+fn files_a_file_browser_drops_into_a_library_change_neither_sides_view_of_it() {
+    let names = system_file_names();
+    assert!(names.iter().any(|n| n == "Thumbs.db") && names.iter().any(|n| n == "desktop.ini"));
+    assert!(names.iter().all(|n| is_system_file(n) && is_system_file(&n.to_ascii_uppercase())));
+    // Products and the tree's own files are never system files; a folder of such a name is no file.
+    for product in ["map.json", "load2.json", "Thumbs.db.json", "desktop", ".bfe-family.json", ".prepare.lock"] {
+        assert!(!is_system_file(product), "{product}");
+    }
+    let s = Scratch::new("system-files");
+    let game = install(&s.join("game"));
+    let dir = swbf2_dir(&s.join("tree"));
+    tree(&dir, &game, same);
+    mark(&dir);
+    assert_eq!(found(&dir, &game), Swbf2Record::Complete);
+    // Where a player browsing the library leaves them: its top, the folders the checks list by
+    // name (the loading screen's, the maps', the armies'), and folders of pictures.
+    for folder in ["", "common", "common/shell", "common/shell/load", "maps", "maps/zz1", "sides", "sides/qa",
+                   "audio", "firstperson", "scripts"] {
+        for (n, name) in names.iter().enumerate() {
+            let name = if n % 2 == 0 { name.clone() } else { name.to_ascii_uppercase() };
+            let rel = if folder.is_empty() { name } else { format!("{folder}/{name}") };
+            put(&dir, &rel, b"made-up system file");
+        }
+    }
+    // The client's side: the library still plays, and an export carries none of them.
+    assert_eq!(found(&dir, &game), Swbf2Record::Complete);
+    let exported = content_files(&dir).unwrap();
+    assert!(exported.iter().all(|(rel, ..)| !rel.rsplit('/').next().is_some_and(is_system_file)), "{exported:?}");
+    // Only a file of such a name is one: a folder is not left out.
+    assert!(system_entry(OsStr::new("desktop.ini"), Kind::File) && !system_entry(OsStr::new("desktop.ini"), Kind::Dir));
+    // A new library folder a file browser has shown is still a new one.
+    let fresh = swbf2_dir(&s.join("fresh"));
+    put(&fresh, "desktop.ini", b"made-up folder settings");
+    put(&fresh, "Thumbs.db", b"made-up thumbnails");
+    assert_eq!(found(&fresh, &game), Swbf2Record::Empty);
+
+    // The preparation tools' side, on the same folders: the record's inventory still matches
+    // (nothing to prepare again, nothing "not produced by this preparation" to stop a run).
+    let Some(python) = python() else {
+        // Where the tests run for every change there is a Python: the tools' side is never skipped.
+        assert!(
+            !(cfg!(target_os = "linux") && std::env::var_os("CI").is_some()),
+            "no Python 3.11 to run the preparation tools' side of this test"
+        );
+        eprintln!("no Python 3.11 here: only the client's side of this test ran");
+        return;
+    };
+    assert_eq!(tools_view(&python, &dir), json!({"origin": "dedicated", "differ": []}));
+    assert_eq!(tools_view(&python, &fresh), json!({"origin": "empty", "differ": []}));
+}
+
 #[test]
 fn the_record_and_its_inventory_decide_for_start_verify_export_and_import() {
     let s = Scratch::new("records");

@@ -11,7 +11,7 @@
 //! write stops the operation where it is and is returned to the caller.
 
 use std::collections::BTreeSet;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
@@ -73,6 +73,31 @@ pub const BOOKKEEPING: &[&str] = &[
 /// preparation run writes again: no step's product, so no inventory lists it, and an export
 /// carries it like the rest of the tree.
 const MENU_MISSIONS: &str = "missions.json";
+
+/// Files an operating system or a file browser drops into a folder it shows (`Thumbs.db`,
+/// `desktop.ini`, `.DS_Store`, ...): one name per line, a trailing `*` matching any name that
+/// begins with the rest. The preparation tools read the same file, so both sides of the library
+/// check leave the same files out.
+const SYSTEM_FILES: &str = include_str!("../../../tools/system-files.txt");
+
+/// Whether a regular file of this name is a system file ([`SYSTEM_FILES`]): never prepared
+/// content, never exported, and never a reason to take a library for an unfinished one.
+pub fn is_system_file(name: &str) -> bool {
+    name.is_ascii()
+        && SYSTEM_FILES
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && !line.starts_with('#'))
+            .any(|entry| match entry.strip_suffix('*') {
+                Some(prefix) => name.get(..prefix.len()).is_some_and(|head| head.eq_ignore_ascii_case(prefix)),
+                None => name.eq_ignore_ascii_case(entry),
+            })
+}
+
+/// A listed entry that is a system file: a regular file of a [`is_system_file`] name.
+fn system_entry(name: &OsStr, kind: Kind) -> bool {
+    kind == Kind::File && name.to_str().is_some_and(is_system_file)
+}
 
 /// Temporary files left by an interrupted marker publication.
 fn is_marker_leftover(name: &str) -> bool {
@@ -752,7 +777,9 @@ fn contradicts_2005_layout(ops: &Ops, dir: &Path, check: &mut PayloadCheck) -> C
         Some(Kind::Dir) => {
             let entries = check.read(ops.list(&shell).map_err(io_failure("list", &shell)))?;
             // A copy stopped part way may hold some of them, or none.
-            if entries.iter().any(|(name, _)| !name.to_str().is_some_and(|n| LOADING_SCREEN.contains(&n))) {
+            if entries.iter().any(|(name, kind)| {
+                !system_entry(name, *kind) && !name.to_str().is_some_and(|n| LOADING_SCREEN.contains(&n))
+            }) {
                 return Ok(true);
             }
         }
@@ -777,6 +804,9 @@ fn contradicts_2005_layout(ops: &Ops, dir: &Path, check: &mut PayloadCheck) -> C
         let base = dir.join(folder);
         if check.read(exists(ops, &base))? {
             for (name, kind) in check.read(ops.list(&base).map_err(io_failure("list", &base)))? {
+                if system_entry(&name, kind) {
+                    continue;
+                }
                 if kind != Kind::Dir || check.read(foreign(&base.join(name).join(record), &signature))? {
                     return Ok(true);
                 }
@@ -798,7 +828,8 @@ fn write_origin(
         _ => return Err(unconfirmed(dir)),
     }
     let entries = ops.list(dir).map_err(io_failure("list", dir))?;
-    if entries.is_empty() {
+    // A folder a file browser has shown may hold its settings or thumbnails and nothing else.
+    if entries.iter().all(|(name, kind)| system_entry(name, *kind)) {
         return Ok(Origin::Fresh);
     }
     // Older clients hand over a new interior with only their canonical marker and the
@@ -1293,6 +1324,10 @@ fn publication_file(path: &str) -> bool {
 fn all_products_listed(ops: &Ops, root: &Path, relative: &str, expected: &BTreeSet<&str>) -> Checked<bool> {
     let dir = root.join(relative);
     for (name, kind) in ops.list(&dir).map_err(io_failure("list", &dir))? {
+        // A player who looked inside the library with a file browser still has a prepared one.
+        if system_entry(&name, kind) {
+            continue;
+        }
         let Some(name) = name.to_str() else {
             return Ok(false);
         };
@@ -1522,7 +1557,7 @@ pub fn content_files(dir: &Path) -> Result<Vec<ContentFileRecord>, String> {
             return Err("Content directory contains non-UTF-8 filename.".to_string());
         };
         let path = dir.join(&name);
-        if is_marker_leftover(&text.to_ascii_lowercase()) {
+        if is_marker_leftover(&text.to_ascii_lowercase()) || system_entry(&name, kind) {
             continue;
         }
         let handle = identity(&path)?;
@@ -1565,6 +1600,9 @@ fn collect(
                 .list(path)
                 .map_err(|e| format!("Failed to read directory {}: {e}", path.display()))?
             {
+                if system_entry(&name, kind) {
+                    continue;
+                }
                 let Some(text) = name.to_str() else {
                     return Err("Content directory contains non-UTF-8 filename.".to_string());
                 };
