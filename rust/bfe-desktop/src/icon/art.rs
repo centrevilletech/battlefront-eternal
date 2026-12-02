@@ -17,8 +17,8 @@ pub const SIZE: usize = 1024;
 /// The icon sizes written to the cache (largest first).
 pub const SIZES: [usize; 7] = [512, 256, 128, 64, 48, 32, 16];
 
-const ORANGE_HI: [f32; 3] = [255. / 255., 190. / 255., 85. / 255.];
-const ORANGE: [f32; 3] = [255. / 255., 148. / 255., 25. / 255.];
+const ORANGE_HI: [f32; 3] = [1., 190. / 255., 85. / 255.];
+const ORANGE: [f32; 3] = [1., 148. / 255., 25. / 255.];
 const ORANGE_LO: [f32; 3] = [245. / 255., 117. / 255., 0.];
 const DARK: [f32; 3] = [12. / 255., 15. / 255., 21. / 255.];
 const DARK2: [f32; 3] = [24. / 255., 28. / 255., 38. / 255.];
@@ -37,8 +37,10 @@ impl Image {
             return None;
         }
         let px = bytes
-            .chunks_exact(4)
-            .map(|p| [p[0] as f32 / 255., p[1] as f32 / 255., p[2] as f32 / 255., p[3] as f32 / 255.])
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|p| p.map(|v| v as f32 / 255.))
             .collect();
         Some(Self { width, height, px })
     }
@@ -259,9 +261,8 @@ pub fn vignette(img: &mut Image, strength: f32) {
             let fy = y as f32 / (h - 1) as f32 - 0.5;
             let d2 = (fx * fx + fy * fy) / 0.5;
             let k = 1. - strength * d2;
-            let p = &mut img.px[y * w + x];
-            for c in 0..3 {
-                p[c] = (p[c] * k).clamp(0., 1.);
+            for v in img.px[y * w + x].iter_mut().take(3) {
+                *v = (*v * k).clamp(0., 1.);
             }
         }
     }
