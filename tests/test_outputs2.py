@@ -534,6 +534,32 @@ class InventoryTests(unittest.TestCase):
             other.mkdir()
             self.assertEqual(products.Receipt(path, other).data["done"], [])
 
+    def test_an_update_stopped_half_way_keeps_the_trees_enhanced_sound_choice(self):
+        # A tree prepared without the Enhanced sound (its tools were not on that computer) is updated; the record is
+        # rewritten as soon as the core steps start, and the update stops there. The next start must still read the
+        # choice, or it asks for sound steps the computer cannot make and ends on "tools missing".
+        import prepare
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            game = root / "game"
+            game.mkdir()
+            path = root / ".prepare-swbf2.json"
+            path.write_text(json.dumps({
+                "family": "swbf2", "game": str(game), "version": prepare.STATE_VERSION,
+                "mapImportVersion": prepare.MAP_IMPORT_VERSION, "muzzleVersion": prepare.SIDE_EXPORT_VERSION,
+                "commonVersion": prepare.COMMON_VERSION, "swbf2Version": 15, "complete": True,
+                "done": ["common", "map:tat2"], "extras": {"enhancedSound": False, "soundSteps": 35},
+            }))
+            state = products.Receipt(path, game)
+            state.save(swbf2Version=16, complete=False)
+            state.mark("map:tat2")
+            again = json.loads(path.read_text())
+            self.assertEqual((again["complete"], again["extras"]), (False, {"enhancedSound": False, "soundSteps": 35}))
+            self.assertEqual(products.Receipt(path, game).data["extras"]["enhancedSound"], False)
+            # A record without the field keeps having none.
+            path.write_text(json.dumps({**again, "extras": None}))
+            self.assertNotIn("extras", products.Receipt(path, game).data)
+
     def test_receipt_with_unusable_done_list_starts_an_empty_plan(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

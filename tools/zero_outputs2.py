@@ -213,6 +213,10 @@ class Receipt:
                          missionInputs=saved.get("missionInputs"), outputs=saved.get("outputs"),
                          previousOutputs=saved.get("previousOutputs"), sharedFiles=saved.get("sharedFiles"),
                          addOns=[], skippedAddOns=[], failed=[], skipped=[], failures=[])
+        # What the tree was prepared with (the Enhanced sound or not) stays in every rewrite of the record until
+        # the run's end writes it anew: an update stopped half way is resumed with the same choice.
+        if isinstance(saved.get("extras"), dict):
+            self.data["extras"] = saved["extras"]
 
     def done(self, key):
         return key in self.data["done"]
