@@ -225,11 +225,26 @@ pub fn tuning(
 pub fn roll_frames(content: &Content, side: &str, name: &str, body: Option<usize>) -> u32 {
     let body = body.and_then(|index| content.body_clips.get(index)).map(|(_, clips)| clips.as_ref());
     let clips = stance::movement_clips(content, &format!("{side}/{name}"), body);
-    stance::RollSlot::movement(clips)
+    let own = stance::RollSlot::movement(clips)
         .resolve("forward")
         .and_then(|roll| roll.layers[0])
-        .map_or(0, |clip| u32::try_from(clip.frames).unwrap_or(u32::MAX))
+        .map_or(0, |clip| u32::try_from(clip.frames).unwrap_or(u32::MAX));
+    timed_by_rifle_dive(&content.body_clips, own)
 }
+
+/// The game times every soldier's roll by the battle's rifle dive, whatever his weapon or body; his own dive (a tool
+/// or launcher dive) is only what he is drawn doing. A class without a dive of its own (`own` 0) has no roll.
+fn timed_by_rifle_dive(bodies: &[(String, std::rc::Rc<bfe_content::clips::Clips>)], own: u32) -> u32 {
+    if own == 0 {
+        return 0;
+    }
+    bodies.iter().find_map(|(_, clips)| clips.get(RIFLE_DIVE)).map(|clip| clip.frames_f64())
+        .filter(|frames| frames.is_finite() && *frames >= 1.0 && *frames <= f64::from(u16::MAX))
+        .map_or(own, |frames| frames as u32)
+}
+
+/// The common bank's rifle dive, the one clip whose length times a roll.
+const RIFLE_DIVE: &str = "human_rifle_diveforward";
 
 /// The lengths, in seconds, of a class's face-down and face-up stand-up
 /// clips (`stand_getupfront`, `stand_getupback`) from the same clips, or the
@@ -308,6 +323,24 @@ mod tests {
         let mut negative = complete();
         negative.push(("JumpHeight", "-1"));
         assert!(tuning(&record(&negative), 26, 1.2, 1.4).is_err());
+    }
+
+    #[test]
+    fn every_roll_is_timed_by_the_rifle_dive_whatever_the_class_draws() {
+        use bfe_content::clips::{Clip, Clips};
+        use std::rc::Rc;
+        let clip = |name: &str, frames: f64| Clip { name: name.into(), fps: 30., frames: Value::Number(frames), tracks: Vec::new(),
+            floats: Rc::from(Vec::<f32>::new()), start: 0, end: 0, duration: (frames - 1.) / 30., root_motion: false, stride: 0., speed: 0. };
+        let list = |clips: Vec<Clip>| Rc::new(Clips { list: clips });
+        let bodies = vec![("droid".to_string(), list(Vec::new())),
+            ("human".to_string(), list(vec![clip("human_rifle_diveforward", 35.), clip("human_tool_diveforward", 49.)]))];
+        // A class drawn diving with a tool (49 frames) or a launcher (55) rolls for the rifle dive's 35.
+        for own in [35, 49, 55] {
+            assert_eq!(timed_by_rifle_dive(&bodies, own), 35, "{own}");
+        }
+        // A class with no dive of its own still has no roll; a battle without the rifle dive keeps the class's own.
+        assert_eq!(timed_by_rifle_dive(&bodies, 0), 0);
+        assert_eq!(timed_by_rifle_dive(&bodies[..1], 49), 49);
     }
 
     // A class that leaves a number out moves by the game's soldier class
