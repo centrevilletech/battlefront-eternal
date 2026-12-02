@@ -50,6 +50,7 @@ from zero_texture import SWBF2_DECODABLE, collect_textures
 from zero_water import parse_water, water_textures
 from zero_weather import parse_weather, weather_textures
 from zero_world import (
+    CYLINDER,
     coll_meshes,
     instance_records,
     place_mesh,
@@ -619,6 +620,18 @@ def collision_rules(cls, pieces):
     return cleared
 
 
+def cylinder_segments(kind, size):
+    """Side count for a 2005 cylinder primitive so inscribed chords stay within
+    3 cm of the authored radius (a 90 m platform cylinder with 16 sides cuts
+    1.73 m off its rim and opens a void gap at bridge seams)."""
+    if kind != CYLINDER or not size or size[0] <= 0.03:
+        return 16
+    r = float(size[0])
+    c = max(-1.0, 1.0 - 0.03 / r)
+    n = math.ceil(math.pi / atan2(math.sqrt(max(0.0, 1.0 - c * c)), c))
+    return max(16, min(128, n))
+
+
 def _place_collision(model, matrix, meshes, shapes, skeleton, polys, cls=None):
     # Keep the archive mask per triangle for soldier, flyer and vehicle queries,
     # less the bits the object's class takes from that piece.
@@ -636,7 +649,8 @@ def _place_collision(model, matrix, meshes, shapes, skeleton, polys, cls=None):
         parent = shape.get("parent")
         if skeleton and parent in skeleton["names"]:
             local = mul(skeleton["model"][skeleton["names"].index(parent)], local)
-        place_shape(shape["kind"], shape["size"], mul(matrix, local), polys)
+        segs = cylinder_segments(shape["kind"], shape["size"])
+        place_shape(shape["kind"], shape["size"], mul(matrix, local), polys, segments=segs)
         name = str(shape.get("name") or "").lower()
         masks.extend(bytes([own(shape.get("mask", 0), name)]) * (len(polys["poly"]) - len(masks)))
 

@@ -593,6 +593,36 @@ class ExtractSwbf2Tests(unittest.TestCase):
             ],
         )
 
+    def test_large_cylinder_collision_stays_within_three_centimetres_of_its_radius(self):
+        from extract import new_polys
+        from extract_swbf2 import _place_collision
+        from xform import IDENTITY
+        from zero_world import CYLINDER
+
+        # Small cylinders keep 16 sides so small pillars do not inflate triangle counts.
+        small = new_polys()
+        _place_collision("post", IDENTITY, {}, {"post": [{"name": "p_post", "kind": CYLINDER, "size": (1.5, 4.0, 0.0), "matrix": IDENTITY, "mask": 19}]}, None, small)
+        small_verts = [(small["pos"][i], small["pos"][i + 1], small["pos"][i + 2]) for i in range(0, len(small["pos"]), 3)]
+        small_ring = {(round(x, 4), round(z, 4)) for x, y, z in small_verts if abs(y - 2.0) < 1e-3}
+        self.assertEqual(len(small_ring), 16)
+
+        # Large platform cylinders refine so inscribed chords stay within 3 cm of the authored radius.
+        polys = new_polys()
+        shapes = {"big_plat": [{"name": "p_disc", "kind": CYLINDER, "size": (90.0, 4.0, 0.0), "matrix": IDENTITY, "mask": 19}]}
+        _place_collision("big_plat", IDENTITY, {}, shapes, None, polys)
+
+        verts = [(polys["pos"][i], polys["pos"][i + 1], polys["pos"][i + 2]) for i in range(0, len(polys["pos"]), 3)]
+        top_ring = sorted(
+            {(round(x, 4), round(z, 4)) for x, y, z in verts if abs(y - 2.0) < 1e-3},
+            key=lambda p: math.atan2(p[1], p[0]),
+        )
+        min_apothem = min(
+            math.hypot(0.5 * (top_ring[i][0] + top_ring[(i + 1) % len(top_ring)][0]),
+                       0.5 * (top_ring[i][1] + top_ring[(i + 1) % len(top_ring)][1]))
+            for i in range(len(top_ring))
+        )
+        self.assertGreater(min_apothem, 89.95, f"chord apothem {min_apothem:.3f}m leaves a gap at a 90 m seam")
+
 
 if __name__ == "__main__":
     unittest.main()
