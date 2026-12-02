@@ -177,11 +177,14 @@ fn install(at: &Path) -> PathBuf {
     at.to_path_buf()
 }
 
-/// A made-up installation folder on no disk, spelled absolutely for this platform.
-#[cfg(windows)]
-const ANOTHER_COPY: &str = r"C:\another\copy\GameData\data\_lvl_pc";
-#[cfg(not(windows))]
-const ANOTHER_COPY: &str = "/another/copy/GameData/data/_lvl_pc";
+/// The folder of another copy of the game beside the content folder `root`: there, and not the
+/// copy a test prepares from (a folder that is gone is a copy that moved, not another one).
+fn another_copy(root: &Path) -> PathBuf {
+    let name = root.file_name().unwrap().to_string_lossy().into_owned();
+    let lvl = root.with_file_name(format!("{name}-another-copy")).join("GameData/data/_lvl_pc");
+    fs::create_dir_all(&lvl).unwrap();
+    lvl
+}
 
 fn game_path(install: &Path) -> String {
     fs::canonicalize(install.join("GameData/data/_lvl_pc"))
@@ -868,7 +871,9 @@ fn the_record_and_its_inventory_decide_for_start_verify_export_and_import() {
         ("a malformed failure", edit(|r| { r.insert("failures".into(), json!([{"label": "no id"}])); }), "stale"),
         ("an add-on", edit(|r| { r.insert("addOns".into(), json!(["made-up-add-on"])); }), "stale"),
         ("no map planned", edit(|r| { r.insert("plan".into(), json!(["side:qa", "common"])); }), "stale"),
-        ("another copy that is gone", edit(|r| { r.insert("game".into(), json!("/made/up/gone/GameData/data/_lvl_pc")); }), "stale for the copy"),
+        // The copy moved (its folder is gone): the library stays complete, for the copy found now.
+        ("a copy that moved away", edit(|r| { r.insert("game".into(), json!("/made/up/gone/GameData/data/_lvl_pc")); }), "complete"),
+        ("a copy that moved away, in Windows' spelling", edit(|r| { r.insert("game".into(), json!(r"Q:\made\up\gone\GameData\data\_lvl_pc")); }), "complete"),
     ];
     let mut n = 0;
     for (label, change, want) in &record_cases {
@@ -1185,8 +1190,9 @@ fn build_state(root: &Path, game: &Path, state: &str) {
             fs::remove_file(dir.join("maps/zz1/geom.bin")).unwrap();
         }
         "another copy" => {
+            let other = another_copy(root);
             tree(&dir, game, |r| {
-                r.insert("game".into(), json!(ANOTHER_COPY));
+                r.insert("game".into(), json!(other.to_string_lossy()));
             });
             mark(&dir);
         }
@@ -1407,7 +1413,7 @@ fn the_copy_is_identified_once_and_a_failed_lookup_changes_nothing() {
     let install_root = identify_install(&game).unwrap().root;
     for (label, op, target) in [
         ("the copy's folder listing", Op::List, install_root.clone()),
-        ("the record's folder lookup", Op::Stat, PathBuf::from(ANOTHER_COPY)),
+        ("the record's folder lookup", Op::Stat, another_copy(&root)),
     ] {
         let before = snapshot(&root);
         let hook = |o: Op, path: &Path| -> io::Result<()> {

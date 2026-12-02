@@ -350,7 +350,27 @@ pub fn prepared_from(state: Option<&PrepareState>, game: Option<&Path>, platform
     }
     // The same 2004 folder by another spelling (a short 8.3 name, a link or a junction on the
     // way, a long-path prefix): its prepared files are this copy's, not outputs to clear.
-    same_file::is_same_file(state_game, &actual).unwrap_or(false)
+    if same_file::is_same_file(state_game, &actual).unwrap_or(false) {
+        return true;
+    }
+    // The copy moved here: the folder the record names is gone. Never for a record that says it
+    // is of another game (a 2005 record); the released comparisons above keep their reading.
+    record_family(st).is_none_or(|named| named == GameFamily::Swbf1.as_str()) && moved_here(state_game)
+}
+
+/// The game a record says it is of, when it names one.
+fn record_family(st: &PrepareState) -> Option<&str> {
+    st.family.as_ref().and_then(serde_json::Value::as_str)
+}
+
+/// Whether the copy a record names moved away: the folder it names, absolute in either system's
+/// spelling, is gone (the game reinstalled elsewhere, another drive letter, a renamed user, the
+/// library taken to another computer). The copy found now is then the one the library was
+/// prepared from: what was prepared is kept, never cleared or prepared again because a path
+/// changed (the tools check what they read from the copy, and record its new place). A folder
+/// that is still there is another copy.
+fn moved_here(recorded: &str) -> bool {
+    swbf2_tree::absolute_game(recorded) && fs::symlink_metadata(recorded).is_err()
 }
 
 /// Checks whether `state` was prepared for `family` from the given `game`
@@ -373,6 +393,11 @@ pub fn prepared_from_for(
     let expected = game_lvl_pc_path(game_dir, family);
     comparable_path_swbf2(Path::new(state_game), platform)
         == comparable_path_swbf2(&expected, platform)
+        // The copy moved here (see [`moved_here`]): a record that says it is the 2005 game's, a
+        // 2005 copy being found where it is now.
+        || record_family(st) == Some(family.as_str())
+            && crate::discover::is_swbf2_lvl_pc(&expected)
+            && moved_here(state_game)
 }
 
 /// [`comparable_path`] with a Windows verbatim spelling (`\\?\C:\...`,
@@ -1410,8 +1435,15 @@ pub fn resolve_startup_content(
         .next()
         .map(|p: &PreparationRecord| PathBuf::from(&p.game_dir))
         .or_else(|| saved.game_dir_for(family).map(PathBuf::from));
+    // That copy moved (its folder is gone) and the search found one copy: the same game, where
+    // it is now. The library it prepared continues from there without a question.
+    let moved_to = prepared_game_dir
+        .as_ref()
+        .filter(|dir| crate::moved::gone(&dir.to_string_lossy()) && installs.len() == 1)
+        .and(installs.first())
+        .map(|install| install.dir.clone());
 
-    if let Some(cand) = prepared_game_dir {
+    if let Some(cand) = moved_to.or(prepared_game_dir) {
         if let Some(valid) = inspect_install_for(&cand, family) {
             if installs.len() <= 1 {
                 let matched = installs.first().cloned().unwrap_or(GameInstall {

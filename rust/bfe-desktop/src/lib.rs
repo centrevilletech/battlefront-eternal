@@ -14,6 +14,7 @@ pub mod icon;
 pub mod launch;
 pub mod linux_integration;
 pub mod mods;
+pub mod moved;
 pub mod pack;
 pub mod paths;
 pub mod prepare;
