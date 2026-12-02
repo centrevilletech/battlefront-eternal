@@ -29,26 +29,33 @@ def busy(error):
     return getattr(error, "winerror", None) in BUSY
 
 
-def retried(action, *args, waits=WAITS, transient=busy):
-    """action(*args), tried again after each wait while the error says the file is held."""
+def retried(action, *args, waits=WAITS, transient=busy, what=None):
+    """action(*args), tried again after each wait while the error says the file is held. A wait that ended in
+    success is said on stderr (the preparation log) with what it was for."""
+    waited = 0.0
     for wait in waits:
         try:
-            return action(*args)
+            result = action(*args)
         except OSError as error:
             if not transient(error):
                 raise
+        else:
+            if waited and what is not None:
+                print(f"waited {waited:.2f} s for {what}, which another program held", file=sys.stderr, flush=True)
+            return result
         time.sleep(wait)
+        waited += wait
     return action(*args)
 
 
 def replace(source, target):
     """Path(source).replace(target), waiting out a held file. Returns target as a Path."""
-    return retried(lambda: Path(source).replace(target))
+    return retried(lambda: Path(source).replace(target), what=Path(target).name)
 
 
 def unlink(path, missing_ok=False):
     """Path(path).unlink(missing_ok), waiting out a held file."""
-    retried(lambda: Path(path).unlink(missing_ok=missing_ok))
+    retried(lambda: Path(path).unlink(missing_ok=missing_ok), what=Path(path).name)
 
 
 def _emptying(error):
