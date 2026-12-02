@@ -1108,6 +1108,9 @@ impl StartupContentState {
 pub fn plain_failure(message: &str) -> String {
     if message.starts_with("Preparation failed (exit") || message.starts_with("Preparation ended without a completion event") {
         "Preparation stopped before it finished. The work done so far is kept: TRY AGAIN continues where it stopped. If it stops again, SHOW DETAILS has the log to send with a bug report.".into()
+    } else if message.starts_with("Preparation stopped with an error (") {
+        // The tools ended without an error event: their last words, then what was kept.
+        format!("{message} The work done so far is kept: TRY AGAIN continues where it stopped.")
     } else {
         message.to_string()
     }
