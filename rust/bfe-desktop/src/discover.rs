@@ -744,6 +744,12 @@ pub struct ValidatedInstall {
 
 /// Returns true when `_lvl_pc/` directly contains the 2005 root level archives
 /// (`common.lvl`, `core.lvl`, `mission.lvl`, `ingame.lvl`, `shell.lvl`).
+/// Whether `lvl` is a 2005 `_lvl_pc` folder: a `side` folder and the root level archives (the
+/// strict test; [`find_swbf2_lvl_pc`] falls back to any folder of that name for its messages).
+pub(crate) fn is_swbf2_lvl_pc(lvl: &Path) -> bool {
+    lvl.is_dir() && child_ignore_case(lvl, "side").is_some_and(|p| p.is_dir()) && has_swbf2_root_lvls(lvl)
+}
+
 fn has_swbf2_root_lvls(lvl: &Path) -> bool {
     ["common.lvl", "core.lvl", "mission.lvl", "ingame.lvl", "shell.lvl"]
         .iter()

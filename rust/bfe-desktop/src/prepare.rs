@@ -329,16 +329,28 @@ pub fn prepared_from(state: Option<&PrepareState>, game: Option<&Path>, platform
     };
     let recorded = comparable_path(Path::new(state_game), platform);
     let expected = game_dir.join("GameData").join("Data").join("_LVL_PC");
+    let swbf1 = crate::discover::find_swbf1_lvl_pc(game_dir);
+    // On a disk that ignores letter case (Windows, macOS) the 2004 spelling of a 2005 copy's
+    // folder, `GameData/Data/_LVL_PC`, names its `GameData/data/_lvl_pc`: a copy that holds the
+    // 2005 game there and not the 2004 game is not this game's, and no record of it (the 2005
+    // game's) is this game's, whatever the spelling rule.
+    if swbf1.is_none() && crate::discover::is_swbf2_lvl_pc(&expected) {
+        return false;
+    }
     if recorded == comparable_path(&expected, platform) {
         return true;
     }
-    let actual = crate::discover::find_swbf1_lvl_pc(game_dir);
-    if actual.as_ref().is_some_and(|actual| recorded == comparable_path(actual, platform)) {
+    // Only a folder found to hold the 2004 game is compared further, by its spellings and then
+    // by what it is.
+    let Some(actual) = swbf1 else {
+        return false;
+    };
+    if recorded == comparable_path(&actual, platform) {
         return true;
     }
-    // The same folder by another spelling (a short 8.3 name, a link or a junction on the way, a
-    // long-path prefix): its prepared files are this copy's, not outputs to clear.
-    same_file::is_same_file(state_game, actual.as_deref().unwrap_or(&expected)).unwrap_or(false)
+    // The same 2004 folder by another spelling (a short 8.3 name, a link or a junction on the
+    // way, a long-path prefix): its prepared files are this copy's, not outputs to clear.
+    same_file::is_same_file(state_game, &actual).unwrap_or(false)
 }
 
 /// Checks whether `state` was prepared for `family` from the given `game`
