@@ -149,6 +149,72 @@ def _prop(cls, key, default=None):
     return vals[-1] if vals else default
 
 
+_NON_GEOM_ATTACH_BASES = frozenset({"bush", "grasspatch", "leafpatch", "light", "godray"})
+
+
+def _attachments(cls):
+    """A class's (attached class, hardpoint) pairs in ODF order: each AttachOdf
+    names the class every AttachToHardPoint after it attaches until the next
+    AttachOdf."""
+    pairs = []
+    attached = None
+    for key, val in (cls or {}).get("props", ()):
+        folded = key.lower()
+        if folded == "attachodf":
+            attached = val
+        elif folded == "attachtohardpoint" and attached:
+            pairs.append((attached, val))
+    return pairs
+
+
+def _upright_xfrm(m):
+    """An attached prop's 12-float XFRM from its hardpoint matrix, standing
+    upright: the hardpoint gives position and yaw, not tilt."""
+    fx, fz = m[8], m[10]
+    span = math.sqrt(fx * fx + fz * fz)
+    if span < 1e-6:
+        fx, fz = m[0], m[2]
+        span = math.sqrt(fx * fx + fz * fz) or 1.0
+        fx, fz = -fz / span, fx / span
+    else:
+        fx, fz = fx / span, fz / span
+    return [fz, 0.0, -fx, 0.0, 1.0, 0.0, fx, 0.0, fz] + list(m[12:15])
+
+
+def _placed_attachments(records, classes_by_lower, skeletons_by_lower, folded_models):
+    """Expand geometry hung on a placed prop's hardpoints via AttachOdf into
+    placed instance records (e.g. Jabba on his bed, the rancor in its pit).
+    Foliage, lights and godrays stay excluded."""
+    found = []
+    for rec in records:
+        cls = classes_by_lower.get(rec["class"].lower())
+        if not cls:
+            continue
+        model = _prop(cls, "GeometryName", rec["class"])
+        skeleton = skeletons_by_lower.get(str(model).lower())
+        if not skeleton:
+            continue
+        hp_index = {n.lower(): i for i, n in enumerate(skeleton["names"])}
+        matrix = mat4(rec["xfrm"])
+        for attached, hardpoint in _attachments(cls):
+            kind = attached.strip()
+            if kind.lower().endswith(".odf"):
+                kind = kind[:-4]
+            kind = kind.lower()
+            attached_cls = classes_by_lower.get(kind)
+            idx = hp_index.get(hardpoint.strip().lower())
+            if not attached_cls or idx is None:
+                continue
+            if (attached_cls.get("base") or "").lower() in _NON_GEOM_ATTACH_BASES:
+                continue
+            geom = _prop(attached_cls, "GeometryName", kind)
+            if not (folded_models.get(kind) or folded_models.get(str(geom).lower())):
+                continue
+            m = mul(matrix, skeleton["model"][idx])
+            found.append({"name": "", "class": kind, "xfrm": _upright_xfrm(m), "props": []})
+    return found
+
+
 def _update_bounds(bounds, point):
     for axis, coord in enumerate(point):
         if not math.isfinite(coord):
@@ -1974,6 +2040,10 @@ def run_extraction(args):
         extract_water_swbf2(args.map, shared)
         encode_optional([PUBLIC / "water" / args.map])
         return 0
+    if only == "attached":
+        extract_attached_swbf2(args.map, shared)
+        encode_optional([PUBLIC / "attached" / args.map])
+        return 0
     # A mod's armies take their parent classes from the game's armies its missions read, as the
     # game's one table of loaded classes gives them (tools/zero_mod2.py).
     shared += [read_archive(Path(p)) for p in os.environ.get("BFE_MOD_PARENTS", "").split(os.pathsep) if p.strip()]
@@ -2043,6 +2113,99 @@ def extract_water_swbf2(name, shared):
         print(f"water {name}: {len(water['cells'])} cells at {water['height']:g}, "
               f"{len(record['textures'])} textures", flush=True)
     write_text_lf(out / "water.json", json.dumps(record, sort_keys=True, separators=(",", ":")))
+
+
+def extract_attached_swbf2(name, shared):
+    """attached/<name>/props.json: drawing-only geometry hung on placed props via AttachOdf
+    (Jabba on his bed, the rancor in its pit), with its skeletons, skinning attributes and any
+    textures the map folder lacks. Written outside maps/<name>/ so gameplay files and the content
+    fingerprint stay unchanged; props.json is written last as the completion marker."""
+    from extract import map_archive, write_meshes, write_textures
+
+    out = PUBLIC / "attached" / name
+    out.mkdir(parents=True, exist_ok=True)
+    data = read_archive(map_archive(name))
+    ws = zero_swbf2.world_sections(data, name, keep_unnamed=True)
+    map_ranges = [sec["range"] for sec in [ws["base"], *ws["layers"].values()] if sec is not None]
+    sources = [(data, map_ranges)]
+    sources += [(sdata, list(iter_all_archives(sdata))) for sdata in shared]
+    models, _, skeletons, textures, _, _, classes = _collect_section_resources(sources)
+    _fix_material_textures((models,), textures)
+    classes_by_lower = {}
+    for class_id in classes["entc"]:
+        resolved = zero_swbf2.resolve_class("entc", class_id, classes)
+        classes_by_lower[class_id] = {**resolved, "base": resolved["engineBase"]}
+    folded_models = {k.lower(): v for k, v in models.items()}
+    skeletons_by_lower = {k.lower(): v for k, v in skeletons.items()}
+
+    attached_records = []
+    if ws["base"] is not None:
+        base_records = []
+        for _, wb, we in ws["base"]["worlds"]:
+            base_records.extend(instance_records(data, wb, we, zero_swbf2.property_name))
+        for rec in _placed_attachments(base_records, classes_by_lower, skeletons_by_lower, folded_models):
+            attached_records.append((None, rec))
+    for lname, lsec in sorted(ws["layers"].items()):
+        l_records = []
+        for _, wb, we in lsec["worlds"]:
+            l_records.extend(instance_records(data, wb, we, zero_swbf2.property_name))
+        for rec in _placed_attachments(l_records, classes_by_lower, skeletons_by_lower, folded_models):
+            attached_records.append((lname, rec))
+
+    instances = []
+    live_model_names = set()
+    for layer, rec in attached_records:
+        cls = classes_by_lower.get(rec["class"].lower(), {})
+        geom = str(_prop(cls, "GeometryName", rec["class"])).lower()
+        mname = geom if geom in folded_models else rec["class"].lower()
+        if mname not in folded_models:
+            continue
+        live_model_names.add(mname)
+        matrix = mat4(rec["xfrm"])
+        props_pairs = [[zero_swbf2.ODF_SPELLINGS.get(k.lower(), k), v] for k, v in cls.get("props", ())]
+        inst = {
+            "name": "",
+            "class": rec["class"],
+            "base": (cls.get("base") or "prop").lower(),
+            "model": mname,
+            "matrix": matrix,
+            "position": [round(matrix[12], 4), round(matrix[13], 4), round(matrix[14], 4)],
+            "properties": props_pairs,
+        }
+        if layer is not None:
+            inst["layer"] = layer
+        instances.append(inst)
+
+    live_model_names = sorted(live_model_names)
+    prop_mesh_records, prop_attributes, tex_paths = {}, {"skeletons": {}}, {}
+    if live_model_names:
+        live_models = {mname: folded_models[mname] for mname in live_model_names}
+        map_has = set()
+        map_json_path = PUBLIC / "maps" / name / "map.json"
+        if map_json_path.is_file():
+            try:
+                map_has = {k.lower() for k in json.loads(map_json_path.read_text(encoding="utf-8")).get("textures") or {}}
+            except (OSError, ValueError):
+                map_has = set()
+        wanted_tex = {
+            part[k]
+            for parts in live_models.values()
+            for part in parts
+            for k in ("texture", "bump")
+            if part.get(k) and part[k].lower() not in map_has
+        }
+        prop_mesh_records = write_meshes(live_models, live_model_names, out, "props", swbf2=True)
+        prop_attributes = _write_prop_attributes(live_models, prop_mesh_records, skeletons_by_lower, out)
+        tex_paths = _write_textures_once(write_textures, textures, wanted_tex, out / "textures")
+    write_text_lf(out / "props.json", json.dumps({
+        "family": "swbf2",
+        "models": prop_mesh_records,
+        **prop_attributes,
+        "textures": tex_paths,
+        "instances": instances,
+    }))
+    print(f"  swbf2 attached {name}: instances={len(instances)} models={len(prop_mesh_records)} "
+          f"textures={len(tex_paths)}", flush=True)
 
 
 def write_mission_audio(map_id, manifest, sides):

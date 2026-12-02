@@ -1,7 +1,6 @@
 """tools/zero_language.py: which language's files a copy of the game has, and
 which the tools read. Synthetic folder trees only: the archives are a header
 and filler, the text is made here, nothing retail."""
-import os
 import struct
 import sys
 import tempfile
@@ -20,7 +19,6 @@ from test_prepare_check import Install  # noqa: E402
 from zero_hash import fnv1a  # noqa: E402
 from zero_locl import languages, localize  # noqa: E402
 
-EXACT_NAMES = os.path.normcase("A") != os.path.normcase("a") and not Path(__file__.upper()).exists()
 
 
 def archive(size=0):
@@ -97,14 +95,14 @@ class Folders(Tree):
         self.put("Shell/fre/Shell.lvl", 4000)
         common, shell = self.chosen()
         self.assertTrue(common.is_file() and shell.is_file())
-        self.assertEqual(common.parent.name.upper(), "ENG", "English first, however it is spelled")
+        # English first, however it is spelled, and named as on disk on every file system.
+        self.assertEqual((common.parent.name, common.name), ("eng", "COMMON.LVL"))
         self.assertEqual(zero_language.recorded(common), "Common/ENG/common.lvl", "recorded as every copy records it")
         self.assertEqual(zero_addon.source_name(common, self.game), "Common/ENG/common.lvl")
         self.assertEqual((shell.parent.name, shell.name), ("fre", "Shell.lvl"), "spelled as on disk")
         self.assertEqual(zero_language.recorded(shell), "Shell/ENG/shell.lvl")
         self.assertEqual(zero_language.found(self.game)["message"],
-                         "This copy's game files are in English (Common/eng) and French (Shell/fre)."
-                         if EXACT_NAMES else "This copy's game files are in English (Common/ENG) and French (Shell/fre).")
+                         "This copy's game files are in English (Common/eng) and French (Shell/fre).")
 
     def test_a_folder_of_any_name_is_a_language(self):
         self.put("Common/POL/common.lvl", 4000)
@@ -249,7 +247,6 @@ class Check(unittest.TestCase):
         found = prepare_check.check(self.game)["problems"]
         self.assertEqual([(entry["code"], entry["path"]) for entry in found], [("damaged", "GameData/Data/_LVL_PC/Shell/GER/shell.lvl")])
 
-    @unittest.skipUnless(EXACT_NAMES, "the file system matches names without regard to case")
     def test_a_common_folder_spelled_otherwise_passes_and_records_canonically(self):
         self.rename("Common", "FRE")
         (self.game / "Common").rename(self.game / "common")
@@ -258,6 +255,9 @@ class Check(unittest.TestCase):
         self.assertTrue(report["ok"], report["problems"])
         self.assertEqual(report["problems"], [])
         common = zero_language.common_archive(self.game)
+        # Named as on disk on every file system, recorded by one name.
+        self.assertEqual(common.relative_to(self.game).as_posix(), "common/FRE/common.lvl")
+        self.assertEqual(zero_language.shell_archive(self.game).relative_to(self.game).parts[0], "shell")
         self.assertEqual(zero_language.recorded(common), "Common/ENG/common.lvl")
         self.assertEqual(zero_addon.source_name(common, self.game), "Common/ENG/common.lvl")
 

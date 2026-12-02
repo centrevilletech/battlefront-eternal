@@ -57,17 +57,21 @@ def archive(folder, name):
     holds one."""
     if folder is None:
         return None
-    # As the tools spell it first, so a copy that has it reads as it always
-    # did, on a file system that matches names exactly or not.
-    english = Path(folder) / ENGLISH / name
-    if english.is_file():
-        return english
+    # Always from the folder's listing, never the name asked for: a file system that ignores case (Windows,
+    # macOS) would otherwise give back the asked spelling, and another the one on disk.
     try:
         entries = sorted((entry for entry in Path(folder).iterdir() if entry.is_dir()), key=lambda entry: entry.name.lower())
     except OSError:
         return None
     found = [path for path in (child(entry, name) for entry in entries) if path and path.is_file()]
-    return next((path for path in found if path.parent.name.upper() == ENGLISH), max(found, key=size, default=None))
+    english = [path for path in found if path.parent.name.upper() == ENGLISH]
+    # Two spellings of the English folder (only where case matters): the one spelled as asked.
+    return next((path for path in english if path.parent.name == ENGLISH), next(iter(english), max(found, key=size, default=None)))
+
+
+def on_disk(game, name):
+    """game/name spelled as on disk (Common, Shell), else as asked, for the message."""
+    return child(game, name) or resolve(game, name)
 
 
 def common_archive(game=GAME, family=None):
@@ -75,14 +79,14 @@ def common_archive(game=GAME, family=None):
     none, for the message); for swbf2, directly under _lvl_pc."""
     if not zero_family.profile(family).language_folders:
         return resolve(game, "common.lvl")
-    return archive(resolve(game, "Common"), "common.lvl") or Path(game) / "Common" / ENGLISH / "common.lvl"
+    return archive(on_disk(game, "Common"), "common.lvl") or Path(game) / "Common" / ENGLISH / "common.lvl"
 
 
 def shell_archive(game=GAME, family=None):
     """The front end's archive, as common_archive."""
     if not zero_family.profile(family).language_folders:
         return resolve(game, "shell.lvl")
-    return archive(resolve(game, "Shell"), "shell.lvl") or Path(game) / "Shell" / ENGLISH / "shell.lvl"
+    return archive(on_disk(game, "Shell"), "shell.lvl") or Path(game) / "Shell" / ENGLISH / "shell.lvl"
 
 
 # The 2005 game's movie archives carry their language in the name: shell.mvs is the English one, and a copy
@@ -174,7 +178,7 @@ def found(game=GAME, family=None):
         message = (f"This copy's game files are in {named(words)}." if words
                    else "This copy's game files have no language folders.")
         return {"common": None, "shell": None, "text": words, "message": message}
-    common, shell = archive(resolve(game, "Common"), "common.lvl"), archive(resolve(game, "Shell"), "shell.lvl")
+    common, shell = archive(on_disk(game, "Common"), "common.lvl"), archive(on_disk(game, "Shell"), "shell.lvl")
     try:
         words = text(resolve(game, "core.lvl").read_bytes(), game, family=family)
     except OSError:

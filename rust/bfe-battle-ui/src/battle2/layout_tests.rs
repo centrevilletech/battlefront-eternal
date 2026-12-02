@@ -101,19 +101,22 @@ fn the_map_contacts_and_north_turn_under_the_upright_cone() {
     };
     view.contacts = std::slice::from_ref(&contact);
     let mut cone = None;
-    // The contact lies half way to the disc's rim.
+    // The contact lies east (+X) of the viewer, half way to the disc's rim.
+    // Engine yaw has forward (sin yaw, cos yaw): PI faces north (-Z), +PI/2
+    // faces east (+X), 0 faces south (+Z), and -PI/2 faces west (-X).
     let half = (0.25 * super::playing::MAP_ACROSS) as f32;
     for (yaw, dot, north) in [
-        (Sample::steady(0.), [230. + half, 170.], [230., 87.]),
-        (Sample::steady(FRAC_PI_2), [230., 170. - half], [147., 170.]),
         (
             Sample {
                 previous: PI - 0.1,
                 current: -PI + 0.1,
             },
-            [230. - half, 170.],
-            [230., 253.],
+            [230. + half, 170.],
+            [230., 87.],
         ),
+        (Sample::steady(FRAC_PI_2), [230., 170. - half], [147., 170.]),
+        (Sample::steady(0.), [230. - half, 170.], [230., 253.]),
+        (Sample::steady(-FRAC_PI_2), [230., 170. + half], [313., 170.]),
     ] {
         view.body.as_mut().unwrap().yaw = yaw;
         surface.batch.begin();
@@ -744,6 +747,7 @@ fn own_points_and_kills_show_when_they_change_and_fade_after_the_hold() {
 #[test]
 fn command_posts_show_on_the_small_map_and_far_ones_rest_on_its_rim() {
     let (_, mut surface, mut view) = radar();
+    view.body.as_mut().unwrap().yaw = Sample::steady(std::f32::consts::PI);
     let mut catalog = Catalog::default();
     catalog.layout = Layout::read(
         br#"{"file":"1playerhud","entries":[{"name":"map","values":["player1map"],"children":[

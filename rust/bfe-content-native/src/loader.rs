@@ -96,6 +96,16 @@ pub struct BattleContent {
     /// case) and material flags, the floor brightness and pulse speed bytes. Empty for 2004 and for a
     /// copy whose energy step has not run yet (those materials then draw without a pulse).
     pub energy: Vec<EnergyMaterial>,
+    /// Optional 2005 drawing-only props attached to placed objects (`attached/<map>/`).
+    /// Never read by simulation or included in the content fingerprint.
+    pub attached_props: Option<AttachedProps>,
+}
+
+/// Optional 2005 drawing-only props attached to placed objects (`attached/<map>/`).
+pub struct AttachedProps {
+    pub props: Authored,
+    pub models: bfe_content::models::ModelMap,
+    pub attributes: Vec<u8>,
 }
 impl BattleContent {
     /// The mesh (geometry and material) of a placed object's part `source` of
@@ -654,6 +664,7 @@ impl Loader {
             defs: Default::default(),
             craft_rigs: Vec::new(),
             energy: Vec::new(),
+            attached_props: None,
         })
     }
     /// Load display resources with the team, class and spawn policy resolved by the mission authority.
@@ -776,13 +787,39 @@ impl Loader {
             crate::map::build_world_meshes(admission, &metadata, &mut textures, &map_table)?;
 
         let mut models = Vec::new();
-        let prop_meshes = append_battle_packs_swbf2(
+        let mut prop_meshes = append_battle_packs_swbf2(
             &mut models,
             content.weapon_packs.iter().map(|(_, pack)| pack),
             content.props_models.as_ref(),
             &resolve,
             &mut textures,
         )?;
+        // Optional drawing-only props attached to placed objects (attached/<map>/):
+        // never read by simulation or hashed by the fingerprint. A missing or damaged
+        // pack is skipped with a log line so the battle still loads cleanly.
+        let active_layers = content
+            .battle
+            .swbf2
+            .as_ref()
+            .map_or(&[][..], |s| s.map_admission.active_layers.as_slice());
+        let mut attached_props = None;
+        match read_attached_pack(&textures, map, active_layers) {
+            Ok(Some((pack, own))) => {
+                let resolve_attached =
+                    |name: &str| own.get(&name.to_lowercase()).cloned().or_else(|| resolve(name));
+                let mut meshes = Vec::new();
+                match append_pack_swbf2(&mut meshes, &pack.models, "", &resolve_attached, &mut textures) {
+                    Ok(()) => {
+                        models.extend(meshes);
+                        prop_meshes.end = models.len();
+                        attached_props = Some(pack);
+                    }
+                    Err(e) => eprintln!("Skipping the {map} attached props: {e}"),
+                }
+            }
+            Ok(None) => {}
+            Err(e) => eprintln!("Skipping the {map} attached props: {e}"),
+        }
         // The craft rigs (presentation only, read here and never by a battle's
         // admission) and their parts, one model a bone (the fleet draws them posed).
         let mut craft_rigs = Vec::new();
@@ -960,6 +997,7 @@ impl Loader {
             defs: Default::default(),
             craft_rigs,
             energy,
+            attached_props,
         })
     }
 }
@@ -1280,6 +1318,127 @@ pub(crate) fn material_swbf2_extended(
 pub(crate) fn truth(value: &Value) -> bool {
     !matches!(value, Value::Null | Value::Bool(false)) && value.as_f64() != Some(0.0)
 }
+/// A map's optional attached set pieces and their own texture table (name to path).
+pub(crate) type AttachedPackLoad = (AttachedProps, BTreeMap<String, String>);
+
+/// One map's optional drawing-only attached props pack (`attached/<map>/`):
+/// normalized rig/instance JSON, decoded meshes, optional skinning attributes,
+/// and its own texture table. None when absent or empty; an error when damaged,
+/// which the loader logs and skips so the battle still loads.
+pub(crate) fn read_attached_pack(
+    textures: &Library,
+    map: &str,
+    active_layers: &[String],
+) -> Result<Option<AttachedPackLoad>, String> {
+    let dir = format!("attached/{map}");
+    let file = |name: &str| textures.read(&format!("{dir}/{name}"));
+    let Ok(json) = file("props.json") else {
+        return Ok(None);
+    };
+    let source = format!("{dir}/props.json");
+    let records = bfe_content::json::parse_bytes(&json).map_err(|e| format!("{source}: {e}"))?;
+    let Some(raw_models) = records.get("models").and_then(Authored::as_object) else {
+        return Ok(None);
+    };
+    let Some(raw_instances) = records.get("instances").and_then(Authored::as_array) else {
+        return Ok(None);
+    };
+    if raw_models.is_empty() || raw_instances.is_empty() {
+        return Ok(None);
+    }
+    let mut instances = Vec::new();
+    for (idx, inst) in raw_instances.iter().enumerate() {
+        let Some(obj) = inst.as_object() else {
+            return Err(format!("{source}: instance[{idx}] is not an object"));
+        };
+        if let Some(layer) = obj.get("layer").and_then(Authored::as_str) {
+            if !active_layers.iter().any(|a| a.eq_ignore_ascii_case(layer)) {
+                continue;
+            }
+        }
+        let Some(matrix) = obj.get("matrix").and_then(Authored::as_array) else {
+            return Err(format!("{source}: instance[{idx}] missing matrix"));
+        };
+        if matrix.len() != 16 || matrix.iter().any(|v| !v.as_f64().is_some_and(f64::is_finite)) {
+            return Err(format!("{source}: instance[{idx}] invalid matrix"));
+        }
+        instances.push(inst.clone());
+    }
+    if instances.is_empty() {
+        return Ok(None);
+    }
+    let buf = file("props.bin").map_err(|e| format!("{dir}/props.bin: {e}"))?;
+    let index = file("props_index.bin").map_err(|e| format!("{dir}/props_index.bin: {e}"))?;
+    let floats = bfe_content::bin_arrays::f32s(&buf).map_err(|e| format!("{source}: {e}"))?;
+    let indices = bfe_content::bin_arrays::u32s(&index).map_err(|e| format!("{source}: {e}"))?;
+    let pack = bfe_content::models::model_pack_swbf2(records.get("models"), &floats, &indices, &source)?;
+    let attributes = match records.get("attributesFile").and_then(Authored::as_str) {
+        Some(name) if !name.is_empty() => {
+            if name.contains('/') || name.contains('\\') || name == ".." || name == "." {
+                return Err(format!("{source}: invalid attributesFile '{name}'"));
+            }
+            file(name).map_err(|e| format!("{dir}/{name}: {e}"))?
+        }
+        _ => Vec::new(),
+    };
+    let raw_skels = records.get("skeletons").and_then(Authored::as_object);
+    let mut rig_entries = Vec::with_capacity(raw_models.len());
+    for (name, _) in raw_models.entries() {
+        let skel = raw_skels
+            .and_then(|s| {
+                s.get(name).or_else(|| {
+                    s.entries()
+                        .find(|(k, _)| k.eq_ignore_ascii_case(name))
+                        .map(|(_, v)| v)
+                })
+            })
+            .cloned();
+        let bones = match skel {
+            Some(v) => {
+                let arr = v
+                    .as_array()
+                    .ok_or_else(|| format!("{source}: skeletons.{name} is not an array"))?;
+                bfe_content::derived::validate_bone_parents(arr.len(), |i| {
+                    arr[i].get("parent").and_then(Authored::as_f64).unwrap_or(f64::NAN)
+                })
+                .map_err(|e| format!("{source}: skeletons.{name}: {e}"))?;
+                v
+            }
+            None => {
+                let identity: Vec<Authored> = [
+                    1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.,
+                ]
+                .into_iter()
+                .map(Authored::Number)
+                .collect();
+                let bone = Authored::Object(std::rc::Rc::new(
+                    bfe_content::value::Object::from_written(vec![
+                        (std::rc::Rc::from("name"), Authored::str(name)),
+                        (std::rc::Rc::from("parent"), Authored::Number(-1.0)),
+                        (std::rc::Rc::from("local"), Authored::Array(std::rc::Rc::new(identity))),
+                    ]),
+                ));
+                Authored::Array(std::rc::Rc::new(vec![bone]))
+            }
+        };
+        let rig = Authored::Object(std::rc::Rc::new(bfe_content::value::Object::from_written(vec![
+            (std::rc::Rc::from("bones"), bones),
+        ])));
+        rig_entries.push((std::rc::Rc::from(name), rig));
+    }
+    let props = Authored::Object(std::rc::Rc::new(bfe_content::value::Object::from_written(vec![
+        (
+            std::rc::Rc::from("models"),
+            Authored::Object(std::rc::Rc::new(bfe_content::value::Object::from_written(rig_entries))),
+        ),
+        (std::rc::Rc::from("instances"), Authored::Array(std::rc::Rc::new(instances))),
+    ])));
+    Ok(Some((
+        AttachedProps { props, models: pack, attributes },
+        table(&dir, records.get("textures")),
+    )))
+}
+
 /// A side's pieces: its models and its own texture table (name to path).
 pub(crate) type PiecePack = (bfe_content::models::ModelMap, BTreeMap<String, String>);
 
@@ -1769,6 +1928,52 @@ mod placed_mesh_tests {
         assert!(read_piece_pack(&library, "torn").is_err());
         assert!(matches!(read_piece_pack(&library, "empty"), Ok(None)));
         assert!(matches!(read_piece_pack(&library, "absent"), Ok(None)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_damaged_attached_pack_is_an_error_for_its_map_only() {
+        let dir = std::env::temp_dir().join(format!("bfe-attached-{}-{:?}", std::process::id(), std::thread::current().id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for map in ["cut", "torn", "empty", "badmat", "valid"] {
+            std::fs::create_dir_all(dir.join("attached").join(map)).unwrap();
+        }
+        let id = "[1,0,0,0,0,1,0,0,0,0,1,0,1,2,3,1]";
+        std::fs::write(
+            dir.join("attached/cut/props.json"),
+            format!(r#"{{"models":{{"jabba":[]}},"instances":[{{"model":"jabba","matrix":{id}}}]}}"#),
+        )
+        .unwrap();
+        std::fs::write(dir.join("attached/torn/props.json"), "{\"models\":").unwrap();
+        std::fs::write(dir.join("attached/empty/props.json"), r#"{"models":{},"instances":[],"textures":{}}"#).unwrap();
+        std::fs::write(
+            dir.join("attached/badmat/props.json"),
+            r#"{"models":{"jabba":[]},"instances":[{"model":"jabba","matrix":[1,2]}]}"#,
+        )
+        .unwrap();
+        let verts: [f32; 24] = [0., 0., 0., 0., 1., 0., 0., 0., 1., 0., 0., 0., 1., 0., 1., 0., 0., 1., 0., 0., 1., 0., 0., 1.];
+        let vbytes: Vec<u8> = verts.iter().flat_map(|v| v.to_le_bytes()).collect();
+        let ibytes: Vec<u8> = [0u32, 1, 2].iter().flat_map(|i| i.to_le_bytes()).collect();
+        std::fs::write(dir.join("attached/valid/props.bin"), &vbytes).unwrap();
+        std::fs::write(dir.join("attached/valid/props_index.bin"), &ibytes).unwrap();
+        std::fs::write(
+            dir.join("attached/valid/props.json"),
+            format!(
+                r#"{{"models":{{"jabba":[{{"vertexOffset":0,"vertexCount":3,"indexOffset":0,"indexCount":3,"flags":1,"texture":"skin"}}]}},"skeletons":{{"jabba":[{{"name":"root","parent":-1,"local":{id}}}]}},"textures":{{"skin":"textures/skin.png"}},"instances":[{{"base":"animatedprop","model":"jabba","matrix":{id}}},{{"base":"prop","model":"jabba","layer":"ctf","matrix":{id}}}]}}"#
+            ),
+        )
+        .unwrap();
+        let library = Library::new(&dir, true, 4096, 0).unwrap();
+        assert!(read_attached_pack(&library, "cut", &[]).is_err());
+        assert!(read_attached_pack(&library, "torn", &[]).is_err());
+        assert!(read_attached_pack(&library, "badmat", &[]).is_err());
+        assert!(matches!(read_attached_pack(&library, "empty", &[]), Ok(None)));
+        assert!(matches!(read_attached_pack(&library, "absent", &[]), Ok(None)));
+        let (pack, own) = read_attached_pack(&library, "valid", &[]).unwrap().unwrap();
+        assert_eq!(pack.props.get("instances").and_then(Authored::as_array).map(<[Authored]>::len), Some(1));
+        assert_eq!(own.get("skin").map(String::as_str), Some("attached/valid/textures/skin.png"));
+        let (pack_ctf, _) = read_attached_pack(&library, "valid", &["ctf".into()]).unwrap().unwrap();
+        assert_eq!(pack_ctf.props.get("instances").and_then(Authored::as_array).map(<[Authored]>::len), Some(2));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

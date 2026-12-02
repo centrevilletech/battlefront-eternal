@@ -221,6 +221,11 @@ class ScriptChainTests(unittest.TestCase):
                     (out / "energy").mkdir(parents=True, exist_ok=True)
                     (out / "energy" / f"{args[0]}.json").write_text('{}')
                     return True
+                if stage == "attached":
+                    # The optional attached step after the map: this world has no attached set pieces.
+                    (out / "attached" / args[0]).mkdir(parents=True, exist_ok=True)
+                    (out / "attached" / args[0] / "props.json").write_text('{"models":{},"instances":[]}')
+                    return True
                 ran.append(stage)
                 if stage == "map":
                     chain = script_chain("loom", recording(), script_index(source.read_bytes()))
@@ -365,6 +370,11 @@ class ScriptChainTests(unittest.TestCase):
                     (out / "energy").mkdir(parents=True, exist_ok=True)
                     (out / "energy" / f"{args[0]}.json").write_text('{}')
                     return True
+                if stage == "attached":
+                    # The optional attached step after the map: this world has no attached set pieces.
+                    (out / "attached" / args[0]).mkdir(parents=True, exist_ok=True)
+                    (out / "attached" / args[0] / "props.json").write_text('{"models":{},"instances":[]}')
+                    return True
                 ran.append(stage)
                 if stage == "map":
                     chain = script_chain("loom", recording(), script_index(source.read_bytes()))
@@ -412,7 +422,7 @@ class ScriptChainTests(unittest.TestCase):
                 self.assertEqual(data["plan"], ["effects:loom", "map:loom", "common", "audio:fabric"])
                 outputs = data["outputs"]
                 self.assertEqual(set(outputs), {"effects:loom", "map:loom", "common", "audio:fabric", "water:loom",
-                                                "energy:loom", "*"})
+                                                "energy:loom", "attached:loom", "*"})
                 listed = {entry[0]: entry[1:] for files in outputs.values() for entry in files}
                 self.assertEqual(listed["maps/loom/anim_banks.bin"], [0])
                 self.assertEqual(listed["common/common.json"], [2])
@@ -431,9 +441,9 @@ class ScriptChainTests(unittest.TestCase):
                     self.assertEqual(hashlib.sha256((root / rel).read_bytes()).hexdigest(), digest)
                     self.assertEqual(rel, f"scripts/{digest}.luac")
                 self.assertEqual([entry[0] for entry in outputs["*"] if not entry[0].startswith("scripts/")],
-                                 ["audio/fabric/bank.bin", "audio/fabric/sound.json", "audio/index.json",
-                                  "audio/streams/weft.bin", "audio/streams/weft.json", "energy/loom.json",
-                                  "water/loom/water.json"])
+                                 ["attached/loom/props.json", "audio/fabric/bank.bin", "audio/fabric/sound.json",
+                                  "audio/index.json", "audio/streams/weft.bin", "audio/streams/weft.json",
+                                  "energy/loom.json", "water/loom/water.json"])
                 self.assertFalse(any(rel.startswith(("audio/enhanced/", ".")) for rel in listed))
                 self.assertEqual(run(), [])
 
@@ -559,6 +569,8 @@ class StopAndResumeTests(unittest.TestCase):
 
     MAPS = ("loom", "spool")
     pieces_fail = False
+    attached_fail = False
+    track_attached = False
 
     def manifest(self, map_id, script=None):
         name = f"{map_id}c_spin"
@@ -600,6 +612,15 @@ class StopAndResumeTests(unittest.TestCase):
                 return True
             if stage == "energy":
                 put_file(out, f"energy/{args[0]}.json", b'{}')
+                return True
+            if stage == "attached":
+                map_id = args[0]
+                if self.track_attached:
+                    ran.append(f"attached:{map_id}")
+                if self.attached_fail:
+                    return False
+                put_file(out, f"attached/{map_id}/props.bin", b"vertices")
+                put_file(out, f"attached/{map_id}/props.json", b'{"instances":[],"models":{}}')
                 return True
             if stage in ("side", "pieces"):
                 side = args[args.index("--side") + 1]
@@ -811,6 +832,62 @@ class PiecesStepTests(StopAndResumeTests):
         done = self.receipt()["done"]
         self.assertNotIn("side:weave", done)
         self.assertNotIn("pieces:weave", done)
+
+
+class AttachedStepTests(StopAndResumeTests):
+    """The optional step that writes drawing-only attached set pieces (attached/<map>/): listed with the
+    shared files, never in the recorded plan, kept while its listed files are whole, built again when not,
+    and never failing the preparation."""
+    test_each_map_is_reported_done_as_it_ends = None
+    test_a_stop_inside_the_first_map_keeps_nothing_of_it = None
+    test_a_stop_inside_the_second_map_keeps_the_first = None
+    test_a_stop_while_a_map_is_installed_redoes_that_map_only = None
+    test_a_kept_map_whose_shared_file_changed_is_made_again = None
+    track_attached = True
+
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.game = Path(self.directory.name)
+        (self.game / "mission.lvl").write_bytes(ucfb(script("loomc_spin", body("loom")),
+                                                     script("spoolc_spin", body("loom")), archive()))
+        self.root = self.game / "content"
+
+    def receipt(self):
+        return json.loads((self.root / ".prepare-swbf2.json").read_bytes())
+
+    def test_attached_props_are_built_listed_with_shared_files_and_kept_out_of_plan(self):
+        ran, _ = self.prepare(self.game, self.root)
+        self.assertIn("attached:loom", ran)
+        self.assertIn("attached:spool", ran)
+        receipt = self.receipt()
+        self.assertTrue(receipt["complete"])
+        self.assertFalse([key for key in receipt["plan"] if key.startswith("attached:")],
+                         "older builds refuse a planned step")
+        self.assertIn("attached:loom", receipt["done"])
+        self.assertEqual(receipt["outputs"]["attached:loom"], [])
+        shared = {row[0]: row[1] for row in receipt["outputs"]["*"]}
+        self.assertEqual(shared.get("attached/loom/props.json"), len(b'{"instances":[],"models":{}}'))
+        self.assertEqual(shared.get("attached/loom/props.bin"), len(b"vertices"))
+        self.assertTrue((self.root / "attached/loom/props.json").is_file())
+
+    def test_whole_attached_pack_is_kept_and_damaged_pack_is_built_again(self):
+        self.prepare(self.game, self.root)
+        ran, _ = self.prepare(self.game, self.root)
+        self.assertNotIn("attached:loom", ran, "listed and whole: kept")
+        (self.root / "attached/loom/props.bin").write_bytes(b"cut")
+        ran, _ = self.prepare(self.game, self.root)
+        self.assertIn("attached:loom", ran, "a file not at its listed size is built again")
+        self.assertEqual((self.root / "attached/loom/props.bin").read_bytes(), b"vertices")
+        self.assertTrue(self.receipt()["complete"])
+
+    def test_a_failing_attached_step_never_fails_the_preparation(self):
+        self.attached_fail = True
+        ran, _ = self.prepare(self.game, self.root)
+        self.assertIn("attached:loom", ran)
+        receipt = self.receipt()
+        self.assertTrue(receipt["complete"], "attached set pieces are optional: the game plays without them")
+        self.assertNotIn("attached:loom", receipt["done"])
+        self.assertFalse((self.root / "attached").exists())
 
 
 if __name__ == "__main__":

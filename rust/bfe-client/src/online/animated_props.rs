@@ -41,6 +41,170 @@ pub struct Animated {
     riders: Vec<Option<Rider>>,
     rider_clips: std::collections::BTreeMap<usize, Vec<(String, usize, u32)>>,
 }
+struct Swbf2PropSpec {
+    bank: String,
+    clips: Vec<String>,
+    triggers: Vec<(String, String, f64, bool)>,
+    idle_delay: f64,
+}
+
+fn parse_swbf2_prop_spec(pairs: &[(String, String)], default_bank: &str) -> Swbf2PropSpec {
+    let mut bank: Option<String> = None;
+    let mut clips = Vec::new();
+    let mut triggers = Vec::new();
+    let mut idle_delay = 0.0;
+    for (k, v) in pairs {
+        if k.eq_ignore_ascii_case("AnimationName") {
+            let trimmed = v.trim();
+            if !trimmed.is_empty() {
+                bank = Some(trimmed.to_owned());
+            }
+        } else if k.eq_ignore_ascii_case("Animation") {
+            let trimmed = v.trim().to_ascii_lowercase();
+            if !trimmed.is_empty() && clips.len() < 5 {
+                clips.push(trimmed);
+            }
+        } else if k.eq_ignore_ascii_case("AnimationTrigger") && triggers.len() < 3 {
+            let mut tokens = v.split_ascii_whitespace();
+            if let (Some(action), Some(node), Some(radius)) =
+                (tokens.next(), tokens.next(), tokens.next().and_then(|s| s.parse::<f64>().ok()))
+            {
+                if radius.is_finite() && radius > 0.0 {
+                    let has_sound = tokens.next().is_some();
+                    triggers.push((action.to_ascii_lowercase(), node.to_owned(), radius, has_sound));
+                }
+            }
+        } else if k.eq_ignore_ascii_case("IdleDelay") {
+            if let Ok(d) = v.trim().parse::<f64>() {
+                if d.is_finite() && d >= 0.0 {
+                    idle_delay = d;
+                }
+            }
+        }
+    }
+    Swbf2PropSpec {
+        bank: bank.unwrap_or_else(|| default_bank.to_owned()),
+        clips,
+        triggers,
+        idle_delay,
+    }
+}
+
+fn collect_swbf2_prop_pairs(content: &BattleContent, desc: &Value) -> Vec<(String, String)> {
+    let mut pairs = Vec::new();
+    let class = desc.get("class").and_then(Value::as_str).unwrap_or("");
+    if !class.is_empty() {
+        let mut found_class = false;
+        if let Some(entc) = content
+            .content
+            .battle
+            .swbf2
+            .as_ref()
+            .and_then(|s| s.map_admission.map_classes.as_ref())
+            .and_then(|c| c.get("entc"))
+            .and_then(Value::as_object)
+        {
+            let cls = entc.get(class).or_else(|| {
+                entc.entries()
+                    .find(|(n, _)| n.eq_ignore_ascii_case(class))
+                    .map(|(_, v)| v)
+            });
+            if let Some(arr) = cls.and_then(|c| c.get("properties")).and_then(Value::as_array) {
+                found_class = true;
+                for item in arr {
+                    if let Some(pair) = item.as_array() {
+                        if let (Some(k), Some(v)) = (pair.first().and_then(Value::as_str), pair.get(1).and_then(Value::as_str)) {
+                            pairs.push((k.to_owned(), v.to_owned()));
+                        }
+                    }
+                }
+            }
+        }
+        if !found_class {
+            if let Some(classes) = content.map.get("classes").and_then(serde_json::Value::as_object) {
+                let cls = classes.get(class).or_else(|| {
+                    classes
+                        .iter()
+                        .find(|(n, _)| n.eq_ignore_ascii_case(class))
+                        .map(|(_, v)| v)
+                });
+                if let Some(arr) = cls.and_then(|c| c.get("properties")).and_then(serde_json::Value::as_array) {
+                    for item in arr {
+                        if let Some(pair) = item.as_array() {
+                            if let (Some(k), Some(v)) = (
+                                pair.first().and_then(serde_json::Value::as_str),
+                                pair.get(1).and_then(serde_json::Value::as_str),
+                            ) {
+                                pairs.push((k.to_owned(), v.to_owned()));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if let Some(arr) = desc.get("properties").and_then(Value::as_array) {
+        for item in arr {
+            if let Some(pair) = item.as_array() {
+                if let (Some(k), Some(v)) = (pair.first().and_then(Value::as_str), pair.get(1).and_then(Value::as_str)) {
+                    pairs.push((k.to_owned(), v.to_owned()));
+                }
+            }
+        }
+    }
+    pairs
+}
+
+fn load_swbf2_prop_clips(
+    content: &BattleContent,
+    desc: &Value,
+    model_name: &str,
+    bone_names: &[String],
+    samples: &mut Option<std::rc::Rc<[f32]>>,
+) -> Result<Option<(Swbf2PropSpec, bfe_content::clips::Clips)>, String> {
+    let Some(swbf2) = content.content.battle.swbf2.as_ref() else {
+        return Ok(None);
+    };
+    let Some(meta) = swbf2.map_admission.map_anim_banks.as_ref() else {
+        return Ok(None);
+    };
+    let pairs = collect_swbf2_prop_pairs(content, desc);
+    let spec = parse_swbf2_prop_spec(&pairs, model_name);
+    let has_bank = meta
+        .get("banks")
+        .and_then(Value::as_object)
+        .is_some_and(|banks| banks.entries().any(|(k, _)| k.eq_ignore_ascii_case(&spec.bank)));
+    if !has_bank || spec.clips.is_empty() {
+        return Ok(None);
+    }
+    if samples.is_none() {
+        let Some(bytes) = swbf2.map_admission.map_anim_bin.as_ref() else {
+            return Ok(None);
+        };
+        *samples = Some(std::rc::Rc::from(
+            bfe_content::bin_arrays::f32s(bytes).map_err(|e| e.to_string())?,
+        ));
+    }
+    let mut aliases: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
+    for clip_name in &spec.clips {
+        aliases
+            .entry(bfe_content::zero_hash::crc_hex(clip_name))
+            .or_default()
+            .push(clip_name.clone());
+    }
+    let (loaded, _) = bfe_content::clips::load_clips_by_crc(
+        meta,
+        samples.as_ref().unwrap(),
+        std::slice::from_ref(&spec.bank),
+        bone_names,
+        &aliases,
+    )?;
+    if loaded.list.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some((spec, loaded)))
+}
+
 impl Animated {
     pub fn new(
         content: &BattleContent,
@@ -52,21 +216,28 @@ impl Animated {
         let mut views = Vec::new();
         let mut traps = Vec::new();
         let mut grab_clips = Vec::new();
-        let Some(data) = content.content.battle.props.as_ref() else {
-            return Ok(Self { owner, space_doors, views, traps, holds: vec![], grab_clips, held_clips: vec![], riders: vec![], rider_clips: Default::default() });
-        };
-        for (source, desc) in data
-            .get("instances")
-            .and_then(Value::as_array)
-            .unwrap_or(&[])
-            .iter()
-            .enumerate()
-        {
-            if space_doors.iter().any(|door| door.skin.instance == source) { continue; }
-            if !matches!(
-                desc.get("base").and_then(Value::as_str),
-                Some("animatedprop" | "door")
-            ) {
+        let is_swbf2 = content.content.battle.family == bfe_content::GameFamily::Swbf2;
+        let mut swbf2_samples: Option<std::rc::Rc<[f32]>> = None;
+        let sources = [
+            (false, content.content.battle.props.as_ref()),
+            (true, is_swbf2.then(|| content.attached_props.as_ref().map(|a| &a.props)).flatten()),
+        ];
+        for (is_attached, maybe_data) in sources {
+            let Some(data) = maybe_data else { continue };
+            for (source, desc) in data
+                .get("instances")
+                .and_then(Value::as_array)
+                .unwrap_or(&[])
+                .iter()
+                .enumerate()
+            {
+            if !is_attached && space_doors.iter().any(|door| door.skin.instance == source) { continue; }
+            let base = desc.get("base").and_then(Value::as_str);
+            if is_swbf2 {
+                if base != Some("animatedprop") {
+                    continue;
+                }
+            } else if !matches!(base, Some("animatedprop" | "door")) {
                 continue;
             }
             let Some(name) = desc.get("model").and_then(Value::as_str) else {
@@ -76,6 +247,15 @@ impl Animated {
                 continue;
             };
             let def = bfe_pose::rig::content::hull_records(&Value::Null, model, &[], vec![], false);
+            let swbf2_loaded = if is_swbf2 {
+                let bone_names: Vec<String> = def.bones.iter().map(|b| b.name.clone()).collect();
+                let Some(loaded) = load_swbf2_prop_clips(content, desc, name, &bone_names, &mut swbf2_samples)? else {
+                    continue;
+                };
+                Some(loaded)
+            } else {
+                None
+            };
             let root = def
                 .bones
                 .iter()
@@ -118,7 +298,9 @@ impl Animated {
             rig.tree.node_mut(rig.root).matrix_auto_update = false;
             rig.tree.update_matrix_world(rig.root, true);
             let anim = desc.get("animation").unwrap_or(&Value::Null);
-            let names = if let Some(a) = anim.get("clips").and_then(Value::as_array) {
+            let names: Vec<&str> = if let Some((spec, _)) = &swbf2_loaded {
+                spec.clips.iter().map(String::as_str).collect()
+            } else if let Some(a) = anim.get("clips").and_then(Value::as_array) {
                 a.iter().filter_map(Value::as_str).collect::<Vec<_>>()
             } else {
                 [
@@ -130,12 +312,17 @@ impl Animated {
                 .filter_map(Value::as_str)
                 .collect()
             };
-            let bank = content
-                .content
-                .prop_clips
-                .iter()
-                .find(|(n, _)| n == name)
-                .and_then(|(_, c)| c.as_ref());
+            let bank = swbf2_loaded
+                .as_ref()
+                .map(|(_, loaded)| loaded)
+                .or_else(|| {
+                    content
+                        .content
+                        .prop_clips
+                        .iter()
+                        .find(|(n, _)| n == name)
+                        .and_then(|(_, c)| c.as_ref())
+                });
             let mut clips = std::collections::BTreeMap::new();
             if let Some(bank) = bank {
                 for c in &bank.list {
@@ -170,31 +357,48 @@ impl Animated {
                         .or_else(|| names.first().and_then(|n| b.get(n)))
                 })
                 .map_or(0., |c| c.duration);
-            let triggers = anim
-                .get("triggers")
-                .and_then(Value::as_array)
-                .map(|a| a.iter().collect::<Vec<_>>())
-                .unwrap_or_else(|| anim.get("trigger").into_iter().collect());
             let mut points = Vec::new();
             let mut opens = false;
-            for trigger in triggers {
-                let point = rig.tree.node(rig.root).matrix_world;
-                let mut at =
-                    Vector3::new(point.elements[12], point.elements[13], point.elements[14]);
-                if let Some(id) = rig.named(trigger.get("node").and_then(Value::as_str)) {
-                    rig.tree.get_world_position(id, &mut at);
+            if let Some((spec, _)) = &swbf2_loaded {
+                for (action, node, radius, sound) in &spec.triggers {
+                    let point = rig.tree.node(rig.root).matrix_world;
+                    let mut at = Vector3::new(point.elements[12], point.elements[13], point.elements[14]);
+                    if let Some(id) = rig.named(Some(node.as_str())) {
+                        rig.tree.get_world_position(id, &mut at);
+                    }
+                    opens |= action == "open";
+                    points.push(TriggerInput {
+                        slot: names.iter().position(|n| *n == action).map_or(-1, |i| i as i32),
+                        point: [at.x, at.y, at.z],
+                        radius: *radius,
+                        sound: *sound,
+                    });
                 }
-                let action = trigger.get("action").and_then(Value::as_str).unwrap_or("");
-                opens |= action == "open";
-                points.push(TriggerInput {
-                    slot: names
-                        .iter()
-                        .position(|n| *n == action)
-                        .map_or(-1, |i| i as i32),
-                    point: [at.x, at.y, at.z],
-                    radius: num(trigger.get("radius"), 0.),
-                    sound: trigger.get("sound").is_some_and(Value::truthy),
-                });
+            } else {
+                let triggers = anim
+                    .get("triggers")
+                    .and_then(Value::as_array)
+                    .map(|a| a.iter().collect::<Vec<_>>())
+                    .unwrap_or_else(|| anim.get("trigger").into_iter().collect());
+                for trigger in triggers {
+                    let point = rig.tree.node(rig.root).matrix_world;
+                    let mut at =
+                        Vector3::new(point.elements[12], point.elements[13], point.elements[14]);
+                    if let Some(id) = rig.named(trigger.get("node").and_then(Value::as_str)) {
+                        rig.tree.get_world_position(id, &mut at);
+                    }
+                    let action = trigger.get("action").and_then(Value::as_str).unwrap_or("");
+                    opens |= action == "open";
+                    points.push(TriggerInput {
+                        slot: names
+                            .iter()
+                            .position(|n| *n == action)
+                            .map_or(-1, |i| i as i32),
+                        point: [at.x, at.y, at.z],
+                        radius: num(trigger.get("radius"), 0.),
+                        sound: trigger.get("sound").is_some_and(Value::truthy),
+                    });
+                }
             }
             let index = views.len();
             let phase = (((index as u64 + 1) * 2654435761) & 0xffff_ffff) as f64 / 4294967296.;
@@ -209,7 +413,14 @@ impl Animated {
             let mut ids = vec![usize::MAX; rig.tree.nodes.len()];
             let mut nodes = Vec::new();
             super::turrets::copy_nodes(&rig.tree, rig.root, -1, &mut nodes, &mut ids);
-            let grabs = anim.get("attach").and_then(Value::as_array).unwrap_or(&[]);
+            let grabs = if swbf2_loaded.is_some() {
+                &[][..]
+            } else {
+                anim.get("attach").and_then(Value::as_array).unwrap_or(&[])
+            };
+            let idle_delay = swbf2_loaded
+                .as_ref()
+                .map_or_else(|| num(anim.get("idleDelay"), 0.), |(spec, _)| spec.idle_delay);
             grab_clips.push(grabs.iter().map(|g|g.get("clip").and_then(Value::as_str).unwrap_or("").to_string()).collect());
             owner.add_prop(PropInput {
                 scene: bfe_presentation::scene::Input { nodes, bones: rig.bones.iter().map(|id|ids[*id as usize]).collect(), parent: None },
@@ -224,19 +435,21 @@ impl Animated {
                 triggers: points,
                 opens,
                 body: desc.get("collision").is_some_and(Value::truthy),
-                idle_delay: num(anim.get("idleDelay"), 0.),
-                grabs: anim
-                    .get("attach")
-                    .and_then(Value::as_array)
-                    .is_some_and(|a| !a.is_empty()),
+                idle_delay,
+                grabs: !grabs.is_empty(),
                 grab_nodes: grabs.iter().map(|g| rig.named(g.get("node").and_then(Value::as_str)).map_or(-1,|id|ids[id as usize] as i32)).collect(),
                 time,
             });
+            let look = if is_attached {
+                bfe_content_native::placed::admit_attached_look(content, source)?
+            } else {
+                bfe_content_native::placed::admit_look(content, source, 0)?
+            };
             let admission = crate::static_scene::moving_props(
                 bridge,
                 content,
                 textures,
-                bfe_content_native::placed::admit_look(content, source, 0)?,
+                look,
                 bridge.shadow_cascades())?;
             views.push(View {
                 death_camera: anim.get("deathCamera").is_some_and(Value::truthy),
@@ -246,7 +459,9 @@ impl Animated {
                 rows: admission.records,
                 bone: owner.bone_start(false, index),
             });
+            }
         }
+        if let Some(data) = content.content.battle.props.as_ref() {
         for (source, desc) in data.get("instances").and_then(Value::as_array).unwrap_or(&[]).iter().enumerate() {
             if desc.get("base").and_then(Value::as_str) != Some("trap") { continue; }
             let Some(name) = desc.get("model").and_then(Value::as_str) else { continue; };
@@ -281,6 +496,7 @@ impl Animated {
             traps.push(TrapView { building, view: View { death_camera: false, skin: vec![0.; inverses.len()*16], rig, inverses,
                 rows: admission.records, bone: owner.bone_start(true,index) }, pad_rows: pad.records, pad_bones: pad.bones,
                 phase: 0, started: 0. });
+        }
         }
         let holds = vec![None; views.len()];
         let held_clips = vec![None; views.len()];
@@ -482,5 +698,29 @@ impl Animated {
         }
         for door in &self.space_doors { (records,bones) = door.append(bridge,records,bones); }
         (records, bones)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_swbf2_animatedprop_clips_and_triggers_in_order() {
+        let pairs: Vec<(String, String)> = [
+            ("AnimationName", "tat3_bldg_jabba"),
+            ("Animation", "Idle"),
+            ("Animation", "Grab"),
+            ("AnimationTrigger", "grab hp_hotspot 3.0"),
+            ("IdleDelay", "1.5"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        .collect();
+        let spec = parse_swbf2_prop_spec(&pairs, "fallback");
+        assert_eq!(spec.bank, "tat3_bldg_jabba");
+        assert_eq!(spec.clips, vec!["idle", "grab"]);
+        assert_eq!(spec.triggers, vec![("grab".to_owned(), "hp_hotspot".to_owned(), 3.0, false)]);
+        assert!((spec.idle_delay - 1.5).abs() < 1e-12);
     }
 }

@@ -1047,6 +1047,13 @@ impl Characters {
         let in_prediction = replay.is_some_and(|_| receiver.control_family == bfe_family::GameFamily::Swbf2 && receiver.infantry_view.is_none());
         self.ahead = in_prediction.then(|| network::Ahead::frame(self.ahead, receiver.epoch, own_life, receiver.own.tick, receiver.clock.shown,
             predicted.map(|(_, (tick, displayed), rounds, _)| network::Predicted { tick, displayed, root: Matrix4::default(), rounds, reloading: false }))).flatten();
+        // A local 2005 battle draws his body from the world's ticks but his
+        // shots from his own trigger (`Replay::present_local`): his gun fires
+        // at those, on the clock his soldier is drawn at, and the world's word
+        // of the same rounds is not played a second time.
+        let local_shots = replay
+            .filter(|replay| receiver.infantry_view.is_some() && replay.shots_ahead())
+            .map(|replay| replay.shots.iter().map(|shot| shot.button).collect::<Vec<_>>());
         // Where the camera follows him: the prediction and its smoothing offset.
         let (ahead_body, ahead_offset) = (predicted.map(|(body, ..)| body), predicted.map_or([0.; 3], |(.., offset)| offset));
         for s in &mut self.slots {
@@ -1147,6 +1154,9 @@ impl Characters {
                 if fired && !e.prepare && self.ahead.is_some_and(|ahead| ahead.id == e.owner) {
                     continue;
                 }
+                if fired && !e.prepare && local_shots.is_some() && e.owner == own_life {
+                    continue;
+                }
                 if let Some(&i) = self.leases.get(&e.owner) {
                     if e.prepare {
                         self.slots[i].clocks.throw_pressed(e.tick);
@@ -1220,6 +1230,15 @@ impl Characters {
             let Some(tick) = slot.clocks.sample_tick(row, record_tick, snapshot_tick) else {
                 continue;
             };
+            if let Some(buttons) = local_shots.as_ref().filter(|_| own) {
+                slot.clocks.fired_elsewhere(row[r::FIRE_COUNTER]);
+                for &button in buttons {
+                    // A thrown round is the throw already playing from its press.
+                    if !slot.clocks.throwing(tick) {
+                        slot.clocks.event(if button == 1 { Action::FireSecondary } else { Action::Fire }, tick);
+                    }
+                }
+            }
             let model = &self.models[slot.model];
             let weapon = model
                 .weapons

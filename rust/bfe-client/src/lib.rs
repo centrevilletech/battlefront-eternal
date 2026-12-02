@@ -17,6 +17,7 @@ pub mod hud_sync;
 pub mod input;
 pub mod input_family;
 pub mod local;
+pub mod headless;
 mod loading_work;
 mod particle_worker;
 mod menu_models;

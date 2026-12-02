@@ -81,6 +81,9 @@ pub struct StandaloneOptions {
     pub shots_dir: Option<PathBuf>,
     /// Optional `HOST:PORT` server the client pins (`--server`).
     pub server_target: Option<String>,
+    /// Make the launcher icon from the prepared game files into this folder and exit
+    /// (`--bake-icon <DIR>`, started by the client itself after its menu has drawn).
+    pub bake_icon: Option<PathBuf>,
 }
 
 impl Default for StandaloneOptions {
@@ -98,6 +101,7 @@ impl Default for StandaloneOptions {
             script: None,
             shots_dir: None,
             server_target: None,
+            bake_icon: None,
         }
     }
 }
@@ -146,6 +150,7 @@ where
     while let Some(arg) = it.next() {
         match arg.as_str() {
             "--record" => opts.record = true,
+            "--bake-icon" => opts.bake_icon = Some(PathBuf::from(it.next().ok_or("missing icon folder")?)),
             "--replay" => opts.replay = Some(PathBuf::from(it.next().ok_or("missing replay file")?)),
             "--content-dir" => {
                 // Explicit `--content-dir <DIR>` overrides both `BFE_CONTENT_DIR` and persisted settings.
