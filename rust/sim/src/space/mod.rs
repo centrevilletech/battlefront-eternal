@@ -2572,12 +2572,14 @@ impl SpaceBattlefield {
                             let target_pos = target.pos;
                             let target_vel = target.vel;
                             // A craft or soldier is aimed at off its lead point by its sphere of miss.
+                            // Enhanced: a gun tracking a craft that crosses its view fast misses wider.
+                            let tracking = if pilots::enhanced(world) { aim::enhanced_tracking_share(t_pos, target_pos, target_vel) } else { 1.0 };
                             let aim_point = target.craft.and_then(|i| {
                                 let lead = lead_target_point(t_pos, target_pos, target_vel, lead_speed)?;
                                 let f = &self.fighters[i];
                                 let flying = aim::craft_flying(f);
                                 let ceiling = if flying { 0.0 } else { aim::offset_ceiling(&mut self.rng) };
-                                Some(aim::miss_point(t_pos, lead, self.gun_spheres[att_idx].dir, self.craft_spheres[i].radius,
+                                Some(aim::miss_point(t_pos, lead, self.gun_spheres[att_idx].dir, self.craft_spheres[i].radius * tracking,
                                     aim::human_aboard(f), flying, ceiling, bubble))
                             }).or_else(|| {
                                 let (radius, is_human) = target.soldier?;
