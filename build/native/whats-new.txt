@@ -9,6 +9,6 @@ New: Enhanced Battlefront II blasts throw pieces and leave smouldering wrecks
 New: Real place names and capture notices for Battlefront II command posts
 New: A countdown to your next spawn wave in online Battlefront II battles
 Fixed: PlayStation controllers on Windows no longer fire or turn by themselves, and RB/LB change the spawn command post
+Fixed: Battlefront II copies in French and other languages now import; menu movies are optional
+Fixed: The clone commander's chain gun can now be heard spinning up and firing
 Fixed: Soldiers' feet stay on the ground while standing still
-Fixed: Manned Battlefront II turrets show their weapon, reticle, health and minimap
-Fixed: Parked Battlefront II vehicles sit level on the ground

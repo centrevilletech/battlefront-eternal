@@ -85,6 +85,48 @@ def shell_archive(game=GAME, family=None):
     return archive(resolve(game, "Shell"), "shell.lvl") or Path(game) / "Shell" / ENGLISH / "shell.lvl"
 
 
+# The 2005 game's movie archives carry their language in the name: shell.mvs is the English one, and a copy
+# in another language has shellfr.mvs, shellgr.mvs, shellit.mvs, shellsp.mvs or shelluk.mvs (the same for
+# crawl, ingame, training and trailer). A copy sold in one language holds only its own: a French disc copy
+# has shellfr.mvs and no shell.mvs. The suffix for each language core.lvl names its text in.
+MOVIE_SUFFIX = {"english": "", "french": "fr", "german": "gr", "italian": "it", "spanish": "sp", "uk_english": "uk"}
+
+
+def movie_archive(folder, name="shell", core=None):
+    """folder/<name>.mvs, else the same movie archive in a language the copy has (<name><suffix>.mvs,
+    MOVIE_SUFFIX), spelled as on disk; None when the folder holds none. The unsuffixed name is taken first, so
+    a copy that has it reads as it always did; among the others, the language core.lvl's text is in (core: a
+    function giving its bytes, read only when there is a choice), else the one whose name sorts earliest."""
+    # Always from the folder's listing, never the name asked for: the 2004 movie index records the archive's
+    # path, and a file system that ignores case (Windows, macOS) would otherwise give back the asked spelling.
+    if folder is None:
+        return None
+    try:
+        entries = sorted((entry for entry in Path(folder).iterdir() if entry.is_file()), key=lambda entry: entry.name.lower())
+    except OSError:
+        return None
+    suffixes = {suffix: language for language, suffix in MOVIE_SUFFIX.items()}
+    found = {}
+    for entry in entries:
+        stem, dot, extension = entry.name.lower().rpartition(".")
+        if dot and extension == "mvs" and stem.startswith(name.lower()) and stem[len(name):] in suffixes:
+            suffix = stem[len(name):]
+            # Two spellings of one name (only where case matters): the one spelled as asked.
+            if suffix not in found or entry.name == f"{name}{suffix}.mvs":
+                found[suffix] = entry
+    if "" in found:
+        return found[""]
+    if len(found) > 1 and core is not None:
+        try:
+            have = languages(core())
+        except (OSError, ValueError):
+            have = []
+        for language in have:
+            if MOVIE_SUFFIX.get(language) in found:
+                return found[MOVIE_SUFFIX[language]]
+    return next(iter(found.values()), None)
+
+
 def recorded(path, family=None):
     """A language archive as outputs record it: under the English folder's
     name whatever the copy's is and however it is spelled
