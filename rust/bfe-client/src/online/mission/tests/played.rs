@@ -665,7 +665,7 @@ fn a_player_redeploys_with_the_wave_his_view_shows() {
     let mut stage = Stage::Arriving;
     let mut predicted = 0;
     // From the wave that brings him back: the metres his prediction was corrected and the commands taken late.
-    let mut back_from: Option<(f64, u64)> = None;
+    let mut back_from = None;
     for _ in 0..3600u32 {
         if matches!(stage, Stage::Back(60)) { break; }
         battle.step(|_, _| (ClientCommand { held: 1 << ClientHeld::Forward as u8, ..Default::default() }, ClientLook::default()));
