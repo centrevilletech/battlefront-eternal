@@ -470,6 +470,7 @@ pub fn run_standalone_game(opts: StandaloneOptions, with_audio: bool) -> Result<
         later_resting: false,
         later_reload: None,
         sound_content: None,
+        sound_left: Vec::new(),
         menu_after_add: false,
         updates,
         in_battle: false,
@@ -651,6 +652,9 @@ struct StandaloneWindowApp {
     /// A game prepared in the background is in: the menu reloads with it once, at the main menu.
     later_reload: Option<PathBuf>,
     sound_content: Option<PathBuf>,
+    /// The games of the library whose sound the menu has still to look after this start, each
+    /// with the library: one session at a time, the next when the one before it has ended.
+    sound_left: Vec<(PathBuf, bfe_family::GameFamily)>,
     /// ADD A GAME opened the first run from the main menu: when the menus are loaded again,
     /// they open on the main menu, not on the title screen.
     menu_after_add: bool,
@@ -1155,6 +1159,7 @@ impl StandaloneWindowApp {
         let in_menus = matches!(self.state, AppState::Shell)
             && self.sound_session.is_none()
             && self.sound_content.is_none()
+            && self.sound_left.is_empty()
             && !self.in_battle;
         if !in_menus {
             self.additions.stop();
@@ -3638,8 +3643,18 @@ impl StandaloneWindowApp {
                     } else {
                         None
                     };
+                    // The menu keeps the prepared sound of each game of the library up to date
+                    // behind itself, one game after the other (the Enhanced sound's verification
+                    // is here, never in front of the menu).
                     if let Some(content_dir) = self.sound_content.take() {
-                        self.sound_session = startup::prepared_sound_session(&content_dir, &self.settings);
+                        self.sound_left = startup::menu_sound_families(&content_dir, &self.settings)
+                            .into_iter()
+                            .map(|family| (content_dir.clone(), family))
+                            .collect();
+                    }
+                    if self.sound_session.is_none() && !self.sound_left.is_empty() {
+                        let (content_dir, family) = self.sound_left.remove(0);
+                        self.sound_session = startup::menu_sound_session(&content_dir, family, &self.settings);
                     }
                     if transition.is_none() {
                         if let (Some(gate), Some(shell)) = (&mut self.gate, &mut self.shell) {
