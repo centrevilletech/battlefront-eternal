@@ -365,6 +365,30 @@ mod short_fade_tests {
     }
 }
 #[cfg(test)]
+mod sky_seam_tests {
+    fn picture(edge: [u8; 3], width: usize) -> Vec<u8> {
+        let mut rgba = Vec::new();
+        for _ in 0..4 {
+            for x in 0..width {
+                let shade = (x * 4) as u8;
+                let px = if x == width - 1 { edge } else { [shade, shade, shade] };
+                rgba.extend_from_slice(&[px[0], px[1], px[2], 255]);
+            }
+        }
+        rgba
+    }
+    // Geonosis's dome picture: orange at its left edge, dark grey at its right.
+    #[test]
+    fn a_picture_whose_edges_do_not_meet_is_seamed() {
+        assert!(super::seams_across(&picture([200, 120, 40], 8), 8, 4));
+    }
+    #[test]
+    fn a_tiling_picture_is_not() {
+        assert!(!super::seams_across(&picture([2, 2, 2], 8), 8, 4));
+        assert!(!super::seams_across(&[], 0, 0));
+    }
+}
+#[cfg(test)]
 mod texture_capability_tests {
     use bfe_render::texture_format::{choose,Capabilities,Format};
     // Sandy Bridge on desktop GL lists ES3 compatibility and S3TC, no BC7.
@@ -419,6 +443,8 @@ pub(crate) struct Prepared {
     prepared_sound: Option<PreparedSound>,
     prop_bumps: Option<std::collections::HashMap<String, usize>>,
     sky_modes: Vec<crate::static_scene::SkyMode>,
+    /// Per image: a 2005 dome whose picture does not tile but is wrapped round more than once.
+    sky_seams: Vec<bool>,
     used: Vec<bool>,
     live: bool,
     shadow_size: usize,
@@ -1272,6 +1298,14 @@ impl Scene {
                 classify_swbf2_sky(mesh, &content.map, &content.textures)
             })
             .collect();
+        let mut sky_seams = vec![false; content.textures.images.len()];
+        if is_swbf2 {
+            for (mesh, mode) in content.world.iter().zip(&sky_modes) {
+                if let Some(id) = mesh.material.texture.filter(|_| seamed_dome(mesh, *mode, &content.textures)) {
+                    sky_seams[id] = true;
+                }
+            }
+        }
         let mut used = vec![false; content.textures.images.len()];
         for (i, mesh) in content
             .world
@@ -1335,6 +1369,7 @@ impl Scene {
             prepared_sound,
             prop_bumps,
             sky_modes,
+            sky_seams,
             used,
             live, shadow_size:2048,
         })
@@ -1386,6 +1421,7 @@ impl Scene {
             prepared_sound,
             prop_bumps,
             sky_modes,
+            sky_seams,
             used,
             live, shadow_size,
         } = prepared;
@@ -1411,6 +1447,8 @@ impl Scene {
         bridge.r.cameras.input[bfe_render::cameras::layout::input::CASCADE_COUNT]=shadow_count as f64;
         let sampling = &content_sampling(1.);
         let mut textures = vec![u32::MAX; content.textures.images.len()];
+        // A seamed dome's picture also sampled mirrored across its width, for Enhanced.
+        let mut mirrored = vec![u32::MAX; content.textures.images.len()];
         let mut filtered = Vec::new();
         let mut budget = crate::loading_work::Budget::new();
         for (i, image) in content.textures.images.iter().enumerate() {
@@ -1431,6 +1469,12 @@ impl Scene {
             let sampling=if compressed{sampling.replace("\"mipmaps\":true","\"mipmaps\":false")}else{sampling.clone()};
             let sample = resources.sample(source, &sampling)?;
             resources.upload(sample)?;
+            if sky_seams[i] {
+                // MirroredRepeat across the width (1002), before the pixels go.
+                let sample = resources.sample(source, &sampling.replacen("\"wrapS\":1000", "\"wrapS\":1002", 1))?;
+                resources.upload(sample)?;
+                mirrored[i] = bridge.r.core.add_texture(resources.texture(sample)?);
+            }
             // The texture is the only copy kept: anisotropy changes it in
             // place and compression applies at the next map load.
             resources.release_pixels(source)?;
@@ -1569,9 +1613,11 @@ impl Scene {
                     crate::static_scene::sky_swbf2(
                         &mut bridge,
                         mesh,
-                        &textures,
                         far_slot,
-                        empty,
+                        (
+                            mesh.material.texture.map_or(empty, |t| textures[t]),
+                            mesh.material.texture.map(|t| mirrored[t]).filter(|&m| m != u32::MAX),
+                        ),
                         sky_modes[mesh_index],
                         sky_scale,
                     )?
@@ -2398,6 +2444,7 @@ impl Scene {
     pub fn set_water_settings(&mut self, settings: &WaterSettings) -> Result<(), String> {
         if let Some(storm) = &mut self.storm { storm.enabled = settings.ocean == "enhanced"; }
         if let Some(flyers) = &mut self.flyers { flyers.set_enhanced(settings.ocean == "enhanced"); }
+        crate::static_scene::join_sky_seams(&self.static_content, &mut self.bridge, settings.ocean == "enhanced");
         match &mut self.water {
             Some(host) => host.set_settings(&mut self.bridge, &mut self.resources, settings),
             None => Ok(()),
@@ -3619,6 +3666,61 @@ fn environment(view: &mut View, map: &serde_json::Value) {
 fn swbf2_star_sky(map: &serde_json::Value) -> bool {
     map["skySource"].is_string()
         || map["stars"].as_bool().unwrap_or_else(|| map["name"].as_str() == Some("nab2"))
+}
+
+/// A 2005 dome wrapped round more than once by a picture whose left and right edges do not
+/// meet. The game repeats it, so each wrap is a hard vertical seam in its sky (Geonosis: the
+/// pale panel the stock game also shows). Every other stock dome's picture tiles.
+fn seamed_dome(
+    mesh: &bfe_content_native::loader::Mesh,
+    mode: crate::static_scene::SkyMode,
+    textures: &bfe_content_native::textures::Library,
+) -> bool {
+    use crate::static_scene::SkyMode;
+    if mesh.material.kind != MaterialKind::Sky
+        || mesh.material.record["skyLayer"].as_f64().unwrap_or(0.) != 0.
+        || !matches!(mode, SkyMode::Opaque | SkyMode::AlphaTest)
+    {
+        return false;
+    }
+    let Some(id) = mesh.material.texture else { return false };
+    let Some(uv) = mesh.geometry.attributes.iter().find(|a| a.name == "uv") else { return false };
+    let Some(data) = mesh.geometry.buffers.get(uv.buffer) else { return false };
+    let (mut low, mut high) = (f32::INFINITY, f32::NEG_INFINITY);
+    for at in (uv.offset..data.len()).step_by(uv.stride.max(1)) {
+        let Some(bytes) = data.get(at..at + 4) else { break };
+        let u = f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+        low = low.min(u);
+        high = high.max(u);
+    }
+    if high - low <= 1.0 {
+        return false;
+    }
+    let Some(image) = textures.images.get(id) else { return false };
+    let Ok(rgba) = textures.cpu_pixels(id) else { return false };
+    seams_across(&rgba, image.width as usize, image.height as usize)
+}
+
+/// Whether a picture's left and right edge columns differ far more than its two leftmost
+/// columns do (mean channel difference, 0..255).
+fn seams_across(rgba: &[u8], width: usize, height: usize) -> bool {
+    if width < 2 || height == 0 || rgba.len() < width * height * 4 {
+        return false;
+    }
+    let column = |a: usize, b: usize| {
+        let mut sum = 0u32;
+        for y in 0..height {
+            for c in 0..3 {
+                let p = rgba[(y * width + a) * 4 + c];
+                let q = rgba[(y * width + b) * 4 + c];
+                sum += u32::from(p.abs_diff(q));
+            }
+        }
+        sum as f32 / (3 * height) as f32
+    };
+    let edges = column(0, width - 1);
+    let inner = column(0, 1);
+    edges > 8. && edges > 4. * inner
 }
 
 fn classify_swbf2_sky(

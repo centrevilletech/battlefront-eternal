@@ -16,6 +16,10 @@ pub struct Sky {
     pub slot: usize,
     pub follow: Option<[f64; 2]>,
     uniforms: Vec<(usize, usize, usize)>,
+    /// A seamed dome's picture, chosen per frame: its input slot, the picture as the
+    /// game samples it, and the same picture mirrored across its width.
+    map: Option<(usize, u32, u32)>,
+    end: usize,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SkyMode {
@@ -747,6 +751,8 @@ pub fn sky(
         slot,
         follow: serde_json::from_value(mesh.material.record["skyFollow"].clone()).ok(),
         uniforms,
+        map: None,
+        end: at,
     })
 }
 
@@ -755,12 +761,13 @@ pub fn sky(
 pub(crate) fn sky_swbf2(
     bridge: &mut Bridge,
     mesh: &bfe_content_native::loader::Mesh,
-    textures: &[u32],
     slot: usize,
-    empty: u32,
+    // The layer's picture, and (a seamed dome) the same picture mirrored across its width.
+    (plain, mirror): (u32, Option<u32>),
     mode: SkyMode,
     scale: f64,
 ) -> Result<Sky, String> {
+    let mut map = None;
     let scroll = mesh.material.record["scroll"]
         .as_array()
         .or_else(|| mesh.material.record["material"]["scroll"].as_array())
@@ -847,13 +854,18 @@ pub(crate) fn sky_swbf2(
         if let Some(source) = source {
             bridge.far_source(id, i as u32, source, &[], 0)
         } else if *name == "map" {
-            bridge.far_source(
-                id,
-                i as u32,
-                F::SRC_TEXTURE,
-                &[],
-                mesh.material.texture.map_or(empty, |t| textures[t]),
-            );
+            if let Some(mirror) = mirror {
+                // Read from the input each frame, so the look can change without a reload.
+                if at + 1 > F::FAR_INPUT_LEN {
+                    return Err("native sky uniform capacity".into());
+                }
+                bridge.far_source(id, i as u32, F::SRC_TEXTURE_INPUT, &[], at as u32);
+                bridge.r.far.input[at] = f64::from(plain);
+                map = Some((at, plain, mirror));
+                at += 1;
+            } else {
+                bridge.far_source(id, i as u32, F::SRC_TEXTURE, &[], plain);
+            }
         } else if *name == "sunScale" {
             bridge.far_source(id, i as u32, F::SRC_FLOATS, &[1.], 0)
         } else if *name == "scroll" {
@@ -880,12 +892,19 @@ pub(crate) fn sky_swbf2(
         slot,
         follow: serde_json::from_value(mesh.material.record["skyFollow"].clone()).ok(),
         uniforms,
+        map,
+        end: at,
     })
 }
 pub fn sky_end(s: &Sky) -> usize {
-    s.uniforms
-        .last()
-        .map_or(s.slot + 17, |(at, _, len)| at + len)
+    s.end
+}
+/// The Enhanced sky joins a seamed dome's picture at its wraps (mirrored across its
+/// width); Classic keeps the game's own sampling and its seams.
+pub fn join_sky_seams(a: &Admission, bridge: &mut Bridge, joined: bool) {
+    for (at, plain, mirror) in a.skies.iter().filter_map(|s| s.map) {
+        bridge.r.far.input[at] = f64::from(if joined { mirror } else { plain });
+    }
 }
 fn gl_type(t: u32) -> u32 {
     match t {
