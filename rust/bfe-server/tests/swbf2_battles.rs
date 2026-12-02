@@ -566,11 +566,15 @@ fn a_scripted_battle_runs_the_mission_its_digest_covers() {
 }
 
 /// A scripted battle's one player, a tick at a time.
+#[derive(Default)]
+struct Held(Vec<usize>);
 struct Lone {
     host: NativeWorldHost,
     now: f64,
     life: u32,
     edge: u32,
+    /// The keys he holds on every turn.
+    held: Held,
 }
 /// A tick, the player's living body (its unit and team) and what the wire says
 /// of the body he waits for.
@@ -579,7 +583,7 @@ impl Lone {
     fn turn(&mut self, edges: Vec<(u8, Vec<u8>)>) -> Tick {
         use bfe_sim::wire::mission::{read_state, State, STATE_SCHEMA};
         let edges: Vec<_> = edges.into_iter().map(|(kind, payload)| { self.edge += 1; (self.edge, kind, payload) }).collect();
-        self.host.handle_input("one", &input_packet(self.life, self.host.tick + 1, &[], &edges), self.now);
+        self.host.handle_input("one", &input_packet(self.life, self.host.tick + 1, &self.held.0, &edges), self.now);
         self.now += 1000. / 60.;
         let publication = self.host.step(self.now, (1_700_000_000_000.0 + self.now) as _).unwrap().unwrap();
         assert!(publication.faults.is_empty(), "{:?}", publication.faults);
@@ -634,7 +638,7 @@ fn a_scripted_battle_deploys_its_players_with_its_waves() {
         let id = classes.iter().find(|entry| entry[1].as_str() == Some(class)).unwrap()[0].as_u64().unwrap() as u16;
         (3u8, [id.to_le_bytes(), 0u16.to_le_bytes()].concat())
     };
-    let mut player = Lone { host, now: 1000., life: welcome.generation, edge: 0 };
+    let mut player = Lone { host, now: 1000., life: welcome.generation, edge: 0, held: Held::default() };
     // He waits for nothing but his own choice: his place's wave has opened.
     assert_eq!(player.idle(40), Some(Deployment { due: 0, chosen: false }));
     let mut deployed = player.turn(vec![choice(&welcome.class_name)]);
@@ -694,7 +698,7 @@ fn a_waiting_player_chooses_again_or_takes_his_choice_back() {
     let id = classes.iter().find(|entry| entry[1].as_str() == Some(&welcome.class_name)).unwrap()[0].as_u64().unwrap() as u16;
     let choice = || (3u8, [id.to_le_bytes(), 0u16.to_le_bytes()].concat());
     let back = || (5u8, Vec::new());
-    let mut player = Lone { host, now: 1000., life: welcome.generation, edge: 0 };
+    let mut player = Lone { host, now: 1000., life: welcome.generation, edge: 0, held: Held::default() };
     player.idle(40);
     let mut deployed = player.turn(vec![choice()]);
     while deployed.1.is_none() && deployed.0 < 200 { deployed = player.turn(vec![]); }
@@ -730,6 +734,97 @@ fn a_waiting_player_chooses_again_or_takes_his_choice_back() {
     let _ = fs::remove_dir_all(&root);
 }
 
+/// The turns from a player's body appearing until the server moves it, the
+/// player holding forward from that turn on (as a client that moves the
+/// moment it appears): the server takes his new life's commands at once.
+fn turns_until_he_moves(player: &mut Lone, forward: usize, until: u32) -> Option<u32> {
+    let mut spawned = player.turn(vec![]);
+    while spawned.1.is_none() && spawned.0 < until { spawned = player.turn(vec![]); }
+    let (id, _) = spawned.1?;
+    let at = |player: &Lone| unit_rows(&player.host.context).unwrap().into_iter()
+        .find(|(unit, _, body)| *unit == id && body.alive).map(|(_, _, body)| body.position());
+    let start = at(player)?;
+    player.held = Held(vec![forward]);
+    for turn in 1..=60 {
+        player.turn(vec![]);
+        let now = at(player)?;
+        if (now.x - start.x).hypot(now.z - start.z) > 0.05 {
+            player.held = Held::default();
+            return Some(turn);
+        }
+    }
+    player.held = Held::default();
+    None
+}
+
+/// A player the spawn wave brings in moves on his first commands, as one who
+/// spawns at once does: the server takes his new life's commands from the
+/// tick it spawns him, never a wave's worth of ticks later.
+#[test]
+fn a_player_the_wave_brings_in_moves_on_his_first_commands() {
+    use bfe_family::GameFamily;
+    use bfe_transport::layout::SWBF2_INPUT_CODES;
+    let root = temp_dir("wave-moves");
+    let content = GameFamily::Swbf2.content_dir(&root);
+    common::invented_mission(&content, &["cw"]);
+    common::replace_mission_script(&content, "cw", include_bytes!("../../../tests/fixtures/mission-scripts/vigil.luac"));
+    let mut host = NativeWorldHost::load_battle(&root, GameFamily::Swbf2, "?map=swbf2/yard&side=rep&ai=off&seed=1&mode=eli", 1, OPEN).unwrap();
+    let welcome = host.add_player("one", "One", false, false, true).unwrap();
+    host.handle_start("one", 1000.);
+    let classes = host.registry_descriptor["classes"].as_array().unwrap().clone();
+    let id = classes.iter().find(|entry| entry[1].as_str() == Some(&welcome.class_name)).unwrap()[0].as_u64().unwrap() as u16;
+    let choice = || (3u8, [id.to_le_bytes(), 0u16.to_le_bytes()].concat());
+    let forward = SWBF2_INPUT_CODES.iter().position(|c| *c == "KeyW").unwrap();
+    let mut player = Lone { host, now: 1000., life: welcome.generation, edge: 0, held: Held::default() };
+    player.idle(40);
+    // At the battle's start his pick deploys him at once.
+    player.turn(vec![choice()]);
+    let at_once = turns_until_he_moves(&mut player, forward, 300).expect("he moves after spawning at once");
+    // He falls, waits for the wave and picks before it comes: the wave brings him in.
+    for _ in 0..40 { player.turn(vec![]); }
+    let mut fallen = player.turn(vec![(4, vec![])]);
+    for _ in 0..4 {
+        if fallen.1.is_some() { fallen = player.turn(vec![]); }
+    }
+    assert_eq!(fallen.1, None, "he fell");
+    let waits = player.idle(250).expect("he waits for a wave");
+    player.turn(vec![choice()]);
+    let on_wave = turns_until_he_moves(&mut player, forward, waits.due + 120).expect("he moves after the wave brings him in");
+    assert!(on_wave <= at_once + 1, "after the wave he moves {on_wave} turns after his body appears, at once {at_once}");
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// A player who joins and stays without a body for a while (choosing on the
+/// spawn page, or waiting for his wave) moves on his first commands once he
+/// is in, as one who picks at once does: the commands he sent while he had
+/// no body are not a backlog the server works through first.
+#[test]
+fn a_player_without_a_body_for_a_while_moves_on_his_first_commands() {
+    use bfe_family::GameFamily;
+    use bfe_transport::layout::SWBF2_INPUT_CODES;
+    let mut turns = Vec::new();
+    for bodiless in [40u32, 600] {
+        let root = temp_dir(&format!("bodiless-{bodiless}"));
+        let content = GameFamily::Swbf2.content_dir(&root);
+        common::invented_mission(&content, &["cw"]);
+        common::replace_mission_script(&content, "cw", include_bytes!("../../../tests/fixtures/mission-scripts/vigil.luac"));
+        let mut host = NativeWorldHost::load_battle(&root, GameFamily::Swbf2, "?map=swbf2/yard&side=rep&ai=off&seed=1&mode=eli", 1, OPEN).unwrap();
+        let welcome = host.add_player("one", "One", false, false, true).unwrap();
+        host.handle_start("one", 1000.);
+        let classes = host.registry_descriptor["classes"].as_array().unwrap().clone();
+        let id = classes.iter().find(|entry| entry[1].as_str() == Some(&welcome.class_name)).unwrap()[0].as_u64().unwrap() as u16;
+        let forward = SWBF2_INPUT_CODES.iter().position(|c| *c == "KeyW").unwrap();
+        let mut player = Lone { host, now: 1000., life: welcome.generation, edge: 0, held: Held::default() };
+        // He sends his (empty) commands every tick while he has no body, as a client does.
+        for _ in 0..bodiless { player.turn(vec![]); }
+        player.turn(vec![(3u8, [id.to_le_bytes(), 0u16.to_le_bytes()].concat())]);
+        let tick = player.host.tick;
+        turns.push(turns_until_he_moves(&mut player, forward, tick + 900).expect("he moves once he is in"));
+        let _ = fs::remove_dir_all(&root);
+    }
+    assert!(turns[1] <= turns[0] + 1, "after {} ticks without a body he moves {} turns after appearing, after 40 ticks {}", 600, turns[1], turns[0]);
+}
+
 /// A player who joins a battle under way takes a place another player left
 /// while prepared for a wave that has since passed: that wave is not his, so
 /// his opening pick deploys him at once, never held for the next wave.
@@ -746,7 +841,7 @@ fn a_player_who_joins_a_battle_under_way_deploys_on_his_opening_pick() {
     let classes = host.registry_descriptor["classes"].as_array().unwrap().clone();
     let id = classes.iter().find(|entry| entry[1].as_str() == Some(&welcome.class_name)).unwrap()[0].as_u64().unwrap() as u16;
     let choice = || (3u8, [id.to_le_bytes(), 0u16.to_le_bytes()].concat());
-    let mut player = Lone { host, now: 1000., life: welcome.generation, edge: 0 };
+    let mut player = Lone { host, now: 1000., life: welcome.generation, edge: 0, held: Held::default() };
     player.idle(40);
     let mut deployed = player.turn(vec![choice()]);
     while deployed.1.is_none() && deployed.0 < 200 { deployed = player.turn(vec![]); }

@@ -664,6 +664,8 @@ fn a_player_redeploys_with_the_wave_his_view_shows() {
     enum Stage { Arriving, Deploying, Living(u32), Falling, Down { fell: f64, due: u32 }, Chosen { due: u32 }, Back(u32) }
     let mut stage = Stage::Arriving;
     let mut predicted = 0;
+    // From the wave that brings him back: the metres his prediction was corrected and the commands taken late.
+    let mut back_from: Option<(f64, u64)> = None;
     for _ in 0..3600u32 {
         if matches!(stage, Stage::Back(60)) { break; }
         battle.step(|_, _| (ClientCommand { held: 1 << ClientHeld::Forward as u8, ..Default::default() }, ClientLook::default()));
@@ -703,6 +705,7 @@ fn a_player_redeploys_with_the_wave_his_view_shows() {
                 let late = receiver.own.tick - due as f64;
                 assert!((0. ..20.).contains(&late), "{late} ticks after his wave");
                 predicted = 0;
+                back_from = Some((replay.correction_metres, sender.late));
                 Stage::Back(0)
             }
             Stage::Chosen { due } => {
@@ -720,6 +723,12 @@ fn a_player_redeploys_with_the_wave_his_view_shows() {
     assert_eq!(stage, Stage::Back(60), "{stage:?}");
     assert!(predicted >= 50, "predicted on {predicted} of 60 ticks of his second life");
     assert_eq!(battle.clients[0].replay.snaps, 0);
+    // Moving the moment the wave brings him in, he is neither pulled back nor are his commands taken late: the
+    // server takes his new life's commands from the tick it spawns him.
+    let (metres, late) = back_from.expect("he came back with a wave");
+    let player = &battle.clients[0];
+    assert!(player.replay.correction_metres - metres < 0.05, "pulled back {:.2} m after the wave", player.replay.correction_metres - metres);
+    assert_eq!(player.sender.late - late, 0, "commands taken late after the wave");
     drop(battle);
     let _ = std::fs::remove_dir_all(&dir);
 }
