@@ -164,27 +164,32 @@ pub(super) fn request(
     class: Option<StrId>,
     post: Option<StrId>,
 ) -> bool {
-    let Some(class) = class.or(entry.view.class_name) else {
+    let offered = crate::battle::rules::hero_award::offered_class(w, character).map(|(_, hero)| hero);
+    let Some(c) = w.sim.store.character.get(character) else {
         return false;
     };
-    let team = w.sim.store.character.get(character).map(|c| c.team);
-    let full = team.zip(w.event_rules()).is_some_and(|(team, rules)| {
-        let team = team as usize;
+    let roster = w.sim.store.spawning.teams.iter().find(|t| t.index == c.team);
+    // The hero is his only while the battle offers it to him.
+    let locked_hero = |class: StrId| offered != Some(class)
+        && roster.is_some_and(|t| t.classes.iter().any(|r| r.name == class && r.hero));
+    // Naming no class repeats his last one; a hero no longer his gives way to the class the battle gave him since.
+    let Some(class) = class.or(entry.view.class_name.filter(|&k| !locked_hero(k)).or(c.class_name)) else {
+        return false;
+    };
+    let listed = roster.is_some_and(|t| t.classes.iter().any(|r| r.name == class));
+    let hero_refused = locked_hero(class);
+    let team = c.team as usize;
+    let full = w.event_rules().is_some_and(|rules| {
         rules.waves.as_ref().is_some_and(|waves| !waves.can_choose(&w.sim.store, team, class, character, rules.personal_points()))
     });
-    let offered = crate::battle::rules::hero_award::offered_class(w, character).map(|(_, hero)| hero);
     let store = &mut w.sim.store;
-    let Some(c) = store.character.get(character) else {
-        return false;
-    };
+    let c = store.character.get(character).expect("the player's character");
     let again = spawning::chosen_human(c);
-    let roster = store.spawning.teams.iter().find(|t| t.index == c.team);
-    let listed = roster.and_then(|t| t.classes.iter().find(|r| r.name == class));
     if full
         || store.battle.over
         || !(again || spawning::awaiting_human(c))
-        || listed.is_none()
-        || (again && listed.is_some_and(|r| r.hero) && offered != Some(class))
+        || !listed
+        || hero_refused
     {
         return false;
     }
@@ -461,5 +466,61 @@ mod tests {
         assert!(!request(&mut w, &mut entry, human, Some(scout), None));
         assert!(!cancel(&mut w, human));
         assert!(!spawning::chosen_human(w.sim.store.character.get(human).unwrap()));
+    }
+
+    /// The hero is a player's only while the battle offers it to him, whatever way he picks it (a first pick,
+    /// a pick after taking his back, naming no class); when the offer ends after he picked it, he goes back
+    /// to his earlier ordinary pick, never to the head of the list.
+    #[test]
+    fn the_hero_is_his_only_while_offered_and_an_ended_offer_returns_his_earlier_pick() {
+        let mut w = crate::battle::script::tests::synthetic_world();
+        crate::battle::script::tests::prepare_mission_tail(&mut w);
+        crate::battle::f4_connections::f4_connections_init_in(&mut w, 8);
+        let [scout, guard, champion] = ["scout", "guard", "champion"].map(|name| w.sim.strings.intern_str(name));
+        w.sim.store.spawning.teams = make_teams(8.0);
+        w.sim.store.spawning.teams[1].classes = vec![
+            SpawnClass { name: scout, target: 1.0, hero: false },
+            SpawnClass { name: guard, target: 1.0, hero: false },
+            SpawnClass { name: champion, target: 0.0, hero: true },
+        ];
+        let mut setup = TeamSetup::new(1);
+        setup.classes = ["scout", "guard"]
+            .map(|name| UnitClassSetup { class_name: name.into(), min_units: 1, points_to_unlock: 0, max_units: None })
+            .to_vec();
+        let mut script = ScriptRules::with_goal_handles(ScriptChain::new("selection", Vec::new()), ScriptRulesConfig::strict(1), w.goal_handles()).unwrap();
+        script.host_mut().setup.teams.insert(1, setup);
+        f4_tail::install_rules_for_test(&mut w, RuleSet::EventDriven(EventDriven::new(script, 8, 8))).unwrap();
+        w.sim.store.spawning.heroes = true;
+        let human = w.sim.store.character.insert(Character {
+            team: 1.0,
+            human: true,
+            spawn: Some(Spawn { timer: 0.0, ready: false, wave: Some(3.0), ..Default::default() }),
+            ..Default::default()
+        });
+        w.sim.store.spawning.characters.push(human);
+        w.sim.store.spawning.teams[1].characters.push(human);
+        let entry = || Entry { handle: F4Handle::default(), ordinal: 1.0, view: F4ConnectionView { class_name: Some(scout), ..Default::default() }, mission: Some(1) };
+        w.battle.connections.as_mut().unwrap().rows[human.slot as usize] = Some(entry());
+        let mut entry = entry();
+        w.battle.hero_award = Some(crate::battle::rules::hero_award::HeroAward::new(Default::default(), 1));
+        let pick = |w: &Root| { let c = w.sim.store.character.get(human).unwrap(); (c.class_name, c.spawn.as_ref().unwrap().ready) };
+
+        // Not offered: a first pick of the hero is refused and changes nothing.
+        assert!(!request(&mut w, &mut entry, human, Some(champion), None));
+        assert_eq!(pick(&w), (None, false));
+        assert!(request(&mut w, &mut entry, human, Some(scout), None));
+        // Taken back, then the hero: refused too; the scout stays his, not ready.
+        assert!(cancel(&mut w, human));
+        assert!(!request(&mut w, &mut entry, human, Some(champion), None));
+        assert_eq!(pick(&w), (Some(scout), false));
+        // Naming no class when his last named one is a hero no longer his: the class he has.
+        entry.view.class_name = Some(champion);
+        assert!(request(&mut w, &mut entry, human, None, None));
+        assert_eq!((pick(&w), entry.view.class_name), ((Some(scout), true), Some(scout)));
+
+        // Offered: he picks the hero.
+        w.battle.hero_award.as_mut().unwrap().offer_for_test(1, human);
+        assert!(request(&mut w, &mut entry, human, Some(champion), None));
+        assert_eq!(pick(&w), (Some(champion), true));
     }
 }
