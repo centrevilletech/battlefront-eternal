@@ -212,8 +212,8 @@ fn shake_turns_view_by_cubic_random_draw_and_skips_turns_when_paused_or_dead() {
 fn responsive_chase_camera_locks_pivot_across_frame_rates_and_retracts_at_walls() {
     // At 30, 60, 144, and 240 Hz, the soldier's TrackCenter (feet + [0, 1.8, 0])
     // stays dead center on screen (`ndc.x == 0, ndc.y == 0`) while orbiting on the
-    // spot. Running, the 2004 camera trails him (he drifts off center, as in the
-    // original game); soon after he stops he is dead center again.
+    // spot, and running and orbiting too: on the ground the 2004 camera keeps
+    // up with him at once (only his rise in a jump is trailed).
     fn centre(phase: &bfe_presentation::cameras::Phase, feet: [f64; 3]) -> (f64, f64) {
         let mut inv = Matrix4::default();
         inv.elements
@@ -252,7 +252,7 @@ fn responsive_chase_camera_locks_pivot_across_frame_rates_and_retracts_at_walls(
             phase.frame::<V8, _>(&mut world);
             drift = drift.max(centre(&phase, feet).0.abs());
         }
-        assert!(drift > 0.01, "rate {rate}: he drifts off center while running ({drift})");
+        assert!(drift < 1e-6, "rate {rate}: he stays dead center while running ({drift})");
         for _ in 0..(rate as usize * 2) {
             phase.frame::<V8, _>(&mut world);
         }
