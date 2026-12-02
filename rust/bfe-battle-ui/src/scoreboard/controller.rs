@@ -104,7 +104,7 @@ impl ScoreboardController {
     }
 
     /// Whether the peek board closes this frame. The 2005 game shows its board only while `Tab` is held, a short
-    /// press included: it closes on the first frame without `Tab`. The 2004 game's `TabHold` pins a tap open.
+    /// press included: it closes as soon as a frame comes without `Tab`. The 2004 game's `TabHold` pins a tap open.
     fn peek_released(&mut self) -> bool {
         let tab_held = self.input.held.contains("Tab");
         if self.model.family == GameFamily::Swbf2 {
