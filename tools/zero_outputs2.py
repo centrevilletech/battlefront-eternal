@@ -10,6 +10,7 @@ import re
 import stat
 import tempfile
 
+from zero_paths import is_link
 from zero_retry import replace, rmtree, unlink
 from zero_sound_health import old_manifest_directory, original_part
 
@@ -256,8 +257,9 @@ def clear_workspaces(root):
 
 
 def check_kind(path, info):
-    if (getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
-            or not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode))):
+    """A plain file or folder: not a link (a symbolic link, a junction), not a device or a pipe. A OneDrive,
+    deduplicated or compressed file is one (zero_paths.is_link)."""
+    if is_link(info) or not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode)):
         raise ValueError(f"Expected a plain file or folder at {path}")
 
 

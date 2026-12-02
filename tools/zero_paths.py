@@ -169,15 +169,28 @@ def child(base, *parts):
     return at
 
 
-# What Windows marks a junction with (IO_REPARSE_TAG_MOUNT_POINT): a folder that leads to another, which
-# os.lstat does not call a link. Other marked folders (a cloud drive's placeholders) lead nowhere else.
-JUNCTION = 0xA0000003
+# The reparse tags of a name surrogate (a symbolic link, a junction or another mount point) carry this bit.
+NAME_SURROGATE = 0x20000000
+
+
+def is_link(info):
+    """Whether lstat information (os.lstat, Path.lstat, os.DirEntry.stat(follow_symlinks=False)) is that of a
+    link: a symbolic link, or on Windows a junction or another name surrogate, which lead somewhere else.
+
+    Any other Windows reparse point is the file or folder itself: OneDrive's files and folders, a deduplicated
+    or a compressed file. Those carry the reparse point attribute too and are refused nowhere, as the client's
+    library check (Rust's FileType::is_symlink) does not refuse them."""
+    if stat.S_ISLNK(info.st_mode):
+        return True
+    if not getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+        return False
+    return bool(getattr(info, "st_reparse_tag", 0) & NAME_SURROGATE)
 
 
 def beneath(root, relative):
     """root/relative for a name that comes from game data, refused (ValueError) unless the file stays under
     root: the name has no drive or leading separator and no "..", and no folder on the way to it is a link (a
-    symbolic link or a Windows junction), which would lead somewhere else.
+    symbolic link, a Windows junction or another name surrogate: is_link), which would lead somewhere else.
 
     Decided from the parts of the name and from what each folder is, never by comparing two spellings of a
     path the system resolved. Path.resolve() of a file that does not exist yet answers on Windows with or
@@ -196,7 +209,7 @@ def beneath(root, relative):
             info = at.lstat()
         except (FileNotFoundError, NotADirectoryError):
             break  # Not made yet: nothing below it either.
-        if stat.S_ISLNK(info.st_mode) or getattr(info, "st_reparse_tag", 0) == JUNCTION:
+        if is_link(info):
             raise ValueError(f"output path passes through a link: {relative}")
     return Path(root).joinpath(*parts)
 

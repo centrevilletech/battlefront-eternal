@@ -353,6 +353,30 @@ class InventoryTests(unittest.TestCase):
             (Path(tmp) / "desktop.ini").write_bytes(b"made up")
             self.assertEqual(products.destination_origin(Path(tmp)), "empty")
 
+    def test_only_links_are_refused_among_windows_reparse_points(self):
+        """OneDrive keeps every file and folder it syncs as a reparse point, as do deduplication and compression:
+        those are the files themselves. Only a name surrogate (a symbolic link, a junction) leads elsewhere."""
+        import stat as st
+        from types import SimpleNamespace
+        import zero_paths
+        reparse = st.FILE_ATTRIBUTE_REPARSE_POINT
+        for name, mode, tag, link in (
+                ("plain file", st.S_IFREG, None, False), ("plain folder", st.S_IFDIR, None, False),
+                ("OneDrive file", st.S_IFREG, 0x9000601A, False), ("OneDrive folder", st.S_IFDIR, 0x9000701A, False),
+                ("deduplicated file", st.S_IFREG, 0x80000013, False), ("compressed file", st.S_IFREG, 0x80000017, False),
+                ("followed reparse point", st.S_IFREG, 0, False),
+                ("junction", st.S_IFDIR, 0xA0000003, True), ("symbolic link", st.S_IFLNK, 0xA000000C, True),
+                ("posix link", st.S_IFLNK, None, True)):
+            info = SimpleNamespace(st_mode=mode | 0o644, st_file_attributes=0 if tag is None else reparse,
+                                   st_reparse_tag=tag or 0)
+            with self.subTest(name):
+                self.assertEqual(zero_paths.is_link(info), link)
+                if link:
+                    with self.assertRaises(ValueError):
+                        products.check_kind(Path("x"), info)
+                else:
+                    products.check_kind(Path("x"), info)
+
     def test_links_are_rejected_before_reading_files_beyond_them(self):
         with tempfile.TemporaryDirectory() as tmp:
             parent = Path(tmp)
