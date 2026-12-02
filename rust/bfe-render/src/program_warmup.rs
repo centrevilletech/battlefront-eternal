@@ -649,6 +649,7 @@ pub static PROGRAMS: &[WarmSpec] = &[
     WarmSpec { key:"effects/storm-clouds-s0", family:2, cascades:-1, lamps:-1, dynamic:false, derived:false, shadow:0, csm:-1 },
     WarmSpec { key:"effects/storm-horizon-blended-s2", family:2, cascades:-1, lamps:-1, dynamic:false, derived:false, shadow:0, csm:-1 },
     WarmSpec { key:"effects/storm-lightning-s2", family:2, cascades:-1, lamps:-1, dynamic:false, derived:false, shadow:0, csm:-1 },
+    WarmSpec { key:"effects/sun-s2", family:2, cascades:-1, lamps:-1, dynamic:false, derived:false, shadow:-1, csm:-1 },
     WarmSpec { key:"effects/storm-sky-s0", family:2, cascades:-1, lamps:-1, dynamic:false, derived:false, shadow:0, csm:-1 },
     WarmSpec { key:"effects/trail-s0-shadow", family:2, cascades:-1, lamps:-1, dynamic:false, derived:false, shadow:1, csm:-1 },
     WarmSpec { key:"effects/view-arc-s2", family:2, cascades:-1, lamps:-1, dynamic:false, derived:false, shadow:-1, csm:-1 },

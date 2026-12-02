@@ -617,7 +617,9 @@ pub struct Scene {
     // The soldiers on foot, gathered each frame for the water's waders.
     water_soldiers: Vec<(u32, [f64; 3], [f64; 3])>,
     storm: Option<crate::storm_host::StormHost>,
-    flyers: Option<crate::sky_host::SkyHost>,    pub online: Option<Box<crate::online::replicas::Replicas>>,
+    flyers: Option<crate::sky_host::SkyHost>,
+    sun: Option<crate::sun_host::SunHost>,
+    pub online: Option<Box<crate::online::replicas::Replicas>>,
     pub(crate) infantry: infantry::Admission,
 }
 // Graphics.sceneTarget: the near scene is drawn over the far scene's image
@@ -1663,7 +1665,8 @@ impl Scene {
             {
                 authored["treeCanopies"] = canopy.clone();
             }
-            if mesh.material.kind == MaterialKind::Terrain {
+            // In a battle only: a map looked at outside one has no view distance to keep to.
+            if live && mesh.material.kind == MaterialKind::Terrain {
                 if let Some(reach) = ground_reach(&content.map) {
                     authored["groundReach"] = serde_json::json!(reach);
                 }
@@ -1859,7 +1862,13 @@ impl Scene {
         } else { None };
         crate::loading_work::frame().await;
         bridge.r.core.state.reset();
-        let flyers = crate::sky_host::SkyHost::new(&mut bridge, &mut resources, &content, &textures, &mut far_slot)?;        bridge.r.far.prepare_frame_capacity();
+        let flyers = crate::sky_host::SkyHost::new(&mut bridge, &mut resources, &content, &textures, &mut far_slot)?;
+        // The sun is only drawn: a sun that cannot be made is left out, the battle goes on.
+        let sun = crate::sun_host::SunHost::new(&mut bridge, &content, &mut far_slot).unwrap_or_else(|error| {
+            eprintln!("map sun: left out ({error})");
+            None
+        });
+        bridge.r.far.prepare_frame_capacity();
         crate::loading_work::frame().await;
         bridge.r.core.state.reset();
         bridge.r.foliage.prepare_frame_caches();
@@ -2090,6 +2099,7 @@ impl Scene {
                 water_soldiers: Vec::new(),
                 storm,
                 flyers,
+                sun,
                 online,
                 infantry,
                 characters,
@@ -2468,6 +2478,7 @@ impl Scene {
         if let Some(storm) = &mut self.storm { storm.enabled = settings.ocean == "enhanced"; }
         if let Some(flyers) = &mut self.flyers { flyers.set_enhanced(settings.ocean == "enhanced"); }
         crate::static_scene::join_sky_seams(&self.static_content, &mut self.bridge, settings.ocean == "enhanced");
+        if let Some(sun) = &mut self.sun { sun.enhanced = settings.ocean == "enhanced"; }
         match &mut self.water {
             Some(host) => host.set_settings(&mut self.bridge, &mut self.resources, settings),
             None => Ok(()),
@@ -2965,6 +2976,9 @@ impl Scene {
         self.bridge.r.core.input[..shader::FRAME_FLOATS].copy_from_slice(&view.values);
         let static_timer = self.bridge.r.core.profile.clock();
         crate::static_scene::place_skies(&self.static_content, &mut self.bridge, &view.values, true);
+        if let Some(sun) = &self.sun {
+            if matches!(component, Component::All | Component::Sky) { sun.frame(&mut self.bridge); } else { sun.hide(&mut self.bridge.r.far.input); }
+        }
         if matches!(component, Component::All | Component::Sky) {
             let far = self.far_reach * self.distance_scale;
             if let Some(flyers) = &mut self.flyers {

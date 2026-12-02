@@ -37,6 +37,7 @@ from zero_hash import crc, fnv1a
 from zero_atmosphere import atmosphere_textures, parse_atmosphere
 from zero_config import configs, section, value
 from zero_end_picture import write_end_picture
+from zero_sun import write_suns
 from zero_font import collect_fonts
 from zero_foliage import foliage_layers, terrain_foliage
 from zero_fx import effect, effects, textures as effect_textures
@@ -2413,6 +2414,8 @@ def extract_common(skeleton, shared, wanted_effects, fp_skeleton=None, maps=None
     write_text_lf(out / "effects.json", json.dumps({"effects": fx, "models": fx_meshes}))
     # The picture a battle ends with, from the shared archive.
     write_end_picture(common, PUBLIC)
+    # The sun each map draws in its sky, from the maps' own archives.
+    write_suns(GAME, PUBLIC)
     try:
         from upscale_hud import convert as upscale_hud
     except ImportError:
