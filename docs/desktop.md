@@ -1208,7 +1208,8 @@ OpenGL `renderer-smoke-native` job.
 No job in this repository uses a self-hosted runner.
 
 A change of documentation only (`**/*.md`, `docs/**`, `LICENSE`) runs the
-repository policy and nothing else. The Linux `x64` script
+repository policy (`.github/workflows/policy.yml`, on every change) and
+nothing else. The Linux `x64` script
 `build/ci/linux.sh` runs as two jobs side by side: `lint` (formatting, policy,
 Clippy and its budgets, the determinism budget, the server start, the Python
 tests) and `tests` (the workspace tests). On a pull request Linux `arm64` runs

@@ -4,10 +4,20 @@ name: CI
 # self-hosted runner: pull requests from forks run the workflow files they
 # carry, so a self-hosted label here would hand a stranger's code a machine.
 
+# A change of documentation only (the paths the release workflow ignores too) builds and tests
+# nothing; the repository policy (policy.yml) still runs on it.
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - "**/*.md"
+      - "docs/**"
+      - "LICENSE"
   pull_request:
+    paths-ignore:
+      - "**/*.md"
+      - "docs/**"
+      - "LICENSE"
   workflow_dispatch:
     inputs:
       package_run_id:
@@ -32,50 +42,11 @@ env:
   CARGO_INCREMENTAL: "0"
 
 jobs:
-  # Whether the change holds more than documentation (the paths the release workflow ignores too:
-  # **/*.md, docs/**, LICENSE). A change of only those builds and tests nothing; the repository
-  # policy (no game files, the unsafe and 64-bit budget) runs here on every change all the same,
-  # as it needs no build.
-  changes:
-    name: Changes and repository policy
-    if: ${{ inputs.package_run_id == '' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    outputs:
-      code: ${{ steps.paths.outputs.code }}
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - name: More than documentation?
-        id: paths
-        run: |
-          base="$(bash build/ci/policy-base.sh)"
-          code=true
-          if [[ "${GITHUB_EVENT_NAME}" != workflow_dispatch && "${base}" != "$(git rev-parse HEAD)" ]]; then
-            changed="$(git diff --name-only "${base}" HEAD)"
-            printf '%s\n' "${changed}"
-            if [[ -n "${changed}" ]] && ! printf '%s\n' "${changed}" | grep -qvE '(\.md$|^docs/|^LICENSE$)'; then
-              code=false
-            fi
-          fi
-          echo "code=${code}"
-          echo "code=${code}" >> "$GITHUB_OUTPUT"
-
-      # The tests of the budget checks run Clippy on small planted crates.
-      - name: Install Rust toolchain
-        run: bash build/ci/install-rust.sh
-
-      - name: Repository policy (budgets, game files, released battle table)
-        run: bash build/ci/policy.sh
-
   # The workspace tests. The lint and policy steps of the same script run beside it in linux-lint:
   # together they were a 30 minute job.
   linux:
     name: Linux Native (x86_64)
-    needs: changes
-    if: ${{ needs.changes.outputs.code == 'true' }}
+    if: ${{ inputs.package_run_id == '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -108,8 +79,7 @@ jobs:
 
   linux-lint:
     name: Linux lint, budgets and server start (x86_64)
-    needs: changes
-    if: ${{ needs.changes.outputs.code == 'true' }}
+    if: ${{ inputs.package_run_id == '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -152,8 +122,7 @@ jobs:
   # this split it never failed where Linux x86_64 passed, other than by the runner being lost.
   linux-arm64:
     name: Linux Native (arm64)
-    needs: changes
-    if: ${{ needs.changes.outputs.code == 'true' }}
+    if: ${{ inputs.package_run_id == '' }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     steps:
@@ -210,8 +179,7 @@ jobs:
 
   windows:
     name: Windows Native (x86_64 MSVC)
-    needs: changes
-    if: ${{ needs.changes.outputs.code == 'true' }}
+    if: ${{ inputs.package_run_id == '' }}
     runs-on: windows-latest
     timeout-minutes: 75
     steps:
@@ -235,6 +203,8 @@ jobs:
         shell: bash
         env:
           CARGO_BUILD_TARGET: x86_64-pc-windows-msvc
+          # The script runtime's release tests run in windows-app, which builds in release.
+          BFE_CI_SCRIPT_RELEASE: "0"
         run: bash build/ci/windows.sh
 
       - name: Save compiled dependencies
@@ -247,8 +217,7 @@ jobs:
   # tests' job passed its time limit with it.
   windows-app:
     name: Windows App (x86_64 MSVC)
-    needs: changes
-    if: ${{ needs.changes.outputs.code == 'true' }}
+    if: ${{ inputs.package_run_id == '' }}
     runs-on: windows-latest
     timeout-minutes: 75
     steps:
@@ -277,6 +246,15 @@ jobs:
           echo "bfeserver version: ${version}"
           [[ "${version}" == bfeserver* ]]
 
+      # The script runtime must give the same bits with the optimizer on (build/ci/windows.sh):
+      # here rather than in the tests' job, the longest of the run, as this job builds in release.
+      - name: bfe-script tests in release
+        shell: bash
+        env:
+          CARGO_PROFILE_RELEASE_LTO: ${{ github.event_name == 'pull_request' && 'off' || 'true' }}
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: ${{ github.event_name == 'pull_request' && '16' || '1' }}
+        run: cargo test --manifest-path rust/Cargo.toml --locked --release --target x86_64-pc-windows-msvc -p bfe-script
+
       - name: Install pinned and hash-checked Mesa llvmpipe
         shell: pwsh
         run: ./build/ci/windows-mesa.ps1 -Destination rust/target/x86_64-pc-windows-msvc/release
@@ -300,8 +278,7 @@ jobs:
   # from a workflow; it fetches only this repository's own branches, never a fork's code.
   macos:
     name: macOS Native (arm64)
-    needs: changes
-    if: ${{ needs.changes.outputs.code == 'true' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository)) }}
+    if: ${{ inputs.package_run_id == '' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository)) }}
     # GitHub's standard Apple silicon runner: three cores, 7 GB of memory.
     runs-on: macos-15
     timeout-minutes: 90
@@ -348,8 +325,7 @@ jobs:
   # A job of its own, beside the tests: after them it ran into the tests' time limit.
   macos-package:
     name: macOS Package (arm64)
-    needs: changes
-    if: ${{ needs.changes.outputs.code == 'true' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository)) }}
+    if: ${{ inputs.package_run_id == '' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository)) }}
     runs-on: macos-15
     timeout-minutes: 60
     steps:
@@ -392,8 +368,7 @@ jobs:
   # generated files kept as generated, and the same tokens in every formatted file.
   format-rehearsal:
     name: Formatting rehearsal (not required)
-    needs: changes
-    if: ${{ needs.changes.outputs.code == 'true' }}
+    if: ${{ inputs.package_run_id == '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     continue-on-error: true
@@ -410,8 +385,7 @@ jobs:
 
   renderer-smoke-native:
     name: Native Software-GL Renderer Smoke
-    needs: changes
-    if: ${{ needs.changes.outputs.code == 'true' }}
+    if: ${{ inputs.package_run_id == '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -479,8 +453,7 @@ jobs:
   # hosted runners differ too much in speed.
   windows-sound-smoke:
     name: Windows Enhanced sound service smoke
-    needs: changes
-    if: ${{ needs.changes.outputs.code == 'true' }}
+    if: ${{ inputs.package_run_id == '' }}
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -521,8 +494,8 @@ jobs:
   # carries nothing but the tree and the run.
   passed:
     name: CI passed
-    needs: [changes, linux, linux-lint, linux-arm64, windows, windows-app, renderer-smoke-native, windows-sound-smoke]
-    if: ${{ needs.changes.outputs.code == 'true' }}
+    needs: [linux, linux-lint, linux-arm64, windows, windows-app, renderer-smoke-native, windows-sound-smoke]
+    if: ${{ inputs.package_run_id == '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
