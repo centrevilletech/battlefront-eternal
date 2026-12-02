@@ -111,7 +111,9 @@ pub fn style_swbf2(def: Content) -> Numbers {
         texture_hue: heavy,
         color,
         glow,
-        core: min(max(width * 0.45, if heavy { 0.05 } else { 0.0 }), 0.14),
+        // No cap: a soldier's bolt is at most 0.2 m wide in the game's data, and a
+        // walker's laser 0.75 m keeps its width over a tank cannon's 0.35 m.
+        core: max(width * 0.45, if heavy { 0.05 } else { 0.0 }),
         length: max(
             super::or(def.laser_length.unwrap_or(0.0), 1.0),
             if heavy { 2.5 } else { 0.0 },
@@ -283,6 +285,19 @@ mod tests {
         assert!((swbf2[crate::ordnance_layout::ordnance_style::LOOK_COLOR] - (80.0 / 240.0)).abs() < 1e-12);
         assert!((swbf2[crate::ordnance_layout::ordnance_style::LOOK_COLOR + 1] - 0.5).abs() < 1e-12);
         assert!((swbf2[crate::ordnance_layout::ordnance_style::LOOK_COLOR + 2] - 1.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn a_2005_walker_laser_is_drawn_wider_than_a_tank_cannon_in_enhanced() {
+        use crate::ordnance_layout::ordnance_style as s;
+        let core = |width: f64| {
+            let def: Content = serde_json::from_str(&format!(r#"{{"LaserWidth":{width},"LaserLength":6}}"#)).unwrap();
+            row_swbf2(&def, true)[s::LOOK_CORE]
+        };
+        // The AT-AT head and AT-TE lasers (0.75 m), a tank cannon (0.35 m), a rifle (0.1 m).
+        assert!((core(0.75) - 0.3375).abs() < 1e-12);
+        assert!((core(0.35) - 0.1575).abs() < 1e-12);
+        assert!((core(0.1) - 0.05).abs() < 1e-12);
     }
 
     #[test]

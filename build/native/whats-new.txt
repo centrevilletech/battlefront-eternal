@@ -4,10 +4,5 @@
 # The game shows them once after it updates (What's new), in the update notice, and in Options,
 # UPDATES under separate NEW and BUG FIXES headings. Lines starting with # are comments and are
 # not shown. Write them for each preview in the change that merges it; no dashes between words.
-New: The launcher's icon is made from your own game files
-New: Battlefront II heroes are announced when they arrive and when they fall, with their own music
-New: Enhanced Geonosis sky is one seamless dome
-Fixed: Battlefront II shots leave your gun the moment you fire
-Fixed: Capturing a command post plays its alarm and radio call again
-Fixed: The Battlefront II minimap turns the right way
-Fixed: Battlefront II starfighters show their wings, arms and doors
+New: Your Battlefront II rocket is drawn the moment it leaves the launcher, offline and online
+Fixed: Enhanced Battlefront II walker and turret lasers keep their full width
