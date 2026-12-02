@@ -67,19 +67,22 @@ fn a_record_left_unfinished_at_the_shared_step_with_every_file_there_is_complete
 fn an_older_generation_left_unfinished_at_the_shared_step_is_healed_and_plays() {
     let s = Scratch::new("restore-older");
     let game = install(&s.join("game"));
+    let install = identify_install(&game).unwrap();
+    let newer = Swbf2Tools { generation: OLDEST_PLAYABLE_GENERATION + 1, ..tools() };
     let root = s.join("older");
     let dir = swbf2_dir(&root);
     tree(&dir, &game, |fields| {
         left_unfinished_at_the_shared_step(fields);
-        fields.insert("swbf2Version".into(), json!(GENERATION - 1));
+        fields.insert("swbf2Version".into(), json!(OLDEST_PLAYABLE_GENERATION));
     });
     put(&dir, "common/sky/suns.json", br#"{"maps":{}}"#);
-    assert_eq!(found(&dir, &game), Swbf2Record::Resumable, "as preview 417 left it");
-    assert_eq!(restore_shared_step(&root, &tools()), Ok(true));
-    assert_eq!(found(&dir, &game), Swbf2Record::Upgradable, "healed: it plays, and its update follows");
+    let found = || inspect(&dir, &newer, Some(&install)).unwrap();
+    assert_eq!(found(), Swbf2Record::Resumable, "as preview 417 left it");
+    assert_eq!(restore_shared_step(&root, &newer), Ok(true));
+    assert_eq!(found(), Swbf2Record::Upgradable, "healed: it plays, and its update follows");
     let record: Value = serde_json::from_slice(&fs::read(dir.join(SWBF2_PREPARE_STATE_FILE)).unwrap()).unwrap();
-    assert_eq!((record["complete"].clone(), record["swbf2Version"].clone()), (json!(true), json!(GENERATION - 1)));
-    assert_eq!(restore_shared_step(&root, &tools()), Ok(false), "once");
+    assert_eq!((record["complete"].clone(), record["swbf2Version"].clone()), (json!(true), json!(OLDEST_PLAYABLE_GENERATION)));
+    assert_eq!(restore_shared_step(&root, &newer), Ok(false), "once");
 }
 
 #[test]

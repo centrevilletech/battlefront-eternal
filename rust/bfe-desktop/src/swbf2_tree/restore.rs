@@ -3,7 +3,7 @@
 
 use super::{
     classify, confirm_lock, importable, io_failure, locate_with, lock_existing, lock_new, strings, write_origin, Checked, Ops,
-    Origin, Problem, StartError, Swbf2Record, Swbf2Tools, RECORD_TEMP,
+    Origin, Problem, StartError, Swbf2Tools, RECORD_TEMP,
 };
 use bfe_content::layout::SWBF2_PREPARE_STATE_FILE;
 use serde_json::Value;
@@ -26,8 +26,9 @@ const SHARED_STEP: &str = "common";
 ///
 /// Here that list becomes the step's list again, the step is finished and nothing has
 /// failed: the record its last finished run left. It is written only if the tree then reads
-/// as [`Swbf2Record::Complete`] by the check every start uses (each listed file there at its
-/// size and hash, nothing unlisted, the interface and first person files whole), and only
+/// as [`Complete`](super::Swbf2Record::Complete), or for an older generation this build plays
+/// [`Upgradable`](super::Swbf2Record::Upgradable), by the check every start uses (each listed
+/// file there at its size and hash, nothing unlisted, the interface and first person files whole), and only
 /// under the tree's lock, which a running preparation holds. The shared step is one no
 /// later generation rebuilds, so files that are whole are current.
 pub fn restore_shared_step(content_root: &Path, tools: &Swbf2Tools) -> Result<bool, String> {
