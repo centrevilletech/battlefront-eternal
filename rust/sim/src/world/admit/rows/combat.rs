@@ -455,20 +455,31 @@ fn contiguous_sent(sent:HashSet<u32>)->Result<usize,AdmitError> {
 fn save_sent(entries:&mut Vec<(String,f64)>,kind:&str,table:&Definitions,sent:impl Iterator<Item=u32>)->Result<(),AdmitError> {
     let registered_kind=kind.replace("-sent:",":");
     // The first registered receipt of each id, and the keys already present.
-    let mut paths:HashMap<u32,String>=HashMap::new();
+    // Both borrow the table: this runs for every body prepared, and copying
+    // every key of the whole table each time cost more than the work itself.
+    // A key made below always starts with `kind`, so only those can match.
+    let mut paths:HashMap<u32,&str>=HashMap::new();
     for (key,number) in entries.iter() {
         if !(number.is_finite()&&*number>=0.0&&number.fract()==0.0&&*number<=u32::MAX as f64) {continue;}
-        if let Some(path)=key.strip_prefix(registered_kind.as_str()) {paths.entry(*number as u32).or_insert_with(||path.to_string());}
+        if let Some(path)=key.strip_prefix(registered_kind.as_str()) {paths.entry(*number as u32).or_insert(path);}
     }
-    let mut present:HashSet<String>=entries.iter().map(|(key,_)|key.clone()).collect();
+    let present:HashSet<&str>=entries.iter().map(|(key,_)|key.as_str()).filter(|key|key.starts_with(kind)).collect();
+    let mut added:Vec<(String,f64)>=Vec::new();
+    let mut new_keys:HashSet<String>=HashSet::new();
+    let mut failure=None;
     for id in sent {
-        if id as usize>=table.values.len() {return Err(AdmitError::Content {stage:Stage::Content,message:"sent definition is absent".into()});}
-        let path=paths.get(&id)
-            .ok_or_else(||AdmitError::Content {stage:Stage::Content,message:"sent definition receipt is absent".into()})?;
+        if id as usize>=table.values.len() {failure=Some("sent definition is absent");break;}
+        let Some(path)=paths.get(&id) else {failure=Some("sent definition receipt is absent");break;};
         let key=format!("{kind}{path}");
-        if present.insert(key.clone()) {entries.push((key,id as f64));}
+        if !present.contains(key.as_str()) && new_keys.insert(key.clone()) {added.push((key,id as f64));}
     }
-    Ok(())
+    // Appended in the order the ids came, those before a failure included,
+    // exactly as when each was pushed as it was found.
+    entries.extend(added);
+    match failure {
+        Some(message)=>Err(AdmitError::Content {stage:Stage::Content,message:message.into()}),
+        None=>Ok(()),
+    }
 }
 
 /// Restore the actual previously assigned tables from Cx, run one construction
