@@ -2205,7 +2205,7 @@ impl Replicas {
         }
         if let Some(atmosphere) = &mut self.atmosphere {
             atmosphere.frame(dt, eye, camera, bridge);
-            if self.frame % 600 == 0 && crate::app::bench::fx().is_some() {
+            if self.frame.is_multiple_of(600) && crate::app::bench::fx().is_some() {
                 eprintln!("fx-haze fog={} clouds={} frames={}", atmosphere.drawn[0], atmosphere.drawn[1], atmosphere.frames);
             }
         }
