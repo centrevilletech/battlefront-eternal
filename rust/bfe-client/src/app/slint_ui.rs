@@ -297,6 +297,10 @@ pub(super) struct SlintHost {
     popup_notes_fixes: Rc<slint::VecModel<slint::SharedString>>,
     was_popup_notes_key: Option<String>,
     cursor_position: slint::LogicalPosition,
+    /// Whether the menus' highlight follows the pointer or the keys (pointer_gate.rs).
+    gate: super::pointer_gate::PointerGate,
+    /// A pad is the input in use and hid the cursor (set by the app before each event).
+    pad_hides_cursor: bool,
     pressed: u8,
     pub frames: Cell<u64>,
     gl: Rc<glow::Context>,
@@ -528,6 +532,8 @@ impl SlintHost {
             popup_notes_fixes,
             was_popup_notes_key: None,
             cursor_position: slint::LogicalPosition::default(),
+            gate: Default::default(),
+            pad_hides_cursor: false,
             pressed: 0,
             frames: Cell::new(0),
             gl: readback,
@@ -926,7 +932,8 @@ impl SlintHost {
         transition = transition.or(
             super::slint_ia::drain_ia(&self.ia_actions, shell, settings, audio_router));
         if let Some(mods) = shell.mods.as_mut() {
-            if super::slint_mods::drain(&self.mods_ui, mods) == super::mods_manager::Outcome::Leave {
+            let keys_pressed = self.gate.take_keys_pressed();
+            if super::slint_mods::drain(&self.mods_ui, mods, keys_pressed) == super::mods_manager::Outcome::Leave {
                 shell.leave_mods(settings);
                 transition = transition.or(shell.flush_events(settings, audio_router));
             }
@@ -1165,8 +1172,25 @@ impl SlintHost {
     /// travel through Slint's text-oriented key event representation.
     /// Tells the screen again where the pointer is, so a screen that comes up under a parked pointer lights the row
     /// there.
+    /// A key or a pad button was pressed (`true`): the highlight is the keys' until the pointer
+    /// really moves (pointer_gate.rs). `false` hands it to the pointer at once.
     pub fn set_keyboard_nav(&mut self, on: bool) {
+        if on {
+            self.gate.keys([self.cursor_position.x, self.cursor_position.y]);
+        } else {
+            self.gate = Default::default();
+        }
         self.root.global::<Theme>().set_keyboard_nav(on);
+    }
+
+    /// The pointer has the menus' highlight (no key or pad press since it last really moved).
+    pub(super) fn pointer_has_highlight(&self) -> bool {
+        self.gate.pointer_has_it()
+    }
+
+    /// A pad is the input in use and hid the cursor: pointer motion only shows it again.
+    pub(super) fn set_pad_hides_cursor(&mut self, hidden: bool) {
+        self.pad_hides_cursor = hidden;
     }
 
     pub(super) fn controller_confirm(&self, glyph: &str) {
@@ -1195,6 +1219,12 @@ impl SlintHost {
                 let s = self.adapter.effective_scale.get();
                 self.cursor_position =
                     slint::LogicalPosition::new((position.x / s) as f32, (position.y / s) as f32);
+                // Before the screen hears of the move, so a control entered by a real move takes
+                // the highlight in this same event, and a nudge takes nothing.
+                let at = [self.cursor_position.x, self.cursor_position.y];
+                if self.gate.moved(at, self.pad_hides_cursor) {
+                    self.root.global::<Theme>().set_keyboard_nav(false);
+                }
                 self.root.window().dispatch_event(UiEvent::PointerMoved {
                     position: self.cursor_position,
                 });

@@ -384,6 +384,10 @@ pub(super) struct ModsManager {
     pub(super) footer: usize,
     pub(super) link_draft: String,
     pub(super) installed: Vec<InstalledMod>,
+    /// The order the rows show in while the screen is open: the core's order when it opened,
+    /// kept when a mod is turned on or off (the core puts enabled mods first, which moved the
+    /// row away from under the pointer and put another mod under the next click).
+    row_order: Vec<String>,
     conflicts: Vec<ModConflict>,
     pub(super) classic_only: bool,
     pub(super) catalogue: Vec<CatalogueEntry>,
@@ -559,6 +563,7 @@ impl ModsManager {
             footer: 0,
             link_draft: String::new(),
             installed: Vec::new(),
+            row_order: Vec::new(),
             conflicts: Vec::new(),
             classic_only: false,
             catalogue: Vec::new(),
@@ -602,6 +607,15 @@ impl ModsManager {
             Ok(list) => {
                 self.installed = list;
                 self.error_text = None;
+                // Rows keep their places; a mod new to the list joins at its end.
+                self.row_order.retain(|id| self.installed.iter().any(|m| m.record.id == *id));
+                for m in &self.installed {
+                    if !self.row_order.contains(&m.record.id) {
+                        self.row_order.push(m.record.id.clone());
+                    }
+                }
+                let order = &self.row_order;
+                self.installed.sort_by_key(|m| order.iter().position(|id| *id == m.record.id));
             }
             Err(e) => {
                 self.installed.clear();
@@ -614,7 +628,8 @@ impl ModsManager {
         self.row = self.row.min(shown.saturating_sub(1));
     }
 
-    /// The installed mods of the game shown, in the core's order (enabled by load order first).
+    /// The installed mods of the game shown, in the order the rows show while the screen is open
+    /// (`row_order`: the core's order, enabled by load order first, when it opened or a mod moved).
     pub(super) fn shown_rows(&self) -> Vec<&InstalledMod> {
         self.installed.iter().filter(|m| m.record.game == self.game).collect()
     }
@@ -822,6 +837,53 @@ impl ModsManager {
         self.card_detail = false;
         if self.tab == Tab::Installed && self.shown_rows().is_empty() {
             self.zone = Zone::Classic;
+        }
+    }
+
+    /// The pointer is on a control: the keys' highlight moves there, so the pointer, the keys and
+    /// a pad share one highlight. `zone` is `Zone::index`, `item` the control in it (-1 the zone
+    /// alone). Over a card's detail only its own controls count. A sheet is a question: nothing
+    /// the pointer passes over moves its highlight off the safe answer (only a click acts there).
+    pub(super) fn point(&mut self, zone: i32, item: i32) {
+        let item = usize::try_from(item).ok();
+        if self.sheet.is_some() || (self.card_detail && zone != 5) {
+            return;
+        }
+        match (zone, item) {
+            (0, Some(i)) if i < 3 + GAMES.len() => {
+                self.zone = Zone::Tabs;
+                self.tab_cursor = i;
+            }
+            (1, _) if self.tab == Tab::Installed => self.zone = Zone::Classic,
+            (2, _) if self.tab != Tab::Add => self.zone = Zone::List,
+            (3, Some(i)) if self.tab == Tab::Add && i < 4 => {
+                self.zone = Zone::Add;
+                self.add_cursor = i;
+            }
+            (4, Some(i)) if i < 3 => {
+                self.zone = Zone::Footer;
+                self.footer = i;
+            }
+            (5, Some(i)) if self.card_detail && i < 3 => {
+                self.zone = Zone::Detail;
+                self.detail_cursor = i;
+            }
+            _ => {}
+        }
+    }
+
+    /// The pointer is on installed row `row` (and on its control `control`: 0 switch, 1 earlier,
+    /// 2 later, 3 remove; -1 the row itself): it becomes the row Enter and Space act on, as a
+    /// featured card the pointer is on is, so the lit row and the acted row are one.
+    pub(super) fn point_row(&mut self, row: i32, control: i32) {
+        if self.sheet.is_some() || self.card_detail || self.tab != Tab::Installed {
+            return;
+        }
+        let Some(row) = usize::try_from(row).ok().filter(|r| *r < self.shown_rows().len()) else { return };
+        self.zone = Zone::List;
+        self.row = row;
+        if let Some(control) = usize::try_from(control).ok().filter(|c| *c < 4) {
+            self.action = control;
         }
     }
 
@@ -1476,6 +1538,8 @@ impl ModsManager {
         } else {
             self.status = Some(("Load order saved: a later mod wins where two replace the same file.".to_string(), false));
         }
+        // Moving a mod is asking for the load order: the rows take the core's order again.
+        self.row_order.clear();
         self.reload();
         if let Some(p) = self.shown_rows().iter().position(|m| m.record.id == id) {
             self.row = p;
@@ -2120,6 +2184,77 @@ mod tests {
         assert!(ctx.classic_only());
         manager.toggle_row(0);
         assert!(manager.status.as_ref().is_some_and(|(_, warn)| *warn));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_toggled_row_stays_under_the_pointer_and_the_pointer_moves_the_highlight() {
+        let dir = temp_profile("pointer");
+        let ctx = ModContext::new(&dir, &dir.join("content"));
+        for (id, name) in [("ember-ridge", "Ember Ridge"), ("cobalt-skins", "Cobalt Skins"), ("vesper-sides", "Vesper Sides")] {
+            install_record(&ctx, &record(id, name, GameFamily::Swbf2, &[]));
+        }
+        let mut manager = ModsManager::new(ctx, [true, true]);
+        let ids = |m: &ModsManager| m.shown_rows().iter().map(|r| r.record.id.clone()).collect::<Vec<_>>();
+        let before = ids(&manager);
+        // Two clicks on the same switch: the same mod both times, on and then off again.
+        let at = before.iter().position(|id| id == "vesper-sides").unwrap();
+        manager.toggle_row(at);
+        assert_eq!(ids(&manager), before, "turning a mod on keeps every row in its place");
+        assert!(manager.shown_rows()[at].enabled);
+        manager.toggle_row(at);
+        assert_eq!(ids(&manager), before);
+        assert!(!manager.shown_rows()[at].enabled);
+        // The pointer on a control takes the keys' highlight there; on the sheet, only its buttons.
+        manager.point(4, 2);
+        assert_eq!((manager.zone, manager.footer), (Zone::Footer, 2));
+        manager.point(0, 4);
+        assert_eq!((manager.zone, manager.tab_cursor), (Zone::Tabs, 4));
+        manager.point(1, -1);
+        assert_eq!(manager.zone, Zone::Classic);
+        manager.point(2, -1);
+        assert_eq!(manager.zone, Zone::List);
+        // The pointer on a row (or on one of its controls) makes it the row the keys act on.
+        manager.point(4, 0);
+        manager.point_row(2, 0);
+        assert_eq!((manager.zone, manager.row, manager.action), (Zone::List, 2, 0));
+        let before = manager.shown_rows()[2].enabled;
+        manager.key(" ", false);
+        assert_ne!(manager.shown_rows()[2].enabled, before, "Space toggles the row the pointer lit");
+        manager.point_row(1, -1);
+        assert_eq!((manager.row, manager.action), (1, 0), "the row itself keeps the control the keys had");
+        manager.point_row(1, 3);
+        assert_eq!(manager.action, 3);
+        manager.point_row(9, 0);
+        assert_eq!(manager.row, 1, "a row that is not there changes nothing");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_remove_sheet_keeps_its_safe_answer_whatever_the_pointer_does() {
+        let dir = temp_profile("sheet-safe");
+        let ctx = ModContext::new(&dir, &dir.join("content"));
+        install_record(&ctx, &record("ember-ridge", "Ember Ridge", GameFamily::Swbf2, &[]));
+        install_record(&ctx, &record("cobalt-skins", "Cobalt Skins", GameFamily::Swbf2, &[]));
+        let mut manager = ModsManager::new(ctx, [true, true]);
+        // The pointer on a row's remove cross, a click: the sheet asks, KEEP IT lit.
+        manager.point_row(0, 3);
+        manager.ask_remove(0);
+        assert_eq!(manager.sheet_button(), 1);
+        // Whatever the pointer reports under the sheet (the zones behind it, the rows, the
+        // cards, any zone at all) moves nothing: the sheet is only answered by a click or keys.
+        for zone in -1..8 {
+            for item in -1..5 {
+                manager.point(zone, item);
+            }
+        }
+        manager.point_row(1, 3);
+        assert_eq!(manager.sheet_button(), 1);
+        assert_eq!(manager.row, 0);
+        // Enter takes the safe answer: the mod is kept.
+        manager.key("Enter", false);
+        assert!(manager.sheet.is_none());
+        assert!(manager.is_installed("ember-ridge"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

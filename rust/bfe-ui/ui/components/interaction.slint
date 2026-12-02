@@ -11,10 +11,31 @@ export component Interaction inherits FocusScope {
     in property <bool> inert: false;
     in property <MouseCursor> cursor: pointer;
     in property <MenuSound> accept-sound: MenuSound.accept;
+    // Off for the buttons of a confirm (a sheet or a popup asking yes or no): the pointer never
+    // moves its highlight off the safe answer and draws no hover of its own there; only a click
+    // acts on the button under it, and the keys act on the highlighted one.
+    in property <bool> hover-selects: true;
     in property <ControlState> visual-state: root.disabled ? ControlState.disabled : !root.interactive ? ControlState.idle
         : root.pressed ? ControlState.pressed : root.has-focus ? (root.keyboard-focus ? ControlState.focused : ControlState.hover)
-        : hit-area.has-hover && !Theme.keyboard-nav ? ControlState.hover : ControlState.idle;
+        : root.pointer-lit ? ControlState.hover : ControlState.idle;
     out property <bool> hovered: hit-area.has-hover && !root.disabled;
+    // Hover as a highlight: only while the pointer is the input in use (`Theme.keyboard-nav` is
+    // false: the client sets it when a key or a pad button is pressed and clears it only after
+    // the pointer really moves, never on the pointer's own arrival or a screen opening under it).
+    out property <bool> pointer-lit: root.hovered && root.interactive && root.hover-selects && !Theme.keyboard-nav;
+    // The pointer takes the control: entered while the pointer is in use, or the pointer starts
+    // being used again over a control it never left. One path, one select sound, as a key's.
+    property <bool> pointer-here: hit-area.has-hover && !Theme.keyboard-nav;
+    changed pointer-here => {
+        if (self.pointer-here && !root.disabled && root.interactive && !root.inert) {
+            root.keyboard-focus = false;
+            root.pointer-entered();
+            if (root.hover-selects) {
+                root.selected();
+                Theme.sound-requested(MenuSound.select);
+            }
+        }
+    }
     out property <bool> pressed: (hit-area.pressed || root.key-held) && !root.disabled;
     out property <bool> focus-visible: root.has-focus && root.keyboard-focus;
     out property <bool> active: root.visual-state == ControlState.hover
@@ -60,14 +81,6 @@ export component Interaction inherits FocusScope {
     hit-area := TouchArea {
         enabled: !root.inert;
         mouse-cursor: root.disabled || !root.interactive ? default : root.cursor;
-        changed has-hover => {
-            if (self.has-hover && !root.disabled && root.interactive) {
-                root.keyboard-focus = false;
-                root.pointer-entered();
-                root.selected();
-                Theme.sound-requested(MenuSound.select);
-            }
-        }
         pointer-event(event) => {
             if (event.kind == PointerEventKind.down && !root.disabled && root.interactive) {
                 if (root.focus-on-hover) {
