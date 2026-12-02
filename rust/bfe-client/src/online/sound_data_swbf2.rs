@@ -1258,6 +1258,91 @@ struct RawPlacedObject {
     pos: [f64; 3],
 }
 
+/// Active-mission command post metadata captured from `battle.world["commandPosts"]`.
+/// Shared `sound.json["world"]["posts"]` can belong to another game mode of the same bank,
+/// so the live battle world's command posts are authoritative for class, position, and VO keys.
+struct RawWorldPost {
+    name: String,
+    class_name: String,
+    position: Option<[f64; 3]>,
+    props: Vec<(String, String)>,
+}
+
+fn parse_world_posts(world: &Value) -> Vec<RawWorldPost> {
+    let mut out = Vec::new();
+    for cp in world
+        .get("commandPosts")
+        .and_then(Value::as_array)
+        .unwrap_or(&[])
+    {
+        let name = text(cp.get("name"));
+        if name.is_empty() {
+            continue;
+        }
+        let class_name = text(cp.get("class")).to_string();
+        let position = cp
+            .get("position")
+            .map(|p| std::array::from_fn::<f64, 3, _>(|k| number(p.at(k))))
+            .filter(|p| p.iter().all(|v| v.is_finite()))
+            .or_else(|| {
+                cp.get("matrix")
+                    .map(|m| std::array::from_fn::<f64, 3, _>(|k| number(m.at(12 + k))))
+                    .filter(|p| p.iter().all(|v| v.is_finite()))
+            });
+        let mut props = Vec::new();
+        if let Some(pairs) = cp.get("properties").and_then(Value::as_array) {
+            for pair in pairs {
+                let k = text(pair.at(0));
+                let v = text(pair.at(1));
+                if !k.is_empty() && !v.is_empty() {
+                    props.push((k.to_string(), v.to_string()));
+                }
+            }
+        }
+        out.push(RawWorldPost { name: name.to_string(), class_name, position, props });
+    }
+    out
+}
+
+fn world_post_prop<'a>(post: &'a RawWorldPost, key_name: &str) -> Option<&'a str> {
+    let target = zero_hash(key_name);
+    post.props
+        .iter()
+        .rev()
+        .find(|(k, _)| parse_raw_hex_or_hash(k) == target)
+        .map(|(_, v)| v.as_str())
+}
+
+fn side_from_token(token: &str) -> &'static str {
+    let lower = token.to_ascii_lowercase();
+    match lower.as_str() {
+        "rep" | "republic" => "Rep",
+        "cis" | "separatist" | "separatists" => "Cis",
+        "all" | "alliance" | "rebel" | "rebels" => "All",
+        "imp" | "empire" | "imperial" | "imperials" => "Imp",
+        _ => "",
+    }
+}
+
+fn side_for_team(team: Option<&Value>) -> &'static str {
+    let Some(team) = team else { return "" };
+    if let Some(classes) = team.get("classes").and_then(Value::as_array) {
+        for entry in classes {
+            let cls = entry.at(0).and_then(Value::as_str).unwrap_or("");
+            let side = side_from_token(cls.split('_').next().unwrap_or(""));
+            if !side.is_empty() {
+                return side;
+            }
+        }
+    }
+    let name = text(team.get("name"));
+    let direct = side_from_token(name);
+    if !direct.is_empty() {
+        return direct;
+    }
+    side_from_token(name.split('_').next().unwrap_or(""))
+}
+
 /// Thread-movable snapshot of the in-memory `BattleContent` fields read by 2005
 /// sound preparation. Capturing this takes a few milliseconds without disk I/O,
 /// allowing bank/stream/manifest loading to run alongside scene display setup.
@@ -1281,6 +1366,7 @@ struct SoundInputs {
     registry_weapons: Vec<String>,
     registry_combat: Vec<(String, String)>,
     registry_posts: Vec<String>,
+    world_posts: Vec<RawWorldPost>,
     objectives: Vec<String>,
     stations_raw: Vec<(String, [f64; 3], bool)>,
     placed_objects: Vec<RawPlacedObject>,
@@ -1520,25 +1606,15 @@ fn capture_inputs(content: &BattleContent) -> Result<SoundInputs, String> {
         .map(|(name, def)| (name.clone(), text(def.get("class")).to_string()))
         .collect();
     let registry_posts = defs.registry.posts.clone();
+    let world_posts = parse_world_posts(world);
 
     let mut team_sides = ["", "", ""];
     for (team, side) in team_sides.iter_mut().enumerate().skip(1) {
-        let cls = world
+        let team_desc = world
             .get("mission")
             .and_then(|m| m.get("teams"))
-            .and_then(|t| t.get(&team.to_string()))
-            .and_then(|t| t.get("classes"))
-            .and_then(|c| c.at(0))
-            .and_then(|c| c.at(0))
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        *side = match cls.split('_').next().unwrap_or("") {
-            "rep" => "Rep",
-            "cis" => "Cis",
-            "all" => "All",
-            "imp" => "Imp",
-            _ => "",
-        };
+            .and_then(|t| t.get(&team.to_string()));
+        *side = side_for_team(team_desc);
     }
 
     let instances = content
@@ -1618,6 +1694,7 @@ fn capture_inputs(content: &BattleContent) -> Result<SoundInputs, String> {
         registry_weapons,
         registry_combat,
         registry_posts,
+        world_posts,
         objectives,
         stations_raw,
         placed_objects,
@@ -3073,14 +3150,25 @@ impl SoundInputs {
         let mut posts = Vec::new();
         let mut post_building = Vec::new();
         for (slot, name) in self.registry_posts.iter().enumerate() {
-            let meta = world.and_then(|w| w.get("posts")).and_then(|p| p.get(name));
+            let world_post = self
+                .world_posts
+                .iter()
+                .find(|wp| wp.name == *name)
+                .or_else(|| self.world_posts.iter().find(|wp| wp.name.eq_ignore_ascii_case(name)));
+            let meta = world.and_then(|w| w.get("posts")).and_then(|p| {
+                p.get(name).or_else(|| {
+                    p.as_object()
+                        .and_then(|o| o.entries().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v))
+                })
+            });
             let mut row = [-1.; post::STRIDE];
             row[post::ID] = slot as f64;
-            let cid = lookup_class(
-                meta.and_then(|m| m.get("class"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("com_bldg_controlzone"),
-            );
+            let class_name = world_post
+                .map(|wp| wp.class_name.as_str())
+                .filter(|s| !s.is_empty())
+                .or_else(|| meta.and_then(|m| m.get("class")).and_then(Value::as_str))
+                .unwrap_or("com_bldg_controlzone");
+            let cid = lookup_class(class_name);
             row[post::CLASS] = if cid == usize::MAX { -1. } else { cid as f64 };
             for (team, at) in [(1, post::AMBIENT1), (2, post::AMBIENT2)] {
                 let ambient = match self.team_sides[team] {
@@ -3099,18 +3187,27 @@ impl SoundInputs {
             row[post::PRESENT] = 0.;
             row[post::ACTIVE] = 0.;
             row[post::BUILDING_ALIVE] = 1.;
-            for k in 0..3 {
-                row[post::X + k] = meta
-                    .and_then(|m| m.get("position"))
-                    .and_then(|p| p.at(k))
-                    .map_or(0., |v| number(Some(v)));
+            if let Some(pos) = world_post.and_then(|wp| wp.position) {
+                row[post::X..post::X + 3].copy_from_slice(&pos);
+            } else {
+                for k in 0..3 {
+                    row[post::X + k] = meta
+                        .and_then(|m| m.get("position"))
+                        .and_then(|p| p.at(k))
+                        .map_or(0., |v| number(Some(v)));
+                }
             }
             for listener in 1..=2 {
                 for owner in 1..=2 {
                     for (base, suffix) in [(post::INFO11, "Info"), (post::CAPTURE11, "Capture"), (post::LOST11, "Lost")] {
                         let key_name = format!("VO_{}_{}{}", self.team_sides[listener], self.team_sides[owner], suffix);
-                        row[base + (listener - 1) * 2 + owner - 1] =
-                            resolve(meta.and_then(|m| m.get("vo")).and_then(|v| v.get(&key_name)));
+                        let from_world = world_post
+                            .and_then(|wp| world_post_prop(wp, &key_name))
+                            .and_then(|s| names.get_key(s))
+                            .map(|i| i as f64);
+                        row[base + (listener - 1) * 2 + owner - 1] = from_world.unwrap_or_else(|| {
+                            resolve(meta.and_then(|m| m.get("vo")).and_then(|v| v.get(&key_name)))
+                        });
                     }
                 }
             }
@@ -3506,5 +3603,66 @@ mod tests {
         assert_eq!(resolve_trigger_region_sound(&data, &names, "synth_speaker", &["", "Rep", "Cis"]), 7);
         assert_eq!(resolve_trigger_region_sound(&data, &names, "synth_speaker", &["", "All", "Imp"]), 9);
         assert_eq!(resolve_trigger_region_sound(&data, &names, "unknown_region", &["", "Rep", "Cis"]), NONE);
+    }
+
+    #[test]
+    fn parse_world_posts_extracts_position_class_and_hashed_vo_properties() {
+        let rep_cap = format!("{:08x}", zero_hash("VO_Rep_RepCapture"));
+        let rep_lost = format!("{:08x}", zero_hash("VO_Rep_RepLost"));
+        let raw = format!(
+            r#"{{
+                "commandPosts": [
+                    {{
+                        "name": "cp1",
+                        "class": "com_bldg_controlzone",
+                        "position": [-160.25, 15.5, -15.0],
+                        "properties": [
+                            ["{rep_cap}", "rep_off_com_report_captured_commandpost"],
+                            ["{rep_lost}", "rep_off_com_report_lost_commandpost"],
+                            ["VO_Cis_RepCapture", "cis_off_com_report_enemyCaptured_commandpost"]
+                        ]
+                    }},
+                    {{
+                        "name": "cp2",
+                        "class": "com_bldg_controlzone",
+                        "matrix": [1,0,0,0, 0,1,0,0, 0,0,1,0, 12.0, 3.5, -44.0, 1],
+                        "properties": []
+                    }}
+                ]
+            }}"#
+        );
+        let world = bfe_content::json::parse(&raw).unwrap();
+        let posts = parse_world_posts(&world);
+        assert_eq!(posts.len(), 2);
+        assert_eq!(posts[0].name, "cp1");
+        assert_eq!(posts[0].class_name, "com_bldg_controlzone");
+        assert_eq!(posts[0].position, Some([-160.25, 15.5, -15.0]));
+        assert_eq!(
+            world_post_prop(&posts[0], "VO_Rep_RepCapture"),
+            Some("rep_off_com_report_captured_commandpost")
+        );
+        assert_eq!(
+            world_post_prop(&posts[0], "VO_Rep_RepLost"),
+            Some("rep_off_com_report_lost_commandpost")
+        );
+        assert_eq!(
+            world_post_prop(&posts[0], "VO_Cis_RepCapture"),
+            Some("cis_off_com_report_enemyCaptured_commandpost")
+        );
+        assert_eq!(world_post_prop(&posts[0], "VO_Rep_RepInfo"), None);
+        assert_eq!(posts[1].position, Some([12.0, 3.5, -44.0]));
+    }
+
+    #[test]
+    fn side_for_team_uses_class_prefix_and_falls_back_to_team_name() {
+        let rep = bfe_content::json::parse(r#"{"name":"Republic","classes":[["rep_inf_rifleman"]]}"#).unwrap();
+        let custom = bfe_content::json::parse(r#"{"name":"CIS","classes":[["jed_hero_maul"]]}"#).unwrap();
+        let all = bfe_content::json::parse(r#"{"name":"Alliance","classes":[]}"#).unwrap();
+        let imp = bfe_content::json::parse(r#"{"name":"Empire","classes":[["foo"],["imp_inf_trooper"]]}"#).unwrap();
+        assert_eq!(side_for_team(Some(&rep)), "Rep");
+        assert_eq!(side_for_team(Some(&custom)), "Cis");
+        assert_eq!(side_for_team(Some(&all)), "All");
+        assert_eq!(side_for_team(Some(&imp)), "Imp");
+        assert_eq!(side_for_team(None), "");
     }
 }
