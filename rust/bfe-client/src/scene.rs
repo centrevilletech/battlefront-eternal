@@ -1178,6 +1178,17 @@ impl Scene {
                 .ok_or_else(|| format!("missing foliage texture {}", class.texture))?;
             foliage_images.push(content.textures.load(path)?);
         }
+        // The haze's squares (the fog band's and the placed dust classes')
+        // are uploaded with the foliage's; one the map lacks is left out.
+        let haze = &content.map["atmosphere"];
+        let haze_names = haze["fogCloud"]["texture"].as_str().into_iter().chain(
+            haze["dust"]["classes"].as_object().into_iter().flat_map(|classes| classes.values()).filter_map(|class| class["texture"].as_str()),
+        );
+        for path in haze_names.filter_map(|name| layers.get(&name.to_lowercase())).cloned().collect::<Vec<_>>() {
+            if let Ok(id) = content.textures.load(&path) {
+                foliage_images.push(id);
+            }
+        }
         let mut placed = if live {
             bfe_content_native::placed::admit_live(&content)?
         } else if content.static_inspection {

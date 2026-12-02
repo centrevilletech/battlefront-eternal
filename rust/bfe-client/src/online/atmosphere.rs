@@ -73,6 +73,12 @@ impl Atmosphere {
             "fog": fog.is_some(),
         }));
         let rows = recipe["batches"].as_array().cloned().unwrap_or_default();
+        eprintln!(
+            "map haze: fog band={} placed classes={} of {}",
+            fog.is_some(),
+            maps.iter().filter(|(_, map)| map.is_some()).count(),
+            maps.len()
+        );
         if rows.is_empty() {
             return Ok(None);
         }
