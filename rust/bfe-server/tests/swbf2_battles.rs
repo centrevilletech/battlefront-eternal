@@ -794,6 +794,59 @@ fn a_player_the_wave_brings_in_moves_on_his_first_commands() {
     let _ = fs::remove_dir_all(&root);
 }
 
+/// The same as a client sends it: each command stamped `lead` ticks ahead of
+/// the server, one every tick; the turns from his body appearing until the
+/// server moves it, holding forward from that turn on.
+fn turns_until_he_moves_leading(player: &mut Lone, forward: usize, lead: u32, bodiless: u32, pick: (u8, Vec<u8>)) -> Option<u32> {
+    let mut send = |player: &mut Lone, held: &[usize], edges: Vec<(u8, Vec<u8>)>| {
+        let edges: Vec<_> = edges.into_iter().map(|(kind, payload)| { player.edge += 1; (player.edge, kind, payload) }).collect();
+        player.host.handle_input("one", &input_packet(player.life, player.host.tick + lead, held, &edges), player.now);
+        player.now += 1000. / 60.;
+        player.host.step(player.now, (1_700_000_000_000.0 + player.now) as _).unwrap();
+        unit_rows(&player.host.context).unwrap().into_iter().find(|(_, _, unit)| unit.human && unit.alive)
+            .map(|(id, _, unit)| (id, unit.generation as u32, unit.position()))
+    };
+    for _ in 0..bodiless { send(player, &[], vec![]); }
+    let mut body = send(player, &[], vec![pick]);
+    for _ in 0..900 { if body.is_some() { break; } body = send(player, &[], vec![]); }
+    let (id, generation, start) = body?;
+    player.life = generation;
+    for turn in 1..=60 {
+        let now = send(player, &[forward], vec![]).filter(|(unit, _, _)| *unit == id)?.2;
+        if (now.x - start.x).hypot(now.z - start.z) > 0.05 { return Some(turn); }
+    }
+    None
+}
+
+/// A client stamps its commands ahead of the server and sends one every tick
+/// also while he has no body (choosing, or waiting for his wave): once he is
+/// in, his first commands move him as quickly as a player's who picked at
+/// once; what he sent while he had no body is no backlog the server works
+/// through first.
+#[test]
+fn a_leading_client_without_a_body_for_a_while_moves_on_his_first_commands() {
+    use bfe_family::GameFamily;
+    use bfe_transport::layout::SWBF2_INPUT_CODES;
+    let mut turns = Vec::new();
+    for bodiless in [10u32, 900] {
+        let root = temp_dir(&format!("leading-{bodiless}"));
+        let content = GameFamily::Swbf2.content_dir(&root);
+        common::invented_mission(&content, &["cw"]);
+        common::replace_mission_script(&content, "cw", include_bytes!("../../../tests/fixtures/mission-scripts/vigil.luac"));
+        let mut host = NativeWorldHost::load_battle(&root, GameFamily::Swbf2, "?map=swbf2/yard&side=rep&ai=off&seed=1&mode=eli", 1, OPEN).unwrap();
+        let welcome = host.add_player("one", "One", false, false, true).unwrap();
+        host.handle_start("one", 1000.);
+        let classes = host.registry_descriptor["classes"].as_array().unwrap().clone();
+        let id = classes.iter().find(|entry| entry[1].as_str() == Some(&welcome.class_name)).unwrap()[0].as_u64().unwrap() as u16;
+        let forward = SWBF2_INPUT_CODES.iter().position(|c| *c == "KeyW").unwrap();
+        let mut player = Lone { host, now: 1000., life: welcome.generation, edge: 0, held: Held::default() };
+        let pick = (3u8, [id.to_le_bytes(), 0u16.to_le_bytes()].concat());
+        turns.push(turns_until_he_moves_leading(&mut player, forward, 8, bodiless, pick).expect("he moves once he is in"));
+        let _ = fs::remove_dir_all(&root);
+    }
+    assert!(turns[1] <= turns[0] + 1, "after 900 ticks without a body he moves {} turns after appearing, after 10 ticks {}", turns[1], turns[0]);
+}
+
 /// A player who joins and stays without a body for a while (choosing on the
 /// spawn page, or waiting for his wave) moves on his first commands once he
 /// is in, as one who picks at once does: the commands he sent while he had
