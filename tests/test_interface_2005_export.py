@@ -365,6 +365,32 @@ class LoadingScreenTests(unittest.TestCase):
                     path.write_bytes(b"picture")
             self.assertEqual((out / rel).read_bytes(), b"picture")
 
+    def test_a_destination_past_260_characters_under_a_shorter_root(self):
+        """Windows resolves a path of 260 characters or more to a spelling with the long-path prefix and a
+        shorter root to one without, so the comparison of the two refused every such picture, with one
+        thread and on every run. The check compares no spellings, so the length changes nothing for it.
+        (Whether a system can write so long a path is its own setting; one that cannot says so itself.)"""
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "products-1"
+            out.mkdir()
+            rel = Path("common/shell/load") / ("m" * 60) / ("86" * 32) / ("d" * 80) / ("p" * 60 + ".png")
+            self.assertLess(len(str(out)), 260)
+            self.assertGreater(len(str(out / rel)), 260)
+            try:
+                (out / rel).parent.mkdir(parents=True)
+            except OSError:
+                self.skipTest("this system does not make folders with paths this long")
+            real = Path.resolve
+
+            def as_windows_answers(path, strict=False):
+                found = real(path, strict)
+                return found if len(str(found)) < 260 else Path(found.anchor, "long-path-prefix", *found.parts[1:])
+
+            with patch.object(Path, "resolve", as_windows_answers):
+                with zero_hud2.atomic_output(out, rel) as path:
+                    path.write_bytes(b"picture")
+            self.assertEqual((out / rel).read_bytes(), b"picture")
+
     def test_pictures_written_side_by_side_into_one_new_folder(self):
         """Eight threads, one folder none of them has made yet: every picture lands (on Windows one in ten
         rounds used to stop with "output path escapes the family root")."""

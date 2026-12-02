@@ -168,10 +168,15 @@ def child(base, *parts):
     return at
 
 
+# What Windows marks a junction with (IO_REPARSE_TAG_MOUNT_POINT): a folder that leads to another, which
+# os.lstat does not call a link. Other marked folders (a cloud drive's placeholders) lead nowhere else.
+JUNCTION = 0xA0000003
+
+
 def beneath(root, relative):
     """root/relative for a name that comes from game data, refused (ValueError) unless the file stays under
     root: the name has no drive or leading separator and no "..", and no folder on the way to it is a link (a
-    symbolic link, a Windows junction or another reparse point), which would lead somewhere else.
+    symbolic link or a Windows junction), which would lead somewhere else.
 
     Decided from the parts of the name and from what each folder is, never by comparing two spellings of a
     path the system resolved. Path.resolve() of a file that does not exist yet answers on Windows with or
@@ -190,7 +195,7 @@ def beneath(root, relative):
             info = at.lstat()
         except (FileNotFoundError, NotADirectoryError):
             break  # Not made yet: nothing below it either.
-        if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+        if stat.S_ISLNK(info.st_mode) or getattr(info, "st_reparse_tag", 0) == JUNCTION:
             raise ValueError(f"output path passes through a link: {relative}")
     return Path(root).joinpath(*parts)
 
