@@ -478,6 +478,26 @@ fn own_blast_and_world_damage_each_deliver_one_death() {
 }
 
 #[test]
+fn a_2005_blast_passes_over_its_owner_but_not_his_team_mates() {
+    let mut w = world();
+    w.movement.select_family(bfe_family::GameFamily::Swbf2).unwrap();
+    let (source, _) = soldier(&mut w, 1.0);
+    let (mate, mc) = soldier(&mut w, 1.0);
+    prepare_blast(&mut w);
+    w.sim.calls.result(F3ImpactRules::WORDS, |r,h| F3ImpactRules { friendly_fire: true }.put(r,h));
+    f3::f3_impact_rules_in(&mut w);
+    prepare_tail(&mut w);
+    let events = record(&mut w);
+    // Both stand at the blast: the owner is spared, friendly fire still kills his team mate.
+    f3::with_services_in(&mut w, |w, services| crate::combat::live::blast_in(w, crate::store::DefId(0), [0.;3], OrdnanceOwner::Unit(source), services));
+    tick(&mut w, 1.0);
+    let owner = w.sim.store.unit.get(source).unwrap();
+    assert!(owner.alive && owner.combat.health == 100.0, "the owner is not hurt by his own blast");
+    let (_, sc) = (source, w.sim.store.unit.get(source).unwrap().character.unwrap());
+    assert_eq!(events.borrow().as_slice(), [unit_death(&w, mate, mc, Some(sc), Some(1.0), 1.0)]);
+}
+
+#[test]
 fn lost_objective_kills_its_region_once_in_the_post_phase() {
     let mut w = world();
     let (victim, vc) = soldier(&mut w, 2.0);

@@ -240,6 +240,13 @@ impl super::impacts::BlastWorld for Blast<'_, '_> {
         at: &Vector3,
         owner: Attacker,
     ) {
+        // The 2005 game's blast passes over its own owner unless the
+        // explosion class says HurtOwner, which no class in the game does:
+        // a soldier is neither hurt nor pushed by his own rocket, grenade or
+        // shell, friendly fire or not.
+        if self.w.movement.family() == bfe_family::GameFamily::Swbf2 && owns_in(self.w, self.owner, reference) {
+            return;
+        }
         let observation = self.w.units.infantry.as_ref().and_then(|_| {
             crate::units::infantry::contact::Impact::blast(
                 self.w, reference, self.owner, self.definition.0, [at.x, at.y, at.z])
@@ -436,6 +443,19 @@ pub(crate) fn owner_facts_in(sim: &crate::abi::Sim, units: &mut crate::units::ow
             let player = sim.store.unit.get(f3::viewpoint_in(units)).expect("player viewpoint");
             (player.team, true, Attacker::Player)
         }
+    }
+}
+/// Whether `reference` is the soldier who set off a blast of `owner`: the
+/// unit itself, the player's viewpoint, or the life a launch captured.
+fn owns_in(w: &crate::world::owner::World, owner: OrdnanceOwner, reference: Ref<Unit>) -> bool {
+    match owner {
+        OrdnanceOwner::Unit(r) => r == reference,
+        // As owner_facts_in, the literal player owner is his viewpoint.
+        OrdnanceOwner::Player => f3::viewpoint_in(&w.units) == reference,
+        OrdnanceOwner::OwnerSnapshot(r) => w.sim.store.owner_snapshot.get(r).zip(w.sim.store.unit.get(reference)).is_some_and(|(snapshot, unit)| {
+            snapshot.id == reference.slot as f64 && snapshot.generation == unit.generation
+        }),
+        OrdnanceOwner::Null | OrdnanceOwner::Vehicle(_) => false,
     }
 }
 fn v(a: [f64; 3]) -> Vector3 {
