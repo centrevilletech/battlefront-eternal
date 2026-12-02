@@ -279,7 +279,9 @@ pub fn run(with_audio: bool) {
             // Scripted and bench runs have nobody to click a dialog away.
             // Nor a start another version handed off to (BFE_LAUNCH_TOKEN): it waits for
             // this one to exit on an error and then runs itself, which a dialog would hold up.
+            // Nor the icon bake, which must never show anything.
             let attended = opts.script.is_none()
+                && opts.bake_icon.is_none()
                 && std::env::var_os("BFE_BENCH").is_none()
                 && std::env::var_os("BFE_LAUNCH_TOKEN").is_none();
             if let Err(err) = run_standalone_game(opts, with_audio) {

@@ -174,8 +174,8 @@ fn render_unit(root: &Path, mut load: impl FnMut() -> glow::Context) -> Result<a
             actors.clear();
             actors.publish((1, tick), model, State { tick, discontinuity: true, position, yaw: 1.0, ..Default::default() });
             actors.at(f64::from(tick));
+            // Read from the scene's own canvas; a windowless context has no screen to show it on.
             scene.draw(&view)?;
-            scene.canvas.show();
             let rows = scene.pixels()?;
             // OpenGL's rows run bottom to top.
             let stride = SIDE as usize * 4;
