@@ -7,10 +7,11 @@ mod settings;
 mod sony;
 #[cfg(windows)]
 mod sony_hid;
+mod standard;
 use super::{AppState, StandaloneWindowApp};
 pub(super) use browser::Purpose;
 use bfe_battle_ui::scoreboard::ScoreboardPad;
-use gilrs::{Axis, Button, EventType, GamepadId, Gilrs};
+use gilrs::{Button, EventType, GamepadId, Gilrs};
 use std::{path::Path, time::Instant};
 use winit::{
     application::ApplicationHandler,
@@ -123,27 +124,48 @@ enum Input {
     Detached,
 }
 
+impl From<sony::Change> for Input {
+    fn from(change: sony::Change) -> Self {
+        match change {
+            sony::Change::Button(key, down) => Self::Button(key, down),
+            sony::Change::Stick(i, v) => Self::Stick(i, v),
+        }
+    }
+}
+
+/// One seat, one pad: whichever pad holds it, every other pad's events are ignored, so a pad
+/// presented twice (the PlayStation pad itself and a wrapper's or Steam's Xbox-style copy of
+/// it) never acts twice. The two are told apart by USB maker and product: Sony's go to the
+/// report reader on Windows (Direct), every other pad to the standard path.
 struct Devices {
     gilrs: Gilrs,
     seat: Option<GamepadId>,
     /// A PlayStation pad read from its own reports holds the seat (Windows).
     report_seat: bool,
+    /// The player's choice: PlayStation pads read Direct (Windows only).
+    direct: bool,
     #[cfg(windows)]
     reports: Option<sony_hid::Hid>,
+    /// PlayStation pads handed back to the standard path this session (maker, product, and
+    /// whether to try Direct again after the pad is unplugged).
+    #[cfg(windows)]
+    handed_back: Vec<(u16, u16, bool)>,
     face: Face,
     /// The seated pad's own name, for the Options pages.
     name: String,
-    /// The triggers as buttons, measured from where each rests.
-    triggers: [sony::TriggerGate; 2],
+    /// The standard path's guards for the seated pad.
+    calibration: standard::Calibration,
+    /// Inputs owed to the seat before the next event (a switch between the two paths).
+    pending: std::collections::VecDeque<Input>,
     ff: Option<rumble::GilrsEffects>,
     ignore: Option<String>,
     except: Option<String>,
 }
 
 impl Devices {
-    fn open() -> Result<Self, String> {
-        // Triggers count as pressed from half travel, as the console games read them; the
-        // seat takes them from `sony::TriggerGate`, which measures from where each rests.
+    fn open(direct: bool) -> Result<Self, String> {
+        // gilrs's own trigger press points; the seat takes triggers from their values
+        // (`standard::Calibration`), measured from where each rests.
         let gilrs = gilrs::GilrsBuilder::new()
             .set_axis_to_btn(0.5, 0.25)
             .build()
@@ -152,17 +174,69 @@ impl Devices {
             gilrs,
             seat: None,
             report_seat: false,
+            direct,
             #[cfg(windows)]
-            reports: sony_hid::Hid::open(),
+            reports: if direct { sony_hid::Hid::open() } else { None },
+            #[cfg(windows)]
+            handed_back: Vec::new(),
             face: Face::Generic,
             name: String::new(),
-            triggers: Default::default(),
+            calibration: Default::default(),
+            pending: Default::default(),
             ff: None,
             ignore: std::env::var("SDL_GAMECONTROLLER_IGNORE_DEVICES").ok(),
             except: std::env::var("SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT").ok(),
         };
         devices.attach_any();
         Ok(devices)
+    }
+
+    /// How the seated pad is read, for the Options pages: Some on Windows for a PlayStation pad.
+    fn path(&self) -> Option<&'static str> {
+        if !cfg!(windows) || self.face != Face::PlayStation || !self.seated() {
+            return None;
+        }
+        Some(if self.report_seat { "DIRECT" } else { "STANDARD" })
+    }
+
+    /// The player's PlayStation controller choice (Windows): switching lets go of what the
+    /// pad held and seats it again through the chosen path.
+    #[cfg(windows)]
+    fn set_direct(&mut self, on: bool) {
+        if on == self.direct {
+            return;
+        }
+        self.direct = on;
+        if on {
+            self.reports = sony_hid::Hid::open();
+            self.handed_back.clear();
+            let seated = self.seat.map(|id| self.gilrs.gamepad(id)).map(|g| (g.vendor_id(), g.product_id()));
+            if let Some((Some(vendor), Some(product))) = seated {
+                if sony::model(vendor, product).is_some() && self.reports.is_some() {
+                    self.seat = None;
+                    self.clear_ff();
+                    self.pending.push_back(Input::Detached);
+                }
+            }
+        } else {
+            let released = self.reports.take().map(|mut r| r.close()).unwrap_or_default();
+            self.pending.extend(released.into_iter().map(Input::from));
+            if self.report_seat {
+                self.report_seat = false;
+                self.pending.push_back(Input::Detached);
+                self.attach_any();
+                if self.seat.is_some() {
+                    self.pending.push_back(Input::Attached);
+                }
+            }
+        }
+    }
+
+    #[cfg(not(windows))]
+    fn set_direct(&mut self, on: bool) {
+        if on != self.direct {
+            self.direct = on;
+        }
     }
 
     /// A game controller the player can use: connected, not set aside for Steam Input, and
@@ -178,14 +252,37 @@ impl Devices {
             && (pad.mapping_source() == gilrs::MappingSource::SdlMappings || pad.button_code(Button::South).is_some())
     }
 
+    /// A PlayStation pad the report reader owns (Windows, Direct, not handed back): the
+    /// standard path leaves it alone, so its input never arrives twice.
     #[cfg(windows)]
     fn read_from_reports(&self, vendor: u16, product: u16) -> bool {
-        self.reports.is_some() && sony::model(vendor, product).is_some()
+        self.reports.is_some()
+            && sony::model(vendor, product).is_some()
+            && !self.handed_back.iter().any(|&(v, p, _)| (v, p) == (vendor, product))
     }
 
     #[cfg(not(windows))]
     fn read_from_reports(&self, _vendor: u16, _product: u16) -> bool {
         false
+    }
+
+    /// The pad goes back to the standard path, with one log line.
+    #[cfg(windows)]
+    fn hand_back(&mut self, vendor: u16, product: u16, why: &str, retry_after_unplug: bool) {
+        eprintln!("PlayStation controller {vendor:04x}:{product:04x} {why}: reading it through the standard controller path");
+        self.handed_back.push((vendor, product, retry_after_unplug));
+    }
+
+    /// The report reader gave up the seat: another pad (or the same pad through the standard
+    /// path) may take it.
+    #[cfg(windows)]
+    fn leave_report_seat(&mut self) -> Option<Input> {
+        self.report_seat = false;
+        self.attach_any();
+        if self.seat.is_some() {
+            self.pending.push_back(Input::Attached);
+        }
+        Some(Input::Detached)
     }
 
     /// The PlayStation pad's reports, while no other pad holds the seat (Windows).
@@ -195,26 +292,51 @@ impl Devices {
             return None;
         }
         let (ignore, except) = (self.ignore.clone(), self.except.clone());
-        let skip = move |v, p| ignored(ignore.as_deref(), except.as_deref(), v, p);
+        let handed: Vec<(u16, u16)> = self.handed_back.iter().map(|&(v, p, _)| (v, p)).collect();
+        let skip = move |v, p| handed.contains(&(v, p)) || ignored(ignore.as_deref(), except.as_deref(), v, p);
         match self.reports.as_mut()?.next(&skip)? {
             sony_hid::Event::Attached(name) => {
                 self.clear_ff();
-                eprintln!("Game controller connected: {name}");
+                eprintln!("Game controller connected: {name} (read directly)");
                 self.face = Face::PlayStation;
                 self.name = name;
-                self.triggers = Default::default();
+                self.calibration = Default::default();
                 self.report_seat = true;
                 Some(Input::Attached)
             }
-            sony_hid::Event::Change(sony::Change::Button(key, down)) => Some(Input::Button(key, down)),
-            sony_hid::Event::Change(sony::Change::Stick(i, v)) => Some(Input::Stick(i, v)),
-            sony_hid::Event::Detached => {
-                self.report_seat = false;
-                self.attach_any();
-                Some(Input::Detached)
+            sony_hid::Event::Change(change) => Some(change.into()),
+            sony_hid::Event::Lost(vendor, product) => {
+                // Unplugged, or lost while still plugged in (the standard path still sees it).
+                let present = self.gilrs.gamepads().any(|(_, g)| {
+                    g.is_connected() && g.vendor_id() == Some(vendor) && g.product_id() == Some(product)
+                });
+                if present {
+                    self.hand_back(vendor, product, "stopped answering", true);
+                }
+                self.leave_report_seat()
+            }
+            sony_hid::Event::Failed(vendor, product, why) => {
+                self.hand_back(vendor, product, &why, false);
+                if self.report_seat {
+                    self.leave_report_seat()
+                } else {
+                    self.attach_any();
+                    self.seat.is_some().then_some(Input::Attached)
+                }
             }
         }
     }
+
+    /// A pad left: one handed back after it stopped answering gets Direct again next time.
+    #[cfg(windows)]
+    fn forget_lost(&mut self, id: GamepadId) {
+        let pad = self.gilrs.gamepad(id);
+        let ids = (pad.vendor_id().unwrap_or(0), pad.product_id().unwrap_or(0));
+        self.handed_back.retain(|&(v, p, retry)| !(retry && (v, p) == ids));
+    }
+
+    #[cfg(not(windows))]
+    fn forget_lost(&mut self, _id: GamepadId) {}
 
     #[cfg(not(windows))]
     fn next_report(&mut self) -> Option<Input> {
@@ -249,7 +371,7 @@ impl Devices {
         eprintln!("Game controller connected: {}", pad.name());
         self.face = Face::of(pad.vendor_id(), pad.name());
         self.name = pad.name().trim().to_owned();
-        self.triggers = Default::default();
+        self.calibration = Default::default();
         // gilrs files a trigger's first press at full value and then drops the value report
         // that follows when it is equal (a trigger pulled straight to the end): start both
         // at zero so every value reaches the gate.
@@ -270,8 +392,14 @@ impl Devices {
     }
 
     fn next(&mut self) -> Option<Input> {
+        if let Some(input) = self.pending.pop_front() {
+            return Some(input);
+        }
         while let Some(gilrs::Event { id, event, .. }) = self.gilrs.next_event() {
-            match event {
+            if matches!(event, EventType::Disconnected) {
+                self.forget_lost(id);
+            }
+            let raw = match event {
                 EventType::Connected if !self.seated() && self.usable(id) => {
                     self.attach(id);
                     return Some(Input::Attached);
@@ -280,40 +408,25 @@ impl Devices {
                     self.seat = None;
                     self.clear_ff();
                     self.attach_any();
+                    if self.seat.is_some() {
+                        self.pending.push_back(Input::Attached);
+                    }
                     return Some(Input::Detached);
                 }
+                // Every other pad's events are ignored: one seat, one pad.
+                _ if Some(id) != self.seat => continue,
                 // The triggers' value decides, from their rest (gilrs's own press and release
                 // count from zero, which a trigger read through a raw axis need not rest at).
-                EventType::ButtonChanged(button @ (Button::LeftTrigger2 | Button::RightTrigger2), value, _)
-                    if Some(id) == self.seat =>
-                {
-                    let i = usize::from(button == Button::RightTrigger2);
-                    if let Some(down) = self.triggers[i].feed(value) {
-                        return Some(Input::Button([Key::Lt, Key::Rt][i], down));
-                    }
+                EventType::ButtonChanged(button @ (Button::LeftTrigger2 | Button::RightTrigger2), value, _) => {
+                    standard::Raw::Trigger(usize::from(button == Button::RightTrigger2), value)
                 }
-                EventType::ButtonPressed(Button::LeftTrigger2 | Button::RightTrigger2, _)
-                | EventType::ButtonReleased(Button::LeftTrigger2 | Button::RightTrigger2, _) => {}
-                EventType::ButtonPressed(button, _) | EventType::ButtonReleased(button, _)
-                    if Some(id) == self.seat =>
-                {
-                    if let Some(key) = Key::button(button) {
-                        return Some(Input::Button(key, matches!(event, EventType::ButtonPressed(..))));
-                    }
-                }
-                EventType::AxisChanged(axis, value, _) if Some(id) == self.seat => {
-                    let index = match axis {
-                        Axis::LeftStickX => 0,
-                        Axis::LeftStickY => 1,
-                        Axis::RightStickX => 2,
-                        Axis::RightStickY => 3,
-                        _ => continue,
-                    };
-                    // gilrs counts up as positive; the seat's sticks count down as positive.
-                    let value = if index % 2 == 1 { -value } else { value };
-                    return Some(Input::Stick(index, value.clamp(-1., 1.)));
-                }
-                _ => {}
+                EventType::ButtonPressed(button, _) => standard::Raw::Button(button, true),
+                EventType::ButtonReleased(button, _) => standard::Raw::Button(button, false),
+                EventType::AxisChanged(axis, value, _) => standard::Raw::Axis(axis, value),
+                _ => continue,
+            };
+            if let Some(input) = self.calibration.input(raw) {
+                return Some(input);
             }
         }
         self.next_report()
@@ -361,16 +474,17 @@ pub(super) struct Pad {
 
 impl Pad {
     pub(super) fn new(dir: &Path, name: &str) -> Self {
-        let devices = Devices::open()
+        let directory = settings::directory(dir, name);
+        let profile = settings::Profile::load(&directory);
+        let devices = Devices::open(profile.tuning.playstation_direct)
             .map_err(|e| eprintln!("Game controller input unavailable: {e}"))
             .ok();
-        let directory = settings::directory(dir, name);
         Self {
             devices,
             rumble: rumble::RumbleMixer::default(),
             death_tail_s: 0.0,
             player_name: name.to_owned(),
-            profile: settings::Profile::load(&directory),
+            profile,
             directory,
             rebind: None,
             browser: None,
@@ -906,6 +1020,10 @@ impl StandaloneWindowApp {
             self.pad.battle_captions = None;
         }
         self.sync_pad_options();
+        let direct = self.pad.profile.tuning.playstation_direct;
+        if let Some(devices) = self.pad.devices.as_mut() {
+            devices.set_direct(direct);
+        }
         let raw_dt = now
             .duration_since(self.pad.last_frame)
             .as_secs_f32()
@@ -1198,7 +1316,8 @@ impl StandaloneWindowApp {
         }
         let seated = self.pad.devices.as_ref().filter(|d| d.seated());
         let (face, name) = (seated.map(|d| d.face), seated.map_or("", |d| d.name.as_str()));
-        let page = settings::page(&self.pad.profile, ctrl.pad.family, &ctrl.pad.tab, face, name);
+        let path = seated.and_then(Devices::path);
+        let page = settings::page(&self.pad.profile, ctrl.pad.family, &ctrl.pad.tab, face, name, path);
         if page != ctrl.pad.page {
             ctrl.pad.page = page;
             ctrl.refresh_pad_screen();
