@@ -123,6 +123,10 @@ pub(super) fn capture_world(
     if !apply_view(&mut view) {
         return Err("world capture needs a valid view file".into());
     }
+    // `terrain=original`: the capture with Terrain detail on Original (a capture reads no player settings).
+    if value("terrain").as_deref() == Some("original") {
+        scene.set_material_detail(true, false);
+    }
     if scene.is_swbf2() {
         scene.apply_authored_planes(&mut view);
     }
