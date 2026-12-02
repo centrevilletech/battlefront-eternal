@@ -3663,6 +3663,11 @@ impl Scene {
 /// terrain shaders still end it there, and the far ground or the sky shows
 /// past it as in the game.
 fn ground_reach(map: &serde_json::Value) -> Option<[f64; 4]> {
+    // A map with water keeps its ground as far as the view distance says: its water sheet runs
+    // on under the ground and would show where the ground ended.
+    if !map["water"].is_null() {
+        return None;
+    }
     let end = map["distance"]["nearScene"][3].as_f64().filter(|v| v.is_finite() && *v > 0.3)?;
     let posts = map["commandPosts"].as_array().into_iter().flatten().filter_map(|post| {
         Some([post["matrix"][12].as_f64()?, post["matrix"][14].as_f64()?])
@@ -4616,6 +4621,10 @@ mod camera_tests {
         // No near-scene range, or nothing that marks the battlefield: no rule.
         assert_eq!(ground_reach(&serde_json::json!({"commandPosts": [], "spawns": {}, "distance": {"nearScene": [60.0, 170.0, 70.0, 220.0]}})), None);
         assert_eq!(ground_reach(&serde_json::json!({"spawns": {"cp1": [[1.0, 2.0, 3.0]]}})), None);
+        // A map with water: no rule.
+        let mut wet = map.clone();
+        wet["water"] = serde_json::json!({"height": 0.0});
+        assert_eq!(ground_reach(&wet), None);
     }
 
     #[test]
