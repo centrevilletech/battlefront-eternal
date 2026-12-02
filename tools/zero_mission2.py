@@ -781,7 +781,10 @@ def prepare_opening(args, *, initializing=False):
                 optional_failures.append({"id": key, "label": label, "error": why(result)})
             else:
                 errors.append({"id": key, "label": label, "error": why(result)})
-            emit("step", key=key, status="done" if result else "failed", phase=phase, label=label, weight=weight)
+            # A failed step says why in the log too, not only in the receipt.
+            reason = {} if result else {"reason": why(result)}
+            emit("step", key=key, status="done" if result else "failed", phase=phase, label=label, weight=weight,
+                 **reason)
 
         def install(key, work):
             """Check what a step wrote in its working folder and install it: its own products, then the

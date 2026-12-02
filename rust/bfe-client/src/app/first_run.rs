@@ -133,14 +133,16 @@ pub fn failure_message_for(
     let mut lines =
         vec!["These parts of the game could not be prepared from your copy:".to_string()];
     for item in failures.iter().take(3) {
-        let key = item["key"].as_str().unwrap_or("");
+        // The 2004 receipt names a failure `key` and `reason`; the 2005 one `id` and `error`.
+        let key = item["key"].as_str().or_else(|| item["id"].as_str()).unwrap_or("");
         let label = item["label"].as_str().unwrap_or(key);
-        let mut name = if label != key {
+        let mut name = if label != key && !key.is_empty() {
             format!("{label} ({key})")
         } else {
-            key.into()
+            label.into()
         };
-        if let Some(reason) = item["reason"].as_str().filter(|r| !r.is_empty()) {
+        let reason = item["reason"].as_str().or_else(|| item["error"].as_str());
+        if let Some(reason) = reason.filter(|r| !r.is_empty()) {
             name.push_str(": ");
             name.push_str(reason);
         }
@@ -2660,6 +2662,15 @@ mod tests {
         assert!(msg1.contains("Made-up map (map:qq7): bad lvl"), "{msg1}");
         let msg2 = failure_message_for(&root, bfe_family::GameFamily::Swbf2, &snap);
         assert!(msg2.contains("missing (textures)"), "{msg2}");
+        // A 2005 receipt's failure (`id`, `error`) is named with its reason, never as "label ()".
+        std::fs::write(
+            bf2_dir.join(bfe_content::layout::SWBF2_PREPARE_STATE_FILE),
+            r#"{"failures":[{"id":"effects:end1","label":"end1 effects","error":"no room on the drive"}]}"#,
+        )
+        .unwrap();
+        let msg3 = failure_message_for(&root, bfe_family::GameFamily::Swbf2, &snap);
+        assert!(msg3.contains("end1 effects (effects:end1): no room on the drive"), "{msg3}");
+        assert!(!msg3.contains("()"), "{msg3}");
 
         let _ = std::fs::remove_dir_all(&root);
     }
