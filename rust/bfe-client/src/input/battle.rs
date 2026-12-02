@@ -486,7 +486,9 @@ impl Swbf2Input {
             melee_pressed,
             sprint: sprint_out,
             block: held(Block), block_pressed: pressed(Block),
-            roll: pressed(Roll),
+            // The game reads the roll button's down state on every tick it could roll, not its press: a roll
+            // pressed a frame before its direction key still rolls when the key arrives while it is held.
+            roll: pressed(Roll) || (on_foot && held(Roll)),
             target_lock: pressed(GroundLock),
             boost: boost_out,
             zoom_in: held(ZoomIn),
@@ -836,6 +838,28 @@ mod sprint_tests {
         assert!(step(&mut input, &mut tick).1.sprint);
         input.key(KeyCode::AltLeft, true);
         assert!(!step(&mut input, &mut tick).1.sprint);
+    }
+
+    #[test]
+    fn the_roll_is_asked_for_while_its_button_is_held_on_foot() {
+        let mut input = swbf2_input(ControlContext::Infantry);
+        let mut tick = 0;
+        input.key(KeyCode::AltLeft, true);
+        for _ in 0..6 {
+            assert!(step(&mut input, &mut tick).1.roll);
+        }
+        input.key(KeyCode::AltLeft, false);
+        assert!(!step(&mut input, &mut tick).1.roll);
+        // A tap between two samples is still asked for once.
+        input.key(KeyCode::AltLeft, true);
+        input.key(KeyCode::AltLeft, false);
+        assert!(step(&mut input, &mut tick).1.roll);
+        assert!(!step(&mut input, &mut tick).1.roll);
+        // In a vehicle the held button asks nothing after its press.
+        let mut driver = swbf2_input(ControlContext::Vehicle);
+        driver.key(KeyCode::AltLeft, true);
+        step(&mut driver, &mut tick);
+        assert!(!step(&mut driver, &mut tick).1.roll);
     }
 
     #[test]
