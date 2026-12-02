@@ -74,7 +74,8 @@ def ktx_version(path):
     """The version of KTX-Software's `ktx` at `path` as (text, (major, minor)),
     or None if it isn't one."""
     try:
-        run = subprocess.run([str(path), "--version"], capture_output=True, text=True, timeout=60)
+        run = subprocess.run([str(path), "--version"], capture_output=True, text=True, encoding="utf-8",
+                             errors="replace", timeout=60)
     except (OSError, subprocess.SubprocessError):
         return None
     found = re.search(r"ktx version: (v?(\d+)\.(\d+)\S*)", run.stdout + run.stderr)
@@ -169,7 +170,7 @@ def entry(ktx2, width, height, sha1, size):
 
 def read_manifest(directory):
     try:
-        manifest = json.loads((directory / MANIFEST).read_text())
+        manifest = json.loads((directory / MANIFEST).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
     return manifest if isinstance(manifest, dict) and manifest.get("version") == 1 else {}
@@ -331,7 +332,8 @@ def encode_one(encoder, job):
         return job, job.target.stat().st_size, None
     command = [encoder.path, "create", *FLAGS, "--threads", "1", str(job.png), str(temporary)]
     try:
-        run = subprocess.run(command, capture_output=True, text=True)
+        # The encoder may name a file in the system's code page: a message, never a reason to stop.
+        run = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace")
     except OSError as error:
         return job, None, str(error)
     if run.returncode or not temporary.is_file():
@@ -375,7 +377,7 @@ def finish(folder, encoder, log):
     }
     text = json.dumps(manifest, indent=2) + "\n"
     target = folder.path / MANIFEST
-    if not target.is_file() or target.read_text() != text:
+    if not target.is_file() or target.read_text(encoding="utf-8") != text:
         temporary = folder.path / f".{MANIFEST}.{os.getpid()}.tmp"
         write_text_lf(temporary, text)
         replace(temporary, target)

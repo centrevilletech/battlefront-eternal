@@ -72,7 +72,7 @@ COMBO_KEYS = {fnv1a(name): name for name in (
 
 # ODF property names shared with the native class reader. Includes names from
 # swbf-unmunge (MIT) and LibSWBF2 (GPL-3.0), as listed in the notices.
-SWBF2_ODF_KEYS = Path(__file__).with_name("swbf2-property-names.txt").read_text().split()
+SWBF2_ODF_KEYS = Path(__file__).with_name("swbf2-property-names.txt").read_text(encoding="utf-8").split()
 ODF_SPELLINGS = {name.lower(): name for name in SWBF2_ODF_KEYS}
 
 PROPERTY_NAMES = {}

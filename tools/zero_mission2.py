@@ -128,7 +128,7 @@ def listed_missions(game=None):
 
 def write_menu_missions(root, listed, prepared):
     """List the missions from the owned game in their original order, including unfinished maps."""
-    held = set(Path(__file__).with_name("swbf2-held-missions.txt").read_text().splitlines())
+    held = set(Path(__file__).with_name("swbf2-held-missions.txt").read_text(encoding="utf-8").splitlines())
     rows = []
     for row in listed:
         mission_id = f"swbf2/{row['map']}:{row['era']}:{row['mode']}"

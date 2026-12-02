@@ -37,7 +37,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--encoder", default="ktx")
     args = parser.parse_args()
-    version = subprocess.check_output([args.encoder, "--version"], text=True)
+    version = subprocess.check_output([args.encoder, "--version"], text=True, encoding="utf-8", errors="replace")
     # Encoded block goldens depend on the encoder version, unlike decoded PNG
     # rows. Require the pinned executable before replacing committed fixtures.
     if "4.4.2" not in version:

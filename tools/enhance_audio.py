@@ -1020,7 +1020,7 @@ def read_once(path, digest=False):
     seen = READ.get(key)
     if seen is not None and seen[0] == (stat.st_ino, stat.st_mtime_ns, stat.st_size):
         return seen[1]
-    value = hashlib.sha256(path.read_bytes()).hexdigest() if digest else path.read_text()
+    value = hashlib.sha256(path.read_bytes()).hexdigest() if digest else path.read_text(encoding="utf-8")
     if len(READ) > 50000:
         READ.clear()
     READ[key] = ((stat.st_ino, stat.st_mtime_ns, stat.st_size), value)
@@ -1186,7 +1186,7 @@ def plan_stream_settings(session, battles):
         path = PUBLIC / battle / "sound.json"
         if not path.is_file():
             continue
-        manifest = json.loads(path.read_text())
+        manifest = json.loads(path.read_text(encoding="utf-8"))
         kinds = stream_kinds(manifest)
         for name in manifest.get("streams", []):
             planned.setdefault(name, list(kinds.get(name, ("voice" if "vo" in name else "ambience", False))))
@@ -1667,7 +1667,7 @@ def streams_seconds(names):
     whole = 0.
     for name in names:
         try:
-            index = json.loads((PUBLIC / "streams" / f"{name}.json").read_text())
+            index = json.loads((PUBLIC / "streams" / f"{name}.json").read_text(encoding="utf-8"))
             whole += sum(segment_seconds(index, key) for key in index["segments"])
         except (OSError, ValueError, TypeError, KeyError):
             continue
@@ -1701,7 +1701,7 @@ class Battle:
     def __init__(self, sublevel, data, session=None, only=None, count=0, named=False):
         self.sublevel, self.only, self.data = sublevel, only, data
         self.tag = f"[{sublevel}] " if named else ""
-        manifest = json.loads((PUBLIC / sublevel / "sound.json").read_text())
+        manifest = json.loads((PUBLIC / sublevel / "sound.json").read_text(encoding="utf-8"))
         # The bank mapped, not read: a sample's bytes are copied out as it starts (BankSlice), so the
         # battles in hand hold no copies of their samples.
         self.bank = read_archive(PUBLIC / sublevel / "bank.bin") if only != "streams" else b""
@@ -1770,7 +1770,7 @@ class Battle:
         kinds = stream_kinds(manifest)
         jobs = []
         for name in manifest.get("streams", []):
-            index = json.loads((PUBLIC / "streams" / f"{name}.json").read_text())
+            index = json.loads((PUBLIC / "streams" / f"{name}.json").read_text(encoding="utf-8"))
             self.indexes[name] = index
             settings = kinds.get(name, ("voice" if "vo" in name else "ambience", False))
             kind, loop = shared_stream_settings(session, name, settings)

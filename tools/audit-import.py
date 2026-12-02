@@ -310,7 +310,7 @@ def main():
         base = name.split("(")[1].rstrip(")")
         print(f"  {name}: {MODELLESS_BASES.get(base.lower(), '')}; {', '.join(places)}")
     if args.json:
-        args.json.write_text(json.dumps({"unresolved": gaps, "resolvedElsewhere": elsewhere, "modelless": modelless}, indent=1))
+        args.json.write_text(json.dumps({"unresolved": gaps, "resolvedElsewhere": elsewhere, "modelless": modelless}, indent=1), encoding="utf-8")
     return 0
 
 

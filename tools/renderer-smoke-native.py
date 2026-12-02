@@ -725,6 +725,8 @@ def run_render_smoke(
         ],
         env=env,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         capture_output=True,
     )
     if proc.returncode != 0:

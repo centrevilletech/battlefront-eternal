@@ -497,7 +497,7 @@ def bank_clips(archives, bank_name, names, actions):
         path = Path(tmp)
         banks = [node_name(source, b, e) for b, e in nodes(source, b'zaa_') if node_name(source, b, e).lower() == bank_name]
         write_anims(source, names, path, banks=banks, names={crc(n): n for n in actions}, file='vehicle')
-        return json.loads((path / 'vehicle.json').read_text()), (path / 'vehicle.bin').read_bytes()
+        return json.loads((path / 'vehicle.json').read_text(encoding="utf-8")), (path / 'vehicle.bin').read_bytes()
 
 
 def flyer_clips(meta, names):
@@ -802,7 +802,7 @@ def refresh_map(map_name):
     vehicles, and one whose pack cannot be read fails visibly."""
     from extract import PUBLIC
     map_file = PUBLIC / 'maps' / map_name / 'map.json'
-    world = json.loads(map_file.read_text())
+    world = json.loads(map_file.read_text(encoding="utf-8"))
     if 'missions' not in world:
         print(f'{map_name}: an import holding one battle; tools/extract.py {map_name} extracts them all', flush=True)
         return

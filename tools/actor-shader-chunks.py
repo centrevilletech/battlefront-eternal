@@ -26,7 +26,7 @@ STAGES = (('vertex', 'vert'), ('fragment', 'frag'))
 
 
 def load():
-    return json.loads((ROOT / 'manifest.json').read_text())
+    return json.loads((ROOT / 'manifest.json').read_text(encoding="utf-8"))
 
 
 def parts(row, stage):
@@ -36,7 +36,7 @@ def parts(row, stage):
 
 def joined(manifest):
     """key -> {stage: complete source text}."""
-    return {row['key']: {stage: ''.join((ROOT / p).read_text() for p in parts(row, stage)) for stage, _ in STAGES}
+    return {row['key']: {stage: ''.join((ROOT / p).read_text(encoding="utf-8") for p in parts(row, stage)) for stage, _ in STAGES}
             for row in manifest['programs']}
 
 
@@ -79,7 +79,7 @@ def factor(sources):
 
 
 def on_disk():
-    return {f'shared/{p.name}': p.read_text() for p in (ROOT / 'shared').glob('*.glsl')}
+    return {f'shared/{p.name}': p.read_text(encoding="utf-8") for p in (ROOT / 'shared').glob('*.glsl')}
 
 
 def main(argv):
@@ -88,21 +88,21 @@ def main(argv):
         out = pathlib.Path(argv[2]); out.mkdir(parents=True, exist_ok=True)
         for key, text in joined(manifest).items():
             for stage, ext in STAGES:
-                (out / (key.replace('/', '-') + '.' + ext)).write_text(text[stage])
+                (out / (key.replace('/', '-') + '.' + ext)).write_text(text[stage], encoding="utf-8")
         print('joined', len(manifest['programs']), 'programs')
     elif len(argv) == 3 and argv[1] == '--factor':
         src = pathlib.Path(argv[2])
-        sources = {row['key']: {stage: (src / (row['key'].replace('/', '-') + '.' + ext)).read_text() for stage, ext in STAGES}
+        sources = {row['key']: {stage: (src / (row['key'].replace('/', '-') + '.' + ext)).read_text(encoding="utf-8") for stage, ext in STAGES}
                    for row in manifest['programs']}
         files, lists = factor(sources)
         for old in (ROOT / 'shared').glob('*.glsl'):
             old.unlink()
         for name, text in files.items():
-            (ROOT / name).write_text(text)
+            (ROOT / name).write_text(text, encoding="utf-8")
         for row in manifest['programs']:
             for stage, _ in STAGES:
                 row[stage] = lists[row['key']][stage]
-        (ROOT / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
+        (ROOT / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n', encoding="utf-8")
         print('factored', len(sources), 'programs into', len(files), 'chunks')
     elif argv[1:] == ['--check']:
         files, lists = factor(joined(manifest))

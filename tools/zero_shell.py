@@ -571,7 +571,7 @@ def extracted_missions(public=PUBLIC):
     its world; an older extraction's one), for every map.json."""
     found = {}
     for path in sorted((public / "maps").glob("*/map.json")):
-        world = json.loads(path.read_text())
+        world = json.loads(path.read_text(encoding="utf-8"))
         battles = world.get("missions")
         if battles is None:
             battles = {(world.get("mission") or {}).get("name"): world}
@@ -1005,7 +1005,7 @@ def refresh_common(locl, game=GAME, public=PUBLIC):
     if not path.exists():
         print("common: no common.json; tools/extract.py writes it", flush=True)
         return None
-    common = json.loads(path.read_text())
+    common = json.loads(path.read_text(encoding="utf-8"))
     textures = shell_textures(game)
     added = write_textures(textures, set(textures) - set(common["textures"]), out / "textures")
     common["textures"] = dict(sorted({**common["textures"], **added}.items()))
@@ -1036,7 +1036,7 @@ def write_catalog(locl, game=GAME, public=PUBLIC, music=None, whooshes=None):
     out = public / "common" / "shell"
     out.mkdir(parents=True, exist_ok=True)
     path = out / "shell.json"
-    old = json.loads(path.read_text()) if path.exists() else {}
+    old = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
     sources = movie_sources(game)
     catalog, config = sources if sources else ({}, {})
     if sources:

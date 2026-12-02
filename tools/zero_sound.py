@@ -714,7 +714,7 @@ def write_streams(stream_calls, out_dir, root=None):
         existing = out_dir / f"{name}.json"
         if reuse and existing.exists() and (out_dir / f"{name}.bin").exists():
             try:
-                written[name] = len(json.loads(existing.read_text())["segments"])
+                written[name] = len(json.loads(existing.read_text(encoding="utf-8"))["segments"])
                 continue
             except (OSError, ValueError, KeyError):
                 pass
@@ -874,7 +874,7 @@ def write_audio(map_name, mission_name, mission_calls, sides, map_data, side_arc
     # a lock held only for it (tools/prepare.py runs maps side by side).
     index_path = out_root / "index.json"
     with shared_lock("audio-index"):
-        index = json.loads(index_path.read_text()) if index_path.exists() else {}
+        index = json.loads(index_path.read_text(encoding="utf-8")) if index_path.exists() else {}
         index.setdefault("missions", {})[mission_name] = sub
         index.setdefault("maps", {})[map_name] = sub
         temporary = index_path.with_suffix(".json.part")

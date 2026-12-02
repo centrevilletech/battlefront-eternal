@@ -49,7 +49,7 @@ def owned_games(retail):
 
 
 def current(data, families=None, *, fresh=False):
-    versions = json.loads((TOOLS / "content-version.json").read_text())
+    versions = json.loads((TOOLS / "content-version.json").read_text(encoding="utf-8"))
     second = data / "swbf2" / ".content"
     if (data / ".prepare-swbf2.json").is_file():
         second = data
@@ -62,7 +62,7 @@ def current(data, families=None, *, fresh=False):
     for family in families:
         folder, name, field, wanted = receipts[family]
         try:
-            receipt = json.loads((folder / name).read_text())
+            receipt = json.loads((folder / name).read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return False
         if not isinstance(receipt, dict) or receipt.get(field) != wanted or not (folder / "maps").is_dir():

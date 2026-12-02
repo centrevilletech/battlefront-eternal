@@ -49,7 +49,7 @@ LOOKAHEAD = 256
 def _meminfo():
     """(total, available) bytes from /proc/meminfo, or (None, None)."""
     try:
-        info = dict(line.split(":", 1) for line in Path("/proc/meminfo").read_text().splitlines())
+        info = dict(line.split(":", 1) for line in Path("/proc/meminfo").read_text(encoding="utf-8").splitlines())
         return int(info["MemTotal"].split()[0]) * 1024, int(info["MemAvailable"].split()[0]) * 1024
     except (OSError, KeyError, ValueError, IndexError):
         return None, None
@@ -59,7 +59,7 @@ def _reclaimable(path):
     """The file cache a cgroup holds, which is given back when needed (as MemAvailable counts it);
     shared memory is counted as file but is not given back. 0 when the cgroup does not say."""
     try:
-        stat = dict(line.split() for line in (path / "memory.stat").read_text().splitlines() if line.count(" ") == 1)
+        stat = dict(line.split() for line in (path / "memory.stat").read_text(encoding="utf-8").splitlines() if line.count(" ") == 1)
         return max(0, int(stat.get("file", 0)) - int(stat.get("shmem", 0)))
     except (OSError, ValueError):
         return 0
@@ -70,16 +70,16 @@ def _cgroup_room(proc=Path("/proc/self/cgroup"), root=Path("/sys/fs/cgroup"), *,
     and its parents (cgroup v2), or None without a limit; with limits, the
     tightest limit itself."""
     try:
-        line = next(line for line in proc.read_text().splitlines() if line.startswith("0::"))
+        line = next(line for line in proc.read_text(encoding="utf-8").splitlines() if line.startswith("0::"))
     except (OSError, StopIteration):
         return None
     path = root / line[3:].strip().lstrip("/")
     room = None
     while True:
         try:
-            limit = (path / "memory.max").read_text().strip()
+            limit = (path / "memory.max").read_text(encoding="utf-8").strip()
             if limit != "max":
-                current = 0 if limits else int((path / "memory.current").read_text().strip())
+                current = 0 if limits else int((path / "memory.current").read_text(encoding="utf-8").strip())
                 if current:
                     current -= _reclaimable(path)
                 left = max(0, int(limit) - current)
@@ -112,7 +112,8 @@ def _macos():
     import subprocess
     total = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
     try:
-        text = subprocess.run(["vm_stat"], capture_output=True, text=True, timeout=5, check=True).stdout
+        text = subprocess.run(["vm_stat"], capture_output=True, text=True, encoding="utf-8", errors="replace",
+                              timeout=5, check=True).stdout
     except (OSError, subprocess.SubprocessError):
         return total, None
     page = 4096
@@ -146,7 +147,7 @@ def own_private(fallback=256 * MB):
     largest resident size so far; Windows: its private bytes), or fallback where nothing says."""
     try:
         if sys.platform.startswith("linux"):
-            for line in Path("/proc/self/status").read_text().splitlines():
+            for line in Path("/proc/self/status").read_text(encoding="utf-8").splitlines():
                 if line.startswith("RssAnon:"):
                     return int(line.split()[1]) * 1024
         elif sys.platform == "darwin":

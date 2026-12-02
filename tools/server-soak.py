@@ -35,7 +35,7 @@ def request(port, path, token=None):
 
 
 def rss_kib(pid):
-    for line in Path(f"/proc/{pid}/status").read_text().splitlines():
+    for line in Path(f"/proc/{pid}/status").read_text(encoding="utf-8").splitlines():
         if line.startswith("VmRSS:"):
             return int(line.split()[1])
     raise RuntimeError("server process has no resident memory sample")
@@ -54,10 +54,10 @@ def battle(binary, content, mission, fixtures):
             "data": str(content), "gamePort": game_port, "bind": LOOPBACK, "discovery": False,
             "onlineNoticeAccepted": False, "name": "Soak", "rotation": [mission],
             "minPlayers": 0, "aiUnitsPerTeam": 8, "ai": "classic",
-        }))
+        }), encoding="utf-8")
         env = {k: v for k, v in os.environ.items() if not k.startswith("BFE_")}
         env.update(PORT=str(admin_port), BFE_MASTER_URL="http://127.0.0.1:9")
-        with (state / "server.log").open("w") as log:
+        with (state / "server.log").open("w", encoding="utf-8") as log:
             child = subprocess.Popen([str(binary), "--serve", "--dir", folder], env=env, stdout=log, stderr=log)
             try:
                 until = time.monotonic() + 120
@@ -74,7 +74,7 @@ def battle(binary, content, mission, fixtures):
                     if health["status"] == "fault":
                         raise RuntimeError(health["error"])
                     time.sleep(0.25)
-                token = (state / "operator-token").read_text().strip()
+                token = (state / "operator-token").read_text(encoding="utf-8").strip()
                 started = time.monotonic()
                 next_sample = started
                 samples = []
@@ -111,7 +111,7 @@ def battle(binary, content, mission, fixtures):
                 if growth > 16384 or max(warm) - min(warm) > 32768:
                     raise RuntimeError("resident memory did not plateau after warmup")
             except BaseException:
-                print((state / "server.log").read_text()[-8192:], flush=True)
+                print((state / "server.log").read_text(encoding="utf-8")[-8192:], flush=True)
                 raise
             finally:
                 if child.poll() is None:
