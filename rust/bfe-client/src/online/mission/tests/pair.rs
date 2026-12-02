@@ -702,8 +702,11 @@ fn an_online_soldier_dies_in_a_region_in_both_views() {
     // The post he asks for, by its number in the server's list (`BFE_LAVA_POST`; 0 lets the server choose).
     let post: u16 = std::env::var("BFE_LAVA_POST").ok().and_then(|v| v.parse().ok()).unwrap_or(LAVA_POST);
     pair.turn(&[], vec![(3, [class.to_le_bytes(), post.to_le_bytes()].concat())]);
-    // Steered as the headless walker goes: to the Imperial platform's edge (-65, -47), then off it (-65, -70).
-    let points = [[-65.0, -47.0], [-65.0, -70.0]];
+    // A network spawn takes its point on the post's spawn path from the battle's gameplay stream, so where he
+    // stands first depends on what the battle drew before. He is steered first to one point of that path,
+    // (-3.6, 26.1), from where the way to the Imperial platform's edge (-65, -47) crosses the lava pit, then off
+    // the platform (-65, -70).
+    let points = [[-3.6, 26.1], [-65.0, -47.0], [-65.0, -70.0]];
     let (mut alive_at, mut died, mut next, mut look) = (None, None, 0usize, [0.0f64; 2]);
     for tick in 0..1500u32 {
         let own = &pair.receiver.own;
@@ -722,7 +725,7 @@ fn an_online_soldier_dies_in_a_region_in_both_views() {
         pair.turn(&[], vec![]);
         judge.see(&pair);
     }
-    eprintln!("LAVA {query}: alive from {alive_at:?}, died {died:?}");
+    eprintln!("LAVA {query}: alive from {alive_at:?}, died {died:?}, last at {:?}, waypoint {next}", pair.receiver.own.position);
     judge.verdict(600);
     // Over the pit, at the height of its damage region's top (59.6) and a soldier's radius above it.
     let (_, at) = died.expect("the walk ended in a death");
