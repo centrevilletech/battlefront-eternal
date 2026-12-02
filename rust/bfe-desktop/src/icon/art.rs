@@ -571,7 +571,8 @@ pub fn compose(design: Design, inputs: &Inputs, n: usize) -> Result<Image, Strin
     };
     let planet = |f: f32| {
         inputs.swbf2_title.as_ref().map_or_else(|| theme_plate(n), |src| {
-            let mut g = backdrop_crop(src, 705., 650., 262., n);
+            // The planet's surface below the title's shadow, left of the sun's glare.
+            let mut g = backdrop_crop(src, 660., 700., 218., n);
             darken(&mut g, f, 1.1);
             g
         })
@@ -603,7 +604,10 @@ pub fn compose(design: Design, inputs: &Inputs, n: usize) -> Result<Image, Strin
             let unit = inputs.unit.as_ref().ok_or("no unit picture")?;
             let side = (900. * k).round() as usize;
             let mut sprite = unit.sprite.resize(side, side);
-            rim(&mut sprite, ORANGE_HI, px(-16.), px(12.), 14. * k);
+            // The rim's offset and width follow the droid's size: this framing shows the droid at
+            // 0.70 of the size the rim was set on (wider lens, chest-up square), so it is 0.70 too.
+            const RIM: f32 = 0.70;
+            rim(&mut sprite, ORANGE_HI, px(-16. * RIM), px(12. * RIM), 14. * RIM * k);
             let at = (px(55.), px(55.));
             shadow(&mut bg, &sprite, at, (px(18.), px(26.)), 26. * k, 0.85);
             bg.draw(&sprite, at.0, at.1);

@@ -28,47 +28,88 @@ const CLASSES: [&str; 5] = ["cis_inf_engineer", "cis_inf_sniper", "cis_inf_marin
 /// Clone Wars maps tried in order; the first prepared one that lists a droid class is used.
 const MAPS: [&str; 15] = ["tat2", "nab2", "geo1", "kas2", "mus1", "uta1", "fel1", "kam1", "myg1", "cor1", "dag1", "yav1", "pol1", "tan1", "dea1"];
 
-/// Runs the bake; `Ok` when the folder holds the whole icon set.
+/// Runs the bake; `Ok` when the folder holds the whole icon set. Nothing is ever shown: the
+/// droid is drawn in a context with no window (surfaceless EGL: a GPU's, else Mesa's software
+/// device), else in a window that is never mapped (Windows, or X11); with neither, no bake.
 pub fn run(opts: &StandaloneOptions, dir: &Path) -> Result<(), String> {
-    let event_loop = super::new_event_loop()?;
-    let mut app = BakeApp { opts: opts.clone(), dir: dir.to_path_buf(), result: None };
+    let start = Instant::now();
+    let root = opts.content_dir.clone().ok_or("no content folder")?;
+    let design = icon::design(&icon::games(&root)).ok_or("no game is prepared")?;
+    let mut inputs = icon::read_inputs(&root);
+    if design != art::Design::Swbf1Only {
+        let render = match crate::headless::headless() {
+            Ok(context) => {
+                eprintln!("icon bake: drawing in a {} context", context.kind);
+                render_unit(&root, || context.gl())?
+            }
+            Err(reason) => {
+                eprintln!("icon bake: no windowless context ({reason}); trying a window that is never shown");
+                hidden_window_render(opts, &root)?
+            }
+        };
+        eprintln!("icon bake: droid drawn {:.1} s after start", start.elapsed().as_secs_f32());
+        inputs.unit = Some(art::unit_from_render(&render));
+    }
+    finish(design, inputs, dir, start)
+}
+
+/// An event loop whose windows can stay unmapped: Windows, or X11 (also under a Wayland desktop
+/// that runs Xwayland). A Wayland window cannot be hidden, so there is none.
+#[cfg(target_os = "linux")]
+fn hidden_event_loop() -> Result<winit::event_loop::EventLoop<()>, String> {
+    use winit::platform::x11::EventLoopBuilderExtX11;
+    if std::env::var_os("DISPLAY").is_none_or(|v| v.is_empty()) {
+        return Err("no X display: a Wayland window cannot be kept hidden, so the packaged icon stays".into());
+    }
+    winit::event_loop::EventLoop::builder().with_x11().build().map_err(|e| e.to_string())
+}
+
+#[cfg(target_os = "windows")]
+fn hidden_event_loop() -> Result<winit::event_loop::EventLoop<()>, String> {
+    winit::event_loop::EventLoop::builder().build().map_err(|e| e.to_string())
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
+fn hidden_event_loop() -> Result<winit::event_loop::EventLoop<()>, String> {
+    Err("no hidden window on this system".into())
+}
+
+fn hidden_window_render(opts: &StandaloneOptions, root: &Path) -> Result<art::Image, String> {
+    let event_loop = hidden_event_loop()?;
+    let mut app = BakeApp { opts: opts.clone(), root: root.to_path_buf(), result: None };
     event_loop.run_app(&mut app).map_err(|e| e.to_string())?;
-    app.result.unwrap_or_else(|| Err("the bake's window never opened".into()))
+    app.result.unwrap_or_else(|| Err("the hidden window never opened".into()))
 }
 
 struct BakeApp {
     opts: StandaloneOptions,
-    dir: PathBuf,
-    result: Option<Result<(), String>>,
+    root: PathBuf,
+    result: Option<Result<art::Image, String>>,
 }
 
 impl ApplicationHandler for BakeApp {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.result.is_none() {
-            self.result = Some(bake(&self.opts, &self.dir, event_loop));
+            // Never mapped: X11 and Windows keep an invisible window off the screen.
+            let attrs = Window::default_attributes()
+                .with_title("Battlefront Eternal")
+                .with_inner_size(PhysicalSize::new(320u32, 240u32))
+                .with_visible(false)
+                .with_active(false);
+            self.result = Some(super::open_gl_window(event_loop, attrs, self.opts.desktop_gl).and_then(|frame| {
+                let shown = frame.window.is_visible().unwrap_or(false);
+                if shown {
+                    return Err("the bake's window would be shown".into());
+                }
+                render_unit(&self.root, || super::gl_context(&frame.display))
+            }));
             event_loop.exit();
         }
     }
     fn window_event(&mut self, _: &ActiveEventLoop, _: WindowId, _: WindowEvent) {}
 }
 
-fn bake(opts: &StandaloneOptions, dir: &Path, event_loop: &ActiveEventLoop) -> Result<(), String> {
-    let start = Instant::now();
-    let root = opts.content_dir.clone().ok_or("no content folder")?;
-    let design = icon::design(&icon::games(&root)).ok_or("no game is prepared")?;
-    let mut inputs = icon::read_inputs(&root);
-    if design != art::Design::Swbf1Only {
-        // Hidden where the platform allows it (X11, Windows); Wayland shows it for the bake.
-        let attrs = Window::default_attributes()
-            .with_title("Battlefront Eternal")
-            .with_inner_size(PhysicalSize::new(320u32, 240u32))
-            .with_visible(false)
-            .with_active(false);
-        let frame = super::open_gl_window(event_loop, attrs, opts.desktop_gl)?;
-        let render = render_unit(&root, || super::gl_context(&frame.display))?;
-        eprintln!("icon bake: droid drawn {:.1} s after start", start.elapsed().as_secs_f32());
-        inputs.unit = Some(art::unit_from_render(&render));
-    }
+fn finish(design: art::Design, inputs: art::Inputs, dir: &Path, start: Instant) -> Result<(), String> {
     let full = art::compose(design, &inputs, art::SIZE)?;
     icon::write_set(dir, &full)?;
     eprintln!(
