@@ -420,6 +420,52 @@ pub fn spawn_wait_back_key(code: &str) -> bool {
     matches!(code, "Escape" | "Backspace")
 }
 
+/// Which of the spawn page and the scoreboard has the player's keys, pointer, wheel and pad, and which is drawn,
+/// in both games: the one notion of "the spawn page is visible" every handler asks.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct OverlayRoute {
+    /// The spawn page is open (shown, or put away for the wave with only the count up).
+    pub spawn_open: bool,
+    /// The page is put away for the wave: only the count shows.
+    pub spawn_hidden: bool,
+    /// Either game's scoreboard is open.
+    pub board_open: bool,
+}
+
+impl OverlayRoute {
+    /// The spawn page is visible: open, not put away for the wave, no board over it.
+    pub fn spawn_visible(self) -> bool {
+        self.spawn_open && !self.spawn_hidden && !self.board_open
+    }
+
+    /// Tab opens the board in both games, alive or waiting for the wave; on the visible spawn page it steps the
+    /// posts instead.
+    pub fn tab_opens_board(self, code: &str, down: bool, repeat: bool) -> bool {
+        code == "Tab" && down && !repeat && !self.board_open && !self.spawn_visible()
+    }
+
+    /// The board over the wait: the hidden page draws nothing and the board is updated and drawn.
+    pub fn board_over_wait(self) -> bool {
+        self.spawn_open && self.spawn_hidden && self.board_open
+    }
+
+    /// An open board takes the pointer, the clicks and the wheel before the spawn page.
+    pub fn board_takes_pointer(self) -> bool {
+        self.board_open
+    }
+
+    /// A Back key brings the put-away page back (or keeps the earlier pick) only with no board over it.
+    pub fn back_reaches_page(self, code: &str) -> bool {
+        spawn_wait_back_key(code) && self.spawn_open && !self.board_open
+    }
+
+    /// The pad's buttons speak the spawn page's keys (A spawns, the shoulders step the posts) only while it is
+    /// visible; over a board they are the board's.
+    pub fn pad_on_spawn_page(self) -> bool {
+        self.spawn_visible()
+    }
+}
+
 /// Whether only the count shows: the battle holds a chosen deployment that still waits for its wave, and the
 /// player has not brought the page back.
 pub fn waiting_hidden(due: Option<f64>, page_back: bool) -> bool {
@@ -519,6 +565,66 @@ impl SpawnWait {
 #[cfg(test)]
 mod spawn_wait_tests {
     use super::*;
+    use bfe_battle_ui::scoreboard::{ScoreboardController, WorldScoreboardPort};
+    use bfe_battle_ui::OwnedUiSurface;
+
+    const FRAME: f64 = 1. / 60.;
+
+    fn board(family: GameFamily) -> (ScoreboardController, WorldScoreboardPort, OwnedUiSurface) {
+        let mut port = WorldScoreboardPort::new();
+        port.family = family;
+        port.network = true;
+        (ScoreboardController::try_with_family(family, 768.).unwrap(), port, OwnedUiSurface::new(1024, 768))
+    }
+
+    // One frame of the battle's overlay update for the board, as `update_and_build_overlays` runs it: the
+    // board is updated whenever the spawn page is not visible, told only whether the page is visible.
+    fn frame(c: &mut ScoreboardController, port: &mut WorldScoreboardPort, surface: &OwnedUiSurface, route: OverlayRoute) {
+        if !route.spawn_visible() {
+            c.update(FRAME, port, surface, route.spawn_visible(), false);
+        }
+    }
+
+    // Tab opens the board and a held Tab closes it on release, in both games, alive and dead (waiting for
+    // the wave with only the count up); the 2005 battle always has its mission screen, which once kept
+    // Tab from opening anything there.
+    #[test]
+    fn tab_opens_and_closes_the_board_in_both_games_alive_and_waiting() {
+        for family in [GameFamily::Swbf1, GameFamily::Swbf2] {
+            for (spawn_open, spawn_hidden, how) in [(false, false, "alive"), (true, true, "waiting for the wave")] {
+                let (mut c, mut port, surface) = board(family);
+                let mut route = OverlayRoute { spawn_open, spawn_hidden, board_open: false };
+                assert!(route.tab_opens_board("Tab", true, false), "{family:?} {how}: Tab opens the board");
+                assert!(c.peek(&port, &surface, route.spawn_visible(), false), "{family:?} {how}");
+                let _ = c.input.key("Tab", true, false, false, false, |_, _| None);
+                route.board_open = c.model.is_open();
+                assert!(route.board_open && !route.spawn_visible());
+                assert_eq!(route.board_over_wait(), spawn_hidden);
+                assert!(!route.tab_opens_board("Tab", true, false), "an open board is not opened again");
+                // Held past half a second: the board stays open while held, refreshed every frame.
+                for _ in 0..40 {
+                    frame(&mut c, &mut port, &surface, route);
+                    assert!(c.model.is_open(), "{family:?} {how}: held, the board stays");
+                }
+                // Released: it closes.
+                let _ = c.input.key("Tab", false, false, false, false, |_, _| None);
+                frame(&mut c, &mut port, &surface, route);
+                frame(&mut c, &mut port, &surface, route);
+                assert!(!c.model.is_open(), "{family:?} {how}: released, the board closes");
+                // A tap pins it open; the next press and release closes it.
+                assert!(c.peek(&port, &surface, false, false));
+                let _ = c.input.key("Tab", true, false, false, false, |_, _| None);
+                frame(&mut c, &mut port, &surface, route);
+                let _ = c.input.key("Tab", false, false, false, false, |_, _| None);
+                for _ in 0..60 {
+                    frame(&mut c, &mut port, &surface, route);
+                }
+                assert!(c.model.is_open(), "{family:?} {how}: tapped, the board stays");
+            }
+        }
+        // On the visible spawn page Tab steps the posts.
+        assert!(!OverlayRoute { spawn_open: true, spawn_hidden: false, board_open: false }.tab_opens_board("Tab", true, false));
+    }
 
     // Only a chosen deployment that still waits hides the page; the player bringing it back shows it.
     #[test]
@@ -2494,6 +2600,15 @@ impl BattleController {
     /// Whether either game's scoreboard is open.
     pub fn any_board_open(&self) -> bool {
         self.scoreboard_ctrl.model.is_open()
+    }
+
+    /// Which of the spawn page and the scoreboard has the input and is drawn (see [`OverlayRoute`]).
+    pub fn overlay_route(&self) -> OverlayRoute {
+        OverlayRoute {
+            spawn_open: self.spawn_ctrl.is_open(),
+            spawn_hidden: self.spawn_waiting_hidden(),
+            board_open: self.any_board_open(),
+        }
     }
 
     /// Chosen in a server battle and waiting for the spawn wave, with the spawn page put away: only the count shows
@@ -4654,8 +4769,9 @@ impl BattleController {
             return;
         }
 
-        // 5. Scoreboard toggle on Tab or navigation when open (2004 scoreboard; 2005 uses `mission_screen`).
-        if self.mission_screen.is_none() && code == "Tab" && down && !repeat && !self.scoreboard_ctrl.model.is_open() {
+        // 5. Scoreboard toggle on Tab or navigation when open, in both games (the 2005 boards are the
+        // scoreboard's pages), alive or with only the wave's count up.
+        if self.overlay_route().tab_opens_board(code, down, repeat) {
             self.sync_ports_cold(&settings.player.profile_name);
             if let Some(replicas) = &self.scene.online {
                 let surface = HudBatchSurface {
