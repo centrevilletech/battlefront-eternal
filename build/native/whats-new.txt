@@ -4,11 +4,10 @@
 # The game shows them once after it updates (What's new), in the update notice, and in Options,
 # UPDATES under separate NEW and BUG FIXES headings. Lines starting with # are comments and are
 # not shown. Write them for each preview in the change that merges it; no dashes between words.
-New: Battlefront II bots find their way across each map and pick command posts as the game does
-New: Polis Massa Conquest in both eras, completing all 89 Battlefront II missions
-New: Battlefront II scoreboards with team emblems, awards and network player list
-New: Naboo's night sky shows its star field
-Fixed: The Battlefront (2004) camera keeps up with your soldier again instead of trailing behind as you move
-Fixed: PlayStation controllers on Windows no longer fire or turn by themselves, and RB/LB change the spawn command post
-Fixed: The mouse works on every button of the Mods screens, and confirm boxes keep their safe answer
-Fixed: Battlefront II walkers turn at their own speeds
+New: The launcher's icon is made from your own game files
+New: Battlefront II heroes are announced when they arrive and when they fall, with their own music
+New: Enhanced Geonosis sky is one seamless dome
+Fixed: Battlefront II shots leave your gun the moment you fire
+Fixed: Capturing a command post plays its alarm and radio call again
+Fixed: The Battlefront II minimap turns the right way
+Fixed: Battlefront II starfighters show their wings, arms and doors
