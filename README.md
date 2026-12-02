@@ -4,7 +4,7 @@ A free, open-source (GPL-3.0-only) fan-made engine, written in Rust, that
 plays both *Star Wars: Battlefront* (2004) and *Star Wars: Battlefront II*
 (2005) from your own PC copies in one client, one launcher and one dedicated
 server. It runs all 17 maps (30 Conquest battles) of the 2004 game and all
-24 maps (87 of 89 Instant Action missions, including heroes, vehicles and
+24 maps (all 89 Instant Action missions, including heroes, vehicles and
 Space battles) of the 2005 game, with up to 64 players online, a pure-Rust
 Lua 5.0 virtual machine (`rust/bfe-script`) for stock and mod mission scripts,
 a built-in mod manager, OpenGL Classic and Enhanced visuals, 48 kHz Classic
@@ -16,7 +16,7 @@ Linux (x64 and ARM64) and macOS (Apple silicon).
 | Capability | Battlefront Eternal today |
 | --- | --- |
 | **Games supported** | *Star Wars: Battlefront* (2004) and *Star Wars: Battlefront II* (2005), one launcher, mixed playlists |
-| **Maps and missions** | **2004:** all 17 maps, 30 Conquest battles. **2005:** all 24 maps (ground and Space), 87 of 89 Instant Action missions (Conquest, 2-flag CTF, 1-flag CTF, Hunt, XL, Hero Assault, Space Assault; Polis Massa Conquest in both eras held back) |
+| **Maps and missions** | **2004:** all 17 maps, 30 Conquest battles. **2005:** all 24 maps (ground and Space), all 89 Instant Action missions (Conquest, 2-flag CTF, 1-flag CTF, Hunt, XL, Hero Assault, Space Assault) |
 | **Online multiplayer** | Up to 64 players (32 a side), bots filling empty slots, 60 Hz encrypted UDP, server browser with measured ping, LAN, NAT hole punching and relay, spectating and replays |
 | **Dedicated servers** | `bfeserver`: headless Linux (x64 and ARM64, no GPU), systemd, Docker, LinuxGSM, or hosted from the app; single-game or mixed 2004/2005 playlists |
 | **Mods and Lua scripts** | Built-in **MODS** manager for both games (add-on maps, replacement mods, folders/ZIP/7z/RAR, one-switch Classic Only, online Get and join); 2005 stock and mod mission scripts run on `rust/bfe-script`, a sandboxed pure-Rust Lua 5.0.3 VM |
@@ -177,7 +177,7 @@ or on a server, can mix battles from both.
 
 ### Star Wars: Battlefront II (2005)
 
-- **87 of 89 missions on 24 maps.** Every map of the 2005 game, ground and Space,
+- **All 89 missions on 24 maps.** Every map of the 2005 game, ground and Space,
   in Conquest, 2-flag CTF, 1-flag CTF, Hunt, XL, Hero Assault and Space
   Assault, by the 2005 game's own mission scripts.
 - **Heroes and villains.** Play as a hero in Hero Assault, or earn one in the
@@ -217,7 +217,7 @@ or on a server, can mix battles from both.
 | Mustafar | Conquest, 2-flag CTF | Conquest, 2-flag CTF |
 | Mygeeto | Conquest, 2-flag CTF | Conquest, 2-flag CTF |
 | Naboo | Conquest, 2-flag CTF, Hunt | Conquest, 2-flag CTF |
-| Polis Massa | 2-flag CTF | 2-flag CTF |
+| Polis Massa | Conquest, 2-flag CTF | Conquest, 2-flag CTF |
 | Tantive IV | Conquest, 1-flag CTF | Conquest, 1-flag CTF |
 | Utapau | Conquest, 1-flag CTF | Conquest, 1-flag CTF |
 | Yavin 4 | Conquest, 1-flag CTF | Conquest, 1-flag CTF |
@@ -230,16 +230,15 @@ or on a server, can mix battles from both.
 
 ### Known gaps in Battlefront II
 
-- **Two missions are held back.** Polis Massa Conquest loads in both eras,
-  but neither side gains a command post or loses reinforcements in a
-  five-minute bot battle, so the app does not offer it. Polis Massa's two-flag
-  CTF plays in both eras.
-- **Bots.** Bots still stand around on some Conquest maps: in a short bot
-  battle on Mustafar they spent about 57% of their time standing still, and
-  about 50% on Jabba's Palace. In hour-long bot battles of two-flag CTF,
-  neither team captured a flag on Geonosis (Clone Wars), Mustafar (Galactic
-  Civil War), Mygeeto (both eras) or Polis Massa (Clone Wars); players can
-  capture flags on every map offering the mode.
+- **Bots.** Bots still stand around more on some maps: in 15-minute bot
+  battles about half the time on Naboo's Conquest, about 40% on Jabba's
+  Palace and about a third on Mustafar and Tantive IV. No hour-long bot
+  battle of two-flag CTF on Mygeeto reached the five captures that end it
+  (four at most), and in 15-minute bot battles of Space one-flag CTF the bots
+  never captured the flag; players can capture flags on every map offering
+  the mode. On Polis Massa's Conquest the attacking army won all 24 of our
+  bot battles (both eras, 5 to 12 minutes each); a bot battle of the 2005 game
+  itself went the same way (the CIS won in about nine minutes).
 - **Sound and look.** Some mission sounds are still missing. The shield
   generator's glass tank in the capital ship rooms is brighter than in the
   2005 game.
@@ -559,7 +558,7 @@ and building the packages.
 Yes. Battlefront Eternal plays both *Star Wars: Battlefront* (2004) and *Star Wars: Battlefront II* (2005) in one client, one launcher and one dedicated server, including mixed playlists from both games.
 
 **How many maps and modes?**
-Battlefront (2004) runs all 17 maps (the 16 original maps plus Jabba's Palace) and all 30 Conquest battles. Battlefront II (2005) runs all 24 maps (18 ground and 6 Space) and 87 of its 89 Instant Action missions across Conquest, 2-flag CTF, 1-flag CTF, Hunt, XL, Hero Assault and Space Assault; only Polis Massa Conquest in both eras is held back.
+Battlefront (2004) runs all 17 maps (the 16 original maps plus Jabba's Palace) and all 30 Conquest battles. Battlefront II (2005) runs all 24 maps (18 ground and 6 Space) and all 89 of its Instant Action missions across Conquest, 2-flag CTF, 1-flag CTF, Hunt, XL, Hero Assault and Space Assault.
 
 **Do mods and custom maps work? Do their Lua scripts run?**
 Yes. The built-in **MODS** manager supports community add-on maps and replacement mods for both games from folders, ZIP, 7z and RAR archives, with one-switch **CLASSIC ONLY** and online **Get and join**. Battlefront II (2005) add-on maps and replacement `mission.lvl` mods run their compiled Lua 5.0 mission scripts on `rust/bfe-script`, the engine's sandboxed pure-Rust Lua 5.0.3 VM (2004 Lua 4.0 scripts are read at preparation; Unofficial v1.3 Patch custom eras/modes and `shell.lvl` menu scripts are not wired yet, and executables/DLLs are refused by design).

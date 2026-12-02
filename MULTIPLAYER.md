@@ -1464,6 +1464,6 @@ Each of these answers a question before the design leans on it:
 | Dedicated-server setup: SteamCMD acquisition, server-data bundles, the menu and CLI, packages | An operator prepares a GPU-free VPS through Steam sign-in or bundle import, then three PCs join without editing config files |
 | 64-player qualification | Full battles on separate machines meet the tick, bandwidth and delivered-state-age gates |
 | Intel Macs | Signed, notarized Intel Mac builds (Apple silicon is shipped) |
-| Remaining Battlefront II gaps | Polis Massa Conquest in both eras, bot improvements on remaining Conquest and 2-flag CTF maps, and missing mission sounds |
+| Remaining Battlefront II gaps | Bot improvements on remaining Conquest and CTF maps, and missing mission sounds |
 | Follow-up | Downloadable server replays and Unofficial v1.3 Patch custom eras/modes for mods |
 | Later consideration | Voice, optional account linking, any global stats proposal; no launch dependency |

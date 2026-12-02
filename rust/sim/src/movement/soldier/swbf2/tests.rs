@@ -203,12 +203,16 @@ fn roll_boosts_existing_motion_once_and_uses_the_class_steering_row() {
         let input = Input { forward: 1., ..Input::default() };
         assert!(!rig.tick(input, ROLL));
         let gain = if vx.abs() == 3.0 { 12.0 / 5.0 - 1.0 } else { 0. };
-        near(rig.mover().velocity.x, vx * (1. + gain));
+        // The boosted speed, then the tick's air drag and the roll row's push along the stick.
+        let boosted = V3::new(vx * (1. + gain), 0., vz + js_max(vz, 0.) * gain);
+        let drag = v8math::exp(-SWBF2_AIR_DRAG * boosted.length() * DT);
+        let push = rig.tuning.roll.forward * rig.mover().accel * DT;
+        near(rig.mover().velocity.x, boosted.x * drag);
         if vz == 0.05 {
             // Ground contact can remove this small residual. It cannot become a boost.
             assert!(rig.mover().velocity.z.abs() <= vz);
         } else {
-            near(rig.mover().velocity.z, vz + js_max(vz, 0.) * gain);
+            near(rig.mover().velocity.z, boosted.z * drag + push);
         }
         assert_eq!(rig.state.roll.unwrap().direction, RollDirection::Forward);
         near(rig.state.energy, rig.tuning.energy_capacity - rig.tuning.energy_cost_roll);
@@ -645,24 +649,29 @@ fn held_sprint_waits_for_exhaustion_recovery_and_accepts_a_fresh_low_balance() {
 }
 
 #[test]
-fn unsupported_roll_enters_fall_with_its_horizontal_velocity() {
+fn an_unsupported_roll_carries_on_through_the_air_on_its_clock() {
     let mut rig = Rig::on(terrain(1.0, 0.0, None));
     rig.mover().velocity.z = 2.;
     assert!(!rig.tick(Input { forward: 1., ..Input::default() }, ROLL));
-    for _ in 0..10 {
-        if rig.state.roll.is_none() { break; }
+    let ticks = (rig.tuning.roll_seconds() / DT).ceil() as usize;
+    let (mut off_ground, mut last) = (0, rig.mover().position);
+    for _ in 1..ticks {
+        assert!(rig.state.roll.is_some(), "a roll ends on its clock, not when the ground runs out");
         assert!(!rig.tick(Input::default(), Actions::default()));
+        let m = rig.mover();
+        assert_eq!(m.air, Air::None);
+        if !m.grounded {
+            off_ground += 1;
+            // Falling while it rolls on, with the speed it rolled off at less the drag.
+            assert!(m.position.y <= last.y && m.position.z > last.z, "{:?} after {:?}", m.position, last);
+            assert!(m.velocity.z < 12.0 && m.velocity.z > 11.0, "{:?}", m.velocity);
+        }
+        last = m.position;
     }
+    assert!(off_ground > 10);
+    for _ in 0..3 { rig.tick(Input::default(), Actions::default()); }
     assert!(rig.state.roll.is_none());
-    assert!(!rig.mover().grounded);
-    assert_eq!(rig.mover().air, Air::Fall);
-    let pos = rig.mover().position;
-    assert!((0.5..2.0).contains(&pos.z));
-    near(rig.mover().velocity.z, 12.0);
     near(rig.state.energy, rig.tuning.energy_capacity - rig.tuning.energy_cost_roll);
-    rig.tick(Input::default(), Actions::default());
-    assert!(rig.mover().position.y < pos.y);
-    assert!(rig.mover().position.z > pos.z);
 }
 
 #[test]

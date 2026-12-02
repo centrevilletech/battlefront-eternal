@@ -15,6 +15,8 @@ use three::Vector3;
 pub struct HullClass {
     pub hover: HoverClass,
     pub legs: Option<Legs>,
+    /// A 2005 walker's turn speeds (`walk.turn`): standing, pushed, boosting.
+    pub turn_speeds: Option<[f64; 3]>,
     /// Each seat's (TurnRate, PitchRate) as aimCrew reads them, over the
     /// class's and, for the turn, the hull's own turn rate.
     pub seat_rates: Vec<(f64, f64)>,
@@ -111,6 +113,7 @@ impl HullClass {
             ray_length: number(l.get("rayLength")),
             orient_roll: truthy(l.get("orientRoll")),
             width: number(l.get("width")),
+            swbf2: truthy(l.get("swbf2")),
             pairs: l
                 .get("pairs")
                 .and_then(Value::as_array)
@@ -160,6 +163,8 @@ impl HullClass {
             has_explosion: truthy(def.get("explosion")),
             has_final_explosion: truthy(def.get("finalExplosion")) || truthy(def.get("explosion")),
             final_offset,
+            turn_speeds: def.get("walk").and_then(|w| w.get("turn")).and_then(Value::as_array).filter(|a| a.len() == 3)
+                .map(|a| [number(a.first()), number(a.get(1)), number(a.get(2))]),
             boost: def.get("boost").filter(|b| b.truthy()).map(|b| Boost {
                 speed: number(b.get("speed")),
                 acceleration: b.get("acceleration").and_then(Value::as_f64),

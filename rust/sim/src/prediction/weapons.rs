@@ -2,13 +2,14 @@
 //! and mirrors; this owner retains weapons, selections and barrel counters.
 //! No gameplay or presentation callback runs inside a command.
 
-use crate::combat::defs::{Js, JsObj, WeaponClass, WeaponDefs, K};
+use crate::combat::defs::{Js, JsObj, Level, WeaponBase, WeaponClass, WeaponDefs, K};
 use crate::combat::weapons::{
     Admission, Aim, Arsenal, ArsenalInput, Shot, ShotKind, Trigger, WeaponDraws,
 };
 use crate::gen::{Posture, Weapon, ClientValueKind, ClientWeapons, ClientArsenalTail, ClientBarrelResult};
 use crate::store::DefId;
 use jsrt::conv::{js_max, js_mod};
+use bfe_family::GameFamily;
 use std::rc::Rc;
 
 const INVALID: &str = "invalid prediction weapon command";
@@ -133,6 +134,11 @@ pub struct Session {
 }
 
 impl Session {
+    /// A weapon class as the battle reads it, 2005 base kinds included (a
+    /// detpack's `detonator`); no 2004 weapon has a base that reads otherwise.
+    pub(crate) fn class(def: Rc<JsObj>) -> WeaponClass {
+        WeaponClass::new_for_family(GameFamily::Swbf2, def)
+    }
     // Reservations belong to native resource admission; repeated corrections
     // refill the same arsenal, barrel and ordered-shot storage.
     pub(crate) fn reserve_native(&mut self, weapons: usize) {
@@ -152,7 +158,7 @@ impl Session {
                     return Err(INVALID);
                 };
                 r.done()?;
-                self.defs.set(id, WeaponClass::new(def));
+                self.defs.set(id, Self::class(def));
                 return Ok(());
             }
             1 => {
@@ -296,7 +302,7 @@ impl Session {
                     self.zoom = 0.0;
                 }
                 if self.soldier_abilities {
-                    Self::swbf2_filter_triggers(&self.defs, &arsenal, &mut input);
+                    Self::swbf2_filter_triggers(&self.defs, &mut arsenal, &mut input);
                 } else {
                     Self::released_filter_triggers(&self.defs, &arsenal, &mut input);
                 }
@@ -306,8 +312,9 @@ impl Session {
                     zoomed: self.zoom > 0.0,
                     repair_target: false,
                 };
-                arsenal.update(
+                arsenal.update_for_family(
                     &self.defs,
+                    if self.soldier_abilities { GameFamily::Swbf2 } else { GameFamily::Swbf1 },
                     1.0 / 60.0,
                     &input,
                     &aim,
@@ -315,6 +322,20 @@ impl Session {
                     &mut Middle,
                     &mut self.shots,
                 );
+                // A detpack this prediction just threw is deployed from
+                // here on: the next press detonates it, as the battle does,
+                // even before a correction carrying the flag arrives.
+                for shot in &self.shots {
+                    if !matches!(shot.kind, ShotKind::Round { .. }) {
+                        continue;
+                    }
+                    let Some(weapon) = arsenal.weapons.get_mut(shot.weapon as usize) else {
+                        continue;
+                    };
+                    if detonator_trigger_all(weapon.level(self.defs.class(weapon.def))) {
+                        weapon.deployed = true;
+                    }
+                }
             }
             3 => {
                 let n = r.count()?;
@@ -403,7 +424,7 @@ impl Session {
         }
     }
 
-    fn swbf2_filter_triggers(defs: &WeaponDefs, arsenal: &Arsenal<'_>, input: &mut ArsenalInput) {
+    fn swbf2_filter_triggers(defs: &WeaponDefs, arsenal: &mut Arsenal<'_>, input: &mut ArsenalInput) {
         for (channel, trigger) in [&mut input.primary, &mut input.secondary]
             .into_iter()
             .enumerate()
@@ -411,10 +432,17 @@ impl Session {
             if let Some(index) = arsenal.current(defs, channel) {
                 let weapon = &arsenal.weapons[index];
                 let def = weapon.level(defs.class(weapon.def));
+                // A deployed detpack's press is its detonation: the pack
+                // is gone from that press on, in prediction as in battle.
+                let detonates = weapon.deployed && detonator_trigger_all(def);
                 if (weapon.deployed && def.get(K::Droid).truthy())
+                    || detonates
                     || def.get(K::Base).is_str("shield")
                     || crate::units::infantry::special_action(defs.class(weapon.def))
                 {
+                    if detonates && trigger.pressed {
+                        arsenal.weapons[index].deployed = false;
+                    }
                     *trigger = Trigger::default();
                 }
             }
@@ -473,6 +501,15 @@ impl Session {
     }
 }
 
+/// A detpack: the 2005 detonator base with remote triggering. Prediction
+/// sessions configure authored weapons through the legacy class
+/// constructor, which leaves the base as Other, so the authored base
+/// string counts beside the family-aware kind.
+fn detonator_trigger_all(def: &Level) -> bool {
+    (def.kind == WeaponBase::Detonator || def.get(K::Base).is_str("detonator"))
+        && def.get(K::TriggerAll).truthy()
+}
+
 // ClientPrediction shares the existing cold tagged-definition reader with
 // recon preparation; mutable frames never parse authored property trees.
 pub(crate) fn read_definition(words: &[f64]) -> Result<Js, &'static str> {
@@ -480,4 +517,68 @@ pub(crate) fn read_definition(words: &[f64]) -> Result<Js, &'static str> {
     let value = reader.value(0)?;
     reader.done()?;
     Ok(value)
+}
+
+#[cfg(test)]
+mod detonator_filter_tests {
+    use super::*;
+
+    fn detonator_arsenal(deployed: bool) -> (WeaponDefs, Vec<Weapon>, [f64; 2]) {
+        let fields = [
+            ("base", Js::Str("detonator".into())),
+            ("channel", Js::Num(1.0)),
+            ("TriggerAll", Js::Num(1.0)),
+            ("MaxPressedTime", Js::Num(0.5)),
+            ("InitialSalvoDelay", Js::Num(0.25)),
+            ("RoundsPerClip", Js::Num(1.0)),
+            ("ammo", Js::Num(3.0)),
+            ("ReloadTime", Js::Num(3.0)),
+        ]
+        .into_iter()
+        .map(|(k, v)| (Rc::from(k), v))
+        .collect();
+        let mut defs = WeaponDefs::default();
+        // Prediction sessions configure authored weapons through the legacy
+        // class constructor, so exercise that exact representation here.
+        defs.set(DefId(0), WeaponClass::new(Rc::new(JsObj { fields, def: None })));
+        let mut weapon = Weapon::create(DefId(0), &defs, true);
+        weapon.deployed = deployed;
+        (defs, vec![weapon], [0.0, 0.0])
+    }
+
+    #[test]
+    fn a_deployed_detpack_press_is_not_predicted_as_a_throw() {
+        // With a pack out, the battle detonates it on the press; the
+        // prediction must not throw another pack the battle never throws.
+        let (defs, mut weapons, mut selected) = detonator_arsenal(true);
+        let mut arsenal = Arsenal { weapons: &mut weapons, selected: &mut selected };
+        let mut input = ArsenalInput {
+            primary: Trigger::default(),
+            secondary: Trigger { pressed: true, held: true, seed: None, late: 0.0 },
+            reload: false,
+        };
+        Session::swbf2_filter_triggers(&defs, &mut arsenal, &mut input);
+        assert_eq!(input.secondary, Trigger::default());
+        // The press detonated the pack: it is deployed no longer, and the
+        // next press throws again.
+        assert!(!arsenal.weapons[0].deployed);
+        let mut input = ArsenalInput {
+            primary: Trigger::default(),
+            secondary: Trigger { pressed: true, held: true, seed: None, late: 0.0 },
+            reload: false,
+        };
+        Session::swbf2_filter_triggers(&defs, &mut arsenal, &mut input);
+        assert!(input.secondary.pressed && input.secondary.held);
+
+        // With no pack out, the same press is a throw and passes through.
+        let (defs, mut weapons, mut selected) = detonator_arsenal(false);
+        let mut arsenal = Arsenal { weapons: &mut weapons, selected: &mut selected };
+        let mut input = ArsenalInput {
+            primary: Trigger::default(),
+            secondary: Trigger { pressed: true, held: true, seed: None, late: 0.0 },
+            reload: false,
+        };
+        Session::swbf2_filter_triggers(&defs, &mut arsenal, &mut input);
+        assert!(input.secondary.pressed && input.secondary.held);
+    }
 }

@@ -31,6 +31,8 @@ pub fn class_keys(def: &Value) -> Value {
         // A 2005 ground hull's boost (absent from a 2004 class, so its keys are unchanged).
         ("boost", def.get("boost").filter(|b| b.truthy()).cloned()),
         ("hitLocations", def.get("hitLocations").filter(|h| h.truthy()).cloned()),
+        // A 2005 walker's walk (its turn speeds among it; absent from a 2004 class).
+        ("walk", def.get("walk").filter(|w| w.truthy()).cloned()),
         ("seats", Some(array(def.get("seats").and_then(Value::as_array).unwrap_or(&[]).iter()
             .map(|s| object([("settings", Some(nullish(s.get("settings"), Value::Null)))]))))),
     ])

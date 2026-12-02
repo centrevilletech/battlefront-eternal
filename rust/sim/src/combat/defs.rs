@@ -451,6 +451,9 @@ pub struct Level {
     // givePowerup excludes dispensers which themselves make power-ups.
     // Resolve this nested content property once, outside the pickup loop.
     pub powerup_dispenser: bool,
+    /// A dispenser whose item is a deployable turret (the 2005 auto turret):
+    /// the battle has no such item, so its throw places nothing.
+    pub turret_dispenser: bool,
     /// A shield weapon's bubble, which rounds meet while the shield is up.
     pub bubble: Option<Bubble>,
 }
@@ -503,6 +506,8 @@ impl Level {
         // PredictedShots.fire admits these classes before choosing a barrel.
         let cosmetic_round = ordnance.truthy() && !matches!(ordnance.get("base").str(), Some("sticky" | "grenade" | "emitterordnance"));
         let powerup_dispenser = obj.get("base").is_str("dispenser") && obj.get("item").get("base").is_str("powerupitem");
+        let turret_dispenser = obj.get("base").is_str("dispenser")
+            && (obj.get("item").get("base").is_str("portableturret") || ordnance.get("base").is_str("portableturret"));
         let missile = ordnance.get("base").is_str("missile");
         let emitter = ordnance.get("base").is_str("emitterordnance");
         let arc = ArcDef::read(ordnance);
@@ -531,6 +536,7 @@ impl Level {
             repair,
             cosmetic_round,
             powerup_dispenser,
+            turret_dispenser,
             bubble,
         }
     }
@@ -629,5 +635,24 @@ impl WeaponDefs {
         self.classes[id.0 as usize]
             .as_ref()
             .expect("a weapon class the battle registered")
+    }
+}
+
+#[cfg(test)]
+mod turret_dispenser_tests {
+    use super::*;
+
+    fn level(base: &str, ordnance_base: &str) -> Level {
+        let ordnance = Js::Obj(Rc::new(JsObj { fields: vec![(Rc::from("base"), Js::Str(ordnance_base.into()))], def: None }));
+        let fields = vec![(Rc::from("base"), Js::Str(base.into())), (Rc::from("ordnance"), ordnance)];
+        Level::new_for_family(bfe_family::GameFamily::Swbf2, Rc::new(JsObj { fields, def: None }))
+    }
+
+    #[test]
+    fn a_dispenser_of_a_portable_turret_is_known_as_one() {
+        // The 2005 marksman's auto turret: its item is a deployable turret.
+        assert!(level("dispenser", "portableturret").turret_dispenser);
+        assert!(!level("dispenser", "mine").turret_dispenser);
+        assert!(!level("grenade", "portableturret").turret_dispenser);
     }
 }

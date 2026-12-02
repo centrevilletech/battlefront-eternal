@@ -43,27 +43,20 @@ pub fn ai_world_begin_in(w:&mut World)->u32 {
 }
 
 /// Native Battlefront II admission uses the same roster and settings row.
-pub(crate) fn ai_world_begin_swbf2(w: &mut World, sectors: Option<&bfe_content::Value>, doors: &[usize], classes: &[bfe_content::defs::ClassDef]) -> Result<u32, String> {
+pub(crate) fn ai_world_begin_swbf2(w: &mut World, _sectors: Option<&bfe_content::Value>, _doors: &[usize], _classes: &[bfe_content::defs::ClassDef]) -> Result<u32, String> {
     use crate::gen::AiWorldSetup;
     if w.ai.battle().is_some() { return Err("AI battle already admitted".into()); }
     let (words, heap) = w.sim.calls.args();
     let input = AiWorldSetup::take(words, heap);
     let navigation = super::load::Navigation::read_swbf2(&input.navigation)?;
     let crate::ai::nav::route::MapNavigation { common: nav, mut swbf2 } = navigation;
-    let mut nav = nav;
     if let Some(state) = &mut swbf2 {
         state.clearance.prepare();
         if let Some((epoch, order, flags)) = super::live::collision_snapshot(w) {
             state.clearance.observe_order(epoch, order, flags);
         }
-        if let Some(graph) = &state.graph {
-            let (floors, probe) = super::walk::survey_map(w, nav.source.get("bounds"), sectors, doors, classes, graph, &mut nav.barriers)?;
-            state.floors = floors;
-            state.floors.warm(graph, &mut nav.barriers);
-            w.ai.ground_probe = Some(Box::new(probe));
-        } else {
-            w.ai.ground_probe = Some(Box::new(super::walk::GroundSurvey::new(w, nav.source.get("bounds")).probe));
-        }
+        let _ = super::live::supported_floor(w, crate::ai::nav::math::Vec3::default(), 1.0, 2.0);
+        w.ai.ground_probe = Some(Box::new(super::walk::GroundProbe::new(w)));
     }
     let sizes = &input.settings.capacity;
     let capacity = sizes.registry as usize + sizes.characters as usize + sizes.controls as usize;

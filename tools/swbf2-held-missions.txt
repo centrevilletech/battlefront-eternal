@@ -1,2 +1,0 @@
-swbf2/pol1:cw:con
-swbf2/pol1:gcw:con

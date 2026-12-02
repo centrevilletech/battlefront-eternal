@@ -94,6 +94,11 @@ struct FlagTrack {
     nearest: f64,
     /// How far above the flag that nearest soldier stood.
     nearest_rise: f64,
+    /// Carried, the nearest it came across the ground to the other flag's home (where a two-flag script
+    /// takes its capture), how far above that home it was then, and where.
+    capture_nearest: f64,
+    capture_rise: f64,
+    capture_at: [f64; 3],
     /// Where it stood when first seen.
     home: [f64; 3],
     carried: bool,
@@ -150,8 +155,8 @@ impl Report {
         let vehicles: Vec<String> = self.vehicles.iter().map(|(class, v)| format!("{}:{v:?}", quoted(class))).collect();
         let _ = write!(out, ",\"vehicles\":{{{}}}", vehicles.join(","));
         if !self.flags.is_empty() {
-            let flags: Vec<String> = self.flags.iter().map(|f| format!("{{\"name\":{},\"taken\":{},\"dropped\":{},\"homeAgain\":{},\"farthest\":{:.1},\"nearest\":{:.1},\"nearestRise\":{:.1},\"home\":[{:.1},{:.1},{:.1}]}}",
-                quoted(&f.name), f.taken, f.dropped, f.home_again, f.farthest, f.nearest, f.nearest_rise, f.home[0], f.home[1], f.home[2])).collect();
+            let flags: Vec<String> = self.flags.iter().map(|f| format!("{{\"name\":{},\"taken\":{},\"dropped\":{},\"homeAgain\":{},\"farthest\":{:.1},\"nearest\":{:.1},\"nearestRise\":{:.1},\"captureNearest\":{:.1},\"captureRise\":{:.1},\"captureAt\":[{:.1},{:.1},{:.1}],\"home\":[{:.1},{:.1},{:.1}]}}",
+                quoted(&f.name), f.taken, f.dropped, f.home_again, f.farthest, f.nearest, f.nearest_rise, f.capture_nearest.min(9999.0), f.capture_rise, f.capture_at[0], f.capture_at[1], f.capture_at[2], f.home[0], f.home[1], f.home[2])).collect();
             let _ = write!(out, ",\"flags\":[{}]", flags.join(","));
         }
         let _ = write!(out, ",\"script\":{{{}}}}}", self.diagnostics);
@@ -233,6 +238,12 @@ fn battle(root: &std::path::Path, mission: &str, seed: u32, ticks: u32, report: 
     let mut census = std::env::var_os("BFE_AI_TRACE").map(|_| bfe_sim::host::census::Census::default());
     // With BFE_BOT_STATES set, every bot's state each second, printed as one line at the end.
     let mut states = std::env::var_os("BFE_BOT_STATES").map(|_| bfe_sim::host::bot_states::BotStates::default());
+    // BFE_BOT_SPOT=x,z,r: with the bot states on, a SPOT line a second for each bot within r of (x, z).
+    if let (Some(states), Ok(spot)) = (states.as_mut(), std::env::var("BFE_BOT_SPOT")) {
+        let v: Vec<f64> = spot.split(',').filter_map(|t| t.trim().parse().ok()).collect();
+        if let [x, z, r] = v[..] { states.spot = Some([x, z, r]); }
+    }
+    if let Some(states) = states.as_mut() { states.post_log = std::env::var_os("BFE_BOT_POSTS").is_some(); }
     for tick in 1..=ticks {
         if let Err(error) = runtime.step_into_slot(&mut slot) {
             report.error = Some(format!("tick {tick}: {error}"));
@@ -369,9 +380,20 @@ fn battle(root: &std::path::Path, mission: &str, seed: u32, ticks: u32, report: 
             if let Some(ctf) = world.event_rules().and_then(|rules| rules.ctf()) {
                 if report.flags.is_empty() {
                     report.flags = ctf.flags.iter().map(|f| FlagTrack { name: f.name.clone(), taken: 0, dropped: 0, home_again: 0,
-                        farthest: 0.0, nearest: f64::INFINITY, nearest_rise: 0.0, home: f.position, carried: false, lying: false, at_home: true }).collect();
+                        farthest: 0.0, nearest: f64::INFINITY, nearest_rise: 0.0, capture_nearest: f64::INFINITY, capture_rise: 0.0,
+                        capture_at: [0.0; 3], home: f.position, carried: false, lying: false, at_home: true }).collect();
                 }
                 for (track, flag) in report.flags.iter_mut().zip(&ctf.flags) { track.see(flag); }
+                if ctf.flags.len() == 2 {
+                    for (index, track) in report.flags.iter_mut().enumerate() {
+                        let (flag, other) = (&ctf.flags[index], ctf.flags[1 - index].home());
+                        if flag.carrier.is_none() { continue; }
+                        let across = (flag.position[0] - other[0]).hypot(flag.position[2] - other[2]);
+                        if across < track.capture_nearest {
+                            (track.capture_nearest, track.capture_rise, track.capture_at) = (across, flag.position[1] - other[1], flag.position);
+                        }
+                    }
+                }
                 world.visit_screen_soldiers(|soldier| {
                     if soldier.alive {
                         for (track, flag) in report.flags.iter_mut().zip(&ctf.flags) { track.near(flag, soldier.team, soldier.position); }

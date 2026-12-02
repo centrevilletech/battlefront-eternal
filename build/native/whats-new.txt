@@ -4,11 +4,11 @@
 # The game shows them once after it updates (What's new), in the update notice, and in Options,
 # UPDATES under separate NEW and BUG FIXES headings. Lines starting with # are comments and are
 # not shown. Write them for each preview in the change that merges it; no dashes between words.
-New: Water in Jabba's Palace and on Kamino's sea with wading sounds and splashes
-New: Enhanced Battlefront II blasts throw pieces and leave smouldering wrecks
-New: Real place names and capture notices for Battlefront II command posts
-New: A countdown to your next spawn wave in online Battlefront II battles
+New: Battlefront II bots find their way across each map and pick command posts as the game does
+New: Polis Massa Conquest in both eras, completing all 89 Battlefront II missions
+New: Battlefront II scoreboards with team emblems, awards and network player list
+New: Naboo's night sky shows its star field
 Fixed: PlayStation controllers on Windows no longer fire or turn by themselves, and RB/LB change the spawn command post
-Fixed: Battlefront II copies in French and other languages now import; menu movies are optional
-Fixed: The clone commander's chain gun can now be heard spinning up and firing
-Fixed: Soldiers' feet stay on the ground while standing still
+Fixed: Battlefront II walkers turn at their own speeds
+Fixed: Battlefront II soldiers roll over bumps and off ledges
+Fixed: A detpack goes off with one click

@@ -1,57 +1,25 @@
 //! Texture handles and horizontal font roles for the duration of an admitted battle.
 use super::Surface;
 use bfe_battle_ui::{
-    battle2::{BattleView, Phase, Screens},
+    battle2::{BattleView, Screens},
     HudBatchSurface,
 };
 use bfe_render::{
     hud_model2::catalog::{child, Catalog},
     interface::{Asset, Batch, Font},
 };
-use bfe_shell::{page::Page, render::ShellFonts};
+use bfe_shell::render::ShellFonts;
 use std::{collections::HashMap, fs::File, io::Read, path::Path};
 
 pub struct ScreenArt {
     textures: HashMap<String, u32>,
     assets: HashMap<u32, Asset>,
-    pub(super) fonts: [Font; 4],
-    /// The game's own HUD fonts, which the battle HUD uses in every look.
-    game_fonts: Option<[Font; 4]>,
+    /// The game's own HUD fonts.
+    fonts: [Font; 4],
     solid: u32,
 }
 
 impl ScreenArt {
-    /// Use the existing page atlases, or load the installed bitmap fonts for the classic look.
-    pub fn font_roles(
-        theme: &str,
-        page: &Page,
-        bitmap: &ShellFonts,
-        fallback: &ShellFonts,
-    ) -> [Font; 4] {
-        let roles = match theme {
-            "bf1" => [&bitmap.tiny, &bitmap.small, &bitmap.medium, &bitmap.large],
-            "bf2" => [&page.medium, &page.bold, &page.title, &page.logo],
-            _ => [&page.regular, &page.body, &page.medium, &page.bold],
-        };
-        let backup = [
-            &fallback.tiny,
-            &fallback.small,
-            &fallback.medium,
-            &fallback.large,
-        ];
-        std::array::from_fn(|i| {
-            let f = if roles[i].glyphs.is_empty() {
-                backup[i]
-            } else {
-                roles[i]
-            };
-            Font {
-                height: f.height,
-                glyphs: f.glyphs.clone(),
-            }
-        })
-    }
-
     pub fn bitmap_fonts(
         root: &Path,
         mut upload: impl FnMut(&Path) -> Result<(u32, u32, u32), String>,
@@ -96,18 +64,12 @@ impl ScreenArt {
             textures: HashMap::with_capacity(catalog.textures.len()),
             assets: HashMap::with_capacity(catalog.textures.len()),
             fonts,
-            game_fonts: None,
             solid,
         };
         for (name, path) in &catalog.textures {
             art.insert(name.clone(), upload(path)?);
         }
         Ok(art)
-    }
-
-    /// The game's installed bitmap fonts (tiny, small, medium, large) for the battle HUD.
-    pub fn set_game_fonts(&mut self, fonts: [Font; 4]) {
-        self.game_fonts = Some(fonts);
     }
 
     /// Register an admitted bitmap or a side model's projected icon.
@@ -159,13 +121,7 @@ impl ScreenArt {
         viewport: [f64; 2],
         fraction: f32,
     ) {
-        // The HUD over play is the game's; the deployment and score screens follow the look.
-        let playing = view.phase == Phase::Playing && !screens.menu.board;
-        let fonts = match &self.game_fonts {
-            Some(game) if playing => game,
-            _ => &self.fonts,
-        };
-        let mut hud = HudBatchSurface::new(768., batch, fonts, &[]);
+        let mut hud = HudBatchSurface::new(768., batch, &self.fonts, &[]);
         hud.aspect = viewport[0] / viewport[1].max(1.);
         hud.textures = Some(&self.textures);
         screens.draw(

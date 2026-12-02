@@ -713,9 +713,17 @@ pub fn update_buffered(c: &mut Combat, id: u32, u: &mut Unit, defs: &CombatDefs,
             let Some(i) = current(c, defs, ch) else { continue };
             let level = c.weapons[i].level(class_of(c, defs, i));
             if level.kind == WeaponBase::Detonator && level.get(K::TriggerAll).truthy() {
+                // The snapshot carries the deployed flag, so the player's
+                // own prediction knows this press detonates and does not
+                // predict another throw that never happens.
+                let deployed = world.detonator_deployed(i as u32, c);
+                c.weapons[i].deployed = deployed;
                 let trig = if ch == 0 { &mut input.primary } else { &mut input.secondary };
-                if trig.pressed && world.detonator_deployed(i as u32, c) {
+                if trig.pressed && deployed {
                     world.detonator_trigger(i as u32, u, c);
+                    // Every pack is gone: this tick's snapshot says so, and a
+                    // prediction restored from it throws on the next press.
+                    c.weapons[i].deployed = false;
                     *trig = Trigger::default();
                 }
             }
@@ -1164,8 +1172,12 @@ fn dispense(c: &mut Combat, u: &mut Unit, defs: &CombatDefs, shot: &Shot, world:
     velocity.multiply_scalar(level.get(K::Velocity).nn(10.0) * strength).add(&body(u).velocity);
     let most = level.get(K::MaxItems).or(0.0);
     let heat = level.get(K::HeatPerShot).or(0.0);
+    let turret = level.turret_dispenser;
     let (origin, yaw, team) = (v(c.origin), body(u).aim_yaw, c.team);
-    let made = world.dispense(i as u32, most, &origin, &velocity, yaw, team, u, c);
+    // A deployable turret is no item this battle can make or publish: the
+    // throw places nothing and gives the charge back, rather than leaving
+    // an item no client can be told about (which stopped the battle).
+    let made = !turret && world.dispense(i as u32, most, &origin, &velocity, yaw, team, u, c);
     if !made {
         let w = &mut c.weapons[i];
         if !w.bottomless {
