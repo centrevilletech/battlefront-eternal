@@ -19,9 +19,34 @@ pub(crate) struct Waves {
     network: bool,
     class_limits: [Vec<ClassLimit>; TEAM_COUNT],
     pub(crate) tracks_match_points: bool,
+    /// Each player's earlier ordinary pick, kept when he picks another class: what he deploys as when his
+    /// last pick can no longer deploy at his wave, or when a hero he picked is no longer offered to him.
+    earlier: Vec<(Ref<Character>, StrId)>,
 }
 
+/// Players whose earlier pick is kept before the list must grow.
+const EARLIER_ROOM: usize = 64;
+
 impl Waves {
+    /// Keeps `class` as the player's earlier pick (one row a player).
+    pub(crate) fn remember(&mut self, who: Ref<Character>, class: StrId) {
+        match self.earlier.iter_mut().find(|(r, _)| *r == who) {
+            Some(row) => row.1 = class,
+            None => self.earlier.push((who, class)),
+        }
+    }
+
+    /// The player's earlier ordinary pick, if one is kept.
+    pub(crate) fn earlier(&self, who: Ref<Character>) -> Option<StrId> {
+        self.earlier.iter().find(|(r, _)| *r == who).map(|(_, class)| *class)
+    }
+
+    fn forget(&mut self, who: Ref<Character>) {
+        if let Some(i) = self.earlier.iter().position(|(r, _)| *r == who) {
+            self.earlier.swap_remove(i);
+        }
+    }
+
     /// The game's own rule with nothing set by a host (tests build waves this way).
     #[cfg(test)]
     pub(crate) fn new(
@@ -65,6 +90,7 @@ impl Waves {
             network,
             tracks_match_points: class_limits.iter().flatten().any(|c| c.points > 0),
             class_limits,
+            earlier: Vec::with_capacity(EARLIER_ROOM),
         }
     }
 
@@ -162,8 +188,14 @@ impl Waves {
                 .and_then(|n| s.spawning.teams[t].classes.iter().position(|c| c.name == n));
             if human {
                 if chosen.is_none_or(|i| i >= CLASS_CAPACITY || !self.can_deploy(s, t, i, r, scores)) {
-                    sp_mut(ch_mut(s, r)).ready = false;
-                    continue;
+                    // His pick lost its place before the wave: his earlier ordinary pick, if it may deploy now.
+                    let earlier = self.earlier(r).and_then(|class| Self::class_index(s, t, class))
+                        .filter(|&i| !s.spawning.teams[t].classes[i].hero && self.can_deploy(s, t, i, r, scores));
+                    let Some(i) = earlier else {
+                        sp_mut(ch_mut(s, r)).ready = false;
+                        continue;
+                    };
+                    set_class(s, r, i as f64, strings, world);
                 }
             } else if chosen.is_none_or(|i| !(s.spawning.teams[t].classes[i].hero && ch(s, r).hero == Some(true))) {
                 // A bot the hero award chose keeps the hero's class (rules::hero_award); others take the
@@ -193,6 +225,9 @@ impl Waves {
                 continue;
             }
             finish_spawn(s, r, team, post, unit, world);
+            if human {
+                self.forget(r);
+            }
             if !human || self.network {
                 self.next_slot[t] = self.tick.saturating_add(self.stagger);
             }
@@ -603,6 +638,68 @@ mod tests {
         });
         assert_eq!((lost.0, lost.1), (tick, scout));
         assert_ne!(lost.2, post);
+    }
+
+    /// A player waits as the guard (a point-locked class of one) when a bot takes its only place before his
+    /// wave. The class and whether he is still ready after the wave.
+    fn guard_filled_before_the_wave(earlier: Option<&str>) -> (Option<StrId>, bool) {
+        let (mut s, mut strings) = (Store::default(), Strings::default());
+        let [scout, guard, champion] = ["scout", "guard", "champion"].map(|name| strings.intern_str(name));
+        s.spawning.teams = make_teams(8.0);
+        s.spawning.teams[1].classes = vec![
+            SpawnClass { name: scout, target: 1.0, hero: false },
+            SpawnClass { name: guard, target: 1.0, hero: false },
+            SpawnClass { name: champion, target: 0.0, hero: true },
+        ];
+        s.spawning.teams[1].tickets = 100.0;
+        let mut setup = TeamSetup::new(1);
+        setup.classes = vec![
+            UnitClassSetup { class_name: "scout".into(), min_units: 1, points_to_unlock: 0, max_units: None },
+            UnitClassSetup { class_name: "guard".into(), min_units: 1, points_to_unlock: 8, max_units: Some(1) },
+        ];
+        let mut waves = Waves::new(10.0, 0.5, true, &[(1, setup)].into());
+        let ai = Some(PostAi { spawn_path: Some(SpawnPath { present: true, points: vec![[0.0; 4]] }), ..Default::default() });
+        let gate = s.post.insert(Post { name: strings.intern_str("gate"), team: 1.0, active: true, ai, ..Default::default() });
+        s.command_posts.posts.push(gate);
+        let body = s.unit.insert(Unit { alive: true, team: 1.0, class_name: guard, ..Default::default() });
+        let bot = s.character.insert(Character { team: 1.0, unit: Some(body), ..Default::default() });
+        let human = s.character.insert(Character {
+            team: 1.0,
+            human: true,
+            class_name: Some(guard),
+            class_index: Nullable::Value(1.0),
+            spawn: Some(Spawn { timer: 0.0, ready: true, wave: Some(1.0), ordinal: Some(-1.0), post: post_ref(Some(SpawnPost::Post(gate))), ..Default::default() }),
+            ..Default::default()
+        });
+        s.spawning.characters.push(human);
+        s.spawning.teams[1].characters.extend([bot, human]);
+        prepare_runtime(&mut s, 1, 2);
+        if let Some(class) = earlier {
+            waves.remember(human, strings.intern_str(class));
+        }
+        let scores = [PersonalScore { character: human, points: 8 }];
+        let mut scratch = Scratch::default();
+        for _ in 0..90 {
+            waves.advance(&mut s);
+            waves.update(&mut s, &strings, &mut Yard, &mut Zero, &mut scratch, &scores);
+            if let Some(unit) = ch(&s, human).unit {
+                assert_eq!(waves.earlier(human), None, "forgotten once he has a body");
+                return (Some(s.unit.get(unit).unwrap().class_name), sp(ch(&s, human)).ready);
+            }
+        }
+        (None, sp(ch(&s, human)).ready)
+    }
+
+    // His last pick lost its place: he comes as his earlier ordinary pick with the same wave; with none to
+    // fall back on, or a hero, he is told by being made to choose again (the page shows the class closed).
+    #[test]
+    fn a_pick_that_lost_its_place_falls_back_to_his_earlier_pick() {
+        let mut strings = Strings::default();
+        let scout = strings.intern_str("scout");
+        assert_eq!(guard_filled_before_the_wave(Some("scout")), (Some(scout), true));
+        assert_eq!(guard_filled_before_the_wave(None), (None, false));
+        assert_eq!(guard_filled_before_the_wave(Some("champion")), (None, false), "never a hero not given him");
+        assert_eq!(guard_filled_before_the_wave(Some("guard")), (None, false), "the same full class");
     }
 
     #[test]

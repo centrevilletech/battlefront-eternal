@@ -176,6 +176,7 @@ pub(super) fn request(
     let Some(class) = class.or(entry.view.class_name.filter(|&k| !locked_hero(k)).or(c.class_name)) else {
         return false;
     };
+    let earlier = c.class_name.filter(|&k| k != class && !roster.is_some_and(|t| t.classes.iter().any(|r| r.name == k && r.hero)));
     let listed = roster.is_some_and(|t| t.classes.iter().any(|r| r.name == class));
     let hero_refused = locked_hero(class);
     let team = c.team as usize;
@@ -229,6 +230,12 @@ pub(super) fn request(
         |_| None,
     );
     entry.view.class_name = Some(class);
+    // The ordinary class he had before stays his to fall back on (spawning::mission::Waves::earlier).
+    if let Some(earlier) = earlier {
+        if let Some(waves) = crate::battle::f4_tail::event_rules_mut(w).and_then(|rules| rules.waves.as_mut()) {
+            waves.remember(character, earlier);
+        }
+    }
     true
 }
 
