@@ -363,6 +363,25 @@ impl StartupContentState {
             .map(Path::new);
         if let Some(dir) = saved {
             if !is_usable_content_dir(dir) && super::games::prepared_games(dir, tools_opt).swbf2 {
+                // Prepared by an older generation, with a copy of the game here: it is brought up to date by
+                // itself, as a library holding both games is below (the older tree plays until then).
+                let swbf2 = super::games::find_swbf2(
+                    dir,
+                    store.desktop.game_dir_for(bfe_family::GameFamily::Swbf2),
+                    home.as_deref(),
+                    current_platform_str(),
+                    &env_map,
+                    tools_opt,
+                );
+                if swbf2.continues()
+                    && !super::optional_later::queued_for(&store.paths.user_data, dir, bfe_family::GameFamily::Swbf2)
+                {
+                    let mut setup = super::first_run::Setup::confirm_games(Vec::new(), swbf2.installs, store);
+                    setup.resume = true;
+                    setup.only = Some(bfe_family::GameFamily::Swbf2);
+                    setup.back = Some(dir.to_path_buf());
+                    return Self::FirstRun(Box::new(setup));
+                }
                 if let Ok(changed) = bfe_desktop::reprepare::normalize_swbf2_library_in_place(dir) {
                     if changed > 0 {
                         eprintln!("game content: normalized {changed} legacy 2005 file(s) in place");
