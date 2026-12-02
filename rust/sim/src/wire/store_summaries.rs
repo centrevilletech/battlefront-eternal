@@ -58,6 +58,7 @@ pub struct Summaries {
 /// connection phase/class/post and its body identity come from F4.
 pub struct Spawn<'a> {
     pub connection: &'a F4ConnectionView, pub identity: (f64, f64), pub team: f64, pub slot: usize,
+    pub spawn_protected: bool,
     pub pending: Option<(f64, f64)>, pub auto: Option<(f64, f64, f64)>,
     pub posts: &'a [f64], pub classes: &'a [f64],
 }
@@ -85,7 +86,10 @@ impl Summaries {
         let class = view.class_name.map_or(0., |n| maps.class_id(n));
         if view.class_name.is_some() && class == 0. { return Err("summary registry prerequisite missing"); }
         out.u16(class)?; out.u16(view.post.map(|n| maps.post_id(n).ok_or("summary registry prerequisite missing")).transpose()?.unwrap_or(0.))?;
-        out.flag(view.spawned_once)?; out.flag(view.ended)?; out.number(view.dead_time)?;
+        // Byte 14 bit 0 is `spawned_once`; bit 1 carries active spawn protection while spawned
+        // (0 when off or ended, keeping default bytes identical and older `!= 0` readers compatible).
+        let spawn_flags = u8::from(view.spawned_once) | (u8::from(view.spawned_once && spawn.spawn_protected) << 1);
+        out.u8(f64::from(spawn_flags))?; out.flag(view.ended)?; out.number(view.dead_time)?;
         out.flag(spawn.pending.is_some())?;
         if let Some((class, post)) = spawn.pending { out.u16(class)?; out.u16(post)?; }
         out.flag(spawn.auto.is_some())?;
@@ -254,5 +258,37 @@ impl Summaries {
         }
         if count != 0 { self.payload.value[0] = count; stagger.offer_native(tick, 5., id + chunk as f64, epoch, &self.payload.value, None)?; }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::wire::store_capture::Capture;
+
+    #[test]
+    fn own_spawn_summary_encodes_spawn_protection_in_byte_14_bit_1() {
+        let mut store = Store::default();
+        let character = store.character.insert(Character { team: 1., ..Default::default() });
+        store.battle.characters.push(character);
+        let strings = Strings::default();
+        let maps = Capture::new(&WireStoreSetup::default(), &strings).unwrap();
+        let mut summaries = Summaries::default();
+        let mut stagger = Stagger::own();
+
+        let flag_byte = |summaries: &mut Summaries, stagger: &mut Stagger, spawned_once: bool, spawn_protected: bool| -> u8 {
+            let view = F4ConnectionView { spawned_once, ..Default::default() };
+            summaries.own(1., 1., &store, &maps, character, Spawn {
+                connection: &view, identity: (5., 2.), team: 1., slot: 0, spawn_protected,
+                pending: None, auto: None, posts: &[], classes: &[],
+            }, stagger).unwrap();
+            let field = stagger.entries.iter().filter_map(|e| e.field.as_ref()).find(|f| f.schema == 3. && f.id == 65536.).unwrap();
+            field.payload[14]
+        };
+
+        assert_eq!(flag_byte(&mut summaries, &mut stagger, false, false), 0);
+        assert_eq!(flag_byte(&mut summaries, &mut stagger, false, true), 0);
+        assert_eq!(flag_byte(&mut summaries, &mut stagger, true, false), 1);
+        assert_eq!(flag_byte(&mut summaries, &mut stagger, true, true), 3);
     }
 }

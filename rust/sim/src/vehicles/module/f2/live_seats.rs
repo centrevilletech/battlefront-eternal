@@ -1457,6 +1457,11 @@ impl CrewWorld for World<'_, '_> {
             };
             let body = seats_state(&mut world_ctx.fleet.seats).owner.crews.turrets[turret].desc.body;
             let round = if let Some(def) = def {
+                if let Some(u) = owner {
+                    let ur = unit_ref(&world_ctx.units, u);
+                    let human = world_ctx.sim.store.unit.get(ur).is_some_and(|unit| unit.human);
+                    crate::units::f3::end_spawn_on_attack_in(&mut world_ctx.units, ur.slot, human);
+                }
                 super::firing::fire_round_in(world_ctx, def, v3(origin), v3(direction), owner.map_or(OrdnanceOwner::Null, |u| OrdnanceOwner::Unit(unit_ref(&world_ctx.units,u))),
                     body, BeamSource::Emitter(Ref::new(lease.slot, lease.gen | EMITTER_MASK)), channel, target_id, target_generation, None, self.services.as_mut().map(crate::units::f3::WorldServices::reborrow))
             } else { None };

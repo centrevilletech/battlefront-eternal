@@ -714,7 +714,14 @@ impl CombatWorld for JsWorld<'_, '_> {
             world.finish();
         });
         crate::units::f3::items_in(&mut self.w.units).restore(frame);
+        if count > 0 {
+            crate::units::f3::end_spawn_on_attack_in(&mut self.w.units, self.r.slot, unit.human);
+        }
         count > 0
+    }
+
+    fn throw_started(&mut self, unit: &Unit) {
+        crate::units::f3::end_spawn_on_attack_in(&mut self.w.units, self.r.slot, unit.human);
     }
 
     fn melee_strike(&mut self, unit: &mut Unit, combat: &mut Combat) {
@@ -867,6 +874,7 @@ impl CombatWorld for JsWorld<'_, '_> {
     }
 
     fn fired(&mut self, shot: &Shot, unit: &mut Unit, combat: &mut Combat) {
+        crate::units::f3::end_spawn_on_attack_in(&mut self.w.units, self.r.slot, unit.human);
         // instrument.onFired is a pure notice. Capture its origin and life
         // now; later separation or reuse must not change the journal row.
         crate::wire::shots::native_observe_in(self.w, self.r.slot as f64, unit.generation, unit.generation);

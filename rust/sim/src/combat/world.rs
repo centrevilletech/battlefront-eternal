@@ -208,6 +208,8 @@ pub trait CombatWorld: WeaponDraws {
     fn detonator_trigger(&mut self, _weapon: u32, _unit: &mut Unit, _combat: &mut Combat) -> bool {
         false
     }
+    /// A thrown or dispensed weapon started its throw on this tick.
+    fn throw_started(&mut self, _unit: &Unit) {}
     /// meleeStrike().
     fn melee_strike(&mut self, unit: &mut Unit, combat: &mut Combat);
     /// Record the weapon responsible for this chain before it can synchronously kill a target.

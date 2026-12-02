@@ -1679,4 +1679,69 @@ mod live {
         let (v, air) = velocity(&a.w, victim);
         assert!(v[2] > 5.0 && air == Some(Air::Thrown), "unprotected player is thrown: {v:?} {air:?}");
     }
+
+    #[test]
+    fn force_power_cast_ends_human_spawn_protection_on_that_tick_and_ignores_bots() {
+        use crate::{store::Ref, world::owner::World};
+        const INSTANT: &str = r#"{"class":"inv_power_instant","base":"cannon","slot":4,"channel":1,"ammo":2,"RoundsPerClip":"1",
+         "InitialSalvoDelay":"0","ShotDelay":"0.4","ordnance":{"base":"emitterordnance","Radius":"6",
+         "ConeLength":"6","ConeAngle":"60","MaxTargets":"3","NoChaining":"1","Damage":"10","AffectEnemies":"1","AffectFriends":"0"}}"#;
+        let class = hero(&[SLAM_BLADE, SHOVE, GRIP, INSTANT]);
+        let mut a = arena(&class, soldier(1.0, [0.0, 0.0, 0.0], 0.0), vec![soldier(2.0, [0.0, 0.0, 4.0], 0.0)]);
+        let caster = a.caster.reference();
+        let victim = a.others[0].reference();
+        let kit = world::powers_in(&a.w).unwrap().kit_of("inv_hero").unwrap();
+        let t = tuning(100.0);
+        let mut energy = State::new(&t);
+
+        let protected = |w: &World, u: Ref<Unit>| {
+            f3::spawn_protected_in(&w.units, u.slot, w.sim.store.unit.get(u).unwrap())
+        };
+        let arm = |w: &mut World, u: Ref<Unit>| {
+            w.sim.store.unit.get_mut(u).unwrap().human = true;
+            w.sim.store.unit.get_mut(u).unwrap().hero = false;
+            f3::set_tick_in(&mut w.units, 10);
+            f3::set_spawn_protection_in(&mut w.units, 10);
+            f3::note_spawn_in(&mut w.units, u.slot);
+            assert!(protected(w, u));
+        };
+
+        // 1. Idle tick without pressing any power keeps protection.
+        arm(&mut a.w, caster);
+        world::forward_in(&mut a.w, &mut NoHost, caster, kit, Forward::default(), &mut energy, &t);
+        assert!(protected(&a.w, caster), "idle tick keeps protection");
+
+        // 2. Windup Force Push (SHOVE, 15-tick windup) clears protection on the press tick.
+        let mut press = Forward::default();
+        press.power = PowerInput { selected: Some(0), pressed: true, held: true };
+        world::forward_in(&mut a.w, &mut NoHost, caster, kit, press, &mut energy, &t);
+        assert!(!protected(&a.w, caster), "windup Force power ends protection on the press tick");
+
+        // Wait out windup + recovery before the next cast.
+        for _ in 0..45 {
+            world::forward_in(&mut a.w, &mut NoHost, caster, kit, Forward::default(), &mut energy, &t);
+            world::finish_tick_in(&mut a.w, 1.0 / 60.0);
+        }
+        energy.energy = 100.0;
+
+        // 3. Instant 0-windup Force power (Request::Fire) clears protection on that tick.
+        arm(&mut a.w, caster);
+        let mut instant = Forward::default();
+        instant.power = PowerInput { selected: Some(2), pressed: true, held: true };
+        world::forward_in(&mut a.w, &mut NoHost, caster, kit, instant, &mut energy, &t);
+        assert!(!protected(&a.w, caster), "instant Force power cast ends protection on that tick");
+
+        // 4. Combo blast (`play_explosion_in` -> `Powers::blast`) clears protection on that tick.
+        arm(&mut a.w, caster);
+        world::play_explosion_in(&mut a.w, &mut NoHost, caster, kit);
+        assert!(!protected(&a.w, caster), "Force combo blast ends protection on that tick");
+
+        // 5. Bot casting a Force power never gets protection and leaves a protected human untouched.
+        a.w.sim.store.unit.get_mut(caster).unwrap().human = false;
+        arm(&mut a.w, victim);
+        f3::note_spawn_in(&mut a.w.units, caster.slot);
+        assert!(!protected(&a.w, caster), "bot never gets spawn protection");
+        world::play_explosion_in(&mut a.w, &mut NoHost, caster, kit);
+        assert!(protected(&a.w, victim), "bot Force power does not clear human protection");
+    }
 }

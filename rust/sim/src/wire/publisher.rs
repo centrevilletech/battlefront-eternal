@@ -14,6 +14,7 @@ const OUTPUT_WORDS: usize = 4096;
 #[derive(Default, Clone, Copy)]
 pub struct Actor {
     pub present: bool, pub spectator: bool, pub unit: Option<(f64, f64)>, pub position: Option<[f64; 3]>,
+    pub spawn_protected: bool,
     pub ack: f64, pub ack_tick: f64, pub discarded_input: f64, pub discarded_actions: f64,
 }
 pub struct Correction<'a> { pub id: f64, pub generation: f64, pub schema: f64, pub payload: &'a [u8] }
@@ -94,7 +95,7 @@ pub struct Personal {
     // Native ACK admission consults this ring before settling the outbox.
     // Queued event identities remain independent of own-body baselines.
     pub peer: u32, pub ring: own_ring::Ring, pub outbox: delivery::Outbox,
-    pub fields: Fields, pub cached: bool,
+    pub fields: Fields, pub cached: bool, pub spawn_protected: bool,
     /// Qualified identity in this battle's edge bank. A released owner never
     /// follows the next occupant of its storage slot.
     pub edges: usize,
@@ -102,7 +103,7 @@ pub struct Personal {
 }
 impl Personal {
     pub fn new(peer: u32, edges: usize) -> Result<Self> {
-        Ok(Self { peer, ring: own_ring::Ring::new(128)?, outbox: delivery::Outbox::new(300.), fields: Fields::default(), cached: false, edges,
+        Ok(Self { peer, ring: own_ring::Ring::new(128)?, outbox: delivery::Outbox::new(300.), fields: Fields::default(), cached: false, spawn_protected: false, edges,
             correction: Writer(Vec::with_capacity(2200)), summaries: Writer(Vec::with_capacity(2048)), packet: Writer(Vec::with_capacity(1100)) })
     }
 }
@@ -340,9 +341,9 @@ impl Publisher {
                 let group = if recipient.full { Some(self.group(runtime, tick, host.epoch, base, host.interval)?) } else { None };
                 if recipient.full && base == 0. { c.metrics[6] += 1.; }
                 let p = c.publication.as_mut().unwrap();
-                if !p.cached || tick >= c.summaries_due {
+                if !p.cached || tick >= c.summaries_due || p.spawn_protected != recipient.actor.spawn_protected {
                     if recipient.actor.spectator { p.fields.clear(); } else { world.summaries(p.peer, host.epoch, &mut p.fields)?; }
-                    p.cached = true; c.summaries_due = tick + 6.;
+                    p.cached = true; p.spawn_protected = recipient.actor.spawn_protected; c.summaries_due = tick + 6.;
                 }
                 // An awaiting player can publish spawn choices before a body
                 // exists. Keep those summaries, but never fabricate a physics
@@ -443,5 +444,93 @@ impl Publisher {
             let start = at + i * WirePublishedGroup::WORDS; heap[start..start + WirePublishedGroup::WORDS].copy_from_slice(&words);
         }
         self.block.finish();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        gen::WireField,
+        store::Strings,
+        wire::{bounds::Capacity, edges::Host as EdgeHost, host::Host, journal::Events, PositionBounds},
+    };
+
+    struct ToggleWorld {
+        protected: bool,
+        summary_calls: Vec<f64>,
+        own: Vec<u8>,
+        strings: Strings,
+    }
+
+    impl World for ToggleWorld {
+        fn capture(&mut self, tick: f64, epoch: f64, runtime: &mut Runtime) -> Result<()> {
+            runtime.capture_canonical(tick, epoch, &[], std::iter::empty(), &self.strings)
+        }
+        fn actor(&self, peer: u32) -> Actor {
+            Actor {
+                present: true,
+                spectator: false,
+                unit: Some((f64::from(peer), 1.)),
+                position: Some([0., 0., 0.]),
+                spawn_protected: self.protected,
+                ack: 1.,
+                ack_tick: 1.,
+                discarded_input: 0.,
+                discarded_actions: 0.,
+            }
+        }
+        fn summaries(&mut self, _peer: u32, _epoch: f64, fields: &mut Fields) -> Result<()> {
+            self.summary_calls.push(if self.protected { 1. } else { 0. });
+            fields.clear();
+            let mut payload = vec![0u8; 28];
+            payload[14] = if self.protected { 3 } else { 1 };
+            fields.push(&WireField { id: 65536., schema: 3., generation: 1., payload })
+        }
+        fn own(&mut self, _peer: u32, _epoch: f64) -> Result<Correction<'_>> {
+            Ok(Correction { id: 1., generation: 1., schema: 11., payload: &self.own })
+        }
+        fn events(&mut self, events: &mut Events) { events.begin(); }
+        fn status(&self, id: StrId) -> &[u16] { self.strings.units(id) }
+        fn edges(&self, _handle: usize) -> Option<&EdgeHost> { None }
+    }
+
+    #[test]
+    fn publisher_refreshes_own_summaries_immediately_when_spawn_protection_changes() {
+        let bounds = PositionBounds::LEGACY;
+        let mut runtime = Runtime::for_battle(bounds, Capacity::FULL);
+        runtime.reserve_world(4, Capacity::FULL.fields).unwrap();
+        let mut host = Host::new(false, 100_000., 5000., 1.);
+        let mut publisher = Publisher::for_battle(bounds, Capacity::FULL);
+        publisher.admit(1);
+        host.add(1, 0.);
+        {
+            let c = host.client_mut(1);
+            c.started = true;
+            c.ready = true;
+            c.publication = Some(Personal::new(1, 0).unwrap());
+        }
+        let mut world = ToggleWorld { protected: true, summary_calls: Vec::new(), own: vec![0; 16], strings: Strings::default() };
+
+        // Tick 2 (online interval=2): initial publish captures protected=true (summaries_due = 8).
+        host.client_mut(1).heard_at = 32.;
+        publisher.run(&mut host, &mut runtime, &mut world, 2., 32., 1_700_000_000_032., 0.);
+        assert_eq!(world.summary_calls, vec![1.]);
+
+        // Tick 4: unchanged protection before summaries_due uses cached summaries.
+        host.client_mut(1).heard_at = 64.;
+        publisher.run(&mut host, &mut runtime, &mut world, 4., 64., 1_700_000_000_064., 0.);
+        assert_eq!(world.summary_calls, vec![1.]);
+
+        // Tick 6: protection flips to false before summaries_due -> refreshes immediately on tick 6.
+        world.protected = false;
+        host.client_mut(1).heard_at = 96.;
+        publisher.run(&mut host, &mut runtime, &mut world, 6., 96., 1_700_000_000_096., 0.);
+        assert_eq!(world.summary_calls, vec![1., 0.]);
+
+        // Tick 8: stays false before new summaries_due (12) -> no redundant refresh.
+        host.client_mut(1).heard_at = 128.;
+        publisher.run(&mut host, &mut runtime, &mut world, 8., 128., 1_700_000_000_128., 0.);
+        assert_eq!(world.summary_calls, vec![1., 0.]);
     }
 }

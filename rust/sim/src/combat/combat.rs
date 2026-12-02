@@ -874,6 +874,7 @@ pub fn update_buffered(c: &mut Combat, id: u32, u: &mut Unit, defs: &CombatDefs,
         }
         let w = &c.weapons[i];
         if w.thrown(&defs.weapons) && w.busy() && !was.throwing {
+            world.throw_started(u);
             let mut action = if w.charge > 0.7 {
                 "shoot3"
             } else if w.charge > 0.4 {

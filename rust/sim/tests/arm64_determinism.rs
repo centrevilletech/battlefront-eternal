@@ -105,6 +105,7 @@ impl PublishWorld for ScenarioPublishWorld {
                 spectator: false,
                 unit: Some((peer as f64, unit.generation)),
                 position: Some(pos),
+                spawn_protected: false,
                 ack: 1.0,
                 ack_tick: 1.0,
                 discarded_input: 0.0,

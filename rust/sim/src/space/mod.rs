@@ -2336,6 +2336,11 @@ impl SpaceBattlefield {
                     let (emitted, origin, direction) = try_fire_fighter_weapon(&mut self.fighters[idx], &self.profiles[profile_idx],
                         widx, dt, held, input.boost, reticle, &self.lock_candidates, &mut self.rng, &mut self.ordnance);
                     if emitted > 0 {
+                        if let Some(pilot) = self.fighters[idx].occupant(seat) {
+                            if let Some(u) = crate::combat::owners::resolve(&world.sim.store, pilot.owner) {
+                                crate::units::f3::end_spawn_on_attack_in(&mut world.units, u.slot, pilot.is_human);
+                            }
+                        }
                         self.push_event(SpaceEvent::WeaponFired {
                             fighter: Some(idx),
                             source_life: f64::from(self.fighters[idx].generation),
@@ -2617,6 +2622,7 @@ impl SpaceBattlefield {
                         }
                     }
                     SpaceTurretPilotType::Remote => {
+                        let mut remote_operator = None;
                         let fired_info = if let Some(ref mut turret) = self.buildings[att_idx].turret {
                             turret.prev_yaw = turret.yaw;
                             turret.prev_pitch = turret.pitch;
@@ -2629,6 +2635,7 @@ impl SpaceBattlefield {
                                     emitter, None, true, false, dt, &mut self.rng, &mut self.ordnance);
                                 continue;
                             };
+                            remote_operator = Some(operator);
                             let aim_dir = turret.pending_remote_aim.unwrap_or([0.0, 0.0, 1.0]);
                             let (_, fire_dir) = aim_turret_toward(turret, &t_matrix, aim_dir, dt);
                             let fallback_muzzle = [
@@ -2656,6 +2663,11 @@ impl SpaceBattlefield {
                             (0, t_pos, [0.0, 0.0, 1.0])
                         };
                         if fired_info.0 > 0 {
+                            if let Some(operator) = remote_operator {
+                                if let Some(u) = crate::combat::owners::resolve(&world.sim.store, operator.owner) {
+                                    crate::units::f3::end_spawn_on_attack_in(&mut world.units, u.slot, operator.is_human);
+                                }
+                            }
                             self.push_event(SpaceEvent::WeaponFired {
                                 fighter: None,
                                 building: Some(bidx),
@@ -6469,5 +6481,111 @@ pub(crate) mod tests {
             .expect("non-terrain 2005 map without vehicle_pack must build SpaceClientData");
         assert!(data.profiles.is_empty() && data.pads.is_empty());
         assert_eq!(data.world_anims.objects.len(), 1);
+    #[test]
+    fn space_fighter_and_remote_turret_fire_end_human_spawn_protection_and_ignore_bots() {
+        let mut profile = SpaceFlightProfile::default();
+        profile.weapons = vec![SpaceWeaponSpec {
+            name: "laser".into(),
+            channel: 0,
+            seat: 0,
+            shot_delay: 0.1,
+            velocity: 400.0,
+            life_span: 1.0,
+            max_damage: 25.0,
+            ..Default::default()
+        }];
+        let mut w = round_scene(profile, &[(1, [0.0, 20.0, 0.0])], false, |w| {
+            add_synthetic_building(w, 0, 1.0, 500.0, [0.0, 0.0, 50.0], [None; 3], false);
+            let mut matrix = Matrix4::default().elements;
+            matrix[14] = 50.0;
+            vec![SpaceBuildingAttachment {
+                building_index: 0, instance: 0, name: "rem_t".into(), class: "rem_t".into(),
+                base: "armedbuilding".into(), bodies: [None; 3], animated_index: None,
+                matrix, position: [0.0, 0.0, 50.0], center: [0.0, 0.0, 50.0], local_center_offset: [0.0; 3],
+                radius: 2.0, sphere: None, visible: true, lock_on_enabled: false, ai_damage_threshold: 0.0,
+                damage_category: SpaceDamageCategory::Building, death_explosion: None, last_life: None, last_alive: true,
+                terminal: None,
+                turret: Some(SpaceTurretState {
+                    pilot_type: SpaceTurretPilotType::Remote,
+                    weapon: SpaceWeaponSpec {
+                        shot_delay: 0.1, velocity: 400.0, life_span: 1.0, max_damage: 25.0,
+                        ..Default::default()
+                    },
+                    filter: TurretTargetFilter::default(),
+                    yaw: 0.0, pitch: 0.0, prev_yaw: 0.0, prev_pitch: 0.0,
+                    yaw_min: -std::f64::consts::PI, yaw_max: std::f64::consts::PI, pitch_min: -1.0, pitch_max: 1.0,
+                    turn_rate: 10.0, pitch_rate: 10.0,
+                    clock: Default::default(), barrage_remaining: 0, barrage_timer: 0.0, trigger_was_held: false,
+                    warm_up: 0.0, heat: 0.0, overheated: false, shots_fired: 0,
+                    muzzle_offsets: vec![[0.0, 0.0, 2.0]], muzzle_pivot: [0.0; 3],
+                    remote_operator: None, pending_remote_aim: Some([0.0, 0.0, 1.0]), pending_remote_fire: false,
+                    pending_remote_spread_scale: None, kick: Default::default(),
+                }),
+            }]
+        });
+        let human = add_synthetic_soldier(&mut w, 1.0, [0.0, 900.0, 0.0]);
+        let bot = add_synthetic_soldier(&mut w, 1.0, [10.0, 900.0, 0.0]);
+        w.sim.store.unit.get_mut(human).unwrap().human = true;
+        w.sim.store.unit.get_mut(bot).unwrap().human = false;
+        let human_owner = w.space_launch_owner(&w.space_unit_key(human).unwrap()).unwrap();
+        let bot_owner = w.space_launch_owner(&w.space_unit_key(bot).unwrap()).unwrap();
+
+        let protected = |w: &World, u: Ref<Unit>| {
+            crate::units::f3::spawn_protected_in(&w.units, u.slot, w.sim.store.unit.get(u).unwrap())
+        };
+        let arm = |w: &mut World, u: Ref<Unit>| {
+            crate::units::f3::set_tick_in(&mut w.units, 10);
+            crate::units::f3::set_spawn_protection_in(&mut w.units, 10);
+            crate::units::f3::note_spawn_in(&mut w.units, u.slot);
+            assert!(protected(w, u));
+        };
+
+        // 1. Space fighter: flying/boosting without firing keeps protection; firing ends it on that tick.
+        arm(&mut w, human);
+        {
+            let sp = w.space_mut().unwrap();
+            sp.fighters[0].pilot = Some(SpacePilotId { owner: human_owner, team: 1, is_human: true, repair_capable: false });
+            sp.fighters[0].pending_input.throttle = 1.0;
+            sp.fighters[0].pending_input.boost = true;
+            sp.fighters[0].pending_input.fire_primary = false;
+        }
+        assert!(w.space_step_tick(SPACE_FIXED_DT));
+        assert!(protected(&w, human), "flying and boosting without firing keeps protection");
+
+        w.space_mut().unwrap().fighters[0].pending_input.fire_primary = true;
+        assert!(w.space_step_tick(SPACE_FIXED_DT));
+        assert!(!protected(&w, human), "firing from a Space fighter ends protection on that tick");
+
+        // 2. Space remote turret: aiming without firing keeps protection; firing ends it on that tick.
+        arm(&mut w, human);
+        {
+            let sp = w.space_mut().unwrap();
+            sp.fighters[0].pilot = None;
+            sp.fighters[0].pending_input.fire_primary = false;
+            let tur = sp.buildings[0].turret.as_mut().unwrap();
+            tur.remote_operator = Some(SpacePilotId { owner: human_owner, team: 1, is_human: true, repair_capable: false });
+            tur.pending_remote_fire = false;
+        }
+        assert!(w.space_step_tick(SPACE_FIXED_DT));
+        assert!(protected(&w, human), "aiming a Space remote turret without firing keeps protection");
+
+        w.space_mut().unwrap().buildings[0].turret.as_mut().unwrap().pending_remote_fire = true;
+        assert!(w.space_step_tick(SPACE_FIXED_DT));
+        assert!(!protected(&w, human), "firing a Space remote turret ends protection on that tick");
+
+        // 3. Bots firing a fighter and a remote turret leave a protected human untouched.
+        arm(&mut w, human);
+        crate::units::f3::note_spawn_in(&mut w.units, bot.slot);
+        assert!(!protected(&w, bot));
+        {
+            let sp = w.space_mut().unwrap();
+            sp.fighters[0].pilot = Some(SpacePilotId { owner: bot_owner, team: 1, is_human: false, repair_capable: false });
+            sp.fighters[0].pending_input.fire_primary = true;
+            let tur = sp.buildings[0].turret.as_mut().unwrap();
+            tur.remote_operator = Some(SpacePilotId { owner: bot_owner, team: 1, is_human: false, repair_capable: false });
+            tur.pending_remote_fire = true;
+        }
+        assert!(w.space_step_tick(SPACE_FIXED_DT));
+        assert!(protected(&w, human), "bot Space fighter and remote turret fire leave human protected");
     }
 }

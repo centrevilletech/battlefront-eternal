@@ -291,6 +291,7 @@ impl Source {
         let team = store.character.get(character).ok_or("own spectator correction not implemented")?.team;
         let slot = store.battle.characters.iter().position(|&r| r == character).unwrap_or(255);
         let identity = connection.unit.and_then(|r| store.unit.get(r).map(|u| (r.slot as f64, u.generation))).unwrap_or((0., 0.));
+        let spawn_protected = connection.unit.and_then(|r| store.unit.get(r).map(|u| !u.combat.dead && !u.removed && crate::units::f3::spawn_protected_in(w.units, r.slot, u))).unwrap_or(false);
         let index = self.eligibility(w,tick,epoch,team)?; let eligibility = &self.eligibility[index];
         let connection = crate::battle::f4_connections::wire_view_in(w.battle,store,&handle).ok_or("own spectator correction not implemented")?;
         // The team cache holds shared capacity. Each connection's own menu also reflects its match points.
@@ -310,7 +311,7 @@ impl Source {
             &eligibility.classes
         };
         self.summaries.own(tick, epoch, store, &self.capture, character, super::store_summaries::Spawn {
-            connection, identity, team, slot, posts: &eligibility.posts, classes,
+            connection, identity, team, slot, spawn_protected, posts: &eligibility.posts, classes,
             pending: foreign.pending.then_some((foreign.pending_class, foreign.pending_post)),
             auto: foreign.auto.then_some((foreign.auto_team, foreign.auto_class, foreign.auto_post)),
         }, &mut self.own_stagger)
@@ -771,7 +772,8 @@ impl super::publisher::World for PublicationWorld<'_> {
             u.seat.and_then(|r| store.seat_lease.get(r)).and_then(|l| l.vehicle).and_then(|r| store.vehicle.get(r)).map(|v| v.position)
                 .unwrap_or_else(|| match &u.soldier { UnitBody::Soldier(s) => s.position, UnitBody::Droideka(d) => d.position })
         });
-        super::publisher::Actor { present: true, spectator: peer.character.is_none(), unit: unit.map(|(r, u)| (r.slot as f64, u.generation)), position,
+        let spawn_protected = unit.is_some_and(|(r, u)| !u.combat.dead && !u.removed && crate::units::f3::spawn_protected_in(self.w.units, r.slot, u));
+        super::publisher::Actor { present: true, spectator: peer.character.is_none(), unit: unit.map(|(r, u)| (r.slot as f64, u.generation)), position, spawn_protected,
             ack: self.source.mailbox(&self.w,peer.id).map_or(0.,|m|m.state.ack), ack_tick: self.source.mailbox(&self.w,peer.id).map_or(0.,|m|m.state.ack_tick), discarded_input: self.source.mailbox(&self.w,peer.id).map_or(0.,|m|m.state.discarded),
             discarded_actions }
     }

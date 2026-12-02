@@ -157,6 +157,8 @@ struct Hero {
     state: ComboState,
     /// The settled combo state's turn of the swing and drawn body after the latest step.
     swing_turn: f64,
+    /// True when the latest combo step entered or held a melee/saber attack (not guard or idle).
+    attacked: bool,
 }
 
 /// A held level establishes an edge only after a release or a press in this life.
@@ -205,6 +207,7 @@ impl Hero {
             reaction: None,
             state: ComboState::new(machine),
             swing_turn: 0.0,
+            attacked: false,
         }
     }
 }
@@ -1749,6 +1752,11 @@ impl Infantry {
         }
         self.heroes.get(unit.slot as usize).and_then(Option::as_ref)
             .is_some_and(|h| h.class == index && h.input_lock != combo::InputLockMask::NONE)
+    pub(super) fn melee_attacked(&self, id: u32) -> bool {
+        self.heroes
+            .get(id as usize)
+            .and_then(Option::as_ref)
+            .is_some_and(|hero| hero.attacked)
     }
 
     fn combo_turn_factor(&self, slot: u32, class_index: usize) -> f64 {
@@ -1942,6 +1950,9 @@ impl Infantry {
         };
         let mut combo_frame = None;
         let mut saber = None;
+        if let Some(hero) = self.heroes[id as usize].as_mut() {
+            hero.attacked = false;
+        }
         let allowed = if tumbling {
             life.guard = None;
             life.blast_pending = false;
@@ -1950,6 +1961,7 @@ impl Infantry {
             {
                 hero.state = ComboState::new(&weapon.machine);
                 hero.swing_turn = 0.0;
+                hero.attacked = false;
                 hero.guard = None;
                 hero.frame = None;
                 hero.reaction = None;
@@ -2036,6 +2048,12 @@ impl Infantry {
             }
             hero.guard = out.deflect;
             hero.input_lock = out.input_lock;
+            hero.attacked = out.play_explosion
+                || !out.active_attacks.is_empty()
+                || out.entries.as_slice().iter().any(|entry| {
+                    let s = machine.state(entry.state);
+                    !s.attacks.is_empty() || s.play_explosion
+                });
             life.guard = out.deflect;
             life.blast_pending |= out.play_explosion;
             if hero.guard.is_none() {

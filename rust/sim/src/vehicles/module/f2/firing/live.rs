@@ -492,6 +492,10 @@ fn emit_in(world_ctx: &mut crate::world::owner::World, r: Ref<Vehicle>, seat: us
         let owner = match v.seat_leases[seat].unit { crate::store::Nullable::Value(u) => OrdnanceOwner::Unit(u), _ => OrdnanceOwner::Vehicle(r) };
         (owner, v.body, v.target_generation, v.flight_class)
     };
+    if let OrdnanceOwner::Unit(u) = owner {
+        let human = world_ctx.sim.store.unit.get(u).is_some_and(|unit| unit.human);
+        crate::units::f3::end_spawn_on_attack_in(&mut world_ctx.units, u.slot, human);
+    }
     let config = crate::flight::FlightWorld::tuning(&mut JsWorld::new_in(world_ctx, r.slot), class.unwrap_or_default());
     let (ordnance, channel, emitter) = {
         let weapon = firing_state(&mut world_ctx.fleet.firing, &mut world_ctx.sim.strings).weapons.get(wr).unwrap();

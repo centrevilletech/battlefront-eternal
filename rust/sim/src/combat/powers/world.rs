@@ -602,6 +602,10 @@ impl Powers {
         let power_input = if input.bot { self.bot_input(w, &mut row, &kit_def, input.power, energy, tuning) } else { input.power };
         let before = row.state;
         let step = row.state.step(&kit_def, power_input, can_act, energy, tuning);
+        if kit_def.iter().any(|(idx, _)| !before.is_active(idx) && row.state.is_winding_up(idx)) {
+            let human = w.sim.store.unit.get(caster).is_some_and(|u| u.human);
+            crate::units::f3::end_spawn_on_attack_in(&mut w.units, life.slot, human);
+        }
         if !can_act {
             row.held = [None; MAX_AREA_TARGETS as usize];
         }
@@ -609,6 +613,8 @@ impl Powers {
             match request {
                 Request::Fire(i) => {
                     if let Some(def) = kit_def.get(i).copied() {
+                        let human = w.sim.store.unit.get(caster).is_some_and(|u| u.human);
+                        crate::units::f3::end_spawn_on_attack_in(&mut w.units, life.slot, human);
                         self.event(life, None, def.weapon, PowerEventKind::Cast, input.bot);
                         match def.effect {
                             Effect::Cone(cone) => self.strike(w, host, &row, &def, &cone, input.bot),
@@ -620,6 +626,8 @@ impl Powers {
                 Request::Acquire(i) => match kit_def.get(i).map(|d| (*d, d.effect)) {
                     // The effect starts on the tick the targets are found.
                     Some((def, Effect::Area(area))) if self.acquire(w, &mut row, &area) > 0 => {
+                        let human = w.sim.store.unit.get(caster).is_some_and(|u| u.human);
+                        crate::units::f3::end_spawn_on_attack_in(&mut w.units, life.slot, human);
                         self.event(life, None, def.weapon, PowerEventKind::Cast, input.bot);
                         if self.sustain(w, host, &mut row, &def, &area, false, true, input.bot) == 0 {
                             row.state.release(&kit_def, i, power_input.held);
@@ -896,9 +904,11 @@ impl Powers {
     fn blast(&mut self, w: &mut World, host: &mut dyn PowerHost, caster: Ref<Unit>, weapon: u32, blast: &def::Blast) {
         let Some(u) = w.sim.store.unit.get(caster) else { return };
         let owner = LifeKey::of(caster, u);
-        let bot = !u.human;
+        let human = u.human;
+        let bot = !human;
         let p = u.position();
         let origin = [p.x, p.y, p.z];
+        crate::units::f3::end_spawn_on_attack_in(&mut w.units, owner.slot, human);
         self.event(owner, None, weapon, PowerEventKind::Cast, bot);
         let reach = v8math::max(blast.outer, blast.push_outer);
         let mut near: Nearest<Body, MAX_CANDIDATES> = Nearest::default();

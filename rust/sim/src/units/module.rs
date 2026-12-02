@@ -378,6 +378,9 @@ impl<'w, 'a> ModuleWorld<'w, 'a> {
                 } else {
                     tick_soldier_in(&mut self.w.movement, &mut self.w.collision.state, s, input, h, self.world, pass_through, None)
                 };
+                if result.is_ok() && self.w.units.infantry.as_ref().is_some_and(|p| p.melee_attacked(id)) {
+                    super::f3::end_spawn_on_attack_in(&mut self.w.units, id, unit.human);
+                }
                 if let Err(error) = result {
                     if is_soldier_fault(error, self.w.units.infantry.is_some()) {
                         super::f3::soldier_fault_in(&mut self.w.units, id, error);

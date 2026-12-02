@@ -2216,6 +2216,12 @@ pub(crate) fn clear_spawn_in(units: &mut super::owner::Units, slot: u32) {
         state.spawn_protection.clear(slot);
     }
 }
+/// Ends a human player's spawn protection when he attacks on this tick. Bots are unaffected.
+pub(crate) fn end_spawn_on_attack_in(units: &mut super::owner::Units, slot: u32, human: bool) {
+    if human {
+        clear_spawn_in(units, slot);
+    }
+}
 /// Whether this soldier's life is still under the host's spawn protection on this world tick.
 /// Awarded heroes (`unit.hero`) never receive spawn protection: protection is for a spawn at a post.
 pub(crate) fn spawn_protected_in(units: &super::owner::Units, slot: u32, unit: &Unit) -> bool {
