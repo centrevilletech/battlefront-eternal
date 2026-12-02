@@ -40,6 +40,8 @@ impl SpawnKeyMask {
     pub const TAB: u8 = 1 << 4;
     /// `Space` key bit (commit spawn selection).
     pub const SPACE: u8 = 1 << 5;
+    /// `TabBack` bit (the previous command post: a pad's left shoulder; no keyboard key).
+    pub const TAB_BACK: u8 = 1 << 6;
     /// Combined mask of class and team navigation keys subject to the 1-frame `skip_nav` cooldown.
     pub const NAV: u8 = Self::UP | Self::DOWN | Self::LEFT | Self::RIGHT;
 
@@ -53,6 +55,7 @@ impl SpawnKeyMask {
             "ArrowRight" => Some(Self::RIGHT),
             "Tab" => Some(Self::TAB),
             "Space" => Some(Self::SPACE),
+            "TabBack" => Some(Self::TAB_BACK),
             _ => None,
         }
     }
@@ -346,6 +349,9 @@ impl SpawnInput {
         }
 
         // Tab cycles command posts immediately on press, then repeats every TAB_REPEAT (0.2 s).
+        if self.pressed.contains(SpawnKeyMask::TAB_BACK) {
+            model.cycle_post_back(port);
+        }
         if self.pressed.contains(SpawnKeyMask::TAB) {
             model.cycle_post(port);
             self.tab_timer = Some(TAB_REPEAT);

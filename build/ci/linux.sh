@@ -2,12 +2,27 @@
 # Native Linux CI gate: formatting check, repository policy, per-crate clippy (-D warnings),
 # workspace crate test suite, ALSA null-device audio smoke, CLI/server
 # startup smoke, and the Python tests of the preparation and packaging tools.
+#
+#   bash build/ci/linux.sh [all|lint|tests]
+#
+# CI runs the two parts as two jobs side by side (each alone was most of a 30 minute job):
+#   lint   formatting, repository policy, clippy and its budgets, the determinism budget, the
+#          script runtime's tests in release, the server's start and test gate, Python tests
+#   tests  the workspace crate tests and the audio null-device test
+# With no argument (or all) both run, one after the other.
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "${repo_root}"
 
 manifest="rust/Cargo.toml"
+
+part="${1:-all}"
+case "${part}" in
+  all | lint | tests) ;;
+  *) echo "usage: build/ci/linux.sh [all|lint|tests]" >&2; exit 2 ;;
+esac
+wants() { [[ "${part}" == all || "${part}" == "$1" ]]; }
 
 # No debug information, and on a hosted runner the large compiles one at a time (the client's
 # library and its tests side by side ended the runner): build/ci/memory.sh.
@@ -18,19 +33,21 @@ trap stop_watching_memory EXIT
 # Flip this to 1 after the one formatting commit (build/ci/format.sh).
 BFE_CI_STRICT_FMT="${BFE_CI_STRICT_FMT:-0}"
 
-echo "==> Step 1: cargo fmt --check"
-if [[ "${BFE_CI_STRICT_FMT}" == "1" ]]; then
-  cargo fmt --manifest-path "${manifest}" --all -- --check
-else
-  if cargo fmt --manifest-path "${manifest}" --all -- --check >/dev/null 2>&1; then
-    echo "cargo fmt --check: clean"
+if wants lint; then
+  echo "==> Step 1: cargo fmt --check"
+  if [[ "${BFE_CI_STRICT_FMT}" == "1" ]]; then
+    cargo fmt --manifest-path "${manifest}" --all -- --check
   else
-    echo "::warning::cargo fmt --check reported formatting drift in pre-hygiene crates (set BFE_CI_STRICT_FMT=1 in build/ci/linux.sh to enforce)"
+    if cargo fmt --manifest-path "${manifest}" --all -- --check >/dev/null 2>&1; then
+      echo "cargo fmt --check: clean"
+    else
+      echo "::warning::cargo fmt --check reported formatting drift in pre-hygiene crates (set BFE_CI_STRICT_FMT=1 in build/ci/linux.sh to enforce)"
+    fi
   fi
-fi
 
-echo "==> Step 1b: repository policy (budgets, game files, released battle table)"
-bash build/ci/policy.sh
+  echo "==> Step 1b: repository policy (budgets, game files, released battle table)"
+  bash build/ci/policy.sh
+fi
 
 # Crates that pass clippy --all-targets --no-deps -- -D warnings cleanly.
 strict_clippy_crates=(
@@ -88,30 +105,31 @@ pre_hygiene_crates=(
   bfe-content-native
 )
 
-echo "==> Step 2: cargo clippy (-D warnings) on strict crate list: ${strict_clippy_crates[*]}"
-clippy_pkg_args=()
-for crate in "${strict_clippy_crates[@]}"; do
-  clippy_pkg_args+=(-p "${crate}")
-done
-cargo clippy --manifest-path "${manifest}" --locked --all-targets --no-deps \
-  "${clippy_pkg_args[@]}" -- -D warnings
+if wants lint; then
+  echo "==> Step 2: cargo clippy (-D warnings) on strict crate list: ${strict_clippy_crates[*]}"
+  clippy_pkg_args=()
+  for crate in "${strict_clippy_crates[@]}"; do
+    clippy_pkg_args+=(-p "${crate}")
+  done
+  cargo clippy --manifest-path "${manifest}" --locked --all-targets --no-deps \
+    "${clippy_pkg_args[@]}" -- -D warnings
 
-# The infantry profile denies the simulation's disallowed floating-point
-# methods, including in its unit tests. Keep this check active while the
-# rest of sim is outside the default strict crate list.
-echo "==> Battlefront II infantry determinism lint"
-cargo clippy --manifest-path "${manifest}" --locked -p sim --all-targets --no-deps \
-  -- -D warnings -A clippy::all -A unused -A private_interfaces
+  # The infantry profile denies the simulation's disallowed floating-point
+  # methods, including in its unit tests. Keep this check active while the
+  # rest of sim is outside the default strict crate list.
+  echo "==> Battlefront II infantry determinism lint"
+  cargo clippy --manifest-path "${manifest}" --locked -p sim --all-targets --no-deps \
+    -- -D warnings -A clippy::all -A unused -A private_interfaces
 
-policy_base="$(bash build/ci/policy-base.sh)"
-echo "==> Step 2b: clippy budget of the remaining crates (build/ci/clippy-budget.json)"
-python3 build/ci/clippy_budget.py --base "${policy_base}" --strict "${strict_clippy_crates[*]}" \
-  "${pre_hygiene_crates[@]}"
+  policy_base="$(bash build/ci/policy-base.sh)"
+  echo "==> Step 2b: clippy budget of the remaining crates (build/ci/clippy-budget.json)"
+  python3 build/ci/clippy_budget.py --base "${policy_base}" --strict "${strict_clippy_crates[*]}" \
+    "${pre_hygiene_crates[@]}"
 
-echo "==> Step 2c: determinism budget of the simulation (build/ci/determinism-budget.json)"
-python3 build/ci/determinism.py --base "${policy_base}"
+  echo "==> Step 2c: determinism budget of the simulation (build/ci/determinism-budget.json)"
+  python3 build/ci/determinism.py --base "${policy_base}"
+fi
 
-echo "==> Step 3: cargo test across native workspace crates"
 base_test_crates=(
   sim
   bfe-render
@@ -137,20 +155,16 @@ for crate in "${base_test_crates[@]}" "${present_wave_crates[@]}"; do
   test_pkg_args+=(-p "${crate}")
 done
 
-cargo test --manifest-path "${manifest}" --locked "${test_pkg_args[@]}"
-
-# The script runtime must give the same bits with the optimizer on: its tests run in
-# release as well (exceptional arithmetic, the differential corpus, hostile bounds).
-if [[ -f "rust/bfe-script/Cargo.toml" ]]; then
-  echo "==> Step 3b: bfe-script tests in release"
-  cargo test --manifest-path "${manifest}" --locked --release -p bfe-script
-fi
-
-echo "==> Step 4: Native audio null-device test (ALSA null plugin)"
 alsa_conf="$(mktemp "${TMPDIR:-/tmp}/bfe-alsa-null.XXXXXX")"
 smoke_tmp="$(mktemp -d "${TMPDIR:-/tmp}/bfe-ci-smoke.XXXXXX")"
 trap 'stop_watching_memory; rm -rf "${alsa_conf}" "${smoke_tmp}"' EXIT
-cat > "${alsa_conf}" <<'EOF'
+
+if wants tests; then
+  echo "==> Step 3: cargo test across native workspace crates"
+  cargo test --manifest-path "${manifest}" --locked "${test_pkg_args[@]}"
+
+  echo "==> Step 4: Native audio null-device test (ALSA null plugin)"
+  cat > "${alsa_conf}" <<'EOF'
 </usr/share/alsa/alsa.conf>
 pcm.!default {
   type plug
@@ -165,12 +179,25 @@ pcm.!default {
 }
 EOF
 
-# The same packages as step 3, so that cargo runs what that step built: for bfe-client alone it
-# picks other features and builds the client again. Only bfe-client has a test named audio.
-ALSA_CONFIG_PATH="${alsa_conf}" \
-BFE_AUDIO_NULL=1 \
-  cargo test --manifest-path "${manifest}" --locked "${test_pkg_args[@]}" \
-    --test audio -- --ignored --nocapture
+  # The same packages as step 3, so that cargo runs what that step built: for bfe-client alone it
+  # picks other features and builds the client again. Only bfe-client has a test named audio.
+  ALSA_CONFIG_PATH="${alsa_conf}" \
+  BFE_AUDIO_NULL=1 \
+    cargo test --manifest-path "${manifest}" --locked "${test_pkg_args[@]}" \
+      --test audio -- --ignored --nocapture
+fi
+
+if ! wants lint; then
+  echo "==> Native Linux CI checks passed (${part})"
+  exit 0
+fi
+
+# The script runtime must give the same bits with the optimizer on: its tests run in
+# release as well (exceptional arithmetic, the differential corpus, hostile bounds).
+if [[ -f "rust/bfe-script/Cargo.toml" ]]; then
+  echo "==> Step 3b: bfe-script tests in release"
+  cargo test --manifest-path "${manifest}" --locked --release -p bfe-script
+fi
 
 echo "==> Step 5: Dedicated server startup smoke"
 if [[ -f "rust/bfe-server/Cargo.toml" ]]; then
@@ -213,4 +240,4 @@ bash build/ci/check-release-gate.sh rust/target/debug/bfeserver
 echo "==> Step 6: Python tests of the preparation and packaging tools"
 python3 build/ci/python-tests.py
 
-echo "==> Native Linux CI checks passed"
+echo "==> Native Linux CI checks passed (${part})"

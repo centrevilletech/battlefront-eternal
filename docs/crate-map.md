@@ -485,4 +485,4 @@ Tests live in `tests/test_*.py` at the repository root and run in CI through
 | Dedicated server options or admin | `rust/bfe-server/src/config.rs`, `rust/bfe-server/src/operator.rs`, `rust/bfe-server/src/main.rs` | Existing `config.json` files must keep working without edits. See [native-server.md](native-server.md). |
 | Finding games, preparing, updating the app | `rust/bfe-desktop/src/discover.rs`, `prepare.rs`, `update/` | See [desktop.md](desktop.md), [desktop-updates.md](desktop-updates.md). |
 | A new field in the simulation store | `rust/sim/schema/*.json`; `sim`'s build script generates the code | See [sim-store.md](sim-store.md). |
-| Packages or CI | `build/native/`, `build/ci/`, `.github/workflows/` | CI runs on GitHub-hosted runners only. |
+| Packages or CI | `build/native/`, `build/ci/`, `.github/workflows/` | CI workflows run on GitHub-hosted runners only; the macOS check of this repository's own branches is a commit status ([desktop.md](desktop.md#continuous-integration)). |

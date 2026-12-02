@@ -126,6 +126,7 @@ across the shipped native targets (`x86_64-unknown-linux-gnu`,
 | `hashbrown` | `0.15.5` | MIT OR Apache-2.0 | Amanieu d'Antras &lt;amanieu@gmail.com&gt; | <https://github.com/rust-lang/hashbrown> |
 | `hashbrown` | `0.17.1` | MIT OR Apache-2.0 | The crate authors | <https://github.com/rust-lang/hashbrown> |
 | `hashlink` | `0.9.1` | MIT OR Apache-2.0 | kyren &lt;kerriganw@gmail.com&gt; | <https://github.com/kyren/hashlink> |
+| `hidapi` | `2.6.7` | MIT | Roland Ruckerbauer &lt;mail@ruabmbua.dev&gt;, Osspial &lt;osspial@gmail.com&gt;, Artyom Pavlov &lt;newpavlov@gmail.com&gt;, mberndt123, niklasad1, Stefan Kerkmann | <https://github.com/ruabmbua/hidapi-rs> |
 | `hkdf` | `0.12.4` | MIT OR Apache-2.0 | RustCrypto Developers | <https://github.com/RustCrypto/KDFs/> |
 | `hmac` | `0.12.1` | MIT OR Apache-2.0 | RustCrypto Developers | <https://github.com/RustCrypto/MACs> |
 | `http` | `1.5.0` | MIT OR Apache-2.0 | Alex Crichton &lt;alex@alexcrichton.com&gt;, Carl Lerche &lt;me@carllerche.com&gt;, Sean McArthur &lt;sean@seanmonstar.com&gt; | <https://github.com/hyperium/http> |

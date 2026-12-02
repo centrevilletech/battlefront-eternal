@@ -170,8 +170,15 @@ pub(super) fn glyph(key: Key, face: Face) -> &'static str {
     }
 }
 
+/// PLAYSTATION CONTROLLER (Direct or Standard) only does something on Windows.
+const PLAYSTATION_PATH_ROW: bool = cfg!(windows);
+
 /// The tuning rows of CONTROLLER OPTIONS: (id, label, value text, slider position).
 fn rows(t: Tuning, face: Option<Face>) -> Vec<PadRow> {
+    rows_with(t, face, PLAYSTATION_PATH_ROW)
+}
+
+fn rows_with(t: Tuning, face: Option<Face>, playstation_path: bool) -> Vec<PadRow> {
     let on = |b| if b { "ON" } else { "OFF" }.to_string();
     let slider = |id: &str, label: &str, value: String, at: f64| PadRow {
         id: id.into(),
@@ -186,7 +193,9 @@ fn rows(t: Tuning, face: Option<Face>) -> Vec<PadRow> {
         (f, false) => format!("{} (BOTTOM)", f.names()[0]),
         (f, true) => format!("{} (RIGHT)", f.names()[1]),
     };
-    vec![
+    let path = if t.playstation_direct { "DIRECT" } else { "STANDARD" };
+    let playstation = playstation_path.then(|| choice("pad.playstationDirect", "PLAYSTATION CONTROLLER", path.into()));
+    let mut rows = vec![
         slider("pad.deadZone", "STICK DEAD ZONE", format!("{}%", t.dead_zone), f64::from(t.dead_zone) / 50.),
         slider("pad.sensitivity", "LOOK SENSITIVITY", format!("{}%", t.sensitivity), f64::from(t.sensitivity - 20) / 200.),
         slider("pad.curve", "LOOK RESPONSE CURVE", format!("{:.1}", f64::from(t.curve) / 10.), f64::from(t.curve - 10) / 20.),
@@ -195,7 +204,9 @@ fn rows(t: Tuning, face: Option<Face>) -> Vec<PadRow> {
         choice("pad.vibration", "VIBRATION", t.vibration.label().into()),
         choice("pad.assist", "AIM ASSIST", on(t.assist)),
         choice("pad.swapConfirm", "MENU CONFIRM", confirm),
-    ]
+    ];
+    rows.extend(playstation);
+    rows
 }
 
 /// The 2005 control hints worded for a game pad, in the game's hint order and its bracket
@@ -240,8 +251,22 @@ pub(super) fn hint_texts(profile: &Profile, face: Face) -> Vec<String> {
     ]
 }
 
-/// The connected pad in words, for the pages' first row and heading.
-pub(super) fn device(face: Option<Face>) -> String {
+/// The connected pad in words, for the pages' first row and heading: its own name when it
+/// gives one, else its button layout; then how it is read (`path`: DIRECT or STANDARD, for a
+/// PlayStation pad on Windows).
+pub(super) fn device(face: Option<Face>, name: &str, path: Option<&str>) -> String {
+    let words = device_words(face, name);
+    match path {
+        Some(path) if face.is_some() => format!("{words}, {path}"),
+        _ => words,
+    }
+}
+
+fn device_words(face: Option<Face>, name: &str) -> String {
+    let name: String = name.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(40).collect();
+    if face.is_some() && !name.is_empty() {
+        return name.to_uppercase();
+    }
     match face {
         None => "NONE CONNECTED",
         Some(Face::Xbox) => "XBOX LAYOUT",
@@ -252,8 +277,9 @@ pub(super) fn device(face: Option<Face>) -> String {
     .into()
 }
 
-/// What the two Options pages show for `family`'s seat `tab`, named for `face`.
-pub(super) fn page(profile: &Profile, family: GameFamily, tab: &str, face: Option<Face>) -> PadPage {
+/// What the two Options pages show for `family`'s seat `tab`, named for `face` (the pad's
+/// own name: `name`, how it is read: `path`).
+pub(super) fn page(profile: &Profile, family: GameFamily, tab: &str, face: Option<Face>, name: &str, path: Option<&str>) -> PadPage {
     let seat = ControlContext::from_tab(tab).unwrap_or(ControlContext::Infantry);
     let names = face.unwrap_or(Face::Xbox);
     let buttons = Key::BINDABLE
@@ -263,7 +289,7 @@ pub(super) fn page(profile: &Profile, family: GameFamily, tab: &str, face: Optio
             action: binding(family, seat, profile.logical(family, seat, key)).label_in(family).to_uppercase(),
         })
         .collect();
-    PadPage { device: device(face), rows: rows(profile.tuning, face), buttons }
+    PadPage { device: device(face, name, path), rows: rows(profile.tuning, face), buttons }
 }
 
 /// One change from the Options pages. Saves and returns true when the profile changed; a
@@ -283,6 +309,7 @@ pub(super) fn apply(profile: &mut Profile, event: &PadEvent, dir: &Path) -> Resu
             "pad.vibration" => t.vibration = t.vibration.step(*dir),
             "pad.assist" => t.assist = !t.assist,
             "pad.swapConfirm" => t.swap_confirm = !t.swap_confirm,
+            "pad.playstationDirect" => t.playstation_direct = !t.playstation_direct,
             _ => {}
         },
         PadEvent::Ratio { id, ratio } => match id.as_str() {
@@ -349,7 +376,13 @@ mod tests {
         std::fs::write(&released, bytes).unwrap();
         let mut profile = Profile::load(&dir);
         let (game, seat) = (GameFamily::Swbf2, ControlContext::Infantry);
-        let shown = page(&profile, game, "infantry", Some(Face::Xbox));
+        let shown = page(&profile, game, "infantry", Some(Face::Xbox), "", None);
+        assert_eq!(shown.device, "XBOX LAYOUT");
+        let named = page(&profile, game, "infantry", Some(Face::PlayStation), " DualSense  Wireless Controller ", None);
+        assert_eq!(named.device, "DUALSENSE WIRELESS CONTROLLER");
+        let direct = page(&profile, game, "infantry", Some(Face::PlayStation), "DualSense Wireless Controller", Some("DIRECT"));
+        assert_eq!(direct.device, "DUALSENSE WIRELESS CONTROLLER, DIRECT");
+        assert_eq!(page(&profile, game, "infantry", None, "stale", Some("DIRECT")).device, "NONE CONNECTED");
         assert_eq!((shown.buttons[0].glyph.as_str(), shown.buttons[0].action.as_str()), ("A", "JUMP"));
         assert_eq!(rebind(&mut profile, game, seat, 1, Key::East, &dir), Ok(false));
         assert!(!dir.join(FILE).exists());
@@ -387,6 +420,31 @@ mod tests {
         assert_eq!(hint_texts(&profile, Face::Xbox)[0], "Jetpack: [X] twice to activate, [X] again to deactivate.");
     }
 
+    // PLAYSTATION CONTROLLER: Direct by default (also for a file written before the row
+    // existed), a step switches to Standard and back, saved; the row shows only where it
+    // does something (Windows).
+    #[test]
+    fn playstation_controller_row_switches_direct_and_standard() {
+        let dir = std::env::temp_dir().join(format!("bfe-pad-ps-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(FILE), br#"{"tuning":{"dead_zone":20}}"#).unwrap();
+        let mut profile = Profile::load(&dir);
+        assert!(profile.tuning.playstation_direct);
+        let value = |p: &Profile, shown| {
+            rows_with(p.tuning, Some(Face::PlayStation), shown).iter().find(|r| r.id == "pad.playstationDirect").map(|r| r.value.clone())
+        };
+        assert_eq!(value(&profile, true).as_deref(), Some("DIRECT"));
+        assert_eq!(value(&profile, false), None);
+        let step = PadEvent::Step { id: "pad.playstationDirect".into(), dir: 1 };
+        assert_eq!(apply(&mut profile, &step, &dir), Ok(true));
+        assert!(!Profile::load(&dir).tuning.playstation_direct);
+        assert_eq!(value(&profile, true).as_deref(), Some("STANDARD"));
+        assert_eq!(apply(&mut profile, &step, &dir), Ok(true));
+        assert!(Profile::load(&dir).tuning.playstation_direct);
+        assert_eq!(rows(profile.tuning, None).iter().any(|r| r.id == "pad.playstationDirect"), cfg!(windows));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn vibration_row_cycles_four_levels_and_loads_legacy_bool_files() {
         use crate::input::controller::VibrationLevel;
@@ -399,7 +457,7 @@ mod tests {
         std::fs::write(dir.join(FILE), br#"{"tuning":{"vibration":true}}"#).unwrap();
         profile = Profile::load(&dir);
         assert_eq!(profile.tuning.vibration, VibrationLevel::Medium);
-        let shown = page(&profile, GameFamily::Swbf2, "infantry", Some(Face::Nintendo));
+        let shown = page(&profile, GameFamily::Swbf2, "infantry", Some(Face::Nintendo), "", None);
         let vib = shown.rows.iter().find(|r| r.id == "pad.vibration").unwrap();
         assert_eq!(vib.value, "MEDIUM");
 
@@ -474,7 +532,7 @@ mod tests {
         assert!(reloaded.tuning.swap_confirm);
         assert_eq!(action_for(&reloaded, Key::South), Binding::Lock);
         assert_eq!(action_for(&reloaded, Key::Lb), Binding::Press(Action::NextPrimary));
-        let shown = page(&reloaded, GameFamily::Swbf2, "infantry", Some(Face::Nintendo));
+        let shown = page(&reloaded, GameFamily::Swbf2, "infantry", Some(Face::Nintendo), "", None);
         let confirm = shown.rows.iter().find(|r| r.id == "pad.swapConfirm").unwrap();
         assert_eq!(confirm.value, "A (RIGHT)");
 

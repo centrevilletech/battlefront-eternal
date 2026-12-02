@@ -8,7 +8,7 @@ New: Battlefront II bots find their way across each map and pick command posts a
 New: Polis Massa Conquest in both eras, completing all 89 Battlefront II missions
 New: Battlefront II scoreboards with team emblems, awards and network player list
 New: Naboo's night sky shows its star field
+Fixed: PlayStation controllers on Windows no longer fire or turn by themselves, and RB/LB change the spawn command post
 Fixed: Battlefront II walkers turn at their own speeds
 Fixed: Battlefront II soldiers roll over bumps and off ledges
 Fixed: A detpack goes off with one click
-Fixed: Pressing crouch in the 2004 game stands a prone soldier back up
