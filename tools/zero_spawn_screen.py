@@ -226,7 +226,7 @@ def refresh_map(name, locl, game=GAME, public=PUBLIC):
     if not path.exists():
         print(f"{name}: no map.json; tools/extract.py {name} writes spawnScreen with the map", flush=True)
         return None
-    world = json.loads(path.read_text())
+    world = json.loads(path.read_text(encoding="utf-8"))
     battles = world.get("missions")
     if battles is None:
         battles = {(world.get("mission") or {}).get("name"): world}
@@ -257,7 +257,7 @@ def refresh_side(side, locl, public=PUBLIC):
     if not path.exists():
         print(f"side {side}: no units.json; tools/extract.py <map> --side {side} writes the names", flush=True)
         return None
-    sides = json.loads(path.read_text())
+    sides = json.loads(path.read_text(encoding="utf-8"))
     for name, unit in sides["units"].items():
         unit["displayName"] = unit_name(locl, name)
         for weapon in unit.get("weapons", []):
@@ -280,7 +280,7 @@ def refresh_common(locl, public=PUBLIC):
     if not path.exists():
         print("common: no common.json; tools/extract.py writes it", flush=True)
         return None
-    common = json.loads(path.read_text())
+    common = json.loads(path.read_text(encoding="utf-8"))
     shared = shared_archives()
     models = {}
     for archive in shared:

@@ -1122,7 +1122,7 @@ def write_props(records, classes, live, models, skeletons, archives, out, locl=N
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
             write_anims(source, skeleton["names"], path, banks=banks, names=names, file="prop")
-            meta = json.loads((path / "prop.json").read_text())
+            meta = json.loads((path / "prop.json").read_text(encoding="utf-8"))
             floats = array.array("f")
             floats.frombytes((path / "prop.bin").read_bytes())
         if not meta["clips"]:
@@ -1679,7 +1679,7 @@ def extract_map(name, shared, sides):
     if failed:
         raise failed[0]
     # The effects its live objects' explosions play.
-    live_props = json.loads((out / "props.json").read_text())
+    live_props = json.loads((out / "props.json").read_text(encoding="utf-8"))
     return {i["explosion"][k] for i in live_props["instances"] for k in ("Effect", "WaterEffect") if (i.get("explosion") or {}).get(k)}
 
 
@@ -1969,7 +1969,7 @@ def extract_side(side, units, shared):
         elif archive_name and not (fp_archive and fp_archive.exists()):
             print(f"  first person: no {fp_archive}", flush=True)
         if fp_file.exists():
-            used |= {part["texture"] for part in json.loads(fp_file.read_text())["parts"]}
+            used |= {part["texture"] for part in json.loads(fp_file.read_text(encoding="utf-8"))["parts"]}
         defs[unit] = {**unit_class, "model": model_name, "firstPerson": fp_model if fp_file.exists() else None, "weapons": weapons,
                       "displayName": unit_name(locl, unit)}
         print(f"  unit {unit}: body {model_name}, speed {unit_class.get('MaxSpeed')}, weapons {[w['class'] for w in weapons]}", flush=True)
@@ -2196,7 +2196,7 @@ def merged_bones(path, names):
     """A clip bank's bone list: the bones it had when another side was
     extracted, then any new ones, so one side doesn't drop another's."""
     try:
-        known = json.loads(path.read_text()).get("bones", []) if path.exists() else []
+        known = json.loads(path.read_text(encoding="utf-8")).get("bones", []) if path.exists() else []
     except (OSError, ValueError, AttributeError):
         known = []
     return known + [n for n in names if n not in known]
@@ -2208,7 +2208,7 @@ def catalog_map_archives():
     written: a planet folder's maps, without the campaign's (_h) versions,
     and the add-ons' maps."""
     try:
-        ids = [entry["id"] for entry in json.loads((PUBLIC / "common" / "shell" / "shell.json").read_text())["maps"]]
+        ids = [entry["id"] for entry in json.loads((PUBLIC / "common" / "shell" / "shell.json").read_text(encoding="utf-8"))["maps"]]
         paths = [map_archive(map_id) for map_id in ids]
         if paths and all(path.exists() for path in paths):
             return paths
@@ -2226,7 +2226,7 @@ def gathered_sides():
     names, fp_names, wanted = [], [], set()
     for path in sorted((PUBLIC / "sides").glob("*/units.json")):
         try:
-            info = json.loads(path.read_text())
+            info = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
         names += [n for n in info.get("skeleton", []) if n not in names]
@@ -2349,7 +2349,7 @@ def extract_common(skeleton, shared, wanted_effects, fp_skeleton=None, maps=None
     known = out / "effects.json"
     if known.exists():
         try:
-            wanted_effects = set(wanted_effects) | set(json.loads(known.read_text()).get("effects", {}))
+            wanted_effects = set(wanted_effects) | set(json.loads(known.read_text(encoding="utf-8")).get("effects", {}))
         except (OSError, ValueError, AttributeError):
             print("  effects.json from an earlier run is unreadable; written afresh", flush=True)
     found = [effects(archive) for archive in shared]

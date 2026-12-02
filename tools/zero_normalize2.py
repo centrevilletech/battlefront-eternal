@@ -17,6 +17,7 @@ from pathlib import Path
 import tempfile
 
 from extract_swbf2 import _loadout_swbf2
+from zero_retry import replace
 
 # The four ODF property names whose casing changed from lowercase (preview 393
 # and earlier) to TitleCase (preview 394/395 swbf2-property-names.txt) without
@@ -181,7 +182,7 @@ def _atomic_write_bytes(path, encoded):
     try:
         with os.fdopen(fd, "wb") as handle:
             handle.write(encoded)
-        os.replace(tmp_name, path)
+        replace(tmp_name, path)
     except Exception:
         try:
             os.unlink(tmp_name)

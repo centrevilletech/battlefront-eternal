@@ -116,15 +116,15 @@ def vector_font(name, font, pages, output):
     builder.font.recalcTimestamp = False
     builder.font["head"].created = builder.font["head"].modified = 2082844800
     builder.save(output / f"{name}.ttf")
-    (output / f"{name}-symbols.svg").write_text(ET.tostring(symbols, encoding="unicode"))
+    (output / f"{name}-symbols.svg").write_text(ET.tostring(symbols, encoding="unicode"), encoding="utf-8")
     for page, atlas in atlases.items():
-        (output / f"{page}.svg").write_text(ET.tostring(atlas, encoding="unicode"))
+        (output / f"{page}.svg").write_text(ET.tostring(atlas, encoding="unicode"), encoding="utf-8")
     return {**font, "outlineBaseline": baseline, "ttf": f"{name}.ttf", "symbols": f"{name}-symbols.svg", "unitsPerEm": em}
 
 
 def convert(common, output, art=ART):
     common = Path(common); output = Path(output)
-    data = json.loads((common / "common.json").read_text())
+    data = json.loads((common / "common.json").read_text(encoding="utf-8"))
     output.mkdir(parents=True, exist_ok=True)
     fonts = data.get("fonts", {})
     names = set(art) | {page for font in fonts.values() for page in font["pages"]}
@@ -136,17 +136,17 @@ def convert(common, output, art=ART):
         path = common / data["textures"][name]
         image = Image.open(path).convert("RGBA"); images[name] = image
         svg_name = f"{name}.svg"
-        (output / svg_name).write_text(vector_image(image))
+        (output / svg_name).write_text(vector_image(image), encoding="utf-8")
         manifest["textures"][data["textures"][name]] = {"svg": svg_name, "width": image.width, "height": image.height, "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
         print(f"SVG {name}", flush=True)
     for name, font in fonts.items():
         manifest["fonts"][name] = vector_font(name, font, images, output)
         print(f"TTF {name}: {len(font['glyphs'])} glyphs", flush=True)
-    (output / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    (output / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     style = "".join(f"@font-face{{font-family:'{name}';src:url('{name}.ttf')}}" for name in fonts)
     samples = "".join(f"<p style=\"font-family:'{name}';font-size:48px\">REPUBLIC 200 - AaBb 0123456789</p>" for name in fonts)
     art_samples = "".join(f"<figure><figcaption>{html.escape(name)}: traced SVG at 4×</figcaption><img src='{name}.svg' width='{images[name].width * 4}'></figure>" for name in art)
-    (output / "preview.html").write_text(f"<!doctype html><meta charset='utf-8'><title>Original HUD vector review</title><style>body{{background:#202633;color:white;font:16px sans-serif}}figure{{display:inline-block;vertical-align:top}}{style}</style><h1>HUD vectors and outline fonts</h1>{samples}{art_samples}")
+    (output / "preview.html").write_text(f"<!doctype html><meta charset='utf-8'><title>Original HUD vector review</title><style>body{{background:#202633;color:white;font:16px sans-serif}}figure{{display:inline-block;vertical-align:top}}{style}</style><h1>HUD vectors and outline fonts</h1>{samples}{art_samples}", encoding="utf-8")
     return manifest
 
 

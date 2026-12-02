@@ -344,6 +344,95 @@ class LoadingScreenTests(unittest.TestCase):
             with self.assertRaises(ConfigError):
                 zero_load2.write_loading_screen(root, out)
 
+    def test_output_check_does_not_read_how_a_resolved_path_is_spelled(self):
+        """Path.resolve() of a file that does not exist yet answers on Windows with the long-path prefix
+        when the file's folder appeared between its two lookups, as it does while another thread writes the
+        next picture into the same new folder. Such a spelling never compares as lying under the root, so a
+        preparation of a valid copy stopped with "output path escapes the family root". The check reads the
+        name and the folders, never a resolved spelling."""
+        real = Path.resolve
+
+        def as_windows_answers(path, strict=False):
+            found = real(path, strict)
+            return found if path.exists() else Path(found.anchor, "long-path-prefix", *found.parts[1:])
+
+        rel = Path("common/shell/load/dea1") / ("86" * 32) / "dea_1.png"
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "products-1"
+            out.mkdir()
+            with patch.object(Path, "resolve", as_windows_answers):
+                with zero_hud2.atomic_output(out, rel) as path:
+                    path.write_bytes(b"picture")
+            self.assertEqual((out / rel).read_bytes(), b"picture")
+
+    def test_a_destination_past_260_characters_under_a_shorter_root(self):
+        """Windows resolves a path of 260 characters or more to a spelling with the long-path prefix and a
+        shorter root to one without, so the comparison of the two refused every such picture, with one
+        thread and on every run. The check compares no spellings, so the length changes nothing for it.
+        (Whether a system can write so long a path is its own setting; one that cannot says so itself.)"""
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "products-1"
+            out.mkdir()
+            rel = Path("common/shell/load") / ("m" * 60) / ("86" * 32) / ("d" * 80) / ("p" * 60 + ".png")
+            self.assertLess(len(str(out)), 260)
+            self.assertGreater(len(str(out / rel)), 260)
+            try:
+                (out / rel).parent.mkdir(parents=True)
+            except OSError:
+                self.skipTest("this system does not make folders with paths this long")
+            real = Path.resolve
+
+            def as_windows_answers(path, strict=False):
+                found = real(path, strict)
+                return found if len(str(found)) < 260 else Path(found.anchor, "long-path-prefix", *found.parts[1:])
+
+            with patch.object(Path, "resolve", as_windows_answers):
+                with zero_hud2.atomic_output(out, rel) as path:
+                    path.write_bytes(b"picture")
+            self.assertEqual((out / rel).read_bytes(), b"picture")
+
+    def test_pictures_written_side_by_side_into_one_new_folder(self):
+        """Eight threads, one folder none of them has made yet: every picture lands (on Windows one in ten
+        rounds used to stop with "output path escapes the family root")."""
+        import threading
+        from concurrent.futures import ThreadPoolExecutor
+        with tempfile.TemporaryDirectory() as tmp:
+            for turn in range(40):
+                out = Path(tmp) / f"products-{turn}"
+                out.mkdir()
+                start = threading.Barrier(8)
+
+                def write(n, out=out, start=start):
+                    start.wait()
+                    with zero_hud2.atomic_output(out, Path("common/shell/load/dea1") / ("86" * 32) / f"dea_{n}.png") as path:
+                        path.write_bytes(b"picture")
+
+                with ThreadPoolExecutor(8) as pool:
+                    list(pool.map(write, range(8)))
+                self.assertEqual(len(list((out / "common/shell/load/dea1" / ("86" * 32)).iterdir())), 8)
+
+    def test_output_names_that_would_leave_the_root(self):
+        from zero_paths import beneath
+        with tempfile.TemporaryDirectory() as tmp:
+            real = Path(tmp) / "real"
+            (real / "common").mkdir(parents=True)
+            self.assertEqual(beneath(real, "common/shell/a.png"), real / "common" / "shell" / "a.png")
+            for name in ("", ".", "../a.png", "common/../../a.png", str(Path(tmp).resolve() / "a.png")):
+                with self.assertRaises(ValueError, msg=name):
+                    beneath(real, name)
+            try:
+                (Path(tmp) / "alias").symlink_to(real, target_is_directory=True)
+                (real / "common" / "out").symlink_to(tmp, target_is_directory=True)
+            except OSError:
+                self.skipTest("this account cannot make links")
+            # The root may be reached through a link; a folder below it may not be one.
+            self.assertEqual(beneath(Path(tmp) / "alias", "common/shell/a.png"),
+                             Path(tmp) / "alias" / "common" / "shell" / "a.png")
+            with self.assertRaisesRegex(ValueError, "passes through a link"):
+                beneath(real, "common/out/a.png")
+            # The file itself may be a link: replacing it replaces the link, not what it points at.
+            self.assertEqual(beneath(real, "common/out"), real / "common" / "out")
+
     def test_tip_border_sizes_are_checked_and_change_the_wrap_width(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = fake_install(tmp)
@@ -496,22 +585,6 @@ class RetailAuditTests(unittest.TestCase):
         for world in screen["maps"].values():
             self.assertGreater(len(world["pictures"]), 0, world["backdrop"])
         json.dumps(screen)  # fully JSON-able, hashes and all
-
-
-class WindowsResolvedFormTests(unittest.TestCase):
-    """Windows' Python resolves a file not written yet whose folder exists to \\\\?\\C:\\...: the 2005 loading
-    pictures of an update failed "output path escapes the family root" on Windows that way."""
-
-    def test_a_path_inside_the_root_is_inside_with_or_without_the_extended_prefix(self):
-        from pathlib import PureWindowsPath as P
-        root = P("C:\\Users\\R\\AppData\\Roaming\\Battlefront Eternal\\game-data\\swbf2\\.content\\.locks\\products-ab")
-        dest = "common\\shell\\load\\dea1\\" + "8" * 64 + "\\dea_2.png"
-        self.assertTrue(zero_hud2.inside(P("\\\\?\\" + str(root)) / dest, root))
-        self.assertTrue(zero_hud2.inside(root / dest, P("\\\\?\\" + str(root))))
-        self.assertTrue(zero_hud2.inside(P("\\\\?\\UNC\\srv\\share\\lib\\a.png"), P("\\\\srv\\share\\lib")))
-        self.assertFalse(zero_hud2.inside(P("\\\\?\\C:\\Users\\R\\elsewhere\\a.png"), root))
-        self.assertFalse(zero_hud2.inside(P("\\\\?\\D:\\x\\a.png"), P("C:\\x")))
-        self.assertTrue(zero_hud2.inside(Path("/srv/lib/a.png"), Path("/srv/lib")))
 
 
 if __name__ == "__main__":

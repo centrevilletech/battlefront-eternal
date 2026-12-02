@@ -130,14 +130,34 @@ pub fn failure_message_for(
     if failures.is_empty() {
         return snapshot.error.clone().unwrap_or_else(|| "Game data could not be fully updated. Retry preparation before playing. See the preparation log for details.".into());
     }
-    let mut lines =
-        vec!["These parts of the game could not be prepared from your copy:".to_string()];
+    // Whose fault each failure most likely is, as the tools say it (`cause`): the copy's (a file
+    // of the game is missing, cut or unreadable), this computer's (no room, a file held by
+    // another program) or the preparation's own. Only a fault of the copy is cured by repairing
+    // the copy, so only then is the player sent to Steam or GOG to verify it. Tools that say no
+    // cause (earlier versions) leave both possibilities open.
+    let causes: Vec<&str> = failures.iter().map(|item| item["cause"].as_str().unwrap_or("")).collect();
+    let blame = if causes.contains(&"copy") {
+        Blame::Copy
+    } else if causes.contains(&"computer") {
+        Blame::Computer
+    } else if causes.iter().all(|cause| *cause == "program") {
+        Blame::Program
+    } else {
+        Blame::Unknown
+    };
+    let mut lines = vec![match blame {
+        Blame::Copy => "These parts of the game could not be prepared from your copy:",
+        _ => "These parts of the game could not be prepared:",
+    }
+    .to_string()];
     for item in failures.iter().take(3) {
         // The 2004 receipt names a failure `key` and `reason`; the 2005 one `id` and `error`.
         let key = item["key"].as_str().or_else(|| item["id"].as_str()).unwrap_or("");
-        let label = item["label"].as_str().unwrap_or(key);
+        let label = item["label"].as_str().filter(|label| !label.is_empty()).unwrap_or(key);
         let mut name = if label != key && !key.is_empty() {
             format!("{label} ({key})")
+        } else if label.is_empty() {
+            "Game data".into()
         } else {
             label.into()
         };
@@ -151,9 +171,28 @@ pub fn failure_message_for(
     if failures.len() > 3 {
         lines.push(format!("and {} more", failures.len() - 3));
     }
-    lines.push("A game file is probably missing, changed or damaged, for example by a mod. Repair the copy, then choose TRY AGAIN, or CHOOSE FOLDER to use another copy.".into());
-    lines.push(REPAIR.into());
+    match blame {
+        Blame::Copy => {
+            lines.push("A game file is probably missing, changed or damaged, for example by a mod. Repair the copy, then choose TRY AGAIN, or CHOOSE FOLDER to use another copy.".into());
+            lines.push(REPAIR.into());
+        }
+        Blame::Computer => lines.push("Something on this computer stopped the preparation. Check that the drive has free space and that no other program (an antivirus scan, a file sync) is holding the game's files, then choose TRY AGAIN. Your copy of the game is not the cause.".into()),
+        Blame::Program => lines.push("This is a fault in Battlefront Eternal, not in your copy of the game: verifying the game's files will not help. Choose TRY AGAIN. If it stops again, please report it with the preparation log (SHOW DETAILS).".into()),
+        Blame::Unknown => {
+            lines.push("Choose TRY AGAIN. If it stops again at the same place, the cause is either a fault in Battlefront Eternal (please report it with the preparation log, SHOW DETAILS) or a missing or changed game file, which repairing the copy cures.".into());
+            lines.push(REPAIR.into());
+        }
+    }
     lines.join("\n")
+}
+
+/// Whose fault a failed preparation most likely is, for the advice under the failures.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Blame {
+    Copy,
+    Computer,
+    Program,
+    Unknown,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2662,15 +2701,42 @@ mod tests {
         assert!(msg1.contains("Made-up map (map:qq7): bad lvl"), "{msg1}");
         let msg2 = failure_message_for(&root, bfe_family::GameFamily::Swbf2, &snap);
         assert!(msg2.contains("missing (textures)"), "{msg2}");
+        // Tools that say no cause: both possibilities, and how to repair a copy.
+        assert!(msg1.contains("either a fault in Battlefront Eternal") && msg1.contains(REPAIR), "{msg1}");
+
         // A 2005 receipt's failure (`id`, `error`) is named with its reason, never as "label ()".
-        std::fs::write(
-            bf2_dir.join(bfe_content::layout::SWBF2_PREPARE_STATE_FILE),
-            r#"{"failures":[{"id":"effects:end1","label":"end1 effects","error":"no room on the drive"}]}"#,
-        )
-        .unwrap();
-        let msg3 = failure_message_for(&root, bfe_family::GameFamily::Swbf2, &snap);
-        assert!(msg3.contains("end1 effects (effects:end1): no room on the drive"), "{msg3}");
-        assert!(!msg3.contains("()"), "{msg3}");
+        let receipt = |failures: &str| {
+            std::fs::write(
+                bf2_dir.join(bfe_content::layout::SWBF2_PREPARE_STATE_FILE),
+                format!(r#"{{"failures":{failures}}}"#),
+            )
+            .unwrap();
+            failure_message_for(&root, bfe_family::GameFamily::Swbf2, &snap)
+        };
+        // What preview 417 recorded for the player whose valid copy was blamed, with the cause the
+        // tools now give: the reason is shown and nobody is sent to verify game files.
+        let ours = receipt(r#"[{"id":"common","label":"Shared animations, loading screens and HUD","cause":"program",
+            "error":"The loading screen or the battle interface: output path escapes the family root: common/shell/load/dea1/86/dea_1.png"}]"#);
+        assert!(ours.contains("Shared animations, loading screens and HUD (common): The loading screen or the battle interface: output path escapes"), "{ours}");
+        assert!(!ours.contains("()") && !ours.contains("from your copy"), "{ours}");
+        assert!(ours.contains("a fault in Battlefront Eternal, not in your copy of the game"), "{ours}");
+        assert!(!ours.contains("Verify integrity") && !ours.contains("damaged"), "{ours}");
+        // A file of the game that is missing or cut: the copy, and how to repair it.
+        let theirs = receipt(r#"[{"id":"side:rep","label":"rep","error":"GameData/data/_lvl_pc/side/rep.lvl: No such file or directory","cause":"copy"}]"#);
+        assert!(theirs.starts_with("These parts of the game could not be prepared from your copy:\nrep (side:rep): GameData"), "{theirs}");
+        assert!(theirs.contains("Repair the copy") && theirs.contains(REPAIR), "{theirs}");
+        // The drive or another program: neither the copy nor a report.
+        let computer = receipt(r#"[{"id":"effects:end1","label":"end1 effects","error":"no room on the drive","cause":"computer"}]"#);
+        assert!(computer.contains("end1 effects (effects:end1): no room on the drive"), "{computer}");
+        assert!(computer.contains("free space") && computer.contains("Your copy of the game is not the cause"), "{computer}");
+        assert!(!computer.contains("Verify integrity"), "{computer}");
+        // One failure of the copy among others decides: repairing it comes before a report.
+        let mixed = receipt(r#"[{"id":"common","label":"Shared","error":"x","cause":"program"},{"id":"side:rep","label":"rep","error":"y","cause":"copy"}]"#);
+        assert!(mixed.contains(REPAIR), "{mixed}");
+        // A failure with no label (the game's list of battles) is still named.
+        let bare = receipt(r#"[{"id":"missions","error":"mission.lvl: unexpected end"}]"#);
+        assert!(bare.contains("\nmissions: mission.lvl: unexpected end\n"), "{bare}");
+        assert!(receipt(r#"[{"error":"it stopped"}]"#).contains("\nGame data: it stopped\n"));
 
         let _ = std::fs::remove_dir_all(&root);
     }

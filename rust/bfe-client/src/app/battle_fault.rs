@@ -1,0 +1,138 @@
+//! A battle that could not start: the sentence the player reads, and the log that keeps the
+//! real error.
+//!
+//! The error itself is the loader's or the graphics driver's own text (a compiler's line and
+//! column, a file name): no player can act on it, and the Windows program has no console, so
+//! what is only printed is lost there. The player reads what happened in plain words and where
+//! the details are; the details go to `battle-errors.log` beside the preparation's log.
+
+use std::io::Write;
+use std::path::Path;
+
+/// The file beside prepare.log that keeps every battle start that failed.
+pub const LOG: &str = "battle-errors.log";
+/// The log starts over past this size: it is for the last faults, not a history.
+const LOG_LIMIT: usize = 256 * 1024;
+
+/// What stopped a battle, as far as its error says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fault {
+    /// The graphics driver refused a shader or a program. Every battle drawn with it fails the
+    /// same way on this computer, whatever the game files hold.
+    Graphics,
+    /// Anything else: a file that could not be read, memory, a fault of the program.
+    Other,
+}
+
+/// Reads the kind of fault from a battle's start error. The renderer names the stage it could
+/// not build (`vertex shader: `, `fragment shader: `, `link: `), whatever was loading.
+pub fn fault(error: &str) -> Fault {
+    let graphics = error.contains("vertex shader: ")
+        || error.contains("fragment shader: ")
+        || error.starts_with("link: ")
+        || error.contains(": link: ");
+    if graphics {
+        Fault::Graphics
+    } else {
+        Fault::Other
+    }
+}
+
+const GRAPHICS: &str = "the graphics driver of this computer refused part of the game's drawing code. Your game files are fine: this is a fault in Battlefront Eternal. Please report it with the file battle-errors.log from the game's log folder. A newer graphics driver may also help.";
+
+/// What the player reads when the battle `name` of Instant Action (or a replay) could not start.
+/// Never the error's own text, and never that the battle is not supported: that sentence is for
+/// a battle this version really does not play.
+pub fn battle_message(fault: Fault, name: &str) -> String {
+    match fault {
+        Fault::Graphics => format!("{name} could not start: {GRAPHICS}"),
+        Fault::Other => format!(
+            "{name} could not start. The reason is saved in battle-errors.log in the game's log folder. Try again, or choose another battle."
+        ),
+    }
+}
+
+/// What the player reads when a join stopped while the battle was loading. A server's own
+/// refusal (it is full, the battle ended) is words already and is shown; a driver's is not.
+pub fn join_message(fault: Fault, error: &str) -> String {
+    match fault {
+        Fault::Graphics => format!("The battle could not start: {GRAPHICS}"),
+        Fault::Other => format!("Could not join the battle: {error}"),
+    }
+}
+
+/// Appends a failed battle start to the log at `log`: the program's version and the system
+/// (`header`, the preparation log's own first line), what was starting, the graphics driver and
+/// the error as it came. Best effort: a log that cannot be written stops nothing.
+pub fn record(log: &Path, header: &str, what: &str, graphics: &str, error: &str) {
+    if let Some(folder) = log.parent() {
+        let _ = std::fs::create_dir_all(folder);
+    }
+    let start_over =
+        std::fs::metadata(log).is_ok_and(|meta| !usize::try_from(meta.len()).is_ok_and(|size| size <= LOG_LIMIT));
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .append(!start_over)
+        .truncate(start_over)
+        .open(log);
+    if let Ok(mut file) = file {
+        let _ = writeln!(file, "{header}\nbattle: {what}\ngraphics: {graphics}\nerror: {}\n", error.trim_end());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What a player's driver answered in preview 417, as the join showed it.
+    const DRIVER: &str = "fragment shader: ERROR: 0:193: '' : syntax error: incorrect expression in preprocessor directive";
+
+    #[test]
+    fn a_driver_that_refuses_a_shader_is_a_graphics_fault_whatever_was_loading() {
+        assert_eq!(fault(DRIVER), Fault::Graphics);
+        assert_eq!(fault(&format!("display admission failed: {DRIVER}")), Fault::Graphics);
+        assert_eq!(fault("vertex shader: 0(12) : error C0000"), Fault::Graphics);
+        assert_eq!(fault("link: error: varying not written"), Fault::Graphics);
+        assert_eq!(fault("world: link: program not linked"), Fault::Graphics);
+        assert_eq!(fault("maps/cor1/map.json: No such file or directory"), Fault::Other);
+        assert_eq!(fault("the server is full"), Fault::Other);
+        assert_eq!(fault("hardlink: not permitted"), Fault::Other);
+    }
+
+    #[test]
+    fn the_player_never_reads_the_drivers_own_line() {
+        for message in [
+            battle_message(fault(DRIVER), "CORUSCANT"),
+            join_message(fault(DRIVER), DRIVER),
+            battle_message(Fault::Other, "KAMINO"),
+        ] {
+            assert!(!message.contains("ERROR") && !message.contains("0:193") && !message.contains("preprocessor"), "{message}");
+            assert!(!message.to_ascii_uppercase().contains("ADMISSION"), "{message}");
+            assert!(!message.contains("cannot be played yet"), "{message}: the battle is one this version plays");
+            assert!(message.contains("battle-errors.log"), "{message}: where the details are");
+        }
+        assert!(battle_message(Fault::Graphics, "CORUSCANT").starts_with("CORUSCANT could not start: the graphics driver"));
+        assert!(battle_message(Fault::Graphics, "CORUSCANT").contains("Your game files are fine"));
+        // A server's own words are kept.
+        assert_eq!(join_message(Fault::Other, "the server is full"), "Could not join the battle: the server is full");
+    }
+
+    #[test]
+    fn the_log_keeps_what_the_player_is_not_shown() {
+        let dir = std::env::temp_dir().join(format!("bfe-battle-fault-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let log = dir.join("logs").join(LOG);
+        record(&log, "Battlefront Eternal test on a system", "instant action swbf2 cor1", "Made-up GPU", DRIVER);
+        record(&log, "Battlefront Eternal test on a system", "online join", "Made-up GPU", "the server is full\n");
+        let text = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(text.matches("Battlefront Eternal test on a system\n").count(), 2);
+        assert!(text.contains(&format!("battle: instant action swbf2 cor1\ngraphics: Made-up GPU\nerror: {DRIVER}\n\n")), "{text}");
+        assert!(text.ends_with("battle: online join\ngraphics: Made-up GPU\nerror: the server is full\n\n"), "{text}");
+        // Past its limit the log starts over with the newest fault.
+        std::fs::write(&log, vec![b'x'; LOG_LIMIT + 1]).unwrap();
+        record(&log, "header", "online join", "Made-up GPU", "again");
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), "header\nbattle: online join\ngraphics: Made-up GPU\nerror: again\n\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

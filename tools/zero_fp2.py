@@ -355,7 +355,7 @@ def _write_rig(model_name, parts, skeleton, out_dir):
         "bones": bones,
         "parts": part_records,
     }
-    (out_dir / f"{model_name}.json").write_text(json.dumps(rig_doc, allow_nan=False))
+    (out_dir / f"{model_name}.json").write_text(json.dumps(rig_doc, allow_nan=False), encoding="utf-8")
     (out_dir / f"{model_name}.bin").write_bytes(little_endian(verts))
     (out_dir / f"{model_name}_index.bin").write_bytes(little_endian(indices))
     return {
@@ -761,7 +761,7 @@ def _collect_classes_from_prepared(public_dir, side_filter=None):
         side = path.parent.name.lower()
         if side_filter and side not in side_filter:
             continue
-        doc = json.loads(path.read_text())
+        doc = json.loads(path.read_text(encoding="utf-8"))
         units = doc.get("units", {})
         if not isinstance(units, dict):
             continue
@@ -1054,7 +1054,7 @@ def write_first_person_files(game_dir, public_dir, sides_units=None):
         "textures": written_textures,
     }
     out_root.mkdir(parents=True, exist_ok=True)
-    (out_root / "manifest.json").write_text(json.dumps(manifest, indent=2, allow_nan=False))
+    (out_root / "manifest.json").write_text(json.dumps(manifest, indent=2, allow_nan=False), encoding="utf-8")
     print(
         f"firstperson: rigs={len(rigs_manifest)} classes={len(classes_manifest)} "
         f"third_person_only={len(third_person_only)} banks={sorted(banks)} "

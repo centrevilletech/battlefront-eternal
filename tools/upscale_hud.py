@@ -19,6 +19,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from PIL import Image
+from zero_retry import replace
 
 
 def enlarge(image, scale):
@@ -32,7 +33,7 @@ def enlarge(image, scale):
 def made_before(output):
     """The atlases the folder's manifest lists whose files are there (written before the manifest was)."""
     try:
-        previous = json.loads((output / "manifest.json").read_text())
+        previous = json.loads((output / "manifest.json").read_text(encoding="utf-8"))
         records = previous["textures"]
     except (OSError, ValueError, KeyError, TypeError):
         return {}
@@ -56,7 +57,7 @@ def make(common, output, name, relative, scale, before):
     result = enlarge(image, scale)
     part = output / f".{filename}.{os.getpid()}.tmp"
     result.save(part, "WEBP", lossless=True, exact=True, method=6)
-    os.replace(part, output / filename)
+    replace(part, output / filename)
     return relative, {"file": filename, "width": image.width, "height": image.height, "sha256": digest}
 
 
@@ -75,7 +76,7 @@ def usable_cores():
 
 def convert(common, scale=4, jobs=None):
     common = Path(common)
-    data = json.loads((common / "common.json").read_text())
+    data = json.loads((common / "common.json").read_text(encoding="utf-8"))
     output = common / "raster-hud"
     output.mkdir(parents=True, exist_ok=True)
     pages = {page for font in data.get("fonts", {}).values() for page in font["pages"]}
@@ -89,7 +90,7 @@ def convert(common, scale=4, jobs=None):
         made = list(pool.map(lambda item: make(common, output, *item, scale, before), wanted))
     for relative, record in made:
         manifest["textures"][relative] = record
-    (output / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    (output / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     print(f"  raster HUD: {len(manifest['textures'])} lossless WebP atlases at {scale}x", flush=True)
     return manifest
 

@@ -125,5 +125,18 @@ class SharedCopies(unittest.TestCase):
         self.assertNotEqual(ktx2.shared_name(first, "ab"), ktx2.shared_name(second, "ab"))
 
 
+class StaleTemporaries(unittest.TestCase):
+    def test_a_temporary_of_an_ended_run_is_stale_and_one_of_a_running_one_is_not(self):
+        """On Windows os.kill(pid, 0) never said a run had ended, so an interrupted encode's temporary stayed
+        forever; the check now asks the system whether the process is running, on every platform."""
+        ended = subprocess.Popen([sys.executable, "-c", "pass"])
+        ended.wait()
+        self.assertTrue(ktx2.running(os.getpid()))
+        self.assertFalse(ktx2.running(ended.pid))
+        self.assertFalse(ktx2.stale(Path(f".rock.ktx2.{os.getpid()}.tmp")))
+        self.assertTrue(ktx2.stale(Path(f".rock.ktx2.{ended.pid}.tmp")))
+        self.assertFalse(ktx2.stale(Path("rock.ktx2")))
+
+
 if __name__ == "__main__":
     unittest.main()

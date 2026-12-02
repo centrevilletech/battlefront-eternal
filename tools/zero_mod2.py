@@ -25,7 +25,6 @@ run goes on where it was.
 import hashlib
 import json
 import os
-import shutil
 import tempfile
 import threading
 import time
@@ -41,6 +40,7 @@ from zero_mod_replace import (build_virtual_game, extra_string_archives, extract
                               load_replaces, merge_extra_strings, no_effect_notes, overlay_inventory,
                               prune_manifest_deltas, sound_affected_maps)
 from zero_paths import GAME, PUBLIC, child, resolve
+from zero_retry import replace, rmtree
 
 RECEIPT = ".prepare-mod.json"
 # 2: untextured surfaces get a white stand-in (extract_swbf2.UNTEXTURED); 3: a soldier rooted at
@@ -268,7 +268,7 @@ def install(work, root):
             continue
         target = root / rel
         target.parent.mkdir(parents=True, exist_ok=True)
-        path.replace(target)
+        replace(path, target)
     if (work / SOUND_INDEX).is_file():
         merge_sound_index(root, work)
 
@@ -311,7 +311,7 @@ def drop_library_copies(root, base):
 def save(path, data):
     temp = path.with_name(path.name + ".tmp")
     temp.write_bytes(json.dumps(data, indent=1, sort_keys=True).encode("utf-8"))
-    temp.replace(path)
+    replace(temp, path)
 
 
 def _replaces_stamp(replaces):
@@ -531,7 +531,7 @@ def prepare_mod(args):
                 except Exception as error:  # noqa: BLE001 - the step fails, the others go on
                     return Ran(False, [str(error)])
                 finally:
-                    shutil.rmtree(work, ignore_errors=True)
+                    rmtree(work, ignore_errors=True)
             return run
 
         def tool(work, name, *arguments):
@@ -674,8 +674,8 @@ def prepare_mod(args):
         run_steps(pending, args.jobs, finish)
         locl = zero_addon.localization(active_lvl_pc, first=True)
     finally:
-        shutil.rmtree(scratch, ignore_errors=True)
-        shutil.rmtree(PUBLIC / ".locks", ignore_errors=True)
+        rmtree(scratch, ignore_errors=True)
+        rmtree(PUBLIC / ".locks", ignore_errors=True)
 
     finished = set(state["done"])
     missions = []

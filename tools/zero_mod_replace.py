@@ -23,6 +23,7 @@ from zero_hash import fnv1a
 from zero_locl import languages as locl_languages
 from zero_locl import localization as locl_table
 from zero_paths import child, install_dir, write_text_lf
+from zero_retry import replace
 
 STOCK_ROOT_ARCHIVES = frozenset({
     "common.lvl",
@@ -183,7 +184,7 @@ def _write_json(path, data):
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = path.with_name(path.name + ".tmp")
     write_text_lf(temp, json.dumps(data, indent=1, sort_keys=True, ensure_ascii=False) + "\n")
-    temp.replace(path)
+    replace(temp, path)
 
 
 def merge_extra_strings(replaces, public_dir, base_dir, family):
@@ -309,7 +310,7 @@ def extract_replaced_streams(replaces, base_dir, public_dir):
             bin_path = out_streams / f"{name}.bin"
             bin_tmp = out_streams / f"{name}.bin.tmp"
             bin_tmp.write_bytes(memoryview(data)[start:end])
-            bin_tmp.replace(bin_path)
+            replace(bin_tmp, bin_path)
             index = {
                 "name": name,
                 "format": head.get("Format"),

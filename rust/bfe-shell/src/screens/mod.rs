@@ -396,6 +396,16 @@ pub(super) enum PendingMpAction {
 }
 
 impl ShellApp {
+    /// The games the player has added, `[2004, 2005]`: a copy of the game chosen, or a map of it
+    /// prepared. The version line speaks of the 2004 game's data only when that game was added; a
+    /// player who never chose it is told nothing about it (its "NOT PREPARED" read like a fault).
+    pub fn set_added_games(&mut self, added: [bool; 2]) {
+        if !added[0] && !self.data.prepared_games()[0] {
+            let kept: Vec<&str> = self.version_text.split("   ").filter(|part| !part.ends_with("NOT PREPARED")).collect();
+            self.version_text = kept.join("   ");
+        }
+    }
+
     /// Creates a new `ShellApp` starting on the click gate (`ScreenId::Gate`),
     /// matching `createShell`.
     pub fn new(data: ShellData, about: Option<&AboutInfo>) -> Self {
@@ -1482,6 +1492,51 @@ mod tests {
         assert!(matches!(app.take_action(), Some(ShellAction::LaunchMultiplayer(_))), "joins, sits the 2005 battles out");
         app.data.maps.push(swbf2_test_map("tat2", "FIELD OF ASH"));
         app.join_browser_server(only_2005, MultiplayerKind::Online, &mut browser);
+        assert!(matches!(app.take_action(), Some(ShellAction::LaunchMultiplayer(_))));
+    }
+
+    // The version line speaks of the 2004 game's data only to a player who added that game. To a
+    // player with only the 2005 game, "BATTLEFRONT (2004) NOT PREPARED" read like a fault.
+    #[test]
+    fn the_version_line_names_only_the_games_the_player_added() {
+        let mut data = test_shell_data();
+        data.maps.retain(|map| map.family != GameFamily::Swbf1);
+        data.maps.push(swbf2_test_map("tat2", "FIELD OF ASH"));
+        let about = crate::version::AboutInfo { version: Some("0.1.0-preview.420".into()), wanted: None, prepared: None };
+        let shown = ShellApp::new(data.clone(), Some(&about)).version_text;
+        assert!(shown.ends_with("BATTLEFRONT (2004) NOT PREPARED"), "{shown}");
+        // Never chosen: nothing said about it.
+        let mut never = ShellApp::new(data.clone(), Some(&about));
+        never.set_added_games([false, true]);
+        assert_eq!(never.version_text, shown.rsplit_once("   ").unwrap().0);
+        assert!(never.version_text.starts_with("PREVIEW 420   SIMULATION ") && !never.version_text.contains("2004"));
+        // Chosen but not prepared (yet): still said.
+        let mut chosen = ShellApp::new(data, Some(&about));
+        chosen.set_added_games([true, true]);
+        assert_eq!(chosen.version_text, shown);
+        // A player with the 2004 game prepared keeps its data line whatever was chosen.
+        let mut both = ShellApp::new(test_shell_data(), Some(&about));
+        let before = both.version_text.clone();
+        both.set_added_games([false, false]);
+        assert_eq!(both.version_text, before);
+    }
+
+    // A direct address has no listed playlist: its entry carries a placeholder battle of the
+    // 2004 game until the server names its own. A player with only the 2005 game joins it all
+    // the same, as DIRECT CONNECT does and as a join taken up again after an update does.
+    #[test]
+    fn a_direct_address_is_joined_whatever_game_its_placeholder_battle_is_of() {
+        let mut browser = ServerBrowser::default();
+        let mut app = ShellApp::new(test_shell_data(), None);
+        app.profile.name = "PLAYER".to_string();
+        app.data.maps.retain(|map| map.family != GameFamily::Swbf1);
+        app.data.maps.push(swbf2_test_map("tat2", "FIELD OF ASH"));
+        assert_eq!(app.data.prepared_games(), [false, true]);
+        let server = direct_connect_entry("192.0.2.7:3658").unwrap();
+        // The list's JOIN reads the placeholder as a server of the other game.
+        app.join_browser_server(server.clone(), MultiplayerKind::Lan, &mut browser);
+        assert_eq!(app.take_action(), Some(ShellAction::AddGame(GameFamily::Swbf1)));
+        app.join_direct_server(server, false);
         assert!(matches!(app.take_action(), Some(ShellAction::LaunchMultiplayer(_))));
     }
 

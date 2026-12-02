@@ -28,6 +28,7 @@ from portable_math import cos, sin
 from zero_config import configs
 from zero_hash import fnv1a
 from zero_paths import GAME, PUBLIC, read_archive
+from zero_retry import replace
 
 FILE = "common/sky/suns.json"
 VERSION = 1
@@ -101,7 +102,7 @@ def write_suns(game, public):
     part = path.with_name(f".bfe-suns-{uuid4().hex}.part")
     try:
         part.write_text(json.dumps({"version": VERSION, "maps": found}, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
-        part.replace(path)
+        replace(part, path)
     finally:
         part.unlink(missing_ok=True)
     print(f"  suns: {len(found)} maps have one", flush=True)

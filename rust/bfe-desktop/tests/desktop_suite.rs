@@ -791,6 +791,8 @@ fn prepare_builds_isolated_tool_environment_with_bundled_binaries() {
         assert_eq!(win_out["BFE_FAMILY"], "swbf1");
         assert_eq!(win_out["BFE_GAME_DIR"], r"C:\games\swbf1");
         assert_eq!(win_out["BFE_CONTENT_DIR"], r"C:\data\content");
+        // The tools read and write text as UTF-8 whatever the system's code page.
+        assert_eq!(win_out["PYTHONUTF8"], "1");
 
         let win_bf2 = tool_env(&ToolEnvOptions {
             family: GameFamily::Swbf2,
@@ -3690,6 +3692,31 @@ fn prepared_from_and_clear_preserve_lowercase_2004_tree() {
         prepared_from(Some(&lower_state), Some(&game), platform),
         "prepared_from must also recognize the lowercase gamedata/data/_lvl_pc folder"
     );
+}
+
+/// A 2004 library recorded under another spelling of the same copy (here a link to it; on
+/// Windows also a short 8.3 name, a junction or a long-path prefix) is still that copy's: its
+/// prepared files are kept, not cleared before a preparation.
+#[cfg(unix)]
+#[test]
+fn prepared_from_reads_another_spelling_of_the_same_copy() {
+    let tmp = TempDir::new("prepared-from-alias");
+    let platform = std::env::consts::OS;
+    let game = tmp.path().join("swbf1");
+    let content = tmp.path().join("content");
+    make_install(&game, false);
+    make_content(&content, &["qq7"], true, Some(&game));
+    let alias = tmp.path().join("another spelling");
+    std::os::unix::fs::symlink(&game, &alias).unwrap();
+    let state = read_prepare_state_for(Some(&content), GameFamily::Swbf1).unwrap();
+    let aliased = PrepareState {
+        game: Some(alias.join("GameData/Data/_LVL_PC").to_string_lossy().into_owned()),
+        ..state
+    };
+    assert!(prepared_from(Some(&aliased), Some(&game), platform));
+    let elsewhere = tmp.path().join("another copy");
+    make_install(&elsewhere, false);
+    assert!(!prepared_from(Some(&aliased), Some(&elsewhere), platform));
 }
 
 #[test]

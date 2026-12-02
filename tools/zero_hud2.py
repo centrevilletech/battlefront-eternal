@@ -48,7 +48,8 @@ from zero_hash import fnv1a
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
-from zero_paths import PUBLIC, child as _child, write_text_lf  # noqa: E402
+from zero_paths import PUBLIC, beneath as _beneath, child as _child, write_text_lf  # noqa: E402
+from zero_retry import replace, unlink  # noqa: E402
 
 # Every field, element type and file name the 2005 load and hud_ chunks
 # use, by hash. One table for both files: they share most of it.
@@ -311,40 +312,27 @@ def hud_files(lvl_pc):
     return {chunk["file"]: chunk for chunk in chunks}
 
 
-def plain_form(path):
-    """A resolved Windows path without its extended-length prefix (\\\\?\\C:\\... or \\\\?\\UNC\\server\\...). Windows'
-    Python keeps that prefix on a resolved path it cannot check again without it (a file not written yet whose
-    folder exists), and not on others, so two resolved forms of one place may differ only by it."""
-    text = str(path)
-    if text.startswith("\\\\?\\UNC\\"):
-        return type(path)("\\\\" + text[8:])
-    if text.startswith("\\\\?\\"):
-        return type(path)(text[4:])
-    return path
-
-
-def inside(dest, root):
-    """Whether the resolved `dest` is within the resolved `root`, whatever prefix Windows gave either."""
-    return plain_form(dest).is_relative_to(plain_form(root))
-
-
 @contextmanager
 def atomic_output(root, relative):
-    """Replace a complete file from a sibling temporary file under the family root."""
-    root = Path(root).resolve()
-    dest = root / relative
-    if not inside(dest.resolve(), root):
-        raise ConfigError(f"output path escapes the family root: {relative}")
+    """Replace a complete file from a sibling temporary file under the family root. Several threads write
+    pictures into one new folder at once (zero_load2): the check must not depend on which of them made it."""
+    def inside():
+        try:
+            return _beneath(root, relative)
+        except ValueError as error:
+            raise ConfigError(str(error)) from None
+
+    dest = inside()
     dest.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=dest.parent, delete=False) as temp:
         path = Path(temp.name)
     try:
         yield path
-        if not inside(dest.resolve(), root):
-            raise ConfigError(f"output path escapes the family root: {relative}")
-        path.replace(dest)
+        # The folders on the way are still folders, not links put there meanwhile.
+        inside()
+        replace(path, dest)
     finally:
-        path.unlink(missing_ok=True)
+        unlink(path, missing_ok=True)
 
 
 def write_json(root, relative, payload):

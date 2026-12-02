@@ -8,9 +8,10 @@ import ntpath
 from pathlib import Path, PurePosixPath, PureWindowsPath
 import re
 import stat
-import shutil
 import tempfile
 
+from zero_paths import is_link
+from zero_retry import replace, rmtree, unlink
 from zero_sound_health import old_manifest_directory, original_part
 
 MACHINERY = {".prepare.lock", ".locks", ".prepare-swbf2.json", ".prepare-swbf2.tmp", ".prepare.json",
@@ -23,6 +24,40 @@ RECORDS = {"map": "map.json", "side": "units.json", "common": "common.json"}
 INTERFACE_RECORDS = ("common/shell/load2.json", "common/hud/presentation.json")
 # What the 2005 loading screen writes in common/shell: anything else there is the 2004 shell.
 LOADING_SCREEN = {"load2.json", "load"}
+
+
+def _system_files():
+    names, prefixes = set(), []
+    text = Path(__file__).with_name("system-files.txt").read_text(encoding="utf-8")
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if not line.isascii():
+            raise ValueError(f"system-files.txt names a file in other than ASCII: {line!r}")
+        if line.endswith("*"):
+            prefixes.append(line[:-1].lower())
+        else:
+            names.add(line.lower())
+    return frozenset(names), tuple(prefixes)
+
+
+SYSTEM_NAMES, SYSTEM_PREFIXES = _system_files()
+
+
+def system_file(name):
+    """Whether a file of this name is one an operating system or a file browser drops into a folder it shows
+    (Thumbs.db, desktop.ini, .DS_Store, ...): tools/system-files.txt, which the client's library check builds
+    in, so that both leave the same files out of a library. Never a product, never a reason to prepare again."""
+    if not name.isascii():
+        return False
+    low = name.lower()
+    return low in SYSTEM_NAMES or low.startswith(SYSTEM_PREFIXES)
+
+
+def _system_entry(path):
+    """A regular file of a system file's name (a folder of that name is not one)."""
+    return system_file(path.name) and stat.S_ISREG(path.lstat().st_mode)
 
 
 class PayloadReadError(OSError):
@@ -46,7 +81,7 @@ def destination_origin(root, *, initializing=False, client_handover=None):
     check_existing(root, directory=True)
     if not root.exists():
         return "empty"
-    names = {p.name for p in root.iterdir()}
+    names = {p.name for p in root.iterdir() if not _system_entry(p)}
     for name in (".prepare.lock", ".prepare-swbf2.json", ".prepare.json", ".bfe-family.json"):
         check_existing(root / name, directory=False)
     if not names or initializing and names == {".prepare.lock"}:
@@ -113,11 +148,12 @@ def destination_origin(root, *, initializing=False, client_handover=None):
                 # screen, which writes only its manifest and its pictures there.
                 shell = parent / "shell"
                 if "shell" in {p.name for p in parent.iterdir()} and (
-                        not shell.is_dir() or {p.name for p in shell.iterdir()} - LOADING_SCREEN):
+                        not shell.is_dir()
+                        or {p.name for p in shell.iterdir() if not _system_entry(p)} - LOADING_SCREEN):
                     refuse("the folder contains the 2004 shell")
                 rows = [parent]
             else:
-                rows = list(parent.iterdir())
+                rows = [p for p in parent.iterdir() if not _system_entry(p)]
             for directory in rows:
                 with check_payload():
                     check_existing(directory, directory=True)
@@ -133,12 +169,13 @@ def destination_origin(root, *, initializing=False, client_handover=None):
     return origin
 
 
-def _same_game(saved, game):
+def same_game(saved, game):
     """The recorded folder is this one: an absolute spelling of the same
     folder (the same spelling, or reached by another: a link, another case
     or separator on a folding disk, an 8.3 alias), as the client's own
     record check reads it. A relative or unreadable spelling names no copy
-    here, and a damaged one only loses the resume, never the run."""
+    here, and a damaged one only loses the resume, never the run. Both
+    games' records use it."""
     if not isinstance(saved, str) or not saved or not os.path.isabs(saved):
         return False
     if saved == str(game):
@@ -159,7 +196,7 @@ class Receipt:
             saved = json.loads(path.read_bytes())
         except (FileNotFoundError, ValueError):
             saved = {}
-        if (not isinstance(saved, dict) or saved.get("family") != "swbf2" or not _same_game(saved.get("game"), game)
+        if (not isinstance(saved, dict) or saved.get("family") != "swbf2" or not same_game(saved.get("game"), game)
                 or saved.get("version") != STATE_VERSION or not isinstance(saved.get("done"), list)
                 or not all(isinstance(k, str) for k in saved["done"])):
             saved = {}
@@ -191,10 +228,10 @@ class Receipt:
             return
         self.path.parent.mkdir(parents=True, exist_ok=True)
         temp = self.path.with_suffix(".tmp")
-        temp.unlink(missing_ok=True)
+        unlink(temp, missing_ok=True)
         with temp.open("xb") as target:
             target.write(data)
-        temp.replace(self.path)
+        replace(temp, self.path)
 
 
 def workspace(root):
@@ -217,12 +254,13 @@ def clear_workspaces(root):
     if locks.is_dir():
         for path in locks.iterdir():
             if re.fullmatch(r"products-[a-z0-9_]{8}", path.name) and path.is_dir():
-                shutil.rmtree(path)
+                rmtree(path)
 
 
 def check_kind(path, info):
-    if (getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
-            or not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode))):
+    """A plain file or folder: not a link (a symbolic link, a junction), not a device or a pipe. A OneDrive,
+    deduplicated or compressed file is one (zero_paths.is_link)."""
+    if is_link(info) or not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode)):
         raise ValueError(f"Expected a plain file or folder at {path}")
 
 
@@ -255,11 +293,47 @@ def relative_name(name):
     return name
 
 
+# Drawing-only extras the receipt does not list: the list of suns, which a preparation writes with the shared
+# step and the menu's content additions add to a library prepared before it existed (tools/zero_sun.py). A
+# library plays with or without them, so they never decide whether a step is done. The client's own check of a
+# library leaves the same folder out (UNLISTED in rust/bfe-desktop/src/swbf2_tree.rs): one rule on both sides.
+UNLISTED = ("common/sky",)
+
+
+def unlisted(rel):
+    return any(rel == top or rel.startswith(top + "/") for top in UNLISTED)
+
+
+def listed(rows):
+    """A receipt's rows of one step without those of files the inventory leaves out (a receipt written
+    before the inventory left them out lists the suns with the shared step)."""
+    if not isinstance(rows, list):
+        return rows
+    return [row for row in rows if not (isinstance(row, list) and row and isinstance(row[0], str) and unlisted(row[0]))]
+
+
+def install_unlisted(root, work):
+    """Move the unlisted files a step wrote in its working folder into the library (the shared step's list
+    of suns), so a new preparation has them at once."""
+    for top in UNLISTED:
+        source = work / top
+        if not source.is_dir():
+            continue
+        for path in sorted(source.rglob("*")):
+            info = path.lstat()
+            check_kind(path, info)
+            if stat.S_ISREG(info.st_mode) and not path.name.startswith(".bfe-"):
+                target = root / path.relative_to(work)
+                check_existing(target, directory=False)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                replace(path, target)
+
+
 def group(rel):
     top, *parts = rel.split("/")
     low = top.lower()
     if (low in MACHINERY or low.startswith(".bfe-family.json.") and low.endswith(".tmp")
-            or (top == "audio" and parts[:1] == ["enhanced"])):
+            or (top == "audio" and parts[:1] == ["enhanced"]) or unlisted(rel)):
         return None
     if top == "maps" and len(parts) >= 3 and parts[1] == "effects":
         return "effects:" + parts[0]
@@ -268,8 +342,12 @@ def group(rel):
     return "common" if top in ("common", "firstperson") else "*"
 
 
+# What an addition of the suns stopped half way leaves beside the list (tools/zero_sun.py).
+SUNS_PART = re.compile(r"common/sky/\.bfe-suns-[0-9a-f]{32}\.part")
+
+
 def interrupted_file(rel):
-    return rel == ".prepare-swbf2.tmp" or original_part(rel)
+    return rel == ".prepare-swbf2.tmp" or original_part(rel) or SUNS_PART.fullmatch(rel) is not None
 
 
 def interrupted_directory(rel):
@@ -290,7 +368,10 @@ def inventory(root, *, verify_links=True, leftovers=None):
             for child in children:
                 path = Path(child.path)
                 rel = path.relative_to(root).as_posix()
-                check_kind(path, info := child.stat(follow_symlinks=False))
+                info = child.stat(follow_symlinks=False)
+                if stat.S_ISREG(info.st_mode) and system_file(child.name):
+                    continue
+                check_kind(path, info)
                 if rel.lower() == "bfe-content-manifest.json":
                     raise ValueError(f"Reserved archive name in prepared content: {rel}")
                 if interrupted_file(rel) and stat.S_ISREG(info.st_mode):
@@ -454,7 +535,7 @@ def merge_sound_index(root, work):
     target.parent.mkdir(parents=True, exist_ok=True)
     temp = target.with_name("index.json.part")
     temp.write_bytes(data)
-    temp.replace(target)
+    replace(temp, target)
     return [SOUND_INDEX, len(data)]
 
 
@@ -474,7 +555,7 @@ def publish_shared(root, work, rows):
         target = root / rel
         check_existing(target, directory=False)
         target.parent.mkdir(parents=True, exist_ok=True)
-        (work / rel).replace(target)
+        replace(work / rel, target)
         installed.append(row)
     return installed
 
@@ -510,7 +591,7 @@ def publish(root, work, key, rows, previous, recorded, *, record=None):
     for rel, *_ in ordered:
         target = root / rel
         target.parent.mkdir(parents=True, exist_ok=True)
-        (work / rel).replace(target)
+        replace(work / rel, target)
     for rel in retired:
-        (root / rel).unlink()
+        unlink(root / rel)
     return sorted(by_name.values())

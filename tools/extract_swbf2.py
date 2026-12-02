@@ -2059,7 +2059,7 @@ def run_extraction(args):
                     name for m in manifests or [{}] for name in classes_from_manifest(m, side)))
                 previous = PUBLIC / "sides" / side / "units.json"
                 if only is None and requested and previous.exists():
-                    requested = list(dict.fromkeys([*json.loads(previous.read_text()).get("requested", []), *requested]))
+                    requested = list(dict.fromkeys([*json.loads(previous.read_text(encoding="utf-8")).get("requested", []), *requested]))
                 extract_side_swbf2(side, requested, shared, manifest=manifest)
                 encode_optional([PUBLIC / "sides" / side])
     if only == "energy":

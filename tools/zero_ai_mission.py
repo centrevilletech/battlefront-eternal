@@ -555,7 +555,7 @@ def build(name, side="rep", game=GAME, public=PUBLIC):
     preferred = None
     manifest = public / "maps" / name / "map.json"
     if manifest.exists():
-        preferred = (json.loads(manifest.read_text()).get("mission") or {}).get("name")
+        preferred = (json.loads(manifest.read_text(encoding="utf-8")).get("mission") or {}).get("name")
     mission = pick_mission(records, side, preferred)
 
     data = read_archive(map_path)

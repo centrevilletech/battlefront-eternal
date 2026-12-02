@@ -13,6 +13,7 @@ import zero_outputs2 as products
 
 from zero_family import SWBF2, profile, read_mission_manifest, read_script_globals
 from zero_paths import GAME, resolve
+from zero_retry import replace, rmdir, rmtree, unlink
 
 
 PREPARED_VERSION = json.loads(Path(__file__).with_name("content-version.json").read_bytes())["swbf2"]
@@ -127,7 +128,7 @@ def listed_missions(game=None):
 
 def write_menu_missions(root, listed, prepared):
     """List the missions from the owned game in their original order, including unfinished maps."""
-    held = set(Path(__file__).with_name("swbf2-held-missions.txt").read_text().splitlines())
+    held = set(Path(__file__).with_name("swbf2-held-missions.txt").read_text(encoding="utf-8").splitlines())
     rows = []
     for row in listed:
         mission_id = f"swbf2/{row['map']}:{row['era']}:{row['mode']}"
@@ -139,7 +140,30 @@ def write_menu_missions(root, listed, prepared):
     if not path.is_file() or path.read_bytes() != data:
         with tempfile.NamedTemporaryFile(dir=root, delete=False) as temp:
             temp.write(data)
-        Path(temp.name).replace(path)
+        replace(temp.name, path)
+
+
+def normalized_in_place(root, actual, prior):
+    """Unify any legacy generation-14 gameplay JSONs (pre-393 soldier weapon channels and the four lowercased ODF
+    spellings) in place via atomic rename, so untouched maps and sides converge to generation 15 without being
+    extracted again. Returns the inventory and the recorded rows as they are after it: a file it rewrote has a
+    new size, which its step, kept, records (with the size from before, the next start finds the file changed
+    and prepares the library again). A row is carried over only where the record matched the file before."""
+    import zero_normalize2
+    rewritten = set(zero_normalize2.normalize_swbf2_tree(root)["changed"])
+    if not rewritten:
+        return actual, prior
+    before = {row[0]: row[1] for rows in actual.values() for row in rows}
+    actual = products.inventory(root)
+    after = {row[0]: row[1] for rows in actual.values() for row in rows}
+
+    def carried(row):
+        if (isinstance(row, list) and len(row) == 2 and row[0] in rewritten and row[0] in after
+                and before.get(row[0]) == row[1]):
+            return [row[0], after[row[0]]]
+        return row
+    return actual, {key: [carried(row) for row in rows] if isinstance(rows, list) else rows
+                    for key, rows in prior.items()}
 
 
 def prepared_missions(listed=None):
@@ -349,8 +373,8 @@ def read_record(path):
 
 def prepare_opening(args, *, initializing=False):
     """Prepare every listed mission together so an army shared by several has every roster."""
-    from prepare import (Ran, SoundStage, clear_stream_sessions, deferring_extras, emit, ffmpeg_ok, has_modules,
-                         plainly, run_steps, run_tool, sound_step_cores, step, stream_session, why)
+    from prepare import (Ran, SoundStage, cause, clear_stream_sessions, deferring_extras, emit, ffmpeg_ok,
+                         has_modules, plainly, run_steps, run_tool, sound_step_cores, step, stream_session, why)
     from zero_fx2 import add_step as add_effect_step, pack_current as effects_current
     from zero_paths import PUBLIC
     from zero_scripts2 import script_chain, script_index
@@ -377,12 +401,12 @@ def prepare_opening(args, *, initializing=False):
     if origin in ("early", "empty"):
         state.save(swbf2Version=PREPARED_VERSION, complete=False)
     if rebuilding_old:
-        (PUBLIC / ".prepare.json").unlink()
+        unlink(PUBLIC / ".prepare.json")
     for path in leftovers:
         if path.is_dir():
-            path.rmdir()
+            rmdir(path)
         else:
-            path.unlink()
+            unlink(path)
     products.clear_workspaces(PUBLIC)
     clear_stream_sessions(PUBLIC)
     clean_temporaries(PUBLIC / "audio/enhanced")
@@ -391,17 +415,17 @@ def prepare_opening(args, *, initializing=False):
         state.data["done"] = []
     elif version != PREPARED_VERSION:
         state.data["done"] = still_done(state.data["done"], version)
-    # Unify any legacy generation-14 gameplay JSONs (pre-393 soldier weapon
-    # channels and the four lowercased ODF spellings) in place via atomic rename
-    # so untouched maps and sides converge to generation 15 without re-extracting.
-    import zero_normalize2
-    zero_normalize2.normalize_swbf2_tree(PUBLIC)
     prior = state.data.get("outputs")
     if not isinstance(prior, dict):
         prior = {}
     previous = state.data.pop("previousOutputs", None)
     if isinstance(previous, dict):
         prior = {**previous, **prior}
+    # The files the inventory leaves out (the list of suns) are no part of what a step recorded either: a
+    # receipt that lists them, and a library that has them unlisted, both keep their shared step.
+    prior = {key: products.listed(rows) for key, rows in prior.items()}
+    actual, prior = normalized_in_place(PUBLIC, actual, prior)
+    import zero_normalize2  # Its check of an army's records, below.
     outputs = {}
     errors = []
     optional_failures = []  # optional steps that failed in a run keeping the receipt complete
@@ -500,16 +524,16 @@ def prepare_opening(args, *, initializing=False):
                         for old in sorted((PUBLIC / "water" / m).rglob("*"), reverse=True):
                             if old.is_dir():
                                 if not any(old.iterdir()):
-                                    old.rmdir()
+                                    rmdir(old)
                             elif old.relative_to(PUBLIC).as_posix() not in wanted:
-                                old.unlink()
+                                unlink(old)
                         shared_out.update((row[0], row) for row in installed)
                         record_shared()
                     return result
                 except (OSError, ValueError) as error:
                     return Ran(False, [str(error)])
                 finally:
-                    shutil.rmtree(work, ignore_errors=True)
+                    rmtree(work, ignore_errors=True)
             steps.append(step(f"water:{map_key[4:]}", "extra", f"{map_key[4:]} water", 1, True, build_water))
         # The pieces each side's droids, droidekas and hulls come apart in (presentation only): an
         # optional step after the side, in pieces/<side>/, listed with the shared files and never in
@@ -545,43 +569,19 @@ def prepare_opening(args, *, initializing=False):
                         for old in sorted((PUBLIC / "pieces" / s).rglob("*"), reverse=True):
                             if old.is_dir():
                                 if not any(old.iterdir()):
-                                    old.rmdir()
+                                    rmdir(old)
                             elif old.relative_to(PUBLIC).as_posix() not in wanted:
-                                old.unlink()
+                                unlink(old)
                         shared_out.update((row[0], row) for row in installed)
                         record_shared()
                     return result
                 except (OSError, ValueError) as error:
                     return Ran(False, [str(error)])
                 finally:
-                    shutil.rmtree(work, ignore_errors=True)
+                    rmtree(work, ignore_errors=True)
             # Each reads its side and the shared archives into memory: at most two at once.
             steps.append(step(f"pieces:{side}", "extra", f"Wreck pieces of army {side}", 1, True, build_pieces,
                               group=("pieces", lambda: 2)))
-        # The pulse values of each map's energy materials (presentation only), as the pieces: an
-        # optional step after the map, in energy/<map>.json, listed with the shared files and never
-        # in the receipt's plan; until it has run the game draws those materials without a pulse.
-        for map_id in manifests_by_map:
-            def build_energy(m=map_id):
-                work = products.new_workspace(PUBLIC)
-                try:
-                    result = run_tool("extract.py", m, "--only", "energy", env=dict(os.environ, BFE_CONTENT_DIR=str(work)))
-                    if not result:
-                        return result
-                    marker = f"energy/{m}.json"
-                    rows = [row for row in products.inventory(work, verify_links=False).get("*", []) if row[0] == marker]
-                    if not rows:
-                        return Ran(False, [f"No {marker} was written."])
-                    with pieces_lock:
-                        installed = products.publish_shared(PUBLIC, work, rows)
-                        shared_out.update((row[0], row) for row in installed)
-                        record_shared()
-                    return result
-                except (OSError, ValueError) as error:
-                    return Ran(False, [str(error)])
-                finally:
-                    shutil.rmtree(work, ignore_errors=True)
-            steps.append(step(f"energy:{map_id}", "extra", f"Energy materials of {map_id}", 1, True, build_energy))
         # Drawing-only props attached to placed objects (Jabba on his bed, the rancor in its pit):
         # an optional step after the map, in attached/<map>/, listed with the shared files and never
         # in the receipt's plan or the content fingerprint, so existing libraries gain them quietly
@@ -615,16 +615,16 @@ def prepare_opening(args, *, initializing=False):
                         for old in sorted((PUBLIC / "attached" / m).rglob("*"), reverse=True):
                             if old.is_dir():
                                 if not any(old.iterdir()):
-                                    old.rmdir()
+                                    rmdir(old)
                             elif old.relative_to(PUBLIC).as_posix() not in wanted:
-                                old.unlink()
+                                unlink(old)
                         shared_out.update((row[0], row) for row in installed)
                         record_shared()
                     return result
                 except (OSError, ValueError) as error:
                     return Ran(False, [str(error)])
                 finally:
-                    shutil.rmtree(work, ignore_errors=True)
+                    rmtree(work, ignore_errors=True)
             steps.append(step(f"attached:{map_key[4:]}", "extra", f"Attached set pieces of {map_key[4:]}", 1, True,
                               build_attached, group=("attached", lambda: 2)))
         def common_and_first_person():
@@ -641,7 +641,7 @@ def prepare_opening(args, *, initializing=False):
                 result = run_tool("zero_fp2.py", "--game", GAME, "--out", scratch, *flags,
                                   env=dict(os.environ, BFE_CONTENT_DIR=scratch))
                 if result:
-                    (Path(scratch) / "firstperson").replace(work / "firstperson")
+                    replace(Path(scratch) / "firstperson", work / "firstperson")
             # The loading screen the menus need to offer a battle, and the battle's HUD.
             return write_interface(GAME, work) if result else result
 
@@ -704,7 +704,7 @@ def prepare_opening(args, *, initializing=False):
             return all(not banks or sound_of.get(script) in banks for script, banks in missions_of.get(key, ()))
 
         optional_off = args.core_only or deferring_extras()
-        plan = [s[0] for s in steps if (not optional_off if s[0].startswith(("water:", "pieces:", "energy:", "attached:"))
+        plan = [s[0] for s in steps if (not optional_off if s[0].startswith(("water:", "pieces:", "attached:"))
                                         else s[1] != "extra" or not (args.core_only or args.no_enhanced_sound))]
         done = set(state.data["done"]) & keys
         pending, skipped = [], []
@@ -722,8 +722,6 @@ def prepare_opening(args, *, initializing=False):
                 cached = (PUBLIC / "water" / key[6:] / "water.json").is_file()
             elif key.startswith("pieces:"):
                 cached = pieces_listed(PUBLIC, key[7:], prior.get("*"))
-            elif key.startswith("energy:"):
-                cached = (PUBLIC / "energy" / f"{key[7:]}.json").is_file()
             elif key.startswith("attached:"):
                 cached = attached_listed(PUBLIC, key[9:], prior.get("*"))
             else:
@@ -760,10 +758,9 @@ def prepare_opening(args, *, initializing=False):
             for field in ("extras", "missions"):
                 if field in saved_receipt:
                     state.data[field] = saved_receipt[field]
-        # The water, the pieces, the energy values and the attached props stay out of the recorded plan: a
-        # build that does not know them plays the tree.
+        # The water, pieces and attached props stay out of the recorded plan: a build that does not know them plays the tree.
         state.data.update(swbf2Version=PREPARED_VERSION, missionInputs=inputs, outputs=outputs,
-                          plan=[key for key in plan if not key.startswith(("water:", "pieces:", "energy:", "attached:"))])
+                          plan=[key for key in plan if not key.startswith(("water:", "pieces:", "attached:"))])
         if pending:
             state.data["previousOutputs"] = {**{k: v for k, v in prior.items() if k not in outputs},
                                              "*": sorted(known_shared.values())}
@@ -774,13 +771,13 @@ def prepare_opening(args, *, initializing=False):
                 if phase == "extra":
                     outputs[key] = []
                 state.mark(key)
-            elif (keep or key.startswith(("water:", "pieces:", "energy:", "attached:"))) and phase == "extra":
+            elif (keep or key.startswith(("water:", "pieces:", "attached:"))) and phase == "extra":
                 # Optional: the game keeps playing the Classic sound for it (or its world without
-                # the water, its units without pieces, or its energy materials without a pulse); the
-                # receipt says it is missing (extras), and a later run tries it again.
+                # the water, or its units without pieces); the receipt says it is missing (extras),
+                # and a later run tries it again.
                 optional_failures.append({"id": key, "label": label, "error": why(result)})
             else:
-                errors.append({"id": key, "label": label, "error": why(result)})
+                errors.append({"id": key, "label": label, "error": why(result), "cause": cause(result)})
             # A failed step says why in the log too, not only in the receipt.
             reason = {} if result else {"reason": why(result)}
             emit("step", key=key, status="done" if result else "failed", phase=phase, label=label, weight=weight,
@@ -807,6 +804,7 @@ def prepare_opening(args, *, initializing=False):
                 return Ran(False, [f"Incomplete effect pack for {key}."])
             own = products.publish(PUBLIC, work, key, written.get(key, []), actual.get(key, []), prior.get(key),
                                    record=record)
+            products.install_unlisted(PUBLIC, work)
             installed = products.publish_shared(PUBLIC, work, shared_rows)
             outputs[key] = own
             shared_out.update((row[0], row) for row in installed)
@@ -824,7 +822,7 @@ def prepare_opening(args, *, initializing=False):
                 result = Ran(False, [str(error)])
             finally:
                 if work:
-                    shutil.rmtree(work, ignore_errors=True)
+                    rmtree(work, ignore_errors=True)
             finish(item, result, started)
 
         core = sorted((s for s in pending if s[1] == "core"), key=run_order)
@@ -859,14 +857,15 @@ def prepare_opening(args, *, initializing=False):
                     if rel in needed or rel.split("/", 1)[0] not in ("audio", "scripts"):
                         kept.append(row)
                     elif any(products.matches([rows.get(rel)], [row]) for rows in (known_shared, shared_out)):
-                        (PUBLIC / rel).unlink()
+                        unlink(PUBLIC / rel)
                     else:
                         raise ValueError(f"Existing file was not produced by this preparation: {rel}")
                 shared_out.clear()
                 shared_out.update((row[0], row) for row in kept)
                 record_shared()
             except (OSError, ValueError) as error:
-                errors.append({"id": "*", "label": "Shared sound and scripts", "error": str(error)})
+                errors.append({"id": "*", "label": "Shared sound and scripts", "error": str(error),
+                               "cause": cause(Ran(False, [str(error)]))})
         run_steps([s for s in pending if s[1] == "extra"], args.jobs, finish, workers=2)
     if keep:
         # Optional steps whose tools this computer lacks leave the sound Classic, not the game unprepared.

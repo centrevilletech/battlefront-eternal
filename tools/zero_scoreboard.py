@@ -73,7 +73,7 @@ def refresh_common(locl, public=PUBLIC):
     if not path.exists():
         print("common: no common.json; tools/extract.py writes it", flush=True)
         return None
-    common = json.loads(path.read_text())
+    common = json.loads(path.read_text(encoding="utf-8"))
     textures = {}
     for archive in shared_archives():
         collect_textures(archive, textures)

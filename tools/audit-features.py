@@ -285,7 +285,7 @@ def engine_consumes(call, root=ROOT):
                 continue  # this audit names every call itself
             if path.suffix in (".js", ".mjs", ".py") and "__pycache__" not in path.parts:
                 try:
-                    if needle in path.read_text(errors="ignore"):
+                    if needle in path.read_text(encoding="utf-8", errors="ignore"):
                         return True
                 except OSError:
                     continue
@@ -404,7 +404,7 @@ def prepared_inventory(public, name):
         return None
     out = {"map": name}
     try:
-        manifest = json.loads((folder / "map.json").read_text())
+        manifest = json.loads((folder / "map.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
     # Every battle the map holds (map.json missions), or an older import's one.
@@ -422,7 +422,7 @@ def prepared_inventory(public, name):
     out["live"] = {}
     if props.exists():
         try:
-            live = json.loads(props.read_text())
+            live = json.loads(props.read_text(encoding="utf-8"))
             out["live"] = dict(collections.Counter(i.get("class") for i in live.get("instances", [])))
             out["livePosts"] = sorted(i.get("post") or i.get("name") for i in live.get("instances", []) if i.get("base") == "commandpost")
             out["placedItems"] = dict(collections.Counter(i.get("class") for i in live.get("items", [])))
@@ -435,7 +435,7 @@ def prepared_inventory(public, name):
         if not vehicles.exists():
             continue
         try:
-            v = json.loads(vehicles.read_text())
+            v = json.loads(vehicles.read_text(encoding="utf-8"))
             for cls, c in (v.get("classes") or {}).items():
                 seats = c.get("seats") or []
                 out["vehicles"][cls] = {"base": c.get("base"), "seats": len(seats),
@@ -458,7 +458,7 @@ def prepared_sides(public):
         units = side / "units.json"
         if units.exists():
             try:
-                data = json.loads(units.read_text()).get("units") or {}
+                data = json.loads(units.read_text(encoding="utf-8")).get("units") or {}
                 out[side.name] = sorted(data) if isinstance(data, dict) else [u.get("class") for u in data]
             except (OSError, ValueError):
                 out[side.name] = []
@@ -470,7 +470,7 @@ def shell_eras(public):
     if not shell.exists():
         return {}
     try:
-        maps = json.loads(shell.read_text()).get("maps") or []
+        maps = json.loads(shell.read_text(encoding="utf-8")).get("maps") or []
     except (OSError, ValueError):
         return {}
     if isinstance(maps, dict):
@@ -702,7 +702,7 @@ def main():
     out = build(game, Path(args.prepared), set(args.maps or []) or None)
     path = Path(args.out)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(out, indent=1))
+    path.write_text(json.dumps(out, indent=1), encoding="utf-8")
     if not args.quiet:
         print(report(out))
         print(f"\ninventory: {path} ({os.path.getsize(path) // 1024} KB)")

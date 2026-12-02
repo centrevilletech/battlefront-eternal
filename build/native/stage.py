@@ -329,7 +329,7 @@ def stage_tree(
     for py_file in sorted(tools_src.glob('*.py')):
         shutil.copy2(py_file, tools_dst / py_file.name)
         (tools_dst / py_file.name).chmod(0o644)
-    for name in ('content-version.json', 'swbf2-held-missions.txt', 'swbf2-property-names.txt'):
+    for name in ('content-version.json', 'swbf2-held-missions.txt', 'swbf2-property-names.txt', 'system-files.txt'):
         shutil.copy2(tools_src / name, tools_dst / name)
     (tools_dst / 'content-version.json').chmod(0o644)
 

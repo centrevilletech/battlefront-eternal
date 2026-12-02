@@ -115,8 +115,10 @@ import zero_addon
 import zero_family
 import zero_language
 import zero_memory
+from zero_outputs2 import same_game
 from zero_addon import add_ons, missions
-from zero_paths import GAME, PUBLIC, install_dir, resolve, write_text_lf
+from zero_paths import GAME, PUBLIC, install_dir, install_root, resolve, shown_from_install, write_text_lf
+from zero_retry import replace, rmtree
 
 TOOLS = Path(__file__).resolve().parent
 # Re-exports the armies when it moves (stored as the state's muzzleVersion):
@@ -127,7 +129,7 @@ TOOLS = Path(__file__).resolve().parent
 # spelled on disk on every platform (tools/zero_addon.py child). The 2005
 # armies' craft rigs (sides/<side>/craftrigs.*, presentation only) need no new
 # number: a set prepared without them plays as before, its craft unposed.
-CONTENT_VERSION = json.loads((TOOLS / "content-version.json").read_text())
+CONTENT_VERSION = json.loads((TOOLS / "content-version.json").read_text(encoding="utf-8"))
 SIDE_EXPORT_VERSION = CONTENT_VERSION["sides"]
 MAP_IMPORT_VERSION = CONTENT_VERSION["maps"]  # 1: FOLG grid/scatter and painted mesh collision rules. 2: collision filed under the model a class draws. 3: every battle of a map (both eras), vehicle effects and sounds, posts' map icons. 4: haze, dust, snow, sky models and attached effects on every map. 5: turrets' damage effects and pieces, walkers' dying explosions. 6: geometry attached to placed props' hardpoints (Jabba, the rancor, sarlacc tentacles). 7: animated props and doors live, with their clips (props_anims.bin). 8: their bone-hung collision shapes (the closed trapdoor is solid). 9: soft-skinned props keep their bones' weights (the sarlacc tentacle, Jabba, the rancor), every Animation, AnimationTrigger and AttachTrigger of an animated prop, and the death regions a battle's script names (the sarlacc pit's Sarlac01). Hover suspension springs and walker foot bottoms/rules. 10: destructible command posts live (the shield generator, the Techno Union ships, the forward command center, the bunker control panel), their death clips and kill regions, the objective map icon and Info voice-over. 11: walker aimer and barrel records as the original game groups them, leg pairs (walkers stand on their legs), FireOutsideLimits per aimer. 12: traps live (Endor's Ewok log traps: their swing and build clips, build pad and DeathEffect), no longer baked; the power-ups the world places (props.json items; Yavin 4: Arena's health power-up). 13: the same bits on every platform: spawn paths' and posts' yaws, the sun's direction, foliage and collision shapes turned by tools/portable_math.py, not the platform's sin, cos and atan2 (Windows' differ from glibc's in the last bit), and an add-on map's recorded paths spelled as on disk. 14: flyers' takeoff clips (landing gear, gear doors, the X-wing's S-foils), drawn by flight state and left out of the content fingerprint. 15: the sky's flyers (SkyObject: sky/ beside map.json, for the battles that load their models; presentation only, outside the content fingerprint, so map.json and every fingerprinted file come out as at 14). 16: the Enhanced sky's flyers: every class of a battle's era (sky/flyers.json `enhanced`, with each class's era) and their models from the side archives, Bespin: Platforms' among them; presentation only, so the fingerprinted files come out as at 15.
 # What every side shares (the common step) moves with this: 2: the Hoth dish
@@ -166,12 +168,15 @@ class State:
     def __init__(self, path, installed=None, skipped=None):
         self.path = path
         try:
-            self.data = json.loads(path.read_text())
+            self.data = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             self.data = {}
         loaded_done = list(self.data.get("done", [])) if isinstance(self.data.get("done"), list) else None
-        if self.data.get("version") != STATE_VERSION or self.data.get("game") != str(GAME):
+        # The same copy by another spelling (letter case, a short 8.3 name, a link or junction on the way) keeps
+        # its progress, recorded under the spelling of this run, which the client compares next.
+        if self.data.get("version") != STATE_VERSION or not same_game(self.data.get("game"), GAME):
             self.data = {"version": STATE_VERSION, "game": str(GAME), "done": []}
+        self.data["game"] = str(GAME)
         if self.data.get("mapImportVersion") != MAP_IMPORT_VERSION:
             # Reuse armies, audio and HUD; only map products and their
             # derived catalog/environment/texture stages need rebuilding.
@@ -232,7 +237,7 @@ class State:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         temp = self.path.with_suffix(".tmp")
         write_text_lf(temp, json.dumps(self.data, indent=1))
-        temp.replace(self.path)
+        replace(temp, self.path)
 
 
 def has_modules(*names):
@@ -319,8 +324,36 @@ def why(result):
     that isn't part of a traceback's frames, paths from GameData on."""
     for line in reversed(getattr(result, "tail", None) or []):
         if not line.startswith(("Traceback", 'File "', "^", "~")):
-            return line.replace(str(GAME.parents[2]) + os.sep, "")[:300]
+            return shown_from_install(line, GAME)[:300]
     return "It stopped with an error. The preparation log has the details."
+
+
+# What a system says when it, not the game's files and not these tools, stopped a step: no room, no
+# permission, a file another program holds, no memory.
+COMPUTER_FAULTS = ("no space left", "errno 28", "winerror 112", "disk full", "disk quota", "errno 122",
+                   "permission denied", "errno 13", "access is denied", "winerror 5]", "being used by another process",
+                   "winerror 32", "read-only file system", "errno 30", "write protected", "winerror 19]",
+                   "memoryerror", "cannot allocate memory", "winerror 8]", "winerror 1455")
+
+
+def cause(result):
+    """Whose fault a failed step most likely is, for the advice the player is given with it: "computer" when
+    the system refused (no room on the drive, a file another program holds, no permission, no memory), "copy"
+    when the step's last words name a file of the game (missing, cut or unreadable), else "program": a fault of
+    the preparation itself. Only a fault of the copy is cured by repairing the copy, so only then is the
+    player sent to verify the game's files."""
+    text = "\n".join(str(line) for line in (getattr(result, "tail", None) or []))
+    low = text.lower()
+    if any(mark in low for mark in COMPUTER_FAULTS):
+        return "computer"
+    try:
+        if str(install_dir(GAME)) in text:
+            return "copy"
+    except (IndexError, OSError, ValueError):
+        pass
+    if str(GAME) in text:
+        return "copy"
+    return "program"
 
 
 def plainly(error, during):
@@ -329,7 +362,7 @@ def plainly(error, during):
     path = getattr(error, "filename", None)
     reason = (getattr(error, "strerror", None) or str(error).strip() or type(error).__name__).rstrip(".")
     ours = path is not None and str(path).startswith(str(PUBLIC))
-    shown = str(path).replace(str(GAME.parents[2]) + os.sep, "") if path is not None else None
+    shown = shown_from_install(str(path), GAME) if path is not None else None
     if shown and shown in reason:
         shown = None
     advice = ("Check that the drive has free space and that Battlefront Eternal can write to that folder, then choose "
@@ -363,7 +396,7 @@ def mission_sides(*, game=None):
 
 def catalog():
     try:
-        return json.loads((PUBLIC / "common" / "shell" / "shell.json").read_text())["maps"]
+        return json.loads((PUBLIC / "common" / "shell" / "shell.json").read_text(encoding="utf-8"))["maps"]
     except (OSError, ValueError, KeyError):
         return []
 
@@ -476,11 +509,11 @@ def unusable(key):
     kind, _, name = key.partition(":")
     try:
         if kind == "map":
-            world = json.loads((PUBLIC / "maps" / name / "map.json").read_text())
+            world = json.loads((PUBLIC / "maps" / name / "map.json").read_text(encoding="utf-8"))
             if not world.get("meshes") or not world.get("commandPosts"):
                 return "It came out empty: no world or command posts the game can use."
         elif kind == "side":
-            if not json.loads((PUBLIC / "sides" / name / "units.json").read_text()).get("units"):
+            if not json.loads((PUBLIC / "sides" / name / "units.json").read_text(encoding="utf-8")).get("units"):
                 return f"Its army {name} came out with no units the game can use."
     except (OSError, ValueError, AttributeError):
         return "Its prepared files are missing or unreadable."
@@ -499,7 +532,7 @@ def remove_map(map_id):
     folder = PUBLIC / "maps" / map_id
     if not re.fullmatch(r"[a-z0-9_]+", map_id) or not folder.is_dir():
         return False
-    shutil.rmtree(folder, ignore_errors=True)
+    rmtree(folder, ignore_errors=True)
     return True
 
 
@@ -806,7 +839,7 @@ def clear_stream_sessions(root):
     if locks.is_dir():
         for path in locks.iterdir():
             if path.name.startswith("streams-") and path.is_dir():
-                shutil.rmtree(path, ignore_errors=True)
+                rmtree(path, ignore_errors=True)
 
 
 def stream_session(root):
@@ -1129,19 +1162,19 @@ def missing_step_outputs(key, root=None):
     base = PUBLIC if root is None else Path(root)
     if key in ("catalog", "catalog-update", "shell"):
         try:
-            data = json.loads((base / "common" / "shell" / "shell.json").read_text())
+            data = json.loads((base / "common" / "shell" / "shell.json").read_text(encoding="utf-8"))
             return not isinstance(data, dict) or not data.get("maps")
         except (OSError, ValueError):
             return True
     if key == "common":
         try:
-            data = json.loads((base / "common" / "common.json").read_text())
+            data = json.loads((base / "common" / "common.json").read_text(encoding="utf-8"))
             return not isinstance(data, dict)
         except (OSError, ValueError):
             return True
     if key.startswith("side:"):
         try:
-            return not json.loads((base / "sides" / key[5:] / "units.json").read_text()).get("units")
+            return not json.loads((base / "sides" / key[5:] / "units.json").read_text(encoding="utf-8")).get("units")
         except (OSError, ValueError):
             return True
     if key.startswith("map:"):
@@ -1310,7 +1343,7 @@ def maintain_sound(args, *, locked=False):
                     ok = True
                     if damaged:
                         game = prepared_game()
-                        install = game.parents[len(zero_family.profile().data_subpath)]
+                        install = install_root(game)
                         env = dict(os.environ, BFE_GAME_DIR=str(install), BFE_SOUND_REPAIR="1")
                         unchanged = saved.get("blockedManifests", {})
                         if unchanged and saved.get(scope) != inputs(scope):
@@ -1407,7 +1440,7 @@ def drive_kind(path):
             for folder in (base, base.resolve().parent):
                 flag = folder / "queue" / "rotational"
                 if flag.is_file():
-                    return "HDD" if flag.read_text().strip() == "1" else "SSD"
+                    return "HDD" if flag.read_text(encoding="utf-8").strip() == "1" else "SSD"
     except (OSError, AttributeError, ValueError):
         pass
     return None
@@ -1541,7 +1574,7 @@ def main():
         return result
     finally:
         for folder in (texture_copies, compiled):
-            shutil.rmtree(folder, ignore_errors=True)
+            rmtree(folder, ignore_errors=True)
         lock.close()
 
 
@@ -1723,7 +1756,7 @@ def prepare_all(args, *, stream_session=None):
                     say(f"optional step {key} failed, left for a later run: {why(result)}")
                 else:
                     failed.append(key)
-                    failures.append({"key": key, "label": label, "reason": why(result)})
+                    failures.append({"key": key, "label": label, "reason": why(result), "cause": cause(result)})
             emit("step", key=key, label=label, phase=phase, weight=weight, status=status,
                  seconds=round(time.time() - started, 1))
 

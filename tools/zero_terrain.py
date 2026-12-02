@@ -209,7 +209,7 @@ def refresh_weights(name):
     from zero_paths import PUBLIC, write_text_lf
 
     out = PUBLIC / "maps" / name
-    world = json.loads((out / "map.json").read_text())
+    world = json.loads((out / "map.json").read_text(encoding="utf-8"))
     record = next((m for m in world["meshes"] if m.get("terrain")), None)
     if record is None:
         print(f"{name}: no terrain")

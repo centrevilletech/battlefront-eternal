@@ -553,6 +553,15 @@ fn motion(source: &str) -> Result<String, String> {
     Ok(out)
 }
 
+/// The two stages as a driver's compiler gets them: the frame and instance rewrite, then, on a
+/// desktop context without ES 3 compatibility (`desktop`), the GLSL 3.30 spelling. The program
+/// builder and the shader checks both go through here, so what is checked is what is compiled.
+pub fn for_driver(vs: &str, fs: &str, kind: Kind, lamps: bool, desktop: bool, packing: bool) -> Result<(String, String), String> {
+    let vs = rewrite_lamps(vs, Stage::Vertex, kind, lamps)?;
+    let fs = rewrite_lamps(fs, Stage::Fragment, kind, lamps)?;
+    Ok(if desktop { (to_desktop_glsl(&vs, packing), to_desktop_glsl(&fs, packing)) } else { (vs, fs) })
+}
+
 // The shaders are GLSL ES 3.00. A desktop context compiles them as they are when it
 // has GL_ARB_ES3_compatibility (Mesa from Sandy Bridge on, every GL 4.3 driver);
 // without it (a GL 3.3 driver, macOS) the version line must name desktop GLSL

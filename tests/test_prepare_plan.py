@@ -191,6 +191,28 @@ MAPS = [
 LOCALS = {"geo1": ["geo"], "end1": ["ewk"]}
 
 
+class FailureCauseTests(unittest.TestCase):
+    def test_only_a_fault_of_the_copy_sends_the_player_to_repair_the_copy(self):
+        """A failed step's record says whose fault it most likely is. Every failure used to tell the player
+        that a game file was probably damaged, and a player whose copy Steam had just verified was told so
+        for a fault of the preparation itself."""
+        said = lambda *lines: prepare.cause(prepare.Ran(False, lines))
+        # What stopped a valid copy's preparation on Windows in preview 417: the tools' own check.
+        self.assertEqual(said("The loading screen or the battle interface: output path escapes the family root: "
+                              "common\\shell\\load\\dea1\\86\\dea_1.png"), "program")
+        self.assertEqual(said("Traceback (most recent call last):", "KeyError: 'rigs'"), "program")
+        self.assertEqual(said(), "program")
+        # A file of the game: missing, cut or unreadable.
+        game_file = prepare.GAME / "side" / "rep.lvl"
+        self.assertEqual(said(f"FileNotFoundError: [Errno 2] No such file or directory: '{game_file}'"), "copy")
+        self.assertEqual(said(f"{game_file}: the archive ends inside a chunk"), "copy")
+        # The system's refusals, whatever file they name.
+        for line in ("OSError: [Errno 28] No space left on device", "PermissionError: [WinError 5] Access is denied: 'x'",
+                     "PermissionError: [WinError 32] The process cannot access the file because it is being used by "
+                     f"another process: '{game_file}'", "MemoryError", "PermissionError: [Errno 13] Permission denied: 'a'"):
+            self.assertEqual(said(line), "computer", line)
+
+
 class PlanTests(unittest.TestCase):
     def keys(self):
         steps, has_maps = prepare.plan(8, maps=MAPS, locals_of=LOCALS, sublevels={})

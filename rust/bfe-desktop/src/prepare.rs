@@ -230,6 +230,10 @@ pub fn tool_env(opts: &ToolEnvOptions) -> BTreeMap<String, String> {
     set_var(&mut next, is_win, "PYTHONUNBUFFERED", "1".to_string());
     set_var(&mut next, is_win, "PYTHONDONTWRITEBYTECODE", "1".to_string());
     set_var(&mut next, is_win, "PYTHONIOENCODING", "utf-8".to_string());
+    // UTF-8 mode: files, pipes and the other programs' output read and written as UTF-8 whatever
+    // the system's code page, so a user or folder name in other than English letters reads back
+    // as it was written (Windows would otherwise use its ANSI code page, cp1252 in Western Europe).
+    set_var(&mut next, is_win, "PYTHONUTF8", "1".to_string());
 
     // Strip ambient Python variables that could hijack the bundled interpreter.
     take_var(&mut next, is_win, "PYTHONHOME");
@@ -328,8 +332,13 @@ pub fn prepared_from(state: Option<&PrepareState>, game: Option<&Path>, platform
     if recorded == comparable_path(&expected, platform) {
         return true;
     }
-    crate::discover::find_swbf1_lvl_pc(game_dir)
-        .is_some_and(|actual| recorded == comparable_path(&actual, platform))
+    let actual = crate::discover::find_swbf1_lvl_pc(game_dir);
+    if actual.as_ref().is_some_and(|actual| recorded == comparable_path(actual, platform)) {
+        return true;
+    }
+    // The same folder by another spelling (a short 8.3 name, a link or a junction on the way, a
+    // long-path prefix): its prepared files are this copy's, not outputs to clear.
+    same_file::is_same_file(state_game, actual.as_deref().unwrap_or(&expected)).unwrap_or(false)
 }
 
 /// Checks whether `state` was prepared for `family` from the given `game`
@@ -512,9 +521,9 @@ pub fn clear_prepared_for(content: Option<&Path>, game: Option<&Path>, platform:
     for entry in PREPARED_OUTPUTS {
         let target = content_dir.join(entry);
         if target.is_dir() {
-            let _ = fs::remove_dir_all(&target);
+            let _ = crate::busy::remove_dir_all(&target);
         } else if target.exists() {
-            let _ = fs::remove_file(&target);
+            let _ = crate::busy::remove_file(&target);
         }
     }
     true

@@ -16,6 +16,7 @@ use bfe_family::GameFamily;
 use serde_json::Value;
 
 use crate::archive::hardlink_key;
+use crate::busy;
 use crate::prepare::PREPARED_OUTPUTS;
 use crate::swbf2_tree::{self, Swbf2Record};
 
@@ -1218,7 +1219,7 @@ fn atomic_replace_bytes(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let stamp = ATOMIC_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let tmp = parent.join(format!(".{name}.{}.{stamp}.tmp", std::process::id()));
     fs::write(&tmp, bytes).map_err(|e| format!("could not write {}: {e}", tmp.display()))?;
-    if let Err(err) = fs::rename(&tmp, path) {
+    if let Err(err) = busy::rename(&tmp, path) {
         let _ = fs::remove_file(&tmp);
         return Err(format!("could not replace {}: {err}", path.display()));
     }
@@ -1545,12 +1546,30 @@ fn sum_tree_bytes(path: &Path, seen: &mut BTreeSet<String>, total: &mut f64) {
     }
 }
 
+/// The folder staging folders of `content_root` go in: beside the folder it physically is, so a
+/// staged library and the live one are on one drive and swap by renaming. A content folder reached
+/// through a junction or a link to another drive staged on the drive the link is on, and the swap
+/// at the end of a whole preparation failed ("not the same device").
+fn staging_parent(content_root: &Path) -> Option<PathBuf> {
+    match fs::canonicalize(content_root) {
+        Ok(physical) => swbf2_tree::simplify(physical).parent().map(Path::to_path_buf),
+        Err(_) => content_root.parent().map(Path::to_path_buf),
+    }
+}
+
 /// Creates a fresh sibling staging folder beside `content_root` (on the same
 /// filesystem, outside any prepared tree) for a beside-and-swap re-preparation.
 pub fn create_staging_dir(content_root: &Path, family: GameFamily) -> Result<PathBuf, String> {
-    let parent = content_root
-        .parent()
-        .ok_or_else(|| format!("{} has no parent folder for staging.", content_root.display()))?;
+    // A library at the top of a drive plays, but has no folder beside it to rebuild in: said
+    // before anything is done, with what to choose instead.
+    let parent = staging_parent(content_root).ok_or_else(|| {
+        format!(
+            "Your game library is the top of a drive ({0}), and a rebuild prepares the new library in a folder beside the old one, which the top of a drive does not have. Nothing was changed. Move the library into a folder on that drive, for example {1}, choose that folder with CHOOSE GAME FOLDER in YOUR GAME CONTENT, and rebuild from there.",
+            content_root.display(),
+            content_root.join("Battlefront Eternal").display()
+        )
+    })?;
+    let parent = parent.as_path();
     fs::create_dir_all(parent)
         .map_err(|e| format!("Could not prepare staging parent {}: {e}", parent.display()))?;
     let pid = std::process::id();
@@ -1604,7 +1623,7 @@ pub fn mark_core_done(stage_dir: &Path, family: GameFamily, game: &Path, target:
     let body = serde_json::to_vec(&record).map_err(std::io::Error::other)?;
     let temp = stage_dir.join(format!("{CORE_DONE_FILE}.tmp"));
     fs::write(&temp, body)?;
-    fs::rename(temp, stage_dir.join(CORE_DONE_FILE))
+    busy::rename(&temp, &stage_dir.join(CORE_DONE_FILE))
 }
 
 /// The record of a staging folder whose core is done, if it has one that reads.
@@ -1616,7 +1635,7 @@ pub fn core_done(stage_dir: &Path) -> Option<CoreDone> {
 /// preparation holds their lock), oldest name first, each with its record. Each call counts a
 /// try; one tried [`CORE_DONE_TRIES`] times loses its record (and the next cleanup removes it).
 pub fn take_finished_cores(content_root: &Path) -> Vec<(PathBuf, CoreDone)> {
-    let Some(parent) = content_root.parent() else {
+    let Some(parent) = staging_parent(content_root) else {
         return Vec::new();
     };
     let Ok(entries) = fs::read_dir(parent) else {
@@ -1655,7 +1674,7 @@ pub fn discard_staging(stage_dir: &Path) -> bool {
         eprintln!("game content: kept {} (its core is done; the next start finishes it)", stage_dir.display());
         return false;
     }
-    fs::remove_dir_all(stage_dir).is_ok()
+    busy::remove_dir_all(stage_dir).is_ok()
 }
 
 fn staging_in_use(path: &Path) -> bool {
@@ -1668,7 +1687,7 @@ fn staging_in_use(path: &Path) -> bool {
 /// in `content_root`'s parent directory. Active runs whose `.prepare.lock` is
 /// held are left untouched, and so is any whose core is done ([`CORE_DONE_FILE`]).
 pub fn cleanup_stale_staging(content_root: &Path) {
-    let Some(parent) = content_root.parent() else {
+    let Some(parent) = staging_parent(content_root) else {
         return;
     };
     let Ok(entries) = fs::read_dir(parent) else {
@@ -1690,17 +1709,13 @@ pub fn cleanup_stale_staging(content_root: &Path) {
     }
 }
 
-#[cfg(unix)]
+/// Whether a preparation holds the lock file at `path`. On Windows the tools and the 2005 tree
+/// lock one or two bytes of it: a lock of the whole file overlaps them and is refused the same way.
 fn is_lock_held(path: &Path) -> bool {
     let Ok(file) = fs::OpenOptions::new().read(true).open(path) else {
         return false;
     };
     matches!(file.try_lock(), Err(fs::TryLockError::WouldBlock))
-}
-
-#[cfg(not(unix))]
-fn is_lock_held(_path: &Path) -> bool {
-    false
 }
 
 /// Verifies a staged preparation in `stage_dir` and atomically swaps it into
@@ -1774,9 +1789,9 @@ fn commit_staged_swbf1(
         let live = content_root.join(entry);
         if live.exists() {
             let saved = backup_dir.join(entry);
-            if let Err(err) = fs::rename(&live, &saved) {
+            if let Err(err) = busy::rename(&live, &saved) {
                 for done in backed_up.iter().rev() {
-                    let _ = fs::rename(backup_dir.join(done), content_root.join(done));
+                    let _ = busy::rename(&backup_dir.join(done), &content_root.join(done));
                 }
                 return Err(format!(
                     "Could not move previous 2004 {entry} aside ({err}). Your existing library was kept."
@@ -1791,12 +1806,12 @@ fn commit_staged_swbf1(
         let fresh = stage_dir.join(entry);
         if fresh.exists() {
             let live = content_root.join(entry);
-            if let Err(err) = fs::rename(&fresh, &live) {
+            if let Err(err) = busy::rename(&fresh, &live) {
                 for done in installed.iter().rev() {
-                    let _ = fs::rename(content_root.join(done), stage_dir.join(done));
+                    let _ = busy::rename(&content_root.join(done), &stage_dir.join(done));
                 }
                 for done in backed_up.iter().rev() {
-                    let _ = fs::rename(backup_dir.join(done), content_root.join(done));
+                    let _ = busy::rename(&backup_dir.join(done), &content_root.join(done));
                 }
                 return Err(format!(
                     "Could not install prepared 2004 {entry} ({err}). Your existing library was restored."
@@ -1806,7 +1821,7 @@ fn commit_staged_swbf1(
         }
     }
 
-    let _ = fs::remove_dir_all(stage_dir);
+    let _ = busy::remove_dir_all(stage_dir);
     Ok(())
 }
 
@@ -1835,23 +1850,23 @@ fn commit_staged_swbf2(
 
     let had_live = live_dir.exists();
     if had_live {
-        fs::rename(&live_dir, &backup_dir).map_err(|e| {
+        busy::rename(&live_dir, &backup_dir).map_err(|e| {
             format!(
                 "Could not move previous 2005 content aside ({e}). Your existing library was kept."
             )
         })?;
     }
 
-    if let Err(err) = fs::rename(&staged_tree.dir, &live_dir) {
+    if let Err(err) = busy::rename(&staged_tree.dir, &live_dir) {
         if had_live {
-            let _ = fs::rename(&backup_dir, &live_dir);
+            let _ = busy::rename(&backup_dir, &live_dir);
         }
         return Err(format!(
             "Could not install prepared 2005 content ({err}). Your existing library was restored."
         ));
     }
 
-    let _ = fs::remove_dir_all(stage_dir);
+    let _ = busy::remove_dir_all(stage_dir);
     Ok(())
 }
 
@@ -2255,6 +2270,54 @@ mod tests {
         let _ = fs::remove_dir_all(&outer);
     }
 
+    /// Power lost in the middle of a swap: the old library moved aside into the staging folder,
+    /// the new one not yet in its place. The staging folder's core is done, so nothing removes
+    /// it, and the next start finishes the swap: each game's library is complete again.
+    #[test]
+    fn a_swap_stopped_half_way_is_finished_by_the_next_start() {
+        let ver = checkout_content_version().unwrap();
+        let tools = swbf2_tree::swbf2_tools(None).unwrap();
+        let outer = temp_root("halfswap");
+        let live = outer.join("game-data");
+        fs::create_dir_all(&live).unwrap();
+        write_invented_swbf1(&live, &ver, true);
+        write_invented_swbf2(&live, &tools, tools.generation, true);
+        let game = outer.join("game");
+
+        // 2005: the old tree moved aside, then the power went.
+        let stage = create_staging_dir(&live, GameFamily::Swbf2).unwrap();
+        write_invented_swbf2(&stage, &tools, tools.generation, true);
+        // The new tree's mesh, the size its record lists.
+        fs::write(family_dir(&stage, GameFamily::Swbf2).join("maps/zz2/geom.bin"), b"invented-2005-NEW!").unwrap();
+        mark_core_done(&stage, GameFamily::Swbf2, &game, &live).unwrap();
+        fs::rename(family_dir(&live, GameFamily::Swbf2), stage.join(".old-swbf2")).unwrap();
+        assert!(!matches!(inspect_swbf2_content(&live, None).record, Swbf2Record::Complete));
+        // The next start: the cleanup keeps it, the finishing takes it and swaps it in.
+        cleanup_stale_staging(&live);
+        let found = take_finished_cores(&live);
+        assert_eq!(found.iter().map(|(path, _)| path.clone()).collect::<Vec<_>>(), vec![stage.clone()]);
+        commit_staged_family(&stage, &live, GameFamily::Swbf2, None).unwrap();
+        assert_eq!(inspect_swbf2_content(&live, None).record, Swbf2Record::Complete);
+        assert_eq!(fs::read(family_dir(&live, GameFamily::Swbf2).join("maps/zz2/geom.bin")).unwrap(), b"invented-2005-NEW!");
+        assert!(!stage.exists());
+
+        // 2004: the swap moves each folder in turn; the power went after the maps were moved aside.
+        let stage = create_staging_dir(&live, GameFamily::Swbf1).unwrap();
+        write_invented_swbf1(&stage, &ver, true);
+        fs::write(stage.join("maps/zz1/geom.bin"), b"new-2004").unwrap();
+        mark_core_done(&stage, GameFamily::Swbf1, &game, &live).unwrap();
+        fs::create_dir_all(stage.join(".old-backup")).unwrap();
+        fs::rename(live.join("maps"), stage.join(".old-backup/maps")).unwrap();
+        cleanup_stale_staging(&live);
+        assert_eq!(take_finished_cores(&live).len(), 1);
+        commit_staged_family(&stage, &live, GameFamily::Swbf1, None).unwrap();
+        assert_eq!(fs::read(live.join("maps/zz1/geom.bin")).unwrap(), b"new-2004");
+        assert!(live.join("common").is_dir() && live.join(".prepare.json").is_file());
+        assert_eq!(inspect_swbf2_content(&live, None).record, Swbf2Record::Complete, "the 2005 tree untouched");
+        assert!(!stage.exists());
+        let _ = fs::remove_dir_all(&outer);
+    }
+
     /// A probe, not a check of this tree: what YOUR GAME CONTENT and EXPORT see of the library at
     /// `BFE_PROBE_LIBRARY` (with the tools at `BFE_PROBE_TOOLS`), one line, failing when a game
     /// named in `BFE_PROBE_EXPECT` (`swbf1`, `swbf2`) does not play. Run with `--ignored`.
@@ -2327,6 +2390,72 @@ mod tests {
         cleanup_stale_staging(&live);
         assert!(!finished.exists());
 
+        let _ = fs::remove_dir_all(&outer);
+    }
+
+    /// A library at the top of a drive is told plainly, before anything is made, that a rebuild
+    /// needs a folder beside it and which folder to choose instead.
+    #[test]
+    fn a_rebuild_of_a_library_at_the_top_of_a_drive_says_what_to_choose_instead() {
+        let top = Path::new(std::path::MAIN_SEPARATOR_STR);
+        let error = create_staging_dir(top, GameFamily::Swbf2).unwrap_err();
+        assert!(error.contains("top of a drive") && error.contains("Nothing was changed"), "{error}");
+        assert!(error.contains(&top.join("Battlefront Eternal").display().to_string()), "{error}");
+    }
+
+    /// A content folder reached through a link (on Windows a junction, often to another drive)
+    /// stages beside the folder it really is, so the finished library swaps in by renaming on one
+    /// drive; the cleanup and the finishing of a staged core look there too.
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_content_folder_stages_beside_the_folder_it_really_is() {
+        let outer = temp_root("linked");
+        let real = outer.join("other drive").join("bfe-data");
+        fs::create_dir_all(&real).unwrap();
+        fs::create_dir_all(outer.join("profile")).unwrap();
+        let live = outer.join("profile").join("game-data");
+        std::os::unix::fs::symlink(&real, &live).unwrap();
+        let stage = create_staging_dir(&live, GameFamily::Swbf2).unwrap();
+        assert_eq!(stage.parent(), Some(fs::canonicalize(outer.join("other drive")).unwrap().as_path()));
+        mark_core_done(&stage, GameFamily::Swbf2, &outer.join("game"), &live).unwrap();
+        assert_eq!(take_finished_cores(&live).len(), 1);
+        fs::remove_file(stage.join(CORE_DONE_FILE)).unwrap();
+        cleanup_stale_staging(&live);
+        assert!(!stage.exists(), "a stopped run's folder there is found and removed");
+        let _ = fs::remove_dir_all(&outer);
+    }
+
+    /// A second start of the game (a double click while one is preparing) leaves alone the
+    /// staging folder a running preparation holds the lock of, on every platform; it was removed
+    /// under the running preparation on Windows, which never saw the lock held.
+    #[test]
+    fn a_second_start_leaves_a_running_preparations_staging_folder_alone() {
+        let outer = temp_root("inuse");
+        let live = outer.join("game-data");
+        fs::create_dir_all(&live).unwrap();
+        for (family, lock) in [(GameFamily::Swbf1, ".prepare.lock"), (GameFamily::Swbf2, "swbf2/.content/.prepare.lock")] {
+            let running = create_staging_dir(&live, family).unwrap();
+            fs::create_dir_all(running.join(lock).parent().unwrap()).unwrap();
+            let held = fs::File::create(running.join(lock)).unwrap();
+            held.try_lock().unwrap();
+            fs::write(running.join("prepared-map.json"), b"half way").unwrap();
+            assert!(staging_in_use(&running), "{family:?}");
+            cleanup_stale_staging(&live);
+            assert!(running.join("prepared-map.json").is_file(), "{family:?}: a running preparation's folder stays");
+            assert!(take_finished_cores(&live).is_empty());
+            drop(held);
+            // A process another test starts holds copies of this process's open files between its
+            // fork and its exec, so a lock just let go can look held for a moment: the next start's
+            // cleanup is run again until it has run once with the lock free.
+            for _ in 0..400 {
+                cleanup_stale_staging(&live);
+                if !running.exists() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            assert!(!running.exists(), "{family:?}: once it has ended, its folder is a leftover");
+        }
         let _ = fs::remove_dir_all(&outer);
     }
 

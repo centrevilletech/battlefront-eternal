@@ -83,6 +83,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 from zero_family import is_swbf2  # noqa: E402
 from zero_paths import PUBLIC as _PUBLIC, read_archive, write_text_lf  # noqa: E402
+from zero_retry import replace  # noqa: E402
 PUBLIC = _PUBLIC / "audio"
 OUT = PUBLIC / "enhanced"
 RATE = 48000
@@ -898,7 +899,7 @@ def write_flac(path, y):
         sf.write(str(part), np.clip(np.asarray(y).T, -1, 1), RATE, subtype="PCM_24", format="FLAC")
         with part.open("rb+") as handle:
             os.fsync(handle.fileno())
-        part.replace(path)
+        replace(part, path)
     finally:
         part.unlink(missing_ok=True)
 
@@ -954,7 +955,7 @@ def write_opus_from(path, channels, frames, chunk):
             raise subprocess.CalledProcessError(code, cmd)
         with part.open("rb+") as output:
             os.fsync(output.fileno())
-        part.replace(path)
+        replace(part, path)
     finally:
         part.unlink(missing_ok=True)
 
@@ -1019,7 +1020,7 @@ def read_once(path, digest=False):
     seen = READ.get(key)
     if seen is not None and seen[0] == (stat.st_ino, stat.st_mtime_ns, stat.st_size):
         return seen[1]
-    value = hashlib.sha256(path.read_bytes()).hexdigest() if digest else path.read_text()
+    value = hashlib.sha256(path.read_bytes()).hexdigest() if digest else path.read_text(encoding="utf-8")
     if len(READ) > 50000:
         READ.clear()
     READ[key] = ((stat.st_ino, stat.st_mtime_ns, stat.st_size), value)
@@ -1093,18 +1094,10 @@ def write_record(path, kind, loop, report, **proof):
 def replace_shared(part, path, kind, loop):
     """part over path. On Windows the rename is refused while another battle
     has path open (reading it, or replacing it with the same record): retry
-    briefly, then count it done when a current record is already there
-    (every writer writes the item's files before its record)."""
-    delay = 0.01
-    for _ in range(8):
-        try:
-            part.replace(path)
-            return
-        except PermissionError:
-            time.sleep(delay)
-            delay *= 2
+    briefly (zero_retry), then count it done when a current record is already
+    there (every writer writes the item's files before its record)."""
     try:
-        part.replace(path)
+        replace(part, path)
     except PermissionError:
         if current_entry(path, kind, loop) is None:
             raise
@@ -1114,7 +1107,7 @@ def write_json(path, data):
     part = path.with_name(f".{uuid.uuid4().hex}.part")
     try:
         write_text_lf(part, json.dumps(data, indent=1, sort_keys=True))
-        part.replace(path)
+        replace(part, path)
     finally:
         part.unlink(missing_ok=True)
 
@@ -1177,7 +1170,7 @@ def shared_stream_settings(session, stream, settings):
         saved[stream] = settings
         pending = choices.with_suffix(".tmp")
         write_text_lf(pending, json.dumps(saved))
-        pending.replace(choices)
+        replace(pending, choices)
         return settings
 
 
@@ -1193,7 +1186,7 @@ def plan_stream_settings(session, battles):
         path = PUBLIC / battle / "sound.json"
         if not path.is_file():
             continue
-        manifest = json.loads(path.read_text())
+        manifest = json.loads(path.read_text(encoding="utf-8"))
         kinds = stream_kinds(manifest)
         for name in manifest.get("streams", []):
             planned.setdefault(name, list(kinds.get(name, ("voice" if "vo" in name else "ambience", False))))
@@ -1204,7 +1197,7 @@ def plan_stream_settings(session, battles):
             saved.setdefault(name, settings)
         pending = choices.with_suffix(".tmp")
         write_text_lf(pending, json.dumps(saved))
-        pending.replace(choices)
+        replace(pending, choices)
 
 
 def segment_job(args, wait=True):
@@ -1386,7 +1379,7 @@ def place_stream(source, target):
             shutil.copyfile(source, part)
             with part.open("rb+") as output:
                 os.fsync(output.fileno())
-        part.replace(target)
+        replace(part, target)
     finally:
         part.unlink(missing_ok=True)
 
@@ -1674,7 +1667,7 @@ def streams_seconds(names):
     whole = 0.
     for name in names:
         try:
-            index = json.loads((PUBLIC / "streams" / f"{name}.json").read_text())
+            index = json.loads((PUBLIC / "streams" / f"{name}.json").read_text(encoding="utf-8"))
             whole += sum(segment_seconds(index, key) for key in index["segments"])
         except (OSError, ValueError, TypeError, KeyError):
             continue
@@ -1708,7 +1701,7 @@ class Battle:
     def __init__(self, sublevel, data, session=None, only=None, count=0, named=False):
         self.sublevel, self.only, self.data = sublevel, only, data
         self.tag = f"[{sublevel}] " if named else ""
-        manifest = json.loads((PUBLIC / sublevel / "sound.json").read_text())
+        manifest = json.loads((PUBLIC / sublevel / "sound.json").read_text(encoding="utf-8"))
         # The bank mapped, not read: a sample's bytes are copied out as it starts (BankSlice), so the
         # battles in hand hold no copies of their samples.
         self.bank = read_archive(PUBLIC / sublevel / "bank.bin") if only != "streams" else b""
@@ -1777,7 +1770,7 @@ class Battle:
         kinds = stream_kinds(manifest)
         jobs = []
         for name in manifest.get("streams", []):
-            index = json.loads((PUBLIC / "streams" / f"{name}.json").read_text())
+            index = json.loads((PUBLIC / "streams" / f"{name}.json").read_text(encoding="utf-8"))
             self.indexes[name] = index
             settings = kinds.get(name, ("voice" if "vo" in name else "ambience", False))
             kind, loop = shared_stream_settings(session, name, settings)

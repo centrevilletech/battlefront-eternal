@@ -239,7 +239,52 @@ impl JsonlSink {
     }
 }
 
+/// `--dump-shaders DIR`: every catalog program's two stages as a driver's compiler gets them,
+/// one file a stage, in each form a context can ask for: `es300/` (GLSL ES 3.00 as authored:
+/// an embedded context, or a desktop one with ES 3 compatibility), `es310/` (the same with
+/// texture gather and depth clamping, which change a few programs) and `gl330/` (desktop GLSL
+/// 3.30 with and without the half-float packing extension: `gl330/` and `gl330-nopack/`).
+/// Needs no display: tools/renderer-smoke-native.py lints these with a strict preprocessor
+/// and the reference compiler. A key's `/` becomes `__` in the file name.
+fn dump_shaders(dir: &Path) -> Result<(), String> {
+    use bfe_render::programs::{driver_sources, specs, Dialect};
+    let dialects = [
+        ("es300", Dialect { es: true, packing: false, gather: false, depth_clamp: false }),
+        ("es310", Dialect { es: true, packing: false, gather: true, depth_clamp: true }),
+        ("gl330", Dialect { es: false, packing: true, gather: false, depth_clamp: true }),
+        ("gl330-nopack", Dialect { es: false, packing: false, gather: false, depth_clamp: false }),
+    ];
+    let mut files = 0usize;
+    for (name, dialect) in dialects {
+        let folder = dir.join(name);
+        std::fs::create_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+        for spec in specs() {
+            let (vertex, fragment) = driver_sources(spec, dialect).map_err(|e| format!("{}: {e}", spec.key))?;
+            let stem = spec.key.replace('/', "__");
+            for (suffix, text) in [("vert", vertex), ("frag", fragment)] {
+                let path = folder.join(format!("{stem}.{suffix}"));
+                std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+                files += 1;
+            }
+        }
+    }
+    println!("{} programs, {files} shader files in {}", specs().len(), dir.display());
+    Ok(())
+}
+
 fn main() {
+    let mut arguments = std::env::args().skip(1);
+    if arguments.next().as_deref() == Some("--dump-shaders") {
+        let result = match arguments.next() {
+            Some(dir) => dump_shaders(Path::new(&dir)),
+            None => Err("missing --dump-shaders directory".into()),
+        };
+        if let Err(err) = result {
+            eprintln!("render-smoke failed: {err}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if let Err(err) = run() {
         eprintln!("render-smoke failed: {err}");
         std::process::exit(1);

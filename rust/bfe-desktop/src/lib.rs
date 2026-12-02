@@ -7,6 +7,7 @@
 use basis_transcode as _;
 
 pub mod archive;
+pub mod busy;
 pub mod discover;
 pub mod host;
 pub mod icon;

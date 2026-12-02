@@ -171,7 +171,7 @@ def main():
         "ears_at_right": [round(x, 4) for x in right90],
         "test": test,
         "levels": levels,
-    }, indent=1))
+    }, indent=1), encoding="utf-8")
     print(f"wrote {OUT}/sadie2_d1_3oa_left.wav and _right.wav ({fs} Hz, {TAPS} taps); ears for a source at the left {left90}, at the right {right90}", flush=True)
     return 0
 

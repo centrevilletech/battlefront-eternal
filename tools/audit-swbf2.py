@@ -315,7 +315,7 @@ def main():
 
     merged = merge_audits(reports)
     if args.json:
-        args.json.write_text(json.dumps({"archives": reports, "summary": merged}, indent=2) + "\n")
+        args.json.write_text(json.dumps({"archives": reports, "summary": merged}, indent=2) + "\n", encoding="utf-8")
     if args.markdown:
         print(format_table(merged))
     else:

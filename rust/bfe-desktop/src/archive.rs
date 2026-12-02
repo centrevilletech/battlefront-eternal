@@ -368,7 +368,7 @@ fn walk_content_dir(
         }
         if meta.is_dir() {
             walk_content_dir(&full, &rel, out)?;
-        } else if meta.is_file() {
+        } else if meta.is_file() && !swbf2_tree::is_system_file(&name) {
             safe_path(&rel, true)?;
             out.push((rel, full.clone(), meta.len(), hardlink_key(&full, &meta)));
         }
@@ -1598,7 +1598,7 @@ pub(crate) fn write_archive(
         let mut writer = ZipStoreWriter::create(&temp_path)?;
         body(&mut writer)?;
         let archive_bytes = writer.finish()?;
-        fs::rename(&temp_path, out)
+        crate::busy::rename(&temp_path, out)
             .map_err(|e| format!("Failed renaming archive into place: {}", e))?;
         Ok(archive_bytes)
     })();
@@ -2030,7 +2030,7 @@ pub fn import_content_with_progress_for(
         if let Some(tools) = &swbf2_tools {
             swbf2_tree::check_restored(&family_staging, tools)?;
         }
-        fs::rename(&staging, &target)
+        crate::busy::rename(&staging, &target)
             .map_err(|e| format!("Failed moving imported content into place: {}", e))?;
         Ok(ImportSummary {
             content_dir: target.clone(),
@@ -2043,7 +2043,7 @@ pub fn import_content_with_progress_for(
 
     // Remove the temporary `.import-<id>` directory if any extraction or validation step failed.
     if result.is_err() {
-        let _ = fs::remove_dir_all(&staging);
+        let _ = crate::busy::remove_dir_all(&staging);
     }
     result
 }
