@@ -704,14 +704,19 @@ fn an_online_soldier_dies_in_a_region_in_both_views() {
     pair.turn(&[], vec![(3, [class.to_le_bytes(), post.to_le_bytes()].concat())]);
     // A network spawn takes its point on the post's spawn path from the battle's gameplay stream, so where he
     // stands first depends on what the battle drew before. He is steered first to one point of that path,
-    // (-3.6, 26.1), from where the way to the Imperial platform's edge (-65, -47) crosses the lava pit, then off
-    // the platform (-65, -70).
-    let points = [[-3.6, 26.1], [-65.0, -47.0], [-65.0, -70.0]];
+    // (-3.6, 26.1), then along the walkway's sloped side (-20.4, -1.4), (-29.2, -13.4) toward the Imperial
+    // platform's edge (-65, -47): the way crosses the lava pit. The steering has no way round an obstacle, so the
+    // walkway is named point by point (the level tread beside the slope is a step up, and from it the straight
+    // line meets a wall).
+    let points = [[-3.6, 26.1], [-20.4, -1.4], [-29.2, -13.4], [-65.0, -47.0], [-65.0, -70.0]];
     let (mut alive_at, mut died, mut next, mut look) = (None, None, 0usize, [0.0f64; 2]);
     for tick in 0..1500u32 {
         let own = &pair.receiver.own;
         if own.alive && alive_at.is_none() { alive_at = Some((tick, own.position)); }
         if alive_at.is_some() && !own.alive { died = Some((tick, own.position)); break; }
+        if tick % 15 == 0 && std::env::var_os("BFE_LAVA_TRACE").is_some() {
+            eprintln!("LAVA trace {tick} at {:?}", own.position);
+        }
         while next < points.len() && (points[next][0] - own.position[0]).hypot(points[next][1] - own.position[2]) < 1.5 { next += 1; }
         let target = points[next.min(points.len() - 1)];
         let mut turn = (target[0] - own.position[0]).atan2(target[1] - own.position[2]) - own.yaw;
@@ -1005,9 +1010,16 @@ fn play_space(root: &std::path::Path) -> (Judge, Vec<(u32, bool, bool)>, [u32; 4
             if board(&mut pair, &mut judge, &mut leaving, &mut spent, &mut look, (forward, sprint)).is_none() { continue; }
         }
         step(&mut pair, &mut judge, &controls(fly(true)), &mut leaving, &mut spent);
-        for _ in 0..7200 {
+        // Clear of the hangar and the fight first (boost, nose up for three seconds), then straight on: where the
+        // bots fight depends on everything the battle did before, and a straight run through it may not live.
+        for tick in 0..7200 {
             if !pair.receiver.own.alive { break; }
-            step(&mut pair, &mut judge, &controls(fly(false)), &mut leaving, &mut spent);
+            let mut controls_now = fly(false);
+            if tick < 180 {
+                controls_now.flight.stick_y = 0.6;
+                controls_now.flight.boost = true;
+            }
+            step(&mut pair, &mut judge, &controls(controls_now), &mut leaving, &mut spent);
         }
         if leaving.iter().any(|(_, _, server)| *server) { break; }
     }
@@ -1302,7 +1314,9 @@ fn two_online_players_drive_and_gun_one_hull() {
 fn an_online_gunner_mans_a_turret_and_both_clients_see_its_aim() {
     use bfe_sim::world::admit::{mission::{MissionPreferences, MissionSelection}, Bots, Options};
     let env = |key: &str, default: &str| std::env::var(key).unwrap_or_else(|_| default.into());
-    let (bare, era) = (env("BFE_CREW_MAP", "myg1"), env("BFE_CREW_ERA", "cw"));
+    // Kashyyyk by default: on Mygeeto the turret nearest a post of the team stands where the walk below (straight
+    // on, a sidestep when stopped) cannot reach it (it ends 12.6 m short); `BFE_CREW_MAP` picks another map.
+    let (bare, era) = (env("BFE_CREW_MAP", "kas2"), env("BFE_CREW_ERA", "cw"));
     let team = 1.0;
     let options = Options { family: GameFamily::Swbf2, map: bare.clone(), mode: "con".into(), side: if era == "cw" { "rep" } else { "all" }.into(), seed: 1,
         bots: Bots::read("classic", "medium", "full"), ..Default::default() };
