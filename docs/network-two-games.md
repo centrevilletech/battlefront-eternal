@@ -1,8 +1,8 @@
 # Network contract for both games
 
 The client and dedicated server in this release use application protocol 5
-and simulation revision `bfe-sim-35`. Preview 396 used protocol 5
-and `bfe-sim-34`, Preview 394 protocol 5 and `bfe-sim-33`, Preview 393 protocol 5 and `bfe-sim-31`; Preview 391 used protocol 4 and `bfe-sim-30`. Both programs must be from a compatible release to play
+and simulation revision `bfe-sim-36`. Preview 398 used protocol 5
+and `bfe-sim-35`, Preview 396 protocol 5 and `bfe-sim-34`, Preview 394 protocol 5 and `bfe-sim-33`, Preview 393 protocol 5 and `bfe-sim-31`; Preview 391 used protocol 4 and `bfe-sim-30`. Both programs must be from a compatible release to play
 online. Both games play online.
 
 Three things are kept apart below: what a 2004 battle exchanges (exactly what
@@ -32,7 +32,7 @@ features will fill in without another protocol change.
 
 ## A 2004 battle
 
-A 2004 battle uses the same messages with protocol 5 and `bfe-sim-35` as
+A 2004 battle uses the same messages with protocol 5 and `bfe-sim-36` as
 it did in Preview 391 with protocol 4 and `bfe-sim-30`. This applies to
 every rotation, including one that also plays 2005 maps.
 
@@ -644,6 +644,14 @@ the mission has room for now on either team (tag 6, plus the spawn summary's
 classes on the player's team), the posts (the post
 summaries, and the spawn summary's for those he may take), whether he may choose
 (the spawn summary's phase), what he waits for and whether he has chosen (tag 4).
+Once he has chosen, his spawn screen shows the whole seconds to that wave in large
+type at its centre, plus one (so 1 in the last second), with the game's line
+"Change Unit or Spawn Point" under them, as the 2005 game's ready screen does;
+the four seconds after a death show no number, in either game. The THEME skins
+the count; with the SPAWN COUNTDOWN option at Enhanced (the default) it also
+moves: each second's number pops in and settles, fifteen lights (one a second of
+the wave) go out as it drains, the last three seconds glow and tick, and a short
+ring burst marks the wave. Classic shows the number still, as the game does.
 
 The admission counts a mission at the most its records carry: the match, timer
 and class-availability fields, the personal, deployment and class fields of
@@ -948,8 +956,11 @@ the 2005 bots' aim and the Space craft's landed height; `bfe-sim-34` added the
 2005 hulls' routes by size, the soldiers' straight steering at their next point,
 the home flag taken from its stand, and Space bombs that fall at 9.8 m/s² times
 their class's `Gravity` while Space bolts and missiles fly without falling;
-`bfe-sim-35` adds the 2005 collision barriers applying only to the mover kind
-they were made for, and the 2005 droideka's own rolling rules. Older release
+`bfe-sim-35` added the 2005 collision barriers applying only to the mover kind
+they were made for, and the 2005 droideka's own rolling rules; `bfe-sim-36`
+adds the 2005 bots' route planner and Conquest post choice, the 2005 roll's
+airborne mover, the 2004 crouch key from prone, the 2005 walkers' turn speeds and leg rules,
+and the 2005 detpack's detonation click. Older release
 pairs can keep playing together. A mixed-version join shows the update
 message before either peer enters a match.
 

@@ -1468,6 +1468,10 @@ impl ShellApp {
                 self.move_horizontal(1);
                 true
             }
+            "Tab" if self.popup.is_some() => {
+                self.move_horizontal(1);
+                true
+            }
             "Enter" | " " => {
                 self.accept(browser);
                 true

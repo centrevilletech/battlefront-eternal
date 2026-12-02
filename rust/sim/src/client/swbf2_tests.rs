@@ -139,6 +139,77 @@ fn replay_from_any_correction_reaches_the_authority_exactly() {
     }
 }
 
+// A floor that ends in a 3 m drop at z = 10.
+fn ledge() -> (u32, collision::State) {
+    let ground = vec![-200., 0., -200., 200., 0., -200., 200., 0., 10., -200., 0., 10.,
+        -200., -3., 10., 200., -3., 10., 200., -3., 200., -200., -3., 200.];
+    let positions = vec![-6., -100., -6., 6., -100., -6., 6., -100., 6., -6., -100., 6.];
+    let indices = vec![0, 2, 1, 0, 3, 2];
+    let ground_indices = vec![0, 2, 1, 0, 3, 2, 4, 6, 5, 4, 7, 6];
+    let buildings = build(Positions::F32(&positions), &indices);
+    let terrain = build(Positions::F32(&ground), &ground_indices);
+    let map = MapCollision {
+        tri_bounds: triangle_bounds(&positions, &indices),
+        grid: Some(TriangleGrid::new(&ground, &ground_indices).expect("fixture terrain")),
+        positions: positions.into(),
+        indices: indices.into(),
+        polygons: vec![0, 1].into(),
+        terrain_positions: ground.into(),
+        terrain_indices: ground_indices.into(),
+        masks: Vec::<u8>::new().into(),
+        has_terrain: true,
+        kill_y: -200.,
+    };
+    let mut installed = collision::CollisionOwner::new();
+    let world = installed.native_install(&map, &buildings, Some(&terrain)).unwrap().world;
+    (world, installed.state)
+}
+
+// A roll that leaves the ledge goes on rolling while it falls; a client that restores the
+// soldier from any tick of it, in the air or not, replays to the authority's exact bits.
+#[test]
+fn a_roll_off_a_ledge_replays_to_the_authority_exactly() {
+    const RUN: usize = 120;
+    let command = |tick: usize| (MoveInput { forward: 1.0, ..MoveInput::default() },
+        Actions { roll: tick == 58, ..Actions::default() });
+    let tuning = tuning();
+    let (world, mut collision) = ledge();
+    let mut movement = MovementOwner::new();
+    movement.select_family(GameFamily::Swbf2).unwrap();
+    let mut soldier = Soldier { grounded: true, normal: [0.0, 1.0, 0.0], ..class() };
+    let mut state = State::new(&tuning);
+    let mut history = Vec::new();
+    for tick in 0..RUN {
+        let (input, actions) = command(tick);
+        tick_soldier_in(&mut movement, &mut collision, &mut soldier, &input, DT, world as usize, -1,
+            Some(Step { actions, tuning: &tuning, state: &mut state, override_: None })).unwrap();
+        history.push(Step0 { bytes: own_bytes(&soldier, &state), soldier: soldier.clone(), state });
+    }
+    let airborne: Vec<usize> = (0..RUN).filter(|&t| history[t].state.roll.is_some() && !history[t].soldier.grounded).collect();
+    assert!(airborne.len() > 3, "the roll leaves the ledge: {airborne:?}");
+    assert!(history.last().unwrap().soldier.position[1] < -2.5, "and lands below");
+    let last = history.last().unwrap();
+    let (world, mut collision) = ledge();
+    for from in [40, 58, 60, airborne[0], airborne[1], airborne[airborne.len() - 1], airborne[airborne.len() - 1] + 1, 100] {
+        let mut actor = Session::default();
+        actor.configure_for_family(&[0.0], GameFamily::Swbf2).unwrap();
+        actor.unit.soldier = UnitBody::Soldier(class());
+        let mut swbf2 = (tuning, State::new(&tuning));
+        restore_swbf2(&mut actor.unit.soldier, &history[from].bytes, &mut swbf2).unwrap();
+        for tick in from + 1..RUN {
+            let (input, actions) = command(tick);
+            actor.unit.input = input;
+            actor.step(&mut collision, world as usize, -1, &[], DT, (0.0, V3::ZERO, false), true, false, false,
+                false, false, false, 0.0, Some(Step { actions, tuning: &swbf2.0, state: &mut swbf2.1, override_: None })).unwrap();
+        }
+        let UnitBody::Soldier(s) = &actor.unit.soldier else { unreachable!() };
+        assert_eq!(bits(s), bits(&last.soldier), "replay from tick {from}");
+        let mut continuation = Vec::new();
+        capture_swbf2(&actor.unit.soldier, &mut continuation, &swbf2.1).unwrap();
+        assert_eq!(continuation, last.bytes, "continuation from tick {from}");
+    }
+}
+
 #[test]
 fn a_correction_the_class_could_not_produce_is_refused_whole() {
     let tuning = tuning();
@@ -771,5 +842,134 @@ mod melee_prediction {
         let next = step_client(&mut pred, &mut collision, world, &history, 13, 13, 13, None);
         assert!(next.check_found);
         assert_eq!(next.check_position, history[13].soldier.position);
+    }
+}
+
+// A 2005 detpack, the battle's way and the own prediction's way, tick by tick: a
+// held throw, a detonation click, a tap throw and another detonation click. Both
+// throw the same packs on the same ticks, a detonation click throws no pack (the
+// original's rule), and a prediction restored from the battle's weapon at any tick
+// replays to the battle's weapon.
+mod detpack {
+    use super::DT;
+    use crate::combat::defs::{Js, JsObj, WeaponClass, WeaponDefs};
+    use crate::combat::weapons::{Admission, Aim, Arsenal, ArsenalInput, Shot, ShotKind, Trigger, WeaponDraws};
+    use crate::gen::Weapon;
+    use crate::prediction::weapons::Session;
+    use crate::store::DefId;
+    use bfe_family::GameFamily;
+    use std::rc::Rc;
+
+    const RUN: usize = 330;
+
+    struct Draws;
+    impl WeaponDraws for Draws {
+        fn draw(&mut self, _: u32) -> f64 { 0.5 }
+        fn legacy(&mut self, _: u32) -> f64 { 0.5 }
+        fn seeded(&mut self, _: f64, _: f64) {}
+        fn admit(&mut self, _: u32) -> Admission { Admission::Yes }
+    }
+
+    fn def() -> Rc<JsObj> {
+        let fields = [
+            ("base", Js::Str("detonator".into())), ("channel", Js::Num(1.0)), ("OffhandWeapon", Js::Num(1.0)),
+            ("TriggerAll", Js::Num(1.0)), ("MaxPressedTime", Js::Num(0.5)), ("InitialSalvoDelay", Js::Num(0.25)),
+            ("ShotDelay", Js::Num(1.0)), ("RoundsPerClip", Js::Num(1.0)), ("ammo", Js::Num(4.0)), ("ReloadTime", Js::Num(0.0)),
+        ];
+        Rc::new(JsObj { fields: fields.into_iter().map(|(k, v)| (Rc::from(k), v)).collect(), def: None })
+    }
+
+    /// The secondary button at a tick: (pressed this tick, held).
+    fn button(tick: usize) -> (bool, bool) {
+        let down = |from: usize, to: usize| (from..to).contains(&tick);
+        // Held throw (0.5 s), detonation click (0.1 s), tap throw, detonation click.
+        let held = down(10, 40) || down(110, 116) || down(170, 176) || down(260, 266);
+        (held && [10, 110, 170, 260].contains(&tick), held)
+    }
+
+    struct Tick { weapon: Weapon, shot: bool, detonated: bool }
+
+    /// The battle: the world's packs set the weapon's deployed flag, a press with
+    /// packs out sets them off and is spent, then the arsenal's 2005 step.
+    fn authority() -> Vec<Tick> {
+        let mut defs = WeaponDefs::default();
+        defs.set(DefId(0), WeaponClass::new_for_family(GameFamily::Swbf2, def()));
+        let mut weapons = vec![Weapon::create(DefId(0), &defs, true)];
+        let mut selected = [0.0, 0.0];
+        let aim = Aim { stick: 0.0, posture: None, zoomed: false, repair_target: false };
+        let mut packs = 0;
+        let mut history = Vec::new();
+        for tick in 0..RUN {
+            let (pressed, held) = button(tick);
+            let mut input = ArsenalInput { primary: Trigger::default(), secondary: Trigger { pressed, held, seed: None, late: 0.0 }, reload: false };
+            weapons[0].deployed = packs > 0;
+            let detonated = pressed && packs > 0;
+            if detonated {
+                packs = 0;
+                weapons[0].deployed = false;
+                input.secondary = Trigger::default();
+            }
+            let mut out: Vec<Shot> = Vec::new();
+            Arsenal { weapons: &mut weapons, selected: &mut selected }
+                .update_for_family(&defs, GameFamily::Swbf2, DT, &input, &aim, false, &mut Draws, &mut out);
+            let shot = out.iter().any(|s| matches!(s.kind, ShotKind::Round { .. }));
+            packs += u32::from(shot);
+            history.push(Tick { weapon: weapons[0].clone(), shot, detonated });
+        }
+        history
+    }
+
+    /// The own prediction from `weapon`, stepping ticks `first..`, through the prediction
+    /// session's own step (its input words, its class reading).
+    fn predict(weapon: Weapon, first: usize) -> Vec<Tick> {
+        let mut session = Session::default();
+        session.soldier_abilities = true;
+        session.defs.set(DefId(0), Session::class(def()));
+        session.weapons = vec![weapon];
+        let mut history = Vec::new();
+        for tick in first..RUN {
+            let (pressed, held) = button(tick);
+            let deployed = session.weapons[0].deployed;
+            let mut input = vec![0.; 23];
+            (input[0], input[1], input[4], input[5], input[14]) = (7., 1., f64::from(u8::from(pressed)), f64::from(u8::from(held)), -1.);
+            session.input = input;
+            session.run(2).unwrap();
+            let shot = session.shots.iter().any(|s| matches!(s.kind, ShotKind::Round { .. }));
+            history.push(Tick { weapon: session.weapons[0].clone(), shot, detonated: pressed && deployed });
+        }
+        history
+    }
+
+    // The battle sets the deployed flag at the start of a tick from its world, the
+    // prediction at the end of the throw tick from its own shot: the flag is
+    // compared where both decide with it (`detonated`), the rest field by field.
+    fn same(a: &Weapon, b: &Weapon) -> bool {
+        Weapon { deployed: false, ..a.clone() } == Weapon { deployed: false, ..b.clone() }
+    }
+
+    #[test]
+    fn a_detpack_is_predicted_as_the_battle_throws_and_detonates_it() {
+        let truth = authority();
+        let thrown: Vec<usize> = (0..RUN).filter(|&t| truth[t].shot).collect();
+        let detonated: Vec<usize> = (0..RUN).filter(|&t| truth[t].detonated).collect();
+        // Two packs: the held throw leaves 0.25 s after the release, the tap
+        // throw likewise; the detonation clicks throw nothing.
+        assert!(thrown.len() == 2 && (54..=56).contains(&thrown[0]) && (190..=192).contains(&thrown[1]), "{thrown:?}");
+        assert_eq!(detonated, [110, 260], "{detonated:?}");
+        let start = Weapon::create(DefId(0), &{
+            let mut defs = WeaponDefs::default();
+            defs.set(DefId(0), WeaponClass::new_for_family(GameFamily::Swbf2, def()));
+            defs
+        }, true);
+        // From the start, and restored from the battle's weapon at ticks inside
+        // the hold, in the throw, with a pack out, on and after each detonation.
+        let mut runs = vec![(start, 0)];
+        runs.extend([20, 45, 60, 110, 112, 150, 175, 195, 262].map(|t| (truth[t].weapon.clone(), t + 1)));
+        for (weapon, first) in runs {
+            for (at, tick) in (first..RUN).zip(predict(weapon, first)) {
+                assert!(same(&tick.weapon, &truth[at].weapon), "from {first}, tick {at}: {:?} vs {:?}", tick.weapon, truth[at].weapon);
+                assert_eq!((tick.shot, tick.detonated), (truth[at].shot, truth[at].detonated), "from {first}, tick {at}");
+            }
+        }
     }
 }

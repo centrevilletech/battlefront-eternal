@@ -1,0 +1,376 @@
+# Battlefront II (2005) command post names: map, post object name (lower case), the name players read.
+# Sources per name are kept with the project notes; a post missing here reads "Command Post N".
+cor1	commroom_cp	Comm Room
+cor1	consul_cp	Jedi Council Chamber
+cor1	cp1	Jedi Archives
+cor1	cp1ctf	Veranda
+cor1	cp1death	Veranda
+cor1	cp2	Veranda
+cor1	cp2ctf	Jedi Council Chamber
+cor1	cp2death	Jedi Council Chamber
+cor1	cp3	Jedi Council Chamber
+cor1	cp3ctf	Star Chamber
+cor1	cp4	War Room
+cor1	cp4ctf	Jedi Archives
+cor1	cp5	Star Chamber
+cor1	cp6	Comm Room
+cor1	extraspawn_cp	Star Chamber East
+cor1	flagstand	Star Chamber Southeast
+cor1	library	Jedi Archives
+cor1	library_cp	Jedi Archives
+cor1	mainframe_cp	Jedi Archives South
+cor1	starchamber	Star Chamber
+cor1	starchamber_cp	Star Chamber
+cor1	team1cp	Veranda
+cor1	team2cp	Jedi Council Chamber
+cor1	veranda_cp	Veranda
+cor1	warroom_cp	War Room
+dag1	1flag_cp1	Yoda's Hut
+dag1	1flag_cp2	Supply Camp
+dag1	cp1	Supply Camp
+dag1	cp2	X-wing Wreck
+dag1	cp3	Yoda's Hut
+dag1	cp4	Bog Cave
+dag1	cp5	Great Tree
+dag1	cp6	Rock Pass
+dag1	ctf_cp1	Bog Cave West
+dag1	ctf_cp2	X-wing Wreck North
+dag1	ctf_cp3	Great Tree
+dag1	ctf_cp4	Rock Pass South
+dea1	all_spawn	Detention Block South
+dea1	cam_cp1	Docking Bay
+dea1	cam_cp2	Detention Block
+dea1	cam_cp5	Plans Vault
+dea1	cam_cp7	Main Hangar
+dea1	cam_cp8	Main Hangar Northwest
+dea1	cp1	Docking Bay
+dea1	cp2	Detention Block
+dea1	cp3	Supply Room
+dea1	cp4	Cargo Hold
+dea1	cp5	Plans Vault
+dea1	cp7	Main Hangar
+dea1	ctfcp1	Docking Bay
+dea1	ctfcp2	Main Hangar
+dea1	ctfcp3	Detention Block Northeast
+dea1	ctfcp4	Plans Vault
+dea1	imp_base	Docking Bay East
+end1	cp1	Shield Bunker
+end1	cp10	East Trail
+end1	cp2	Rebel Outpost
+end1	cp4	Barracks
+end1	cp5	Village
+end1	cp6	Camp
+end1	hunt_ewok	Ewok Hideout
+end1	hunt_imp	Imperial Landing
+end1	panel	Bunker Control Panel
+end1	team1_1flag_spawn1	Rebel Outpost Northeast
+end1	team1_1flag_spawn2	Village East
+end1	team2_1flag_spawn1	Camp Northeast
+end1	team2_1flag_spawn2	Camp West
+fel1	acklay_cp1	River Crossing Southwest
+fel1	acklay_cp2	River Crossing Southwest
+fel1	acklay_cp3	River Crossing Southwest
+fel1	atte_cp	Spring Southeast
+fel1	atte_marker	Spring Southeast
+fel1	cp1	Pitcher Field
+fel1	cp1-1	Pitcher Field
+fel1	cp2	Fungal Tree
+fel1	cp2-1	Fungal Tree
+fel1	cp3	Spring
+fel1	cp3-1	Spring
+fel1	cp4	Pitcher Grove North
+fel1	cp4-1	Pitcher Grove
+fel1	cp5	Bladder Plants
+fel1	cp5-1	Bladder Plants
+fel1	cp6	Spring Southeast
+fel1	cp6-1	Rock Basin
+fel1	cp_ctf_1	River Crossing
+fel1	cp_ctf_2	Pitcher Grove
+fel1	cp_ctf_3	Spring
+fel1	cp_ctf_4	Turret Ridge
+fel1	rep_forwardspawn	Rock Basin North
+fel1	snail_cp	Pitcher Grove
+geo1	1flag_cp1	Southwest Bunker
+geo1	1flag_cp2	North Bunker
+geo1	atte_cp	Techno Union Ship Southeast
+geo1	c_cp3	Techno Union Ship
+geo1	c_cp4	Cliff Bunker
+geo1	c_cp6	Southwest Bunker
+geo1	c_cp8	Central Bunker
+geo1	cis_spawn1	Techno Union Ship Northeast
+geo1	cp1	North Bunker
+geo1	cp2	Hangar
+geo1	cp3	Techno Union Ship
+geo1	cp4	Cliff Bunker
+geo1	cp6	South Bunker
+geo1	cp7	Southwest Bunker
+geo1	cp8	Central Bunker
+geo1	ctf_cp1	South Bunker
+geo1	ctf_cp2	Techno Union Ship
+geo1	ctf_cp3	North Bunker
+geo1	ctf_cp4	Central Bunker
+geo1	goto	Techno Union Ship South
+geo1	hunt_geo_spawn	Central Bunker Northeast
+geo1	hunt_rep_spawn	Techno Union Ship Southeast
+geo1	ift_cp	Southwest Bunker Southeast
+geo1	obj3_wheel	Techno Union Ship East
+geo1	plans_dropoff	Southwest Bunker
+geo1	spider_cp	Central Bunker South
+geo1	xl_cp1	North Bunker
+geo1	xl_cp2	Hangar
+geo1	xl_cp3	Techno Union Ship
+geo1	xl_cp6	South Bunker
+geo1	xl_cp7	Southwest Bunker
+geo1	xl_cp8	Central Bunker
+hot1	com_bldg_invisible_controlzone	Imperial Landing
+hot1	cp1	Trenches Northwest
+hot1	cp2	Echo Base
+hot1	cp3	Bunker
+hot1	cp4	Outpost
+hot1	cp5	Echo Base
+hot1	cp6	Forward Camp
+hot1	cp7	Command Center
+hot1	cp7obj	Command Center
+hot1	ctfcp1	Hangar Lift
+hot1	ctfcp2	Trenches
+hot1	enemyspawn	Shield Generator North
+hot1	enemyspawn2	Trenches North
+hot1	hangarcp	North Hangar
+hot1	shield	Shield Generator
+hot1	shieldgen	Shield Generator North 2
+kam1	boba	High Platform West
+kam1	cp1	Facility Hall
+kam1	cp11	Facility Hall 2
+kam1	cp2	Cloning Labs
+kam1	cp22	Cloning Labs 2
+kam1	cp3	Far Platform
+kam1	cp4	Bridge Tower
+kam1	cp5	High Platform
+kam1	cp6	Landing Platform
+kam1	cp7	Far Platform North
+kam1	dud	Bridge Tower West
+kas2	baserush	Barricade West
+kas2	cp1	Tree Platform
+kas2	cp1con	Beach
+kas2	cp1hunt	Beach Northwest
+kas2	cp1tdm	Rocky Shore
+kas2	cp2	Beach
+kas2	cp2hunt	Barricade
+kas2	cp2tdm	Tree Platform
+kas2	cp3	Front Line
+kas2	cp3con	Rocky Shore
+kas2	cp3hunt	Rocky Shore
+kas2	cp3tdm	Beach West
+kas2	cp4con	Barricade
+kas2	cp4hunt	Tree Platform West
+kas2	cp4tdm	Barricade
+kas2	cp5	Barricade
+kas2	cp5con	Sea Wall
+kas2	cp6	Rocky Shore
+mus1	cam_cp1	Mining Facility
+mus1	cam_cp2	East Platform
+mus1	cam_cp3	Lava Control Room
+mus1	cam_cp4	Overlook Northwest
+mus1	cam_cp6	Walkway
+mus1	cam_cp7	East Platform East
+mus1	cam_cp8	Overlook
+mus1	cam_cp9	Overlook Northwest
+mus1	cp1	Mining Facility
+mus1	cp1_ctf	Collection Base Southwest
+mus1	cp2	East Platform
+mus1	cp2_ctf	Collection Base South
+mus1	cp3	Collection Base
+mus1	cp3_ctf	Overlook
+mus1	cp4	Overlook
+mus1	cp4_ctf	Walkway
+mus1	cp5	Walkway
+mus1	cp6	Lava Control Room
+myg1	core	Energy Collector
+myg1	cp1	East Huts
+myg1	cp1_con	Spiral Tower
+myg1	cp1_ctf	Spiral Tower South
+myg1	cp2	Tower Platform
+myg1	cp2_con	Energy Collector
+myg1	cp2_ctf	Burning Ruins East
+myg1	cp3	West Huts
+myg1	cp3_ctf	Burning Ruins West
+myg1	cp4	Broken Spires
+myg1	cp4_con	Broken Spires
+myg1	cp4_ctf	Shield Generator Northeast
+myg1	cp5_con	Shield Generator
+myg1	cp7_con	Burning Ruins
+myg1	cp9obj	Central Building
+myg1	enemyspawn	Rubble Walkway
+myg1	newenemyspawn	Spiral Tower
+myg1	norun	Rubble Walkway
+myg1	repship	West Huts West
+myg1	tankspawn	Tower Platform Southeast
+myg1	turretcp	Rubble Walkway
+nab2	cp1	Plaza
+nab2	cp2	Palace Square
+nab2	cp3	Embassy
+nab2	cp4	Rotunda
+nab2	cp5	Guardhouse
+nab2	cp6	Office
+nab2	embassy	Plaza Northeast
+nab2	flaghome	Palace Square
+nab2	guardcp	Palace Fountain
+nab2	guardpost	Guardhouse
+nab2	insert	Plaza Northeast
+nab2	newhot	Rotunda
+nab2	office	Office
+nab2	plaza	Embassy
+nab2	plaza1	Plaza Southeast
+nab2	tankspawn	Palace Square
+nab2	team1cp	Embassy Southeast
+nab2	team1off	Embassy Northwest
+nab2	team2cp	Plaza Southeast
+nab2	team2off	Office
+pol1	com_bldg_invisible_controlzone	Medical Bay West
+pol1	com_bldg_invisible_controlzone1	Docking Control
+pol1	cp1camp	Medical Bay West
+pol1	cp1con	Airlocks
+pol1	cp1inviso	Medical Bay West
+pol1	cp2camp	Medical Bay Northwest
+pol1	cp2con	Medical Bay
+pol1	cp3camp	Cargo Bay
+pol1	cp3con	Supply Room
+pol1	cp4camp	Radar Room West
+pol1	cp4con	Radar Room
+pol1	cp5camp	Docking Control
+pol1	cp5con	Docking Control
+pol1	cp6camp	Supply Room East
+pol1	cp6con	Cargo Bay
+pol1	flagstand0	Medical Bay West
+pol1	flagstand1	Docking Control
+pol1	flagstand2	Supply Room South
+pol1	team1flaghome	Radar Room West
+pol1	team1offcp	Medical Bay
+pol1	team2flaghome	Docking Control
+pol1	team2offcp	Supply Room South
+spa1	cp1	Rebel Hangar
+spa1	cp2	Imperial Hangar
+spa1	mp_cp1	Rebel Hangar
+spa1	mp_cp2	Imperial Hangar
+spa3	cp1	Republic Hangar
+spa3	cp2	CIS Hangar
+spa6	cis_cap1_cp_ctf	CIS Hangar
+spa6	cis_cap1_cp_obj	CIS Hangar
+spa6	rep_cap2_cp_ctf	Republic Hangar
+spa6	rep_cap2_cp_obj	Republic Hangar
+spa7	ctf_cp1	Republic Hangar
+spa7	ctf_cp2	CIS Hangar
+spa7	obj_cp1	Republic Hangar
+spa7	obj_cp2	CIS Hangar
+spa8	ass_all1_cp	Rebel Hangar
+spa8	ass_imp1_cp	Imperial Hangar
+spa8	ctf_all1_cp	Rebel Hangar
+spa8	ctf_imp1_cp	Imperial Hangar
+spa9	ass_all1_cp	Rebel Hangar
+spa9	ass_imp1_cp	Imperial Hangar
+spa9	eli_all1_cp	Rebel Hangar
+spa9	eli_imp1_cp	Imperial Hangar
+tan1	1flag_cp1	Bridge
+tan1	1flag_cp2	Engine Room
+tan1	cp1_obj	Barracks East
+tan1	cp2_obj	Barracks North
+tan1	cp3_obj	Barracks Northwest
+tan1	cp4_obj	Blast Doors Southeast
+tan1	cp4con	Barracks
+tan1	cp5_obj	Bridge
+tan1	cp5con	Blast Doors
+tan1	cp6_obj	Barracks
+tan1	cp6con	Engine Room
+tan1	cp7con	Bridge
+tan1	ctf1_cp1	Bridge Northeast
+tan1	ctf1_cp2	Barracks
+tan1	ctf2_cp1	Barracks East
+tan1	ctf2_cp2	Blast Doors Southeast
+tat2	1flag_cp1	North Gate
+tat2	1flag_cp2	Shops
+tat2	1flag_cp3	Evaporators
+tat2	1flag_cp4	Crashed Ship
+tat2	ccp1	Docking Bay
+tat2	ccp2	Housing Southwest
+tat2	cp1	Evaporators
+tat2	cp2	Housing
+tat2	cp3	Cantina
+tat2	cp6	Shops
+tat2	cp7	Docking Bay
+tat2	cp8	Tent Market
+tat2	ctf_cp1	North Gate
+tat2	ctf_cp2	West Tents
+tat2	ctf_cp3	East Turret
+tat2	ctf_cp4	Junk Dealer
+tat2	eli_cp1	Evaporators
+tat2	eli_cp2	Housing
+tat2	eli_cp3	Cantina
+tat2	eli_cp6	Shops
+tat2	eli_cp7	Docking Bay
+tat2	eli_cp8	Tent Market
+tat2	jawa_cp	Jawa Camp
+tat3	1flag_cp1	Keeper's Chambers Southwest
+tat3	1flag_cp2	Keeper's Chambers
+tat3	cp1	Rancor Pit
+tat3	cp2	Throne Room
+tat3	cp3	Prison
+tat3	cp4	Keeper's Chambers
+tat3	cp5	Droid Repair Bay
+tat3	ctf_cp1	Throne Room
+tat3	ctf_cp2	Prison West
+tat3	ctf_cp3	Keeper's Chambers
+tat3	ctf_cp4	Droid Repair Bay
+tat3	hunt_all_spawn	Carbonite Hall
+tat3	hunt_gam_spawn	Carbonite Hall
+tat3	npccp1	Guard Quarters
+tat3	npccp2	Carbonite Hall
+uta1	1flg_cp1	Windmill Northeast
+uta1	1flg_cp1a	Lookout
+uta1	1flg_cp2	Hangar 10 North
+uta1	1flg_cp2a	Highway
+uta1	cam_cp1	Windmill Northeast
+uta1	cam_cp2	Highway South
+uta1	cam_cp3	Hangar 10 South
+uta1	cam_cp4	Lookout Northwest
+uta1	cam_cp5	Highway
+uta1	cam_cp6	Highway South
+uta1	con_cp1	Windmill
+uta1	con_cp1a	Lookout
+uta1	con_cp2	Landing Platform
+uta1	con_cp5	Hangar 10
+uta1	con_cp6	Highway
+uta1	con_cp7	Generator Tower
+uta1	ctf_cp1	Windmill Northeast
+uta1	ctf_cp2	Hangar 10 North
+uta1	ctf_cp3	Highway
+uta1	ctf_cp4	Lookout
+uta1	ridespawn	Windmill North
+uta1	tdm_cp1	Landing Platform Northeast
+uta1	tdm_cp2	Landing Platform Northeast
+yav1	bazaar	Fountain
+yav1	bazaarcamp	Fountain
+yav1	cp1	Forest Ruins
+yav1	cp1camp	Forest Ruins North
+yav1	flag1def1cp	Overlook
+yav1	flag1off1cp	Forest Ruins
+yav1	flag2def1cp	Temple South
+yav1	flag2off1cp	Dry Pool West
+yav1	landingzone	Overlook
+yav1	landingzonecamp	Overlook Northwest
+yav1	rebelleader_cp1	Temple South 2
+yav1	rebelleader_cp2	Temple Southwest
+yav1	rebelleader_cp3	Temple Southwest
+yav1	reflectingpool	Dry Pool
+yav1	reflectingpoolcamp	Dry Pool
+yav1	team1cp	Forest Ruins
+yav1	team1left	Forest Ruins Southwest
+yav1	team1right	Viaduct South
+yav1	team2cp	Altar East
+yav1	team2left	Altar
+yav1	team2right	Dry Pool
+yav1	temple	Temple
+yav1	templecamp	Temple
+yav1	tflank	Altar
+yav1	tflankcamp	Altar
+yav1	viaduct	Viaduct
+yav1	viaductcamp	Viaduct

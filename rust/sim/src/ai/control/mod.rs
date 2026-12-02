@@ -93,6 +93,12 @@ fn walk_again(o: &mut ObjectiveAgent, now: f64) -> WalkAgain {
     WalkAgain::Again
 }
 
+/// How far (metres, from where it began) a stuck bot's random walk takes it before it goes back
+/// to its order: 6 in the 2005 game's random agent, 10 in the 2004 port; 2 for a droideka in both.
+fn random_walk_done(droideka: bool, swbf2: bool) -> f64 {
+    if droideka { 2.0 } else if swbf2 { 6.0 } else { 10.0 }
+}
+
 /// The Classic AI (ClassicAI). Characters are the
 /// roster (index order); controllers are kept in attach order, the
 /// live ones also in spawn order. The caller keeps each character's
@@ -1526,9 +1532,10 @@ impl Core {
         self.controllers[ci].agent.as_ref().is_some_and(|a| a.helper_failed())
     }
 
-    /// A 2005 objective walk failed: the game's failed walk reads as arrived, but the bot is not at its post. It
-    /// waits two seconds (the game's walk retry), then walks again from where it stands; the third failure in a row
-    /// to the same post asks for another one.
+    /// A 2005 patrol walk to the centre of a post the team does not hold failed (the game's failed walk reads as
+    /// arrived). The bot waits two seconds, then walks again from where it stands; the third failure in a row to the
+    /// same post asks for another one. (An approach walk that fails asks for another post at once, as the game's
+    /// trooper agent does.)
     fn swbf2_walk_again<W:AiWorld+?Sized>(&mut self, w: &W, ci: usize) -> WalkAgain {
         let now = self.now(w);
         self.objective_mut(ci).map_or(WalkAgain::Wait, |o| walk_again(o, now))
@@ -1850,7 +1857,7 @@ impl Core {
                 }
                 None => (f64::NAN, 0.0),
             };
-            let threshold = if kind == 3.0 { 2.0 } else { 10.0 };
+            let threshold = random_walk_done(kind == 3.0, self.options.swbf2);
             if moved > threshold * threshold && self.clear_of_barriers(w, ci) {
                 self.request_state(Owner::Agent(ci), fsm::DONE);
             } else {
@@ -2064,14 +2071,10 @@ impl Core {
                 let arrived = self.arrived(w, ci, offset);
                 let helper_arrived = self.controllers[ci].agent.as_ref().map(|a| a.helper_arrived()).unwrap_or(false);
                 if self.options.swbf2 && !arrived && helper_arrived && self.walk_failed(ci) {
-                    match self.swbf2_walk_again(w, ci) {
-                        WalkAgain::Wait => self.aim(w, ci, 0.0, None),
-                        WalkAgain::Again => self.approach(w, d, ci),
-                        WalkAgain::Elsewhere => {
-                            if self.request_objective(w, d, ci, true).is_none() {
-                                self.approach(w, d, ci);
-                            }
-                        }
+                    // The game's trooper agent ends its approach the moment its walk arrived and failed, and the
+                    // Conquest goal picks another post: no wait and no second walk to the same one.
+                    if self.request_objective(w, d, ci, true).is_none() {
+                        self.approach(w, d, ci);
                     }
                 } else if !arrived && !helper_arrived {
                     if self.objective_moved(&*w, ci) {
@@ -2155,14 +2158,10 @@ impl Core {
                 let offset = self.objective(ci).map(|o| o.offset);
                 let helper_arrived = self.controllers[ci].agent.as_ref().is_some_and(|a| a.helper_arrived());
                 if self.options.swbf2 && helper_arrived && self.walk_failed(ci) && !self.arrived(w, ci, offset) {
-                    match self.swbf2_walk_again(w, ci) {
-                        WalkAgain::Wait => self.aim(w, ci, 0.0, None),
-                        WalkAgain::Again => self.approach(w, d, ci),
-                        WalkAgain::Elsewhere => {
-                            if self.request_objective(w, d, ci, true).is_none() {
-                                self.approach(w, d, ci);
-                            }
-                        }
+                    // The game's trooper agent ends its approach the moment its walk arrived and failed, and the
+                    // Conquest goal picks another post: no wait and no second walk to the same one.
+                    if self.request_objective(w, d, ci, true).is_none() {
+                        self.approach(w, d, ci);
                     }
                 } else if self.can_snipe(w, d, ci) {
                     self.request_state(Owner::Agent(ci), 4.0);
@@ -4550,6 +4549,10 @@ impl Core {
             0.0
         };
         let teams = &self.teams;
+        if self.options.swbf2 {
+            return goals::select_objective_swbf2(w.posts_len(), &|i| w.objective_post(i), &mut self.objective_scratch,
+                team, faction, d, &|a, b| teams.relation(a, b), driver, vehicle_mask, exclude_previous, previous);
+        }
         goals::select_objective_rows(w.posts_len(), &|i| w.objective_post(i), &mut self.objective_scratch,
             team, faction, d, &|a, b| teams.relation(a, b), driver, vehicle_mask, exclude_previous, previous)
     }
@@ -4995,6 +4998,19 @@ mod move_aim_tests {
         let last = Vec3::new(-5.0, 1.0, -4.0);
         assert_eq!(move_aim(at, Some(Vec3::new(60.0, 2.0, -4.0)), Some(last)), MoveAim::Point(Vec3::new(-5.0, 2.6, -4.0)));
         assert_eq!(move_aim(at, None, Some(Vec3::new(-30.0, 1.0, -4.0))), MoveAim::Path);
+    }
+}
+
+#[cfg(test)]
+mod random_walk_tests {
+    use super::random_walk_done;
+
+    #[test]
+    fn a_2005_soldiers_random_walk_ends_six_metres_out_a_2004_soldiers_ten_and_a_droidekas_two() {
+        assert_eq!(random_walk_done(false, true), 6.0);
+        assert_eq!(random_walk_done(false, false), 10.0);
+        assert_eq!(random_walk_done(true, true), 2.0);
+        assert_eq!(random_walk_done(true, false), 2.0);
     }
 }
 

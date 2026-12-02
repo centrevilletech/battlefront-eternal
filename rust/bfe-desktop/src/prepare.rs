@@ -1039,6 +1039,29 @@ pub fn record_timing(timings: &StepTimings, step: &PrepareStep, seconds: f64) ->
     next
 }
 
+/// A stderr line worth showing a player: an error's own line (`OSError: ... 'GameData/...'`), not a traceback's
+/// frames, carets or a blank line. At most 300 characters.
+fn plain_last_line(line: &str) -> Option<String> {
+    let line = line.trim();
+    let frame = ["Traceback", "File \"", "^", "~", "During handling", "The above exception"];
+    if line.is_empty() || frame.iter().any(|start| line.starts_with(start)) {
+        return None;
+    }
+    Some(line.chars().take(300).collect())
+}
+
+/// What a player reads when the preparation tools ended without saying why in an event: the step's last
+/// words where there are some, and what to do; never a bare exit code.
+fn stopped_message(code: Option<i32>, last_words: Option<&str>) -> String {
+    let how = code.map_or_else(|| "it was stopped".to_string(), |n| format!("exit {n}"));
+    let what = last_words.map_or_else(String::new, |words| format!(": {words}"));
+    format!(
+        "Preparation stopped with an error ({how}){what}. Check that the game folder is complete (repair it in \
+         Steam or GOG, or install it again from its disc) and that the drive has free space, then choose TRY \
+         AGAIN. The preparation log has the details."
+    )
+}
+
 /// Computed ETA and phase label for a [`PrepareSnapshot`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EstimateResult {
@@ -1658,8 +1681,17 @@ impl PrepareSession {
         let stderr_snapshot = Arc::clone(&snapshot);
         let stderr_log = log.clone();
         let session_log = log.clone();
+        // The tools' last words on stderr (an error's own line, not a traceback frame): what a run that ends
+        // without an error event tells the player.
+        let last_words = Arc::new(Mutex::new(None::<String>));
+        let stderr_words = Arc::clone(&last_words);
         let stderr_reader = thread::spawn(move || {
             for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                if let Some(words) = plain_last_line(&line) {
+                    if let Ok(mut last) = stderr_words.lock() {
+                        *last = Some(words);
+                    }
+                }
                 log_line(&stderr_log, &line);
                 if let Ok(mut snap) = stderr_snapshot.lock() {
                     push_log(&mut snap, &line);
@@ -1731,12 +1763,8 @@ impl PrepareSession {
                         && snap.status != "cancelled"
                     {
                         snap.status = "failed".into();
-                        snap.error = Some(format!(
-                            "Preparation failed (exit {}). See the log.",
-                            status
-                                .code()
-                                .map_or_else(|| "signal".into(), |n| n.to_string())
-                        ));
+                        let words = last_words.lock().ok().and_then(|last| last.clone());
+                        snap.error = Some(stopped_message(status.code(), words.as_deref()));
                     } else if status.success() && snap.status != "done" && snap.status != "failed" {
                         snap.status = "failed".into();
                         snap.error = Some(
@@ -2145,11 +2173,15 @@ for event in [{'event':'plan','steps':[{'key':'map:nab2','phase':'maps','label':
         let session = PrepareSession::start_with_timings(options, None, Some(log.clone())).unwrap();
         let snap = terminal(&session);
         assert_eq!(snap.status, "failed");
-        assert!(snap.error.unwrap().contains("Preparation failed (exit"));
+        let error = snap.error.unwrap();
+        // The player reads the step's own last words (here Python's complaint naming the missing file) and what
+        // to do, never a bare exit code.
+        assert!(error.starts_with("Preparation stopped with an error (exit") && error.contains("prepare.py"), "{error}");
+        assert!(error.contains("TRY AGAIN"), "{error}");
         drop(session);
         // The player can send the log: Python's own complaint and how the run ended are in it.
         let text = fs::read_to_string(&log).unwrap();
-        assert!(text.contains("prepare.py") && text.contains("finished: Preparation failed (exit"), "{text}");
+        assert!(text.contains("prepare.py") && text.contains("finished: Preparation stopped with an error (exit"), "{text}");
         fs::remove_dir_all(root).unwrap();
     }
     #[test]

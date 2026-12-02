@@ -243,6 +243,13 @@ fn odf_flag(value: Option<&Source>) -> bool {
     }
 }
 
+/// A weapon whose press is a throw: grenades, dispensers, detpacks and
+/// recon droids (the bases the battle itself treats as thrown), and any
+/// weapon in the grenade bank.
+fn is_thrown(base: &str, bank: &str) -> bool {
+    matches!(base, "grenade" | "dispenser" | "detonator" | "remote") || bank == "grenade"
+}
+
 fn build_bank_sets(bank_name: &str, clips: &[Clip]) -> ([[usize; SLOT_COUNT]; SET_COUNT], Option<usize>) {
     let find = |name: &str| clips.iter().position(|c| c.name == name);
     let mut sets = [[NONE; SLOT_COUNT]; SET_COUNT];
@@ -1052,8 +1059,7 @@ impl Prepared {
                 .unwrap_or("rifle")
                 .to_ascii_lowercase();
             let offhand = odf_flag(weapon.record.get("OffhandWeapon"));
-            let thrown = matches!(base.as_str(), "grenade" | "dispenser" | "detonator")
-                || bank == "grenade";
+            let thrown = is_thrown(&base, &bank);
             let repair = base == "repair";
             let set = if thrown {
                 SET_GRENADE
@@ -2859,6 +2865,20 @@ mod tests {
         driver.apply(ActionEvent::Throw { weapon: 1, set: SET_GRENADE });
         driver.frame(&Observation { preparing_throw: false, ..obs }, 1./60., &camera);
         assert_eq!(driver.controller.slot, SLOT_SHOOT2);
+    }
+
+    #[test]
+    fn every_thrown_base_is_a_throw_in_the_first_person_view() {
+        // The recon droid (base remote, no grenade bank in the 2005 data)
+        // must take the thrown set like a detonator or a dispenser, or its
+        // press never starts a throw and the gun stays in the view.
+        for base in ["grenade", "dispenser", "detonator", "remote"] {
+            assert!(is_thrown(base, "rifle"), "{base} is thrown");
+        }
+        assert!(is_thrown("cannon", "grenade"));
+        assert!(!is_thrown("cannon", "rifle"));
+        assert!(!is_thrown("launcher", "bazooka"));
+        assert!(!is_thrown("repair", "tool"));
     }
 
     #[test]

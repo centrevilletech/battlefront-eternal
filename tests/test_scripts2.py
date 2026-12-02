@@ -211,6 +211,11 @@ class ScriptChainTests(unittest.TestCase):
                     return write_effect_pack(out)
                 map_file = out / "maps/loom/map.json"
                 stage = args[args.index("--only") + 1]
+                if stage == "water":
+                    # The optional water step after the map: this world has no water kept apart.
+                    (out / "water" / args[0]).mkdir(parents=True, exist_ok=True)
+                    (out / "water" / args[0] / "water.json").write_text('{"water":null}')
+                    return True
                 ran.append(stage)
                 if stage == "map":
                     chain = script_chain("loom", recording(), script_index(source.read_bytes()))
@@ -251,6 +256,12 @@ class ScriptChainTests(unittest.TestCase):
                 data = json.loads(receipt.read_bytes())
                 self.assertEqual([data[k] for k in ("family", "swbf2Version", "complete", "failed", "skipped", "addOns")],
                                  ["swbf2", PREPARED_VERSION, True, [], [], []])
+                # The optional water step: its record listed with the shared files, its key done but
+                # outside the recorded plan, so a build that does not know it plays the tree.
+                self.assertTrue((root / "water/loom/water.json").is_file())
+                self.assertIn("water/loom/water.json", [row[0] for row in data["outputs"]["*"]])
+                self.assertIn("water:loom", data["done"])
+                self.assertNotIn("water:loom", data["plan"])
                 old = root / ".prepare.json"
                 self.assertFalse(old.exists())
                 # The early tools used the released name and omitted skipped.
@@ -339,6 +350,11 @@ class ScriptChainTests(unittest.TestCase):
                     return write_effect_pack(out)
                 map_file = out / "maps/loom/map.json"
                 stage = args[args.index("--only") + 1]
+                if stage == "water":
+                    # The optional water step after the map: this world has no water kept apart.
+                    (out / "water" / args[0]).mkdir(parents=True, exist_ok=True)
+                    (out / "water" / args[0] / "water.json").write_text('{"water":null}')
+                    return True
                 ran.append(stage)
                 if stage == "map":
                     chain = script_chain("loom", recording(), script_index(source.read_bytes()))
@@ -385,7 +401,7 @@ class ScriptChainTests(unittest.TestCase):
                 self.assertEqual((data["swbf2Version"], data["complete"]), (PREPARED_VERSION, True))
                 self.assertEqual(data["plan"], ["effects:loom", "map:loom", "common", "audio:fabric"])
                 outputs = data["outputs"]
-                self.assertEqual(set(outputs), {"effects:loom", "map:loom", "common", "audio:fabric", "*"})
+                self.assertEqual(set(outputs), {"effects:loom", "map:loom", "common", "audio:fabric", "water:loom", "*"})
                 listed = {entry[0]: entry[1:] for files in outputs.values() for entry in files}
                 self.assertEqual(listed["maps/loom/anim_banks.bin"], [0])
                 self.assertEqual(listed["common/common.json"], [2])
@@ -405,7 +421,7 @@ class ScriptChainTests(unittest.TestCase):
                     self.assertEqual(rel, f"scripts/{digest}.luac")
                 self.assertEqual([entry[0] for entry in outputs["*"] if not entry[0].startswith("scripts/")],
                                  ["audio/fabric/bank.bin", "audio/fabric/sound.json", "audio/index.json",
-                                  "audio/streams/weft.bin", "audio/streams/weft.json"])
+                                  "audio/streams/weft.bin", "audio/streams/weft.json", "water/loom/water.json"])
                 self.assertFalse(any(rel.startswith(("audio/enhanced/", ".")) for rel in listed))
                 self.assertEqual(run(), [])
 
@@ -530,6 +546,7 @@ class StopAndResumeTests(unittest.TestCase):
     stopped part-way keeps every step that finished, and the resumed one ends with what one run leaves."""
 
     MAPS = ("loom", "spool")
+    pieces_fail = False
 
     def manifest(self, map_id, script=None):
         name = f"{map_id}c_spin"
@@ -565,6 +582,21 @@ class StopAndResumeTests(unittest.TestCase):
             if stage == "common":
                 ran.append("common")
                 put_file(out, "common/common.json", b"{}")
+                return True
+            if stage == "water":
+                put_file(out, f"water/{args[0]}/water.json", b'{"water":null}')
+                return True
+            if stage in ("side", "pieces"):
+                side = args[args.index("--side") + 1]
+                ran.append(f"{stage}:{side}")
+                if stage == "side":
+                    put_file(out, f"sides/{side}/units.json", b'{"units": {}}')
+                    return True
+                if self.pieces_fail:
+                    return False
+                self.assertTrue((out / "sides" / side / "units.json").is_file(), "the step reads its side's units")
+                put_file(out, f"pieces/{side}/chunks.bin", b"vertices")
+                put_file(out, f"pieces/{side}/chunks.json", b'{"models": {}}')
                 return True
             map_id = args[0]
             ran.append(map_id)
@@ -689,6 +721,81 @@ class StopAndResumeTests(unittest.TestCase):
         def before(root, receipt):
             (root / "audio/loomcw/sound.json").write_bytes(b'{"streams": [], "samples": {}}')
         self.assertEqual(self.resumed(("extract", "spool"), before=before), ["loom", "spool", "common"])
+
+
+class PiecesStepTests(StopAndResumeTests):
+    """The optional step that builds the pieces a side's units break into (pieces/<side>/): listed with the
+    shared files, never in the recorded plan, kept while its listed files are whole, built again when not, and
+    never failing the preparation."""
+    # The map stop-and-resume cases are the parent's; they are not run again here.
+    test_each_map_is_reported_done_as_it_ends = None
+    test_a_stop_inside_the_first_map_keeps_nothing_of_it = None
+    test_a_stop_inside_the_second_map_keeps_the_first = None
+    test_a_stop_while_a_map_is_installed_redoes_that_map_only = None
+    test_a_kept_map_whose_shared_file_changed_is_made_again = None
+    with_side = True
+
+    def manifest(self, map_id, script=None):
+        manifest = super().manifest(map_id, script)
+        if self.with_side:
+            manifest["calls"].append({"name": "ReadDataFile", "args": ["SIDE\\weave.lvl", "weave_inf_soldier"]})
+        return manifest
+
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.game = Path(self.directory.name)
+        (self.game / "mission.lvl").write_bytes(ucfb(script("loomc_spin", body("loom")),
+                                                     script("spoolc_spin", body("loom")), archive()))
+        put_file(self.game, "side/weave.lvl", b"")
+        self.root = self.game / "content"
+
+    def receipt(self):
+        return json.loads((self.root / ".prepare-swbf2.json").read_bytes())
+
+    def test_pieces_are_built_listed_with_the_shared_files_and_kept_out_of_the_plan(self):
+        ran, _ = self.prepare(self.game, self.root)
+        self.assertIn("side:weave", ran)
+        self.assertIn("pieces:weave", ran)
+        receipt = self.receipt()
+        self.assertTrue(receipt["complete"])
+        self.assertFalse([key for key in receipt["plan"] if key.startswith("pieces:")], "older builds refuse a planned step")
+        self.assertIn("pieces:weave", receipt["done"])
+        self.assertEqual(receipt["outputs"]["pieces:weave"], [])
+        shared = {row[0]: row[1] for row in receipt["outputs"]["*"]}
+        self.assertEqual(shared.get("pieces/weave/chunks.json"), len(b'{"models": {}}'))
+        self.assertEqual(shared.get("pieces/weave/chunks.bin"), len(b"vertices"))
+        self.assertTrue((self.root / "pieces/weave/chunks.json").is_file())
+
+    def test_whole_pieces_are_kept_and_a_damaged_pack_is_built_again(self):
+        self.prepare(self.game, self.root)
+        ran, _ = self.prepare(self.game, self.root)
+        self.assertNotIn("pieces:weave", ran, "listed and whole: kept")
+        (self.root / "pieces/weave/chunks.bin").write_bytes(b"cut")
+        ran, _ = self.prepare(self.game, self.root)
+        self.assertIn("pieces:weave", ran, "a file not at its listed size is built again")
+        self.assertEqual((self.root / "pieces/weave/chunks.bin").read_bytes(), b"vertices")
+        self.assertTrue(self.receipt()["complete"])
+
+    def test_a_failing_pieces_step_never_fails_the_preparation(self):
+        self.pieces_fail = True
+        ran, _ = self.prepare(self.game, self.root)
+        self.assertIn("pieces:weave", ran)
+        receipt = self.receipt()
+        self.assertTrue(receipt["complete"], "the pieces are optional: the game plays without them")
+        self.assertNotIn("pieces:weave", receipt["done"])
+        self.assertFalse((self.root / "pieces").exists())
+
+    def test_a_side_no_mission_loads_any_more_leaves_the_done_list(self):
+        # The client asks for pieces from the receipt's done sides: a side the listed missions no longer load
+        # leaves that list at the next run, so it is not asked for again at every start.
+        self.prepare(self.game, self.root)
+        self.assertIn("side:weave", self.receipt()["done"])
+        self.with_side = False
+        ran, _ = self.prepare(self.game, self.root)
+        self.assertNotIn("pieces:weave", ran)
+        done = self.receipt()["done"]
+        self.assertNotIn("side:weave", done)
+        self.assertNotIn("pieces:weave", done)
 
 
 if __name__ == "__main__":

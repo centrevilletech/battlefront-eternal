@@ -281,6 +281,13 @@ impl StartupContentState {
             // This computer's speed, measured here so the drawing thread never waits for it.
             super::pace::computer();
             let state = Self::resolve(cli.as_deref(), &mut snapshot);
+            // A prepared 2005 tree without the water records of its worlds or the pieces its units
+            // break into: the menu writes them, whichever way the content was found.
+            if let Self::Ready(dir) = &state {
+                let generation = super::optional_later::tools_generation(&snapshot.paths.project_root);
+                super::optional_later::note_swbf2_water(&snapshot.paths.user_data, dir, generation);
+                super::optional_later::note_swbf2_pieces(&snapshot.paths.user_data, dir, generation);
+            }
             let _ = tx.send((Box::new(state), snapshot.desktop));
         });
         Self::Searching(rx)
@@ -1101,6 +1108,9 @@ impl StartupContentState {
 pub fn plain_failure(message: &str) -> String {
     if message.starts_with("Preparation failed (exit") || message.starts_with("Preparation ended without a completion event") {
         "Preparation stopped before it finished. The work done so far is kept: TRY AGAIN continues where it stopped. If it stops again, SHOW DETAILS has the log to send with a bug report.".into()
+    } else if message.starts_with("Preparation stopped with an error (") {
+        // The tools ended without an error event: their last words, then what was kept.
+        format!("{message} The work done so far is kept: TRY AGAIN continues where it stopped.")
     } else {
         message.to_string()
     }

@@ -57,41 +57,6 @@ pub fn font_role(name: &str) -> usize {
         1
     }
 }
-pub const DARK: Color = [0.015, 0.026, 0.045, 0.9];
-
-#[derive(Clone, Copy)]
-pub struct Style {
-    pub accent: Color,
-    pub ink: Color,
-    pub outline: bool,
-    pub bitmap: bool,
-}
-
-impl Style {
-    pub fn for_theme(theme: &str) -> Self {
-        match theme {
-            "bf1" => Self {
-                accent: [0.64, 0.77, 0.91, 1.],
-                ink: WHITE,
-                outline: false,
-                bitmap: true,
-            },
-            "bf2" => Self {
-                accent: [0.96, 0.24, 0.17, 1.],
-                ink: WHITE,
-                outline: true,
-                bitmap: false,
-            },
-            _ => Self {
-                accent: [1., 0.72, 0.32, 1.],
-                ink: [1., 0.93, 0.80, 1.],
-                outline: false,
-                bitmap: false,
-            },
-        }
-    }
-}
-
 pub(super) fn glyph(font: &Font, ch: char) -> u16 {
     if let Ok(code) = u16::try_from(u32::from(ch)) {
         if font.glyphs.contains_key(&code) {
@@ -116,15 +81,29 @@ struct Line<'a> {
     chars: [u16; 512],
     len: usize,
     discarded: usize,
+    /// A line end was passed over: a space goes before the next word.
+    gap: bool,
 }
 
 impl Write for Line<'_> {
     fn write_str(&mut self, s: &str) -> std::fmt::Result {
         let mut chars = s.chars();
         while let Some(ch) = chars.next() {
-            if self.len == self.chars.len() {
-                self.discarded += 1 + chars.count();
+            // Line ends and other control characters draw nothing in the game's text (some of
+            // its names end in a line end); the font has no glyph for them. A line end inside
+            // a one-line text parts its words with a space.
+            if ch.is_control() {
+                self.gap |= ch == '\n' && self.len > 0;
+                continue;
+            }
+            let space = std::mem::take(&mut self.gap) && ch != ' ' && self.chars[self.len - 1] != glyph(self.font, ' ');
+            if self.len + usize::from(space) >= self.chars.len() {
+                self.discarded += 1 + usize::from(space) + chars.count();
                 break;
+            }
+            if space {
+                self.chars[self.len] = glyph(self.font, ' ');
+                self.len += 1;
             }
             self.chars[self.len] = glyph(self.font, ch);
             self.len += 1;
@@ -145,7 +124,6 @@ impl<'a> Caption<'a> {
 pub struct Painter<'a> {
     pub surface: &'a mut dyn BattleUiSurface,
     pub catalog: &'a Catalog,
-    pub style: Style,
     pub matrix: Matrix,
     pub unit: f64,
     viewport: [f64; 2],
@@ -160,7 +138,6 @@ impl<'a> Painter<'a> {
     pub fn new(
         surface: &'a mut dyn BattleUiSurface,
         catalog: &'a Catalog,
-        style: Style,
         size: [f64; 2],
     ) -> Self {
         let [w, h] = size.map(|v| v.max(1.));
@@ -176,7 +153,6 @@ impl<'a> Painter<'a> {
         Self {
             surface,
             catalog,
-            style,
             matrix,
             unit,
             viewport: [w, h],
@@ -192,14 +168,6 @@ impl<'a> Painter<'a> {
     pub fn place(&mut self, pin: [f64; 2]) {
         self.matrix[12] = (pin[0] * self.slack[0] - 0.5) * PLANE[0];
         self.matrix[13] = -(pin[1] * self.slack[1] - 0.5) * PLANE[1];
-    }
-
-    pub fn text_layers(&self) -> usize {
-        if self.style.outline {
-            3
-        } else {
-            2
-        }
     }
 
     pub fn viewport_point(&self, xy: [f64; 2]) -> [f64; 2] {
@@ -352,19 +320,6 @@ impl<'a> Painter<'a> {
         }
     }
 
-    pub fn panel(&mut self, r: [f64; 4]) {
-        self.solid(r, DARK);
-        let [x, y, w, h] = r;
-        let t = 1.35 / self.unit.max(0.7);
-        let mut edge = self.style.accent;
-        edge[3] = 0.72;
-        self.solid([x, y, w, t], edge);
-        edge[3] = 0.28;
-        self.solid([x, y + h - t, w, t], edge);
-        self.solid([x, y, t, h], edge);
-        self.solid([x + w - t, y, t, h], edge);
-    }
-
     /// The height of one line of a definition's `TextFont` on the plane, as [`Painter::set_line`]
     /// sets it.
     pub fn line_height(&mut self, font_name: &str) -> f64 {
@@ -385,6 +340,7 @@ impl<'a> Painter<'a> {
             chars: [0; 512],
             len: 0,
             discarded: 0,
+            gap: false,
         };
         let _ = line.write_fmt(args);
         let text = &line.chars[..line.len.min(self.glyph_limit)];
@@ -477,6 +433,7 @@ impl<'a> Painter<'a> {
             chars: [0; 512],
             len: 0,
             discarded: 0,
+            gap: false,
         };
         let _ = line.write_fmt(args);
         let allowed = self
@@ -577,6 +534,7 @@ impl<'a> Painter<'a> {
             chars: [0; 512],
             len: 0,
             discarded: 0,
+            gap: false,
         };
         let _ = line.write_fmt(args);
         let text = &line.chars[..line.len.min(glyph_limit)];
@@ -651,179 +609,31 @@ impl<'a> Painter<'a> {
         let value = caption.resolve(self.catalog);
         self.game_text(w, at, color, format_args!("{value}"));
     }
-
-    /// (x,y) is the top of a line; the alignment is left, right or centred.
-    #[allow(clippy::too_many_arguments)]
-    pub fn text(
-        &mut self,
-        at: [f64; 2],
-        width: f64,
-        height: f64,
-        align: u32,
-        role: usize,
-        color: Color,
-        args: Arguments<'_>,
-    ) {
-        let layers = self.text_layers();
-        let (batch, font) = self.surface.batch_and_font(role);
-        let mut line = Line {
-            font,
-            chars: [0; 512],
-            len: 0,
-            discarded: 0,
-        };
-        let _ = line.write_fmt(args);
-        let preferred_px = if role == 0 { 11. } else { 9. };
-        let mut scale = height.max(preferred_px / self.unit) / font.height.max(1.);
-        let mut len = line.len;
-        self.omitted_quads += line.discarded * layers;
-        let allowed = self
-            .glyph_limit
-            .min(self.limit.saturating_sub(batch.count) / layers);
-        if len > allowed {
-            self.omitted_quads += (len - allowed) * layers;
-            len = allowed;
-            if len > 0 {
-                line.chars[len - 1] = if font.glyphs.contains_key(&0x2026) {
-                    0x2026
-                } else {
-                    u16::from(b'.')
-                };
-            }
-        }
-        let full = font.width(&line.chars[..len], scale, 0.);
-        if full > width && width > 0. {
-            let minimum = 9. / (self.unit * font.height.max(1.));
-            let mut low = minimum;
-            let mut high = scale;
-            if font.width(&line.chars[..len], minimum, 0.) <= width {
-                for _ in 0..8 {
-                    let mid = (low + high) * 0.5;
-                    if font.width(&line.chars[..len], mid, 0.) <= width {
-                        low = mid;
-                    } else {
-                        high = mid;
-                    }
-                }
-            } else {
-                let ellipsis = if font.glyphs.contains_key(&0x2026) {
-                    0x2026
-                } else {
-                    u16::from(b'.')
-                };
-                let mut used = font.width(&[ellipsis], minimum, 0.);
-                let measured = len;
-                len = 0;
-                if used <= width {
-                    for ch in &line.chars[..measured] {
-                        used += font.width(std::slice::from_ref(ch), minimum, 0.);
-                        if used > width {
-                            break;
-                        }
-                        len += 1;
-                    }
-                    line.chars[len] = ellipsis;
-                    len += 1;
-                }
-            }
-            scale = low;
-        }
-        let text = &line.chars[..len];
-        let baseline = at[1] + font.caps_middle().mul_add(-scale, height * 0.5);
-        let shadow = [0.008, 0.012, 0.022, color[3] * 0.94];
-        let stroke = (1. / self.unit).clamp(0.7, 2.2);
-        let first = batch.count;
-        if self.style.outline {
-            font.draw(
-                batch,
-                self.matrix,
-                at[0] - stroke,
-                baseline,
-                text,
-                shadow,
-                align,
-                scale,
-                0.,
-                0.,
-            );
-        }
-        font.draw(
-            batch,
-            self.matrix,
-            at[0] + stroke,
-            baseline + stroke,
-            text,
-            shadow,
-            align,
-            scale,
-            0.,
-            0.,
-        );
-        font.draw(
-            batch,
-            self.matrix,
-            at[0],
-            baseline,
-            text,
-            color,
-            align,
-            scale,
-            0.,
-            0.,
-        );
-        // At small sizes a rounded stroke can fall entirely between two pixel centres.
-        // Keep its original advance and put the ink over the nearest physical pixel.
-        if self.unit < 1. {
-            let pixel = (1024. / self.viewport[0]) as f32;
-            let origin = self.viewport[0] as f32 * 0.5;
-            for i in first..batch.count {
-                let xy = &mut batch.position[i * 12..i * 12 + 12];
-                if xy[6] - xy[0] < 1.5 * pixel {
-                    let centre =
-                        (((xy[0] + xy[6]) / (2. * pixel) + origin).floor() + 0.5 - origin) * pixel;
-                    xy[0] = centre - 0.75 * pixel;
-                    xy[3] = xy[0];
-                    xy[6] = centre + 0.75 * pixel;
-                    xy[9] = xy[6];
-                    batch.start = batch.start.min(i * 4);
-                    batch.end = batch.end.max((i + 1) * 4);
-                }
-            }
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn label(
-        &mut self,
-        at: [f64; 2],
-        width: f64,
-        height: f64,
-        align: u32,
-        role: usize,
-        color: Color,
-        caption: Caption<'_>,
-    ) {
-        let value = caption.resolve(self.catalog);
-        self.text(
-            at,
-            width,
-            height,
-            align,
-            role,
-            color,
-            format_args!("{value}"),
-        );
-    }
-
-    pub fn friend(&self, same: bool) -> Color {
-        if same {
-            [0.20, 0.71, 1., 1.]
-        } else {
-            [1., 0.29, 0.20, 1.]
-        }
-    }
 }
 
 pub fn point(p: super::Point, f: f32) -> [f64; 2] {
     p.map(|s| f64::from(s.at(f)))
+}
+
+#[cfg(test)]
+mod line_tests {
+    use super::*;
+    use bfe_render::interface::Glyph;
+
+    #[test]
+    fn a_name_ending_in_a_line_end_draws_no_marks() {
+        let mut font = Font::default();
+        for ch in "Torpedo? ".chars() {
+            let glyph = Glyph { page: 0, advance: 1., bounds: [0., 0., 1., 1.], uv: [0.; 4] };
+            font.glyphs.insert(u16::try_from(u32::from(ch)).unwrap(), glyph);
+        }
+        let mut line = Line { font: &font, chars: [0; 512], len: 0, discarded: 0, gap: false };
+        let _ = line.write_str("Torpedo\r\n");
+        let drawn = |line: &Line<'_>| -> String { line.chars[..line.len].iter().map(|&c| char::from_u32(u32::from(c)).unwrap()).collect() };
+        assert_eq!(drawn(&line), "Torpedo");
+        let mut line = Line { font: &font, chars: [0; 512], len: 0, discarded: 0, gap: false };
+        let _ = line.write_str("Torpedo\r\n");
+        let _ = line.write_str("Torpedo\r\n");
+        assert_eq!(drawn(&line), "Torpedo Torpedo");
+    }
 }

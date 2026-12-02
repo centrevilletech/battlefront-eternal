@@ -522,7 +522,7 @@ impl ClassicScoreboardView {
             BoardPage::Awards => {
                 self.awards_page.update(dt);
             }
-            BoardPage::Table => {}
+            BoardPage::Table | BoardPage::Players => {}
         }
 
         // Hit-test the current cursor position to update `self.hovered`. Whenever the hovered

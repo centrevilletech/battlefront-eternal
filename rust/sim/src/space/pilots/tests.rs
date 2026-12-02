@@ -2166,8 +2166,12 @@ fn a_blocked_pilot_routes_down_a_bent_ramp_to_a_craft_beyond_node_reach_with_zer
     admit_test_swbf2_nav(
         &mut w,
         coll,
-        &[([0.0, 4.0, 0.0], 3.0), ([80.0, 0.0, 0.0], 3.0)],
-        &[(0, 1)],
+        &[
+            ([0.0, 4.0, 0.0], 3.0),
+            ([10.0, 1.5, 5.0], 2.5),
+            ([80.0, 0.0, 0.0], 3.0),
+        ],
+        &[(0, 1), (1, 2)],
         &[],
     );
     w.collision.state.bodies[parked_blocker as usize].moving = true;

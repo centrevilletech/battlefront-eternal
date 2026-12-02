@@ -72,6 +72,12 @@ pub(super) fn mission_ai_units_per_team() -> Result<Option<u32>, String> {
         .transpose()
 }
 
+/// `reinf=PERCENT`: a 2005 battle starts with that share of its reinforcements, as a
+/// server's `reinf` does, so a still of the end screens does not take a whole battle.
+pub(super) fn reinforcement_percent() -> Option<u32> {
+    value("reinf")?.parse().ok().filter(|n| (1..=1000).contains(n))
+}
+
 /// A fixed drawn view for map comparisons; simulation and player input stay live.
 /// `view=FILE` in BFE_BENCH reads the reference camera's numeric matrices.
 pub(super) fn apply_view(view: &mut crate::scene::View) -> bool {
@@ -358,6 +364,8 @@ pub struct Bench {
     join: Option<String>,
     // `quit=N,SECONDS`: QUIT to the main menu that long after the N-th battle (from 1) starts.
     quit: Option<(u32, f64)>,
+    // `end=SECONDS`: a 2004 battle's end screens come up that long after it starts.
+    end: Option<f64>,
     // Battles seen so far, and the last one's elapsed seconds (a smaller one is a new battle).
     seen: u32,
     seen_elapsed: f64,
@@ -405,6 +413,7 @@ impl Bench {
                 let (n, seconds) = s.split_once(',')?;
                 Some((n.parse().ok()?, seconds.parse().ok()?))
             }),
+            end: value("end").and_then(|s| s.parse().ok()),
             seen: 0,
             seen_elapsed: f64::INFINITY,
             out,
@@ -469,6 +478,9 @@ impl Bench {
             eprintln!("bench: battle {} started map={}", self.seen, battle.map_id());
         }
         self.seen_elapsed = battle.elapsed_s;
+        if self.end.is_some_and(|seconds| self.seen == 1 && battle.elapsed_s >= seconds) {
+            battle.force_victory();
+        }
         if let Some((n, seconds)) = self.quit.filter(|(n, s)| *n == self.seen && battle.elapsed_s >= *s) {
             self.quit = None;
             eprintln!("bench: quit to the menu in battle {n} after {seconds} s");

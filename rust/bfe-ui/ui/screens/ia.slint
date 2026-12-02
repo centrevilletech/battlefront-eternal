@@ -65,10 +65,15 @@ export global IaModel {
     callback setup-back();
     callback setup-launch();
 
-    // Loading screen page overlay state (eternal & bf2 Saira planet name + tilted LOADING)
+    // Loading screen page overlay state (Saira planet name + tilted LOADING, where the
+    // look has no bitmap lettering)
     in-out property <bool> loading-visible: false;
     in-out property <string> loading-planet: "";
     in-out property <string> loading-word: "LOADING";
+    // The planet screen's name and word are the overlay's to write.
+    in-out property <bool> loading-vector: false;
+    // The 2005 screen's painted word width in its 800 by 600 frame units.
+    in-out property <float> map-word-width;
 
     in-out property <bool> map-loading;
     in-out property <string> loading-tip;
@@ -211,23 +216,27 @@ export component LoadingPageOverlay inherits Rectangle {
     property <length> disk-cy: root.height - 223 * self.disk-unit;
     background: transparent;
 
-    if IaModel.map-loading && !Theme.bf1: MapBackdropText {
+    if IaModel.map-loading && IaModel.map-placement.vector: MapBackdropText {
         placement: IaModel.map-placement;
         title-text: root.planet-label;
         tip: IaModel.loading-tip;
         word: root.loading-label;
+        init => { IaModel.map-word-width = self.word-width; }
+        changed word-width => { IaModel.map-word-width = self.word-width; }
     }
-    if !IaModel.map-loading && !Theme.bf1 && root.planet-label != "": LoadingPlanetText {
+    if !IaModel.map-loading && IaModel.loading-vector && root.planet-label != "": LoadingPlanetText {
         x: 51.2 * root.name-unit;
         y: 0.05 * root.height + 17 * root.name-unit - self.height / 2;
         unit: root.name-unit;
+        room: root.width - 102.4 * root.name-unit;
         label: root.planet-label;
     }
 
-    if !IaModel.map-loading && !Theme.bf1 && root.loading-label != "": LoadingWordText {
+    if !IaModel.map-loading && IaModel.loading-vector && root.loading-label != "": LoadingWordText {
         x: root.disk-cx - self.width / 2;
         y: root.disk-cy - self.height / 2;
         unit: root.disk-unit;
+        room: 220 * root.disk-unit;
         label: root.loading-label;
     }
 

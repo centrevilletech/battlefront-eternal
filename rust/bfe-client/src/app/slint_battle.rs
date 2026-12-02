@@ -6,8 +6,8 @@ use super::{
     settings::AppSettingsStore,
     slint_ui::{
         BattleChatLine, BattleClassModel, BattleModel, BattlePauseActionModel, BattlePinModel,
-        BattleScorePlayerModel, BattleStatLineModel, BattleTeamModel, GameUi, ListEntry,
-        Theme,
+        BattleScorePlayerModel, BattleStatLineModel, BattleTeamModel, CountMotionModel, GameUi,
+        ListEntry, Theme,
     },
 };
 use bfe_battle_ui::{
@@ -36,6 +36,7 @@ pub(super) struct BattleLists {
     award_lines: Rc<VecModel<BattleStatLineModel>>,
     pause_rows: Rc<VecModel<BattlePauseActionModel>>,
     pause_players: Rc<VecModel<ListEntry>>,
+    stats2: super::slint_battle_stats::Stats2Lists,
     // A player row's cells are a model of their own, so the rows are rebuilt only when the names change.
     player_names: RefCell<Vec<String>>,
 }
@@ -56,7 +57,9 @@ impl BattleLists {
             pause_rows: Rc::default(),
             pause_players: Rc::default(),
             player_names: RefCell::default(),
+            stats2: Default::default(),
         };
+        lists.stats2.bind(root);
         bm.set_classes(ModelRc::from(lists.classes.clone()));
         bm.set_chat_lines(ModelRc::from(lists.chat_lines.clone()));
         bm.set_objectives(ModelRc::from(lists.objectives.clone()));
@@ -263,6 +266,8 @@ pub(super) fn sync_battle(root: &GameUi, lists: &BattleLists, battle: &mut Battl
     let status = battle.playback.as_ref().map(|p| p.label(match &battle.authority { super::battle::BattleAuthority::InstantAction { world,.. }=>world.latest_tick() as u32, _=>0 })).unwrap_or_default();
     if bm.get_replay_status().as_str() != status { bm.set_replay_status(status.into()); }
     bm.set_scoreboard_visible(scoreboard_visible);
+    let swbf2 = battle.authority.family() == bfe_family::GameFamily::Swbf2;
+    root.global::<super::slint_ui::Stats2Model>().set_active(swbf2);
     bm.set_pause_open(pause_open);
     bm.set_waiting_prompt_visible(waiting_prompt_visible);
     bm.set_waiting_prompt_opacity(waiting_prompt_opacity);
@@ -280,7 +285,11 @@ pub(super) fn sync_battle(root: &GameUi, lists: &BattleLists, battle: &mut Battl
         sync_spawn_model(&bm, lists, battle);
     }
     if scoreboard_visible {
-        sync_scoreboard_model(&bm, lists, battle);
+        if swbf2 {
+            super::slint_battle_stats::sync(root, &lists.stats2, &lists.detail_lines, battle);
+        } else {
+            sync_scoreboard_model(&bm, lists, battle);
+        }
     }
     if pause_open {
         sync_pause_model(&bm, lists, battle);
@@ -312,9 +321,13 @@ fn sync_chat_model(root: &GameUi, lists: &BattleLists, battle: &BattleController
         lists.chat_caret.stop();
     }
     bm.set_chat_open(open);
-    // Over a 2005 board the box keeps to the strip under the tables; the end display's fade
-    // darkens it with everything else.
-    let band = battle.hud_chat_band.map(|band| band.map(|n| n as f32));
+    // Over a 2005 board the box keeps to the strip above its page tabs, left of the title, so it
+    // covers none of the board; the end display's fade darkens it with everything else.
+    let board = battle.authority.family() == bfe_family::GameFamily::Swbf2
+        && battle.page_battle.scoreboard
+        && battle.scoreboard_ctrl.model.is_open()
+        && !battle.pause_menu.is_open;
+    let band = board.then(|| super::slint_battle_stats::chat_band(battle).map(|n| n as f32));
     bm.set_chat_in_band(band.is_some());
     if let Some([x, y, width, height]) = band {
         bm.set_chat_band_x(x);
@@ -333,6 +346,32 @@ fn sync_chat_model(root: &GameUi, lists: &BattleLists, battle: &BattleController
             text: message.formatted_line().into(),
             color: color(message.channel),
         }).collect::<Vec<_>>());
+}
+
+/// The spawn wave count's properties (`SpawnWaveCount` in the spawn page): the number, the share of the wave
+/// left, the lines above and under it, and the Enhanced style's times (no motion in Classic).
+fn sync_spawn_count(bm: &BattleModel<'_>, frame: &super::spawn_count::Frame, style: Option<super::spawn_count::Style>, note: &str) {
+    let text = frame.count.map(|n| n.to_string()).unwrap_or_default();
+    if bm.get_deploy_due_text().as_str() != text {
+        bm.set_deploy_due_text(text.into());
+    }
+    let note = if frame.count.is_some() { note } else { "" };
+    if bm.get_deploy_due_note().as_str() != note {
+        bm.set_deploy_due_note(note.into());
+    }
+    if bm.get_deploy_due_ring() != frame.ring {
+        bm.set_deploy_due_ring(frame.ring);
+    }
+    let motion = style.map_or(CountMotionModel::default(), |s| CountMotionModel {
+        on: true,
+        pulse_ms: s.pulse_ms,
+        pop: s.pop,
+        overshoot: s.overshoot,
+        burst_ms: s.burst_ms,
+    });
+    if bm.get_deploy_due_motion() != motion {
+        bm.set_deploy_due_motion(motion);
+    }
 }
 
 fn sync_spawn_model(bm: &BattleModel<'_>, lists: &BattleLists, battle: &BattleController) {
@@ -444,6 +483,11 @@ fn sync_spawn_model(bm: &BattleModel<'_>, lists: &BattleLists, battle: &BattleCo
     if bm.get_hero_offer_seconds().as_str() != seconds {
         bm.set_hero_offer_seconds(seconds.into());
     }
+    // Chosen and waiting for his team's spawn wave: the count (still in Classic, moving in Enhanced; the THEME
+    // skins it), a plain line above it and the game's own line under it.
+    let style = port.mission.count_style;
+    let frame = port.mission.count.frame_now(port.mission.deploy_due, style);
+    sync_spawn_count(bm, &frame, style, &port.mission.ready_note);
 
     bm.set_roster_x(layout.roster[0] as f32);
     bm.set_roster_y(layout.label[1] as f32);
@@ -510,7 +554,7 @@ fn sync_spawn_model(bm: &BattleModel<'_>, lists: &BattleLists, battle: &BattleCo
         .iter()
         .find(|p| model.post.as_deref() == Some(p.name.as_str()))
     {
-        let post_label = post_caption(post, port.mission.unnamed_posts);
+        let post_label = post_caption(post);
         let vehicles = if post.vehicles.is_empty() {
             "NONE".to_string()
         } else {
@@ -560,84 +604,52 @@ fn sync_spawn_model(bm: &BattleModel<'_>, lists: &BattleLists, battle: &BattleCo
     bm.set_map_w((layout.map[2] - layout.map[0]) as f32);
     bm.set_map_h((layout.map[3] - layout.map[1]) as f32);
 
+    // The labels keep the places the page chose for this view of the map and
+    // ride the disc (page_battle/labels.rs).
     let metrics = battle.page_battle.map_metrics;
-    let map_rect = layout.map;
-    let label_bounds = [
-        (map_rect[0] - 24.0).max(4.0),
-        (map_rect[1] - 6.0).max(4.0),
-        (map_rect[2] + 24.0).min(layout.width - 4.0),
-        (map_rect[3] + 16.0).min(layout.height - 4.0),
-    ];
-    let font_px = metrics.label_font_logical;
-    let pad_x = (font_px * 0.45).max(5.0);
-    let pad_y = (font_px * 0.22).max(2.5);
-    let label_h = font_px * 1.28 + pad_y * 2.0;
-    let icon_r = (metrics.icon_logical * 0.55).max(9.0);
-
-    let mut post_entries = Vec::with_capacity(posts.len());
-    let mut label_inputs = Vec::with_capacity(posts.len());
-    for p in &posts {
-        let pt = battle
-            .page_battle
-            .pin_point(p, battle.spawn_ctrl.view.map_proj);
-        let eligible = p.owner == model.team && p.eligible;
-        let selected = model.post.as_deref() == Some(p.name.as_str());
-        let caption = if !p.display_name.trim().is_empty() {
-            p.display_name.to_uppercase()
-        } else {
-            p.name.to_uppercase()
-        };
-        let chars = caption.chars().count().max(1) as f64;
-        let label_w = (chars * font_px * 0.64 + pad_x * 2.0).max(font_px * 2.5);
-        let relation = if p.owner == 0 {
-            0
-        } else if p.owner == model.team {
-            1
-        } else {
-            2
-        };
-        label_inputs.push(bfe_battle_ui::spawn::LabelInput {
-            anchor: pt,
-            size: [label_w, label_h],
-            icon_radius: if selected {
-                (metrics.selected_ring_logical * 0.52).max(icon_r + 3.0)
+    let up = battle.page_battle.labels_up();
+    let pins: Vec<BattlePinModel> = posts
+        .iter()
+        .enumerate()
+        .map(|(index, p)| {
+            let pt = battle
+                .page_battle
+                .pin_point(p, battle.spawn_ctrl.view.map_proj);
+            let relation = if p.owner == 0 {
+                0
+            } else if p.owner == model.team {
+                1
             } else {
-                icon_r
-            },
-            selected,
-            eligible,
-        });
-        post_entries.push((p, pt, caption, eligible, selected, relation));
-    }
-    let placed = bfe_battle_ui::spawn::place_spawn_labels(
-        &label_inputs,
-        label_bounds,
-        (font_px * 0.28).max(3.5),
-    );
-    let pins: Vec<BattlePinModel> = post_entries
-        .into_iter()
-        .zip(placed)
-        .map(|((p, pt, caption, eligible, selected, relation), pl)| {
-            let [lx0, ly0, lx1, ly1] = pl.rect;
-            let leader_x = pt[0].clamp(lx0, lx1);
-            let leader_y = pt[1].clamp(ly0, ly1);
+                2
+            };
+            let label = battle.page_battle.label(index);
+            let visible = label.is_some() && up > 0.;
+            let label = label.unwrap_or_default();
+            let [x0, y0, x1, y1] = label.rect;
+            let line = label.leader.unwrap_or_default();
             BattlePinModel {
                 id: p.name.as_str().into(),
-                label: caption.as_str().into(),
+                label: label.lines[0].as_str().into(),
+                label2: label.lines[1].as_str().into(),
                 x: pt[0] as f32,
                 y: pt[1] as f32,
                 hit_size: metrics.hit_diameter_logical as f32,
-                label_x: lx0 as f32,
-                label_y: ly0 as f32,
-                label_w: (lx1 - lx0) as f32,
-                label_h: (ly1 - ly0) as f32,
-                label_font: font_px as f32,
-                label_visible: pl.visible && !caption.is_empty(),
-                leader: pl.leader,
-                leader_x: leader_x as f32,
-                leader_y: leader_y as f32,
-                eligible,
-                selected,
+                label_x: x0 as f32,
+                label_y: y0 as f32,
+                label_w: (x1 - x0) as f32,
+                label_h: (y1 - y0) as f32,
+                label_font: label.font as f32,
+                label_scale: label.scale as f32,
+                label_visible: visible,
+                label_up: up as f32,
+                emphasis: label.emphasis as f32,
+                leader: label.leader.is_some(),
+                leader_x0: line[0] as f32,
+                leader_y0: line[1] as f32,
+                leader_x1: line[2] as f32,
+                leader_y1: line[3] as f32,
+                eligible: p.owner == model.team && p.eligible,
+                selected: model.post.as_deref() == Some(p.name.as_str()),
                 relation,
             }
         })
@@ -658,7 +670,7 @@ fn sync_scoreboard_model(bm: &BattleModel<'_>, lists: &BattleLists, battle: &mut
     let port = &battle.scoreboard_port;
 
     let page_str = match model.page {
-        BoardPage::Table => "table",
+        BoardPage::Table | BoardPage::Players => "table",
         BoardPage::Details => "details",
         BoardPage::Awards => "awards",
     };
@@ -966,6 +978,11 @@ pub(super) fn drain_battle_actions(
             BattleUiAction::SpawnFigureUp => {
                 battle.page_battle.drag_end();
             }
+            BattleUiAction::ScoreSelectPage(page)
+                if battle.authority.family() == bfe_family::GameFamily::Swbf2 =>
+            {
+                battle.select_stats_page(&page);
+            }
             BattleUiAction::ScoreSelectPage(page) => {
                 let target = match page.as_str() {
                     "table" => Some(ScoreboardAction::Back),
@@ -979,7 +996,7 @@ pub(super) fn drain_battle_actions(
                         ScoreboardAction::Back => current != BoardPage::Table,
                         ScoreboardAction::Details => current != BoardPage::Details,
                         ScoreboardAction::Awards => current != BoardPage::Awards,
-                        ScoreboardAction::Done | ScoreboardAction::Accept => false,
+                        _ => false,
                     };
                     if valid {
                         battle.scoreboard_ctrl.act(
@@ -994,7 +1011,7 @@ pub(super) fn drain_battle_actions(
                 let mode = match key.as_str() {
                     "kills" => Some(SortMode::Kills),
                     "deaths" => Some(SortMode::Deaths),
-                    "cp" => Some(SortMode::Points),
+                    "cp" | "points" => Some(SortMode::Points),
                     "name" => Some(SortMode::Name),
                     _ => None,
                 };
@@ -1014,7 +1031,10 @@ pub(super) fn drain_battle_actions(
             BattleUiAction::ScoreRowClicked(slot, tid) => {
                 let side = if tid == 2 { 2 } else { 1 };
                 let idx = slot.max(0) as usize;
-                if battle.scoreboard_ctrl.model.select(side, idx) {
+                let model = &mut battle.scoreboard_ctrl.model;
+                if model.page == BoardPage::Players {
+                    model.select_player(idx as isize);
+                } else if model.select(side, idx) {
                     battle
                         .scoreboard_ctrl
                         .sounds
@@ -1052,15 +1072,27 @@ pub(super) fn drain_battle_actions(
                     .act(act, &mut battle.scoreboard_port, battle.height);
             }
             BattleUiAction::ScoreMidFootClicked => {
+                let action = if battle.authority.family() == bfe_family::GameFamily::Swbf2 {
+                    ScoreboardAction::Players
+                } else {
+                    ScoreboardAction::Details
+                };
                 battle.scoreboard_ctrl.act(
-                    ScoreboardAction::Details,
+                    action,
                     &mut battle.scoreboard_port,
                     battle.height,
                 );
             }
             BattleUiAction::ScoreRightFootClicked => {
+                let action = if battle.authority.family() != bfe_family::GameFamily::Swbf2 {
+                    ScoreboardAction::Awards
+                } else if battle.scoreboard_ctrl.model.page == BoardPage::Players {
+                    ScoreboardAction::TeamStats
+                } else {
+                    ScoreboardAction::Details
+                };
                 battle.scoreboard_ctrl.act(
-                    ScoreboardAction::Awards,
+                    action,
                     &mut battle.scoreboard_port,
                     battle.height,
                 );
@@ -1223,6 +1255,10 @@ pub(super) fn sync_spawn_hotspots(battle: &mut BattleController) {
 }
 
 pub(super) fn sync_scoreboard_hotspots(battle: &mut BattleController) {
+    if battle.authority.family() == bfe_family::GameFamily::Swbf2 {
+        super::slint_battle_stats::hotspots(battle);
+        return;
+    }
     let w = battle.page_size[0].max(1) as f64;
     let h = battle.page_size[1].max(1) as f64;
     let ih = battle.height;
@@ -1266,6 +1302,7 @@ pub(super) fn sync_scoreboard_hotspots(battle: &mut BattleController) {
             regions.push((
                 to_if(r),
                 match page {
+                    BoardPage::Players => continue,
                     BoardPage::Table => ScoreboardHitTarget::Back,
                     BoardPage::Details => ScoreboardHitTarget::Details,
                     BoardPage::Awards => ScoreboardHitTarget::Awards,
@@ -1446,16 +1483,10 @@ pub(super) fn sync_pause_hotspots(battle: &mut BattleController) {
     battle.pause_menu.set_theme_hotspots(&mut hits);
 }
 
-/// The picked post's caption: its display name; without one, a 2004 post
-/// shows its own name and a post the mission leaves unnamed shows none.
-fn post_caption(post: &bfe_battle_ui::spawn::SpawnPostEntry, unnamed: bool) -> String {
-    if !post.display_name.trim().is_empty() {
-        post.display_name.to_uppercase()
-    } else if unnamed {
-        String::new()
-    } else {
-        post.name.to_uppercase()
-    }
+/// The picked post's caption: its display name (post_names), never its
+/// system name; a post without one shows none.
+fn post_caption(post: &bfe_battle_ui::spawn::SpawnPostEntry) -> String {
+    post.display_name.trim().to_uppercase()
 }
 
 #[cfg(test)]
@@ -1465,9 +1496,9 @@ mod tests {
     #[test]
     fn a_post_left_unnamed_shows_no_label_of_its_own() {
         let post = |name: &str, display: &str| bfe_battle_ui::spawn::SpawnPostEntry { name: name.into(), display_name: display.into(), ..Default::default() };
-        assert_eq!(post_caption(&post("hill_cp4", ""), true), "", "an unnamed post never shows its mission label");
-        assert_eq!(post_caption(&post("hill_cp4", " "), true), "");
-        assert_eq!(post_caption(&post("hill_cp4", "Orchard"), true), "ORCHARD");
-        assert_eq!(post_caption(&post("hill_cp4", ""), false), "HILL_CP4", "a 2004 post keeps its own name");
+        assert_eq!(post_caption(&post("hill_cp4", "")), "", "an unnamed post never shows its mission label");
+        assert_eq!(post_caption(&post("hill_cp4", " ")), "");
+        assert_eq!(post_caption(&post("hill_cp4", "Orchard")), "ORCHARD");
+        assert_eq!(post_caption(&post("cp3", "Command Post 3")), "COMMAND POST 3");
     }
 }

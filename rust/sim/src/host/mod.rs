@@ -27,6 +27,7 @@
 //! admission (mailbox, `players_input`, fire, acknowledgements).
 mod after;
 mod before;
+pub mod bot_motion;
 pub mod bot_states;
 mod capture;
 pub mod census;

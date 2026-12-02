@@ -948,6 +948,45 @@ fn the_chase_camera_pulls_in_from_inside_a_body_of_the_class_size() {
     assert!(close(chase_pivots(0.6, true), [[0., 0.627, 0.15], [0., 0.627, 0.15], [0., 0.3465, 0.2875]]));
 }
 
+// A low tunnel (a 2.3 m roof, walls 0.9 m either side) whose mouth is a couple of metres behind the soldier: the
+// camera's rays start inside his chest, so the roof stops them and the eye stays under it, between the walls. The old
+// rays started at the point above his head, where the corner rays already lay above a roof this low and missed it,
+// and the eye ended at the roof's height beside the open mouth, looking down on a tunnel drawn one-sided.
+#[test]
+fn the_chase_camera_stays_inside_a_low_tunnel() {
+    use bfe_presentation::cameras::{math::DEG, motion::Motion, soldier, Camera};
+    let mut def = soldier::Def::default();
+    def.sections[0] = soldier::Section { eye: [0., 1.8, 0.], center: [0., 1.8, 0.], offset: [0., 0., 3.5], tilt: 5. * DEG };
+    def.sections[1] = soldier::Section { eye: [0., 1.3, 0.], center: [0., 1.3, 0.], offset: [0., 0.15, 3.5], tilt: 5. * DEG };
+    let roof = 2.3;
+    for swbf2 in [false, true] {
+        for posture in [0, 1] {
+            for yaw in [0.0, 0.3, -0.3] {
+                // The tunnel runs along z from the mouth at z = -2; the soldier at the origin faces +z.
+                let mut world = BoxWorld {
+                    boxes: vec![
+                        ([-4., -1., -2.], [-0.9, roof + 1., 30.]),
+                        ([0.9, -1., -2.], [4., roof + 1., 30.]),
+                        ([-0.9, roof, -2.], [0.9, roof + 1., 30.]),
+                        ([-4., -1., -2.], [4., 0., 30.]),
+                    ],
+                };
+                let mut cam = Camera { p: Vector3::new(0., 0., 0.), q: three::Quaternion::default(), up: Vector3::new(0., 1., 0.), fov: 65., aspect: 16. / 9., near: 0.3, far: 1000. };
+                let mut camera = soldier::Soldier::new();
+                camera.near_clearance = swbf2;
+                camera.chase = Some(1.0);
+                for _ in 0..240 {
+                    let input = soldier::Input { feet: Vector3::new(0., 0., 0.), yaw, pitch: -0.05, posture, zoom: 1., first: false, responsive: true, eye: None, crouch: 0., follow: 0., rise: if swbf2 { 0. } else { 8. } };
+                    camera.frame::<V8, _>(1. / 60., &input, &def, &Motion::default(), &mut cam, &mut world);
+                }
+                let what = format!("swbf2={swbf2} posture {posture} yaw {yaw}: the eye is at {:?}", cam.p);
+                assert!(cam.p.y < roof - 0.1, "under the roof, {what}");
+                assert!(cam.p.x.abs() < 0.9, "between the walls, {what}");
+            }
+        }
+    }
+}
+
 // Both games' own soldier with his back to a wall, crouching, turning and looking up and down: the eye comes no nearer
 // the point inside his chest than the near distance (0.5 m), the rays start there, and the near plane's middle never
 // passes the wall. Pulled right in, his torso is nearer than the near plane (so the near rule does not draw him).

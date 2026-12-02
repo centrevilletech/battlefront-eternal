@@ -312,6 +312,23 @@ def rows_by_path(rows):
     return {row[0]: row for row in rows if isinstance(row, list) and row and isinstance(row[0], str)}
 
 
+def pieces_listed(root, side, recorded):
+    """A side's pieces are in place: the receipt's shared rows list its pieces/<side>/ files with
+    chunks.json, and each is on disk at its listed size. Anything else (damaged, cut short, never
+    listed) builds them again."""
+    prefix = f"pieces/{side}/"
+    rows = [row for rel, row in rows_by_path(recorded).items() if rel.startswith(prefix)]
+    if not any(row[0] == prefix + "chunks.json" for row in rows):
+        return False
+    for row in rows:
+        try:
+            if len(row) < 2 or (root / row[0]).stat().st_size != row[1]:
+                return False
+        except OSError:
+            return False
+    return True
+
+
 def read_record(path):
     """A JSON object from a prepared file, or an empty one when it is missing or damaged."""
     try:
@@ -323,8 +340,8 @@ def read_record(path):
 
 def prepare_opening(args, *, initializing=False):
     """Prepare every listed mission together so an army shared by several has every roster."""
-    from prepare import (Ran, SoundStage, clear_stream_sessions, emit, ffmpeg_ok, has_modules, run_steps,
-                         run_tool, sound_step_cores, step, stream_session, why)
+    from prepare import (Ran, SoundStage, clear_stream_sessions, deferring_extras, emit, ffmpeg_ok, has_modules,
+                         plainly, run_steps, run_tool, sound_step_cores, step, stream_session, why)
     from zero_fx2 import add_step as add_effect_step, pack_current as effects_current
     from zero_paths import PUBLIC
     from zero_scripts2 import script_chain, script_index
@@ -383,7 +400,7 @@ def prepare_opening(args, *, initializing=False):
         listed = listed_missions()
     except (ValueError, OSError, RuntimeError) as error:
         state.save(complete=False, failed=["missions"], failures=[{"id": "missions", "error": str(error)}])
-        emit("error", message=str(error))
+        emit("error", message=plainly(error, "reading the game's list of battles (shell.lvl and mission.lvl)"))
         return 1
     sound_stage = SoundStage(args.jobs)
     with stream_session(PUBLIC) as directory:
@@ -436,7 +453,7 @@ def prepare_opening(args, *, initializing=False):
         except (ValueError, OSError, RuntimeError) as error:
             key = f"map:{map_id}"
             state.save(complete=False, failed=[key], failures=[{"id": key, "error": str(error)}])
-            emit("error", message=str(error))
+            emit("error", message=plainly(error, f"reading what the battles of {map_id} need (mission.lvl)"))
             return 1
         for side, names in sides.items():
             side_key = f"side:{side}"
@@ -445,6 +462,93 @@ def prepare_opening(args, *, initializing=False):
             args_for_side = [v for name in dict.fromkeys(names) for v in ("--unit", name)]
             steps.append(step(side_key, "core", side, 3, True,
                               lambda s=side, flags=args_for_side: run_core("extract.py", "--only", "side", "--side", s, *flags)))
+        # The water of a world whose water layer has no terrain grid beside it (presentation only):
+        # an optional step after the map, in water/<map>/, listed with the shared files and never in
+        # the receipt's plan, so a copy prepared before it existed writes just this in the menu's
+        # background run, and a build that does not know it plays the tree as it is.
+        water_lock = threading.Lock()
+        for map_key in chains:
+            def build_water(key=map_key, m=map_key[4:]):
+                if not state.done(key):
+                    return Ran(False, [f"The {m} map is not prepared."])
+                work = products.new_workspace(PUBLIC)
+                try:
+                    result = run_tool("extract.py", m, "--only", "water", env=dict(os.environ, BFE_CONTENT_DIR=str(work)))
+                    if not result:
+                        return result
+                    prefix = f"water/{m}/"
+                    rows = [row for row in products.inventory(work, verify_links=False).get("*", [])
+                            if row[0].startswith(prefix)]
+                    marker = prefix + "water.json"
+                    if not any(row[0] == marker for row in rows):
+                        return Ran(False, [f"No {marker} was written."])
+                    with water_lock:
+                        # The record last, then the receipt: a stopped run leaves at worst unlisted files.
+                        wanted = {row[0] for row in rows}
+                        installed = products.publish_shared(PUBLIC, work, sorted(rows, key=lambda r: r[0] == marker))
+                        for rel in [rel for rel in shared_out if rel.startswith(prefix) and rel not in wanted]:
+                            shared_out.pop(rel)
+                        for old in sorted((PUBLIC / "water" / m).rglob("*"), reverse=True):
+                            if old.is_dir():
+                                if not any(old.iterdir()):
+                                    old.rmdir()
+                            elif old.relative_to(PUBLIC).as_posix() not in wanted:
+                                old.unlink()
+                        shared_out.update((row[0], row) for row in installed)
+                        record_shared()
+                    return result
+                except (OSError, ValueError) as error:
+                    return Ran(False, [str(error)])
+                finally:
+                    shutil.rmtree(work, ignore_errors=True)
+            steps.append(step(f"water:{map_key[4:]}", "extra", f"{map_key[4:]} water", 1, True, build_water))
+        # The pieces each side's droids, droidekas and hulls come apart in (presentation only): an
+        # optional step after the side, in pieces/<side>/, listed with the shared files and never in
+        # the receipt's plan, so a copy prepared before it existed builds just these in the menu's
+        # background run, and a build that does not know them plays the tree as it is. One lock with
+        # the water: both publish into the same shared files and receipt.
+        pieces_lock = water_lock
+        for side in sides:
+            def build_pieces(s=side):
+                if not state.done(f"side:{s}"):
+                    return Ran(False, [f"The {s} side is not prepared."])
+                work = products.new_workspace(PUBLIC)
+                try:
+                    (work / "sides" / s).mkdir(parents=True)
+                    shutil.copyfile(PUBLIC / "sides" / s / "units.json", work / "sides" / s / "units.json")
+                    result = run_tool("extract.py", "--only", "pieces", "--side", s,
+                                      env=dict(os.environ, BFE_CONTENT_DIR=str(work)))
+                    if not result:
+                        return result
+                    prefix = f"pieces/{s}/"
+                    rows = [row for row in products.inventory(work, verify_links=False).get("*", [])
+                            if row[0].startswith(prefix)]
+                    marker = prefix + "chunks.json"
+                    if not any(row[0] == marker for row in rows):
+                        return Ran(False, [f"No {marker} was written."])
+                    with pieces_lock:
+                        # The record last, then the receipt: a stopped run leaves at worst unlisted pieces.
+                        wanted = {row[0] for row in rows}
+                        installed = products.publish_shared(PUBLIC, work, sorted(rows, key=lambda r: r[0] == marker))
+                        for rel in [rel for rel in shared_out if rel.startswith(prefix) and rel not in wanted]:
+                            shared_out.pop(rel)
+                        # Files an earlier build of the pieces left that this one did not write.
+                        for old in sorted((PUBLIC / "pieces" / s).rglob("*"), reverse=True):
+                            if old.is_dir():
+                                if not any(old.iterdir()):
+                                    old.rmdir()
+                            elif old.relative_to(PUBLIC).as_posix() not in wanted:
+                                old.unlink()
+                        shared_out.update((row[0], row) for row in installed)
+                        record_shared()
+                    return result
+                except (OSError, ValueError) as error:
+                    return Ran(False, [str(error)])
+                finally:
+                    shutil.rmtree(work, ignore_errors=True)
+            # Each reads its side and the shared archives into memory: at most two at once.
+            steps.append(step(f"pieces:{side}", "extra", f"Wreck pieces of army {side}", 1, True, build_pieces,
+                              group=("pieces", lambda: 2)))
         def common_and_first_person():
             work = here.work
             result = run_core("extract.py", "--only", "common")
@@ -521,7 +625,9 @@ def prepare_opening(args, *, initializing=False):
                 return False
             return all(not banks or sound_of.get(script) in banks for script, banks in missions_of.get(key, ()))
 
-        plan = [s[0] for s in steps if s[1] != "extra" or not (args.core_only or args.no_enhanced_sound)]
+        optional_off = args.core_only or deferring_extras()
+        plan = [s[0] for s in steps if (not optional_off if s[0].startswith(("water:", "pieces:"))
+                                        else s[1] != "extra" or not (args.core_only or args.no_enhanced_sound))]
         done = set(state.data["done"]) & keys
         pending, skipped = [], []
         shared_out, kept_files = {}, {}
@@ -534,6 +640,10 @@ def prepare_opening(args, *, initializing=False):
                           and (key != "common" or (products.first_person_complete(PUBLIC, rows)
                                                    and interface_current(PUBLIC)))
                           and shared_kept(key))
+            elif key.startswith("water:"):
+                cached = (PUBLIC / "water" / key[6:] / "water.json").is_file()
+            elif key.startswith("pieces:"):
+                cached = pieces_listed(PUBLIC, key[7:], prior.get("*"))
             else:
                 cached = True  # Enhanced Sound has its own manifest and verification.
             if key in done and cached:
@@ -568,7 +678,9 @@ def prepare_opening(args, *, initializing=False):
             for field in ("extras", "missions"):
                 if field in saved_receipt:
                     state.data[field] = saved_receipt[field]
-        state.data.update(swbf2Version=PREPARED_VERSION, missionInputs=inputs, plan=plan, outputs=outputs)
+        # The water and the pieces stay out of the recorded plan: a build that does not know them plays the tree.
+        state.data.update(swbf2Version=PREPARED_VERSION, missionInputs=inputs, outputs=outputs,
+                          plan=[key for key in plan if not key.startswith(("water:", "pieces:"))])
         if pending:
             state.data["previousOutputs"] = {**{k: v for k, v in prior.items() if k not in outputs},
                                              "*": sorted(known_shared.values())}
@@ -579,9 +691,10 @@ def prepare_opening(args, *, initializing=False):
                 if phase == "extra":
                     outputs[key] = []
                 state.mark(key)
-            elif keep and phase == "extra":
-                # Optional: the game keeps playing the Classic sound for it; the receipt says it is
-                # missing (extras), and a later run tries it again.
+            elif (keep or key.startswith(("water:", "pieces:"))) and phase == "extra":
+                # Optional: the game keeps playing the Classic sound for it (or its world without
+                # the water, or its units without pieces); the receipt says it is missing (extras),
+                # and a later run tries it again.
                 optional_failures.append({"id": key, "label": label, "error": why(result)})
             else:
                 errors.append({"id": key, "label": label, "error": why(result)})

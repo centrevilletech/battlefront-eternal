@@ -251,6 +251,21 @@ struct Shot {
     position: Option<[f64; 3]>,
     repair: bool,
 }
+// A weapon whose barrels spin or loop while it fires (a 2005 chaingun: WarmUpSound and
+// BarrelSound, no FireSound): its sound slot, owner, class hash, the audio time of its last
+// round, and for the player's own gun the trigger's warm-up timer and whether it is rising.
+#[derive(Clone, Copy)]
+struct Spin {
+    weapon: usize,
+    owner: usize,
+    class_hash: u32,
+    shot: f64,
+    timer: f64,
+    winding: bool,
+}
+// How long after its last round a spinning weapon still counts as firing: rounds of a
+// 0.05 s chaingun arrive in bunches of a frame or a network datagram.
+const SPIN_FIRING: f64 = 0.2;
 // A record whose unit this client did not know yet, kept as it arrived:
 // the tick it stops being worth playing, and its payload.
 #[derive(Clone, Copy)]
@@ -327,6 +342,8 @@ pub struct Sound {
     lives: Vec<Option<(f64, f64)>>,
     pilots: super::index::Index,
     own_weapons: [u32; 2],
+    spins: Vec<Spin>,
+    reloads: Vec<(u32, u32)>,
     pub batches: u64,
     pub events: u64,
     // With the bench's fx key, a line for each explosion heard.
@@ -367,6 +384,10 @@ pub struct Sound {
     // the listener's space now (Classic's reverb).
     spaces: Vec<(f64, [f64; room::STRIDE])>,
     space_boxes: Vec<super::sound_data::SpaceBox>,
+    // The water's surface for the footsteps' wading sound (minus infinity: no water).
+    water_level: f64,
+    // The water the battle's simulation does not know: shots ending under it are heard as splashes.
+    shown_water: Option<bfe_sim::units::water::WaterState>,
     dry: (f64, [f64; room::STRIDE]),
     space: Option<usize>,
     space_set: bool,
@@ -433,6 +454,8 @@ impl Sound {
             lives: vec![None; OWN + 1],
             pilots: super::index::Index::new(512),
             own_weapons: [0; 2],
+            spins: Vec::with_capacity(audio_control::swbf2::vehicles::MAX_CHAINGUNS),
+            reloads: Vec::with_capacity(32),
             batches: 0,
             events: 0,
             trace_explosions: crate::app::bench::fx().is_some(),
@@ -451,6 +474,8 @@ impl Sound {
             device_seen: crate::audio::device_generation(),
             spaces: prepared.spaces,
             space_boxes: prepared.space_boxes,
+            water_level: prepared.water_level,
+            shown_water: prepared.shown_water,
             dry: (0., { let mut r = [0.; room::STRIDE]; r[room::ROOM_HF] = 1.; r[room::DECAY] = 1.; r[room::HF_RATIO] = 0.5; r[room::REFL_DELAY] = 0.02; r[room::REVERB_DELAY] = 0.04; r[room::DIFFUSION] = 1.; r[room::DENSITY] = 1.; r[room::HF_REFERENCE] = 5000.; r[room::MASK] = 1.; r }),
             space: None,
             space_set: false,
@@ -555,9 +580,20 @@ impl Sound {
         }
         let occlusion = [n as f64, if n > 0 { occluded / n as f64 } else { 0. }, over as f64, if n > 0 { far / n as f64 } else { 0. }];
         let worst = self.mail.worst.swap(0, Ordering::Relaxed) as f64 / 1000.;
+        // Weapon and effect voices as the mix sends them: sound name, emitter (OWN and OWN + 1 are
+        // the player's own weapons), category, 3D, distance from the ear, level before the category
+        // slider and the level sent, low-pass cutoff, occlusion, heard.
+        let weapons: Vec<_> = e.voices.iter()
+            .filter(|v| !v.done && v.category <= audio_control::engine::EXPLOSIONS)
+            .map(|v| serde_json::json!([name(v.sound), if v.emitter == usize::MAX { -1. } else { v.emitter as f64 },
+                v.category, v.mode3d as u8, (v.distance * 10.).round() / 10., v.audible, v.level_target.value(),
+                v.cutoff.round(), (v.occluded.unwrap_or(0.) * 100.).round() / 100., v.real as u8]))
+            .collect();
         serde_json::json!({ "live": live, "heard": heard, "stats": e.stats, "streams": streams,
             "stage": p.director.stage, "track": track, "worstUs": worst, "voAsked": self.vo_asked,
-            "occlusion": occlusion, "doppler": [fastest, moving as f64, fastest_kind] })
+            "occlusion": occlusion, "doppler": [fastest, moving as f64, fastest_kind], "wv": weapons,
+            "fires": self.event_counts[audio_control::layout::event_kind::FIRE],
+            "space": p.swbf2().and_then(|s| s.ambience.current_space) })
     }
     pub fn rendering(&self) -> super::sound_output::Rendering {
         self.rendering
@@ -1028,6 +1064,17 @@ impl Sound {
                 self.swbf2_contact_event(receiver, source);
                 return;
             }
+            // Another soldier starts a reload: the 2005 game plays his weapon's ReloadSound at him (its
+            // reload routine has no own-player test). His gun is the one his snapshot row names.
+            "weaponAction" => {
+                let own = source.owner_id as f64 == receiver.own.id && source.owner_generation as f64 == receiver.own.generation;
+                if source.action == "reload" && !own && self.reloads.len() < self.reloads.capacity()
+                    && self.runtime.phase.family() == bfe_family::GameFamily::Swbf2
+                {
+                    self.reloads.push((source.owner_id, source.owner_generation));
+                }
+                return;
+            }
             _ => None,
         };
         if let Some(event) = event {
@@ -1254,16 +1301,29 @@ impl Sound {
         }
         // The player's own rounds fired in this frame's replay are heard now.
         self.replaying = prediction.is_some_and(|p| p.ahead());
+        let swbf2 = self.runtime.phase.family() == bfe_family::GameFamily::Swbf2;
         if let Some(prediction) = prediction {
             for shot in &prediction.shots {
                 let weapon = self.ahead.1.get(shot.weapon).copied().unwrap_or(0);
                 if self.ahead.0.get(weapon) == Some(&true) && self.pending.len() < self.pending.capacity() {
+                    // A 2005 fire sound plays where the round leaves the gun, as the world fires it
+                    // (the gun origin beside his head, the bolt's own origin), not at his feet.
+                    let position = (swbf2 && !shot.walker).then(|| {
+                        let basis = bfe_presentation::aim::Basis::new::<bfe_presentation::cameras::math::V8>(
+                            three::Vector3::new(shot.position[0], shot.position[1], shot.position[2]),
+                            shot.aim[0],
+                            shot.aim[1],
+                            shot.posture,
+                            shot.air,
+                        );
+                        [basis.origin.x, basis.origin.y, basis.origin.z]
+                    });
                     self.pending.push(Shot {
                         owner_id: receiver.own.id as u32,
                         owner_generation: receiver.own.generation as u32,
                         weapon_id: weapon,
                         channel: shot.button as usize,
-                        position: None,
+                        position,
                         repair: false,
                     });
                     self.events += 1;
@@ -1355,6 +1415,7 @@ impl Sound {
                 )
                 .is_ok()
                 {
+                    super::water::shot_end(self.shown_water.as_ref(), &mut self.cosmetic);
                     if let Some(&class) = self
                         .combat_classes
                         .get(self.cosmetic.definition as usize)
@@ -1540,6 +1601,7 @@ impl Sound {
             frame[at] = volume.clamp(0., 1.);
         }
         frame[frame::CHANNELS] = rendering.channels as f64;
+        frame[frame::WATER_LEVEL] = self.water_level;
         frame[frame::TICKETS1] = battle.0[0];
         frame[frame::TICKETS2] = battle.0[1];
         // Over: 1 the own team won, 2 it lost, 3 a draw (the 2005 director picks the end music by it).
@@ -1823,6 +1885,9 @@ impl Sound {
         let selected = prediction.map_or([0.; 2], |p| p.selected());
         runtime.phase.emitters[OWN][emitter::SELECTED0] = -1.;
         runtime.phase.emitters[OWN][emitter::SELECTED1] = -1.;
+        for spin in self.spins.iter_mut().filter(|s| s.owner == OWN) {
+            spin.winding = false;
+        }
         if let Some(prediction) = prediction {
             for state in prediction.weapons() {
                 let Some((metadata, channel)) = self
@@ -1864,6 +1929,16 @@ impl Sound {
                 // PlayerSounds compares it), so a switch plays WeaponChangeSound.
                 runtime.phase.emitters[OWN][[emitter::SELECTED0, emitter::SELECTED1][channel]] =
                     ordinal as f64;
+                // A held chaingun trigger spins the barrels up before any round leaves: its
+                // warm-up timer rises (or holds at the top) while the trigger is held.
+                if let Some(class_hash) = (row[weapon::CLASS] >= 0.).then(|| runtime.phase.swbf2_spinning_class(row[weapon::CLASS] as usize)).flatten() {
+                    if state.timer > 0. || self.spins.iter().any(|s| s.weapon == id) {
+                        if let Some(spin) = spin_entry(&mut self.spins, id, OWN, class_hash) {
+                            spin.winding = state.timer > 0. && state.timer >= spin.timer;
+                            spin.timer = state.timer;
+                        }
+                    }
+                }
             }
         }
         for (channel, present) in selected_present.into_iter().enumerate() {
@@ -1926,11 +2001,46 @@ impl Sound {
             event[event::OWNER] = owner as f64;
             event[event::WEAPON] = weapon_id as f64;
             event[event::CLASS] = class;
+            // A 2005 round's fire sound plays at the point it left the gun.
+            if let (Some(position), bfe_family::GameFamily::Swbf2) = (source.position, runtime.phase.family()) {
+                event[event::PLACED] = 1.;
+                event[event::X..event::X + 3].copy_from_slice(&position);
+            }
             event[event::VALUE] = source.repair as u8 as f64;
             if runtime.events.len() + 1 < runtime.events.capacity() {
                 runtime.events.push(event);
             }
+            if let Some(class_hash) = (class >= 0.).then(|| runtime.phase.swbf2_spinning_class(class as usize)).flatten() {
+                let now = runtime.phase.engine.time;
+                if let Some(spin) = spin_entry(&mut self.spins, weapon_id, owner, class_hash) {
+                    spin.shot = now;
+                }
+            }
         }
+        // Other soldiers' reloads, at them, with the gun their row names this frame.
+        for (id, generation) in self.reloads.drain(..) {
+            let Some(owner) = receiver
+                .active_slots()
+                .find(|(_, row)| row[r::ID] == f64::from(id) && row[r::GENERATION] == f64::from(generation))
+                .map(|(slot, _)| slot + 1)
+            else {
+                continue;
+            };
+            let class = runtime.phase.weapons[owner][weapon::CLASS];
+            if class >= 0. && runtime.phase.weapons[owner][weapon::OWNER] == owner as f64 {
+                runtime.phase.play_class(
+                    class as usize,
+                    audio_control::layout::class::RELOAD,
+                    audio_control::engine::EFFECTS,
+                    owner,
+                    None,
+                    None,
+                );
+            }
+        }
+        // Spinning weapons: barrels turn while the trigger winds them up or rounds keep
+        // coming, and the barrel loop plays while rounds come. A weapon left out stops both.
+        sync_spins(&mut self.spins, runtime.phase.engine.time, |input| runtime.phase.update_chaingun(input));
         if !runtime.phase.started {
             let mut start = [0.; event::STRIDE];
             start[event::KIND] = event_kind::START as f64;
@@ -2972,6 +3082,46 @@ fn resolve_hero_emitter(receiver: &Receiver, slot: u32, generation: u32) -> Opti
         .map(|(rslot, _)| rslot + 1)
 }
 
+/// The spinning weapon in sound slot `weapon`, made fresh when the slot is new or now holds
+/// another owner's or another class's gun. None when the table is full (no allocation).
+fn spin_entry(spins: &mut Vec<Spin>, weapon: usize, owner: usize, class_hash: u32) -> Option<&mut Spin> {
+    let fresh = Spin { weapon, owner, class_hash, shot: f64::NEG_INFINITY, timer: 0., winding: false };
+    let at = match spins.iter().position(|s| s.weapon == weapon) {
+        Some(at) => {
+            if spins[at].owner != owner || spins[at].class_hash != class_hash {
+                spins[at] = fresh;
+            }
+            at
+        }
+        None if spins.len() < spins.capacity() => {
+            spins.push(fresh);
+            spins.len() - 1
+        }
+        None => return None,
+    };
+    spins.get_mut(at)
+}
+
+/// This frame's state of every spinning weapon at audio time `now`: its barrels turn while
+/// the trigger winds them up or rounds keep coming, and its barrel loop plays while rounds
+/// come. A weapon whose barrels stopped leaves the table (the bank then fades both loops).
+fn sync_spins(spins: &mut Vec<Spin>, now: f64, mut push: impl FnMut(audio_control::swbf2::vehicles::ChaingunInput)) {
+    spins.retain(|spin| {
+        let firing = now - spin.shot <= SPIN_FIRING;
+        let spinning = firing || spin.winding;
+        if spinning {
+            push(audio_control::swbf2::vehicles::ChaingunInput {
+                weapon: spin.weapon,
+                owner: spin.owner,
+                class_hash: spin.class_hash,
+                spinning,
+                firing,
+            });
+        }
+        spinning
+    });
+}
+
 /// The space a listener at `ear` takes (docs/formats.md, "Sound"): the one
 /// he has while still inside one of its boxes, else the earliest box (in load
 /// order) holding him, else none (the dry default).
@@ -3127,6 +3277,40 @@ mod batch_tests {
     // A frame may publish up to COMMANDS words of its own; stream completions
     // received after that must not take the batch past the device's reserve.
     #[test]
+    fn a_chaingun_spins_while_wound_up_or_firing_and_its_barrel_loops_only_while_rounds_come() {
+        let mut spins = Vec::with_capacity(4);
+        let mut sent = Vec::new();
+        // The player's trigger winds the barrels up before any round leaves: spinning, not firing.
+        spin_entry(&mut spins, OWN, OWN, 7).unwrap().winding = true;
+        sync_spins(&mut spins, 0.0, |i| sent.push((i.weapon, i.class_hash, i.spinning, i.firing)));
+        assert_eq!(sent, [(OWN, 7, true, false)]);
+        // Rounds come (the player's and a bot's): both spin and fire.
+        spin_entry(&mut spins, OWN, OWN, 7).unwrap().shot = 0.5;
+        spin_entry(&mut spins, 3, 3, 7).unwrap().shot = 0.5;
+        sent.clear();
+        sync_spins(&mut spins, 0.6, |i| sent.push((i.weapon, i.class_hash, i.spinning, i.firing)));
+        assert_eq!(sent, [(OWN, 7, true, true), (3, 7, true, true)]);
+        // The bot's rounds stop: it leaves the table; the player still holds the trigger.
+        sent.clear();
+        sync_spins(&mut spins, 0.5 + SPIN_FIRING + 0.01, |i| sent.push((i.weapon, i.class_hash, i.spinning, i.firing)));
+        assert_eq!(sent, [(OWN, 7, true, false)]);
+        assert_eq!(spins.len(), 1);
+        // Released: nothing is sent and the table is empty.
+        spins[0].winding = false;
+        sent.clear();
+        sync_spins(&mut spins, 2.0, |i| sent.push((i.weapon, i.class_hash, i.spinning, i.firing)));
+        assert!(sent.is_empty() && spins.is_empty());
+        // Another class in the same slot starts fresh; a full table refuses without growing.
+        spin_entry(&mut spins, 3, 3, 7).unwrap().shot = 5.0;
+        assert_eq!(spin_entry(&mut spins, 3, 3, 9).unwrap().shot, f64::NEG_INFINITY);
+        for w in 10..13 {
+            spin_entry(&mut spins, w, w, 7).unwrap();
+        }
+        assert!(spin_entry(&mut spins, 20, 20, 7).is_none());
+        assert_eq!(spins.capacity(), 4);
+    }
+
+    #[test]
     fn the_listener_keeps_his_space_while_inside_it_else_takes_the_earliest_box() {
         use super::super::sound_data::SpaceBox;
         let at = |x: f64, space: usize| SpaceBox { matrix: [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., x, 0., 0., 1.], size: [5., 5., 5.], space };
@@ -3272,6 +3456,8 @@ mod batch_tests {
             sound_names: (0..10).map(|i| format!("s{i}")).collect(),
             spaces: Vec::new(),
             space_boxes: Vec::new(),
+            water_level: f64::NEG_INFINITY,
+            shown_water: None,
         };
         let collision = std::rc::Rc::new(std::cell::RefCell::new(Box::new(bfe_sim::collision::CollisionOwner::new())));
         let mut sound = Sound::new(prepared, collision, 0);
@@ -3519,6 +3705,8 @@ mod batch_tests {
             music: Vec::new(),
             spaces: Vec::new(),
             space_boxes: Vec::new(),
+            water_level: f64::NEG_INFINITY,
+            shown_water: None,
             enhanced: Vec::new(),
             enhanced_base: 0,
             headphones: None,
@@ -3736,6 +3924,8 @@ mod batch_tests {
             music: Vec::new(),
             spaces: Vec::new(),
             space_boxes: Vec::new(),
+            water_level: f64::NEG_INFINITY,
+            shown_water: None,
             enhanced: Vec::new(),
             enhanced_base: 0,
             headphones: None,
@@ -3998,6 +4188,8 @@ mod batch_tests {
             music: Vec::new(),
             spaces: Vec::new(),
             space_boxes: Vec::new(),
+            water_level: f64::NEG_INFINITY,
+            shown_water: None,
             enhanced: Vec::new(),
             enhanced_base: 0,
             headphones: None,

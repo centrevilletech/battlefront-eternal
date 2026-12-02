@@ -31,8 +31,9 @@ impl SeatMemory {
         seated
     }
 
-    /// The ticks last remembered (input between two frames reads them without a new tick).
-    pub(super) fn last(&self) -> Seated {
+    /// The ticks last remembered.
+    #[cfg(test)]
+    fn last(&self) -> Seated {
         self.held.map_or(Seated::default(), |(_, _, seated)| seated)
     }
 }

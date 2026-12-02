@@ -1556,8 +1556,10 @@ as the binary spawn paths. Light and portal rotations become
 `maps/<map>/map.json` has `family`, `name`, `world`, `worlds`,
 `meshes`, `textures` and the existing terrain, lighting, distance, sky,
 water, weather and post-effect formats. The optional `skySource` string
-identifies an external sky archive and package. `sky` is the first
-drawn sky texture's relative path or null. A texture table maps material
+identifies an external sky archive and package. A 2005 map's `stars` is
+true when its sky's dome settings have a `Stars` block (the night sky's
+star field). `sky` is the relative path of the sky texture drawn
+first, or null. A texture table maps material
 names to PNG paths. Where enabled, preparation also encodes KTX2.
 
 - `bounds` and `wireBounds` are the same `{min:[x,y,z], max:[x,y,z]}` in metres, rounded outward to the millimetre. They encompass gameplay geometry, placements, regions, paths, planning hubs and declared flight limits. For moving world groups the box includes the

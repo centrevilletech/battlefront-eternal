@@ -1,7 +1,7 @@
 import { Motion } from "../motion.slint";
 import { Theme, ControlState } from "../theme.slint";
 import { PageButton } from "../components/button.slint";
-import { PopupBox } from "../components/dialog.slint";
+import { PopupBox, ReleaseNotesList } from "../components/dialog.slint";
 import { PageList, ListEntry } from "../components/list.slint";
 import { BackdropMovies } from "../components/media.slint";
 import { OptionRow, OptionKind } from "../components/option-row.slint";
@@ -39,6 +39,14 @@ export global OptionsModel {
     in property <int> first-option: 0;
     in property <bool> options-focused: true;
     in property <string> option-note: "";
+    // Release notes shown below the option rows on Options > UPDATES (empty on all other pages).
+    in property <string> notes-title: "";
+    in property <[string]> notes-new: [];
+    in property <[string]> notes-fixes: [];
+    in property <int> scroll-tick: 0;
+    in property <length> scroll-delta: 0px;
+    in-out property <bool> can-scroll-down: false;
+    in-out property <bool> scrolled-into-notes: false;
     in property <[OptionsTabItem]> tabs;
     in property <string> active-tab: "infantry";
     in property <int> selected-tab: 0;
@@ -135,13 +143,40 @@ component OptionsRowsPanel inherits Rectangle {
     in property <int> first-index: 0;
     in property <bool> leaving: false;
     in property <int> selected-index: OptionsModel.selected-option;
+    property <bool> has-notes: OptionsModel.notes-new.length > 0 || OptionsModel.notes-fixes.length > 0;
     property <length> pad-x: 2.2 * Theme.vw;
     property <length> pad-y: 2.4 * Theme.vh;
     property <length> note-reserve: 1.4 * Theme.note-font-size + 1.2 * Theme.vh;
     property <length> available-height: max(80px, root.height - root.note-reserve);
-    property <length> natural-height: OptionsModel.option-rows.length * Theme.option-height + 2 * root.pad-y + 2px;
-    property <length> panel-height: min(root.available-height, root.natural-height);
-    property <length> panel-y: (root.available-height - root.panel-height) / 2;
+    property <length> rows-height: OptionsModel.option-rows.length * Theme.option-height;
+    property <length> notes-pad-top: min(20px, max(12px, 1.8 * Theme.vh));
+    property <length> notes-total-h: root.has-notes ? root.notes-pad-top + notes-box.preferred-height + 8px : 0px;
+    property <length> natural-height: root.rows-height + root.notes-total-h + 2 * root.pad-y + 2px;
+    property <length> panel-height: root.has-notes ? max(180px, root.available-height) : min(root.available-height, root.natural-height);
+    property <length> panel-y: root.has-notes ? 0px : (root.available-height - root.panel-height) / 2;
+    property <int> scroll-tick: OptionsModel.scroll-tick;
+    property <bool> more-below: scroll.viewport-height > scroll.height + 0.5px
+        && -scroll.viewport-y < scroll.viewport-height - scroll.height - 1px;
+    property <bool> into-notes: root.has-notes
+        && scroll.viewport-y < -max(0px, root.rows-height - scroll.height) - 2px;
+
+    init => {
+        OptionsModel.can-scroll-down = root.more-below;
+        OptionsModel.scrolled-into-notes = root.into-notes;
+    }
+    changed more-below => { OptionsModel.can-scroll-down = root.more-below; }
+    changed into-notes => { OptionsModel.scrolled-into-notes = root.into-notes; }
+    changed scroll-tick => {
+        if (OptionsModel.scroll-delta == 0px) {
+            scroll.viewport-y = 0px;
+        } else if (scroll.viewport-height > scroll.height + 0.5px) {
+            scroll.viewport-y = clamp(
+                scroll.viewport-y - OptionsModel.scroll-delta,
+                -(scroll.viewport-height - scroll.height),
+                0px
+            );
+        }
+    }
 
     changed first-index => {
         if (root.first-index <= 0 && root.selected-index <= 0) {
@@ -174,14 +209,14 @@ component OptionsRowsPanel inherits Rectangle {
             y: root.pad-y;
             width: parent.width - 2 * root.pad-x;
             height: parent.height - 2 * root.pad-y;
-            interactive: false;
+            interactive: self.viewport-height > self.height + 0.5px;
             viewport-width: self.width;
-            viewport-height: OptionsModel.option-rows.length * Theme.option-height;
+            viewport-height: root.rows-height + root.notes-total-h;
             VerticalLayout {
                 x: 0px;
                 y: 0px;
                 width: scroll.width;
-                height: scroll.viewport-height;
+                height: root.rows-height;
                 spacing: 0px;
                 for item[index] in OptionsModel.option-rows: OptionRow {
                     width: scroll.width;
@@ -202,13 +237,37 @@ component OptionsRowsPanel inherits Rectangle {
                     value-changed(val) => { if (!root.leaving) { OptionsModel.option-slider-changed(index, val); } }
                 }
             }
+            notes-box := VerticalLayout {
+                visible: root.has-notes;
+                x: Theme.option-padding;
+                y: root.rows-height + root.notes-pad-top;
+                width: max(120px, scroll.width - 2 * Theme.option-padding - 8px);
+                spacing: min(12px, max(8px, 1.1 * Theme.vh));
+                if OptionsModel.notes-title != "": Text {
+                    width: parent.width;
+                    text: OptionsModel.notes-title;
+                    font-family: Theme.font-family;
+                    font-size: min(16px, max(12px, 1.65 * Theme.vh));
+                    font-weight: 800;
+                    letter-spacing: 0.16 * self.font-size;
+                    color: Theme.bfe-text;
+                    horizontal-alignment: left;
+                    wrap: word-wrap;
+                }
+                ReleaseNotesList {
+                    width: parent.width;
+                    new-items: OptionsModel.notes-new;
+                    fix-items: OptionsModel.notes-fixes;
+                }
+            }
         }
-        if scroll.viewport-height > scroll.height: Rectangle {
+        if scroll.viewport-height > scroll.height + 0.5px: Rectangle {
             x: parent.width - 7px;
             y: root.pad-y + clamp(-scroll.viewport-y / max(1px, scroll.viewport-height - scroll.height), 0, 1) * (scroll.height - self.height);
             width: 4px;
             height: max(16px, scroll.height * (scroll.height / max(1px, scroll.viewport-height)));
             background: Theme.bfe-scroll;
+            border-radius: 2px;
         }
     }
 

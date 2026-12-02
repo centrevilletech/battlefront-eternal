@@ -4,8 +4,114 @@ import { Surface } from "surface.slint";
 import { PageButton, ButtonVariant } from "button.slint";
 import { PageText, TextRole } from "typography.slint";
 
+// Grouped release headlines under small "NEW" and "BUG FIXES" headings.
+// Either group is omitted when it has no lines.
+export component ReleaseNotesList inherits VerticalLayout {
+    in property <[string]> new-items: [];
+    in property <[string]> fix-items: [];
+    in property <length> item-font-size: min(16px, max(13px, 1.65 * Theme.vh));
+    in property <length> heading-font-size: min(14px, max(11px, 1.45 * Theme.vh));
+    in property <length> item-gap: min(9px, max(5px, 0.85 * Theme.vh));
+    in property <length> group-gap: min(16px, max(10px, 1.5 * Theme.vh));
+    spacing: 0px;
+    alignment: start;
+
+    if root.new-items.length > 0: VerticalLayout {
+        spacing: root.item-gap;
+        Text {
+            width: root.width;
+            text: "NEW";
+            font-family: Theme.font-family;
+            font-size: root.heading-font-size;
+            font-weight: 800;
+            letter-spacing: 0.22 * self.font-size;
+            color: Theme.bfe-accent;
+            horizontal-alignment: left;
+        }
+        for item in root.new-items: Rectangle {
+            width: root.width;
+            height: new-line.preferred-height;
+            Rectangle {
+                x: 2px;
+                y: 0.55 * root.item-font-size;
+                width: 4px;
+                height: 4px;
+                border-radius: Theme.bf2 ? 2px : 0px;
+                background: Theme.bfe-accent;
+            }
+            new-line := Text {
+                x: 16px;
+                y: 0px;
+                width: max(40px, root.width - 16px);
+                text: item;
+                font-family: Theme.font-family;
+                font-size: root.item-font-size;
+                font-weight: 500;
+                letter-spacing: 0.02 * self.font-size;
+                line-height-factor: 1.38 / Theme.font-natural-line;
+                color: Theme.bfe-text;
+                horizontal-alignment: left;
+                wrap: word-wrap;
+            }
+        }
+    }
+
+    if root.new-items.length > 0 && root.fix-items.length > 0: Rectangle {
+        width: root.width;
+        height: root.group-gap;
+        background: transparent;
+    }
+
+    if root.fix-items.length > 0: VerticalLayout {
+        spacing: root.item-gap;
+        Text {
+            width: root.width;
+            text: "BUG FIXES";
+            font-family: Theme.font-family;
+            font-size: root.heading-font-size;
+            font-weight: 800;
+            letter-spacing: 0.22 * self.font-size;
+            color: Theme.bfe-accent;
+            horizontal-alignment: left;
+        }
+        for item in root.fix-items: Rectangle {
+            width: root.width;
+            height: fix-line.preferred-height;
+            Rectangle {
+                x: 2px;
+                y: 0.55 * root.item-font-size;
+                width: 4px;
+                height: 4px;
+                border-radius: Theme.bf2 ? 2px : 0px;
+                background: Theme.bfe-accent;
+            }
+            fix-line := Text {
+                x: 16px;
+                y: 0px;
+                width: max(40px, root.width - 16px);
+                text: item;
+                font-family: Theme.font-family;
+                font-size: root.item-font-size;
+                font-weight: 500;
+                letter-spacing: 0.02 * self.font-size;
+                line-height-factor: 1.38 / Theme.font-natural-line;
+                color: Theme.bfe-text;
+                horizontal-alignment: left;
+                wrap: word-wrap;
+            }
+        }
+    }
+}
+
 export component PopupBox inherits Surface {
     in property <string> message;
+    in property <string> notes-title: "";
+    in property <[string]> notes-new: [];
+    in property <[string]> notes-fixes: [];
+    in property <string> notes-footer: "";
+    // Incrementing `scroll-tick` scrolls the notes view by `scroll-delta` (0px resets to top).
+    in property <int> scroll-tick: 0;
+    in property <length> scroll-delta: 0px;
     // Comes up from 0.94 of its size, fading in, overshooting a little (motion.slint).
     property <int> made-popup: -1;
     init => { root.made-popup = Motion.popups; }
@@ -26,16 +132,49 @@ export component PopupBox inherits Surface {
     // only a click acts on a button the keys have not highlighted.
     callback button-hovered(int);
     property <int> active-button: root.selected-button >= 0 ? root.selected-button : (root.cancel-label != "" ? 1 : 0);
+    property <bool> has-notes: root.notes-new.length > 0 || root.notes-fixes.length > 0;
     // Off keeps the fixed width every landed screen was matched with; on shrink-wraps the text between
     // min(480px, 86vw) and min(700px, 92vw), which is the earlier build box.
     in property <bool> fit-text: false;
-    preferred-width: root.fit-text
-        ? min(700px, 92 * Theme.vw, max(min(480px, 86 * Theme.vw), content.preferred-width + 6 * Theme.vw))
-        : min(700px, min(92 * Theme.vw, max(480px, 48 * Theme.vw)));
+    property <length> notes-box-w: min(780px, 92 * Theme.vw);
+    property <length> notes-pad-x: min(36px, max(20px, 3 * Theme.vw));
+    property <length> notes-pad-top: min(28px, max(18px, 3 * Theme.vh));
+    property <length> notes-pad-bottom: min(24px, max(16px, 2.6 * Theme.vh));
+    property <length> notes-inner-w: max(200px, root.notes-box-w - 2 * root.notes-pad-x);
+    property <length> notes-gap: min(16px, max(10px, 1.6 * Theme.vh));
+    property <length> notes-max-h: 86 * Theme.vh;
+    property <length> notes-title-h: root.notes-title != "" ? notes-title-el.preferred-height + root.notes-gap + 1px : 0px;
+    property <length> notes-footer-h: root.notes-footer != "" ? notes-footer-el.preferred-height + root.notes-gap + 1px : 0px;
+    property <length> notes-buttons-h: root.accept-label != "" ? Theme.button-small-height + root.notes-gap : 0px;
+    property <length> notes-chrome-h: root.notes-pad-top + root.notes-pad-bottom + root.notes-title-h + root.notes-footer-h + root.notes-buttons-h;
+    property <length> notes-max-scroll-h: max(96px, root.notes-max-h - root.notes-chrome-h);
+    property <length> notes-scroll-h: min(notes-list.preferred-height + 4px, root.notes-max-scroll-h);
+
+    changed scroll-tick => {
+        if (root.scroll-delta == 0px) {
+            notes-scroll.viewport-y = 0px;
+        } else if (notes-scroll.viewport-height > notes-scroll.height + 0.5px) {
+            notes-scroll.viewport-y = clamp(
+                notes-scroll.viewport-y - root.scroll-delta,
+                -(notes-scroll.viewport-height - notes-scroll.height),
+                0px
+            );
+        }
+    }
+
+    preferred-width: root.has-notes
+        ? root.notes-box-w
+        : root.fit-text
+            ? min(700px, 92 * Theme.vw, max(min(480px, 86 * Theme.vw), content.preferred-width + 6 * Theme.vw))
+            : min(700px, min(92 * Theme.vw, max(480px, 48 * Theme.vw)));
     width: self.preferred-width;
-    preferred-height: content.preferred-height + 8 * Theme.vh + (root.accept-label != "" ? Theme.popup-gap + Theme.button-small-height : 0px);
+    preferred-height: root.has-notes
+        ? root.notes-chrome-h + root.notes-scroll-h
+        : content.preferred-height + 8 * Theme.vh + (root.accept-label != "" ? Theme.popup-gap + Theme.button-small-height : 0px);
     height: self.preferred-height;
+
     VerticalLayout {
+        visible: !root.has-notes;
         x: 0px; y: 0px; width: parent.width; height: parent.height;
         padding-left: 3 * Theme.vw;
         padding-right: 3 * Theme.vw;
@@ -43,7 +182,127 @@ export component PopupBox inherits Surface {
         padding-bottom: 3.5 * Theme.vh;
         spacing: Theme.popup-gap;
         content := PageText { text: root.message; role: TextRole.popup; }
-        if root.accept-label != "": HorizontalLayout {
+        if !root.has-notes && root.accept-label != "": HorizontalLayout {
+            alignment: center;
+            spacing: 1.2 * Theme.vw;
+            PageButton {
+                label: root.accept-label; variant: ButtonVariant.small;
+                focus-on-hover: false;
+                highlighted: root.active-button == 0;
+                selected => { root.button-hovered(0); }
+                activated => { root.accepted(); }
+            }
+            if root.middle-label != "": PageButton {
+                label: root.middle-label; variant: ButtonVariant.small;
+                focus-on-hover: false;
+                highlighted: root.active-button == 1;
+                selected => { root.button-hovered(1); }
+                activated => { root.middle-activated(); }
+            }
+            if root.cancel-label != "": PageButton {
+                label: root.cancel-label; variant: ButtonVariant.small;
+                focus-on-hover: false;
+                highlighted: root.active-button == (root.middle-label != "" ? 2 : 1);
+                accept-sound: MenuSound.back;
+                selected => { root.button-hovered(root.middle-label != "" ? 2 : 1); }
+                activated => { root.cancelled(); }
+            }
+        }
+    }
+
+    // Grouped release-notes layout: fixed title, scrollable NEW / BUG FIXES body, optional footer,
+    // and fixed footer buttons so even eight max-length headlines never overflow at 1280x720.
+    Rectangle {
+        visible: root.has-notes;
+        x: root.notes-pad-x;
+        y: root.notes-pad-top;
+        width: root.notes-inner-w;
+        height: max(0px, root.height - root.notes-pad-top - root.notes-pad-bottom);
+        background: transparent;
+
+        notes-title-el := Text {
+            visible: root.has-notes && root.notes-title != "";
+            x: 0px;
+            y: 0px;
+            width: root.notes-inner-w;
+            text: root.notes-title;
+            font-family: Theme.font-family;
+            font-size: min(22px, max(16px, 2.2 * Theme.vh));
+            font-weight: 800;
+            letter-spacing: 0.08 * self.font-size;
+            color: Theme.bfe-text;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+        }
+        if root.has-notes && root.notes-title != "": Rectangle {
+            x: 0px;
+            y: notes-title-el.preferred-height + root.notes-gap * 0.45;
+            width: root.notes-inner-w;
+            height: 1px;
+            background: Theme.bfe-tab-line;
+        }
+
+        Rectangle {
+            x: 0px;
+            y: root.notes-title-h;
+            width: root.notes-inner-w;
+            height: root.has-notes ? root.notes-scroll-h : 0px;
+            background: transparent;
+
+            notes-scroll := Flickable {
+                x: 0px;
+                y: 0px;
+                width: max(40px, parent.width - 10px);
+                height: parent.height;
+                interactive: self.viewport-height > self.height + 0.5px;
+                viewport-width: self.width;
+                viewport-height: notes-list.preferred-height + 4px;
+                notes-list := ReleaseNotesList {
+                    x: 0px;
+                    y: 0px;
+                    width: max(40px, notes-scroll.width - 4px);
+                    new-items: root.notes-new;
+                    fix-items: root.notes-fixes;
+                }
+            }
+            if root.has-notes && notes-scroll.viewport-height > notes-scroll.height + 0.5px: Rectangle {
+                x: parent.width - 5px;
+                y: clamp(-notes-scroll.viewport-y / max(1px, notes-scroll.viewport-height - notes-scroll.height), 0, 1) * (notes-scroll.height - self.height);
+                width: 4px;
+                height: max(18px, notes-scroll.height * (notes-scroll.height / max(1px, notes-scroll.viewport-height)));
+                background: Theme.bfe-scroll;
+                border-radius: 2px;
+            }
+        }
+
+        if root.has-notes && root.notes-footer != "": Rectangle {
+            x: 0px;
+            y: root.notes-title-h + root.notes-scroll-h + root.notes-gap * 0.45;
+            width: root.notes-inner-w;
+            height: 1px;
+            background: Theme.bfe-row-line;
+        }
+        notes-footer-el := Text {
+            visible: root.has-notes && root.notes-footer != "";
+            x: 0px;
+            y: root.notes-title-h + root.notes-scroll-h + root.notes-gap * 0.9;
+            width: root.notes-inner-w;
+            text: root.notes-footer;
+            font-family: Theme.font-family;
+            font-size: min(14px, max(12px, 1.45 * Theme.vh));
+            font-weight: 500;
+            letter-spacing: 0.02 * self.font-size;
+            line-height-factor: 1.38 / Theme.font-natural-line;
+            color: Theme.bfe-text-dim;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+        }
+
+        if root.has-notes && root.accept-label != "": HorizontalLayout {
+            x: 0px;
+            y: root.notes-title-h + root.notes-scroll-h + root.notes-footer-h + root.notes-gap;
+            width: root.notes-inner-w;
+            height: Theme.button-small-height;
             alignment: center;
             spacing: 1.2 * Theme.vw;
             PageButton {

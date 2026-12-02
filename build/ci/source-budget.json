@@ -17,7 +17,7 @@
   },
   "bfe-battle-ui": {
     "unsafe": 0,
-    "wide": 7
+    "wide": 6
   },
   "bfe-client": {
     "unsafe": 217,
@@ -117,7 +117,7 @@
   },
   "sim": {
     "unsafe": 26,
-    "wide": 386
+    "wide": 385
   },
   "sim-gen": {
     "unsafe": 0,

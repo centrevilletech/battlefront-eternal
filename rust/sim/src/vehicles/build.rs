@@ -503,6 +503,7 @@ pub fn build(src: &HullSource, index: usize, id: crate::store::Ref<crate::gen::V
         water_depth,
         hover_class: Some(class.hover.clone()),
         legs: if creature { None } else { class.legs.clone() },
+        turn_speeds: class.turn_speeds,
         body,
         dying_span: class.dying_span,
         explosion_offset: class.explosion_offset,

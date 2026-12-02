@@ -25,6 +25,13 @@ pub(super) const MAX_DELTA_BYTES: usize = 32 * 1024 * 1024;
 
 /// Small additive penalty (metres) for jump and jet-jump arcs in fallback
 /// shortest-path routing so equivalent flat ground routes are preferred.
+/// How many other start hubs a soldier's route tries when a wall stands before its first one (a rule of ours).
+pub const START_TRIES: usize = 4;
+/// How near in front of a soldier a wall must stand for that rule to refuse his first start hub (metres): he is
+/// pressed on it. Other start hubs must have no wall anywhere on the way.
+pub const NEAR_WALL: f64 = 2.0;
+/// A planned route: `(start_hub, end_hub, apsp_query, start_attach, end_attach)`.
+pub type HubRoute = (usize, usize, RouteQuery, Swbf2Attach, Swbf2Attach);
 const JUMP_ARC_PENALTY: f64 = 2.5;
 const JET_JUMP_ARC_PENALTY: f64 = 4.0;
 
@@ -38,6 +45,15 @@ const MAX_WALK_CHECK_CANDIDATES: usize = 12;
 const HUB_Y_REPROJECT_THRESHOLD: f64 = 6.0;
 
 pub use super::super::route::RouteQuery;
+
+/// 2D horizontal attachment of a point to a 2005 planning graph:
+/// kind 1 = hub disc, kind 2 = tapered arc corridor, kind 0 = nearest arc.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Swbf2Attach {
+    pub kind: u8,
+    pub hub: Option<usize>,
+    pub arc: Option<usize>,
+}
 
 /// One hub in a 2005 planning graph.
 #[derive(Clone, Debug)]
@@ -317,6 +333,13 @@ impl Swbf2Graph {
         self.deltas.len()
     }
 
+    /// Room for every hub in the candidate list (a cloned graph's list starts empty), so ranking hubs never
+    /// allocates during a battle.
+    pub(crate) fn prepare_scratch(&mut self) {
+        let wanted = self.hubs.len().saturating_sub(self.scratch.candidates.len());
+        self.scratch.candidates.reserve(wanted);
+    }
+
     /// Build and validate a 2005 planning graph without panicking on dangling
     /// arcs, non-finite numbers, weight mismatches, or disconnected islands.
     pub(crate) fn new(
@@ -332,19 +355,13 @@ impl Swbf2Graph {
         // 1. Validate hubs.
         let mut hubs = Vec::with_capacity(n);
         for (index, h) in hub_inputs.iter().enumerate() {
-            let finite = h.position[0].is_finite()
-                && h.position[1].is_finite()
-                && h.position[2].is_finite()
-                && h.radius.is_finite()
-                && h.radius >= 0.0;
+            // Checked as the graph keeps them: a value past the 32-bit float range turns infinite once narrowed.
+            let (x, y, z, radius) = (f32(h.position[0]), f32(h.position[1]), f32(h.position[2]), f32(h.radius));
+            let finite = x.is_finite() && y.is_finite() && z.is_finite() && radius.is_finite() && radius >= 0.0;
             if !finite {
                 validation.non_finite_hubs.push(index);
             }
-            let (x, y, z, radius) = if finite {
-                (f32(h.position[0]), f32(h.position[1]), f32(h.position[2]), f32(h.radius))
-            } else {
-                (0.0, 0.0, 0.0, 0.0)
-            };
+            let (x, y, z, radius) = if finite { (x, y, z, radius) } else { (0.0, 0.0, 0.0, 0.0) };
             let mut slots = [UNUSED_SLOT; 8];
             for (slot_idx, slot) in slots.iter_mut().enumerate() {
                 let raw = h.slots.get(slot_idx).copied().unwrap_or(f64::from(UNUSED_SLOT));
@@ -625,6 +642,436 @@ impl Swbf2Graph {
         h2(hub.x, hub.z, point.x, point.z) < hub.radius * hub.radius
     }
 
+    /// Whether this graph carries any valid hubs for traversal `mask`.
+    pub fn has_mask(&self, mask: u32) -> bool {
+        self.table(mask) != NO_TABLE
+            && self.hubs.iter().any(|h| h.valid && (h.mask & mask) != 0)
+    }
+
+    /// Whether `point` lies inside `arc_idx`'s 2D XZ tapered corridor.
+    pub fn contains_arc_2d(&self, arc_idx: usize, p: Vec3) -> bool {
+        let Some(arc) = self.arcs.get(arc_idx) else {
+            return false;
+        };
+        if arc.degenerate {
+            return false;
+        }
+        let a = &self.hubs[arc.start];
+        let b = &self.hubs[arc.end];
+        let (abx, abz) = (b.x - a.x, b.z - a.z);
+        let len2 = abx * abx + abz * abz;
+        if !(len2 > 1e-8) {
+            return false;
+        }
+        let t = f32((abx * (p.x - a.x) + abz * (p.z - a.z)) / len2);
+        if !(0.0..=1.0).contains(&t) {
+            return false;
+        }
+        let dx = p.x - (a.x + t * abx);
+        let dz = p.z - (a.z + t * abz);
+        let r = (1.0 - t) * a.radius + t * b.radius;
+        dx * dx + dz * dz < r * r
+    }
+
+    /// 2D XZ distance from `p` outside `arc_idx`'s tapered corridor.
+    /// An index the graph never had, or a dangling arc, has no corridor (infinitely far).
+    pub fn corridor_gap_2d(&self, arc_idx: usize, p: Vec3) -> f64 {
+        let Some(arc) = self.arcs.get(arc_idx).filter(|arc| !arc.degenerate) else {
+            return f64::INFINITY;
+        };
+        let (Some(a), Some(b)) = (self.hubs.get(arc.start), self.hubs.get(arc.end)) else {
+            return f64::INFINITY;
+        };
+        let (abx, abz) = (b.x - a.x, b.z - a.z);
+        let len2 = abx * abx + abz * abz;
+        if !(len2 > 1e-8) {
+            let d = v8math::sqrt(h2(p.x, p.z, a.x, a.z));
+            return v8math::max(0.0, d - a.radius);
+        }
+        let t = f32((abx * (p.x - a.x) + abz * (p.z - a.z)) / len2);
+        if (0.0..=1.0).contains(&t) {
+            let r = (1.0 - t) * a.radius + t * b.radius;
+            let dx = p.x - (a.x + t * abx);
+            let dz = p.z - (a.z + t * abz);
+            return v8math::max(0.0, v8math::sqrt(dx * dx + dz * dz) - r);
+        }
+        let end = if t < 0.0 { a } else { b };
+        let d = v8math::sqrt(h2(p.x, p.z, end.x, end.z));
+        v8math::max(0.0, d - end.radius)
+    }
+
+    fn arc_usable(&self, arc: &Swbf2Arc, mask: u32, can_jet: bool) -> bool {
+        !arc.degenerate
+            && !arc.is_blocked()
+            && (arc.filter_flags & mask) != 0
+            && (!arc.jet_jump() || can_jet)
+    }
+
+    /// Nearest unblocked arc for `(mask, can_jet)` on the 2D XZ plane. As the
+    /// game's fallback attach, a one-way arc never takes the point.
+    pub fn nearest_arc_2d(&self, p: Vec3, mask: u32, can_jet: bool) -> Option<usize> {
+        let mut best_gap = f64::INFINITY;
+        let mut found = None;
+        for arc in &self.arcs {
+            if !self.arc_usable(arc, mask, can_jet) || arc.one_way() {
+                continue;
+            }
+            let gap = self.corridor_gap_2d(arc.index, p);
+            if gap < best_gap {
+                best_gap = gap;
+                found = Some(arc.index);
+            }
+        }
+        found
+    }
+
+    /// Attach `p` to the 2005 planning graph on the 2D XZ plane:
+    /// kind 1 = smallest containing hub disc, kind 2 = smallest containing
+    /// tapered arc corridor, kind 0 = nearest unblocked arc.
+    pub fn attach_2d(&self, p: Vec3, mask: u32, can_jet: bool) -> Swbf2Attach {
+        let mut out = Swbf2Attach::default();
+        let mut best = f64::INFINITY;
+        for hub in &self.hubs {
+            if !hub.valid || (hub.mask & mask) == 0 || hub.radius >= best {
+                continue;
+            }
+            if self.contains_hub_2d(hub.index, p) {
+                best = hub.radius;
+                out.hub = Some(hub.index);
+            }
+        }
+        if out.hub.is_some() {
+            out.kind = 1;
+            return out;
+        }
+        // The game's corridor attach takes only plain arcs: no one-way, jump or jet-jump arc.
+        best = f64::INFINITY;
+        for arc in &self.arcs {
+            if !self.arc_usable(arc, mask, can_jet) || (arc.type_flags & (ARC_ONE_WAY | ARC_JUMP | ARC_JET_JUMP)) != 0 {
+                continue;
+            }
+            let sum = f32(self.hubs[arc.start].radius + self.hubs[arc.end].radius);
+            if sum >= best || !self.contains_arc_2d(arc.index, p) {
+                continue;
+            }
+            best = sum;
+            out.arc = Some(arc.index);
+        }
+        if out.arc.is_some() {
+            out.kind = 2;
+            return out;
+        }
+        // An explicit isolated hub (zero incident arcs) still captures points
+        // inside its disc so disconnected island goals are recognized.
+        best = f64::INFINITY;
+        for hub in &self.hubs {
+            if !hub.valid || hub.mask != 0 || hub.radius >= best {
+                continue;
+            }
+            if self.contains_hub_2d(hub.index, p) {
+                best = hub.radius;
+                out.hub = Some(hub.index);
+            }
+        }
+        if out.hub.is_some() {
+            out.kind = 1;
+            return out;
+        }
+        out.arc = self.nearest_arc_2d(p, mask, can_jet);
+        out
+    }
+
+    /// Attach `p` on the 2D XZ plane and return up to two candidate hub
+    /// endpoints ordered for start (`for_start = true`) or destination.
+    pub fn attach_endpoints_2d(
+        &self,
+        p: Vec3,
+        mask: u32,
+        can_jet: bool,
+        for_start: bool,
+    ) -> (Swbf2Attach, [Option<usize>; 2]) {
+        let att = self.attach_2d(p, mask, can_jet);
+        if att.kind == 1 {
+            let primary = att.hub;
+            let mut second = None;
+            if let Some(first) = primary {
+                if (self.hubs[first].mask & mask) != 0 {
+                    let mut best = f64::INFINITY;
+                    for hub in &self.hubs {
+                        if hub.index == first
+                            || !hub.valid
+                            || (hub.mask & mask) == 0
+                            || hub.radius >= best
+                        {
+                            continue;
+                        }
+                        if self.contains_hub_2d(hub.index, p) {
+                            best = hub.radius;
+                            second = Some(hub.index);
+                        }
+                    }
+                }
+            }
+            return (att, [primary, second]);
+        }
+        let Some(arc_idx) = att.arc else {
+            return (att, [None, None]);
+        };
+        let arc = &self.arcs[arc_idx];
+        let pair = if arc.one_way() {
+            if for_start {
+                [Some(arc.end), None]
+            } else {
+                [Some(arc.start), None]
+            }
+        } else {
+            [Some(arc.start), Some(arc.end)]
+        };
+        (att, pair)
+    }
+
+    /// Best reachable [`HubRoute`] between `from` and `to` on the 2D XZ planning graph, in O(1) via cached APSP.
+    pub fn best_hub_route_2d(
+        &self,
+        from: Vec3,
+        to: Vec3,
+        mask: u32,
+        can_jet: bool,
+    ) -> Option<HubRoute> {
+        if self.hubs.is_empty() || self.table(mask) == NO_TABLE {
+            return None;
+        }
+        let (s_att, s_cands) = self.attach_endpoints_2d(from, mask, can_jet, true);
+        let (e_att, e_cands) = self.attach_endpoints_2d(to, mask, can_jet, false);
+        // Same non-hub arc corridor: direct walk if direction is permitted.
+        if s_att.kind != 1 && e_att.kind != 1 {
+            if let (Some(sa), Some(ea)) = (s_att.arc, e_att.arc) {
+                if sa == ea {
+                    let arc = &self.arcs[sa];
+                    let ha = &self.hubs[arc.start];
+                    let hb = &self.hubs[arc.end];
+                    let forward = (to.x - from.x) * (hb.x - ha.x)
+                        + (to.z - from.z) * (hb.z - ha.z)
+                        >= 0.0;
+                    if !arc.one_way() || forward {
+                        let d = v8math::sqrt(h2(from.x, from.z, to.x, to.z));
+                        return Some((
+                            arc.start,
+                            arc.start,
+                            RouteQuery::found(d, 0),
+                            s_att,
+                            e_att,
+                        ));
+                    }
+                }
+            }
+        }
+        let mut best: Option<(f64, usize, usize, RouteQuery)> = None;
+        for sh in s_cands.into_iter().flatten() {
+            for eh in e_cands.into_iter().flatten() {
+                let q = self.hub_route_distance(sh, eh, mask, can_jet);
+                if !q.reachable {
+                    continue;
+                }
+                let approach = v8math::sqrt(h2(from.x, from.z, self.hubs[sh].x, self.hubs[sh].z));
+                let egress = v8math::sqrt(h2(to.x, to.z, self.hubs[eh].x, self.hubs[eh].z));
+                let total = approach + q.distance + egress;
+                if best.is_none_or(|(b_cost, _, _, _)| total < b_cost) {
+                    best = Some((total, sh, eh, q));
+                }
+            }
+        }
+        best.map(|(_, sh, eh, q)| (sh, eh, q, s_att, e_att))
+    }
+
+    /// [`Self::best_hub_route_2d`] for a soldier, with a rule of ours: when `from` lies outside every hub disc the
+    /// route's first point is its start hub (the destination itself for a plan with no hop: the same hub at both
+    /// ends, or both ends on one arc by nearness), and a first point with a wall between (`walled`) is not taken. The
+    /// nearest hubs (by distance from their disc's edge) that reach the destination are tried in turn, up to
+    /// [`START_TRIES`] tests; the nearest without a wall starts the route, and the flag says so (a detour: its point is
+    /// walked to first even when the destination lies in its disc). A hub whose best route goes straight on to the
+    /// walled hub (an arc joins them and the walled hub lies on its best route) is passed over: the soldier would
+    /// only be led back to the same wall. If none passes, the plain choice stands. A walk inside an arc's corridor
+    /// is left alone.
+    pub fn best_hub_route_2d_unwalled(
+        &mut self,
+        from: Vec3,
+        to: Vec3,
+        mask: u32,
+        can_jet: bool,
+        walled: &mut dyn FnMut(Vec3, bool) -> bool,
+    ) -> Option<(HubRoute, bool)> {
+        let plain = self.best_hub_route_2d(from, to, mask, can_jet)?;
+        Some(self.unwalled_from(plain, from, to, mask, can_jet, walled))
+    }
+
+    /// [`Self::best_hub_route_2d_unwalled`] from the plain route already planned for the same ends (a caller that
+    /// planned it does not plan it twice).
+    pub fn unwalled_from(
+        &mut self,
+        plain: HubRoute,
+        from: Vec3,
+        to: Vec3,
+        mask: u32,
+        can_jet: bool,
+        walled: &mut dyn FnMut(Vec3, bool) -> bool,
+    ) -> (HubRoute, bool) {
+        let (s_hub, _, q, s_att, e_att) = plain;
+        let inside = s_att.kind == 1 || self.contains_hub_2d(s_hub, from);
+        let first = if q.hops == 0 { to } else { self.hubs[s_hub].pos() };
+        if inside || (q.hops == 0 && s_att.kind == 2) || !walled(first, true) {
+            return (plain, false);
+        }
+        let (_, e_cands) = self.attach_endpoints_2d(to, mask, can_jet, false);
+        // The other hubs nearest first (by distance from their disc's edge, then index), in the candidate list the
+        // graph sized at load: a walled start allocates nothing.
+        self.scratch.candidates.clear();
+        for h in &self.hubs {
+            if h.valid && (h.mask & mask) != 0 && h.index != s_hub {
+                let gap = v8math::max(0.0, v8math::sqrt(h2(from.x, from.z, h.x, h.z)) - h.radius);
+                self.scratch.candidates.push((gap, 0.0, h.index));
+            }
+        }
+        sort_candidates(&mut self.scratch.candidates);
+        let mut tests = 0;
+        for at in 0..self.scratch.candidates.len() {
+            if tests >= START_TRIES {
+                break;
+            }
+            let hub = self.scratch.candidates[at].2;
+            let mut best: Option<(f64, usize, RouteQuery)> = None;
+            for eh in e_cands.into_iter().flatten() {
+                let q = self.hub_route_distance(hub, eh, mask, can_jet);
+                if q.reachable && best.is_none_or(|(d, _, _)| q.distance < d) {
+                    best = Some((q.distance, eh, q));
+                }
+            }
+            let Some((_, e_hub, q)) = best else { continue };
+            if self.leads_back(hub, s_hub, e_hub, q.distance, mask, can_jet) {
+                continue;
+            }
+            tests += 1;
+            if !walled(self.hubs[hub].pos(), false) {
+                return ((hub, e_hub, q, Swbf2Attach::default(), e_att), true);
+            }
+        }
+        (plain, false)
+    }
+
+    /// Whether `hub`'s best route to `e_hub` (of length `best`) goes straight on to `back`: an arc joins the two and
+    /// going through `back` is as short as the best route.
+    fn leads_back(&self, hub: usize, back: usize, e_hub: usize, best: f64, mask: u32, can_jet: bool) -> bool {
+        let joined = (self.adj_offsets[hub]..self.adj_offsets[hub + 1])
+            .any(|e| self.arcs[self.adj_arcs[e]].other_end(hub) == back);
+        if !joined {
+            return false;
+        }
+        let to_back = self.hub_route_distance(hub, back, mask, can_jet);
+        let on = self.hub_route_distance(back, e_hub, mask, can_jet);
+        // The table keeps 32-bit lengths: two of them summed can miss the stored best by a few units in the last
+        // place on a long route, so the tie is judged within a millionth of the length.
+        to_back.reachable && on.reachable && to_back.distance + on.distance <= best + best * 1e-6 + 1e-6
+    }
+
+    /// Shortest horizontal distance from `from` (already inside `s_hub`) to
+    /// `e_hub` without walking back to `s_hub`'s center first.
+    pub fn inside_hub_route_distance_2d(
+        &self,
+        from: Vec3,
+        s_hub: usize,
+        e_hub: usize,
+        mask: u32,
+        can_jet: bool,
+    ) -> Option<(f64, u32)> {
+        if s_hub >= self.hubs.len() {
+            return None;
+        }
+        let mut best: Option<(f64, u32)> = None;
+        let start = self.adj_offsets[s_hub];
+        let end = self.adj_offsets[s_hub + 1];
+        for edge in start..end {
+            let arc_idx = self.adj_arcs[edge];
+            if !self.arc_traversable(arc_idx, s_hub, mask, can_jet) {
+                continue;
+            }
+            let nb = self.arcs[arc_idx].other_end(s_hub);
+            let q = self.hub_route_distance(nb, e_hub, mask, can_jet);
+            if !q.reachable {
+                continue;
+            }
+            let step = v8math::sqrt(h2(from.x, from.z, self.hubs[nb].x, self.hubs[nb].z));
+            let total = step + q.distance;
+            if best.is_none_or(|(bd, _)| total < bd) {
+                best = Some((total, q.hops.saturating_add(1)));
+            }
+        }
+        best
+    }
+
+    /// Whether any traversable arc between `from_hub` and `to_hub` is a jump
+    /// or jet-jump arc.
+    pub fn has_jump_arc_between(
+        &self,
+        from_hub: usize,
+        to_hub: usize,
+        mask: u32,
+        can_jet: bool,
+    ) -> bool {
+        if from_hub >= self.hubs.len() {
+            return false;
+        }
+        let start = self.adj_offsets[from_hub];
+        let end = self.adj_offsets[from_hub + 1];
+        for edge in start..end {
+            let arc_idx = self.adj_arcs[edge];
+            if self.arc_traversable(arc_idx, from_hub, mask, can_jet) {
+                let arc = &self.arcs[arc_idx];
+                if arc.other_end(from_hub) == to_hub && (arc.jump() || arc.jet_jump()) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// Fast 2D connectivity check between `from` and `to` on the planning graph.
+    pub fn may_connect_2d(&self, from: Vec3, to: Vec3, mask: u32, can_jet: bool) -> bool {
+        if self.hubs.is_empty() || !self.has_mask(mask) {
+            return true;
+        }
+        self.best_hub_route_2d(from, to, mask, can_jet).is_some()
+    }
+
+    /// Minimum horizontal gap from `p` to any compatible hub disc or arc corridor.
+    pub fn min_gap_2d(&self, p: Vec3, mask: u32, can_jet: bool) -> f64 {
+        let mut best = f64::INFINITY;
+        for hub in &self.hubs {
+            if !hub.valid || (hub.mask & mask) == 0 {
+                continue;
+            }
+            let gap = v8math::max(0.0, v8math::sqrt(h2(p.x, p.z, hub.x, hub.z)) - hub.radius);
+            if gap < best {
+                best = gap;
+                if best == 0.0 {
+                    return 0.0;
+                }
+            }
+        }
+        for arc in &self.arcs {
+            if !self.arc_usable(arc, mask, can_jet) {
+                continue;
+            }
+            let gap = self.corridor_gap_2d(arc.index, p);
+            if gap < best {
+                best = gap;
+                if best == 0.0 {
+                    return 0.0;
+                }
+            }
+        }
+        best
+    }
+
     /// Whether `arc_idx` can be traversed starting from `from_hub` by a unit
     /// with `mask` and `can_jet`.
     pub fn arc_traversable(&self, arc_idx: usize, from_hub: usize, mask: u32, can_jet: bool) -> bool {
@@ -646,6 +1093,8 @@ impl Swbf2Graph {
 
     /// A local approach stays on its side of a restricted connection. Scope
     /// the separating plane to the corridor so a route can go around its end.
+    // Only the floor survey kept for the route tests asks this now.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(super) fn attachment_permitted(&self, home:usize, candidate:usize, point:Vec3, mask:u32)->bool {
         let end=self.hubs[candidate].pos();
         for arc in &self.arcs {

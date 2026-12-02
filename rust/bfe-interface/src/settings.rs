@@ -503,9 +503,10 @@ impl SettingDefault {
 /// All 60 keys and defaults from `DEFAULTS`, in exact source order.
 /// Settings of the 2005 game a complete record writes only once the player changes them, so a
 /// settings file keeps the released build's bytes until then.
-pub const UNWRITTEN_AT_DEFAULT: [&str; 8] = [
+pub const UNWRITTEN_AT_DEFAULT: [&str; 9] = [
     "bloomSwbf2",
     "reticleEffects",
+    "spawnCountEffects",
     "saberEffects",
     "fieldOfView",
     "vehicleFieldOfView",
@@ -552,7 +553,7 @@ pub const PRESET_FOLLOWERS: [&str; 2] = ["exhaustEffects", "rocketEffects"];
 /// The field of view settings, which a profile writes only once the player changes them.
 pub const FIELD_OF_VIEW_KEYS: [&str; 4] = ["fieldOfView", "vehicleFieldOfView", "flightFieldOfView", "weaponFieldOfView"];
 
-pub const DEFAULTS: [SettingDefault; 70] = [
+pub const DEFAULTS: [SettingDefault; 71] = [
     // Simulation rate (`"60"` Hz fixed tick) and video preset / pacing / upscaling.
     // 1. Fixed 60 Hz gameplay simulation tick rate.
     SettingDefault::s("physicsRate", "60"),
@@ -626,6 +627,9 @@ pub const DEFAULTS: [SettingDefault; 70] = [
     SettingDefault::s("deathCamera", "enhanced"),
     // 30a. The 2004 aiming reticles: sharp traced outlines and state motion (`"classic"` vs. `"enhanced"`).
     SettingDefault::s("reticleEffects", "enhanced"),
+    // 30a2. The 2005 spawn wave count in a server battle: still, as the game shows it (`"classic"`), or moving
+    // (`"enhanced"`).
+    SettingDefault::s("spawnCountEffects", "enhanced"),
     // 30b. On-foot field of view: the degrees a 16:9 window shows across a soldier's chase view
     // (`65..120`; 81 is both games' 4:3 view keeping its height on a wider window).
     SettingDefault::n("fieldOfView", 81.0),
@@ -1668,7 +1672,7 @@ mod tests {
     // Verifies all 59 DEFAULTS keys, preset cascading, `physicsRate` lock, `mouseScale`, and `adoptHardwareDefaults`.
     #[test]
     fn settings_defaults_presets_and_hardware_rules_match_js() {
-        assert_eq!(DEFAULTS.len(), 70);
+        assert_eq!(DEFAULTS.len(), 71);
         let mut s = Settings::new();
         assert!(s.fresh);
         assert_eq!(s.get_string("physicsRate"), "60");

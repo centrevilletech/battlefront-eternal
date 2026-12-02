@@ -1,13 +1,19 @@
 //! Supported floors within the authored hub discs and directed corridors between them.
+#[cfg(test)]
 mod passage;
 use super::super::{
     barriers::BarrierSet,
-    math::{d2, h2, Vec3},
-    route::RouteQuery,
+    math::{d2, Vec3},
 };
-use super::graph::{Swbf2Graph, Swbf2Hub, ARC_JET_JUMP, ARC_JUMP};
+#[cfg(test)]
+use super::super::{math::h2, route::RouteQuery};
+#[cfg(test)]
+use super::graph::{Swbf2Graph, Swbf2Hub, ARC_JET_JUMP};
+use super::graph::ARC_JUMP;
+#[cfg(test)]
 use passage::Bends;
 
+#[cfg(test)]
 pub(crate) const FLOOR_LIMIT: usize = 8;
 pub(crate) const DROP: u8 = 8;
 pub(crate) const PARAPET_DROP: u8 = ARC_JUMP | DROP;
@@ -19,6 +25,7 @@ pub(crate) const DEEP_DROP_LIMIT: f64 = 8.;
 
 /// The walk off a ledge that falls `height`: a planned drop, a deep one, or
 /// none (a step, or deeper than a floor is looked for).
+#[cfg(test)]
 pub(crate) fn drop_kind(height: f64) -> Option<u8> {
     if (0.75..=MAX_DROP).contains(&height) {
         Some(DROP)
@@ -28,6 +35,7 @@ pub(crate) fn drop_kind(height: f64) -> Option<u8> {
         None
     }
 }
+#[cfg(test)]
 const MAX_SURVEY_WORK: usize = 262_144;
 /// Who asks for a ground check. All kinds share one allowance of collision
 /// work per tick. What can wait for the next tick stops early and leaves the
@@ -65,10 +73,6 @@ impl ProbeKind {
     pub(crate) fn waits(self) -> bool {
         matches!(self, Self::Plan | Self::Step | Self::Leg)
     }
-    /// A soldier waits for this to begin a walk, not to go on with one.
-    pub(crate) fn plans(self) -> bool {
-        matches!(self, Self::Plan | Self::Step)
-    }
     pub(crate) fn slot(self) -> usize {
         match self {
             Self::Plan => 0,
@@ -80,6 +84,7 @@ impl ProbeKind {
 }
 
 /// A route request owns these credits through all endpoint samples and replans.
+#[cfg(test)]
 #[derive(Clone, Copy, Debug)]
 pub(super) struct SearchBudget {
     pub drives: usize,
@@ -96,6 +101,7 @@ pub(super) struct SearchBudget {
     pub floorless: bool,
 }
 
+#[cfg(test)]
 impl SearchBudget {
     pub const ROW_ENTRIES: usize = 400_000;
 
@@ -133,12 +139,10 @@ impl SearchBudget {
         result
     }
 
-    pub fn check(&mut self, test: impl FnOnce() -> Option<bool>) -> Option<bool> {
-        spend_check(&mut self.drives, &mut self.waiting, test)
-    }
 }
 
 /// An answered check costs one credit. One that has to wait costs nothing.
+#[cfg(test)]
 pub(super) fn spend_check(
     drives: &mut usize,
     waiting: &mut bool,
@@ -160,12 +164,16 @@ pub(crate) fn drive_limit(span: f64) -> usize {
     (span.min(256.) * 25.) as usize + 120
 }
 
+#[cfg(test)]
 const MAX_EDGES: usize = 131_072;
 // Round up only graph corridors. The two actual endpoints still use the
 // asking soldier's footprint. Unusually large movers keep their own radius.
+#[cfg(test)]
 const BODY_RADII: [f64; 5] = [0.30, 0.40, 0.45, 0.48, 0.50];
+#[cfg(test)]
 const MAX_CACHE_ROWS: usize = 256;
 
+#[cfg(test)]
 fn corridor_radius(radius: f64) -> f64 {
     BODY_RADII
         .into_iter()
@@ -174,18 +182,22 @@ fn corridor_radius(radius: f64) -> f64 {
 }
 /// How far an endpoint may attach to a level, and how much height it may
 /// have between.
+#[cfg(test)]
 fn node_reach(hub: &Swbf2Hub) -> f64 {
     v8math::max(hub.radius, 15.) + 12.
 }
+#[cfg(test)]
 fn storey(node: Vec3, point: Vec3) -> f64 {
     0.9 + v8math::sqrt(h2(point.x, point.z, node.x, node.z)) * 0.55
 }
 /// How far an endpoint may join a corridor between two levels.
+#[cfg(test)]
 const CORRIDOR_REACH: f64 = 16.;
 
 /// Where a point stands along a corridor (its polyline from the near node to the far one): the
 /// segment whose clamped flat projection is nearest and that projection (height along the
 /// segment). None when the nearest place is the near node itself (nothing to go on along).
+#[cfg(test)]
 fn corridor_onward(line: &[Vec3], point: Vec3) -> Option<(usize, Vec3)> {
     let mut best: Option<(f64, usize, Vec3)> = None;
     for (seg, pair) in line.windows(2).enumerate() {
@@ -207,7 +219,9 @@ fn corridor_onward(line: &[Vec3], point: Vec3) -> Option<(usize, Vec3)> {
     }
     best.map(|(_, seg, mid)| (seg, mid))
 }
+#[cfg(test)]
 const ROW_BUDGET: usize = 8 * 1024 * 1024;
+#[cfg(test)]
 const NONE: usize = usize::MAX;
 
 /// Direction matters at a step or drop. Compare all coordinates on a hit.
@@ -282,6 +296,7 @@ impl Clearance {
         }
         true
     }
+    #[cfg(test)]
     pub(super) fn try_check(
         &mut self,
         a: Vec3,
@@ -307,6 +322,7 @@ impl Clearance {
     }
 }
 
+#[cfg(test)]
 pub(crate) trait Survey {
     fn floors(&mut self, hub: &Swbf2Hub, out: &mut Vec<Vec3>);
     fn floor(&mut self, near: Vec3) -> Option<Vec3>;
@@ -324,7 +340,9 @@ pub(crate) trait Survey {
 
 // A standalone authored graph uses its recorded heights. Battle admission
 // replaces this survey with the world's composed collision and soldier mover.
+#[cfg(test)]
 pub(crate) struct Authored;
+#[cfg(test)]
 impl Survey for Authored {
     fn floors(&mut self, hub: &Swbf2Hub, out: &mut Vec<Vec3>) {
         out.push(hub.pos());
@@ -337,11 +355,13 @@ impl Survey for Authored {
     }
 }
 
+#[cfg(test)]
 #[derive(Clone, Copy, Debug)]
 struct Node {
     hub: usize,
     point: Vec3,
 }
+#[cfg(test)]
 #[derive(Clone, Copy, Debug)]
 struct Edge {
     from: usize,
@@ -389,6 +409,7 @@ impl Waypoints {
         out
     }
 
+    #[cfg(test)]
     pub(super) fn push(&mut self, point: Vec3) -> bool {
         let idx = usize::from(self.len);
         if idx >= self.points.len() {
@@ -404,19 +425,24 @@ impl Waypoints {
     }
 }
 
+#[cfg(test)]
 pub(super) trait PointProbe {
     fn foot(&mut self, point: Vec3) -> Option<Vec3>;
     fn walk(&mut self, from: Vec3, to: Vec3, movement: u8) -> Option<bool>;
 }
 
+#[cfg(test)]
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Attachment {
     pub node: usize,
     pub bend: Waypoints,
     pub length: f64,
 }
+#[cfg(test)]
 pub(super) type Attachments = [Option<Attachment>; 3];
 
+#[cfg(test)]
+#[allow(dead_code)]
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Trip {
     pub start: Attachment,
@@ -431,6 +457,7 @@ pub(super) struct Trip {
     pub geometric_end: bool,
     pub result: RouteQuery,
 }
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Key {
     goal: usize,
@@ -438,6 +465,7 @@ struct Key {
     jet: bool,
     radius: u64,
 }
+#[cfg(test)]
 #[derive(Clone, Debug)]
 struct Row {
     key: Option<Key>,
@@ -446,6 +474,7 @@ struct Row {
     hops: Vec<u16>,
 }
 
+#[cfg(test)]
 #[derive(Clone, Debug, Default)]
 pub struct Floors {
     nodes: Vec<Node>,
@@ -473,6 +502,7 @@ fn length(a: Vec3, b: Vec3) -> f64 {
 }
 // Shorten an ordinary leg only within the supported directed corridor. Keep
 // the arc hop in the result so callers see that it crosses a connection.
+#[cfg(test)]
 fn along_corridor(a: Vec3, b: Vec3, from: Vec3, to: Vec3) -> bool {
     let (x, z) = (b.x - a.x, b.z - a.z);
     let span = x * x + z * z;
@@ -504,6 +534,7 @@ pub(in crate::ai::nav) fn clear(
         && !barriers.segment_blocked(a, b, r, mask, None)
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 fn edge_barrier_clear(
     barriers: &mut BarrierSet,
@@ -611,6 +642,7 @@ pub(super) fn barrier_detour(
     best.map(|(_, c1, c2)| Waypoints::two(c1, c2))
 }
 
+#[cfg(test)]
 pub(super) fn handoff_bends(from: Vec3, to: Vec3) -> impl Iterator<Item = Vec3> {
     let dx = to.x - from.x;
     let dz = to.z - from.z;
@@ -647,6 +679,7 @@ pub(super) fn handoff_bends(from: Vec3, to: Vec3) -> impl Iterator<Item = Vec3> 
     climb_crease.chain(near_long).chain(bends(from, to))
 }
 
+#[cfg(test)]
 pub(super) fn bends(from: Vec3, to: Vec3) -> impl Iterator<Item = Vec3> {
     let dx = to.x - from.x;
     let dz = to.z - from.z;
@@ -664,6 +697,7 @@ pub(super) fn bends(from: Vec3, to: Vec3) -> impl Iterator<Item = Vec3> {
     })
 }
 
+#[cfg(test)]
 pub(crate) fn meets(a: Vec3, b: Vec3, box_: &[f64; 6]) -> bool {
     let low = [
         v8math::min(a.x, b.x) - 0.6,
@@ -678,6 +712,8 @@ pub(crate) fn meets(a: Vec3, b: Vec3, box_: &[f64; 6]) -> bool {
     (0..3).all(|k| high[k] >= box_[k] && low[k] <= box_[k + 3])
 }
 
+#[cfg(test)]
+#[allow(dead_code)]
 impl Floors {
     /// Pick a surveyed floor point inside `hub` from a uniform `pick` in `[0, 1)`.
     pub(crate) fn hub_floor_point(&self, hub: usize, pick: f64) -> Option<Vec3> {

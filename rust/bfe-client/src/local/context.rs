@@ -81,6 +81,8 @@ pub struct Native {
     explosions: Vec<u32>,
     /// BFE_AI_TRACE: a census of the bots every ten seconds on stderr.
     census: Option<bfe_sim::host::census::Census>,
+    /// BFE_BOT_MOTION: how the bots move (jitter, paths, sliding feet), a line a minute on stderr.
+    motion: Option<Box<bfe_sim::host::bot_motion::BotMotion>>,
     graphics_trace: bool,
     check_mission_start: bool,
 }
@@ -172,6 +174,7 @@ impl Native {
             host_content: admission.host_content.clone(),
             explosions: admission.explosions.clone(),
             census: std::env::var_os("BFE_AI_TRACE").map(|_| Default::default()),
+            motion: std::env::var_os("BFE_BOT_MOTION").map(|_| Box::default()),
             graphics_trace: std::env::var_os("BFE_GRAPHICS_TRACE").is_some(),
             check_mission_start: false,
         })
@@ -424,6 +427,13 @@ impl Engine for Native {
                 if let Some(census) = &mut self.census {
                     if let Ok(Some(line)) = census.sample(&self.context.value, tick as u64, 600) {
                         for line in line.lines() { eprintln!("ai census local {line}"); }
+                    }
+                }
+                if let Some(motion) = &mut self.motion {
+                    // A float tick cast saturates: negative and NaN read as 0.
+                    let tick = tick as u32;
+                    if motion.sample(&self.context.value, tick).is_ok() && tick.is_multiple_of(3_600) {
+                        eprintln!("BOTMOTION {{\"tick\":{tick},\"account\":{}}}", motion.json());
                     }
                 }
                 Ok(output)

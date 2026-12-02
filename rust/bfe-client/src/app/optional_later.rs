@@ -32,6 +32,10 @@ struct Record {
     /// Games queued after the one PLAY NOW stopped at, each with its copy: prepared whole.
     #[serde(default)]
     games: Vec<Queued>,
+    /// 2005 sides whose pieces a finished background run could not build: not asked for again
+    /// at every start (a later preparation the player starts still builds them).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pieces_tried: Vec<String>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Clone)]
@@ -46,7 +50,7 @@ fn read(user_data: &Path) -> Option<Record> {
 
 fn write(user_data: &Path, record: &Record) {
     let path = user_data.join(FILE);
-    if record.families.is_empty() && record.games.is_empty() {
+    if record.families.is_empty() && record.games.is_empty() && record.pieces_tried.is_empty() {
         let _ = std::fs::remove_file(path);
     } else if let Ok(body) = serde_json::to_vec(record) {
         let _ = bfe_storage::write_text_record(&path, &body, |text| serde_json::from_str::<Record>(text).is_ok());
@@ -135,6 +139,111 @@ pub fn optional_share(snapshot: &PrepareSnapshot) -> f64 {
     }
     let done = counted.iter().filter(|s| matches!(s.status.as_str(), "done" | "failed" | "left-out")).count();
     done as f64 / counted.len() as f64
+}
+
+/// Whether a prepared 2005 tree in `content` has a map without the water record of its optional
+/// step (prepared before the step existed, or the step stopped): the menu's background run writes
+/// just those, and meanwhile the map shows what it showed before (Jabba's Palace's cistern dry).
+/// As for the pieces, only a complete tree of the current tools generation (`generation`) is
+/// asked: an older one would have its core prepared again behind the menu.
+pub fn swbf2_water_missing(content: &Path, generation: u32) -> bool {
+    let Ok(tree) = bfe_desktop::swbf2_tree::locate(content) else {
+        return false;
+    };
+    let Ok(text) = std::fs::read_to_string(tree.dir.join(".prepare-swbf2.json")) else {
+        return false;
+    };
+    let Ok(record) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return false;
+    };
+    if record.get("swbf2Version").and_then(serde_json::Value::as_f64) != Some(f64::from(generation))
+        || record.get("complete").and_then(serde_json::Value::as_bool) != Some(true)
+    {
+        return false;
+    }
+    let done = record.get("done").and_then(serde_json::Value::as_array).map(Vec::as_slice).unwrap_or_default();
+    done.iter().filter_map(serde_json::Value::as_str).filter_map(|step| step.strip_prefix("map:")).any(|map| {
+        !tree.dir.join("water").join(map).join("water.json").is_file()
+    })
+}
+
+/// Leaves the water records a prepared 2005 tree in `content` lacks to the menu's background run
+/// ([`swbf2_water_missing`]).
+pub fn note_swbf2_water(user_data: &Path, content: &Path, generation: Option<u32>) {
+    let Some(generation) = generation else { return };
+    if swbf2_water_missing(content, generation) && !pending_for(user_data, content, GameFamily::Swbf2) {
+        eprintln!("game content: the water of the 2005 maps without terrain is written in the background");
+        remember(user_data, content, GameFamily::Swbf2);
+    }
+}
+
+/// Whether a prepared 2005 tree in `content` has a side without the pieces its units break into
+/// (prepared before they existed, or their step stopped): the menu's background run builds just
+/// those, and the game plays meanwhile as it did before them.
+/// Only a complete tree of the current tools generation (`generation`) is asked: an older one
+/// gets its pieces at its next preparation, never from a background run that would redo its
+/// core. A side counts as having its pieces when the receipt lists its `pieces/<side>/` files
+/// (with `chunks.json`) and each is there at its listed size, so a damaged pack is rebuilt.
+pub fn swbf2_pieces_missing(content: &Path, generation: u32) -> Vec<String> {
+    let Ok(tree) = bfe_desktop::swbf2_tree::locate(content) else {
+        return Vec::new();
+    };
+    let Ok(text) = std::fs::read_to_string(tree.dir.join(".prepare-swbf2.json")) else {
+        return Vec::new();
+    };
+    let Ok(record) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return Vec::new();
+    };
+    if record.get("swbf2Version").and_then(serde_json::Value::as_f64) != Some(f64::from(generation))
+        || record.get("complete").and_then(serde_json::Value::as_bool) != Some(true)
+    {
+        return Vec::new();
+    }
+    let shared = record.pointer("/outputs/*").and_then(serde_json::Value::as_array).map(Vec::as_slice).unwrap_or_default();
+    let listed = |side: &str| {
+        let prefix = format!("pieces/{side}/");
+        let rows: Vec<(&str, f64)> = shared
+            .iter()
+            .filter_map(|row| Some((row.get(0)?.as_str()?, row.get(1)?.as_f64()?)))
+            .filter(|(rel, _)| rel.starts_with(&prefix))
+            .collect();
+        rows.iter().any(|(rel, _)| rel.strip_prefix(&prefix) == Some("chunks.json"))
+            && rows.iter().all(|(rel, size)| {
+                std::fs::metadata(tree.dir.join(rel)).is_ok_and(|m| m.is_file() && m.len() as f64 == *size)
+            })
+    };
+    let done = record.get("done").and_then(serde_json::Value::as_array).map(Vec::as_slice).unwrap_or_default();
+    done.iter()
+        .filter_map(serde_json::Value::as_str)
+        .filter_map(|step| step.strip_prefix("side:"))
+        .filter(|side| !listed(side))
+        .map(str::to_string)
+        .collect()
+}
+
+/// The 2005 output generation of the tools in `project_root` (their content-version.json).
+pub fn tools_generation(project_root: &Path) -> Option<u32> {
+    bfe_desktop::swbf2_tree::swbf2_tools(Some(&project_root.join("tools"))).ok().map(|tools| tools.generation)
+}
+
+/// Leaves the pieces of a prepared 2005 tree in `content` that lacks some to the menu's
+/// background run ([`swbf2_pieces_missing`]), unless a finished run already tried every such side.
+pub fn note_swbf2_pieces(user_data: &Path, content: &Path, generation: Option<u32>) {
+    let Some(generation) = generation else { return };
+    let tried = record_for(user_data, content).pieces_tried;
+    let untried = swbf2_pieces_missing(content, generation).into_iter().any(|side| !tried.contains(&side));
+    if untried && !pending_for(user_data, content, GameFamily::Swbf2) {
+        eprintln!("game content: the 2005 pieces units break into are built in the background");
+        remember(user_data, content, GameFamily::Swbf2);
+    }
+}
+
+/// A background 2005 run finished: the sides it still left without pieces are not asked for again.
+pub fn pieces_tried(user_data: &Path, content: &Path, generation: Option<u32>) {
+    let Some(generation) = generation else { return };
+    let mut record = record_for(user_data, content);
+    record.pieces_tried = swbf2_pieces_missing(content, generation);
+    write(user_data, &record);
 }
 
 /// A background run owned by the menu: the optional work of a game, or a queued game's whole
@@ -230,6 +339,82 @@ mod tests {
         std::fs::write(dir.join(FILE), format!("{{\"content\":{:?},\"families\":[\"swbf1\"]}}", content.to_string_lossy())).unwrap();
         assert_eq!(pending(&dir, &content), vec![GameFamily::Swbf1]);
         assert!(queued(&dir, &content).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_prepared_2005_map_without_its_water_record_is_left_to_the_background() {
+        let dir = std::env::temp_dir().join(format!("bfe-optional-water-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let content = dir.join("game-data");
+        let tree = content.join("swbf2").join(".content");
+        std::fs::create_dir_all(tree.join("maps/tat3")).unwrap();
+        // No receipt: nothing prepared, nothing to write.
+        assert!(!swbf2_water_missing(&content, 15));
+        // An older generation or an unfinished receipt is never asked: its core would be prepared again.
+        std::fs::write(tree.join(".prepare-swbf2.json"), r#"{"swbf2Version":14,"complete":true,"done":["map:tat3"]}"#).unwrap();
+        assert!(!swbf2_water_missing(&content, 15));
+        std::fs::write(tree.join(".prepare-swbf2.json"), r#"{"swbf2Version":15,"complete":false,"done":["map:tat3"]}"#).unwrap();
+        assert!(!swbf2_water_missing(&content, 15));
+        note_swbf2_water(&dir, &content, None);
+        assert!(!pending_for(&dir, &content, GameFamily::Swbf2));
+        std::fs::write(tree.join(".prepare-swbf2.json"), r#"{"swbf2Version":15,"complete":true,"done":["map:tat3","map:geo1","side:imp"]}"#).unwrap();
+        assert!(swbf2_water_missing(&content, 15));
+        note_swbf2_water(&dir, &content, Some(15));
+        assert!(pending_for(&dir, &content, GameFamily::Swbf2));
+        for map in ["tat3", "geo1"] {
+            std::fs::create_dir_all(tree.join("water").join(map)).unwrap();
+            std::fs::write(tree.join("water").join(map).join("water.json"), r#"{"water":null}"#).unwrap();
+        }
+        assert!(!swbf2_water_missing(&content, 15));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_prepared_2005_side_without_its_pieces_is_left_to_the_background() {
+        let dir = std::env::temp_dir().join(format!("bfe-optional-pieces-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let content = dir.join("game-data");
+        let tree = content.join("swbf2").join(".content");
+        std::fs::create_dir_all(tree.join("sides/cis")).unwrap();
+        let receipt = |version: u32, complete: bool, rows: &str| {
+            let text = format!(
+                r#"{{"swbf2Version":{version},"complete":{complete},"done":["map:geo1","side:cis","side:rep"],"outputs":{{"*":[{rows}]}}}}"#
+            );
+            std::fs::write(tree.join(".prepare-swbf2.json"), text).unwrap();
+        };
+        // No receipt: nothing prepared, nothing to build.
+        assert!(swbf2_pieces_missing(&content, 15).is_empty());
+        receipt(15, true, "");
+        assert_eq!(swbf2_pieces_missing(&content, 15), ["cis", "rep"]);
+        // An older generation, or a tree not finished: never a background run.
+        receipt(14, true, "");
+        assert!(swbf2_pieces_missing(&content, 15).is_empty());
+        receipt(15, false, "");
+        assert!(swbf2_pieces_missing(&content, 15).is_empty());
+        note_swbf2_pieces(&dir, &content, Some(15));
+        assert!(!pending_for(&dir, &content, GameFamily::Swbf2));
+        note_swbf2_pieces(&dir, &content, None);
+        assert!(!pending_for(&dir, &content, GameFamily::Swbf2));
+        receipt(15, true, "");
+        note_swbf2_pieces(&dir, &content, Some(15));
+        assert!(pending_for(&dir, &content, GameFamily::Swbf2));
+        forget(&dir, &content, GameFamily::Swbf2);
+        // Packs on disk and listed at their sizes: nothing missing. Unlisted, or the wrong size
+        // (damaged): missing again, so it is rebuilt.
+        for side in ["cis", "rep"] {
+            std::fs::create_dir_all(tree.join("pieces").join(side)).unwrap();
+            std::fs::write(tree.join("pieces").join(side).join("chunks.json"), r#"{"models":{}}"#).unwrap();
+        }
+        assert_eq!(swbf2_pieces_missing(&content, 15), ["cis", "rep"], "files the receipt does not list");
+        receipt(15, true, r#"["pieces/cis/chunks.json",13],["pieces/rep/chunks.json",13]"#);
+        assert!(swbf2_pieces_missing(&content, 15).is_empty());
+        receipt(15, true, r#"["pieces/cis/chunks.json",13],["pieces/rep/chunks.json",13],["pieces/rep/chunks.bin",40]"#);
+        assert_eq!(swbf2_pieces_missing(&content, 15), ["rep"], "a listed file missing");
+        // A finished run that could not build rep: not asked for again at the next start.
+        pieces_tried(&dir, &content, Some(15));
+        note_swbf2_pieces(&dir, &content, Some(15));
+        assert!(!pending_for(&dir, &content, GameFamily::Swbf2));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

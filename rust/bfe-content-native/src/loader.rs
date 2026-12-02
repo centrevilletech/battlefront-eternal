@@ -733,6 +733,14 @@ impl Loader {
         if let Some(water) = metadata.get_mut("water") {
             crate::water::whole_numbers(water);
         }
+        // A world whose water has no terrain grid beside it (Jabba's Palace's cistern, Kamino's
+        // sea) has it in its own record, from an optional preparation step. It is drawn and heard
+        // from here; the battle's world, which the simulation reads, stays as prepared.
+        if metadata.get("water").is_none_or(Value::is_null) {
+            if let Some(water) = crate::water::standalone(|path| textures.read(path), map) {
+                metadata["water"] = water;
+            }
+        }
         if let Some(path) = pack.get("spaceDust").and_then(|d| d.get("Texture")).and_then(Authored::as_str).and_then(|name| effect_textures.get(name)) {
             match textures.load(path) {
                 Ok(image) => metadata["spaceDustImage"] = image.into(),
@@ -800,6 +808,37 @@ impl Loader {
             }
         }
         append_pack_swbf2(&mut models, &rigs, "", &resolve, &mut textures)?;
+        // The pieces droids, droidekas and hulls come apart in (presentation
+        // only, each side's in pieces/<side>/ with its own textures; none for a
+        // copy whose pieces are not built yet, when nothing is thrown).
+        // A side's pack that cannot be read or drawn (damaged, cut short) is left
+        // out with a line in the log: that side throws no pieces, the battle loads.
+        let mut seen = std::collections::BTreeSet::new();
+        for side in &content.battle.sides {
+            let (pack, own) = match read_piece_pack(&textures, &side.name) {
+                Ok(Some(found)) => found,
+                Ok(None) => continue,
+                Err(e) => {
+                    eprintln!("Skipping the {} pieces: {e}", side.name);
+                    continue;
+                }
+            };
+            let mut fresh = bfe_content::models::ModelMap::default();
+            for (name, parts) in pack.iter() {
+                if !seen.contains(name) {
+                    fresh.set(name, parts.clone());
+                }
+            }
+            let resolve_piece = |name: &str| own.get(&name.to_lowercase()).cloned().or_else(|| resolve(name));
+            let mut meshes = Vec::new();
+            match append_pack_swbf2(&mut meshes, &fresh, "", &resolve_piece, &mut textures) {
+                Ok(()) => {
+                    seen.extend(fresh.iter().map(|(name, _)| name.to_string()));
+                    models.extend(meshes);
+                }
+                Err(e) => eprintln!("Skipping the {} pieces: {e}", side.name),
+            }
+        }
 
         append_pack_swbf2(&mut models, &effect_models, "effects/", &|name| {
             effect_textures.get(&name.to_lowercase()).cloned()
@@ -1231,6 +1270,32 @@ pub(crate) fn material_swbf2_extended(
 pub(crate) fn truth(value: &Value) -> bool {
     !matches!(value, Value::Null | Value::Bool(false)) && value.as_f64() != Some(0.0)
 }
+/// A side's pieces: its models and its own texture table (name to path).
+pub(crate) type PiecePack = (bfe_content::models::ModelMap, BTreeMap<String, String>);
+
+/// One side's pieces pack (`pieces/<side>/`): its models and its own texture
+/// table. None when the side has none (no `chunks.json`, or no models); an
+/// error when the pack is there but damaged, which the loader logs and skips.
+pub(crate) fn read_piece_pack(
+    textures: &Library,
+    side: &str,
+) -> Result<Option<PiecePack>, String> {
+    let dir = format!("pieces/{side}");
+    let file = |name: &str| textures.read(&format!("{dir}/{name}"));
+    let Ok(json) = file("chunks.json") else { return Ok(None) };
+    let source = format!("{dir}/chunks.json");
+    let records = bfe_content::json::parse_bytes(&json).map_err(|e| format!("{source}: {e}"))?;
+    if records.get("models").and_then(Authored::as_object).is_none_or(|m| m.is_empty()) {
+        return Ok(None);
+    }
+    let buf = file("chunks.bin").map_err(|e| format!("{dir}/chunks.bin: {e}"))?;
+    let index = file("chunks_index.bin").map_err(|e| format!("{dir}/chunks_index.bin: {e}"))?;
+    let floats = bfe_content::bin_arrays::f32s(&buf).map_err(|e| format!("{source}: {e}"))?;
+    let indices = bfe_content::bin_arrays::u32s(&index).map_err(|e| format!("{source}: {e}"))?;
+    let pack = bfe_content::models::model_pack_swbf2(records.get("models"), &floats, &indices, &source)?;
+    Ok(Some((pack, table(&dir, records.get("textures")))))
+}
+
 pub(crate) fn table(directory: &str, value: Option<&Authored>) -> BTreeMap<String, String> {
     value
         .and_then(Authored::as_object)
@@ -1633,6 +1698,27 @@ mod placed_mesh_tests {
     }
 
     // A side copy of a placed model that names no texture comes before the
+    // A damaged pieces pack is an error for its side (the loader logs it and
+    // goes on); a side with none, or with an empty list, has nothing to read.
+    #[test]
+    fn a_damaged_pieces_pack_is_an_error_for_its_side_only() {
+        let dir = std::env::temp_dir().join(format!("bfe-pieces-{}-{:?}", std::process::id(), std::thread::current().id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for side in ["cut", "torn", "empty"] {
+            std::fs::create_dir_all(dir.join("pieces").join(side)).unwrap();
+        }
+        // Models listed, buffers missing; a record that is not JSON; no models at all.
+        std::fs::write(dir.join("pieces/cut/chunks.json"), r#"{"models":{"piece":[]}}"#).unwrap();
+        std::fs::write(dir.join("pieces/torn/chunks.json"), "{\"models\":").unwrap();
+        std::fs::write(dir.join("pieces/empty/chunks.json"), r#"{"models":{},"textures":{}}"#).unwrap();
+        let library = Library::new(&dir, true, 4096, 0).unwrap();
+        assert!(read_piece_pack(&library, "cut").is_err());
+        assert!(read_piece_pack(&library, "torn").is_err());
+        assert!(matches!(read_piece_pack(&library, "empty"), Ok(None)));
+        assert!(matches!(read_piece_pack(&library, "absent"), Ok(None)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     // map's own copy: the placed part takes the map's, with its texture.
     #[test]
     fn a_placed_part_takes_the_maps_own_model_before_a_side_copy() {
