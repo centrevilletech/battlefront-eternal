@@ -2,7 +2,7 @@
 //! there, completed again without a preparation.
 
 use super::{
-    classify, confirm_lock, io_failure, locate_with, lock_existing, lock_new, strings, write_origin, Checked, Ops,
+    classify, confirm_lock, importable, io_failure, locate_with, lock_existing, lock_new, strings, write_origin, Checked, Ops,
     Origin, Problem, StartError, Swbf2Record, Swbf2Tools, RECORD_TEMP,
 };
 use bfe_content::layout::SWBF2_PREPARE_STATE_FILE;
@@ -74,7 +74,9 @@ fn restorable(ops: &Ops, dir: &Path, tools: &Swbf2Tools) -> Checked<Option<serde
         Ok(_) | Err(Problem::Found(_)) => return Ok(None),
         Err(failure) => return Err(failure),
     };
-    if generation != tools.generation || fields.get("complete") != Some(&Value::Bool(false)) {
+    // A tree of an older generation this build plays is healed the same way (the shared step is one no later
+    // generation rebuilds): healed, it plays, and its own update to this generation comes after.
+    if !importable(generation, tools.generation) || fields.get("complete") != Some(&Value::Bool(false)) {
         return Ok(None);
     }
     let owned =
@@ -116,5 +118,5 @@ fn restorable(ops: &Ops, dir: &Path, tools: &Swbf2Tools) -> Checked<Option<serde
     // A complete record keeps no list of an earlier run's files.
     fields.remove("previousOutputs");
     let origin = Origin::Dedicated { fields: fields.clone(), generation };
-    Ok((classify(ops, dir, tools, None, origin)? == Swbf2Record::Complete).then_some(fields))
+    Ok(classify(ops, dir, tools, None, origin)?.plays().then_some(fields))
 }

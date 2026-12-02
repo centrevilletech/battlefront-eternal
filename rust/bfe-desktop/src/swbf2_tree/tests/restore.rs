@@ -60,6 +60,28 @@ fn a_record_left_unfinished_at_the_shared_step_with_every_file_there_is_complete
     }
 }
 
+// A library preview 417 left unfinished at the shared step, of the generation before the tools' (the player skipped
+// the preview that healed it): healed the same way, it plays as the older generation it is, and the update to the
+// tools' generation comes after (no copy of the game is needed to play it meanwhile).
+#[test]
+fn an_older_generation_left_unfinished_at_the_shared_step_is_healed_and_plays() {
+    let s = Scratch::new("restore-older");
+    let game = install(&s.join("game"));
+    let root = s.join("older");
+    let dir = swbf2_dir(&root);
+    tree(&dir, &game, |fields| {
+        left_unfinished_at_the_shared_step(fields);
+        fields.insert("swbf2Version".into(), json!(GENERATION - 1));
+    });
+    put(&dir, "common/sky/suns.json", br#"{"maps":{}}"#);
+    assert_eq!(found(&dir, &game), Swbf2Record::Resumable, "as preview 417 left it");
+    assert_eq!(restore_shared_step(&root, &tools()), Ok(true));
+    assert_eq!(found(&dir, &game), Swbf2Record::Upgradable, "healed: it plays, and its update follows");
+    let record: Value = serde_json::from_slice(&fs::read(dir.join(SWBF2_PREPARE_STATE_FILE)).unwrap()).unwrap();
+    assert_eq!((record["complete"].clone(), record["swbf2Version"].clone()), (json!(true), json!(GENERATION - 1)));
+    assert_eq!(restore_shared_step(&root, &tools()), Ok(false), "once");
+}
+
 #[test]
 fn a_record_is_restored_only_when_the_shared_step_alone_is_unfinished_and_whole() {
     let s = Scratch::new("restore-not");
@@ -68,6 +90,7 @@ fn a_record_is_restored_only_when_the_shared_step_alone_is_unfinished_and_whole(
     let nothing: &dyn Fn(&Path) = &|_| {};
     let as_left: &dyn Fn(&mut serde_json::Map<String, Value>) = &|_| {};
     let cases: [Case; 9] = [
+        ("a generation this build does not play", &|fields| { fields.insert("swbf2Version".into(), json!(1)); }, nothing),
         ("a file of the step is gone", as_left, &|dir| fs::remove_file(dir.join("common/hud/presentation.json")).unwrap()),
         ("a file of the step changed its size", as_left, &|dir| put(dir, "common/anim_banks.json", b"{\"banks\":[1]}")),
         ("a first person file changed its bytes", as_left, &|dir| put(dir, "firstperson/anims.bin", &[5, 6, 7, 9])),
@@ -75,7 +98,6 @@ fn a_record_is_restored_only_when_the_shared_step_alone_is_unfinished_and_whole(
         ("another step is unfinished too", &|fields| { fields.insert("done".into(), json!(["map:zz1", SOUND_STEP])); }, nothing),
         ("another step failed too", &|fields| { fields.insert("failed".into(), json!(["common", "side:qa"])); }, nothing),
         ("the step never finished before", &|fields| { fields.remove("previousOutputs"); }, nothing),
-        ("an earlier generation, which the tools bring up to date", &|fields| { fields.insert("swbf2Version".into(), json!(GENERATION - 1)); }, nothing),
         ("a newer run already listed the step", &|fields| {
             let rows = fields["previousOutputs"]["common"].clone();
             fields["outputs"].as_object_mut().unwrap().insert("common".into(), rows);
