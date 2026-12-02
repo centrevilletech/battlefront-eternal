@@ -1220,6 +1220,13 @@ run of this repository's own branches passed. `build/ci/quick.sh` is a short
 check for a machine with many cores before pushing: the policy, the budgets
 and the tests of the crates a branch changes.
 
+`build/first-start-matrix.sh` plays the start of every kind of player with the
+packaged client and the real preparation tools: owning the 2004 game, the 2005
+game or both; starting fresh, from the library the previous preview prepared,
+or from one a stopped preparation left unfinished; on Linux and, under Wine, on
+the Windows build. It needs both games, so no hosted runner can run it: run it
+by hand before a release (about 8 minutes with `--quick`, see its header).
+
 The macOS `arm64` checks are `build/ci/macos.sh` (the same lint, tests and
 server start as Linux), then the app bundle, disk image and update payload
 built and checked by `build/ci/macos-package.sh`, and a start of the packaged
