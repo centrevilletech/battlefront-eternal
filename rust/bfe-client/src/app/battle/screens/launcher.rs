@@ -209,6 +209,10 @@ impl Live {
             .wave
             .filter(|_| observed.deploying)
             .map(|due| due.saturating_sub(observed.tick) as f64 / 60.);
+        port.mission.deploy_next = observed
+            .wave
+            .filter(|_| observed.deploy_ready && !observed.deploying)
+            .map(|due| due.saturating_sub(observed.tick) as f64 / 60.);
         port.mission.places = true;
         port.mission.unnamed_posts = true;
         let signature = (
