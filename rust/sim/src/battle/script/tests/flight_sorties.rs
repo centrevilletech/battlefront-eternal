@@ -1377,6 +1377,99 @@ fn prepared_space_parked_census() {
     }
 }
 
+// Measurement, not a check: time to die on a set pass. On Space Mygeeto with the
+// mission's bots flying (16 a side), the human Republic pilot boards a parked
+// craft (BFE_TTD_CRAFT, default arc170; also vwing, gunship), takes off, and flies
+// at full throttle without boost or evasion at a point 250 m over the CIS ship's
+// sensor, then straight on along that line, for at most two minutes. Seeds
+// BFE_SEEDS (default 1..=12). One TTD line per seed: seconds from clearing the
+// hangar's region to death (or "alive"), hull every 5 s, enemy craft pointing at
+// him within 800 m every 5 s, and the hull lost by source (craft class or ship
+// object name).
+#[test]
+#[ignore = "requires the prepared Space Assault mission; prints a table"]
+fn prepared_space_time_to_die() {
+    if !prepared() {
+        return;
+    }
+    let want = std::env::var("BFE_TTD_CRAFT").unwrap_or_else(|_| "arc170".into());
+    let seeds: Vec<u32> = std::env::var("BFE_SEEDS").ok()
+        .map_or_else(|| (1..=12).collect(), |s| s.split(',').filter_map(|v| v.parse().ok()).collect());
+    for seed in seeds {
+        let Ok(mut b) = Battle::start_seeded(("spa6", "cw", "rep"), "ass", PILOT, 16, Flying::Both, seed) else { continue };
+        b.advance();
+        let key = b.world.space_player_unit(b.admitted.handles.player).unwrap();
+        let Some(id) = b.world.space().unwrap().fighters.iter()
+            .find(|f| f.alive && f.team == 1 && f.state == SpaceFlightState::Landed && !f.occupied()
+                && b.world.space().unwrap().profiles[f.profile_index].class_name.contains(want.as_str()))
+            .map(|f| f.id) else { println!("TTD seed={seed} no parked {want}"); continue };
+        let at_seat = { let s = b.world.space().unwrap(); let f = &s.fighters[id]; f.seat_world_position(&s.profiles[f.profile_index], 0) };
+        put_soldier(&mut b.world, key.reference(), at_seat);
+        let Some(seat) = b.world.space_board_seat(&key, id, 0) else { println!("TTD seed={seed} could not board"); continue };
+        let class = { let s = b.world.space().unwrap(); s.profiles[s.fighters[id].profile_index].class_name.clone() };
+        let sensor = b.world.space_building_by_name("cis_cap1_sensor2").unwrap();
+        let point = b.world.space().unwrap().buildings.iter().find(|a| a.building_index == sensor).unwrap().center;
+        let goal = [point[0], point[1] + 250., point[2]];
+        let (mut took_off, mut clear, mut line, mut dir) = (None, None::<u32>, String::new(), None::<[f64; 3]>);
+        let start_hits = b.human_hits.len();
+        let mut died = None;
+        while b.tick < 60 * 150 {
+            let space = b.world.space().unwrap();
+            let f = &space.fighters[id];
+            if !(f.alive && f.generation == seat.generation) {
+                died = Some(b.tick);
+                break;
+            }
+            if clear.is_none() && f.state == SpaceFlightState::Flying && space.bounds.landing_zone_at(f.position).is_none() {
+                clear = Some(b.tick);
+            }
+            if let Some(c) = clear {
+                if (b.tick - c).is_multiple_of(300) {
+                    let chasers = space.fighters.iter().filter(|o| {
+                        if !o.alive || o.team != 2 || o.state != SpaceFlightState::Flying {
+                            return false;
+                        }
+                        let d = distance(o.position, f.position);
+                        let to: [f64; 3] = std::array::from_fn(|i| (f.position[i] - o.position[i]) / v8math::max(d, 1e-6));
+                        let fw = o.forward();
+                        d < 800. && to[0] * fw[0] + to[1] * fw[1] + to[2] * fw[2] > 0.9
+                    }).count();
+                    line += &format!(" t{}={:.0}%/{chasers}", (b.tick - c) / 60, 100. * f.health / f.max_health);
+                }
+                if b.tick - c >= 60 * 120 {
+                    break;
+                }
+            }
+            let input = match took_off {
+                None if f.state == SpaceFlightState::Landed => SpacePilotInput { takeoff_or_land: !f.action_held, ..Default::default() },
+                None if f.state == SpaceFlightState::Flying => { took_off = Some(b.tick); SpacePilotInput { throttle: 1.0, ..Default::default() } }
+                None => SpacePilotInput::default(),
+                Some(t) if b.tick - t < 110 => SpacePilotInput { throttle: 1.0, ..Default::default() },
+                Some(_) => {
+                    // At the point, keep the line it was flown on.
+                    if dir.is_none() && distance(f.position, goal) < 150. {
+                        dir = Some(f.forward());
+                    }
+                    let to = dir.map_or(goal, |d| std::array::from_fn(|i| f.position[i] + d[i] * 1000.));
+                    aim(f, to, 1., false)
+                }
+            };
+            b.world.space_control_seat(seat, input);
+            b.advance();
+        }
+        let mut by: std::collections::BTreeMap<String, f64> = std::collections::BTreeMap::new();
+        for (_, hull, _, from) in &b.human_hits[start_hits..] {
+            *by.entry(from.clone()).or_default() += hull;
+        }
+        let ttd = match (died, clear) {
+            (Some(d), Some(c)) => format!("{:.1}", f64::from(d - c) / 60.),
+            (Some(_), None) => "died_in_hangar".into(),
+            (None, _) => "alive".into(),
+        };
+        println!("TTD {class} seed={seed} ttd={ttd} hits={}{line} by={by:?}", b.human_hits.len() - start_hits);
+    }
+}
+
 /// Whether two craft standing on a deck share floor: their collision boxes,
 /// turned by their headings, overlap seen from above (separating axes) and
 /// their heights overlap.
@@ -1385,7 +1478,7 @@ fn decks_overlap(space: &crate::space::SpaceBattlefield, a: &SpaceFighter, b: &S
         let p = &space.profiles[f.profile_index];
         let (lo, hi) = (p.contact_bounds_min, p.contact_bounds_max);
         let (r, n) = (f.right(), f.forward());
-        let flat = |v: [f64; 3]| { let l = v[0].hypot(v[2]).max(1e-9); [v[0] / l, v[2] / l] };
+        let flat = |v: [f64; 3]| { let l = v8math::max(v8math::hypot(v[0], v[2]), 1e-9); [v[0] / l, v[2] / l] };
         let (r, n) = (flat(r), flat(n));
         let corners: Vec<[f64; 2]> = [(lo[0], lo[2]), (hi[0], lo[2]), (hi[0], hi[2]), (lo[0], hi[2])].iter()
             .map(|&(x, z)| [f.position[0] + r[0] * x + n[0] * z, f.position[2] + r[1] * x + n[1] * z]).collect();
@@ -1397,7 +1490,7 @@ fn decks_overlap(space: &crate::space::SpaceBattlefield, a: &SpaceFighter, b: &S
         return false;
     }
     axa.iter().chain(axb.iter()).all(|ax| {
-        let span = |c: &[[f64; 2]]| c.iter().map(|p| p[0] * ax[0] + p[1] * ax[1]).fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), d| (l.min(d), h.max(d)));
+        let span = |c: &[[f64; 2]]| c.iter().map(|p| p[0] * ax[0] + p[1] * ax[1]).fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), d| (v8math::min(l, d), v8math::max(h, d)));
         let (sa, sb) = (span(&ca), span(&cb));
         sa.0 < sb.1 && sb.0 < sa.1
     })
@@ -1475,7 +1568,7 @@ fn prepared_space_landing_overlaps() {
                             "OVERLAP {map} seed={seed} t={:.1} {how} last={}(team {}, {:?}, crew={}) on={}(team {}, {:?}, crew={}) zone={zone} pad={} dy={:+.2} flat={:.1}",
                             f64::from(tick) / 60., class(last), last.team, last.state, last.occupied(), class(other), other.team, other.state, other.occupied(),
                             space.pads.get(other.pad_index).map_or("-", |p| p.name.as_str()), last.position[1] - other.position[1],
-                            (last.position[0] - other.position[0]).hypot(last.position[2] - other.position[2]),
+                            v8math::hypot(last.position[0] - other.position[0], last.position[2] - other.position[2]),
                         );
                     }
                 }
