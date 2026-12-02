@@ -344,6 +344,8 @@ mod tests {
         let _ = fs::remove_dir_all(base);
     }
 
+    // macOS keeps the packaged icon and never bakes, so there is nothing to reuse there.
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn a_bake_runs_once_and_is_reused() {
         let base = root("reuse");
@@ -364,6 +366,8 @@ mod tests {
         let _ = fs::remove_dir_all(base);
     }
 
+    // On macOS every case returns the packaged icon for the platform's own reason.
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn no_content_a_failure_and_a_timeout_keep_the_packaged_icon() {
         let base = root("fallback");
