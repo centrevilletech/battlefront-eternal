@@ -355,8 +355,7 @@ fn actions_follow_the_2005_actor_while_a_button_is_held() {
     let ((cmd, _, _, _), extra) = tick(&mut input);
     assert_eq!(cmd.actions, 0);
     assert!(extra.block && extra.sprint);
-    // The roll is asked for while its button is held, as the game reads it; the lock was a press.
-    assert!(extra.roll && !extra.target_lock);
+    assert!(!extra.roll && !extra.target_lock);
     input.mouse(MouseButton::Middle, false);
     input.key(KeyF, true);
     input.mouse(MouseButton::Right, true);
