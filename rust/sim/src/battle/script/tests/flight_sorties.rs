@@ -50,15 +50,19 @@ impl Battle {
         Self::start_on(("spa6", "cw", "rep"), mode, class, bots, flying).unwrap()
     }
 
-    fn start_on((map, era, side): (&str, &str, &str), mode: &str, class: &str, bots: u32, flying: Flying) -> Result<Self, String> {
+    fn start_on(on: (&str, &str, &str), mode: &str, class: &str, bots: u32, flying: Flying) -> Result<Self, String> {
+        Self::start_seeded(on, mode, class, bots, flying, 81)
+    }
+
+    fn start_seeded((map, era, side): (&str, &str, &str), mode: &str, class: &str, bots: u32, flying: Flying, seed: u32) -> Result<Self, String> {
         let files = bfe_content::files::DirFiles::from_resolved_root(prepared_root(), bfe_family::GameFamily::Swbf2);
         let options = Options {
             family: GameFamily::Swbf2, mode: mode.into(), practice_target: None, map: map.into(),
-            side: side.into(), unit: Some(class.into()), seed: 81, heroes: false, enhanced: false,
+            side: side.into(), unit: Some(class.into()), seed, heroes: false, enhanced: false,
             name: None, bots: Bots::default(),
         };
         let selection = MissionSelection {
-            family: GameFamily::Swbf2, map: map.into(), era: era.into(), mode: mode.into(), seed: 81,
+            family: GameFamily::Swbf2, map: map.into(), era: era.into(), mode: mode.into(), seed,
         };
         let mut world = World::new();
         let preferences = MissionPreferences { bots_per_team: Some(bots), direct_spawn: true, ..Default::default() };
@@ -1369,6 +1373,114 @@ fn prepared_space_parked_census() {
             for _ in 0..60 {
                 b.advance();
             }
+        }
+    }
+}
+
+/// Whether two craft standing on a deck share floor: their collision boxes,
+/// turned by their headings, overlap seen from above (separating axes) and
+/// their heights overlap.
+fn decks_overlap(space: &crate::space::SpaceBattlefield, a: &SpaceFighter, b: &SpaceFighter) -> bool {
+    let rect = |f: &SpaceFighter| {
+        let p = &space.profiles[f.profile_index];
+        let (lo, hi) = (p.contact_bounds_min, p.contact_bounds_max);
+        let (r, n) = (f.right(), f.forward());
+        let flat = |v: [f64; 3]| { let l = v[0].hypot(v[2]).max(1e-9); [v[0] / l, v[2] / l] };
+        let (r, n) = (flat(r), flat(n));
+        let corners: Vec<[f64; 2]> = [(lo[0], lo[2]), (hi[0], lo[2]), (hi[0], hi[2]), (lo[0], hi[2])].iter()
+            .map(|&(x, z)| [f.position[0] + r[0] * x + n[0] * z, f.position[2] + r[1] * x + n[1] * z]).collect();
+        (corners, [r, n], [f.position[1] + lo[1], f.position[1] + hi[1]])
+    };
+    let (ca, axa, ya) = rect(a);
+    let (cb, axb, yb) = rect(b);
+    if ya[1] < yb[0] || yb[1] < ya[0] {
+        return false;
+    }
+    axa.iter().chain(axb.iter()).all(|ax| {
+        let span = |c: &[[f64; 2]]| c.iter().map(|p| p[0] * ax[0] + p[1] * ax[1]).fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), d| (l.min(d), h.max(d)));
+        let (sa, sb) = (span(&ca), span(&cb));
+        sa.0 < sb.1 && sb.0 < sa.1
+    })
+}
+
+// Measurement, not a check: over seeds (BFE_SEEDS, default 1..=12) of every
+// Space Assault mission with its bots flying (BFE_MINUTES, default 5), how
+// often two craft share deck floor. One OVERLAP line per new pair: who came
+// last (a craft landing onto another, a craft made on a pad another stands
+// on, or neither), the pad or landing region, and both classes and teams.
+// One LANDINGS line per seed: craft that set down, by team.
+#[test]
+#[ignore = "requires the prepared Space Assault missions; prints a table"]
+fn prepared_space_landing_overlaps() {
+    if !prepared() {
+        return;
+    }
+    let only = std::env::var("BFE_BOARD_MAP").ok();
+    let seeds: Vec<u32> = std::env::var("BFE_SEEDS").ok()
+        .map_or_else(|| (1..=12).collect(), |s| s.split(',').filter_map(|v| v.parse().ok()).collect());
+    let minutes: u32 = std::env::var("BFE_MINUTES").ok().and_then(|s| s.parse().ok()).unwrap_or(5);
+    for (map, era) in SPACE_MISSIONS {
+        if only.as_deref().is_some_and(|m| m != map) {
+            continue;
+        }
+        let [(side, [class, _]), _] = space_classes(era);
+        for &seed in &seeds {
+            let Ok(mut b) = Battle::start_seeded((map, era, side), "ass", class, 16, Flying::Both, seed) else {
+                println!("OVERLAP {map} seed={seed} admission failed");
+                continue;
+            };
+            let mut seen = std::collections::BTreeSet::new();
+            let mut pairs = std::collections::BTreeSet::new();
+            let mut state: Vec<(u32, SpaceFlightState)> = Vec::new();
+            let (mut landings, mut overlaps) = ([0u32; 3], [0u32; 3]);
+            for tick in 0..minutes * 3600 {
+                b.advance();
+                if tick % 10 != 0 {
+                    continue;
+                }
+                let space = b.world.space().unwrap();
+                // What happened since the last look: craft made (new generation) or set down.
+                let mut fresh = Vec::new();
+                let mut set_down = Vec::new();
+                state.resize(space.fighters.len(), (u32::MAX, SpaceFlightState::Flying));
+                for f in space.fighters.iter().filter(|f| f.alive) {
+                    let (generation, was) = state[f.id];
+                    if seen.insert((f.id, f.generation)) && f.state == SpaceFlightState::Landed && generation != f.generation {
+                        fresh.push(f.id);
+                    } else if f.state == SpaceFlightState::Landed && was != SpaceFlightState::Landed {
+                        set_down.push(f.id);
+                        landings[f.team.clamp(0, 2) as usize] += 1;
+                    }
+                    state[f.id] = (f.generation, f.state);
+                }
+                let resting = |f: &&SpaceFighter| f.alive && matches!(f.state, SpaceFlightState::Landed | SpaceFlightState::Landing);
+                let craft: Vec<&SpaceFighter> = space.fighters.iter().filter(resting).collect();
+                for (i, a) in craft.iter().enumerate() {
+                    for c in &craft[i + 1..] {
+                        if !decks_overlap(space, a, c) {
+                            continue;
+                        }
+                        let key = (a.id, a.generation, c.id, c.generation);
+                        if !pairs.insert(key) {
+                            continue;
+                        }
+                        let (last, how) = if fresh.contains(&c.id) { (c, "made_on_occupied_pad") } else if fresh.contains(&a.id) { (a, "made_on_occupied_pad") }
+                            else if set_down.contains(&c.id) || c.state == SpaceFlightState::Landing { (c, "landed_onto") }
+                            else if set_down.contains(&a.id) || a.state == SpaceFlightState::Landing { (a, "landed_onto") } else { (c, "other") };
+                        let other = if last.id == a.id { c } else { a };
+                        overlaps[last.team.clamp(0, 2) as usize] += 1;
+                        let zone = space.bounds.landing_zone_at(last.position).map_or("-".to_string(), |z| z.name.clone());
+                        let class = |f: &SpaceFighter| space.profiles[f.profile_index].class_name.clone();
+                        println!(
+                            "OVERLAP {map} seed={seed} t={:.1} {how} last={}(team {}, {:?}, crew={}) on={}(team {}, {:?}, crew={}) zone={zone} pad={} dy={:+.2} flat={:.1}",
+                            f64::from(tick) / 60., class(last), last.team, last.state, last.occupied(), class(other), other.team, other.state, other.occupied(),
+                            space.pads.get(other.pad_index).map_or("-", |p| p.name.as_str()), last.position[1] - other.position[1],
+                            (last.position[0] - other.position[0]).hypot(last.position[2] - other.position[2]),
+                        );
+                    }
+                }
+            }
+            println!("LANDINGS {map} seed={seed} team1={} team2={} overlaps team1={} team2={}", landings[1], landings[2], overlaps[1], overlaps[2]);
         }
     }
 }
