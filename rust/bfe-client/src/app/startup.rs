@@ -98,13 +98,23 @@ fn has_prepared_sound(dir: &Path, swbf2: bool, enhanced: bool) -> bool {
             || dir.join(".prepare.json").is_file() && dir.join("audio").is_dir())
 }
 
+/// Which game's prepared sound the library `dir` keeps up to date: the 2004 game's at its top, or
+/// else, in a library holding only the 2005 game, the 2005 tree's (`swbf2/.content`, where its
+/// record and its Enhanced sound are). None when neither has sound to maintain.
+fn sound_family(dir: &Path, enhanced: bool) -> Option<bfe_family::GameFamily> {
+    if has_prepared_sound(dir, false, enhanced) {
+        return Some(bfe_family::GameFamily::Swbf1);
+    }
+    let tree = bfe_content::layout::family_dir(dir, bfe_family::GameFamily::Swbf2);
+    (tree.join(".prepare-swbf2.json").is_file() && has_prepared_sound(&tree, true, enhanced))
+        .then_some(bfe_family::GameFamily::Swbf2)
+}
+
 /// The menu owns this optional preparation session. Dropping it also stops its encoders.
 pub(super) fn prepared_sound_session(dir: &Path, store: &AppSettingsStore) -> Option<PrepareSession> {
-    let swbf2 = dir.join(".prepare-swbf2.json").is_file();
     let enhanced = store.desktop.enhanced_sound != Some(false);
-    if !has_prepared_sound(dir, swbf2, enhanced) {
-        return None;
-    }
+    let family = sound_family(dir, enhanced)?;
+    let swbf2 = family == bfe_family::GameFamily::Swbf2;
     let resources = super::settings::application_resources();
     let platform = current_platform_str().to_string();
     let tools = toolchain_paths(&ToolchainOptions {
@@ -114,9 +124,10 @@ pub(super) fn prepared_sound_session(dir: &Path, store: &AppSettingsStore) -> Op
     let mut env: BTreeMap<_, _> = env::vars().collect();
     env.insert("BFE_FAMILY".into(), if swbf2 { "swbf2" } else { "swbf1" }.into());
     let options = PrepareSpawnOptions {
-        toolchain: tools, game_dir: store.desktop.game_dir.as_ref().map(PathBuf::from).unwrap_or_default(),
+        // The copy of that game; the tools find its tree under the library (`swbf2/.content` for 2005).
+        toolchain: tools, game_dir: store.desktop.game_dir_for(family).map(PathBuf::from).unwrap_or_default(),
         content_dir: dir.to_owned(), env, platform, include_add_ons: true, enhanced_sound: enhanced, plan_only: false,
-        family: if swbf2 { bfe_family::GameFamily::Swbf2 } else { bfe_family::GameFamily::Swbf1 },
+        family,
     };
     let log = store.paths.prepare_log_file.with_file_name("sound-maintenance.log");
     PrepareSession::start_sound_maintenance(options, log).map_err(|error| {
@@ -1366,6 +1377,27 @@ mod tests {
         std::fs::write(root.join(".prepare.json"), b"{}").unwrap();
         assert!(has_prepared_sound(&root, false, false));
         assert!(!has_prepared_sound(&root, true, false));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A library holding only the 2005 game keeps its record and its Enhanced sound in its 2005
+    /// tree: the release's sound update runs there (it was marked done without running, as the
+    /// library's top has no sound of its own).
+    #[test]
+    fn the_sound_update_finds_a_2005_only_librarys_sound_in_its_tree() {
+        use bfe_family::GameFamily;
+        let root = env::temp_dir().join(format!("bfe-sound-family-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let tree = bfe_content::layout::family_dir(&root, GameFamily::Swbf2);
+        std::fs::create_dir_all(tree.join("audio/enhanced")).unwrap();
+        std::fs::write(tree.join(".prepare-swbf2.json"), b"{}").unwrap();
+        // What the update looked at before: the library's top, which has neither.
+        assert!(!root.join(".prepare-swbf2.json").is_file() && !has_prepared_sound(&root, false, true));
+        assert_eq!(sound_family(&root, true), Some(GameFamily::Swbf2));
+        assert_eq!(sound_family(&root, false), None, "the Classic 2005 sound has no update to run");
+        // With the 2004 game beside it, the 2004 game's sound is the one kept up to date, as before.
+        std::fs::create_dir_all(root.join("audio/enhanced")).unwrap();
+        assert_eq!(sound_family(&root, true), Some(GameFamily::Swbf1));
         std::fs::remove_dir_all(root).unwrap();
     }
     /// Verifies that the fallback font atlas produces valid non-empty RGBA pixels and glyph entries.
