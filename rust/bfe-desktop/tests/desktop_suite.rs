@@ -3694,6 +3694,44 @@ fn prepared_from_and_clear_preserve_lowercase_2004_tree() {
     );
 }
 
+/// A record of a 2005 copy is never the 2004 game's, under every spelling rule, on a disk that
+/// ignores letter case: there `GameData/Data/_LVL_PC` names the 2005 copy's `GameData/data/_lvl_pc`
+/// (Windows, macOS). Linux ignores no case, so links stand in for such a disk here and the
+/// comparison is tested on every system.
+#[test]
+fn a_2005_record_is_never_the_2004_games_on_a_disk_that_ignores_case() {
+    let tmp = TempDir::new("case-folding-families");
+    let bf2_game = tmp.path().join("bf2");
+    make_swbf2_install(&bf2_game, false);
+    let lvl = bf2_game.join("GameData/data/_lvl_pc");
+    let folded = bf2_game.join("GameData/Data/_LVL_PC");
+    if !folded.exists() {
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("data", bf2_game.join("GameData/Data")).unwrap();
+            std::os::unix::fs::symlink("_lvl_pc", bf2_game.join("GameData/data/_LVL_PC")).unwrap();
+        }
+    }
+    assert!(folded.is_dir(), "the 2004 spelling names the 2005 folder, as on a disk that ignores case");
+    let recorded = |path: &Path| PrepareState {
+        game: Some(path.to_string_lossy().into_owned()),
+        ..PrepareState::default()
+    };
+    let canonical = fs::canonicalize(&lvl).unwrap();
+    for platform in ["linux", "win32", "darwin"] {
+        for state in [recorded(&canonical), recorded(&lvl), recorded(&folded)] {
+            assert!(!prepared_from(Some(&state), Some(&bf2_game), platform), "{platform}: {:?}", state.game);
+            assert!(
+                !prepared_from_for(Some(&state), Some(&bf2_game), GameFamily::Swbf1, platform),
+                "{platform}: {:?}",
+                state.game
+            );
+        }
+    }
+    // The 2005 game's own check still takes its record.
+    assert!(prepared_from_for(Some(&recorded(&canonical)), Some(&bf2_game), GameFamily::Swbf2, "linux"));
+}
+
 /// A 2004 library recorded under another spelling of the same copy (here a link to it; on
 /// Windows also a short 8.3 name, a junction or a long-path prefix) is still that copy's: its
 /// prepared files are kept, not cleared before a preparation.
