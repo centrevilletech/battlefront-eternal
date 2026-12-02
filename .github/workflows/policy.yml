@@ -1,0 +1,36 @@
+name: Repository policy
+
+# The repository's rules that need no build (build/ci/policy.sh: no game files, the unsafe and
+# 64-bit budget, the released battle table), on every change, documentation included: ci.yml
+# skips a change of documentation only, and a file under docs/ is checked here all the same.
+# GitHub-hosted runners only, as in ci.yml.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: policy-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  policy:
+    name: Repository policy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # The tests of the budget checks run Clippy on small planted crates.
+      - name: Install Rust toolchain
+        run: bash build/ci/install-rust.sh
+
+      - name: Repository policy (budgets, game files, released battle table)
+        run: bash build/ci/policy.sh

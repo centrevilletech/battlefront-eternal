@@ -80,6 +80,11 @@ bfe-test-gate = { path = "../bfe-test-gate" }
 # Free disk space before a preparation starts (statvfs through a safe wrapper).
 rustix = { version = "1.1", features = ["fs"] }
 
+[target.'cfg(windows)'.dependencies]
+# PlayStation pads read from their own input reports (Windows has no gamepad mapping for
+# them); the crate's Windows backend in Rust, no C library.
+hidapi = { version = "2.6", default-features = false, features = ["windows-native"] }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 # Reuse the Xlib connection behind winit's X11 window; other backends do not load it.
 x11-dl = "2.21"

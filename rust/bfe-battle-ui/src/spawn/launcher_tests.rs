@@ -114,6 +114,58 @@ fn a_missions_first_tab_advances_from_the_highlighted_post() {
     assert_eq!(model.post.as_deref(), Some("ford"));
 }
 
+// A pad's shoulders on the spawn screen: right steps to the next post ("Tab"), left back
+// ("TabBack"), and the two follow on from each other.
+#[test]
+fn the_shoulders_step_the_posts_both_ways() {
+    use super::input::{SpawnInput, SpawnInputAction};
+    let mut port = Port::new();
+    for name in ["ridge", "weir"] {
+        port.posts.push(SpawnPostEntry { name: name.into(), ..port.posts[0].clone() });
+    }
+    let mut model = opened(&port);
+    let mut input = SpawnInput::default();
+    let mut step = |model: &mut SpawnModel, code| {
+        input.key(model, code, true, false, true, |_, _| None);
+        let action = input.update(0.016, model, &port, 0.5, |_, _, _| None);
+        input.key(model, code, false, false, true, |_, _| None);
+        assert_eq!(action, SpawnInputAction::None);
+        model.post.clone().unwrap()
+    };
+    let first = model.post.clone().unwrap();
+    let back = step(&mut model, "TabBack");
+    assert_ne!(back, first);
+    assert_eq!(step(&mut model, "Tab"), first);
+    assert_eq!(step(&mut model, "TabBack"), back);
+    let mut seen = vec![step(&mut model, "TabBack")];
+    seen.push(step(&mut model, "TabBack"));
+    seen.push(step(&mut model, "TabBack"));
+    seen.sort();
+    assert_eq!(seen, ["ford", "ridge", "weir"]);
+}
+
+// The deploy key's release must reach the screen: a press that deploys and is never let go
+// here leaves the key held, and the next opening deploys at once (a pad press closed the
+// screen and its release went to the soldier). Let go, the next opening waits for the player.
+#[test]
+fn a_deploy_key_never_let_go_deploys_the_next_life_at_once() {
+    use super::input::{SpawnInput, SpawnInputAction};
+    let port = Port::new();
+    for released in [false, true] {
+        let mut model = opened(&port);
+        let mut input = SpawnInput::default();
+        input.key(&model, "Space", true, false, true, |_, _| None);
+        assert_eq!(input.update(0.016, &mut model, &port, 0.5, |_, _, _| None), SpawnInputAction::Spawn);
+        if released {
+            input.key(&model, "Space", false, false, false, |_, _| None);
+        }
+        let mut next = opened(&port);
+        input.reset(768.);
+        let action = input.update(0.016, &mut next, &port, 0.5, |_, _, _| None);
+        assert_eq!(action == SpawnInputAction::Spawn, !released);
+    }
+}
+
 #[test]
 fn a_locked_specialist_can_be_inspected_without_committing_a_spawn() {
     let mut port = Port::new();
