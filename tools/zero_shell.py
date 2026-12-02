@@ -64,6 +64,7 @@ from zero_texture import decode_texture, safe_name
 
 ROOT = Path(__file__).resolve().parents[1]
 from zero_paths import GAME, resolve, write_text_lf  # noqa: E402
+from zero_retry import replace  # noqa: E402
 from zero_paths import PUBLIC  # noqa: E402
 
 
@@ -179,7 +180,7 @@ def write_picture(path, width, height, rgba):
     part = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.part")
     part.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(bytes(raw), 9))
                      + chunk(b"IEND", b""))
-    os.replace(part, path)
+    replace(part, path)
 
 
 # ---------------------------------------------------------------- text
@@ -482,7 +483,7 @@ def write_movie_index(catalog, game=GAME, public=PUBLIC):
     manifest_path = out / "manifest.json"
     part = manifest_path.with_suffix(".json.part")
     write_text_lf(part, json.dumps(manifest, indent=1) + "\n")
-    part.replace(manifest_path)
+    replace(part, manifest_path)
     removed = 0
     for old in out.glob("*.webm"):
         old.unlink(missing_ok=True)

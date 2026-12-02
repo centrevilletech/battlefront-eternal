@@ -19,6 +19,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from PIL import Image
+from zero_retry import replace
 
 
 def enlarge(image, scale):
@@ -56,7 +57,7 @@ def make(common, output, name, relative, scale, before):
     result = enlarge(image, scale)
     part = output / f".{filename}.{os.getpid()}.tmp"
     result.save(part, "WEBP", lossless=True, exact=True, method=6)
-    os.replace(part, output / filename)
+    replace(part, output / filename)
     return relative, {"file": filename, "width": image.width, "height": image.height, "sha256": digest}
 
 

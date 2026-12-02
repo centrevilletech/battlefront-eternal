@@ -54,6 +54,7 @@ GENERATOR = "tools/zero_ai.py 1"
 ROOT = Path(__file__).resolve().parents[1]
 from zero_paths import GAME  # noqa: E402
 from zero_paths import PUBLIC  # noqa: E402
+from zero_retry import replace  # noqa: E402
 MAPS = PUBLIC / "maps"
 JSON_FILE = "ai-nav.json"
 BIN_FILE = "ai-nav.bin"
@@ -661,7 +662,7 @@ def _source_name(path):
 def _write(path, payload):
     temp = path.with_name(path.name + ".tmp")
     temp.write_bytes(payload)
-    temp.replace(path)
+    replace(temp, path)
 
 
 def export_map(name, archive=None, out=None):

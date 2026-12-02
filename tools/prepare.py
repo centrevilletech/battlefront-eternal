@@ -117,6 +117,7 @@ import zero_language
 import zero_memory
 from zero_addon import add_ons, missions
 from zero_paths import GAME, PUBLIC, install_dir, resolve, write_text_lf
+from zero_retry import replace, rmtree
 
 TOOLS = Path(__file__).resolve().parent
 # Re-exports the armies when it moves (stored as the state's muzzleVersion):
@@ -232,7 +233,7 @@ class State:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         temp = self.path.with_suffix(".tmp")
         write_text_lf(temp, json.dumps(self.data, indent=1))
-        temp.replace(self.path)
+        replace(temp, self.path)
 
 
 def has_modules(*names):
@@ -527,7 +528,7 @@ def remove_map(map_id):
     folder = PUBLIC / "maps" / map_id
     if not re.fullmatch(r"[a-z0-9_]+", map_id) or not folder.is_dir():
         return False
-    shutil.rmtree(folder, ignore_errors=True)
+    rmtree(folder, ignore_errors=True)
     return True
 
 
@@ -834,7 +835,7 @@ def clear_stream_sessions(root):
     if locks.is_dir():
         for path in locks.iterdir():
             if path.name.startswith("streams-") and path.is_dir():
-                shutil.rmtree(path, ignore_errors=True)
+                rmtree(path, ignore_errors=True)
 
 
 def stream_session(root):
@@ -1569,7 +1570,7 @@ def main():
         return result
     finally:
         for folder in (texture_copies, compiled):
-            shutil.rmtree(folder, ignore_errors=True)
+            rmtree(folder, ignore_errors=True)
         lock.close()
 
 

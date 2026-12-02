@@ -38,6 +38,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 from zero_paths import PUBLIC, write_text_lf  # noqa: E402
+from zero_retry import replace  # noqa: E402
 CACHE = Path.home() / ".cache" / "bf-tools"
 MANIFEST = "ktx2.json"
 MINIMUM = (4, 4)  # `ktx create --assign-tf` arrived in KTX-Software 4.4
@@ -325,7 +326,7 @@ def encode_one(encoder, job):
     folder = shared_copies()
     shared = folder / shared_name(encoder, job.sha1) if folder else None
     if shared is not None and copy_shared(shared, temporary):
-        os.replace(temporary, job.target)
+        replace(temporary, job.target)
         job.copied = True
         return job, job.target.stat().st_size, None
     command = [encoder.path, "create", *FLAGS, "--threads", "1", str(job.png), str(temporary)]
@@ -339,7 +340,7 @@ def encode_one(encoder, job):
         return job, None, lines[-1] if lines else f"ktx exited with {run.returncode}"
     if shared is not None:
         keep_shared(temporary, shared)
-    os.replace(temporary, job.target)
+    replace(temporary, job.target)
     return job, job.target.stat().st_size, None
 
 
@@ -377,7 +378,7 @@ def finish(folder, encoder, log):
     if not target.is_file() or target.read_text() != text:
         temporary = folder.path / f".{MANIFEST}.{os.getpid()}.tmp"
         write_text_lf(temporary, text)
-        os.replace(temporary, target)
+        replace(temporary, target)
     note = f", {folder.failed} failed" if folder.failed else ""
     note += f", {folder.removed} stale removed" if folder.removed else ""
     log(f"ktx2: {shown(folder.path)}: {folder.encoded} encoded, {folder.unchanged} unchanged, "

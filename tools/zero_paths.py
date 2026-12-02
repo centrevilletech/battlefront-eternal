@@ -14,6 +14,7 @@ from pathlib import Path, PurePath
 from uuid import uuid4
 
 import zero_family
+from zero_retry import replace, unlink
 
 FAMILY = zero_family.current()
 PROFILE = zero_family.profile(FAMILY)
@@ -114,11 +115,11 @@ def atomic_write(path, data, label, *, sync=False):
             if sync:
                 handle.flush()
                 os.fsync(handle.fileno())
-        part.replace(path)
+        replace(part, path)
         if sync:
             sync_folder(path.parent)
     finally:
-        part.unlink(missing_ok=True)
+        unlink(part, missing_ok=True)
 
 
 def sync_folder(folder):
@@ -144,7 +145,7 @@ def replace_durably(part, path):
     rename on disk after it."""
     with open(part, "r+b") as handle:
         os.fsync(handle.fileno())
-    Path(part).replace(path)
+    replace(part, path)
     sync_folder(Path(path).parent)
 
 

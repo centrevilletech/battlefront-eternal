@@ -83,6 +83,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 from zero_family import is_swbf2  # noqa: E402
 from zero_paths import PUBLIC as _PUBLIC, read_archive, write_text_lf  # noqa: E402
+from zero_retry import replace  # noqa: E402
 PUBLIC = _PUBLIC / "audio"
 OUT = PUBLIC / "enhanced"
 RATE = 48000
@@ -898,7 +899,7 @@ def write_flac(path, y):
         sf.write(str(part), np.clip(np.asarray(y).T, -1, 1), RATE, subtype="PCM_24", format="FLAC")
         with part.open("rb+") as handle:
             os.fsync(handle.fileno())
-        part.replace(path)
+        replace(part, path)
     finally:
         part.unlink(missing_ok=True)
 
@@ -954,7 +955,7 @@ def write_opus_from(path, channels, frames, chunk):
             raise subprocess.CalledProcessError(code, cmd)
         with part.open("rb+") as output:
             os.fsync(output.fileno())
-        part.replace(path)
+        replace(part, path)
     finally:
         part.unlink(missing_ok=True)
 
@@ -1093,18 +1094,10 @@ def write_record(path, kind, loop, report, **proof):
 def replace_shared(part, path, kind, loop):
     """part over path. On Windows the rename is refused while another battle
     has path open (reading it, or replacing it with the same record): retry
-    briefly, then count it done when a current record is already there
-    (every writer writes the item's files before its record)."""
-    delay = 0.01
-    for _ in range(8):
-        try:
-            part.replace(path)
-            return
-        except PermissionError:
-            time.sleep(delay)
-            delay *= 2
+    briefly (zero_retry), then count it done when a current record is already
+    there (every writer writes the item's files before its record)."""
     try:
-        part.replace(path)
+        replace(part, path)
     except PermissionError:
         if current_entry(path, kind, loop) is None:
             raise
@@ -1114,7 +1107,7 @@ def write_json(path, data):
     part = path.with_name(f".{uuid.uuid4().hex}.part")
     try:
         write_text_lf(part, json.dumps(data, indent=1, sort_keys=True))
-        part.replace(path)
+        replace(part, path)
     finally:
         part.unlink(missing_ok=True)
 
@@ -1177,7 +1170,7 @@ def shared_stream_settings(session, stream, settings):
         saved[stream] = settings
         pending = choices.with_suffix(".tmp")
         write_text_lf(pending, json.dumps(saved))
-        pending.replace(choices)
+        replace(pending, choices)
         return settings
 
 
@@ -1204,7 +1197,7 @@ def plan_stream_settings(session, battles):
             saved.setdefault(name, settings)
         pending = choices.with_suffix(".tmp")
         write_text_lf(pending, json.dumps(saved))
-        pending.replace(choices)
+        replace(pending, choices)
 
 
 def segment_job(args, wait=True):
@@ -1386,7 +1379,7 @@ def place_stream(source, target):
             shutil.copyfile(source, part)
             with part.open("rb+") as output:
                 os.fsync(output.fileno())
-        part.replace(target)
+        replace(part, target)
     finally:
         part.unlink(missing_ok=True)
 

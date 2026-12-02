@@ -8,9 +8,9 @@ import ntpath
 from pathlib import Path, PurePosixPath, PureWindowsPath
 import re
 import stat
-import shutil
 import tempfile
 
+from zero_retry import replace, rmtree, unlink
 from zero_sound_health import old_manifest_directory, original_part
 
 MACHINERY = {".prepare.lock", ".locks", ".prepare-swbf2.json", ".prepare-swbf2.tmp", ".prepare.json",
@@ -226,10 +226,10 @@ class Receipt:
             return
         self.path.parent.mkdir(parents=True, exist_ok=True)
         temp = self.path.with_suffix(".tmp")
-        temp.unlink(missing_ok=True)
+        unlink(temp, missing_ok=True)
         with temp.open("xb") as target:
             target.write(data)
-        temp.replace(self.path)
+        replace(temp, self.path)
 
 
 def workspace(root):
@@ -252,7 +252,7 @@ def clear_workspaces(root):
     if locks.is_dir():
         for path in locks.iterdir():
             if re.fullmatch(r"products-[a-z0-9_]{8}", path.name) and path.is_dir():
-                shutil.rmtree(path)
+                rmtree(path)
 
 
 def check_kind(path, info):
@@ -532,7 +532,7 @@ def merge_sound_index(root, work):
     target.parent.mkdir(parents=True, exist_ok=True)
     temp = target.with_name("index.json.part")
     temp.write_bytes(data)
-    temp.replace(target)
+    replace(temp, target)
     return [SOUND_INDEX, len(data)]
 
 
@@ -552,7 +552,7 @@ def publish_shared(root, work, rows):
         target = root / rel
         check_existing(target, directory=False)
         target.parent.mkdir(parents=True, exist_ok=True)
-        (work / rel).replace(target)
+        replace(work / rel, target)
         installed.append(row)
     return installed
 
@@ -588,7 +588,7 @@ def publish(root, work, key, rows, previous, recorded, *, record=None):
     for rel, *_ in ordered:
         target = root / rel
         target.parent.mkdir(parents=True, exist_ok=True)
-        (work / rel).replace(target)
+        replace(work / rel, target)
     for rel in retired:
-        (root / rel).unlink()
+        unlink(root / rel)
     return sorted(by_name.values())

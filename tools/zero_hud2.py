@@ -49,6 +49,7 @@ from zero_hash import fnv1a
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 from zero_paths import PUBLIC, beneath as _beneath, child as _child, write_text_lf  # noqa: E402
+from zero_retry import replace, unlink  # noqa: E402
 
 # Every field, element type and file name the 2005 load and hud_ chunks
 # use, by hash. One table for both files: they share most of it.
@@ -329,9 +330,9 @@ def atomic_output(root, relative):
         yield path
         # The folders on the way are still folders, not links put there meanwhile.
         inside()
-        path.replace(dest)
+        replace(path, dest)
     finally:
-        path.unlink(missing_ok=True)
+        unlink(path, missing_ok=True)
 
 
 def write_json(root, relative, payload):
