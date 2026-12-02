@@ -1372,6 +1372,9 @@ pub struct PrepQueue {
     pub next: Vec<(bfe_family::GameFamily, PathBuf, f64)>,
     /// This run continues one that was stopped before it finished.
     pub resumed: bool,
+    /// This run brings a complete library up to this version ([`tree_complete`] when it started): the
+    /// screen says so, and its time left counts an update's steps ([`super::pace::for_update`]).
+    pub updating: bool,
     /// The bytes the running game's preparation is expected to write in all.
     pub needed: f64,
     /// The time left last shown for the running game, and when ([`steady_left`]).
@@ -1423,10 +1426,35 @@ pub struct PrepQueue {
     pub core_marked: bool,
 }
 
+impl PrepQueue {
+    /// The paces this run's time left is worked out with: this computer's book, or for an update the same
+    /// with each step at an update's share of it ([`super::pace::for_update`]).
+    pub fn pace_book(&self, snapshot: &PrepareSnapshot) -> std::borrow::Cow<'_, super::pace::PaceBook> {
+        if self.updating {
+            std::borrow::Cow::Owned(super::pace::for_update(&self.book, snapshot, self.running))
+        } else {
+            std::borrow::Cow::Borrowed(&self.book)
+        }
+    }
+}
+
+/// Whether the prepared `family` tree in `target` is recorded complete: preparing it again brings it up to
+/// this version (or repairs it), it is not a first preparation.
+pub fn tree_complete(target: &Path, family: bfe_family::GameFamily) -> bool {
+    let path = bfe_content::layout::family_dir(target, family).join(bfe_content::layout::prepare_state_file(family));
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .is_some_and(|record| record["complete"] == Value::Bool(true))
+}
+
+/// The update screen's words: what a complete library brought up to this version goes through.
+pub const UPDATE_DETAIL: &str = "This version of Battlefront Eternal makes some of the game's prepared files again: what was prepared before is kept, and it takes a few minutes. Nothing is changed in your game folder.";
+
 /// What COPY DETAILS puts on the clipboard: the program, system and drive, where the preparation
 /// stands, where its log is, and the log's last lines (nothing the log does not already hold).
 pub fn preparation_details(snapshot: &PrepareSnapshot, queue: &PrepQueue, content: &Path, log: &Path) -> String {
-    let view = progress_view_with(snapshot, 0., queue.running, queue.shown_left.map(|s| s.left), true, Some(&queue.book));
+    let view = progress_view_with(snapshot, 0., queue.running, queue.shown_left.map(|s| s.left), true, Some(&queue.pace_book(snapshot)));
     let progress = view.progress.as_ref();
     let running: Vec<_> = snapshot.steps.iter().filter(|s| s.status == "running").map(|s| s.id.as_str()).collect();
     let mut lines = vec![
@@ -1578,9 +1606,10 @@ pub fn preparing_view(snapshot: &PrepareSnapshot, queue: &PrepQueue) -> SetupVie
     }
     let shown = queue.shown_left.map(|shown| shown.left);
     // The games after this one, at the pace this run shows this computer has.
-    let pace = work(snapshot, queue.running, Some(&queue.book));
+    let book = queue.pace_book(snapshot);
+    let pace = work(snapshot, queue.running, Some(&book));
     let extra: f64 = queue.next.iter().map(|(_, _, seconds)| seconds * pace.calibration).sum();
-    let mut v = progress_view_with(snapshot, extra, queue.running, shown, true, Some(&queue.book));
+    let mut v = progress_view_with(snapshot, extra, queue.running, shown, true, Some(&book));
     // A run past its word says so instead of a time it does not keep: the elapsed time and what is
     // happening, never "about 3 min left" an hour on.
     let slow_words = match queue.slow {
@@ -1695,7 +1724,14 @@ pub fn preparing_view(snapshot: &PrepareSnapshot, queue: &PrepQueue) -> SetupVie
             "Preparing the game's own files for this engine: maps, armies and movies. This happens once. Nothing is changed in your game folder. The Enhanced sound is off: you can add it later."
         }
         .into();
-        if queue.resumed {
+        if queue.updating {
+            v.title = format!("UPDATING {}", game_name(queue.running).to_uppercase());
+            v.detail = if snapshot.enhanced_sound {
+                UPDATE_DETAIL.to_string()
+            } else {
+                format!("{UPDATE_DETAIL} The Enhanced sound is off: you can add it later.")
+            };
+        } else if queue.resumed {
             v.detail = format!("Continuing where the last preparation stopped: the work done before is kept. {}", v.detail);
         }
     }
@@ -2438,6 +2474,41 @@ mod tests {
     fn the_found_card_says_what_decides_its_time() {
         let cores = super::super::pace::computer().cores as u32;
         assert_eq!(decided_by(), format!("; its processor ({cores} cores) decides how long"));
+    }
+
+    // A complete library brought up to this version: the screen says it is an update (never "continuing
+    // where the last preparation stopped"), and its time left counts an update's steps, a share of a whole
+    // preparation's (an update of the 2005 game took 4 min where 32 were shown).
+    #[test]
+    fn an_update_says_so_and_counts_an_updates_steps() {
+        let mut snapshot = bfe_desktop::prepare::create_snapshot();
+        snapshot.started_at = Some(0);
+        let step = |id: &str, status: &str| bfe_desktop::prepare::PrepareStep {
+            id: id.into(),
+            kind: "core".into(),
+            label: id.into(),
+            status: status.into(),
+            detail: None,
+            cached: false,
+            seconds: None,
+            started_at: None,
+            progress: None,
+            size: None,
+        };
+        snapshot.steps = ["tat2", "nab2", "kas2", "geo1", "hot1", "end1"].iter().map(|m| step(&format!("map:{m}"), "pending")).collect();
+        let family = bfe_family::GameFamily::Swbf2;
+        let first = PrepQueue { running: family, resumed: true, ..Default::default() };
+        let update = PrepQueue { running: family, resumed: true, updating: true, ..Default::default() };
+        let (a, b) = (preparing_view(&snapshot, &first), preparing_view(&snapshot, &update));
+        assert!(a.detail.starts_with("Continuing where the last preparation stopped"), "{}", a.detail);
+        assert!(b.title.starts_with("UPDATING ") && b.detail.starts_with(UPDATE_DETAIL), "{} / {}", b.title, b.detail);
+        assert!(!b.detail.contains("Continuing where"), "{}", b.detail);
+        let left = |q: &PrepQueue| work(&snapshot, family, Some(&q.pace_book(&snapshot))).left;
+        let (whole, part) = (left(&first), left(&update));
+        assert!(whole > 0. && part < whole * 0.5 && part > whole * 0.1, "whole {whole} s, update {part} s");
+        // The book this computer keeps is not the update's.
+        assert_eq!(*update.pace_book(&snapshot), super::super::pace::for_update(&update.book, &snapshot, family));
+        assert!(update.book.kinds.is_empty());
     }
 
     #[test]

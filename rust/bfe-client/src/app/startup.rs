@@ -920,7 +920,7 @@ impl StartupContentState {
             }
             return None;
         }
-        let work = super::first_run::work(latest, queue.running, Some(&queue.book));
+        let work = super::first_run::work(latest, queue.running, Some(&queue.pace_book(latest)));
         // The steady countdown starts once the tools have planned the work: before that there is
         // no estimate to hold to.
         let planned = work.measured && work.left > 0.;

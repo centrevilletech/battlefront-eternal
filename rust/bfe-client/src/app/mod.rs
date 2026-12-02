@@ -1482,11 +1482,15 @@ impl StandaloneWindowApp {
                     .map(|(family, _)| model.expected_bytes(*family))
                     .sum();
                 let fresh = needed > 0.;
+                // A complete tree prepared again: this version's update of it (the screen says so, and
+                // counts an update's steps).
+                let updating = resumed && first_run::tree_complete(&target, games[0].0);
                 let mut queue = first_run::PrepQueue {
                     running: games[0].0,
                     next: games[1..].iter().map(|(f, g)| (*f, g.clone(), seconds(*f))).collect(),
                     resumed,
-                    expected: seconds(games[0].0),
+                    updating,
+                    expected: seconds(games[0].0) * if updating { pace::UPDATE_SHARE } else { 1. },
                     book: pace::load_book(&self.settings.paths.user_data),
                     back: back.clone(),
                     ..Default::default()
