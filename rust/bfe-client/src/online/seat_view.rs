@@ -10,6 +10,7 @@ pub struct View {
     pivot: [f64; 3],
     up: [f64; 3],
     pub turret: bool,
+    pub force_mode: u8,
     pitch: [f64; 2],
     yaw: Option<[f64; 2]>,
     wrap: bool,
@@ -42,6 +43,7 @@ impl View {
             pivot: vector(&row["pivot"]),
             up: vector(&row["up"]),
             turret: !row["turret"].is_null(),
+            force_mode: row["forceMode"].as_u64().unwrap_or(0) as u8,
             pitch: [row["pitchLimits"][0].as_f64().unwrap_or(-1.5), row["pitchLimits"][1].as_f64().unwrap_or(1.5)],
             yaw: row["yawLimits"]
                 .is_array()

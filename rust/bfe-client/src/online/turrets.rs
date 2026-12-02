@@ -611,6 +611,9 @@ impl Turrets {
         x[f::TURRET_PITCH] = input[t::PITCH];
         Some(index)
     }
+    pub fn turret_force_mode(&self, id: f64, generation: f64) -> u8 {
+        self.source(id, generation).map_or(0, |i| self.rows[i].aim.force_mode)
+    }
     // Shadow storage covers the largest admitted rig, including models that
     // have not appeared in a snapshot yet.
     pub fn max_bones(&self) -> usize {

@@ -3004,11 +3004,8 @@ impl BattleController {
                 camera.set_flight_mode(receiver.uses_flight_controls());
                 let mut held_now = 0;
                 for (mut cmd, look, flight, actions, extra) in step_cmds.into_iter().flatten() {
-                    if actions.perspective {
-                        camera.first_person = !camera.first_person;
-                        if receiver.uses_flight_controls() {
-                            settings.interface.set("flightFirstPerson", camera.first_person);
-                        }
+                    if actions.perspective && camera.toggle_perspective() && receiver.uses_flight_controls() {
+                        settings.interface.set("flightFirstPerson", camera.first_person);
                     }
                     // A stopped world takes one more command, the empty one
                     // that lets go of the held keys, and then none until it runs:
@@ -3018,7 +3015,7 @@ impl BattleController {
                     }
                     self.keys_released = halted;
                     if self.scene.spectator.is_some() { continue; }
-                    cmd.first_person = Some(camera.first_person);
+                    cmd.first_person = Some(camera.effective_first_person());
                     // A 2005 driver's latched boost rides the command as the sprint hold, as it does online.
                     if receiver.control_family == GameFamily::Swbf2 && extra.boost {
                         cmd.held |= 1 << bfe_sim::gen::ClientHeld::Sprint as u8;

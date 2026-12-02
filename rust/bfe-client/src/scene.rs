@@ -39,6 +39,9 @@ pub struct View {
 pub struct MapCamera {
     pub position: [f64; 3],
     pub first_person: bool,
+    /// Authored ForceMode on the currently occupied vehicle seat or turret
+    /// (0: player choice, 1: forced third person, 2: forced first person).
+    pub forced_view: u8,
     yaw: f64,
     pitch: f64,
     time: f64,
@@ -101,6 +104,7 @@ impl MapCamera {
         Ok(Self {
             position,
             first_person: false,
+            forced_view: 0,
             yaw: 0.0,
             pitch: -0.4,
             time: 0.0,
@@ -153,6 +157,22 @@ impl MapCamera {
 
     pub fn subject_eye(&self) -> [f64; 3] {
         self.subject_eye
+    }
+    /// Effective perspective for the current frame, honoring ForceMode on the occupied seat.
+    pub fn effective_first_person(&self) -> bool {
+        match self.forced_view {
+            1 => false,
+            2 => true,
+            _ => self.first_person,
+        }
+    }
+    /// Toggles between first- and third-person views unless the occupied seat locks ForceMode.
+    pub fn toggle_perspective(&mut self) -> bool {
+        if self.forced_view == 1 || self.forced_view == 2 {
+            return false;
+        }
+        self.first_person = !self.first_person;
+        true
     }
     // Boarding loads flightFirstPerson. Leaving keeps the active view, as
     // VehicleDriver.exit does; later ground toggles do not change that setting.
@@ -2729,7 +2749,7 @@ impl Scene {
                         Some(crate::local::flight_view::OwnSpaceOverride::Pilot { class, .. }) => Some(*class),
                         _ => crate::local::flight_view::mounted(frame).map(|h| h.class),
                     };
-                    resources.sound.swbf2_set_own_mount(mount_class, camera.first_person);
+                    resources.sound.swbf2_set_own_mount(mount_class, camera.effective_first_person());
                     fleet.place_props(&mut self.static_content, frame, alpha);
                 } else if own_override.is_some() {
                     piloting = true;
@@ -4456,6 +4476,23 @@ mod camera_tests {
         camera.first_person = false;
         camera.set_flight_mode(false);
         assert!(!camera.first_person);
+    }
+
+    #[test]
+    fn forced_view_overrides_perspective_and_blocks_toggling_without_losing_choice() {
+        let mut camera = MapCamera::new([0.; 3], [1280, 720]).unwrap();
+        camera.first_person = true;
+        camera.forced_view = 1;
+        assert!(!camera.effective_first_person());
+        assert!(!camera.toggle_perspective());
+        assert!(camera.first_person);
+        camera.forced_view = 2;
+        assert!(camera.effective_first_person());
+        assert!(!camera.toggle_perspective());
+        camera.forced_view = 0;
+        assert!(camera.effective_first_person());
+        assert!(camera.toggle_perspective());
+        assert!(!camera.effective_first_person());
     }
 
     #[test]

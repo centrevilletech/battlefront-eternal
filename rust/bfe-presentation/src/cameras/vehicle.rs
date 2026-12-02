@@ -87,10 +87,9 @@ pub struct Vehicle {
     blend_p: V,
     blend_q: Q,
     blend_fov: f64,
-    /// When true (2005 ground vehicles), hover/tread/speeder pilots use the
-    /// class's authored TrackCenter, TrackOffset, TiltValue and FOV via
-    /// `Vehicle::seat` instead of the 2004 hover/bike chase boom. Defaults to
-    /// `false` so 2004 framing stays bit-for-bit unchanged.
+    /// When true, ground vehicle and walker pilots use each class's authored
+    /// TrackCenter, TrackOffset, TiltValue and FOV via `Vehicle::seat` locked
+    /// to the sloped hull frame instead of the fallback chase boom.
     pub authored_pilot_chase: bool,
     /// How the horizontal angle becomes the drawn one (`lens.rs`); the released rule by default.
     pub lens: super::lens::Lens,
@@ -208,12 +207,16 @@ impl Vehicle {
         inverse.invert();
         let local = transformed(cam.p, &inverse);
         let b = i.bounds;
-        self.enclosed = local.x > b[0] + 0.15
-            && local.x < b[3] - 0.15
-            && local.y > b[1] + 0.15
-            && local.y < b[4] - 0.15
-            && local.z > b[2] + 0.15
-            && local.z < b[5] - 0.15;
+        // Enclosed or unmanned cockpits (no visible rider head) always hide the exterior hull in
+        // first person, even when EyePointOffset sits behind the chassis bounds (e.g. hailfire).
+        // Open saddles with a visible rider hide the hull only if the head sits inside the bounds.
+        self.enclosed = i.eye_node.is_none()
+            || (local.x > b[0] + 0.15
+                && local.x < b[3] - 0.15
+                && local.y > b[1] + 0.15
+                && local.y < b[4] - 0.15
+                && local.z > b[2] + 0.15
+                && local.z < b[5] - 0.15);
         cam.q = look_basis(scale(i.preview.unwrap_or(i.direction), -1.0), up);
     }
     // Where it rests: behind the heading (half the nose's pitch) and above.
@@ -321,15 +324,16 @@ impl Vehicle {
         fresh: bool,
         world: &mut C,
     ) {
-        let track_frame = if self.authored_pilot_chase && i.seat == 0 && !i.walking {
+        let track_frame = if self.authored_pilot_chase && i.seat == 0 {
             &i.hull
         } else {
             &i.frame
         };
+        let up = column(track_frame, 1);
         let want = mul(
             look_basis(
                 scale(i.preview.unwrap_or(i.direction), -1.0),
-                column(&i.frame, 1),
+                up,
             ),
             axis::<T>(V::new(1.0, 0.0, 0.0), -i.view.tilt),
         );
@@ -340,6 +344,7 @@ impl Vehicle {
         } else {
             slerp::<T>(cam.q, want, 1.0 - T::exp(-i.view.aim * dt))
         };
+        cam.up = rotate(UP, cam.q);
         let origin = transformed(V::new(0.0, 1.5, 0.0), track_frame);
         self.follow::<T, C>(i.view, cam, origin, pivot, snap, dt, world);
     }
@@ -724,8 +729,8 @@ mod tests {
         assert!((fwd.y - -t5.sin()).abs() < 1e-9);
         assert!((fwd.z - t5.cos()).abs() < 1e-9);
 
-        // Downhill slope (12 deg nose-down hull): TrackCenter rides with the pitched hull so
-        // the camera lifts over the rear gun shield while keeping a level horizon.
+        // Downhill slope (12 deg nose-down hull, zero roll): TrackCenter rides with the pitched hull so
+        // the camera lifts over the rear gun shield while staying upright with no side roll.
         let slope = 12.0 * DEG;
         let mut sloped = pilot_input(false, hover);
         let hull_q = axis::<V8>(V::new(1.0, 0.0, 0.0), slope);
@@ -735,9 +740,28 @@ mod tests {
         let piv_z = 2.0 * slope.sin() - 5.0 * slope.cos();
         assert!((cam.p.y - (piv_y + 0.5 * t5.cos() + 5.0 * t5.sin())).abs() < 1e-9);
         assert!((cam.p.z - (piv_z + 0.5 * t5.sin() - 5.0 * t5.cos())).abs() < 1e-9);
-        assert!(cam.p.y > 3.9, "sloped beach hover camera should lift cleanly above gun shield: y={}", cam.p.y);
+        assert!(cam.p.y > 3.9, "sloped hover camera should lift cleanly above gun shield: y={}", cam.p.y);
         let right = rotate(V::new(1.0, 0.0, 0.0), cam.q);
-        assert!(right.y.abs() < 1e-9, "camera horizon must stay level on slopes");
+        assert!(right.y.abs() < 1e-9, "pure pitch slope has zero horizon roll");
+
+        // Side slope (10 deg hull roll): camera horizon tilts with the hull's up vector.
+        let roll = 10.0 * DEG;
+        let mut banked = pilot_input(false, hover);
+        let bank_q = axis::<V8>(V::new(0.0, 0.0, 1.0), roll);
+        banked.hull.compose(&V::new(0.0, 0.0, 0.0), &bank_q, &V::new(1.0, 1.0, 1.0));
+        v.frame::<V8, _>(&banked, &mut cam, 1.0 / 60.0, &mut world);
+        let banked_up = rotate(UP, cam.q);
+        assert!((banked_up.x - -roll.sin() * t5.cos()).abs() < 1e-6, "camera up tilts with hull roll: {:?}", banked_up);
+
+        // Walker pilot on a slope: TrackCenter and camera up also follow the sloped hull.
+        let walker_spec = seat_spec([0.0, 10.0, -3.0], [0.0, 0.0, 5.0], 6.0);
+        let mut walker = pilot_input(false, walker_spec);
+        walker.walking = true;
+        walker.hull.compose(&V::new(0.0, 0.0, 0.0), &bank_q, &V::new(1.0, 1.0, 1.0));
+        v.frame::<V8, _>(&walker, &mut cam, 1.0 / 60.0, &mut world);
+        let walker_up = rotate(UP, cam.q);
+        assert!((walker_up.x - -roll.sin() * (6.0 * DEG).cos()).abs() < 1e-6, "walker camera up tilts with hull roll: {:?}", walker_up);
+        assert!((cam.p.x - (-10.0 * roll.sin() - 5.0 * (6.0 * DEG).sin() * roll.sin())).abs() < 1e-6);
 
         // Tread snail tank: TrackCenter 0 -12 1, TrackOffset 0 16.5 14, TiltValue 6 deg.
         let snail = seat_spec([0.0, -12.0, 1.0], [0.0, 16.5, 14.0], 6.0);
@@ -758,5 +782,22 @@ mod tests {
         phase.set_authored_pilot_chase(true);
         phase.reset_cameras();
         assert!(phase.vehicle.authored_pilot_chase);
+
+        // Unmanned/enclosed cockpit with EyePointOffset behind the chassis bounds (e.g. hailfire)
+        // must still hide the exterior hull in first person; an open saddle with a visible rider
+        // above the bounds keeps the exterior hull visible.
+        let mut hailfire_spec = seat_spec([0.0, 6.25, -7.0], [0.0, -1.0, 6.0], 10.0);
+        hailfire_spec.eye = V::new(0.0, 3.0, -5.0);
+        let mut hailfire_fp = pilot_input(false, hailfire_spec);
+        hailfire_fp.first = true;
+        hailfire_fp.eye_node = None;
+        v.frame::<V8, _>(&hailfire_fp, &mut cam, 1.0 / 60.0, &mut world);
+        assert!(v.enclosed, "enclosed/unmanned cockpit hides hull even when eye is behind bounds");
+
+        let mut open_saddle = pilot_input(true, bike);
+        open_saddle.first = true;
+        open_saddle.eye_node = Some(V::new(0.0, 2.5, 0.0));
+        v.frame::<V8, _>(&open_saddle, &mut cam, 1.0 / 60.0, &mut world);
+        assert!(!v.enclosed, "open saddle rider above hull bounds keeps exterior hull visible");
     }
 }

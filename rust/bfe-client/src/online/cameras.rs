@@ -252,7 +252,21 @@ impl Cameras {
         // As in the 2004 game, a droideka hands its own eyes to the chase camera while it folds, rolls and
         // unfolds, and takes them back once it stands; the player's choice of view is kept for then.
         let rolled = walker.is_some_and(|(mode, _)| mode >= 11);
-        self.eye_view = receiver.own.alive && receiver.own.remote.is_none() && (camera.first_person || scoped_eye) && !rolled;
+        camera.forced_view = match lease {
+            Some((id, generation, seat))
+                if receiver.own.mount_kind == bfe_presentation::network_layout::net_kind::VEHICLE =>
+            {
+                hulls.seat_force_mode(id as f64, generation as f64, seat)
+            }
+            Some((id, generation, _))
+                if receiver.own.mount_kind == bfe_presentation::network_layout::net_kind::TURRET =>
+            {
+                turrets.turret_force_mode(id as f64, generation as f64)
+            }
+            _ => 0,
+        };
+        let first_person = camera.effective_first_person();
+        self.eye_view = receiver.own.alive && receiver.own.remote.is_none() && (first_person || scoped_eye) && !rolled;
         hulls.hidden = None;
         turrets.hidden = None;
         let body = (receiver.own.id, receiver.own.generation, receiver.own.class);
@@ -294,7 +308,7 @@ impl Cameras {
         x.fill(0.);
         x[f::VERSION] = VERSION as f64;
         x[f::DT] = dt;
-        x[f::FIRST_PERSON] = (camera.first_person && !rolled) as u8 as f64;
+        x[f::FIRST_PERSON] = (first_person && !rolled) as u8 as f64;
         x[f::OWN_EYES] = (self.eye_view && lease.is_none()) as u8 as f64;
         x[f::ZOOM] = receiver.own.zoom.max(1.);
         x[f::CAMERA_POSITION..f::CAMERA_POSITION + 3].copy_from_slice(&camera.position);
@@ -465,17 +479,17 @@ impl Cameras {
         self.ignored = ignored;
         let swbf2 = receiver.control_family == bfe_family::GameFamily::Swbf2;
         self.owner.set_near_clearance(swbf2);
-        self.owner.set_authored_pilot_chase(swbf2);
+        self.owner.set_authored_pilot_chase(true);
         self.owner.set_lens(self.lens);
         self.arms_scale = if self.eye_view && !self.weapon_scales { self.lens.scale(Group::Foot) } else { 1. };
         let mut queries = Queries { collision: self.collision.clone(), world: self.world, ignored };
         self.owner.frame::<V8, _>(&mut queries);
         if self.owner.output[o::STATUS] == 0. {
             camera.accept_camera(&self.owner.output);
-            if camera.first_person && self.owner.output[o::ENCLOSED] != 0. {
+            if first_person && self.owner.output[o::ENCLOSED] != 0. {
                 hulls.hidden = hull;
             }
-            if camera.first_person && self.owner.output[o::TURRET_ENCLOSED] != 0. {
+            if first_person && self.owner.output[o::TURRET_ENCLOSED] != 0. {
                 turrets.hidden = turret;
             }
         }
@@ -547,7 +561,7 @@ impl Cameras {
         x[g::YAW] = a[f::TURRET_FACING] + a[f::TURRET_YAW];
         x[g::PITCH] = a[f::TURRET_PITCH];
         x[g::FACING] = a[f::TURRET_FACING];
-        x[g::FIRST] = camera.first_person as u8 as f64;
+        x[g::FIRST] = camera.effective_first_person() as u8 as f64;
         x[g::TILT] = a[f::TURRET_TILT];
         x[g::CAMERA..g::CAMERA + 3].copy_from_slice(&camera.position);
         for (from, to, count) in [
