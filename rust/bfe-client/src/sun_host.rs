@@ -1,6 +1,7 @@
 //! The sun in the sky: a map's SunFlare (the disc and its halo of three
 //! rings), drawn over the sky dome and behind the models on its horizon,
-//! where the map's settings stand it. The settings come from the prepared
+//! where the map's settings stand it, and while it is on the screen its glare
+//! (the flare-outs) and spikes. The settings come from the prepared
 //! content's list of suns (tools/zero_sun.py); a map not listed has no sun,
 //! and content without the list draws none.
 use crate::{render_bridge::Bridge, storm_host::{item, Item}};
@@ -61,6 +62,12 @@ impl SunHost {
             item.set(bridge, name, &rgba(&ring["color"], true));
         }
         item.set(bridge, "sunRadii", &radii);
+        // The glare while the sun is on the screen: its copies out to the flare-out size, the
+        // first copy's alpha, and the spikes.
+        let number = |key: &str, default: f64| sun[key].as_f64().filter(|v| v.is_finite() && *v >= 0.).unwrap_or(default);
+        let copies = number("flareOuts", 40.).min(64.).floor();
+        item.set(bridge, "sunFlare", &[number("flareOutSize", 0.), copies, number("flareOutAlpha", 70.).min(255.) / 255., number("spikeSize", 0.)]);
+        item.set(bridge, "sunSpike", &rgba(&sun["spikeColor"], true));
         let aim = light.map(|v| -v / length);
         eprintln!("map sun: disc {size}, halo out to {}, {:.0} degrees up", radii[2], aim[1].asin().to_degrees());
         Ok(Some(Self { item, aim, enhanced: true }))

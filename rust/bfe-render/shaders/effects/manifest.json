@@ -3273,7 +3273,9 @@
         "sunRing0": 4,
         "sunRing1": 4,
         "sunRing2": 4,
-        "sunRadii": 3
+        "sunRadii": 3,
+        "sunFlare": 4,
+        "sunSpike": 4
       },
       "source": "expanded"
     },
