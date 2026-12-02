@@ -15,7 +15,10 @@ pub struct Swbf2Actions {
     pub use_held: bool,
     pub offhand_pressed: bool,
     pub sprint: bool,
+    /// The roll button went down since the last sample: one press edge.
     pub roll: bool,
+    /// The roll button's level on foot (down now, or tapped since the last sample).
+    pub roll_held: bool,
     pub block: bool,
     pub block_pressed: bool,
     pub melee_held: u8,
@@ -55,6 +58,7 @@ impl Swbf2Actions {
             reload: held(ComboButton::Reload),
             hold_to_block,
             lock_pressed: self.target_lock,
+            roll: self.roll_held,
         }
     }
 }
@@ -487,6 +491,9 @@ impl Swbf2Input {
             sprint: sprint_out,
             block: held(Block), block_pressed: pressed(Block),
             roll: pressed(Roll),
+            // The game reads the roll button's down state on every tick a soldier could roll: a level, sent
+            // with the held codes every tick, never as an edge.
+            roll_held: on_foot && (held(Roll) || pressed(Roll)),
             target_lock: pressed(GroundLock),
             boost: boost_out,
             zoom_in: held(ZoomIn),

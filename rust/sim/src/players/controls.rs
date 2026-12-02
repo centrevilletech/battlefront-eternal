@@ -113,6 +113,12 @@ pub struct Controls {
     pub sequence: f64,
     down: Vec<StrId>,
     pub queued: ActionQueue,
+    /// This connection has sent a 2005 roll button's level: its roll presses
+    /// (kept for an older server) are then dropped, never rolled on their own.
+    pub roll_level: bool,
+    /// The held codes came with a command taken this tick; false while the
+    /// mailbox repeats an older command's (its own packet lost or not yet in).
+    pub held_fresh: bool,
 }
 
 impl Default for Controls {
@@ -121,7 +127,7 @@ impl Default for Controls {
 
 impl Controls {
     pub fn new() -> Self {
-        Self { epoch: 0.0, generation: 0.0, sequence: 0.0, down: Vec::with_capacity(64), queued: ActionQueue::new() }
+        Self { epoch: 0.0, generation: 0.0, sequence: 0.0, down: Vec::with_capacity(64), queued: ActionQueue::new(), roll_level: false, held_fresh: true }
     }
 
     /// CommandControls.accept: an older epoch, a repeated sequence or an

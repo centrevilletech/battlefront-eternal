@@ -3670,7 +3670,7 @@ impl BattleController {
                     let pilot_controls = (receiver.control_family == GameFamily::Swbf2 && receiver.space.is_some())
                         .then(|| crate::local::space::controls(&cmd, &look, &flight, extra.use_held));
                     let infantry_controls = (receiver.control_family == GameFamily::Swbf2).then_some(bfe_sim::units::infantry::Controls {
-                        sprint: extra.sprint, roll: extra.roll, block: extra.block, block_pressed: extra.block_pressed,
+                        sprint: extra.sprint, roll: extra.roll || extra.roll_held, block: extra.block, block_pressed: extra.block_pressed,
                         melee_held: extra.melee_held, melee_pressed: extra.melee_pressed,
                         offhand_pressed: extra.offhand_pressed,
                         lock_pressed: extra.target_lock,

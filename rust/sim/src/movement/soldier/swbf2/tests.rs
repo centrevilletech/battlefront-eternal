@@ -802,6 +802,42 @@ fn s_alone_or_no_direction_never_rolls_from_any_start() {
 }
 
 #[test]
+fn a_held_roll_button_takes_the_roll_branch_only_while_its_direction_passes_the_gate() {
+    // The game reads the roll button's down state on every tick a soldier could roll, before crouch, jump and
+    // sprint. Held with no direction, the gate fails and he jumps and crouches as usual. Held with a direction, the
+    // roll branch is taken every tick: he rolls, rolls again as soon as one ends, and neither jumps nor crouches.
+    let mut rig = Rig::new(false);
+    for _ in 0..30 {
+        rig.tick(Input::default(), ROLL);
+    }
+    assert!(rig.state.roll.is_none());
+    rig.tick(Input { jump: true, ..Input::default() }, ROLL);
+    assert_eq!(rig.mover().air, Air::Jump, "held with no direction: the jump is taken");
+
+    let mut rig = Rig::new(false);
+    let (mut starts, mut was) = (0, false);
+    for tick in 0..240 {
+        let pressing = if tick % 2 == 0 { Input { jump: true, ..Input::default() } } else { Input { crouch: true, ..Input::default() } };
+        rig.tick(Input { right: -1., ..pressing }, ROLL);
+        let rolling = rig.state.roll.is_some();
+        starts += u32::from(rolling && !was);
+        was = rolling;
+        assert_eq!(rig.mover().air, Air::None, "tick {tick}: no jump while the roll branch is taken");
+        if !rolling {
+            assert_eq!(rig.mover().posture, Posture::Stand, "tick {tick}: no crouch while the roll branch is taken");
+        }
+    }
+    assert!(starts >= 3, "{starts} rolls in 4 s held");
+    // Released: once the last roll ends and his stamina is back, the jump is taken again.
+    for _ in 0..240 {
+        rig.tick(Input::default(), Actions::default());
+    }
+    assert!(rig.state.roll.is_none() && rig.state.energy >= rig.tuning.energy_cost_jump);
+    rig.tick(Input { jump: true, ..Input::default() }, Actions::default());
+    assert_eq!(rig.mover().air, Air::Jump);
+}
+
+#[test]
 fn a_jump_with_a_bot_jet_vector_leaves_along_its_flat_direction_and_drops_the_old_speed() {
     let take_off = (2.0 * GRAVITY * 2.0f64).sqrt();
     let mut rig = Rig::new(false);

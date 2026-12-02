@@ -326,7 +326,13 @@ fn swbf2_apply(w: &mut World, players: &mut Players, key: usize, unit: Ref<Unit>
         intent.prone = false;
         let on_foot = seat_of(w, unit).is_none();
         let life = w.sim.store.unit.get(unit).map_or(0.0, |u| u.generation);
-        let roll = p.controls.take(extra.roll);
+        // The game reads the roll button's down state on every tick a soldier could roll. A client that
+        // sends that level also sends each press as an edge for an older server; here the press is
+        // consumed and only the level rolls, so a press taken late can never roll after the release.
+        // A level the mailbox only repeats (this tick's command lost or not yet in) starts no roll.
+        let held = p.controls.has(extra.roll_held);
+        p.controls.roll_level |= held;
+        let roll = (p.controls.take(extra.roll) && !p.controls.roll_level) || (held && p.controls.held_fresh);
         let edge = p.controls.take_first(&[extra.block_press, extra.block_release]);
         let (pressed, released) = (edge == Some(extra.block_press), edge == Some(extra.block_release));
         let held = shadow.swbf2.block && shadow.swbf2_life == life;
@@ -571,6 +577,43 @@ mod tests {
             }
             assert_eq!(intent.forward, 1.0);
         }
+    }
+
+    // The roll button's level asks for the roll on every command that holds
+    // it. A connection that has sent the level has its roll presses consumed
+    // without effect, so a press taken after the release never rolls; one
+    // that never sends it rolls on its presses as before.
+    #[test]
+    fn the_roll_is_its_held_level_and_a_late_press_never_rolls() {
+        use crate::players::{commands::{apply, Command}, owner::{Player, Players, Swbf2Names}};
+        let mut world = crate::world::owner::World::new();
+        world.movement.select_family(bfe_family::GameFamily::Swbf2).unwrap();
+        crate::units::f3::f3_init_in(&mut world, 0, 0., 0);
+        let unit = world.sim.store.unit.insert(crate::gen::Unit::default());
+        let mut players = Players::new();
+        players.activate(&mut world.sim.strings, 1);
+        players.names.as_mut().unwrap().swbf2 = Some(Swbf2Names::new(&mut world.sim.strings));
+        let [level, press] = ["Numpad1", "roll"].map(|text| s2(&mut world, text));
+        // An older client: its press alone rolls, once.
+        let key = players.admit(Player::new(0, 0., 4)).unwrap();
+        let step = |players: &mut Players, world: &mut crate::world::owner::World, sequence: f64, down: &[crate::store::StrId], presses: &[crate::store::StrId]| {
+            assert!(players.pool.get_mut(key).unwrap().controls.accept(1., sequence, 0., down, presses));
+            apply(world, players, key, unit, &Command::default(), &[], sequence, 1., 0.);
+            players.shadows[unit.slot as usize].swbf2.roll
+        };
+        assert!(step(&mut players, &mut world, 1., &[], &[press]));
+        assert!(!step(&mut players, &mut world, 2., &[], &[]));
+        // The level: every command that holds it, none after the release, and a press arriving late does nothing.
+        assert!(step(&mut players, &mut world, 3., &[level], &[press]));
+        assert!(step(&mut players, &mut world, 4., &[level], &[]));
+        assert!(!step(&mut players, &mut world, 5., &[], &[]));
+        assert!(!step(&mut players, &mut world, 6., &[], &[press, press]));
+        assert!(!step(&mut players, &mut world, 7., &[], &[]));
+        // A held set the mailbox only repeats (no command taken this tick) starts no roll.
+        assert!(players.pool.get_mut(key).unwrap().controls.accept(1., 8., 0., &[level], &[]));
+        players.pool.get_mut(key).unwrap().controls.held_fresh = false;
+        apply(&mut world, &mut players, key, unit, &Command::default(), &[], 8., 1., 0.);
+        assert!(!players.shadows[unit.slot as usize].swbf2.roll);
     }
 
     // A 2005 soldier's combo buttons and setting: levels from the semantic

@@ -135,6 +135,8 @@ fn take(w: &mut World, p: &mut Player, tick: f64, generation: f64, command: &mut
         if taken.human.len() > room { *faults = faults.wrapping_add(1); }
         p.controls.accept(epoch, tick, generation, mailbox.down(), &taken.actions);
     }
+    // A command taken this tick brought the held codes; otherwise they repeat an older one's.
+    p.controls.held_fresh = w.input.mailboxes.get(p.mailbox).is_some_and(|m| m.state.ack_tick == tick);
     ok
 }
 

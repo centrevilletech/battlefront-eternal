@@ -223,6 +223,13 @@ struct SteppedClient {
     states: u32,
     to_client: VecDeque<(f64, bool, Vec<u8>)>,
     to_server: VecDeque<(f64, bool, Vec<u8>)>,
+    /// What the client sends arrives `up_ms` later, held back to the next
+    /// multiple of `up_batch_ms` when that is set (several input packets in
+    /// one server tick); inside `burst` (virtual ms) every state packet and
+    /// input packet is lost both ways.
+    up_ms: f64,
+    up_batch_ms: f64,
+    burst: Option<(f64, f64)>,
 }
 
 /// An in-process authoritative 2005 battle and its connected clients, stepped
@@ -302,11 +309,15 @@ impl SteppedBattle {
             states: 0,
             to_client: VecDeque::new(),
             to_server: VecDeque::new(),
+            up_ms: 0.,
+            up_batch_ms: 0.,
+            burst: None,
         });
         self.clients.len() - 1
     }
 
     fn enqueue_state(client: &mut SteppedClient, now: f64, bytes: &[u8]) {
+        if client.burst.is_some_and(|(from, to)| (from..to).contains(&now)) { return; }
         let mut late = client.delay_ms;
         if client.rough {
             client.states = client.states.wrapping_add(1);
@@ -393,11 +404,18 @@ impl SteppedBattle {
             client.sender.feedback(&mut client.receiver);
             client.receiver.clock.advance(1. / 60.).unwrap();
             let (cmd, look) = command(i, &client.receiver);
-            client.sender.tick(&cmd, &look, &ClientFlightCommand::default(), &client.receiver, 30. + client.delay_ms, now);
+            client.sender.tick(&cmd, &look, &ClientFlightCommand::default(), &client.receiver, 30. + client.delay_ms + client.up_ms, now);
             client.sender.spawn(&client.receiver);
             let to_server = &mut client.to_server;
+            let lost = client.burst.is_some_and(|(from, to)| (from..to).contains(&now));
+            let mut at = now + client.up_ms;
+            if client.up_batch_ms > 0. {
+                at = (at / client.up_batch_ms).ceil() * client.up_batch_ms;
+            }
             client.sender.swbf2_send_with(now, &mut client.receiver, |_lane, text, bytes| {
-                to_server.push_back((now, text, bytes.to_vec()));
+                if !(lost && !text) {
+                    to_server.push_back((at, text, bytes.to_vec()));
+                }
                 Ok(true)
             }).unwrap();
         }
@@ -577,6 +595,96 @@ fn predicted(way: &str, rough: bool) {
         assert!(replay.correction_metres < 0.2, "{} m", replay.correction_metres);
     }
     assert_eq!(replay.snaps, 0);
+    drop(battle);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// The roll button is a level beside the movement keys. Pressed a tick before
+// its direction key (stock: that rolls along the key) the roll starts on the
+// key's tick on both sides; held with a direction for ten seconds he rolls
+// again as each roll ends, on the same ticks on both sides; after the release
+// neither side starts another. The same with three input packets arriving in
+// one server tick, and with a 300 ms round trip and half a second in which
+// every packet is lost both ways round the release.
+#[test]
+fn a_held_roll_button_rolls_on_the_same_ticks_on_both_sides_and_never_after_its_release() {
+    rolls_with_the_button_held("plain", 100., 0., 0., None);
+    rolls_with_the_button_held("three a tick", 100., 0., 50., None);
+    rolls_with_the_button_held("far", 150., 150., 0., Some(785));
+}
+
+fn rolls_with_the_button_held(way: &str, down_ms: f64, up_ms: f64, batch_ms: f64, burst_at: Option<u32>) {
+    use crate::input_family::SoldierInput;
+    use std::collections::BTreeMap;
+    let dir = std::env::temp_dir().join(format!("bfe-client-held-roll-{}-{}", way.replace(' ', "-"), std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let root = common::minimal_content_dir(&dir);
+    common::invented_mission(&GameFamily::Swbf2.content_dir(&root), &["cw"]);
+    let mut battle = SteppedBattle::start(&root, "swbf2/yard:cw:eli", "off");
+    battle.join(&root, "swbf2/yard:cw:eli", "off", "one", true, false, down_ms, false);
+    battle.clients[0].up_ms = up_ms;
+    battle.clients[0].up_batch_ms = batch_ms;
+    let press = |action: ClientAction| 1u32 << action as u8;
+    let hold = |held: ClientHeld| 1u32 << held as u8;
+    let (mut predicted, mut server) = (BTreeMap::<i32, bool>::new(), BTreeMap::<i32, bool>::new());
+    let (mut lived, mut pressed_at, mut released_at) = (0u32, None, None);
+    for _ in 0..3000u32 {
+        if lived >= 1000 { break; }
+        let alive = battle.clients[0].receiver.own.alive;
+        let l = lived;
+        // The button: down for commands 60-65 (Left from 61), and 200-799 with Forward held to 899.
+        let button = alive && ((60..66).contains(&l) || (200..800).contains(&l));
+        battle.clients[0].sender.soldier = SoldierInput { roll: button, ..Default::default() };
+        if alive && burst_at == Some(l) {
+            battle.clients[0].burst = Some((battle.now, battle.now + 500.));
+        }
+        battle.step(|_, _| {
+            let mut command = ClientCommand::default();
+            if alive && (61..120).contains(&l) { command.held |= hold(ClientHeld::Left); }
+            if alive && (200..900).contains(&l) { command.held |= hold(ClientHeld::Forward); }
+            if alive && (l == 60 || l == 200) { command.actions |= press(ClientAction::Roll); }
+            (command, ClientLook::default())
+        });
+        let player = &mut battle.clients[0];
+        player.sender.preview(&player.receiver);
+        player.replay.frame(&player.receiver, &player.sender);
+        player.receiver.publications.clear();
+        if !alive { continue; }
+        lived += 1;
+        let tick = player.replay.predicted_tick() as i32;
+        if let Some(state) = player.replay.swbf2_state() {
+            predicted.entry(tick).or_insert(state.roll.is_some());
+        }
+        // The server's soldier rolls crouched; this script never crouches him otherwise.
+        server.insert(player.receiver.own.tick as i32, player.receiver.own.posture == bfe_sim::gen::Posture::Crouch as usize);
+        if l == 60 { pressed_at = Some(tick); }
+        if l == 800 { released_at = Some(tick); }
+    }
+    assert_eq!(lived, 1000, "{way}: alive for {lived} ticks");
+    // Roll starts: a tick seen rolling whose last tick seen before it was standing (the server's own state comes
+    // with its corrections, which may skip ticks: such a start is up to the gap late).
+    let starts = |seen: &BTreeMap<i32, bool>| -> Vec<i32> {
+        seen.iter().zip(seen.iter().skip(1)).filter(|((_, was), (_, on))| **on && !**was).map(|(_, (t, _))| *t).collect()
+    };
+    let (ours, theirs) = (starts(&predicted), starts(&server));
+    let gap = server.keys().zip(server.keys().skip(1)).map(|(a, b)| b - a).max().unwrap_or(0);
+    let (pressed, released) = (pressed_at.unwrap(), released_at.unwrap());
+    let player = &battle.clients[0];
+    println!("{way}: press at {pressed}, release at {released}; predicted starts {ours:?}; server starts {theirs:?} \
+        (server seen {} ticks, widest gap {gap}); corrected {:.3} m, {} snaps, {} commands late",
+        server.len(), player.replay.correction_metres, player.replay.snaps, player.sender.late);
+    // A roll the client did not predict (or one it predicted the server did not make) moves him about 8.5 m.
+    assert!(player.replay.snaps == 0 && player.replay.correction_metres < 0.5, "{way}: {} m corrected", player.replay.correction_metres);
+    let matched = |server_start: &i32| ours.iter().any(|t| (0..=gap.max(1) - 1).contains(&(server_start - t)));
+    // Pressed a tick before the direction: the roll starts with the direction, on both sides.
+    assert_eq!(ours.first(), Some(&(pressed + 1)), "{way}");
+    assert!(ours.iter().filter(|t| **t > pressed + 100).count() >= 3, "{way}: held, he rolls again as each roll ends");
+    assert!(ours.iter().chain(&theirs).all(|t| *t < released), "{way}: no roll starts after the release");
+    // Every roll the server started is one the client predicted; without a burst, also the other way round.
+    assert!(theirs.iter().all(matched), "{way}: every server roll was predicted");
+    if burst_at.is_none() {
+        assert_eq!(ours.len(), theirs.len(), "{way}: the server rolls as often as predicted");
+    }
     drop(battle);
     let _ = std::fs::remove_dir_all(&dir);
 }

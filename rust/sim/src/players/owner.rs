@@ -145,13 +145,16 @@ pub struct Swbf2Names {
     pub block_press: StrId,
     pub block_release: StrId,
     pub roll: StrId,
+    /// The held code that carries the roll button's level (the game's second roll key).
+    pub roll_held: StrId,
     pub target_lock: StrId,
 }
 impl Swbf2Names {
     pub fn new(strings: &mut Strings) -> Self {
         let mut s = |text: &str| strings.intern_str(text);
         Self { sprint: s("ShiftLeft"), crouch: s("KeyC"), reload: s("KeyR"), hold_to_block: s("KeyB"),
-            block_press: s("blockPress"), block_release: s("blockRelease"), roll: s("roll"), target_lock: s("targetLock") }
+            block_press: s("blockPress"), block_release: s("blockRelease"), roll: s("roll"), roll_held: s("Numpad1"),
+            target_lock: s("targetLock") }
     }
 }
 
