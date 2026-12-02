@@ -798,6 +798,17 @@ fn files_a_file_browser_drops_into_a_library_change_neither_sides_view_of_it() {
 }
 
 #[test]
+fn a_tree_with_the_menu_movies_list_still_plays() {
+    let s = Scratch::new("movies");
+    let game = install(&s.join("game"));
+    let dir = swbf2_dir(&s.join("tree"));
+    tree(&dir, &game, same);
+    // Written by the menu's background run (or a run stopped before its record listed it).
+    put(&dir, "movies/manifest.json", br#"{"version":1,"backdrop":[],"movies":{}}"#);
+    assert_eq!(found(&dir, &game), Swbf2Record::Complete);
+}
+
+#[test]
 fn the_record_and_its_inventory_decide_for_start_verify_export_and_import() {
     let s = Scratch::new("records");
     let game = install(&s.join("game"));

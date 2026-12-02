@@ -43,6 +43,10 @@ struct Record {
     /// 2005 maps whose haze pack a finished background run could not build.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     haze_tried: Vec<String>,
+    /// A finished background run could not write the list of the 2005 menu's movies: not asked
+    /// for again at every start.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    movies_tried: bool,
 }
 
 impl Record {
@@ -72,6 +76,7 @@ fn write(user_data: &Path, record: &Record) {
         && record.pieces_tried.is_empty()
         && record.attached_tried.is_empty()
         && record.haze_tried.is_empty()
+        && !record.movies_tried
     {
         let _ = std::fs::remove_file(path);
     } else if let Ok(body) = serde_json::to_vec(record) {
@@ -199,6 +204,36 @@ pub fn note_swbf2_water(user_data: &Path, content: &Path, generation: Option<u32
     }
 }
 
+/// The receipt of a complete 2005 tree in `content` of tools generation `generation`, with the
+/// tree's folder: only such a tree has its optional packs built by the menu's background run.
+fn complete_swbf2_receipt(content: &Path, generation: u32) -> Option<(PathBuf, serde_json::Value)> {
+    let tree = bfe_desktop::swbf2_tree::locate(content).ok()?;
+    let text = std::fs::read_to_string(tree.dir.join(".prepare-swbf2.json")).ok()?;
+    let record = serde_json::from_str::<serde_json::Value>(&text).ok()?;
+    (record.get("swbf2Version").and_then(serde_json::Value::as_f64) == Some(f64::from(generation))
+        && record.get("complete").and_then(serde_json::Value::as_bool) == Some(true))
+    .then_some((tree.dir, record))
+}
+
+/// Whether the receipt's shared rows list the files under `prefix` with `marker` among them, and
+/// each is on disk in `dir` at its listed size.
+fn pack_listed(dir: &Path, record: &serde_json::Value, prefix: &str, marker: &str) -> bool {
+    let shared = record
+        .pointer("/outputs/*")
+        .and_then(serde_json::Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let rows: Vec<(&str, f64)> = shared
+        .iter()
+        .filter_map(|row| Some((row.get(0)?.as_str()?, row.get(1)?.as_f64()?)))
+        .filter(|(rel, _)| rel.starts_with(prefix))
+        .collect();
+    rows.iter().any(|(rel, _)| rel.strip_prefix(prefix) == Some(marker))
+        && rows
+            .iter()
+            .all(|(rel, size)| std::fs::metadata(dir.join(rel)).is_ok_and(|m| m.is_file() && m.len() as f64 == *size))
+}
+
 fn swbf2_optional_missing(
     content: &Path,
     generation: u32,
@@ -206,37 +241,10 @@ fn swbf2_optional_missing(
     dir_prefix: &str,
     marker: &str,
 ) -> Vec<String> {
-    let Ok(tree) = bfe_desktop::swbf2_tree::locate(content) else {
+    let Some((dir, record)) = complete_swbf2_receipt(content, generation) else {
         return Vec::new();
     };
-    let Ok(text) = std::fs::read_to_string(tree.dir.join(".prepare-swbf2.json")) else {
-        return Vec::new();
-    };
-    let Ok(record) = serde_json::from_str::<serde_json::Value>(&text) else {
-        return Vec::new();
-    };
-    if record.get("swbf2Version").and_then(serde_json::Value::as_f64) != Some(f64::from(generation))
-        || record.get("complete").and_then(serde_json::Value::as_bool) != Some(true)
-    {
-        return Vec::new();
-    }
-    let shared = record
-        .pointer("/outputs/*")
-        .and_then(serde_json::Value::as_array)
-        .map(Vec::as_slice)
-        .unwrap_or_default();
-    let listed = |name: &str| {
-        let prefix = format!("{dir_prefix}{name}/");
-        let rows: Vec<(&str, f64)> = shared
-            .iter()
-            .filter_map(|row| Some((row.get(0)?.as_str()?, row.get(1)?.as_f64()?)))
-            .filter(|(rel, _)| rel.starts_with(&prefix))
-            .collect();
-        rows.iter().any(|(rel, _)| rel.strip_prefix(&prefix) == Some(marker))
-            && rows.iter().all(|(rel, size)| {
-                std::fs::metadata(tree.dir.join(rel)).is_ok_and(|m| m.is_file() && m.len() as f64 == *size)
-            })
-    };
+    let listed = |name: &str| pack_listed(&dir, &record, &format!("{dir_prefix}{name}/"), marker);
     let done = record
         .get("done")
         .and_then(serde_json::Value::as_array)
@@ -292,6 +300,35 @@ pub fn haze_tried(user_data: &Path, content: &Path, generation: Option<u32>) {
     let Some(generation) = generation else { return };
     let mut record = record_for(user_data, content);
     record.haze_tried = swbf2_haze_missing(content, generation);
+    write(user_data, &record);
+}
+
+/// Whether a prepared 2005 tree in `content` lacks the list of the menu's movies
+/// (`movies/manifest.json` listed at its size in the receipt): prepared before the list existed, or its
+/// step stopped. The menu's background run writes just that; meanwhile the menu plays the 2004
+/// game's movies as before (or none, in a library of the 2005 game alone).
+pub fn swbf2_movies_missing(content: &Path, generation: u32) -> bool {
+    complete_swbf2_receipt(content, generation)
+        .is_some_and(|(dir, record)| !pack_listed(&dir, &record, "movies/", "manifest.json"))
+}
+
+/// Leaves the list of the menu's movies a prepared 2005 tree in `content` lacks to the menu's
+/// background run ([`swbf2_movies_missing`]), unless a finished run already tried it.
+pub fn note_swbf2_movies(user_data: &Path, content: &Path, generation: Option<u32>) {
+    let Some(generation) = generation else { return };
+    let tried = record_for(user_data, content).movies_tried;
+    if !tried && swbf2_movies_missing(content, generation) && !pending_for(user_data, content, GameFamily::Swbf2) {
+        eprintln!("game content: the list of the 2005 menu's movies is written in the background");
+        remember(user_data, content, GameFamily::Swbf2);
+    }
+}
+
+/// A background 2005 run finished: a list of the menu's movies it still could not write is not
+/// asked for again at every start.
+pub fn movies_tried(user_data: &Path, content: &Path, generation: Option<u32>) {
+    let Some(generation) = generation else { return };
+    let mut record = record_for(user_data, content);
+    record.movies_tried = swbf2_movies_missing(content, generation);
     write(user_data, &record);
 }
 
@@ -565,6 +602,44 @@ mod tests {
         assert_eq!(swbf2_attached_missing(&content, 15), ["tat3"], "listed file missing");
         attached_tried(&dir, &content, Some(15));
         note_swbf2_attached(&dir, &content, Some(15));
+        assert!(!pending_for(&dir, &content, GameFamily::Swbf2));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_prepared_2005_tree_without_the_menu_movies_list_is_left_to_the_background() {
+        let dir = std::env::temp_dir().join(format!("bfe-optional-movies-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let content = dir.join("game-data");
+        let tree = content.join("swbf2").join(".content");
+        std::fs::create_dir_all(&tree).unwrap();
+        let receipt = |version: u32, complete: bool, rows: &str| {
+            let text = format!(
+                r#"{{"swbf2Version":{version},"complete":{complete},"done":["map:tat3"],"outputs":{{"*":[{rows}]}}}}"#
+            );
+            std::fs::write(tree.join(".prepare-swbf2.json"), text).unwrap();
+        };
+        assert!(!swbf2_movies_missing(&content, 15), "no record");
+        receipt(15, true, "");
+        assert!(swbf2_movies_missing(&content, 15));
+        receipt(14, true, "");
+        assert!(!swbf2_movies_missing(&content, 15), "an older generation is prepared again instead");
+        receipt(15, false, "");
+        assert!(!swbf2_movies_missing(&content, 15), "an unfinished preparation writes it itself");
+        receipt(15, true, "");
+        note_swbf2_movies(&dir, &content, Some(15));
+        assert!(pending_for(&dir, &content, GameFamily::Swbf2));
+        forget(&dir, &content, GameFamily::Swbf2);
+        std::fs::create_dir_all(tree.join("movies")).unwrap();
+        std::fs::write(tree.join("movies/manifest.json"), "{}").unwrap();
+        assert!(swbf2_movies_missing(&content, 15), "on disk but not listed");
+        receipt(15, true, r#"["movies/manifest.json",2]"#);
+        assert!(!swbf2_movies_missing(&content, 15));
+        receipt(15, true, r#"["movies/manifest.json",9]"#);
+        assert!(swbf2_movies_missing(&content, 15), "listed at another size");
+        // A finished run that could not write it: not asked for again at the next start.
+        movies_tried(&dir, &content, Some(15));
+        note_swbf2_movies(&dir, &content, Some(15));
         assert!(!pending_for(&dir, &content, GameFamily::Swbf2));
         let _ = std::fs::remove_dir_all(&dir);
     }
