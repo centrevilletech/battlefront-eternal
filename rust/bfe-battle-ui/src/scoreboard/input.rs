@@ -147,7 +147,7 @@ impl TabHold {
     }
 
     /// The 2005 game's rule for one frame: the table shows while `Tab` is held, however short the press, and
-    /// closes on the first frame `Tab` is up after it was held. A table opened some other way (a script) stays.
+    /// closes as soon as a frame comes with `Tab` up after it was held. A table opened some other way (a script) stays.
     pub fn step_held_only(&mut self, held: bool) -> bool {
         if held {
             self.held_seen = true;
