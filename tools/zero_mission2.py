@@ -33,6 +33,27 @@ OWN_SOUND_VERSION = 15
 # The maps whose missions share a sound sub-level with another map's: the
 # Galactic Civil War space battles share spa1gcw, the Clone Wars ones spa2cw.
 SHARED_SOUND_MAPS = ("spa1", "spa3", "spa6", "spa7", "spa8", "spa9")
+# The generation from which a map's collision masks follow each class's collision lists (SoldierCollision,
+# VehicleCollision, ..., VehicleCollisionOnly: extract_swbf2.collision_rules): every map prepared before it is
+# prepared again. Only the map step writes collision masks (the map's, its props' and its layers'), so nothing
+# else is: armies, effect packs, the shared step and the sound do not read collision lists.
+COLLISION_LISTS_VERSION = 16
+# Every generation since the first prepared files that still play (OLDEST_RULED), each with the rule
+# still_done applies for it. A generation step (content-version.json "swbf2") with no rule here stops the
+# preparation instead of keeping every step of an older tree and calling it the new generation.
+OLDEST_RULED = 13
+GENERATION_RULES = {
+    MAPS_CURRENT_VERSION: "every map (skinned ground-hull rigs)",
+    HULL_RIGS_VERSION: "every army (ground vehicles' rigs)",
+    OWN_SOUND_VERSION: "the maps whose missions share a sound sub-level",
+    COLLISION_LISTS_VERSION: "every map (collision lists)",
+}
+
+
+def unruled_generations(prepared=None):
+    """The generations from OLDEST_RULED to `prepared` (the tools' own) that name no rule in GENERATION_RULES."""
+    top = PREPARED_VERSION if prepared is None else prepared
+    return [generation for generation in range(OLDEST_RULED, top + 1) if generation not in GENERATION_RULES]
 # The order the core steps start in, as cores and memory allow (the plan the screen lists keeps its
 # own): the long ones first, so none is left running alone at the end. The armies (four of them 30-70 s
 # on four cores) used to come last; the shared step starts as soon as a core is free beside the maps,
@@ -49,10 +70,16 @@ def run_order(item):
 def still_done(done, version):
     """The finished steps a preparation of an older generation keeps, by a named
     rule for each later generation: every map unless it predates
-    MAPS_CURRENT_VERSION, every army unless it predates HULL_RIGS_VERSION, and
-    the maps of SHARED_SOUND_MAPS unless they are at OWN_SOUND_VERSION."""
+    MAPS_CURRENT_VERSION or COLLISION_LISTS_VERSION, every army unless it predates
+    HULL_RIGS_VERSION, and the maps of SHARED_SOUND_MAPS unless they are at
+    OWN_SOUND_VERSION. A tools generation with no rule (unruled_generations) is an
+    error, never a tree kept whole under a new number."""
+    missing = unruled_generations()
+    if missing and version < PREPARED_VERSION:
+        raise RuntimeError(f"the 2005 tools step to generation {PREPARED_VERSION} with no rule for generation(s) "
+                           f"{missing} in zero_mission2.GENERATION_RULES: which prepared steps must run again?")
     prefixes = []
-    if version < MAPS_CURRENT_VERSION:
+    if version < MAPS_CURRENT_VERSION or version < COLLISION_LISTS_VERSION:
         prefixes.append("map:")
     if version < HULL_RIGS_VERSION:
         prefixes.append("side:")
