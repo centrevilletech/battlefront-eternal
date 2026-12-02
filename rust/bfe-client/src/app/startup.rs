@@ -297,16 +297,28 @@ impl StartupContentState {
     /// Resolves startup content from CLI override, environment, `DesktopSettings`,
     /// or `bfe_desktop::prepare::resolve_startup_content`.
     pub fn resolve(cli_content_dir: Option<&Path>, store: &mut AppSettingsStore) -> Self {
-        // 1. Honor an explicit `--content-dir` / positional CLI path if it is already usable.
+        // Locate `tools/content-version.json` if present so `resolve_startup_content` can verify stamps.
+        let tools_dir = store.paths.project_root.join("tools");
+        let tools_opt = tools_dir
+            .join("content-version.json")
+            .is_file()
+            .then_some(tools_dir.as_path());
+
+        // 1. Honor an explicit `--content-dir` / positional CLI path if it is already usable: one
+        //    with the 2004 game, or one holding only the 2005 game, which the saved library's
+        //    checks below then take (an update first, when one is due).
         if let Some(explicit) = cli_content_dir {
-            if is_usable_content_dir(explicit) {
+            let with_2004 = is_usable_content_dir(explicit);
+            if with_2004 || super::games::prepared_games(explicit, tools_opt).swbf2 {
                 // A folder already saved (under either key) is not a change: nothing is written.
                 let saved = store.desktop.chosen_content_dir.as_deref().or(store.desktop.content_dir.as_deref());
                 if saved.map(Path::new) != Some(explicit) {
                     store.desktop.chosen_content_dir = Some(explicit.to_string_lossy().into_owned());
                     let _ = store.save_desktop();
                 }
-                return Self::Ready(explicit.to_path_buf());
+                if with_2004 {
+                    return Self::Ready(explicit.to_path_buf());
+                }
             }
         }
 
@@ -328,13 +340,6 @@ impl StartupContentState {
             None,
             home_ref,
         );
-
-        // Locate `tools/content-version.json` if present so `resolve_startup_content` can verify stamps.
-        let tools_dir = store.paths.project_root.join("tools");
-        let tools_opt = tools_dir
-            .join("content-version.json")
-            .is_file()
-            .then_some(tools_dir.as_path());
 
         // A re-preparation whose core was done when the app closed (or was ended, or the computer
         // went off) is finished now, as PLAY NOW would have: the core recorded as complete, swapped
@@ -1586,6 +1591,16 @@ mod tests {
             };
             assert_eq!(folder, src_root, "{field}");
         }
+        // A library holding only the 2005 game, named on the command line (--content-dir), opens
+        // like a saved one and becomes the saved one, though another library is saved.
+        let saved = serde_json::json!({"chosenContentDir": saved_2004, "foundContentDir": saved_2004});
+        std::fs::write(&paths.settings_file, serde_json::to_vec(&saved).unwrap()).unwrap();
+        let mut explicit_store = AppSettingsStore::load(launch_paths.clone());
+        let StartupContentState::Ready(folder) = StartupContentState::resolve(Some(&src_root), &mut explicit_store) else {
+            panic!("The library named on the command line should open the menu");
+        };
+        assert_eq!(folder, src_root);
+        assert_eq!(explicit_store.desktop.chosen_content_dir.as_deref().map(Path::new), Some(src_root.as_path()));
         let _ = std::fs::remove_dir_all(&root);
     }
 
