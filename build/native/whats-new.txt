@@ -4,6 +4,10 @@
 # The game shows them once after it updates (What's new), in the update notice, and in Options,
 # UPDATES under separate NEW and BUG FIXES headings. Lines starting with # are comments and are
 # not shown. Write them for each preview in the change that merges it; no dashes between words.
-New: Battlefront Eternal finds your game library and your games by itself after they move: a new drive letter, a renamed user, another computer
-Fixed: A game library whose folders moved opens at once instead of being prepared again
-Fixed: An update of a library kept in a folder of its own continues there and prepares only what changed, instead of starting over in the default folder
+New: Battlefront II maps have their haze back, such as the blowing dust of Geonosis, the snow dust of Hoth and the mist of Kamino, added to your library while you are in the menus
+New: The sun has its glare and spikes in both games
+New: Dagobah and Mustafar have their low lying fog, as the original draws it
+New: With both games, the menus play Battlefront II's own movies on the right beside those of Battlefront (2004)
+Fixed: With only Battlefront II, the menus play its movies instead of a plain background
+Fixed: Dagobah no longer shows a band of far water floating above the swamp
+Fixed: Enhanced terrain fades its repeating ground texture into the distance on more Battlefront (2004) maps
