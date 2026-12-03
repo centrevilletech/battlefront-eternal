@@ -308,6 +308,7 @@ impl Scene {
                 .core
                 .profile
                 .cpu("camera preparation", camera_timer);
+            resources.combat.map_effects.pose_attachments(&self.static_content);
             resources.finish_frame(
                 receiver,
                 replay,

@@ -227,7 +227,7 @@ pub(crate) trait SpaceShotSink {
 
 impl SpaceShotSink for Combat {
     fn observe_shot(&mut self, shot: Shot) -> bool {
-        Combat::observe_shot(self, shot)
+        self.observe_mission_shot(shot, true)
     }
     fn has_beam(&self, serial: [u32; 2]) -> bool {
         self.mission_effects
@@ -259,7 +259,7 @@ struct RoundsSink {
 
 impl SpaceShotSink for RoundsSink {
     fn observe_shot(&mut self, shot: Shot) -> bool {
-        match self.rounds.observe_shot(&mut self.next_serial, shot) {
+        match self.rounds.observe_shot(&mut self.next_serial, shot, true) {
             ShotAdmission::Accepted { .. } => true,
             ShotAdmission::Ignored => false,
             ShotAdmission::Refused => {

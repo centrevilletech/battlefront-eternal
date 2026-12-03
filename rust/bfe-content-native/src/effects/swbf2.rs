@@ -27,10 +27,11 @@ fn version_note(file: &str, pack: &Value) -> Option<String> {
 
 pub(crate) fn compile(library: &Value) -> Result<super::Effects, String> {
     let mut effects = super::Effects::compile(library)?;
-    for definition in effects.descriptor["definitions"]
+    for (index, definition) in effects.descriptor["definitions"]
         .as_array_mut()
         .into_iter()
         .flatten()
+        .enumerate()
     {
         let geometry = &mut definition["geometry"];
         if geometry["blend"] == "blur" && geometry["blurValue"].is_number() {
@@ -41,9 +42,14 @@ pub(crate) fn compile(library: &Value) -> Result<super::Effects, String> {
             // Heat haze (the Enhanced exhaust's hot air) bends the same screen copy.
             geometry["blend"] = "haze".into();
         }
+        let flat = geometry["type"] == "billboard";
         if geometry["type"] == "streak" {
             // Adjacent samples define the strip even when both particle velocities are zero.
             geometry["type"] = "trail".into();
+            definition["gpu"] = false.into();
+        }
+        if flat {
+            // The CPU quad carries the two axes selected by the particle.
             definition["gpu"] = false.into();
         }
         if hsv_keys(definition) {
@@ -51,6 +57,11 @@ pub(crate) fn compile(library: &Value) -> Result<super::Effects, String> {
             // green and blue, so these particles are presented on the CPU.
             definition["hsvKeys"] = true.into();
             definition["gpu"] = false.into();
+        }
+        if definition["registerStep"] == false {
+            if let Some(row) = effects.gpu_indices[index] {
+                effects.gpu_tracks[row * super::TRACK_WIDTH * 4 + 7] = 1.;
+            }
         }
     }
     Ok(effects)
@@ -349,6 +360,7 @@ pub(crate) fn instances(pack: &Value) -> Vec<EnvironmentInstance> {
         let repeat = item.get("repeat").and_then(Value::as_f64).filter(|s| s.is_finite() && *s > 0.).unwrap_or(0.);
         Ok(EnvironmentInstance {
             effect: effect.into(),
+            owner: item.get("owner").and_then(Value::as_str).map(str::to_owned),
             hardpoint: joint.into(),
             matrix: transform,
             repeat,

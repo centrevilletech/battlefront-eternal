@@ -5,7 +5,7 @@
 # UPDATES under separate NEW and BUG FIXES headings. Lines starting with # are comments and are
 # not shown. Write them for each preview in the change that merges it; no dashes between words.
 New: A battle that will not start names the exact drawing program the graphics driver refused in battle-errors.log, so a report tells us what to fix
-Fixed: Rain and snow no longer vanish for a moment when you jump or roll, seen on Kamino
-Fixed: A Battlefront II Jedi's jump with two direction keys held plays the side flip, as in the original
-Fixed: In Enhanced the sun stands where the shadows say it is, on every map of both games; Classic keeps the original's placing
-Fixed: Rain ripples, droideka shields, fountains and the menu's hologram map could turn into black squares on some graphics cards
+Fixed: Battlefront II building walls no longer show hard shadow lines across round walls in Enhanced, seen on Mos Eisley
+Fixed: The Death Star's superlaser fires down its tunnel again, and its nozzle lights turn with the machine
+Fixed: In Enhanced, spent shots no longer hang in the sky of Space battles
+Fixed: In Enhanced a passing blaster bolt no longer flashes your Battlefront II soldier brighter than the original does

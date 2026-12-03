@@ -382,7 +382,7 @@ impl Rounds {
         )
     }
 
-    pub(super) fn observe_shot(&mut self, next_serial: &mut u32, shot: Shot) -> ShotAdmission {
+    pub(super) fn observe_shot(&mut self, next_serial: &mut u32, shot: Shot, space: bool) -> ShotAdmission {
         let Some(weapon) = self.classes.get(shot.round.0) else {
             return ShotAdmission::Ignored;
         };
@@ -402,16 +402,16 @@ impl Rounds {
             self.active_beams.push(beam);
             beam.direction
         } else {
-            let Some(flight) = shot.flight(weapon.flight, serial) else {
+            let Some((mut bolt, end)) = shot.flight(weapon.flight, serial) else {
                 return ShotAdmission::Ignored;
             };
             if self.active.len() == self.active.capacity() {
                 return ShotAdmission::Refused;
             }
             *next_serial = serial;
-            self.active
-                .push((flight.0, flight.1, shot.round, shot.serial));
-            flight.0.direction
+            bolt.space = space;
+            self.active.push((bolt, end, shot.round, shot.serial));
+            bolt.direction
         };
         if self.recent.len() == self.recent.capacity() {
             if !self.recent.is_empty() {
@@ -657,13 +657,18 @@ impl Rounds {
             }
         }
     }
-    pub(in crate::online::combat) fn display(&mut self, tick: f64, slots: &mut [Bolt]) -> usize {
+    pub(in crate::online::combat) fn display(&mut self, tick: f64, enhanced_bolts: bool, slots: &mut [Bolt]) -> usize {
         self.active.retain(|(_, until, _, _)| tick <= *until);
         let mut count = 0;
         for ((bolt, _, _, _), slot) in self
             .active
             .iter()
-            .filter(|(bolt, _, _, _)| bolt.flight <= tick)
+            .filter(|(bolt, _, _, _)| {
+                // The muzzle can still flash after impact. In Enhanced the flying bolt
+                // itself disappears at its last position, including on a miss.
+                bolt.flight <= tick
+                    && (!enhanced_bolts || !bolt.space || tick <= bolt.flight + bolt.life * 60.)
+            })
             .zip(slots)
         {
             *slot = *bolt;
@@ -809,10 +814,14 @@ impl Shot {
 impl Combat {
     /// Present an observed shot whose source has no replicated launch. Its style and motion belong to its authored class.
     pub fn observe_shot(&mut self, shot: Shot) -> bool {
+        self.observe_mission_shot(shot, false)
+    }
+
+    pub(super) fn observe_mission_shot(&mut self, shot: Shot, space: bool) -> bool {
         let Some(mission) = &mut self.mission_effects else {
             return false;
         };
-        let direction = match mission.rounds.observe_shot(&mut self.serial, shot) {
+        let direction = match mission.rounds.observe_shot(&mut self.serial, shot, space) {
             ShotAdmission::Accepted { direction } => direction,
             ShotAdmission::Ignored => return false,
             ShotAdmission::Refused => {
@@ -964,6 +973,39 @@ mod tests {
         assert_eq!([flown(0), flown(1), flown(2)], [225., 300., 0.]);
         // Each fades from the tick it ended on.
         assert!(rounds.active.iter().all(|r| r.1 == 57.));
+    }
+
+    #[test]
+    fn enhanced_space_bolts_leave_the_draw_list_at_impact_or_expiry() {
+        let (mut rounds, class) = Rounds::for_beam_harness(30., 0.5, 3);
+        let style = &mut rounds.classes[class.0].flight;
+        style.range = None;
+        style.speed = 120.;
+        style.fade = 1.;
+        let mut next = 0;
+        let mut slots = [Bolt::default(); 3];
+        for (serial, space) in [(1, true), (2, true), (3, false)] {
+            let shot = Shot {
+                round: class,
+                serial,
+                tick: 10.,
+                position: [0.; 3],
+                direction: [0., 0., 1.],
+                contact: None,
+            };
+            assert!(matches!(rounds.observe_shot(&mut next, shot, space), ShotAdmission::Accepted { .. }));
+        }
+        // The second round hit seven metres out, halfway through its fourth tick.
+        rounds.finish_live_words([2, 0], 14., Some([0., 0., 7.]));
+        assert_eq!(rounds.display(13.4, true, &mut slots), 3);
+        assert_eq!(rounds.display(13.6, true, &mut slots), 2);
+        assert_eq!([slots[0].key, slots[1].key], [1, 3]);
+        // The first round reaches its authored range without a terminal event.
+        assert_eq!(rounds.display(39.9, true, &mut slots), 2);
+        assert_eq!(rounds.display(40.1, true, &mut slots), 1);
+        assert_eq!(slots[0].key, 3);
+        assert_eq!(rounds.display(40.1, false, &mut slots), 3);
+        assert_eq!(rounds.display(101., false, &mut slots), 0);
     }
 
     #[test]
