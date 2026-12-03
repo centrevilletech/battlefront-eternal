@@ -8,7 +8,7 @@ New: Battlefront II medals and award weapons, with flags and hero points on the 
 New: Battlefront II auto turrets and recon droids can be deployed
 New: Take the hero or change unit at a command post without dying
 New: Hosts can turn on spawn protection and set the Battlefront II spawn wave
+Fixed: Online, a vehicle on a slope no longer pushes you out of step: it now collides where you see it
 Fixed: Battlefront II soldiers walk Theed's streets and climb stairs such as Jabba's Palace, and a roll from standing goes where the keys point
 Fixed: Battlefront II lava, acid and open space hurt, and the Empire can start on Hoth
 Fixed: Battlefront II turrets turn at their own speed with the mouse or a stick
-Fixed: Battlefront II gates, bridges and lifts move and carry what stands on them
