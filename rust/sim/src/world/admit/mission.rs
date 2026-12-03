@@ -750,7 +750,8 @@ pub(super) fn prepare<T>(
     rules.menu_title = Some(selection.menu_title(&battle.common));
     for (&team, setup) in &rules.host().setup.teams {
         if (0..crate::battle::spawning::TEAM_COUNT as i32).contains(&team) {
-            let names = mission_bot_names(&battle.common, &selection.map, &order[0], setup.name.as_deref());
+            let world_name = map["world"].as_str().unwrap_or(&selection.map);
+            let names = mission_bot_names(&battle.common, world_name, setup.name.as_deref());
             fresh.battle.mission_bot_names.push((team as usize, names));
         }
     }
@@ -824,16 +825,15 @@ pub(super) fn prepare<T>(
     Ok((result, telemetry, resources))
 }
 
-fn mission_bot_names(common: &ContentValue, map: &str, mission: &str, team: Option<&str>) -> crate::battle::names::BotNames {
+fn mission_bot_names(common: &ContentValue, world: &str, team: Option<&str>) -> crate::battle::names::BotNames {
     use crate::battle::{names::{BotNames, LOCALS}, spawning::faction_of};
     let strings = common.get("strings");
     let label = |key: String| strings?.get(&bfe_content::zero_hash::fnv1a_hex(&key))?.as_str().filter(|s| !s.is_empty());
     let faction = faction_of(team);
     if faction == LOCALS {
         let team = team.unwrap_or("local");
-        let name = label(format!("level.{map}.{team}"))
-            .or_else(|| label(format!("level.{map}.local")))
-            .or_else(|| label(format!("level.{mission}.local")));
+        let name = label(format!("level.{world}.{team}"))
+            .or_else(|| label(format!("level.{world}.local")));
         return BotNames::Locals(name.unwrap_or("LOCAL").to_owned());
     }
     let side = ["neu", "all", "imp", "rep", "cis"][faction as usize];
@@ -965,6 +965,38 @@ mod tests {
     use serde_json::json;
     use super::*;
     use bfe_content::files::MemFiles;
+
+    #[test]
+    fn mission_roster_uses_faction_lists_and_the_worlds_local_team_label() {
+        let mut entries = Object::new();
+        for (key, value) in [
+            ("common.sides.all.firstnames.01", "Ash"),
+            ("common.sides.all.lastnames.01", "Leaf"),
+            ("common.sides.rep.firstnames.01", "Larch"),
+            ("common.sides.cis.firstnames.01", "Cedar"),
+            ("level.grove.locals", "Willows"),
+            ("level.grove.local", "Oak"),
+        ] {
+            entries.set(bfe_content::zero_hash::fnv1a_hex(key).into(), ContentValue::str(value));
+        }
+        let common = ContentValue::Object(Object::from_written(vec![
+            ("strings".into(), ContentValue::Object(entries.into())),
+        ]).into());
+        let name = |team| mission_bot_names(&common, "grove", Some(team)).next();
+        assert_eq!(name("Alliance"), "Ash Leaf");
+        assert_eq!(name("locals"), "Willows");
+        assert_eq!(name("visitors"), "Oak");
+        for (team, prefix) in [("Republic", "Larch"), ("CIS", "Cedar"), ("Empire", "")] {
+            let generated = name(team);
+            let (first, last) = generated.split_once(' ').unwrap();
+            if prefix.is_empty() {
+                assert!(first.len() == 2 && first.bytes().all(|b| b.is_ascii_uppercase()));
+            } else {
+                assert_eq!(first, prefix);
+            }
+            assert!(last.len() == 3 && last.bytes().all(|b| b.is_ascii_digit()));
+        }
+    }
 
     #[test]
     fn a_mission_can_offer_its_hero_with_empty_bot_quotas() {
