@@ -578,7 +578,47 @@ def merge_sound_index(root, work):
     return [SOUND_INDEX, len(data)]
 
 
-def publish_shared(root, work, rows):
+class MapFiles:
+    """Choose the greatest map ID that produced each shared file, including maps kept from the receipt."""
+
+    def __init__(self, directory, kept):
+        self.directory = Path(directory) / "map-files"
+        self.writers = {rel: key for key in sorted(kept) if key.startswith("map:") for rel in kept[key]}
+        self.pending = {}
+
+    def offer(self, key, row, source, target):
+        rel = row[0]
+        if key < self.writers.get(rel, ""):
+            unlink(source)
+        else:
+            self.writers[rel] = key
+            if not target.exists():
+                replace(source, target)
+            elif same_bytes(source, target):
+                unlink(source)
+                if self.pending.pop(rel, None) is not None:
+                    unlink(self.directory / rel)
+            else:
+                # Keep the installed bytes until all maps have had their turn. A lower map may differ
+                # even when the winning map will write exactly what the player already has.
+                candidate = self.directory / rel
+                candidate.parent.mkdir(parents=True, exist_ok=True)
+                replace(source, candidate)
+                self.pending[rel] = row
+        return [rel, target.stat().st_size, *row[2:]]
+
+    def waits_for(self, key):
+        return any(self.writers[rel] == key for rel in self.pending)
+
+    def publish(self, root):
+        for rel in sorted(self.pending):
+            target = root / rel
+            check_existing(target, directory=False)
+            replace(self.directory / rel, target)
+        return self.pending.values()
+
+
+def publish_shared(root, work, rows, *, map_key=None, writers=None):
     """Install the shared files one step wrote (its sound banks and streams, its script bodies) and merge its
     sound index into the installed one, last. Returns the rows installed, the index's as installed.
 
@@ -594,44 +634,20 @@ def publish_shared(root, work, rows):
     for row in sorted(rows, key=lambda row: row[0] == SOUND_INDEX):
         rel = row[0]
         if rel == SOUND_INDEX:
+            # The map and its missions have their own keys here. One sorted index lists them all.
             installed.append(merge_sound_index(root, work))
             continue
         target = root / rel
         check_existing(target, directory=False)
         target.parent.mkdir(parents=True, exist_ok=True)
-        if rel.startswith("audio/") and same_bytes(work / rel, target):
+        if writers is not None:
+            row = writers.offer(map_key, row, work / rel, target)
+        elif rel.startswith("audio/") and same_bytes(work / rel, target):
             unlink(work / rel)
-        elif SOUND_MANIFEST.fullmatch(rel) and same_sound(work / rel, target):
-            unlink(work / rel)
-            row = [rel, target.stat().st_size]
         else:
             replace(work / rel, target)
         installed.append(row)
     return installed
-
-
-SOUND_MANIFEST = re.compile(r"audio/[^/]+/sound\.json")
-
-
-def same_sound(staged, installed):
-    """Whether the manifest a step wrote for a sound sub-level says of the sub-level's sound what the installed
-    one says: the same but for the parts that are one map's own (zero_sound.OWN_PARTS).
-
-    Several maps share a sub-level (the 2005 space battles). Each writes the sub-level's manifest with its own
-    map's parts in it, and every mission has those parts in a record of its own as well, which is the one a
-    battle reads. The manifest of whichever map ended last used to be installed, so an update of the maps
-    changed these files every time, by the order its steps happened to end in, and the Enhanced sound made
-    from them was verified again for it. The installed manifest now stays while the sound it lists is the
-    same."""
-    from zero_sound import OWN_PARTS
-    try:
-        new, old = json.loads(staged.read_bytes()), json.loads(installed.read_bytes())
-    except (OSError, ValueError):
-        return False
-    if not isinstance(new, dict) or not isinstance(old, dict):
-        return False
-    return ({key: value for key, value in new.items() if key not in OWN_PARTS}
-            == {key: value for key, value in old.items() if key not in OWN_PARTS})
 
 
 def publish(root, work, key, rows, previous, recorded, *, record=None):
