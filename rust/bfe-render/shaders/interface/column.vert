@@ -1,9 +1,9 @@
 uniform mat3 normalMatrix;
-attribute vec3 normal;
+in vec3 normal;
 
-  varying vec2 vUv;
-  varying vec3 vNormal;
-  varying vec3 vView;
+  out vec2 vUv;
+  out vec3 vNormal;
+  out vec3 vView;
   void main() {
     vUv = uv;
     vec4 view = modelViewMatrix * vec4(position, 1.0);

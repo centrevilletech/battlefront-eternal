@@ -1,17 +1,17 @@
 #version 300 es
-#define varying in
+
 layout(location = 0) out highp vec4 pc_fragColor;
-#define gl_FragColor pc_fragColor
-#define gl_FragDepthEXT gl_FragDepth
-#define texture2D texture
-#define textureCube texture
-#define texture2DProj textureProj
-#define texture2DLodEXT textureLod
-#define texture2DProjLodEXT textureProjLod
-#define textureCubeLodEXT textureLod
-#define texture2DGradEXT textureGrad
-#define texture2DProjGradEXT textureProjGrad
-#define textureCubeGradEXT textureGrad
+
+
+
+
+
+
+
+
+
+
+
 precision highp float;
 	precision highp int;
 	precision highp sampler2D;
@@ -59,10 +59,10 @@ float luminance( const in vec3 rgb ) {
 
 
   uniform vec2 fogRange;
-  varying vec2 vUv;
-  varying vec4 vState;
-  varying float vTint;
-  varying float vDepth;
+  in vec2 vUv;
+  in vec4 vState;
+  in float vTint;
+  in float vDepth;
   
   float dHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
   float dNoise(vec2 p) {
@@ -99,7 +99,7 @@ float luminance( const in vec3 rgb ) {
   uniform vec2 cameraRange;
   float dSoft(float viewDepth, float reach) {
     if (softParticles < 0.5 || reach <= 0.0) return 1.0;
-    float depth = texture2D(sceneDepth, gl_FragCoord.xy / depthResolution).x;
+    float depth = texture(sceneDepth, gl_FragCoord.xy / depthResolution).x;
     float surface = cameraRange.x * cameraRange.y / (cameraRange.y - depth * (cameraRange.y - cameraRange.x));
     return smoothstep(0.0, reach, surface - viewDepth);
   }
@@ -153,5 +153,5 @@ float luminance( const in vec3 rgb ) {
     alpha *= intensity * dSoft(vDepth, soft) * smoothstep(0.25, 0.9, vDepth);
     alpha *= 1.0 - clamp((vDepth - fogRange.x) / max(fogRange.y - fogRange.x, 1.0), 0.0, 1.0);
     if (alpha < 0.002) discard;
-    gl_FragColor = vec4(color * alpha, alpha);
+    pc_fragColor = vec4(color * alpha, alpha);
   }

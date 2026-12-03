@@ -1,17 +1,17 @@
 #version 300 es
-#define varying in
+
 layout(location = 0) out highp vec4 pc_fragColor;
-#define gl_FragColor pc_fragColor
-#define gl_FragDepthEXT gl_FragDepth
-#define texture2D texture
-#define textureCube texture
-#define texture2DProj textureProj
-#define texture2DLodEXT textureLod
-#define texture2DProjLodEXT textureProjLod
-#define textureCubeLodEXT textureLod
-#define texture2DGradEXT textureGrad
-#define texture2DProjGradEXT textureProjGrad
-#define textureCubeGradEXT textureGrad
+
+
+
+
+
+
+
+
+
+
+
 precision highp float;
 	precision highp int;
 	precision highp sampler2D;
@@ -59,10 +59,10 @@ float luminance( const in vec3 rgb ) {
 
   uniform float time;
   uniform float splash;
-  varying vec2 vUv;
-  varying float vPhase;
-  varying float vPulse;
-  varying vec3 vWorld;
+  in vec2 vUv;
+  in float vPhase;
+  in float vPulse;
+  in vec3 vWorld;
   float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1,311.7))) * 43758.5453); }
   void main() {
     float endFade = smoothstep(0.0, 0.16, vUv.x) * (1.0 - smoothstep(0.84, 1.0, vUv.x));
@@ -80,5 +80,5 @@ float luminance( const in vec3 rgb ) {
     }
     alpha *= 1.0 - smoothstep(28.0, 40.0, distance(cameraPosition.xz, vWorld.xz));
     if (alpha < 0.006) discard;
-    gl_FragColor = vec4(0.66, 0.76, 0.73, alpha);
+    pc_fragColor = vec4(0.66, 0.76, 0.73, alpha);
   }

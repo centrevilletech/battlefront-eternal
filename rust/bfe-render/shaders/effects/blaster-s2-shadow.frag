@@ -1,17 +1,17 @@
 #version 300 es
-#define varying in
+
 layout(location = 0) out highp vec4 pc_fragColor;
-#define gl_FragColor pc_fragColor
-#define gl_FragDepthEXT gl_FragDepth
-#define texture2D texture
-#define textureCube texture
-#define texture2DProj textureProj
-#define texture2DLodEXT textureLod
-#define texture2DProjLodEXT textureProjLod
-#define textureCubeLodEXT textureLod
-#define texture2DGradEXT textureGrad
-#define texture2DProjGradEXT textureProjGrad
-#define textureCubeGradEXT textureGrad
+
+
+
+
+
+
+
+
+
+
+
 precision highp float;
 	precision highp int;
 	precision highp sampler2D;
@@ -64,13 +64,13 @@ float luminance( const in vec3 rgb ) {
   uniform float softParticles;
   uniform vec2 depthResolution;
   uniform vec2 cameraRange;
-  varying vec2 vPlane;
-  varying vec3 vHead;
-  varying vec3 vTail;
-  varying vec4 vColor;
-  varying vec4 vSize;
-  varying float vEnergy;
-  varying float vCoreShare;
+  in vec2 vPlane;
+  in vec3 vHead;
+  in vec3 vTail;
+  in vec4 vColor;
+  in vec4 vSize;
+  in float vEnergy;
+  in float vCoreShare;
   void main() {
     vec3 ray = normalize(vec3(vPlane, -1.0));
     vec3 span = vTail - vHead;
@@ -102,14 +102,14 @@ float luminance( const in vec3 rgb ) {
     float near = clamp((fade.y - depth) / max(fade.y - fade.x, 1.0), 0.0, 1.0);
     color *= near * near;
     if (softParticles > 0.5) {
-      float stored = texture2D(sceneDepth, gl_FragCoord.xy / depthResolution).x;
+      float stored = texture(sceneDepth, gl_FragCoord.xy / depthResolution).x;
       float surface = cameraRange.x * cameraRange.y / (cameraRange.y - stored * (cameraRange.y - cameraRange.x));
       color *= smoothstep(0.0, max(glow * 0.8, 0.05), surface - depth);
     }
     if (max(color.r, max(color.g, color.b)) < 0.002) discard;
-    vec4 clip = projectionMatrix * vec4(point, 1.0);
-    gl_FragDepth = clamp(clip.z / clip.w * 0.5 + 0.5, 0.0, 1.0);
+    vec4 bfeClip = projectionMatrix * vec4(point, 1.0);
+    gl_FragDepth = clamp(bfeClip.z / bfeClip.w * 0.5 + 0.5, 0.0, 1.0);
     // Premultiplied: the light adds, and the sheath also covers part of what
     // is behind it, so a bolt keeps its hue in front of bright ground or sky.
-    gl_FragColor = vec4(color, max(color.r, max(color.g, color.b)) * 0.55);
+    pc_fragColor = vec4(color, max(color.r, max(color.g, color.b)) * 0.55);
   }

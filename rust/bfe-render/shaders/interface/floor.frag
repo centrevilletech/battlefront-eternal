@@ -2,7 +2,7 @@
   uniform vec3 color;
   uniform float time;
   uniform float strength;
-  varying vec3 vWorld;
+  in vec3 vWorld;
   void main() {
     vec2 p = vWorld.xz;
     float r = length(p);
@@ -13,5 +13,5 @@
     float ripple = smoothstep(0.0, 0.03, w) * (1.0 - smoothstep(0.03, 0.2, w));
     float fade = 1.0 - smoothstep(1.0, 7.0, r);
     float a = (grid * 0.2 + ripple * 0.28 + 0.06 * exp(-r * 0.8)) * fade * strength;
-    gl_FragColor = vec4(color * a, a);
+    pc_fragColor = vec4(color * a, a);
   }

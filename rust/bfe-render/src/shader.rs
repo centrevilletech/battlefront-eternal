@@ -347,10 +347,10 @@ fn extras(source: &str) -> String {
 /// (instances::REC_FADE, 0 leaving every pixel as it was). The extended actor
 /// programs declare `bfeFade` themselves.
 fn fading(source: &str) -> std::borrow::Cow<'_, str> {
-    const OUTPUT: &str = "gl_FragColor = color;";
+    const OUTPUT: &str = "pc_fragColor = color;";
     match source.find("void main() {") {
         Some(main) if source[main..].contains(OUTPUT) && !source.contains("bfeFade") => {
-            let body = source[main..].replacen(OUTPUT, "gl_FragColor = vec4(color.rgb, color.a * (1.0 - bfeFade));", 1);
+            let body = source[main..].replacen(OUTPUT, "pc_fragColor = vec4(color.rgb, color.a * (1.0 - bfeFade));", 1);
             format!("{}uniform float bfeFade;\n{body}", &source[..main]).into()
         }
         _ => source.into(),
@@ -567,23 +567,37 @@ pub fn for_driver(vs: &str, fs: &str, kind: Kind, lamps: bool, desktop: bool, pa
 // without it (a GL 3.3 driver, macOS) the version line must name desktop GLSL
 // 3.30, which takes the same language and ignores the precision statements.
 pub fn desktop_glsl(embedded: bool, es3_compatible: bool) -> bool { !embedded && !es3_compatible }
+/// How a context's driver is given the shaders, in one line for the logs: the driver's own
+/// version strings, the kind of context, the form the stages are sent in and the extensions that
+/// decide it. A fault report without it cannot say which form the driver's compiler refused.
+pub fn driver_line(vendor: &str, version: &str, glsl: &str, embedded: bool, has: impl Fn(&str) -> bool) -> String {
+    let yes = |name: &str| if has(name) { "yes" } else { "no" };
+    let form = if desktop_glsl(embedded, has("GL_ARB_ES3_compatibility")) { "desktop GLSL 3.30" } else { "GLSL ES 3.00" };
+    format!(
+        "{vendor}, {version}, GLSL {glsl}; {} context; shaders sent as {form}; ES3 compatibility {}, ES3.1 compatibility {}, half-float packing {}",
+        if embedded { "OpenGL ES" } else { "desktop OpenGL" },
+        yes("GL_ARB_ES3_compatibility"),
+        yes("GL_ARB_ES3_1_compatibility"),
+        yes("GL_ARB_shading_language_packing"),
+    )
+}
 // GLSL ES 3.00's half-float packing came to desktop GLSL with
 // GL_ARB_shading_language_packing (4.20). A driver without it (an old GL 3.3
 // driver, macOS's 4.1) gets the two functions the shaders use written out in
 // GLSL 3.30 (normal and zero halves; values past the half range become infinity).
 const HALF_FALLBACK: &str = "uint bfeHalf(float f){uint x=floatBitsToUint(f);uint s=(x>>16)&0x8000u;int e=int((x>>23)&0xffu)-112;uint m=x&0x7fffffu;if(e<=0)return s;if(e>=31)return s|0x7c00u;return s|((uint(e)<<10)+((m+0x1000u)>>13));}\nfloat bfeFloat(uint h){uint s=(h&0x8000u)<<16;uint e=(h>>10)&0x1fu;uint m=h&0x3ffu;if(e==0u){float v=float(m)*exp2(-24.0);return s!=0u?-v:v;}if(e==31u)return uintBitsToFloat(s|0x7f800000u|(m<<13));return uintBitsToFloat(s|((e+112u)<<23)|(m<<13));}\nuint bfePackHalf2x16(vec2 v){return bfeHalf(v.x)|(bfeHalf(v.y)<<16);}\nvec2 bfeUnpackHalf2x16(uint p){return vec2(bfeFloat(p&0xffffu),bfeFloat(p>>16));}\n";
-// Desktop GLSL has built-in noise1 to noise4 (they return zero); GLSL ES has none, so a shader
-// may name its own function so. A compiler that keeps the built-in (macOS) refuses that function
-// for its return type: on desktop GLSL the shader's name is moved out of the built-in's way.
-const NOISE_NAMES: &str = "\n#define noise1 bfeNoise1\n#define noise2 bfeNoise2\n#define noise3 bfeNoise3\n#define noise4 bfeNoise4";
+// A name that is free in GLSL ES 3.00 can be a built-in function, a keyword or a reserved word
+// of desktop GLSL (noise1 to noise4, sample, input, filter...). The driver's one compiler reads
+// both languages, and some keep the desktop names taken while they read GLSL ES text: no change
+// of the version line helps there. So no shader declares such a name in any form; the strict
+// shader check (tools/shader_lint.py, tools/glsl-names.txt) refuses one that does.
 pub fn to_desktop_glsl(source: &str, packing: bool) -> String {
     let Some(rest) = source.strip_prefix("#version 300 es") else { return source.to_string() };
-    let names = if ["noise1", "noise2", "noise3", "noise4"].iter().any(|name| rest.contains(name)) { NOISE_NAMES } else { "" };
     if !rest.contains("packHalf2x16") {
-        return format!("#version 330 core{names}{rest}");
+        return format!("#version 330 core{rest}");
     }
     if packing {
-        return format!("#version 330 core\n#extension GL_ARB_shading_language_packing : enable{names}{rest}");
+        return format!("#version 330 core\n#extension GL_ARB_shading_language_packing : enable{rest}");
     }
     // The functions go after the leading directives and before the first statement.
     let body = rest.replace("unpackHalf2x16(", "bfeUnpackHalf2x16(").replace("packHalf2x16(", "bfePackHalf2x16(").replace("bfeUnbfePackHalf2x16(", "bfeUnpackHalf2x16(");
@@ -593,7 +607,7 @@ pub fn to_desktop_glsl(source: &str, packing: bool) -> String {
         if !(t.is_empty() || t.starts_with('#')) { break; }
         at += line.len();
     }
-    format!("#version 330 core{names}{}{HALF_FALLBACK}{}", &body[..at], &body[at..])
+    format!("#version 330 core{}{HALF_FALLBACK}{}", &body[..at], &body[at..])
 }
 
 #[cfg(test)]
@@ -608,9 +622,31 @@ mod tests {
         assert!(fallback.ends_with("precision highp float;\nvec2 r = bfeUnpackHalf2x16(bfePackHalf2x16(v));\n"), "{fallback}");
     }
     #[test]
-    fn a_shaders_own_noise_function_does_not_meet_desktop_glsls_built_in() {
-        let own = super::to_desktop_glsl("#version 300 es\nprecision highp float;\nfloat noise3(vec3 p){return p.x;}\n", false);
-        assert_eq!(own, "#version 330 core\n#define noise1 bfeNoise1\n#define noise2 bfeNoise2\n#define noise3 bfeNoise3\n#define noise4 bfeNoise4\nprecision highp float;\nfloat noise3(vec3 p){return p.x;}\n");
+    fn the_driver_line_says_which_form_the_stages_are_sent_in() {
+        // A desktop driver that also reads GLSL ES 3.00 gets the stages as they are written.
+        let both = super::driver_line("Vendor", "4.6.0 - Build 1", "4.60", false, |name| name == "GL_ARB_ES3_compatibility");
+        assert_eq!(both, "Vendor, 4.6.0 - Build 1, GLSL 4.60; desktop OpenGL context; shaders sent as GLSL ES 3.00; ES3 compatibility yes, ES3.1 compatibility no, half-float packing no");
+        let desktop = super::driver_line("Vendor", "3.3", "3.30", false, |_| false);
+        assert!(desktop.contains("desktop OpenGL context; shaders sent as desktop GLSL 3.30; ES3 compatibility no"), "{desktop}");
+        let embedded = super::driver_line("Vendor", "OpenGL ES 3.2", "OpenGL ES GLSL ES 3.20", true, |_| false);
+        assert!(embedded.contains("OpenGL ES context; shaders sent as GLSL ES 3.00"), "{embedded}");
+    }
+    #[test]
+    fn no_catalog_shader_declares_a_noise_function_of_desktop_glsl() {
+        // noise1 to noise4 are built-in functions of desktop GLSL. A driver whose compiler keeps
+        // them while it reads GLSL ES text refused the battle's flame shader for its own noise3
+        // ("built-in redefinition is not allowed"). The strict shader check holds every other such
+        // name (tools/glsl-names.txt); this holds the four that stopped a battle, in the crate.
+        let taken = |text: &str| {
+            text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).any(|word| matches!(word, "noise1" | "noise2" | "noise3" | "noise4"))
+        };
+        for spec in crate::programs::specs() {
+            let (vertex, fragment) = crate::programs::sources(spec);
+            assert!(!taken(&vertex) && !taken(&fragment), "{}", spec.key);
+        }
+        assert!(taken("float noise3(vec3 p){return p.x;}") && !taken("float bfeNoise3(vec3 p){return p.x;}"));
+        // The desktop form changes the version line and nothing else.
+        assert_eq!(super::to_desktop_glsl("#version 300 es\nfloat bfeNoise3(vec3 p){return p.x;}\n", false), "#version 330 core\nfloat bfeNoise3(vec3 p){return p.x;}\n");
     }
     use super::*;
     #[test]
@@ -781,7 +817,7 @@ mod tests {
                 continue;
             }
             let source = format!("{}{}", spec.fragment_prefix, spec.fragment.concat());
-            if !source.contains("gl_FragColor = color;") {
+            if !source.contains("pc_fragColor = color;") {
                 continue;
             }
             let out = rewrite(&source, Stage::Fragment, spec.kind).unwrap();

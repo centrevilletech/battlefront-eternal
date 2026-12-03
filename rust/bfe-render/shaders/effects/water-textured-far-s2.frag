@@ -1,17 +1,17 @@
 #version 300 es
-#define varying in
+
 layout(location = 0) out highp vec4 pc_fragColor;
-#define gl_FragColor pc_fragColor
-#define gl_FragDepthEXT gl_FragDepth
-#define texture2D texture
-#define textureCube texture
-#define texture2DProj textureProj
-#define texture2DLodEXT textureLod
-#define texture2DProjLodEXT textureProjLod
-#define textureCubeLodEXT textureLod
-#define texture2DGradEXT textureGrad
-#define texture2DProjGradEXT textureProjGrad
-#define textureCubeGradEXT textureGrad
+
+
+
+
+
+
+
+
+
+
+
 precision highp float;
 	precision highp int;
 	precision highp sampler2D;
@@ -72,11 +72,11 @@ float luminance( const in vec3 rgb ) {
   uniform vec4 tint;
   uniform vec2 tile, velocity, maskTile, maskVelocity, cameraRange;
   uniform vec3 toSun;
-  varying float vSurfaceDepth;
+  in float vSurfaceDepth;
   // The battlefield's centre (x, z) and radius, and the map's own near-scene end (0: no rule).
   uniform vec4 groundReach;
-  varying vec3 vWorld;
-  varying vec2 vUv;
+  in vec3 vWorld;
+  in vec2 vUv;
   void main() {
     
     #ifdef FAR_WATER
@@ -94,13 +94,13 @@ float luminance( const in vec3 rgb ) {
     gl_FragDepth = clamp((cameraRange.y - cameraRange.x * cameraRange.y / max(vSurfaceDepth, 0.0001))
       / (cameraRange.y - cameraRange.x), 0.0, 1.0);
 
-    vec4 color = texture2D(mainMap, (vUv + fract(velocity * time)) * tile) * tint;
+    vec4 color = texture(mainMap, (vUv + fract(velocity * time)) * tile) * tint;
     vec2 uv = (vUv + fract(maskVelocity * time)) * maskTile;
-    vec3 mask = mix(texture2D(maskA, uv).rgb, texture2D(maskB, uv).rgb, maskMix);
+    vec3 mask = mix(texture(maskA, uv).rgb, texture(maskB, uv).rgb, maskMix);
     vec3 halfVector = normalize(normalize(cameraPosition - vWorld) + toSun);
     color.rgb += mask * pow(max(halfVector.y, 0.0), 32.0);
     #ifdef FAR_WATER
       color.rgb = mix(color.rgb, fogColor, farFog(vSurfaceDepth));
     #endif
-    gl_FragColor = color;
+    pc_fragColor = color;
   }

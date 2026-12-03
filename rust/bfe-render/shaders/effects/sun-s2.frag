@@ -128,8 +128,8 @@ void main() {
         t[i] = vec2(cos(a), 2.0 * sin(a)) * size;
         u[i] = vec2(2.5 * cos(b), sin(b)) * size;
       }
-      float lit = star(at, t[0], t[1], t[2]) + star(at, u[0], u[1], u[2]);
-      colour += sunSpike.rgb * sunSpike.a * middle * lit * (enhanced ? 0.6 : 1.0);
+      float bfeLit = star(at, t[0], t[1], t[2]) + star(at, u[0], u[1], u[2]);
+      colour += sunSpike.rgb * sunSpike.a * middle * bfeLit * (enhanced ? 0.6 : 1.0);
     }
   }
   pc_fragColor = vec4(colour, 1.0);

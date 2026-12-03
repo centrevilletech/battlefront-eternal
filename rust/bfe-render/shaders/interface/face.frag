@@ -6,14 +6,14 @@
   uniform vec3 tint;
   uniform float time;
   uniform float strength;
-  varying vec2 vUv;
+  in vec2 vUv;
   void main() {
     vec2 p = vUv * 2.0 - 1.0;
     float r = length(p);
     if (r > 1.0) discard;
     float split = 0.0022 * (0.6 + r);
-    vec4 m = texture2D(map, vUv);
-    vec3 col = vec3(texture2D(map, vUv + vec2(split, 0.0)).r, m.g, texture2D(map, vUv - vec2(split, 0.0)).b);
+    vec4 m = texture(map, vUv);
+    vec3 col = vec3(texture(map, vUv + vec2(split, 0.0)).r, m.g, texture(map, vUv - vec2(split, 0.0)).b);
     float lum = dot(col, vec3(0.299, 0.587, 0.114));
     // The map's own picture (blue) takes the hologram's colour; the posts,
     // units and ring (green, red, yellow, grey) keep theirs.
@@ -25,5 +25,5 @@
     float rim = smoothstep(0.84, 1.0, r);
     vec3 c = holo * scan * (1.0 + 0.7 * band) + tint * (0.05 + 0.05 * band + 0.55 * rim * rim);
     c *= (1.0 - smoothstep(0.97, 1.0, r)) * strength * flicker;
-    gl_FragColor = vec4(c, 1.0);
+    pc_fragColor = vec4(c, 1.0);
   }

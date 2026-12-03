@@ -1,7 +1,7 @@
 
   uniform sampler2D tDiffuse;
   uniform vec2 resolution;
-  varying vec2 vUv;
+  in vec2 vUv;
 
   float fxaaLuma( vec3 color ) {
     return dot( color, vec3( 0.299, 0.587, 0.114 ) );
@@ -20,7 +20,7 @@
     float lumaMin = min( min( lumaNw, lumaSw ), min( lumaNe, lumaSe ) );
     // Edge threshold 1/8, at least 0.05: FXAA 3.11's console defaults.
     if ( max( lumaMax, lumaM ) - min( lumaMin, lumaM ) < max( 0.05, lumaMax * 0.125 ) ) {
-      gl_FragColor = centre;
+      pc_fragColor = centre;
       return;
     }
     float swMinusNe = lumaSw - lumaNe;
@@ -37,5 +37,5 @@
     vec3 fourTap = ( n2 + p2 ) * 0.25 + twoTap * 0.5;
     float lumaFour = fxaaLuma( fourTap );
     // The wider blur crossed another edge: keep the narrow one.
-    gl_FragColor = vec4( lumaFour < lumaMin || lumaFour > lumaMax ? twoTap : fourTap, centre.a );
+    pc_fragColor = vec4( lumaFour < lumaMin || lumaFour > lumaMax ? twoTap : fourTap, centre.a );
   }

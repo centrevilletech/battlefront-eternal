@@ -1,17 +1,17 @@
 #version 300 es
-#define varying in
+
 layout(location = 0) out highp vec4 pc_fragColor;
-#define gl_FragColor pc_fragColor
-#define gl_FragDepthEXT gl_FragDepth
-#define texture2D texture
-#define textureCube texture
-#define texture2DProj textureProj
-#define texture2DLodEXT textureLod
-#define texture2DProjLodEXT textureProjLod
-#define textureCubeLodEXT textureLod
-#define texture2DGradEXT textureGrad
-#define texture2DProjGradEXT textureProjGrad
-#define textureCubeGradEXT textureGrad
+
+
+
+
+
+
+
+
+
+
+
 precision highp float;
 	precision highp int;
 	precision highp sampler2D;
@@ -62,13 +62,13 @@ float luminance( const in vec3 rgb ) {
   uniform vec2 depthResolution, cameraRange;
   uniform vec2 fade;
   uniform float hasDepth, jetTime;
-  varying vec3 vWorld, vSide, vAlong, vFlow;
-  varying vec4 vRope;
-  varying float vAcross, vHalf, vSpeed, vFall, vLit, vCover, vDepth, vLevel, vPixel;
+  in vec3 vWorld, vSide, vAlong, vFlow;
+  in vec4 vRope;
+  in float vAcross, vHalf, vSpeed, vFall, vLit, vCover, vDepth, vLevel, vPixel;
   const float TAU = 6.2831853;
   
   float hash1(float p) { p = fract(p * 0.1031); p *= p + 33.33; p *= p + p; return fract(p); }
-  float noise1(float x) { float i = floor(x), f = fract(x); f = f * f * (3.0 - 2.0 * f); return mix(hash1(i), hash1(i + 1.0), f); }
+  float bfeNoise1(float x) { float i = floor(x), f = fract(x); f = f * f * (3.0 - 2.0 * f); return mix(hash1(i), hash1(i + 1.0), f); }
   vec4 hash4(float p) {
     vec4 q = fract(vec4(p) * vec4(.1031, .1030, .0973, .1099));
     q += dot(q, q.wzxy + 33.33);
@@ -106,9 +106,9 @@ float luminance( const in vec3 rgb ) {
   }
   // Spray, lit as the shape it hangs in (normal N): the sun on that side, the
   // sky in its shade, and the sun scattered through it toward the eye.
-  vec3 sprayLight(vec3 N, vec3 V, float lit) {
+  vec3 sprayLight(vec3 N, vec3 V, float bfeLit) {
     float facing = clamp(dot(N, -sunDirection) * 0.6 + 0.4, 0.0, 1.0);
-    return soften(skyFill(N) * 0.9 + sunLight() * lit * (0.65 * facing * facing + 0.6 * forward(V)));
+    return soften(skyFill(N) * 0.9 + sunLight() * bfeLit * (0.65 * facing * facing + 0.6 * forward(V)));
   }
 
   
@@ -120,16 +120,16 @@ float luminance( const in vec3 rgb ) {
   // far it displaces the scene behind; blur: the mipmap level that scene is
   // read from; ripple: a small tilt of the surface; spark: a facet of it
   // turning the sun to the eye right here.
-  vec4 water(vec3 N, vec3 V, float lit, float aerated, float thick, float alpha, float bend, float blur, vec3 ripple, float spark) {
+  vec4 water(vec3 N, vec3 V, float bfeLit, float aerated, float thick, float alpha, float bend, float blur, vec3 ripple, float spark) {
     vec3 L = -sunDirection, sun = sunLight();
     float NV = max(dot(N, V), 0.0), NL = dot(N, L), F = 0.02 + 0.98 * pow(1.0 - NV, 5.0), phase = forward(V);
     // Like cloud: bright toward the sun, the sky in its shade, and the sun
     // carried on through its thin parts toward the eye.
-    vec3 scatter = skyFill(N) + sun * lit * (0.62 * max(NL, 0.0) + 0.14 * (NL * 0.5 + 0.5) + 0.8 * phase * (1.0 - 0.5 * thick));
+    vec3 scatter = skyFill(N) + sun * bfeLit * (0.62 * max(NL, 0.0) + 0.14 * (NL * 0.5 + 0.5) + 0.8 * phase * (1.0 - 0.5 * thick));
     // Clear: the sky and square reflected, strongest at grazing angles; the
     // scene behind, bent, blurred and tinted; backlit, the sun bent through
     // its sides to the eye.
-    vec3 clear = skyReflect(reflect(-V, N)) * F + sun * lit * phase * 0.45 * pow(1.0 - NV, 1.5);
+    vec3 clear = skyReflect(reflect(-V, N)) * F + sun * bfeLit * phase * 0.45 * pow(1.0 - NV, 1.5);
     // (Mostly white water hides what lies behind it: skip reading it.)
     if (hasScene > 0.5 && aerated < 0.85) {
       vec2 shift = (viewMatrix * vec4(N, 0.0)).xy * bend;
@@ -143,7 +143,7 @@ float luminance( const in vec3 rgb ) {
     vec3 H = normalize(L + V), R = normalize(N + ripple);
     float spec = pow(max(dot(N, H), 0.0), 220.0) * 1.5 + pow(max(dot(R, H), 0.0), 500.0) * 5.0
       + spark * 4.0 * smoothstep(0.2, 0.8, dot(R, H));
-    vec3 color = mix(soften(clear), soften(scatter) * whiteOpacity, aerated) + sun * spec * lit * (1.0 - 0.6 * aerated);
+    vec3 color = mix(soften(clear), soften(scatter) * whiteOpacity, aerated) + sun * spec * bfeLit * (1.0 - 0.6 * aerated);
     return vec4(color * alpha, alpha * mix(clearOpacity, whiteOpacity, aerated));
   }
 
@@ -155,7 +155,7 @@ float luminance( const in vec3 rgb ) {
   float softly(float depth, float reach) {
     float a = clamp((fade.y - depth) / max(fade.y - fade.x, 1.0), 0.0, 1.0) * smoothstep(0.4, 1.2, depth);
     if (hasDepth < 0.5) return a;
-    float z = texture2D(sceneDepth, gl_FragCoord.xy * fragScale / depthResolution).r;
+    float z = texture(sceneDepth, gl_FragCoord.xy * fragScale / depthResolution).r;
     float surface = cameraRange.x * cameraRange.y / (cameraRange.y - z * (cameraRange.y - cameraRange.x));
     return a * smoothstep(0.0, reach, surface - depth);
   }
@@ -164,8 +164,8 @@ float luminance( const in vec3 rgb ) {
     float f = vFlow.x, j = vFlow.y, salt = vFlow.z + j * 1.7, fall = vFall, px = vPixel;
     // It carries the same water as it speeds up, so it thins; it swells and
     // necks as its water passes, and wavers.
-    float r = vRope.x * sqrt(1.5 / max(vSpeed, 1.5)) * (0.8 + 0.4 * noise1(f * 4.0 + salt));
-    float across = vAcross * vHalf + 0.5 * r * (noise1(f * 17.0 - jetTime * 1.7 + salt * 5.3) - 0.5);
+    float r = vRope.x * sqrt(1.5 / max(vSpeed, 1.5)) * (0.8 + 0.4 * bfeNoise1(f * 4.0 + salt));
+    float across = vAcross * vHalf + 0.5 * r * (bfeNoise1(f * 17.0 - jetTime * 1.7 + salt * 5.3) - 0.5);
     // Past its break point it beads and parts into drops (Plateau-Rayleigh):
     // a bead every few diameters, each the water that left the crown in that
     // moment, so the drops ride with it; some beads come to nothing.
@@ -192,17 +192,17 @@ float luminance( const in vec3 rgb ) {
     // White where air churns in it, in patches, and all through at the
     // crown; its drops are clear. Far off, bubbles and glints too small to
     // draw average into white.
-    float aerated = clamp(vRope.w * (0.55 + 0.8 * noise1(f * 6.0 + salt * 2.1)) + 0.7 * (1.0 - smoothstep(0.0, 0.2, fall)), 0.0, 1.0);
+    float aerated = clamp(vRope.w * (0.55 + 0.8 * bfeNoise1(f * 6.0 + salt * 2.1)) + 0.7 * (1.0 - smoothstep(0.0, 0.2, fall)), 0.0, 1.0);
     if (drop) aerated *= 0.35;
     aerated = max(aerated, 0.55 * smoothstep(0.015, 0.06, px));
     // Ripples riding with the water catch the sun.
-    vec3 ripple = (vSide * (noise1(f * 140.0 + across / max(r, 1e-3) + salt) - 0.5) + vAlong * (noise1(f * 97.0 + salt * 3.0) - 0.5)) * 2.6;
-    gl_FragColor = water(N, V, vLit, aerated, sqrt(max(1.0 - nx * nx, 0.0)), cover, 0.04, 2.0, ripple, 0.0);
+    vec3 ripple = (vSide * (bfeNoise1(f * 140.0 + across / max(r, 1e-3) + salt) - 0.5) + vAlong * (bfeNoise1(f * 97.0 + salt * 3.0) - 0.5)) * 2.6;
+    pc_fragColor = water(N, V, vLit, aerated, sqrt(max(1.0 - nx * nx, 0.0)), cover, 0.04, 2.0, ripple, 0.0);
     // Glints: here and there a facet of the tumbling surface turns the sun to
     // the eye for a moment. Each is a point a pixel and a half across,
     // however far, more of them looking toward the sun.
     vec2 g = vec2(f / 0.035, (vAcross + 1.0) * 2.0), gi = floor(g), gp = (fract(g) - 0.5) * vec2(0.035 * vSpeed, 0.5 * vHalf) / px;
     float chance = (0.04 + 0.08 * forward(V)) * vLit * vLit;
     float glint = step(1.0 - chance, hash1(gi.x * 7.13 + gi.y * 1.7 + floor(jetTime * 14.0 + hash1(gi.x) * 3.0) * 0.37 + salt));
-    gl_FragColor.rgb += sunLight() * 2.5 * glint * (1.0 - smoothstep(0.4, 1.2, length(gp))) * min(cover * 3.0, 1.0);
+    pc_fragColor.rgb += sunLight() * 2.5 * glint * (1.0 - smoothstep(0.4, 1.2, length(gp))) * min(cover * 3.0, 1.0);
   }

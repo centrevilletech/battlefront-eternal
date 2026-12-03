@@ -1,6 +1,6 @@
 #ifdef USE_MAP
 uniform mat3 mapTransform;
-varying vec2 vMapUv;
+out vec2 vMapUv;
 #endif
 void main() {
 #ifdef USE_MAP

@@ -12,19 +12,32 @@ const WIDTH: i32 = 1280;
 const HEIGHT: i32 = 720;
 const PASSES: u32 = 12;
 
+/// What opens a stage this program compiles itself: GLSL ES 3.00 in an OpenGL ES context,
+/// desktop GLSL 3.30 in a desktop one.
+pub(super) fn own_prefix(es: bool) -> &'static str {
+    if es { "#version 300 es\nprecision highp float;\n" } else { "#version 330 core\n" }
+}
+
+const VERTEX: &str = "out vec2 uv;void main(){vec2 p=vec2(float((gl_VertexID<<1)&2),float(gl_VertexID&2));uv=p;gl_Position=vec4(p*2.-1.,0.,1.);}";
+const FRAGMENT: &str = "in vec2 uv;out vec4 color;uniform sampler2D image;void main(){vec2 s=uv*4.;vec4 c=texture(image,s)*.4+texture(image,s*1.7+.13)*.3+texture(image,s*.6+.31)*.2+texture(image,s*2.3+.57)*.1;color=vec4(c.rgb*(.8+.2*c.a),.5);}";
+
+/// The probe's vertex and fragment stage as a driver's compiler gets them.
+pub(super) fn stages(es: bool) -> [String; 2] {
+    [VERTEX, FRAGMENT].map(|body| format!("{}{body}", own_prefix(es)))
+}
+
 /// Milliseconds per million pixels drawn, or None when the probe cannot run.
 pub fn fill_ms_per_mpix(gl: &glow::Context) -> Option<f64> {
     unsafe {
-        let es = gl.version().is_embedded;
-        let prefix = if es { "#version 300 es\nprecision highp float;\n" } else { "#version 330 core\n" };
-        let compile = |kind, body: &str| -> Option<glow::Shader> {
+        let [vertex, fragment] = stages(gl.version().is_embedded);
+        let compile = |kind, text: &str| -> Option<glow::Shader> {
             let shader = gl.create_shader(kind).ok()?;
-            gl.shader_source(shader, &format!("{prefix}{body}"));
+            gl.shader_source(shader, text);
             gl.compile_shader(shader);
             if gl.get_shader_compile_status(shader) { Some(shader) } else { gl.delete_shader(shader); None }
         };
-        let vs = compile(glow::VERTEX_SHADER, "out vec2 uv;void main(){vec2 p=vec2(float((gl_VertexID<<1)&2),float(gl_VertexID&2));uv=p;gl_Position=vec4(p*2.-1.,0.,1.);}")?;
-        let fs = compile(glow::FRAGMENT_SHADER, "in vec2 uv;out vec4 color;uniform sampler2D image;void main(){vec2 s=uv*4.;vec4 c=texture(image,s)*.4+texture(image,s*1.7+.13)*.3+texture(image,s*.6+.31)*.2+texture(image,s*2.3+.57)*.1;color=vec4(c.rgb*(.8+.2*c.a),.5);}")?;
+        let vs = compile(glow::VERTEX_SHADER, &vertex)?;
+        let fs = compile(glow::FRAGMENT_SHADER, &fragment)?;
         let program = gl.create_program().ok()?;
         gl.attach_shader(program, vs);
         gl.attach_shader(program, fs);

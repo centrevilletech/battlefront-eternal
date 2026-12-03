@@ -45,6 +45,11 @@ import zlib
 # with `tools/renderer-smoke-manifests.mjs`.
 EXPECTED_FAMILY_ORDER = ("world", "actors", "effects", "interface", "post-hud", "utility")
 EXPECTED_TOTAL_VARIANTS = 1676
+# The stages of the programs outside the catalog that `render-smoke --dump-shaders` writes too
+# (`other__*`): the five a Battlefront II battle makes from the particle programs and the depth
+# prepass, in GLSL ES and both desktop forms (6 x 3 x 2), and the six the window and the movie
+# player compile themselves, in GLSL ES and desktop GLSL (6 x 2 x 2).
+EXPECTED_OTHER_STAGES = 60
 EXPECTED_FAMILY_COUNTS = {
     "world": 916,
     "actors": 554,
@@ -896,13 +901,15 @@ def run_strict_shader_checks(
     glslang: str | None,
     require_glslang: bool,
 ) -> None:
-    """Every catalog program's two stages, as a driver's compiler gets them in each form a context
-    can ask for, read the strict way (tools/shader_lint.py) and by the reference compiler.
+    """Every program's two stages (the catalog's and the few built outside it), as a driver's
+    compiler gets them in each form a context can ask for, read the strict way
+    (tools/shader_lint.py) and by the reference compiler.
 
     Software OpenGL compiles what several Windows drivers refuse (a name that is not defined in
-    `#if`, for one), so compiling under Mesa alone proves nothing about them. This step needs no
-    display. The reference compiler is used when it is installed, and must be with
-    `--require-glslang` (CI)."""
+    `#if`; a function of ours named as a built-in of desktop GLSL), so compiling under Mesa alone
+    proves nothing about them. This step needs no display. The reference compiler is used when it
+    is installed, and must be with `--require-glslang` (CI): it compiles each stage as written and
+    GLSL ES text once more as desktop GLSL, warnings counted as errors."""
     import shader_lint
 
     t0 = time.monotonic()
@@ -912,9 +919,11 @@ def run_strict_shader_checks(
     if proc.returncode != 0:
         raise RuntimeError(f"render-smoke --dump-shaders failed (exit {proc.returncode}): {proc.stderr.strip()}")
     stages, texts, findings = shader_lint.lint_dump(dump)
-    if stages != 12 * EXPECTED_TOTAL_VARIANTS:
-        raise RuntimeError(f"the shader dump holds {stages} stages, not two of each of "
-                           f"{EXPECTED_TOTAL_VARIANTS} programs in six forms")
+    others = sum(1 for path in dump.rglob("other__*") if path.suffix in (".vert", ".frag"))
+    if stages - others != 12 * EXPECTED_TOTAL_VARIANTS or others != EXPECTED_OTHER_STAGES:
+        raise RuntimeError(f"the shader dump holds {stages - others} catalog stages and {others} others, not two of "
+                           f"each of {EXPECTED_TOTAL_VARIANTS} programs in six forms and {EXPECTED_OTHER_STAGES} "
+                           "stages of the programs outside the catalog")
     if findings:
         shown = "; ".join(f"{path.relative_to(dump)}:{line}: {message}" for path, line, message, _ in findings[:5])
         raise RuntimeError(f"{len(findings)} shader texts a strict compiler refuses, e.g. {shown}")
@@ -932,6 +941,7 @@ def run_strict_shader_checks(
         "step": "strict-shaders",
         "ok": True,
         "stages": stages,
+        "otherStages": others,
         "distinctTexts": texts,
         "strictFindings": len(findings),
         "referenceCompiler": found,

@@ -1,4 +1,4 @@
 
   uniform sampler2D map;
-  varying vec2 vUv;
-  void main() { gl_FragColor = vec4(texture2D(map, vUv).rgb, 1.0); }
+  in vec2 vUv;
+  void main() { pc_fragColor = vec4(texture(map, vUv).rgb, 1.0); }

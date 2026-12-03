@@ -1,12 +1,12 @@
 uniform mat4 modelMatrix;
 uniform mat3 normalMatrix;
-attribute vec3 normal;
+in vec3 normal;
 #ifdef USE_COLOR
-attribute vec3 color;
+in vec3 color;
 #endif
 #ifdef USE_SKINNING
-attribute vec4 skinIndex;
-attribute vec4 skinWeight;
+in vec4 skinIndex;
+in vec4 skinWeight;
 #endif
 
 
@@ -37,10 +37,10 @@ attribute vec4 skinWeight;
 
   uniform vec2 scroll;
   uniform float time;
-  varying vec2 vUv;
-  varying vec3 vNormal;
-  varying vec3 vTint;
-  varying float vLift;
+  out vec2 vUv;
+  out vec3 vNormal;
+  out vec3 vTint;
+  out float vLift;
   void main() {
     #ifdef USE_COLOR
       vTint = color;

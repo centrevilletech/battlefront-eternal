@@ -1,8 +1,8 @@
 #version 300 es
 
-#define attribute in
-#define varying out
-#define texture2D texture
+
+
+
 precision highp float;
 	precision highp int;
 	precision highp sampler2D;
@@ -35,54 +35,54 @@ uniform mat3 normalMatrix;
 uniform vec3 cameraPosition;
 uniform bool isOrthographic;
 #ifdef USE_INSTANCING
-	attribute mat4 instanceMatrix;
+	in mat4 instanceMatrix;
 #endif
 #ifdef USE_INSTANCING_COLOR
-	attribute vec3 instanceColor;
+	in vec3 instanceColor;
 #endif
 #ifdef USE_INSTANCING_MORPH
 	uniform sampler2D morphTexture;
 #endif
-attribute vec3 position;
-attribute vec3 normal;
-attribute vec2 uv;
+in vec3 position;
+in vec3 normal;
+in vec2 uv;
 #ifdef USE_UV1
-	attribute vec2 uv1;
+	in vec2 uv1;
 #endif
 #ifdef USE_UV2
-	attribute vec2 uv2;
+	in vec2 uv2;
 #endif
 #ifdef USE_UV3
-	attribute vec2 uv3;
+	in vec2 uv3;
 #endif
 #ifdef USE_TANGENT
-	attribute vec4 tangent;
+	in vec4 tangent;
 #endif
 #if defined( USE_COLOR_ALPHA )
-	attribute vec4 color;
+	in vec4 color;
 #elif defined( USE_COLOR )
-	attribute vec3 color;
+	in vec3 color;
 #endif
 #ifdef USE_SKINNING
-	attribute vec4 skinIndex;
-	attribute vec4 skinWeight;
+	in vec4 skinIndex;
+	in vec4 skinWeight;
 #endif
 
 
-  attribute vec2 corner;
-  attribute vec3 seed; // kind, phase within its life, salt (a splash's: its event, and part in eighths)
+  in vec2 corner;
+  in vec3 seed; // kind, phase within its life, salt (a splash's: its event, and part in eighths)
   uniform vec4 sources[5]; // nozzle; w is 1 while the fountain is drawn
   uniform float levels[5], lows[5]; // the tier's pool and the outer pool
   uniform float jetTime, side;
   uniform vec3 wind;
   uniform vec2 depthResolution;
-  varying vec2 vUv;
-  varying vec4 vCell; // atlas cell: offset, size; size 0 is a drop, -1 a splash's crown
-  varying vec4 vLook; // coverage, erosion (a ring's radius), how aerated (a ring's width), kind
-  varying vec2 vFlow; // a core streak: when its water left the nozzle; a salt
-  varying vec3 vWorld, vSide, vUp, vTint;
-  varying vec2 vLight; // sunlight reaching it through the plume, glint
-  varying float vLevel, vDepth;
+  out vec2 vUv;
+  out vec4 vCell; // atlas cell: offset, size; size 0 is a drop, -1 a splash's crown
+  out vec4 vLook; // coverage, erosion (a ring's radius), how aerated (a ring's width), kind
+  out vec2 vFlow; // a core streak: when its water left the nozzle; a salt
+  out vec3 vWorld, vSide, vUp, vTint;
+  out vec2 vLight; // sunlight reaching it through the plume, glint
+  out float vLevel, vDepth;
   const float G = 9.81, APEX = 8.00, TAU = 6.2831853, ROPES = 170.0, STRANDS = 160.0;
   const float ARCS = 28.0, BUNDLES = 7.0;
   // The tier's lip and the overflow's foot, and the outer pool's wall at the water.
@@ -92,7 +92,7 @@ attribute vec2 uv;
   const int ALONG = 0, EYE = 1, UPRIGHT = 2, FLAT = 3;
   
   float hash1(float p) { p = fract(p * 0.1031); p *= p + 33.33; p *= p + p; return fract(p); }
-  float noise1(float x) { float i = floor(x), f = fract(x); f = f * f * (3.0 - 2.0 * f); return mix(hash1(i), hash1(i + 1.0), f); }
+  float bfeNoise1(float x) { float i = floor(x), f = fract(x); f = f * f * (3.0 - 2.0 * f); return mix(hash1(i), hash1(i + 1.0), f); }
   vec4 hash4(float p) {
     vec4 q = fract(vec4(p) * vec4(.1031, .1030, .0973, .1099));
     q += dot(q, q.wzxy + 33.33);
@@ -130,9 +130,9 @@ attribute vec2 uv;
   }
   // Spray, lit as the shape it hangs in (normal N): the sun on that side, the
   // sky in its shade, and the sun scattered through it toward the eye.
-  vec3 sprayLight(vec3 N, vec3 V, float lit) {
+  vec3 sprayLight(vec3 N, vec3 V, float bfeLit) {
     float facing = clamp(dot(N, -sunDirection) * 0.6 + 0.4, 0.0, 1.0);
-    return soften(skyFill(N) * 0.9 + sunLight() * lit * (0.65 * facing * facing + 0.6 * forward(V)));
+    return soften(skyFill(N) * 0.9 + sunLight() * bfeLit * (0.65 * facing * facing + 0.6 * forward(V)));
   }
 
   
@@ -442,11 +442,11 @@ attribute vec2 uv;
     vWorld = world;
     vSide = axisX;
     vUp = axisY;
-    float lit = 0.25 + 0.75 * sunThrough(world - source.xyz);
-    vLight = vec2(lit, glint);
+    float bfeLit = 0.25 + 0.75 * sunThrough(world - source.xyz);
+    vLight = vec2(bfeLit, glint);
     // Spray and foam are lit here, by the shape they hang in; a ripple's
     // crest shows the sky.
-    vTint = kind == RING ? skyAbove() : sprayLight(shape, toEye, lit);
+    vTint = kind == RING ? skyAbove() : sprayLight(shape, toEye, bfeLit);
     vLevel = pool + source.y;
     vec4 view = viewMatrix * vec4(world, 1.0);
     vDepth = -view.z;

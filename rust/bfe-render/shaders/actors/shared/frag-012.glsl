@@ -5,7 +5,7 @@ uniform float heatBase; // heat everywhere, besides the tear's
 uniform float heatScale; // the hot patches' size: 1 for pieces, less for bigger patches
 uniform float soot;
 uniform float dissolve;
-varying vec3 vHeatLocal;
+in vec3 vHeatLocal;
 float hHash(vec3 p) {
 p = fract(p * 0.3183099 + 0.1);
 p *= 17.0;

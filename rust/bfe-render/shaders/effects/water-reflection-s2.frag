@@ -1,17 +1,17 @@
 #version 300 es
-#define varying in
+
 layout(location = 0) out highp vec4 pc_fragColor;
-#define gl_FragColor pc_fragColor
-#define gl_FragDepthEXT gl_FragDepth
-#define texture2D texture
-#define textureCube texture
-#define texture2DProj textureProj
-#define texture2DLodEXT textureLod
-#define texture2DProjLodEXT textureProjLod
-#define textureCubeLodEXT textureLod
-#define texture2DGradEXT textureGrad
-#define texture2DProjGradEXT textureProjGrad
-#define textureCubeGradEXT textureGrad
+
+
+
+
+
+
+
+
+
+
+
 precision highp float;
 	precision highp int;
 	precision highp sampler2D;
@@ -106,11 +106,11 @@ float luminance( const in vec3 rgb ) {
   uniform float time;
   uniform vec3 sunColor;
   uniform vec2 cameraRange;
-  varying float vSurfaceDepth;
+  in float vSurfaceDepth;
   // The battlefield's centre (x, z) and radius, and the map's own near-scene end (0: no rule).
   uniform vec4 groundReach;
-  varying vec3 vWorld;
-  varying vec2 vUv;
+  in vec3 vWorld;
+  in vec2 vUv;
   void main() {
     
     #ifdef FAR_WATER
@@ -129,15 +129,15 @@ float luminance( const in vec3 rgb ) {
       / (cameraRange.y - cameraRange.x), 0.0, 1.0);
 
     vec2 uv = vUv * tile;
-    vec3 n = mix(texture2D(normalA, uv).rgb, texture2D(normalB, uv).rgb, normalMix) * 2.0 - 1.0;
+    vec3 n = mix(texture(normalA, uv).rgb, texture(normalB, uv).rgb, normalMix) * 2.0 - 1.0;
     // The maps hold x in red, z in green, and up in blue.
     vec3 N = normalize(vec3(n.r, n.b, n.g));
     if (quality > 0.5) {
       // Cross-flowing world-space waves remove cell seams and visibly repeat
       // less than the original low-resolution flipbook on its own.
       vec2 flow = vWorld.xz * 0.22;
-      vec3 detail = texture2D(normalA, flow + vec2(time * 0.018, -time * 0.011)).rgb * 2.0 - 1.0;
-      vec3 crossFlow = texture2D(normalB, flow * 2.17 + vec2(-time * 0.013, time * 0.019)).rgb * 2.0 - 1.0;
+      vec3 detail = texture(normalA, flow + vec2(time * 0.018, -time * 0.011)).rgb * 2.0 - 1.0;
+      vec3 crossFlow = texture(normalB, flow * 2.17 + vec2(-time * 0.013, time * 0.019)).rgb * 2.0 - 1.0;
       vec2 slope = vec2(
         cos(dot(vWorld.xz, vec2(0.72, 0.38)) + time * 0.95),
         cos(dot(vWorld.xz, vec2(-0.31, 1.13)) - time * 1.3)) * 0.075;
@@ -150,10 +150,10 @@ float luminance( const in vec3 rgb ) {
     float spec = pow(clamp(dot(N, H), 0.0, 1.0), 8.0);
     float grazing = 1.0 - clamp(dot(N, V), 0.0, 1.0);
     float F = fresnel.x + (fresnel.y - fresnel.x) * grazing * grazing;
-    vec4 clip = reflectionMatrix * vec4(vWorld, 1.0);
-    vec2 at = clip.xy / clip.w;
+    vec4 bfeClip = reflectionMatrix * vec4(vWorld, 1.0);
+    vec2 at = bfeClip.xy / bfeClip.w;
     if (distort > 0.0) {
-      vec2 d = (mix(texture2D(bumpA, uv).rg, texture2D(bumpB, uv).rg, bumpMix) * 255.0 - 128.0) / 127.0;
+      vec2 d = (mix(texture(bumpA, uv).rg, texture(bumpB, uv).rg, bumpMix) * 255.0 - 128.0) / 127.0;
       float c = cos(viewYaw);
       float s = sin(viewYaw);
       at += distort * vec2(c * d.x - s * d.y, s * d.x + c * d.y);
@@ -167,12 +167,12 @@ float luminance( const in vec3 rgb ) {
       spec = pow(max(dot(N, H), 0.0), exponent) * 0.7;
       F = mix(max(0.04, fresnel.x * 0.4), fresnel.y, pow(grazing, 5.0));
     }
-    vec3 mirrored = texture2D(reflection, clamp(at, vec2(0.002), vec2(0.998))).rgb;
+    vec3 mirrored = texture(reflection, clamp(at, vec2(0.002), vec2(0.998))).rgb;
     #ifdef FAR_WATER
     {
       // Past the near scene there is nothing near to reflect or meet.
       vec3 glint = quality > 0.5 ? sunColor * spec : vec3(spec);
-      gl_FragColor = vec4(mix(mirrored * reflectAmount + glint, fogColor, farFog(vSurfaceDepth)), F);
+      pc_fragColor = vec4(mix(mirrored * reflectAmount + glint, fogColor, farFog(vSurfaceDepth)), F);
     }
     #else
     // The rest is the near water's alone. It is compiled out of the far water, not left behind its
@@ -190,11 +190,11 @@ float luminance( const in vec3 rgb ) {
       for (int i = 0; i < 24; i++) {
         p += ray * stride;
         stride *= 1.28;
-        vec4 clip = projectionMatrix * vec4(p, 1.0);
-        if (clip.w <= 0.0) break;
-        vec2 uv = clip.xy / clip.w * 0.5 + 0.5;
+        vec4 bfeClip = projectionMatrix * vec4(p, 1.0);
+        if (bfeClip.w <= 0.0) break;
+        vec2 uv = bfeClip.xy / bfeClip.w * 0.5 + 0.5;
         if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) break;
-        float stored = texture2D(sceneDepth, uv).r;
+        float stored = texture(sceneDepth, uv).r;
         float scene = cameraRange.x * cameraRange.y / (cameraRange.y - stored * (cameraRange.y - cameraRange.x));
         float depth = -p.z;
         if (depth > scene && depth - scene < stride * 1.6 + 0.25) {
@@ -204,18 +204,18 @@ float luminance( const in vec3 rgb ) {
           break;
         }
       }
-      mirrored = mix(mirrored, texture2D(sceneColor, hit).rgb, found);
+      mirrored = mix(mirrored, texture(sceneColor, hit).rgb, found);
     }
     vec3 highlight = quality > 0.5 ? sunColor * spec : vec3(spec);
     if (quality > 0.5) {
       // Where a leg, wall or step meets the surface the mirror fades, so the
       // contact shows its foam and what's under it instead of a hard edge.
-      float stored = texture2D(sceneDepth, gl_FragCoord.xy / resolution).r;
+      float stored = texture(sceneDepth, gl_FragCoord.xy / resolution).r;
       float behind = cameraRange.x * cameraRange.y / (cameraRange.y - stored * (cameraRange.y - cameraRange.x));
       float meet = smoothstep(0.0, 0.18, behind - vSurfaceDepth);
       F *= meet;
       highlight *= meet;
     }
-    gl_FragColor = vec4(mirrored * reflectAmount + highlight, F);
+    pc_fragColor = vec4(mirrored * reflectAmount + highlight, F);
     #endif
   }

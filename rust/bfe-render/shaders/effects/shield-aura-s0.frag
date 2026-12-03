@@ -1,17 +1,17 @@
 #version 300 es
-#define varying in
+
 layout(location = 0) out highp vec4 pc_fragColor;
-#define gl_FragColor pc_fragColor
-#define gl_FragDepthEXT gl_FragDepth
-#define texture2D texture
-#define textureCube texture
-#define texture2DProj textureProj
-#define texture2DLodEXT textureLod
-#define texture2DProjLodEXT textureProjLod
-#define textureCubeLodEXT textureLod
-#define texture2DGradEXT textureGrad
-#define texture2DProjGradEXT textureProjGrad
-#define textureCubeGradEXT textureGrad
+
+
+
+
+
+
+
+
+
+
+
 precision highp float;
 	precision highp int;
 	precision highp sampler2D;
@@ -55,7 +55,7 @@ float luminance( const in vec3 rgb ) {
 
 
   uniform float shieldTime, shieldFade, birth, charge, inside, flash;
-  varying vec3 vLocal, vNormal, vView;
+  in vec3 vLocal, vNormal, vView;
   void main() {
     if (inside > 0.5 || !gl_FrontFacing) discard;
     float facing = abs(dot(normalize(vNormal), normalize(-vView)));
@@ -65,5 +65,5 @@ float luminance( const in vec3 rgb ) {
     float ignition = exp(-birth * 6.0);
     float alpha = rim * shieldFade * (0.35 + ignition * 0.65 + flash * 0.3) * surge;
     if (alpha < 0.002) discard;
-    gl_FragColor = vec4(vec3(0.12, 0.52, 1.0), alpha);
+    pc_fragColor = vec4(vec3(0.12, 0.52, 1.0), alpha);
   }

@@ -1,17 +1,17 @@
 #version 300 es
-#define varying in
+
 layout(location = 0) out highp vec4 pc_fragColor;
-#define gl_FragColor pc_fragColor
-#define gl_FragDepthEXT gl_FragDepth
-#define texture2D texture
-#define textureCube texture
-#define texture2DProj textureProj
-#define texture2DLodEXT textureLod
-#define texture2DProjLodEXT textureProjLod
-#define textureCubeLodEXT textureLod
-#define texture2DGradEXT textureGrad
-#define texture2DProjGradEXT textureProjGrad
-#define textureCubeGradEXT textureGrad
+
+
+
+
+
+
+
+
+
+
+
 precision highp float;
 	precision highp int;
 	precision highp sampler2D;
@@ -64,18 +64,18 @@ float luminance( const in vec3 rgb ) {
   uniform vec2 depthResolution, cameraRange;
   uniform sampler2D sceneDepth;
   uniform float softParticles;
-  varying vec2 vUv;
-  varying float vAlpha, vDepth, vSoft;
+  in vec2 vUv;
+  in float vAlpha, vDepth, vSoft;
   void main() {
-    vec4 color = texture2D(map, vUv) * vec4(tint.rgb, tint.a * vAlpha);
+    vec4 color = texture(map, vUv) * vec4(tint.rgb, tint.a * vAlpha);
     // The near scene's end, as every particle fades there.
     float near = clamp((fade.y - vDepth) / max(fade.y - fade.x, 1.0), 0.0, 1.0);
     color.a *= near * near;
     if (softParticles > 0.5) {
-      float depth = texture2D(sceneDepth, gl_FragCoord.xy / depthResolution).x;
+      float depth = texture(sceneDepth, gl_FragCoord.xy / depthResolution).x;
       float surface = cameraRange.x * cameraRange.y / (cameraRange.y - depth * (cameraRange.y - cameraRange.x));
       color.a *= smoothstep(0.0, vSoft, surface - vDepth);
     }
     if (color.a < 0.002) discard;
-    gl_FragColor = color;
+    pc_fragColor = color;
   }

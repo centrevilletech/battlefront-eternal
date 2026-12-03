@@ -8,7 +8,7 @@ light.visible = true;
 struct PointLight {
 vec3 position;
 vec3 color;
-float distance;
+float bfeDistance;
 float decay;
 };
 uniform PointLight pointLights[ 0 ];
@@ -17,7 +17,7 @@ vec3 lVector = pointLight.position - geometryPosition;
 light.direction = normalize( lVector );
 float lightDistance = length( lVector );
 light.color = pointLight.color;
-light.color *= getDistanceAttenuation( lightDistance, pointLight.distance, pointLight.decay );
+light.color *= getDistanceAttenuation( lightDistance, pointLight.bfeDistance, pointLight.decay );
 light.visible = ( light.color != vec3( 0.0 ) );
 }
 #endif
@@ -26,7 +26,7 @@ struct SpotLight {
 vec3 position;
 vec3 direction;
 vec3 color;
-float distance;
+float bfeDistance;
 float decay;
 float coneCos;
 float penumbraCos;
@@ -40,7 +40,7 @@ float spotAttenuation = getSpotAttenuation( spotLight.coneCos, spotLight.penumbr
 if ( spotAttenuation > 0.0 ) {
 float lightDistance = length( lVector );
 light.color = spotLight.color * spotAttenuation;
-light.color *= getDistanceAttenuation( lightDistance, spotLight.distance, spotLight.decay );
+light.color *= getDistanceAttenuation( lightDistance, spotLight.bfeDistance, spotLight.decay );
 light.visible = ( light.color != vec3( 0.0 ) );
 } else {
 light.color = vec3( 0.0 );
@@ -73,7 +73,7 @@ return irradiance;
 }
 #endif
 #if 0 > 0
-varying vec4 vSpotLightCoord[ 0 ];
+in vec4 vSpotLightCoord[ 0 ];
 #endif
 #if 0 > 0
 uniform sampler2D spotLightMap[ 0 ];

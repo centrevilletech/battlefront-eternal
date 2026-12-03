@@ -1,9 +1,9 @@
 
-  attribute vec2 maskUv;
-  attribute vec4 tint;
-  varying vec2 vUv;
-  varying vec2 vMaskUv;
-  varying vec4 vTint;
+  in vec2 maskUv;
+  in vec4 tint;
+  out vec2 vUv;
+  out vec2 vMaskUv;
+  out vec4 vTint;
   void main() {
     vUv = uv;
     vMaskUv = maskUv;

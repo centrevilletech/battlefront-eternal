@@ -1,17 +1,17 @@
 #version 300 es
-#define varying in
+
 layout(location = 0) out highp vec4 pc_fragColor;
-#define gl_FragColor pc_fragColor
-#define gl_FragDepthEXT gl_FragDepth
-#define texture2D texture
-#define textureCube texture
-#define texture2DProj textureProj
-#define texture2DLodEXT textureLod
-#define texture2DProjLodEXT textureProjLod
-#define textureCubeLodEXT textureLod
-#define texture2DGradEXT textureGrad
-#define texture2DProjGradEXT textureProjGrad
-#define textureCubeGradEXT textureGrad
+
+
+
+
+
+
+
+
+
+
+
 precision highp float;
 	precision highp int;
 	precision highp sampler2D;
@@ -61,11 +61,11 @@ float luminance( const in vec3 rgb ) {
   uniform vec3 ambient;
   uniform vec3 fogColor;
   uniform vec2 fogRange;
-  varying vec2 vUv;
-  varying vec4 vState;
-  varying vec4 vLook;
-  varying vec3 vSun;
-  varying float vDepth;
+  in vec2 vUv;
+  in vec4 vState;
+  in vec4 vLook;
+  in vec3 vSun;
+  in float vDepth;
   
   float dHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
   float dNoise(vec2 p) {
@@ -102,7 +102,7 @@ float luminance( const in vec3 rgb ) {
   uniform vec2 cameraRange;
   float dSoft(float viewDepth, float reach) {
     if (softParticles < 0.5 || reach <= 0.0) return 1.0;
-    float depth = texture2D(sceneDepth, gl_FragCoord.xy / depthResolution).x;
+    float depth = texture(sceneDepth, gl_FragCoord.xy / depthResolution).x;
     float surface = cameraRange.x * cameraRange.y / (cameraRange.y - depth * (cameraRange.y - cameraRange.x));
     return smoothstep(0.0, reach, surface - viewDepth);
   }
@@ -122,9 +122,9 @@ float luminance( const in vec3 rgb ) {
       float density = 1.0 - r2 + (n.x - 0.47) * 1.3 - age * 0.25;
       alpha = smoothstep(0.0, 0.45, density) * smoothstep(0.0, 0.07, age) * pow(1.0 - age, 1.2);
       vec3 normal = normalize(vec3(q * 1.05 - n.yz * 0.28, sqrt(max(1.0 - r2, 0.0)) + 0.3));
-      float lit = dot(normal, vSun) * 0.5 + 0.5;
+      float bfeLit = dot(normal, vSun) * 0.5 + 0.5;
       vec3 base = mix(vec3(0.06, 0.058, 0.056), vec3(0.54, 0.535, 0.525), clamp(vLook.x + age * 0.35, 0.0, 1.0));
-      color = base * (ambient * (0.8 + 0.35 * n.x) + sunColor * (0.1 + 1.05 * lit * lit));
+      color = base * (ambient * (0.8 + 0.35 * n.x) + sunColor * (0.1 + 1.05 * bfeLit * bfeLit));
       color *= mix(0.72, 1.12, smoothstep(0.15, 0.85, n.x));
       // Fire beneath lights young smoke from below, for its first moments.
       color += vec3(1.0, 0.36, 0.07) * vLook.y * exp(-age * 10.0) * smoothstep(0.35, -0.9, q.y) * smoothstep(0.0, 0.5, density);
@@ -150,5 +150,5 @@ float luminance( const in vec3 rgb ) {
     float fog = clamp((vDepth - fogRange.x) / max(fogRange.y - fogRange.x, 1.0), 0.0, 1.0);
     color = mix(color, fogColor, fog);
     if (alpha < 0.003) discard;
-    gl_FragColor = vec4(color, alpha);
+    pc_fragColor = vec4(color, alpha);
   }

@@ -1,17 +1,17 @@
 #version 300 es
-#define varying in
+
 layout(location = 0) out highp vec4 pc_fragColor;
-#define gl_FragColor pc_fragColor
-#define gl_FragDepthEXT gl_FragDepth
-#define texture2D texture
-#define textureCube texture
-#define texture2DProj textureProj
-#define texture2DLodEXT textureLod
-#define texture2DProjLodEXT textureProjLod
-#define textureCubeLodEXT textureLod
-#define texture2DGradEXT textureGrad
-#define texture2DProjGradEXT textureProjGrad
-#define textureCubeGradEXT textureGrad
+
+
+
+
+
+
+
+
+
+
+
 precision highp float;
 	precision highp int;
 	precision highp sampler2D;
@@ -59,16 +59,16 @@ float luminance( const in vec3 rgb ) {
   uniform vec2 cameraRange;
   uniform vec3 tint;
   uniform float time;
-  varying vec2 vUv;
+  in vec2 vUv;
   void main() {
     vec2 drift = vec2(sin(vUv.y * 25.0 + time * 0.7), cos(vUv.x * 21.0 + time * 0.55)) * 0.0007;
     vec2 at = clamp(vUv + drift, vec2(0.001), vec2(0.999));
-    float z = texture2D(sceneDepth, at).r;
-    float distance = cameraRange.x * cameraRange.y / (cameraRange.y - z * (cameraRange.y - cameraRange.x));
-    vec3 source = texture2D(sceneColor, at).rgb;
+    float z = texture(sceneDepth, at).r;
+    float bfeDistance = cameraRange.x * cameraRange.y / (cameraRange.y - z * (cameraRange.y - cameraRange.x));
+    vec3 source = texture(sceneColor, at).rgb;
     // Nearby surfaces remain legible; distant objects disappear into colored
     // scattering instead of applying the same dark tint at every distance.
-    vec3 transmission = exp(-distance * vec3(0.105, 0.045, 0.065));
+    vec3 transmission = exp(-bfeDistance * vec3(0.105, 0.045, 0.065));
     vec3 scattering = tint * vec3(0.3, 0.55, 0.52);
-    gl_FragColor = vec4(mix(scattering, source * vec3(0.86, 0.98, 0.93), transmission), 1.0);
+    pc_fragColor = vec4(mix(scattering, source * vec3(0.86, 0.98, 0.93), transmission), 1.0);
   }

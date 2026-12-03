@@ -1,8 +1,8 @@
 #version 300 es
 
-#define attribute in
-#define varying out
-#define texture2D texture
+
+
+
 precision highp float;
 	precision highp int;
 	precision highp sampler2D;

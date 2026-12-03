@@ -9,9 +9,9 @@
     if (moved.a > 0.25 && moved.a < 0.75) return moved.rg;
     if (cameraStill > 0.5) return vec2(0.0);
     vec2 uv = (vec2(t) + 0.5) / size;
-    vec4 clip = vec4(uv * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0);
-    vec4 now = currentFromJittered * clip;
-    vec4 then = previousFromJittered * clip;
+    vec4 bfeClip = vec4(uv * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0);
+    vec4 now = currentFromJittered * bfeClip;
+    vec4 then = previousFromJittered * bfeClip;
     return (now.xy / now.w - then.xy / then.w) * 0.5;
   }
   // rg: the motion (UV) of the nearest surface in the 3x3; b: how far, in

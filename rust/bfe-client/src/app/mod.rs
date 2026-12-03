@@ -467,6 +467,7 @@ pub fn run_standalone_game(opts: StandaloneOptions, with_audio: bool) -> Result<
         dialog_use: DialogUse::Folder,
         score_replay: None,
         opts,
+        gpu_driver: String::new(),
         settings,
         host_controller,
         host_watch: host_watch::HostWatch::default(),
@@ -640,6 +641,9 @@ struct StandaloneWindowApp {
     clipboard: Option<arboard::Clipboard>,
     /// Parsed command-line options (`--width`, `--height`, `--script`, `--server`, etc.).
     opts: StandaloneOptions,
+    /// How this start's graphics driver is given the shaders (`bfe_render::shader::driver_line`),
+    /// for the logs.
+    gpu_driver: String,
     score_replay: Option<replays::ScorePlayback>,
     /// Persistent desktop, `bfe-interface`, and player settings store.
     settings: AppSettingsStore,
@@ -1885,6 +1889,7 @@ impl StandaloneWindowApp {
             &bfe_desktop::prepare::run_header(&self.settings.paths.content_root),
             "a battle that was running",
             &renderer,
+            &self.gpu_driver,
             error,
         );
         battle_fault::stopped_message(battle_fault::fault(error))
@@ -2084,6 +2089,15 @@ pub(crate) fn open_gl_window(event_loop: &ActiveEventLoop, attrs: winit::window:
     Ok(GlFrame { window, display, context, surface, wayland })
 }
 
+/// The stages of the programs the window compiles itself, outside the renderer's catalog (the
+/// first-run fill probe and the blur behind a page), for an OpenGL ES context or a desktop one:
+/// name, vertex, fragment. For the shader checks (`render-smoke --dump-shaders`).
+pub fn own_shader_stages(es: bool) -> Vec<(&'static str, String, String)> {
+    let [probe_vertex, probe_fragment] = gpu_probe::stages(es);
+    let [blur_vertex, blur_fragment] = page_blur::stages(es);
+    vec![("fill-probe", probe_vertex, probe_fragment), ("page-blur", blur_vertex, blur_fragment)]
+}
+
 /// A `glow` handle on the display's current context.
 pub(crate) fn gl_context(display: &glutin::display::Display) -> glow::Context {
     unsafe { glow::Context::from_loader_function_cstr(|name| display.get_proc_address(name)) }
@@ -2136,8 +2150,20 @@ impl ApplicationHandler for StandaloneWindowApp {
             let gl = make_gl();
             // gl_PointSize is always live in OpenGL ES; desktop GL needs it switched on.
             if !gl.version().is_embedded { unsafe { gl.enable(glow::PROGRAM_POINT_SIZE); } }
+            // Which driver this start got and how the shaders go to it, said before the game
+            // compiles anything: a driver that refuses a shader is then known by more than its name.
+            let [renderer, vendor, version, glsl] =
+                [glow::RENDERER, glow::VENDOR, glow::VERSION, glow::SHADING_LANGUAGE_VERSION].map(|name| unsafe { gl.get_parameter_string(name) });
+            self.gpu_driver = bfe_render::shader::driver_line(&vendor, &version, &glsl, gl.version().is_embedded, |name| gl.supported_extensions().contains(name));
+            eprintln!("startup: graphics {renderer}: {}", self.gpu_driver);
+            battle_fault::record_driver(
+                &self.settings.paths.prepare_log_file.with_file_name(battle_fault::DRIVER_LOG),
+                &bfe_desktop::prepare::run_header(&self.settings.paths.content_root),
+                &renderer,
+                &self.gpu_driver,
+            );
             let fill = if self.settings.interface.fresh { gpu_probe::fill_ms_per_mpix(&gl) } else { None };
-            self.settings.adopt_gpu_preset(&unsafe { gl.get_parameter_string(glow::RENDERER) }, &unsafe { gl.get_parameter_string(glow::VENDOR) }, fill)?;
+            self.settings.adopt_gpu_preset(&renderer, &vendor, fill)?;
             crate::resources::Ranges::install_multi_draw(&gl,display.get_proc_address(std::ffi::CStr::from_bytes_with_nul(if gl.version().is_embedded{b"glMultiDrawElementsEXT\0"}else{b"glMultiDrawElements\0"}).unwrap()));
             let physical = window.inner_size();
             self.window_size = physical;
@@ -3975,6 +4001,7 @@ impl StandaloneWindowApp {
                                     &bfe_desktop::prepare::run_header(&root),
                                     &what,
                                     shell.gpu_renderer(),
+                                    &self.gpu_driver,
                                     &error,
                                 );
                                 // Damaged sound files say so in plain words. A battle that stopped while

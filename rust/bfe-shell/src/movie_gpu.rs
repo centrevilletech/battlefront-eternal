@@ -229,6 +229,38 @@ unsafe fn texture(gl: &glow::Context) -> Result<glow::Texture, String> {
     }
     Ok(texture)
 }
+/// A movie stage as a driver's compiler gets it: GLSL ES 3.00 as written in an OpenGL ES
+/// context, desktop GLSL 3.30 in a desktop one.
+fn for_context(source: &str, embedded: bool) -> String {
+    if embedded {
+        source.to_string()
+    } else {
+        source
+            .replace("#version 300 es", "#version 330 core")
+            .replace("precision highp float;", "")
+    }
+}
+/// Every movie program's vertex and fragment stage for an OpenGL ES context or a desktop one,
+/// by name: what `program` compiles. For the shader checks, which read every stage a driver is
+/// given.
+pub fn shader_stages(embedded: bool) -> Vec<(&'static str, String, String)> {
+    let vertex = include_str!("movie_shaders/vertex.glsl");
+    [
+        ("movie-yuv", include_str!("movie_shaders/yuv.glsl")),
+        ("movie-upscale", include_str!("movie_shaders/upscale.glsl")),
+        ("movie-sharpen", include_str!("movie_shaders/sharpen.glsl")),
+        ("movie-backdrop", include_str!("movie_shaders/backdrop.glsl")),
+    ]
+    .into_iter()
+    .map(|(name, fragment)| {
+        (
+            name,
+            for_context(vertex, embedded),
+            for_context(fragment, embedded),
+        )
+    })
+    .collect()
+}
 unsafe fn program(gl: &glow::Context, fragment: &str) -> Result<glow::Program, String> {
     let program = gl.create_program()?;
     for (kind, source) in [
@@ -239,13 +271,7 @@ unsafe fn program(gl: &glow::Context, fragment: &str) -> Result<glow::Program, S
         (glow::FRAGMENT_SHADER, fragment),
     ] {
         let shader = gl.create_shader(kind)?;
-        let source = if gl.version().is_embedded {
-            source.to_string()
-        } else {
-            source
-                .replace("#version 300 es", "#version 330 core")
-                .replace("precision highp float;", "")
-        };
+        let source = for_context(source, gl.version().is_embedded);
         gl.shader_source(shader, &source);
         gl.compile_shader(shader);
         if !gl.get_shader_compile_status(shader) {

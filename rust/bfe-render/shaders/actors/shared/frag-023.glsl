@@ -12,7 +12,7 @@ uniform SpotLightShadow spotLightShadows[ 0 ];
 #endif
 #if 0 > 0
 uniform sampler2D pointShadowMap[ 0 ];
-varying vec4 vPointShadowCoord[ 0 ];
+in vec4 vPointShadowCoord[ 0 ];
 struct PointLightShadow {
 float shadowIntensity;
 float shadowBias;
@@ -25,19 +25,19 @@ float shadowCameraFar;
 uniform PointLightShadow pointLightShadows[ 0 ];
 #endif
 float texture2DCompare( sampler2D depths, vec2 uv, float compare ) {
-return step( compare, unpackRGBAToDepth( texture2D( depths, uv ) ) );
+return step( compare, unpackRGBAToDepth( texture( depths, uv ) ) );
 }
 vec2 texture2DDistribution( sampler2D shadow, vec2 uv ) {
-return unpackRGBATo2Half( texture2D( shadow, uv ) );
+return unpackRGBATo2Half( texture( shadow, uv ) );
 }
 float VSMShadow (sampler2D shadow, vec2 uv, float compare ){
 float occlusion = 1.0;
 vec2 distribution = texture2DDistribution( shadow, uv );
 float hard_shadow = step( compare , distribution.x );
 if (hard_shadow != 1.0 ) {
-float distance = compare - distribution.x ;
+float bfeDistance = compare - distribution.x ;
 float variance = max( 0.00000, distribution.y * distribution.y );
-float softness_probability = variance / (variance + distance * distance );			softness_probability = clamp( ( softness_probability - 0.3 ) / ( 0.95 - 0.3 ), 0.0, 1.0 );			occlusion = clamp( max( hard_shadow, softness_probability ), 0.0, 1.0 );
+float softness_probability = variance / (variance + bfeDistance * bfeDistance );			softness_probability = clamp( ( softness_probability - 0.3 ) / ( 0.95 - 0.3 ), 0.0, 1.0 );			occlusion = clamp( max( hard_shadow, softness_probability ), 0.0, 1.0 );
 }
 return occlusion;
 }
@@ -199,8 +199,8 @@ uniform float terrainShade;
 uniform vec4 specular;
 #ifdef BUMP
 uniform sampler2D bumpMap;
-varying vec3 vTangent;
-varying vec3 vBinormal;
+in vec3 vTangent;
+in vec3 vBinormal;
 #endif
 #ifdef TERRAIN
 uniform sampler2D layer1Map;
@@ -213,8 +213,8 @@ uniform vec3 bakedLit;
 // Every map layer a patch paints with, summed by per-vertex weight.
 uniform vec4 layerScale0;
 uniform vec4 layerScale1;
-varying vec4 vWeights0;
-varying vec4 vWeights1;
+in vec4 vWeights0;
+in vec4 vWeights1;
 uniform sampler2D layerMap0;
 #if TERRAIN_LAYERS > 1
 uniform sampler2D layerMap1;
@@ -272,14 +272,14 @@ float total = dot(vWeights0, vec4(1.0)) + dot(vWeights1, vec4(1.0));
 return sum / max(total, 0.004);
 }
 #endif
-varying vec2 vUv;
-varying vec4 vColor;
-varying vec3 vAmbient;
-varying vec3 vSun;
-varying vec3 vPoint;
-varying vec3 vNormalW;
-varying vec3 vWorld;
-varying float vDepth;
+in vec2 vUv;
+in vec4 vColor;
+in vec3 vAmbient;
+in vec3 vSun;
+in vec3 vPoint;
+in vec3 vNormalW;
+in vec3 vWorld;
+in float vDepth;
 // Receiver-plane PCF compares each tap against the depth of THIS triangle
 // at that tap. A constant normal offset can smear low-poly animated faces
 // and is too small for distant cascades. The footprint is a 4x4 tent: the

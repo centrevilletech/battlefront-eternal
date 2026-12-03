@@ -22,6 +22,6 @@ color.a = 1.0;
 #if defined( ALPHA_TEST ) && !defined( BLENDED )
 color.a = coverage;
 #endif
-gl_FragColor = color;
+pc_fragColor = color;
 #endif
 }

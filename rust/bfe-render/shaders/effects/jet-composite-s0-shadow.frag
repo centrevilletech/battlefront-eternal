@@ -1,17 +1,17 @@
 #version 300 es
-#define varying in
+
 layout(location = 0) out highp vec4 pc_fragColor;
-#define gl_FragColor pc_fragColor
-#define gl_FragDepthEXT gl_FragDepth
-#define texture2D texture
-#define textureCube texture
-#define texture2DProj textureProj
-#define texture2DLodEXT textureLod
-#define texture2DProjLodEXT textureProjLod
-#define textureCubeLodEXT textureLod
-#define texture2DGradEXT textureGrad
-#define texture2DProjGradEXT textureProjGrad
-#define textureCubeGradEXT textureGrad
+
+
+
+
+
+
+
+
+
+
+
 precision highp float;
 	precision highp int;
 	precision highp sampler2D;
@@ -62,17 +62,17 @@ float luminance( const in vec3 rgb ) {
   float linearDepth(float z) { return cameraRange.x * cameraRange.y / (cameraRange.y - z * (cameraRange.y - cameraRange.x)); }
   void main() {
     vec2 uv = gl_FragCoord.xy / depthResolution;
-    if (enabled < 0.5 || texture2D(sprayMap, uv).a < 0.002) discard;
+    if (enabled < 0.5 || texture(sprayMap, uv).a < 0.002) discard;
     vec2 pixel = uv * sprayResolution - 0.5, base = floor(pixel), f = fract(pixel);
-    float depth = linearDepth(texture2D(sceneDepth, uv).r), total = 0.0;
+    float depth = linearDepth(texture(sceneDepth, uv).r), total = 0.0;
     vec4 color = vec4(0.0);
     for (int y = 0; y < 2; y++) for (int x = 0; x < 2; x++) {
       vec2 offset = vec2(float(x), float(y)), at = (base + offset + 0.5) / sprayResolution;
       vec2 weight = mix(1.0 - f, f, offset);
-      float w = weight.x * weight.y * exp(-abs(depth - linearDepth(texture2D(sceneDepth, at).r)) * 4.0 / max(1.0, depth * 0.02)) + 1e-4;
-      color += texture2D(sprayMap, at) * w;
+      float w = weight.x * weight.y * exp(-abs(depth - linearDepth(texture(sceneDepth, at).r)) * 4.0 / max(1.0, depth * 0.02)) + 1e-4;
+      color += texture(sprayMap, at) * w;
       total += w;
     }
     color /= total;
-    gl_FragColor = vec4(min(color.rgb, vec3(1.0)), color.a * 0.30);
+    pc_fragColor = vec4(min(color.rgb, vec3(1.0)), color.a * 0.30);
   }

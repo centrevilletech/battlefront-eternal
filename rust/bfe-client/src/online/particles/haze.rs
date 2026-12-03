@@ -324,8 +324,8 @@ pub(super) fn haze_vertex(vertex: &str) -> Result<String, String> {
     };
     let vertex = replace_once(
         vertex,
-        "  varying vec4 vColor;",
-        "  varying vec4 vColor;\n  varying vec2 vCorner;\n  varying vec3 vWorld;\n  varying vec4 vHazeClip;\n  varying vec2 vHazeScale;",
+        "  out vec4 vColor;",
+        "  out vec4 vColor;\n  out vec2 vCorner;\n  out vec3 vWorld;\n  out vec4 vHazeClip;\n  out vec2 vHazeScale;",
     )?;
     let vertex = replace_once(vertex, "    vColor = iColor;", "    vColor = iColor;\n    vCorner = corner;")?;
     let vertex = replace_once(
@@ -424,7 +424,7 @@ mod tests {
         let spec = bfe_render::programs::spec("effects/particle-cpu").unwrap();
         let (base, _) = bfe_render::programs::sources(spec);
         let vertex = haze_vertex(&base).unwrap();
-        for wanted in ["varying vec3 vWorld;", "vCorner = corner;", "vHazeClip = gl_Position;", "float hazeShown = smoothstep(0.004, 0.013, size * hazeReach);", "float nearDepth = -mv.z - 1.0;"] {
+        for wanted in ["out vec3 vWorld;", "vCorner = corner;", "vHazeClip = gl_Position;", "float hazeShown = smoothstep(0.004, 0.013, size * hazeReach);", "float nearDepth = -mv.z - 1.0;"] {
             assert!(vertex.contains(wanted), "{wanted}");
         }
     }

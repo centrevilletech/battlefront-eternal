@@ -1,17 +1,17 @@
 #version 300 es
-#define varying in
+
 layout(location = 0) out highp vec4 pc_fragColor;
-#define gl_FragColor pc_fragColor
-#define gl_FragDepthEXT gl_FragDepth
-#define texture2D texture
-#define textureCube texture
-#define texture2DProj textureProj
-#define texture2DLodEXT textureLod
-#define texture2DProjLodEXT textureProjLod
-#define textureCubeLodEXT textureLod
-#define texture2DGradEXT textureGrad
-#define texture2DProjGradEXT textureProjGrad
-#define textureCubeGradEXT textureGrad
+
+
+
+
+
+
+
+
+
+
+
 precision highp float;
 	precision highp int;
 	precision highp sampler2D;
@@ -58,14 +58,14 @@ float luminance( const in vec3 rgb ) {
  uniform mat4 viewRotation,inverseProjection;
  uniform vec3 eyePosition,lightningPosition;
  uniform float lightningFlash;
- varying vec2 vUv;
+ in vec2 vUv;
  void main(){
    vec4 view=inverseProjection*vec4(vUv*2.0-1.0,1,1);
    vec3 ray=normalize(mat3(viewRotation)*view.xyz);
    vec2 uv=vec2(atan(ray.x,ray.z)/6.2831853+.5,asin(clamp(ray.y,0.0,1.0))/1.5707963);
-   vec4 cloud=texture2D(cloudMap,uv);
+   vec4 cloud=texture(cloudMap,uv);
    vec3 strike=normalize(lightningPosition-eyePosition);
    float glow=pow(max(dot(ray,strike),0.0),38.0);
    vec3 color=cloud.rgb+vec3(.52,.64,.8)*lightningFlash*(.055+glow*(.35+cloud.a*.7));
-   gl_FragColor=vec4(color,1);
+   pc_fragColor=vec4(color,1);
  }

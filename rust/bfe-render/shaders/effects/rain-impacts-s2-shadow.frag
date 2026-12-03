@@ -1,17 +1,17 @@
 #version 300 es
-#define varying in
+
 layout(location = 0) out highp vec4 pc_fragColor;
-#define gl_FragColor pc_fragColor
-#define gl_FragDepthEXT gl_FragDepth
-#define texture2D texture
-#define textureCube texture
-#define texture2DProj textureProj
-#define texture2DLodEXT textureLod
-#define texture2DProjLodEXT textureProjLod
-#define textureCubeLodEXT textureLod
-#define texture2DGradEXT textureGrad
-#define texture2DProjGradEXT textureProjGrad
-#define textureCubeGradEXT textureGrad
+
+
+
+
+
+
+
+
+
+
+
 precision highp float;
 	precision highp int;
 	precision highp sampler2D;
@@ -60,8 +60,8 @@ float luminance( const in vec3 rgb ) {
  uniform sampler2D sceneDepth;
  uniform float softParticles;
  uniform vec2 depthResolution,cameraRange;
- varying vec2 vUv;
- varying float vAge,vKind,vDepth;
+ in vec2 vUv;
+ in float vAge,vKind,vDepth;
  float hash(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
  void main(){
   vec2 q=vUv*2.0-1.0;float a;
@@ -71,9 +71,9 @@ float luminance( const in vec3 rgb ) {
    float droplet=1.0-smoothstep(.08,.3,length(p*vec2(1,1.8)));
    a=droplet*step(.48,hash(id))*pow(1.0-vAge,2.0)*.55*(1.0-smoothstep(.5,1.0,length(q)));
   }
-  if(softParticles>.5){float d=texture2D(sceneDepth,gl_FragCoord.xy/depthResolution).r;
+  if(softParticles>.5){float d=texture(sceneDepth,gl_FragCoord.xy/depthResolution).r;
    float z=cameraRange.x*cameraRange.y/(cameraRange.y-d*(cameraRange.y-cameraRange.x));
    a*=clamp((z-vDepth)/.06,0.0,1.0);}
   if(a<.002)discard;
-  gl_FragColor=vec4(.72,.81,.9,a);
+  pc_fragColor=vec4(.72,.81,.9,a);
  }

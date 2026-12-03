@@ -1,8 +1,8 @@
 #version 300 es
 
-#define attribute in
-#define varying out
-#define texture2D texture
+
+
+
 precision highp float;
 	precision highp int;
 	precision highp sampler2D;
@@ -33,51 +33,51 @@ uniform mat3 normalMatrix;
 uniform vec3 cameraPosition;
 uniform bool isOrthographic;
 #ifdef USE_INSTANCING
-	attribute mat4 instanceMatrix;
+	in mat4 instanceMatrix;
 #endif
 #ifdef USE_INSTANCING_COLOR
-	attribute vec3 instanceColor;
+	in vec3 instanceColor;
 #endif
 #ifdef USE_INSTANCING_MORPH
 	uniform sampler2D morphTexture;
 #endif
-attribute vec3 position;
-attribute vec3 normal;
-attribute vec2 uv;
+in vec3 position;
+in vec3 normal;
+in vec2 uv;
 #ifdef USE_UV1
-	attribute vec2 uv1;
+	in vec2 uv1;
 #endif
 #ifdef USE_UV2
-	attribute vec2 uv2;
+	in vec2 uv2;
 #endif
 #ifdef USE_UV3
-	attribute vec2 uv3;
+	in vec2 uv3;
 #endif
 #ifdef USE_TANGENT
-	attribute vec4 tangent;
+	in vec4 tangent;
 #endif
 #if defined( USE_COLOR_ALPHA )
-	attribute vec4 color;
+	in vec4 color;
 #elif defined( USE_COLOR )
-	attribute vec3 color;
+	in vec3 color;
 #endif
 #ifdef USE_SKINNING
-	attribute vec4 skinIndex;
-	attribute vec4 skinWeight;
+	in vec4 skinIndex;
+	in vec4 skinWeight;
 #endif
 
 
-  attribute vec2 strip; // along it from the crown, across it
-  attribute float rope; // its number
+  in vec2 strip; // along it from the crown, across it
+  in float rope; // its number
   uniform vec4 sources[5];
   uniform float levels[5], lows[5]; // the tier's pool and the outer pool
   uniform float jetTime, side;
   uniform vec3 wind;
   uniform vec3 sunDirection;
   uniform vec2 depthResolution;
-  varying vec3 vWorld, vSide, vAlong, vFlow;
-  varying vec4 vRope;
-  varying float vAcross, vHalf, vSpeed, vFall, vLit, vCover, vDepth, vLevel, vPixel;
+  out vec3 vWorld, vSide, vAlong, vFlow;
+  out vec4 vRope;
+  out float vAcross, vHalf, vSpeed, vFall, vLit, vCover, vDepth, vLevel, vPixel;
   const float G = 9.81, APEX = 8.00, TAU = 6.2831853, ROPES = 170.0, STRANDS = 160.0;
   const float ARCS = 28.0, BUNDLES = 7.0, LIFE = 1.45;
   uniform float perFountain;
@@ -87,7 +87,7 @@ attribute vec2 uv;
 
   
   float hash1(float p) { p = fract(p * 0.1031); p *= p + 33.33; p *= p + p; return fract(p); }
-  float noise1(float x) { float i = floor(x), f = fract(x); f = f * f * (3.0 - 2.0 * f); return mix(hash1(i), hash1(i + 1.0), f); }
+  float bfeNoise1(float x) { float i = floor(x), f = fract(x); f = f * f * (3.0 - 2.0 * f); return mix(hash1(i), hash1(i + 1.0), f); }
   vec4 hash4(float p) {
     vec4 q = fract(vec4(p) * vec4(.1031, .1030, .0973, .1099));
     q += dot(q, q.wzxy + 33.33);

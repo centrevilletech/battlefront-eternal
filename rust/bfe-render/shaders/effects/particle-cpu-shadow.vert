@@ -1,8 +1,8 @@
 #version 300 es
 
-#define attribute in
-#define varying out
-#define texture2D texture
+
+
+
 precision highp float;
 	precision highp int;
 	precision highp sampler2D;
@@ -35,53 +35,53 @@ uniform mat3 normalMatrix;
 uniform vec3 cameraPosition;
 uniform bool isOrthographic;
 #ifdef USE_INSTANCING
-	attribute mat4 instanceMatrix;
+	in mat4 instanceMatrix;
 #endif
 #ifdef USE_INSTANCING_COLOR
-	attribute vec3 instanceColor;
+	in vec3 instanceColor;
 #endif
 #ifdef USE_INSTANCING_MORPH
 	uniform sampler2D morphTexture;
 #endif
-attribute vec3 position;
-attribute vec3 normal;
-attribute vec2 uv;
+in vec3 position;
+in vec3 normal;
+in vec2 uv;
 #ifdef USE_UV1
-	attribute vec2 uv1;
+	in vec2 uv1;
 #endif
 #ifdef USE_UV2
-	attribute vec2 uv2;
+	in vec2 uv2;
 #endif
 #ifdef USE_UV3
-	attribute vec2 uv3;
+	in vec2 uv3;
 #endif
 #ifdef USE_TANGENT
-	attribute vec4 tangent;
+	in vec4 tangent;
 #endif
 #if defined( USE_COLOR_ALPHA )
-	attribute vec4 color;
+	in vec4 color;
 #elif defined( USE_COLOR )
-	attribute vec3 color;
+	in vec3 color;
 #endif
 #ifdef USE_SKINNING
-	attribute vec4 skinIndex;
-	attribute vec4 skinWeight;
+	in vec4 skinIndex;
+	in vec4 skinWeight;
 #endif
 
 
   
-  attribute vec2 corner;
-  attribute vec3 iPosition;
-  attribute vec4 iColor;
-  attribute vec4 iShape; // half size, rotation, streak length, shape
-  attribute vec3 iAxis; // streak direction, or the flat quad's first axis
-  attribute vec3 iAxis2; // the flat quad's second axis; x is a streak's tail width
-  attribute vec4 iFrame; // flipbook cell: uv offset, uv scale
+  in vec2 corner;
+  in vec3 iPosition;
+  in vec4 iColor;
+  in vec4 iShape; // half size, rotation, streak length, shape
+  in vec3 iAxis; // streak direction, or the flat quad's first axis
+  in vec3 iAxis2; // the flat quad's second axis; x is a streak's tail width
+  in vec4 iFrame; // flipbook cell: uv offset, uv scale
 
-  varying vec2 vUv;
-  varying vec4 vColor;
-  varying float vDepth;
-  varying float vSoftDistance;
+  out vec2 vUv;
+  out vec4 vColor;
+  out float vDepth;
+  out float vSoftDistance;
   void main() {
     
     vColor = iColor;

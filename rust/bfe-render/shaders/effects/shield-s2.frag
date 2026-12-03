@@ -1,17 +1,17 @@
 #version 300 es
-#define varying in
+
 layout(location = 0) out highp vec4 pc_fragColor;
-#define gl_FragColor pc_fragColor
-#define gl_FragDepthEXT gl_FragDepth
-#define texture2D texture
-#define textureCube texture
-#define texture2DProj textureProj
-#define texture2DLodEXT textureLod
-#define texture2DProjLodEXT textureProjLod
-#define textureCubeLodEXT textureLod
-#define texture2DGradEXT textureGrad
-#define texture2DProjGradEXT textureProjGrad
-#define textureCubeGradEXT textureGrad
+
+
+
+
+
+
+
+
+
+
+
 precision highp float;
 	precision highp int;
 	precision highp sampler2D;
@@ -63,11 +63,11 @@ float luminance( const in vec3 rgb ) {
   uniform vec3 sunColor;
   uniform vec4 impacts[6];
   uniform float powers[6], blasts[6];
-  varying vec2 vUv;
-  varying vec3 vLocal, vNormal, vView;
+  in vec2 vUv;
+  in vec3 vLocal, vNormal, vView;
 
   float hash(vec3 p) { p = fract(p * 0.3183099 + vec3(0.1, 0.2, 0.3)); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
-  float noise(vec3 p) {
+  float bfeNoise(vec3 p) {
     vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
     return mix(mix(mix(hash(i), hash(i+vec3(1,0,0)), f.x), mix(hash(i+vec3(0,1,0)), hash(i+vec3(1,1,0)), f.x), f.y),
       mix(mix(hash(i+vec3(0,0,1)), hash(i+vec3(1,0,1)), f.x), mix(hash(i+vec3(0,1,1)), hash(i+vec3(1,1,1)), f.x), f.y), f.z);
@@ -103,16 +103,16 @@ float luminance( const in vec3 rgb ) {
         }
       }
       float edge = smoothstep(0.2, 0.8, length(normalize(vView).xy));
-      float cloud = mix(0.48, texture2D(fieldMap, vUv + vec2(shieldTime, 0.0)).r, hasMap);
+      float cloud = mix(0.48, texture(fieldMap, vUv + vec2(shieldTime, 0.0)).r, hasMap);
       float veil = (0.04 + edge * 0.24) * (0.45 + cloud * 1.15);
       float alpha = (veil + exp(-birth * 12.0) * 0.1 + hit * 0.16) * shieldFade;
       if (alpha < 0.002) discard;
-      gl_FragColor = vec4(mix(vec3(0.12, 0.52, 0.9), vec3(0.38, 0.83, 1.0), edge) + hit * vec3(0.3, 0.5, 0.6), min(alpha, 0.34));
+      pc_fragColor = vec4(mix(vec3(0.12, 0.52, 0.9), vec3(0.38, 0.83, 1.0), edge) + hit * vec3(0.3, 0.5, 0.6), min(alpha, 0.34));
       return;
     }
     vec3 n = normalize(vNormal), eye = normalize(-vView), p = normalize(vLocal);
     float facing = abs(dot(n, eye));
-    vec4 cloud = mix(vec4(0.48, 0.48, 0.48, 0.74), texture2D(fieldMap, vUv + vec2(shieldTime, 0.0)), hasMap);
+    vec4 cloud = mix(vec4(0.48, 0.48, 0.48, 0.74), texture(fieldMap, vUv + vec2(shieldTime, 0.0)), hasMap);
     float strength = 1.0 - (1.0 - charge) * (1.0 - charge);
     vec3 light = normalize(mat3(viewMatrix) * -sunDirection);
     float highlight = pow(max(dot(reflect(-light, n), eye), 0.0), 72.0);
@@ -152,10 +152,10 @@ float luminance( const in vec3 rgb ) {
       float stress = (1.0 - charge) * (0.5 + 0.5 * sin(shieldTime * 19.0 + p.y * 31.0));
       // Wandering plasma threads energize patches of the field. Using the
       // sphere direction avoids UV seams and keeps the clear center readable.
-      float turbulence = noise(p * 9.0 + vec3(shieldTime * 0.37, -shieldTime * 0.23, shieldTime * 0.14));
+      float turbulence = bfeNoise(p * 9.0 + vec3(shieldTime * 0.37, -shieldTime * 0.23, shieldTime * 0.14));
       float current = p.y * 4.0 + p.x * 1.8 + turbulence * 1.5 - shieldTime * 0.42;
       float thread = 1.0 - smoothstep(0.012, 0.055 + fwidth(current), abs(fract(current) - 0.5));
-      float energized = smoothstep(0.54, 0.79, noise(p * 3.0 + shieldTime * 0.24));
+      float energized = smoothstep(0.54, 0.79, bfeNoise(p * 3.0 + shieldTime * 0.24));
       float plasma = thread * energized * (0.18 + rim * 0.82);
       float detail = lattice * (rim * 0.18 + impactLight * 0.34 + blastLight * 0.75 + pop * 0.28 + sweep * 0.3);
       alpha = (0.010 + rim * 0.31 + edge * 0.25 + detail + plasma * 0.42 + flow * rim * 0.04 + sweep * 0.85 + pop * 0.30) * shieldFade * (0.7 + strength * 0.3);
@@ -176,5 +176,5 @@ float luminance( const in vec3 rgb ) {
     // Inside the field, keep the player's view readable.
     alpha *= mix(1.0, 0.22, inside);
     if (alpha < 0.002) discard;
-    gl_FragColor = vec4(color, clamp(alpha, 0.0, 0.88));
+    pc_fragColor = vec4(color, clamp(alpha, 0.0, 0.88));
   }

@@ -6,7 +6,7 @@ return fract( sin( sn ) * c );
 float precisionSafeLength( vec3 v ) { return length( v ); }
 #else
 float precisionSafeLength( vec3 v ) {
-float maxComponent = max3( abs( v ) );
+float maxComponent = bfeMax3( abs( v ) );
 return length( v / maxComponent ) * maxComponent;
 }
 #endif
@@ -22,7 +22,7 @@ vec3 indirectDiffuse;
 vec3 indirectSpecular;
 };
 #ifdef USE_ALPHAHASH
-varying vec3 vPosition;
+in vec3 vPosition;
 #endif
 vec3 transformDirection( in vec3 dir, in mat4 matrix ) {
 return normalize( ( matrix * vec4( dir, 0.0 ) ).xyz );

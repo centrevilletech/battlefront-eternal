@@ -1,17 +1,17 @@
 #version 300 es
-#define varying in
+
 layout(location = 0) out highp vec4 pc_fragColor;
-#define gl_FragColor pc_fragColor
-#define gl_FragDepthEXT gl_FragDepth
-#define texture2D texture
-#define textureCube texture
-#define texture2DProj textureProj
-#define texture2DLodEXT textureLod
-#define texture2DProjLodEXT textureProjLod
-#define textureCubeLodEXT textureLod
-#define texture2DGradEXT textureGrad
-#define texture2DProjGradEXT textureProjGrad
-#define textureCubeGradEXT textureGrad
+
+
+
+
+
+
+
+
+
+
+
 precision highp float;
 	precision highp int;
 	precision highp sampler2D;
@@ -62,11 +62,11 @@ float luminance( const in vec3 rgb ) {
   uniform float softParticles;
   uniform vec2 depthResolution;
   uniform vec2 cameraRange;
-  varying vec2 wakeUv;
-  varying vec4 wakeState;
-  varying float viewDepth;
+  in vec2 wakeUv;
+  in vec4 wakeState;
+  in float viewDepth;
   float hash(vec2 p) { return fract(sin(dot(p,vec2(127.1,311.7))) * 43758.5453); }
-  float noise(vec2 p) {
+  float bfeNoise(vec2 p) {
     vec2 i=floor(p),f=fract(p);f=f*f*(3.0-2.0*f);
     return mix(mix(hash(i),hash(i+vec2(1,0)),f.x),mix(hash(i+vec2(0,1)),hash(i+vec2(1,1)),f.x),f.y);
   }
@@ -81,9 +81,9 @@ float luminance( const in vec3 rgb ) {
     } else {
       vec2 advect = vec2(seed, -wakeState.w * 2.0);
       vec2 p = wakeUv * vec2(5.0,8.0) + advect;
-      float bend = noise(p * 0.53 + seed) - 0.5;
+      float bend = bfeNoise(p * 0.53 + seed) - 0.5;
       p.x += bend * 1.4;
-      float detail = noise(p) * 0.6 + noise(p * 2.03 + 7.1) * 0.4;
+      float detail = bfeNoise(p) * 0.6 + bfeNoise(p * 2.03 + 7.1) * 0.4;
       // Two wandering filaments break up the outline; empty regions remain
       // transparent rather than reading as uniformly filled smoke balloons.
       float filament = 1.0-smoothstep(0.08,0.48,abs(q.x + bend * 0.8 + sin(q.y*4.0+seed+age*2.0)*0.23));
@@ -102,7 +102,7 @@ float luminance( const in vec3 rgb ) {
     }
     alpha *= wakeState.z * smoothstep(0.2,0.8,viewDepth);
     if (softParticles > 0.5) {
-      float z=texture2D(sceneDepth,gl_FragCoord.xy/depthResolution).x;
+      float z=texture(sceneDepth,gl_FragCoord.xy/depthResolution).x;
       float surface=cameraRange.x*cameraRange.y/(cameraRange.y-z*(cameraRange.y-cameraRange.x));
       alpha *= smoothstep(0.0,kind>1.5?0.035:0.14,surface-viewDepth);
     }
@@ -112,5 +112,5 @@ float luminance( const in vec3 rgb ) {
     else alpha*=1.0-fog;
     // Premultiply emissive radiance before the normalized target clamps it.
     // Otherwise hot red (>1) clips first and the fire turns muddy yellow.
-    gl_FragColor=vec4(kind>0.5&&kind<1.5 ? color : color*alpha,alpha);
+    pc_fragColor=vec4(kind>0.5&&kind<1.5 ? color : color*alpha,alpha);
   }

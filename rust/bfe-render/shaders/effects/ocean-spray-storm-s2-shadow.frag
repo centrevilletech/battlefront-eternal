@@ -1,17 +1,17 @@
 #version 300 es
-#define varying in
+
 layout(location = 0) out highp vec4 pc_fragColor;
-#define gl_FragColor pc_fragColor
-#define gl_FragDepthEXT gl_FragDepth
-#define texture2D texture
-#define textureCube texture
-#define texture2DProj textureProj
-#define texture2DLodEXT textureLod
-#define texture2DProjLodEXT textureProjLod
-#define textureCubeLodEXT textureLod
-#define texture2DGradEXT textureGrad
-#define texture2DProjGradEXT textureProjGrad
-#define textureCubeGradEXT textureGrad
+
+
+
+
+
+
+
+
+
+
+
 precision highp float;
 	precision highp int;
 	precision highp sampler2D;
@@ -60,24 +60,24 @@ float luminance( const in vec3 rgb ) {
 
  
  float hash(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
- float noise(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.0-2.0*f);
+ float bfeNoise(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.0-2.0*f);
    return mix(mix(hash(i),hash(i+vec2(1,0)),f.x),mix(hash(i+vec2(0,1)),hash(i+1.0),f.x),f.y);}
 
  uniform float time,softParticles;
  uniform sampler2D sceneDepth;
  uniform vec2 depthResolution,cameraRange;
  uniform vec3 hazeColor;
- varying vec2 vUv;
- varying float vAlpha,vDepth,vMist;
+ in vec2 vUv;
+ in float vAlpha,vDepth,vMist;
  void main(){
    vec2 q=vUv*2.0-1.0;
    // Wind-torn spray: fine streaks across the card, not a soft white blob.
-   float cloud=noise(vec2(vUv.x*3.0-time*.6,vUv.y*11.0))*.55+noise(vec2(vUv.x*7.0-time*.9,vUv.y*23.0)+3.7)*.45;
+   float cloud=bfeNoise(vec2(vUv.x*3.0-time*.6,vUv.y*11.0))*.55+bfeNoise(vec2(vUv.x*7.0-time*.9,vUv.y*23.0)+3.7)*.45;
    float a=(1.0-smoothstep(.1,1.0,dot(q,q)))*smoothstep(.42,.8,cloud)*vAlpha*.75;
-   if(softParticles>.5){float d=texture2D(sceneDepth,gl_FragCoord.xy/depthResolution).r;
+   if(softParticles>.5){float d=texture(sceneDepth,gl_FragCoord.xy/depthResolution).r;
      float z=cameraRange.x*cameraRange.y/(cameraRange.y-d*(cameraRange.y-cameraRange.x));
      a*=clamp((z-vDepth)/1.5,0.0,1.0);}
    a*=exp(-vDepth*.0015);
    if(a<.002)discard;
-   gl_FragColor=vec4(mix(vec3(.6,.68,.72),hazeColor,vMist*.55),a);
+   pc_fragColor=vec4(mix(vec3(.6,.68,.72),hazeColor,vMist*.55),a);
  }

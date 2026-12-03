@@ -1,17 +1,17 @@
 #version 300 es
-#define varying in
+
 layout(location = 0) out highp vec4 pc_fragColor;
-#define gl_FragColor pc_fragColor
-#define gl_FragDepthEXT gl_FragDepth
-#define texture2D texture
-#define textureCube texture
-#define texture2DProj textureProj
-#define texture2DLodEXT textureLod
-#define texture2DProjLodEXT textureProjLod
-#define textureCubeLodEXT textureLod
-#define texture2DGradEXT textureGrad
-#define texture2DProjGradEXT textureProjGrad
-#define textureCubeGradEXT textureGrad
+
+
+
+
+
+
+
+
+
+
+
 precision highp float;
 	precision highp int;
 	precision highp sampler2D;
@@ -57,13 +57,13 @@ float luminance( const in vec3 rgb ) {
 
   uniform sampler2D map;
   uniform samplerCube skyProbe;
-  varying vec2 vUv;
-  varying vec3 vLight;
-  varying float vFade;
-  varying float vHaze;
-  varying vec3 vDirection;
+  in vec2 vUv;
+  in vec3 vLight;
+  in float vFade;
+  in float vHaze;
+  in vec3 vDirection;
   void main() {
-    vec4 texel = texture2D(map, vUv);
+    vec4 texel = texture(map, vUv);
     #ifdef ALPHA_TEST
       if (texel.a * 255.0 <= 127.0) discard;
     #endif
@@ -74,10 +74,10 @@ float luminance( const in vec3 rgb ) {
     if (alpha <= 0.0) discard;
     vec3 color = texel.rgb * vLight;
     // Enhanced, far off and low: the sky behind it, softened.
-    if (vHaze > 0.0) color = mix(color, textureCube(skyProbe, normalize(vDirection), 2.0).rgb, vHaze);
+    if (vHaze > 0.0) color = mix(color, texture(skyProbe, normalize(vDirection), 2.0).rgb, vHaze);
     #ifdef ADDITIVE
-      gl_FragColor = vec4(color * alpha, 1.0);
+      pc_fragColor = vec4(color * alpha, 1.0);
     #else
-      gl_FragColor = vec4(color, alpha);
+      pc_fragColor = vec4(color, alpha);
     #endif
   }

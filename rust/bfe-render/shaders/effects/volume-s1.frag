@@ -1,17 +1,17 @@
 #version 300 es
-#define varying in
+
 layout(location = 0) out highp vec4 pc_fragColor;
-#define gl_FragColor pc_fragColor
-#define gl_FragDepthEXT gl_FragDepth
-#define texture2D texture
-#define textureCube texture
-#define texture2DProj textureProj
-#define texture2DLodEXT textureLod
-#define texture2DProjLodEXT textureProjLod
-#define textureCubeLodEXT textureLod
-#define texture2DGradEXT textureGrad
-#define texture2DProjGradEXT textureProjGrad
-#define textureCubeGradEXT textureGrad
+
+
+
+
+
+
+
+
+
+
+
 precision highp float;
 	precision highp int;
 	precision highp sampler2D;
@@ -62,10 +62,10 @@ uniform mat4 reflectionMatrix;
 uniform vec2 volumeResolution,cameraRange;
 uniform float volumeTime,hasDepth,hasReflection;
 uniform vec4 wakes[8], motion[8];
-varying vec3 point,eye,base,rightAxis,upAxis,forwardAxis,size;
-varying float type;
+in vec3 point,eye,base,rightAxis,upAxis,forwardAxis,size;
+in float type;
 vec3 worldAt(vec3 p){return base+rightAxis*p.x*size.x+upAxis*p.y*size.y+forwardAxis*p.z*size.z;}
-float noise3(vec3 p){return texture(noiseField,p/32.).r;}
+float bfeNoise3(vec3 p){return texture(noiseField,p/32.).r;}
 void main(){
   vec3 ray=normalize(point-eye),inv=1./(ray+vec3(1e-7));
   vec3 a=(vec3(-.5,0.,-.5)-eye)*inv,b=(vec3(.5,1.,.5)-eye)*inv;
@@ -75,7 +75,7 @@ void main(){
   start=max(start,cameraRange.x/max(depthRate,1e-5));
   if(finish<=start)discard;
   float surface=1e6;
-  if(hasDepth>.5){float z=texture2D(sceneDepth,gl_FragCoord.xy/volumeResolution).r;
+  if(hasDepth>.5){float z=texture(sceneDepth,gl_FragCoord.xy/volumeResolution).r;
     surface=cameraRange.x*cameraRange.y/(cameraRange.y-z*(cameraRange.y-cameraRange.x));}
   float samples=type>2.5?24.:(distance(cameraPosition,base)>35.?12.:18.);
   float stepSize=(finish-start)/samples,meters=length(ray*size)*stepSize,trans=1.;vec3 color=vec3(0.);
@@ -93,13 +93,13 @@ void main(){
     // Skip texture fetches and character-wake work outside the actual plume.
     if(radial>=1.81)continue;
     vec3 flow=world*2.4-upAxis*volumeTime*(type<.5?1.15:3.6)+vec3(volumeTime*.16,0.,volumeTime*.11);
-    float n=noise3(flow),fine=noise3(flow*2.07+vec3(11.,7.,3.));
+    float n=bfeNoise3(flow),fine=bfeNoise3(flow*2.07+vec3(11.,7.,3.));
     float edge=1.-smoothstep(.35,1.25,radial+(n-.5)*1.1);
     float breakup=smoothstep(.28,.66,n*.72+fine*.28);
     float density=edge*breakup*smoothstep(0.,.055,height)*(1.-smoothstep(.45,1.,height));
     density*=type<.5?.65:type<1.5?1.7:.16;
     if(density<=0.)continue;
-    float light=clamp(.65+(noise3(flow+vec3(0.,2.,0.))-n)*1.2,.45,1.);
+    float light=clamp(.65+(bfeNoise3(flow+vec3(0.,2.,0.))-n)*1.2,.45,1.);
     // Cool, translucent steam. A restrained warm contribution stays close
     // to the grates instead of tinting the entire cloud tan.
     vec3 tint=vec3(.78,.84,.91)*light;
@@ -122,5 +122,5 @@ void main(){
     float alpha=1.-exp(-density*meters);color+=trans*alpha*tint;trans*=1.-alpha;
     if(trans<.035)break;
   }
-  if(1.-trans<.002)discard;gl_FragColor=vec4(color,1.-trans);
+  if(1.-trans<.002)discard;pc_fragColor=vec4(color,1.-trans);
 }

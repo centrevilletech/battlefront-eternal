@@ -1,17 +1,17 @@
 #version 300 es
-#define varying in
+
 layout(location = 0) out highp vec4 pc_fragColor;
-#define gl_FragColor pc_fragColor
-#define gl_FragDepthEXT gl_FragDepth
-#define texture2D texture
-#define textureCube texture
-#define texture2DProj textureProj
-#define texture2DLodEXT textureLod
-#define texture2DProjLodEXT textureProjLod
-#define textureCubeLodEXT textureLod
-#define texture2DGradEXT textureGrad
-#define texture2DProjGradEXT textureProjGrad
-#define textureCubeGradEXT textureGrad
+
+
+
+
+
+
+
+
+
+
+
 precision highp float;
 	precision highp int;
 	precision highp sampler2D;
@@ -64,14 +64,14 @@ float luminance( const in vec3 rgb ) {
   // The map's ambient light (materials.js lighting), on a line of its own.
   uniform vec3 ambient;
   uniform vec2 alpha;
-  varying vec2 vUv;
-  varying vec3 vWorld;
-  varying float vOpacity,vDepth,vGlint;
+  in vec2 vUv;
+  in vec3 vWorld;
+  in float vOpacity,vDepth,vGlint;
   float hash(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
-  float noise(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.0-2.0*f);return mix(mix(hash(i),hash(i+vec2(1,0)),f.x),mix(hash(i+vec2(0,1)),hash(i+vec2(1,1)),f.x),f.y);}
+  float bfeNoise(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.0-2.0*f);return mix(mix(hash(i),hash(i+vec2(1,0)),f.x),mix(hash(i+vec2(0,1)),hash(i+vec2(1,1)),f.x),f.y);}
   void main() {
     vec2 cell = mod(floor(vWorld.xz / coverCell), coverSize);
-    float roof = texture2D(cover, (cell + 0.5) / coverSize).r;
+    float roof = texture(cover, (cell + 0.5) / coverSize).r;
     if (vWorld.y < roof + 0.04) discard;
     float edge = 1.0 - abs(vUv.x * 2.0 - 1.0);
     float tip = sin(vUv.y * 3.14159265);
@@ -83,14 +83,14 @@ float luminance( const in vec3 rgb ) {
       // ambient they fall through, and far brighter in a lightning flash.
       light*=(.8+vGlint*.3)*clamp(.55+dot(ambient,vec3(.3,.59,.11))*1.6,0.,1.4);
       if(effect>.5){
-        float cloud=noise(vUv*5.0+vec2(rainTime*.35,0.0))*.65+noise(vUv*12.0-vec2(rainTime*.2,0.0))*.35;
+        float cloud=bfeNoise(vUv*5.0+vec2(rainTime*.35,0.0))*.65+bfeNoise(vUv*12.0-vec2(rainTime*.2,0.0))*.35;
         float boundary=pow(max(0.0,1.0-dot(vUv*2.0-1.0,vUv*2.0-1.0)),2.0);
         a=cloud*boundary*vOpacity*.055;
       }
-      if(softParticles>.5){float d=texture2D(sceneDepth,gl_FragCoord.xy/depthResolution).r;
+      if(softParticles>.5){float d=texture(sceneDepth,gl_FragCoord.xy/depthResolution).r;
         float z=cameraRange.x*cameraRange.y/(cameraRange.y-d*(cameraRange.y-cameraRange.x));
         a*=clamp((z-vDepth)/(effect>.5?.7:.12),0.0,1.0);}
     }
     if(a<.001)discard;
-    gl_FragColor = vec4(light, a);
+    pc_fragColor = vec4(light, a);
   }

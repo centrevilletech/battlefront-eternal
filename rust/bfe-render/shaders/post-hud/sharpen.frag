@@ -14,5 +14,5 @@
     vec3 amount = sqrt(clamp(min(lo, 2.0 - hi) / max(hi, vec3(1e-4)), 0.0, 1.0));
     vec3 w = -amount / mix(8.0, 5.0, sharpness);
     vec3 color = (e + (b + d + f + h) * w) / (1.0 + 4.0 * w);
-    gl_FragColor = vec4(clamp(color, 0.0, 1.0), 1.0);
+    pc_fragColor = vec4(clamp(color, 0.0, 1.0), 1.0);
   }
