@@ -276,7 +276,9 @@ pub(super) fn sync_battle(root: &GameUi, lists: &BattleLists, battle: &mut Battl
         let (due, choosing) = super::battle::shown_count(battle.spawn_browsing(), port.mission.deploy_due, port.mission.deploy_next);
         let style = if choosing { None } else { port.mission.count_style };
         let frame = port.mission.count.frame_now(due, style);
-        let (caption, note) = if choosing { (CHOOSING_CAPTION, CHOOSING_NOTE) } else { (READY_CAPTION, port.mission.ready_note.as_str()) };
+        // A wave gone by without him: the count says why under it (see `spawn_answer`).
+        let ready_note = battle.spawn_note().unwrap_or(port.mission.ready_note.as_str());
+        let (caption, note) = if choosing { (CHOOSING_CAPTION, CHOOSING_NOTE) } else { (READY_CAPTION, ready_note) };
         sync_spawn_count(&bm, &frame, style, caption, note);
     } else {
         sync_spawn_count(&bm, &super::spawn_count::Frame { count: None, ring: 0. }, None, READY_CAPTION, "");
@@ -611,8 +613,10 @@ fn sync_spawn_model(bm: &BattleModel<'_>, lists: &BattleLists, battle: &BattleCo
     bm.set_spawn_h((layout.spawn[3] - layout.spawn[1]) as f32);
     bm.set_spawn_label("SPAWN".into());
     bm.set_can_spawn(can_spawn);
+    // A refused change of unit, else a SPAWN the battle has not answered, else the class's own limit.
     let class_note = battle
         .change_refused()
+        .or(battle.spawn_note())
         .map(str::to_uppercase)
         .unwrap_or_else(|| port.mission.specialist_note(model.team, model.class_index));
     bm.set_class_limit_text(class_note.into());

@@ -4,5 +4,6 @@
 # The game shows them once after it updates (What's new), in the update notice, and in Options,
 # UPDATES under separate NEW and BUG FIXES headings. Lines starting with # are comments and are
 # not shown. Write them for each preview in the change that merges it; no dashes between words.
-New: A battle whose map names a part your library lacks now starts without that part and notes it in the log, where before it refused to start
-Fixed: Battlefront II Space Yavin and Space Tatooine start again; they refused to start once the optional turret pieces were installed
+New: If SPAWN gets no answer, the spawn page now says why and sends again by itself
+Fixed: In Battlefront II Instant Action you can spawn again when your team is down to its last tickets; before, the spawn page stopped answering until the battle ended
+Fixed: In Enhanced, Battlefront II stairs and flat walls in a building's shade are shaded again, seen on Naboo

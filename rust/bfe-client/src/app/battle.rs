@@ -100,6 +100,7 @@ use screens::HeroRow;
 mod admission_controls;
 mod change_screen;
 mod shortcuts;
+mod spawn_answer;
 #[cfg(feature = "host-stills")]
 mod stills_aim;
 use bfe_interface::hotkeys::ControlContext;
@@ -315,7 +316,7 @@ pub enum BattleTransition {
 }
 
 /// Pending spawn selection queued from `LiveSpawnPort::request`.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 ///
 /// Created by [`LiveSpawnPort::request`] when the player clicks `SPAWN` or presses
 /// `Enter`/`Space` on the spawn screen, and consumed on the next frame by
@@ -1572,6 +1573,8 @@ pub struct BattleController {
     /// The last pick sent to a server (team, class and post registry ids): sent again when the player takes it
     /// back to choose and leaves the page without choosing.
     held_pick: Option<(u8, u16, u16)>,
+    /// The SPAWN that waits for the battle's answer: said on the page and sent again when none comes.
+    spawn_answer: spawn_answer::SpawnAnswer,
     /// Fractional frame time accumulator for 60 Hz input stepping.
     pub input_accumulator: f64,
     /// A paused or hidden local world has been sent the command that lets go of the keys.
@@ -2416,6 +2419,7 @@ impl BattleController {
             screens: Default::default(),
             spawn_wait: SpawnWait::default(),
             held_pick: None,
+            spawn_answer: Default::default(),
             input_accumulator: 0.0,
             keys_released: false,
             commands_sent: 0,
@@ -2828,6 +2832,7 @@ impl BattleController {
                 // puts the page away again while the wave continues underneath.
                 self.spawn_wait.picked();
                 self.held_pick = Some((choice.team, choice.class_reg_id, choice.post_reg_id));
+                self.spawn_answer.asked(choice.clone());
             }
             match &mut self.authority {
                 BattleAuthority::InstantAction { world, .. } if changing => {
@@ -3208,6 +3213,44 @@ impl BattleController {
     /// Reason the world refused the last change of unit at a post, while the screen stays open.
     pub(crate) fn change_refused(&self) -> Option<&str> {
         self.screens.change.reason()
+    }
+
+    /// The page's line about a SPAWN the battle has not answered, while it waits (see `spawn_answer`).
+    pub(crate) fn spawn_note(&self) -> Option<&'static str> {
+        self.spawn_answer.note()
+    }
+
+    /// One frame of the wait for the battle's answer to SPAWN: when none comes, the page says why and the
+    /// pick is sent again.
+    fn step_spawn_answer(&mut self, alive: bool, dt: f64) {
+        let team = self.spawn_port.human.team;
+        // His team's tickets are no more than its soldiers alive (a 2005 battle's tickets; none in a mode
+        // without them).
+        let no_reinforcements = self.authority.receiver().mission_view.as_deref().is_some_and(|o| {
+            o.reinforcements.get(usize::from(team == 2)).copied().flatten().is_some_and(|tickets| {
+                let living = o.bodies.iter().filter(|b| b.team == team && b.alive).count();
+                i32::try_from(living).unwrap_or(i32::MAX) >= tickets
+            })
+        });
+        let facts = spawn_answer::Facts {
+            alive,
+            open: self.spawn_ctrl.is_open() && self.scene.spectator.is_none(),
+            browsing: self.spawn_wait.browsing,
+            due: self.spawn_port.mission.deploy_due,
+            no_reinforcements,
+        };
+        if let spawn_answer::Act::Resend(pick) = self.spawn_answer.frame(facts, dt) {
+            eprintln!(
+                "spawn unanswered: {}; the pick is sent again (team={} class={} post={} times={})",
+                self.spawn_answer.note().unwrap_or_default(),
+                pick.team,
+                pick.class_name,
+                pick.post_name,
+                self.spawn_answer.resent,
+            );
+            self.spawn_port.pending_spawn = Some(pick);
+            self.flush_spawn_requests();
+        }
     }
 
     fn sync_swbf2_sprint(&mut self) {
@@ -3914,6 +3957,7 @@ impl BattleController {
             self.sync_ports_cold(&settings.player.profile_name);
             self.spawn_ctrl.open(&mut self.spawn_port, OpenReason::Death, self.height);
         }
+        self.step_spawn_answer(own_alive, elapsed_dt);
 
         // A 2005 battle decided while the player chooses how to deploy shows its end display.
         if self.mission_screen.is_some() && self.spawn_ctrl.is_open()
