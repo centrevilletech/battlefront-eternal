@@ -421,7 +421,8 @@ class ScriptChainTests(unittest.TestCase):
                 self.assertEqual((data["swbf2Version"], data["complete"]), (PREPARED_VERSION, True))
                 self.assertEqual(data["plan"], ["effects:loom", "map:loom", "common", "audio:fabric"])
                 outputs = data["outputs"]
-                self.assertEqual(set(outputs), {"effects:loom", "map:loom", "common", "audio:fabric", "water:loom", "attached:loom", "haze:loom", "*"})
+                self.assertEqual(set(outputs), {"effects:loom", "map:loom", "common", "audio:fabric", "water:loom", "attached:loom",
+                                                "haze:loom", "movies:shell", "*"})
                 listed = {entry[0]: entry[1:] for files in outputs.values() for entry in files}
                 self.assertEqual(listed["maps/loom/anim_banks.bin"], [0])
                 self.assertEqual(listed["common/common.json"], [2])
@@ -442,7 +443,7 @@ class ScriptChainTests(unittest.TestCase):
                 self.assertEqual([entry[0] for entry in outputs["*"] if not entry[0].startswith("scripts/")],
                                  ["attached/loom/props.json", "audio/fabric/bank.bin", "audio/fabric/sound.json",
                                   "audio/index.json", "audio/streams/weft.bin", "audio/streams/weft.json",
-                                  "haze/loom/haze.json", "water/loom/water.json"])
+                                  "haze/loom/haze.json", "movies/manifest.json", "water/loom/water.json"])
                 self.assertFalse(any(rel.startswith(("audio/enhanced/", ".")) for rel in listed))
                 self.assertEqual(run(), [])
 

@@ -37,8 +37,9 @@ SHARED_SOUND_MAPS = ("spa1", "spa3", "spa6", "spa7", "spa8", "spa9")
 # marker file written last: (kind, marker, label). Never in the receipt's plan or the content
 # fingerprint, so a tree prepared before a pack existed gains it quietly in the menu's background run.
 OPTIONAL_MAP_PACKS = (("attached", "props.json", "Attached set pieces"), ("haze", "haze.json", "Haze"))
-# The optional steps' key prefixes: outside the recorded plan, and a failure only leaves the extra out.
-OPTIONAL_PREFIXES = ("water:", "pieces:", *(f"{kind}:" for kind, _, _ in OPTIONAL_MAP_PACKS))
+# The optional steps' key prefixes, one per optional pack's folder (zero_outputs2.OPTIONAL_PACKS): outside the
+# recorded plan, and a failure only leaves the extra out (a later run tries it again).
+OPTIONAL_PREFIXES = tuple(f"{folder}:" for folder in products.OPTIONAL_PACKS)
 # The order the core steps start in, as cores and memory allow (the plan the screen lists keeps its
 # own): the long ones first, so none is left running alone at the end. The armies (four of them 30-70 s
 # on four cores) used to come last; the shared step starts as soon as a core is free beside the maps,
@@ -636,6 +637,32 @@ def prepare_opening(args, *, initializing=False):
                         rmtree(work, ignore_errors=True)
                 steps.append(step(f"{kind}:{map_key[4:]}", "extra", f"{label} of {map_key[4:]}", 1, True,
                                   build_pack, group=(kind, lambda: 2)))
+        # Where the menu's backdrop movies are in the copy's movie archive (presentation only): an
+        # optional step, in movies/, listed with the shared files and never in the receipt's plan, so
+        # a library prepared before it existed gains it quietly in the menu's background run.
+        def build_movies():
+            import zero_movies2
+            work = products.new_workspace(PUBLIC)
+            try:
+                zero_movies2.write(GAME, work)
+                prefix = zero_movies2.FOLDER + "/"
+                rows = [row for row in products.inventory(work, verify_links=False).get("*", [])
+                        if row[0].startswith(prefix)]
+                if not any(row[0] == zero_movies2.MANIFEST for row in rows):
+                    return Ran(False, [f"No {zero_movies2.MANIFEST} was written."])
+                with water_lock:
+                    wanted = {row[0] for row in rows}
+                    installed = products.publish_shared(PUBLIC, work, rows)
+                    for rel in [rel for rel in shared_out if rel.startswith(prefix) and rel not in wanted]:
+                        shared_out.pop(rel)
+                    shared_out.update((row[0], row) for row in installed)
+                    record_shared()
+                return Ran(True, [])
+            except (OSError, ValueError, KeyError) as error:
+                return Ran(False, [str(error)])
+            finally:
+                rmtree(work, ignore_errors=True)
+        steps.append(step("movies:shell", "extra", "Menu movies", 1, True, build_movies))
         def common_and_first_person():
             work = here.work
             result = run_core("extract.py", "--only", "common")
@@ -735,6 +762,8 @@ def prepare_opening(args, *, initializing=False):
                 kind, map_id = key.split(":", 1)
                 marker = next(m for k, m, _ in OPTIONAL_MAP_PACKS if k == kind)
                 cached = optional_listed(PUBLIC, f"{kind}/{map_id}/", marker, prior.get("*"))
+            elif key.startswith("movies:"):
+                cached = optional_listed(PUBLIC, "movies/", "manifest.json", prior.get("*"))
             else:
                 cached = True  # Enhanced Sound has its own manifest and verification.
             if key in done and cached:
@@ -778,7 +807,7 @@ def prepare_opening(args, *, initializing=False):
             for field in ("extras", "missions"):
                 if field in saved_receipt:
                     state.data[field] = saved_receipt[field]
-        # The water, pieces and attached props stay out of the recorded plan: a build that does not know them plays the tree.
+        # The optional packs stay out of the recorded plan: a build that does not know them plays the tree.
         state.data.update(swbf2Version=PREPARED_VERSION, missionInputs=inputs, outputs=outputs,
                           plan=[key for key in plan if not key.startswith(OPTIONAL_PREFIXES)])
         if pending:
