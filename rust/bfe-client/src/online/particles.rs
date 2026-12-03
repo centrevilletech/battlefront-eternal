@@ -814,28 +814,32 @@ pub(super) fn swbf2_near_fade_vertex(vertex: &str) -> Result<String, String> {
     ))
 }
 
+/// A program a Battlefront II battle builds itself: what the program builder is handed for it.
+pub struct BuiltProgram {
+    pub name: &'static str,
+    pub kind: bfe_render::shader::Kind,
+    pub lamps: bool,
+    pub vertex: String,
+    pub fragment: String,
+}
+
 /// The programs a Battlefront II battle builds itself, from the catalog's particle programs and
-/// its own stages (the near fade, the haze and its composite, the refraction): name, kind,
-/// lamps, vertex and fragment text as the program builder is handed them. The shader checks
-/// read them beside the catalog's (`render-smoke --dump-shaders`): a driver compiles these too.
-pub fn built_program_sources() -> Result<Vec<(&'static str, bfe_render::shader::Kind, bool, String, String)>, String> {
+/// its own stages (the near fade, the haze and its composite, the refraction). The shader
+/// checks read them beside the catalog's (`render-smoke --dump-shaders`): a driver compiles
+/// these too.
+pub fn built_program_sources() -> Result<Vec<BuiltProgram>, String> {
     use bfe_render::{programs::{sources, spec}, shader::Kind};
     let mut built = Vec::new();
     for (name, key) in [("particle-cpu-2005", "effects/particle-cpu"), ("particle-analytic-2005", "effects/particle-analytic")] {
         let spec = spec(key)?;
         let (vertex, fragment) = sources(spec);
-        built.push((name, spec.kind, spec.lamps, swbf2_near_fade_vertex(&vertex)?, fragment));
+        built.push(BuiltProgram { name, kind: spec.kind, lamps: spec.lamps, vertex: swbf2_near_fade_vertex(&vertex)?, fragment });
     }
     let (vertex, _) = sources(spec("effects/particle-cpu")?);
-    built.push(("haze-particle", Kind::Effect, false, haze::haze_vertex(&vertex)?, include_str!("particles/haze.frag").to_owned()));
-    built.push((
-        "haze-composite",
-        Kind::Effect,
-        false,
-        include_str!("particles/haze_composite.vert").to_owned(),
-        include_str!("particles/haze_composite.frag").to_owned(),
-    ));
-    built.push(("refraction", Kind::Effect, false, refraction::refraction_vertex(&vertex)?, include_str!("particles/refraction.frag").to_owned()));
+    let effect = |name, vertex: String, fragment: &str| BuiltProgram { name, kind: Kind::Effect, lamps: false, vertex, fragment: fragment.to_owned() };
+    built.push(effect("haze-particle", haze::haze_vertex(&vertex)?, include_str!("particles/haze.frag")));
+    built.push(effect("haze-composite", include_str!("particles/haze_composite.vert").to_owned(), include_str!("particles/haze_composite.frag")));
+    built.push(effect("refraction", refraction::refraction_vertex(&vertex)?, include_str!("particles/refraction.frag")));
     Ok(built)
 }
 

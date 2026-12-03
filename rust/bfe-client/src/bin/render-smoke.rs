@@ -285,10 +285,10 @@ fn dump_shaders(dir: &Path) -> Result<(), String> {
     let mut others = 0usize;
     for (name, es, packing) in [("es", true, false), ("gl330", false, true), ("gl330-nopack", false, false)] {
         let mut stages = Vec::new();
-        for (stem, kind, lamps, vertex, fragment) in bfe_client::online::particles::built_program_sources()? {
-            let (vertex, fragment) =
-                bfe_render::shader::for_driver(&vertex, &fragment, kind, lamps, !es, packing).map_err(|e| format!("{stem}: {e}"))?;
-            stages.push((stem, vertex, fragment));
+        for built in bfe_client::online::particles::built_program_sources()? {
+            let (vertex, fragment) = bfe_render::shader::for_driver(&built.vertex, &built.fragment, built.kind, built.lamps, !es, packing)
+                .map_err(|e| format!("{}: {e}", built.name))?;
+            stages.push((built.name, vertex, fragment));
         }
         let (vertex, fragment) = bfe_render::shader::for_driver(
             bfe_render::world::DEPTH_VERTEX,
