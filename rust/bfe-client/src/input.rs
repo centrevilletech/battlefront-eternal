@@ -1097,7 +1097,7 @@ mod turn_assist_tests {
         }).collect()
     }
 
-    /// The stock film (rig2, Mygeeto's turret): with the assist a fast sweep runs on at the top
+    /// As the 2005 game behaves on Mygeeto's turret: with the assist a fast sweep runs on at the top
     /// speed for about six seconds after the hand stops; without it the turret follows at most its
     /// own speed and stops within a few frames of the mouse. A slow mouse is followed alike.
     #[test]
