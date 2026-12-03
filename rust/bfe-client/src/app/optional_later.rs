@@ -47,6 +47,10 @@ struct Record {
     /// for again at every start.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     movies_tried: bool,
+    /// A finished background run could not write the aiming reticle's shapes: not asked for
+    /// again at every start.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    reticles_tried: bool,
 }
 
 impl Record {
@@ -77,6 +81,7 @@ fn write(user_data: &Path, record: &Record) {
         && record.attached_tried.is_empty()
         && record.haze_tried.is_empty()
         && !record.movies_tried
+        && !record.reticles_tried
     {
         let _ = std::fs::remove_file(path);
     } else if let Ok(body) = serde_json::to_vec(record) {
@@ -365,6 +370,35 @@ pub fn movies_tried(user_data: &Path, content: &Path, generation: Option<u32>) {
     let Some(generation) = generation else { return };
     let mut record = record_for(user_data, content);
     record.movies_tried = swbf2_movies_missing(content, generation);
+    write(user_data, &record);
+}
+
+/// Whether a prepared 2005 tree in `content` lacks the aiming reticle's shapes
+/// (`reticles/shapes.json` listed at its size in the receipt): prepared before they existed, or
+/// their step stopped. The menu's background run writes just that; meanwhile the Enhanced reticle
+/// is drawn from the HUD's own pictures.
+pub fn swbf2_reticles_missing(content: &Path, generation: u32) -> bool {
+    complete_swbf2_receipt(content, generation)
+        .is_some_and(|(dir, record)| !pack_listed(&dir, &record, "reticles/", "shapes.json"))
+}
+
+/// Leaves the aiming reticle's shapes a prepared 2005 tree in `content` lacks to the menu's
+/// background run ([`swbf2_reticles_missing`]), unless a finished run already tried it.
+pub fn note_swbf2_reticles(user_data: &Path, content: &Path, generation: Option<u32>) {
+    let Some(generation) = generation else { return };
+    let tried = record_for(user_data, content).reticles_tried;
+    if !tried && swbf2_reticles_missing(content, generation) && !pending_for(user_data, content, GameFamily::Swbf2) {
+        eprintln!("game content: the 2005 aiming reticle's shapes are written in the background");
+        remember(user_data, content, GameFamily::Swbf2);
+    }
+}
+
+/// A background 2005 run finished: reticle shapes it still could not write are not asked for
+/// again at every start.
+pub fn reticles_tried(user_data: &Path, content: &Path, generation: Option<u32>) {
+    let Some(generation) = generation else { return };
+    let mut record = record_for(user_data, content);
+    record.reticles_tried = swbf2_reticles_missing(content, generation);
     write(user_data, &record);
 }
 
@@ -676,6 +710,42 @@ mod tests {
         // A finished run that could not write it: not asked for again at the next start.
         movies_tried(&dir, &content, Some(15));
         note_swbf2_movies(&dir, &content, Some(15));
+        assert!(!pending_for(&dir, &content, GameFamily::Swbf2));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // A library prepared before the reticle's shapes existed gains them in the menu's background
+    // run: it stays complete, nothing asks to prepare again.
+    #[test]
+    fn a_prepared_2005_tree_without_the_reticle_shapes_is_left_to_the_background() {
+        let dir = std::env::temp_dir().join(format!("bfe-optional-reticles-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let content = dir.join("game-data");
+        let tree = content.join("swbf2").join(".content");
+        std::fs::create_dir_all(&tree).unwrap();
+        let receipt = |version: u32, complete: bool, rows: &str| {
+            let text = format!(
+                r#"{{"swbf2Version":{version},"complete":{complete},"done":["map:tat3"],"outputs":{{"*":[{rows}]}}}}"#
+            );
+            std::fs::write(tree.join(".prepare-swbf2.json"), text).unwrap();
+        };
+        assert!(!swbf2_reticles_missing(&content, 16), "no record");
+        receipt(16, true, "");
+        assert!(swbf2_reticles_missing(&content, 16));
+        receipt(16, false, "");
+        assert!(!swbf2_reticles_missing(&content, 16), "an unfinished preparation writes them itself");
+        receipt(16, true, "");
+        note_swbf2_reticles(&dir, &content, Some(16));
+        assert!(pending_for(&dir, &content, GameFamily::Swbf2));
+        forget(&dir, &content, GameFamily::Swbf2);
+        std::fs::create_dir_all(tree.join("reticles")).unwrap();
+        std::fs::write(tree.join("reticles/shapes.json"), "{}").unwrap();
+        receipt(16, true, r#"["reticles/shapes.json",2]"#);
+        assert!(!swbf2_reticles_missing(&content, 16));
+        receipt(16, true, "");
+        // A finished run that could not write them: not asked for again at the next start.
+        reticles_tried(&dir, &content, Some(16));
+        note_swbf2_reticles(&dir, &content, Some(16));
         assert!(!pending_for(&dir, &content, GameFamily::Swbf2));
         let _ = std::fs::remove_dir_all(&dir);
     }

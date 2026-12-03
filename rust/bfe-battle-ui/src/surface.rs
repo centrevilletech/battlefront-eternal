@@ -64,6 +64,12 @@ pub trait BattleUiSurface {
     fn texture(&self, _name: &str) -> u32 {
         0
     }
+    /// A sharp picture of art `name` (a HUD model's picture or a bitmap) made exactly `pixels`
+    /// screen pixels in size from its outlines (the Enhanced 2005 reticle), or `0` while there is
+    /// none; asking notes the size, and the client makes it for a later frame.
+    fn sharp(&mut self, _name: &str, _pixels: [u32; 2]) -> u32 {
+        0
+    }
     /// Resolves a localized string key with a fallback (`strings[key] || fallback`).
     fn string<'a>(&'a self, _key: &str, fallback: &'a str) -> &'a str {
         fallback
@@ -264,6 +270,9 @@ pub struct OwnedUiSurface {
     pub textures: HashMap<String, u32>,
     /// Localized string lookup map (`key -> localized_string`).
     pub strings: HashMap<String, String>,
+    /// Sharp pictures to answer with (`name -> asset_id`, any size), and every one asked for.
+    pub sharp: HashMap<String, u32>,
+    pub asked: Vec<(String, [u32; 2])>,
 }
 
 impl Default for OwnedUiSurface {
@@ -322,6 +331,8 @@ impl OwnedUiSurface {
             ],
             textures: HashMap::new(),
             strings: HashMap::new(),
+            sharp: HashMap::new(),
+            asked: Vec::new(),
         }
     }
 
@@ -354,6 +365,11 @@ impl BattleUiSurface for OwnedUiSurface {
     #[inline]
     fn texture(&self, name: &str) -> u32 {
         self.textures.get(name).copied().unwrap_or(0)
+    }
+
+    fn sharp(&mut self, name: &str, pixels: [u32; 2]) -> u32 {
+        self.asked.push((name.to_owned(), pixels));
+        self.sharp.get(name).copied().unwrap_or(0)
     }
 
     #[inline]

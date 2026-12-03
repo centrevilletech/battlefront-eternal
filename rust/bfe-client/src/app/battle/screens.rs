@@ -6,8 +6,10 @@ mod launcher;
 mod linger;
 pub(in crate::app) use launcher::HeroRow;
 mod live;
+mod sharp;
 mod view;
 pub use art::ScreenArt;
+pub use sharp::SharpArt;
 pub(super) use live::Live;
 
 use bfe_battle_ui::battle2::{open_for_map, ChatEntry, Phase, Screens};
@@ -50,6 +52,8 @@ impl<T> Presentation<T> {
 }
 
 pub(super) fn apply_screen_bindings(screens: &mut Screens, settings: &bfe_interface::Settings) {
+    // AIMING RETICLE: Enhanced unless it says "classic", as for the 2004 reticle.
+    screens.reticle.enhanced = settings.get_string("reticleEffects") != "classic";
     screens.takeoff_key = crate::app::control_strings::takeoff_caption(GameFamily::Swbf2, settings, |key| {
         screens.catalog.localized(key)
     });
@@ -141,6 +145,8 @@ pub struct Surface<'a> {
     pub hud: bfe_battle_ui::HudBatchSurface<'a>,
     pub solid: u32,
     assets: &'a std::collections::HashMap<u32, bfe_render::interface::Asset>,
+    /// The Enhanced reticle's sharp pictures, where the battle has them.
+    sharp: Option<&'a mut SharpArt>,
 }
 impl bfe_battle_ui::BattleUiSurface for Surface<'_> {
     fn height(&self) -> f64 {
@@ -154,6 +160,9 @@ impl bfe_battle_ui::BattleUiSurface for Surface<'_> {
     }
     fn texture(&self, name: &str) -> u32 {
         self.hud.texture(name)
+    }
+    fn sharp(&mut self, name: &str, pixels: [u32; 2]) -> u32 {
+        self.sharp.as_deref_mut().map_or(0, |art| art.wanted(name, pixels))
     }
     fn font_height(&self, i: usize) -> f64 {
         self.hud.font_height(i)
@@ -447,9 +456,10 @@ impl Live {
                 let tooltip = self.tips.strip();
                 // A target the reticle has just left keeps its panel while that fades.
                 let fading = self.target_memory.observe(v.target.as_ref(), state.tick, fraction);
-                let shown = bfe_battle_ui::battle2::BattleView { target: fading.or(v.target), tooltip, ..*v };
+                let aim = self.demo.apply(v.aim, state.tick);
+                let shown = bfe_battle_ui::battle2::BattleView { target: fading.or(v.target), tooltip, aim, ..*v };
                 self.art
-                    .draw(&mut self.screens, batch, &shown, size.map(f64::from), fraction)
+                    .draw(&mut self.screens, batch, &shown, size.map(f64::from), fraction, Some(&mut self.sharp))
             },
         );
         true

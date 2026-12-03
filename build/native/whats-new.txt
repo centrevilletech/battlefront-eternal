@@ -4,7 +4,5 @@
 # The game shows them once after it updates (What's new), in the update notice, and in Options,
 # UPDATES under separate NEW and BUG FIXES headings. Lines starting with # are comments and are
 # not shown. Write them for each preview in the change that merges it; no dashes between words.
-New: Battlefront II turret gunners and the fighter tank's gunner stand in their seat with hands on the gun, and turn with it
-Fixed: Battlefront II gunners were drawn beside or outside their turret, almost a metre from where shots could hit them
-Fixed: Background preparation that is stopped or cannot start no longer marks a finished Battlefront II library unfinished or rebuilds optional packs it had already made
-Fixed: Battlefront II turrets blow up when destroyed on Coruscant, Kamino and Mygeeto, online as well, and Enhanced buildable turrets show their wreck
+New: With AIMING RETICLE on Enhanced, the Battlefront II reticle is drawn sharp at your screen's size and moves like the Battlefront one: it pops on an enemy, snaps on a hit and follows weapon and zoom
+Fixed: The AIMING RETICLE setting now shows in Battlefront II battles and controls both games

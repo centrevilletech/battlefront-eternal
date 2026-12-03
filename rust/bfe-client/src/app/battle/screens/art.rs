@@ -72,6 +72,12 @@ impl ScreenArt {
         Ok(art)
     }
 
+    /// Register a picture made during the battle (the Enhanced reticle's sharp pictures), by its
+    /// asset alone: the HUD draws it by that asset, never by name.
+    pub fn register(&mut self, (handle, w, h): (u32, u32, u32)) {
+        self.assets.insert(handle, Asset { texture: handle as i32, width: w.into(), height: h.into(), ready: true });
+    }
+
     /// Register an admitted bitmap or a side model's projected icon.
     pub fn insert(&mut self, name: String, (handle, w, h): (u32, u32, u32)) {
         self.textures.insert(name, handle);
@@ -120,6 +126,7 @@ impl ScreenArt {
         view: &BattleView<'_>,
         viewport: [f64; 2],
         fraction: f32,
+        sharp: Option<&mut super::SharpArt>,
     ) {
         let mut hud = HudBatchSurface::new(768., batch, &self.fonts, &[]);
         hud.aspect = viewport[0] / viewport[1].max(1.);
@@ -129,6 +136,7 @@ impl ScreenArt {
                 hud,
                 solid: self.solid,
                 assets: &self.assets,
+                sharp,
             },
             view,
             viewport,

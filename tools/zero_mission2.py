@@ -727,6 +727,32 @@ def prepare_opening(args, *, initializing=False):
             finally:
                 rmtree(work, ignore_errors=True)
         steps.append(step("movies:shell", "extra", "Menu movies", 1, True, build_movies))
+        # The aiming reticle's models as outlines (the Enhanced reticle, drawn sharp at the screen's size):
+        # an optional step like the movies' list, in reticles/, so a library prepared before it existed
+        # gains it quietly in the menu's background run and is never sent to preparation for it.
+        def build_reticles():
+            import zero_reticles2
+            work = products.new_workspace(PUBLIC)
+            try:
+                zero_reticles2.write(GAME, work)
+                prefix = zero_reticles2.FOLDER + "/"
+                rows = [row for row in products.inventory(work, verify_links=False).get("*", [])
+                        if row[0].startswith(prefix)]
+                if not any(row[0] == zero_reticles2.MANIFEST for row in rows):
+                    return Ran(False, [f"No {zero_reticles2.MANIFEST} was written."])
+                with water_lock:
+                    wanted = {row[0] for row in rows}
+                    installed = products.publish_shared(PUBLIC, work, rows)
+                    for rel in [rel for rel in shared_out if rel.startswith(prefix) and rel not in wanted]:
+                        shared_out.pop(rel)
+                    shared_out.update((row[0], row) for row in installed)
+                    record_shared()
+                return Ran(True, [])
+            except (OSError, ValueError, KeyError) as error:
+                return Ran(False, [str(error)])
+            finally:
+                rmtree(work, ignore_errors=True)
+        steps.append(step("reticles:hud", "extra", "Aiming reticle shapes", 1, True, build_reticles))
         def common_and_first_person():
             work = here.work
             result = run_core("extract.py", "--only", "common")
@@ -830,6 +856,8 @@ def prepare_opening(args, *, initializing=False):
                 cached = optional_listed(PUBLIC, f"{kind}/{map_id}/", marker, prior.get("*"))
             elif key.startswith("movies:"):
                 cached = optional_listed(PUBLIC, "movies/", "manifest.json", prior.get("*"))
+            elif key.startswith("reticles:"):
+                cached = optional_listed(PUBLIC, "reticles/", "shapes.json", prior.get("*"))
             else:
                 cached = True  # Enhanced Sound has its own manifest and verification.
             if key in done and cached:

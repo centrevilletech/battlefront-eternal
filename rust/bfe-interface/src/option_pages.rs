@@ -352,7 +352,6 @@ fn build_option_items(page: &str, settings: &Settings, ctx: &OptionsContext) -> 
     // Convert every schema entry belonging to `page` into a formatted `OptionsItem` row.
     for spec in options_for(page) {
         if matches!(spec.key, "exhaustEffects" | "rocketEffects" | "saberEffects") && ctx.battle_family != Some(GameFamily::Swbf2)
-            || spec.key == "reticleEffects" && ctx.battle_family == Some(GameFamily::Swbf2)
             || spec.key == "spawnCountEffects" && ctx.battle_family == Some(GameFamily::Swbf1)
         {
             continue;
@@ -1170,7 +1169,8 @@ mod tests {
             assert_eq!(rows.iter().any(|row| row.id == "exhaustEffects"), family == Some(GameFamily::Swbf2));
             assert_eq!(rows.iter().any(|row| row.id == "saberEffects"), family == Some(GameFamily::Swbf2));
             assert_eq!(rows.iter().any(|row| row.id == "rocketEffects"), family == Some(GameFamily::Swbf2));
-            assert_eq!(rows.iter().any(|row| row.id == "reticleEffects"), family != Some(GameFamily::Swbf2));
+            // One AIMING RETICLE for both games' reticles.
+            assert!(rows.iter().any(|row| row.id == "reticleEffects"));
             assert_eq!(rows.iter().any(|row| row.id == "spawnCountEffects"), family != Some(GameFamily::Swbf1));
         }
     }

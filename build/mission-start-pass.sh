@@ -4,7 +4,7 @@
 # every mission: the join matrix (build/join-matrix.sh) hosts and plays them with no graphics, so
 # nothing of the battle's drawing is made there, and the start matrix
 # (build/first-start-matrix.sh) starts one battle of each game. Run it before a release on a
-# library that holds EVERY optional pack (attached, energy, haze, movies, pieces, water: a library
+# library that holds EVERY optional pack (attached, energy, haze, movies, pieces, reticles, water: a library
 # the menu's background work has finished, as nearly every player's is); a library without a pack
 # proves nothing about that pack, and the pass says which ones it lacks. Space Yavin and Space
 # Tatooine did not start with the turrets' pieces pack installed, and with every pack missing
@@ -44,7 +44,7 @@ from pathlib import Path
 client, content, out = (Path(a).resolve() for a in sys.argv[1:4])
 jobs, sides, flt, limit = int(sys.argv[4]), sys.argv[5] == "1", sys.argv[6], float(sys.argv[7])
 library = content / "swbf2/.content"
-lacking = [p for p in ("attached", "energy", "haze", "movies", "pieces", "water") if not (library / p).is_dir()]
+lacking = [p for p in ("attached", "energy", "haze", "movies", "pieces", "reticles", "water") if not (library / p).is_dir()]
 print("optional packs missing from this library: " + (", ".join(lacking) if lacking else "none"))
 runs = []
 for m in json.loads((library / "missions.json").read_text())["missions"]:

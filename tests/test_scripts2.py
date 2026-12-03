@@ -432,7 +432,8 @@ class ScriptChainTests(unittest.TestCase):
                 self.assertEqual(data["plan"], ["effects:loom", "map:loom", "common", "audio:fabric"])
                 outputs = data["outputs"]
                 self.assertEqual(set(outputs), {"effects:loom", "map:loom", "common", "audio:fabric", "water:loom",
-                                                "energy:loom", "attached:loom", "haze:loom", "movies:shell", "*"})
+                                                "energy:loom", "attached:loom", "haze:loom", "movies:shell",
+                                                "reticles:hud", "*"})
                 listed = {entry[0]: entry[1:] for files in outputs.values() for entry in files}
                 self.assertEqual(listed["maps/loom/anim_banks.bin"], [0])
                 self.assertEqual(listed["common/common.json"], [2])
@@ -453,7 +454,8 @@ class ScriptChainTests(unittest.TestCase):
                 self.assertEqual([entry[0] for entry in outputs["*"] if not entry[0].startswith("scripts/")],
                                  ["attached/loom/props.json", "audio/fabric/bank.bin", "audio/fabric/sound.json",
                                   "audio/index.json", "audio/streams/weft.bin", "audio/streams/weft.json",
-                                  "energy/loom.json", "haze/loom/haze.json", "movies/manifest.json", "water/loom/water.json"])
+                                  "energy/loom.json", "haze/loom/haze.json", "movies/manifest.json",
+                                  "reticles/shapes.json", "water/loom/water.json"])
                 self.assertFalse(any(rel.startswith(("audio/enhanced/", ".")) for rel in listed))
                 self.assertEqual(run(), [])
 
@@ -882,6 +884,83 @@ class PiecesStepTests(StopAndResumeTests):
         done = self.receipt()["done"]
         self.assertNotIn("side:weave", done)
         self.assertNotIn("pieces:weave", done)
+
+
+class ReticleStepTests(StopAndResumeTests):
+    """The optional step that writes the 2005 aiming reticle's shapes (reticles/shapes.json, which the
+    Enhanced reticle is drawn from): listed with the shared files, never in the recorded plan, kept while
+    whole, written again when not, never failing the preparation, and added to an existing library by the
+    menu's background run with nothing else run again."""
+    test_each_map_is_reported_done_as_it_ends = None
+    test_a_stop_inside_the_first_map_keeps_nothing_of_it = None
+    test_a_stop_inside_the_second_map_keeps_the_first = None
+    test_a_stop_while_a_map_is_installed_redoes_that_map_only = None
+    test_a_kept_map_whose_shared_file_changed_is_made_again = None
+    SHAPES = {"mesh.hud_main_reticule": {"size": [66, 66], "triangles": [[1, 1, 65, 1, 33, 65]]}}
+
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.game = Path(self.directory.name)
+        (self.game / "mission.lvl").write_bytes(ucfb(script("loomc_spin", body("loom")),
+                                                     script("spoolc_spin", body("loom")), archive()))
+        self.root = self.game / "content"
+        self.read = 0
+        self.broken = False
+
+    def shapes(self, game):
+        """The reticle models of the copy, as zero_reticles2 reads them from its ingame.lvl."""
+        self.read += 1
+        if self.broken:
+            raise ValueError("ingame.lvl: a model's mesh is cut off")
+        return self.SHAPES
+
+    def prepare(self, game, root, **kwargs):
+        with mock.patch("zero_reticles2.shapes", side_effect=self.shapes):
+            return super().prepare(game, root, **kwargs)
+
+    def receipt(self):
+        return json.loads((self.root / ".prepare-swbf2.json").read_bytes())
+
+    def test_the_shapes_are_listed_with_the_shared_files_kept_out_of_the_plan_and_kept_whole(self):
+        self.prepare(self.game, self.root)
+        receipt = self.receipt()
+        self.assertTrue(receipt["complete"])
+        self.assertIn("reticles:hud", receipt["done"])
+        self.assertFalse([key for key in receipt["plan"] if key.startswith("reticles:")], "older builds refuse a planned step")
+        pack = self.root / "reticles/shapes.json"
+        self.assertEqual(json.loads(pack.read_bytes()), {"version": 1, "shapes": self.SHAPES})
+        shared = {row[0]: row[1] for row in receipt["outputs"]["*"]}
+        self.assertEqual(shared.get("reticles/shapes.json"), pack.stat().st_size)
+        self.prepare(self.game, self.root)
+        self.assertEqual(self.read, 1, "listed and whole: kept")
+        pack.write_bytes(pack.read_bytes()[:20])
+        self.prepare(self.game, self.root)
+        self.assertEqual(self.read, 2, "a cut pack is written again")
+        self.assertEqual(json.loads(pack.read_bytes())["shapes"], self.SHAPES)
+        self.assertTrue(self.receipt()["complete"])
+
+    def test_a_failing_reticle_step_never_fails_the_preparation(self):
+        self.broken = True
+        self.prepare(self.game, self.root)
+        receipt = self.receipt()
+        self.assertTrue(receipt["complete"], "the shapes are optional: the reticle is drawn from its pictures")
+        self.assertNotIn("reticles:hud", receipt["done"])
+        self.assertFalse((self.root / "reticles").exists())
+        self.assertEqual([p.name for p in (self.root / ".locks").iterdir() if p.name.startswith("products-")], [])
+
+    def test_an_existing_library_gains_the_shapes_in_the_background_with_nothing_else_run(self):
+        self.broken = True  # a library prepared before the step existed
+        self.prepare(self.game, self.root)
+        before = self.receipt()
+        self.broken = False
+        with mock.patch.dict(os.environ, {"BFE_KEEP_COMPLETE": "1"}):
+            ran, _ = self.prepare(self.game, self.root)
+        self.assertEqual(ran, [], "no core step and no other pack runs again")
+        receipt = self.receipt()
+        self.assertTrue(receipt["complete"])
+        self.assertEqual(receipt["plan"], before["plan"])
+        self.assertIn("reticles:hud", receipt["done"])
+        self.assertIn("reticles/shapes.json", {row[0] for row in receipt["outputs"]["*"]})
 
 
 class AttachedStepTests(StopAndResumeTests):
