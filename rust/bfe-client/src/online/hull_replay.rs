@@ -114,7 +114,6 @@ impl Fleet {
             let kernel = collision.body_new(tree, 1) as u32;
             let (lo, hi) = bfe_sim::vehicles::build::local_bounds(&t.shape.positions, &t.shape.indices);
             let bounds = [lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]];
-            geometries.push((id as usize,tree,bounds));
             let matrix = Matrix4::default().elements;
             let io = collision.io_mut();
             io[20..26].copy_from_slice(&bounds);
@@ -159,6 +158,9 @@ impl Fleet {
             queries.prepare(&collision.state);
             let rules = map_rules.clone();
             let speed=hull.speed;let flying=hull.flying;
+            // A ground hull's body leans with the ground (its record's tilt and roll); a flyer's
+            // quaternion is its whole frame.
+            geometries.push(super::collision::Geometry{class:id as usize,tree,bounds,leans:!flying});
             let owner=Session::new(hull,row,strings,queries,rules,environment.clone(),Tunings::default());
             let mut prediction = ClientPrediction::default();
             prediction.install_hull(owner);

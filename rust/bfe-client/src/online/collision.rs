@@ -5,14 +5,37 @@ use super::{index::Index, receiver::Receiver};
 use bfe_presentation::network_layout::{net_kind as k, net_record as r};
 use bfe_sim::collision::CollisionOwner;
 use bfe_sim::vehicles::native::Collider;
-use three::{Matrix4, Quaternion, Vector3};
+use three::{Euler, EulerOrder, Matrix4, Quaternion, Vector3};
+/// One hull class's collision: its tree, its box in its own frame, and
+/// whether its body leans with the ground (every hull but a flyer).
+pub struct Geometry {
+    pub class: usize,
+    pub tree: u32,
+    pub bounds: [f64; 6],
+    pub leans: bool,
+}
 struct Body {
     class: usize,
     kernel: u32,
     body: u32,
     bounds: [f64; 6],
+    leans: bool,
     identity: Option<(u32, u32)>,
     active: bool,
+}
+/// A hull record's collision frame, as the server turns the body (the hull's
+/// heading, then its pitch and roll for a hull on the ground) and as the hull
+/// is drawn. A ground hull's quaternion is its heading alone; its lean comes
+/// in the record's tilt and roll codes.
+fn hull_rotation(fact: &[f64], leans: bool) -> Quaternion {
+    let q = r::QUATERNION;
+    let mut rotation = Quaternion::new(fact[q], fact[q + 1], fact[q + 2], fact[q + 3]);
+    if leans {
+        let tilt = super::hulls::lean_angle(fact[r::TILT]);
+        let roll = super::hulls::lean_angle(fact[r::MOUNT_ROLL]);
+        rotation.set_from_euler(&Euler::new(-tilt, super::hulls::hull_heading(fact), roll, EulerOrder::YXZ));
+    }
+    rotation
 }
 pub struct Bodies {
     rows: Vec<Body>,
@@ -21,16 +44,16 @@ pub struct Bodies {
     pub refused: u64,
 }
 impl Bodies {
-    pub fn new(collision: &mut CollisionOwner, world: u32, classes: &[(usize, u32, [f64; 6])], first: u32) -> Self {
+    pub fn new(collision: &mut CollisionOwner, world: u32, classes: &[Geometry], first: u32) -> Self {
         let mut rows = Vec::new();
-        for (class, tree, bounds) in classes {
+        for g in classes {
             for _ in 0..(64 / classes.len().max(1)).max(1) {
-                let kernel = collision.body_new(*tree, 1) as u32;
+                let kernel = collision.body_new(g.tree, 1) as u32;
                 let body = first + rows.len() as u32;
                 collision.state.worlds[world as usize].order.push(kernel);
                 collision.state.worlds[world as usize].version += 1;
                 collision.enable_body(kernel, false);
-                rows.push(Body { class: *class, kernel, body, bounds: *bounds, identity: None, active: false });
+                rows.push(Body { class: g.class, kernel, body, bounds: g.bounds, leans: g.leans, identity: None, active: false });
             }
         }
         let flags = vec![0.; collision.state.worlds[world as usize].order.len()];
@@ -88,11 +111,10 @@ impl Bodies {
                 && receiver.own.mount.is_some_and(|lease| lease.0 == key.0 && lease.1 == key.1);
             collision.enable_body(row.kernel, !own);
             let p = r::POSITION;
-            let q = r::QUATERNION;
             let mut matrix = Matrix4::default();
             matrix.compose(
                 &Vector3::new(fact[p], fact[p + 1], fact[p + 2]),
-                &Quaternion::new(fact[q], fact[q + 1], fact[q + 2], fact[q + 3]),
+                &hull_rotation(fact, row.leans),
                 &Vector3::new(1., 1., 1.),
             );
             let mut inverse = matrix;
@@ -137,7 +159,7 @@ mod tests {
         let positions = collision.positions(&vertices);
         let tree = collision.tree(positions, &indices, &bvh);
         let world = collision.world(tree, -1, -1);
-        let mut bodies = Bodies::new(&mut collision, world, &[(7, tree, [-1., -1., 0., 1., 1., 0.])], 0);
+        let mut bodies = Bodies::new(&mut collision, world, &[Geometry { class: 7, tree, bounds: [-1., -1., 0., 1., 1., 0.], leans: true }], 0);
         let mut receiver = Box::new(Receiver::new(serde_json::json!({})));
         receiver.corrections = 1;
         let row = &mut receiver.own_fact;
@@ -164,5 +186,66 @@ mod tests {
         receiver.own.mount = Some((5, 10, 1));
         bodies.frame(&receiver, &mut collision, world);
         assert_eq!(bodies.flags[0], 1.);
+    }
+
+    /// A remote ground hull on a slope collides where the server's body is
+    /// and where it is drawn: heading, then pitch and roll. A flat hull's
+    /// nose stood 0.6 m proud of a climbing hailfire's on Geonosis and pushed
+    /// the player beside it the wrong way on the replay's first tick.
+    #[test]
+    fn a_remote_ground_hull_collides_with_its_tilt_and_roll() {
+        let mut collision = Box::new(CollisionOwner::new());
+        let vertices = [-1., -1., 0., 1., -1., 0., 0., 1., 0.];
+        let indices = [0, 2, 1];
+        let bvh = bfe_content::bvh::build(bfe_content::bvh::Positions::F32(&vertices), &indices);
+        let positions = collision.positions(&vertices);
+        let tree = collision.tree(positions, &indices, &bvh);
+        let world = collision.world(tree, -1, -1);
+        let bounds = [-1., -1., -2., 1., 1., 2.];
+        let mut bodies = Bodies::new(
+            &mut collision,
+            world,
+            &[Geometry { class: 7, tree, bounds, leans: true }, Geometry { class: 8, tree, bounds, leans: false }],
+            0,
+        );
+        let mut receiver = Box::new(Receiver::new(serde_json::json!({})));
+        receiver.corrections = 1;
+        let (yaw, tilt_code, roll_code) = (0.7, -1617., 204.);
+        let mut heading = Quaternion::default();
+        heading.set_from_euler(&Euler::new(0., yaw, 0., EulerOrder::YXZ));
+        let row = &mut receiver.own_fact;
+        row[r::KIND] = k::VEHICLE as f64;
+        row[r::ID] = 5.;
+        row[r::GENERATION] = 9.;
+        row[r::CLASS_ID] = 7.;
+        row[r::POSITION..r::POSITION + 3].copy_from_slice(&[-34.61, -63.06, -24.06]);
+        row[r::QUATERNION..r::QUATERNION + 4].copy_from_slice(&[heading.x, heading.y, heading.z, heading.w]);
+        row[r::TILT] = tilt_code;
+        row[r::MOUNT_ROLL] = roll_code;
+        bodies.frame(&receiver, &mut collision, world);
+
+        // The server's body (Hull::hull_quaternion, Hull::sync_body).
+        let (tilt, roll) = (tilt_code * std::f64::consts::PI / 32767., roll_code * std::f64::consts::PI / 32767.);
+        let mut server = Quaternion::default();
+        server.set_from_euler(&Euler::new(-tilt, yaw, roll, EulerOrder::YXZ));
+        let mut expected = Matrix4::default();
+        expected.compose(&Vector3::new(-34.61, -63.06, -24.06), &server, &Vector3::new(1., 1., 1.));
+        let (kernel, _) = bodies.hull((5, 9)).unwrap();
+        let held = collision.state.bodies[kernel as usize].matrix;
+        for (a, b) in held.iter().zip(expected.elements.iter()) {
+            assert!((a - b).abs() < 1e-9, "{held:?} against {:?}", expected.elements);
+        }
+
+        // A flyer's quaternion is its whole frame: its record's lean is already in it.
+        receiver.own_fact[r::CLASS_ID] = 8.;
+        receiver.own_fact[r::GENERATION] = 10.;
+        bodies.frame(&receiver, &mut collision, world);
+        let mut flat = Matrix4::default();
+        flat.compose(&Vector3::new(-34.61, -63.06, -24.06), &heading, &Vector3::new(1., 1., 1.));
+        let (kernel, _) = bodies.hull((5, 10)).unwrap();
+        let held = collision.state.bodies[kernel as usize].matrix;
+        for (a, b) in held.iter().zip(flat.elements.iter()) {
+            assert!((a - b).abs() < 1e-9, "{held:?} against {:?}", flat.elements);
+        }
     }
 }

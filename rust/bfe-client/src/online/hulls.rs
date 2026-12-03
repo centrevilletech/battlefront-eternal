@@ -50,7 +50,7 @@ pub(super) fn hull_heading(row: &[f64]) -> f64 {
     angles.y
 }
 /// A hull record's tilt or roll in radians, from the wire's signed angle code (32767 is a half turn).
-fn lean_angle(code: f64) -> f64 {
+pub(super) fn lean_angle(code: f64) -> f64 {
     code * std::f64::consts::PI / 32767.
 }
 fn array<T: serde::de::DeserializeOwned>(v: &Value) -> Result<T, String> {
