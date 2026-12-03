@@ -817,7 +817,9 @@ mod tests {
                 continue;
             }
             let source = format!("{}{}", spec.fragment_prefix, spec.fragment.concat());
-            if !source.contains("pc_fragColor = color;") {
+            // The extended actor programs write the same output and declare `bfeFade`
+            // themselves (the next test); the 2004 programs are the ones without it.
+            if !source.contains("pc_fragColor = color;") || source.contains("bfeFade") {
                 continue;
             }
             let out = rewrite(&source, Stage::Fragment, spec.kind).unwrap();
@@ -826,7 +828,18 @@ mod tests {
             assert!(out.contains("color.a * (1.0 - bfeFade)"), "{}", spec.key);
             faded += 1;
         }
-        assert!(faded > 100, "the 2004 actor programs: {faded}");
+        // As many as when the sources still wrote three's `gl_FragColor`: 304 programs.
+        assert!(faded >= 304, "the 2004 actor colour programs: {faded}");
+        // No actor colour program is left without a fade: each takes it here or declares it.
+        for spec in crate::programs::specs() {
+            if !matches!(spec.kind, Kind::Skinned | Kind::Rigid) {
+                continue;
+            }
+            let source = format!("{}{}", spec.fragment_prefix, spec.fragment.concat());
+            let out = rewrite(&source, Stage::Fragment, spec.kind).unwrap();
+            assert!(!source.contains("pc_fragColor = color;") || out.contains("bfeFade"), "{}", spec.key);
+            assert!(!out.contains("gl_FragColor"), "{}: three's old output name", spec.key);
+        }
     }
     #[test]
     fn an_extended_actor_takes_its_soldier_fade_from_its_row() {
