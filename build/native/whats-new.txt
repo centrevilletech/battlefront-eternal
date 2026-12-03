@@ -4,6 +4,8 @@
 # The game shows them once after it updates (What's new), in the update notice, and in Options,
 # UPDATES under separate NEW and BUG FIXES headings. Lines starting with # are comments and are
 # not shown. Write them for each preview in the change that merges it; no dashes between words.
-New: Every start writes the graphics driver the game got to graphics.log in the log folder, so a report of a battle that would not start tells us what to fix
-Fixed: Battles start again on Intel graphics on Windows: the driver refused the drawing code of flames and jet trails, seen on Kamino in Battlefront II
-Fixed: The drawing code no longer uses a name that any graphics driver keeps for itself, checked for every shader before each release
+New: Mouse Turn Assist keeps your Battlefront II turret turning when you hold the mouse to one side. You can switch it off in Options.
+New: In Classic Battlefront II, changing class at a command post brings you to its spawn point with a full load of ammo.
+Fixed: Destroyed supply droids and turrets on Battlefront II ground maps now explode with the sound of their blast.
+Fixed: Leave a landed ship on a clear side of the deck. Pilots look for room to land and fly back out when the hangar is full.
+Fixed: On Mygeeto, you can cross from the platform by the CIS flag to the bridge without falling through the seam.
