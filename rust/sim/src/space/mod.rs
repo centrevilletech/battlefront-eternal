@@ -1127,6 +1127,7 @@ impl SpaceBattlefield {
 
         for building in &mut buildings {
             building.last_life = Some(f3_props::owner_in(world, building.building_index).life);
+            building.last_alive = building_core(world, building.building_index).is_some_and(|f| f.alive);
             building.sphere = f3_props::model_sphere_in(&world.units, building.building_index);
         }
         door_animation::attach(&mut doors, door_setup.bindings);

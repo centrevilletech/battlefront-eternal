@@ -909,7 +909,9 @@ pub fn build_space_attachments_and_doors(
             recharge: add_shield,
         }));
 
-        let death_explosion = placed_or_class_prop(obj, &class, "ExplosionName", "")
+        let death_explosion = ["ExplosionDestruct", "8a323f32", "ExplosionName"]
+            .iter()
+            .find_map(|key| placed_or_class_prop(obj, &class, key, "").filter(|s| !s.is_empty()))
             .and_then(|exp_name| parse_map_class_explosion(map_classes, exp_name));
 
         let turret = placed_or_class_prop(obj, &class, "PilotType", "").and_then(|pilot_str| {

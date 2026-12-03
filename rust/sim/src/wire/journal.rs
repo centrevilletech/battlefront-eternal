@@ -112,7 +112,7 @@ impl Events {
         let (prefix, kind, projectile, must, expires) = if record.schema == 1. { ('l', Kind::Launch, Some(record.id), true, (self.compact.execution_tick + self.compact.view.life * 60.).ceil() + 24.) }
             else if record.schema == 2. || record.schema == 7. { ('t', Kind::Terminal, Some(record.id), true, record.tick + 18. + 24.) }
             else if record.schema == 6. { ('s', Kind::Sample, Some(record.id), false, record.tick + 18.) }
-            else if record.schema == 5. { ('e', Kind::Explosion, None, true, record.tick + 18.) }
+            else if record.schema == 5. { ('e', Kind::Explosion, None, true, record.tick + 18. + 24.) }
             else { ('e', Kind::Presentation, None, false, record.tick + 24.) };
         event.meta.kind = kind; event.meta.projectile = projectile; event.meta.must = must; event.meta.expires = expires;
         // Wire ids were validated by the encoder. Their decimal key is at

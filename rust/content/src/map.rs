@@ -1669,12 +1669,16 @@ impl MapAdmission {
             }
             inst_obj.set(Rc::from("settings"), settings.clone());
             // A building on a ground map sets off the explosion its class
-            // names (`ExplosionName`, from the map's class table) when it is
+            // names (`ExplosionDestruct`, its hashed key `8a323f32`, or
+            // `ExplosionName`, from the map's class table) when it is
             // destroyed: a supply droid's small blast, a turret's, a door's.
             // A Space map's placed objects blast through their own
             // attachments, which read the same class record.
             if has_terrain && SWBF2_BUILDING_BASES.contains(&base.as_str()) && !inst_obj.has("explosion") {
-                if let Some(exp_name) = prop_ci("ExplosionName").filter(|s| !s.is_empty()) {
+                if let Some(exp_name) = ["ExplosionDestruct", "8a323f32", "ExplosionName"]
+                    .iter()
+                    .find_map(|key| prop_ci(key).filter(|s| !s.is_empty()))
+                {
                     let exp = building_explosions
                         .entry(exp_name.to_ascii_lowercase())
                         .or_insert_with(|| {
@@ -2296,6 +2300,65 @@ mod tests {
         assert!(!space.has_terrain);
         let instances = space.props.as_ref().and_then(|p| p.get("instances")).and_then(Value::as_array).unwrap();
         assert!(instances.iter().all(|i| i.get("explosion").is_none()), "a Space map's objects blast through their attachments");
+    }
+
+    #[test]
+    fn a_ground_maps_turret_resolves_explosion_destruct_and_its_hash() {
+        let mut files = MemFiles::default();
+        files.insert("maps/m1/collision.bin", f32_bytes(&[0.0, 0.0, 0.0, 4.0, 0.0, 0.0, 0.0, 0.0, 4.0]));
+        files.insert("maps/m1/collision_index.bin", u32_bytes(&[0, 1, 2]));
+        files.insert("maps/m1/collision_poly.bin", u32_bytes(&[0]));
+        files.insert("maps/m1/terrain_collision.bin", f32_bytes(&[-40.0, 0.0, -40.0, 40.0, 0.0, -40.0, -40.0, 0.0, 40.0]));
+        files.insert("maps/m1/terrain_collision_index.bin", u32_bytes(&[0, 1, 2]));
+        files.insert("maps/m1/props.bin", f32_bytes(&[0.0; 24]));
+        files.insert("maps/m1/props_index.bin", u32_bytes(&[0, 1, 2]));
+        files.insert("maps/m1/props_collision.bin", f32_bytes(&[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0]));
+        files.insert("maps/m1/props_collision_index.bin", u32_bytes(&[0, 1, 2]));
+        files.insert("maps/m1/props_collision_poly.bin", u32_bytes(&[0]));
+        files.insert(
+            "maps/m1/props.json",
+            br#"{
+                "family": "swbf2",
+                "models": {"box": [{"vertexOffset":0,"vertexCount":3,"indexOffset":0,"indexCount":3,"texture":""}]},
+                "collision": {"box": {"firstTriangle": 0, "triangleCount": 1}},
+                "instances": [
+                    {"name":"gun1","class":"heavy_named","base":"armedbuilding","model":"box","matrix":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]},
+                    {"name":"gun2","class":"heavy_hashed","base":"armedbuilding","model":"box","matrix":[1,0,0,0,0,1,0,0,0,0,1,0,6,0,0,1]}
+                ]
+            }"#
+            .to_vec(),
+        );
+        files.insert(
+            "maps/m1/map.json",
+            br#"{
+                "family": "swbf2",
+                "bounds": {"min": [-50, -50, -50], "max": [50, 50, 50]},
+                "meshes": [], "lights": [], "regions": [], "deathRegions": [], "paths": [],
+                "spawns": {"sp1": [[0, 1, 0, 0]]},
+                "commandPosts": [],
+                "classes": {
+                    "heavy_named": {"base": "armedbuilding", "properties": [["ExplosionDestruct", "heavy_exp"]]},
+                    "heavy_hashed": {"base": "armedbuilding", "properties": [["8a323f32", "heavy_exp"]]}
+                },
+                "missions": {"m1_a": {"layers": [], "sides": {}}},
+                "layers": {}
+            }"#
+            .to_vec(),
+        );
+        files.insert(
+            "maps/m1/classes.json",
+            br#"{"expc": {
+                "heavy_exp": {"name": "heavy_exp", "base": "explosion", "properties": [["Damage","10.0"],["DamageRadius","30.0"],["Effect","big_boom"],["SoundProperty","med_boom"]]}
+            }}"#
+            .to_vec(),
+        );
+        let ground = MapAdmission::load(&files, GameFamily::Swbf2, "m1", Some("m1_a"), &[]).unwrap();
+        let instances = ground.props.as_ref().and_then(|p| p.get("instances")).and_then(Value::as_array).unwrap();
+        for (i, label) in [(0, "ExplosionDestruct"), (1, "8a323f32")] {
+            let exp = instances[i].get("explosion").unwrap_or_else(|| panic!("{label} must resolve explosion"));
+            assert_eq!(exp.get("class").and_then(Value::as_str), Some("heavy_exp"), "{label}");
+            assert_eq!(exp.get("Effect").and_then(Value::as_str), Some("big_boom"), "{label}");
+        }
     }
 
     #[test]

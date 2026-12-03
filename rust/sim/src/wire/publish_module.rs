@@ -13,12 +13,17 @@ pub(crate) fn wire_publish_create_in(w: &mut crate::world::owner::World, runtime
 
 }
 pub(crate) fn wire_publish_bind_in(w: &mut crate::world::owner::World, session:usize,client:u32,peer:u32,edges:usize) ->u32 {
+    let swbf2 = w.movement.family() == bfe_family::GameFamily::Swbf2;
     let owner = w.wire.as_deref_mut().expect("admitted wire owner");
     let Some(s)=owner.publications.get_mut(session as usize) else{return 0};
     let Some(host)=owner.hosts.get_mut(s.host) else{return 0};
     if host.clients.len()>256||owner.edges.get(edges as usize).is_none() {return 0;}
     let Some(client)=host.clients.iter_mut().find(|c|c.id==client) else{return 0};
-    let Ok(personal)=Personal::new(peer,edges as usize) else{return 0};client.publication=Some(personal);
+    let Ok(mut personal)=Personal::new(peer,edges as usize) else{return 0};
+    if swbf2 {
+        personal.outbox.set_explosion_range(600.);
+    }
+    client.publication=Some(personal);
     s.publisher.admit(host.clients.len());1
 
 }

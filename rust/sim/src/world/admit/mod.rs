@@ -739,4 +739,106 @@ mod bot_settings {
         assert!(exp_ids.get(blast.explosion as usize).is_some_and(|&id| id > 0), "the blast has a combat id for the wire");
         assert_eq!(crate::host::unmapped_explosions(&ctx, admitted.handles.store_source, &exp_ids).unwrap(), Vec::<usize>::new());
     }
+
+    // On a 2005 map without terrain (Space or interior ground maps like Coruscant
+    // and Mygeeto), an armedbuilding starting unbuilt must not fire a fake Tick-1
+    // BuildingDestroyed event, and a turret naming its blast with the hashed
+    // ExplosionDestruct key (8a323f32) must receive its death_explosion.
+    fn bay_turret_files() -> bfe_content::files::MemFiles {
+        let mut files = bay_files();
+        files.insert(
+            "maps/bay1/props.json",
+            br#"{
+                "family": "swbf2",
+                "models": {
+                    "turret_built": [{"vertexOffset":0,"vertexCount":3,"indexOffset":0,"indexCount":3,"texture":""}],
+                    "turret_pad": [{"vertexOffset":0,"vertexCount":3,"indexOffset":0,"indexCount":3,"texture":""}]
+                },
+                "collision": {
+                    "turret_built": {"firstTriangle": 0, "triangleCount": 1},
+                    "turret_pad": {"firstTriangle": 0, "triangleCount": 1}
+                },
+                "instances": [
+                    {"name":"pad_turret","class":"unbuilt_gun","base":"armedbuilding","model":"turret_built","matrix":[1,0,0,0,0,1,0,0,0,0,1,0,-10,0,0,1],"properties":[["Team","0"]]},
+                    {"name":"heavy_turret","class":"heavy_gun","base":"armedbuilding","model":"turret_built","matrix":[1,0,0,0,0,1,0,0,0,0,1,0,10,0,0,1],"properties":[["Team","0"]]}
+                ]
+            }"#
+            .to_vec(),
+        );
+        files.insert(
+            "maps/bay1/map.json",
+            br#"{
+                "family": "swbf2",
+                "bounds": {"min": [-100, -50, -100], "max": [100, 50, 100]},
+                "wireBounds": {"min": [-120, -60, -120], "max": [120, 60, 120]},
+                "meshes": [], "lights": [], "regions": [], "deathRegions": [], "paths": [],
+                "spawns": {"sp_blue": [[0, 1, 0, 0]]},
+                "commandPosts": [{"name":"cp1","team":1,"spawnPath":"sp_blue","matrix":[1,0,0,0,0,1,0,0,0,0,1,0,0,1,0,1]}],
+                "classes": {
+                    "unbuilt_gun": {"base": "armedbuilding", "properties": [["MaxHealth","800"],["UnbuiltGeometryName","turret_pad"],["ExplosionName","pad_exp"]]},
+                    "heavy_gun": {"base": "armedbuilding", "properties": [["MaxHealth","4000"],["8a323f32","heavy_exp"]]}
+                },
+                "missions": {"bay1c_ass": {"layers": [], "sides": {"rep": ["bay_demo"]}}},
+                "layers": {}
+            }"#
+            .to_vec(),
+        );
+        files.insert(
+            "maps/bay1/classes.json",
+            br#"{
+                "entc": {
+                    "unbuilt_gun": {"base": "armedbuilding", "properties": [["MaxHealth","800"],["UnbuiltGeometryName","turret_pad"],["ExplosionName","pad_exp"]]},
+                    "heavy_gun": {"base": "armedbuilding", "properties": [["MaxHealth","4000"],["8a323f32","heavy_exp"]]}
+                },
+                "expc": {
+                    "pad_exp": {"name": "pad_exp", "base": "explosion", "properties": [["Damage","30.0"],["DamageRadius","3.0"]]},
+                    "heavy_exp": {"name": "heavy_exp", "base": "explosion", "properties": [["Damage","10.0"],["DamageRadius","30.0"]]}
+                }
+            }"#
+            .to_vec(),
+        );
+        files
+    }
+
+    #[test]
+    fn no_terrain_turret_reads_explosion_destruct_hash() {
+        use crate::abi::context::Context;
+        use bfe_content::GameFamily;
+        let files = bay_turret_files();
+        let opts = bay_options();
+        let ctx = Context::new();
+        ctx.world_admit_for_family(&files, GameFamily::Swbf2, &opts, Some("bay1c_ass"), false).unwrap();
+        ctx.owned(|w| {
+            let space = w.space().expect("no-terrain 2005 map attaches SpaceBattlefield");
+            let heavy = space.buildings.iter().find(|b| b.name == "heavy_turret").expect("heavy_turret");
+            assert!(heavy.death_explosion.is_some(), "8a323f32 ExplosionDestruct must resolve death_explosion");
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn unbuilt_no_terrain_turret_emits_no_tick_one_death() {
+        use crate::abi::context::Context;
+        use crate::space::{SpaceEvent, SPACE_FIXED_DT};
+        use bfe_content::GameFamily;
+        let files = bay_turret_files();
+        let opts = bay_options();
+        let ctx = Context::new();
+        ctx.world_admit_for_family(&files, GameFamily::Swbf2, &opts, Some("bay1c_ass"), false).unwrap();
+        ctx.owned(|w| {
+            assert!(w.enable_space_wire_observations());
+            assert!(w.space_step_tick(SPACE_FIXED_DT));
+            let space = w.space().unwrap();
+            assert!(
+                !space.events().iter().any(|e| matches!(e, SpaceEvent::BuildingDestroyed { .. })),
+                "initially unbuilt turret must not emit Tick-1 BuildingDestroyed: {:?}",
+                space.events()
+            );
+            assert!(
+                space.ordnance.observations.as_ref().unwrap().wire_deaths().is_empty(),
+                "initially unbuilt turret must not record a Tick-1 wire death"
+            );
+        })
+        .unwrap();
+    }
 }
