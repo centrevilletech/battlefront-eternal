@@ -29,6 +29,9 @@ pub struct Record {
     /// ends at that range even when the view distance is set longer, and
     /// the far ground starts where it always did.
     pub ground_reach: Option<[f64; 4]>,
+    /// A 2005 far ground: the mean colour (0 to 1) of the near ground's layers,
+    /// by their weights over the map. Enhanced terrain brings the far picture to it.
+    pub ground_mean: Option<[f64; 3]>,
 }
 
 /// Extended material overrides used only on the 2005 static-world admission path.
@@ -465,7 +468,8 @@ impl Material {
                 let repeat = record.low_res_scale.filter(|v| *v > 0.).unwrap_or(1.);
                 values.insert("farOrigin", vec![geometry.bounds[4] as f32, geometry.bounds[6] as f32]);
                 values.insert("layerScales", vec![((geometry.bounds[7] - geometry.bounds[4]) / repeat) as f32, ((geometry.bounds[9] - geometry.bounds[6]) / repeat) as f32]);
-                values.insert("bakedLit", vec![(145. / 255.) as f32, (120. / 255.) as f32, (90. / 255.) as f32]);
+                // The 2005 far ground reads bakedLit as the near layers' mean colour (zero: none known).
+                values.insert("bakedLit", record.ground_mean.unwrap_or([0.; 3]).map(|v| v as f32).to_vec());
             } else {
                 values.insert("farOrigin", vec![0., 0.]);
                 values.insert("layerScales", vec![scales(0), scales(1)]);

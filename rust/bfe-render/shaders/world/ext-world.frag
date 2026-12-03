@@ -451,6 +451,16 @@ void main() {
     vec2 ground = vWorld.xz;
     #ifdef FAR
       vec4 texel = texture(map, (ground - farOrigin) / layerScales);
+      // Enhanced terrain: the far ground keeps the near ground's colour. A
+      // map's small picture of its ground can be far darker than the layers
+      // it stands for (Mos Eisley's is half as bright), so past the near
+      // scene the sand turned to dark patches 8 m wide. The picture's mean
+      // (its smallest level) is brought to the near layers' mean (bakedLit,
+      // set for a 2005 far ground only), channel by channel.
+      if (terrainShade > 0.5 && bakedLit.r + bakedLit.g + bakedLit.b > 0.0) {
+        vec3 pictureMean = textureLod(map, vec2(0.5), 16.0).rgb;
+        texel.rgb *= clamp(bakedLit / max(pictureMean, vec3(0.004)), vec3(0.5), vec3(3.0));
+      }
     #else
       #ifdef TERRAIN_LAYERS
         vec4 texel = paintedGround(ground, 1.0 + terrainShade * 23.0 * smoothstep(60.0, 220.0, vDepth));
