@@ -109,6 +109,55 @@ class PublishedSoundTests(unittest.TestCase):
             self.assertEqual(json.loads((root / products.SOUND_INDEX).read_bytes())["maps"], {"cor1": "cor1cw", "dag1": "dag1cw"})
 
 
+class SharedSubLevelTests(unittest.TestCase):
+    """Several maps share a sound sub-level (the 2005 space battles) and each writes its manifest with its own
+    map's parts; a battle reads those parts from the mission's own record. Whichever map ended last used to
+    win, so every update changed these manifests by the order its steps happened to end in."""
+
+    SOUND = {"objects": [{"type": "Bus"}], "samples": {"0x01": [0, 1200, 22050]}, "streams": ["gcw_music"]}
+
+    def manifest(self, map_name, **sound):
+        return json.dumps({"sublevel": "spa1gcw", "map": map_name, "sides": ["all", "imp"], "mission": {"banks": [map_name]},
+                           "classes": {}, "world": {"emitters": [map_name]}, "names": {"0x10": map_name},
+                           **self.SOUND, **sound}).encode()
+
+    def publish(self, root, work, data):
+        path = work / "audio/spa1gcw/sound.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        return products.publish_shared(root, work, [["audio/spa1gcw/sound.json", len(data)]])
+
+    def test_the_manifest_of_a_shared_sub_level_stays_while_its_sound_is_the_same(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, work = Path(tmp) / "content", Path(tmp) / "work"
+            target = root / "audio/spa1gcw/sound.json"
+            first = self.manifest("spa1")
+            self.assertEqual(self.publish(root, work, first), [["audio/spa1gcw/sound.json", len(first)]])
+            time = aged(target)
+            # Another map of the same sub-level, its own parts longer: the installed manifest stays, and the
+            # row the step records is the installed file's, which is what the library's inventory will find.
+            other = self.manifest("spa8-with-a-longer-name")
+            self.assertNotEqual(len(other), len(first))
+            self.assertEqual(self.publish(root, work, other), [["audio/spa1gcw/sound.json", len(first)]])
+            self.assertEqual((target.read_bytes(), os.stat(target).st_mtime_ns), (first, time))
+            self.assertFalse((work / "audio/spa1gcw/sound.json").exists())
+            # Sound that changed (a sample more) is installed, whichever map writes it.
+            changed = self.manifest("spa8", samples={"0x01": [0, 1200, 22050], "0x02": [2400, 800, 22050]})
+            self.assertEqual(self.publish(root, work, changed), [["audio/spa1gcw/sound.json", len(changed)]])
+            self.assertEqual(target.read_bytes(), changed)
+            # A manifest that does not read is replaced.
+            target.write_bytes(b'{"sublevel":')
+            self.publish(root, work, first)
+            self.assertEqual(target.read_bytes(), first)
+
+    def test_only_a_sub_levels_manifest_is_compared_by_its_sound(self):
+        self.assertTrue(products.SOUND_MANIFEST.fullmatch("audio/spa1gcw/sound.json"))
+        for rel in ("audio/spa1gcw/spa1g_ass.json", "audio/index.json", "audio/streams/gcw_music.json", "audio/a/b/sound.json"):
+            self.assertIsNone(products.SOUND_MANIFEST.fullmatch(rel), rel)
+        import zero_sound
+        self.assertEqual(set(zero_sound.OWN_PARTS) & set(self.SOUND), set(), "the sound's parts are no map's own")
+
+
 class ListingTests(unittest.TestCase):
     def tree(self, root):
         files = {"enhanced/streams/cw_music/0xa1.opus": b"a" * 300, "enhanced/streams/cw_music/0xa1.json": b"{}",

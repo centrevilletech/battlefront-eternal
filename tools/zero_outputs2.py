@@ -601,10 +601,37 @@ def publish_shared(root, work, rows):
         target.parent.mkdir(parents=True, exist_ok=True)
         if rel.startswith("audio/") and same_bytes(work / rel, target):
             unlink(work / rel)
+        elif SOUND_MANIFEST.fullmatch(rel) and same_sound(work / rel, target):
+            unlink(work / rel)
+            row = [rel, target.stat().st_size]
         else:
             replace(work / rel, target)
         installed.append(row)
     return installed
+
+
+SOUND_MANIFEST = re.compile(r"audio/[^/]+/sound\.json")
+
+
+def same_sound(staged, installed):
+    """Whether the manifest a step wrote for a sound sub-level says of the sub-level's sound what the installed
+    one says: the same but for the parts that are one map's own (zero_sound.OWN_PARTS).
+
+    Several maps share a sub-level (the 2005 space battles). Each writes the sub-level's manifest with its own
+    map's parts in it, and every mission has those parts in a record of its own as well, which is the one a
+    battle reads. The manifest of whichever map ended last used to be installed, so an update of the maps
+    changed these files every time, by the order its steps happened to end in, and the Enhanced sound made
+    from them was verified again for it. The installed manifest now stays while the sound it lists is the
+    same."""
+    from zero_sound import OWN_PARTS
+    try:
+        new, old = json.loads(staged.read_bytes()), json.loads(installed.read_bytes())
+    except (OSError, ValueError):
+        return False
+    if not isinstance(new, dict) or not isinstance(old, dict):
+        return False
+    return ({key: value for key, value in new.items() if key not in OWN_PARTS}
+            == {key: value for key, value in old.items() if key not in OWN_PARTS})
 
 
 def publish(root, work, key, rows, previous, recorded, *, record=None):

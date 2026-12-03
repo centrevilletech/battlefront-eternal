@@ -4,6 +4,6 @@
 # The game shows them once after it updates (What's new), in the update notice, and in Options,
 # UPDATES under separate NEW and BUG FIXES headings. Lines starting with # are comments and are
 # not shown. Write them for each preview in the change that merges it; no dashes between words.
-New: Every start writes the graphics driver the game got to graphics.log in the log folder, so a report of a battle that would not start tells us what to fix
-Fixed: Battles start again on Intel graphics on Windows: the driver refused the drawing code of flames and jet trails, seen on Kamino in Battlefront II
-Fixed: The drawing code no longer uses a name that any graphics driver keeps for itself, checked for every shader before each release
+New: A battle that will not start names the exact drawing program the graphics driver refused in battle-errors.log, so a report tells us what to fix
+Fixed: Verifying Enhanced Sound no longer takes minutes after an update that changed no sound, and is much quicker when it does run
+Fixed: Rain ripples, droideka shields, fountains and the menu's hologram map could turn into black squares on some graphics cards
