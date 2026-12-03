@@ -518,6 +518,38 @@ class InventoryTests(unittest.TestCase):
             other.mkdir()
             self.assertEqual(products.Receipt(path, other).data["done"], [])
 
+    def test_receipt_keeps_the_work_of_a_copy_that_moved_and_records_where_it_is_now(self):
+        import prepare
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            game = root / "new-drive" / "GameData" / "data" / "_lvl_pc"
+            game.mkdir(parents=True)
+            path = root / ".prepare-swbf2.json"
+            base = {"family": "swbf2", "version": prepare.STATE_VERSION,
+                    "mapImportVersion": prepare.MAP_IMPORT_VERSION,
+                    "muzzleVersion": prepare.SIDE_EXPORT_VERSION,
+                    "commonVersion": prepare.COMMON_VERSION, "done": ["common"]}
+            # Reinstalled elsewhere, another drive letter, a library carried from another system.
+            for gone in (str(root / "old-drive" / "GameData" / "data" / "_lvl_pc"),
+                         "Q:\\Games\\Star Wars Battlefront II\\GameData\\data\\_lvl_pc",
+                         "/made/up/gone/GameData/data/_lvl_pc"):
+                with self.subTest(gone=gone):
+                    path.write_text(json.dumps(dict(base, game=gone)))
+                    state = products.Receipt(path, game)
+                    self.assertEqual(state.data["done"], ["common"])
+                    state.mark("map:loom")
+                    saved = json.loads(path.read_text())
+                    self.assertEqual(saved["done"], ["common", "map:loom"])
+                    self.assertEqual(saved["game"], str(game))
+            # A copy that is still there and is not this one is another copy.
+            other = root / "other" / "GameData" / "data" / "_lvl_pc"
+            other.mkdir(parents=True)
+            path.write_text(json.dumps(dict(base, game=str(other))))
+            self.assertEqual(products.Receipt(path, game).data["done"], [])
+            # A relative spelling names no place: never a move.
+            path.write_text(json.dumps(dict(base, game="GameData/data/_lvl_pc")))
+            self.assertEqual(products.Receipt(path, game).data["done"], [])
+
     def test_receipt_with_unusable_done_list_starts_an_empty_plan(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

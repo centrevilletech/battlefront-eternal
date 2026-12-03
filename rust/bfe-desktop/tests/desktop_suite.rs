@@ -916,6 +916,7 @@ fn prepare_checks_whether_prepared_content_matches_current_importer_versions() {
         skipped: Some(vec![]),
         failures: None,
         extras: None,
+        family: None,
     };
 
     assert!(prepared_content_current(Some(&valid_state), &ver));
@@ -1225,6 +1226,27 @@ fn startup_content_resolves_menu_confirm_prepare_and_outdated_modes() {
     assert!(content_dir.join(".prepare.json").is_file());
     assert!(content_dir.join("maps").is_dir());
     assert!(!content_dir.join("swbf1").exists());
+
+    // The copy it was prepared from moved (its folder is gone) and the search finds one copy:
+    // the same game where it is now -> Prepare from it, without a question.
+    let gone_game = tmp.path().join("old-drive").join("Star Wars Battlefront");
+    let moved_record = |game: &Path| {
+        let mut recs = BTreeMap::new();
+        recs.insert(
+            content_dir.to_string_lossy().into_owned(),
+            PreparationRecord { game_dir: game.to_string_lossy().into_owned(), add_ons: vec![], updated_at: "2026-01-01".to_string() },
+        );
+        SettingsPatch { game_dir: Some(Some(game.to_string_lossy().into_owned())), preparations: Some(recs), ..Default::default() }
+    };
+    settings.save(&moved_record(&gone_game)).unwrap();
+    let res_moved = resolve_startup_content(&settings, std::slice::from_ref(&content_dir), Some(&home), "linux", &BTreeMap::new(), None).unwrap();
+    assert_eq!(res_moved.mode, StartupMode::Prepare, "a moved copy found again continues the library");
+    assert_eq!(res_moved.install.as_ref().map(|install| install.dir.as_path()), Some(steam_game.as_path()));
+    // A saved copy that is still there and is no game is not a move: the player is asked.
+    fs::create_dir_all(&gone_game).unwrap();
+    let res_there = resolve_startup_content(&settings, std::slice::from_ref(&content_dir), Some(&home), "linux", &BTreeMap::new(), None).unwrap();
+    assert_eq!(res_there.mode, StartupMode::Confirm);
+    fs::remove_dir_all(tmp.path().join("old-drive")).unwrap();
 
     // Previously prepared game install recorded in settings -> Prepare.
     let mut recs = BTreeMap::new();
@@ -3755,6 +3777,53 @@ fn prepared_from_reads_another_spelling_of_the_same_copy() {
     let elsewhere = tmp.path().join("another copy");
     make_install(&elsewhere, false);
     assert!(!prepared_from(Some(&aliased), Some(&elsewhere), platform));
+}
+
+/// A library whose copy moved (the folder its record names is gone: the game reinstalled
+/// elsewhere, another drive letter, a renamed user, the library carried to another computer)
+/// is the copy's found now, for either game: nothing is cleared. A folder still there that is
+/// not this copy is another copy, and a record of one game never becomes the other's by moving.
+#[test]
+fn a_library_whose_copy_moved_is_kept_for_the_copy_found_now() {
+    let tmp = TempDir::new("prepared-from-moved");
+    let platform = std::env::consts::OS;
+    let game = tmp.path().join("new drive").join("swbf1");
+    let content = tmp.path().join("content");
+    make_install(&game, false);
+    make_content(&content, &["qq7"], true, Some(&game));
+    let state = read_prepare_state_for(Some(&content), GameFamily::Swbf1).unwrap();
+    let recorded = |game: &str| PrepareState { game: Some(game.to_string()), ..state.clone() };
+    let gone_here = tmp.path().join("old drive/swbf1/GameData/Data/_LVL_PC").to_string_lossy().into_owned();
+    let other_system = if cfg!(windows) { "/home/old/Games/swbf1/GameData/Data/_LVL_PC" } else { r"Q:\Games\SWBF\GameData\Data\_LVL_PC" };
+    for gone in [gone_here.as_str(), other_system] {
+        assert!(prepared_from(Some(&recorded(gone)), Some(&game), platform), "{gone}");
+        assert!(prepared_from_for(Some(&recorded(gone)), Some(&game), GameFamily::Swbf1, platform), "{gone}");
+    }
+    // Recorded so on disk, a preparation clears nothing.
+    let record_file = content.join(".prepare.json");
+    let mut raw: Value = serde_json::from_str(&fs::read_to_string(&record_file).unwrap()).unwrap();
+    raw["game"] = json!(gone_here);
+    fs::write(&record_file, raw.to_string()).unwrap();
+    assert!(!clear_prepared_for(Some(&content), Some(&game), platform));
+    assert!(content.join("maps").is_dir() && record_file.is_file());
+    // A copy still there that is not this one is another copy; a relative spelling is no place.
+    let elsewhere = tmp.path().join("another copy");
+    make_install(&elsewhere, false);
+    let there = elsewhere.join("GameData/Data/_LVL_PC").to_string_lossy().into_owned();
+    assert!(!prepared_from(Some(&recorded(&there)), Some(&game), platform));
+    assert!(!prepared_from(Some(&recorded("GameData/Data/_LVL_PC")), Some(&game), platform));
+
+    // The 2005 game: its record of a copy that moved is the copy found now, and never the 2004 game's.
+    let bf2 = tmp.path().join("bf2");
+    make_swbf2_install(&bf2, false);
+    let gone_bf2 = tmp.path().join("old drive/bf2/GameData/data/_lvl_pc").to_string_lossy().into_owned();
+    let bf2_record = PrepareState { family: Some("swbf2".into()), game: Some(gone_bf2.clone()), ..PrepareState::default() };
+    assert!(prepared_from_for(Some(&bf2_record), Some(&bf2), GameFamily::Swbf2, platform));
+    assert!(!prepared_from_for(Some(&bf2_record), Some(&game), GameFamily::Swbf1, platform));
+    assert!(!prepared_from(Some(&bf2_record), Some(&game), platform));
+    // A record that does not say it is the 2005 game's is not taken for it by a move.
+    let unnamed = PrepareState { family: None, ..bf2_record };
+    assert!(!prepared_from_for(Some(&unnamed), Some(&bf2), GameFamily::Swbf2, platform));
 }
 
 #[test]

@@ -120,6 +120,10 @@ pub struct PrepareState {
     pub failures: Option<Vec<PrepareFailureRecord>>,
     /// Optional extra preparation metadata (such as enhanced sound status).
     pub extras: Option<PrepareStateExtras>,
+    /// The game the record says it is of: `"swbf2"` in a 2005 record; a 2004 record names none.
+    /// Read as any value, as the released reader ignored it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub family: Option<Value>,
 }
 
 /// Reads and parses the 2004 (`swbf1`) `.prepare.json` under `content_dir`,
