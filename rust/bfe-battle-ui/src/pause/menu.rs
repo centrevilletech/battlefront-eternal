@@ -160,6 +160,8 @@ pub fn row_bars(width: f64, pitch: f64, n: usize) -> Vec<RowBarSpec> {
 /// Identifies a row on the main pause menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PauseRowId {
+    /// `SUBMIT BUG REPORT`: this program's own row, above the game's.
+    BugReport,
     Resume,
     Options,
     Suicide,
@@ -212,7 +214,18 @@ pub enum PauseScreenState {
     Options { focused_row: usize },
     /// Network `PLAYER LIST` sub-screen (`id: "playerlist"`).
     PlayerList { selected: usize, first: usize },
+    /// The bug report sheet (`id: "bugreport"`): a message box, SEND and CANCEL. `focus` is one
+    /// of [`BUG_MESSAGE`], [`BUG_SEND`], [`BUG_CANCEL`]. The message itself is the client's.
+    BugReport { focus: usize },
 }
+
+/// What has the keys on the bug report sheet: the message box, SEND or CANCEL.
+pub const BUG_MESSAGE: usize = 0;
+pub const BUG_SEND: usize = 1;
+pub const BUG_CANCEL: usize = 2;
+
+/// The row RESUME GAME stands on: the menu opens with it lit, under the bug report row.
+pub const RESUME_ROW: usize = 1;
 
 impl PauseScreenState {
     /// Screen identifier matching `MenuScreen.id`.
@@ -222,6 +235,7 @@ impl PauseScreenState {
             PauseScreenState::Confirm { kind, .. } => kind.screen_id(),
             PauseScreenState::Options { .. } => "options",
             PauseScreenState::PlayerList { .. } => "playerlist",
+            PauseScreenState::BugReport { .. } => "bugreport",
         }
     }
 }
@@ -333,6 +347,9 @@ pub struct PauseMenu {
     pub custom_restart_triggered: usize,
     /// Count of confirmed `EXIT TO <system>` `closeWindow()` calls executed.
     pub window_close_triggered: usize,
+    /// Count of SEND presses on the bug report sheet, taken by the client (which sends, or
+    /// says why it will not yet).
+    pub bug_send_triggered: usize,
     /// Total number of times the pause menu has transitioned from closed to open.
     pub open_events: usize,
     /// History of `resume` booleans passed to each `close(resume)` call.
@@ -388,6 +405,7 @@ impl PauseMenu {
             respawn_triggered: 0,
             custom_restart_triggered: 0,
             window_close_triggered: 0,
+            bug_send_triggered: 0,
             open_events: 0,
             close_events: Vec::new(),
             sounds: Vec::with_capacity(8),
@@ -435,10 +453,12 @@ impl PauseMenu {
 
     /// Visible rows on the main pause screen (`visibleRows`).
     ///
-    /// Builds the ordered row list (`RESUME GAME`, `OPTIONS`, `RESPAWN`, optional `RESTART MISSION`,
-    /// optional network `PLAYER LIST`, `QUIT`, `EXIT TO <system>`) localized via `surface`.
+    /// Builds the ordered row list (`SUBMIT BUG REPORT`, `RESUME GAME`, `OPTIONS`, `RESPAWN`,
+    /// optional `RESTART MISSION`, optional network `PLAYER LIST`, `QUIT`, `EXIT TO <system>`)
+    /// localized via `surface`. The bug report row is this program's own, in every language.
     pub fn visible_rows(&self, surface: &dyn BattleUiSurface) -> Vec<(PauseRowId, String)> {
-        let mut out = Vec::with_capacity(7);
+        let mut out = Vec::with_capacity(8);
+        out.push((PauseRowId::BugReport, "SUBMIT BUG REPORT".to_string()));
         out.push((
             PauseRowId::Resume,
             surface.string("common.resume", "RESUME GAME").to_string(),
@@ -507,7 +527,8 @@ impl PauseMenu {
     /// Opens the pause menu (`open(why)`).
     ///
     /// Warps the menu pointer to `(512, height / 2)` (matching the 2004 game's center warp),
-    /// resets focus to row `0` (`RESUME GAME`), and starts the staggered `TitleIntro` animations.
+    /// resets focus to `RESUME GAME` (the game's own top row, [`RESUME_ROW`]: Escape and Enter
+    /// still resume), and starts the staggered `TitleIntro` animations.
     pub fn open(&mut self, why: &str, height: f64) {
         if self.is_open {
             return;
@@ -519,7 +540,7 @@ impl PauseMenu {
         self.waiting_time = None;
         self.stack.clear();
         self.stack.push(PauseScreenState::Main);
-        self.focused_row = 0;
+        self.focused_row = RESUME_ROW;
         self.back_focused = false;
         self.pointer = [512.0, height / 2.0];
         self.pointer_visible = true;
@@ -611,6 +632,10 @@ impl PauseMenu {
         };
         self.sounds.push("shell_menu_enter");
         match row_id {
+            PauseRowId::BugReport => {
+                self.back_focused = false;
+                self.stack.push(PauseScreenState::BugReport { focus: BUG_MESSAGE });
+            }
             PauseRowId::Resume => self.close(true),
             PauseRowId::Options => {
                 self.stack.push(PauseScreenState::Options { focused_row: 0 });
@@ -849,7 +874,66 @@ impl PauseMenu {
                     _ => false,
                 }
             }
+            // The bug report sheet: Tab walks message, SEND, CANCEL; the arrows move between
+            // them; Enter or Space presses the lit button. Typing is the message box's (the
+            // client's text field has those keys before this menu sees them), so with the
+            // message lit Enter and Space do nothing here: a word's space must never press
+            // SEND. Every other key is swallowed: none reaches the battle under the sheet,
+            // and Backspace never leaves it.
+            Some(PauseScreenState::BugReport { focus }) => {
+                let was = *focus;
+                match code {
+                    "Tab" => *focus = (*focus + 1) % 3,
+                    "ArrowDown" if *focus == BUG_MESSAGE => *focus = BUG_SEND,
+                    "ArrowUp" if *focus != BUG_MESSAGE => *focus = BUG_MESSAGE,
+                    "ArrowLeft" | "ArrowRight" if *focus != BUG_MESSAGE => {
+                        *focus = if *focus == BUG_SEND { BUG_CANCEL } else { BUG_SEND };
+                    }
+                    "Enter" | "NumpadEnter" | "Space" if !repeat => match *focus {
+                        BUG_SEND => {
+                            self.bug_send_triggered += 1;
+                            self.sounds.push("shell_menu_accept");
+                        }
+                        BUG_CANCEL => self.leave_bug_report(),
+                        _ => {}
+                    },
+                    _ => {}
+                }
+                if matches!(self.stack.last(), Some(PauseScreenState::BugReport { focus }) if *focus != was) {
+                    self.sounds.push("shell_select_change");
+                }
+                true
+            }
             None => false,
+        }
+    }
+
+    /// Leaves the bug report sheet for the pause menu (CANCEL, or the report has gone).
+    pub fn leave_bug_report(&mut self) {
+        if matches!(self.stack.last(), Some(PauseScreenState::BugReport { .. })) {
+            self.stack.pop();
+            self.sounds.push("shell_menu_exit");
+        }
+    }
+
+    /// Lights the message box, SEND or CANCEL of the bug report sheet (a click or a hover).
+    pub fn focus_bug_report(&mut self, part: usize) {
+        if let Some(PauseScreenState::BugReport { focus }) = self.stack.last_mut() {
+            *focus = part.min(BUG_CANCEL);
+        }
+    }
+
+    /// Presses SEND (`true`) or CANCEL of the bug report sheet, as a click does.
+    pub fn press_bug_report(&mut self, send: bool) {
+        if !matches!(self.stack.last(), Some(PauseScreenState::BugReport { .. })) {
+            return;
+        }
+        if send {
+            self.focus_bug_report(BUG_SEND);
+            self.bug_send_triggered += 1;
+            self.sounds.push("shell_menu_accept");
+        } else {
+            self.leave_bug_report();
         }
     }
 

@@ -104,6 +104,11 @@ pub(super) enum BattleUiAction {
     PauseConfirmAccepted,
     PauseConfirmCancelled,
     PauseThemeChanged(usize),
+    /// The bug report sheet: its message changed, a part took the keys, SEND, CANCEL.
+    BugEdited(String),
+    BugFocused(usize),
+    BugSend,
+    BugCancel,
 }
 
 pub(super) fn register_battle_callbacks(
@@ -191,6 +196,14 @@ pub(super) fn register_battle_callbacks(
     bm.on_pause_theme_changed(move |idx| {
         push(&q, BattleUiAction::PauseThemeChanged(idx.max(0) as usize));
     });
+    let q = Rc::clone(actions);
+    bm.on_bug_edited(move |text| push(&q, BattleUiAction::BugEdited(text.to_string())));
+    let q = Rc::clone(actions);
+    bm.on_bug_focused(move |part| push(&q, BattleUiAction::BugFocused(part.max(0) as usize)));
+    let q = Rc::clone(actions);
+    bm.on_bug_send(move || push(&q, BattleUiAction::BugSend));
+    let q = Rc::clone(actions);
+    bm.on_bug_cancel(move || push(&q, BattleUiAction::BugCancel));
 }
 
 pub(super) fn battle_overlay_visible(root: &GameUi) -> bool {
@@ -912,8 +925,32 @@ fn sync_pause_model(bm: &BattleModel<'_>, lists: &BattleLists, battle: &mut Batt
         .collect();
     sync_rows(&lists.pause_rows, &main_rows);
     bm.set_pause_back_focused(battle.pause_menu.back_focused);
+    // The message box is given the kept text only when the client changed it (a new battle,
+    // a message cut to the limit, a box emptied by a send): otherwise typing is the box's.
+    if std::mem::take(&mut battle.bug.push_text) && bm.get_bug_text().as_str() != battle.bug.text {
+        bm.set_bug_text(battle.bug.text.as_str().into());
+    }
+    if !matches!(battle.pause_menu.top(), Some(PauseScreenState::BugReport { .. })) && bm.get_bug_text_focused() {
+        // The sheet went with the keys in its box: they are the game's again.
+        bm.set_bug_text_focused(false);
+    }
 
     match battle.pause_menu.top() {
+        Some(PauseScreenState::BugReport { focus }) => {
+            bm.set_pause_subscreen("bugreport".into());
+            let view = battle.bug.view();
+            if bm.get_bug_focus() != *focus as i32 {
+                bm.set_bug_focus(*focus as i32);
+            }
+            if bm.get_bug_note().as_str() != view.note {
+                bm.set_bug_note(view.note.as_str().into());
+            }
+            if bm.get_bug_detail().as_str() != view.detail {
+                bm.set_bug_detail(view.detail.as_str().into());
+            }
+            bm.set_bug_note_tone(view.tone);
+            bm.set_bug_busy(view.busy);
+        }
         Some(PauseScreenState::Main) | None => {
             bm.set_pause_subscreen("main".into());
         }
@@ -1247,6 +1284,12 @@ pub(super) fn drain_battle_actions(
                 battle.pause_page.set_theme(idx);
                 battle.pause_page.save(settings);
             }
+            BattleUiAction::BugEdited(text) => {
+                battle.bug.edited(&text);
+            }
+            BattleUiAction::BugFocused(part) => battle.pause_menu.focus_bug_report(part),
+            BattleUiAction::BugSend => battle.pause_menu.press_bug_report(true),
+            BattleUiAction::BugCancel => battle.pause_menu.press_bug_report(false),
         }
     }
 }
@@ -1472,7 +1515,7 @@ pub(super) fn sync_pause_hotspots(battle: &mut BattleController) {
             };
             battle.pause_menu.visible_rows(&surface).len()
         } else {
-            4 + usize::from(!matches!(
+            5 + usize::from(!matches!(
                 battle.pause_menu.restart_mode,
                 bfe_battle_ui::pause::PauseRestartMode::Hidden
             )) + usize::from(battle.pause_menu.show_player_list)
@@ -1526,7 +1569,10 @@ pub(super) fn sync_pause_hotspots(battle: &mut BattleController) {
         }
     }
 
-    if !confirm {
+    // The bug report sheet has no BACK (its CANCEL is the sheet's own, and the sheet's parts
+    // take the pointer through the screen itself).
+    let sheet = matches!(battle.pause_menu.top(), Some(PauseScreenState::BugReport { .. }));
+    if !confirm && !sheet {
         let edge = (w * 0.03).clamp(20., 56.);
         let r = [edge, h * 0.923, edge + 140., h * 0.97];
         hits.push(hotspot(r, PauseHitTarget::BackButton));
