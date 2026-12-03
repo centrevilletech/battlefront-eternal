@@ -76,6 +76,8 @@
 #     driver (run so on an NVIDIA card on Linux). For the drivers nobody here has, the strict
 #     reading of every shader stands in (tools/shader_lint.py in the renderer smoke).
 #   - A join: the join rules have their own tests.
+#   - Every mission: it starts one battle of each game. build/mission-start-pass.sh starts every
+#     2005 mission on a library with every optional pack.
 set -uo pipefail
 
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
