@@ -999,9 +999,12 @@ impl StartupContentState {
         // Ended with this client watching: the sound stage's record goes.
         sound.finish();
         let family = queue.running;
-        // What this run measured paces the next preparation on this computer, whatever its end.
-        super::pace::learn(&mut queue.book, latest, family);
-        super::pace::save_book(&store.paths.user_data, &queue.book);
+        // What this run measured paces the next preparation on this computer, whatever its end. An
+        // update's steps are not a whole preparation's (most are kept): it leaves the book as it was.
+        if !queue.updating {
+            super::pace::learn(&mut queue.book, latest, family);
+            super::pace::save_book(&store.paths.user_data, &queue.book);
+        }
 
         // Transition to `Self::Ready` once preparation completes and `write_dir` is usable.
         let write_dir = queue.staging.as_deref().unwrap_or(target_dir);
@@ -1057,8 +1060,12 @@ impl StartupContentState {
             }
             if !queue.next.is_empty() {
                 let (next, game, seconds) = queue.next.remove(0);
+                // The next game is an update of its own when its tree is complete, whatever this one was.
+                queue.updating = super::first_run::tree_complete(&ready, next);
                 // The next game's time as the screen showed it: at this run's pace.
-                queue.expected = seconds * super::first_run::work(latest, family, Some(&queue.book)).calibration;
+                queue.expected = seconds
+                    * super::first_run::work(latest, family, Some(&queue.book)).calibration
+                    * if queue.updating { super::pace::UPDATE_SHARE } else { 1. };
                 queue.running = next;
                 queue.resumed = false;
                 queue.needed = 0.;
