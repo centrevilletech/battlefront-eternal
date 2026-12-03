@@ -6,9 +6,10 @@
 //!
 //! Movies are named as in shell.json (`/common/shell/movies/<name>.bik`; `.webm` in content prepared by
 //! earlier versions, the same name); a name maps to its archive entry through the prepared content's
-//! `common/shell/movies/manifest.json` (for `swbf1`) or `swbf2/.content/common/shell/movies/manifest.json`
-//! (for `swbf2`) (`hash`), else through the name's own hash. Without a game folder the library is empty
-//! and every movie fails at once.
+//! `common/shell/movies/manifest.json` (for `swbf1`) or `swbf2/.content/movies/manifest.json` (for
+//! `swbf2`, an optional step of the 2005 preparation) (`hash`), else through the name's own hash. The
+//! 2005 manifest also lists the menu's backdrop movies in order (`backdrop`). Without a game folder the
+//! library is empty and every movie fails at once.
 use crate::archive::{self, Entry};
 use bfe_content::layout::family_dir;
 use bfe_family::GameFamily;
@@ -32,6 +33,7 @@ pub struct MovieLibrary {
     archives: usize,
     by_hash: HashMap<u32, Source>,
     by_name: HashMap<String, Source>,
+    backdrop: Vec<String>,
 }
 
 /// `base` joined with `parts`, each part matched without regard to letter case, under the name the folder
@@ -241,7 +243,7 @@ impl MovieLibrary {
         let manifest_path = match family {
             GameFamily::Swbf1 => content.map(|c| c.join("common/shell/movies/manifest.json")),
             GameFamily::Swbf2 => content
-                .map(|c| family_dir(c, GameFamily::Swbf2).join("common/shell/movies/manifest.json"))
+                .map(|c| family_dir(c, GameFamily::Swbf2).join("movies/manifest.json"))
                 .filter(|p| p.is_file()),
         };
         if let Some(manifest) = manifest_path
@@ -261,8 +263,29 @@ impl MovieLibrary {
                     }
                 }
             }
+            // The menu's backdrop movies, in order: those the game's archives have.
+            library.backdrop = manifest
+                .get("backdrop")
+                .and_then(|b| b.as_array())
+                .into_iter()
+                .flatten()
+                .filter_map(|name| name.as_str())
+                .map(str::to_ascii_lowercase)
+                .filter(|name| library.by_name.contains_key(name))
+                .collect();
         }
         library
+    }
+
+    /// The menu's backdrop movies the prepared manifest lists (the 2005 game's), in order, by name:
+    /// only those this game folder has. Empty when nothing is prepared or the archives lack them.
+    pub fn backdrop(&self) -> &[String] {
+        &self.backdrop
+    }
+
+    /// Sets the backdrop list directly (tests, tools).
+    pub fn set_backdrop(&mut self, names: &[&str]) {
+        self.backdrop = names.iter().map(|name| name.to_ascii_lowercase()).collect();
     }
 
     /// Game family this library indexes.
@@ -461,14 +484,16 @@ mod tests {
         std::fs::write(bf2_movies.join("crawl.mvs"), archive(&["crawl_a"])).unwrap();
 
         let content = root.join("content");
-        let bf2_movies_manifest =
-            family_dir(&content, GameFamily::Swbf2).join("common/shell/movies");
+        let bf2_movies_manifest = family_dir(&content, GameFamily::Swbf2).join("movies");
         std::fs::create_dir_all(&bf2_movies_manifest).unwrap();
         std::fs::write(
             bf2_movies_manifest.join("manifest.json"),
             format!(
-                r#"{{"version":1,"movies":{{"intro_crawl":{{"hash":"0x{:08x}"}}}}}}"#,
-                hash("crawl_a")
+                r#"{{"version":1,"backdrop":["0x{:08x}","Intro_Crawl","gone"],"movies":{{"intro_crawl":{{"hash":"0x{:08x}"}},"0x{:08x}":{{"hash":"0x{:08x}"}},"gone":{{"hash":"0x00000001"}}}}}}"#,
+                hash("flyover_a"),
+                hash("crawl_a"),
+                hash("flyover_a"),
+                hash("flyover_a")
             ),
         )
         .unwrap();
@@ -494,6 +519,13 @@ mod tests {
                 .path,
             bf2_movies.join("crawl.mvs")
         );
+        // The menu's backdrop list keeps its order and leaves out what the archives lack.
+        let named = format!("0x{:08x}", hash("flyover_a"));
+        assert_eq!(lib2.backdrop(), [named.clone(), "intro_crawl".to_string()]);
+        assert_eq!(
+            lib2.resolve(&format!("/common/shell/movies/{named}.bik")).unwrap().path,
+            bf2_movies.join("shell.mvs")
+        );
 
         let lib1 = MovieLibrary::open(GameFamily::Swbf1, Some(&content), std::slice::from_ref(&bf1));
         assert_eq!(lib1.family(), GameFamily::Swbf1);
@@ -501,6 +533,7 @@ mod tests {
         assert_eq!(lib1.archive_count(), 1);
         assert!(lib1.resolve("/common/shell/movies/crawl_a.bik").is_none());
         assert!(lib1.resolve("/common/shell/movies/intro_crawl.bik").is_none());
+        assert!(lib1.backdrop().is_empty());
 
         let _ = std::fs::remove_dir_all(&root);
     }

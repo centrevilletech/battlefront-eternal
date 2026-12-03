@@ -30,6 +30,11 @@
 #                                   left it, every file there (what preview 417 did to 2005
 #                                   libraries on Windows; not for 2004 only, whose record has no
 #                                   such state)
+#                       broken      only where the previous preview itself cannot prepare the game
+#                                   (preview 417 stops at the shared step of the 2005 game on
+#                                   Windows, and under Wine): what it left, as its players have
+#                                   it. The build under test must finish that preparation and
+#                                   open; the upgraded case has no library then and is skipped
 #
 # Each case is one start of the client with its own scripted run (--script ia:<battle>): through
 # whatever the start shows to the menu, into an Instant Action battle of each game the player
@@ -39,6 +44,13 @@
 # start failed, the preparation (where one runs) ends without a failure, and after it the 2005
 # record is complete. An unfinished library must open with NO preparation; so must an upgraded
 # one unless the build under test prepares a newer generation.
+# A start on a library that was there (upgraded, unfinished, broken) must also have KEPT it, or
+# it proves nothing: a library the client takes for another copy's is cleared and prepared from
+# nothing, and that start ends as well as any (an upgrade was once "proven" so, with libraries
+# copied from another folder). So the library's record must name this run's own copy of the
+# game, the library's files must be the same files afterwards (half of them where a preparation
+# may run, nearly all where none may), and a preparation that ran must have kept steps. The
+# PASS line says how many files and steps were kept.
 #
 # Time, measured on 2 December 2026 on a 50 core build machine that other work shared: --quick
 # (the Linux half from the kept libraries: 7 starts, no fresh preparation) 5 min 44 s; the whole
@@ -76,7 +88,7 @@ while [ $# -gt 0 ]; do
     --quick) quick=1; shift;; --cases) cases=$2; shift 2;; --jobs) jobs=$2; shift 2;;
     --no-enhanced-sound) sound=0; shift;;
     --display) display=1; shift;; --size) size=$2; shift 2;;
-    -h|--help) sed -n '2,64p' "$0"; exit 0;;
+    -h|--help) sed -n '2,/^set -uo pipefail$/{/^set -uo pipefail$/!p}' "$0"; exit 0;;
     *) echo "unknown argument $1 (see --help)" >&2; exit 2;;
   esac
 done
@@ -142,21 +154,49 @@ start_client() { # start_client PLATFORM OWN APP BATTLE DIR LIMIT [PLAY_NOW] [WA
   local log; for log in prepare.log battle-errors.log; do rm -f "$userdata/logs/$log"; done
   local run=()
   [ "$display" = 1 ] || run=(xvfb-run -a -s "-screen 0 ${size}x24" env LIBGL_ALWAYS_SOFTWARE=1)
+  # What the library is before this start (its files by name, size and time, and its records),
+  # for the check that a start on an existing library kept it.
+  library_files() { [ -d "$userdata/game-data" ] && (cd "$userdata/game-data" && find . -type f -printf '%P\t%s\t%T@\n') > "$1"; }
+  rm -f "$dir"/library-*.tsv "$dir"/record-*-before.json
+  library_files "$dir/library-before.tsv"
+  cp "$userdata/game-data/.prepare.json" "$dir/record-2004-before.json" 2>/dev/null
+  cp "$userdata/game-data/swbf2/.content/.prepare-swbf2.json" "$dir/record-2005-before.json" 2>/dev/null
+  local client
   if [ "$platform" = linux ]; then
-    (cd "$dir" && env -u XDG_CONFIG_HOME -u XDG_DATA_HOME -u XDG_CACHE_HOME -u BFE_USER_DATA_DIR -u BFE_CONTENT_DIR -u BFE_GAME_DIR \
+    (cd "$dir" && exec env -u XDG_CONFIG_HOME -u XDG_DATA_HOME -u XDG_CACHE_HOME -u BFE_USER_DATA_DIR -u BFE_CONTENT_DIR -u BFE_GAME_DIR \
       HOME="$root/home" BFE_MASTER_URL=http://127.0.0.1:9 BFE_GATE_BATTLE_SECONDS=1 BFE_GATE_PLAY_NOW=$play_now \
       timeout -k 20 "$limit" "${run[@]}" "$app/bfe-client" --no-audio --skip-update-check --width "$w" --height "$h" \
-      --script "ia:$battle" --shots-dir "$dir/gate" > "$dir/client.log" 2>&1 < /dev/null)
-    rc=$?
+      --script "ia:$battle" --shots-dir "$dir/gate" > "$dir/client.log" 2>&1 < /dev/null) &
   else
-    (cd "$app" && env -u BFE_USER_DATA_DIR -u BFE_CONTENT_DIR -u BFE_GAME_DIR WINEPREFIX="$root/prefix" WINEDEBUG=-all \
+    (cd "$app" && exec env -u BFE_USER_DATA_DIR -u BFE_CONTENT_DIR -u BFE_GAME_DIR WINEPREFIX="$root/prefix" WINEDEBUG=-all \
       WINEDLLOVERRIDES="mscoree,mshtml=" BFE_MASTER_URL=http://127.0.0.1:9 BFE_GATE_BATTLE_SECONDS=1 BFE_GATE_PLAY_NOW=$play_now \
       timeout -k 20 "$limit" "${run[@]}" "$wine" "$app/bfe-client.exe" --no-audio --skip-update-check --desktop-gl \
-      --width "$w" --height "$h" --script "ia:$battle" --shots-dir "$(winpath "$dir/gate")" > "$dir/client.log" 2>&1 < /dev/null)
-    rc=$?
-    WINEPREFIX="$root/prefix" timeout 60 "${wine}server" -k > /dev/null 2>&1
+      --width "$w" --height "$h" --script "ia:$battle" --shots-dir "$(winpath "$dir/gate")" > "$dir/client.log" 2>&1 < /dev/null) &
   fi
+  client=$!
+  # The build under test ends by itself on a page that stops its start. A client from before
+  # that (preview 417) stays on the page until its time limit: once the tools' log says a step
+  # failed and no menu has come for a minute, it is stopped here.
+  (
+    stuck=0
+    while kill -0 "$client" 2>/dev/null; do
+      sleep 5
+      if grep -aqs '"event": "finished".*"failed": \["' "$userdata/logs/prepare.log" && ! grep -aqs "startup: menu" "$dir/client.log"; then
+        stuck=$((stuck + 5))
+        if [ "$stuck" -ge 60 ]; then
+          echo "first-start-matrix: stopped, it stayed on the page of a failed preparation" >> "$dir/client.log"
+          kill "$client" 2>/dev/null
+          break
+        fi
+      else
+        stuck=0
+      fi
+    done
+  ) &
+  wait "$client"; rc=$?
+  [ "$platform" = linux ] || WINEPREFIX="$root/prefix" timeout 60 "${wine}server" -k > /dev/null 2>&1
   echo "$rc" > "$dir/exit"
+  library_files "$dir/library-after.tsv"
   cp -a "$userdata/logs" "$dir/logs" 2>/dev/null
   cp "$userdata/game-data/swbf2/.content/.prepare-swbf2.json" "$dir/record-2005.json" 2>/dev/null
   return 0
@@ -179,13 +219,14 @@ new_lane() { # new_lane PLATFORM OWN
 }
 
 # What a start left, judged: appends PASS or FAIL lines for NAME to the results.
-judge() { # judge NAME DIR OWN BATTLE PREPARATION(must|none|may) OFFER(all|skip)
-  python3 -I - "$1" "$2" "$3" "$4" "$5" "$out/results.txt" "${6:-all}" <<'EOF'
+judge() { # judge NAME DIR OWN BATTLE PREPARATION(must|none|may) OFFER(all|skip) LIBRARY(new|kept) STEAM
+  python3 -I - "$1" "$2" "$3" "$4" "$5" "$out/results.txt" "${6:-all}" "${7:-new}" "${8:-}" <<'EOF'
 import json, sys
 from pathlib import Path
-name, folder, own, battle, preparation, results, offer = sys.argv[1:8]
+name, folder, own, battle, preparation, results, offer, library, steam = sys.argv[1:10]
 folder = Path(folder)
 why = []
+said = ""
 def read(path):
     try: return path.read_text(encoding="utf-8", errors="replace")
     except OSError: return ""
@@ -244,7 +285,39 @@ if own != "2004":
         record = {}
     if record.get("complete") is not True or record.get("failed") or "common" not in (record.get("done") or []):
         why.append("the 2005 record is not complete")
-line = f"PASS {name}" if not why else f"FAIL {name}: " + "; ".join(why)
+if library == "kept":
+    # A start on a library that was there must have kept it. A library the client takes for
+    # another copy's is cleared and prepared from nothing, and such a start ends as well as any:
+    # it would pass every check above and prove nothing about a library a player already has.
+    # So the record must name this run's own copy of the game, most of the library's files must
+    # be the same files afterwards, and a preparation that ran must have kept steps of it.
+    folders = {"2004": "Star Wars Battlefront (Classic, 2004)", "2005": "Star Wars Battlefront II Classic"}
+    for game, title in folders.items():
+        if own not in (game, "both"):
+            continue
+        try:
+            recorded = json.loads(read(folder / f"record-{game}-before.json")).get("game") or ""
+        except ValueError:
+            recorded = ""
+        mine = (steam if name.startswith("linux-") else "C:/Program Files (x86)/Steam") + "/steamapps/common/" + title + "/"
+        if not recorded.replace("\\", "/").lower().startswith(mine.lower()):
+            why.append(f"the {game} library is recorded for another game folder ({recorded or 'none'}), not this run's")
+    def files(table):
+        return dict(line.split("\t", 1) for line in read(folder / table).splitlines() if "\t" in line)
+    before, after = files("library-before.tsv"), files("library-after.tsv")
+    same = sum(1 for path, stamp in before.items() if after.get(path) == stamp)
+    share = 0.98 if preparation == "none" else 0.5
+    if not before:
+        why.append("there was no library before the start")
+    elif same < share * len(before):
+        why.append(f"the library was not kept: {same} of {len(before)} files are as they were")
+    steps = [json.loads(line[2:]) for line in prepared.splitlines() if line.startswith('@@{"event": "step"')]
+    cached = {step.get("key") for step in steps if step.get("cached")}
+    ran = {step.get("key") for step in steps if step.get("status") == "start"}
+    if prepared and not cached:
+        why.append(f"the preparation kept no step of the library ({len(ran)} ran)")
+    said = f" (library kept: {same} of {len(before)} files as they were" + (f"; {len(cached)} steps kept, {len(ran)} ran" if prepared else "; no preparation") + ")"
+line = f"PASS {name}{said}" if not why else f"FAIL {name}: " + "; ".join(why)
 with open(results, "a", encoding="utf-8") as handle:
     handle.write(line + "\n")
 print(line, flush=True)
@@ -255,8 +328,8 @@ EOF
 # A fresh start is the 2004 battle where the player owns both: PLAY NOW opens the menu once the
 # 2004 battles can be played and the 2005 game is prepared behind the menu, which that start
 # waits out after its battle; the next start then plays a 2005 battle.
-play() { # play PLATFORM OWN APP CASE PREPARATION PLAY_NOW [OFFER]
-  local platform=$1 own=$2 app=$3 name=$4 preparation=$5 play_now=$6 offer=${7:-all} game battle dir limit later first
+play() { # play PLATFORM OWN APP CASE PREPARATION PLAY_NOW [OFFER] [LIBRARY(new|kept)]
+  local platform=$1 own=$2 app=$3 name=$4 preparation=$5 play_now=$6 offer=${7:-all} library=${8:-new} game battle dir limit later first
   for game in 2004 2005; do
     [ "$own" = both ] || [ "$own" = "$game" ] || continue
     battle=$battle2005; [ $game = 2004 ] && battle=$battle2004
@@ -267,7 +340,7 @@ play() { # play PLATFORM OWN APP CASE PREPARATION PLAY_NOW [OFFER]
       [ "$own" = both ] && [ "$play_now" = 1 ] && { later=7200; first=skip; }
     fi
     start_client "$platform" "$own" "$app" "$battle" "$dir" "$limit" "$play_now" "$later"
-    judge "$name battle-$game" "$dir" "$own" "$battle" "$preparation" "$first"
+    judge "$name battle-$game" "$dir" "$own" "$battle" "$preparation" "$first" "$library" "$steam"
     # Only the start of a fresh case has to prepare; a later start may finish optional work.
     [ "$preparation" = must ] && preparation=may
   done
@@ -316,7 +389,22 @@ lane() { # lane PLATFORM OWN APP PREVIOUS
     new_lane "$platform" "$own"
     play "$platform" "$own" "$previous" "previous-$platform-$own" must 0 skip
     if grep -q "^FAIL previous-$platform-$own " "$out/results.txt"; then
-      echo "SKIP $platform-$own-upgraded and -unfinished: the previous preview did not prepare a library here" | tee -a "$out/results.txt"; return 0
+      # The previous preview could not prepare the game here (preview 417 stopped at the shared
+      # step on Windows, under Wine too). That is its fault and no failure of the build under
+      # test, and what it left is the library its players have: the build under test must open
+      # on it, finishing what was left, and that library then stands for the unfinished case.
+      sed -i "s/^FAIL previous-$platform-$own /BROKEN previous-$platform-$own /" "$out/results.txt"
+      name=$platform-$own-broken
+      if wanted "$name"; then
+        play "$platform" "$own" "$app" "$name" may 0 all kept
+        name=$platform-$own-unfinished
+        if [ "$own" != 2004 ] && wanted "$name" && ! grep -q "^FAIL $platform-$own-broken " "$out/results.txt"; then
+          unfinish "$userdata/game-data/swbf2/.content/.prepare-swbf2.json"
+          play "$platform" "$own" "$app" "$name" none 0 all kept
+        fi
+      fi
+      echo "SKIP $platform-$own-upgraded: the previous preview left no whole library here" | tee -a "$out/results.txt"
+      return 0
     fi
     rm -rf "$kept"; mkdir -p "$kept"; cp -a "$userdata" "$kept/userdata" && : > "$kept/ready"
   fi
@@ -324,13 +412,13 @@ lane() { # lane PLATFORM OWN APP PREVIOUS
   name=$platform-$own-upgraded
   if wanted "$name"; then
     restore
-    play "$platform" "$own" "$app" "$name" may 0
+    play "$platform" "$own" "$app" "$name" may 0 all kept
   fi
   name=$platform-$own-unfinished
   if [ "$own" != 2004 ] && wanted "$name"; then
     restore
     unfinish "$userdata/game-data/swbf2/.content/.prepare-swbf2.json"
-    play "$platform" "$own" "$app" "$name" none 0
+    play "$platform" "$own" "$app" "$name" none 0 all kept
   fi
 }
 

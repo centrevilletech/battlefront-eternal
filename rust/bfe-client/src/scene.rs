@@ -1205,7 +1205,9 @@ impl Scene {
         let haze_names = haze["fogCloud"]["texture"].as_str().into_iter().chain(
             haze["dust"]["classes"].as_object().into_iter().flat_map(|classes| classes.values()).filter_map(|class| class["texture"].as_str()),
         );
-        for path in haze_names.filter_map(|name| layers.get(&name.to_lowercase())).cloned().collect::<Vec<_>>() {
+        // A 2005 map's haze comes from its own pack, its textures in the content's table.
+        let haze_path = |name: &str| layers.get(&name.to_lowercase()).or_else(|| content.texture_paths.get(&name.to_lowercase())).cloned();
+        for path in haze_names.filter_map(haze_path).collect::<Vec<_>>() {
             if let Ok(id) = content.textures.load(&path) {
                 foliage_images.push(id);
             }
@@ -1687,7 +1689,7 @@ impl Scene {
             }
             // In a battle only: a map looked at outside one has no view distance to keep to.
             if live && mesh.material.kind == MaterialKind::Terrain {
-                if let Some(reach) = ground_reach(&content.map) {
+                if let Some(reach) = ground_reach(&content.map, content.family == bfe_content_native::GameFamily::Swbf2) {
                     authored["groundReach"] = serde_json::json!(reach);
                 }
             }
@@ -1853,14 +1855,20 @@ impl Scene {
         // Adding descriptors alone leaves the retained submission list empty.
         bridge.r.world.sort(false);
         let mut water_host = if !water_data.is_null() {
-            let far_reach = content.map["distance"]["farScene"][1].as_f64().unwrap_or(3000.);
+            let far_reach = far_scene_reach(&content.map, is_swbf2);
             // A weather of anything but quads storms (storms()).
             let rain = &content.map["weather"]["precipitation"];
             let stormy = rain.is_object() && !rain["Type"][0].as_str().unwrap_or("").eq_ignore_ascii_case("quads");
+            // In a battle the water keeps to the ground's rule: outside the battlefield it ends at
+            // the map's own range whatever the view distance, and the far water starts there.
+            let mut water_record = water_data.clone();
+            if let Some(reach) = ground_reach(&content.map, is_swbf2).filter(|_| live && water_record["look"].is_object()) {
+                water_record["look"]["groundReach"] = serde_json::json!(reach);
+            }
             let mut host = crate::water_host::WaterHost::new(
                 &mut bridge,
                 &mut resources,
-                water_data,
+                &water_record,
                 &water,
                 &textures,
                 &mut far_slot,
@@ -1960,14 +1968,7 @@ impl Scene {
         let mut projection = Matrix4::default();
         let top = far_near * (60.0f64.to_radians() * 0.5).tan();
         let right = top * size[0] as f64 / size[1] as f64;
-        let far_reach = if is_swbf2 {
-            content.map["distance"]["farScene"][1]
-                .as_f64()
-                .unwrap_or(3000.)
-                .max(content.map["distance"]["lowRes"]["maxDistance"].as_f64().unwrap_or(0.))
-        } else {
-            content.map["distance"]["farScene"][1].as_f64().unwrap_or(3000.)
-        };
+        let far_reach = far_scene_reach(&content.map, is_swbf2);
         projection.make_perspective(-right, right, top, -top, far_near, far_reach, CoordinateSystem::WebGL);
         deferred += static_content.deferred;
         eprintln!(
@@ -3676,16 +3677,49 @@ impl Scene {
     }
 }
 
+/// How far the far scene reaches. The 2004 game: the second value of the sky's
+/// FarSceneRange (3000 m without one). The 2005 game reads one value `v` as
+/// the range `v / 2 .. 3v / 2`, two as they are, and draws no far scene at all
+/// when the range starts at 0 or before (Dagobah, Naboo, Yavin 4: the near
+/// scene and the sky are all there is): the far image then holds nothing past
+/// the map's own near scene. With a far scene, its low-detail ground may reach
+/// further (LowResTerrain's MaxDistance).
+fn far_scene_reach(map: &serde_json::Value, is_swbf2: bool) -> f64 {
+    let range = &map["distance"]["farScene"];
+    if !is_swbf2 {
+        return range[1].as_f64().unwrap_or(3000.);
+    }
+    let values: Vec<f64> = range.as_array().into_iter().flatten().filter_map(serde_json::Value::as_f64).collect();
+    let (start, end) = match values.as_slice() {
+        [] => return 3000.,
+        [v] => (v * 0.5, v * 1.5),
+        [start, end, ..] => (*start, *end),
+    };
+    if start > 0. {
+        end.max(map["distance"]["lowRes"]["maxDistance"].as_f64().unwrap_or(0.))
+    } else {
+        map["distance"]["nearScene"][3].as_f64().filter(|v| v.is_finite() && *v > 0.3).unwrap_or(500.)
+    }
+}
+
 /// A map's battlefield, its centre (x, z) and radius (every command post and
 /// spawn point lies inside), and the far end of the map's own near scene.
 /// The game never draws the near ground past that range, and outside the
 /// battlefield it is unshaped filler: with a longer view distance the
 /// terrain shaders still end it there, and the far ground or the sky shows
 /// past it as in the game.
-fn ground_reach(map: &serde_json::Value) -> Option<[f64; 4]> {
-    // A map with water keeps its ground as far as the view distance says: its water sheet runs
-    // on under the ground and would show where the ground ended.
-    if !map["water"].is_null() {
+fn ground_reach(map: &serde_json::Value, is_swbf2: bool) -> Option<[f64; 4]> {
+    // A 2005 map with flat water: the water sheets keep the same rule (water_resources'
+    // groundReach), so the sheet that runs on under the ground ends with it. Not where the map
+    // has no far scene (Dagobah, Naboo, Yavin 4): past its own range there is only the sky dome,
+    // whose lower half would show below the horizon from high up, and the 2005 game's look there
+    // is not known yet. A 2004 map with water and a sea keep the whole view distance, as before.
+    let water = &map["water"];
+    if !water.is_null()
+        && (!is_swbf2
+            || far_scene_reach(map, true) <= map["distance"]["nearScene"][3].as_f64().unwrap_or(f64::INFINITY)
+            || bfe_environment::content::recipe(bfe_environment::layout::environment_recipe::WATER as u32, water)["ocean"].as_bool().unwrap_or(false))
+    {
         return None;
     }
     let end = map["distance"]["nearScene"][3].as_f64().filter(|v| v.is_finite() && *v > 0.3)?;
@@ -4177,12 +4211,16 @@ fn build_light2(
     out[shader::LIGHT2_META..shader::LIGHT2_META + 4].copy_from_slice(&[initial.len() as f64, GLOW_2005, 0., 0.]);
 
     // 3. Near-scene linear fog from the sky's fog range and colour. The game
-    // enables near-scene fog whenever fogNear < fogFar (fogNear may be negative).
-    if let (Some(near), Some(far)) = (
-        lighting["fogNear"].as_f64().filter(|v| v.is_finite()),
-        lighting["fogFar"].as_f64().filter(|v| v.is_finite()),
-    ) {
-        if near < far {
+    // enables near-scene fog whenever fogNear < fogFar (fogNear may be negative), or when the
+    // sky's fog by height clears above where it is full (the range's last two values; the
+    // shaders fog by the thicker of the two, as the game's vertex fog takes the smaller of
+    // its two clear factors).
+    let distance = lighting["fogNear"].as_f64().filter(|v| v.is_finite()).zip(lighting["fogFar"].as_f64().filter(|v| v.is_finite())).filter(|(near, far)| near < far);
+    let height = lighting["fogHeight"][0].as_f64().zip(lighting["fogHeight"][1].as_f64()).filter(|(clear, full)| clear.is_finite() && full.is_finite() && clear > full);
+    if distance.is_some() || height.is_some() {
+        let (near, far) = distance.unwrap_or((1e9, 2e9));
+        let (clear, full) = height.unwrap_or((0., 0.));
+        {
             let rgb = lighting["fogColor"]
                 .as_array()
                 .filter(|a| a.len() >= 3)
@@ -4196,7 +4234,7 @@ fn build_light2(
             out[shader::LIGHT2_NEAR_FOG_COLOR..shader::LIGHT2_NEAR_FOG_COLOR + 4]
                 .copy_from_slice(&[rgb[0], rgb[1], rgb[2], 1.0]);
             out[shader::LIGHT2_NEAR_FOG_RANGE..shader::LIGHT2_NEAR_FOG_RANGE + 4]
-                .copy_from_slice(&[near, far, 0.0, 0.0]);
+                .copy_from_slice(&[near, far, clear, full]);
         }
     }
     // 4. Terrain lighting flags: whether the primary sun and secondary back
@@ -4648,20 +4686,46 @@ mod camera_tests {
     }
 
     #[test]
+    fn the_2005_far_scene_reads_one_value_as_a_range_and_a_zero_start_as_none() {
+        let map = |far: serde_json::Value| serde_json::json!({"distance": {"nearScene": [20.0, 30.0, 60.0, 80.0], "farScene": far, "lowRes": {"maxDistance": 1500.0}}});
+        // Dagobah, Naboo (one value 0) and Yavin 4 (0, 0): no far scene; the far image ends with the near scene.
+        assert_eq!(far_scene_reach(&map(serde_json::json!([0.0])), true), 80.);
+        assert_eq!(far_scene_reach(&map(serde_json::json!([0.0, 0.0])), true), 80.);
+        // Mygeeto's one value 1000: 500 to 1500.
+        assert_eq!(far_scene_reach(&map(serde_json::json!([1000.0])), true), 1500.);
+        assert_eq!(far_scene_reach(&map(serde_json::json!([450.0, 1000.0])), true), 1500., "low-detail ground reaching further");
+        assert_eq!(far_scene_reach(&map(serde_json::json!([5000.0, 5000.0])), true), 5000.);
+        // The 2004 game as before.
+        assert_eq!(far_scene_reach(&map(serde_json::json!([0.0])), false), 3000.);
+        assert_eq!(far_scene_reach(&map(serde_json::json!([400.0, 1400.0])), false), 1400.);
+    }
+
+    #[test]
     fn ground_reach_circles_every_post_and_spawn_point() {
         let map = serde_json::json!({
             "distance": {"nearScene": [60.0, 170.0, 70.0, 220.0]},
             "commandPosts": [{"matrix": [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, -100.0, 5.0, 0.0, 1.0]}],
             "spawns": {"cp1": [[100.0, 2.0, 0.0, 0.5], [0.0, 2.0, 60.0, 0.5]]},
         });
-        assert_eq!(ground_reach(&map), Some([0.0, 30.0, (100.0f64 * 100.0 + 30.0 * 30.0).sqrt(), 220.0]));
+        assert_eq!(ground_reach(&map, false), Some([0.0, 30.0, (100.0f64 * 100.0 + 30.0 * 30.0).sqrt(), 220.0]));
+        assert_eq!(ground_reach(&map, true), ground_reach(&map, false));
         // No near-scene range, or nothing that marks the battlefield: no rule.
-        assert_eq!(ground_reach(&serde_json::json!({"commandPosts": [], "spawns": {}, "distance": {"nearScene": [60.0, 170.0, 70.0, 220.0]}})), None);
-        assert_eq!(ground_reach(&serde_json::json!({"spawns": {"cp1": [[1.0, 2.0, 3.0]]}})), None);
-        // A map with water: no rule.
+        assert_eq!(ground_reach(&serde_json::json!({"commandPosts": [], "spawns": {}, "distance": {"nearScene": [60.0, 170.0, 70.0, 220.0]}}), true), None);
+        assert_eq!(ground_reach(&serde_json::json!({"spawns": {"cp1": [[1.0, 2.0, 3.0]]}}), true), None);
+        // A 2005 map with flat water and a far scene past its own range keeps the rule (its water
+        // sheets follow it too), as Kashyyyk does.
         let mut wet = map.clone();
         wet["water"] = serde_json::json!({"height": 0.0});
-        assert_eq!(ground_reach(&wet), None);
+        wet["distance"]["farScene"] = serde_json::json!([5000.0, 5000.0]);
+        assert_eq!(ground_reach(&wet, true), ground_reach(&map, true));
+        // One whose far scene does not reach past its own range (Dagobah, Felucia, Naboo, Yavin 4)
+        // keeps the whole view distance, and so does a 2004 map with water.
+        for far in [serde_json::json!([0.0]), serde_json::json!([0.0, 0.0]), serde_json::json!([10.0, 20.0])] {
+            wet["distance"]["farScene"] = far;
+            assert_eq!(ground_reach(&wet, true), None);
+        }
+        wet["distance"]["farScene"] = serde_json::json!([5000.0, 5000.0]);
+        assert_eq!(ground_reach(&wet, false), None);
     }
 
     #[test]
@@ -4679,6 +4743,12 @@ mod camera_tests {
         let (l2, _) = build_light2(&marsh, &bfe_content::Value::Null, None);
         assert_eq!(l2[shader::LIGHT2_NEAR_FOG_COLOR..shader::LIGHT2_NEAR_FOG_COLOR + 4], [0.2, 0.4, 0.2, 1.0]);
         assert_eq!(l2[shader::LIGHT2_NEAR_FOG_RANGE..shader::LIGHT2_NEAR_FOG_RANGE + 2], [-15.0, 75.0]);
+
+        // Dagobah: no distance fog, fog by height (clear above -1.7, full below -5).
+        let swamp = serde_json::json!({"lighting": {"fogColor": [95.0, 111.0, 126.0], "fogNear": 0.0, "fogFar": 0.0, "fogHeight": [-1.7, -5.0]}});
+        let (l2, _) = build_light2(&swamp, &bfe_content::Value::Null, None);
+        assert_eq!(l2[shader::LIGHT2_NEAR_FOG_COLOR + 3], 1.0);
+        assert_eq!(l2[shader::LIGHT2_NEAR_FOG_RANGE..shader::LIGHT2_NEAR_FOG_RANGE + 4], [1e9, 2e9, -1.7, -5.0]);
     }
 
     #[test]

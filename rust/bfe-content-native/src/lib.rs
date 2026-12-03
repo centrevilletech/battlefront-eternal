@@ -18,6 +18,7 @@ pub use map::AdmittedMap;
 pub mod placed;
 pub mod foliage;
 pub mod water;
+pub mod haze;
 
 pub mod pad;
 

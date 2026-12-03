@@ -1,8 +1,8 @@
 //! Native counterpart of MoviePlayer. Each active layer
 //! owns a worker, and renderers borrow its latest I420 frame without copying it.
 use crate::data::{MovieClip, ScreenMovie};
-use bfe_video::{Frame, Movie};
-pub use bfe_video::{MovieLibrary, Source};
+use bfe_video::Movie;
+pub use bfe_video::{Frame, MovieLibrary, Source};
 
 pub const MAX_LAYERS: usize = 4;
 pub struct Layer {

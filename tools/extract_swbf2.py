@@ -1935,7 +1935,8 @@ def run_extraction(args):
     only = "map" if args.skip_shared else args.only
     manifests = [zero_family.preparation_manifest(json.loads(path.read_text(encoding="utf-8")))
                  for path in args.manifest or ()]
-    if not manifests and only not in ("side", "common") and args.map in OPENING_MISSIONS:
+    # The haze reads the world alone: no mission record is needed for it.
+    if not manifests and only not in ("side", "common", "haze") and args.map in OPENING_MISSIONS:
         if zero_family.script_tool() or not args.side:
             manifests = [opening_manifest(args.map)]
     manifest = manifests[0] if manifests else None
@@ -1958,6 +1959,10 @@ def run_extraction(args):
     if only == "attached":
         extract_attached_swbf2(args.map, shared)
         encode_optional([PUBLIC / "attached" / args.map])
+        return 0
+    if only == "haze":
+        extract_haze_swbf2(args.map, shared)
+        encode_optional([PUBLIC / "haze" / args.map])
         return 0
     # A mod's armies take their parent classes from the game's armies its missions read, as the
     # game's one table of loaded classes gives them (tools/zero_mod2.py).
@@ -2118,6 +2123,81 @@ def extract_attached_swbf2(name, shared):
     }))
     print(f"  swbf2 attached {name}: instances={len(instances)} models={len(prop_mesh_records)} "
           f"textures={len(tex_paths)}", flush=True)
+
+
+# The name hash of the sky's height fog range (SkyInfo), which the shared name table lacks.
+HEIGHT_FOG_KEY = "d6c706f2"
+
+
+def haze_swbf2(data, records, classes_by_lower):
+    """A 2005 world's haze in the 2004 world's form (zero_atmosphere): the fx config's FogCloud band
+    and the dusteffect objects placed, each copy with the layer it is placed in (None: the base
+    world). `records` is [(layer, record)]; a class's settings are read without regard to case,
+    as the 2005 game hashes them."""
+    from zero_atmosphere import DUST, dust_class, fog_cloud
+
+    spelled = {key.lower(): key for key in DUST}
+    kinds, instances = {}, []
+    for layer, record in records:
+        cls = classes_by_lower.get(record["class"].lower())
+        if not cls or (cls.get("base") or "").lower() != "dusteffect":
+            continue
+        kind = record["class"].lower()
+        if kind not in kinds:
+            kinds[kind] = dust_class({"props": [(spelled.get(str(k).lower(), k), v) for k, v in cls.get("props", ())]})
+        if kinds[kind]["count"]:
+            placed = {"class": kind, "position": [float(c) for c in record["xfrm"][9:12]]}
+            if layer is not None:
+                placed["layer"] = layer
+            instances.append(placed)
+    used = {i["class"] for i in instances}
+    dust = {"classes": {k: v for k, v in sorted(kinds.items()) if k in used}, "instances": instances} if instances else None
+    found = {"fogCloud": fog_cloud(configs(data, b"fx__")), "dust": dust}
+    return found if any(found.values()) else None
+
+
+def extract_haze_swbf2(name, shared):
+    """haze/<name>/haze.json: the map's haze (the FogCloud band and the placed dust, mist and cloud
+    objects) with the textures it names, drawing only. Written outside maps/<name>/ so the battle's
+    files and the content fingerprint stay as prepared; haze.json is written last and marks the
+    step done (`{"atmosphere": null}` on a map with no haze)."""
+    from extract import map_archive, write_textures
+    from zero_atmosphere import atmosphere_textures
+
+    out = PUBLIC / "haze" / name
+    out.mkdir(parents=True, exist_ok=True)
+    data = read_archive(map_archive(name))
+    ws = zero_swbf2.world_sections(data, name, keep_unnamed=True)
+    classes = _collect_section_resources(
+        [(data, [sec["range"] for sec in [ws["base"], *ws["layers"].values()] if sec is not None])]
+        + [(sdata, list(iter_all_archives(sdata))) for sdata in shared])[6]
+    classes_by_lower = {}
+    for class_id in classes["entc"]:
+        resolved = zero_swbf2.resolve_class("entc", class_id, classes)
+        classes_by_lower[class_id.lower()] = {**resolved, "base": resolved["engineBase"]}
+    records = []
+    for layer, sec in [(None, ws["base"]), *sorted(ws["layers"].items())]:
+        for _, wb, we in (sec or {}).get("worlds", ()):
+            records.extend((layer, rec) for rec in instance_records(data, wb, we, zero_swbf2.property_name))
+    atmosphere = haze_swbf2(data, records, classes_by_lower)
+    record = {"atmosphere": atmosphere}
+    # The sky's second fog range (a setting the shared name table does not name): fog by height, two
+    # heights, clear above the higher and full below the lower, in the sky's FogColor; the game fogs every
+    # world vertex by the thicker of it and the distance fog. Dagobah and Mustafar set it.
+    sky_info = [entry for config in configs(data, b"sky_") for entry in section(config, "SkyInfo")]
+    height_fog = value(sky_info, HEIGHT_FOG_KEY)
+    if height_fog and len(height_fog) >= 2 and all(isinstance(v, float) for v in height_fog[:2]):
+        record["fogHeight"] = [float(height_fog[0]), float(height_fog[1])]
+    if atmosphere:
+        textures = {}
+        for source in [data, *shared]:
+            collect_textures(source, textures, decodable=SWBF2_DECODABLE)
+        record["textures"] = _write_textures_once(write_textures, textures, atmosphere_textures(atmosphere), out / "textures")
+    dust = (atmosphere or {}).get("dust") or {}
+    print(f"  swbf2 haze {name}: fog band={bool((atmosphere or {}).get('fogCloud'))} "
+          f"dust classes={len(dust.get('classes') or {})} placed={len(dust.get('instances') or [])} "
+          f"textures={len(record.get('textures') or {})} height fog={record.get('fogHeight')}", flush=True)
+    write_text_lf(out / "haze.json", json.dumps(record, sort_keys=True, separators=(",", ":")))
 
 
 def write_mission_audio(map_id, manifest, sides):

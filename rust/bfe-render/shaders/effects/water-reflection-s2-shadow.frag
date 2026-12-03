@@ -109,14 +109,23 @@ float luminance( const in vec3 rgb ) {
   uniform vec3 sunColor;
   uniform vec2 cameraRange;
   varying float vSurfaceDepth;
+  // The battlefield's centre (x, z) and radius, and the map's own near-scene end (0: no rule).
+  uniform vec4 groundReach;
   varying vec3 vWorld;
   varying vec2 vUv;
   void main() {
     
     #ifdef FAR_WATER
-      if (vSurfaceDepth < surfaceRange.x || vSurfaceDepth > surfaceRange.y) discard;
+      // Outside the battlefield the far water starts where the near water ends (the map's own range).
+      float farStart = surfaceRange.x;
+      if (groundReach.w > 0.0 && farStart > groundReach.w) farStart = mix(farStart, groundReach.w, smoothstep(groundReach.z, groundReach.z + 80.0, distance(vWorld.xz, groundReach.xy)));
+      if (vSurfaceDepth < farStart || vSurfaceDepth > surfaceRange.y) discard;
     #else
-      if (vSurfaceDepth > cameraRange.y) discard;
+      // A view distance longer than the map's own (groundReach.w): outside the battlefield the water
+      // ends where the game ended it, as the ground does, and the far water takes over there.
+      float nearEnd = cameraRange.y;
+      if (groundReach.w > 0.0 && nearEnd > groundReach.w) nearEnd = mix(nearEnd, groundReach.w, smoothstep(groundReach.z, groundReach.z + 80.0, distance(vWorld.xz, groundReach.xy)));
+      if (vSurfaceDepth > nearEnd) discard;
     #endif
     gl_FragDepth = clamp((cameraRange.y - cameraRange.x * cameraRange.y / max(vSurfaceDepth, 0.0001))
       / (cameraRange.y - cameraRange.x), 0.0, 1.0);

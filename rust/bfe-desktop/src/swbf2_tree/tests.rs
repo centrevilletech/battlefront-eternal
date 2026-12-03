@@ -708,6 +708,119 @@ fn the_client_and_the_tools_leave_the_same_files_out_of_a_record() {
     }
 }
 
+/// The tools' view of the optional packs of the tree `dir`: their list of pack folders and step
+/// prefixes, the core steps they would run again, and whether the haze of map `zz1` and the list
+/// of the menu's movies count as built (their steps' own check, tools/zero_mission2.py).
+fn tools_view_of_packs(python: &Path, dir: &Path) -> Value {
+    const SCRIPT: &str = r#"
+import json, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import zero_outputs2 as products
+import zero_mission2
+root = Path(sys.argv[2])
+receipt = json.loads((root / ".prepare-swbf2.json").read_bytes())
+actual = products.inventory(root)
+prior = {key: products.listed(rows) for key, rows in receipt["outputs"].items()}
+shared = prior.get("*")
+print(json.dumps({
+    "packs": list(products.OPTIONAL_PACKS),
+    "prefixes": list(zero_mission2.OPTIONAL_PREFIXES),
+    "core": sorted(key for key in set(prior) | set(actual)
+                   if key != "*" and not products.matches(prior.get(key), actual.get(key, []))),
+    "haze": zero_mission2.optional_listed(root, "haze/zz1/", "haze.json", shared),
+    "movies": zero_mission2.optional_listed(root, "movies/", "manifest.json", shared),
+}))
+"#;
+    let tools = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools");
+    let output = std::process::Command::new(python)
+        .args(["-B", "-c", SCRIPT])
+        .arg(&tools)
+        .arg(dir)
+        .env("BFE_FAMILY", "swbf2")
+        .env("PYTHONUTF8", "1")
+        .output()
+        .expect("start the preparation tools' Python");
+    assert!(output.status.success(), "the tools' view of the packs: {}", String::from_utf8_lossy(&output.stderr));
+    serde_json::from_slice(&output.stdout).expect("the tools' answer")
+}
+
+/// The optional packs (a map's haze, the list of the menu's movies, the water, pieces and
+/// attached props) never decide whether a library is complete, on either side, at any point of
+/// their life: before they exist, while their steps install files the record does not list yet,
+/// once listed, and when a step builds a pack again (files replaced or removed before the record
+/// says so) or the player removed it. The client opens the library; the tools run no core step
+/// again and build only the pack that is not listed as it is on disk, in the menu's background.
+#[test]
+fn optional_packs_never_decide_a_library_on_either_side() {
+    let python = python();
+    // Where the tests run for every change there is a Python: the tools' side is never skipped.
+    assert!(
+        python.is_some() || !(cfg!(target_os = "linux") && std::env::var_os("CI").is_some()),
+        "no Python 3.11 to run the preparation tools' side of this test"
+    );
+    let s = Scratch::new("packs");
+    let game = install(&s.join("game"));
+    const HAZE: &str = "haze/zz1/haze.json";
+    const FOG: &str = "haze/zz1/textures/fog.png";
+    const MOVIES: &str = "movies/manifest.json";
+    let haze = br#"{"atmosphere":null}"#;
+    let fog = b"made-up fog texture";
+    let movies = br#"{"version":1,"backdrop":[],"movies":{}}"#;
+    let all = |dir: &Path| {
+        put(dir, FOG, fog);
+        put(dir, HAZE, haze);
+        put(dir, MOVIES, movies);
+    };
+    let listed = |fields: &mut serde_json::Map<String, Value>| {
+        // As the steps' ends record them: with the shared files.
+        let shared = fields["outputs"]["*"].as_array_mut().unwrap();
+        for (rel, len) in [(FOG, fog.len()), (HAZE, haze.len()), (MOVIES, movies.len())] {
+            shared.push(json!([rel, len]));
+        }
+    };
+    // (what, the record lists the packs, the change on disk, the haze and the movies count as built)
+    type Case<'a> = (&'a str, bool, &'a dyn Fn(&Path), [bool; 2]);
+    let cases: [Case; 6] = [
+        ("before the packs exist", false, &|_| {}, [false, false]),
+        ("a step stopped before its marker", false, &|dir| put(dir, FOG, fog), [false, false]),
+        ("the steps installed their files, the record not yet written", false, &all, [false, false]),
+        ("the record lists the packs as they are on disk", true, &all, [true, true]),
+        ("a step building the haze again replaced a file and removed another", true, &|dir| {
+            put(dir, FOG, b"another made-up fog texture, longer");
+            put(dir, MOVIES, movies);
+        }, [false, true]),
+        ("the player removed the packs the record lists", true, &|_| {}, [false, false]),
+    ];
+    for (number, (what, in_record, change, [haze_built, movies_built])) in cases.iter().enumerate() {
+        let dir = swbf2_dir(&s.join(&format!("tree-{number}")));
+        if *in_record { tree(&dir, &game, listed) } else { tree(&dir, &game, same) }
+        change(&dir);
+        assert_eq!(found(&dir, &game), Swbf2Record::Complete, "{what}: the client's check");
+        if let Some(python) = &python {
+            let view = tools_view_of_packs(python, &dir);
+            assert_eq!(view["packs"], json!(OPTIONAL_PACKS), "one list of packs on both sides");
+            let prefixes: Vec<String> = OPTIONAL_PACKS.iter().map(|pack| format!("{pack}:")).collect();
+            assert_eq!(view["prefixes"], json!(prefixes), "each pack's steps are named after its folder");
+            assert_eq!(view["core"], json!([]), "{what}: the tools would run core steps again");
+            assert_eq!(view["haze"], json!(haze_built), "{what}: the haze built");
+            assert_eq!(view["movies"], json!(movies_built), "{what}: the movies built");
+        }
+    }
+    // A folder whose name only starts with a pack's is not one: an unlisted file there still asks
+    // for a preparation pass.
+    for rel in ["hazes/zz1/haze.json", "moviesx/manifest.json"] {
+        let dir = swbf2_dir(&s.join(&rel.replace('/', "-")));
+        tree(&dir, &game, same);
+        put(&dir, rel, b"{}");
+        assert_eq!(found(&dir, &game), Swbf2Record::Resumable, "{rel}");
+    }
+    assert!(optional_pack(HAZE) && optional_pack(MOVIES) && !optional_pack("haze") && !optional_pack("hazes/a"));
+    if python.is_none() {
+        eprintln!("no Python 3.11 here: only the client's side of this test ran");
+    }
+}
+
 /// A file of every name [`SYSTEM_FILES`] lists (a name of its own for a prefix).
 fn system_file_names() -> Vec<String> {
     SYSTEM_FILES
@@ -795,6 +908,17 @@ fn files_a_file_browser_drops_into_a_library_change_neither_sides_view_of_it() {
     };
     assert_eq!(tools_view(&python, &dir), json!({"origin": "dedicated", "differ": []}));
     assert_eq!(tools_view(&python, &fresh), json!({"origin": "empty", "differ": []}));
+}
+
+#[test]
+fn a_tree_with_the_menu_movies_list_still_plays() {
+    let s = Scratch::new("movies");
+    let game = install(&s.join("game"));
+    let dir = swbf2_dir(&s.join("tree"));
+    tree(&dir, &game, same);
+    // Written by the menu's background run (or a run stopped before its record listed it).
+    put(&dir, "movies/manifest.json", br#"{"version":1,"backdrop":[],"movies":{}}"#);
+    assert_eq!(found(&dir, &game), Swbf2Record::Complete);
 }
 
 #[test]

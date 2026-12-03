@@ -326,6 +326,15 @@ def unlisted(rel):
     return any(rel == top or rel.startswith(top + "/") for top in UNLISTED)
 
 
+# The optional drawing-only packs' folders, each written by optional steps of its own (step keys "<folder>:...") and
+# listed with the shared files once its step ends, never in the receipt's plan: the water of a world without a
+# terrain grid, the pieces units break into, the props attached to placed objects, a map's haze and the list of the
+# menu's movies. A library plays without them, and a pack stopped before it was listed is built again by its own
+# step, so a file there never decides whether a core step is done. The client's check of a library walks past the
+# same folders (OPTIONAL_PACKS in rust/bfe-desktop/src/swbf2_tree.rs): one rule on both sides.
+OPTIONAL_PACKS = ("water", "pieces", "attached", "haze", "movies")
+
+
 def listed(rows):
     """A receipt's rows of one step without those of files the inventory leaves out (a receipt written
     before the inventory left them out lists the suns with the shared step)."""

@@ -3273,7 +3273,9 @@
         "sunRing0": 4,
         "sunRing1": 4,
         "sunRing2": 4,
-        "sunRadii": 3
+        "sunRadii": 3,
+        "sunFlare": 4,
+        "sunSpike": 4
       },
       "source": "expanded"
     },
@@ -3708,7 +3710,8 @@
         "waders": {
           "type": 4,
           "size": 8
-        }
+        },
+        "groundReach": 4
       },
       "source": "expanded"
     },
@@ -3756,7 +3759,8 @@
         "waders": {
           "type": 4,
           "size": 8
-        }
+        },
+        "groundReach": 4
       },
       "source": "expanded"
     },
@@ -3805,7 +3809,8 @@
         "waders": {
           "type": 4,
           "size": 8
-        }
+        },
+        "groundReach": 4
       },
       "source": "expanded"
     },
@@ -3852,7 +3857,8 @@
         "waders": {
           "type": 4,
           "size": 8
-        }
+        },
+        "groundReach": 4
       },
       "source": "expanded",
       "shadowOf": {
@@ -3887,7 +3893,8 @@
         "fogRange": 2,
         "tint": 3,
         "quality": 1,
-        "cameraRange": 2
+        "cameraRange": 2,
+        "groundReach": 4
       },
       "source": "expanded"
     },
@@ -3915,7 +3922,8 @@
         "fogRange": 2,
         "tint": 3,
         "quality": 1,
-        "cameraRange": 2
+        "cameraRange": 2,
+        "groundReach": 4
       },
       "source": "expanded"
     },
@@ -3949,7 +3957,8 @@
         "waders": {
           "type": 4,
           "size": 8
-        }
+        },
+        "groundReach": 4
       },
       "source": "expanded"
     },
@@ -3981,7 +3990,8 @@
         "waders": {
           "type": 4,
           "size": 8
-        }
+        },
+        "groundReach": 4
       },
       "source": "expanded",
       "shadowOf": {
@@ -4134,7 +4144,8 @@
         "toSun": 3,
         "mainMap": 32,
         "maskA": 32,
-        "maskB": 32
+        "maskB": 32,
+        "groundReach": 4
       },
       "source": "expanded"
     },
@@ -4172,7 +4183,8 @@
         "toSun": 3,
         "mainMap": 32,
         "maskA": 32,
-        "maskB": 32
+        "maskB": 32,
+        "groundReach": 4
       },
       "source": "expanded"
     },
@@ -4207,7 +4219,8 @@
         "toSun": 3,
         "mainMap": 32,
         "maskA": 32,
-        "maskB": 32
+        "maskB": 32,
+        "groundReach": 4
       },
       "source": "expanded"
     },
@@ -4240,7 +4253,8 @@
         "toSun": 3,
         "mainMap": 32,
         "maskA": 32,
-        "maskB": 32
+        "maskB": 32,
+        "groundReach": 4
       },
       "source": "expanded",
       "shadowOf": {
@@ -4965,7 +4979,8 @@
         "waders": {
           "type": 4,
           "size": 8
-        }
+        },
+        "groundReach": 4
       },
       "source": "expanded",
       "shadowOf": {
@@ -5016,7 +5031,8 @@
         "waders": {
           "type": 4,
           "size": 8
-        }
+        },
+        "groundReach": 4
       },
       "source": "expanded",
       "shadowOf": {
@@ -5049,7 +5065,8 @@
         "fogRange": 2,
         "tint": 3,
         "quality": 1,
-        "cameraRange": 2
+        "cameraRange": 2,
+        "groundReach": 4
       },
       "source": "expanded",
       "shadowOf": {
@@ -5080,7 +5097,8 @@
         "fogRange": 2,
         "tint": 3,
         "quality": 1,
-        "cameraRange": 2
+        "cameraRange": 2,
+        "groundReach": 4
       },
       "source": "expanded",
       "shadowOf": {
@@ -5123,7 +5141,8 @@
         "toSun": 3,
         "mainMap": 32,
         "maskA": 32,
-        "maskB": 32
+        "maskB": 32,
+        "groundReach": 4
       },
       "source": "expanded",
       "shadowOf": {
@@ -5164,7 +5183,8 @@
         "toSun": 3,
         "mainMap": 32,
         "maskA": 32,
-        "maskB": 32
+        "maskB": 32,
+        "groundReach": 4
       },
       "source": "expanded",
       "shadowOf": {

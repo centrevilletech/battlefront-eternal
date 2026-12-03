@@ -70,6 +70,8 @@ pub fn defaults(kind:usize,source:&WaterSource)->Result<Vec<f64>,&'static str>{
  put("tint",&tint);put("reflectAmount",&[reflection[3]]);put("fresnel",&pair(look,"FresnelMinMax",[0.2,0.9]));
  for(name,key,multiplier,default)in [("tile","Tile",scale,[1.,1.]),("velocity","Velocity",1./scale,[0.,0.]),("maskTile","SpecularMaskTile",scale,[1.,1.]),("maskVelocity","SpecularMaskScrollSpeed",1./scale,[0.,0.])]{put(name,&pair(look,key,default).map(|x|x*multiplier));}
  put("cameraRange",&[0.5,200.]);put("resolution",&[1.,1.]);put("toSun",&[0.,1.,0.]);put("surfaceRange",&[1e9,0.]);
+ // The battlefield and the map's own near-scene end (scene.rs ground_reach): zero, no rule.
+ if let Some(reach)=look["groundReach"].as_array().filter(|r|r.len()==4){put("groundReach",&std::array::from_fn::<f64,4,_>(|i|reach[i].as_f64().filter(|v|v.is_finite()).unwrap_or(0.)));}
  for name in ["reflection","normalA","normalB","bumpA","bumpB","maskA","maskB","mainMap","sceneColor","sceneDepth"]{put(name,&[-1.]);}
  // OceanSurface used normalize() by multiplying the reciprocal length.
  // Dividing each component independently changes pixel-visible rounding.
