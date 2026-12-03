@@ -4,7 +4,7 @@
 # The game shows them once after it updates (What's new), in the update notice, and in Options,
 # UPDATES under separate NEW and BUG FIXES headings. Lines starting with # are comments and are
 # not shown. Write them for each preview in the change that merges it; no dashes between words.
-New: Mouse Turn Assist keeps your Battlefront II turret turning when you hold the mouse to one side. You can switch it off in Options.
+New: Sweep the mouse quickly to keep your Battlefront II turret turning after your hand stops. You can turn Mouse Turn Assist off in Options.
 New: In Classic Battlefront II, changing class at a command post brings you to its spawn point with a full load of ammo.
 Fixed: Destroyed supply droids and turrets on Battlefront II ground maps now explode with the sound of their blast.
 Fixed: Leave a landed ship on a clear side of the deck. Pilots look for room to land and fly back out when the hangar is full.
