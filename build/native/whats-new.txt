@@ -7,7 +7,8 @@
 New: Sweep the mouse quickly to keep your Battlefront II turret turning after your hand stops. You can turn Mouse Turn Assist off in Options.
 New: In Classic Battlefront II, changing class at a command post brings you to its spawn point with a full load of ammo.
 New: In Enhanced space battles, automatic ship guns split their fire when several fighters or bombers are in range.
+New: In Battlefront II, bots use names from their faction. Mos Eisley's Jawas are friendly in Conquest and Capture the Flag, and fight the Tuskens in Hunt.
 Fixed: Destroyed supply droids and turrets on Battlefront II ground maps now explode with the sound of their blast.
 Fixed: Leave a landed ship on a clear side of the deck. Pilots look for room to land and fly back out when the hangar is full.
 Fixed: On Mygeeto, you can cross from the platform by the CIS flag to the bridge without falling through the seam.
-Fixed: In Battlefront II Conquest, your team can field its full number of bots alongside you. With 16 bots per team selected, both sides can field all 16.
+Fixed: In Battlefront II Conquest, both teams can field all 16 bots alongside their players. You can still deploy with your wave when your team is low on tickets.
