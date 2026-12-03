@@ -748,6 +748,12 @@ pub(super) fn prepare<T>(
     world_data.set("mission".into(), resolved);
     battle.world = bfe_content::value::Value::Object(world_data.into());
     rules.menu_title = Some(selection.menu_title(&battle.common));
+    for (&team, setup) in &rules.host().setup.teams {
+        if (0..crate::battle::spawning::TEAM_COUNT as i32).contains(&team) {
+            let names = mission_bot_names(&battle.common, &selection.map, &order[0], setup.name.as_deref());
+            fresh.battle.mission_bot_names.push((team as usize, names));
+        }
+    }
     rules.host_mut().post_rules.bleeds = post_bleeds(&battle.world);
     rules.host_mut().hero_settings = preferences.heroes;
     let content = bfe_content::content::Content::build(battle).map_err(error)?;
@@ -816,6 +822,29 @@ pub(super) fn prepare<T>(
     }
     std::mem::swap(world, &mut fresh);
     Ok((result, telemetry, resources))
+}
+
+fn mission_bot_names(common: &ContentValue, map: &str, mission: &str, team: Option<&str>) -> crate::battle::names::BotNames {
+    use crate::battle::{names::{BotNames, LOCALS}, spawning::faction_of};
+    let strings = common.get("strings");
+    let label = |key: String| strings?.get(&bfe_content::zero_hash::fnv1a_hex(&key))?.as_str().filter(|s| !s.is_empty());
+    let faction = faction_of(team);
+    if faction == LOCALS {
+        let team = team.unwrap_or("local");
+        let name = label(format!("level.{map}.{team}"))
+            .or_else(|| label(format!("level.{map}.local")))
+            .or_else(|| label(format!("level.{mission}.local")));
+        return BotNames::Locals(name.unwrap_or("LOCAL").to_owned());
+    }
+    let side = ["neu", "all", "imp", "rep", "cis"][faction as usize];
+    let list = |kind: &str| (1..=64)
+        .map_while(|i| label(format!("common.sides.{side}.{kind}.{i:02}")).map(str::to_owned))
+        .collect();
+    BotNames::Side {
+        random: jsrt::rng::ClassicRandom::new(faction),
+        first: list("firstnames"),
+        last: list("lastnames"),
+    }
 }
 
 fn live_audio_value(
