@@ -120,17 +120,33 @@ fn sound_families(dir: &Path, enhanced: bool) -> Vec<bfe_family::GameFamily> {
     .collect()
 }
 
-/// The menu owns this optional preparation session. Dropping it also stops its encoders. It
-/// keeps the sound of the library's 2004 game, or of its 2005 game when it holds only that one.
-pub(super) fn prepared_sound_session(dir: &Path, store: &AppSettingsStore) -> Option<PrepareSession> {
-    let enhanced = store.desktop.enhanced_sound != Some(false);
-    let family = *sound_families(dir, enhanced).first()?;
-    sound_session_for(dir, family, store)
+/// The games whose prepared sound the menu keeps up to date behind itself, 2004 first: it runs
+/// [`menu_sound_session`] for each in turn at every start. The Enhanced sound is verified
+/// there and never before the menu: on a library with no verification record on this computer
+/// (copied from another one, moved, or its record lost) that reads every enhanced file,
+/// seconds on a fast drive and minutes on a slow one, and the menu waited for it.
+pub(super) fn menu_sound_families(dir: &Path, store: &AppSettingsStore) -> Vec<bfe_family::GameFamily> {
+    sound_families(dir, store.desktop.enhanced_sound != Some(false))
 }
 
-/// A session that keeps the sound of `family`'s tree in the library `dir` up to date.
-fn sound_session_for(dir: &Path, family: bfe_family::GameFamily, store: &AppSettingsStore) -> Option<PrepareSession> {
-    let enhanced = store.desktop.enhanced_sound != Some(false);
+/// The menu owns this optional preparation session. Dropping it also stops its encoders. It
+/// keeps the sound of `family`'s tree in the library `dir`, its Enhanced sound included.
+pub(super) fn menu_sound_session(dir: &Path, family: bfe_family::GameFamily, store: &AppSettingsStore) -> Option<PrepareSession> {
+    sound_session_for(dir, family, store, store.desktop.enhanced_sound != Some(false))
+}
+
+/// The games of the library `content` whose sound update of this release has a part to run
+/// before the menu, as a step the player sees by name: the battle sound's manifests, which the
+/// 2004 game alone has and which take about a second. A game that is due and not named here
+/// has nothing to wait for (its Enhanced sound is the menu's to verify).
+fn sound_updates_before_the_menu(content: &Path, store: &AppSettingsStore) -> Vec<bfe_family::GameFamily> {
+    let quick = sound_families(content, false);
+    sound_updates_due(content, store).into_iter().filter(|family| quick.contains(family)).collect()
+}
+
+/// A session that keeps the sound of `family`'s tree in the library `dir` up to date; `enhanced`
+/// says whether it verifies the Enhanced sound too.
+fn sound_session_for(dir: &Path, family: bfe_family::GameFamily, store: &AppSettingsStore, enhanced: bool) -> Option<PrepareSession> {
     let swbf2 = family == bfe_family::GameFamily::Swbf2;
     let resources = super::settings::application_resources();
     let platform = current_platform_str().to_string();
@@ -334,11 +350,14 @@ fn record_sound_family(content: &Path, family: bfe_family::GameFamily, store: &A
 
 impl StartupContentState {
     /// The sound update of the next game of `content` this release has not updated (the 2004
-    /// game's, then the 2005 game's), or the menu when none is left. A game whose update cannot
-    /// start is marked as done, as before both games were kept.
+    /// game's, then the 2005 game's), or the menu when none is left. Only the part that is quick
+    /// runs here ([`sound_updates_before_the_menu`]); a game with none, or whose update cannot
+    /// start, is marked as done: the menu's own sessions verify every game's Enhanced sound.
     fn next_sound_update(content: PathBuf, store: &AppSettingsStore) -> Self {
+        let before_the_menu = sound_updates_before_the_menu(&content, store);
         for family in sound_updates_due(&content, store) {
-            match sound_session_for(&content, family, store) {
+            let session = before_the_menu.contains(&family).then(|| sound_session_for(&content, family, store, false)).flatten();
+            match session {
                 Some(session) => {
                     let latest = bfe_desktop::prepare::create_snapshot();
                     return Self::UpdatingSound { session, latest, content, family, started_at: Instant::now() };
@@ -669,6 +688,17 @@ impl StartupContentState {
             eprintln!("preparation: {} has optional work left for later; recording the core and opening the game", family.as_str());
             queue.deferring = true;
         }
+        // A whole library of earlier tools that a start prepares again by itself: this version
+        // changed what is prepared, and the screen says it is updating (what the player starts
+        // from YOUR GAME CONTENT, a rebuild beside the library and PLAY NOW's short run are
+        // something else, and so is a library of these tools that has lost files).
+        queue.updating = !queue.deferring
+            && !queue.from_manage
+            && !queue.rebuild_beside
+            && super::first_run::whole_from_earlier_tools(target_dir, family, super::games::tools_dir(store).as_deref());
+        if queue.updating {
+            eprintln!("preparation: the {} library was complete; this version updates it", family.as_str());
+        }
         // After a sound stage the system ended, the stage runs narrower; at the floor the
         // Enhanced sound is left out for now and the game plays the Classic sound.
         let mut width = 1.;
@@ -756,7 +786,8 @@ impl StartupContentState {
                 store.adopt_desktop(desktop);
                 *self = *state;
                 // The first start of a new release updates the prepared sound files once, before
-                // the menu, as a step the player sees by name.
+                // the menu, as a step the player sees by name: the part that is quick (the menu
+                // then verifies the Enhanced sound behind itself, as at every start).
                 if let Self::Ready(content) = self {
                     let content = content.clone();
                     *self = Self::next_sound_update(content, store);
@@ -920,7 +951,7 @@ impl StartupContentState {
             }
             return None;
         }
-        let work = super::first_run::work(latest, queue.running, Some(&queue.pace_book(latest)));
+        let work = super::first_run::work(latest, queue.running, Some(&queue.book));
         // The steady countdown starts once the tools have planned the work: before that there is
         // no estimate to hold to.
         let planned = work.measured && work.left > 0.;
@@ -1060,12 +1091,8 @@ impl StartupContentState {
             }
             if !queue.next.is_empty() {
                 let (next, game, seconds) = queue.next.remove(0);
-                // The next game is an update of its own when its tree is complete, whatever this one was.
-                queue.updating = super::first_run::tree_complete(&ready, next);
                 // The next game's time as the screen showed it: at this run's pace.
-                queue.expected = seconds
-                    * super::first_run::work(latest, family, Some(&queue.book)).calibration
-                    * if queue.updating { super::pace::UPDATE_SHARE } else { 1. };
+                queue.expected = seconds * super::first_run::work(latest, family, Some(&queue.book)).calibration;
                 queue.running = next;
                 queue.resumed = false;
                 queue.needed = 0.;
@@ -1529,6 +1556,48 @@ mod tests {
         let old = serde_json::json!({"content": library.to_string_lossy(), "release": release_mark()});
         std::fs::write(user_data.join(SOUND_MARK_FILE), old.to_string()).unwrap();
         assert!(sound_updates_due(&library, &store).is_empty());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Before the menu a new release updates the battle sound's manifests and nothing else: the
+    /// 2004 game's, about a second. The Enhanced sound's verification read every enhanced file
+    /// of a library with no record on this computer while the menu waited: the menu's own
+    /// sessions do it behind the menu, for every game of the library.
+    #[test]
+    fn the_sound_update_before_the_menu_leaves_the_enhanced_sound_to_the_menu() {
+        use bfe_family::GameFamily::{Swbf1, Swbf2};
+        let root = env::temp_dir().join(format!("bfe-sound-before-menu-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let library = root.join("game-data");
+        let tree = bfe_content::layout::family_dir(&library, Swbf2);
+        std::fs::create_dir_all(tree.join("audio/enhanced")).unwrap();
+        std::fs::write(tree.join(".prepare-swbf2.json"), b"{}").unwrap();
+        std::fs::create_dir_all(library.join("audio/enhanced")).unwrap();
+        std::fs::write(library.join("audio/index.json"), b"{}").unwrap();
+        let user_data = root.join("user-data");
+        std::fs::create_dir_all(&user_data).unwrap();
+        let store = AppSettingsStore::load(bfe_desktop::paths::DesktopPaths {
+            user_data_dir: user_data.clone(),
+            user_data: user_data.clone(),
+            managed_content_dir: library.clone(),
+            content_root: library.clone(),
+            settings_file: user_data.join("desktop-settings.json"),
+            player_settings_file: user_data.join("player-settings.json"),
+            timings_file: user_data.join("prepare-timings.json"),
+            prepare_log_file: user_data.join("logs").join("prepare.log"),
+            update_root: None,
+            project_root: user_data.clone(),
+        });
+        // Both games are due after an update; only the 2004 game's manifests hold the menu.
+        assert_eq!(sound_updates_due(&library, &store), vec![Swbf1, Swbf2]);
+        assert_eq!(sound_updates_before_the_menu(&library, &store), vec![Swbf1]);
+        // The menu keeps both games' sound behind itself, the Enhanced sound included.
+        assert_eq!(menu_sound_families(&library, &store), vec![Swbf1, Swbf2]);
+        // A library with the 2005 game alone has nothing to wait for.
+        std::fs::remove_dir_all(library.join("audio")).unwrap();
+        assert_eq!(sound_updates_due(&library, &store), vec![Swbf2]);
+        assert!(sound_updates_before_the_menu(&library, &store).is_empty());
+        assert_eq!(menu_sound_families(&library, &store), vec![Swbf2]);
         std::fs::remove_dir_all(root).unwrap();
     }
     /// Verifies that the fallback font atlas produces valid non-empty RGBA pixels and glyph entries.

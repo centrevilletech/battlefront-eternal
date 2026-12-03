@@ -112,6 +112,14 @@ def write(path, data=b"x"):
     return path
 
 
+def recorder_env(script):
+    """The environment in which the tools run `script`, a Python script standing in for the mission
+    recorder: this Python with the script as the one argument before the recorder's command, as the
+    game's own program is run with the argument that makes it the recorder (BFE_SCRIPT_TOOL_ARG).
+    A script run as a program by its first line is POSIX's alone: Windows does not start one."""
+    return {"BFE_SCRIPT_TOOL": sys.executable, "BFE_SCRIPT_TOOL_ARG": str(script)}
+
+
 class Install:
     """GameData with the game's archives and two add-on folders: Abc (spelled
     as Tat3 spells its own, _lvl_pc and Side) and Junk, which has no

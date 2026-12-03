@@ -1692,8 +1692,16 @@ def prepare_all(args, *, stream_session=None):
             if extracting or RUN.changed:
                 for key in ("catalog-update", "environment"):
                     state.unmark(key)
+        # The plan itself says which steps an earlier run left done: a run that continues or updates
+        # a library would else show every step as still to do until the catalog step has run. The
+        # steps a later decision of this run can send round again are left unsaid.
+        def kept(key):
+            return (key not in ("catalog", "catalog-update", "environment", "textures")
+                    and state.done(key) and not needs_output_repair(key))
+
         emit("plan", total=sum(item[3] for item in steps), steps=[
-            {"key": k, "phase": p, "label": l, "weight": w, "available": a} for k, p, l, w, a, *_ in steps])
+            {"key": k, "phase": p, "label": l, "weight": w, "available": a,
+             **({"status": "done", "cached": True} if kept(k) else {})} for k, p, l, w, a, *_ in steps])
 
         def runnable(item):
             key, phase, label, weight, available, *_ = item

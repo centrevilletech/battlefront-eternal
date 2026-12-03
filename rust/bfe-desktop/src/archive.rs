@@ -1346,7 +1346,7 @@ pub fn validate_manifest_for(
 
 /// The bytes this user may still write on the volume holding `dir`, when the system says
 /// (Windows, macOS and Linux all do).
-pub(crate) fn free_space(dir: &Path) -> Option<u64> {
+pub fn free_space(dir: &Path) -> Option<u64> {
     fs4::available_space(dir).ok()
 }
 

@@ -284,15 +284,20 @@ component SetupPhaseCell inherits Rectangle {
     in property <string> label;
     in property <int> state: 0;
     in property <float> pulse: 1.0;
+    // The size of the label's letters, given by the row (it knows how wide its cells are).
+    in property <length> label-size: 12px;
     preferred-height: 10px + phase-label.preferred-height;
     height: self.preferred-height;
     clip: true;
 
-    // 3px top bar (#phases li::before)
+    // 3px top bar (#phases li::before). State 5: a step of the phase failed (the error colors of
+    // the page's title), so a failure page points at the phase instead of showing it finished.
     if root.state != 3 && root.state != 4: Rectangle {
         x: 0px; y: 0px; width: parent.width; height: 3px;
         border-radius: Theme.bfe-track-radius;
-        background: (root.state == 1 || root.state == 2) ? Theme.bfe-accent-fill : Theme.bfe-track;
+        background: root.state == 5
+            ? Theme.bfe-setup-title-error-line
+            : (root.state == 1 || root.state == 2) ? Theme.bfe-accent-fill : Theme.bfe-track;
         opacity: root.state == 1 ? 0.5 : root.state == 2 ? root.pulse : 1.0;
     }
     if root.state == 3 || root.state == 4: Rectangle {
@@ -314,16 +319,18 @@ component SetupPhaseCell inherits Rectangle {
         width: parent.width;
         text: root.state == 3 ? root.label + " OFF" : root.label;
         font-family: Theme.font-family;
-        font-size: min(12px, max(9.5px, 1.25 * Theme.vh));
+        font-size: root.label-size;
         font-weight: 700;
         letter-spacing: 0.12 * self.font-size;
         color: root.state == 2
             ? Theme.bfe-text
-            : root.state == 1
-                ? Theme.bfe-text-dim
-                : root.state == 4
-                    ? Theme.bfe-note
-                    : Theme.bfe-text-faint;
+            : root.state == 5
+                ? Theme.bfe-setup-title-error-ink
+                : root.state == 1
+                    ? Theme.bfe-text-dim
+                    : root.state == 4
+                        ? Theme.bfe-note
+                        : Theme.bfe-text-faint;
         horizontal-alignment: center;
         overflow: elide;
     }
@@ -877,6 +884,10 @@ export component SetupScreen inherits Rectangle {
                         for phase in SetupModel.phases: SetupPhaseCell {
                             horizontal-stretch: 1;
                             label: phase.label;
+                            // Seven cells share the panel. In a narrow one the longest label
+                            // (BATTLEFIELDS, about ten letters wide with its spacing) was cut to
+                            // "BATTLEFIE...": the row's letters shrink to fit before that.
+                            label-size: min(min(12px, max(9.5px, 1.25 * Theme.vh)), max(7px, (root.inner-width - 48px) / 71.4));
                             state: phase.state;
                             pulse: SetupModel.phase-pulse;
                         }

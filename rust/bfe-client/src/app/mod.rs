@@ -475,6 +475,7 @@ pub fn run_standalone_game(opts: StandaloneOptions, with_audio: bool) -> Result<
         later_resting: false,
         later_reload: None,
         sound_content: None,
+        sound_left: Vec::new(),
         menu_after_add: false,
         updates,
         in_battle: false,
@@ -656,6 +657,9 @@ struct StandaloneWindowApp {
     /// A game prepared in the background is in: the menu reloads with it once, at the main menu.
     later_reload: Option<PathBuf>,
     sound_content: Option<PathBuf>,
+    /// The games of the library whose sound the menu has still to look after this start, each
+    /// with the library: one session at a time, the next when the one before it has ended.
+    sound_left: Vec<(PathBuf, bfe_family::GameFamily)>,
     /// ADD A GAME opened the first run from the main menu: when the menus are loaded again,
     /// they open on the main menu, not on the title screen.
     menu_after_add: bool,
@@ -1160,6 +1164,7 @@ impl StandaloneWindowApp {
         let in_menus = matches!(self.state, AppState::Shell)
             && self.sound_session.is_none()
             && self.sound_content.is_none()
+            && self.sound_left.is_empty()
             && !self.in_battle;
         if !in_menus {
             self.additions.stop();
@@ -1482,15 +1487,15 @@ impl StandaloneWindowApp {
                     .map(|(family, _)| model.expected_bytes(*family))
                     .sum();
                 let fresh = needed > 0.;
-                // A complete tree prepared again: this version's update of it (the screen says so, and
-                // counts an update's steps).
-                let updating = resumed && first_run::tree_complete(&target, games[0].0);
+                // A run that continues or updates a library does part of the work: the time a whole
+                // preparation takes is not its time, so none is said until the tools have planned
+                // (their plan says which steps are done already).
+                let seconds = |family| if resumed { 0. } else { seconds(family) };
                 let mut queue = first_run::PrepQueue {
                     running: games[0].0,
                     next: games[1..].iter().map(|(f, g)| (*f, g.clone(), seconds(*f))).collect(),
                     resumed,
-                    updating,
-                    expected: seconds(games[0].0) * if updating { pace::UPDATE_SHARE } else { 1. },
+                    expected: seconds(games[0].0),
                     book: pace::load_book(&self.settings.paths.user_data),
                     back: back.clone(),
                     ..Default::default()
@@ -1669,14 +1674,17 @@ impl StandaloneWindowApp {
                     self.settings.desktop.enhanced_sound = Some(true);
                     let _ = self.settings.save_desktop();
                 }
-                let seconds = |family| model.expected_seconds(family);
+                // Work on the library in place does part of a preparation (the Enhanced sound added,
+                // what is missing made): no whole preparation's time is said for it.
+                let in_place = !target.is_beside_and_swap();
+                let seconds = |family| if in_place { 0. } else { model.expected_seconds(family) };
                 let queue = first_run::PrepQueue {
                     running: games[0].0,
                     next: games[1..]
                         .iter()
                         .map(|(f, g)| (*f, g.clone(), seconds(*f)))
                         .collect(),
-                    resumed: !target.is_beside_and_swap(),
+                    resumed: in_place,
                     expected: seconds(games[0].0),
                     needed: model.expected_bytes(games[0].0),
                     book: pace::load_book(&self.settings.paths.user_data),
@@ -1720,6 +1728,11 @@ impl StandaloneWindowApp {
                 model.recheck(&self.settings);
             }
             Action::Details => model.show_details = !model.show_details,
+            Action::OpenLogs => {
+                if let Some(dir) = self.settings.paths.prepare_log_file.parent() {
+                    open_folder(dir);
+                }
+            }
             Action::Dismiss => {
                 model.message = None;
                 model.cursor = 0;
@@ -1828,6 +1841,9 @@ impl StandaloneWindowApp {
     /// `music_volume`, and `interface_volume`.
     /// A battle that cannot go on: back to the main menu (Multiplayer for an online
     /// battle) with the reason in a notice the player closes like any other.
+    /// Back to the menus from a battle that cannot go on, with `error` shown: a sentence for the
+    /// player (an error in the program's or the driver's own text goes through
+    /// [`Self::battle_stopped`] first).
     fn leave_failed_battle(&mut self, online: bool, error: String) {
         eprintln!("battle stopped: {error}; back to the menu");
         let content_dir = self
@@ -1845,9 +1861,24 @@ impl StandaloneWindowApp {
                 shell.app.stack.push(ScreenId::Multiplayer);
             }
             shell.app.rebuild_cached_rows();
-            shell.app.popup = Some(PopupState::Notice { message: format!("BATTLE ERROR: {error}") });
+            shell.app.popup = Some(PopupState::Notice { message: error });
         }
         release_freed_memory();
+    }
+
+    /// A running battle stopped on `error`, the program's or the graphics driver's own text: it
+    /// is kept in battle-errors.log (this program has no console on Windows) and the player
+    /// reads what happened in plain words.
+    fn battle_stopped(&mut self, error: &str) -> String {
+        let renderer = self.shell.as_ref().map_or("", |shell| shell.gpu_renderer()).to_owned();
+        battle_fault::record(
+            &self.settings.paths.prepare_log_file.with_file_name(battle_fault::LOG),
+            &bfe_desktop::prepare::run_header(&self.settings.paths.content_root),
+            "a battle that was running",
+            &renderer,
+            error,
+        );
+        battle_fault::stopped_message(battle_fault::fault(error))
     }
     /// Leaves a battle sat out for the server list, with the reason when the
     /// session ended on its own.
@@ -3403,6 +3434,15 @@ impl StandaloneWindowApp {
             if let (Some(gate), Some(shell)) = (&mut self.gate, &self.shell) {
                 let mut press = None;
                 match &self.state {
+                    // A start that stopped (a failed preparation, no room on the drive): pictured
+                    // once its page is drawn, and the scripted run ends there with what it says.
+                    AppState::StartupLoader(StartupContentState::FirstRun(model)) if model.stopped => {
+                        if gate.stopped_seen.get_or_insert_with(Instant::now).elapsed().as_secs_f64() >= 1. {
+                            gate.save_shell_shot(shell, "00-first-run-stopped.png")?;
+                            let view = model.view();
+                            return Err(format!("the start stopped on \"{}\": {}", view.title, view.detail));
+                        }
+                    }
                     AppState::StartupLoader(StartupContentState::FirstRun(model)) if !gate.confirmed => {
                         let primary = model.primary_action();
                         if matches!(model.actions().get(primary), Some((_, first_run::Action::Prepare))) {
@@ -3640,8 +3680,18 @@ impl StandaloneWindowApp {
                     } else {
                         None
                     };
+                    // The menu keeps the prepared sound of each game of the library up to date
+                    // behind itself, one game after the other (the Enhanced sound's verification
+                    // is here, never in front of the menu).
                     if let Some(content_dir) = self.sound_content.take() {
-                        self.sound_session = startup::prepared_sound_session(&content_dir, &self.settings);
+                        self.sound_left = startup::menu_sound_families(&content_dir, &self.settings)
+                            .into_iter()
+                            .map(|family| (content_dir.clone(), family))
+                            .collect();
+                    }
+                    if self.sound_session.is_none() && !self.sound_left.is_empty() {
+                        let (content_dir, family) = self.sound_left.remove(0);
+                        self.sound_session = startup::menu_sound_session(&content_dir, family, &self.settings);
                     }
                     if transition.is_none() {
                         if let (Some(gate), Some(shell)) = (&mut self.gate, &mut self.shell) {
@@ -3735,7 +3785,7 @@ impl StandaloneWindowApp {
                             if let Some(shell) = &mut self.shell {
                                 shell.app.push_screen(ScreenId::HostDialog);
                                 shell.app.popup = Some(PopupState::Notice {
-                                    message: format!("HOST ERROR: {err}"),
+                                    message: format!("The server could not start: {err}"),
                                 });
                             }
                             self.state = AppState::Shell;
@@ -3745,7 +3795,7 @@ impl StandaloneWindowApp {
                             if let Some(shell) = &mut self.shell {
                                 shell.app.push_screen(ScreenId::HostDialog);
                                 shell.app.popup = Some(PopupState::Notice {
-                                    message: "HOST ERROR: host start worker disconnected"
+                                    message: "The server could not start: it stopped while it was starting. Try again; if it happens again, please report it."
                                         .to_string(),
                                 });
                             }
@@ -4048,7 +4098,9 @@ impl StandaloneWindowApp {
                         Err(error) if self.gate.is_some() => return Err(error),
                         Err(error) => {
                             let online = matches!(battle.authority, BattleAuthority::Online { .. });
-                            self.leave_failed_battle(online, error);
+                            eprintln!("battle error: {error}");
+                            let message = self.battle_stopped(&error);
+                            self.leave_failed_battle(online, message);
                             return Ok(());
                         }
                     };

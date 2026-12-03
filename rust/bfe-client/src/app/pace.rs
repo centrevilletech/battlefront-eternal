@@ -735,34 +735,6 @@ pub fn plan(family: GameFamily, counts: &Value, enhanced_sound: bool, book: &Pac
 
 /// What this preparation of `family` measured, written into the book: each kind's mean step and
 /// the most of it that ran at once.
-/// What a step takes when a complete library is brought up to this version against the same step of a
-/// whole preparation: the tools make each step again, but most of what it writes is already there. Measured
-/// 2 Dec 2026 on three updates of the 2005 game from generation 15 to 16: 245 s on 4 cores against 1,918 s
-/// shown, 249 s on 50 cores against 705 s, 0.13 to 0.35 of it; the run's own steps correct it as they end.
-pub const UPDATE_SHARE: f64 = 0.25;
-
-/// The book an update's time left is worked out with: every kind of step the run plans at UPDATE_SHARE of
-/// its pace in `book` (this computer's whole preparations, or the reference paces). Only for the time shown;
-/// the book this computer keeps is not changed.
-pub fn for_update(book: &PaceBook, snapshot: &PrepareSnapshot, family: GameFamily) -> PaceBook {
-    let computer = computer();
-    let mut out = book.clone();
-    for step in &snapshot.steps {
-        let kind = kind_of(family, &step.id);
-        if out.kinds.contains_key(&kind) && !book.kinds.contains_key(&kind) {
-            continue;
-        }
-        let from = base(&kind, book, computer, computer.cores, WHOLE_GAME_SOUND_MB);
-        out.kinds.insert(kind, KindPace {
-            seconds: from.seconds * UPDATE_SHARE,
-            together: from.together,
-            first: from.first * UPDATE_SHARE,
-            mid: from.mid * UPDATE_SHARE,
-        });
-    }
-    out
-}
-
 pub fn learn(book: &mut PaceBook, snapshot: &PrepareSnapshot, family: GameFamily) {
     book.sound_tools = SOUND_TOOLS;
     let heavy = heavy_sound(snapshot, family);
@@ -874,6 +846,23 @@ mod tests {
         assert!((estimate.factor - factor).abs() < 1e-9, "{}", estimate.factor);
         assert!((estimate.left - (map.seconds + sound.first) * factor).abs() < 0.5, "{}", estimate.left);
         assert!(estimate.fraction > 0. && estimate.fraction < 1.);
+    }
+
+    /// An update of a whole library: the plan says most steps are done from an earlier run (no
+    /// time of this run's), and the time left is the time of the few that are not.
+    #[test]
+    fn steps_an_earlier_run_left_done_are_not_counted_as_work_left() {
+        let plan = |kept: bool| {
+            let mut snap = create_snapshot();
+            snap.steps = (0..30)
+                .map(|n| step(&format!("map:m{n:02}"), if kept && n > 1 { "done" } else { "pending" }, None, None))
+                .chain((0..12).map(|n| step(&format!("audio:b{n:02}"), if kept { "done" } else { "pending" }, None, None)))
+                .collect();
+            estimate(&snap, GameFamily::Swbf2, &PaceBook::default(), PC, 0.)
+        };
+        let (whole, update) = (plan(false), plan(true));
+        assert!(update.left > 0. && update.left * 3. < whole.left, "an update of two maps {} s, a whole preparation {} s", update.left, whole.left);
+        assert!(update.fraction > 0.5 && whole.fraction == 0., "{} {}", update.fraction, whole.fraction);
     }
 
     #[test]

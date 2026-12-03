@@ -716,8 +716,6 @@ def prepare_opening(args, *, initializing=False):
         sound_stage.battles = list(sounds)
         sound_stage.session = directory
         sizes = step_sizes(GAME, manifests_by_map)
-        emit("plan", total=sum(s[3] for s in steps), steps=[
-            dict(key=k, phase=p, label=l, weight=w, available=a, size=sizes.get(k, 0)) for k,p,l,w,a,*_ in steps])
         keys = {s[0] for s in steps}
         for key in actual.keys() - keys - {"*"}:
             actual.setdefault("*", []).extend(actual[key])
@@ -762,6 +760,8 @@ def prepare_opening(args, *, initializing=False):
         done = set(state.data["done"]) & keys
         pending, skipped = [], []
         shared_out, kept_files = {}, {}
+        # What is known of each step before anything runs (kept from an earlier run, off, unavailable).
+        known = {}
         for item in steps:
             key, phase, label, weight, ready = item[:5]
             rows = actual.get(key, [])
@@ -786,14 +786,23 @@ def prepare_opening(args, *, initializing=False):
                 if key in shared_files:
                     kept_files[key] = shared_files[key]
                     shared_out.update((rel, actual_shared[rel]) for rel in shared_files[key])
-                emit("step", key=key, status="done", cached=True, phase=phase, label=label, weight=weight)
+                known[key] = dict(status="done", cached=True)
             elif key not in plan:
-                emit("step", key=key, status="off", phase=phase, label=label, weight=weight)
+                known[key] = dict(status="off")
             elif not ready:
                 skipped.append(key)
-                emit("step", key=key, status="unavailable", phase=phase, label=label, weight=weight)
+                known[key] = dict(status="unavailable")
             else:
                 pending.append(item)
+        # The plan itself says which steps an earlier run left done: a run that continues or updates
+        # a library never shows as if every step were still to do (a 4 minute update read "about 32
+        # min left" until the kept steps were reported one by one). The step events follow as before.
+        emit("plan", total=sum(s[3] for s in steps), steps=[
+            dict(key=k, phase=p, label=l, weight=w, available=a, size=sizes.get(k, 0), **known.get(k, {}))
+            for k, p, l, w, a, *_ in steps])
+        for key, phase, label, weight, *_ in steps:
+            if key in known:
+                emit("step", key=key, phase=phase, label=label, weight=weight, **known[key])
         if kept_files and products.SOUND_INDEX in actual_shared:
             shared_out[products.SOUND_INDEX] = actual_shared[products.SOUND_INDEX]
 
