@@ -1355,6 +1355,29 @@ fn ordinary_admission_live_spawning_weapons_and_arena_script_victory() {
     run_flat_battle(FlatMission::invented(), 707);
 }
 
+#[test]
+fn conquest_counts_living_bots_apart_from_the_player_and_reserves() {
+    let mission = FlatMission { mode: "con", ..FlatMission::invented() };
+    let (files, _, _) = flat_files(mission, 83, false);
+    let (mut world, admitted, _) = prepared_world_from(&files, mission, 83, 1);
+    let mut clock = WorldClockState { hz: 60., max_steps: 4., max_debt: 8., budget: f64::INFINITY, ..Default::default() };
+    let mut peak = [0; 2];
+    for tick in 1..=180 {
+        flat_step(&mut world, admitted.units, &mut clock, tick);
+        let store = &world.sim.store;
+        for (i, team) in store.spawning.teams.iter().skip(1).take(2).enumerate() {
+            let bots = team.characters.iter().filter_map(|&r| store.character.get(r))
+                .filter(|c| !c.human && c.unit.and_then(|r| store.unit.get(r)).is_some_and(|u| u.alive)).count();
+            assert!(bots <= 1, "team {} exceeded its live AI setting at tick {tick}", i + 1);
+            peak[i] = peak[i].max(bots);
+        }
+    }
+    assert_eq!(peak, [1, 1], "the player leaves the full AI allowance on both teams");
+    for team in &world.sim.store.spawning.teams[1..=2] {
+        assert_eq!(team.characters.len(), 12, "the mission keeps its declared character places");
+    }
+}
+
 #[derive(Clone, Copy)]
 struct FlatMission<'a> {
     map: &'a str, era: &'a str, mode: &'a str, entry: &'a str, prepared: bool,

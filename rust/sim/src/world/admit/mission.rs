@@ -356,6 +356,7 @@ impl MissionSelection {
 fn team_rows(
     rules: &ScriptRules,
     battle: &Battle,
+    conquest: bool,
 ) -> Result<ContentValue, AdmitError> {
     let host = rules.host();
     let roster = battle.roster_report()
@@ -366,7 +367,10 @@ fn team_rows(
             return Err(error("invalid mission team"));
         }
         let declared = team.unit_count.unwrap_or(0);
-        let mut population = declared.min(host.config.effective_assault_num_bots());
+        // In Conquest the two armies keep the mission's character places. The AI
+        // setting limits bodies on the field, so a player or a casualty leaves room.
+        let army = conquest && id <= 2;
+        let population = if army { declared.min(64) } else { declared.min(host.config.effective_assault_num_bots()) };
         if population > 64
             || team.classes.is_empty()
             || team.classes.len() > crate::battle::spawning::CLASS_CAPACITY
@@ -390,12 +394,12 @@ fn team_rows(
             quotas.push((class.min_units as u32).min(population));
             limits.push((max as u32).min(population));
         }
-        population = population.min(limits.iter().sum());
+        let class_places = population.min(limits.iter().sum());
         // When the bot preference shrinks the roster, share the available
         // places between the declared minimums before filling flexible slots.
         let minimums = quotas.clone();
         quotas.fill(0);
-        let mut left = population;
+        let mut left = class_places;
         while left > 0 && quotas.iter().zip(&minimums).any(|(n, min)| n < min) {
             for (n, min) in quotas.iter_mut().zip(&minimums) {
                 if left > 0 && *n < *min {
@@ -425,7 +429,7 @@ fn team_rows(
         let mut row = Object::from_written(vec![
             ("name".into(), team.name.as_deref().map_or(ContentValue::Null, ContentValue::str)),
             ("classes".into(), ContentValue::Array(Rc::new(slots))),
-            ("units".into(), ContentValue::Number(population.into())),
+            ("units".into(), ContentValue::Number(if army { population } else { class_places }.into())),
             ("reinforcements".into(), tickets.map_or(ContentValue::Null, ContentValue::Number)),
         ]);
         // The hero the script names for the team (SetHeroClass), when its class is prepared: the shared
@@ -623,7 +627,8 @@ pub(super) fn prepare<T>(
         fresh.goal_handles(),
     )
     .map_err(|e| error(e.to_string()))?;
-    if matches!(mode, "con" | "conquest") {
+    let conquest = matches!(mode, "con" | "conquest");
+    if conquest {
         let limits = &mut rules.host_mut().mode_limits;
         limits.conquest_max_time_limit = preferences.time_limit_minutes.map(seconds);
         limits.reinforcement_percent = preferences.reinforcement_percent.filter(|pct| *pct != 100);
@@ -679,7 +684,11 @@ pub(super) fn prepare<T>(
         factions: [1, 2].map(|team| setup.teams.get(&team).and_then(|t| t.name.clone())),
     };
     bfe_content::vehicle_swbf2::attach(&mut battle, &vehicle_teams).map_err(error)?;
-    let teams = team_rows(&rules, &battle)?;
+    let teams = team_rows(&rules, &battle, conquest)?;
+    let bot_limit = conquest.then(|| crate::battle::spawning::mission::BotLimit {
+        per_team: rules.host().match_flags.num_bots.unwrap_or_else(|| rules.host().config.effective_assault_num_bots()),
+        unit_scale: options.bots.unit_scale(),
+    });
     let mut opt = options.clone();
     opt.unit = Some(selected.to_owned());
     opt.side = selected.split('_').next().unwrap().to_owned();
@@ -775,6 +784,11 @@ pub(super) fn prepare<T>(
         .prepare_script_rules(&selection.mode, params, rules)
         .map_err(|e| error(format!("{e:?}")))?;
     let result = construct(&mut fresh, content, &tracked, &opt)?;
+    if let Some(limit) = bot_limit {
+        let waves = fresh.event_rules_mut().and_then(|rules| rules.waves.as_mut())
+            .ok_or_else(|| error("missing Conquest spawn waves"))?;
+        waves.live_bot_limit = Some(limit);
+    }
     // A network battle's medals give their bonus at once; Instant Action's by the player's career.
     fresh.set_medal_career(if network {
         crate::battle::rules::awards::MedalCareer::Network

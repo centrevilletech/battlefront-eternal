@@ -628,6 +628,11 @@ impl EventDriven {
                 tally.bonus = if human { tally.bonuses(&self.career) } else { 0 };
             }
             if let Some(script) = self.handler.script() {
+                if let Some(limit) = script.host().match_flags.num_bots {
+                    if let Some(active) = self.waves.as_mut().and_then(|w| w.live_bot_limit.as_mut()) {
+                        active.per_team = limit;
+                    }
+                }
                 let rates = script.host().post_rules.rates;
                 for i in 0..s.battle.team_ids.len() {
                     let team = s.battle.team_ids[i];
