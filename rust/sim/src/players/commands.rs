@@ -329,10 +329,21 @@ fn swbf2_apply(w: &mut World, players: &mut Players, key: usize, unit: Ref<Unit>
         // The game reads the roll button's down state on every tick a soldier could roll. A client that
         // sends that level also sends each press as an edge for an older server; here the press is
         // consumed and only the level rolls, so a press taken late can never roll after the release.
-        // A level the mailbox only repeats (this tick's command lost or not yet in) starts no roll.
-        let held = p.controls.has(extra.roll_held);
-        p.controls.roll_level |= held;
-        let roll = (p.controls.take(extra.roll) && !p.controls.roll_level) || (held && p.controls.held_fresh);
+        // A level the mailbox only repeats (this tick's command lost or not yet in) starts no roll. The level
+        // of every command taken this tick counts: a one-tick tap whose release came in with it (jitter) was
+        // held, and rolls. A press whose own command never came (lost: each packet carries the latest command
+        // and the presses of its last 30 ticks) is known by its press alone: a press rolls when no level was
+        // seen held within `ROLL_PRESS_WINDOW` ticks, so it rolls once, a packet late, and never after a
+        // level already rolled for it.
+        const ROLL_PRESS_WINDOW: f64 = 45.0;
+        let tick = p.controls.sequence;
+        let held = p.controls.held_fresh && p.controls.held_in_take(extra.roll_held);
+        if held {
+            p.controls.roll_seen = tick;
+        }
+        p.controls.roll_level |= held || p.controls.has(extra.roll_held);
+        let press = p.controls.take(extra.roll);
+        let roll = held || (press && (!p.controls.roll_level || tick - p.controls.roll_seen > ROLL_PRESS_WINDOW));
         let edge = p.controls.take_first(&[extra.block_press, extra.block_release]);
         let (pressed, released) = (edge == Some(extra.block_press), edge == Some(extra.block_release));
         let held = shadow.swbf2.block && shadow.swbf2_life == life;
@@ -614,6 +625,16 @@ mod tests {
         players.pool.get_mut(key).unwrap().controls.held_fresh = false;
         apply(&mut world, &mut players, key, unit, &Command::default(), &[], 8., 1., 0.);
         assert!(!players.shadows[unit.slot as usize].swbf2.roll);
+        players.pool.get_mut(key).unwrap().controls.held_fresh = true;
+        // A one-tick tap whose release came in the same take (jitter): the press's command held the level.
+        assert!(players.pool.get_mut(key).unwrap().controls.accept(1., 20., 0., &[], &[]));
+        players.pool.get_mut(key).unwrap().controls.note_taken(&[level]);
+        apply(&mut world, &mut players, key, unit, &Command::default(), &[], 20., 1., 0.);
+        assert!(players.shadows[unit.slot as usize].swbf2.roll, "a merged tap rolls");
+        assert!(!step(&mut players, &mut world, 21., &[], &[press]), "and its press does not roll again");
+        // A tap whose own command was lost: only its press came, long after any level; it rolls once.
+        assert!(step(&mut players, &mut world, 90., &[], &[press]), "a lost tap's press rolls");
+        assert!(!step(&mut players, &mut world, 91., &[], &[]));
     }
 
     // A 2005 soldier's combo buttons and setting: levels from the semantic

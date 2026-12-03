@@ -65,6 +65,9 @@ pub struct Mailbox {infantry: Option<LifeInputs<crate::units::infantry::Controls
     /// The packets the players' phase consumed since the host's last exchange:
     /// the host frees their lent producer objects when it hears of them.
     consumed:Vec<f64>,
+    /// The codes held in any command this tick's take consumed (`down` keeps only the last command's): a one-tick
+    /// press whose release came in the same take was still held.
+    held_in_take:Vec<StrId>,
     /// InputMailbox.push borrows one admitted bank, returned on every retirement.
     entries:Vec<ImEntry>}
 impl Mailbox {
@@ -80,7 +83,7 @@ impl Mailbox {
         let names=["mouseScale","invertMouse","firstPerson","aspect","viewTick","flightSettings","gamepad"].map(|s|strings.intern_str(s));
         Some(Self {infantry:None,pilot:None,rejected:0,state:ImState {epoch,capacity,queue:Vec::with_capacity(capacity.clamp(0.,4096.) as usize),view:Vec::with_capacity(7),..Default::default()},
             publication:WireOwnFacts {held_valid:true,recon_aspect:1.,view:WiView {profile_found:true,..Default::default()},spawn:WireSpawnFacts {valid:true,..Default::default()},..Default::default()},names,codes,
-            taken:ImTaken {actions:Vec::with_capacity(2048),look:Vec::with_capacity(2048),human:Vec::with_capacity(16*capacity as usize),fire:Vec::with_capacity(16*capacity as usize)},retired:Vec::with_capacity(2*capacity as usize),down:Vec::with_capacity(64),down_out:Vec::with_capacity(64),consumed:Vec::with_capacity(capacity as usize),entries})
+            taken:ImTaken {actions:Vec::with_capacity(2048),look:Vec::with_capacity(2048),human:Vec::with_capacity(16*capacity as usize),fire:Vec::with_capacity(16*capacity as usize)},retired:Vec::with_capacity(2*capacity as usize),down:Vec::with_capacity(64),down_out:Vec::with_capacity(64),consumed:Vec::with_capacity(capacity as usize),held_in_take:Vec::with_capacity(64),entries})
     }
     // WiView's presence flags remain independent from numeric values. In
     // particular a viewTick of zero and a signed-zero axis stay observable.
@@ -146,6 +149,9 @@ impl Mailbox {
         }
         if let Some(extra) = &mut self.pilot { extra.consume(entry.sequence, |input, current| input.carry_edges(*current)); }
         self.down.clear();self.down.extend(entry.codes.iter().copied().take(64));
+        for &code in entry.codes.iter().take(64) {
+            if !self.held_in_take.contains(&code) && self.held_in_take.len()<64 {self.held_in_take.push(code);}
+        }
         self.publication.held.0.fill(0);self.publication.held_valid=true;
         for code in &entry.codes {if let Some(bit)=self.codes.iter().position(|id|id==code).filter(|&bit|bit<128) {self.publication.held.0[bit>>3]|=1<<(bit&7);} else {self.publication.held_valid=false;}}
         for field in &entry.view {if let Some(key)=self.names.iter().position(|&id|id==field.key) {self.view(key,true,&entry.publication);}}
@@ -162,6 +168,7 @@ impl Mailbox {
     /// true when it was admitted; a refused burst leaves an empty command,
     /// where the host threw and lost the tick.
     pub fn take_command(&mut self,tick:f64,generation:f64,strings:&mut Strings)->bool {
+        self.held_in_take.clear();
         if let Some(extra) = &mut self.infantry {
             if self.state.generation != generation { extra.current = Default::default(); }
             extra.current.roll = false;
@@ -203,6 +210,8 @@ impl Mailbox {
     pub fn taken(&self)->&ImTaken {&self.taken}
     /// The held codes of the last consumed entry.
     pub fn down(&self)->&[StrId] {&self.down}
+    /// The codes held in any entry the last take consumed.
+    pub fn held_in_take(&self)->&[StrId] {&self.held_in_take}
     /// Whether the command carries the view field (its key's index in
     /// InputMailbox's `keys`: mouseScale, invertMouse, firstPerson, aspect,
     /// viewTick, flightSettings, gamepad).

@@ -137,6 +137,8 @@ fn take(w: &mut World, p: &mut Player, tick: f64, generation: f64, command: &mut
     }
     // A command taken this tick brought the held codes; otherwise they repeat an older one's.
     p.controls.held_fresh = w.input.mailboxes.get(p.mailbox).is_some_and(|m| m.state.ack_tick == tick);
+    let held = w.input.mailboxes.get(p.mailbox).map_or(&[][..], |m| m.held_in_take());
+    p.controls.note_taken(held);
     ok
 }
 

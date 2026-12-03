@@ -119,6 +119,12 @@ pub struct Controls {
     /// The held codes came with a command taken this tick; false while the
     /// mailbox repeats an older command's (its own packet lost or not yet in).
     pub held_fresh: bool,
+    /// The tick a 2005 roll button's level was last seen held in a command taken that tick.
+    pub roll_seen: f64,
+    /// The codes held in any command taken this tick (`down` keeps the last
+    /// one's): two commands in one tick, a press then its release, still
+    /// held the press.
+    taken: Vec<StrId>,
 }
 
 impl Default for Controls {
@@ -127,8 +133,16 @@ impl Default for Controls {
 
 impl Controls {
     pub fn new() -> Self {
-        Self { epoch: 0.0, generation: 0.0, sequence: 0.0, down: Vec::with_capacity(64), queued: ActionQueue::new(), roll_level: false, held_fresh: true }
+        Self { epoch: 0.0, generation: 0.0, sequence: 0.0, down: Vec::with_capacity(64), queued: ActionQueue::new(), roll_level: false, held_fresh: true, roll_seen: f64::NEG_INFINITY, taken: Vec::with_capacity(64) }
     }
+
+    /// The codes held in any command taken this tick (the mailbox's take).
+    pub fn note_taken(&mut self, codes: &[StrId]) {
+        self.taken.clear();
+        self.taken.extend(codes.iter().copied().take(64));
+    }
+    /// Whether any command taken this tick held `code`.
+    pub fn held_in_take(&self, code: StrId) -> bool { self.taken.contains(&code) }
 
     /// CommandControls.accept: an older epoch, a repeated sequence or an
     /// older life is refused; a new epoch or life clears what the old one
@@ -143,6 +157,9 @@ impl Controls {
         self.sequence = sequence;
         self.down.clear();
         self.down.extend(down.iter().copied().take(64));
+        // One command taken: its held codes are the tick's (the players' phase widens them to every command the
+        // mailbox took this tick).
+        self.note_taken(down);
         for &action in actions { self.queued.add(action); }
         true
     }
