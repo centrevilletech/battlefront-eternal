@@ -427,9 +427,12 @@ impl StartupContentState {
             .map(PathBuf::from);
         let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
         let exe_path = env::current_exe().unwrap_or_else(|_| cwd.join("bfe-client"));
+        // Saved folders that are gone are looked for where they moved before anything reads them:
+        // a library is never prepared again because a path changed.
+        super::moved::repoint_saved(store, home.as_deref(), current_platform_str());
         let found_dir = store.desktop.found_content_dir.as_ref().map(PathBuf::from);
         let home_ref = home.as_deref().unwrap_or(cwd.as_path());
-        let likely = likely_content_dirs(
+        let mut likely = likely_content_dirs(
             found_dir.as_deref(),
             false,
             &store.paths.project_root,
@@ -437,6 +440,11 @@ impl StartupContentState {
             None,
             home_ref,
         );
+        // The default data folder too: a library that came there with the user folder (another
+        // computer, a renamed user) while the settings name another folder is found and played.
+        if !likely.contains(&store.paths.managed_content_dir) {
+            likely.push(store.paths.managed_content_dir.clone());
+        }
 
         // A re-preparation whose core was done when the app closed (or was ended, or the computer
         // went off) is finished now, as PLAY NOW would have: the core recorded as complete, swapped
@@ -460,13 +468,13 @@ impl StartupContentState {
         // The 2004 discovery below cannot recognize a library holding only the 2005 game.
         let saved = store.desktop.chosen_content_dir.as_deref()
             .or(store.desktop.content_dir.as_deref())
-            .map(Path::new);
+            .map(PathBuf::from);
         // A 2005 library whose record an earlier version left unfinished with every file there is
         // complete again before anything reads it: the saved one, and the one in the default place.
-        for dir in saved.into_iter().chain([store.paths.content_root.as_path(), store.paths.managed_content_dir.as_path()]) {
+        for dir in saved.as_deref().into_iter().chain([store.paths.content_root.as_path(), store.paths.managed_content_dir.as_path()]) {
             super::games::restore_swbf2(dir, tools_opt);
         }
-        if let Some(dir) = saved {
+        if let Some(dir) = saved.as_deref() {
             if !is_usable_content_dir(dir) && super::games::prepared_games(dir, tools_opt).swbf2 {
                 // Prepared by an older generation, with a copy of the game here: it is brought up to date by
                 // itself, as a library holding both games is below (the older tree plays until then).
@@ -478,6 +486,7 @@ impl StartupContentState {
                     &env_map,
                     tools_opt,
                 );
+                super::moved::adopt_found(store, bfe_family::GameFamily::Swbf2, &swbf2.installs);
                 if swbf2.continues()
                     && !super::optional_later::queued_for(&store.paths.user_data, dir, bfe_family::GameFamily::Swbf2)
                 {
@@ -527,6 +536,9 @@ impl StartupContentState {
                     &env_map,
                     tools_opt,
                 );
+                // A saved copy that is gone is the one the store search found now.
+                super::moved::adopt_found(store, bfe_family::GameFamily::Swbf1, &res.installs);
+                super::moved::adopt_found(store, bfe_family::GameFamily::Swbf2, &swbf2.installs);
                 // A preparation that was started and did not finish, or content an update made
                 // out of date for the copy it came from, continues without a question.
                 let resume = store.desktop.preparing_content_dir.is_some()

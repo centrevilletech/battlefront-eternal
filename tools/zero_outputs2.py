@@ -186,6 +186,27 @@ def same_game(saved, game):
         return False
 
 
+def moved_here(saved, game):
+    """The copy the record names moved: its folder is gone (the game reinstalled elsewhere, another drive
+    letter, a renamed user, the library taken to another computer, by either system's spelling) and `game`,
+    a copy of the same game, is here. Its record is this copy's: what was prepared stands (the preparation
+    still checks what it reads from the copy, such as the missions' inputs) and the record names the new
+    place from now on. A folder that is still there is another copy."""
+    if not isinstance(saved, str) or not saved:
+        return False
+    if not (PurePosixPath(saved).is_absolute() or PureWindowsPath(saved).is_absolute()):
+        return False
+    try:
+        return not os.path.exists(saved) and Path(game).is_dir()
+    except (OSError, ValueError):
+        return False
+
+
+def same_or_moved(saved, game):
+    """The record's copy is this one, by another spelling or moved here (same_game, moved_here)."""
+    return same_game(saved, game) or moved_here(saved, game)
+
+
 class Receipt:
     """Read only the fields that affect a 2005 resume. Publish a stable, atomic receipt."""
 
@@ -196,7 +217,7 @@ class Receipt:
             saved = json.loads(path.read_bytes())
         except (FileNotFoundError, ValueError):
             saved = {}
-        if (not isinstance(saved, dict) or saved.get("family") != "swbf2" or not same_game(saved.get("game"), game)
+        if (not isinstance(saved, dict) or saved.get("family") != "swbf2" or not same_or_moved(saved.get("game"), game)
                 or saved.get("version") != STATE_VERSION or not isinstance(saved.get("done"), list)
                 or not all(isinstance(k, str) for k in saved["done"])):
             saved = {}
@@ -206,7 +227,8 @@ class Receipt:
                                        ("commonVersion", COMMON_VERSION, "common")):
             if saved.get(field) != version:
                 done = [k for k in done if not k.startswith(prefix)]
-        recorded_game = saved.get("game") if saved else str(game)
+        # The same copy keeps the spelling it was recorded with; one that moved here is recorded where it is now.
+        recorded_game = saved.get("game") if saved and same_game(saved.get("game"), game) else str(game)
         self.data = dict(version=STATE_VERSION, game=recorded_game, family="swbf2", done=done,
                          mapImportVersion=MAP_IMPORT_VERSION, muzzleVersion=SIDE_EXPORT_VERSION,
                          commonVersion=COMMON_VERSION, swbf2Version=saved.get("swbf2Version"),

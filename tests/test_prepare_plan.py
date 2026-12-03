@@ -364,6 +364,33 @@ class ImportMigrationTests(unittest.TestCase):
             resumed = prepare.State(path)
             self.assertTrue(resumed.done('map:yav1'))
 
+    def test_a_copy_that_moved_keeps_its_work_and_is_recorded_where_it_is_now(self):
+        import json
+        import tempfile
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / '.prepare.json'
+            done = ['catalog', 'side:rep', 'common', 'map:yav1']
+            game = Path(root) / 'new' / 'GameData' / 'Data' / '_LVL_PC'
+            game.mkdir(parents=True)
+            with unittest.mock.patch.object(prepare, 'GAME', game):
+                for gone in (str(Path(root) / 'old' / 'GameData' / 'Data' / '_LVL_PC'),
+                             'Q:\\Games\\Star Wars Battlefront\\GameData\\Data\\_LVL_PC'):
+                    with self.subTest(gone=gone):
+                        path.write_text(json.dumps({'version': prepare.STATE_VERSION, 'game': gone, 'addOns': [],
+                            'mapImportVersion': prepare.MAP_IMPORT_VERSION, 'muzzleVersion': prepare.SIDE_EXPORT_VERSION,
+                            'commonVersion': prepare.COMMON_VERSION, 'done': done}))
+                        state = prepare.State(path, installed=[], skipped=[])
+                        self.assertEqual(state.data['done'], done)
+                        state.mark('shell')
+                        saved = json.loads(path.read_text())
+                        self.assertEqual(saved['game'], str(game))
+                        self.assertTrue(prepare.State(path, installed=[], skipped=[]).done('map:yav1'))
+                # Another copy that is still there: its work is not this copy's.
+                other = Path(root) / 'other'
+                other.mkdir()
+                path.write_text(json.dumps({'version': prepare.STATE_VERSION, 'game': str(other), 'done': done}))
+                self.assertEqual(prepare.State(path, installed=[], skipped=[]).data['done'], [])
+
     def test_old_muzzles_rebuild_only_side_steps(self):
         import json
         import tempfile

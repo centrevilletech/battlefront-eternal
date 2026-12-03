@@ -694,7 +694,7 @@ fn identify_install_with(ops: &Ops, install_dir: &Path) -> Checked<Swbf2Install>
 }
 
 /// The recorded source can come from another desktop platform when a tree is imported.
-fn absolute_game(game: &str) -> bool {
+pub(crate) fn absolute_game(game: &str) -> bool {
     let bytes = game.as_bytes();
     game.starts_with('/')
         || (bytes.len() >= 3
@@ -707,16 +707,21 @@ fn absolute_game(game: &str) -> bool {
         })
 }
 
-/// Whether the folder a record names is this copy. A record naming a folder that is not
-/// there is from another copy; a failed lookup is an error.
+/// Whether the folder a record names is this copy. A record naming a folder that is not there
+/// (in another system's spelling either) is of a copy that moved here: the game reinstalled
+/// elsewhere, another drive letter, a renamed user, the library taken to another computer. The
+/// library stays this copy's, never cleared or prepared again because a path changed; the tools
+/// check what they read from the copy (the missions' inputs) and record its new place. A folder
+/// that is still there and is not this copy is another copy. A failed lookup is an error.
 fn names_install(ops: &Ops, game: &str, install: &Swbf2Install) -> Checked<bool> {
     let path = Path::new(game);
     if !path.is_absolute() {
-        return Ok(false);
+        // Absolute in another system's spelling (the record's own check): not on this computer.
+        return Ok(absolute_game(game));
     }
     Ok(match ops.identity(path).map_err(io_failure("look up", path))? {
         Some(handle) => handle == install.handle,
-        None => false,
+        None => true,
     })
 }
 

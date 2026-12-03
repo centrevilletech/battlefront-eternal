@@ -60,6 +60,7 @@ mod slint_options;
 mod slint_mp;
 mod slint_mods;
 mod mods_manager;
+mod moved;
 pub mod script;
 pub mod settings;
 pub mod shell;
@@ -1460,7 +1461,7 @@ impl StandaloneWindowApp {
                         return;
                     };
                     let game = copy.dir.clone();
-                    let target = self.settings.paths.managed_content_dir.clone();
+                    let target = moved::library_or_default(&self.settings);
                     self.state = AppState::StartupLoader(
                         match StartupContentState::start_prepare(&game, &target, &mut self.settings) {
                             Ok(state) => state,
@@ -1474,7 +1475,9 @@ impl StandaloneWindowApp {
                     );
                     return;
                 }
-                let target = back.clone().unwrap_or_else(|| self.settings.paths.managed_content_dir.clone());
+                // Not opened from the menu: the saved library, continued or brought up to date where the
+                // player keeps it (a drive of its own, a folder they chose), else the default data folder.
+                let target = back.clone().unwrap_or_else(|| moved::library_or_default(&self.settings));
                 let seconds = |family| model.expected_seconds(family);
                 let resumed = model.resume || !model.retry.is_empty();
                 let is_fresh_family = |family: bfe_family::GameFamily| match family {
