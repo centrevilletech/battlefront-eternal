@@ -6,41 +6,41 @@ uniform mat3 normalMatrix;
 uniform vec3 cameraPosition;
 uniform bool isOrthographic;
 #ifdef USE_INSTANCING
-	attribute mat4 instanceMatrix;
+	in mat4 instanceMatrix;
 #endif
 #ifdef USE_INSTANCING_COLOR
-	attribute vec3 instanceColor;
+	in vec3 instanceColor;
 #endif
 #ifdef USE_INSTANCING_MORPH
 	uniform sampler2D morphTexture;
 #endif
-attribute vec3 position;
-attribute vec3 normal;
-attribute vec2 uv;
+in vec3 position;
+in vec3 normal;
+in vec2 uv;
 #ifdef USE_UV1
-	attribute vec2 uv1;
+	in vec2 uv1;
 #endif
 #ifdef USE_UV2
-	attribute vec2 uv2;
+	in vec2 uv2;
 #endif
 #ifdef USE_UV3
-	attribute vec2 uv3;
+	in vec2 uv3;
 #endif
 #ifdef USE_TANGENT
-	attribute vec4 tangent;
+	in vec4 tangent;
 #endif
 #if defined( USE_COLOR_ALPHA )
-	attribute vec4 color;
+	in vec4 color;
 #elif defined( USE_COLOR )
-	attribute vec3 color;
+	in vec3 color;
 #endif
 #ifdef USE_SKINNING
-	attribute vec4 skinIndex;
-	attribute vec4 skinWeight;
+	in vec4 skinIndex;
+	in vec4 skinWeight;
 #endif
 
-attribute float treeGroup;
-varying float vTreeGroup;
+in float treeGroup;
+out float vTreeGroup;
 
 #define PI 3.141592653589793
 #define PI2 6.283185307179586
@@ -48,16 +48,16 @@ varying float vTreeGroup;
 #define RECIPROCAL_PI 0.3183098861837907
 #define RECIPROCAL_PI2 0.15915494309189535
 #define EPSILON 1e-6
-#ifndef saturate
-#define saturate( a ) clamp( a, 0.0, 1.0 )
+#ifndef bfeSaturate
+#define bfeSaturate( a ) clamp( a, 0.0, 1.0 )
 #endif
-#define whiteComplement( a ) ( 1.0 - saturate( a ) )
+#define whiteComplement( a ) ( 1.0 - bfeSaturate( a ) )
 float pow2( const in float x ) { return x*x; }
 vec3 pow2( const in vec3 x ) { return x*x; }
 float pow3( const in float x ) { return x*x*x; }
 float pow4( const in float x ) { float x2 = x*x; return x2*x2; }
-float max3( const in vec3 v ) { return max( max( v.x, v.y ), v.z ); }
-float average( const in vec3 v ) { return dot( v, vec3( 0.3333333 ) ); }
+float bfeMax3( const in vec3 v ) { return max( max( v.x, v.y ), v.z ); }
+float bfeAverage( const in vec3 v ) { return dot( v, vec3( 0.3333333 ) ); }
 highp float rand( const in vec2 uv ) {
 	const highp float a = 12.9898, b = 78.233, c = 43758.5453;
 	highp float dt = dot( uv.xy, vec2( a,b ) ), sn = mod( dt, PI );
@@ -67,7 +67,7 @@ highp float rand( const in vec2 uv ) {
 	float precisionSafeLength( vec3 v ) { return length( v ); }
 #else
 	float precisionSafeLength( vec3 v ) {
-		float maxComponent = max3( abs( v ) );
+		float maxComponent = bfeMax3( abs( v ) );
 		return length( v / maxComponent ) * maxComponent;
 	}
 #endif
@@ -83,7 +83,7 @@ struct ReflectedLight {
 	vec3 indirectSpecular;
 };
 #ifdef USE_ALPHAHASH
-	varying vec3 vPosition;
+	out vec3 vPosition;
 #endif
 vec3 transformDirection( in vec3 dir, in mat4 matrix ) {
 	return normalize( ( matrix * vec4( dir, 0.0 ) ).xyz );
@@ -163,7 +163,7 @@ vec3 getAmbientLightIrradiance( const in vec3 ambientLightColor ) {
 float getDistanceAttenuation( const in float lightDistance, const in float cutoffDistance, const in float decayExponent ) {
 	float distanceFalloff = 1.0 / max( pow( lightDistance, decayExponent ), 0.01 );
 	if ( cutoffDistance > 0.0 ) {
-		distanceFalloff *= pow2( saturate( 1.0 - pow4( lightDistance / cutoffDistance ) ) );
+		distanceFalloff *= pow2( bfeSaturate( 1.0 - pow4( lightDistance / cutoffDistance ) ) );
 	}
 	return distanceFalloff;
 }
@@ -186,7 +186,7 @@ float getSpotAttenuation( const in float coneCosine, const in float penumbraCosi
 	struct PointLight {
 		vec3 position;
 		vec3 color;
-		float distance;
+		float bfeDistance;
 		float decay;
 	};
 	uniform PointLight pointLights[ 15 ];
@@ -195,7 +195,7 @@ float getSpotAttenuation( const in float coneCosine, const in float penumbraCosi
 		light.direction = normalize( lVector );
 		float lightDistance = length( lVector );
 		light.color = pointLight.color;
-		light.color *= getDistanceAttenuation( lightDistance, pointLight.distance, pointLight.decay );
+		light.color *= getDistanceAttenuation( lightDistance, pointLight.bfeDistance, pointLight.decay );
 		light.visible = ( light.color != vec3( 0.0 ) );
 	}
 #endif
@@ -204,7 +204,7 @@ float getSpotAttenuation( const in float coneCosine, const in float penumbraCosi
 		vec3 position;
 		vec3 direction;
 		vec3 color;
-		float distance;
+		float bfeDistance;
 		float decay;
 		float coneCos;
 		float penumbraCos;
@@ -218,7 +218,7 @@ float getSpotAttenuation( const in float coneCosine, const in float penumbraCosi
 		if ( spotAttenuation > 0.0 ) {
 			float lightDistance = length( lVector );
 			light.color = spotLight.color * spotAttenuation;
-			light.color *= getDistanceAttenuation( lightDistance, spotLight.distance, spotLight.decay );
+			light.color *= getDistanceAttenuation( lightDistance, spotLight.bfeDistance, spotLight.decay );
 			light.visible = ( light.color != vec3( 0.0 ) );
 		} else {
 			light.color = vec3( 0.0 );
@@ -264,28 +264,28 @@ float getSpotAttenuation( const in float coneCosine, const in float penumbraCosi
     uniform int zeroLightCount;
   #endif
   #ifdef HAS_COLOR
-    attribute vec4 color;
+    in vec4 color;
   #endif
   #ifdef BUMP
-    attribute vec3 tangent;
-    attribute vec3 binormal;
-    varying vec3 vTangent;
-    varying vec3 vBinormal;
+    in vec3 tangent;
+    in vec3 binormal;
+    out vec3 vTangent;
+    out vec3 vBinormal;
   #endif
   #ifdef TERRAIN_LAYERS
-    attribute vec4 weights0;
-    attribute vec4 weights1;
-    varying vec4 vWeights0;
-    varying vec4 vWeights1;
+    in vec4 weights0;
+    in vec4 weights1;
+    out vec4 vWeights0;
+    out vec4 vWeights1;
   #endif
-  varying vec2 vUv;
-  varying vec4 vColor;
-  varying vec3 vAmbient;
-  varying vec3 vSun;
-  varying vec3 vPoint;
-  varying vec3 vNormalW;
-  varying vec3 vWorld;
-  varying float vDepth;
+  out vec2 vUv;
+  out vec4 vColor;
+  out vec3 vAmbient;
+  out vec3 vSun;
+  out vec3 vPoint;
+  out vec3 vNormalW;
+  out vec3 vWorld;
+  out float vDepth;
 
   void main() {
 vTreeGroup=treeGroup;

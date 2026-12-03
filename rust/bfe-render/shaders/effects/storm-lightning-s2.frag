@@ -1,17 +1,17 @@
 #version 300 es
-#define varying in
+
 layout(location = 0) out highp vec4 pc_fragColor;
-#define gl_FragColor pc_fragColor
-#define gl_FragDepthEXT gl_FragDepth
-#define texture2D texture
-#define textureCube texture
-#define texture2DProj textureProj
-#define texture2DLodEXT textureLod
-#define texture2DProjLodEXT textureProjLod
-#define textureCubeLodEXT textureLod
-#define texture2DGradEXT textureGrad
-#define texture2DProjGradEXT textureProjGrad
-#define textureCubeGradEXT textureGrad
+
+
+
+
+
+
+
+
+
+
+
 precision highp float;
 	precision highp int;
 	precision highp sampler2D;
@@ -56,6 +56,6 @@ float luminance( const in vec3 rgb ) {
 
 
  uniform float lightningFlash;
- varying float vEdge,vEnergy;
+ in float vEdge,vEnergy;
  void main(){float a=pow(max(0.0,1.0-abs(vEdge)),1.5)*lightningFlash*vEnergy;
-   gl_FragColor=vec4(.72,.84,1.0,a);}
+   pc_fragColor=vec4(.72,.84,1.0,a);}

@@ -226,8 +226,8 @@ pub(super) fn refraction_vertex(vertex: &str) -> Result<String, String> {
     };
     let vertex = replace_once(
         vertex,
-        "  varying vec4 vColor;",
-        "  uniform vec2 blurSettings;\n  varying vec4 vColor;\n  varying vec4 vRefractClip;",
+        "  out vec4 vColor;",
+        "  uniform vec2 blurSettings;\n  out vec4 vColor;\n  out vec4 vRefractClip;",
     )?;
     let vertex = replace_once(
         vertex,
@@ -295,7 +295,7 @@ mod tests {
         let vertex = refraction_vertex(&base_vertex).unwrap();
         let fragment = include_str!("refraction.frag");
         assert!(vertex.contains("uniform vec2 blurSettings;"));
-        assert!(vertex.contains("varying vec4 vRefractClip;"));
+        assert!(vertex.contains("out vec4 vRefractClip;"));
         assert!(vertex.contains("refractShift = offset * (2.0 * blurSettings.x);"));
         assert!(fragment.contains("textureLod(sceneColor, uv, lod).rgb * vColor.rgb"));
         assert!(fragment.contains("float alpha = mask.a * vColor.a;"));

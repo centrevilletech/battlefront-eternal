@@ -6,7 +6,7 @@
 	float precisionSafeLength( vec3 v ) { return length( v ); }
 #else
 	float precisionSafeLength( vec3 v ) {
-		float maxComponent = max3( abs( v ) );
+		float maxComponent = bfeMax3( abs( v ) );
 		return length( v / maxComponent ) * maxComponent;
 	}
 #endif
@@ -22,7 +22,7 @@ struct ReflectedLight {
 	vec3 indirectSpecular;
 };
 #ifdef USE_ALPHAHASH
-	varying vec3 vPosition;
+	out vec3 vPosition;
 #endif
 vec3 transformDirection( in vec3 dir, in mat4 matrix ) {
 	return normalize( ( matrix * vec4( dir, 0.0 ) ).xyz );
@@ -73,7 +73,7 @@ float F_Schlick( const in float f0, const in float f90, const in float dotVH ) {
 	}
 #endif
   #ifdef CUTOUT
-    varying vec2 vUv;
+    out vec2 vUv;
   #endif
   void main() {
     #ifdef CUTOUT

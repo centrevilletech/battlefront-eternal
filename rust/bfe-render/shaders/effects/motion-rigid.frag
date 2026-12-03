@@ -1,17 +1,17 @@
 #version 300 es
-#define varying in
+
 layout(location = 0) out highp vec4 pc_fragColor;
-#define gl_FragColor pc_fragColor
-#define gl_FragDepthEXT gl_FragDepth
-#define texture2D texture
-#define textureCube texture
-#define texture2DProj textureProj
-#define texture2DLodEXT textureLod
-#define texture2DProjLodEXT textureProjLod
-#define textureCubeLodEXT textureLod
-#define texture2DGradEXT textureGrad
-#define texture2DProjGradEXT textureProjGrad
-#define textureCubeGradEXT textureGrad
+
+
+
+
+
+
+
+
+
+
+
 precision highp float;
 	precision highp int;
 	precision highp sampler2D;
@@ -58,14 +58,14 @@ float luminance( const in vec3 rgb ) {
 
   uniform highp sampler2D sceneDepth;
   uniform vec2 depthRange;
-  varying vec4 vCurrent;
-  varying vec4 vPrevious;
-  varying float vDepth;
+  in vec4 vCurrent;
+  in vec4 vPrevious;
+  in float vDepth;
   void main() {
     float stored = texelFetch(sceneDepth, ivec2(gl_FragCoord.xy), 0).r;
     float near = depthRange.x, far = depthRange.y;
     float surface = near * far / (far - stored * (far - near));
     if (abs(surface - vDepth) > 0.04 + 0.01 * vDepth) discard;
     vec2 now = vCurrent.xy / vCurrent.w, then = vPrevious.xy / vPrevious.w;
-    gl_FragColor = vec4((now - then) * 0.5, 0.0, 0.5);
+    pc_fragColor = vec4((now - then) * 0.5, 0.0, 0.5);
   }

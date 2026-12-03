@@ -4,11 +4,6 @@
 # The game shows them once after it updates (What's new), in the update notice, and in Options,
 # UPDATES under separate NEW and BUG FIXES headings. Lines starting with # are comments and are
 # not shown. Write them for each preview in the change that merges it; no dashes between words.
-New: Battlefront II medals and award weapons, with flags and hero points on the scoreboard
-New: Battlefront II auto turrets and recon droids can be deployed
-New: Take the hero or change unit at a command post without dying
-New: Hosts can turn on spawn protection and set the Battlefront II spawn wave
-Fixed: Online, a vehicle on a slope no longer pushes you out of step: it now collides where you see it
-Fixed: Battlefront II soldiers walk Theed's streets and climb stairs such as Jabba's Palace, and a roll from standing goes where the keys point
-Fixed: Battlefront II lava, acid and open space hurt, and the Empire can start on Hoth
-Fixed: Battlefront II turrets turn at their own speed with the mouse or a stick
+New: Every start writes the graphics driver the game got to graphics.log in the log folder, so a report of a battle that would not start tells us what to fix
+Fixed: Battles start again on Intel graphics on Windows: the driver refused the drawing code of flames and jet trails, seen on Kamino in Battlefront II
+Fixed: The drawing code no longer uses a name that any graphics driver keeps for itself, checked for every shader before each release

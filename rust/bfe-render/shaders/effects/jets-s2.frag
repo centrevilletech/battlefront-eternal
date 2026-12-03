@@ -1,17 +1,17 @@
 #version 300 es
-#define varying in
+
 layout(location = 0) out highp vec4 pc_fragColor;
-#define gl_FragColor pc_fragColor
-#define gl_FragDepthEXT gl_FragDepth
-#define texture2D texture
-#define textureCube texture
-#define texture2DProj textureProj
-#define texture2DLodEXT textureLod
-#define texture2DProjLodEXT textureProjLod
-#define textureCubeLodEXT textureLod
-#define texture2DGradEXT textureGrad
-#define texture2DProjGradEXT textureProjGrad
-#define textureCubeGradEXT textureGrad
+
+
+
+
+
+
+
+
+
+
+
 precision highp float;
 	precision highp int;
 	precision highp sampler2D;
@@ -60,16 +60,16 @@ float luminance( const in vec3 rgb ) {
   uniform vec2 depthResolution, cameraRange;
   uniform vec2 fade;
   uniform float hasDepth, hasFoam, jetTime;
-  varying vec2 vUv;
-  varying vec4 vCell, vLook;
-  varying vec2 vFlow;
-  varying vec3 vWorld, vSide, vUp, vTint;
-  varying vec2 vLight;
-  varying float vLevel, vDepth;
+  in vec2 vUv;
+  in vec4 vCell, vLook;
+  in vec2 vFlow;
+  in vec3 vWorld, vSide, vUp, vTint;
+  in vec2 vLight;
+  in float vLevel, vDepth;
   const int MIST = 0, FROTH = 1, SKIRT = 2, SPRAY = 3, SPLASH = 4, DROP = 5, CLUMP = 6, CORE = 7, RING = 8, FOAM = 9;
   
   float hash1(float p) { p = fract(p * 0.1031); p *= p + 33.33; p *= p + p; return fract(p); }
-  float noise1(float x) { float i = floor(x), f = fract(x); f = f * f * (3.0 - 2.0 * f); return mix(hash1(i), hash1(i + 1.0), f); }
+  float bfeNoise1(float x) { float i = floor(x), f = fract(x); f = f * f * (3.0 - 2.0 * f); return mix(hash1(i), hash1(i + 1.0), f); }
   vec4 hash4(float p) {
     vec4 q = fract(vec4(p) * vec4(.1031, .1030, .0973, .1099));
     q += dot(q, q.wzxy + 33.33);
@@ -107,9 +107,9 @@ float luminance( const in vec3 rgb ) {
   }
   // Spray, lit as the shape it hangs in (normal N): the sun on that side, the
   // sky in its shade, and the sun scattered through it toward the eye.
-  vec3 sprayLight(vec3 N, vec3 V, float lit) {
+  vec3 sprayLight(vec3 N, vec3 V, float bfeLit) {
     float facing = clamp(dot(N, -sunDirection) * 0.6 + 0.4, 0.0, 1.0);
-    return soften(skyFill(N) * 0.9 + sunLight() * lit * (0.65 * facing * facing + 0.6 * forward(V)));
+    return soften(skyFill(N) * 0.9 + sunLight() * bfeLit * (0.65 * facing * facing + 0.6 * forward(V)));
   }
 
   
@@ -121,16 +121,16 @@ float luminance( const in vec3 rgb ) {
   // far it displaces the scene behind; blur: the mipmap level that scene is
   // read from; ripple: a small tilt of the surface; spark: a facet of it
   // turning the sun to the eye right here.
-  vec4 water(vec3 N, vec3 V, float lit, float aerated, float thick, float alpha, float bend, float blur, vec3 ripple, float spark) {
+  vec4 water(vec3 N, vec3 V, float bfeLit, float aerated, float thick, float alpha, float bend, float blur, vec3 ripple, float spark) {
     vec3 L = -sunDirection, sun = sunLight();
     float NV = max(dot(N, V), 0.0), NL = dot(N, L), F = 0.02 + 0.98 * pow(1.0 - NV, 5.0), phase = forward(V);
     // Like cloud: bright toward the sun, the sky in its shade, and the sun
     // carried on through its thin parts toward the eye.
-    vec3 scatter = skyFill(N) + sun * lit * (0.62 * max(NL, 0.0) + 0.14 * (NL * 0.5 + 0.5) + 0.8 * phase * (1.0 - 0.5 * thick));
+    vec3 scatter = skyFill(N) + sun * bfeLit * (0.62 * max(NL, 0.0) + 0.14 * (NL * 0.5 + 0.5) + 0.8 * phase * (1.0 - 0.5 * thick));
     // Clear: the sky and square reflected, strongest at grazing angles; the
     // scene behind, bent, blurred and tinted; backlit, the sun bent through
     // its sides to the eye.
-    vec3 clear = skyReflect(reflect(-V, N)) * F + sun * lit * phase * 0.45 * pow(1.0 - NV, 1.5);
+    vec3 clear = skyReflect(reflect(-V, N)) * F + sun * bfeLit * phase * 0.45 * pow(1.0 - NV, 1.5);
     // (Mostly white water hides what lies behind it: skip reading it.)
     if (hasScene > 0.5 && aerated < 0.85) {
       vec2 shift = (viewMatrix * vec4(N, 0.0)).xy * bend;
@@ -144,7 +144,7 @@ float luminance( const in vec3 rgb ) {
     vec3 H = normalize(L + V), R = normalize(N + ripple);
     float spec = pow(max(dot(N, H), 0.0), 220.0) * 1.5 + pow(max(dot(R, H), 0.0), 500.0) * 5.0
       + spark * 4.0 * smoothstep(0.2, 0.8, dot(R, H));
-    vec3 color = mix(soften(clear), soften(scatter) * whiteOpacity, aerated) + sun * spec * lit * (1.0 - 0.6 * aerated);
+    vec3 color = mix(soften(clear), soften(scatter) * whiteOpacity, aerated) + sun * spec * bfeLit * (1.0 - 0.6 * aerated);
     return vec4(color * alpha, alpha * mix(clearOpacity, whiteOpacity, aerated));
   }
 
@@ -156,7 +156,7 @@ float luminance( const in vec3 rgb ) {
   float softly(float depth, float reach) {
     float a = clamp((fade.y - depth) / max(fade.y - fade.x, 1.0), 0.0, 1.0) * smoothstep(0.4, 1.2, depth);
     if (hasDepth < 0.5) return a;
-    float z = texture2D(sceneDepth, gl_FragCoord.xy * fragScale / depthResolution).r;
+    float z = texture(sceneDepth, gl_FragCoord.xy * fragScale / depthResolution).r;
     float surface = cameraRange.x * cameraRange.y / (cameraRange.y - z * (cameraRange.y - cameraRange.x));
     return a * smoothstep(0.0, reach, surface - depth);
   }
@@ -172,15 +172,15 @@ float luminance( const in vec3 rgb ) {
       alpha *= softly(vDepth, 0.02);
       float a = alpha * (0.5 * crest + 0.06 * trough);
       if (a < 0.002) discard;
-      gl_FragColor = vec4(vTint * alpha * 0.5 * crest, a);
+      pc_fragColor = vec4(vTint * alpha * 0.5 * crest, a);
       return;
     }
     if (kind == FOAM) {
-      float lace = hasFoam > 0.5 ? texture2D(foamMap, vUv).a : texture2D(atlas, vec2(vUv.x * 0.5, vUv.y)).a;
+      float lace = hasFoam > 0.5 ? texture(foamMap, vUv).a : texture(atlas, vec2(vUv.x * 0.5, vUv.y)).a;
       float a = alpha * smoothstep(vLook.y, vLook.y + 0.25, lace) * (1.0 - smoothstep(0.55, 1.0, length(q)));
       if (a < 0.002) discard;
       a *= softly(vDepth, 0.02);
-      gl_FragColor = vec4(vTint * a, a);
+      pc_fragColor = vec4(vTint * a, a);
       return;
     }
     // Faded into the pool: splashes only at the surface itself.
@@ -190,11 +190,11 @@ float luminance( const in vec3 rgb ) {
       // over the frame: compositeFragment).
       float r2 = dot(q, q);
       if (r2 > 1.0) discard;
-      vec4 t = texture2D(atlas, vCell.xy + vUv * vCell.zw, 3.0);
+      vec4 t = texture(atlas, vCell.xy + vUv * vCell.zw, 3.0);
       float a = alpha * exp(-3.0 * r2) * (0.35 + 0.9 * t.a);
       if (a < 0.002) discard;
       a *= softly(vDepth, 0.8);
-      gl_FragColor = vec4(vTint * (0.85 + 0.1 * t.b) * a, a);
+      pc_fragColor = vec4(vTint * (0.85 + 0.1 * t.b) * a, a);
       return;
     }
     vec3 n;
@@ -211,7 +211,7 @@ float luminance( const in vec3 rgb ) {
       thick = 0.3;
     } else if (kind == CORE) {
       // A streak of water, round across, swelling and wavering with the flow.
-      float n1 = noise1(vFlow.x * 9.0 + vFlow.y), n2 = noise1(vFlow.x * 23.0 - jetTime * 3.1 + vFlow.y * 1.7);
+      float n1 = bfeNoise1(vFlow.x * 9.0 + vFlow.y), n2 = bfeNoise1(vFlow.x * 23.0 - jetTime * 3.1 + vFlow.y * 1.7);
       float half_ = mix(0.55, 0.95, n1), x = q.x + 0.15 * (n2 - 0.5);
       cover = (1.0 - smoothstep(half_ * 0.55, half_, abs(x))) * (1.0 - smoothstep(0.6, 1.0, abs(q.y)));
       float nx = clamp(x / half_, -1.0, 1.0);
@@ -226,7 +226,7 @@ float luminance( const in vec3 rgb ) {
       thick = n.z;
     } else {
       // A mass of aerated water.
-      vec4 t = texture2D(atlas, vCell.xy + vUv * vCell.zw);
+      vec4 t = texture(atlas, vCell.xy + vUv * vCell.zw);
       n = vec3((t.rg * 2.0 - 1.0) * 0.5, 0.0);
       n.z = sqrt(max(1.0 - dot(n.xy, n.xy), 0.0));
       thick = t.b;
@@ -242,6 +242,6 @@ float luminance( const in vec3 rgb ) {
       // reflection in it lights its whole pixel, however small the drop.
       float glint = vLight.y * vLight.x * thick, a = alpha * 0.25;
       vec3 light = sunLight() * 2.5 * glint * (0.6 + 0.4 * forward(V)) * alpha * min(1.0 / max(vLook.y, 1e-3), 6.0);
-      gl_FragColor = vec4(skyReflect(reflect(-V, N)) * a + min(light, vec3(1.0)), a);
-    } else gl_FragColor = water(N, V, vLight.x, aerated, thick, alpha, 0.04, 2.0, vec3(0.0), 0.0);
+      pc_fragColor = vec4(skyReflect(reflect(-V, N)) * a + min(light, vec3(1.0)), a);
+    } else pc_fragColor = water(N, V, vLight.x, aerated, thick, alpha, 0.04, 2.0, vec3(0.0), 0.0);
   }

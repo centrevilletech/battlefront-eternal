@@ -83,6 +83,119 @@ class StrictPreprocessorTests(unittest.TestCase):
         self.assertEqual(found("#extension GL_ARB_shading_language_packing : enable\nfloat a;\n", head="#version 330 core\n"), [])
 
 
+class TakenNameTests(unittest.TestCase):
+    """A name that is free in GLSL ES 3.00 and taken in another version of GLSL.
+
+    A desktop driver reads GLSL ES text with the compiler of its desktop GLSL, which keeps the
+    desktop language's names: a battle stopped at "'noise3' : built-in redefinition is not allowed"
+    on one vendor's Windows driver, and compiled everywhere else."""
+
+    FLAME = ("uniform highp sampler3D noiseField;\n"
+             "float noise3(vec3 p) { return texture(noiseField, p / 32.0).r; }\n"
+             "out vec4 c;\n"
+             "void main() { c = vec4(noise3(vec3(1.0))); }\n")
+
+    def test_the_function_name_that_stopped_a_battle(self):
+        said = found(self.FLAME)
+        self.assertEqual(len(said), 1, said)
+        self.assertIn("function noise3", said[0])
+        self.assertIn("a built-in function in GLSL 1.10 to 4.60", said[0])
+        self.assertEqual(shader_lint.lint(HEAD + self.FLAME)[0][0], 4)
+        # In the desktop form of the same stage too, and never under a name of ours.
+        self.assertEqual(len(found(self.FLAME, head="#version 330 core\n")), 1)
+        self.assertEqual(found(self.FLAME.replace("noise3", "bfeNoise3")), [])
+
+    def test_every_kind_of_name_we_declare_is_checked(self):
+        for body, word in (("#define texture2D texture\n", "macro texture2D: the name is a built-in function"),
+                           ("#define varying in\n", "macro varying: the name is a keyword in GLSL 1.10 to 4.60"),
+                           ("#define gl_FragColor pc_fragColor\n", "macro gl_FragColor: names that begin with gl_"),
+                           ("#define pick(a, buffer) a\n", "macro parameter buffer"),
+                           ("float average(vec3 v) { return v.x; }\n", "function average"),
+                           ("float max3(vec3 v);\n", "function max3: the name is a built-in function in GLSL 4.30 to 4.60"),
+                           ("void f() { float distance = 1.0; }\n", "variable distance"),
+                           ("void f(vec2 p, float length) {}\n", "variable length"),
+                           ("void f() { float a = max(1.0, 2.0), step = 2.0; }\n", "variable step"),
+                           ("uniform float buffer;\n", "variable buffer: the name is a keyword in GLSL 4.30 to 4.60, GLSL ES 3.10 to 3.20"),
+                           ("in vec3 precise;\n", "variable precise"),
+                           ("uniform float lit;\n", "variable lit: the name is an HLSL intrinsic"),
+                           ("struct Light { vec3 colour; float distance; };\n", "variable distance"),
+                           ("struct buffer { float a; };\n", "structure buffer"),
+                           ("uniform buffer { float a; };\n", "interface block buffer"),
+                           ("struct A { float a; } buffer;\n", "variable buffer"),
+                           ("float[2] buffer;\n", "variable buffer"),
+                           ("float gl_Mine;\n", "variable gl_Mine: names that begin with gl_"),
+                           ("float a__b;\n", "two underscores")):
+            said = found(body)
+            self.assertTrue(len(said) == 1 and word in said[0], (body, said))
+        # A reserved word of GLSL ES 3.00 itself, wherever it stands; said once.
+        for body in ("float sample;\n", "void f() { float a = input; }\n", "varying vec2 uv;\n"):
+            self.assertEqual(len(found(body)), 1, (body, found(body)))
+        # `sample` is free in desktop GLSL 3.30 and a keyword from 4.00 on.
+        self.assertIn("a keyword in GLSL 4.00 to 4.60", found("float sample;\n", head="#version 330 core\n")[0])
+
+    def test_the_languages_own_names_used_as_such_are_no_findings(self):
+        body = ("precision highp sampler2DShadow;\n"
+                "layout(std140) uniform Frame { mat4 projectionMatrix; vec3 sunColor; float fade; };\n"
+                "struct Wave { vec2 direction; float steepness, reach; };\n"
+                "uniform sampler2D map;\nuniform Wave waves[4];\n"
+                "flat in int vRow;\nin vec2 vUv;\nin float vDepth;\n"
+                "layout(location = 0) out highp vec4 pc_fragColor;\n"
+                "#define bfeSaturate( a ) clamp( a, 0.0, 1.0 )\n"
+                "float bfeNoise3( const in vec3 p ) { return fract( sin( dot( p, vec3( 12.9898, 78.233, 37.719 ) ) ) * 43758.5453 ); }\n"
+                "vec3 shade( const in vec3 colour, in float amount, out float kept ) {\n"
+                "  kept = step( 0.5, amount );\n"
+                "  return mix( colour, sunColor, bfeSaturate( amount ) );\n"
+                "}\n"
+                "void main() {\n"
+                "  vec4 texel = texture( map, vUv );\n"
+                "  float kept, reach = 0.0;\n"
+                "  for ( int i = 0; i < 4; i ++ ) { reach += waves[ i ].reach * length( waves[ i ].direction ); }\n"
+                "  if ( texel.a < 0.5 ) { discard; } else if ( vRow > 2 ) { reach = distance( vUv, vec2( 0.5 ) ); }\n"
+                "  float[2] pair = float[2]( 1.0, 2.0 );\n"
+                "  pc_fragColor = vec4( shade( texel.rgb, reach * pair[ 0 ] + bfeNoise3( vec3( vUv, vDepth ) ), kept ), texel.a * fade );\n"
+                "  gl_FragDepth = min( vDepth, 1.0 );\n"
+                "}\n")
+        self.assertEqual(found(body), [])
+        self.assertEqual(found(body, head="#version 330 core\n"), [])
+
+    def test_the_table_is_the_reference_compilers(self):
+        names = shader_lint.taken_names()
+        self.assertGreater(len(names), 1200)
+        import glsl_names
+        self.assertIn(("GLSL", 110), names["noise3"]["function"])
+        self.assertNotIn(("GLSL ES", 300), names["noise3"]["function"])
+        self.assertIn(("GLSL", 400), names["sample"]["keyword"])
+        self.assertIn(("GLSL ES", 300), names["sample"]["reserved"])
+        self.assertIn(("GLSL ES", 300), names["input"]["reserved"])
+        self.assertIn(("GLSL ES", 300), names["texture"]["function"])
+        self.assertIn("hlsl", names["lerp"])
+        # The columns read back as they were written.
+        versions = {("GLSL", 130), ("GLSL", 140), ("GLSL", 460), ("GLSL ES", 100), ("GLSL ES", 310), ("GLSL ES", 320)}
+        self.assertEqual(glsl_names.packed(versions), "130-140,460,es100,es310-es320")
+        self.assertEqual(glsl_names.unpacked(glsl_names.packed(versions)), versions)
+        self.assertEqual(glsl_names.spans(versions), "GLSL 1.30 to 1.40, GLSL 4.60, GLSL ES 1.00, GLSL ES 3.10 to 3.20")
+
+    def test_the_reference_compiler_reads_glsl_es_text_as_a_desktop_driver_may(self):
+        text = HEAD + self.FLAME
+        self.assertEqual([reading for reading, _ in shader_lint.readings(text)], ["as written", "read as desktop GLSL"])
+        self.assertTrue(shader_lint.readings(text)[1][1].startswith("#version 460 core\nprecision highp float;\n"))
+        self.assertEqual(len(shader_lint.readings("#version 330 core\nvoid main() {}\n")), 1)
+        import shutil
+        import tempfile
+        glslang = shutil.which("glslangValidator")
+        if glslang is None:
+            self.skipTest("glslangValidator is not installed")
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "flame.frag").write_text(text)
+            (Path(tmp) / "fixed.frag").write_text(text.replace("noise3", "bfeNoise3"))
+            texts, complaints = shader_lint.validate_dump(tmp, glslang)
+            self.assertEqual(texts, 2)
+            # GLSL ES 3.00 has no noise3 and takes the stage; read as desktop GLSL it is refused.
+            self.assertEqual([(path.name, count) for path, _, count in complaints], [("flame.frag", 1)])
+            self.assertIn("read as desktop GLSL", complaints[0][1])
+            self.assertIn("noise3", complaints[0][1])
+
+
 class DumpTests(unittest.TestCase):
     def test_a_dump_is_read_once_per_distinct_text(self):
         import tempfile

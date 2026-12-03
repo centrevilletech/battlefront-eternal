@@ -1,8 +1,8 @@
 #version 300 es
 
-#define attribute in
-#define varying out
-#define texture2D texture
+
+
+
 precision highp float;
 	precision highp int;
 	precision highp sampler2D;
@@ -35,49 +35,49 @@ uniform mat3 normalMatrix;
 uniform vec3 cameraPosition;
 uniform bool isOrthographic;
 #ifdef USE_INSTANCING
-	attribute mat4 instanceMatrix;
+	in mat4 instanceMatrix;
 #endif
 #ifdef USE_INSTANCING_COLOR
-	attribute vec3 instanceColor;
+	in vec3 instanceColor;
 #endif
 #ifdef USE_INSTANCING_MORPH
 	uniform sampler2D morphTexture;
 #endif
-attribute vec3 position;
-attribute vec3 normal;
-attribute vec2 uv;
+in vec3 position;
+in vec3 normal;
+in vec2 uv;
 #ifdef USE_UV1
-	attribute vec2 uv1;
+	in vec2 uv1;
 #endif
 #ifdef USE_UV2
-	attribute vec2 uv2;
+	in vec2 uv2;
 #endif
 #ifdef USE_UV3
-	attribute vec2 uv3;
+	in vec2 uv3;
 #endif
 #ifdef USE_TANGENT
-	attribute vec4 tangent;
+	in vec4 tangent;
 #endif
 #if defined( USE_COLOR_ALPHA )
-	attribute vec4 color;
+	in vec4 color;
 #elif defined( USE_COLOR )
-	attribute vec3 color;
+	in vec3 color;
 #endif
 #ifdef USE_SKINNING
-	attribute vec4 skinIndex;
-	attribute vec4 skinWeight;
+	in vec4 skinIndex;
+	in vec4 skinWeight;
 #endif
 
 
-  attribute vec4 seed;
+  in vec4 seed;
   uniform vec3 eye, cameraMotion;
   uniform vec2 wind, depthResolution;
   uniform float rainTime, range, velocity, velocityRange, width, streak, enhanced, effect;
   uniform sampler2D cover;
   uniform float coverCell,coverSize;
-  varying vec2 vUv;
-  varying vec3 vWorld;
-  varying float vOpacity,vDepth,vGlint;
+  out vec2 vUv;
+  out vec3 vWorld;
+  out float vOpacity,vDepth,vGlint;
   void main() {
     float radius = mix(range,range*mix(.22,1.0,seed.w*seed.w),enhanced);
     float span = radius * 2.0;
@@ -91,13 +91,13 @@ attribute vec2 uv;
     vec3 fall = normalize(vec3(gust.x, -speed, gust.y)-cameraMotion*.2*enhanced);
     vec3 viewFall = normalize(mat3(viewMatrix) * fall);
     vec3 side = normalize(vec3(-viewFall.y, viewFall.x + 0.00001, 0.0));
-    float length = streak*mix(1.0,mix(.18,.45+seed.z*.55,step(.18,seed.w)),enhanced);
+    float bfeLength = streak*mix(1.0,mix(.18,.45+seed.z*.55,step(.18,seed.w)),enhanced);
     float thickness = width*mix(1.0,.35+seed.w*.65,enhanced);
     vOpacity = (1.0 - smoothstep(radius * 0.7, radius, distance(center.xz, eye.xz)))
       * smoothstep(0.35, 1.2, distance(center, eye));
     if(effect>.5){
       vec2 cell=mod(floor(center.xz/coverCell),coverSize);
-      float floorY=texture2D(cover,(cell+.5)/coverSize).r;
+      float floorY=texture(cover,(cell+.5)/coverSize).r;
       center.y=floorY+.4+seed.z;
       vOpacity*=step(floorY,eye.y+.5)*step(eye.y-10.0,floorY);
     }
@@ -106,8 +106,8 @@ attribute vec2 uv;
     // Bound the minimum in pixels, so distant drops never become thick rods.
     if(enhanced>.5)thickness=max(thickness,.85*max(0.0,-view.z)/(projectionMatrix[1][1]*max(1.0,depthResolution.y)));
     if(effect>.5)view.xy+=position.xy*vec2(3.0,2.0);
-    else view.xyz += side * position.x * thickness + viewFall * position.y * length;
-    vWorld = center + (effect>.5?vec3(0,position.y*2.0,0):fall * position.y * length);
+    else view.xyz += side * position.x * thickness + viewFall * position.y * bfeLength;
+    vWorld = center + (effect>.5?vec3(0,position.y*2.0,0):fall * position.y * bfeLength);
     vGlint=seed.w;
     vDepth=-view.z;vUv = uv;
     gl_Position = projectionMatrix * view;

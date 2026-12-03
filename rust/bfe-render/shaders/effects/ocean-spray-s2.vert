@@ -1,8 +1,8 @@
 #version 300 es
 
-#define attribute in
-#define varying out
-#define texture2D texture
+
+
+
 precision highp float;
 	precision highp int;
 	precision highp sampler2D;
@@ -33,49 +33,49 @@ uniform mat3 normalMatrix;
 uniform vec3 cameraPosition;
 uniform bool isOrthographic;
 #ifdef USE_INSTANCING
-	attribute mat4 instanceMatrix;
+	in mat4 instanceMatrix;
 #endif
 #ifdef USE_INSTANCING_COLOR
-	attribute vec3 instanceColor;
+	in vec3 instanceColor;
 #endif
 #ifdef USE_INSTANCING_MORPH
 	uniform sampler2D morphTexture;
 #endif
-attribute vec3 position;
-attribute vec3 normal;
-attribute vec2 uv;
+in vec3 position;
+in vec3 normal;
+in vec2 uv;
 #ifdef USE_UV1
-	attribute vec2 uv1;
+	in vec2 uv1;
 #endif
 #ifdef USE_UV2
-	attribute vec2 uv2;
+	in vec2 uv2;
 #endif
 #ifdef USE_UV3
-	attribute vec2 uv3;
+	in vec2 uv3;
 #endif
 #ifdef USE_TANGENT
-	attribute vec4 tangent;
+	in vec4 tangent;
 #endif
 #if defined( USE_COLOR_ALPHA )
-	attribute vec4 color;
+	in vec4 color;
 #elif defined( USE_COLOR )
-	attribute vec3 color;
+	in vec3 color;
 #endif
 #ifdef USE_SKINNING
-	attribute vec4 skinIndex;
-	attribute vec4 skinWeight;
+	in vec4 skinIndex;
+	in vec4 skinWeight;
 #endif
 
 
  
  uniform vec2 wind;
  uniform float time, stormStrength;
- void swell(vec2 p, float t, vec2 dir, float length, float amp, float steep,
+ void swell(vec2 p, float t, vec2 dir, float bfeLength, float amp, float steep,
             inout vec3 offset, inout vec3 dx, inout vec3 dz, inout float compression) {
-   float k=6.2831853/length, phase=k*dot(dir,p)-sqrt(9.81*k)*t;
+   float k=6.2831853/bfeLength, phase=k*dot(dir,p)-sqrt(9.81*k)*t;
    float range=distance(p,cameraPosition.xz);
    float spacing=mix(3.0,range*.05,smoothstep(170.0,210.0,range));
-   float resolved=1.0-smoothstep(length*.18,length*.5,spacing);
+   float resolved=1.0-smoothstep(bfeLength*.18,bfeLength*.5,spacing);
    float s=sin(phase), c=cos(phase), a=amp*stormStrength*resolved, q=steep*stormStrength*resolved;
    offset+=vec3(dir.x*q/k*c,a*s,dir.y*q/k*c);
    dx+=vec3(-dir.x*dir.x*q*s,dir.x*k*a*c,-dir.x*dir.y*q*s);
@@ -95,7 +95,7 @@ attribute vec2 uv;
 
  
  float hash(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
- float noise(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.0-2.0*f);
+ float bfeNoise(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.0-2.0*f);
    return mix(mix(hash(i),hash(i+vec2(1,0)),f.x),mix(hash(i+vec2(0,1)),hash(i+1.0),f.x),f.y);}
 
  
@@ -104,13 +104,13 @@ attribute vec2 uv;
  uniform float gridWidth;
  float wet(vec2 p){vec2 uv=(p+gridOffset)/gridWidth;
    if(any(lessThan(uv,vec2(0)))||any(greaterThanEqual(uv,vec2(1))))return 0.0;
-   return step(.5,texture2D(mask,uv).r);}
+   return step(.5,texture(mask,uv).r);}
 
- attribute vec4 seed;
+ in vec4 seed;
  uniform vec2 eye;
  uniform float seaLevel;
- varying vec2 vUv;
- varying float vAlpha,vDepth,vMist;
+ out vec2 vUv;
+ out float vAlpha,vDepth,vMist;
  void main(){
    vUv=uv;vMist=step(.78,seed.w);
    vec2 anchor=floor(eye/24.0)*24.0+(seed.xy-.5)*720.0;

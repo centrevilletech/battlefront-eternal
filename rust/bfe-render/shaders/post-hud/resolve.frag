@@ -21,11 +21,11 @@
     vec2 w3 = f * f * (-0.5 + 0.5 * f);
     vec2 w12 = w1 + w2;
     vec2 t0 = (center - 1.0) / outputSize, t3 = (center + 2.0) / outputSize, t12 = (center + w2 / w12) / outputSize;
-    vec4 sum = texture2D(historyMap, vec2(t12.x, t0.y)) * (w12.x * w0.y)
-      + texture2D(historyMap, vec2(t0.x, t12.y)) * (w0.x * w12.y)
-      + texture2D(historyMap, t12) * (w12.x * w12.y)
-      + texture2D(historyMap, vec2(t3.x, t12.y)) * (w3.x * w12.y)
-      + texture2D(historyMap, vec2(t12.x, t3.y)) * (w12.x * w3.y);
+    vec4 sum = texture(historyMap, vec2(t12.x, t0.y)) * (w12.x * w0.y)
+      + texture(historyMap, vec2(t0.x, t12.y)) * (w0.x * w12.y)
+      + texture(historyMap, t12) * (w12.x * w12.y)
+      + texture(historyMap, vec2(t3.x, t12.y)) * (w3.x * w12.y)
+      + texture(historyMap, vec2(t12.x, t3.y)) * (w12.x * w3.y);
     return sum / (w12.x * w0.y + w0.x * w12.y + w12.x * w12.y + w3.x * w12.y + w12.x * w3.y);
   }
   void main() {
@@ -105,5 +105,5 @@
     float added = mix(1.0, weight, sharp);
     float total = history + added;
     vec3 color = (toRGB(clipped) * history + add) / max(total, 1e-4);
-    gl_FragColor = vec4(max(color, 0.0), min(total, maxWeight) / 16.0);
+    pc_fragColor = vec4(max(color, 0.0), min(total, maxWeight) / 16.0);
   }

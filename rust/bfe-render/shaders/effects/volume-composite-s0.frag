@@ -1,17 +1,17 @@
 #version 300 es
-#define varying in
+
 layout(location = 0) out highp vec4 pc_fragColor;
-#define gl_FragColor pc_fragColor
-#define gl_FragDepthEXT gl_FragDepth
-#define texture2D texture
-#define textureCube texture
-#define texture2DProj textureProj
-#define texture2DLodEXT textureLod
-#define texture2DProjLodEXT textureProjLod
-#define textureCubeLodEXT textureLod
-#define texture2DGradEXT textureGrad
-#define texture2DProjGradEXT textureProjGrad
-#define textureCubeGradEXT textureGrad
+
+
+
+
+
+
+
+
+
+
+
 precision highp float;
 	precision highp int;
 	precision highp sampler2D;
@@ -62,15 +62,15 @@ float linearDepth(float z){return cameraRange.x*cameraRange.y/(cameraRange.y-z*(
 void main(){
   if(enabled<.5)discard;
   vec2 uv=gl_FragCoord.xy/depthResolution,pixel=uv*volumeResolution-.5,base=floor(pixel),f=fract(pixel);
-  float depth=linearDepth(texture2D(sceneDepth,uv).r),total=0.;vec4 color=vec4(0.);
+  float depth=linearDepth(texture(sceneDepth,uv).r),total=0.;vec4 color=vec4(0.);
   for(int y=0;y<2;y++)for(int x=0;x<2;x++){
     vec2 offset=vec2(float(x),float(y)),at=(base+offset+.5)/volumeResolution;
-    float neighbor=linearDepth(texture2D(sceneDepth,at).r);
+    float neighbor=linearDepth(texture(sceneDepth,at).r);
     vec2 weight=mix(1.-f,f,offset);
     // Reject samples from the far side of silhouettes. Ordinary bilinear
     // filtering would smear the steam onto foreground actors and railings.
     float w=weight.x*weight.y*exp(-abs(depth-neighbor)*4./max(1.,depth*.02));
-    color+=texture2D(volumeMap,at)*w;total+=w;
+    color+=texture(volumeMap,at)*w;total+=w;
   }
-  if(total<.001)discard;gl_FragColor=color/total;
+  if(total<.001)discard;pc_fragColor=color/total;
 }

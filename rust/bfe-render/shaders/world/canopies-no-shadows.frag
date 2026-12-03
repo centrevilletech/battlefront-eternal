@@ -1,17 +1,17 @@
 #version 300 es
-#define varying in
+
 layout(location = 0) out highp vec4 pc_fragColor;
-#define gl_FragColor pc_fragColor
-#define gl_FragDepthEXT gl_FragDepth
-#define texture2D texture
-#define textureCube texture
-#define texture2DProj textureProj
-#define texture2DLodEXT textureLod
-#define texture2DProjLodEXT textureProjLod
-#define textureCubeLodEXT textureLod
-#define texture2DGradEXT textureGrad
-#define texture2DProjGradEXT textureProjGrad
-#define textureCubeGradEXT textureGrad
+
+
+
+
+
+
+
+
+
+
+
 precision highp float;
 	precision highp int;
 	precision highp sampler2D;
@@ -59,17 +59,17 @@ float luminance( const in vec3 rgb ) {
         uniform sampler2D map;
         uniform vec3 fogColor;
         uniform vec2 fogRange;
-        varying vec2 vUv;
-        varying vec3 vShade;
-        varying float vDistance;
-        varying float vDepth;
+        in vec2 vUv;
+        in vec3 vShade;
+        in float vDistance;
+        in float vDepth;
         void main() {
           float detail = 1.0 - smoothstep(140.0, 220.0, vDistance);
           if (fract(sin(dot(floor(gl_FragCoord.xy), vec2(12.9898, 78.233))) * 43758.5453) >= detail) discard;
-          vec4 leaf = texture2D(map, vUv);
+          vec4 leaf = texture(map, vUv);
           float coverage = clamp((leaf.a - 0.42) / max(fwidth(leaf.a), 0.025) + 0.5, 0.0, 1.0);
           if (coverage < 0.01) discard;
           float fog = clamp((vDepth - fogRange.x) / max(fogRange.y - fogRange.x, 1.0), 0.0, 1.0);
-          gl_FragColor = vec4(mix(leaf.rgb * vShade, fogColor, fog), coverage);
+          pc_fragColor = vec4(mix(leaf.rgb * vShade, fogColor, fog), coverage);
         }
       

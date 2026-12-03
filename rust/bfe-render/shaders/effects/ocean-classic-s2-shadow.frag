@@ -1,17 +1,17 @@
 #version 300 es
-#define varying in
+
 layout(location = 0) out highp vec4 pc_fragColor;
-#define gl_FragColor pc_fragColor
-#define gl_FragDepthEXT gl_FragDepth
-#define texture2D texture
-#define textureCube texture
-#define texture2DProj textureProj
-#define texture2DLodEXT textureLod
-#define texture2DProjLodEXT textureProjLod
-#define textureCubeLodEXT textureLod
-#define texture2DGradEXT textureGrad
-#define texture2DProjGradEXT textureProjGrad
-#define textureCubeGradEXT textureGrad
+
+
+
+
+
+
+
+
+
+
+
 precision highp float;
 	precision highp int;
 	precision highp sampler2D;
@@ -62,8 +62,8 @@ float luminance( const in vec3 rgb ) {
   uniform vec2 tile, foamTile, velocity, wind, gridOffset, fogRange;
   uniform float time, amplitude, cell, gridWidth;
   uniform vec3 fogColor, sunColor, sunDirection;
-  varying vec3 vWorld;
-  varying float vDepth;
+  in vec3 vWorld;
+  in float vDepth;
   
   float wave(vec2 p) {
     vec2 across = vec2(-wind.y, wind.x);
@@ -74,11 +74,11 @@ float luminance( const in vec3 rgb ) {
 
   void main() {
     vec2 maskUv = (vWorld.xz + gridOffset) / gridWidth;
-    if(any(lessThan(maskUv,vec2(0.0))) || any(greaterThanEqual(maskUv,vec2(1.0))) || texture2D(mask,maskUv).r < 0.5) discard;
+    if(any(lessThan(maskUv,vec2(0.0))) || any(greaterThanEqual(maskUv,vec2(1.0))) || texture(mask,maskUv).r < 0.5) discard;
     vec2 uv = vWorld.xz / cell;
     vec2 drift = velocity * time;
-    vec3 base = texture2D(waterMap,uv * tile + drift).rgb;
-    base = mix(base,texture2D(waterMap,uv * tile * 1.63 - drift * 0.73).rgb,0.35);
+    vec3 base = texture(waterMap,uv * tile + drift).rgb;
+    base = mix(base,texture(waterMap,uv * tile * 1.63 - drift * 0.73).rgb,0.35);
     float h = wave(vWorld.xz);
     vec2 slope = vec2(wave(vWorld.xz + vec2(.2,0.0))-h,wave(vWorld.xz+vec2(0.0,.2))-h) * amplitude / .2;
     vec3 N = normalize(vec3(-slope.x,1.0,-slope.y));
@@ -86,9 +86,9 @@ float luminance( const in vec3 rgb ) {
     float fresnel = pow(1.0-max(dot(N,V),0.0),4.0);
     vec3 color = base * (0.8 + 0.4 * max(N.y,0.0)) + vec3(.065,.085,.11) * fresnel;
     float crest = smoothstep(.58,.93,h) * .16;
-    vec4 foam = texture2D(foamMap,uv * foamTile - drift);
+    vec4 foam = texture(foamMap,uv * foamTile - drift);
     color = mix(color,foam.rgb,crest);
     color += sunColor * pow(max(dot(N,normalize(V+L)),0.0),48.0) * .2;
     float fog = smoothstep(fogRange.x,fogRange.y,vDepth);
-    gl_FragColor = vec4(mix(color,fogColor,fog),1.0);
+    pc_fragColor = vec4(mix(color,fogColor,fog),1.0);
   }

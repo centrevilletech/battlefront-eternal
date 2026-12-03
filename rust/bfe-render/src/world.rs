@@ -11,6 +11,11 @@ use crate::shader::{FRAME_LIGHTS, MAX_LIGHTS};
 use glow::HasContext;
 use std::collections::HashMap;
 
+/// The depth prepass's program, outside the catalog: its two stages as the program builder is
+/// handed them (the shader checks read them beside the catalog's).
+pub const DEPTH_VERTEX: &str = "#version 300 es\nprecision highp float;\nuniform mat4 projectionMatrix;\nuniform mat4 viewMatrix;\nlayout(location=0) in vec3 position;\nvoid main(){vec4 mvPosition=viewMatrix*vec4(position,1.0);gl_Position=projectionMatrix*mvPosition;}";
+pub const DEPTH_FRAGMENT: &str = "#version 300 es\nprecision highp float;\nvoid main(){}";
+
 struct Cells {
     // Consecutive triangles in one cell: [part, first index, end].
     runs: Vec<[u32; 3]>,
@@ -89,9 +94,7 @@ impl<C: HasContext> WorldPass<C> {
 
     pub fn depth_prepass<M: MultiDraw>(&mut self, core: &mut Core<C, M>, enabled: bool) -> Result<(), String> {
         if enabled && self.depth_program.is_none() {
-            let vertex = "#version 300 es\nprecision highp float;\nuniform mat4 projectionMatrix;\nuniform mat4 viewMatrix;\nlayout(location=0) in vec3 position;\nvoid main(){vec4 mvPosition=viewMatrix*vec4(position,1.0);gl_Position=projectionMatrix*mvPosition;}";
-            let fragment = "#version 300 es\nprecision highp float;\nvoid main(){}";
-            self.depth_program = Some(core.add_program(crate::shader::Kind::Plain, vertex, fragment, &[("position".into(), 0)], &["projectionMatrix".into(), "viewMatrix".into()])? as usize);
+            self.depth_program = Some(core.add_program(crate::shader::Kind::Plain, DEPTH_VERTEX, DEPTH_FRAGMENT, &[("position".into(), 0)], &["projectionMatrix".into(), "viewMatrix".into()])? as usize);
         }
         self.depth_prepass = enabled;
         Ok(())

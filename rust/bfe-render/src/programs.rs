@@ -28,8 +28,12 @@ pub struct Spec {
 // colour-space, tone-map or lighting chunks are injected. Arithmetic in the
 // bodies is unchanged from render-passes, graphics, fxaa, upscaler and batch.
 const PREFIX: &str = "#version 300 es\nprecision highp float;\nprecision highp int;\nprecision highp sampler2D;\nprecision highp sampler2DShadow;\nprecision highp samplerCube;\nprecision highp sampler3D;\nprecision highp sampler2DArray;\nprecision highp isampler2D;\nprecision highp isampler3D;\nprecision highp isamplerCube;\nprecision highp isampler2DArray;\nprecision highp usampler2D;\nprecision highp usampler3D;\nprecision highp usamplerCube;\nprecision highp usampler2DArray;\n";
-const VERTEX: &str = "#define attribute in\n#define varying out\n#define texture2D texture\nuniform mat4 modelViewMatrix;\nuniform mat4 projectionMatrix;\nin vec3 position;\nin vec2 uv;\n";
-const FRAGMENT: &str = "#define varying in\nlayout(location = 0) out highp vec4 pc_fragColor;\n#define gl_FragColor pc_fragColor\n#define texture2D texture\n";
+// No macro here or in a shader carries the name of a keyword or a built-in of another GLSL
+// version (three's `#define varying in`, `#define texture2D texture`, `#define gl_FragColor ...`):
+// the bodies say `in`, `out`, `texture` and `pc_fragColor` themselves. tools/shader_lint.py
+// refuses any name of ours that some version of GLSL keeps for itself.
+const VERTEX: &str = "uniform mat4 modelViewMatrix;\nuniform mat4 projectionMatrix;\nin vec3 position;\nin vec2 uv;\n";
+const FRAGMENT: &str = "layout(location = 0) out highp vec4 pc_fragColor;\n";
 
 pub fn specs() -> &'static [Spec] { catalog::PROGRAMS }
 

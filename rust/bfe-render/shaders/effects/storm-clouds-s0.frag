@@ -1,17 +1,17 @@
 #version 300 es
-#define varying in
+
 layout(location = 0) out highp vec4 pc_fragColor;
-#define gl_FragColor pc_fragColor
-#define gl_FragDepthEXT gl_FragDepth
-#define texture2D texture
-#define textureCube texture
-#define texture2DProj textureProj
-#define texture2DLodEXT textureLod
-#define texture2DProjLodEXT textureProjLod
-#define textureCubeLodEXT textureLod
-#define texture2DGradEXT textureGrad
-#define texture2DProjGradEXT textureProjGrad
-#define textureCubeGradEXT textureGrad
+
+
+
+
+
+
+
+
+
+
+
 precision highp float;
 	precision highp int;
 	precision highp sampler2D;
@@ -58,7 +58,7 @@ float luminance( const in vec3 rgb ) {
  uniform vec2 wind;
  uniform vec3 eyePosition,hazeColor;
  uniform float time;
- varying vec2 vUv;
+ in vec2 vUv;
  float field(vec3 p){
    p.xz-=wind*time*7.0;
    vec3 q=p*.000065;
@@ -70,7 +70,7 @@ float luminance( const in vec3 rgb ) {
  void main(){
    float azimuth=(vUv.x-.5)*6.2831853,elevation=vUv.y*1.5707963;
    vec3 ray=vec3(sin(azimuth)*cos(elevation),sin(elevation),cos(azimuth)*cos(elevation));
-   if(ray.y<.015){gl_FragColor=vec4(hazeColor,0);return;}
+   if(ray.y<.015){pc_fragColor=vec4(hazeColor,0);return;}
    float start=max(0.0,(180.0-eyePosition.y)/ray.y),end=max(0.0,(640.0-eyePosition.y)/ray.y);
    end=min(end,11000.0);
    float stepSize=max(1.0,(end-start)/28.0),transmission=1.0;vec3 color=vec3(0);
@@ -92,5 +92,5 @@ float luminance( const in vec3 rgb ) {
    color+=transmission*sky;
    float fog=1.0-exp(-start*.00014);
    color=mix(color,hazeColor,fog);
-   gl_FragColor=vec4(color,1.0-transmission);
+   pc_fragColor=vec4(color,1.0-transmission);
  }

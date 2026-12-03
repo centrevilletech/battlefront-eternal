@@ -1,17 +1,17 @@
 #version 300 es
-#define varying in
+
 layout(location = 0) out highp vec4 pc_fragColor;
-#define gl_FragColor pc_fragColor
-#define gl_FragDepthEXT gl_FragDepth
-#define texture2D texture
-#define textureCube texture
-#define texture2DProj textureProj
-#define texture2DLodEXT textureLod
-#define texture2DProjLodEXT textureProjLod
-#define textureCubeLodEXT textureLod
-#define texture2DGradEXT textureGrad
-#define texture2DProjGradEXT textureProjGrad
-#define textureCubeGradEXT textureGrad
+
+
+
+
+
+
+
+
+
+
+
 precision highp float;
 	precision highp int;
 	precision highp sampler2D;
@@ -94,10 +94,10 @@ float luminance( const in vec3 rgb ) {
   uniform vec2 cameraRange;
   uniform float underwater;
   uniform float time;
-  varying float vSurfaceDepth;
+  in float vSurfaceDepth;
   // The battlefield's centre (x, z) and radius, and the map's own near-scene end (0: no rule).
   uniform vec4 groundReach;
-  varying vec3 vWorld;
+  in vec3 vWorld;
   float viewDepth(float depth) {
     return cameraRange.x * cameraRange.y / (cameraRange.y - depth * (cameraRange.y - cameraRange.x));
   }
@@ -124,28 +124,28 @@ float luminance( const in vec3 rgb ) {
       // (Enhanced) the colour the near pass gives water that deep, in the
       // fog (toward white where it multiplies).
       float fog = farFog(vSurfaceDepth);
-      gl_FragColor = vec4(quality < 0.5 ? mix(tint, vec3(1.0), fog) : mix(tint * vec3(0.16, 0.36, 0.34), fogColor, fog), 1.0);
+      pc_fragColor = vec4(quality < 0.5 ? mix(tint, vec3(1.0), fog) : mix(tint * vec3(0.16, 0.36, 0.34), fogColor, fog), 1.0);
     }
     #else
     // The rest is the near water's alone. It is compiled out of the far water, not left behind its
     // return: not every compiler drops unreachable code, and one that keeps it keeps its uniforms.
-    if (quality < 0.5) { gl_FragColor = vec4(tint, 1.0); return; }
+    if (quality < 0.5) { pc_fragColor = vec4(tint, 1.0); return; }
     vec2 screen = gl_FragCoord.xy / resolution;
     if (underwater > 0.5) {
       // The underside transmits the view above it; it must never reuse the
       // last above-water planar reflection when the eye crosses the surface.
-      gl_FragColor = vec4(texture2D(sceneColor, screen).rgb * mix(vec3(1.0), tint, 0.25), 1.0);
+      pc_fragColor = vec4(texture(sceneColor, screen).rgb * mix(vec3(1.0), tint, 0.25), 1.0);
       return;
     }
     float surface = max(vSurfaceDepth, 0.0001);
-    float thickness = max(0.0, viewDepth(texture2D(sceneDepth, screen).r) - surface);
+    float thickness = max(0.0, viewDepth(texture(sceneDepth, screen).r) - surface);
     vec2 bend = vec2(sin(vWorld.z * 1.2 + time), cos(vWorld.x * 0.9 - time * 0.8));
     vec2 refracted = clamp(screen + bend * 0.003 * min(thickness, 1.0), vec2(0.001), vec2(0.999));
     // Never pull an above-water object into the refracted silhouette.
-    if (viewDepth(texture2D(sceneDepth, refracted).r) < surface) refracted = screen;
+    if (viewDepth(texture(sceneDepth, refracted).r) < surface) refracted = screen;
     vec3 transmission = exp(-thickness * vec3(0.22, 0.085, 0.13));
     vec3 deep = tint * vec3(0.16, 0.36, 0.34);
-    vec3 color = mix(deep, texture2D(sceneColor, refracted).rgb, transmission);
+    vec3 color = mix(deep, texture(sceneColor, refracted).rgb, transmission);
     float caustic = pow(max(0.0, sin(vWorld.x * 2.5 + time) * sin(vWorld.z * 2.8 - time * 0.8)), 8.0);
     color += vec3(0.045, 0.07, 0.055) * caustic * exp(-thickness * 0.65);
     float edge = (1.0 - smoothstep(0.02, 0.55, thickness)) * smoothstep(0.0, 0.04, thickness);
@@ -159,6 +159,6 @@ float luminance( const in vec3 rgb ) {
     float hug = near * (1.0 - smoothstep(0.015, 0.14, thickness)) * smoothstep(0.0, 0.01, thickness);
     float crest = clamp(length(ripple) * 4.0, 0.0, 1.0) * near;
     color = mix(color, vec3(0.86, 0.92, 0.9), clamp(hug * churn * 1.1 + crest * 0.18, 0.0, 0.9));
-    gl_FragColor = vec4(color, 1.0);
+    pc_fragColor = vec4(color, 1.0);
     #endif
   }

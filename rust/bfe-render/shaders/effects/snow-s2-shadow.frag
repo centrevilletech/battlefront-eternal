@@ -1,17 +1,17 @@
 #version 300 es
-#define varying in
+
 layout(location = 0) out highp vec4 pc_fragColor;
-#define gl_FragColor pc_fragColor
-#define gl_FragDepthEXT gl_FragDepth
-#define texture2D texture
-#define textureCube texture
-#define texture2DProj textureProj
-#define texture2DLodEXT textureLod
-#define texture2DProjLodEXT textureProjLod
-#define textureCubeLodEXT textureLod
-#define texture2DGradEXT textureGrad
-#define texture2DProjGradEXT textureProjGrad
-#define textureCubeGradEXT textureGrad
+
+
+
+
+
+
+
+
+
+
+
 precision highp float;
 	precision highp int;
 	precision highp sampler2D;
@@ -61,18 +61,18 @@ float luminance( const in vec3 rgb ) {
   uniform vec4 tint;
   uniform float coverCell, coverSize, softParticles;
   uniform vec2 depthResolution, cameraRange;
-  varying vec2 vUv;
-  varying vec3 vWorld;
-  varying float vAlpha, vDepth;
+  in vec2 vUv;
+  in vec3 vWorld;
+  in float vAlpha, vDepth;
   void main() {
     vec2 cell = mod(floor(vWorld.xz / coverCell), coverSize);
-    if (vWorld.y < texture2D(cover, (cell + 0.5) / coverSize).r) discard;
-    vec4 color = texture2D(map, vUv) * vec4(tint.rgb, tint.a * vAlpha);
+    if (vWorld.y < texture(cover, (cell + 0.5) / coverSize).r) discard;
+    vec4 color = texture(map, vUv) * vec4(tint.rgb, tint.a * vAlpha);
     if (softParticles > 0.5) {
-      float depth = texture2D(sceneDepth, gl_FragCoord.xy / depthResolution).x;
+      float depth = texture(sceneDepth, gl_FragCoord.xy / depthResolution).x;
       float surface = cameraRange.x * cameraRange.y / (cameraRange.y - depth * (cameraRange.y - cameraRange.x));
       color.a *= clamp((surface - vDepth) / 0.05, 0.0, 1.0);
     }
     if (color.a < 0.002) discard;
-    gl_FragColor = color;
+    pc_fragColor = color;
   }

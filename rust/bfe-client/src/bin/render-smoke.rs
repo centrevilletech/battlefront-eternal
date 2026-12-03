@@ -248,9 +248,11 @@ impl JsonlSink {
 /// `es/`, and with texture gather (`es-gather/`), depth clamping (`es-clamp/`) or both
 /// (`es-gather-clamp/`), which each change a few programs. Two are desktop GLSL 3.30, with
 /// and without the half-float packing extension (`gl330/`, `gl330-nopack/`): a desktop context
-/// always clamps depth and never has gather without ES compatibility.
-/// Needs no display: tools/renderer-smoke-native.py lints these with a strict preprocessor
-/// and the reference compiler. A key's `/` becomes `__` in the file name.
+/// always clamps depth and never has gather without ES compatibility. The few programs built
+/// outside the catalog are written beside them (`other__NAME`).
+/// Needs no display: tools/renderer-smoke-native.py lints these with a strict preprocessor,
+/// against every name GLSL keeps for itself in any version, and with the reference compiler.
+/// A key's `/` becomes `__` in the file name.
 fn dump_shaders(dir: &Path) -> Result<(), String> {
     use bfe_render::programs::{driver_sources, specs, Dialect};
     let dialects = [
@@ -275,7 +277,41 @@ fn dump_shaders(dir: &Path) -> Result<(), String> {
             }
         }
     }
-    println!("{} programs, {files} shader files in {}", specs().len(), dir.display());
+    // The programs outside the catalog, which a driver compiles as well: the ones a Battlefront II
+    // battle makes from the catalog's particle programs, the depth prepass, and the stages the
+    // window and the movie player compile themselves. `other__NAME` in the GLSL ES folder and the
+    // two desktop ones (gather and depth clamping change none of them; the last two kinds have
+    // one desktop form).
+    let mut others = 0usize;
+    for (name, es, packing) in [("es", true, false), ("gl330", false, true), ("gl330-nopack", false, false)] {
+        let mut stages = Vec::new();
+        for built in bfe_client::online::particles::built_program_sources()? {
+            let (vertex, fragment) = bfe_render::shader::for_driver(&built.vertex, &built.fragment, built.kind, built.lamps, !es, packing)
+                .map_err(|e| format!("{}: {e}", built.name))?;
+            stages.push((built.name, vertex, fragment));
+        }
+        let (vertex, fragment) = bfe_render::shader::for_driver(
+            bfe_render::world::DEPTH_VERTEX,
+            bfe_render::world::DEPTH_FRAGMENT,
+            bfe_render::shader::Kind::Plain,
+            false,
+            !es,
+            packing,
+        )?;
+        stages.push(("depth-prepass", vertex, fragment));
+        if name != "gl330-nopack" {
+            stages.extend(bfe_client::app::own_shader_stages(es));
+            stages.extend(bfe_shell::movie_gpu::shader_stages(es));
+        }
+        for (stem, vertex, fragment) in stages {
+            for (suffix, text) in [("vert", vertex), ("frag", fragment)] {
+                let path = dir.join(name).join(format!("other__{stem}.{suffix}"));
+                std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+                others += 1;
+            }
+        }
+    }
+    println!("{} programs, {files} shader files and {others} of the programs outside the catalog in {}", specs().len(), dir.display());
     Ok(())
 }
 

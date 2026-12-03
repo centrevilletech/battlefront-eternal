@@ -1,17 +1,17 @@
 #version 300 es
-#define varying in
+
 layout(location = 0) out highp vec4 pc_fragColor;
-#define gl_FragColor pc_fragColor
-#define gl_FragDepthEXT gl_FragDepth
-#define texture2D texture
-#define textureCube texture
-#define texture2DProj textureProj
-#define texture2DLodEXT textureLod
-#define texture2DProjLodEXT textureProjLod
-#define textureCubeLodEXT textureLod
-#define texture2DGradEXT textureGrad
-#define texture2DProjGradEXT textureProjGrad
-#define textureCubeGradEXT textureGrad
+
+
+
+
+
+
+
+
+
+
+
 precision highp float;
 	precision highp int;
 	precision highp sampler2D;
@@ -57,10 +57,10 @@ float luminance( const in vec3 rgb ) {
 
 
       uniform sampler2D map,sceneDepth;uniform float wispTime,hasDepth;uniform vec2 depthResolution,cameraRange;
-      uniform vec4 wakes[8],motion[8];varying vec2 vUv;varying vec3 world;varying float alpha,depth,turn;
+      uniform vec4 wakes[8],motion[8];in vec2 vUv;in vec3 world;in float alpha,depth,turn;
       void main(){
         vec2 p=vUv-.5;vec2 uv=mat2(cos(turn),-sin(turn),sin(turn),cos(turn))*p+.5;
-        vec4 smoke=texture2D(map,clamp(uv,0.,1.));
+        vec4 smoke=texture(map,clamp(uv,0.,1.));
         float a=smoke.a*alpha*(1.-smoothstep(.12,.25,dot(p,p)));
         for(int j=0;j<8;j++){
           float age=wispTime-wakes[j].w;if(age>=0.&&age<2.){
@@ -68,7 +68,7 @@ float luminance( const in vec3 rgb ) {
             a*=1.-clamp(exp(-dot(d,d)/pow(.55+age*.42,2.))*motion[j].w*exp(-age*1.8)*.94,0.,.98);
           }
         }
-        if(hasDepth>.5){float z=texture2D(sceneDepth,gl_FragCoord.xy/depthResolution).r;
+        if(hasDepth>.5){float z=texture(sceneDepth,gl_FragCoord.xy/depthResolution).r;
           float surface=cameraRange.x*cameraRange.y/(cameraRange.y-z*(cameraRange.y-cameraRange.x));a*=smoothstep(0.,.35,surface-depth);}
-        if(a<.002)discard;gl_FragColor=vec4(mix(vec3(.38,.44,.51),vec3(.82,.87,.92),smoke.r),a);
+        if(a<.002)discard;pc_fragColor=vec4(mix(vec3(.38,.44,.51),vec3(.82,.87,.92),smoke.r),a);
       }

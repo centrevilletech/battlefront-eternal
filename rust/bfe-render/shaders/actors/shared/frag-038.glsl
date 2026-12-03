@@ -8,14 +8,14 @@ void main() {
 #ifdef SKY
 // The dome is opaque; the models over it (mountains, a moon, cloud
 // layers) keep their texture's alpha.
-vec4 sky = texture2D(map, vUv);
+vec4 sky = texture(map, vUv);
 #ifdef ALPHA_TEST
 if (sky.a < 0.5) discard;
 #endif
 #ifdef BLENDED
-gl_FragColor = sky;
+pc_fragColor = sky;
 #else
-gl_FragColor = vec4(sky.rgb, 1.0);
+pc_fragColor = vec4(sky.rgb, 1.0);
 #endif
 #else
 #ifdef BUMP
@@ -33,12 +33,12 @@ if (vDepth < fade.x) discard;
 #ifdef TERRAIN
 vec2 ground = vWorld.xz;
 #ifdef FAR
-vec4 texel = texture2D(map, (ground - farOrigin) / layerScales);
+vec4 texel = texture(map, (ground - farOrigin) / layerScales);
 #else
 #ifdef TERRAIN_LAYERS
 vec4 texel = paintedGround(ground);
 #else
-vec4 texel = mix(texture2D(map, ground / layerScales.x), texture2D(layer1Map, ground / layerScales.y), vColor.a);
+vec4 texel = mix(texture(map, ground / layerScales.x), texture(layer1Map, ground / layerScales.y), vColor.a);
 #endif
 float detail = 1.0 - smoothstep(30.0, 80.0, vDepth);
 // The detail texture is neutral past 80 m: no fetch there. Its
@@ -48,7 +48,7 @@ vec2 groundDy = dFdy(ground);
 texel.rgb *= detail > 0.0 ? mix(vec3(0.5), textureGrad(detailMap, ground / 2.0, groundDx / 2.0, groundDy / 2.0).rgb, detail) * 2.0 : vec3(1.0);
 #endif
 #else
-vec4 texel = texture2D(map, vUv);
+vec4 texel = texture(map, vUv);
 #endif
 #ifdef ALPHA_TEST
 // Coverage AA smooths texture silhouettes (fences/leaves), which
@@ -134,14 +134,14 @@ vec3 n = bumpTexel.xyz * 2.0 - 1.0;
 normal = normalize(normalize(vTangent) * n.x + normalize(vBinormal) * n.y + normal * n.z);
 gloss = bumpTexel.a;
 // No sun at all on faces turned away from it.
-float lit = dot(vNormalW, -sunDirection) > 0.0 ? max(dot(normal, -sunDirection), 0.0) : 0.0;
+float bfeLit = dot(vNormalW, -sunDirection) > 0.0 ? max(dot(normal, -sunDirection), 0.0) : 0.0;
 #ifdef DYNAMIC
 vec3 base = characterAmbient;
 base = mix(mix(base, vec3(0.0), ambientPull.x), vec3(1.0), ambientPull.y);
 #else
 vec3 base = ambient;
 #endif
-light = clamp(base + lit * sunColor * sunScale * shadow + point, 0.0, 1.0) * tint;
+light = clamp(base + bfeLit * sunColor * sunScale * shadow + point, 0.0, 1.0) * tint;
 }
 #endif
 #endif

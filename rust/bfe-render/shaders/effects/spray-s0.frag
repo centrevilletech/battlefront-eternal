@@ -1,17 +1,17 @@
 #version 300 es
-#define varying in
+
 layout(location = 0) out highp vec4 pc_fragColor;
-#define gl_FragColor pc_fragColor
-#define gl_FragDepthEXT gl_FragDepth
-#define texture2D texture
-#define textureCube texture
-#define texture2DProj textureProj
-#define texture2DLodEXT textureLod
-#define texture2DProjLodEXT textureProjLod
-#define textureCubeLodEXT textureLod
-#define texture2DGradEXT textureGrad
-#define texture2DProjGradEXT textureProjGrad
-#define textureCubeGradEXT textureGrad
+
+
+
+
+
+
+
+
+
+
+
 precision highp float;
 	precision highp int;
 	precision highp sampler2D;
@@ -55,10 +55,10 @@ float luminance( const in vec3 rgb ) {
 
 
       uniform sampler2D sceneDepth;uniform vec2 depthResolution,cameraRange;uniform float hasDepth;
-      varying vec2 vUv;varying float alpha,depth;
+      in vec2 vUv;in float alpha,depth;
       void main(){vec2 p=vUv*2.-1.;float r=dot(p,p);if(r>1.)discard;
         float a=alpha*(1.-smoothstep(.3,1.,r))*.55;
-        if(hasDepth>.5){float z=texture2D(sceneDepth,gl_FragCoord.xy/depthResolution).r;
+        if(hasDepth>.5){float z=texture(sceneDepth,gl_FragCoord.xy/depthResolution).r;
           float surface=cameraRange.x*cameraRange.y/(cameraRange.y-z*(cameraRange.y-cameraRange.x));a*=smoothstep(0.,.12,surface-depth);}
-        gl_FragColor=vec4(mix(vec3(.66,.81,.86),vec3(.95,1.,1.),pow(max(0.,1.-length(p-vec2(-.3,.4))),5.)),a);
+        pc_fragColor=vec4(mix(vec3(.66,.81,.86),vec3(.95,1.,1.),pow(max(0.,1.-length(p-vec2(-.3,.4))),5.)),a);
       }

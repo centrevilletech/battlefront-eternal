@@ -1,17 +1,17 @@
 #version 300 es
-#define varying in
+
 layout(location = 0) out highp vec4 pc_fragColor;
-#define gl_FragColor pc_fragColor
-#define gl_FragDepthEXT gl_FragDepth
-#define texture2D texture
-#define textureCube texture
-#define texture2DProj textureProj
-#define texture2DLodEXT textureLod
-#define texture2DProjLodEXT textureProjLod
-#define textureCubeLodEXT textureLod
-#define texture2DGradEXT textureGrad
-#define texture2DProjGradEXT textureProjGrad
-#define textureCubeGradEXT textureGrad
+
+
+
+
+
+
+
+
+
+
+
 precision highp float;
 	precision highp int;
 	precision highp sampler2D;
@@ -60,11 +60,11 @@ float luminance( const in vec3 rgb ) {
   uniform sampler2D sceneDepth;
   uniform vec2 depthResolution, cameraRange;
   uniform float flameTime, hasDepth;
-  varying vec3 boxPoint, rayOrigin, axisRight, axisUp, axisForward, origin;
-  varying vec2 extent, curvature;
-  varying float radius, lengthJet, seed;
+  in vec3 boxPoint, rayOrigin, axisRight, axisUp, axisForward, origin;
+  in vec2 extent, curvature;
+  in float radius, lengthJet, seed;
   vec3 worldAt(vec3 p) { return origin+axisRight*p.x*extent.x+axisUp*p.y*extent.y+axisForward*p.z*lengthJet; }
-  float noise3(vec3 p) { return texture(noiseField,p/32.0).r; }
+  float bfeNoise3(vec3 p) { return texture(noiseField,p/32.0).r; }
   void main() {
     bool within = all(greaterThan(rayOrigin,vec3(-1.0,-1.0,0.0))) && all(lessThan(rayOrigin,vec3(1.0)));
     if ((!within && !gl_FrontFacing) || (within && gl_FrontFacing)) discard;
@@ -78,7 +78,7 @@ float luminance( const in vec3 rgb ) {
     if (finish <= start) discard;
     float surface = 1e6;
     if (hasDepth > 0.5) {
-      float z=texture2D(sceneDepth,gl_FragCoord.xy/depthResolution).x;
+      float z=texture(sceneDepth,gl_FragCoord.xy/depthResolution).x;
       surface=cameraRange.x*cameraRange.y/(cameraRange.y-z*(cameraRange.y-cameraRange.x));
     }
     // Fixed midpoint samples: no screen-space random jitter or temporal shimmer.
@@ -93,8 +93,8 @@ float luminance( const in vec3 rgb ) {
       vec2 center=curvature*z*z;
       // Advected eddies become larger and less coherent downstream.
       vec3 field=vec3(p.xy*extent*42.0,z*9.0-flameTime*28.0+seed);
-      float coarse=noise3(field);
-      float fine=noise3(field*2.31+vec3(7.0,13.0,-flameTime*3.0));
+      float coarse=bfeNoise3(field);
+      float fine=bfeNoise3(field*2.31+vec3(7.0,13.0,-flameTime*3.0));
       center+=vec2(sin(z*13.0-flameTime*5.0+seed),cos(z*17.0-flameTime*4.0+seed))*radius*0.20*spread*z;
       float r=radius*(0.90+spread*1.1)*(1.0-0.66*smoothstep(0.48,1.0,z));
       float radial=length(p.xy*extent-center)/max(r,0.001);
@@ -118,5 +118,5 @@ float luminance( const in vec3 rgb ) {
     }
     float opacity=1.0-transmittance;
     if(opacity<0.003)discard;
-    gl_FragColor=vec4(emission,opacity);
+    pc_fragColor=vec4(emission,opacity);
   }

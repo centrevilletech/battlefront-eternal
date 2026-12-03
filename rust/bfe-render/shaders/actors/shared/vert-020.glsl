@@ -8,7 +8,7 @@ light.visible = true;
 struct PointLight {
 vec3 position;
 vec3 color;
-float distance;
+float bfeDistance;
 float decay;
 };
 uniform PointLight pointLights[ 0 ];
@@ -17,7 +17,7 @@ vec3 lVector = pointLight.position - geometryPosition;
 light.direction = normalize( lVector );
 float lightDistance = length( lVector );
 light.color = pointLight.color;
-light.color *= getDistanceAttenuation( lightDistance, pointLight.distance, pointLight.decay );
+light.color *= getDistanceAttenuation( lightDistance, pointLight.bfeDistance, pointLight.decay );
 light.visible = ( light.color != vec3( 0.0 ) );
 }
 #endif
@@ -26,7 +26,7 @@ struct SpotLight {
 vec3 position;
 vec3 direction;
 vec3 color;
-float distance;
+float bfeDistance;
 float decay;
 float coneCos;
 float penumbraCos;
@@ -40,7 +40,7 @@ float spotAttenuation = getSpotAttenuation( spotLight.coneCos, spotLight.penumbr
 if ( spotAttenuation > 0.0 ) {
 float lightDistance = length( lVector );
 light.color = spotLight.color * spotAttenuation;
-light.color *= getDistanceAttenuation( lightDistance, spotLight.distance, spotLight.decay );
+light.color *= getDistanceAttenuation( lightDistance, spotLight.bfeDistance, spotLight.decay );
 light.visible = ( light.color != vec3( 0.0 ) );
 } else {
 light.color = vec3( 0.0 );
@@ -86,28 +86,28 @@ uniform vec4 zeroLights[ZERO_LIGHTS * 2];
 uniform int zeroLightCount;
 #endif
 #ifdef HAS_COLOR
-attribute vec4 color;
+in vec4 color;
 #endif
 #ifdef BUMP
-attribute vec3 tangent;
-attribute vec3 binormal;
-varying vec3 vTangent;
-varying vec3 vBinormal;
+in vec3 tangent;
+in vec3 binormal;
+out vec3 vTangent;
+out vec3 vBinormal;
 #endif
 #ifdef TERRAIN_LAYERS
-attribute vec4 weights0;
-attribute vec4 weights1;
-varying vec4 vWeights0;
-varying vec4 vWeights1;
+in vec4 weights0;
+in vec4 weights1;
+out vec4 vWeights0;
+out vec4 vWeights1;
 #endif
-varying vec2 vUv;
-varying vec4 vColor;
-varying vec3 vAmbient;
-varying vec3 vSun;
-varying vec3 vPoint;
-varying vec3 vNormalW;
-varying vec3 vWorld;
-varying float vDepth;
+out vec2 vUv;
+out vec4 vColor;
+out vec3 vAmbient;
+out vec3 vSun;
+out vec3 vPoint;
+out vec3 vNormalW;
+out vec3 vWorld;
+out float vDepth;
 void main() {
 #ifdef HEATED
 // The vertex in its own frame, on every path below (not only the world

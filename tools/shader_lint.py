@@ -22,8 +22,18 @@ compilers of several Windows drivers follow it. A battle then stops at its first
 - No macro named GL_..., `defined` or a built-in; a macro defined again says the same; no `##` and
   no `#` operator (GLSL ES has neither); no call of a macro that takes arguments in `#if`.
 - Plain ASCII everywhere, comments included; no line continuation in desktop GLSL 3.30.
+- No name of ours (a macro or its parameter, a function, a variable, a structure, a member, an
+  interface block) is one that ANY version of GLSL keeps for itself: a keyword, a reserved word, a
+  built-in function or variable of GLSL 1.10 to 4.60 or GLSL ES 1.00 to 3.20, an extension's, or an
+  HLSL intrinsic (tools/glsl-names.txt, written from the reference compiler's tables by
+  tools/glsl_names.py). The text is GLSL ES 3.00, where `noise3`, `sample` or `input` are free
+  names; a desktop driver reads that text with the compiler of its desktop GLSL, where they are
+  taken ("'noise3' : built-in redefinition is not allowed"), and stops the battle. No name that
+  begins with gl_ or holds two underscores in a row either.
 
-With --glslang the reference compiler also validates each distinct stage.
+With --glslang the reference compiler also validates each distinct stage, warnings counted as
+errors: as it is written (GLSL ES 3.00 or 3.10, or desktop GLSL 3.30) and, for GLSL ES text, once
+more read as desktop GLSL (`readings`).
 """
 
 from __future__ import annotations
@@ -35,6 +45,8 @@ import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+
+import glsl_names
 
 DIRECTIVES = {"define", "undef", "if", "ifdef", "ifndef", "else", "elif", "endif", "error", "pragma",
               "extension", "version", "line"}
@@ -167,6 +179,115 @@ def evaluated(expression, macros):
     return value
 
 
+PIECE = re.compile(r"(\d[\w.]*|\.\d[\w.]*)|([A-Za-z_]\w*)|(\S)")
+# Words that stand before an expression, never before the name a declaration gives.
+NOT_A_TYPE = {"return", "else", "do", "case", "default", "if", "for", "while", "switch", "break", "continue",
+              "discard", "goto"}
+_names = None
+
+
+def taken_names():
+    """The names GLSL keeps for itself in some version (tools/glsl-names.txt)."""
+    global _names
+    if _names is None:
+        _names = glsl_names.read_table()
+    return _names
+
+
+def declared(source):
+    """Every name one stage's text declares, as (line, what it is, name): macros and their parameters,
+    functions and theirs, variables, structures, their members and interface blocks. Read from the
+    text as it is written, whatever `#if` it stands in."""
+    found = []
+    pieces = []  # (text, is a name, line) of everything outside the directives
+    for number, row in enumerate(uncommented(source).split("\n"), 1):
+        text = row.strip()
+        if text.startswith("#"):
+            macro = re.match(r"#\s*define\s+([A-Za-z_]\w*)(\(([^)]*)\))?", text)
+            if macro:
+                found.append((number, "macro", macro.group(1)))
+                for parameter in NAME.findall(macro.group(3) or ""):
+                    found.append((number, "macro parameter", parameter))
+            continue
+        pieces.extend((match.group(), match.group(2) is not None, number) for match in PIECE.finditer(row))
+    for at, (text, is_name, number) in enumerate(pieces):
+        if not is_name or at == 0 or at + 1 == len(pieces):
+            continue
+        before, before_is_name, _ = pieces[at - 1]
+        after = pieces[at + 1][0]
+        if before == ".":
+            continue
+        if after == "{":
+            if before in ("struct", "uniform", "in", "out", "buffer"):
+                found.append((number, "structure" if before == "struct" else "interface block", text))
+            continue
+        if before == "}":
+            # `struct { ... } name;` and a block's instance name; `} name = ...` is a statement.
+            if after in (";", ",", "["):
+                found.append((number, "variable", text))
+            continue
+        if not (before_is_name and before not in NOT_A_TYPE or before == "]"):
+            continue
+        if after == "(":
+            found.append((number, "function", text))
+        elif after in (";", ",", "=", "[", ")"):
+            found.append((number, "variable", text))
+            # The other names of the same declaration: `float a, b = 1.0, c;`.
+            depth, follow = 0, at + 1
+            while follow + 1 < len(pieces) and depth >= 0:
+                piece = pieces[follow][0]
+                if piece in "([{":
+                    depth += 1
+                elif piece in ")]}":
+                    depth -= 1
+                elif piece == ";" and depth == 0:
+                    break
+                elif piece == "," and depth == 0 and pieces[follow + 1][1] and follow + 2 < len(pieces) \
+                        and pieces[follow + 2][0] in (";", ",", "=", "["):
+                    found.append((pieces[follow + 1][2], "variable", pieces[follow + 1][0]))
+                follow += 1
+    return found
+
+
+def lint_names(source):
+    """The names of one stage's text that another GLSL version keeps for itself, as (line, message)
+    pairs. A driver may compile GLSL ES 3.00 text with the compiler of its desktop GLSL, where a
+    built-in function, a keyword or a reserved word of that language is still taken: a function of
+    ours called `noise3` is "built-in redefinition is not allowed" there and nowhere else. So no name
+    we declare may be one that any version takes."""
+    names = taken_names()
+    first = source.split("\n", 1)[0].split()
+    own = ("GLSL ES" if first[-1:] == ["es"] else "GLSL", int(first[1])) if len(first) > 1 and first[1].isdigit() else None
+    findings = []
+    told, named = set(), set()
+    for number, what, name in declared(source):
+        kinds = names.get(name)
+        if name.startswith("gl_"):
+            message = f"{what} {name}: names that begin with gl_ are OpenGL's"
+        elif "__" in name:
+            message = f"{what} {name}: names with two underscores in a row are reserved"
+        elif kinds is None or not what.startswith("macro") and own in kinds.get("keyword", ()):
+            # A keyword of the text's own language where a name could stand (`const in float`,
+            # `else if (`): the compiler reads it as the keyword, it is no name of ours.
+            continue
+        else:
+            message = f"{what} {name}: the name is {glsl_names.where(kinds)}"
+        if (what, name) not in told:
+            told.add((what, name))
+            named.add(name)
+            findings.append((number, message))
+    if own is not None:
+        # A reserved word of the text's own language, wherever it stands (used through a macro, say).
+        for number, row in enumerate(uncommented(source).split("\n"), 1):
+            if row.lstrip().startswith("#"):
+                continue
+            for name in NAME.findall(row):
+                if own in names.get(name, {}).get("reserved", ()) and name not in named:
+                    named.add(name)
+                    findings.append((number, f"{name} is a reserved word of this text's own language"))
+    return findings
+
+
 def lint(source):
     """What a strict compiler refuses in one stage's text, as (line, message) pairs."""
     findings = []
@@ -292,6 +413,7 @@ def lint(source):
             refuse(number, f"#error {rest}")
     for entry in stack:
         refuse(entry[3], "an #if that is never closed")
+    findings.extend(lint_names(source))
     return findings
 
 
@@ -314,29 +436,43 @@ def lint_dump(folder):
     return sum(map(len, groups.values())), len(groups), findings
 
 
-# The reference compiler has a name `average` of its own in GLSL ES and refuses the helper of that
-# name the lit materials carry ("function name is redeclaration of existing name"); drivers and
-# browsers compile it. It reads a copy with the helper under another name: nothing else differs.
-REFERENCE_ONLY_NAMES = {"average": "bfeAverageOfThree"}
+# The newest desktop GLSL, which a driver's one compiler also knows while it reads GLSL ES text.
+DESKTOP_READING = "#version 460 core"
+
+
+def readings(text):
+    """The texts the reference compiler is given for one stage, each with what it stands for.
+
+    The stage as it is written, in the language its first line names. And GLSL ES text once more
+    as desktop GLSL: a desktop driver takes GLSL ES text (in an OpenGL ES context it offers, or by
+    GL_ARB_ES3_compatibility) and reads it with the compiler of its desktop GLSL, where the desktop
+    language's own names are still taken. Nothing of the text changes but its first line."""
+    first, _, rest = text.partition("\n")
+    given = [("as written", text)]
+    if first.startswith("#version ") and first.endswith(" es"):
+        given.append(("read as desktop GLSL", f"{DESKTOP_READING}\n{rest}"))
+    return given
 
 
 def validate_dump(folder, glslang, jobs=8):
-    """The reference compiler over every distinct stage: [(file, its first complaint, files with that text)]."""
+    """The reference compiler over every distinct stage, in each of its `readings`, warnings counted
+    as errors: (distinct texts, [(file, its first complaint, files with that text)])."""
     import tempfile
     groups = distinct(folder)
-    renamed = re.compile(r"\b(" + "|".join(map(re.escape, REFERENCE_ONLY_NAMES)) + r")\b")
 
     def one(item):
         number, files = item
         text = files[0].read_text(encoding="utf-8", errors="surrogateescape")
-        copy = scratch / f"{number}{files[0].suffix}"
-        copy.write_text(renamed.sub(lambda found: REFERENCE_ONLY_NAMES[found.group()], text), encoding="utf-8",
-                        errors="surrogateescape", newline="\n")
-        result = subprocess.run([str(glslang), str(copy)], capture_output=True, text=True, encoding="utf-8",
-                                errors="replace")
-        said = [row for row in (result.stdout + result.stderr).splitlines() if row.startswith(("ERROR", "WARNING"))]
-        copy.unlink()
-        return (files[0], said[0] if said else f"exit {result.returncode}", len(files)) if result.returncode or said else None
+        for index, (reading, given) in enumerate(readings(text)):
+            copy = scratch / f"{number}-{index}{files[0].suffix}"
+            copy.write_text(given, encoding="utf-8", errors="surrogateescape", newline="\n")
+            result = subprocess.run([str(glslang), str(copy)], capture_output=True, text=True, encoding="utf-8",
+                                    errors="replace")
+            said = [row for row in (result.stdout + result.stderr).splitlines() if row.startswith(("ERROR", "WARNING"))]
+            copy.unlink()
+            if result.returncode or said:
+                return files[0], f"{reading}: {said[0] if said else f'exit {result.returncode}'}", len(files)
+        return None
 
     with tempfile.TemporaryDirectory(prefix="bfe-shader-lint-") as folder_name:
         scratch = Path(folder_name)

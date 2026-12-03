@@ -35,7 +35,7 @@ impl Policy {
   Ok(Self{key,side,flags,depth_func:515,blend,defaults,force_single:single})
  }
 }
-pub fn field(name:&str)->Option<(usize,usize)>{Some(match name{"color"|"diffuse"=>(L::COLOR,3),"opacity"=>(L::OPACITY,1),"time"=>(L::TIME,1),"scroll"=>(L::SCROLL,2),"tint"=>(L::TINT,3),"pulse"=>(L::PULSE,3),"strength"=>(L::STRENGTH,1),"shade"=>(L::SHADE,3),"pool"=>(L::POOL,3),"center"=>(L::CENTER,2),"aspect"=>(L::ASPECT,1),"dip"=>(L::DIP,1),"lit"=>(L::LIT,1),"toLight"=>(L::TO_LIGHT,3),"ambient"=>(L::AMBIENT,1),"cutoff"=>(L::CUTOFF,1),"solid"=>(L::SOLID,1),"keyTint"=>(L::KEY_TINT,3),"rim"=>(L::RIM,3),"rimPower"=>(L::RIM_POWER,1),"recolor"=>(L::RECOLOR,4),"cut"=>(L::CUT,1),"cutGlow"=>(L::CUT_GLOW,3),"size"=>(L::SIZE,1),_=>return None})}
+pub fn field(name:&str)->Option<(usize,usize)>{Some(match name{"color"|"diffuse"=>(L::COLOR,3),"opacity"=>(L::OPACITY,1),"time"=>(L::TIME,1),"scroll"=>(L::SCROLL,2),"tint"=>(L::TINT,3),"pulse"=>(L::PULSE,3),"strength"=>(L::STRENGTH,1),"shade"=>(L::SHADE,3),"pool"=>(L::POOL,3),"center"=>(L::CENTER,2),"aspect"=>(L::ASPECT,1),"dip"=>(L::DIP,1),"lit"|"bfeLit"=>(L::LIT,1),"toLight"=>(L::TO_LIGHT,3),"ambient"=>(L::AMBIENT,1),"cutoff"=>(L::CUTOFF,1),"solid"=>(L::SOLID,1),"keyTint"=>(L::KEY_TINT,3),"rim"=>(L::RIM,3),"rimPower"=>(L::RIM_POWER,1),"recolor"=>(L::RECOLOR,4),"cut"=>(L::CUT,1),"cutGlow"=>(L::CUT_GLOW,3),"size"=>(L::SIZE,1),_=>return None})}
 // Fixed uniform producers are resolved from the catalog once. The live packet
 // has no string-keyed lookup, sampler descriptor or Material version counter.
 pub enum Value { World,View,Projection,ModelView,Normal,Bind,Inverse,Sampler(i32),Look(usize),Bool(bool),Identity,PointSize,PointScale }

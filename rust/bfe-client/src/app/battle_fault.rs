@@ -70,10 +70,25 @@ pub fn stopped_message(fault: Fault) -> String {
     }
 }
 
+/// The file beside prepare.log that says, from every start, which graphics driver the game got
+/// and how its shaders are sent to it.
+pub const DRIVER_LOG: &str = "graphics.log";
+
+/// Writes this start's graphics driver to the log at `log` (the last start's is replaced): the
+/// program's version and the system (`header`), the driver's name and `driver`, the line of
+/// `bfe_render::shader::driver_line`. Best effort, as `record` is.
+pub fn record_driver(log: &Path, header: &str, graphics: &str, driver: &str) {
+    if let Some(folder) = log.parent() {
+        let _ = std::fs::create_dir_all(folder);
+    }
+    let _ = std::fs::write(log, format!("{header}\ngraphics: {graphics}\ndriver: {driver}\n"));
+}
+
 /// Appends a failed battle start to the log at `log`: the program's version and the system
-/// (`header`, the preparation log's own first line), what was starting, the graphics driver and
-/// the error as it came. Best effort: a log that cannot be written stops nothing.
-pub fn record(log: &Path, header: &str, what: &str, graphics: &str, error: &str) {
+/// (`header`, the preparation log's own first line), what was starting, the graphics driver, how
+/// the shaders are sent to it (`driver`) and the error as it came. Best effort: a log that
+/// cannot be written stops nothing.
+pub fn record(log: &Path, header: &str, what: &str, graphics: &str, driver: &str, error: &str) {
     if let Some(folder) = log.parent() {
         let _ = std::fs::create_dir_all(folder);
     }
@@ -86,7 +101,7 @@ pub fn record(log: &Path, header: &str, what: &str, graphics: &str, error: &str)
         .truncate(start_over)
         .open(log);
     if let Ok(mut file) = file {
-        let _ = writeln!(file, "{header}\nbattle: {what}\ngraphics: {graphics}\nerror: {}\n", error.trim_end());
+        let _ = writeln!(file, "{header}\nbattle: {what}\ngraphics: {graphics}\ndriver: {driver}\nerror: {}\n", error.trim_end());
     }
 }
 
@@ -141,16 +156,23 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("bfe-battle-fault-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let log = dir.join("logs").join(LOG);
-        record(&log, "Battlefront Eternal test on a system", "instant action swbf2 cor1", "Made-up GPU", DRIVER);
-        record(&log, "Battlefront Eternal test on a system", "online join", "Made-up GPU", "the server is full\n");
+        // How the shaders were sent is kept with the fault: the driver's text alone does not say.
+        const SENT: &str = "Made-up, 4.6, GLSL 4.60; desktop OpenGL context; shaders sent as GLSL ES 3.00";
+        record(&log, "Battlefront Eternal test on a system", "instant action swbf2 cor1", "Made-up GPU", SENT, DRIVER);
+        record(&log, "Battlefront Eternal test on a system", "online join", "Made-up GPU", SENT, "the server is full\n");
         let text = std::fs::read_to_string(&log).unwrap();
         assert_eq!(text.matches("Battlefront Eternal test on a system\n").count(), 2);
-        assert!(text.contains(&format!("battle: instant action swbf2 cor1\ngraphics: Made-up GPU\nerror: {DRIVER}\n\n")), "{text}");
-        assert!(text.ends_with("battle: online join\ngraphics: Made-up GPU\nerror: the server is full\n\n"), "{text}");
+        assert!(text.contains(&format!("battle: instant action swbf2 cor1\ngraphics: Made-up GPU\ndriver: {SENT}\nerror: {DRIVER}\n\n")), "{text}");
+        assert!(text.ends_with(&format!("battle: online join\ngraphics: Made-up GPU\ndriver: {SENT}\nerror: the server is full\n\n")), "{text}");
         // Past its limit the log starts over with the newest fault.
         std::fs::write(&log, vec![b'x'; LOG_LIMIT + 1]).unwrap();
-        record(&log, "header", "online join", "Made-up GPU", "again");
-        assert_eq!(std::fs::read_to_string(&log).unwrap(), "header\nbattle: online join\ngraphics: Made-up GPU\nerror: again\n\n");
+        record(&log, "header", "online join", "Made-up GPU", SENT, "again");
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), format!("header\nbattle: online join\ngraphics: Made-up GPU\ndriver: {SENT}\nerror: again\n\n"));
+        // Every start says which driver it got, before any battle: the last start's line only.
+        let started = dir.join("logs").join(DRIVER_LOG);
+        record_driver(&started, "an older start", "Made-up GPU", "an older line");
+        record_driver(&started, "header", "Made-up GPU", SENT);
+        assert_eq!(std::fs::read_to_string(&started).unwrap(), format!("header\ngraphics: Made-up GPU\ndriver: {SENT}\n"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

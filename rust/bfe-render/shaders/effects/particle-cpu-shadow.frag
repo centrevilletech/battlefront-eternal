@@ -1,17 +1,17 @@
 #version 300 es
-#define varying in
+
 layout(location = 0) out highp vec4 pc_fragColor;
-#define gl_FragColor pc_fragColor
-#define gl_FragDepthEXT gl_FragDepth
-#define texture2D texture
-#define textureCube texture
-#define texture2DProj textureProj
-#define texture2DLodEXT textureLod
-#define texture2DProjLodEXT textureProjLod
-#define textureCubeLodEXT textureLod
-#define texture2DGradEXT textureGrad
-#define texture2DProjGradEXT textureProjGrad
-#define textureCubeGradEXT textureGrad
+
+
+
+
+
+
+
+
+
+
+
 precision highp float;
 	precision highp int;
 	precision highp sampler2D;
@@ -63,12 +63,12 @@ float luminance( const in vec3 rgb ) {
   uniform float softParticles;
   uniform vec2 depthResolution;
   uniform vec2 cameraRange;
-  varying vec2 vUv;
-  varying vec4 vColor;
-  varying float vDepth;
-  varying float vSoftDistance;
+  in vec2 vUv;
+  in vec4 vColor;
+  in float vDepth;
+  in float vSoftDistance;
   void main() {
-    vec4 color = texture2D(map, vUv) * vColor;
+    vec4 color = texture(map, vUv) * vColor;
     #ifdef BOLT_CORE
       // The authored texture's own colour, as the stock game drew it, a
       // little brighter so thin shots survive minification and soft focus.
@@ -78,10 +78,10 @@ float luminance( const in vec3 rgb ) {
     float near = clamp((fade.y - vDepth) / max(fade.y - fade.x, 1.0), 0.0, 1.0);
     color.a *= near * near;
     if (softParticles > 0.5 && vSoftDistance > 0.0) {
-      float depth = texture2D(sceneDepth, gl_FragCoord.xy / depthResolution).x;
+      float depth = texture(sceneDepth, gl_FragCoord.xy / depthResolution).x;
       float surface = cameraRange.x * cameraRange.y / (cameraRange.y - depth * (cameraRange.y - cameraRange.x));
       color.a *= smoothstep(0.0, vSoftDistance, surface - vDepth);
     }
     if (color.a < 0.002) discard;
-    gl_FragColor = color;
+    pc_fragColor = color;
   }

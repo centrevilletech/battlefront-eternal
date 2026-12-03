@@ -1,17 +1,17 @@
 #version 300 es
-#define varying in
+
 layout(location = 0) out highp vec4 pc_fragColor;
-#define gl_FragColor pc_fragColor
-#define gl_FragDepthEXT gl_FragDepth
-#define texture2D texture
-#define textureCube texture
-#define texture2DProj textureProj
-#define texture2DLodEXT textureLod
-#define texture2DProjLodEXT textureProjLod
-#define textureCubeLodEXT textureLod
-#define texture2DGradEXT textureGrad
-#define texture2DProjGradEXT textureProjGrad
-#define textureCubeGradEXT textureGrad
+
+
+
+
+
+
+
+
+
+
+
 precision highp float;
 	precision highp int;
 	precision highp sampler2D;
@@ -62,16 +62,16 @@ uniform float opacity;
 #define RECIPROCAL_PI 0.3183098861837907
 #define RECIPROCAL_PI2 0.15915494309189535
 #define EPSILON 1e-6
-#ifndef saturate
-#define saturate( a ) clamp( a, 0.0, 1.0 )
+#ifndef bfeSaturate
+#define bfeSaturate( a ) clamp( a, 0.0, 1.0 )
 #endif
-#define whiteComplement( a ) ( 1.0 - saturate( a ) )
+#define whiteComplement( a ) ( 1.0 - bfeSaturate( a ) )
 float pow2( const in float x ) { return x*x; }
 vec3 pow2( const in vec3 x ) { return x*x; }
 float pow3( const in float x ) { return x*x*x; }
 float pow4( const in float x ) { float x2 = x*x; return x2*x2; }
-float max3( const in vec3 v ) { return max( max( v.x, v.y ), v.z ); }
-float average( const in vec3 v ) { return dot( v, vec3( 0.3333333 ) ); }
+float bfeMax3( const in vec3 v ) { return max( max( v.x, v.y ), v.z ); }
+float bfeAverage( const in vec3 v ) { return dot( v, vec3( 0.3333333 ) ); }
 highp float rand( const in vec2 uv ) {
 	const highp float a = 12.9898, b = 78.233, c = 43758.5453;
 	highp float dt = dot( uv.xy, vec2( a,b ) ), sn = mod( dt, PI );
@@ -81,7 +81,7 @@ highp float rand( const in vec2 uv ) {
 	float precisionSafeLength( vec3 v ) { return length( v ); }
 #else
 	float precisionSafeLength( vec3 v ) {
-		float maxComponent = max3( abs( v ) );
+		float maxComponent = bfeMax3( abs( v ) );
 		return length( v / maxComponent ) * maxComponent;
 	}
 #endif
@@ -97,7 +97,7 @@ struct ReflectedLight {
 	vec3 indirectSpecular;
 };
 #ifdef USE_ALPHAHASH
-	varying vec3 vPosition;
+	in vec3 vPosition;
 #endif
 vec3 transformDirection( in vec3 dir, in mat4 matrix ) {
 	return normalize( ( matrix * vec4( dir, 0.0 ) ).xyz );
@@ -132,75 +132,75 @@ float F_Schlick( const in float f0, const in float f90, const in float dotVH ) {
 	return f0 * ( 1.0 - fresnel ) + ( f90 * fresnel );
 } // validated
 #if defined( USE_UV ) || defined( USE_ANISOTROPY )
-	varying vec2 vUv;
+	in vec2 vUv;
 #endif
 #ifdef USE_MAP
-	varying vec2 vMapUv;
+	in vec2 vMapUv;
 #endif
 #ifdef USE_ALPHAMAP
-	varying vec2 vAlphaMapUv;
+	in vec2 vAlphaMapUv;
 #endif
 #ifdef USE_LIGHTMAP
-	varying vec2 vLightMapUv;
+	in vec2 vLightMapUv;
 #endif
 #ifdef USE_AOMAP
-	varying vec2 vAoMapUv;
+	in vec2 vAoMapUv;
 #endif
 #ifdef USE_BUMPMAP
-	varying vec2 vBumpMapUv;
+	in vec2 vBumpMapUv;
 #endif
 #ifdef USE_NORMALMAP
-	varying vec2 vNormalMapUv;
+	in vec2 vNormalMapUv;
 #endif
 #ifdef USE_EMISSIVEMAP
-	varying vec2 vEmissiveMapUv;
+	in vec2 vEmissiveMapUv;
 #endif
 #ifdef USE_METALNESSMAP
-	varying vec2 vMetalnessMapUv;
+	in vec2 vMetalnessMapUv;
 #endif
 #ifdef USE_ROUGHNESSMAP
-	varying vec2 vRoughnessMapUv;
+	in vec2 vRoughnessMapUv;
 #endif
 #ifdef USE_ANISOTROPYMAP
-	varying vec2 vAnisotropyMapUv;
+	in vec2 vAnisotropyMapUv;
 #endif
 #ifdef USE_CLEARCOATMAP
-	varying vec2 vClearcoatMapUv;
+	in vec2 vClearcoatMapUv;
 #endif
 #ifdef USE_CLEARCOAT_NORMALMAP
-	varying vec2 vClearcoatNormalMapUv;
+	in vec2 vClearcoatNormalMapUv;
 #endif
 #ifdef USE_CLEARCOAT_ROUGHNESSMAP
-	varying vec2 vClearcoatRoughnessMapUv;
+	in vec2 vClearcoatRoughnessMapUv;
 #endif
 #ifdef USE_IRIDESCENCEMAP
-	varying vec2 vIridescenceMapUv;
+	in vec2 vIridescenceMapUv;
 #endif
 #ifdef USE_IRIDESCENCE_THICKNESSMAP
-	varying vec2 vIridescenceThicknessMapUv;
+	in vec2 vIridescenceThicknessMapUv;
 #endif
 #ifdef USE_SHEEN_COLORMAP
-	varying vec2 vSheenColorMapUv;
+	in vec2 vSheenColorMapUv;
 #endif
 #ifdef USE_SHEEN_ROUGHNESSMAP
-	varying vec2 vSheenRoughnessMapUv;
+	in vec2 vSheenRoughnessMapUv;
 #endif
 #ifdef USE_SPECULARMAP
-	varying vec2 vSpecularMapUv;
+	in vec2 vSpecularMapUv;
 #endif
 #ifdef USE_SPECULAR_COLORMAP
-	varying vec2 vSpecularColorMapUv;
+	in vec2 vSpecularColorMapUv;
 #endif
 #ifdef USE_SPECULAR_INTENSITYMAP
-	varying vec2 vSpecularIntensityMapUv;
+	in vec2 vSpecularIntensityMapUv;
 #endif
 #ifdef USE_TRANSMISSIONMAP
 	uniform mat3 transmissionMapTransform;
-	varying vec2 vTransmissionMapUv;
+	in vec2 vTransmissionMapUv;
 #endif
 #ifdef USE_THICKNESSMAP
 	uniform mat3 thicknessMapTransform;
-	varying vec2 vThicknessMapUv;
+	in vec2 vThicknessMapUv;
 #endif
 #ifdef USE_MAP
 	uniform sampler2D map;
@@ -249,7 +249,7 @@ float F_Schlick( const in float f0, const in float f90, const in float dotVH ) {
 #endif
 #ifdef USE_FOG
 	uniform vec3 fogColor;
-	varying float vFogDepth;
+	in float vFogDepth;
 	#ifdef FOG_EXP2
 		uniform float fogDensity;
 	#else
@@ -259,11 +259,11 @@ float F_Schlick( const in float f0, const in float f90, const in float dotVH ) {
 #endif
 #if defined( USE_LOGDEPTHBUF )
 	uniform float logDepthBufFC;
-	varying float vFragDepth;
-	varying float vIsPerspective;
+	in float vFragDepth;
+	in float vIsPerspective;
 #endif
 #if 0 > 0
-	varying vec3 vClipPosition;
+	in vec3 vClipPosition;
 	uniform vec4 clippingPlanes[ 0 ];
 #endif
 void main() {
@@ -295,14 +295,14 @@ void main() {
 	gl_FragDepth = vIsPerspective == 0.0 ? gl_FragCoord.z : log2( vFragDepth ) * logDepthBufFC * 0.5;
 #endif
 #ifdef USE_MAP
-	vec4 sampledDiffuseColor = texture2D( map, vMapUv );
+	vec4 sampledDiffuseColor = texture( map, vMapUv );
 	#ifdef DECODE_VIDEO_TEXTURE
 		sampledDiffuseColor = sRGBTransferEOTF( sampledDiffuseColor );
 	#endif
 	diffuseColor *= sampledDiffuseColor;
 #endif
 #ifdef USE_ALPHAMAP
-	diffuseColor.a *= texture2D( alphaMap, vAlphaMapUv ).g;
+	diffuseColor.a *= texture( alphaMap, vAlphaMapUv ).g;
 #endif
 #ifdef USE_ALPHATEST
 	#ifdef ALPHA_TO_COVERAGE
@@ -322,17 +322,17 @@ diffuseColor.a = 1.0;
 #ifdef USE_TRANSMISSION
 diffuseColor.a *= material.transmissionAlpha;
 #endif
-gl_FragColor = vec4( outgoingLight, diffuseColor.a );
+pc_fragColor = vec4( outgoingLight, diffuseColor.a );
 #if defined( TONE_MAPPING )
-	gl_FragColor.rgb = toneMapping( gl_FragColor.rgb );
+	pc_fragColor.rgb = toneMapping( pc_fragColor.rgb );
 #endif
-gl_FragColor = linearToOutputTexel( gl_FragColor );
+pc_fragColor = linearToOutputTexel( pc_fragColor );
 #ifdef USE_FOG
 	#ifdef FOG_EXP2
 		float fogFactor = 1.0 - exp( - fogDensity * fogDensity * vFogDepth * vFogDepth );
 	#else
 		float fogFactor = smoothstep( fogNear, fogFar, vFogDepth );
 	#endif
-	gl_FragColor.rgb = mix( gl_FragColor.rgb, fogColor, fogFactor );
+	pc_fragColor.rgb = mix( pc_fragColor.rgb, fogColor, fogFactor );
 #endif
 }

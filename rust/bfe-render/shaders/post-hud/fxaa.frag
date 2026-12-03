@@ -1,7 +1,7 @@
 
   uniform sampler2D tDiffuse;
   uniform vec2 resolution;
-  varying vec2 vUv;
+  in vec2 vUv;
 
   #define EDGE_STEP_COUNT 6
   #define EDGE_GUESS 8.0
@@ -38,7 +38,7 @@
     float lowest = min( min( min( min( n, e ), s ), w ), m );
     float contrast = highest - lowest;
     if ( contrast < max( contrastThreshold, relativeThreshold * highest ) ) {
-      gl_FragColor = centre;
+      pc_fragColor = centre;
       return;
     }
     float ne = sampleLuminance( texSize, uv, 1.0, 1.0 );
@@ -135,5 +135,5 @@
     float finalBlend = max( pixelBlend, edgeBlend );
     if ( isHorizontal ) uv.y += pixelStep * finalBlend;
     else uv.x += pixelStep * finalBlend;
-    gl_FragColor = texture( tDiffuse, uv );
+    pc_fragColor = texture( tDiffuse, uv );
   }

@@ -814,6 +814,35 @@ pub(super) fn swbf2_near_fade_vertex(vertex: &str) -> Result<String, String> {
     ))
 }
 
+/// A program a Battlefront II battle builds itself: what the program builder is handed for it.
+pub struct BuiltProgram {
+    pub name: &'static str,
+    pub kind: bfe_render::shader::Kind,
+    pub lamps: bool,
+    pub vertex: String,
+    pub fragment: String,
+}
+
+/// The programs a Battlefront II battle builds itself, from the catalog's particle programs and
+/// its own stages (the near fade, the haze and its composite, the refraction). The shader
+/// checks read them beside the catalog's (`render-smoke --dump-shaders`): a driver compiles
+/// these too.
+pub fn built_program_sources() -> Result<Vec<BuiltProgram>, String> {
+    use bfe_render::{programs::{sources, spec}, shader::Kind};
+    let mut built = Vec::new();
+    for (name, key) in [("particle-cpu-2005", "effects/particle-cpu"), ("particle-analytic-2005", "effects/particle-analytic")] {
+        let spec = spec(key)?;
+        let (vertex, fragment) = sources(spec);
+        built.push(BuiltProgram { name, kind: spec.kind, lamps: spec.lamps, vertex: swbf2_near_fade_vertex(&vertex)?, fragment });
+    }
+    let (vertex, _) = sources(spec("effects/particle-cpu")?);
+    let effect = |name, vertex: String, fragment: &str| BuiltProgram { name, kind: Kind::Effect, lamps: false, vertex, fragment: fragment.to_owned() };
+    built.push(effect("haze-particle", haze::haze_vertex(&vertex)?, include_str!("particles/haze.frag")));
+    built.push(effect("haze-composite", include_str!("particles/haze_composite.vert").to_owned(), include_str!("particles/haze_composite.frag")));
+    built.push(effect("refraction", refraction::refraction_vertex(&vertex)?, include_str!("particles/refraction.frag")));
+    Ok(built)
+}
+
 fn swbf2_particle_program(
     bridge: &mut Bridge,
     spec: &bfe_render::programs::Spec,
@@ -878,9 +907,9 @@ mod batch_capacity_tests {
     }
 
     /// What a lowered stage declares: (inputs, outputs, uniforms) as (type, name) pairs. Lines of
-    /// the form `[flat] [precision] type name;` after the qualifier; `varying` is an output in
-    /// the vertex stage and an input in the fragment stage, as the shader prefixes define it.
-    fn interface(glsl: &str, vertex: bool) -> (Vec<(String, String)>, Vec<(String, String)>, Vec<(String, String)>) {
+    /// the form `[flat] [precision] type name;` after the qualifier. No stage says `varying` or
+    /// `attribute` (reserved words of GLSL ES 3.00 that no macro of ours stands in for any more).
+    fn interface(glsl: &str, _vertex: bool) -> (Vec<(String, String)>, Vec<(String, String)>, Vec<(String, String)>) {
         let (mut ins, mut outs, mut uniforms) = (Vec::new(), Vec::new(), Vec::new());
         for line in glsl.lines() {
             let line = line.trim().trim_end_matches(';');
@@ -892,8 +921,7 @@ mod batch_capacity_tests {
             match qualifier {
                 "in" => ins.push(pair),
                 "out" => outs.push(pair),
-                "varying" if vertex => outs.push(pair),
-                "varying" => ins.push(pair),
+                "varying" | "attribute" => panic!("a stage says `{qualifier}`: {line}"),
                 "uniform" => uniforms.push(pair),
                 _ => {}
             }

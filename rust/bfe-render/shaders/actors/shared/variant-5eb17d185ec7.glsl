@@ -20,10 +20,10 @@ float luminance( const in vec3 rgb ) {
   #ifdef CUTOUT
     uniform sampler2D map;
     uniform float cut;
-    varying vec2 vUv;
+    in vec2 vUv;
   #endif
   void main() {
     #ifdef CUTOUT
-      if (texture2D(map, vUv).a < cut) discard;
+      if (texture(map, vUv).a < cut) discard;
     #endif
   }

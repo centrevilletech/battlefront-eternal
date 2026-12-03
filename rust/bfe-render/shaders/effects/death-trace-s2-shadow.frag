@@ -1,17 +1,17 @@
 #version 300 es
-#define varying in
+
 layout(location = 0) out highp vec4 pc_fragColor;
-#define gl_FragColor pc_fragColor
-#define gl_FragDepthEXT gl_FragDepth
-#define texture2D texture
-#define textureCube texture
-#define texture2DProj textureProj
-#define texture2DLodEXT textureLod
-#define texture2DProjLodEXT textureProjLod
-#define textureCubeLodEXT textureLod
-#define texture2DGradEXT textureGrad
-#define texture2DProjGradEXT textureProjGrad
-#define textureCubeGradEXT textureGrad
+
+
+
+
+
+
+
+
+
+
+
 precision highp float;
 	precision highp int;
 	precision highp sampler2D;
@@ -62,7 +62,7 @@ uniform float head;
 uniform float opacity;
 uniform float span;
 uniform float traceTime;
-varying vec2 vLine;
+in vec2 vLine;
 void main() {
   float along = vLine.x;
   if (along > head) discard;
@@ -75,5 +75,5 @@ void main() {
   float pulse = 0.9 + 0.1 * sin(along * span * 0.5 - traceTime * 14.0);
   float ends = smoothstep(0.0, 0.02, along);
   float light = (core * 1.4 + glow * 0.35) * (tail * pulse + spark * 1.8) * ends * opacity;
-  gl_FragColor = vec4(color * light, 1.0);
+  pc_fragColor = vec4(color * light, 1.0);
 }

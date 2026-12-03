@@ -1,27 +1,27 @@
-	attribute vec2 uv1;
+	in vec2 uv1;
 #endif
 #ifdef USE_UV2
-	attribute vec2 uv2;
+	in vec2 uv2;
 #endif
 #ifdef USE_UV3
-	attribute vec2 uv3;
+	in vec2 uv3;
 #endif
 #ifdef USE_TANGENT
-	attribute vec4 tangent;
+	in vec4 tangent;
 #endif
 #if defined( USE_COLOR_ALPHA )
-	attribute vec4 color;
+	in vec4 color;
 #elif defined( USE_COLOR )
-	attribute vec3 color;
+	in vec3 color;
 #endif
 #ifdef USE_SKINNING
-	attribute vec4 skinIndex;
-	attribute vec4 skinWeight;
+	in vec4 skinIndex;
+	in vec4 skinWeight;
 #endif
 
 
   uniform float fabricTime;
-  attribute vec2 fabricAnchor;
+  in vec2 fabricAnchor;
   float fabricOffset(vec3 p) {
     float loose = clamp((fabricAnchor.x - p.y) / fabricAnchor.y, 0.0, 1.0);
     float wave = sin(p.y * 1.7 + p.x * 0.23 + p.z * 0.19 - fabricTime * 2.1);

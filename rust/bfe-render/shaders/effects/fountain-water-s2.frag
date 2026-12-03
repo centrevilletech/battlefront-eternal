@@ -1,17 +1,17 @@
 #version 300 es
-#define varying in
+
 layout(location = 0) out highp vec4 pc_fragColor;
-#define gl_FragColor pc_fragColor
-#define gl_FragDepthEXT gl_FragDepth
-#define texture2D texture
-#define textureCube texture
-#define texture2DProj textureProj
-#define texture2DLodEXT textureLod
-#define texture2DProjLodEXT textureProjLod
-#define textureCubeLodEXT textureLod
-#define texture2DGradEXT textureGrad
-#define texture2DProjGradEXT textureProjGrad
-#define textureCubeGradEXT textureGrad
+
+
+
+
+
+
+
+
+
+
+
 precision highp float;
 	precision highp int;
 	precision highp sampler2D;
@@ -62,11 +62,11 @@ uniform vec2 waterResolution,cameraRange;
 uniform float waterTime,hasReflection,hasFoam,hasTier;
 uniform vec3 sky,waterSunDirection,waterSunColor;
 uniform vec4 wakes[8],motion[8],basins[5];
-varying vec3 world;
+in vec3 world;
 const float APEX=8.00,LIP=4.00,RISE=0.797,FOOT=4.82,SIDES=12.0;
 float linearDepth(float z){return cameraRange.x*cameraRange.y/(cameraRange.y-z*(cameraRange.y-cameraRange.x));}
 float hash(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
-float noise(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);
+float bfeNoise(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);
  return mix(mix(hash(i),hash(i+vec2(1.,0.)),f.x),mix(hash(i+vec2(0.,1.)),hash(i+1.),f.x),f.y);}
 // Sunlight focused by the moving surface onto the floor beneath it.
 float caustic(vec2 p,float t){
@@ -104,16 +104,16 @@ void main(){
      if(hasFoam>.5){
        vec2 polar=vec2(atan(delta.y,delta.x)/6.2831853*14.,d*.85-waterTime*.22);
        lace=textureLod(foamMap,polar,0.).a*.6+textureLod(foamMap,polar*vec2(2.,1.6)+.37,0.).a*.4;
-     }else lace=noise(p*5.+vec2(waterTime*.28,-waterTime*.17))*.65+noise(p*11.-waterTime*.2)*.35;
+     }else lace=bfeNoise(p*5.+vec2(waterTime*.28,-waterTime*.17))*.65+bfeNoise(p*11.-waterTime*.2)*.35;
      // Patches of foam, drifting, with clear water between.
-     float patches=smoothstep(.45,.7,noise(p*1.6+vec2(waterTime*.13,-waterTime*.09)));
+     float patches=smoothstep(.45,.7,bfeNoise(p*1.6+vec2(waterTime*.13,-waterTime*.09)));
      if(low){
        // The outer pool: white water where the overflow pours in, ripples
        // running out from that line, and the outer arcs landing farther out.
        float out2=poly-FOOT,line=exp(-pow((out2-.08)/.16,2.)),band=exp(-pow((d-5.5)/.45,2.));
        landing=line*.8+band*.6;churn=line*.7+band*.3;
        slope+=out_*sin(out2*18.-waterTime*7.5)*.03*exp(-max(out2,0.)*1.1);
-       slope+=(vec2(noise(p*7.+waterTime*vec2(1.6,-1.2)),noise(p*7.3-waterTime*vec2(1.1,1.5)))-.5)*.18*(line+band*.7);
+       slope+=(vec2(bfeNoise(p*7.+waterTime*vec2(1.6,-1.2)),bfeNoise(p*7.3-waterTime*vec2(1.1,1.5)))-.5)*.18*(line+band*.7);
        slope+=(rings(p*3.,1.6)+rings(p*3.+.5,1.2))*.08*band;
        carried=exp(-max(out2,0.)*1.4);
        foam+=clamp(lace*(line*1.6+carried*.45+band*.7)*(.45+.55*patches)+line*.25-.2,0.,1.);
@@ -122,11 +122,11 @@ void main(){
        // and at the jet's foot, its foam carried out to the lip and over.
        float lip=hasTier>.5?LIP:6.;
        landing=exp(-pow((d-2.5)/.9,2.))*.9+exp(-pow(d/.55,2.));churn=landing;
-       slope+=(vec2(noise(p*6.+waterTime*vec2(1.3,-1.1)),noise(p*6.3-waterTime*vec2(.9,1.4)))-.5)*.22*landing;
-       slope+=(vec2(noise(p*15.-waterTime*vec2(.7,1.6)),noise(p*14.+waterTime*vec2(1.5,.4)))-.5)*.12*landing;
+       slope+=(vec2(bfeNoise(p*6.+waterTime*vec2(1.3,-1.1)),bfeNoise(p*6.3-waterTime*vec2(.9,1.4)))-.5)*.22*landing;
+       slope+=(vec2(bfeNoise(p*15.-waterTime*vec2(.7,1.6)),bfeNoise(p*14.+waterTime*vec2(1.5,.4)))-.5)*.12*landing;
        slope+=(rings(p*3.,1.7)+rings(p*3.+.5,1.3))*.08*landing;
        // Swell running out across the pool, quickening toward the lip.
-       float waves=sin(d*6.-waterTime*4.5+noise(p*1.3+waterTime*.3)*2.5);slope+=out_*waves*.03*exp(-d*.25);
+       float waves=sin(d*6.-waterTime*4.5+bfeNoise(p*1.3+waterTime*.3)*2.5);slope+=out_*waves*.03*exp(-d*.25);
        carried=smoothstep(1.8,2.8,d)*exp(-max(d-2.8,0.)*1.2)+.6*smoothstep(lip-.5,lip,poly);
        foam+=clamp(lace*(landing*1.1+carried*.5)*(.35+.65*patches)-.22,0.,1.)*(1.-smoothstep(lip-.05,lip,poly));
      }
@@ -165,14 +165,14 @@ void main(){
  float fresnel=.15+.72*pow(1.-max(0.,dot(n,eye)),3.);
  vec2 uv=gl_FragCoord.xy/waterResolution,distort=slope*.035;
  float depth=-(viewMatrix*vec4(world,1.)).z;
- float bottom=linearDepth(texture2D(sceneDepth,clamp(uv+distort,.001,.999)).r);
+ float bottom=linearDepth(texture(sceneDepth,clamp(uv+distort,.001,.999)).r);
  if(bottom<depth)distort=vec2(0.);
- float thickness=clamp(linearDepth(texture2D(sceneDepth,uv+distort).r)-depth,0.,2.);
- vec3 transmit=texture2D(sceneColor,uv+distort).rgb;
+ float thickness=clamp(linearDepth(texture(sceneDepth,uv+distort).r)-depth,0.,2.);
+ vec3 transmit=texture(sceneColor,uv+distort).rgb;
  // Caustics on the floor, strongest in shallow, calm, sunlit water; in the
  // plume's shadow, only dapples of light through the falling water.
  shade=clamp(shade,0.,.8);
- float dapple=smoothstep(.55,.85,noise(p*7.+waterTime*vec2(2.3,-3.1)))*smoothstep(.4,.8,noise(p*3.1-waterTime*vec2(1.7,.9)));
+ float dapple=smoothstep(.55,.85,bfeNoise(p*7.+waterTime*vec2(2.3,-3.1)))*smoothstep(.4,.8,bfeNoise(p*3.1-waterTime*vec2(1.7,.9)));
  transmit*=1.+caustic(p*2.2+slope*3.,waterTime*.6)*1.4*exp(-thickness*1.2)*(1.-.6*churn)*clamp(-waterSunDirection.y*1.5,0.,1.)*(1.-shade);
  transmit*=1.-.4*shade+.5*shade*dapple;
  transmit=mix(transmit,vec3(.13,.29,.30),.30+(.55*(1.-exp(-thickness*.7))));
@@ -181,7 +181,7 @@ void main(){
  vec4 q=reflectionMatrix*vec4(world,1.);
  vec2 ruv=q.xy/q.w+slope*.04;
  float valid=hasReflection*step(0.,q.w)*step(0.,ruv.x)*step(ruv.x,1.)*step(0.,ruv.y)*step(ruv.y,1.);
- vec3 mirror=mix(sky,texture2D(reflection,clamp(ruv,.002,.998)).rgb,valid);
+ vec3 mirror=mix(sky,texture(reflection,clamp(ruv,.002,.998)).rgb,valid);
  // Screen-space reflection from the opaque copy the basin already holds: a
  // short march along the reflected ray finds the walls, rims and soldiers
  // around the basin without drawing the scene a second time.
@@ -190,11 +190,11 @@ void main(){
    vec3 ray=reflect(normalize(viewPos),viewN),p=viewPos;float stride=.12,found=0.;vec3 seen=sky;
    for(int i=0;i<16;i++){
      p+=ray*stride;stride*=1.32;
-     vec4 clip=projectionMatrix*vec4(p,1.);if(clip.w<=0.)break;
-     vec2 at=clip.xy/clip.w*.5+.5;if(any(lessThan(at,vec2(0.)))||any(greaterThan(at,vec2(1.))))break;
-     float scene=linearDepth(texture2D(sceneDepth,at).r),ray_=-p.z;
+     vec4 bfeClip=projectionMatrix*vec4(p,1.);if(bfeClip.w<=0.)break;
+     vec2 at=bfeClip.xy/bfeClip.w*.5+.5;if(any(lessThan(at,vec2(0.)))||any(greaterThan(at,vec2(1.))))break;
+     float scene=linearDepth(texture(sceneDepth,at).r),ray_=-p.z;
      if(ray_>scene&&ray_-scene<stride*2.+.25){
-       vec2 edge=min(at,1.-at);seen=texture2D(sceneColor,at).rgb;
+       vec2 edge=min(at,1.-at);seen=texture(sceneColor,at).rgb;
        found=smoothstep(0.,.08,min(edge.x,edge.y))*(1.-float(i)/16.);break;
      }
    }
@@ -204,5 +204,5 @@ void main(){
  vec3 halfVector=normalize(eye-waterSunDirection);
  float glint=pow(max(0.,dot(n,halfVector)),180.)*.65*(1.-shade);
  vec3 color=mix(transmit,mirror,fresnel)+glint*waterSunColor;
- gl_FragColor=vec4(mix(color,vec3(.88,.94,.96),clamp(foam,0.,.85)),1.);
+ pc_fragColor=vec4(mix(color,vec3(.88,.94,.96),clamp(foam,0.,.85)),1.);
 }

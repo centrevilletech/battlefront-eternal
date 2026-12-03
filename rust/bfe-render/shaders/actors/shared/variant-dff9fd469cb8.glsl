@@ -6,7 +6,7 @@
 	float precisionSafeLength( vec3 v ) { return length( v ); }
 #else
 	float precisionSafeLength( vec3 v ) {
-		float maxComponent = max3( abs( v ) );
+		float maxComponent = bfeMax3( abs( v ) );
 		return length( v / maxComponent ) * maxComponent;
 	}
 #endif
@@ -22,7 +22,7 @@ struct ReflectedLight {
 	vec3 indirectSpecular;
 };
 #ifdef USE_ALPHAHASH
-	varying vec3 vPosition;
+	out vec3 vPosition;
 #endif
 vec3 transformDirection( in vec3 dir, in mat4 matrix ) {
 	return normalize( ( matrix * vec4( dir, 0.0 ) ).xyz );
@@ -58,8 +58,8 @@ float F_Schlick( const in float f0, const in float f90, const in float dotVH ) {
 } // validated
 #ifdef USE_BATCHING
 	#if ! defined( GL_ANGLE_multi_draw )
-	#define gl_DrawID _gl_DrawID
-	uniform int _gl_DrawID;
+
+	uniform int bfeDrawId;
 	#endif
 	uniform highp sampler2D batchingTexture;
 	uniform highp usampler2D batchingIdTexture;
@@ -92,99 +92,99 @@ float F_Schlick( const in float f0, const in float f90, const in float dotVH ) {
 	}
 #endif
 #if defined( USE_UV ) || defined( USE_ANISOTROPY )
-	varying vec2 vUv;
+	out vec2 vUv;
 #endif
 #ifdef USE_MAP
 	uniform mat3 mapTransform;
-	varying vec2 vMapUv;
+	out vec2 vMapUv;
 #endif
 #ifdef USE_ALPHAMAP
 	uniform mat3 alphaMapTransform;
-	varying vec2 vAlphaMapUv;
+	out vec2 vAlphaMapUv;
 #endif
 #ifdef USE_LIGHTMAP
 	uniform mat3 lightMapTransform;
-	varying vec2 vLightMapUv;
+	out vec2 vLightMapUv;
 #endif
 #ifdef USE_AOMAP
 	uniform mat3 aoMapTransform;
-	varying vec2 vAoMapUv;
+	out vec2 vAoMapUv;
 #endif
 #ifdef USE_BUMPMAP
 	uniform mat3 bumpMapTransform;
-	varying vec2 vBumpMapUv;
+	out vec2 vBumpMapUv;
 #endif
 #ifdef USE_NORMALMAP
 	uniform mat3 normalMapTransform;
-	varying vec2 vNormalMapUv;
+	out vec2 vNormalMapUv;
 #endif
 #ifdef USE_DISPLACEMENTMAP
 	uniform mat3 displacementMapTransform;
-	varying vec2 vDisplacementMapUv;
+	out vec2 vDisplacementMapUv;
 #endif
 #ifdef USE_EMISSIVEMAP
 	uniform mat3 emissiveMapTransform;
-	varying vec2 vEmissiveMapUv;
+	out vec2 vEmissiveMapUv;
 #endif
 #ifdef USE_METALNESSMAP
 	uniform mat3 metalnessMapTransform;
-	varying vec2 vMetalnessMapUv;
+	out vec2 vMetalnessMapUv;
 #endif
 #ifdef USE_ROUGHNESSMAP
 	uniform mat3 roughnessMapTransform;
-	varying vec2 vRoughnessMapUv;
+	out vec2 vRoughnessMapUv;
 #endif
 #ifdef USE_ANISOTROPYMAP
 	uniform mat3 anisotropyMapTransform;
-	varying vec2 vAnisotropyMapUv;
+	out vec2 vAnisotropyMapUv;
 #endif
 #ifdef USE_CLEARCOATMAP
 	uniform mat3 clearcoatMapTransform;
-	varying vec2 vClearcoatMapUv;
+	out vec2 vClearcoatMapUv;
 #endif
 #ifdef USE_CLEARCOAT_NORMALMAP
 	uniform mat3 clearcoatNormalMapTransform;
-	varying vec2 vClearcoatNormalMapUv;
+	out vec2 vClearcoatNormalMapUv;
 #endif
 #ifdef USE_CLEARCOAT_ROUGHNESSMAP
 	uniform mat3 clearcoatRoughnessMapTransform;
-	varying vec2 vClearcoatRoughnessMapUv;
+	out vec2 vClearcoatRoughnessMapUv;
 #endif
 #ifdef USE_SHEEN_COLORMAP
 	uniform mat3 sheenColorMapTransform;
-	varying vec2 vSheenColorMapUv;
+	out vec2 vSheenColorMapUv;
 #endif
 #ifdef USE_SHEEN_ROUGHNESSMAP
 	uniform mat3 sheenRoughnessMapTransform;
-	varying vec2 vSheenRoughnessMapUv;
+	out vec2 vSheenRoughnessMapUv;
 #endif
 #ifdef USE_IRIDESCENCEMAP
 	uniform mat3 iridescenceMapTransform;
-	varying vec2 vIridescenceMapUv;
+	out vec2 vIridescenceMapUv;
 #endif
 #ifdef USE_IRIDESCENCE_THICKNESSMAP
 	uniform mat3 iridescenceThicknessMapTransform;
-	varying vec2 vIridescenceThicknessMapUv;
+	out vec2 vIridescenceThicknessMapUv;
 #endif
 #ifdef USE_SPECULARMAP
 	uniform mat3 specularMapTransform;
-	varying vec2 vSpecularMapUv;
+	out vec2 vSpecularMapUv;
 #endif
 #ifdef USE_SPECULAR_COLORMAP
 	uniform mat3 specularColorMapTransform;
-	varying vec2 vSpecularColorMapUv;
+	out vec2 vSpecularColorMapUv;
 #endif
 #ifdef USE_SPECULAR_INTENSITYMAP
 	uniform mat3 specularIntensityMapTransform;
-	varying vec2 vSpecularIntensityMapUv;
+	out vec2 vSpecularIntensityMapUv;
 #endif
 #ifdef USE_TRANSMISSIONMAP
 	uniform mat3 transmissionMapTransform;
-	varying vec2 vTransmissionMapUv;
+	out vec2 vTransmissionMapUv;
 #endif
 #ifdef USE_THICKNESSMAP
 	uniform mat3 thicknessMapTransform;
-	varying vec2 vThicknessMapUv;
+	out vec2 vThicknessMapUv;
 #endif
 #ifdef USE_DISPLACEMENTMAP
 	uniform sampler2D displacementMap;
@@ -223,13 +223,13 @@ float F_Schlick( const in float f0, const in float f90, const in float dotVH ) {
 	}
 #endif
 #ifdef USE_LOGDEPTHBUF
-	varying float vFragDepth;
-	varying float vIsPerspective;
+	out float vFragDepth;
+	out float vIsPerspective;
 #endif
 #if 0 > 0
-	varying vec3 vClipPosition;
+	out vec3 vClipPosition;
 #endif
-varying vec2 vHighPrecisionZW;
+out vec2 vHighPrecisionZW;
 void main() {
 #if defined( USE_UV ) || defined( USE_ANISOTROPY )
 	vUv = vec3( uv, 1 ).xy;
@@ -304,7 +304,7 @@ void main() {
 	vThicknessMapUv = ( thicknessMapTransform * vec3( THICKNESSMAP_UV, 1 ) ).xy;
 #endif
 #ifdef USE_BATCHING
-	mat4 batchingMatrix = getBatchingMatrix( getIndirectIndex( gl_DrawID ) );
+	mat4 batchingMatrix = getBatchingMatrix( getIndirectIndex( bfeDrawId ) );
 #endif
 #ifdef USE_SKINNING
 	mat4 boneMatX = getBoneMatrix( skinIndex.x );
@@ -364,7 +364,7 @@ transformed += vec3(0.91, 0.0, 0.41) * fabricOffset(position);
 	transformed = ( bindMatrixInverse * skinned ).xyz;
 #endif
 #ifdef USE_DISPLACEMENTMAP
-	transformed += normalize( objectNormal ) * ( texture2D( displacementMap, vDisplacementMapUv ).x * displacementScale + displacementBias );
+	transformed += normalize( objectNormal ) * ( texture( displacementMap, vDisplacementMapUv ).x * displacementScale + displacementBias );
 #endif
 vec4 mvPosition = vec4( transformed, 1.0 );
 #ifdef USE_BATCHING

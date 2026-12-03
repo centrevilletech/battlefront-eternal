@@ -1,8 +1,8 @@
 #version 300 es
 
-#define attribute in
-#define varying out
-#define texture2D texture
+
+
+
 precision highp float;
 	precision highp int;
 	precision highp sampler2D;
@@ -33,53 +33,53 @@ uniform mat3 normalMatrix;
 uniform vec3 cameraPosition;
 uniform bool isOrthographic;
 #ifdef USE_INSTANCING
-	attribute mat4 instanceMatrix;
+	in mat4 instanceMatrix;
 #endif
 #ifdef USE_INSTANCING_COLOR
-	attribute vec3 instanceColor;
+	in vec3 instanceColor;
 #endif
 #ifdef USE_INSTANCING_MORPH
 	uniform sampler2D morphTexture;
 #endif
-attribute vec3 position;
-attribute vec3 normal;
-attribute vec2 uv;
+in vec3 position;
+in vec3 normal;
+in vec2 uv;
 #ifdef USE_UV1
-	attribute vec2 uv1;
+	in vec2 uv1;
 #endif
 #ifdef USE_UV2
-	attribute vec2 uv2;
+	in vec2 uv2;
 #endif
 #ifdef USE_UV3
-	attribute vec2 uv3;
+	in vec2 uv3;
 #endif
 #ifdef USE_TANGENT
-	attribute vec4 tangent;
+	in vec4 tangent;
 #endif
 #if defined( USE_COLOR_ALPHA )
-	attribute vec4 color;
+	in vec4 color;
 #elif defined( USE_COLOR )
-	attribute vec3 color;
+	in vec3 color;
 #endif
 #ifdef USE_SKINNING
-	attribute vec4 skinIndex;
-	attribute vec4 skinWeight;
+	in vec4 skinIndex;
+	in vec4 skinWeight;
 #endif
 
 
-  attribute vec2 corner;
-  attribute vec3 iHead;
-  attribute vec3 iTail;
-  attribute vec4 iColor; // rgb sheath colour (max channel 1), a brightness
-  attribute vec4 iSize;  // core radius, glow radius, seed, tail taper
+  in vec2 corner;
+  in vec3 iHead;
+  in vec3 iTail;
+  in vec4 iColor; // rgb sheath colour (max channel 1), a brightness
+  in vec4 iSize;  // core radius, glow radius, seed, tail taper
   uniform float pixelAngle; // image-plane units per pixel at unit depth
-  varying vec2 vPlane;
-  varying vec3 vHead;
-  varying vec3 vTail;
-  varying vec4 vColor;
-  varying vec4 vSize;
-  varying float vEnergy;
-  varying float vCoreShare;
+  out vec2 vPlane;
+  out vec3 vHead;
+  out vec3 vTail;
+  out vec4 vColor;
+  out vec4 vSize;
+  out float vEnergy;
+  out float vCoreShare;
   void main() {
     vec3 h = (modelViewMatrix * vec4(iHead, 1.0)).xyz;
     vec3 t = (modelViewMatrix * vec4(iTail, 1.0)).xyz;

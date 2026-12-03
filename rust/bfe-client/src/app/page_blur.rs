@@ -12,18 +12,21 @@ pub(super) struct PageBlur {
     // later frames show it instead of drawing and filtering it again.
     kept: Option<(glow::Texture, glow::Framebuffer)>,
 }
+const VERTEX: &str = "out vec2 uv;void main(){vec2 p=vec2(float((gl_VertexID<<1)&2),float(gl_VertexID&2));uv=p;gl_Position=vec4(p*2.-1.,0.,1.);}";
+const FRAGMENT: &str = "in vec2 uv;out vec4 color;uniform sampler2D image;uniform vec2 direction;void main(){vec4 sum=vec4(0.);float weights=0.;for(int i=-6;i<=6;i++){float f=float(i)*.5;float weight=exp(-.5*f*f);sum+=texture(image,uv+direction*f)*weight;weights+=weight;}color=sum/weights;}";
+
+/// The blur's vertex and fragment stage as a driver's compiler gets them.
+pub(super) fn stages(es: bool) -> [String; 2] {
+    [VERTEX, FRAGMENT].map(|body| format!("{}{body}", super::gpu_probe::own_prefix(es)))
+}
+
 impl PageBlur {
     pub fn new(gl: &glow::Context, size: [i32; 2]) -> Result<Self, String> {
         unsafe {
-            let es = gl.get_parameter_string(glow::VERSION).contains("OpenGL ES");
-            let prefix = if es {
-                "#version 300 es\nprecision highp float;\n"
-            } else {
-                "#version 330 core\n"
-            };
-            let compile = |kind, body: &str| -> Result<glow::Shader, String> {
+            let [vertex, fragment] = stages(gl.get_parameter_string(glow::VERSION).contains("OpenGL ES"));
+            let compile = |kind, text: &str| -> Result<glow::Shader, String> {
                 let shader = gl.create_shader(kind)?;
-                gl.shader_source(shader, &format!("{prefix}{body}"));
+                gl.shader_source(shader, text);
                 gl.compile_shader(shader);
                 if !gl.get_shader_compile_status(shader) {
                     let error = gl.get_shader_info_log(shader);
@@ -32,8 +35,8 @@ impl PageBlur {
                 }
                 Ok(shader)
             };
-            let vs=compile(glow::VERTEX_SHADER,"out vec2 uv;void main(){vec2 p=vec2(float((gl_VertexID<<1)&2),float(gl_VertexID&2));uv=p;gl_Position=vec4(p*2.-1.,0.,1.);}")?;
-            let fs=compile(glow::FRAGMENT_SHADER,"in vec2 uv;out vec4 color;uniform sampler2D image;uniform vec2 direction;void main(){vec4 sum=vec4(0.);float weights=0.;for(int i=-6;i<=6;i++){float f=float(i)*.5;float weight=exp(-.5*f*f);sum+=texture(image,uv+direction*f)*weight;weights+=weight;}color=sum/weights;}")?;
+            let vs=compile(glow::VERTEX_SHADER,&vertex)?;
+            let fs=compile(glow::FRAGMENT_SHADER,&fragment)?;
             let program = gl.create_program()?;
             gl.attach_shader(program, vs);
             gl.attach_shader(program, fs);
