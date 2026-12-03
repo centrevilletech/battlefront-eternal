@@ -43,7 +43,8 @@ impl Direction {
             Self::Right => "right",
         }
     }
-    /// A velocity's parts along the body: forward and to the right.
+    /// A velocity's parts along the body: forward and to the right (the movement kernel faces +Z at yaw zero;
+    /// right is facing cross up).
     pub fn body_parts(velocity: [f64; 3], yaw: f64) -> (f64, f64) {
         let (sin, cos) = yaw.sin_cos();
         (velocity[0] * sin + velocity[2] * cos, velocity[2] * sin - velocity[0] * cos)
@@ -62,10 +63,7 @@ impl Direction {
         }
     }
     pub fn from_velocity(velocity: [f64; 3], yaw: f64) -> Self {
-        let (sin, cos) = yaw.sin_cos();
-        // The movement kernel faces +Z at yaw zero. Right is facing cross up.
-        let forward = velocity[0] * sin + velocity[2] * cos;
-        let right = velocity[2] * sin - velocity[0] * cos;
+        let (forward, right) = Self::body_parts(velocity, yaw);
         if right.abs() > forward.abs() {
             if right < 0. {
                 Self::Left
