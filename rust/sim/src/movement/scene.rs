@@ -101,6 +101,11 @@ impl Scene<'_> {
         gather_masked(self.s, self.world, center.arr(), radius, None, Some(&mut self.caches[cache]), usize::try_from(ignore).ok(), self.flags, mask::SOLDIER, self.gathered)
     }
 
+    /// Gather polygons near a sphere without reading or updating a part cache.
+    pub fn gather_uncached(&mut self, center: V3, radius: f64, ignore: Option<usize>) -> usize {
+        gather_masked(self.s, self.world, center.arr(), radius, None, None, ignore, self.flags, mask::SOLDIER, self.gathered)
+    }
+
     pub fn polygons(&self) -> &[Polygon] {
         self.gathered.list()
     }
