@@ -241,7 +241,7 @@ pub struct OnlineSpace {
     seen_impacts: [u16; 128],
     seen_impact_len: usize,
     seen_impact_at: usize,
-    seen_deaths: [(bool, u16, [u32; 3]); 64],
+    seen_deaths: [Option<SeenDeath>; 64],
     seen_death_len: usize,
     seen_death_at: usize,
     pub own_body: Option<OwnSpaceBody>,
@@ -265,16 +265,35 @@ fn mark_seen_u16(ring: &mut [u16; 128], len: &mut usize, at: &mut usize, key: u1
     true
 }
 
+/// Server carry-over repeats a Space death for at most 5 ticks across adjacent
+/// snapshots. Deduplicate only within this short window so rebuilt turrets and
+/// respawned buildings emit their destruction effects again on later deaths.
+const DEATH_DEDUP_TICKS: u32 = 12;
+
+#[derive(Clone, Copy)]
+struct SeenDeath {
+    is_building: bool,
+    class_idx: u16,
+    pos: [u32; 3],
+    tick: u32,
+}
+
 fn mark_seen_death(
-    ring: &mut [(bool, u16, [u32; 3]); 64],
+    ring: &mut [Option<SeenDeath>; 64],
     len: &mut usize,
     at: &mut usize,
-    key: (bool, u16, [u32; 3]),
+    death: SeenDeath,
 ) -> bool {
-    if ring[..*len].contains(&key) {
-        return false;
+    if let Some(Some(seen)) = ring[..*len].iter_mut().find(|slot| {
+        slot.is_some_and(|s| s.is_building == death.is_building && s.class_idx == death.class_idx && s.pos == death.pos)
+    }) {
+        if death.tick.saturating_sub(seen.tick) <= DEATH_DEDUP_TICKS {
+            return false;
+        }
+        seen.tick = death.tick;
+        return true;
     }
-    ring[*at] = key;
+    ring[*at] = Some(death);
     *at = (*at + 1) % ring.len();
     if *len < ring.len() {
         *len += 1;
@@ -348,7 +367,7 @@ impl OnlineSpace {
             seen_impacts: [0; 128],
             seen_impact_len: 0,
             seen_impact_at: 0,
-            seen_deaths: [(false, 0, [0; 3]); 64],
+            seen_deaths: [None; 64],
             seen_death_len: 0,
             seen_death_at: 0,
             own_body: None,
@@ -410,6 +429,7 @@ impl OnlineSpace {
         self.seen_launch_at = 0;
         self.seen_impact_len = 0;
         self.seen_impact_at = 0;
+        self.seen_deaths.fill(None);
         self.seen_death_len = 0;
         self.seen_death_at = 0;
         self.own_body = None;
@@ -673,6 +693,13 @@ impl OnlineSpace {
                 health,
                 max_health: prev_max.max(health).max(1.0),
             });
+        }
+        if let Some(bidx_u16) = alive.then(|| u16::try_from(bidx).ok()).flatten() {
+            for seen in &mut self.seen_deaths[..self.seen_death_len] {
+                if seen.is_some_and(|s| s.is_building && s.class_idx == bidx_u16) {
+                    *seen = None;
+                }
+            }
         }
     }
 
@@ -1227,7 +1254,7 @@ impl OnlineSpace {
                     &mut self.seen_deaths,
                     &mut self.seen_death_len,
                     &mut self.seen_death_at,
-                    (d.is_building, d.class_idx, d.pos),
+                    SeenDeath { is_building: d.is_building, class_idx: d.class_idx, pos: d.pos, tick },
                 ) {
                     continue;
                 }
@@ -2644,6 +2671,43 @@ mod tests {
         assert_eq!(recovered.rounds[0].1.born, 8, "carried launch tick_offset=5 must reconstruct exact tick 8");
         assert_eq!(recovered.rounds[1].1.tick, 9, "carried impact tick_offset=4 must reconstruct exact tick 9");
         assert_eq!(recovered.deaths.len(), 1, "dropped first snapshot must recover death");
+    }
+
+    #[test]
+    fn rebuilt_turret_emits_destruction_on_second_death_while_carryover_still_dedups() {
+        let (mut meta, _) = test_meta();
+        let meta_owned = Arc::get_mut(&mut meta).unwrap();
+        meta_owned.building_by_index.insert(20, 0);
+        meta_owned.building_hashes = vec![0x88b9_53ee];
+        meta_owned.counts.buildings = 1;
+
+        let bldg_death_payload = || {
+            let mut payload = REVISION.to_le_bytes().to_vec();
+            payload.extend([1u8, 0, 0, 1]);
+            // Building death: class_idx=20, is_building=1, fixed pos=[100,200,300]
+            payload.extend(20u16.to_le_bytes());
+            payload.push(1u8);
+            payload.extend([100u8, 0, 0, 200, 0, 0, 44, 1, 0]);
+            payload
+        };
+        let mut online = OnlineSpace::new(meta.clone(), PositionBounds::default());
+        let mut hist = History::new(meta.counts);
+        online.publish_snapshot(7, 1, None, &mut hist);
+
+        // First death at tick 10 -> emitted once.
+        online.receive_field(ORDNANCE_SCHEMA, 1, &bldg_death_payload()).unwrap();
+        online.publish_snapshot(10, 1, None, &mut hist);
+        assert_eq!(hist.latest().unwrap().deaths.len(), 1, "first turret death must emit");
+
+        // Carried-over repeat 3 ticks later -> still deduplicated.
+        online.receive_field(ORDNANCE_SCHEMA, 1, &bldg_death_payload()).unwrap();
+        online.publish_snapshot(13, 1, None, &mut hist);
+        assert_eq!(hist.latest().unwrap().deaths.len(), 0, "carried-over repeat within window must dedup");
+
+        // Rebuilt turret destroyed again 50 ticks later at the exact same fixed position -> must emit!
+        online.receive_field(ORDNANCE_SCHEMA, 1, &bldg_death_payload()).unwrap();
+        online.publish_snapshot(63, 1, None, &mut hist);
+        assert_eq!(hist.latest().unwrap().deaths.len(), 1, "second destruction of rebuilt turret must emit");
     }
 
     #[test]

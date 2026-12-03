@@ -588,10 +588,16 @@ class StopAndResumeTests(unittest.TestCase):
         calls.append({"name": "ReadDataFile", "args": [f"sound\\{map_id}.lvl;{map_id}cw"]})
         return {"script": name, "calls": calls, "loaded_scripts": [name, "Weft", "Bobbin"]}
 
-    def prepare(self, game, root, *, stop=None):
+    def listed(self):
+        """The game's list of battles, as the mission recorder reads it."""
+        return []
+
+    def prepare(self, game, root, *, stop=None, expect=0):
         """One preparation of the two maps into root: the steps' tools it ran, and the step events. stop
         names where the window closes: ("extract", map) half-way through the map's extraction, ("install",
-        map) after the map's own products are installed and one of its shared files."""
+        map) after the map's own products are installed and one of its shared files, ("publish", prefix)
+        after the first shared file of an optional pack under prefix is installed. expect is what the run
+        returns."""
         from zero_mission2 import prepare_opening
         from zero_vehicle2 import write_pack
         import zero_outputs2
@@ -686,11 +692,14 @@ class StopAndResumeTests(unittest.TestCase):
                 first = next(row for row in rows if row[0].startswith("audio/streams/"))
                 install_shared(root_, work, [first])
                 raise Stop()
+            if stop and stop[0] == "publish" and any(row[0].startswith(stop[1]) for row in rows):
+                install_shared(root_, work, rows[:1])
+                raise Stop()
             return install_shared(root_, work, rows)
 
         with (mock.patch("zero_mission2.GAME", game), mock.patch("zero_paths.PUBLIC", root),
               mock.patch("zero_mission2.OPENING_MISSIONS", {m: f"{m}c_spin" for m in self.MAPS}),
-              mock.patch("zero_mission2.listed_missions", return_value=[]),
+              mock.patch("zero_mission2.listed_missions", side_effect=self.listed),
               mock.patch("zero_mission2.opening_manifest", side_effect=self.manifest),
               mock.patch("prepare.run_tool", side_effect=extract),
               mock.patch("prepare.SoundStage._hand_over",
@@ -705,7 +714,7 @@ class StopAndResumeTests(unittest.TestCase):
                 with self.assertRaises(Stop):
                     prepare_opening(args)
             else:
-                self.assertEqual(prepare_opening(args), 0)
+                self.assertEqual(prepare_opening(args), expect)
         return ran, events
 
     def tree(self, root):
@@ -947,6 +956,106 @@ class AttachedStepTests(StopAndResumeTests):
         (self.root / "haze/loom/textures/fluffy.png").write_bytes(b"x")
         ran, _ = self.prepare(self.game, self.root)
         self.assertIn("haze:loom", ran, "a file not at its listed size is built again")
+
+
+class BackgroundRunTests(StopAndResumeTests):
+    """The menu's background run of the optional work (BFE_KEEP_COMPLETE=1) on a complete library: whatever
+    stops it (a tool it cannot start, an optional step's tool that fails, the run killed while a pack is
+    installed), the receipt stays complete, so the game plays from the library meanwhile, and a later run
+    does the work."""
+    test_each_map_is_reported_done_as_it_ends = None
+    test_a_stop_inside_the_first_map_keeps_nothing_of_it = None
+    test_a_stop_inside_the_second_map_keeps_the_first = None
+    test_a_stop_while_a_map_is_installed_redoes_that_map_only = None
+    test_a_kept_map_whose_shared_file_changed_is_made_again = None
+    track_attached = True
+    listing_error = None
+    manifest_error = None
+
+    def listed(self):
+        if self.listing_error:
+            raise self.listing_error
+        return super().listed()
+
+    def manifest(self, map_id, script=None):
+        if self.manifest_error:
+            raise self.manifest_error
+        return super().manifest(map_id, script)
+
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.game = Path(self.directory.name)
+        (self.game / "mission.lvl").write_bytes(ucfb(script("loomc_spin", body("loom")),
+                                                     script("spoolc_spin", body("loom")), archive()))
+        self.root = self.game / "content"
+        # A complete library prepared before the attached set pieces could be built.
+        self.attached_fail = True
+        self.prepare(self.game, self.root)
+        self.attached_fail = False
+        self.before = self.receipt()
+        self.assertTrue(self.before["complete"])
+        self.assertNotIn("attached:loom", self.before["done"])
+
+    def receipt(self):
+        return json.loads((self.root / ".prepare-swbf2.json").read_bytes())
+
+    def background(self, **kwargs):
+        with mock.patch.dict(os.environ, {"BFE_KEEP_COMPLETE": "1"}):
+            return self.prepare(self.game, self.root, **kwargs)
+
+    def assert_still_complete(self, receipt):
+        self.assertTrue(receipt["complete"], "the game plays from the library meanwhile")
+        self.assertEqual(receipt["plan"], self.before["plan"])
+        self.assertEqual(receipt["failed"], [])
+
+    def assert_tried_again(self):
+        ran, _ = self.background()
+        self.assertIn("attached:loom", ran)
+        self.assertLessEqual(set(ran), {"attached:loom", "attached:spool"}, "only the optional work runs")
+        receipt = self.receipt()
+        self.assert_still_complete(receipt)
+        self.assertIn("attached:loom", receipt["done"])
+        self.assertEqual((self.root / "attached/loom/props.json").read_bytes(), b'{"instances":[],"models":{}}')
+
+    def test_a_tool_the_run_cannot_start_leaves_the_receipt_as_it_was(self):
+        recorder = FileNotFoundError("BFE_SCRIPT_TOOL is not set or does not exist; "
+                                     "reading 2005 mission scripts requires bfe-script-tool")
+        saved = (self.root / ".prepare-swbf2.json").read_bytes()
+        for point in ("listing_error", "manifest_error"):
+            with self.subTest(point):
+                setattr(self, point, recorder)
+                ran, events = self.background(expect=1)
+                setattr(self, point, None)
+                self.assertEqual(ran, [])
+                self.assertIn(("error", None, None), events)
+                self.assertEqual((self.root / ".prepare-swbf2.json").read_bytes(), saved)
+        self.assert_tried_again()
+        # A run the player started says why in its receipt, as before.
+        self.listing_error = recorder
+        self.prepare(self.game, self.root, expect=1)
+        self.assertFalse(self.receipt()["complete"])
+
+    def test_an_optional_tool_that_fails_leaves_the_library_complete(self):
+        self.attached_fail = True
+        ran, _ = self.background()
+        self.assertEqual(set(ran), {"attached:loom", "attached:spool"})
+        receipt = self.receipt()
+        self.assert_still_complete(receipt)
+        self.assertNotIn("attached:loom", receipt["done"])
+        self.attached_fail = False
+        self.assert_tried_again()
+
+    def test_a_run_killed_while_a_pack_is_installed_leaves_the_library_complete(self):
+        self.background(stop=("publish", "attached/loom/"))
+        receipt = self.receipt()
+        self.assert_still_complete(receipt)
+        self.assertNotIn("attached:loom", receipt["done"])
+        self.assertTrue((self.root / "attached/loom/props.bin").is_file(), "stopped half way through the pack")
+        self.assertFalse((self.root / "attached/loom/props.json").exists())
+        listed = {row[0] for row in receipt["outputs"]["*"]}
+        self.assertNotIn("attached/loom/props.bin", listed)
+        self.assertIn("haze/loom/haze.json", listed, "the packs built before stay listed: nothing is built again")
+        self.assert_tried_again()
 
 
 if __name__ == "__main__":

@@ -303,6 +303,87 @@ fn first<'a>(fields: &'a Value, key: &str) -> Option<&'a str> {
     fields.get(key)?.at(0)?.as_str()
 }
 
+fn section_class<'a>(section: &'a bfe_content::Object, name: &str) -> Option<&'a Value> {
+    section
+        .get(name)
+        .or_else(|| section.entries().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v))
+}
+
+fn class_prop<'a>(cls: &'a Value, keys: &[&str]) -> Option<&'a str> {
+    let pairs = cls.get("properties")?.as_array()?;
+    for want in keys {
+        for pair in pairs {
+            let Some(arr) = pair.as_array() else { continue };
+            if arr.len() >= 2 && arr[0].as_str().is_some_and(|k| k.eq_ignore_ascii_case(want)) {
+                let Some(val) = arr[1].as_str().filter(|s| !s.is_empty()) else { continue };
+                return Some(val);
+            }
+        }
+    }
+    None
+}
+
+fn inherited_class_prop<'a>(section: &'a bfe_content::Object, start: &str, keys: &[&str]) -> Option<&'a str> {
+    let mut cur = start;
+    for _ in 0..16 {
+        let cls = section_class(section, cur)?;
+        if let Some(val) = class_prop(cls, keys) {
+            return Some(val);
+        }
+        let base = cls.get("base").and_then(Value::as_str).unwrap_or("");
+        if base.is_empty() || base.eq_ignore_ascii_case(cur) {
+            break;
+        }
+        cur = base;
+    }
+    None
+}
+
+fn collect_destruction_effects(
+    links: &bfe_content::Object,
+    map_classes: Option<&Value>,
+    binding: &dyn Fn(&str) -> Option<usize>,
+    effect_names: &[(String, usize)],
+) -> BTreeMap<u32, usize> {
+    let mut destruction = BTreeMap::new();
+    for (key, fields) in links.entries() {
+        let Some(name) = key.strip_prefix("entc/") else { continue };
+        let Some(class) =
+            first(fields, "ExplosionDestruct").or_else(|| first(fields, "ExplosionName"))
+        else {
+            continue;
+        };
+        if let Some(group) = binding(class) {
+            destruction.insert(zero_hash(name), group);
+        }
+    }
+    if let Some(entc) = map_classes.and_then(|mc| mc.get("entc")).and_then(Value::as_object) {
+        let expc = map_classes.and_then(|mc| mc.get("expc")).and_then(Value::as_object);
+        for (name, _) in entc.entries() {
+            let hash = zero_hash(name);
+            if destruction.contains_key(&hash) {
+                continue;
+            }
+            let Some(exp_name) =
+                inherited_class_prop(entc, name, &["ExplosionDestruct", "8a323f32", "ExplosionName"])
+            else {
+                continue;
+            };
+            let group = binding(&format!("expc/{exp_name}")).or_else(|| {
+                let eff = inherited_class_prop(expc?, exp_name, &["Effect"])?;
+                effect_names
+                    .iter()
+                    .find(|(n, _)| n.eq_ignore_ascii_case(eff))
+                    .map(|(_, g)| *g)
+            });
+            if let Some(group) = group {
+                destruction.insert(hash, group);
+            }
+        }
+    }
+    destruction
+}
+
 /// The 2005 game runs a craft's ThrustEffect from take-off through flight and
 /// landing, at any speed, and stops it only on the deck (or with the craft).
 fn engine_burns(state: bfe_sim::space::flight::SpaceFlightState) -> bool {
@@ -438,13 +519,13 @@ impl SpaceEffects {
             list.and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect()
         };
         let mut weapons = BTreeMap::new();
-        let mut destruction = BTreeMap::new();
+        let destruction = collect_destruction_effects(
+            links,
+            content.content.battle.swbf2.as_ref().and_then(|s| s.map_admission.map_classes.as_ref()),
+            &|owner| fx.binding(owner, "Effect", 0),
+            &combat.effect_names,
+        );
         for (key, fields) in links.entries() {
-            if let Some(name) = key.strip_prefix("entc/") {
-                if let Some(group) = explosion(fields) {
-                    destruction.insert(zero_hash(name), group);
-                }
-            }
             let Some(name) = key.strip_prefix("wpnc/") else {
                 continue;
             };
@@ -1686,5 +1767,55 @@ mod tests {
         }));
         effects.events(&frame, &mut sink);
         assert_eq!((effects.counts.blasts, effects.counts.impacts), (2, 0));
+    }
+
+    #[test]
+    fn unlinked_turret_classes_resolve_destruction_effect_from_map_classes() {
+        let links_val = bfe_content::json::parse(
+            r#"{
+                "entc/tur_bldg_laser": { "ExplosionName": ["expc/tur_bldg_laser_exp"] }
+            }"#,
+        )
+        .unwrap();
+        let map_classes = bfe_content::json::parse(
+            r#"{
+                "entc": {
+                    "tur_weap_built_gunturret": {
+                        "base": "armedbuilding",
+                        "properties": [["ExplosionName", "tur_bldg_laser_exp"]]
+                    },
+                    "tur_bldg_recoilless_myg_auto": {
+                        "base": "armedbuilding",
+                        "properties": [["8a323f32", "tur_myg_recoilless_md_exp"]]
+                    }
+                },
+                "expc": {
+                    "tur_myg_recoilless_md_exp": {
+                        "base": "explosion",
+                        "properties": [["Effect", "com_sfx_explosion_lg"]]
+                    }
+                }
+            }"#,
+        )
+        .unwrap();
+        let effect_names = vec![("com_sfx_explosion_lg".to_string(), 9usize)];
+        let binding = |owner: &str| (owner.eq_ignore_ascii_case("expc/tur_bldg_laser_exp")).then_some(9usize);
+        let destruction = collect_destruction_effects(
+            links_val.as_object().unwrap(),
+            Some(&map_classes),
+            &binding,
+            &effect_names,
+        );
+        assert_eq!(destruction.get(&zero_hash("tur_bldg_laser")), Some(&9));
+        assert_eq!(
+            destruction.get(&zero_hash("tur_weap_built_gunturret")),
+            Some(&9),
+            "unlinked turret referencing bound expc must resolve destruction effect"
+        );
+        assert_eq!(
+            destruction.get(&zero_hash("tur_bldg_recoilless_myg_auto")),
+            Some(&9),
+            "unlinked turret using 8a323f32 hash must resolve destruction effect via map_classes expc"
+        );
     }
 }

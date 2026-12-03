@@ -1901,7 +1901,7 @@ impl Combat {
                     let due = bolt.flight + bolt.life * 60.;
                     let id = bolt.id;
                     let rail = self.styles[bolt.style].rail.is_some();
-                    if tick - due <= 18. {
+                    if pending_within_window(tick, due) {
                         self.defer(group, position, id, due, rail);
                     }
                 }
@@ -1912,7 +1912,7 @@ impl Combat {
             let (group, position, id, due, rail) = self.pending[pending];
             if tick >= due {
                 self.pending.remove(pending);
-                if tick - due <= 18. {
+                if pending_within_window(tick, due) {
                     if self.trace && group.is_some() {
                         eprintln!("ord: effect id={id} due={due:.3} shown={tick:.3} wall={:.1} at={position:.3?}", wall());
                     }
@@ -2537,6 +2537,12 @@ fn first_drawn_flight(flight: f64, life: f64, tick: f64) -> f64 {
     flight.min(tick - lead)
 }
 
+const PENDING_LATE_WINDOW: f64 = 42.;
+
+fn pending_within_window(tick: f64, due: f64) -> bool {
+    tick - due <= PENDING_LATE_WINDOW
+}
+
 fn lookup_effect_released(effect_names: &[(String, usize)], name: &str) -> Option<usize> {
     effect_names.iter().find(|(n, _)| n == name).map(|(_, g)| *g)
 }
@@ -2624,5 +2630,14 @@ mod tests {
         let second = tracker.note("mine trail", "fx_absent_blink").unwrap();
         assert!(second.contains("fx_absent_blink"), "{second}");
         assert!(second.contains("mine trail"), "{second}");
+    }
+
+    #[test]
+    fn resent_explosion_arriving_after_resend_delay_is_still_played() {
+        // Server RESEND is 30 ticks and explosion journal lifetime is 42 ticks:
+        // a resent explosion arriving 30..42 ticks after its due tick must still play.
+        assert!(pending_within_window(1030., 1000.), "resent explosion at +30 ticks must not be dropped");
+        assert!(pending_within_window(1042., 1000.), "explosion at +42 tick expiry edge must still play");
+        assert!(!pending_within_window(1043., 1000.), "stale explosion past expiry window must drop");
     }
 }

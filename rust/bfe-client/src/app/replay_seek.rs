@@ -138,7 +138,7 @@ fn receiver(info: &AdmittedWorldInfo, family: GameFamily) -> Box<Receiver> {
     if family == GameFamily::Swbf2 {
         receiver.enable_local_infantry_view();
     }
-    if info.space_counts.fighters > 0 {
+    if info.space_counts.any() {
         receiver.space = Some(crate::local::space::History::new(info.space_counts));
     }
     receiver
