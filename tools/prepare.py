@@ -1269,19 +1269,62 @@ def damaged_sound_maps(damaged, game):
     return [map_id for map_id, names in banks.items() if None in damaged or damaged.intersection(names)]
 
 
-def maintain_sound(args, *, locked=False):
+# The sound upkeep a preparation ends with: each scope's label and its weight in the plan (the Enhanced
+# sound's verification asks after every prepared sound file: about as long as a small map's step).
+SOUND_UPKEEP = {"manifests": ("Updating battle sound manifests", 1), "enhanced": ("Verifying Enhanced Sound", 3)}
+
+
+def sound_upkeep(args, *, coming=False):
+    """The sound upkeep steps `maintain_sound` can run, in its order: the 2004 game's battle sound manifests
+    where it has prepared sound, and the Enhanced sound's verification where there is Enhanced sound to
+    verify. `coming`: asked for a plan, before the steps that make the sound have run, so both count as
+    there. A plan lists them from its start, or the time left would not count them until they begin."""
+    audio = PUBLIC / "audio"
+    scopes = []
+    if not zero_family.is_swbf2() and (coming or (audio.is_dir() and ((audio / "index.json").is_file()
+                                                                   or (PUBLIC / ".prepare.json").is_file()))):
+        scopes.append("manifests")
+    enhanced = audio / "enhanced"
+    if not args.no_enhanced_sound and (coming or (enhanced.is_dir() and os.access(enhanced, os.W_OK))):
+        scopes.append("enhanced")
+    return scopes
+
+
+def planned_sound_upkeep(args, steps):
+    """The plan's rows for the sound upkeep a whole preparation ends with (none for a run of the core alone,
+    which leaves it to a later run): the Enhanced sound's verification where this run can make Enhanced
+    sound (a sound step it has the tools for) or the folder already has some."""
+    if args.core_only:
+        return []
+    making = any(item[0].startswith("audio:") and item[4] for item in steps)
+    scopes = [scope for scope in sound_upkeep(args, coming=True)
+              if scope != "enhanced" or making or scope in sound_upkeep(args)]
+    return [dict(key="sound:" + scope, phase="extra", label=SOUND_UPKEEP[scope][0], weight=SOUND_UPKEEP[scope][1],
+                 available=True) for scope in scopes]
+
+
+def maintain_sound(args, *, locked=False, planned=()):
     """Run optional preparation steps for changed sound files. A clean folder needs only stat calls and a read of
-    its sound manifests (about 8 MB), whose contents the record holds."""
+    its sound manifests (about 8 MB), whose contents the record holds. `planned`: the upkeep rows this run's
+    plan listed (`planned_sound_upkeep`); one with nothing to do is told done as kept, so no planned step
+    is left waiting."""
+    told = set()
+    try:
+        upkeep_sound(args, locked, told)
+    finally:
+        for row in planned:
+            if row["key"] not in told:
+                emit("step", key=row["key"], label=row["label"], phase="extra", weight=row["weight"], status="done",
+                     cached=True)
+
+
+def upkeep_sound(args, locked, told):
     import zero_sound_health as health
     from zero_paths import child
     from zero_sound_upgrade import prepared_game, refresh_prepared
 
     audio = PUBLIC / "audio"
-    scopes = []
-    if not zero_family.is_swbf2() and audio.is_dir() and ((audio / "index.json").is_file() or (PUBLIC / ".prepare.json").is_file()):
-        scopes.append(("manifests", "Updating battle sound manifests"))
-    if not args.no_enhanced_sound and (audio / "enhanced").is_dir() and os.access(audio / "enhanced", os.W_OK):
-        scopes.append(("enhanced", "Verifying Enhanced Sound"))
+    scopes = [(scope, SOUND_UPKEEP[scope][0]) for scope in sound_upkeep(args)]
     if not scopes or not os.access(PUBLIC, os.W_OK) or not os.access(audio, os.W_OK):
         return
     def inputs(scope, digests=True):
@@ -1334,7 +1377,8 @@ def maintain_sound(args, *, locked=False):
             health.clean_temporaries(audio / "enhanced")
         for scope, label in pending:
             key = "sound:" + scope
-            emit("step", key=key, label=label, phase="extra", weight=1, status="start")
+            weight = SOUND_UPKEEP[scope][1]
+            emit("step", key=key, label=label, phase="extra", weight=weight, status="start")
             retry_reason = None
             blocked = {}
             try:
@@ -1389,7 +1433,8 @@ def maintain_sound(args, *, locked=False):
             if can_save:
                 saved[scope] = inputs(scope)
                 health.save(PUBLIC, saved)
-            emit("step", key=key, label=label, phase="extra", weight=1, status=saved[scope + "Status"])
+            emit("step", key=key, label=label, phase="extra", weight=weight, status=saved[scope + "Status"])
+            told.add(key)
     except OSError as error:
         say(f"Sound maintenance deferred: {error}")
     finally:
@@ -1700,9 +1745,11 @@ def prepare_all(args, *, stream_session=None):
             return (key not in ("catalog", "catalog-update", "environment", "textures")
                     and state.done(key) and not needs_output_repair(key))
 
-        emit("plan", total=sum(item[3] for item in steps), steps=[
+        # The sound upkeep the run ends with is in the plan from its start: the time left counts it.
+        upkeep = planned_sound_upkeep(args, steps)
+        emit("plan", total=sum(item[3] for item in steps) + sum(row["weight"] for row in upkeep), steps=[
             {"key": k, "phase": p, "label": l, "weight": w, "available": a,
-             **({"status": "done", "cached": True} if kept(k) else {})} for k, p, l, w, a, *_ in steps])
+             **({"status": "done", "cached": True} if kept(k) else {})} for k, p, l, w, a, *_ in steps] + upkeep)
 
         def runnable(item):
             key, phase, label, weight, available, *_ = item
@@ -1791,7 +1838,7 @@ def prepare_all(args, *, stream_session=None):
     state.save(finished=time.time(), failed=failed, failures=failures, skipped=skipped, complete=not args.core_only,
                extras={"enhancedSound": not sound_missing, "soundSteps": sound_missing}, addOnFailures=RUN.failures)
     if not args.core_only:
-        maintain_sound(args, locked=True)
+        maintain_sound(args, locked=True, planned=upkeep)
     emit("finished", failed=failed, failures=failures, addOnFailures=RUN.failures)
     return 1 if core_failed else 0
 

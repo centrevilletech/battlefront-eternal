@@ -839,9 +839,13 @@ def prepare_opening(args, *, initializing=False):
         # The plan itself says which steps an earlier run left done: a run that continues or updates
         # a library never shows as if every step were still to do (a 4 minute update read "about 32
         # min left" until the kept steps were reported one by one). The step events follow as before.
-        emit("plan", total=sum(s[3] for s in steps), steps=[
+        # The Enhanced sound's verification, which the run ends with, is in the plan from its start: the time
+        # left counts it (it used to appear only as it began, after the last planned step).
+        from prepare import planned_sound_upkeep
+        upkeep = planned_sound_upkeep(args, [s for s in steps if s[0] in plan])
+        emit("plan", total=sum(s[3] for s in steps) + sum(row["weight"] for row in upkeep), steps=[
             dict(key=k, phase=p, label=l, weight=w, available=a, size=sizes.get(k, 0), **known.get(k, {}))
-            for k, p, l, w, a, *_ in steps])
+            for k, p, l, w, a, *_ in steps] + upkeep)
         for key, phase, label, weight, *_ in steps:
             if key in known:
                 emit("step", key=key, phase=phase, label=label, weight=weight, **known[key])
@@ -990,6 +994,6 @@ def prepare_opening(args, *, initializing=False):
     write_menu_missions(PUBLIC, listed, lambda map_id: state.done(f"map:{map_id}"))
     if not args.core_only:
         from prepare import maintain_sound
-        maintain_sound(args, locked=True)
+        maintain_sound(args, locked=True, planned=upkeep)
     emit("finished", failed=failed, failures=errors, addOnFailures=[])
     return int(bool(errors))
