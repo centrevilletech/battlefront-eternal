@@ -51,6 +51,12 @@
 # game, the library's files must be the same files afterwards (half of them where a preparation
 # may run, nearly all where none may), and a preparation that ran must have kept steps. The
 # PASS line says how many files and steps were kept.
+# A 2005 library of an older generation than the build's is UPDATED, and the build's own rules
+# (tools/zero_mission2.py, still_done over GENERATION_RULES) declare how: the steps they drop must
+# run again (an unfinished library then prepares too), every other step of the record must be kept,
+# not run, and every file those kept steps listed must be the same file afterwards. That replaces
+# the share of files for the 2005 library (an update that prepares every map again changes more
+# than half of a 2005-only library, rightly); the rest of the library keeps the share rule.
 #
 # Time, measured on 2 December 2026 on a 50 core build machine that other work shared: --quick
 # (the Linux half from the kept libraries: 7 starts, no fresh preparation) 5 min 44 s; the whole
@@ -219,17 +225,37 @@ new_lane() { # new_lane PLATFORM OWN
 }
 
 # What a start left, judged: appends PASS or FAIL lines for NAME to the results.
-judge() { # judge NAME DIR OWN BATTLE PREPARATION(must|none|may) OFFER(all|skip) LIBRARY(new|kept) STEAM
-  python3 -I - "$1" "$2" "$3" "$4" "$5" "$out/results.txt" "${6:-all}" "${7:-new}" "${8:-}" <<'EOF'
+judge() { # judge NAME DIR OWN BATTLE PREPARATION(must|none|may) OFFER(all|skip) LIBRARY(new|kept) STEAM APP
+  python3 -I - "$1" "$2" "$3" "$4" "$5" "$out/results.txt" "${6:-all}" "${7:-new}" "${8:-}" "${9:-}" <<'EOF'
 import json, sys
 from pathlib import Path
-name, folder, own, battle, preparation, results, offer, library, steam = sys.argv[1:10]
+name, folder, own, battle, preparation, results, offer, library, steam, app = sys.argv[1:11]
 folder = Path(folder)
 why = []
 said = ""
 def read(path):
     try: return path.read_text(encoding="utf-8", errors="replace")
     except OSError: return ""
+# A 2005 library of an older generation than the build's: what the build's rules say its update
+# runs again and keeps (None for any other start).
+update = None
+try:
+    before2005 = json.loads(read(folder / "record-2005-before.json")) if library == "kept" and own != "2004" else {}
+except ValueError:
+    before2005 = {}
+if isinstance(before2005.get("swbf2Version"), int) and app:
+    sys.path.insert(0, str(Path(app) / "resources" / "tools"))
+    try:
+        import zero_mission2
+        generation = before2005["swbf2Version"]
+        if generation < zero_mission2.PREPARED_VERSION:
+            done = [key for key in before2005.get("done") or [] if isinstance(key, str)]
+            kept = set(zero_mission2.still_done(done, generation))
+            update = (generation, zero_mission2.PREPARED_VERSION, set(done) - kept, kept)
+    except (ImportError, AttributeError, TypeError, ValueError) as error:
+        why.append(f"the build's generation rules could not be read: {error}")
+if update and preparation == "none":
+    preparation = "may"  # the update is the preparation the rules declare
 if read(folder / "exit").strip() != "0":
     why.append(f"the client ended with {read(folder / 'exit').strip() or 'nothing'}")
 log = read(folder / "client.log")
@@ -305,18 +331,36 @@ if library == "kept":
     def files(table):
         return dict(line.split("\t", 1) for line in read(folder / table).splitlines() if "\t" in line)
     before, after = files("library-before.tsv"), files("library-after.tsv")
-    same = sum(1 for path, stamp in before.items() if after.get(path) == stamp)
-    share = 0.98 if preparation == "none" else 0.5
-    if not before:
-        why.append("there was no library before the start")
-    elif same < share * len(before):
-        why.append(f"the library was not kept: {same} of {len(before)} files are as they were")
     steps = [json.loads(line[2:]) for line in prepared.splitlines() if line.startswith('@@{"event": "step"')]
     cached = {step.get("key") for step in steps if step.get("cached")}
     ran = {step.get("key") for step in steps if step.get("status") == "start"}
+    # The update's own 2005 library is judged by its rules below; the rest by the share of files.
+    judged = {path: stamp for path, stamp in before.items() if not (update and path.startswith("swbf2/"))}
+    same = sum(1 for path, stamp in judged.items() if after.get(path) == stamp)
+    share = 0.98 if preparation == "none" else 0.5
+    if not before:
+        why.append("there was no library before the start")
+    elif same < share * len(judged):
+        why.append(f"the library was not kept: {same} of {len(judged)} files are as they were")
     if prepared and not cached:
         why.append(f"the preparation kept no step of the library ({len(ran)} ran)")
-    said = f" (library kept: {same} of {len(before)} files as they were" + (f"; {len(cached)} steps kept, {len(ran)} ran" if prepared else "; no preparation") + ")"
+    said = f" (library kept: {same} of {len(judged)} files as they were" + (f"; {len(cached)} steps kept, {len(ran)} ran" if prepared else "; no preparation") + ")"
+    if update:
+        generation, newer, rerun, keep = update
+        outputs = before2005.get("outputs") if isinstance(before2005.get("outputs"), dict) else {}
+        guarded = {"swbf2/.content/" + row[0] for key in keep for row in outputs.get(key) or []
+                   if isinstance(row, list) and row and isinstance(row[0], str)}
+        changed = sorted(path for path in guarded if path in before and after.get(path) != before[path])
+        missing = sorted(rerun - ran)
+        extra = sorted(keep & ran)
+        if missing:
+            why.append(f"the update {generation} -> {newer} did not run again {len(missing)} steps its rules drop ({', '.join(missing[:4])})")
+        if extra:
+            why.append(f"the update {generation} -> {newer} ran again {len(extra)} steps its rules keep ({', '.join(extra[:4])})")
+        if changed:
+            why.append(f"the update {generation} -> {newer} changed {len(changed)} files of steps its rules keep ({changed[0]})")
+        said += (f" (update {generation} -> {newer} as its rules declare: {len(rerun)} steps ran again, {len(keep)} kept,"
+                 f" {len(guarded) - len(changed)} of {len(guarded)} of their files as they were)")
 line = f"PASS {name}{said}" if not why else f"FAIL {name}: " + "; ".join(why)
 with open(results, "a", encoding="utf-8") as handle:
     handle.write(line + "\n")
@@ -340,7 +384,7 @@ play() { # play PLATFORM OWN APP CASE PREPARATION PLAY_NOW [OFFER] [LIBRARY(new|
       [ "$own" = both ] && [ "$play_now" = 1 ] && { later=7200; first=skip; }
     fi
     start_client "$platform" "$own" "$app" "$battle" "$dir" "$limit" "$play_now" "$later"
-    judge "$name battle-$game" "$dir" "$own" "$battle" "$preparation" "$first" "$library" "$steam"
+    judge "$name battle-$game" "$dir" "$own" "$battle" "$preparation" "$first" "$library" "$steam" "$app"
     # Only the start of a fresh case has to prepare; a later start may finish optional work.
     [ "$preparation" = must ] && preparation=may
   done
