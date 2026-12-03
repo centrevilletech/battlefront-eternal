@@ -99,6 +99,10 @@ struct Args {
     /// `--context desktop` (`Some(true)`) or `--context es` (`Some(false)`): that kind of
     /// context alone; `None` takes OpenGL ES 3.0 where there is one, else desktop OpenGL.
     desktop: Option<bool>,
+    /// `--scene-only`: no catalog compile; the scene, its family draws and the driver's limits
+    /// alone. For the runs under the developer switch that withholds a driver feature
+    /// (`bfe_render::driver`), whose answer is in the scene and not in the catalog.
+    scene_only: bool,
 }
 
 /// On-disk shader manifest structure (`rust/bfe-render/shaders/*/manifest.json`).
@@ -348,6 +352,7 @@ fn parse_args() -> Result<Args, String> {
     let mut png = None;
     let mut png_dir = None;
     let mut desktop = None;
+    let mut scene_only = false;
 
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
@@ -388,6 +393,7 @@ fn parse_args() -> Result<Args, String> {
                     _ => return Err("--context takes es or desktop".into()),
                 })
             }
+            "--scene-only" => scene_only = true,
             other => return Err(format!("unknown argument {other}")),
         }
     }
@@ -406,6 +412,7 @@ fn parse_args() -> Result<Args, String> {
         png,
         png_dir,
         desktop,
+        scene_only,
     })
 }
 
@@ -627,6 +634,9 @@ fn run() -> Result<(), String> {
     // and `links == 1` for every variant in the catalog.
     let mut cold_bridge = Bridge::new_boxed(load(), Ranges::new(load()));
     cold_bridge.r.core.driver_notes = Some(Vec::new());
+    // Every program is held to the textures one fragment shader may read on any driver the
+    // game runs on, whatever this driver takes: one that reads more is refused here.
+    cold_bridge.r.core.fragment_units = Some(bfe_render::driver::UNITS_PROMISED);
     sink.emit(&json!({
         "stage": "fixtures",
         "backend": args.backend,
@@ -644,7 +654,7 @@ fn run() -> Result<(), String> {
     let mut linked_programs = 0u32;
     let mut total_compile_ms = 0.0f64;
 
-    for (family, keys, sub_families) in &families {
+    for (family, keys, sub_families) in families.iter().filter(|_| !args.scene_only) {
         let family_start = Instant::now();
         let mut family_compile_ms = 0.0f64;
         let mut variants = Vec::with_capacity(keys.len());
@@ -880,8 +890,19 @@ fn run() -> Result<(), String> {
         write_contact_sheet(png_path, args.width, args.height, &family_panels)?;
     }
 
+    // Phase 3: what a Battlefront II battle asks of the driver, asked of this one, less what
+    // the developer switch withholds.
+    let (limits_ok, limits) = driver_limits(&mut scene)?;
+    sink.emit(&limits)?;
+
     // Build structured assertion results.
     let mut results = Vec::new();
+    results.push(AssertionResult {
+        name: "The driver's limits gave every target and image a battle asks for".into(),
+        ok: limits_ok,
+        details: limits,
+    });
+    if !args.scene_only {
     results.push(AssertionResult {
         name: format!("All {EXPECTED_TOTAL_VARIANTS} manifest shader variants compiled and linked uncached"),
         ok: total_variants == EXPECTED_TOTAL_VARIANTS
@@ -924,6 +945,7 @@ fn run() -> Result<(), String> {
             .all(|k| program_kinds.contains(k)),
         details: json!({ "programKinds": program_kinds }),
     });
+    }
 
     for draw in &family_draws {
         results.push(AssertionResult {
@@ -989,6 +1011,74 @@ fn run() -> Result<(), String> {
         return Err(format!("smoke assertions failed: {}", failed.join("; ")));
     }
     Ok(())
+}
+
+/// What a Battlefront II battle asks of the driver, asked of this one (less what the developer
+/// switch `BFE_DEV_DRIVER_WITHOUT` withholds): the scene's half-float colour target with the
+/// default four samples, the same with none, an 8-bit one with eight, and the temporal
+/// upscaler's images. Each has to be made (a missing format refuses no battle) and be what the
+/// driver's limits say: half-float where it draws into half-float and 8-bit elsewhere, with the
+/// samples asked for or the most it takes on that kind. The images the scene loaded went the
+/// way the limits name too: storage in one call, or level by level without it.
+fn driver_limits(scene: &mut Scene) -> Result<(bool, Value), String> {
+    const SIZE: [i32; 2] = [64, 36];
+    let asked = scene.resources.limits();
+    let mut ok = true;
+    let mut targets = Vec::new();
+    for (half_float, wanted) in [(true, 4), (true, 0), (false, 8)] {
+        let source = scene.resources.source(
+            &json!({"width":SIZE[0],"height":SIZE[1],"depth":1,"target":glow::TEXTURE_2D,"format":1023,"dataType":if half_float { 1016 } else { 1009 },"srgb":false,"renderTarget":true}).to_string(),
+        )?;
+        let colour = scene.resources.sample(source, r#"{"wrapS":1001,"wrapT":1001,"wrapR":1001,"min":1006,"mag":1006,"anisotropy":1,"flip":false,"premultiply":false,"alignment":1,"mipmaps":false,"compare":null}"#)?;
+        let made = scene.resources.target(
+            &json!({"width":SIZE[0],"height":SIZE[1],"color":colour,"depth":null,"depthBuffer":true,"stencil":true,"samples":wanted,"resolveDepth":false,"resolveStencil":false,"cube":false}).to_string(),
+        );
+        // The limits as they stand once the target is made: a count the driver did not
+        // complete after all has lowered them.
+        let limits = scene.resources.limits();
+        let kept = half_float && limits.half_float;
+        let (samples, colour_half_float, error) = match made {
+            Ok(target) => (scene.resources.target_samples(target)?, scene.resources.half_float_image(colour)?, None),
+            Err(error) => (-1, false, Some(error)),
+        };
+        let right = error.is_none() && colour_half_float == kept && samples == wanted.min(limits.samples_for(kept));
+        ok &= right;
+        targets.push(json!({"asked": {"halfFloat": half_float, "samples": wanted}, "given": {"halfFloat": colour_half_float, "samples": samples}, "ok": right, "error": error}));
+    }
+    // The upscaler a new player starts with: the temporal one where the driver draws into its
+    // half-float images, the spatial one in its place elsewhere, and no error either way.
+    let upscaler = scene.set_post_effects(false, false, false, "temporal");
+    let temporal = scene.temporal_upscaler();
+    let limits = scene.resources.limits();
+    ok &= upscaler.is_ok() && temporal == limits.half_float;
+    let (stored, levelled) = scene.resources.storage_counts();
+    ok &= if limits.storage { stored > 0 } else { stored == 0 && levelled > 0 };
+    let gl_error = unsafe { scene.bridge.r.core.gl.get_error() };
+    ok &= gl_error == glow::NO_ERROR;
+    // The switch never gives a driver something it lacks: what it withholds is gone.
+    let without = limits.without;
+    ok &= !(without.half_float && limits.half_float)
+        && !(without.half_float_samples && limits.half_float_samples > 0)
+        && !(without.storage && limits.storage)
+        && !(without.units && limits.fragment_units > bfe_render::driver::UNITS_PROMISED);
+    Ok((ok, json!({
+        "stage": "driver-limits",
+        "ok": ok,
+        "line": limits.line(),
+        "without": without.names(),
+        "asked": {"halfFloat": asked.half_float, "samples": asked.samples, "halfFloatSamples": asked.half_float_samples, "storage": asked.storage, "fragmentUnits": asked.fragment_units},
+        "halfFloat": limits.half_float,
+        "samples": limits.samples,
+        "halfFloatSamples": limits.half_float_samples,
+        "storage": limits.storage,
+        "fragmentUnits": limits.fragment_units,
+        "targets": targets,
+        "temporalUpscaler": temporal,
+        "upscalerError": upscaler.err(),
+        "imagesStored": stored,
+        "levelsGivenAlone": levelled,
+        "glError": gl_error
+    })))
 }
 
 /// Sums the per-pass draw counters recorded in `scene.bridge.r.frames.stats`.

@@ -4,8 +4,9 @@
 # The game shows them once after it updates (What's new), in the update notice, and in Options,
 # UPDATES under separate NEW and BUG FIXES headings. Lines starting with # are comments and are
 # not shown. Write them for each preview in the change that merges it; no dashes between words.
-New: A battle that will not start names the exact drawing program the graphics driver refused in battle-errors.log, so a report tells us what to fix
-Fixed: Battlefront II building walls no longer show hard shadow lines across round walls in Enhanced, seen on Mos Eisley
-Fixed: The Death Star's superlaser fires down its tunnel again, and its nozzle lights turn with the machine
-Fixed: In Enhanced, spent shots no longer hang in the sky of Space battles
-Fixed: In Enhanced a passing blaster bolt no longer flashes your Battlefront II soldier brighter than the original does
+New: The game asks your graphics driver what it can draw into and steps around what it lacks, so battles start on more graphics cards
+New: The AI unit count you choose in Instant Action and Host a Server is honored, up to 32 per team
+Fixed: Menu labels such as MAP, MODE, ERA and PLAYLIST, dropdowns and text boxes no longer sit against their left edge
+Fixed: The orange bar under the map's name on loading screens is gone
+Fixed: The STATS page no longer shows a bar before each team's name
+Fixed: The time left while preparing counts the sound check a run ends with

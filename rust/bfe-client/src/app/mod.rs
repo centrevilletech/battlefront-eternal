@@ -2155,6 +2155,10 @@ impl ApplicationHandler for StandaloneWindowApp {
             let [renderer, vendor, version, glsl] =
                 [glow::RENDERER, glow::VENDOR, glow::VERSION, glow::SHADING_LANGUAGE_VERSION].map(|name| unsafe { gl.get_parameter_string(name) });
             self.gpu_driver = bfe_render::shader::driver_line(&vendor, &version, &glsl, gl.version().is_embedded, |name| gl.supported_extensions().contains(name));
+            // And what it draws into and takes (a battle asks again for its own context): a
+            // battle that looks different on one machine is then explained by its log.
+            let limits = bfe_render::driver::Limits::ask(&gl, bfe_render::driver::Without::from_environment());
+            self.gpu_driver = format!("{}; {}", self.gpu_driver, limits.line());
             eprintln!("startup: graphics {renderer}: {}", self.gpu_driver);
             battle_fault::record_driver(
                 &self.settings.paths.prepare_log_file.with_file_name(battle_fault::DRIVER_LOG),

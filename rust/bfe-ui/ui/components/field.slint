@@ -88,7 +88,11 @@ export component SelectField inherits Interaction {
     callback selection-changed(int);
     preferred-height: Theme.field-height;
     height: self.preferred-height;
-    preferred-width: root.uppercase ? max(120px, (root.fit-widest ? widest.preferred-width : label-text.preferred-width) + 3.1 * Theme.field-font-size) : (root.fit-widest ? widest.preferred-width + 36px : 230px);
+    // The value keeps a small button's room from the box's left edge, as the screen's labels do;
+    // the arrow keeps its own room at the right.
+    property <length> inset: Theme.label-inset;
+    property <length> arrow-room: 18px;
+    preferred-width: root.uppercase ? max(120px, (root.fit-widest ? widest.preferred-width : label-text.preferred-width) + root.inset + 3.1 * Theme.field-font-size - 10px) : (root.fit-widest ? widest.preferred-width + root.inset + root.arrow-room + 8px : 230px);
     width: self.preferred-width;
     opacity: root.visual-state == ControlState.disabled ? 0.4 : 1;
     activated => { root.open = !root.open; }
@@ -125,9 +129,9 @@ export component SelectField inherits Interaction {
         }
     }
     label-text := Text {
-        x: 10px;
+        x: root.inset;
         y: 0px;
-        width: parent.width - 28px;
+        width: parent.width - root.inset - root.arrow-room;
         height: parent.height;
         text: root.current-index >= 0 && root.current-index < root.choices.length
             ? (root.uppercase ? root.choices[root.current-index].to-uppercase() : root.choices[root.current-index])

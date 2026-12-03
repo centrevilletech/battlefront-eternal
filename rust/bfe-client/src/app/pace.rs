@@ -131,8 +131,10 @@ pub struct PaceBook {
 }
 
 /// The Enhanced sound tools of 30 Nov 2026 (music in stereo only): a book's sound paces measured with
-/// the ones before are about twice what the stage takes now, so they are dropped.
-pub const SOUND_TOOLS: u32 = 1;
+/// the ones before are about twice what the stage takes now, so they are dropped. And the sound check
+/// of 3 Dec 2026, which asks after each prepared sound file once: a book's pace of the check before it
+/// is many times what the check takes now (five minutes on one Windows computer), so it is dropped too.
+pub const SOUND_TOOLS: u32 = 2;
 
 /// The book's file in the user data folder.
 pub const BOOK_FILE: &str = "prepare-pace.json";
@@ -142,8 +144,11 @@ pub fn load_book(user_data: &Path) -> PaceBook {
         .ok()
         .and_then(|text| serde_json::from_str(&text).ok())
         .map(|mut book: PaceBook| {
-            if book.sound_tools < SOUND_TOOLS {
+            if book.sound_tools < 1 {
                 book.kinds.retain(|kind, _| !kind.ends_with(":audio"));
+            }
+            if book.sound_tools < SOUND_TOOLS {
+                book.kinds.retain(|kind, _| !kind.ends_with(":sound"));
             }
             book
         })
@@ -190,8 +195,20 @@ const REFERENCE: &[(&str, f64, f64, f64)] = &[
     ("swbf2:common", 90.1 * 0.55, 1.0, 0.),
     ("swbf2:effects", 53.8 * 0.26, 24.0, 0.),
     ("swbf2:audio", 22.7, 12.0, FIRST_SOUND_FLOOR * SOUND_NOW_2005),
-    ("swbf2:sound", 28.3, 1.0, 0.),
+    ("swbf2:sound", 28.3 * SOUND_CHECK_NOW, 1.0, 0.),
 ];
+/// The 2005 game's sound check since 3 Dec 2026 (it asks after each prepared sound file once, and opens
+/// a sound bank once): 11.4 s where the tools before took 20.9 s, the same whole library on one build box.
+const SOUND_CHECK_NOW: f64 = 11.4 / 20.9;
+/// The sound check is file calls (it asks after each of the 2005 game's 126,000 prepared sound files),
+/// and each costs more on Windows. One Windows computer took 300 s with the tools before; the same
+/// library under Wine took 1,111 s with them and takes 164 s now, so about 44 s on that computer,
+/// against 11.4 s on Linux: the check's pace this many times over there.
+const WINDOWS_SOUND_CHECK: f64 = 3.9;
+/// How many times its Linux pace a step of `kind` takes on this system.
+fn system_scale(kind: &str, windows: bool) -> f64 {
+    if windows && kind.ends_with(":sound") { WINDOWS_SOUND_CHECK } else { 1. }
+}
 /// The Enhanced sound since 30 Nov 2026 (music made in stereo only, played upmixed on 5.1 and 7.1
 /// outputs; workers kept busier within the memory plan): each game's whole sound stage took this share
 /// of what the tools before took, both run on the same computer with fresh output (Linux, 8 and 4
@@ -304,8 +321,9 @@ fn thread_power(kind: &str) -> f64 {
         // Between the two 4-core preparations' later 2004 sound steps (49 s and 39 s at 624 M
         // steps/s); the 2005 sound steps have their own model.
         "swbf1:audio" => 0.39,
-        // The sound check after the sound steps: no faster with more threads (2005: 28.3 s on the
-        // reference computer, 15.9 s on four cores at 647 M steps/s; 2004: 5.8 s, 1 s).
+        // The sound check after the sound steps: no faster with more threads (2005, with the tools
+        // before 3 Dec 2026: 28.3 s on the reference computer, 15.9 s on four cores at 647 M steps/s;
+        // 2004: 5.8 s, 1 s).
         "swbf1:sound" => 0.,
         "swbf2:sound" => -0.1,
         _ => 0.47,
@@ -387,7 +405,8 @@ fn base(kind: &str, book: &PaceBook, computer: Computer, workers: f64, sound_mb:
             mid: if together < HEAVY_SOUND_BANKS as f64 { MIDDLE_SOUND * SOUND_NOW_2005 * speed } else { 0. },
         }
     } else {
-        let scale = speed * spread;
+        // (The tests hold the paces to what was measured on Linux, whatever system runs them.)
+        let scale = speed * spread * system_scale(kind, cfg!(all(windows, not(test))));
         KindPace { seconds: reference.seconds * scale, together, first: reference.first * scale, mid: 0. }
     };
     match book.kinds.get(kind) {
@@ -863,6 +882,54 @@ mod tests {
         let (whole, update) = (plan(false), plan(true));
         assert!(update.left > 0. && update.left * 3. < whole.left, "an update of two maps {} s, a whole preparation {} s", update.left, whole.left);
         assert!(update.fraction > 0.5 && whole.fraction == 0., "{} {}", update.fraction, whole.fraction);
+    }
+
+    /// The Enhanced sound's check ends a preparation. The tools list it in their plan from the start
+    /// (it used to appear only as it began), so the time left counts it while it waits.
+    #[test]
+    fn the_sound_check_is_counted_from_the_plan_on() {
+        let left = |planned: bool| {
+            let mut snap = create_snapshot();
+            snap.steps = vec![step("map:aa1", "done", Some(0), Some(30.)), step("audio:aa1x", "pending", None, None)];
+            if planned {
+                snap.steps.push(step("sound:enhanced", "pending", None, None));
+            }
+            estimate(&snap, GameFamily::Swbf2, &PaceBook::default(), PC, 30_000.).left
+        };
+        let check = base("swbf2:sound", &PaceBook::default(), PC, 8., 0.).seconds;
+        // On this computer the check is expected to take what it took with the tools of 3 Dec 2026.
+        assert!(check > 5. && check < 28.3, "{check}");
+        assert!(left(true) > left(false) + check * 0.5, "{} against {}", left(true), left(false));
+        // A check kept from an earlier run (nothing changed: the tools tell it done at once) adds none.
+        let mut snap = create_snapshot();
+        snap.steps = vec![step("map:aa1", "pending", None, None), step("sound:enhanced", "done", None, None)];
+        let kept = estimate(&snap, GameFamily::Swbf2, &PaceBook::default(), PC, 0.).left;
+        snap.steps.pop();
+        assert!((kept - estimate(&snap, GameFamily::Swbf2, &PaceBook::default(), PC, 0.).left).abs() < 1e-9);
+        // The check is file calls, which cost more on Windows: only it is scaled there.
+        assert_eq!((system_scale("swbf2:sound", true), system_scale("swbf1:sound", false)), (WINDOWS_SOUND_CHECK, 1.));
+        assert_eq!((system_scale("swbf2:audio", true), system_scale("swbf2:map", true)), (1., 1.));
+    }
+
+    /// A book written before the sound check asked each file once keeps what it learned of every
+    /// other kind and forgets the check's five minutes.
+    #[test]
+    fn a_book_from_the_tools_before_forgets_its_sound_check() {
+        let folder = std::env::temp_dir().join(format!("bfe-pace-book-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let pace = KindPace { seconds: 300., together: 1., first: 0., mid: 0. };
+        let book = |tools: u32| PaceBook {
+            kinds: ["swbf2:sound", "swbf2:audio", "swbf2:map"].iter().map(|kind| (kind.to_string(), pace)).collect(),
+            sound_tools: tools,
+        };
+        let kinds = |tools: u32| {
+            std::fs::write(folder.join(BOOK_FILE), serde_json::to_vec(&book(tools)).unwrap()).unwrap();
+            load_book(&folder).kinds.into_keys().collect::<Vec<_>>()
+        };
+        assert_eq!(kinds(0), ["swbf2:map"]);
+        assert_eq!(kinds(1), ["swbf2:audio", "swbf2:map"]);
+        assert_eq!(kinds(SOUND_TOOLS), ["swbf2:audio", "swbf2:map", "swbf2:sound"]);
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     #[test]

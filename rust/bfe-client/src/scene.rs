@@ -416,6 +416,21 @@ mod sky_seam_tests {
     }
 }
 #[cfg(test)]
+mod upscaler_tests {
+    use bfe_render::post_chain::layout::mode;
+    // The temporal upscaler's history, motion and velocity images are half-float. A driver
+    // that draws into none is given the spatial upscaler, never a battle that does not start.
+    #[test]
+    fn the_temporal_upscaler_needs_half_float_images() {
+        assert_eq!(super::upscaler_mode("temporal", true), mode::TEMPORAL);
+        assert_eq!(super::upscaler_mode("temporal", false), mode::SPATIAL);
+        assert_eq!(super::upscaler_mode("a later choice", true), mode::TEMPORAL);
+        for (choice, wanted) in [("off", mode::OFF), ("bilinear", mode::BILINEAR), ("spatial", mode::SPATIAL)] {
+            assert_eq!((super::upscaler_mode(choice, true), super::upscaler_mode(choice, false)), (wanted, wanted));
+        }
+    }
+}
+#[cfg(test)]
 mod texture_capability_tests {
     use bfe_render::texture_format::{choose,Capabilities,Format};
     // Sandy Bridge on desktop GL lists ES3 compatibility and S3TC, no BC7.
@@ -583,6 +598,9 @@ pub struct Scene {
     terrain_detail: bool,
     post_images: Vec<(u32, u32, u32, usize, f64)>,
     post_mode: usize,
+    // The driver completed none of the temporal upscaler's images after all: the spatial one
+    // stands in for the rest of the battle.
+    temporal_refused: bool,
     temporal_motion: Option<bfe_render::native_motion::NativeMotion>,
     blur_downsize: f64,
     // The bloom targets' share of the scene: a 2005 map's own (its HDR
@@ -692,6 +710,19 @@ fn resolution_can_help(total_ms:f64,scene_ms:f64,scale:f64,floor:f64,budget_ms:f
     let ratio=(floor/scale).min(1.);
     let saving=scene_ms.clamp(0.,total_ms)*(1.-ratio*ratio);
     total_ms-saving<=budget_ms*0.85||saving>=total_ms*0.25
+}
+/// The post chain's mode for the UPSCALER setting (an unknown choice is the temporal one). The
+/// temporal upscaler's images are half-float: on a driver that draws into none the spatial
+/// upscaler stands in for it.
+fn upscaler_mode(upscaler: &str, temporal_images: bool) -> usize {
+    use bfe_render::post_chain::layout::mode;
+    match upscaler {
+        "bilinear" => mode::BILINEAR,
+        "spatial" => mode::SPATIAL,
+        "off" => mode::OFF,
+        _ if temporal_images => mode::TEMPORAL,
+        _ => mode::SPATIAL,
+    }
 }
 fn post_image(size:[i32;2],slot:usize)->String{
     use bfe_render::post_chain::layout::resource as R;
@@ -1491,6 +1522,9 @@ impl Scene {
         crate::loading_work::frame().await;
         let canvas = Canvas::new(load(), size)?;
         let mut resources = Resources::new(load());
+        // What this driver draws into and takes, asked before any image is made: every
+        // target below is one it completes, and no missing format refuses the battle.
+        eprintln!("battle graphics: {}", resources.ask_driver().line());
         resources.canvas = Some(canvas.framebuffer);
         let mut bridge = Bridge::new_boxed(load(), Ranges::new(load()));
         if is_swbf2 { bridge.r.motion.enable_extended_records(); }
@@ -1857,11 +1891,19 @@ impl Scene {
             f[pf::HDR_PASSES] = h.passes;
             f[pf::HDR_WEIGHT] = h.weight;
         }
-        let wide = hdr.is_some();
+        // A bloomed scene's colour is half-float where the driver draws into a half-float image.
+        // Elsewhere it is 8-bit, as a 2004 map's is, and the bloom works on what that holds.
+        let wide = hdr.is_some() && resources.limits().half_float;
+        if hdr.is_some() && !wide {
+            eprintln!("battle graphics: this driver draws into no half-float image: the scene's colour is 8-bit");
+        }
         let frame = if live || is_swbf2 {
             let source = resources.source(&scene_image(size, wide))?;
             let sample = resources.sample(source, r#"{"wrapS":1001,"wrapT":1001,"wrapR":1001,"min":1006,"mag":1006,"anisotropy":1,"flip":false,"premultiply":false,"alignment":1,"mipmaps":false,"compare":null}"#)?;
             let target = resources.target(&frame_target(size, sample, true, 0))?;
+            // The target's own answer at this size: a half-float image the driver did not
+            // complete was made 8-bit, and every copy of the scene follows.
+            let wide = wide && resources.limits().half_float;
             let texture = bridge.r.core.add_texture(resources.texture(sample)?);
             let blur = &content.map["post"]["blur"];
             bridge.r.post_chain.input[pf::BLUR_ENABLED] = blur["enabled"].as_bool().unwrap_or(false) as u8 as f64;
@@ -2160,7 +2202,7 @@ impl Scene {
                 depth_source, depth_color_source, depth_sample, depth_color,
                 render_scale: 1., render_size: size, adaptive_scale:1., resolution_target:0.,resolution_limit:0.,resolution_configured:false,resolution_last_frame:None, resolution:bfe_sim::client::timing::Timing::new(), resolution_fence:None,resolution_queries:None,resolution_query_active:false,resolution_gpu_ms:f64::NAN,resolution_scene_ms:f64::NAN,resolution_cpu_ms:f64::NAN,resolution_cpu_sample:None,resolution_timestamps:None,
                 profile_start: None, profile_rss_after: false, direct: false, stage_backdrop: false,
-                post_images, post_mode: 0, temporal_motion:None, blur_downsize:content.map["post"]["blur"]["downsize"].as_f64().filter(|v|v.is_finite()&&*v>0.).unwrap_or(0.25), bloom_downsize: hdr.map_or(0.25, |h| h.downsize), bloom: false, soft_focus: false, vehicle_blur:false,vehicle_speed:0.,
+                post_images, post_mode: 0, temporal_refused: false, temporal_motion:None, blur_downsize:content.map["post"]["blur"]["downsize"].as_f64().filter(|v|v.is_finite()&&*v>0.).unwrap_or(0.25), bloom_downsize: hdr.map_or(0.25, |h| h.downsize), bloom: false, soft_focus: false, vehicle_blur:false,vehicle_speed:0.,
                 reduced_far_terrain: false, shadows_enabled: shadow_count>0, shadow_bones:bones, shadow_groups, shadow_size, features, bump_mapping: true, terrain_detail: true,
                 depth_texture,
                 is_swbf2,
@@ -2297,21 +2339,51 @@ impl Scene {
 
     /// `bloom` is the 2004 bloom and glow setting, `light_bloom` the 2005 game's Light Bloom.
     pub fn set_post_effects(&mut self, bloom: bool, light_bloom: bool, soft_focus: bool, upscaler: &str) -> Result<(),String> {
-        use bfe_render::post_chain::layout::mode;
         let map_bloom = self.bridge.r.post_chain.input[bfe_render::post_chain::layout::facts::HDR] != 0.;
         self.bloom = battle_bloom(self.is_swbf2, map_bloom, bloom, light_bloom);
         if self.is_swbf2 {
             eprintln!("battle bloom: {} (Light Bloom {})", if self.bloom { "on" } else { "off" }, if light_bloom { "on" } else { "off" });
         }
         self.soft_focus = soft_focus;
-        self.post_mode = match upscaler { "bilinear" => mode::BILINEAR, "spatial" => mode::SPATIAL, "off"=>mode::OFF, _ => mode::TEMPORAL };
+        self.post_mode = upscaler_mode(upscaler, self.temporal_images());
         self.configure_post()
     }
+    /// Whether the temporal upscaler has its images here: its history, motion and velocity
+    /// are half-float (signed, and finer than 8 bits), so the driver has to draw into those.
+    fn temporal_images(&self) -> bool {
+        self.resources.limits().half_float && !self.temporal_refused
+    }
+    /// Whether the temporal upscaler is the one at work (for a check).
+    pub fn temporal_upscaler(&self) -> bool {
+        self.post_mode == bfe_render::post_chain::layout::mode::TEMPORAL
+    }
 
+    // The post chain's images for the settings as they stand. The temporal upscaler's are the
+    // only half-float ones: should the driver complete none of them after all (it was asked
+    // at the battle's start), the spatial upscaler takes over, with the antialiasing the
+    // setting names, and the battle goes on.
     fn configure_post(&mut self)->Result<(),String>{
+        use bfe_render::post_chain::layout::mode;
+        match self.configure_post_images() {
+            Err(error) if self.post_mode==mode::TEMPORAL => {
+                eprintln!("battle graphics: the temporal upscaler's images were refused ({error}): the spatial upscaler takes over");
+                self.temporal_refused=true;
+                self.post_mode=mode::SPATIAL;
+                self.configure_post_images()
+            }
+            done => done,
+        }
+    }
+    /// The antialiasing pass over the scene: the setting's, and none under the temporal
+    /// upscaler, whose jittered history antialiases by itself.
+    fn fxaa(&self)->usize{
+        use bfe_render::post_chain::layout::{mode,aa};
+        if self.post_mode==mode::TEMPORAL{aa::OFF}else{self.frame.as_ref().map_or(aa::OFF,|f|f.aa)}
+    }
+    fn configure_post_images(&mut self)->Result<(),String>{
         use bfe_render::post_chain::layout::{facts as pf,program as pp,resource as pr,mode,aa};
         let intermediate=self.bloom||self.soft_focus&&self.bridge.r.post_chain.input[pf::BLUR_ENABLED]!=0.||self.post_mode>=mode::SPATIAL||self.vehicle_blur&&self.vehicle_speed>0.0001/0.085;
-        let fxaa=self.frame.as_ref().is_some_and(|f|f.aa!=aa::OFF);
+        let fxaa=self.fxaa()!=aa::OFF;
         let temporal=self.post_mode==mode::TEMPORAL;
         if temporal && self.temporal_motion.is_none() {
             self.temporal_motion = Some(bfe_render::native_motion::NativeMotion::for_pass(
@@ -2342,7 +2414,12 @@ impl Scene {
             let extent=if factor<0.{self.size}else{self.render_size.map(|v|(v as f64*factor).ceil().max(1.) as i32)};
             let source=self.resources.source(&post_image(extent,slot))?;
             let sample=self.resources.sample(source,r#"{"wrapS":1001,"wrapT":1001,"wrapR":1001,"min":1006,"mag":1006,"anisotropy":1,"flip":false,"premultiply":false,"alignment":1,"mipmaps":false,"compare":null}"#)?;
-            self.resources.upload(sample)?;let texture=self.bridge.r.core.add_texture(self.resources.texture(sample)?);let target=self.bridge.post_target(texture);
+            self.resources.upload(sample)?;let texture=self.bridge.r.core.add_texture(self.resources.texture(sample)?);
+            let target=match self.bridge.post_target(texture){
+                Ok(target)=>target,
+                // Nothing of an image the driver does not draw into is kept.
+                Err(error)=>{self.bridge.r.forget_texture(texture);self.resources.dispose_sample(sample)?;return Err(error);}
+            };
             self.bridge.r.post_chain.input[pf::RESOURCES+slot*pr::STRIDE..][..pr::STRIDE].copy_from_slice(&[texture as f64,target as f64,extent[0]as f64,extent[1]as f64]);
             self.post_images.push((source,sample,texture,slot,factor));
         }
@@ -2584,22 +2661,28 @@ impl Scene {
             "8x" => 8,
             _ => 4,
         };
-        let samples = wanted.min(unsafe { self.bridge.r.core.gl.get_parameter_i32(glow::MAX_SAMPLES) }.max(0));
-        let temporal = !matches!(upscaler, "off" | "bilinear" | "spatial");
+        // As many as the driver takes on a colour image of the scene's kind: on a half-float
+        // one some drivers take fewer than on an 8-bit one, and some none.
+        let limits = self.resources.limits();
+        frame.wide &= limits.half_float;
+        let samples = wanted.min(limits.samples_for(frame.wide));
+        let temporal = upscaler_mode(upscaler, limits.half_float && !self.temporal_refused) == bfe_render::post_chain::layout::mode::TEMPORAL;
         let far_samples = if temporal { 0 } else { samples };
+        // The setting's own pass; `fxaa` leaves it out under the temporal upscaler.
         frame.aa = match choice {
-            _ if temporal => aa::OFF,
             "off" => aa::OFF,
             "fxaa-fast" => aa::FAST,
             _ => aa::FXAA,
         };
+        // The frame keeps what the driver completed, read back only once the target stands:
+        // a count it refused at this size is never asked for again by a later resize.
         if samples != frame.samples {
-            frame.samples = samples;
             self.resources.resize_target(frame.target, &frame_target(self.render_size, frame.sample, true, samples))?;
+            frame.samples = self.resources.target_samples(frame.target)?;
         }
         if far_samples != frame.far_samples {
-            frame.far_samples = far_samples;
             self.resources.resize_target(self.far_target, &frame_target(far_extent(self.render_size, self.reduced_far_terrain), self.far_sample, false, far_samples))?;
+            frame.far_samples = self.resources.target_samples(self.far_target)?;
         }
         self.bridge.r.core.state.reset();
         self.configure_post()
@@ -2984,11 +3067,12 @@ impl Scene {
             // The scene can be smaller than the canvas; the final copy or
             // FXAA stretches it while HUD/page geometry stays full size.
             let (width, height) = (self.size[0] as f64, self.size[1] as f64);
+            let fxaa = self.fxaa();
             let facts = &mut self.bridge.r.post_chain.input;
             facts[pf::MODE] = self.post_mode as f64;
             facts[pf::BLOOM] = self.bloom as u8 as f64;
             facts[pf::SOFT_FOCUS] = self.soft_focus as u8 as f64;
-            facts[pf::AA] = frame.aa as f64;
+            facts[pf::AA] = fxaa as f64;
             facts[pf::INPUT_WIDTH] = self.render_size[0] as f64;
             facts[pf::INPUT_HEIGHT] = self.render_size[1] as f64;
             for at in [pf::OUTPUT_WIDTH, pf::CANVAS_WIDTH] {

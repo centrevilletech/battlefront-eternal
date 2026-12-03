@@ -336,7 +336,7 @@ float getSpotAttenuation( const in float coneCosine, const in float penumbraCosi
 #endif
 #ifdef USE_SHADOWMAP
 	#if 0 > 0
-		uniform sampler2D directionalShadowMap[ 0 ];
+
 		in vec4 vDirectionalShadowCoord[ 0 ];
 		struct DirectionalLightShadow {
 			float shadowIntensity;
