@@ -630,16 +630,20 @@ void main() {
           float inShade = bfeShadeW;
           bfeSunShade = mix(shadow, bfeUnitShade(), inShade);
         }
-        // The game casts no shadow of its world onto a world model: a wall, a
-        // round tower or a dome's side is lit by its smooth normals alone, and
-        // only soldiers and vehicles shade it. The cascades' static depth drew
-        // a ledge's or a neighbour's shadow across such a wall of few faces as
-        // a hard line at a face edge (Mos Eisley's docking bay, cantina and
-        // towers). The buildings' shadows stay where they read as shade, on
-        // the ground, floors and roofs that face up; a wall takes the moving
-        // casters' shadow only, the change spread over steep slopes.
-        float wall = 1.0 - smoothstep(0.35, 0.7, geoNormal.y);
-        bfeSunShade = mix(bfeSunShade, bfeUnitShade(), wall);
+        // The game casts no shadow of its world onto a world model: a round
+        // wall, a tower or a dome is lit by the smooth normals its model
+        // carries, and only soldiers and vehicles shade it. Its few flat faces
+        // stand in for the curve, so the cascades' static depth drew a ledge's
+        // or a neighbour's shadow across it with a hard line at each face edge
+        // (Mos Eisley's docking bay, cantina and towers). Where the model's
+        // normals bend across a face (curvature over about 1/125 m: the
+        // interpolated normal's change a metre, constant over a face), the
+        // sun takes the moving casters' shadow only. Flat-shaded walls, stairs
+        // and floors keep the buildings' shadows.
+        vec2 bendStep = vec2(length(dFdx(vWorld)), length(dFdy(vWorld)));
+        vec2 bendTurn = vec2(length(dFdx(vNormalW)), length(dFdy(vNormalW)));
+        float bend = max(bendTurn.x / max(bendStep.x, 1e-6), bendTurn.y / max(bendStep.y, 1e-6));
+        bfeSunShade = mix(bfeSunShade, bfeUnitShade(), smoothstep(0.002, 0.008, bend));
       #endif
     #endif
     float sunShadowFactor = (shadowReg < 0) ? bfeSunShade : 1.0;
