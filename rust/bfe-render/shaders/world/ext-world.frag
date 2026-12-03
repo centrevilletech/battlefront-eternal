@@ -626,6 +626,16 @@ void main() {
           float inShade = bfeShadeW;
           bfeSunShade = mix(shadow, bfeUnitShade(), inShade);
         }
+        // The game casts no shadow of its world onto a world model: a wall, a
+        // round tower or a dome's side is lit by its smooth normals alone, and
+        // only soldiers and vehicles shade it. The cascades' static depth drew
+        // a ledge's or a neighbour's shadow across such a wall of few faces as
+        // a hard line at a face edge (Mos Eisley's docking bay, cantina and
+        // towers). The buildings' shadows stay where they read as shade, on
+        // the ground, floors and roofs that face up; a wall takes the moving
+        // casters' shadow only, the change spread over steep slopes.
+        float wall = 1.0 - smoothstep(0.35, 0.7, geoNormal.y);
+        bfeSunShade = mix(bfeSunShade, bfeUnitShade(), wall);
       #endif
     #endif
     float sunShadowFactor = (shadowReg < 0) ? bfeSunShade : 1.0;
