@@ -36,6 +36,13 @@ enum Component {
 pub struct View {
     pub values: [f64; shader::FRAME_FLOATS],
 }
+impl View {
+    /// Direction sunlight travels in the outdoor shadow maps.
+    pub fn sun_direction(&self) -> [f64; 3] {
+        let at = bfe_render::cameras::layout::shader_frame::SUN_DIRECTION;
+        [self.values[at], self.values[at + 1], self.values[at + 2]]
+    }
+}
 pub struct MapCamera {
     pub position: [f64; 3],
     pub first_person: bool,
@@ -3027,7 +3034,11 @@ impl Scene {
         let static_timer = self.bridge.r.core.profile.clock();
         crate::static_scene::place_skies(&self.static_content, &mut self.bridge, &view.values, true);
         if let Some(sun) = &self.sun {
-            if matches!(component, Component::All | Component::Sky) { sun.frame(&mut self.bridge); } else { sun.hide(&mut self.bridge.r.far.input); }
+            if matches!(component, Component::All | Component::Sky) {
+                sun.frame(&mut self.bridge, view.sun_direction());
+            } else {
+                sun.hide(&mut self.bridge.r.far.input);
+            }
         }
         if matches!(component, Component::All | Component::Sky) {
             let far = self.far_reach * self.distance_scale;
