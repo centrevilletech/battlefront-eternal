@@ -7,5 +7,5 @@
 New: A battle that will not start names the exact drawing program the graphics driver refused in battle-errors.log, so a report tells us what to fix
 Fixed: Rain and snow no longer vanish for a moment when you jump or roll, seen on Kamino
 Fixed: A Battlefront II Jedi's jump with two direction keys held plays the side flip, as in the original
-Fixed: Verifying Enhanced Sound no longer takes minutes after an update that changed no sound, and is much quicker when it does run
+Fixed: In Enhanced the sun stands where the shadows say it is, on every map of both games; Classic keeps the original's placing
 Fixed: Rain ripples, droideka shields, fountains and the menu's hologram map could turn into black squares on some graphics cards
