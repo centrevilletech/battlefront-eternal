@@ -6,3 +6,4 @@
 # not shown. Write them for each preview in the change that merges it; no dashes between words.
 New: Battlefront II turret gunners and the fighter tank's gunner stand in their seat with hands on the gun, and turn with it
 Fixed: Battlefront II gunners were drawn beside or outside their turret, almost a metre from where shots could hit them
+Fixed: Background preparation that is stopped or cannot start no longer marks a finished Battlefront II library unfinished or rebuilds optional packs it had already made
