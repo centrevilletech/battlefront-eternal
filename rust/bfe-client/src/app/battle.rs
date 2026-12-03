@@ -3263,8 +3263,14 @@ impl BattleController {
             self.aspect, settings.interface.mouse_scale(), settings.player.shell.invert_y,
         );
         // A 2005 turret turned by its class speeds: the gunner's Mouse Turn Assist shapes the
-        // mouse he sends (his own input; the battle turns the turret as for any mouse).
-        let turret = self.gunner_share().map(|share| (settings.interface.get_bool("turretTurnAssist"), share));
+        // mouse the gunner sends (their own input; the battle turns the turret as for any mouse).
+        // Only while the battle has the input: chat, the pause menu, the scoreboard or another
+        // window stops a run-on at once (the still mouse there is not a pointer resting at an edge).
+        let turret = if active_gameplay {
+            self.gunner_share().map(|share| (settings.interface.get_bool("turretTurnAssist"), share))
+        } else {
+            None
+        };
         self.turn_assist.step(&mut look, command.mouse_scale, turret);
         (command, look, flight, view, actions)
     }
