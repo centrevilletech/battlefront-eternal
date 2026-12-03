@@ -76,7 +76,8 @@ component TickRow inherits Interaction {
     }
 }
 
-// A panel's heading strip (MAP, MODE, ERA, PLAYLIST), with an optional note at its end.
+// A panel's heading strip (MAP, MODE, ERA, PLAYLIST), with an optional note at its end. The words keep
+// a small button's room from both ends, clear of the strip's cut corner.
 export component PanelHead inherits Rectangle {
     in property <string> label;
     in property <string> note;
@@ -87,7 +88,9 @@ export component PanelHead inherits Rectangle {
         bottom-cut: false;
     }
     PageText {
-        x: 0.8 * Theme.list-font-size;
+        x: Theme.label-inset;
+        width: parent.width - 2 * Theme.label-inset;
+        overflow: elide;
         y: 0px;
         height: parent.height;
         vertical-alignment: center;
@@ -97,7 +100,7 @@ export component PanelHead inherits Rectangle {
     if root.note != "": PageText {
         x: parent.width * 0.35;
         y: 0px;
-        width: parent.width * 0.65 - 0.8 * Theme.list-font-size;
+        width: parent.width * 0.65 - Theme.label-inset;
         height: parent.height;
         vertical-alignment: center;
         horizontal-alignment: right;
@@ -524,7 +527,7 @@ export component MatchSetup inherits Rectangle {
         bottom-cut: false;
         property <bool> pictured: (root.has-picture || root.picture-mark != "") && root.page-index < 0;
         property <length> pic-h: self.height - 1.2 * Theme.vh;
-        property <length> text-x: self.pictured ? 0.6 * Theme.vh + self.pic-h * 4 / 3 + 1.0 * Theme.list-font-size : 1.0 * Theme.list-font-size;
+        property <length> text-x: self.pictured ? 0.6 * Theme.vh + self.pic-h * 4 / 3 + 1.0 * Theme.list-font-size : Theme.label-inset;
         if desc.pictured: Rectangle {
             x: 0.6 * Theme.vh;
             y: 0.6 * Theme.vh;

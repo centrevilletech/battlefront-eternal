@@ -23,7 +23,8 @@ export component ThemePicker inherits Rectangle {
     in-out property <int> current-index: 2;
     in-out property <bool> open: false;
     callback theme-selected(int);
-    width: 243px;
+    // THEME and its gap, then the box.
+    width: 65px + field.width;
     height: 39px;
     HorizontalLayout {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
@@ -37,7 +38,9 @@ export component ThemePicker inherits Rectangle {
             color: Theme.page-theme-label;
         }
         field := SelectField {
-            width: 178px;
+            // Wide enough for the longest look's name after the value's room.
+            fit-widest: true;
+            width: max(178px, self.preferred-width);
             height: 39px;
             uppercase: false;
             choices: ["Battlefront (2004)", "Battlefront II (2005)", "Eternal"];
