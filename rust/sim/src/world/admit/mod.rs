@@ -359,10 +359,11 @@ mod bot_settings {
         assert_eq!(named.query(), "?map=kam9&side=all&era=gcw&ai=classic&seed=1&family=swbf2&mode=hunt");
     }
 
-    #[test]
-    fn swbf2_family_admission_wires_explosions_moving_props_and_network_entry() {
-        use crate::abi::context::Context;
-        use bfe_content::{files::MemFiles, zero_hash, GameFamily};
+    /// A small 2005 battle on a Space-style map (no terrain): a moving ship,
+    /// a crate, one Republic soldier with a rocket, a guided droid and a
+    /// detpack.
+    fn bay_files() -> bfe_content::files::MemFiles {
+        use bfe_content::{files::MemFiles, zero_hash};
 
         let f32b = |xs: &[f32]| -> Vec<u8> { xs.iter().flat_map(|x| x.to_le_bytes()).collect() };
         let u32b = |xs: &[u32]| -> Vec<u8> { xs.iter().flat_map(|x| x.to_le_bytes()).collect() };
@@ -528,9 +529,12 @@ mod bot_settings {
         );
         files.insert("sides/rep/actors/demo_rig.bin", f32b(&[0.0; 27]));
         files.insert("sides/rep/actors/demo_rig_index.bin", u32b(&[0, 1, 2]));
+        files
+    }
 
-        let opts = super::Options {
-            family: GameFamily::Swbf2,
+    fn bay_options() -> super::Options {
+        super::Options {
+            family: bfe_content::GameFamily::Swbf2,
             mode: "ass".into(),
             map: "bay1".into(),
             side: "rep".into(),
@@ -542,7 +546,15 @@ mod bot_settings {
             name: None,
             bots: Bots::default(),
             ..super::Options::default()
-        };
+        }
+    }
+
+    #[test]
+    fn swbf2_family_admission_wires_explosions_moving_props_and_network_entry() {
+        use crate::abi::context::Context;
+        use bfe_content::GameFamily;
+        let files = bay_files();
+        let opts = bay_options();
 
         // 1. Local admission: single moving body for animated ship, single fixed body for crate,
         //    and both rocket + detpack explosions admitted into world.ordnance + content_tables_files_for_family.
@@ -621,5 +633,74 @@ mod bot_settings {
                 assert!(rows::battle::stock::id_limit(w, GameFamily::Swbf1) > most);
             })
             .unwrap();
+    }
+
+    // A 2005 ground map's supply droid sets off the explosion its class
+    // names when it is destroyed, as the game's own does: the blast is
+    // admitted with the droid as its owner and has a combat id for the wire,
+    // so it deals its damage and is seen and heard.
+    #[test]
+    fn a_2005_ground_buildings_explosion_name_is_admitted_as_its_blast() {
+        use crate::abi::context::Context;
+        use bfe_content::GameFamily;
+        let f32b = |xs: &[f32]| -> Vec<u8> { xs.iter().flat_map(|x| x.to_le_bytes()).collect() };
+        let u32b = |xs: &[u32]| -> Vec<u8> { xs.iter().flat_map(|x| x.to_le_bytes()).collect() };
+        let mut files = bay_files();
+        files.insert("maps/bay1/terrain_collision.bin", f32b(&[-40.0, 0.0, -40.0, 40.0, 0.0, -40.0, -40.0, 0.0, 40.0, 40.0, 0.0, 40.0]));
+        files.insert("maps/bay1/terrain_collision_index.bin", u32b(&[0, 1, 2, 1, 3, 2]));
+        files.insert(
+            "maps/bay1/props.json",
+            br#"{
+                "family": "swbf2",
+                "models": {"health_droid": [{"vertexOffset":0,"vertexCount":3,"indexOffset":0,"indexCount":3,"texture":""}]},
+                "collision": {"health_droid": {"firstTriangle": 0, "triangleCount": 1}},
+                "instances": [
+                    {"name":"droid1","class":"droid_cls","base":"powerupstation","model":"health_droid","matrix":[1,0,0,0,0,1,0,0,0,0,1,0,-10,0,0,1],"properties":[["Team","0"]]}
+                ]
+            }"#
+            .to_vec(),
+        );
+        files.insert(
+            "maps/bay1/map.json",
+            br#"{
+                "family": "swbf2",
+                "bounds": {"min": [-100, -50, -100], "max": [100, 50, 100]},
+                "wireBounds": {"min": [-120, -60, -120], "max": [120, 60, 120]},
+                "meshes": [], "lights": [], "regions": [], "deathRegions": [], "paths": [],
+                "spawns": {"sp_blue": [[0, 1, 0, 0]]},
+                "commandPosts": [{"name":"cp1","team":1,"spawnPath":"sp_blue","matrix":[1,0,0,0,0,1,0,0,0,0,1,0,0,1,0,1]}],
+                "classes": {"droid_cls": {"base": "powerupstation", "properties": [["MaxHealth","200"],["SoldierHealth","25.0"],["ExplosionName","droid_exp"]]}},
+                "missions": {"bay1c_ass": {"layers": [], "sides": {"rep": ["bay_demo"]}}},
+                "layers": {}
+            }"#
+            .to_vec(),
+        );
+        // The blast's class inherits from a parent, as the game's classes do.
+        files.insert(
+            "maps/bay1/classes.json",
+            br#"{
+                "expc": {
+                    "droid_exp_root": {"name": "droid_exp_root", "base": "explosion", "properties": [["Damage","20.0"],["DamageRadius","2.0"],["ArmorScale","5.0"]]},
+                    "droid_exp": {"name": "droid_exp", "base": "droid_exp_root", "properties": [["HealthScale","1.0"],["SoundProperty","small_exp defer"]]}
+                }
+            }"#
+            .to_vec(),
+        );
+        let opts = bay_options();
+        let ctx = Context::new();
+        let admitted = ctx.world_admit_for_family(&files, GameFamily::Swbf2, &opts, Some("bay1c_ass"), false).unwrap();
+        let exps = ctx.world_explosion_defs().unwrap();
+        let owned = ctx.explosion_owners().unwrap();
+        let blast = owned
+            .iter()
+            .find(|o| matches!(o.owner, crate::abi::context_step::ExplosionOwner::Building(0)))
+            .expect("the droid owns its ExplosionName blast");
+        let (damage, _, radius) = exps[blast.explosion as usize];
+        assert_eq!((damage, radius), (20.0, 2.0), "the blast is the class's, its parent's numbers inherited");
+        let (exp_ids, _) =
+            crate::host::content_tables_files_for_family(&ctx, &files, GameFamily::Swbf2, &opts, Some("bay1c_ass"), admitted.handles.store_source)
+                .unwrap();
+        assert!(exp_ids.get(blast.explosion as usize).is_some_and(|&id| id > 0), "the blast has a combat id for the wire");
+        assert_eq!(crate::host::unmapped_explosions(&ctx, admitted.handles.store_source, &exp_ids).unwrap(), Vec::<usize>::new());
     }
 }
