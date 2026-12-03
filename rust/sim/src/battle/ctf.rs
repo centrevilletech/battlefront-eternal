@@ -237,11 +237,15 @@ impl Ctf {
         self.walker(character).is_some_and(|w| w.alive && w.seat != Seat::Turret)
     }
 
-    /// Whether a character may pick a lying flag up: alive, not held, not at a
-    /// turret, on foot except in a space battle (where a craft takes it), and not
-    /// already carrying one.
+    /// Whether a character may pick a lying flag up: a soldier of one of the two
+    /// armies, alive, not held, not at a turret, on foot except in a space battle
+    /// (where a craft takes it), and not already carrying one. A map's locals (its
+    /// third and later teams, such as Mos Eisley's Jawas) never take a flag: the
+    /// flag game is played between the two armies, and a local holding one would
+    /// keep it from them for the rest of the battle.
     fn may_pick_up(&self, w: &Walker) -> bool {
-        w.alive && !w.held && (w.seat == Seat::Foot || (self.space && w.seat == Seat::Craft))
+        (w.team == 1.0 || w.team == 2.0)
+            && w.alive && !w.held && (w.seat == Seat::Foot || (self.space && w.seat == Seat::Craft))
             && self.carried_by(w.character).is_none()
     }
 
@@ -424,6 +428,31 @@ mod tests {
         ctf.step(0.1, &[friend, seated, foe], &mut events);
         assert_eq!(ctf.flags[0].carrier, Some(foe.character));
         assert_eq!(events, vec![Event::FlagChanged { flag: 0, change: FlagChange::PickedUp(foe.character) }]);
+    }
+
+    #[test]
+    fn a_local_walking_over_a_lying_flag_does_not_take_it_in_either_flag_game() {
+        for gameplay in [Gameplay::TwoFlag, Gameplay::OneFlag] {
+            for (team, home) in [(2.0, [-40.0, 0.0, 0.0]), (0.0, [0.0, 0.0, 0.0])] {
+                let mut ctf = Ctf::new(vec![], vec![FlagHome { name: "banner".into(), team, home, ..Default::default() }]);
+                ctf.gameplay = gameplay;
+                ctf.flags[0].allow_team_pickup = true;
+                let mut events = Vec::new();
+                // A Jawa (team 3) and a team 4 local stand on the flag, at home and dropped.
+                let jawa = walker(1, 3.0, home);
+                let other = walker(2, 4.0, [home[0] + 0.5, home[1], home[2]]);
+                ctf.step(0.1, &[jawa, other], &mut events);
+                assert!(ctf.flags[0].carrier.is_none() && events.is_empty(), "{gameplay:?}, flag team {team}: a local took it at home");
+                ctf.flags[0].dropped = true;
+                ctf.flags[0].dropped_left = 30.0;
+                ctf.step(0.1, &[jawa, other], &mut events);
+                assert!(ctf.flags[0].carrier.is_none() && events.is_empty(), "{gameplay:?}, flag team {team}: a local took it dropped");
+                // A soldier of the army it is not his own flag for still takes it where the locals stand.
+                let soldier = walker(3, 1.0, [home[0], home[1], home[2] + 1.0]);
+                ctf.step(0.1, &[jawa, other, soldier], &mut events);
+                assert_eq!(ctf.flags[0].carrier, Some(soldier.character), "{gameplay:?}, flag team {team}");
+            }
+        }
     }
 
     #[test]
