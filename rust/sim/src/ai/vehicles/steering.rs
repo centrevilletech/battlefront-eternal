@@ -281,15 +281,34 @@ pub fn hover_input<W: World + ?Sized>(w: &mut W, unit: &UnitView, request: Optio
         out.forward = if out.forward < 0.0 { min(-0.5, out.forward) } else { max(0.5, out.forward) };
     }
     out.forward *= factor;
-    hover_recovery(w, unit, env, out);
+    hover_recovery(w, unit, env, out, false);
+}
+
+/// A failed route can release its executor before a 2005 walker's driver sees
+/// its stuck status. Keep the physical progress of a sustained walk request
+/// across those two owners, so the walker still backs off and turns.
+fn ground_blocked(state: &mut Steer, unit: &UnitView, env: &Env, request: Option<&Request>, movement: &Move, stick_sq: f64) -> bool {
+    if !env.has_path || !request.is_some_and(|r| r.valid) || movement.near || stick_sq < 0.35 * 0.35 {
+        state.ground_progress = None;
+        return false;
+    }
+    let p = unit.position;
+    let here = super::world::StuckAt { x: p.x, z: p.z };
+    let (start, since) = state.ground_progress.get_or_insert((here, env.now));
+    let (dx, dz) = (p.x - start.x, p.z - start.z);
+    if dx * dx + dz * dz >= 0.8 * 0.8 {
+        *start = here;
+        *since = env.now;
+    }
+    env.now - *since >= 1.75
 }
 
 /// hoverRecovery(unit, env, st, out).
-fn hover_recovery<W: World + ?Sized>(w: &mut W, unit: &UnitView, env: &Env, out: &mut Stick) {
+fn hover_recovery<W: World + ?Sized>(w: &mut W, unit: &UnitView, env: &Env, out: &mut Stick, blocked: bool) {
     let now = env.now;
     steer_state(w, unit.obj, |st| {
     if num(st.recovery) == 0.0 {
-        if env.status != 0.0 && now > num(st.last_recovery) + 4.0 {
+        if (env.status != 0.0 || blocked) && now > num(st.last_recovery) + 4.0 {
             st.recovery = Some(1.0);
             st.saved_forward = Some(body_forward(unit));
         } else {
@@ -348,7 +367,8 @@ pub fn walker_input<W: World + ?Sized>(w: &mut W, unit: &UnitView, request: Opti
     }
     let yaw = unit.body_yaw;
     let turning = req.is_some_and(|r| r.valid) && !m.near && m.forward == 0.0;
-    let (holding, pressing, recovering, wedged) = steer_state(w, unit.obj, |st| {
+    let swbf2 = w.uses_swbf2();
+    let (holding, pressing, recovering, wedged, blocked) = steer_state(w, unit.obj, |st| {
     if !turning || !(abs(yaw - num(st.turn_yaw)) < 0.01) {
         st.turn_yaw = Some(yaw);
         st.turn_at = Some(env.now);
@@ -364,10 +384,11 @@ pub fn walker_input<W: World + ?Sized>(w: &mut W, unit: &UnitView, request: Opti
     }
     let pressing = m.forward > 0.0 && env.now >= num(st.walk_since) + WALKER_PRESS;
     let recovering = num(st.recovery) != 0.0;
-        (holding, pressing, recovering, wedged)
+        let blocked = swbf2 && ground_blocked(st, unit, env, req, &m, m.forward * m.forward);
+        (holding, pressing, recovering, wedged, blocked)
     });
-    if !holding && (recovering || pressing || wedged) {
-        hover_recovery(w, unit, env, out);
+    if !holding && (recovering || pressing || wedged || blocked) {
+        hover_recovery(w, unit, env, out, blocked);
     }
     let replan_kind = steer_state(w, unit.obj, |st| {
     if recovering && num(st.recovery) == 0.0 {
@@ -536,5 +557,42 @@ pub fn seat_analogs<W: World + ?Sized>(w: &mut W, unit: &UnitView, request: Opti
         brake: full.brake, trick: full.trick, immelmann: full.immelmann, boost: full.boost,
     });
     Stick { forward: full.forward, right: full.right, turn: full.turn, pitch: full.pitch, ..Stick::default() }
+}
+
+#[cfg(test)]
+mod ground_progress_tests {
+    use super::*;
+
+    #[test]
+    fn only_sustained_drive_without_progress_starts_recovery() {
+        let mut state = Steer::full();
+        let mut unit = UnitView::default();
+        let request = Request { valid: true, ..Request::default() };
+        let mut movement = Move::default();
+        let mut env = Env { now: 10.0, has_path: true, status: 0.0, min_fly_height: 0.0,
+            max_fly_height: 0.0, controller: None, objective: true };
+        assert!(!ground_blocked(&mut state, &unit, &env, Some(&request), &movement, 1.0));
+        env.now += 1.5;
+        unit.position.x += 1.0;
+        assert!(!ground_blocked(&mut state, &unit, &env, Some(&request), &movement, 1.0));
+        env.now += 0.5;
+        assert!(!ground_blocked(&mut state, &unit, &env, Some(&request), &movement, 1.0));
+        env.now += 1.25;
+        assert!(ground_blocked(&mut state, &unit, &env, Some(&request), &movement, 1.0));
+
+        // A gunner stop, completed waypoint or released route breaks the interval.
+        assert!(!ground_blocked(&mut state, &unit, &env, Some(&request), &movement, 0.0));
+        env.now += 2.0;
+        assert!(!ground_blocked(&mut state, &unit, &env, Some(&request), &movement, 1.0));
+        env.now += 2.0;
+        movement.near = true;
+        assert!(!ground_blocked(&mut state, &unit, &env, Some(&request), &movement, 1.0));
+        movement.near = false;
+        env.has_path = false;
+        assert!(!ground_blocked(&mut state, &unit, &env, Some(&request), &movement, 1.0));
+        env.has_path = true;
+        assert!(!ground_blocked(&mut state, &unit, &env, None, &movement, 1.0));
+        assert!(state.ground_progress.is_none());
+    }
 }
 
