@@ -4,9 +4,5 @@
 # The game shows them once after it updates (What's new), in the update notice, and in Options,
 # UPDATES under separate NEW and BUG FIXES headings. Lines starting with # are comments and are
 # not shown. Write them for each preview in the change that merges it; no dashes between words.
-New: The game asks your graphics driver what it can draw into and steps around what it lacks, so battles start on more graphics cards
-New: The AI unit count you choose in Instant Action and Host a Server is honored, up to 32 per team
-Fixed: Menu labels such as MAP, MODE, ERA and PLAYLIST, dropdowns and text boxes no longer sit against their left edge
-Fixed: The orange bar under the map's name on loading screens is gone
-Fixed: The STATS page no longer shows a bar before each team's name
-Fixed: The time left while preparing counts the sound check a run ends with
+New: A battle whose map names a part your library lacks now starts without that part and notes it in the log, where before it refused to start
+Fixed: Battlefront II Space Yavin and Space Tatooine start again; they refused to start once the optional turret pieces were installed
