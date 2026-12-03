@@ -21,6 +21,7 @@
 //! How a bot finds its next enemy, how far guards stand from their subject,
 //! and every distance and cadence below are this engine's choices.
 
+mod seekers;
 mod soldiers;
 pub use soldiers::SoldierInputs;
 
@@ -83,6 +84,12 @@ const PATROL_LEG: f64 = 6.0;
 const REROUTE: f64 = 3.0;
 /// Seconds between refreshes of the goals' subjects (their positions).
 const SUBJECT_CHECK: f64 = 0.5;
+/// Enhanced Conquest: seconds between a side's reports of where its players
+/// and soldiers are.
+const SEEKER_REPORT: f64 = 4.0;
+/// Enhanced Conquest: a soldier sent farther than this keeps walking while it
+/// shoots; nearer, it stops to fight as usual.
+const TRAVEL_RANGE: f64 = 35.0;
 /// Passes between new lookups of unchanged goal arguments (half a second at
 /// 60 Hz), so a rebuilt named object is found again.
 const RESOLVE_PASSES: u32 = 30;
@@ -182,6 +189,12 @@ impl Pursuit {
 
 #[derive(Clone, Debug)]
 struct Bot {
+    /// Enhanced Conquest: where the last team report sent this soldier, if anywhere.
+    approach: Option<Vec3>,
+    /// Enhanced Conquest: it goes after an opposing player.
+    seeks_player: bool,
+    /// Still far from where it was sent: it keeps walking and shoots on the move.
+    travelling: bool,
     /// The unit and its life this record steers.
     life: Option<(UKey, f64)>,
     /// The bot as this pass's freeing walk saw it.
@@ -215,6 +228,9 @@ struct Bot {
 impl Default for Bot {
     fn default() -> Self {
         Bot {
+            approach: None,
+            seeks_player: false,
+            travelling: false,
             life: None,
             view: None,
             team: None,
@@ -290,6 +306,7 @@ pub struct GoalController {
     subjects: [Option<Subject>; GOAL_SLOTS],
     buildings: [Option<(u32, u32, Option<usize>)>; GOAL_SLOTS],
     subject_at: f64,
+    seekers: seekers::Seekers,
     regions: GoalRegions,
     bots: Vec<Bot>,
     route_budget: RouteBudget,
@@ -325,6 +342,7 @@ impl GoalController {
             subjects: [None; GOAL_SLOTS],
             buildings: [None; GOAL_SLOTS],
             subject_at: f64::NEG_INFINITY,
+            seekers: seekers::Seekers::default(),
             regions: GoalRegions::default(),
             bots: Vec::new(),
             route_budget: RouteBudget::default(),
@@ -374,6 +392,9 @@ impl GoalController {
     }
 
     pub fn set_block_mode(&mut self, mode: BlockMode) { self.soldiers.block = mode; }
+
+    /// Room for the Enhanced Conquest team reports, taken when the goals install.
+    pub(crate) fn reserve_seekers(&mut self, posts: usize, characters: usize) -> Option<()> { self.seekers.reserve(posts, characters) }
 
     /// The goal a bot is linked to.
     pub fn goal_of(&self, character: usize) -> Option<&Goal> { self.assignments.goal_of(character) }
@@ -500,6 +521,12 @@ impl GoalController {
         if now >= self.subject_at {
             self.subject_at = now + SUBJECT_CHECK;
             self.refresh_subjects(world, table);
+            if core.swbf2_enhanced() && now >= self.seekers.next_check {
+                self.seekers.next_check = now + SEEKER_REPORT;
+                if self.assignments.goals().any(|goal| goal.active && goal.kind == GoalKind::Conquest) {
+                    self.seekers.report(&self.assignments, &mut self.bots, &mut core, world);
+                }
+            }
         }
         // First the wave's departures, then its vacancies.
         for character in 0..characters {
@@ -685,6 +712,20 @@ impl GoalController {
     ) {
         let goal = *self.assignments.goal(link.slot).expect("assigned goal");
         self.change_goal(core, world, character, view, Some(link), now);
+        if goal.kind == GoalKind::Conquest && !view.mounted {
+            if let Some(to) = self.bots[character].approach {
+                core.set_base(view.ci, Base::Wait);
+                if now >= self.bots[character].next_check {
+                    self.bots[character].next_check = now + SUBJECT_CHECK;
+                    let position = world.unit_scalars(view.unit).position;
+                    self.bots[character].travelling = horizontal(position, to) > TRAVEL_RANGE;
+                    self.steer(core, world, character, view, Some(to), None);
+                }
+                self.bots[character].holds = self.bots[character].travelling;
+                self.bots[character].aims = true;
+                return;
+            }
+        }
         let mut objective = world.character(character).objective;
         if goal.kind == GoalKind::Conquest
             && objective.is_none()

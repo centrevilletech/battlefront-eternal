@@ -556,6 +556,7 @@ fn try_install(w: &mut Root, rules: &mut RuleSet) -> Option<()> {
             let epoch = w.battle.goal_installations.checked_add(1)?;
             if let Some(bots) = mode.goal_bots() {
                 let (characters, regions) = crate::ai::goals::api::admission_in(w)?;
+                bots.reserve_seekers(w.sim.store.command_posts.posts.len(), characters)?;
                 bots.admit(characters, regions, epoch)?;
             } else {
                 let characters = w.ai.battle().map_or(0, |ai| ai.character_capacity())

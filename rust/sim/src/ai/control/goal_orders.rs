@@ -253,6 +253,8 @@ impl<'a> GoalCore<'a> {
     pub fn new(core: &'a mut Core) -> Self { Self { core } }
 
     pub fn characters(&self) -> usize { self.core.character_count }
+    /// A 2005 battle in Enhanced mode.
+    pub fn swbf2_enhanced(&self) -> bool { self.core.options.swbf2 && self.core.options.bind.enhanced }
     /// The controller's identity while it lives: goal bots that wrote orders
     /// through it retire through it, and through no other.
     pub fn identity(&self) -> usize { std::ptr::from_ref::<Core>(self.core) as usize }
