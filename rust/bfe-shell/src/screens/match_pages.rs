@@ -173,6 +173,10 @@ pub fn set(values: &mut Values, id: &str, v: i32) {
             }
             Kind::Choice(names) => v.clamp(0, names.len() as i32 - 1),
         };
+        if id == "aiUnits" && v != value(values, id) {
+            // Changing Global sets the count for every mode. A later mode edit overrides it.
+            values.retain(|key, _| follows(key) != Some(id));
+        }
         values.insert(id.to_string(), v);
     }
 }
@@ -215,6 +219,22 @@ mod tests {
         assert!(!Page::of(false).contains(&Page::Host) && Page::of(true).contains(&Page::Host));
         let ids: std::collections::BTreeSet<&str> = CONTROLS.iter().map(|c| c.id).collect();
         assert_eq!(ids.len(), CONTROLS.len(), "ids are unique");
+    }
+
+    #[test]
+    fn a_new_global_ai_count_applies_to_the_mode_pages() {
+        let mut values = Values::new();
+        set(&mut values, "conAiUnits", 8);
+        set(&mut values, "assAiUnits", 4);
+        set(&mut values, "conTimer", 10);
+        set(&mut values, "aiUnits", 32);
+        for id in ["conAiUnits", "assAiUnits", "ctfAiUnits"] {
+            assert_eq!(value(&values, id), 32);
+        }
+        assert_eq!(value(&values, "conTimer"), 10);
+        set(&mut values, "conAiUnits", 16);
+        assert_eq!(value(&values, "conAiUnits"), 16);
+        assert_eq!(value(&values, "assAiUnits"), 32);
     }
 
     #[test]
