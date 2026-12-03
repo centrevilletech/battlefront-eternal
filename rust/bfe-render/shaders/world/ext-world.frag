@@ -60,7 +60,9 @@ uniform vec2 cascades[4];
 #ifdef SPECULAR
 uniform vec4 specular;
 #endif
-#ifdef USE_MAP
+// Painted ground reads its layers, not `map`: a sampler nobody reads is not declared, for a
+// driver that counts declared samplers against its limit.
+#if defined(USE_MAP) && !(defined(TERRAIN) && defined(TERRAIN_LAYERS) && !defined(FAR))
 uniform sampler2D map;
 #endif
 #ifndef FAR
@@ -77,7 +79,9 @@ uniform vec4 groundReach;
 uniform vec2 farOrigin;
 uniform vec3 bakedLit;
 #ifndef FAR
+#ifndef TERRAIN_LAYERS
 uniform sampler2D layer1Map;
+#endif
 uniform sampler2D detailMap;
 #ifdef TERRAIN_LAYERS
 uniform vec4 layerScale0;
