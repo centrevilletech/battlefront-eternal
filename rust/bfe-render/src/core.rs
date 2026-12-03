@@ -642,7 +642,7 @@ impl<C: HasContext, M: MultiDraw> Core<C, M> {
                     let log = gl.get_shader_info_log(s);
                     gl.delete_shader(s);
                     gl.delete_program(program);
-                    return Err(format!("{} shader: {}", if stage == glow::VERTEX_SHADER { "vertex" } else { "fragment" }, log));
+                    return Err(shader::refusal(stage == glow::VERTEX_SHADER, &log, src));
                 }
                 if let Some(notes) = self.driver_notes.as_mut() {
                     let log = gl.get_shader_info_log(s);

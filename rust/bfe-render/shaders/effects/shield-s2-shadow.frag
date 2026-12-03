@@ -1,5 +1,5 @@
 #version 300 es
-
+highp float bfeSquare( highp float a ) { return a * a; }
 layout(location = 0) out highp vec4 pc_fragColor;
 
 
@@ -130,13 +130,13 @@ float luminance( const in vec3 rgb ) {
         if (enhanced > 0.5 && blasts[i] > 0.5) {
           // A broad pressure front washes around the shell, with a trailing
           // ring and a brief flare across the hemisphere facing the blast.
-          float front = exp(-pow((arc - age * 5.0) / (0.12 + age * 0.14), 2.0));
-          float wake = exp(-pow((arc - age * 3.4) / 0.09, 2.0));
+          float front = exp(-bfeSquare((arc - age * 5.0) / (0.12 + age * 0.14)));
+          float wake = exp(-bfeSquare((arc - age * 3.4) / 0.09));
           float wash = exp(-arc * arc / 1.5) * exp(-age * 8.0);
           blastLight += ((front + wake * 0.45) * exp(-age * 3.5) + wash * 0.8) * powers[i];
         }
-        float ring = exp(-pow((arc - age * 2.9) / (0.028 + age * 0.065), 2.0));
-        float echo = exp(-pow((arc - age * 1.8) / (0.022 + age * 0.04), 2.0));
+        float ring = exp(-bfeSquare((arc - age * 2.9) / (0.028 + age * 0.065)));
+        float echo = exp(-bfeSquare((arc - age * 1.8) / (0.022 + age * 0.04)));
         impactLight += (ring + echo * 0.35) * exp(-age * 3.0) * powers[i];
         impactCore += exp(-arc * arc / 0.025) * exp(-age * 9.0) * powers[i];
       }
@@ -149,7 +149,7 @@ float luminance( const in vec3 rgb ) {
       weights /= max(weights.x + weights.y + weights.z, 0.001);
       float lattice = dot(vec3(cells(p.yz * 19.0), cells(p.xz * 19.0), cells(p.xy * 19.0)), weights);
       float flow = 0.5 + 0.5 * sin(p.y * 36.0 - shieldTime * 3.0 + sin(p.x * 8.0 + shieldTime) * 0.6);
-      float sweep = exp(-pow((p.y - (birth * 6.0 - 1.3)) / 0.10, 2.0)) * exp(-birth * 2.0);
+      float sweep = exp(-bfeSquare((p.y - (birth * 6.0 - 1.3)) / 0.10)) * exp(-birth * 2.0);
       float pop = exp(-birth * 12.0);
       float stress = (1.0 - charge) * (0.5 + 0.5 * sin(shieldTime * 19.0 + p.y * 31.0));
       // Wandering plasma threads energize patches of the field. Using the

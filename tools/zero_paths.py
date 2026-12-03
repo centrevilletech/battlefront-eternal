@@ -103,6 +103,31 @@ def write_text_lf(path, text):
     path.write_text(text, encoding="utf-8", newline="\n")
 
 
+def holds(path, data):
+    """Whether the file at path already holds exactly these bytes."""
+    try:
+        return os.stat(path).st_size == len(data) and Path(path).read_bytes() == data
+    except OSError:
+        return False
+
+
+def same_bytes(first, second):
+    """Whether two files hold the same bytes, read a megabyte at a time (a sound stream is hundreds of
+    megabytes)."""
+    try:
+        if os.stat(first).st_size != os.stat(second).st_size:
+            return False
+        with open(first, "rb") as one, open(second, "rb") as other:
+            while True:
+                piece = one.read(1 << 20)
+                if piece != other.read(1 << 20):
+                    return False
+                if not piece:
+                    return True
+    except OSError:
+        return False
+
+
 def atomic_write(path, data, label, *, sync=False):
     """Publish a complete file with ordinary creation permissions, including the caller's umask. With sync, its
     bytes are on disk before the rename and the rename is on disk after it (sync_folder), so that a power cut

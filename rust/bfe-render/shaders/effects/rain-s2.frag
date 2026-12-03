@@ -1,5 +1,5 @@
 #version 300 es
-
+highp float bfeSquare( highp float a ) { return a * a; }
 layout(location = 0) out highp vec4 pc_fragColor;
 
 
@@ -82,7 +82,7 @@ float luminance( const in vec3 rgb ) {
       light*=(.8+vGlint*.3)*clamp(.55+dot(ambient,vec3(.3,.59,.11))*1.6,0.,1.4);
       if(effect>.5){
         float cloud=bfeNoise(vUv*5.0+vec2(rainTime*.35,0.0))*.65+bfeNoise(vUv*12.0-vec2(rainTime*.2,0.0))*.35;
-        float boundary=pow(max(0.0,1.0-dot(vUv*2.0-1.0,vUv*2.0-1.0)),2.0);
+        float boundary=bfeSquare(max(0.0,1.0-dot(vUv*2.0-1.0,vUv*2.0-1.0)));
         a=cloud*boundary*vOpacity*.055;
       }
       if(softParticles>.5){float d=texture(sceneDepth,gl_FragCoord.xy/depthResolution).r;

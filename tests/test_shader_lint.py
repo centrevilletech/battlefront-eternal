@@ -196,6 +196,34 @@ class TakenNameTests(unittest.TestCase):
             self.assertIn("noise3", complaints[0][1])
 
 
+class SquareTests(unittest.TestCase):
+    """pow of a negative number is undefined: a ripple's `exp(-pow((r - .72) * 20.0, 2.0))` is NaN inside
+    the ring on a driver that computes pow by a logarithm, and one NaN pixel becomes a black square that
+    stays once bloom and the temporal filter have had it."""
+
+    def test_a_square_written_with_pow_is_a_finding(self):
+        body = ("in float r;\nout vec4 c;\n"
+                "void main() {\n"
+                "  float a = exp(-pow((r - .72) * 20.0, 2.0));\n"
+                "  c = vec4(a, pow(max(r, 0.0), 2.), pow(r,\n   2), 1.0);\n"
+                "}\n")
+        said = shader_lint.lint(HEAD + body)
+        self.assertEqual([line for line, _ in said], [6, 7, 7], said)
+        self.assertIn("pow((r - .72) * 20.0, 2.0)", said[0][1])
+        self.assertIn("write the square as x * x", said[0][1])
+
+    def test_other_powers_and_other_names_are_none(self):
+        body = ("in float r;\nout vec4 c;\n"
+                "highp float bfeSquare( highp float a ) { return a * a; }\n"
+                "float mypow(float a, float b) { return a * b; }\n"
+                "void main() {\n"
+                "  // pow(r, 2.0) in a comment\n"
+                "  float a = exp(-bfeSquare((r - .72) * 20.0)) + mypow(r, 2.0);\n"
+                "  c = vec4(a, pow(max(r, 0.0), 2.2), pow(r, 12.0), pow(pow(r, 3.0), 0.5));\n"
+                "}\n")
+        self.assertEqual(found(body), [])
+
+
 class DumpTests(unittest.TestCase):
     def test_a_dump_is_read_once_per_distinct_text(self):
         import tempfile
