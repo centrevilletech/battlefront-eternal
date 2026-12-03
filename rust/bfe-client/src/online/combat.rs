@@ -39,6 +39,8 @@ const MERGE: f64 = 8.;
 struct Bolt {
     key: u32,
     active: bool,
+    // A round from the space fleet, including its turret and tracer fire.
+    space: bool,
     id: u32,
     generation: u32,
     tick: f64,
@@ -1961,7 +1963,7 @@ impl Combat {
         };
         // These observed bolts occupy unused draw slots only while the view is submitted.
         let top = self.top;
-        self.top += mission.rounds.display(self.tick, &mut self.bolts[top..]);
+        self.top += mission.rounds.display(self.tick, self.enhanced_bolts, &mut self.bolts[top..]);
         let beams = mission.rounds.take_beams(self.tick);
         swbf2::fade::apply(&mission.fades, self.tick, self.clock, &mut self.bolts[..self.top], &mut self.cosmetics);
         if self.trace {
