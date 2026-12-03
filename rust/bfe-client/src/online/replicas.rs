@@ -854,7 +854,13 @@ impl Replicas {
             family: content.content.battle.family,
             first_person,
             descriptor,
-            space_effects: if space_fleet.is_some() { super::combat::swbf2::space::SpaceEffects::new(content, &mut combat)? } else { None },
+            space_effects: if space_fleet.is_some()
+                || content.content.battle.swbf2.as_ref().is_some_and(|s| !s.map_admission.has_terrain)
+            {
+                super::combat::swbf2::space::SpaceEffects::new(content, &mut combat)?
+            } else {
+                None
+            },
             space_fleet,
             wire_bounds,
             turns,

@@ -248,6 +248,10 @@ pub struct Counts {
 }
 
 impl Counts {
+    pub fn any(self) -> bool {
+        self.fighters > 0 || self.buildings > 0 || self.props > 0 || self.turrets > 0
+    }
+
     pub fn of(space: &SpaceBattlefield) -> Self {
         Self {
             fighters: space.fighters.len(),
@@ -360,17 +364,18 @@ impl Frame {
     }
 
     pub(crate) fn reserved(size: Counts) -> Self {
+        let has_deaths = size.fighters > 0 || size.buildings > 0;
         Self {
             hulls: Vec::with_capacity(size.fighters),
             hidden_crew: Vec::with_capacity(size.fighters * 6 + 64),
             chair_riders: Vec::with_capacity(size.buildings),
             systems: Vec::with_capacity(size.buildings),
             rounds: Vec::with_capacity(size.rounds),
-            deaths: Vec::with_capacity(if size.fighters > 0 {
+            deaths: Vec::with_capacity(if has_deaths {
                 size.buildings + bfe_sim::space::MAX_SPACE_EVENTS
             } else { 0 }),
-            respawns: Vec::with_capacity(if size.fighters > 0 { 32 } else { 0 }),
-            door_events: Vec::with_capacity(if size.fighters > 0 { 32 } else { 0 }),
+            respawns: Vec::with_capacity(if has_deaths { 32 } else { 0 }),
+            door_events: Vec::with_capacity(if size.any() { 32 } else { 0 }),
             props: Vec::with_capacity(size.props),
             turrets: Vec::with_capacity(size.turrets),
             ..Default::default()
@@ -590,7 +595,7 @@ impl Frame {
                         let already = self
                             .deaths
                             .iter()
-                            .any(|d| d.name == name && d.class == class);
+                            .any(|d| d.name == name && d.class == class && d.position == b.center);
                         if !already && self.deaths.len() < self.deaths.capacity() {
                             self.deaths.push(Destruction {
                                 class,
@@ -1073,5 +1078,18 @@ mod tests {
                 assert!((m.elements[12] - shown * 0.25).abs() < 1e-10);
             }
         }
+    }
+
+    #[test]
+    fn ground_no_terrain_frame_reserves_building_death_capacity() {
+        let size = Counts {
+            fighters: 0,
+            buildings: 22,
+            ..Default::default()
+        };
+        let frame = Frame::reserved(size);
+        assert!(frame.deaths.capacity() >= 22, "no-terrain ground maps with buildings must reserve death event capacity");
+        assert!(frame.respawns.capacity() > 0, "no-terrain ground maps with buildings must reserve respawn capacity");
+        assert!(frame.door_events.capacity() > 0, "no-terrain ground maps with buildings must reserve door event capacity");
     }
 }

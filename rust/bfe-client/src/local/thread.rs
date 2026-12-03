@@ -649,7 +649,7 @@ impl WorldThread {
                     let mut slot0 = {
                         let mut queue = thread_shared.publications.lock()
                             .map_err(|_| "publication queue poisoned".to_string())?;
-                        if info.space_counts.fighters > 0 {
+                        if info.space_counts.any() {
                             for slot in &mut queue.free { slot.space = super::space::Frame::reserved(info.space_counts); }
                         }
                         if prepared.engine.infantry {

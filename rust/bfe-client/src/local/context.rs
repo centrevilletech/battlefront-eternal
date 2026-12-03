@@ -265,7 +265,7 @@ impl Engine for Native {
         self.context.value.owned(|w| { w.queue_space_pilot_input(player, sequence, input); }).map_err(|e| e.to_string())
     }
     fn space_sample(&mut self, frame: &mut super::space::Frame) -> Result<(), String> {
-        if self.space_counts.fighters == 0 { return Ok(()); }
+        if !self.space_counts.any() { return Ok(()); }
         let player = self.handles.player;
         self.context.value.owned(|w| {
             if let Some(space) = w.space() {

@@ -1927,18 +1927,22 @@ impl BattleController {
         receiver.control_family = family;
         if world.stream.is_none() && family == GameFamily::Swbf2 {
             receiver.enable_local_infantry_view();
-            if admitted.space_counts.fighters > 0 {
+            if admitted.space_counts.any() {
                 receiver.space = Some(crate::local::space::History::new(admitted.space_counts));
-                replicas.reserve_space_fleet(admitted.space_counts.fighters);
+                if admitted.space_counts.fighters > 0 {
+                    replicas.reserve_space_fleet(admitted.space_counts.fighters);
+                }
             }
         }
-        if admitted.space_counts.fighters > 0 {
+        if admitted.space_counts.any() {
             receiver.space = Some(crate::local::space::History::new(admitted.space_counts));
-            if let Some(fleet) = &mut replicas.space_fleet {
-                fleet.reserve(admitted.space_counts.fighters);
-            }
-            if let Some(effects) = &mut replicas.space_effects {
-                effects.reserve_fleet(admitted.space_counts.fighters);
+            if admitted.space_counts.fighters > 0 {
+                if let Some(fleet) = &mut replicas.space_fleet {
+                    fleet.reserve(admitted.space_counts.fighters);
+                }
+                if let Some(effects) = &mut replicas.space_effects {
+                    effects.reserve_fleet(admitted.space_counts.fighters);
+                }
             }
         }
         receiver.registry = true;
