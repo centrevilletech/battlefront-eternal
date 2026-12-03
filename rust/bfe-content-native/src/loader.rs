@@ -757,6 +757,22 @@ impl Loader {
                 metadata["water"] = water;
             }
         }
+        // The map's haze from its optional drawing-only pack (haze/<map>/): drawn only, never
+        // read by the battle or hashed by the fingerprint. Its textures join the texture table.
+        // The sky's fog by height goes beside the map's lighting (its colour is the sky's FogColor).
+        let mut haze_textures = BTreeMap::new();
+        if metadata.get("atmosphere").is_none_or(Value::is_null) {
+            let layers = content.battle.swbf2.as_ref().map_or(&[][..], |s| s.map_admission.active_layers.as_slice());
+            if let Some(pack) = crate::haze::read(|path| textures.read(path), map, layers) {
+                if let Some(haze) = pack.atmosphere {
+                    metadata["atmosphere"] = haze;
+                }
+                if let (Some(height), Some(lighting)) = (pack.fog_height, metadata.get_mut("lighting").filter(|l| l.is_object())) {
+                    lighting["fogHeight"] = serde_json::json!(height);
+                }
+                haze_textures = pack.textures;
+            }
+        }
         if let Some(path) = pack.get("spaceDust").and_then(|d| d.get("Texture")).and_then(Authored::as_str).and_then(|name| effect_textures.get(name)) {
             match textures.load(path) {
                 Ok(image) => metadata["spaceDustImage"] = image.into(),
@@ -964,6 +980,7 @@ impl Loader {
 
         let (buildings_bvh, terrain_bvh) = build_collision_bvhs(&content.collision)?;
         any.push(effect_textures);
+        any.push(haze_textures);
         let texture_paths = collect_texture_paths(any);
         // The optional energy step's file: a copy without it (or with a damaged one) draws no pulse.
         let energy = textures.read(&format!("energy/{map}.json")).ok()

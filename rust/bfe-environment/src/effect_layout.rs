@@ -310,7 +310,8 @@ pub mod water_tint {
     pub const SURFACE_RANGE: usize = 79;
     pub const FOG_COLOR: usize = 81;
     pub const FOG_RANGE: usize = 84;
-    pub const LENGTH: usize = 86;
+    pub const GROUND_REACH: usize = 86;
+    pub const LENGTH: usize = 90;
     pub const STRIDE: usize = 0;
 }
 pub mod water_reflection {
@@ -344,7 +345,8 @@ pub mod water_reflection {
     pub const SURFACE_RANGE: usize = 112;
     pub const FOG_COLOR: usize = 114;
     pub const FOG_RANGE: usize = 117;
-    pub const LENGTH: usize = 119;
+    pub const GROUND_REACH: usize = 119;
+    pub const LENGTH: usize = 123;
     pub const STRIDE: usize = 0;
 }
 pub mod water_textured {
@@ -367,7 +369,8 @@ pub mod water_textured {
     pub const SURFACE_RANGE: usize = 57;
     pub const FOG_COLOR: usize = 59;
     pub const FOG_RANGE: usize = 62;
-    pub const LENGTH: usize = 64;
+    pub const GROUND_REACH: usize = 64;
+    pub const LENGTH: usize = 68;
     pub const STRIDE: usize = 0;
 }
 pub mod water_rings {

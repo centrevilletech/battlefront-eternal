@@ -54,6 +54,15 @@ def unruled_generations(prepared=None):
     """The generations from OLDEST_RULED to `prepared` (the tools' own) that name no rule in GENERATION_RULES."""
     top = PREPARED_VERSION if prepared is None else prepared
     return [generation for generation in range(OLDEST_RULED, top + 1) if generation not in GENERATION_RULES]
+
+
+# A map's optional drawing-only packs, each its own step after the map, in <kind>/<map>/ with its
+# marker file written last: (kind, marker, label). Never in the receipt's plan or the content
+# fingerprint, so a tree prepared before a pack existed gains it quietly in the menu's background run.
+OPTIONAL_MAP_PACKS = (("attached", "props.json", "Attached set pieces"), ("haze", "haze.json", "Haze"))
+# The optional steps' key prefixes, one per optional pack's folder (zero_outputs2.OPTIONAL_PACKS): outside the
+# recorded plan, and a failure only leaves the extra out (a later run tries it again).
+OPTIONAL_PREFIXES = tuple(f"{folder}:" for folder in products.OPTIONAL_PACKS)
 # The order the core steps start in, as cores and memory allow (the plan the screen lists keeps its
 # own): the long ones first, so none is left running alone at the end. The armies (four of them 30-70 s
 # on four cores) used to come last; the shared step starts as soon as a core is free beside the maps,
@@ -639,47 +648,76 @@ def prepare_opening(args, *, initializing=False):
         # an optional step after the map, in attached/<map>/, listed with the shared files and never
         # in the receipt's plan or the content fingerprint, so existing libraries gain them quietly
         # in the menu's background run without changing generation 15 map files.
+        # The map's haze (the FogCloud band and the placed dust, mist and cloud objects) is the same
+        # kind of step, in haze/<map>/ with haze.json last.
         attached_lock = water_lock
         for map_key in chains:
-            def build_attached(key=map_key, m=map_key[4:]):
-                if not state.done(key):
-                    return Ran(False, [f"The {m} map is not prepared."])
-                work = products.new_workspace(PUBLIC)
-                try:
-                    map_json = PUBLIC / "maps" / m / "map.json"
-                    if map_json.is_file():
-                        (work / "maps" / m).mkdir(parents=True, exist_ok=True)
-                        shutil.copyfile(map_json, work / "maps" / m / "map.json")
-                    result = run_tool("extract.py", m, "--only", "attached",
-                                      env=dict(os.environ, BFE_CONTENT_DIR=str(work)))
-                    if not result:
+            for kind, marker_name, label in OPTIONAL_MAP_PACKS:
+                def build_pack(key=map_key, m=map_key[4:], kind=kind, marker_name=marker_name):
+                    if not state.done(key):
+                        return Ran(False, [f"The {m} map is not prepared."])
+                    work = products.new_workspace(PUBLIC)
+                    try:
+                        map_json = PUBLIC / "maps" / m / "map.json"
+                        if map_json.is_file():
+                            (work / "maps" / m).mkdir(parents=True, exist_ok=True)
+                            shutil.copyfile(map_json, work / "maps" / m / "map.json")
+                        result = run_tool("extract.py", m, "--only", kind,
+                                          env=dict(os.environ, BFE_CONTENT_DIR=str(work)))
+                        if not result:
+                            return result
+                        prefix = f"{kind}/{m}/"
+                        rows = [row for row in products.inventory(work, verify_links=False).get("*", [])
+                                if row[0].startswith(prefix)]
+                        marker = prefix + marker_name
+                        if not any(row[0] == marker for row in rows):
+                            return Ran(False, [f"No {marker} was written."])
+                        with attached_lock:
+                            wanted = {row[0] for row in rows}
+                            installed = products.publish_shared(PUBLIC, work, sorted(rows, key=lambda r: r[0] == marker))
+                            for rel in [rel for rel in shared_out if rel.startswith(prefix) and rel not in wanted]:
+                                shared_out.pop(rel)
+                            for old in sorted((PUBLIC / kind / m).rglob("*"), reverse=True):
+                                if old.is_dir():
+                                    if not any(old.iterdir()):
+                                        rmdir(old)
+                                elif old.relative_to(PUBLIC).as_posix() not in wanted:
+                                    unlink(old)
+                            shared_out.update((row[0], row) for row in installed)
+                            record_shared()
                         return result
-                    prefix = f"attached/{m}/"
-                    rows = [row for row in products.inventory(work, verify_links=False).get("*", [])
-                            if row[0].startswith(prefix)]
-                    marker = prefix + "props.json"
-                    if not any(row[0] == marker for row in rows):
-                        return Ran(False, [f"No {marker} was written."])
-                    with attached_lock:
-                        wanted = {row[0] for row in rows}
-                        installed = products.publish_shared(PUBLIC, work, sorted(rows, key=lambda r: r[0] == marker))
-                        for rel in [rel for rel in shared_out if rel.startswith(prefix) and rel not in wanted]:
-                            shared_out.pop(rel)
-                        for old in sorted((PUBLIC / "attached" / m).rglob("*"), reverse=True):
-                            if old.is_dir():
-                                if not any(old.iterdir()):
-                                    rmdir(old)
-                            elif old.relative_to(PUBLIC).as_posix() not in wanted:
-                                unlink(old)
-                        shared_out.update((row[0], row) for row in installed)
-                        record_shared()
-                    return result
-                except (OSError, ValueError) as error:
-                    return Ran(False, [str(error)])
-                finally:
-                    rmtree(work, ignore_errors=True)
-            steps.append(step(f"attached:{map_key[4:]}", "extra", f"Attached set pieces of {map_key[4:]}", 1, True,
-                              build_attached, group=("attached", lambda: 2)))
+                    except (OSError, ValueError) as error:
+                        return Ran(False, [str(error)])
+                    finally:
+                        rmtree(work, ignore_errors=True)
+                steps.append(step(f"{kind}:{map_key[4:]}", "extra", f"{label} of {map_key[4:]}", 1, True,
+                                  build_pack, group=(kind, lambda: 2)))
+        # Where the menu's backdrop movies are in the copy's movie archive (presentation only): an
+        # optional step, in movies/, listed with the shared files and never in the receipt's plan, so
+        # a library prepared before it existed gains it quietly in the menu's background run.
+        def build_movies():
+            import zero_movies2
+            work = products.new_workspace(PUBLIC)
+            try:
+                zero_movies2.write(GAME, work)
+                prefix = zero_movies2.FOLDER + "/"
+                rows = [row for row in products.inventory(work, verify_links=False).get("*", [])
+                        if row[0].startswith(prefix)]
+                if not any(row[0] == zero_movies2.MANIFEST for row in rows):
+                    return Ran(False, [f"No {zero_movies2.MANIFEST} was written."])
+                with water_lock:
+                    wanted = {row[0] for row in rows}
+                    installed = products.publish_shared(PUBLIC, work, rows)
+                    for rel in [rel for rel in shared_out if rel.startswith(prefix) and rel not in wanted]:
+                        shared_out.pop(rel)
+                    shared_out.update((row[0], row) for row in installed)
+                    record_shared()
+                return Ran(True, [])
+            except (OSError, ValueError, KeyError) as error:
+                return Ran(False, [str(error)])
+            finally:
+                rmtree(work, ignore_errors=True)
+        steps.append(step("movies:shell", "extra", "Menu movies", 1, True, build_movies))
         def common_and_first_person():
             work = here.work
             result = run_core("extract.py", "--only", "common")
@@ -755,7 +793,7 @@ def prepare_opening(args, *, initializing=False):
             return all(not banks or sound_of.get(script) in banks for script, banks in missions_of.get(key, ()))
 
         optional_off = args.core_only or deferring_extras()
-        plan = [s[0] for s in steps if (not optional_off if s[0].startswith(("water:", "pieces:", "energy:", "attached:"))
+        plan = [s[0] for s in steps if (not optional_off if s[0].startswith(OPTIONAL_PREFIXES)
                                         else s[1] != "extra" or not (args.core_only or args.no_enhanced_sound))]
         done = set(state.data["done"]) & keys
         pending, skipped = [], []
@@ -777,8 +815,12 @@ def prepare_opening(args, *, initializing=False):
                 cached = pieces_listed(PUBLIC, key[7:], prior.get("*"))
             elif key.startswith("energy:"):
                 cached = (PUBLIC / "energy" / f"{key[7:]}.json").is_file()
-            elif key.startswith("attached:"):
-                cached = attached_listed(PUBLIC, key[9:], prior.get("*"))
+            elif key.startswith(tuple(f"{kind}:" for kind, _, _ in OPTIONAL_MAP_PACKS)):
+                kind, map_id = key.split(":", 1)
+                marker = next(m for k, m, _ in OPTIONAL_MAP_PACKS if k == kind)
+                cached = optional_listed(PUBLIC, f"{kind}/{map_id}/", marker, prior.get("*"))
+            elif key.startswith("movies:"):
+                cached = optional_listed(PUBLIC, "movies/", "manifest.json", prior.get("*"))
             else:
                 cached = True  # Enhanced Sound has its own manifest and verification.
             if key in done and cached:
@@ -822,10 +864,9 @@ def prepare_opening(args, *, initializing=False):
             for field in ("extras", "missions"):
                 if field in saved_receipt:
                     state.data[field] = saved_receipt[field]
-        # The water, the pieces, the energy values and the attached props stay out of the recorded plan: a
-        # build that does not know them plays the tree.
+        # The optional packs stay out of the recorded plan: a build that does not know them plays the tree.
         state.data.update(swbf2Version=PREPARED_VERSION, missionInputs=inputs, outputs=outputs,
-                          plan=[key for key in plan if not key.startswith(("water:", "pieces:", "energy:", "attached:"))])
+                          plan=[key for key in plan if not key.startswith(OPTIONAL_PREFIXES)])
         if pending:
             state.data["previousOutputs"] = {**{k: v for k, v in prior.items() if k not in outputs},
                                              "*": sorted(known_shared.values())}
@@ -836,7 +877,7 @@ def prepare_opening(args, *, initializing=False):
                 if phase == "extra":
                     outputs[key] = []
                 state.mark(key)
-            elif (keep or key.startswith(("water:", "pieces:", "energy:", "attached:"))) and phase == "extra":
+            elif (keep or key.startswith(OPTIONAL_PREFIXES)) and phase == "extra":
                 # Optional: the game keeps playing the Classic sound for it (or its world without
                 # the water, its units without pieces, or its energy materials without a pulse); the
                 # receipt says it is missing (extras), and a later run tries it again.

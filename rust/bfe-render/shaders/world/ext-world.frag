@@ -700,6 +700,9 @@ void main() {
     #ifdef EXTENDED_LIGHT
       if (bfeNearFogColor.w > 0.5) {
         float nearFog = clamp((vDepth - bfeNearFogRange.x) / max(bfeNearFogRange.y - bfeNearFogRange.x, 0.0001), 0.0, 1.0);
+        // The sky's second fog range is by height: clear above its first value, full fog
+        // below its second; the game fogs by whichever of the two is thicker.
+        if (bfeNearFogRange.z > bfeNearFogRange.w) nearFog = max(nearFog, clamp((bfeNearFogRange.z - vWorld.y) / (bfeNearFogRange.z - bfeNearFogRange.w), 0.0, 1.0));
         #ifdef ADDITIVE
           color.rgb *= 1.0 - nearFog;
         #else

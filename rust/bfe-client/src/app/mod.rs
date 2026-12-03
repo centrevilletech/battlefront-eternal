@@ -1215,6 +1215,12 @@ impl StandaloneWindowApp {
                     let generation = optional_later::tools_generation(&self.settings.paths.project_root);
                     optional_later::pieces_tried(&self.settings.paths.user_data, &folder, generation);
                     optional_later::attached_tried(&self.settings.paths.user_data, &folder, generation);
+                    optional_later::haze_tried(&self.settings.paths.user_data, &folder, generation);
+                    optional_later::movies_tried(&self.settings.paths.user_data, &folder, generation);
+                    // The menu's movies follow what is prepared now, without a restart.
+                    if let Some(shell) = self.shell.as_mut() {
+                        shell.refresh_backdrop(&self.settings);
+                    }
                 }
                 startup::record_sound_update(&folder, &self.settings);
             } else {

@@ -1104,6 +1104,20 @@ pub(crate) fn unlisted(path: &str) -> bool {
         .any(|top| path.strip_prefix(top).is_some_and(|rest| rest.is_empty() || rest.starts_with('/')))
 }
 
+/// The optional drawing-only packs' folders at the top of a tree: the water of a world without a
+/// terrain grid, the pieces units break into, the pulse values of the maps' energy materials, the
+/// props attached to placed objects, a map's haze and the list of the menu's movies. Each is
+/// written by optional steps of its own after the core and listed with the shared files once its
+/// step ends, never in the receipt's plan. A tree plays without them, and a pack stopped before it was listed is built again by its own step, so a file
+/// there never decides whether the tree is complete. The tools' side is `OPTIONAL_PACKS` in
+/// tools/zero_outputs2.py (their step keys are `<folder>:...`): one rule on both sides.
+pub(crate) const OPTIONAL_PACKS: &[&str] = &["water", "pieces", "energy", "attached", "haze", "movies"];
+
+/// Whether `path` (relative, `/` separated) lies in one of the [`OPTIONAL_PACKS`].
+pub(crate) fn optional_pack(path: &str) -> bool {
+    path.split_once('/').is_some_and(|(top, _)| OPTIONAL_PACKS.contains(&top))
+}
+
 /// A path inside the tree that can be prepared content: safe, and not the tree's machinery.
 fn content_path_ok(path: &str) -> bool {
     match safe_path(path, false) {
@@ -1223,6 +1237,12 @@ fn classify(
             return Ok(Swbf2Record::Resumable);
         }
         for file in listed.iter() {
+            // An optional pack's listed file need not be there as listed: a step building its
+            // pack again replaces and removes files before the record says so, and a pack that
+            // is gone or damaged is built again by the menu's background run, not a preparation.
+            if optional_pack(&file.path) {
+                continue;
+            }
             if !listed_file_present(ops, dir, file)? {
                 return Ok(Swbf2Record::Resumable);
             }
@@ -1348,11 +1368,10 @@ fn all_products_listed(ops: &Ops, root: &Path, relative: &str, expected: &BTreeS
         } else {
             format!("{relative}/{name}")
         };
-        // The Enhanced sound keeps its own records; the water of a world without a terrain grid,
-        // the pieces units break into, the pulse values of the maps' energy materials and the
-        // drawing-only attached props are listed with the shared files once their optional steps
-        // end, and one stopped before that is written again.
-        if path == "audio/enhanced" || path == "water" || path == "pieces" || path == "energy" || path == "attached" {
+        // The Enhanced sound keeps its own records; the optional packs ([`OPTIONAL_PACKS`]) are
+        // listed with the shared files once their steps end, and one stopped before that is
+        // written again by its own step.
+        if path == "audio/enhanced" || OPTIONAL_PACKS.contains(&path.as_str()) {
             continue;
         }
         // The list of suns: the menu's content additions write it into a tree prepared before it
