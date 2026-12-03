@@ -13,8 +13,8 @@ pub const FILE: &str = "common/sky/suns.json";
 
 pub struct SunHost {
     item: Item,
-    /// Where the sun stands (unit).
-    aim: [f64; 3],
+    /// The direction to the disc authored in the map's flare settings.
+    flare_aim: [f64; 3],
     pub enhanced: bool,
 }
 
@@ -70,16 +70,42 @@ impl SunHost {
         item.set(bridge, "sunSpike", &rgba(&sun["spikeColor"], true));
         let aim = light.map(|v| -v / length);
         eprintln!("map sun: disc {size}, halo out to {}, {:.0} degrees up", radii[2], aim[1].asin().to_degrees());
-        Ok(Some(Self { item, aim, enhanced: true }))
+        Ok(Some(Self { item, flare_aim: aim, enhanced: true }))
     }
 
     /// The frame: the sun draws, in the look the sky setting asks for.
-    pub fn frame(&self, bridge: &mut Bridge) {
+    pub fn frame(&self, bridge: &mut Bridge, sunlight: [f64; 3]) {
+        let aim = disc_aim(self.flare_aim, sunlight, self.enhanced);
         bridge.r.far.input[self.item.slot] = 1.;
-        self.item.set(bridge, "sunAim", &[self.aim[0], self.aim[1], self.aim[2], f64::from(u8::from(self.enhanced))]);
+        self.item.set(bridge, "sunAim", &[aim[0], aim[1], aim[2], f64::from(u8::from(self.enhanced))]);
     }
 
     pub fn hide(&self, input: &mut [f64]) {
         input[self.item.slot] = 0.;
+    }
+}
+
+fn disc_aim(flare: [f64; 3], sunlight: [f64; 3], enhanced: bool) -> [f64; 3] {
+    if enhanced {
+        let [x, y, z] = sunlight;
+        let length = (x * x + y * y + z * z).sqrt();
+        if length.is_finite() && length > 0.0 {
+            return sunlight.map(|v| -v / length);
+        }
+    }
+    flare
+}
+
+#[cfg(test)]
+mod tests {
+    use super::disc_aim;
+
+    #[test]
+    fn enhanced_places_the_disc_at_the_source_of_the_outdoor_light() {
+        let flare = [0., 1., 0.];
+        let sunlight = [0., -3., 4.];
+        assert_eq!(disc_aim(flare, sunlight, false), flare);
+        assert_eq!(disc_aim(flare, sunlight, true), [0., 0.6, -0.8]);
+        assert_eq!(disc_aim(flare, [0.; 3], true), flare);
     }
 }

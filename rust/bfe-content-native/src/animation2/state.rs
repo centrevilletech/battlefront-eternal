@@ -14,6 +14,12 @@ pub enum Direction {
     Left,
     Right,
 }
+/// Two body parts this close (a fraction of the larger) are the game's equal parts for a jump's clip: the float
+/// sums of air drag and steering keep a keyboard diagonal's two parts equal only to within rounding.
+const JUMP_TIE: f64 = 0.02;
+/// The 2005 soldier class defaults for MaxSpeed and MaxStrafeSpeed.
+const DEFAULT_MAX_SPEED: f64 = 9.0;
+const DEFAULT_MAX_STRAFE: f64 = 7.0;
 const DIRECTIONS: [Direction; 4] = [
     Direction::Forward,
     Direction::Backward,
@@ -37,11 +43,27 @@ impl Direction {
             Self::Right => "right",
         }
     }
-    pub fn from_velocity(velocity: [f64; 3], yaw: f64) -> Self {
+    /// A velocity's parts along the body: forward and to the right (the movement kernel faces +Z at yaw zero;
+    /// right is facing cross up).
+    pub fn body_parts(velocity: [f64; 3], yaw: f64) -> (f64, f64) {
         let (sin, cos) = yaw.sin_cos();
-        // The movement kernel faces +Z at yaw zero. Right is facing cross up.
-        let forward = velocity[0] * sin + velocity[2] * cos;
-        let right = velocity[2] * sin - velocity[0] * cos;
+        (velocity[0] * sin + velocity[2] * cos, velocity[2] * sin - velocity[0] * cos)
+    }
+    /// The game's choice of a directional jump clip from a forward and a sideways part: forward when the forward
+    /// part is the larger, backward when the backward part is, a side otherwise, so two equal parts (two direction
+    /// keys held) take the side flip. Parts within a fiftieth of each other count as equal.
+    pub fn for_jump(forward: f64, right: f64) -> Self {
+        let (along, across) = (forward.abs(), right.abs());
+        if across >= along || along - across <= JUMP_TIE * along {
+            if right < 0. { Self::Left } else { Self::Right }
+        } else if forward < 0. {
+            Self::Backward
+        } else {
+            Self::Forward
+        }
+    }
+    pub fn from_velocity(velocity: [f64; 3], yaw: f64) -> Self {
+        let (forward, right) = Self::body_parts(velocity, yaw);
         if right.abs() > forward.abs() {
             if right < 0. {
                 Self::Left
@@ -424,6 +446,10 @@ pub struct Tables {
     tumble: TumbleRows,
     run_speed: f64,
     directional_jumps: bool,
+    /// MaxSpeed and MaxStrafeSpeed (class defaults when not given), to read a double jump's keys back from the
+    /// speed the game set from them.
+    max_speed: f64,
+    max_strafe: f64,
     clip_names: Vec<String>,
 }
 #[derive(Clone, Copy)]
@@ -922,14 +948,25 @@ impl Tables {
         let directional_jumps = number(def, "UseDirectionalJumps")
             .or_else(|| prop(def, "UseDirectionalJumps")?.parse().ok())
             .is_none_or(|v| v != 0.);
+        let class_speed = |key: &str, default: f64| {
+            number(def, key).or_else(|| prop(def, key)?.parse().ok()).filter(|v: &f64| *v > 0.).unwrap_or(default)
+        };
         Ok(Self {
             preview_blades_off,
             weapons,
             tumble,
             run_speed: speed,
             directional_jumps,
+            max_speed: class_speed("MaxSpeed", DEFAULT_MAX_SPEED),
+            max_strafe: class_speed("MaxStrafeSpeed", DEFAULT_MAX_STRAFE),
             clip_names,
         })
+    }
+    /// A Force double jump's keys read back from the planar speed the game set from them (forward times MaxSpeed,
+    /// or MaxStrafeSpeed backward; sideways times MaxStrafeSpeed): forward and right, each within -1..1.
+    pub(super) fn double_jump_keys(&self, velocity: [f64; 3], yaw: f64) -> (f64, f64) {
+        let (along, across) = Direction::body_parts(velocity, yaw);
+        (along / if along > 0. { self.max_speed } else { self.max_strafe }, across / self.max_strafe)
     }
     /// The seconds of the reload a selection screen plays on a unit shown with
     /// `weapon`. A lightsaber or another melee weapon plays none.
@@ -1266,7 +1303,10 @@ impl Tables {
         let mut jump_rollover_time = None;
         let special = if m == Motion::Jump {
             let jump_choice = latched_jump.unwrap_or_else(|| {
-                (self.directional_jumps && speed >= 2.0).then_some(dir)
+                (self.directional_jumps && speed >= 2.0).then(|| {
+                    let (along, across) = Direction::body_parts(s.velocity, s.yaw);
+                    Direction::for_jump(along, across)
+                })
             });
             let jump_row = match jump_choice {
                 Some(d) => directed(Motion::Jump, d),
@@ -1495,6 +1535,8 @@ pub(super) mod blend_tests {
             tumble: TumbleRows::default(),
             run_speed: 1.,
             directional_jumps: true,
+            max_speed: DEFAULT_MAX_SPEED,
+            max_strafe: DEFAULT_MAX_STRAFE,
             clip_names: vec![],
         };
         let old = Row {
@@ -1754,6 +1796,8 @@ pub(super) mod blend_tests {
             }],
             run_speed: 1.,
             directional_jumps: true,
+            max_speed: DEFAULT_MAX_SPEED,
+            max_strafe: DEFAULT_MAX_STRAFE,
             tumble: Default::default(),
             clip_names: vec![],
         };

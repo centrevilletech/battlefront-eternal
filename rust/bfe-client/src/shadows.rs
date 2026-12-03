@@ -169,7 +169,7 @@ impl Shadows {
             bridge.r.cameras.settings.output[L::DIRECTION..L::DIRECTION + 3].copy_from_slice(&dir);
         } else {
             bridge.r.cameras.settings.output[L::DIRECTION..L::DIRECTION + 3]
-                .copy_from_slice(&view.values[SF::SUN_DIRECTION..SF::SUN_DIRECTION + 3]);
+                .copy_from_slice(&view.sun_direction());
         }
         bridge.r.cameras.main();
         bridge.camera_cascades_frame();

@@ -187,9 +187,19 @@ impl Player {
         let mut jump_restarted = false;
         let jump_elapsed = if s.air == super::state::Air::Jump && s.roll.is_none() {
             let speed_sq = s.velocity[0] * s.velocity[0] + s.velocity[2] * s.velocity[2];
+            // Leaving the ground, the game picks the clip from his speed along and across the body (at least
+            // 2 m/s); a Force double jump picks it again from the keys, which set his speed (at least a quarter
+            // of a full key). Equal parts, as two keys give, take the side flip.
             let pick_dir = || {
-                (c.tables.directional_jumps() && speed_sq >= 4.0)
-                    .then(|| Direction::from_velocity(s.velocity, s.yaw))
+                (c.tables.directional_jumps() && speed_sq >= 4.0).then(|| {
+                    let (along, across) = Direction::body_parts(s.velocity, s.yaw);
+                    Direction::for_jump(along, across)
+                })
+            };
+            let pick_double = || {
+                let (forward, right) = c.tables.double_jump_keys(s.velocity, s.yaw);
+                (c.tables.directional_jumps() && forward * forward + right * right >= 0.0625)
+                    .then(|| Direction::for_jump(forward, right))
             };
             if self.jump_dir.is_none() {
                 self.jump_dir = Some(pick_dir());
@@ -206,7 +216,7 @@ impl Player {
                     || (s.jump_count == 0 && s.velocity[1] - self.jump_last_vy > 4.0);
                 if restarted_jump {
                     let elapsed = f64::from(s.tick.saturating_sub(self.jump_started_tick)) / 60.;
-                    let next_dir = pick_dir();
+                    let next_dir = pick_double();
                     let old_dir = self.jump_dir.flatten();
                     if next_dir != old_dir
                         || elapsed >= 0.5
@@ -1814,6 +1824,30 @@ mod jump_tests {
         let mid = height(&mut player, &mut pose, 3.5);
         assert!((a - b).abs() > 1e-4 && (mid - (a + b) / 2.).abs() < 1e-6, "between {a} and {b}: {mid}");
         assert_eq!(player.clip_at(&class, 3.5).unwrap().name, "jump_left");
+    }
+
+    // Two direction keys held: the game takes the side flip for equal parts. Leaving the ground backward and to
+    // the left at equal speeds, and on a Force double jump with forward and left held (the keys set 0.71 x MaxSpeed
+    // forward and 0.71 x MaxStrafeSpeed to the left: equal keys, though the forward speed is the larger).
+    #[test]
+    fn two_direction_keys_take_the_side_flip_on_the_jump_and_on_the_double_jump() {
+        let class = jump_fixture(true);
+        let mut arena = Arena::new(1, 1).unwrap();
+        let mut pose = arena.slot(0, 1);
+        let mut p = Player::default();
+        p.publish(&class, State { tick: 1, air: Air::Jump, jump_count: 1, velocity: [4.95, 8., -4.95], ..Default::default() }, &mut pose);
+        assert_eq!(p.clip_at(&class, 1.).unwrap().name, "jump_left");
+        // The fixture class gives no speeds: the class defaults, MaxSpeed 9 and MaxStrafeSpeed 7.
+        let key = std::f64::consts::FRAC_1_SQRT_2;
+        let mut p = Player::default();
+        p.publish(&class, State { tick: 1, air: Air::Jump, jump_count: 1, velocity: [0., 8., 9.], ..Default::default() }, &mut pose);
+        p.publish(&class, State { tick: 12, air: Air::Jump, jump_count: 2, velocity: [key * 7., 12., key * 9.], ..Default::default() }, &mut pose);
+        assert_eq!(p.clip_at(&class, 12.).unwrap().name, "jump_left");
+        // One key, forward: the forward clip, as before.
+        let mut p = Player::default();
+        p.publish(&class, State { tick: 1, air: Air::Jump, jump_count: 1, velocity: [0., 8., 9.], ..Default::default() }, &mut pose);
+        p.publish(&class, State { tick: 12, air: Air::Jump, jump_count: 2, velocity: [0., 12., 9.], ..Default::default() }, &mut pose);
+        assert_ne!(p.clip_at(&class, 12.).unwrap().name, "jump_left");
     }
 
     #[test]
