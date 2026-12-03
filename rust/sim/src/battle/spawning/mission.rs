@@ -176,9 +176,12 @@ impl Waves {
             let c = ch(s, r);
             let t = c.team as usize;
             let human = c.human;
+            // The game holds back only its bots while their team's tickets are at or under its living count. A
+            // player is never held by it: a death takes a ticket and a living soldier together, so a team that
+            // gets there never gets out, and its players would not spawn again in the battle.
             if t >= TEAM_COUNT
                 || !sp(c).ready
-                || spawn_tickets(s, t as f64, world) <= team(&s.spawning, t as f64).living
+                || (!human && spawn_tickets(s, t as f64, world) <= team(&s.spawning, t as f64).living)
             {
                 continue;
             }
@@ -656,6 +659,18 @@ mod tests {
         });
         assert_eq!((lost.0, lost.1), (tick, scout));
         assert_ne!(lost.2, post);
+    }
+
+    // A team whose tickets are down to its living count (a losing team, late in a battle) still takes its
+    // player with his wave, as the game does; only its bots wait.
+    #[test]
+    fn a_player_deploys_when_his_teams_tickets_are_down_to_its_living_count() {
+        let unhurried = deploys(|_, _, _, _| {});
+        let last_tickets = deploys(|_, s, _, _| {
+            s.spawning.teams[1].tickets = 2.0;
+            s.spawning.teams[1].living = 2.0;
+        });
+        assert_eq!(last_tickets, unhurried);
     }
 
     /// A player waits as the guard (a point-locked class of one) when a bot takes its only place before his
