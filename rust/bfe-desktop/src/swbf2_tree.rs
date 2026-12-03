@@ -1113,6 +1113,11 @@ pub(crate) fn unlisted(path: &str) -> bool {
 /// tools/zero_outputs2.py (their step keys are `<folder>:...`): one rule on both sides.
 pub(crate) const OPTIONAL_PACKS: &[&str] = &["water", "pieces", "attached", "haze", "movies"];
 
+/// Whether `path` (relative, `/` separated) lies in one of the [`OPTIONAL_PACKS`].
+pub(crate) fn optional_pack(path: &str) -> bool {
+    path.split_once('/').is_some_and(|(top, _)| OPTIONAL_PACKS.contains(&top))
+}
+
 /// A path inside the tree that can be prepared content: safe, and not the tree's machinery.
 fn content_path_ok(path: &str) -> bool {
     match safe_path(path, false) {
@@ -1232,6 +1237,12 @@ fn classify(
             return Ok(Swbf2Record::Resumable);
         }
         for file in listed.iter() {
+            // An optional pack's listed file need not be there as listed: a step building its
+            // pack again replaces and removes files before the record says so, and a pack that
+            // is gone or damaged is built again by the menu's background run, not a preparation.
+            if optional_pack(&file.path) {
+                continue;
+            }
             if !listed_file_present(ops, dir, file)? {
                 return Ok(Swbf2Record::Resumable);
             }
