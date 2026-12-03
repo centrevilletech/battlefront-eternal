@@ -1,5 +1,5 @@
 #version 300 es
-
+highp float bfeSquare( highp float a ) { return a * a; }
 layout(location = 0) out highp vec4 pc_fragColor;
 
 
@@ -135,7 +135,7 @@ float luminance( const in vec3 rgb ) {
     } else if (style < 2.5) {
       // Flash: a blinding core in a soft halo, gone within a few frames.
       float core = exp(-r2 * 12.0), halo = exp(-r2 * 3.5);
-      alpha = (core + halo * 0.3) * pow(1.0 - age, 2.0);
+      alpha = (core + halo * 0.3) * bfeSquare(1.0 - age);
       vec3 warm = mix(vec3(1.7, 0.8, 0.3), vec3(2.6, 2.3, 1.9), core);
       vec3 cold = mix(vec3(0.45, 0.75, 2.2), vec3(2.3, 2.6, 3.0), core);
       color = mix(warm, cold, clamp(vTint, 0.0, 1.0));

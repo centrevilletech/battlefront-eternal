@@ -1,5 +1,5 @@
 #version 300 es
-
+highp float bfeSquare( highp float a ) { return a * a; }
 layout(location = 0) out highp vec4 pc_fragColor;
 
 
@@ -63,11 +63,11 @@ float luminance( const in vec3 rgb ) {
  float hash(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
  void main(){
   vec2 q=vUv*2.0-1.0;float a;
-  if(vKind<.5){float r=length(q);a=exp(-pow((r-.72)*20.0,2.0))*(1.0-vAge)*.32;}
+  if(vKind<.5){float r=length(q);a=exp(-bfeSquare((r-.72)*20.0))*(1.0-vAge)*.32;}
   else{
    vec2 cell=vec2(9,6);vec2 id=floor(vUv*cell),p=fract(vUv*cell)-.5;
    float droplet=1.0-smoothstep(.08,.3,length(p*vec2(1,1.8)));
-   a=droplet*step(.48,hash(id))*pow(1.0-vAge,2.0)*.55*(1.0-smoothstep(.5,1.0,length(q)));
+   a=droplet*step(.48,hash(id))*bfeSquare(1.0-vAge)*.55*(1.0-smoothstep(.5,1.0,length(q)));
   }
   if(softParticles>.5){float d=texture(sceneDepth,gl_FragCoord.xy/depthResolution).r;
    float z=cameraRange.x*cameraRange.y/(cameraRange.y-d*(cameraRange.y-cameraRange.x));

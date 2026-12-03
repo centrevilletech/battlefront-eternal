@@ -1,5 +1,5 @@
 #version 300 es
-
+highp float bfeSquare( highp float a ) { return a * a; }
 layout(location = 0) out highp vec4 pc_fragColor;
 
 
@@ -65,7 +65,7 @@ float luminance( const in vec3 rgb ) {
         for(int j=0;j<8;j++){
           float age=wispTime-wakes[j].w;if(age>=0.&&age<2.){
             vec3 d=world-wakes[j].xyz-motion[j].xyz*age*.18;d.y-=clamp(d.y,.15,1.65);
-            a*=1.-clamp(exp(-dot(d,d)/pow(.55+age*.42,2.))*motion[j].w*exp(-age*1.8)*.94,0.,.98);
+            a*=1.-clamp(exp(-dot(d,d)/bfeSquare(.55+age*.42))*motion[j].w*exp(-age*1.8)*.94,0.,.98);
           }
         }
         if(hasDepth>.5){float z=texture(sceneDepth,gl_FragCoord.xy/depthResolution).r;

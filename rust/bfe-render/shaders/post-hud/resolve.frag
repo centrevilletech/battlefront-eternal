@@ -2,7 +2,7 @@
   uniform sampler2D colorMap;
   uniform highp sampler2D motionMap;
   uniform sampler2D historyMap;
-  vec2 outputSize;
+  vec2 outputSize = vec2(1.0);
   uniform vec2 jitter;
   uniform float reset;
   const float kernel = 2.29;

@@ -1,5 +1,5 @@
 #version 300 es
-
+highp float bfeSquare( highp float a ) { return a * a; }
 layout(location = 0) out highp vec4 pc_fragColor;
 
 
@@ -168,7 +168,7 @@ float luminance( const in vec3 rgb ) {
     float alpha = vLook.x;
     if (kind == RING) {
       // A bright crest, and a darker trough inside it.
-      float d = length(q), crest = exp(-pow((d - vLook.y) / vLook.z, 2.0)), trough = exp(-pow((d - vLook.y + 1.8 * vLook.z) / vLook.z, 2.0));
+      float d = length(q), crest = exp(-bfeSquare((d - vLook.y) / vLook.z)), trough = exp(-bfeSquare((d - vLook.y + 1.8 * vLook.z) / vLook.z));
       alpha *= softly(vDepth, 0.02);
       float a = alpha * (0.5 * crest + 0.06 * trough);
       if (a < 0.002) discard;
@@ -204,7 +204,7 @@ float luminance( const in vec3 rgb ) {
       // into fingers that throw off beads.
       float x = q.x, y = vUv.y, hw = 0.45 + 0.5 * y, top = 0.72 + 0.12 * sin(x * 11.0 + vFlow.y) + 0.08 * sin(x * 27.0 + vFlow.y * 2.3);
       float sheet = (1.0 - smoothstep(hw - 0.1, hw, abs(x))) * (1.0 - smoothstep(top - 0.06, top, y));
-      float rim = exp(-pow((abs(x) - hw + 0.08) / 0.08, 2.0)), k = floor((x + 1.0) * 5.0);
+      float rim = exp(-bfeSquare((abs(x) - hw + 0.08) / 0.08)), k = floor((x + 1.0) * 5.0);
       float bead = 1.0 - smoothstep(0.05, 0.09, length(vec2((x - (k + 0.5) / 5.0 + 1.0) * 1.2, y - top - 0.15 * vLook.y)));
       cover = max(sheet * (0.2 + 0.8 * rim), bead);
       n = vec3(clamp(x / hw, -1.0, 1.0) * 0.8, 0.2, 0.6);

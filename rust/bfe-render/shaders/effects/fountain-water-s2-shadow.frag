@@ -1,5 +1,5 @@
 #version 300 es
-
+highp float bfeSquare( highp float a ) { return a * a; }
 layout(location = 0) out highp vec4 pc_fragColor;
 
 
@@ -112,7 +112,7 @@ void main(){
      if(low){
        // The outer pool: white water where the overflow pours in, ripples
        // running out from that line, and the outer arcs landing farther out.
-       float out2=poly-FOOT,line=exp(-pow((out2-.08)/.16,2.)),band=exp(-pow((d-5.5)/.45,2.));
+       float out2=poly-FOOT,line=exp(-bfeSquare((out2-.08)/.16)),band=exp(-bfeSquare((d-5.5)/.45));
        landing=line*.8+band*.6;churn=line*.7+band*.3;
        slope+=out_*sin(out2*18.-waterTime*7.5)*.03*exp(-max(out2,0.)*1.1);
        slope+=(vec2(bfeNoise(p*7.+waterTime*vec2(1.6,-1.2)),bfeNoise(p*7.3-waterTime*vec2(1.1,1.5)))-.5)*.18*(line+band*.7);
@@ -123,7 +123,7 @@ void main(){
        // The tier's pool (or the only one): churned where the umbrella lands
        // and at the jet's foot, its foam carried out to the lip and over.
        float lip=hasTier>.5?LIP:6.;
-       landing=exp(-pow((d-2.5)/.9,2.))*.9+exp(-pow(d/.55,2.));churn=landing;
+       landing=exp(-bfeSquare((d-2.5)/.9))*.9+exp(-bfeSquare(d/.55));churn=landing;
        slope+=(vec2(bfeNoise(p*6.+waterTime*vec2(1.3,-1.1)),bfeNoise(p*6.3-waterTime*vec2(.9,1.4)))-.5)*.22*landing;
        slope+=(vec2(bfeNoise(p*15.-waterTime*vec2(.7,1.6)),bfeNoise(p*14.+waterTime*vec2(1.5,.4)))-.5)*.12*landing;
        slope+=(rings(p*3.,1.7)+rings(p*3.+.5,1.3))*.08*landing;
@@ -138,7 +138,7 @@ void main(){
      vec3 L=-waterSunDirection;
      for(int k=0;k<6;k++){
        float h=(float(k)+.5)*APEX/6.,ring=length(delta+L.xz*h/max(L.y,.2)),R=.6+1.45*sqrt(max(2.*(APEX*.9-h)/9.81,0.));
-       shade+=.2*(exp(-pow((ring-R)/.45,2.))+exp(-pow(ring/(.15+.05*h),2.)));
+       shade+=.2*(exp(-bfeSquare((ring-R)/.45))+exp(-bfeSquare(ring/(.15+.05*h))));
      }
      // The plume itself, seen in the water: where the mirrored eye ray
      // passes the jet's axis, within the plume's width at that height.

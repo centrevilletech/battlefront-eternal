@@ -674,8 +674,8 @@ def write_synthetic_content(root: Path) -> None:
 def driver_messages(variant_results: list[dict]) -> dict:
     """What the driver's compiler and linker said about the programs they accepted: how many
     programs drew a message, and every distinct message with its numbers taken out (lines,
-    columns, counts), most frequent first. Warnings do not fail the smoke; a driver that
-    warns is one step from a driver that refuses, so they are kept for whoever reads the run."""
+    columns, counts), most frequent first. A driver that warns is one step from a driver that
+    refuses: a message about any program fails the smoke (run_render_smoke)."""
     import re
     from collections import Counter
 
@@ -854,6 +854,12 @@ def run_render_smoke(
         verify_png_file(family_png, width, height)
 
     sheet_meta = verify_png_file(families_png, width * 2, height * 3)
+    # The compiler and the linker of the software driver have nothing to say about any program:
+    # what one driver warns of (a global read before main sets it, say) another refuses.
+    said = driver_messages(variant_results)
+    if said["programsWithDriverMessages"]:
+        shown = "; ".join(f"{entry['count']}x {entry['message']}" for entry in said["driverMessages"][:5])
+        raise RuntimeError(f"the driver has messages about {said['programsWithDriverMessages']} programs it accepted: {shown}")
     records.append(
         {
             "step": "manifest-crosscheck",

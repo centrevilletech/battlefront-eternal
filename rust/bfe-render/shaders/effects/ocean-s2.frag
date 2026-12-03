@@ -1,5 +1,5 @@
 #version 300 es
-
+highp float bfeSquare( highp float a ) { return a * a; }
 layout(location = 0) out highp vec4 pc_fragColor;
 
 
@@ -156,7 +156,7 @@ float luminance( const in vec3 rgb ) {
    vec3 strike=normalize(lightningPosition-vWorld);
    vec3 L=normalize(mix(normalize(vec3(-wind.x,.38,-wind.y)),strike,lightningFlash));
    float crest=smoothstep(.04,.55,vCrest);
-   float through=pow(max(dot(L,-V)*.5+.5,0.0),3.0)*pow(.5-.5*dot(L,vNormal),2.0)*crest;
+   float through=pow(max(dot(L,-V)*.5+.5,0.0),3.0)*bfeSquare(.5-.5*dot(L,vNormal))*crest;
    float up=max(dot(N,normalize(vec3(-.3,1,.15))),0.0);
    vec3 scatter=vec3(.03,.058,.068)*(.55+.45*up)+vec3(.04,.19,.17)*(through*1.6+crest*.22)*(1.0+lightningFlash*3.0);
    vec3 color=(1.0-fresnel)*scatter+fresnel*reflection;
@@ -171,7 +171,7 @@ float luminance( const in vec3 rgb ) {
    vec3 reflection=texture(skyProbe,vec3(R.x,abs(R.y),R.z),2.0).rgb*reflectAmount;
    vec3 Ls=normalize(-sunDirection);
    float crest=smoothstep(.04,.55,vCrest);
-   float through=pow(max(dot(Ls,-V)*.5+.5,0.0),3.0)*pow(.5-.5*dot(Ls,vNormal),2.0)*crest;
+   float through=pow(max(dot(Ls,-V)*.5+.5,0.0),3.0)*bfeSquare(.5-.5*dot(Ls,vNormal))*crest;
    float up=max(dot(N,Ls),0.0);
    vec3 scatter=waterColor*(ambient+sunColor*up)+waterColor*sunColor*(through*1.6+crest*.22)*2.0;
    vec3 color=(1.0-fresnel)*scatter+fresnel*reflection;
