@@ -19,7 +19,7 @@ world. Its readiness state carries the validated contract to the LAN listener,
 master listing, transport hello and game session. Health checks (`/healthz`)
 inspect the advertised contract as well as process liveness.
 
-The current engine requires `bfe-sim-37`, adapter ABI 4, and own-player
+The current engine requires `bfe-sim-38`, adapter ABI 4, and own-player
 correction schema 11. The server sends the verified entity registry followed by
 a `snapshot-delta-v1` welcome and starts the shared snapshot publisher directly.
 Local and remote worlds use the same records and the same snapshot codec
@@ -194,18 +194,26 @@ after it kept protocol 5 and used `bfe-sim-36`: Battlefront II bots plan their r
 over the map's planning graph and pick a Conquest post by its own attack and
 defend values, a 2005 roll carries over bumps and ledges, the 2004 crouch key stands a prone soldier up, 2005 walkers turn
 at their class's speeds, and a detonation click throws no second detpack, so a
-`bfe-sim-35` peer gets the update message too. This release keeps protocol 5
-and uses `bfe-sim-37`: Battlefront II death and damage regions, droids blown
+`bfe-sim-35` peer gets the update message too. The release after it kept protocol 5
+and used `bfe-sim-37`: Battlefront II death and damage regions, droids blown
 apart, the auto turret and recon droid deployed, stairs climbed from level
 treads, the hero taken without a death and the change of unit at a post,
 turrets turning at their class speeds, world animations that move props and
 what stands on them, medals and award weapons, the host's spawn protection
 and spawn wave, a waiting player's new pick, and refused bad weapon data, so
-a `bfe-sim-36` peer gets the update message. It adds optional record kinds 33
+a `bfe-sim-36` peer gets the update message. It added optional record kinds 33
 (player statistics), 34 (change of unit at a post), 35 (world animation
 clocks), 36 (the hero taken) and 37 (a manned turret's asked aim, in its
 gunner's own datagram only); a reader skips an optional kind it does not
-implement. Update clients and dedicated servers together. A 2004 battle simulates, publishes and exchanges
+implement. This release keeps protocol 5 and uses `bfe-sim-38`: Battlefront II
+Space pilots board, leave and land their craft on clear deck. Enhanced pilots
+spread their fire and attack ship objectives. Space shots under
+Classic go where the gun points, a Classic change of unit at a post comes at the
+post's spawn point, the 2005 walker turret seats are split, a blast passes over
+the soldier who set it off, and a 2005 script's bleed rate reaches the battle.
+Placed buildings trigger their class explosion when destroyed. The roll button
+sends its held level alongside the movement keys and its press as one action.
+A `bfe-sim-37` peer gets the update message. No record kind is added. Update clients and dedicated servers together. A 2004 battle simulates, publishes and exchanges
 exactly what it did under `bfe-sim-29` and protocol 3: the same input tables,
 numeric adapter and decoder, the same snapshot and own-correction bytes, the
 same hellos, announcements and `/info` apart from the two version values, and
