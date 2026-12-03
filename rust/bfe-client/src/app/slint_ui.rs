@@ -1076,6 +1076,11 @@ impl SlintHost {
             super::slint_options::sync(&self.root, shell, &self.options_models);
         }
     }
+    /// The bug report sheet's message box holds the keys (typing goes to it, not to the menu).
+    pub(super) fn bug_text_focused(&self) -> bool {
+        let battle = self.root.global::<BattleModel>();
+        self.root.get_gameplay() && battle.get_pause_open() && battle.get_pause_subscreen() == "bugreport" && battle.get_bug_text_focused()
+    }
     /// Whether the interface draws anything over the battle this frame.
     pub fn battle_overlay_visible(&self) -> bool {
         !self.root.get_gameplay() || self.root.get_proof_controls() || super::slint_battle::battle_overlay_visible(&self.root)
@@ -1300,7 +1305,7 @@ impl SlintHost {
                 return true;
             }
             WindowEvent::Ime(ime)
-                if (self.root.get_text_focused() || self.mp_text_focused()) && !locked =>
+                if (self.root.get_text_focused() || self.mp_text_focused() || self.bug_text_focused()) && !locked =>
             {
                 match ime {
                     Ime::Preedit(text, range) => {
@@ -1353,14 +1358,20 @@ impl SlintHost {
             } if !locked
                 && !((self.root.get_profile_editing() || self.mp_text_focused())
                     && matches!(event.logical_key, WinitKey::Named(NamedKey::Escape)))
+                // The bug report's message box: Escape leaves the sheet and Tab steps to SEND,
+                // both through the pause menu; every other key is the box's (Enter is a new line).
+                && !(self.bug_text_focused()
+                    && matches!(event.logical_key, WinitKey::Named(NamedKey::Escape | NamedKey::Tab)))
                 && (self.root.get_text_focused()
                     || self.root.get_profile_editing()
                     || self.mp_text_focused()
+                    || self.bug_text_focused()
                     || is_modifier(&event.logical_key)) =>
             {
                 let focused = self.root.get_text_focused()
                     || self.root.get_profile_editing()
-                    || self.mp_text_focused();
+                    || self.mp_text_focused()
+                    || self.bug_text_focused();
                 // Focus acquisition replays held keys. Only modifiers belong in
                 // the UI state; replayed character keys must not insert text.
                 if *is_synthetic && !is_modifier(&event.logical_key) {

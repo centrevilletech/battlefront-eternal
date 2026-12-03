@@ -12,6 +12,7 @@ import { ScreenFrame, ScreenLayout } from "../components/screen-frame.slint";
 import { PagePattern, PageScrim, PageDim } from "../components/scrim.slint";
 import { PageBrand, PageTitle, PageText, TextRole } from "../components/typography.slint";
 import { PopupBox } from "../components/dialog.slint";
+import { MessageField } from "../components/field.slint";
 import { Surface } from "../components/surface.slint";
 import { CountMotionModel, SpawnWaveCount } from "../components/spawn-count.slint";
 import { ThemePicker } from "main.slint";
@@ -205,6 +206,23 @@ export global BattleModel {
     in-out property <bool> pause-back-focused: false;
     in-out property <string> pause-confirm-message: "";
     in-out property <int> pause-confirm-focused-button: 1;
+    // The bug report sheet (pause-subscreen "bugreport"): the player's message, which part has the
+    // keys (0 the message box, 1 SEND, 2 CANCEL), and the line under the box: what goes with the
+    // message, then how the send went (tone 0 plain, 1 sent, 2 failed) and, on a second line,
+    // where a report that did not go was saved.
+    in-out property <string> bug-text: "";
+    in-out property <int> bug-focus: 0;
+    in-out property <string> bug-note: "";
+    in-out property <int> bug-note-tone: 0;
+    in-out property <string> bug-detail: "";
+    // Being sent, or sent: the box and SEND rest.
+    in-out property <bool> bug-busy: false;
+    // The message box has the keys (set by the sheet; the client reads it to route typing).
+    in-out property <bool> bug-text-focused: false;
+    callback bug-edited(string);
+    callback bug-focused(int);
+    callback bug-send();
+    callback bug-cancel();
 
     // Spawn callbacks
     callback select-team(int);
@@ -814,9 +832,117 @@ component PausePlayerListBody inherits Rectangle {
     }
 }
 
+// The bug report sheet: one box for the player's words, a line saying what goes with them, SEND
+// and CANCEL. Nothing else to fill in.
+component PauseBugReportBody inherits Rectangle {
+    in property <bool> leaving: false;
+    property <length> pad-top: 7 * Theme.vh;
+    property <length> pad-bottom: 6 * Theme.vh + max(34px, min(46px, 4.6 * Theme.vh));
+    property <length> sheet-width: min(760px, 86 * Theme.vw - 16px);
+    property <length> box-height: max(120px, min(320px, 34 * Theme.vh));
+    property <length> gap: 2.2 * Theme.vh;
+    // The lines under the box may run wider than it: the note stays one line in every look.
+    property <length> line-width: min(root.width - 32px, max(root.sheet-width, 1160px));
+    clock := MotionClock {}
+    property <bool> body-moves: root.leaving || clock.entering || clock.leaving;
+    property <float> body-p: (root.leaving || clock.leaving) ? Motion.body-out : Motion.body-in;
+    // The message box holds the keys while the sheet says so and nothing is being sent.
+    property <bool> wants-text: !root.leaving && !BattleModel.bug-busy && BattleModel.bug-focus == 0;
+    changed wants-text => { if (!root.wants-text) { box.release-focus(); } }
+    // Asked for until it is had: a sheet just made is not yet in the window when it is made, and
+    // a box asked then would stay without the keys.
+    Timer {
+        interval: 30ms;
+        running: root.wants-text && !box.focused;
+        triggered => { box.focus-at-end(); }
+    }
+
+    heading := PageTitle {
+        x: (root.width - self.width) / 2;
+        y: root.pad-top;
+        title: "SUBMIT BUG REPORT";
+        motion-leaving: root.leaving;
+    }
+
+    Rectangle {
+        x: (root.width - root.sheet-width) / 2;
+        y: heading.y + heading.height + Theme.head-gap;
+        width: root.sheet-width;
+        height: root.height - self.y - root.pad-bottom;
+        opacity: !root.body-moves ? 1 : (root.leaving || clock.leaving) ? 1 - root.body-p : root.body-p;
+        transform-scale-x: !root.body-moves ? 1 : (root.leaving || clock.leaving) ? 1 - 0.03 * root.body-p : 0.97 + 0.03 * root.body-p;
+        transform-scale-y: self.transform-scale-x;
+
+        box := MessageField {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: root.box-height;
+            text <=> BattleModel.bug-text;
+            placeholder: "What went wrong, and what were you doing when it happened?";
+            disabled: BattleModel.bug-busy || root.leaving;
+            edited(text) => { BattleModel.bug-edited(text); }
+            touched => { if (!root.leaving) { BattleModel.bug-focused(0); } }
+            changed focused => { BattleModel.bug-text-focused = self.focused; }
+        }
+
+        note := PageText {
+            x: (parent.width - self.width) / 2;
+            y: box.y + box.height + root.gap;
+            width: root.line-width;
+            role: TextRole.note;
+            wrap: word-wrap;
+            text: BattleModel.bug-note;
+            color: BattleModel.bug-note-tone == 2 ? Theme.offer-error : BattleModel.bug-note-tone == 1 ? Theme.bfe-text : Theme.bfe-note;
+        }
+
+        detail := PageText {
+            x: (parent.width - self.width) / 2;
+            y: note.y + note.height + (BattleModel.bug-detail == "" ? 0px : 0.8 * Theme.vh);
+            width: root.line-width;
+            height: BattleModel.bug-detail == "" ? 0px : self.preferred-height;
+            visible: BattleModel.bug-detail != "";
+            role: TextRole.note;
+            wrap: word-wrap;
+            text: BattleModel.bug-detail;
+            color: Theme.bfe-text-dim;
+        }
+
+        HorizontalLayout {
+            x: 0px;
+            y: detail.y + detail.height + root.gap;
+            width: parent.width;
+            height: 43px;
+            alignment: center;
+            spacing: 18px;
+            PageButton {
+                label: "SEND";
+                variant: ButtonVariant.accept;
+                dialog-font-size: 16px;
+                min-btn-width: 150px;
+                disabled: BattleModel.bug-busy;
+                interactive: !root.leaving;
+                highlighted: !root.leaving && BattleModel.bug-focus == 1;
+                activated => { if (!root.leaving) { BattleModel.bug-send(); } }
+            }
+            PageButton {
+                label: "CANCEL";
+                variant: ButtonVariant.dialog;
+                dialog-font-size: 16px;
+                min-btn-width: 150px;
+                interactive: !root.leaving;
+                highlighted: !root.leaving && BattleModel.bug-focus == 2;
+                accept-sound: MenuSound.exit;
+                activated => { if (!root.leaving) { BattleModel.bug-cancel(); } }
+            }
+        }
+    }
+}
+
 export component BattlePauseScreen inherits Rectangle {
     property <bool> pause-main-active: !OptionsModel.battle-open
         && (BattleModel.pause-subscreen == "main" || BattleModel.pause-subscreen == "confirm");
+    property <bool> pause-bug-active: !OptionsModel.battle-open && BattleModel.pause-subscreen == "bugreport";
     property <bool> pause-options-active: !OptionsModel.battle-open && BattleModel.pause-subscreen == "options";
     property <bool> pause-players-active: !OptionsModel.battle-open && BattleModel.pause-subscreen == "playerlist";
     property <bool> pause-optpage-leaving: !OptionsModel.battle-open
@@ -856,7 +982,7 @@ export component BattlePauseScreen inherits Rectangle {
             y: 0px;
             width: parent.width;
             height: parent.height;
-            dimmed: BattleModel.pause-subscreen == "playerlist" || OptionsModel.battle-open;
+            dimmed: BattleModel.pause-subscreen == "playerlist" || BattleModel.pause-subscreen == "bugreport" || OptionsModel.battle-open;
         }
         PageBrand { x: Theme.bfe-edge; y: 2.6 * Theme.vh + 9px; }
 
@@ -878,6 +1004,12 @@ export component BattlePauseScreen inherits Rectangle {
             leaving: !root.pause-players-active;
         }
 
+        if root.pause-bug-active || Motion.leaving-panel == "pause:bugreport" : PauseBugReportBody {
+            z: root.pause-bug-active ? 0 : -1;
+            x: 0px; y: 0px; width: parent.width; height: parent.height;
+            leaving: !root.pause-bug-active;
+        }
+
         if OptionsModel.battle-open || root.pause-optpage-leaving : OptionsScreenHost {
             z: OptionsModel.battle-open ? 0 : -1;
             x: 0px;
@@ -888,7 +1020,8 @@ export component BattlePauseScreen inherits Rectangle {
             panel-leaving: !OptionsModel.battle-open;
         }
 
-        if !OptionsModel.battle-open : PageButton {
+        // The bug report sheet has its own CANCEL.
+        if !OptionsModel.battle-open && !root.pause-bug-active : PageButton {
             x: (parent.width - Theme.bfe-page-frame) / 2;
             y: parent.height - Theme.footer-bottom - self.height;
             label: "BACK";

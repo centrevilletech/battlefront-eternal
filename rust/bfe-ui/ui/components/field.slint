@@ -70,6 +70,89 @@ export component InputField inherits Rectangle {
     }
 }
 
+// A box for several lines of the player's own words (the bug report's message). The text wraps
+// at the box's width and the lines scroll to keep the caret in view; the wheel scrolls them too.
+export component MessageField inherits Rectangle {
+    in-out property <string> text;
+    in property <string> placeholder;
+    in property <bool> disabled: false;
+    in property <length> font-size: Theme.dialog-input-font-size;
+    out property <bool> focused: input.has-focus;
+    property <length> pad-y: 8px;
+    property <length> line: root.font-size * 1.4;
+    callback edited(string);
+    // The pointer went down in the box (it takes the keys).
+    callback touched();
+    // Focus with the caret after the text and nothing selected.
+    public function focus-at-end() {
+        input.focus();
+        input.set-selection-offsets(root.text.character-count * 4, root.text.character-count * 4);
+    }
+    public function release-focus() {
+        input.clear-focus();
+    }
+    preferred-width: 480px;
+    preferred-height: 180px;
+    background: Theme.dialog-input-bg;
+    border-width: input.has-focus && !root.disabled ? 2px : 1px;
+    border-color: input.has-focus && !root.disabled ? Theme.dialog-input-focus-border : Theme.bfe-dialog-button-border;
+    border-radius: Theme.dialog-input-radius;
+    opacity: root.disabled ? 0.4 : 1;
+    forward-focus: input;
+    hit := TouchArea {
+        mouse-cursor: root.disabled ? MouseCursor.default : MouseCursor.text;
+        clicked => { if (!root.disabled) { input.focus(); root.touched(); } }
+    }
+    if root.text == "": Text {
+        x: Theme.dialog-input-pad-x;
+        y: root.pad-y;
+        width: parent.width - 2 * self.x;
+        text: root.placeholder;
+        font-family: Theme.font-family;
+        font-size: root.font-size;
+        font-weight: 600;
+        color: Theme.bfe-text-faint;
+        wrap: word-wrap;
+        vertical-alignment: top;
+    }
+    lines := Flickable {
+        x: Theme.dialog-input-pad-x;
+        y: root.pad-y;
+        width: parent.width - 2 * self.x;
+        height: parent.height - 2 * root.pad-y;
+        content-width: self.width;
+        content-height: max(self.height, input.preferred-height);
+        // Dragging selects text; the wheel scrolls.
+        interactive: false;
+        input := TextInput {
+            x: 0px;
+            y: 0px;
+            width: lines.width;
+            height: lines.content-height;
+            text <=> root.text;
+            read-only: root.disabled;
+            font-family: Theme.font-family;
+            font-size: root.font-size;
+            font-weight: 600;
+            color: Theme.bfe-text;
+            selection-background-color: self.has-focus ? Theme.selection-bg : transparent;
+            selection-foreground-color: self.has-focus ? Theme.selection-ink : Theme.bfe-text;
+            vertical-alignment: top;
+            single-line: false;
+            wrap: word-wrap;
+            edited => { root.edited(self.text); }
+            cursor-position-changed(at) => {
+                if (at.y + lines.content-y < 0px) {
+                    lines.content-y = min(0px, -at.y);
+                } else if (at.y + root.line + lines.content-y > lines.height) {
+                    lines.content-y = min(0px, max(lines.height - lines.content-height, lines.height - at.y - root.line));
+                }
+            }
+            changed has-focus => { if (self.has-focus) { root.touched(); } }
+        }
+    }
+}
+
 export component SelectField inherits Interaction {
     in property <[string]> choices;
     in property <[bool]> disabled-choices;
