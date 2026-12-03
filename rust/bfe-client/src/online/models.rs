@@ -46,9 +46,9 @@ impl Model {
                 r
             })
             .collect() } else {
-                // Placed buildings' chunks live in the map's visible extras pack.
-                let prefix = format!("{name}/");
-                content.models.iter().filter(|m| m.name.starts_with(&prefix)).map(|mesh| {
+                // Placed buildings' chunks live in the map's visible extras pack. One set of
+                // parts, as the renderer finds them by index, whatever else carries the name.
+                content.model_parts(name).into_iter().map(|mesh| {
                     let mut record = mesh.material.record.clone();
                     let data = mesh.geometry.buffers[0].chunks_exact(4)
                         .map(|v| f32::from_le_bytes(v.try_into().unwrap())).collect::<Vec<_>>();

@@ -315,12 +315,10 @@ impl Prepared {
                 effect_glows.push(Some(known));
                 continue;
             }
-            let prefix = format!("{name}/");
-            let mut meshes: Vec<_> = content.models.iter().filter(|m| m.name.starts_with(&prefix)).collect();
+            let mut meshes = content.model_parts(name);
             // A map effect's model comes from the map's environment pack.
             if meshes.is_empty() {
-                let prefix = format!("environment/{name}/");
-                meshes = content.models.iter().filter(|m| m.name.starts_with(&prefix)).collect();
+                meshes = content.model_parts(&format!("environment/{name}"));
             }
             let Some(first) = meshes.first() else {
                 effect_glows.push(None);

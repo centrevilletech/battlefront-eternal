@@ -1341,9 +1341,9 @@ impl Scene {
         let prop_bumps = if is_swbf2 {
             let mut prop_bumps = std::collections::HashMap::new();
             for part in &placed.parts {
-                let mesh = content
-                    .placed_mesh(&part.model, part.source)
-                    .ok_or("missing placed model resource")?;
+                let Some(mesh) = crate::static_scene::placed_part(&content, &part.model, part.source) else {
+                    continue;
+                };
                 let bump_name = mesh.material.extended.as_ref().and_then(|s| s.bump.as_deref());
                 if let Some(name) = bump_name.filter(|s| !s.is_empty()) {
                     let lower = name.to_ascii_lowercase();
@@ -1416,9 +1416,9 @@ impl Scene {
             used[id] = true;
         }
         for part in &placed.parts {
-            let mesh = content
-                .placed_mesh(&part.model, part.source)
-                .ok_or("missing placed model resource")?;
+            let Some(mesh) = crate::static_scene::placed_part(&content, &part.model, part.source) else {
+                continue;
+            };
             if let Some(id) = mesh.material.texture {
                 used[id] = true;
             }

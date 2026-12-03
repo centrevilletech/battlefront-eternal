@@ -113,6 +113,10 @@ impl BattleContent {
     pub fn placed_mesh(&self, model: &str, source: usize) -> Option<&Mesh> {
         placed_mesh(&self.models, self.prop_meshes.as_ref(), model, source)
     }
+    /// The parts of `model`, one set. See [`model_parts`].
+    pub fn model_parts(&self, model: &str) -> Vec<&Mesh> {
+        model_parts(&self.models, self.prop_meshes.as_ref(), model)
+    }
     pub fn visual_effects(&self) -> &Authored {
         self.mission_effects.as_ref().unwrap_or(&self.content.battle.effects)
     }
@@ -825,8 +829,15 @@ impl Loader {
             Ok(Some((pack, own))) => {
                 let resolve_attached =
                     |name: &str| own.get(&name.to_lowercase()).cloned().or_else(|| resolve(name));
+                // Its placements keep the pack's own models; a part's mesh is the map's
+                // where the map has a model of that name (see placed_mesh), so only the
+                // models the battle lacks are added.
+                let (lacking, left) = models_lacking(&model_names(&models), &pack.models);
+                if !left.is_empty() {
+                    eprintln!("battle loading: the {map} attached props leave {} model(s) to the battle's own copy: {}", left.len(), left.join(" "));
+                }
                 let mut meshes = Vec::new();
-                match append_pack_swbf2(&mut meshes, &pack.models, "", &resolve_attached, &mut textures) {
+                match append_pack_swbf2(&mut meshes, &lacking, "", &resolve_attached, &mut textures) {
                     Ok(()) => {
                         models.extend(meshes);
                         prop_meshes.end = models.len();
@@ -868,37 +879,7 @@ impl Loader {
             }
         }
         append_pack_swbf2(&mut models, &rigs, "", &resolve, &mut textures)?;
-        // The pieces droids, droidekas and hulls come apart in (presentation
-        // only, each side's in pieces/<side>/ with its own textures; none for a
-        // copy whose pieces are not built yet, when nothing is thrown).
-        // A side's pack that cannot be read or drawn (damaged, cut short) is left
-        // out with a line in the log: that side throws no pieces, the battle loads.
-        let mut seen = std::collections::BTreeSet::new();
-        for side in &content.battle.sides {
-            let (pack, own) = match read_piece_pack(&textures, &side.name) {
-                Ok(Some(found)) => found,
-                Ok(None) => continue,
-                Err(e) => {
-                    eprintln!("Skipping the {} pieces: {e}", side.name);
-                    continue;
-                }
-            };
-            let mut fresh = bfe_content::models::ModelMap::default();
-            for (name, parts) in pack.iter() {
-                if !seen.contains(name) {
-                    fresh.set(name, parts.clone());
-                }
-            }
-            let resolve_piece = |name: &str| own.get(&name.to_lowercase()).cloned().or_else(|| resolve(name));
-            let mut meshes = Vec::new();
-            match append_pack_swbf2(&mut meshes, &fresh, "", &resolve_piece, &mut textures) {
-                Ok(()) => {
-                    seen.extend(fresh.iter().map(|(name, _)| name.to_string()));
-                    models.extend(meshes);
-                }
-                Err(e) => eprintln!("Skipping the {} pieces: {e}", side.name),
-            }
-        }
+        append_piece_packs(&mut models, content.battle.sides.iter().map(|side| side.name.as_str()), &resolve, &mut textures);
 
         append_pack_swbf2(&mut models, &effect_models, "effects/", &|name| {
             effect_textures.get(&name.to_lowercase()).cloned()
@@ -1458,6 +1439,78 @@ pub(crate) fn read_attached_pack(
     )))
 }
 
+/// The names of the models `models` holds (a mesh is part `<model>/<part>`).
+fn model_names(models: &[Mesh]) -> std::collections::BTreeSet<String> {
+    models.iter().filter_map(|m| m.name.rsplit_once('/')).map(|(model, _)| model.to_string()).collect()
+}
+
+/// The models of an optional pack the battle does not have yet, and the names it has already.
+/// A model is ONE set of parts: a pack adds what the battle lacks, and a model the battle has
+/// (the map's own, a side's) stays that copy. A second set appended under the same name made
+/// every reader that gathers a model's parts by name count each part twice.
+fn models_lacking<'p>(
+    had: &std::collections::BTreeSet<String>,
+    pack: &'p bfe_content::models::ModelMap,
+) -> (bfe_content::models::ModelMap, Vec<&'p str>) {
+    let mut fresh = bfe_content::models::ModelMap::default();
+    let mut left = Vec::new();
+    for (name, parts) in pack.iter() {
+        if had.contains(name) {
+            left.push(name);
+        } else {
+            fresh.set(name, parts.clone());
+        }
+    }
+    (fresh, left)
+}
+
+/// The pieces droids, droidekas and hulls come apart in (presentation only,
+/// each side's in pieces/<side>/ with its own textures; none for a copy whose
+/// pieces are not built yet, when nothing is thrown), appended to `models`.
+/// A side's pack that cannot be read or drawn (damaged, cut short) is left
+/// out with a line in the log: that side throws no pieces, the battle loads.
+/// A piece the battle has already (a turret's pieces are the map's own models
+/// in the Space battles) is drawn from the battle's copy; one that two sides'
+/// packs both have is taken from the earlier side.
+pub(crate) fn append_piece_packs<'a>(
+    models: &mut Vec<Mesh>,
+    sides: impl Iterator<Item = &'a str>,
+    resolve: &impl Fn(&str) -> Option<String>,
+    textures: &mut Library,
+) {
+    let had = model_names(models);
+    let mut seen = std::collections::BTreeSet::new();
+    for side in sides {
+        let (pack, own) = match read_piece_pack(textures, side) {
+            Ok(Some(found)) => found,
+            Ok(None) => continue,
+            Err(e) => {
+                eprintln!("Skipping the {side} pieces: {e}");
+                continue;
+            }
+        };
+        let (lacking, left) = models_lacking(&had, &pack);
+        if !left.is_empty() {
+            eprintln!("battle loading: the {side} pieces leave {} model(s) to the battle's own copy: {}", left.len(), left.join(" "));
+        }
+        let mut fresh = bfe_content::models::ModelMap::default();
+        for (name, parts) in lacking.iter() {
+            if !seen.contains(name) {
+                fresh.set(name, parts.clone());
+            }
+        }
+        let resolve_piece = |name: &str| own.get(&name.to_lowercase()).cloned().or_else(|| resolve(name));
+        let mut meshes = Vec::new();
+        match append_pack_swbf2(&mut meshes, &fresh, "", &resolve_piece, textures) {
+            Ok(()) => {
+                seen.extend(fresh.iter().map(|(name, _)| name.to_string()));
+                models.extend(meshes);
+            }
+            Err(e) => eprintln!("Skipping the {side} pieces: {e}"),
+        }
+    }
+}
+
 /// A side's pieces: its models and its own texture table (name to path).
 pub(crate) type PiecePack = (bfe_content::models::ModelMap, BTreeMap<String, String>);
 
@@ -1871,6 +1924,22 @@ pub fn placed_mesh<'a>(
         .or_else(|| models.iter().find(|m| m.name == name))
 }
 
+/// The parts of model `model`, part 0 first, each the mesh [`placed_mesh`]
+/// gives for its index: ONE set however many packs carry a model of that name.
+/// A model built from them never counts a part twice, and every part index it
+/// keeps names the mesh the renderer draws for that part.
+pub fn model_parts<'a>(
+    models: &'a [Mesh],
+    props: Option<&std::ops::Range<usize>>,
+    model: &str,
+) -> Vec<&'a Mesh> {
+    let mut parts = Vec::new();
+    while let Some(mesh) = placed_mesh(models, props, model, parts.len()) {
+        parts.push(mesh);
+    }
+    parts
+}
+
 /// One 2005 energy material: the game pulses its colour between `floor` / 255 and full, `speed`
 /// setting the pace (both the material's own bytes).
 #[derive(Clone, Debug, PartialEq)]
@@ -2024,6 +2093,76 @@ mod placed_mesh_tests {
         // Without the map's range (the 2004 game) the first mesh of the name stays.
         assert_eq!(placed_mesh(&models, None, "post_gun", 0).unwrap().material.texture, None);
         assert!(placed_mesh(&models, Some(&props), "post_gun", 1).is_none());
+        // The model's parts are one set, the map's, though the side has a copy too.
+        let parts = model_parts(&models, Some(&props), "post_gun");
+        assert_eq!(parts.len(), 1);
+        assert!(std::ptr::eq(parts[0], &models[1]));
+    }
+
+    const PART: &str = r#"{"material":{"flags":1},"flags":1,"vertexOffset":0,"vertexCount":3,"indexOffset":0,"indexCount":3}"#;
+    const TRIANGLE: [f32; 24] = [0., 0., 0., 0., 1., 0., 0., 0., 1., 0., 0., 0., 1., 0., 1., 0., 0., 1., 0., 0., 1., 0., 0., 1.];
+
+    // Space Yavin and Space Tatooine were refused ("missing placed model resource") once the
+    // turrets' optional pieces pack was built: the map and the pack both export a turret chunk
+    // of two parts, the pack's set was appended beside the map's, and the chunk's draw model,
+    // gathering its parts by name, held four and asked the renderer for a third.
+    #[test]
+    fn a_pieces_pack_adds_only_the_models_the_battle_lacks() {
+        let dir = std::env::temp_dir().join(format!("bfe-pieces-once-{}-{:?}", std::process::id(), std::thread::current().id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let vbytes: Vec<u8> = TRIANGLE.iter().flat_map(|v| v.to_le_bytes()).collect();
+        let ibytes: Vec<u8> = [0u32, 1, 2].iter().flat_map(|i| i.to_le_bytes()).collect();
+        for side in ["tur", "imp"] {
+            let pack = dir.join("pieces").join(side);
+            std::fs::create_dir_all(&pack).unwrap();
+            std::fs::write(pack.join("chunks.bin"), &vbytes).unwrap();
+            std::fs::write(pack.join("chunks_index.bin"), &ibytes).unwrap();
+            std::fs::write(
+                pack.join("chunks.json"),
+                format!(r#"{{"models":{{"turret_chunk":[{PART},{PART}],"{side}_chunk":[{PART}],"shared_chunk":[{PART}]}},"textures":{{}}}}"#),
+            )
+            .unwrap();
+        }
+        let mut library = Library::new(&dir, true, 4096, 0).unwrap();
+        let records = bfe_content::json::parse(&format!(r#"{{"turret_chunk":[{PART},{PART}]}}"#)).unwrap();
+        let map = bfe_content::models::model_pack_swbf2(Some(&records), &TRIANGLE, &[0, 1, 2], "map").unwrap();
+        let mut models = Vec::new();
+        let none = |_: &str| None;
+        let props = append_battle_packs_swbf2(&mut models, std::iter::empty(), Some(&map), &none, &mut library).unwrap();
+        append_piece_packs(&mut models, ["tur", "imp"].into_iter(), &none, &mut library);
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut names: Vec<&str> = models.iter().map(|m| m.name.as_str()).collect();
+        names.sort_unstable();
+        // The map's chunk once, each side's own piece, the piece both sides have once.
+        assert_eq!(names, ["imp_chunk/0", "shared_chunk/0", "tur_chunk/0", "turret_chunk/0", "turret_chunk/1"]);
+        let parts = model_parts(&models, Some(&props), "turret_chunk");
+        assert_eq!(parts.len(), 2);
+        assert!(std::ptr::eq(parts[0], &models[0]) && std::ptr::eq(parts[1], &models[1]));
+    }
+
+    // However many packs carry a model of one name, its parts are one set: each the mesh the
+    // renderer finds for that part's index.
+    #[test]
+    fn a_models_parts_are_one_set_whatever_carries_its_name() {
+        let dir = std::env::temp_dir().join(format!("bfe-parts-once-{}-{:?}", std::process::id(), std::thread::current().id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut library = Library::new(&dir, true, 4096, 0).unwrap();
+        let records = bfe_content::json::parse(&format!(r#"{{"chunk":[{PART},{PART}]}}"#)).unwrap();
+        let pack = bfe_content::models::model_pack_swbf2(Some(&records), &TRIANGLE, &[0, 1, 2], "pack").unwrap();
+        let none = |_: &str| None;
+        let mut models = Vec::new();
+        let props = append_battle_packs_swbf2(&mut models, [&pack].into_iter(), Some(&pack), &none, &mut library).unwrap();
+        append_pack_swbf2(&mut models, &pack, "", &none, &mut library).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(models.len(), 6);
+        for range in [Some(&props), None] {
+            let parts = model_parts(&models, range, "chunk");
+            assert_eq!(parts.len(), 2);
+            for (i, part) in parts.iter().enumerate() {
+                assert!(std::ptr::eq(*part, placed_mesh(&models, range, "chunk", i).unwrap()));
+            }
+        }
+        assert!(model_parts(&models, Some(&props), "absent").is_empty());
     }
 }
 
