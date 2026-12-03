@@ -868,37 +868,7 @@ impl Loader {
             }
         }
         append_pack_swbf2(&mut models, &rigs, "", &resolve, &mut textures)?;
-        // The pieces droids, droidekas and hulls come apart in (presentation
-        // only, each side's in pieces/<side>/ with its own textures; none for a
-        // copy whose pieces are not built yet, when nothing is thrown).
-        // A side's pack that cannot be read or drawn (damaged, cut short) is left
-        // out with a line in the log: that side throws no pieces, the battle loads.
-        let mut seen = std::collections::BTreeSet::new();
-        for side in &content.battle.sides {
-            let (pack, own) = match read_piece_pack(&textures, &side.name) {
-                Ok(Some(found)) => found,
-                Ok(None) => continue,
-                Err(e) => {
-                    eprintln!("Skipping the {} pieces: {e}", side.name);
-                    continue;
-                }
-            };
-            let mut fresh = bfe_content::models::ModelMap::default();
-            for (name, parts) in pack.iter() {
-                if !seen.contains(name) {
-                    fresh.set(name, parts.clone());
-                }
-            }
-            let resolve_piece = |name: &str| own.get(&name.to_lowercase()).cloned().or_else(|| resolve(name));
-            let mut meshes = Vec::new();
-            match append_pack_swbf2(&mut meshes, &fresh, "", &resolve_piece, &mut textures) {
-                Ok(()) => {
-                    seen.extend(fresh.iter().map(|(name, _)| name.to_string()));
-                    models.extend(meshes);
-                }
-                Err(e) => eprintln!("Skipping the {} pieces: {e}", side.name),
-            }
-        }
+        append_piece_packs(&mut models, content.battle.sides.iter().map(|side| side.name.as_str()), &resolve, &mut textures);
 
         append_pack_swbf2(&mut models, &effect_models, "effects/", &|name| {
             effect_textures.get(&name.to_lowercase()).cloned()
@@ -1456,6 +1426,45 @@ pub(crate) fn read_attached_pack(
         AttachedProps { props, models: pack, attributes },
         table(&dir, records.get("textures")),
     )))
+}
+
+/// The pieces droids, droidekas and hulls come apart in (presentation only,
+/// each side's in pieces/<side>/ with its own textures; none for a copy whose
+/// pieces are not built yet, when nothing is thrown), appended to `models`.
+/// A side's pack that cannot be read or drawn (damaged, cut short) is left
+/// out with a line in the log: that side throws no pieces, the battle loads.
+pub(crate) fn append_piece_packs<'a>(
+    models: &mut Vec<Mesh>,
+    sides: impl Iterator<Item = &'a str>,
+    resolve: &impl Fn(&str) -> Option<String>,
+    textures: &mut Library,
+) {
+    let mut seen = std::collections::BTreeSet::new();
+    for side in sides {
+        let (pack, own) = match read_piece_pack(textures, side) {
+            Ok(Some(found)) => found,
+            Ok(None) => continue,
+            Err(e) => {
+                eprintln!("Skipping the {side} pieces: {e}");
+                continue;
+            }
+        };
+        let mut fresh = bfe_content::models::ModelMap::default();
+        for (name, parts) in pack.iter() {
+            if !seen.contains(name) {
+                fresh.set(name, parts.clone());
+            }
+        }
+        let resolve_piece = |name: &str| own.get(&name.to_lowercase()).cloned().or_else(|| resolve(name));
+        let mut meshes = Vec::new();
+        match append_pack_swbf2(&mut meshes, &fresh, "", &resolve_piece, textures) {
+            Ok(()) => {
+                seen.extend(fresh.iter().map(|(name, _)| name.to_string()));
+                models.extend(meshes);
+            }
+            Err(e) => eprintln!("Skipping the {side} pieces: {e}"),
+        }
+    }
 }
 
 /// A side's pieces: its models and its own texture table (name to path).
