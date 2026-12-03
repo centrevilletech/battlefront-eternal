@@ -353,6 +353,18 @@ if library == "kept":
         changed = sorted(path for path in guarded if path in before and after.get(path) != before[path])
         missing = sorted(rerun - ran)
         extra = sorted(keep & ran)
+        try:
+            after2005 = json.loads(read(folder / "record-2005.json"))
+        except ValueError:
+            after2005 = {}
+        if after2005.get("swbf2Version") != newer:
+            why.append(f"the update ended at generation {after2005.get('swbf2Version')}, not {newer}")
+        unreported = sorted(keep - cached)
+        if prepared and unreported:
+            why.append(f"the update {generation} -> {newer} did not report {len(unreported)} steps its rules keep as kept ({', '.join(unreported[:4])})")
+        undone = sorted(keep - set(after2005.get("done") or []))
+        if undone:
+            why.append(f"the record after the update lacks {len(undone)} steps its rules keep ({', '.join(undone[:4])})")
         if missing:
             why.append(f"the update {generation} -> {newer} did not run again {len(missing)} steps its rules drop ({', '.join(missing[:4])})")
         if extra:
