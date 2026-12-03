@@ -30,12 +30,14 @@ component TickRow inherits Interaction {
     focus-on-hover: false;
     height: Theme.list-row-height;
     property <length> box: 1.15 * Theme.list-font-size;
+    // The row sits 4px inside its panel: the box starts on the heading strip's word line.
+    property <length> box-x: Theme.label-inset - 4px;
     Rectangle {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
         background: root.active ? Theme.bfe-list-hover : transparent;
     }
     Rectangle {
-        x: 0.45 * Theme.list-font-size;
+        x: root.box-x;
         y: (parent.height - root.box) / 2;
         width: root.box;
         height: root.box;
@@ -49,7 +51,7 @@ component TickRow inherits Interaction {
     }
     // A battle not playable yet: its name on top, "NOT YET" under it, so neither is cut short.
     Text {
-        x: 0.45 * Theme.list-font-size + root.box + 0.55 * Theme.list-font-size;
+        x: root.box-x + root.box + 0.55 * Theme.list-font-size;
         y: root.playable ? 0px : 0.06 * root.height;
         width: root.width - self.x - 0.4 * Theme.list-font-size;
         height: root.playable ? root.height : 0.52 * root.height;
@@ -63,7 +65,7 @@ component TickRow inherits Interaction {
         overflow: elide;
     }
     if !root.playable: Text {
-        x: 0.45 * Theme.list-font-size + root.box + 0.55 * Theme.list-font-size;
+        x: root.box-x + root.box + 0.55 * Theme.list-font-size;
         y: 0.58 * root.height;
         height: 0.36 * root.height;
         text: "NOT YET";
