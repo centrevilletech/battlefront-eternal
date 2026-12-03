@@ -84,10 +84,13 @@ fn own_bytes(soldier: &Soldier, state: &State) -> Vec<u8> {
 }
 
 fn authority() -> Vec<Step0> {
+    authority_with(tuning())
+}
+
+fn authority_with(tuning: Tuning) -> Vec<Step0> {
     let (world, mut collision) = floor();
     let mut owner = MovementOwner::new();
     owner.select_family(GameFamily::Swbf2).unwrap();
-    let tuning = tuning();
     let mut soldier = Soldier { grounded: true, normal: [0.0, 1.0, 0.0], ..class() };
     let mut state = State::new(&tuning);
     let mut out = Vec::new();
@@ -232,6 +235,41 @@ fn a_correction_the_class_could_not_produce_is_refused_whole() {
     assert_eq!(format!("{:?}", actor), before);
     // A 2004 restore never reads a 2005 body.
     assert!(super::restore(&mut actor, &rolling.bytes).is_err());
+}
+
+// Endurance's bonus: the authority's soldier gets his energy back 1.5 times as fast, and a client
+// replay holding the bonus (from his published tally) reaches the authority's bits; one that
+// missed it does not.
+#[test]
+fn a_replay_holding_endurance_recovers_energy_as_the_authority_does() {
+    let held = tuning().with_endurance(true);
+    assert_eq!((held.energy_restore, held.energy_restore_idle), (7.5, 11.25));
+    let history = authority_with(held);
+    let plain = authority();
+    // The bonus shows: after the long sprint the boosted soldier has more energy.
+    assert!(history[TICKS - 1].state.energy > plain[TICKS - 1].state.energy);
+    let last = history.last().unwrap();
+    let (world, mut collision) = floor();
+    let replay = |from: usize, endurance: bool, collision: &mut collision::State| {
+        let mut actor = Session::default();
+        actor.configure_for_family(&[0.0], GameFamily::Swbf2).unwrap();
+        actor.unit.soldier = UnitBody::Soldier(class());
+        let mut swbf2 = (tuning(), State::new(&tuning()));
+        restore_swbf2(&mut actor.unit.soldier, &history[from].bytes, &mut swbf2).unwrap();
+        let stepped = swbf2.0.with_endurance(endurance);
+        for tick in from + 1..TICKS {
+            let (input, actions) = command(tick);
+            actor.unit.input = input;
+            actor.step(collision, world as usize, -1, &[], DT, (0.0, V3::ZERO, false), true, false, false,
+                false, false, false, 0.0, Some(Step { actions, tuning: &stepped, state: &mut swbf2.1, override_: None })).unwrap();
+        }
+        let UnitBody::Soldier(s) = &actor.unit.soldier else { unreachable!() };
+        (bits(s), swbf2.1.energy)
+    };
+    for from in [0, 45, 100, 150, 175] {
+        assert_eq!(replay(from, true, &mut collision), (bits(&last.soldier), last.state.energy), "replay from tick {from}");
+    }
+    assert_ne!(replay(0, false, &mut collision).1, last.state.energy);
 }
 
 // A 2005 soldier's melee, thrown blade and powers answer their triggers
@@ -868,6 +906,7 @@ mod detpack {
         fn legacy(&mut self, _: u32) -> f64 { 0.5 }
         fn seeded(&mut self, _: f64, _: f64) {}
         fn admit(&mut self, _: u32) -> Admission { Admission::Yes }
+        fn record_weapon_fault(&mut self, detail: &'static str) { panic!("weapon input fault: {detail}") }
     }
 
     fn def() -> Rc<JsObj> {
@@ -971,5 +1010,84 @@ mod detpack {
                 assert_eq!((tick.shot, tick.detonated), (truth[at].shot, truth[at].detonated), "from {first}, tick {at}");
             }
         }
+    }
+}
+
+// Stairs whose collision is a ramp of faces, as Jabba's Palace's: flat ground to
+// z = 0, a 1 in 4 face, a 1 in 2 face and a flat top 2.75 m up.
+fn faceted_stairs() -> (u32, collision::State) {
+    let ground = vec![-200., 0., -200., 200., 0., -200., 200., 0., 0., -200., 0., 0.];
+    let face = |z0: f32, y0: f32, z1: f32, y1: f32| [-6., y0, z0, 6., y0, z0, 6., y1, z1, -6., y1, z1];
+    let positions: Vec<f32> = [face(0., 0., 3., 0.75), face(3., 0.75, 7., 2.75), face(7., 2.75, 30., 2.75)].concat();
+    let quad = [0, 2, 1, 0, 3, 2];
+    let indices: Vec<u32> = (0..3u32).flat_map(|q| quad.map(|i| q * 4 + i)).collect();
+    let ground_indices = quad.to_vec();
+    let buildings = build(Positions::F32(&positions), &indices);
+    let terrain = build(Positions::F32(&ground), &ground_indices);
+    let map = MapCollision {
+        tri_bounds: triangle_bounds(&positions, &indices),
+        grid: Some(TriangleGrid::new(&ground, &ground_indices).expect("fixture terrain")),
+        positions: positions.into(),
+        indices: indices.into(),
+        polygons: vec![0, 0, 1, 1, 2, 2].into(),
+        terrain_positions: ground.into(),
+        terrain_indices: ground_indices.into(),
+        masks: Vec::<u8>::new().into(),
+        has_terrain: true,
+        kill_y: -200.,
+    };
+    let mut installed = collision::CollisionOwner::new();
+    let world = installed.native_install(&map, &buildings, Some(&terrain)).unwrap().world;
+    (world, installed.state)
+}
+
+// Walking onto the stairs and rolling up them climbs them; a client that restores
+// the soldier from any tick (walking, mid-roll where the faces meet, after) replays
+// to the authority's exact bits.
+#[test]
+fn a_roll_up_stairs_replays_to_the_authority_exactly() {
+    const RUN: usize = 110;
+    let command = |tick: usize| (MoveInput { forward: 1.0, ..MoveInput::default() },
+        Actions { roll: tick == 30, ..Actions::default() });
+    let tuning = tuning();
+    let (world, mut collision) = faceted_stairs();
+    let mut movement = MovementOwner::new();
+    movement.select_family(GameFamily::Swbf2).unwrap();
+    let start = [0.0, 0.0, -2.0];
+    let mut soldier = Soldier { grounded: true, normal: [0.0, 1.0, 0.0], position: start, settled: start, previous: start, ..class() };
+    let mut state = State::new(&tuning);
+    let mut history = Vec::new();
+    for tick in 0..RUN {
+        let (input, actions) = command(tick);
+        tick_soldier_in(&mut movement, &mut collision, &mut soldier, &input, DT, world as usize, -1,
+            Some(Step { actions, tuning: &tuning, state: &mut state, override_: None })).unwrap();
+        history.push(Step0 { bytes: own_bytes(&soldier, &state), soldier: soldier.clone(), state });
+    }
+    let rolling: Vec<usize> = (0..RUN).filter(|&t| history[t].state.roll.is_some()).collect();
+    assert!(rolling.len() > 20, "the roll runs: {rolling:?}");
+    let (first, last_roll) = (&history[rolling[0]].soldier, &history[*rolling.last().unwrap()].soldier);
+    assert!(last_roll.position[1] - first.position[1] > 1.5, "the roll climbs the stairs: {:?} to {:?}", first.position, last_roll.position);
+    // Where the two faces meet (z = 3) the roll is on its way up.
+    let crease = rolling.iter().copied().find(|&t| history[t].soldier.position[2] > 3.0).expect("the roll reaches the faces' meeting line");
+    let last = history.last().unwrap();
+    assert!(last.soldier.position[1] > 2.7, "on the top: {:?}", last.soldier.position);
+    let (world, mut collision) = faceted_stairs();
+    for from in [5, 20, 29, 30, 31, crease - 1, crease, crease + 1, *rolling.last().unwrap(), 100] {
+        let mut actor = Session::default();
+        actor.configure_for_family(&[0.0], GameFamily::Swbf2).unwrap();
+        actor.unit.soldier = UnitBody::Soldier(class());
+        let mut swbf2 = (tuning, State::new(&tuning));
+        restore_swbf2(&mut actor.unit.soldier, &history[from].bytes, &mut swbf2).unwrap();
+        for tick in from + 1..RUN {
+            let (input, actions) = command(tick);
+            actor.unit.input = input;
+            actor.step(&mut collision, world as usize, -1, &[], DT, (0.0, V3::ZERO, false), true, false, false,
+                false, false, false, 0.0, Some(Step { actions, tuning: &swbf2.0, state: &mut swbf2.1, override_: None })).unwrap();
+        }
+        let UnitBody::Soldier(s) = &actor.unit.soldier else { unreachable!() };
+        assert_eq!(bits(s), bits(&last.soldier), "replay from tick {from}");
+        let mut continuation = Vec::new();
+        capture_swbf2(&actor.unit.soldier, &mut continuation, &swbf2.1).unwrap();
+        assert_eq!(continuation, last.bytes, "continuation from tick {from}");
     }
 }

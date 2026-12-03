@@ -706,6 +706,7 @@ impl StandaloneWindowApp {
         self.pad.pointer = false;
         if let Some(ui) = &self.slint_ui {
             ui.controller_confirm("");
+            ui.controller_back("");
             ui.root.set_pad_hint("".into());
             ui.root.set_pad_cursor(false);
             ui.root.set_pad_settings("".into());
@@ -959,7 +960,7 @@ impl StandaloneWindowApp {
             AppState::Battle(battle) if !battle.options_open => {
                 if menu_key == Key::Start {
                     code = "Escape";
-                } else if battle.spawn_ctrl.is_open() {
+                } else if battle.overlay_route().pad_on_spawn_page() {
                     // The spawn screen's own hint: A deploys, the shoulders step the posts.
                     code = match menu_key {
                         Key::South => "Space",
@@ -1122,6 +1123,7 @@ impl StandaloneWindowApp {
                         .occupy(b.authority.family(), b.controller_context());
                     b.input.controller.axes = self.pad.axes;
                     b.input.controller.tuning = self.pad.profile.tuning;
+                    b.input.controller.rate_turret = b.rate_turret();
                 }
             }
         } else {
@@ -1387,7 +1389,10 @@ impl StandaloneWindowApp {
             .unwrap_or(3)
         } else if self.pad_text() {
             1
-        } else if matches!(&self.state, AppState::Battle(b) if b.spawn_ctrl.is_open() && !b.pause_menu.is_open)
+        } else if matches!(&self.state, AppState::Battle(b) if b.spawn_waiting_hidden() && !b.any_board_open()) {
+            // Only the spawn wave count shows: it prints its own Back prompt.
+            0
+        } else if matches!(&self.state, AppState::Battle(b) if b.overlay_route().spawn_visible() && !b.pause_menu.is_open)
         {
             2
         } else if let Some(table) = match &self.state {
@@ -1407,6 +1412,7 @@ impl StandaloneWindowApp {
         );
         if self.pad.last_hint != Some(stamp) {
             ui.controller_confirm(a);
+            ui.controller_back(b);
             let start = settings::glyph(Key::Start, self.pad.face());
             let shoulder = settings::glyph(Key::Rb, self.pad.face());
             let hint = if mode == 6 {
@@ -1452,7 +1458,7 @@ impl StandaloneWindowApp {
                     "◀ {} ▶    ↑↓ Group    {a} Type    {x} Delete    {start} Done",
                     char::from(LETTERS[self.pad.alphabet][self.pad.letter])
                 )
-            } else if matches!(&self.state, AppState::Battle(b) if b.spawn_ctrl.is_open() && !b.pause_menu.is_open)
+            } else if matches!(&self.state, AppState::Battle(b) if b.overlay_route().spawn_visible() && !b.pause_menu.is_open)
             {
             {
                 let lb = settings::glyph(Key::Lb, self.pad.face());
@@ -1466,7 +1472,8 @@ impl StandaloneWindowApp {
             }
             self.pad.last_hint = Some(stamp);
         }
-        ui.root.set_pad_cursor(menu && self.pad.pointer);
+        let waiting = matches!(&self.state, AppState::Battle(b) if b.spawn_waiting_hidden());
+        ui.root.set_pad_cursor(menu && self.pad.pointer && !waiting);
         if self.pad.pointer {
             let scale = self.ui_scale();
             ui.root.set_pad_x((self.cursor_physical[0] / scale) as f32);

@@ -121,7 +121,7 @@ def _swbf2_invented_snapshot():
 # Pinned (generation, canonical_sha256). Updating an extractor in a way that
 # changes these hashes MUST also bump tools/content-version.json!
 GOLDEN_SWBF1_SIDES = (3, "8ba3a6f8f9460fb6170bcba97ef6a1fcc559914615659196e64c45fcca09b02d")
-GOLDEN_SWBF2 = (15, "c89bc8451a9cf4e8b4224daf5fdcad38164159ce9c6a830c6b0739eb14455c55")
+GOLDEN_SWBF2 = (16,"c89bc8451a9cf4e8b4224daf5fdcad38164159ce9c6a830c6b0739eb14455c55")
 
 
 class ContentGoldenTests(unittest.TestCase):

@@ -382,6 +382,8 @@ impl Collision {
         let body = if code >= 0 {
             match self.ref_of.get(code as usize) {
                 Some(&r) if r >= 0 => Some(r as BodyId),
+                // A world-animated prop is world geometry, not a vehicle hull.
+                _ if s.bodies.get(code as usize).is_some_and(|b| b.prop) => None,
                 // A body JavaScript has not named: the import names it.
                 _ => return None,
             }
@@ -587,6 +589,28 @@ pub struct MapRules {
     pub level: f64,
     pub kill_y: f64,
     pub regions: Vec<BuiltRegion>,
+    /// Battlefront II (2005): the world's damage regions, in its order.
+    pub damage: Vec<bfe_content::regions::DamageRegion>,
+    /// Union world-space axis-aligned bounds of all active damage regions, for fast rejection.
+    pub damage_bounds: Option<([f64; 3], [f64; 3])>,
+    /// True if any positive-rate damage region had overflowing world-space bounds and must bypass AABB rejection.
+    pub damage_unbounded: bool,
+    /// Battlefront II (2005): the world's named regions a mission script may make deadly.
+    pub named: Vec<(String, BuiltRegion)>,
+    /// Active AddDeathRegion calls (at most [`SCRIPTED_DEATH`]), matching setup's 32-slot count.
+    pub scripted_names: Vec<String>,
+    /// Deduplicated indices into [`Self::named`] for every region matching [`Self::scripted_names`].
+    pub scripted: Vec<usize>,
+}
+
+/// The most regions a 2005 mission script can have deadly at once.
+pub const SCRIPTED_DEATH: usize = 32;
+
+/// Why a mission script's death-region toggle was refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScriptRegionError {
+    UnknownName,
+    LimitReached,
 }
 
 fn number(v: Option<&Value>) -> f64 {
@@ -609,13 +633,149 @@ impl MapRules {
             }
         });
         let regions = bfe_content::regions::death_regions(map).into_iter().map(|(_, built)| built).collect();
-        MapRules { water, level: f64::NAN, kill_y, regions }
+        let damage = bfe_content::regions::damage_regions(map);
+        let mut damage_bounds: Option<([f64; 3], [f64; 3])> = None;
+        let mut damage_unbounded = false;
+        for d in &damage {
+            if !(d.rate > 0.0 && d.rate.is_finite() && d.scales.iter().any(|&s| s > 0.0 && s.is_finite())) {
+                continue;
+            }
+            let Some((lo, hi)) = d.built.bounds else {
+                damage_unbounded = true;
+                continue;
+            };
+            damage_bounds = Some(match damage_bounds {
+                None => (lo, hi),
+                Some((mut u_lo, mut u_hi)) => {
+                    for k in 0..3 {
+                        u_lo[k] = min(u_lo[k], lo[k]);
+                        u_hi[k] = max(u_hi[k], hi[k]);
+                    }
+                    (u_lo, u_hi)
+                }
+            });
+        }
+        let named = bfe_content::regions::script_regions(map);
+        let mut rules = MapRules {
+            water,
+            level: f64::NAN,
+            kill_y,
+            regions,
+            damage,
+            damage_bounds,
+            damage_unbounded,
+            named,
+            scripted_names: Vec::new(),
+            scripted: Vec::new(),
+        };
+        for name in map.get("scriptedDeath").and_then(Value::as_array).unwrap_or(&[]) {
+            if let Some(name) = name.as_str() {
+                let _ = rules.script_death_region(name, true);
+            }
+        }
+        rules
     }
 
-    /// inDeathRegion(p).
+    /// inDeathRegion(p): below the kill height, or in a death region of the map's or the mission script's.
     pub fn in_death_region(&self, p: &Vector3) -> bool {
         p.y < self.kill_y || self.regions.iter().any(|r| in_region(r, p))
+            || self.scripted.iter().any(|&i| in_region(&self.named[i].1, p))
     }
+
+    /// Whether a point is in a region the mission script made deadly (AddDeathRegion), the 2005 rule alone.
+    pub fn in_script_death_region(&self, p: &Vector3) -> bool {
+        self.scripted.iter().any(|&i| in_region(&self.named[i].1, p))
+    }
+
+    /// AddDeathRegion(name) (`add`) and RemoveRegion(name): a 2005 mission script makes every world region of
+    /// that name deadly, or no longer deadly. Both setup and runtime count active calls against [`SCRIPTED_DEATH`]
+    /// (32), so duplicate world regions sharing one name consume one slot while all matching boxes toggle together.
+    pub fn script_death_region(&mut self, name: &str, add: bool) -> Result<(), ScriptRegionError> {
+        let has_match = self.named.iter().any(|(n, _)| n.eq_ignore_ascii_case(name));
+        if !has_match {
+            return Err(ScriptRegionError::UnknownName);
+        }
+        if add {
+            if self.scripted_names.len() >= SCRIPTED_DEATH {
+                return Err(ScriptRegionError::LimitReached);
+            }
+            self.scripted_names.push(name.to_ascii_lowercase());
+            for (i, (n, _)) in self.named.iter().enumerate() {
+                if n.eq_ignore_ascii_case(name) && !self.scripted.contains(&i) {
+                    self.scripted.push(i);
+                }
+            }
+        } else {
+            self.scripted_names.retain(|n| !n.eq_ignore_ascii_case(name));
+            let named = &self.named;
+            self.scripted.retain(|&i| !named[i].0.eq_ignore_ascii_case(name));
+        }
+        Ok(())
+    }
+
+    /// The damage a second the earliest damage region a body's sphere (centre `c`, radius `r`) reaches into
+    /// does to its kind of health (0 person, 1 animal, 2 droid, 3 vehicle, 4 building); 0 outside them.
+    /// The game hurts a body once a frame however many of them overlap, by the earliest in the world's order.
+    pub fn region_damage(&self, c: &Vector3, r: f64, kind: usize) -> f64 {
+        if !(r > 0.0 && r.is_finite()) {
+            return 0.0;
+        }
+        if !self.damage_unbounded {
+            let Some(union) = self.damage_bounds else { return 0.0 };
+            if !sphere_hits_bounds(union, c, r) {
+                return 0.0;
+            }
+        }
+        for d in &self.damage {
+            let rate = d.rate_for(kind);
+            if rate > 0.0
+                && d.built.bounds.is_none_or(|b| sphere_hits_bounds(b, c, r))
+                && sphere_in_region(&d.built, c, r)
+            {
+                return rate;
+            }
+        }
+        0.0
+    }
+}
+
+fn sphere_hits_bounds((lo, hi): ([f64; 3], [f64; 3]), c: &Vector3, r: f64) -> bool {
+    c.x + r >= lo[0] && c.x - r <= hi[0]
+        && c.y + r >= lo[1] && c.y - r <= hi[1]
+        && c.z + r >= lo[2] && c.z - r <= hi[2]
+}
+
+/// Whether a body's sphere reaches into a region, as the 2005 game tests what a damage region holds: the
+/// sphere's centre nearer the region's shape than its radius (strictly). For a box this is the game's own
+/// test; for a cylinder and a sphere the same rule on their shapes.
+pub fn sphere_in_region(built: &BuiltRegion, c: &Vector3, r: f64) -> bool {
+    if !(r > 0.0 && r.is_finite()) {
+        return false;
+    }
+    let kind = built.kind.as_ref().and_then(Value::as_str);
+    let positive = |v: f64| v > 0.0 && v.is_finite();
+    if kind == Some("sphere") {
+        if !positive(built.radius) {
+            return false;
+        }
+        let mut d = *c;
+        d.sub(&Vector3::new(built.center.x, built.center.y, built.center.z));
+        return d.length() < built.radius + r;
+    }
+    let half = |i: usize| built.half.get(i).copied().unwrap_or(f64::NAN);
+    match kind {
+        Some("cylinder") => if !(positive(built.radius) && positive(half(1))) { return false; }
+        Some("box") => if !(positive(half(0)) && positive(half(1)) && positive(half(2))) { return false; }
+        _ => return false,
+    }
+    let local = collision::apply_matrix4(&built.inverse.elements, [c.x, c.y, c.z]);
+    let out = |v: f64, h: f64| max(abs(v) - h, 0.0);
+    let d2 = match kind {
+        Some("cylinder") => { let a = out(hypot(local[0], local[2]), built.radius); let b = out(local[1], half(1)); a * a + b * b }
+        Some("box") => { let (a, b, e) = (out(local[0], half(0)), out(local[1], half(1)), out(local[2], half(2))); a * a + b * b + e * e }
+        _ => return false,
+    };
+    d2 < r * r
 }
 
 /// inRegion(built, point).
@@ -644,7 +804,7 @@ mod tests {
     fn body_queries_borrow_independent_flag_banks() {
         let mut state = crate::collision::State::default();
         for _ in 0..2 {
-            state.bodies.push(crate::collision::Body { tree: 0, moving: false,
+            state.bodies.push(crate::collision::Body { tree: 0, moving: false, prop: false, prop_closed: false,
                 offset: 0.0, bounds: [0.0; 6], matrix: [0.0; 16], inverse: [0.0; 16] });
         }
         state.worlds.push(crate::collision::World { tree: 0, terrain: None,
@@ -763,6 +923,227 @@ mod tests {
         assert!(!r.in_death_region(&Vector3::new(2.1, 50.5, 0.0)));
         assert!(r.in_death_region(&Vector3::new(0.0, -110.5, 0.0)));
         assert!(!r.in_death_region(&Vector3::new(0.0, -110.0, 0.0)));
+    }
+}
+
+#[cfg(test)]
+mod swbf2_region_tests {
+    use super::*;
+
+    fn rules(json: &str) -> MapRules {
+        MapRules::from_json(&bfe_content::json::parse(json).unwrap(), -110.0)
+    }
+
+    #[test]
+    fn a_damage_region_hurts_each_kind_by_its_scale() {
+        // Mustafar's lava: 1000 a second, 200 times for soldiers and vehicles; Polis Massa's open space:
+        // 60 a second to soldiers only. A kind the name does not scale takes nothing.
+        let r = rules(r#"{"damageRegions":[
+            {"name":"damageregion damagerate=1000 personscale=200 animalscale=200 droidscale=200 vehiclescale=200","type":"box","size":[10,5,10],"center":[0,0,0]},
+            {"name":"DamageRegion DamageRate=60 PersonScale=1","type":"box","size":[100,5,100],"center":[0,0,0]},
+            {"name":"damageregion damagerate=20 personscale=1","type":"sphere","size":[0.1,0.1,6.3],"center":[0,50,0]},
+            {"name":"lavaregion damagerate=5 personscale=1","type":"box","size":[100,100,100],"center":[0,0,0]}]}"#);
+        assert_eq!(r.damage.len(), 3, "only regions named damageregion");
+        // A body's sphere of radius 0.5.
+        let lava = Vector3::new(1.0, 1.0, 1.0);
+        assert_eq!(r.region_damage(&lava, 0.5, 0), 200_000.0);
+        assert_eq!(r.region_damage(&lava, 0.5, 2), 200_000.0);
+        assert_eq!(r.region_damage(&lava, 0.5, 3), 200_000.0);
+        assert_eq!(r.region_damage(&lava, 0.5, 4), 0.0, "no building scale");
+        // The earliest region the sphere reaches into is the one that hurts, however many overlap.
+        let open = Vector3::new(50.0, 1.0, 50.0);
+        assert_eq!(r.region_damage(&open, 0.5, 0), 60.0);
+        assert_eq!(r.region_damage(&open, 0.5, 3), 0.0, "a vehicle takes nothing there");
+        assert_eq!(r.region_damage(&Vector3::new(0.0, 55.0, 0.0), 0.5, 0), 20.0, "a sphere's radius is its size's length");
+        assert_eq!(r.region_damage(&Vector3::new(0.0, 57.0, 0.0), 0.5, 0), 0.0);
+        // Above the boxes' top (5): a sphere whose bottom dips into them is in; one clear of them is not.
+        assert_eq!(r.region_damage(&Vector3::new(0.0, 5.4, 0.0), 0.5, 0), 200_000.0);
+        assert_eq!(r.region_damage(&Vector3::new(0.0, 6.0, 0.0), 0.5, 0), 0.0);
+        assert_eq!(r.region_damage(&lava, 0.0, 0), 0.0, "the game's test is strict: a body without size is never in");
+        assert!(!r.in_death_region(&lava), "a damage region does not kill outright");
+    }
+
+    #[test]
+    fn a_mission_script_makes_a_named_region_deadly_and_safe_again() {
+        let r = &mut rules(r#"{"scriptRegions":[
+            {"name":"Fall","type":"box","size":[10,5,10],"center":[0,0,0]},
+            {"name":"deathregion","type":"box","size":[10,5,10],"center":[100,0,0]}],
+            "scriptedDeath":["fall"]}"#);
+        // A region named deathregion is deadly only when the script names it.
+        assert!(r.in_death_region(&Vector3::new(1.0, 1.0, 1.0)), "named by the setup");
+        assert!(!r.in_death_region(&Vector3::new(100.0, 1.0, 0.0)));
+        assert_eq!(r.script_death_region("DeathRegion", true), Ok(()));
+        assert!(r.in_death_region(&Vector3::new(100.0, 1.0, 0.0)));
+        assert_eq!(r.script_death_region("nowhere", true), Err(ScriptRegionError::UnknownName));
+        assert_eq!(r.script_death_region("deathregion", true), Ok(()), "added twice");
+        assert_eq!(r.script_death_region("deathregion", false), Ok(()));
+        assert!(!r.in_death_region(&Vector3::new(100.0, 1.0, 0.0)), "a removal drops every entry of the name");
+        assert!(r.in_death_region(&Vector3::new(1.0, 1.0, 1.0)));
+        for _ in 1..SCRIPTED_DEATH {
+            assert_eq!(r.script_death_region("fall", true), Ok(()));
+        }
+        assert_eq!(r.scripted_names.len(), SCRIPTED_DEATH);
+        assert_eq!(r.script_death_region("fall", true), Err(ScriptRegionError::LimitReached));
+        assert!(!r.in_death_region(&Vector3::new(1.0, -6.0, 1.0)), "under the box and above the kill height");
+        assert!(r.in_death_region(&Vector3::new(1.0, -111.0, 1.0)));
+    }
+
+    #[test]
+    fn duplicate_region_names_all_toggle() {
+        let r = &mut rules(r#"{"scriptRegions":[
+            {"name":"death6","type":"box","size":[5,5,5],"center":[0,0,0]},
+            {"name":"death6","type":"box","size":[5,5,5],"center":[100,0,0]}]}"#);
+        assert_eq!(r.script_death_region("death6", true), Ok(()));
+        assert!(r.in_death_region(&Vector3::new(0.0, 0.0, 0.0)));
+        assert!(r.in_death_region(&Vector3::new(100.0, 0.0, 0.0)), "every matching region activates");
+        assert_eq!(r.script_death_region("death6", false), Ok(()));
+        assert!(!r.in_death_region(&Vector3::new(0.0, 0.0, 0.0)));
+        assert!(!r.in_death_region(&Vector3::new(100.0, 0.0, 0.0)));
+    }
+
+    #[test]
+    fn zero_volume_regions_and_non_positive_radii_do_nothing() {
+        let r = rules(r#"{"damageRegions":[
+            {"name":"damageregion damagerate=100 personscale=1","type":"box","size":[0,0,0],"center":[0,0,0]},
+            {"name":"damageregion damagerate=100 personscale=1","type":"box","size":[10,0,10],"center":[50,0,0]},
+            {"name":"damageregion damagerate=100 personscale=1","type":"sphere","size":[0,0,0],"center":[100,0,0]},
+            {"name":"damageregion damagerate=100 personscale=1","type":"cylinder","size":[5,0,5],"center":[150,0,0]},
+            {"name":"damageregion damagerate=100 personscale=1","type":"cylinder","size":[0,10,0],"center":[200,0,0]},
+            {"name":"damageregion damagerate=30 personscale=1","type":"cylinder","size":[0,10,0.1],"center":[250,0,0]},
+            {"name":"damageregion damagerate=50 personscale=1","type":"box","size":[5,5,5],"center":[300,0,0]},
+            {"name":"damageregion damagerate=50 personscale=1","type":"cylinder","size":[5,5,0],"center":[350,0,0]},
+            {"name":"damageregion damagerate=50 personscale=1","type":"sphere","size":[0,0,5],"center":[400,0,0]}]}"#);
+        for x in [0.0, 50.0, 100.0, 150.0, 200.0] {
+            assert_eq!(r.region_damage(&Vector3::new(x, 0.0, 0.0), 0.95, 0), 0.0, "zero-volume at x={x}");
+        }
+        assert_eq!(r.region_damage(&Vector3::new(250.0, 0.0, 0.0), 0.95, 0), 30.0);
+        for x in [300.0, 350.0, 400.0] {
+            for bad_r in [-1.0, 0.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+                assert_eq!(r.region_damage(&Vector3::new(x, 0.0, 0.0), bad_r, 0), 0.0, "bad radius {bad_r} at x={x}");
+            }
+        }
+    }
+
+    #[test]
+    fn negative_and_overflowing_region_rates_do_nothing() {
+        let huge = "9".repeat(310);
+        let json = format!(r#"{{"damageRegions":[
+            {{"name":"damageregion damagerate=-100 personscale=-2","type":"box","size":[10,10,10],"center":[0,0,0]}},
+            {{"name":"damageregion damagerate={huge}","type":"box","size":[10,10,10],"center":[50,0,0]}}]}}"#);
+        let r = rules(&json);
+        assert_eq!(r.region_damage(&Vector3::new(0.0, 0.0, 0.0), 0.5, 0), 0.0, "negative * negative must not hurt");
+        let v = r.region_damage(&Vector3::new(50.0, 0.0, 0.0), 0.5, 0);
+        assert_eq!(v, 0.0, "overflowed rate * 0 scale must be 0, got {v}");
+        let mut overflow = r.damage[0].clone();
+        overflow.rate = 1e200;
+        overflow.scales[0] = 1e200;
+        assert_eq!(overflow.rate_for(0), 0.0, "finite * finite overflowing to infinity must return 0");
+    }
+
+    #[test]
+    fn zero_scale_region_does_not_mask_later_damaging_region() {
+        let r = rules(r#"{"damageRegions":[
+            {"name":"damageregion damagerate=60 personscale=1","type":"box","size":[10,10,10],"center":[0,0,0]},
+            {"name":"damageregion damagerate=1000 vehiclescale=200","type":"box","size":[10,10,10],"center":[0,0,0]},
+            {"name":"damageregion damagerate=0 personscale=1","type":"box","size":[10,10,10],"center":[50,0,0]},
+            {"name":"damageregion damagerate=40 personscale=1","type":"box","size":[10,10,10],"center":[50,0,0]}]}"#);
+        let at = Vector3::new(0.0, 0.0, 0.0);
+        assert_eq!(r.region_damage(&at, 0.5, 3), 200_000.0, "vehicle must not be masked by person-only region");
+        assert_eq!(r.region_damage(&at, 0.5, 0), 60.0, "earliest damaging region still wins for persons");
+        assert_eq!(r.region_damage(&Vector3::new(50.0, 0.0, 0.0), 0.5, 0), 40.0, "zero-rate region must not mask later region");
+    }
+
+    #[test]
+    fn cylinder_rotated_matrix_and_nan_position_damage_tests() {
+        let c = std::f64::consts::FRAC_1_SQRT_2;
+        let json = format!(r#"{{"damageRegions":[
+            {{"name":"damageregion damagerate=30 personscale=1","type":"cylinder","size":[2,5,0],"center":[0,10,0]}},
+            {{"name":"damageregion damagerate=40 personscale=1","type":"box","size":[4,2,1],"matrix":[{c},0,{c},0, 0,1,0,0, -{c},0,{c},0, 30,0,0,1]}},
+            {{"name":"damageregion damagerate=50 personscale=1","type":"cylinder","size":[1.5,4,0],"matrix":[1,0,0,0, 0,{c},{c},0, 0,-{c},{c},0, 60,0,0,1]}}]}}"#);
+        let r = rules(&json);
+
+        // Unrotated cylinder: center (0, 10, 0), radius 2, half_y 5 (y in [5, 15]).
+        assert_eq!(r.region_damage(&Vector3::new(2.4, 10.0, 0.0), 0.5, 0), 30.0, "radial inside cylinder + r");
+        assert_eq!(r.region_damage(&Vector3::new(2.6, 10.0, 0.0), 0.5, 0), 0.0, "radial outside cylinder + r");
+        assert_eq!(r.region_damage(&Vector3::new(0.0, 15.4, 0.0), 0.5, 0), 30.0, "above top cap within r");
+        assert_eq!(r.region_damage(&Vector3::new(0.0, 15.6, 0.0), 0.5, 0), 0.0, "above top cap past r");
+        // Corner of cylinder (radial offset 0.4, vertical offset 0.4 -> hypot = 0.566 > 0.5 -> outside!).
+        assert_eq!(r.region_damage(&Vector3::new(2.4, 15.4, 0.0), 0.5, 0), 0.0, "cylinder cap corner distance > r");
+
+        // 45-degree rotated box at (30, 0, 0), local half (4, 2, 1):
+        // Along local X (+x, +z) at distance 3.5 -> local (3.5, 0, 0) inside half 4.
+        let along_x = Vector3::new(30.0 + 3.5 * c, 0.0, 3.5 * c);
+        assert_eq!(r.region_damage(&along_x, 0.5, 0), 40.0, "along rotated box long axis");
+        // Along local Z (-x, +z) at distance 2.0 -> local (0, 0, 2.0) outside half 1 + 0.5.
+        let along_z = Vector3::new(30.0 - 2.0 * c, 0.0, 2.0 * c);
+        assert_eq!(r.region_damage(&along_z, 0.5, 0), 0.0, "outside rotated box thin axis");
+
+        // Tilted cylinder at (60, 0, 0), axis tilted 45 deg in YZ plane, half_y 4:
+        let along_axis = Vector3::new(60.0, 3.0 * c, 3.0 * c);
+        assert_eq!(r.region_damage(&along_axis, 0.5, 0), 50.0, "along tilted cylinder axis");
+        let off_axis = Vector3::new(60.0, -3.0 * c, 3.0 * c);
+        assert_eq!(r.region_damage(&off_axis, 0.5, 0), 0.0, "perpendicular to tilted cylinder axis");
+
+        // NaN and infinite query coordinates do nothing.
+        for bad in [
+            Vector3::new(f64::NAN, 10.0, 0.0),
+            Vector3::new(0.0, f64::NAN, 0.0),
+            Vector3::new(0.0, 10.0, f64::INFINITY),
+            Vector3::new(f64::NEG_INFINITY, 10.0, 0.0),
+        ] {
+            assert_eq!(r.region_damage(&bad, 0.95, 0), 0.0, "non-finite position {bad:?}");
+        }
+    }
+
+    #[test]
+    fn damage_bounds_match_rotated_boxes_cylinders_and_spheres() {
+        let c = std::f64::consts::FRAC_1_SQRT_2;
+        let json = format!(r#"{{"damageRegions":[
+            {{"name":"damageregion damagerate=10 personscale=1","type":"box","size":[4,2,1],"matrix":[{c},0,{c},0, 0,1,0,0, -{c},0,{c},0, 10,5,20,1]}},
+            {{"name":"damageregion damagerate=30 personscale=1","type":"cylinder","size":[2,5,0],"matrix":[1,0,0,0, 0,{c},{c},0, 0,-{c},{c},0, -20,10,-15,1]}},
+            {{"name":"damageregion damagerate=20 personscale=1","type":"sphere","size":[0,0,3],"center":[0,40,0]}}]}}"#);
+        let r = rules(&json);
+        assert!(r.damage_bounds.is_some());
+        // Grid-sweep around every region and verify bounded region_damage equals brute-force sphere_in_region.
+        for &(cx, cy, cz) in &[(10.0, 5.0, 20.0), (-20.0, 10.0, -15.0), (0.0, 40.0, 0.0), (200.0, 200.0, 200.0)] {
+            for ix in -6..=6 {
+                for iy in -4..=4 {
+                    for iz in -6..=6 {
+                        let p = Vector3::new(cx + ix as f64, cy + iy as f64, cz + iz as f64);
+                        let brute = r.damage.iter()
+                            .find_map(|d| (d.rate_for(0) > 0.0 && sphere_in_region(&d.built, &p, 0.95)).then(|| d.rate_for(0)))
+                            .unwrap_or(0.0);
+                        assert_eq!(r.region_damage(&p, 0.95, 0), brute, "mismatch at {p:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn thirty_two_setup_death_regions_with_duplicates_all_activate() {
+        // Setup allows 32 AddDeathRegion calls; when one name has 4 duplicate boxes (like yav1's death6),
+        // runtime admission must activate all 32 names (all 35 boxes) without silently dropping later names.
+        let mut regs = Vec::new();
+        let mut names = Vec::new();
+        for box_i in 0..4 {
+            regs.push(format!(r#"{{"name":"death0","type":"box","size":[2,2,2],"center":[{},0,0]}}"#, box_i * 10));
+        }
+        names.push("\"death0\"".to_string());
+        for i in 1..SCRIPTED_DEATH {
+            regs.push(format!(r#"{{"name":"death{i}","type":"box","size":[2,2,2],"center":[{},50,0]}}"#, i * 10));
+            names.push(format!("\"death{i}\""));
+        }
+        let json = format!(r#"{{"scriptRegions":[{}],"scriptedDeath":[{}]}}"#, regs.join(","), names.join(","));
+        let mut r = rules(&json);
+        for box_i in 0..4 {
+            assert!(r.in_death_region(&Vector3::new((box_i * 10) as f64, 0.0, 0.0)), "duplicate box {box_i} of death0 must be deadly");
+        }
+        for i in 1..SCRIPTED_DEATH {
+            assert!(r.in_death_region(&Vector3::new((i * 10) as f64, 50.0, 0.0)), "setup death region {i} must not be silently dropped");
+        }
+        // 33rd call at runtime must report LimitReached.
+        assert_eq!(r.script_death_region("death0", true), Err(ScriptRegionError::LimitReached));
     }
 }
 

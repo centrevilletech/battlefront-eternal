@@ -505,6 +505,7 @@ impl Hero {
                             weapon: Some(Weapon::MeleeBinding(weapon.weapon)),
                             credit: None,
                             reflected: false,
+                            critical: false,
                         },
                     );
                 }
@@ -554,12 +555,14 @@ pub(super) fn damage_in(
     impulse: [f64; 3],
     strike: Strike,
 ) -> f64 {
+    // A blade's knock never moves a player under the host's spawn protection (nor does its hit hurt).
+    let protected = w.sim.store.unit.get(target).is_some_and(|u| crate::units::f3::spawn_protected_in(&w.units, target.slot, u));
     if let Some(unit) = w
         .sim
         .store
         .unit
         .get_mut(target)
-        .filter(|u| u.seat.is_none())
+        .filter(|u| u.seat.is_none() && !protected)
     {
         if let UnitBody::Soldier(body) = &mut unit.soldier {
             for (v, d) in body.velocity.iter_mut().zip(impulse) {
@@ -664,6 +667,15 @@ impl GuardProjectile {
     }
 }
 
+/// The weapon that fired `shot` and whom its hits credit, as kept at launch (a soldier's own gun).
+pub(crate) fn firing(w: &World, shot: GuardProjectile) -> Option<(crate::store::DefId, crate::battle::rules::awards::Credit)> {
+    let row = shot.credit(w.units.infantry.as_ref()?)?;
+    match (row.weapon?, row.credit?) {
+        (Weapon::RangedClass(def), credit) => Some((def, credit)),
+        _ => None,
+    }
+}
+
 /// Keep the shooter at launch. A pooled unit may change class or team before impact.
 pub(crate) fn launch(w: &mut World, shot: GuardProjectile) {
     let Some((owner, channel, definition, _)) = shot.flight(w) else { return };
@@ -699,6 +711,8 @@ pub struct Strike {
     pub weapon: Option<Weapon>,
     pub credit: Option<crate::battle::rules::awards::Credit>,
     pub reflected: bool,
+    /// The hit struck a critical spot (a head shot).
+    pub critical: bool,
 }
 
 /// One native death as it entered the mission's reliable rules queue.
@@ -1017,6 +1031,7 @@ impl Impact {
             weapon: self.weapon,
             credit: self.credit,
             reflected: self.reflected,
+            critical: self.critical,
         })
     }
 
@@ -1088,6 +1103,14 @@ impl World {
         if let Some(infantry) = self.units.infantry.as_deref() {
             infantry.melee_poses(&self.sim.store, tick, &mut visit);
         }
+    }
+    /// Test support: where the living soldier or droideka in `slot` stands (the feet), if one does.
+    pub fn probe_feet(&self, slot: u32) -> Option<[f64; 3]> {
+        self.sim.store.unit.iter().find(|(r, u)| identity(*r, u).slot == slot && !u.removed && u.alive && !u.combat.dead)
+            .map(|(_, u)| match &u.soldier {
+                UnitBody::Soldier(b) => b.position,
+                UnitBody::Droideka(d) => d.position,
+            })
     }
     /// Test support for the client's headless duel probe: stand the soldier in `slot` at `at`, facing `yaw`, at rest.
     pub fn probe_place(&mut self, slot: u32, at: [f64; 3], yaw: f64) -> bool {
@@ -1345,6 +1368,7 @@ mod tests {
             weapon: Some(Weapon::MeleeBinding(71)),
             credit: None,
             reflected: false,
+            critical: false,
         };
         damage_in(
             &mut w,
@@ -1399,6 +1423,59 @@ mod tests {
         assert!(w.mission_view().unwrap().host.deaths.is_empty());
     }
 
+    // The host's spawn protection on a hosted battle: a player's soldier just in takes
+    // nothing for the seconds, then hits count again; with it off (the default) an opening
+    // hit counts; a bot is never covered.
+    #[test]
+    fn spawn_protection_holds_off_hits_on_a_new_player_for_the_hosts_seconds() {
+        for seconds in [0u8, 5] {
+            let mut w = combat_arena();
+            let alive: Vec<_> = w.sim.store.unit.iter().filter(|(_, u)| u.alive && !u.dead && !u.removed).map(|(r, _)| r).collect();
+            let target = *alive.iter().find(|r| w.sim.store.unit.get(**r).unwrap().human).expect("a player in the arena");
+            let team = w.sim.store.unit.get(target).unwrap().team;
+            let bot = *alive.iter().find(|r| { let u = w.sim.store.unit.get(**r).unwrap(); !u.human && u.team != team })
+                .expect("an enemy bot in the arena");
+            w.sim.calls.result(F3ImpactRules::WORDS, |row, heap| F3ImpactRules { friendly_fire: true }.put(row, heap));
+            crate::units::f3::f3_impact_rules_in(&mut w);
+            crate::units::f3::set_spawn_protection_in(&mut w.units, seconds);
+            let start = 6000u32;
+            crate::units::f3::set_tick_in(&mut w.units, start);
+            for r in [target, bot] {
+                crate::units::f3::note_spawn_in(&mut w.units, r.slot);
+            }
+            let packet = combat::impacts::HitPacket { damage: 10., scales: [0.25; 5], shield: 0.7 };
+            let strike = |w: &World, attacker: Ref<Unit>, victim: Ref<Unit>| Strike {
+                target: unit_life(w, victim),
+                source: Some(unit_life(w, attacker)),
+                cause: Cause::Saber { weapon: 17, entered_tick: 1, state: 3, attack: 4, edge: 0 },
+                weapon: Some(Weapon::MeleeBinding(17)),
+                credit: None,
+                reflected: false,
+                critical: false,
+            };
+            let hit = |w: &mut World, attacker: Ref<Unit>, victim: Ref<Unit>, at: u32| {
+                crate::units::f3::set_tick_in(&mut w.units, at);
+                let before = w.sim.store.unit.get(victim).unwrap().combat.health;
+                let s = strike(w, attacker, victim);
+                before - damage_in(w, attacker, victim, packet, [0.; 3], [0., 0., 2.], [0.; 3], s)
+            };
+            let covered = seconds > 0;
+            assert_eq!(hit(&mut w, bot, target, start + 60) == 0., covered, "a hit one second in");
+            assert_eq!(hit(&mut w, bot, target, start + 299) == 0., covered, "a hit on the last tick of the time");
+            assert!(hit(&mut w, bot, target, start + 300) > 0., "a hit once the time is up");
+            assert!(hit(&mut w, target, bot, start + 60) > 0., "a bot is never covered");
+            if covered {
+                // Nor does a blade's knock move it while covered.
+                crate::units::f3::set_tick_in(&mut w.units, start + 60);
+                crate::units::f3::note_spawn_in(&mut w.units, target.slot);
+                let before = w.sim.store.unit.get(target).unwrap().velocity();
+                let s = strike(&w, bot, target);
+                damage_in(&mut w, bot, target, packet, [0.; 3], [0., 0., 2.], [3., 0., 1.], s);
+                assert_eq!(w.sim.store.unit.get(target).unwrap().velocity(), before, "no knock on a covered player");
+            }
+        }
+    }
+
     #[test]
     fn saber_policy_respects_the_native_friendly_fire_and_seat_rules() {
         let mut w = combat_arena();
@@ -1434,6 +1511,7 @@ mod tests {
             weapon: Some(Weapon::MeleeBinding(17)),
             credit: None,
             reflected: false,
+            critical: false,
         };
         for friendly_fire in [false, true] {
             w.sim.calls.result(F3ImpactRules::WORDS, |row, heap| {
@@ -1828,6 +1906,7 @@ mod tests {
             weapon: Some(Weapon::MeleeBinding(77)),
             credit: None,
             reflected: false,
+            critical: false,
         };
         w.units.infantry.as_mut().unwrap().strike = Some(prior);
         w.space_mut().unwrap().ordnance.spawn(SpaceProjectile {
@@ -1878,7 +1957,7 @@ mod tests {
         assert_eq!(w.units.infantry.as_ref().unwrap().strike, None);
 
         crate::units::f3::with_services_in(&mut w, |w, services| {
-            crate::combat::live::damage_in(
+            crate::combat::live::ordered_damage_in(
                 w,
                 victim,
                 500.0,

@@ -85,6 +85,9 @@ pub struct DroidDef {
     pub explosion: Option<u32>,
     pub loadout: Vec<DefId>,
     pub guided: Option<GuidedMissileDef>,
+    /// A 2005 droid: its player has one at a time (a launch ends any other
+    /// he still has flying).
+    pub single: bool,
 }
 impl Default for DroidDef {
     fn default() -> Self {
@@ -112,6 +115,7 @@ impl Default for DroidDef {
             explosion: None,
             loadout: Vec::new(),
             guided: None,
+            single: false,
         }
     }
 }
@@ -195,6 +199,22 @@ pub trait World {
     ) -> Option<GuidedUnitHit> {
         None
     }
+    /// A standing 2005 auto turret along a guided missile flight segment: the
+    /// rocket meets it like a soldier's body (none: no turret stands).
+    fn cast_turret(&mut self, _store: &mut Store, _origin: Vector3, _direction: Vector3, _far: f64) -> Option<(Ref<crate::gen::Item>, Hit)> {
+        None
+    }
+    /// Apply guided-rocket direct impact damage to a struck 2005 auto turret
+    /// before the detonation blast runs.
+    fn direct_hit_turret(
+        &mut self,
+        _authority: &mut Authority,
+        _store: &mut Store,
+        _item: Ref<crate::gen::Item>,
+        _damage: f64,
+        _owner: Ref<OwnerSnapshot>,
+    ) {
+    }
     /// Apply guided-rocket direct impact damage (`GuidedMissileDamage` / boosted)
     /// to a struck soldier before the detonation blast runs.
     #[allow(clippy::too_many_arguments)]
@@ -236,6 +256,9 @@ pub trait World {
     );
     /// Append the remoteShot presentation notification after native fire.
     fn fired(&mut self, store: &Store, droid: Ref<ReconDroid>, shot: Shot, at: Vector3);
+    /// A droid weapon's tick input was refused where it entered. A battle counts it on its fault
+    /// counters; a prediction refuses its replay. No default, so no host drops it silently.
+    fn weapon_fault(&mut self, detail: &'static str);
     fn explode(
         &mut self,
         authority: &mut Authority,
@@ -738,7 +761,16 @@ impl Authority {
         // RemoteDroids.createDroid freezes attribution when the droid launches.
         // A context can later rebind while this droid still owns a salvo.
         let owner = key(&c.owner);
+        let single = def.single;
         let launch_owner = world.capture_owner(store,&owner);
+        // A 2005 player has one droid out: one still flying from an earlier
+        // life ends (with its blast) as the next leaves.
+        if single {
+            if let Some(character) = store.owner_snapshot.get(launch_owner).and_then(|o| o.character) {
+                self.end_droids_of(store, world, character, true);
+            }
+        }
+        let def = &self.defs.droids[class as usize];
         if let Some(old) = self.slots[token.slot as usize].droid {
             world.replacing(store, old);
             self.changed_droids.retain(|r| *r != old);
@@ -799,6 +831,42 @@ impl Authority {
             self.enter(store, r);
         }
         Ok(r)
+    }
+    /// The droids `character` launched (their frozen launch owner's) still
+    /// flying, ended: with their blasts when `blasts`; otherwise quietly and
+    /// with their orbital strikes called off, as when he leaves the battle or
+    /// changes sides. The count ended.
+    pub fn end_droids_of<W: World>(&mut self, store: &mut Store, world: &mut W, character: Ref<crate::gen::Character>, blasts: bool) -> usize {
+        let mut count = 0;
+        let mut at = 0;
+        while let Some(&context) = self.order.get(at) {
+            at += 1;
+            let mut index = 0;
+            while let Some(r) = store.recon_context.get(context).and_then(|c| c.droids.get(index).copied()) {
+                index += 1;
+                let Some(d) = store.recon_droid.get(r) else { continue };
+                if store.owner_snapshot.get(d.launch_owner).and_then(|o| o.character) != Some(character) {
+                    continue;
+                }
+                let (dead, salvo) = (d.dead, d.salvo.is_some());
+                if !blasts && salvo {
+                    store.recon_droid.get_mut(r).unwrap().salvo = None;
+                    store.recon_context.get_mut(context).unwrap().strikes.retain(|s| *s != r);
+                    self.mark_droid(r);
+                    self.mark_context(context);
+                }
+                if dead {
+                    continue;
+                }
+                if blasts {
+                    self.kill(store, world, r);
+                } else {
+                    self.kill_with_explosion(store, world, r, None);
+                }
+                count += 1;
+            }
+        }
+        count
     }
     /// Death commits before the immediate explosion, including exiting control.
     // RemoteDroids.kill commits death and relinquishes piloting before blasting.
@@ -864,11 +932,11 @@ impl Authority {
         let Some(d) = store.recon_droid.get_mut(r) else {
             return;
         };
-        if d.dead || !(amount > 0.0) {
+        if d.dead || amount.is_nan() || amount <= 0.0 {
             return;
         }
-        d.health -= amount;
-        let dead = d.health <= 0.0;
+        d.health = if amount.is_finite() { d.health - amount } else { 0.0 };
+        let dead = d.health.is_nan() || d.health <= 0.0;
         self.mark_droid(r);
         if dead {
             self.kill(store, world, r);
@@ -1256,17 +1324,24 @@ impl Authority {
         next_pos.add_scaled_vector(&dir, step_dist);
 
         let world_hit = world.cast(old_pos, dir, step_dist);
+        let turret_hit = world.cast_turret(store, old_pos, dir, step_dist);
         let unit_hit = world.cast_unit(store, old_pos, dir, step_dist, launch_owner);
-        let struck_unit = match (&world_hit, &unit_hit) {
-            (Some(w), Some(u)) if u.hit.distance <= w.distance => Some(*u),
-            (None, Some(u)) => Some(*u),
-            _ => None,
-        };
-        let impact = match (struck_unit, world_hit) {
-            (Some(u), _) => Some((u.hit.point, u.hit.normal, u.hit.distance)),
-            (None, Some(w)) => Some((w.point, w.normal, w.distance)),
-            (None, None) => None,
-        };
+        let mut impact: Option<(Vector3, Vector3, f64)> = world_hit.map(|w| (w.point, w.normal, w.distance));
+        let mut struck_turret: Option<Ref<crate::gen::Item>> = None;
+        if let Some((item, t)) = turret_hit {
+            if impact.is_none_or(|(_, _, d)| t.distance < d) {
+                impact = Some((t.point, t.normal, t.distance));
+                struck_turret = Some(item);
+            }
+        }
+        let mut struck_unit: Option<GuidedUnitHit> = None;
+        if let Some(u) = unit_hit {
+            if impact.is_none_or(|(_, _, d)| u.hit.distance <= d) {
+                impact = Some((u.hit.point, u.hit.normal, u.hit.distance));
+                struck_unit = Some(u);
+                struck_turret = None;
+            }
+        }
         let water_level = world.water(next_pos.x, next_pos.z).filter(|&wl| next_pos.y <= wl);
 
         let d = store.recon_droid.get_mut(r).unwrap();
@@ -1295,6 +1370,15 @@ impl Authority {
                     gm.boost_damage,
                 );
                 world.direct_hit(self, store, u.unit, u.part, direct, point, dir, launch_owner);
+            } else if let Some(item) = struck_turret {
+                let direct = crate::space::combat::guided_rocket_direct_damage(
+                    next_speed,
+                    gm.boost_speed,
+                    gm.boost_threshold,
+                    gm.direct_damage,
+                    gm.boost_damage,
+                );
+                world.direct_hit_turret(self, store, item, direct, launch_owner);
             }
             self.kill(store, world, r);
             return;
@@ -1443,9 +1527,11 @@ impl Authority {
         let context = store.recon_droid.get(r).unwrap().context;
         let zoom = store.recon_context.get(context).unwrap().zoom
             && self.zoom_limit(store, context, true) > 1.0;
-        let mut draws = Draws(ClassicRandom::from_state(
-            store.recon_context.get(context).unwrap().seed,
-        ));
+        let mut draws = Draws(
+            ClassicRandom::from_state(store.recon_context.get(context).unwrap().seed),
+            0,
+            "",
+        );
         self.shots.clear();
         let d = store.recon_droid.get_mut(r).unwrap();
         for w in &mut d.weapons {
@@ -1481,6 +1567,9 @@ impl Authority {
         // That nested work must observe the generator state after Arsenal.update.
         // It must not restart from the state preceding the shot list.
         store.recon_context.get_mut(context).unwrap().seed = draws.0.state;
+        for _ in 0..draws.1 {
+            world.weapon_fault(draws.2);
+        }
         for i in 0..self.shots.len() {
             let shot = self.shots[i];
             let d = store.recon_droid.get(r).unwrap();
@@ -1737,7 +1826,8 @@ pub struct Blast {
 // The context seed is committed before recursive hit and blast services run.
 // Client prediction retains a separate private stream for its replay session.
 // Sharing the interface does not share those independent generator states.
-struct Draws(ClassicRandom);
+// Input faults are held while the store is lent out and handed to the world right after the update.
+struct Draws(ClassicRandom, u32, &'static str);
 impl WeaponDraws for Draws {
     fn draw(&mut self, _: u32) -> f64 {
         self.0.uniform()
@@ -1748,6 +1838,10 @@ impl WeaponDraws for Draws {
     fn seeded(&mut self, _: f64, _: f64) {}
     fn admit(&mut self, _: u32) -> Admission {
         Admission::Yes
+    }
+    fn record_weapon_fault(&mut self, detail: &'static str) {
+        self.1 = self.1.saturating_add(1);
+        self.2 = detail;
     }
 }
 
@@ -1828,6 +1922,9 @@ mod guided_tests {
         }
         fn fire(&mut self, _: &mut Authority, _: &mut Store, _: u32, _: Vector3, _: Vector3, _: Ref<OwnerSnapshot>) {}
         fn fired(&mut self, _: &Store, _: Ref<ReconDroid>, _: Shot, _: Vector3) {}
+        fn weapon_fault(&mut self, detail: &'static str) {
+            self.events.push(format!("weapon fault:{detail}"));
+        }
         fn explode(&mut self, _: &mut Authority, _: &mut Store, def: u32, at: Vector3, _: Ref<OwnerSnapshot>) {
             self.events.push(format!("explode:{def}"));
             self.explosions.push((def, at));
@@ -2050,6 +2147,123 @@ mod guided_tests {
             assert_eq!(world.explosions.len(), 1);
             assert!(world.explosions[0].1.y >= 0.05 && world.explosions[0].1.z < 6.0,
                 "blocked normal offset must back off along incoming ray above floor: got {:?}", world.explosions[0].1);
+        }
+    }
+}
+
+#[cfg(test)]
+mod one_droid_tests {
+    use super::*;
+
+    /// Open ground, nobody to hit; owners captured as one player (`who`).
+    struct Pad {
+        who: Option<Ref<crate::gen::Character>>,
+        explosions: Vec<u32>,
+        // A turret standing across the +z line at this z (a plane, for the test).
+        turret_z: Option<f64>,
+        blast_z: Vec<f64>,
+        turret_damage: Vec<f64>,
+    }
+    impl World for Pad {
+        fn cast(&mut self, _: Vector3, _: Vector3, _: f64) -> Option<Hit> { None }
+        fn cast_turret(&mut self, _: &mut Store, origin: Vector3, direction: Vector3, far: f64) -> Option<(Ref<crate::gen::Item>, Hit)> {
+            let z = self.turret_z?;
+            if direction.z <= 1e-6 || origin.z > z {
+                return None;
+            }
+            let at = (z - origin.z) / direction.z;
+            (at <= far).then(|| (Ref::new(0, 1), Hit { distance: at, point: Vector3::new(origin.x + direction.x * at, origin.y + direction.y * at, z),
+                normal: Vector3::new(0.0, 0.0, -1.0) }))
+        }
+        fn direct_hit_turret(&mut self, _: &mut Authority, _: &mut Store, _: Ref<crate::gen::Item>, damage: f64, _: Ref<OwnerSnapshot>) {
+            self.turret_damage.push(damage);
+        }
+        fn cast_unit(&mut self, _: &mut Store, _: Vector3, _: Vector3, _: f64, _: Ref<OwnerSnapshot>) -> Option<GuidedUnitHit> { None }
+        fn direct_hit(&mut self, _: &mut Authority, _: &mut Store, _: Ref<Unit>, _: Nullable<HitPart>, _: f64, _: Vector3, _: Vector3, _: Ref<OwnerSnapshot>) {}
+        fn blast_blocked(&mut self, _: Vector3, _: Vector3) -> bool { false }
+        fn gather(&mut self, _: Vector3, _: f64, _: &mut Vec<Triangle>) {}
+        fn water(&self, _: f64, _: f64) -> Option<f64> { None }
+        fn capture_owner(&mut self, store: &mut Store, owner: &F3UnitKey) -> Ref<OwnerSnapshot> {
+            store.owner_snapshot.insert(OwnerSnapshot { id: owner.slot as f64, generation: owner.life, character: self.who, ..Default::default() })
+        }
+        fn fire(&mut self, _: &mut Authority, _: &mut Store, _: u32, _: Vector3, _: Vector3, _: Ref<OwnerSnapshot>) {}
+        fn fired(&mut self, _: &Store, _: Ref<ReconDroid>, _: Shot, _: Vector3) {}
+        fn weapon_fault(&mut self, detail: &'static str) {
+            panic!("weapon fault: {detail}");
+        }
+        fn explode(&mut self, _: &mut Authority, _: &mut Store, def: u32, at: Vector3, _: Ref<OwnerSnapshot>) {
+            self.explosions.push(def);
+            self.blast_z.push(at.z);
+        }
+    }
+
+    /// A piloted guided rocket meets a 2005 auto turret on its path as it
+    /// meets a wall: it blows up there instead of flying through.
+    #[test]
+    fn a_guided_rocket_blows_up_on_a_turret() {
+        let mut defs = Definitions::default();
+        defs.droids.push(DroidDef {
+            explosion: Some(71),
+            guided: Some(GuidedMissileDef {
+                min_speed: 12.0, max_speed: 18.0, boost_speed: 44.0, accel: 30.0, boost_accel: 90.0, energy_bar: 100.0,
+                energy_restore: -6.0, boost_drain: 18.0, pitch_rate: 0.9, turn_rate: 1.5, direct_damage: 250.0,
+                boost_damage: 600.0, boost_threshold: 0.75, explosion_critical: None,
+            }),
+            ..Default::default()
+        });
+        let mut auth = Authority::new(defs, 4, 4);
+        let mut store = Store::default();
+        let shooter = store.unit.insert(Unit { alive: true, generation: 1.0, ..Default::default() });
+        let owner = F3UnitKey { slot: shooter.slot, generation: shooter.gen, life: 1.0 };
+        let ctx = auth.attach(&mut store, 1, owner, 11).unwrap();
+        let token = auth.reserve(&store).unwrap();
+        let mut world = Pad { who: None, explosions: Vec::new(), turret_z: Some(6.0), blast_z: Vec::new(), turret_damage: Vec::new() };
+        let r = auth.launch(&mut store, &mut world, ctx, token, 0, 1, Vector3::new(0.0, 2.0, 0.0), Vector3::new(0.0, 0.0, 10.0), 0.0, 1.0, true).unwrap();
+        for tick in 1..=120 {
+            auth.step(&mut store, &mut world, 1, tick as f64, 1.0 / 60.0, Input::default()).unwrap();
+            if store.recon_droid.get(r).is_none_or(|d| d.dead) {
+                break;
+            }
+        }
+        assert_eq!(world.explosions, [71], "it blew up");
+        assert_eq!(world.turret_damage, [250.0], "direct hit damage applied like a soldier's body");
+        assert!(world.blast_z.iter().all(|&z| z <= 6.0 && z > 5.0), "at the turret: {:?}", world.blast_z);
+    }
+
+    /// A 2005 player has one droid out. One still flying from
+    /// an earlier life ends with its blast as the next leaves; when he leaves
+    /// the battle (or changes sides) the last ends quietly. A 2004 droid keeps
+    /// its own rule (more than one may fly).
+    #[test]
+    fn a_2005_player_has_one_droid_out_and_takes_it_with_him() {
+        let player = Ref::new(3, 1);
+        for single in [true, false] {
+            let mut defs = Definitions::default();
+            defs.droids.push(DroidDef { single, explosion: Some(9), ..Default::default() });
+            let mut auth = Authority::new(defs, 4, 4);
+            let mut store = Store::default();
+            let shooter = store.unit.insert(Unit { alive: true, generation: 1.0, ..Default::default() });
+            let owner = F3UnitKey { slot: shooter.slot, generation: shooter.gen, life: 1.0 };
+            let ctx = auth.attach(&mut store, 1, owner, 5).unwrap();
+            let mut world = Pad { who: Some(player), explosions: Vec::new(), turret_z: None, blast_z: Vec::new(), turret_damage: Vec::new() };
+            let launch = |auth: &mut Authority, store: &mut Store, world: &mut Pad| {
+                let token = auth.reserve(store).unwrap();
+                auth.launch(store, world, ctx, token, 0, 1, Vector3::new(0.0, 2.0, 0.0), Vector3::new(0.0, 0.0, 5.0), 0.0, 1.0, false).unwrap()
+            };
+            let first = launch(&mut auth, &mut store, &mut world);
+            let second = launch(&mut auth, &mut store, &mut world);
+            let dead = |store: &Store, r: Ref<ReconDroid>| store.recon_droid.get(r).is_none_or(|d| d.dead);
+            assert!(!dead(&store, second));
+            if !single {
+                assert!(!dead(&store, first), "a 2004 droid flies on");
+                continue;
+            }
+            assert!(dead(&store, first), "the earlier droid ended");
+            assert_eq!(world.explosions, [9], "with its blast");
+            assert_eq!(auth.end_droids_of(&mut store, &mut world, player, false), 1);
+            assert!(dead(&store, second), "he took it with him");
+            assert_eq!(world.explosions, [9], "quietly");
+            assert_eq!(auth.end_droids_of(&mut store, &mut world, Ref::new(4, 1), false), 0, "nobody else's");
         }
     }
 }

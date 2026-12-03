@@ -262,7 +262,14 @@
       "hasCamera": 1,
       "usesEye": 1,
       "camera": 3,
-      "trackOffsets": 3
+      "trackOffsets": 3,
+      "slew": 1,
+      "yawSpeed": 1,
+      "pitchSpeed": 1,
+      "yawRamp": 1,
+      "pitchRamp": 1,
+      "askYaw": 1,
+      "askPitch": 1
     },
     "NetPreviewCommand": {
       "lookAt": 1,
@@ -271,7 +278,9 @@
       "scale": 1,
       "hasInvert": 1,
       "invert": 1,
-      "lookSent": 1
+      "lookSent": 1,
+      "rateTurn": 1,
+      "ratePitch": 1
     },
     "NetPreviewLook": {
       "x": 1,

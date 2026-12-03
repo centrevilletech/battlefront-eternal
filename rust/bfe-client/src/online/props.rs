@@ -52,6 +52,8 @@ struct Building {
     looks: [Option<u32>; 3],
     /// Local AABB per look for updating world-animated moving bodies.
     local_bounds: [Option<([f64; 3], [f64; 3])>; 3],
+    /// A ground battle's animated prop: its object in `Props::ground_anims`.
+    anim_object: Option<usize>,
 }
 pub struct Props {
     rows: Vec<Building>,
@@ -60,6 +62,9 @@ pub struct Props {
     /// A 2005 battle on the ground: its proximity doors' bodies follow the
     /// door states the receiver holds.
     ground_doors: bool,
+    /// A 2005 ground battle's world animations: its animated props' bodies
+    /// follow the group clocks the server sends.
+    ground_anims: Option<Box<bfe_sim::space::world_anim::SpaceWorldAnims>>,
 }
 /// A world-animated building's bodies: its prop instance and, per look, the
 /// body and its local box.
@@ -116,6 +121,11 @@ impl Props {
                     return Err("the collision world has no room for a prop".into());
                 }
                 let body = body as u32;
+                let det = Matrix4 { elements: inst_matrix }.determinant();
+                collision.state.bodies[body as usize].prop = prop.world_animated;
+                collision.state.bodies[body as usize].prop_closed = prop.world_animated
+                    && det > 0.0
+                    && bfe_sim::collision::mesh_is_closed_outward(&shape.positions, &shape.indices);
                 serial += 1.;
                 collision.state.bodies[body as usize].offset = serial * 16777216.;
                 let (lo, hi) = bfe_sim::vehicles::build::local_bounds(&shape.positions, &shape.indices);
@@ -146,10 +156,18 @@ impl Props {
                 world_animated: prop.world_animated,
                 looks,
                 local_bounds,
+                anim_object: None,
             });
         }
         let ground_doors = content.battle.family == bfe_content::GameFamily::Swbf2 && content.collision.has_terrain;
-        Ok(Self { rows, space_rows: Vec::new(), ground_doors })
+        let ground_anims = (content.battle.family == bfe_content::GameFamily::Swbf2 && rows.iter().any(|b| b.world_animated))
+            .then(|| Box::new(bfe_sim::space::build_space_world_anims(&content.battle, &[], &[]).0));
+        if let Some(anims) = &ground_anims {
+            for row in rows.iter_mut().filter(|b| b.world_animated) {
+                row.anim_object = anims.objects.iter().position(|o| o.prop_instance == row.instance);
+            }
+        }
+        Ok(Self { rows, space_rows: Vec::new(), ground_doors, ground_anims })
     }
     /// Binds a Space battle's buildings (their prop instances, in the battle's
     /// building order) to the rows here, so their looks follow the server's.
@@ -170,7 +188,7 @@ impl Props {
     }
     /// A turret building's record says which look stands (0 unbuilt, 1
     /// built, 2 destroyed); its body follows.
-    pub fn frame(&self, receiver: &Receiver, collision: &mut CollisionOwner) {
+    pub fn frame(&mut self, receiver: &Receiver, collision: &mut CollisionOwner) {
         for row in receiver.active().filter(|row| row[r::KIND] == k::TURRET as f64) {
             let Some(building) = self.rows.iter().find(|b| b.live == Some(row[r::BUILDING] as usize)) else {
                 continue;
@@ -183,6 +201,21 @@ impl Props {
             for (look, kernel) in building.looks.iter().enumerate() {
                 if let Some(kernel) = kernel {
                     collision.enable_body(*kernel, look == shown);
+                }
+            }
+        }
+        if receiver.space_online.is_none() {
+            // A building on the ground collides with the look its state
+            // summary says stands, as on the server: a shield the mission
+            // destroys at its start stops nobody. A turret's building sends
+            // no summary (its record above says its look); a door's body
+            // follows its door state below.
+            for building in &self.rows {
+                let Some(look) = building.live.and_then(|at| receiver.building_looks.get(at).copied().flatten()) else { continue };
+                for (index, kernel) in building.looks.iter().enumerate() {
+                    if let Some(kernel) = kernel {
+                        collision.enable_body(*kernel, index == usize::from(look));
+                    }
                 }
             }
         }
@@ -210,15 +243,39 @@ impl Props {
                         continue;
                     };
                     if let Some(body) = collision.state.bodies.get_mut(kernel as usize) {
-                        body.bounds = transform_aabb(lo, hi, &live_matrix);
-                        body.matrix = live_matrix;
-                        body.inverse = live_inverse;
+                        if body.matrix != live_matrix {
+                            body.bounds = transform_aabb(lo, hi, &live_matrix);
+                            body.matrix = live_matrix;
+                            body.inverse = live_inverse;
+                        }
                     }
                 }
             }
         } else if self.ground_doors {
             if let Some(states) = receiver.doors.latest() {
                 self.follow_doors(states, collision);
+            }
+        }
+        if receiver.space_online.is_none() {
+            // The animated props stand where the newest clocks heard put them;
+            // with none (a server that sends none, a new epoch before its
+            // clocks, a removed record) where they were placed, as such a
+            // server's own simulation has them.
+            if let Some(anims) = self.ground_anims.as_deref_mut() {
+                anims.pose_from_clocks(receiver.world_anim_clocks.as_deref().unwrap_or(&[]), receiver.clock.heard());
+                for building in &self.rows {
+                    let Some(object) = building.anim_object.and_then(|at| anims.objects.get(at)) else { continue };
+                    for (look, kernel) in building.looks.iter().enumerate() {
+                        let (Some(kernel), Some((lo, hi))) = (*kernel, building.local_bounds[look]) else { continue };
+                        if let Some(body) = collision.state.bodies.get_mut(kernel as usize) {
+                            if body.matrix != object.live_matrix {
+                                body.bounds = transform_aabb(lo, hi, &object.live_matrix);
+                                body.matrix = object.live_matrix;
+                                body.inverse = object.live_inverse;
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -231,7 +288,7 @@ mod tests {
     #[test]
     fn only_an_intact_live_building_identifies_a_ray_hit() {
         let prop = |instance, live, looks| Building {
-            instance, live, looks, world_animated: false, local_bounds: [None; 3],
+            instance, live, looks, world_animated: false, local_bounds: [None; 3], anim_object: None,
         };
         let props = Props {
             rows: vec![
@@ -240,10 +297,120 @@ mod tests {
             ],
             space_rows: Vec::new(),
             ground_doors: false,
+            ground_anims: None,
         };
         assert_eq!(props.building_for_body(2), Some(4));
         for body in [0, 1, 3, 5] {
             assert_eq!(props.building_for_body(body), None);
         }
+    }
+
+    /// Hoth's one-flag mission destroys its shields at its start: a client
+    /// told so by their state summaries walks where they stood, as the
+    /// server's soldier does, and one rebuilt stops him again.
+    #[test]
+    fn a_ground_building_collides_with_the_look_its_summary_says_stands() {
+        let mut coll = CollisionOwner::new();
+        let [built, destroyed, other] = [0, 1, 2].map(|_| coll.body_new(0, 0) as u32);
+        for body in [built, other] {
+            coll.enable_body(body, true);
+        }
+        let mut props = Props {
+            rows: vec![
+                Building { instance: 3, live: Some(5), world_animated: false, looks: [Some(built), Some(destroyed), None], local_bounds: [None; 3], anim_object: None },
+                Building { instance: 4, live: Some(6), world_animated: false, looks: [Some(other), None, None], local_bounds: [None; 3], anim_object: None },
+            ],
+            space_rows: Vec::new(),
+            ground_doors: false,
+            ground_anims: None,
+        };
+        let mut receiver = Receiver::new(serde_json::json!({}));
+        let summary = |index: usize, state: &str| format!("[{index},\"{state}\",0,1,null,0,0,0,0,false,false]").into_bytes();
+        receiver.receive_building_summary(200_005, &summary(5, "destroyed"));
+        // A summary that names another number than its id, or no state, changes nothing.
+        receiver.receive_building_summary(200_006, &summary(5, "destroyed"));
+        receiver.receive_building_summary(200_006, &summary(6, "gone"));
+        props.frame(&receiver, &mut coll);
+        assert!(!coll.body_enabled(built) && coll.body_enabled(destroyed), "the destroyed look stands");
+        assert!(coll.body_enabled(other), "a building without a summary keeps its body");
+        receiver.receive_building_summary(200_005, &summary(5, "built"));
+        props.frame(&receiver, &mut coll);
+        assert!(coll.body_enabled(built) && !coll.body_enabled(destroyed), "rebuilt, it stops him again");
+        receiver.receive_building_summary(200_006, &summary(6, "destroyed"));
+        props.frame(&receiver, &mut coll);
+        assert!(!coll.body_enabled(other), "destroyed without a destroyed shape, nothing stands");
+    }
+
+    // When a terrain battle's world animation
+    // clocks clear (EPOCH_CHANGED or empty WORLD_ANIM removal), its animated
+    // prop collision bodies return to base_matrix instead of staying stale.
+    #[test]
+    fn terrain_animated_prop_collision_resets_when_clocks_clear() {
+        use bfe_content::world_anim::{WorldAnimBinding, WorldAnimClip, WorldAnimGroup, WorldAnimKey, WorldAnimations};
+        use bfe_sim::space::world_anim::{AnimatedObject, SpaceWorldAnims};
+
+        let mut coll = CollisionOwner::new();
+        let body = coll.body_new(0, 1) as u32;
+        let id = Matrix4::default().elements;
+        coll.state.bodies[body as usize].matrix = id;
+        coll.state.bodies[body as usize].inverse = id;
+        coll.state.bodies[body as usize].bounds = [-1., -1., -1., 1., 1., 1.];
+
+        let anims = WorldAnimations {
+            clips: vec![WorldAnimClip {
+                name: "slide".into(),
+                duration: 1.0,
+                looping: false,
+                local_translation: false,
+                positions: vec![
+                    WorldAnimKey { time: 0.0, value: [0.0; 3], kind: 1, tangents: [0.0; 6] },
+                    WorldAnimKey { time: 1.0, value: [10.0, 0.0, 0.0], kind: 1, tangents: [0.0; 6] },
+                ],
+                rotations: vec![WorldAnimKey { time: 0.0, value: [0.0; 3], kind: 1, tangents: [0.0; 6] }],
+            }],
+            groups: vec![WorldAnimGroup {
+                name: "g".into(),
+                default_on: false,
+                stop_when_controlled: false,
+                disable_hierarchies: false,
+                bindings: vec![WorldAnimBinding { clip: "slide".into(), object: "gate".into() }],
+            }],
+            hierarchies: vec![],
+        };
+        let obj = AnimatedObject {
+            name: "gate".into(),
+            prop_instance: 5,
+            base_matrix: id,
+            base_inverse: id,
+            prev_matrix: id,
+            live_matrix: id,
+            live_inverse: id,
+            bodies: [None; 3],
+        };
+        let mut props = Props {
+            rows: vec![Building {
+                instance: 5,
+                live: None,
+                world_animated: true,
+                looks: [Some(body), None, None],
+                local_bounds: [Some(([-1., -1., -1.], [1., 1., 1.])), None, None],
+                anim_object: Some(0),
+            }],
+            space_rows: Vec::new(),
+            ground_doors: false,
+            ground_anims: Some(Box::new(SpaceWorldAnims::build(&anims, vec![obj]))),
+        };
+        let mut receiver = Receiver::new(serde_json::json!({}));
+        receiver.clock.arrive(60.0, 1.0, 3.0).unwrap();
+        receiver.world_anim_clocks = Some(vec![(0, 1, 0)]);
+        props.frame(&receiver, &mut coll);
+        assert!((coll.state.bodies[body as usize].matrix[12] - 10.0).abs() < 1e-9, "body moved to x=10");
+        assert!((coll.state.bodies[body as usize].bounds[0] - 9.0).abs() < 1e-9);
+
+        // Epoch change or empty WORLD_ANIM removal clears the clocks: collision returns to base_matrix.
+        receiver.world_anim_clocks = None;
+        props.frame(&receiver, &mut coll);
+        assert_eq!(coll.state.bodies[body as usize].matrix, id, "body reset to base_matrix");
+        assert_eq!(coll.state.bodies[body as usize].bounds, [-1., -1., -1., 1., 1., 1.]);
     }
 }

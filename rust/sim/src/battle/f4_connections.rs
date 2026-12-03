@@ -63,11 +63,19 @@ pub(crate) fn reassign_in(
 }
 
 fn spawn(w: &mut Root, entry:&mut Entry,character:Ref<Character>,class:Option<crate::store::StrId>,post:Option<crate::store::StrId>,services:f3::WorldServices<'_>)->bool {
-    if entry.mission.is_some() { return mission::request(w, entry, character, class, post); }
+    spawn_placed(w, entry, character, class, post, None, services)
+}
+fn spawn_placed(w: &mut Root, entry:&mut Entry,character:Ref<Character>,class:Option<crate::store::StrId>,post:Option<crate::store::StrId>,placed:Option<[f64;4]>,services:f3::WorldServices<'_>)->bool {
+    if entry.mission.is_some() {
+        let asked = mission::request(w, entry, character, class, post);
+        if asked { w.battle.held_choice.retain(|&c| c != character); }
+        return asked;
+    }
     if w.sim.store.battle.game_over {return false;}
     if entry.view.unit.and_then(|r|w.sim.store.unit.get(r)).is_some_and(|u|!u.alive && u.dead_time+1e-6<4.) {return false;}
     let Some(class)=class.or(entry.view.class_name) else{return false};
-    let Some((unit,post))=super::f4_tail::connection_spawn(w, character,entry.view.unit,class,post,entry.ordinal,services) else{return false};
+    let Some((unit,post))=super::f4_tail::connection_spawn(w, character,entry.view.unit,class,post,entry.ordinal,placed,services) else{return false};
+    w.battle.held_choice.retain(|&c| c != character);
     entry.view.unit=Some(unit);entry.view.class_name=Some(class);entry.view.post=Some(post);
     entry.view.phase=HumanPhase::Alive;entry.view.spawned_once=true;true
 }
@@ -116,7 +124,7 @@ pub fn f4_connection_command_in(w: &mut Root)-> Option<&[f64]> {
                 if let Some(unit)=entry.view.unit {
                     f3::advance_removed_clock_in(w, unit,1./60.);
                     let u=w.sim.store.unit.get(unit).unwrap();
-                    if !u.alive && input.auto_respawn && u.dead_time+1e-6>=4. {let post=entry.view.post;spawn(w, &mut entry,character,None,post,services.reborrow());}
+                    if !u.alive && input.auto_respawn && u.dead_time+1e-6>=4. && !w.battle.held_choice.contains(&character) {let post=entry.view.post;spawn(w, &mut entry,character,None,post,services.reborrow());}
                     let u=w.sim.store.unit.get(entry.view.unit.unwrap()).unwrap();
                     if !u.alive {
                         entry.view.phase=if !entry.view.spawned_once {HumanPhase::Unspawned} else if u.dead_time+1e-6>=4. {HumanPhase::Awaiting} else {HumanPhase::Dying};
@@ -150,3 +158,50 @@ pub(crate) fn set_test_unit(w: &mut Root, handle: &F4Handle, unit: Ref<Unit>) {
     entry.view.unit = Some(unit);
 }
 
+
+/// The body a connection (a network player, or a mission's own local player) holds for `character`.
+pub(crate) fn body_of(battle: &super::owner::BattleOwner, character: Ref<Character>) -> Option<Ref<Unit>> {
+    battle.connections.as_ref()?.view(character)?.unit
+}
+
+/// The character a 2005 Instant Action player plays through the mission's own connection.
+pub(crate) fn local_mission(battle: &super::owner::BattleOwner) -> Option<Ref<Character>> {
+    battle.connections.as_ref()?.local_mission
+}
+
+/// Whether `character` plays through a connection whose deployments a scripted (2005) battle decides.
+pub(crate) fn plays_mission(battle: &BattleOwner, character: Ref<Character>) -> bool {
+    battle.connections.as_ref().and_then(|s| s.rows.get(character.slot as usize)?.as_ref()).is_some_and(|e| e.mission.is_some())
+}
+
+/// A change of unit's new soldier for a 2005 connection player, made now as the battle's spawn makes one:
+/// `class` at `post`, standing at `at` facing `yaw`. The spawn's own bookkeeping (the connection's view, the
+/// spawn notice) is the native lifecycle's.
+pub(crate) fn realize_now(w: &mut Root, character: Ref<Character>, class: crate::store::StrId, post: Ref<Post>, at: [f64; 3], yaw: f64)
+    -> Option<Ref<Unit>> {
+    use super::native_actions::Lifecycle;
+    let local = super::f4_tail::local_body(&w.battle).map(|(unit, _)| unit);
+    f3::with_services_in(w, |w, services| {
+        let services = services?;
+        // As the host's tail runs a server's players: by their connection, never as the local viewpoint.
+        let mut native = super::native_lifecycle::Native { local, character: None, exact: Some(at) };
+        native.spawn(w, character, Some(class), SpawnPost::Post(post), at, Some(yaw), services)
+    })
+}
+
+/// A change of unit's new soldier for a 2004 connection player, made now with `class` naming `post`, AT the old
+/// soldier's place `at` (feet and facing): the connection's own spawn, so its view, the spawn notice and the hit
+/// shapes are there from the start.
+pub(crate) fn spawn_at(w: &mut Root, character: Ref<Character>, class: crate::store::StrId, post: crate::store::StrId, at: [f64; 4])
+    -> Option<Ref<Unit>> {
+    let index = character.slot as usize;
+    let mut entry = state(&mut w.battle).rows.get_mut(index)?.take()?;
+    let ours = super::f4_core::resolve(&mut w.battle, &w.sim.store, &entry.handle) == Some(character);
+    let made = ours.then(|| f3::with_services_in(w, |w, services| {
+        let services = services?;
+        spawn_placed(w, &mut entry, character, Some(class), Some(post), Some(at), services).then_some(entry.view.unit).flatten()
+    })).flatten();
+    state(&mut w.battle).rows[index] = Some(entry);
+    super::f4_core::mark_tail_in(&mut w.battle, &w.sim.store);
+    made
+}

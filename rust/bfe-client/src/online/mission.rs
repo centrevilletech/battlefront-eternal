@@ -102,6 +102,13 @@ pub struct Mission {
     state: Option<wire::Match>,
     timer: Option<MissionTimer>,
     personal: Box<[Option<i32>; SLOTS]>,
+    /// Flags captured, hero points and medals by roster slot (a server that sends them).
+    tallies: Box<[Option<wire::Tally>; SLOTS]>,
+    /// The local player's place and tally as last seen, and the medal messages made of them
+    /// (numbered apart from the authority's notices).
+    medal_seen: Option<(usize, wire::Tally)>,
+    medal_notices: VecDeque<NoticeAt>,
+    medal_sequence: u32,
     goals: Box<[Option<Goal>; wire::OBJECTIVE_FIELDS * wire::OBJECTIVE_ROWS]>,
     systems: Box<[Option<System>; wire::SYSTEMS]>,
     /// Capture the Flag: each flag's place and its look, as their fields last said.
@@ -131,6 +138,8 @@ pub struct Mission {
     /// A field of this epoch has come: until then, the notices that came with
     /// the welcome are this epoch's.
     begun: bool,
+    /// Latest post-change refusal reason delivered on a personal text notice.
+    change_refused: Option<String>,
 }
 
 const INVALID: &str = "invalid Battlefront II mission record";
@@ -171,6 +180,10 @@ impl Mission {
             state: None,
             timer: None,
             personal: Box::new([None; SLOTS]),
+            tallies: Box::new([None; SLOTS]),
+            medal_seen: None,
+            medal_notices: VecDeque::with_capacity(8),
+            medal_sequence: 0,
             goals: Box::new([None; wire::OBJECTIVE_FIELDS * wire::OBJECTIVE_ROWS]),
             systems: Box::new([None; wire::SYSTEMS]),
             flags: Default::default(),
@@ -189,13 +202,24 @@ impl Mission {
             hit_life: None,
             previous_lock: None,
             begun: false,
+            change_refused: None,
         }
+    }
+
+    /// Takes and clears the latest post-change refusal reason sent by the authority.
+    pub fn take_change_refused(&mut self) -> Option<String> {
+        self.change_refused.take()
     }
 
     /// What the authority says of the player's own soldier leaving the
     /// battlefield: the seconds left on his countdown while it runs, None while
     /// he is inside. `observe` sets it from the leaving state of his roster
     /// slot (`own_soldier_leaving`).
+    /// The medal bonuses the player in roster place `slot` holds, as last published (a bit each).
+    pub fn bonus_of(&self, slot: usize) -> u16 {
+        self.tallies.get(slot).copied().flatten().map_or(0, |tally| tally.bonus)
+    }
+
     pub fn set_own_leaving(&mut self, seconds_left: Option<f32>) {
         self.own_leaving = seconds_left.filter(|s| s.is_finite() && *s >= 0.);
     }
@@ -219,6 +243,9 @@ impl Mission {
         self.begun = false;
         (self.state, self.timer, self.held) = (None, None, [None; 2]);
         self.personal.fill(None);
+        self.tallies.fill(None);
+        self.medal_seen = None;
+        self.medal_notices.clear();
         self.goals.fill(None);
         self.systems.fill(None);
         self.flags = Default::default();
@@ -230,12 +257,14 @@ impl Mission {
         self.specialists = Default::default();
         self.poses.fill(None);
         self.own_leaving = None;
+        self.change_refused = None;
         (self.hit, self.hit_life, self.previous_lock) = (None, None, None);
     }
 
     /// Whether `schema` is one of the mission's world fields.
     pub fn carries(schema: u16) -> bool {
         schema == wire::STATE_SCHEMA || schema == wire::SYSTEM_SCHEMA || schema == wire::FLAG_SCHEMA || schema == wire::HERO_OFFER_SCHEMA || schema == wire::SPECIALIST_SCHEMA
+            || schema == wire::TALLY_SCHEMA
     }
 
     /// Installs one world field, checked whole again: its revision and body,
@@ -256,6 +285,13 @@ impl Mission {
                     self.flags[usize::from(index)].1 = Some(FlagLook { team, map_scale: map_scale.map(f64::from), map_icon: text(map_icon), geometry: text(geometry) });
                 }
             }
+            return Ok(());
+        }
+        if schema == wire::TALLY_SCHEMA {
+            let tallies = wire::read_tallies(body)?;
+            if u32::from(tallies.field) != id { return Err(INVALID); }
+            let at = usize::from(tallies.field) * wire::PERSONAL_SLOTS;
+            self.tallies[at..at + wire::PERSONAL_SLOTS].copy_from_slice(&tallies.rows);
             return Ok(());
         }
         if schema == wire::SPECIALIST_SCHEMA {
@@ -337,7 +373,7 @@ impl Mission {
     pub fn hero_offer_sights(&self, tick: u32, out: &mut Vec<bfe_sim::battle::rules::hero_award::HeroOfferSight>) {
         out.clear();
         out.extend(self.hero_offers.iter().map(|(slot, due, hero, class)| bfe_sim::battle::rules::hero_award::HeroOfferSight {
-            place: usize::from(*slot), hero: hero.clone(), class: class.clone(), seconds: f64::from(due.saturating_sub(tick)) / 60.0,
+            place: usize::from(*slot), hero: hero.clone(), class: class.clone(), seconds: f64::from(due.saturating_sub(tick)) / 60.0, taken: *due == 0,
         }));
     }
 
@@ -353,6 +389,12 @@ impl Mission {
         }
         if schema == wire::SPECIALIST_SCHEMA {
             *self.specialists.get_mut(id as usize).ok_or(INVALID)? = Default::default();
+            return Ok(());
+        }
+        if schema == wire::TALLY_SCHEMA {
+            let field = usize::try_from(id).ok().filter(|field| *field < wire::PERSONAL_FIELDS).ok_or(INVALID)?;
+            let at = field * wire::PERSONAL_SLOTS;
+            self.tallies[at..at + wire::PERSONAL_SLOTS].fill(None);
             return Ok(());
         }
         if schema == wire::HERO_OFFER_SCHEMA {
@@ -402,6 +444,14 @@ impl Mission {
         let notice = wire::Notice::read(body)?;
         if notice.sequence <= self.sequence { return Err(INVALID); }
         self.sequence = notice.sequence;
+        if let wire::Cue::Text(key) = &notice.cue {
+            if let Some(reason) = key.strip_prefix(bfe_sim::battle::rules::post_change::REFUSED) {
+                if !reason.is_empty() {
+                    self.change_refused = Some(reason.to_owned());
+                }
+                return Ok(());
+            }
+        }
         let participant = |actor: wire::Actor| Participant { slot: actor.slot.into(), human: actor.human, class: Some(actor.class).filter(|id| *id != 0) };
         let value = match &notice.cue {
             // The authority sent it to whom it is for.
@@ -506,6 +556,8 @@ impl Mission {
         out.local_character = receiver.roster.local.filter(|_| matches!(team, 1 | 2)).map(|slot| (slot, team));
         out.personal.clear();
         out.personal.extend(self.personal.iter().enumerate().filter_map(|(slot, points)| Some((slot, (*points)?))));
+        out.tallies.clear();
+        out.tallies.extend(self.tallies.iter().enumerate().filter_map(|(slot, tally)| Some((slot, (*tally)?))));
         out.objectives.clear();
         out.objectives.extend(self.goals.iter().enumerate().filter_map(|(id, goal)| Some((id, (*goal)?))).filter(|(_, goal)| goal.active)
             .map(|(id, goal)| Objective { id: id as u32, team: goal.team.into(), key: goal.key, complete: goal.completed }));
@@ -513,8 +565,20 @@ impl Mission {
         out.systems.extend(self.systems.iter().flatten());
         self.flag_sights(&mut out.flags);
         self.hero_offer_sights(tick, &mut out.hero_offers);
+        self.deploy_refused_notices(receiver, tick);
         out.notices.clear();
         out.notices.extend(self.notices.iter());
+        // A network battle's medals: the bonus each starts, on the message list (the game names
+        // the medal itself only in Instant Action).
+        let local = receiver.roster.local.map(|slot| (slot, self.tallies.get(slot).copied().flatten().unwrap_or_default()));
+        let (notices, sequence) = (&mut self.medal_notices, &mut self.medal_sequence);
+        notices.retain(|notice| crate::local::mission_view::listed(notice.until, tick));
+        crate::local::mission_view::medal_notices(&mut self.medal_seen, local, false, |value| {
+            if notices.len() == 8 { notices.pop_front(); }
+            *sequence = sequence.wrapping_add(1);
+            notices.push_back(NoticeAt { sequence: 0x8000_0000 | *sequence, until: tick.saturating_add(wire::NOTICE_TICKS), value });
+        });
+        out.notices.extend(self.medal_notices.iter());
 
         self.bodies(receiver, hud, replay, tick, out);
         self.name_points(receiver, hud, out);
@@ -631,6 +695,46 @@ impl Mission {
         }
         if self.hit.is_some_and(|(at, critical)| tick.saturating_sub(at) > if critical { 90 } else { 30 }) {
             self.hit = None;
+        }
+    }
+
+    // A refused 2005 auto turret throw at the turret pool cap: the authority
+    // publishes a schema-8 "deployRefused" record naming the thrower's life,
+    // shown as a HUD notice to that thrower alone.
+    fn deploy_refused_notices(&mut self, receiver: &Receiver, tick: u32) {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct DeployRefused<'a> {
+            kind: &'a str,
+            #[serde(default)]
+            owner_id: u32,
+            #[serde(default)]
+            owner_generation: u32,
+            #[serde(default)]
+            label: &'a str,
+        }
+        if !receiver.own.alive {
+            return;
+        }
+        let own = (receiver.own.id as u32, receiver.own.generation as u32);
+        for field in receiver
+            .publications
+            .iter()
+            .filter(|f| f.row[r::KIND] == f64::from(k::COMBAT) && f.row[r::SCHEMA] == 8.)
+        {
+            let Ok(ev) = serde_json::from_slice::<DeployRefused>(&field.bytes[..field.length]) else {
+                continue;
+            };
+            if ev.kind == "deployRefused" && ev.label == "turret" && (ev.owner_id, ev.owner_generation) == own {
+                if self.notices.len() == NOTICES {
+                    self.notices.pop_front();
+                }
+                self.notices.push_back(NoticeAt {
+                    sequence: self.sequence,
+                    until: tick.saturating_add(wire::NOTICE_TICKS),
+                    value: Notice::message(None, crate::local::mission_view::TURRET_LIMIT_NOTICE),
+                });
+            }
         }
     }
 

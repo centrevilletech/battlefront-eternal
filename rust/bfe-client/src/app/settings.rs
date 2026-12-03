@@ -169,6 +169,10 @@ pub struct PersistedPlayerSettings {
     /// (an earlier build ignores the key).
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "host_settings")]
     pub host: Option<bfe_shell::screens::HostConfig>,
+    /// The profile's Battlefront II career: how many of each medal it has earned in Instant
+    /// Action (an earlier build keeps the key as it found it).
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "swbf2_career")]
+    pub swbf2_career: Option<Swbf2Career>,
     /// Unknown top-level keys written by another build, preserved across saves so
     /// an older build does not lose a newer build's settings and vice versa.
     #[serde(flatten, deserialize_with = "extra_top_level_keys")]
@@ -189,6 +193,81 @@ fn extra_top_level_keys<'de, D: serde::Deserializer<'de>>(
 fn host_settings<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<bfe_shell::screens::HostConfig>, D::Error> {
     let value = <Value as serde::Deserialize>::deserialize(deserializer)?;
     Ok(serde_json::from_value(value).ok())
+}
+
+/// A profile's Battlefront II career, as the 2005 game's profile keeps it: how many of each
+/// medal (Gunslinger, Frenzy, Demolition, Technician, Marksman, Regulator, Endurance, Guardian,
+/// War Hero) it has earned. From 4 of a kind the player is a Veteran of it and earns its bonus
+/// with the medal, from 32 Elite (the medal takes three quarters of its count), from 64
+/// Legendary (the bonus is kept for good in Instant Action). Network battles never read it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Swbf2Career {
+    #[serde(default)]
+    pub medals: [u16; 9],
+}
+
+impl Swbf2Career {
+    /// Adds a battle's medals, each kind held at the most a count can be.
+    pub fn add(&mut self, medals: [u8; 9]) {
+        for (kept, earned) in self.medals.iter_mut().zip(medals) {
+            *kept = kept.saturating_add(u16::from(earned));
+        }
+    }
+}
+
+/// Frames between tries to write the profile after a write of a battle's medals failed.
+pub const CAREER_SAVE_RETRY_FRAMES: u16 = 120;
+
+/// Where an Instant Action battle's medals stand in the profile's career.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CareerRecord {
+    /// Not added: no frame has shown the local player with a medal yet.
+    #[default]
+    Pending,
+    /// Added; the profile not yet written (tried again after `wait` frames).
+    Unsaved { wait: u16 },
+    Saved,
+}
+
+impl CareerRecord {
+    /// One frame of a finished battle: the local player's medals (None before his row is known)
+    /// join the career once, then the profile is written until a write succeeds.
+    pub fn step<E: std::fmt::Display>(&mut self, medals: Option<[u8; 9]>, career: &mut Option<Swbf2Career>,
+        save: impl FnOnce(Option<Swbf2Career>) -> Result<(), E>) {
+        if *self == CareerRecord::Pending {
+            let Some(medals) = medals.filter(|m| m.iter().any(|n| *n != 0)) else { return };
+            career.get_or_insert_with(Default::default).add(medals);
+            *self = CareerRecord::Unsaved { wait: 0 };
+        }
+        if let CareerRecord::Unsaved { wait } = self {
+            if *wait > 0 {
+                *wait -= 1;
+                return;
+            }
+            match save(*career) {
+                Ok(()) => *self = CareerRecord::Saved,
+                Err(error) => {
+                    eprintln!("Could not keep the career's medals (trying again): {error}");
+                    *self = CareerRecord::Unsaved { wait: CAREER_SAVE_RETRY_FRAMES };
+                }
+            }
+        }
+    }
+}
+
+// A career an earlier or later build wrote in another shape is dropped, never the whole file;
+// within its list one odd number counts as none (or the most a count holds), the rest kept.
+fn swbf2_career<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<Swbf2Career>, D::Error> {
+    let value = <Value as serde::Deserialize>::deserialize(deserializer)?;
+    let Some(list) = value.get("medals").and_then(Value::as_array) else {
+        return Ok(serde_json::from_value(value).ok());
+    };
+    let mut career = Swbf2Career::default();
+    for (kept, number) in career.medals.iter_mut().zip(list) {
+        // Clamped into a count, so the conversion cannot fail.
+        *kept = number.as_f64().filter(|n| n.is_finite()).map_or(0, |n| n.clamp(0., f64::from(u16::MAX)) as u16);
+    }
+    Ok(Some(career))
 }
 
 fn ia_settings<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<BTreeMap<String, i32>, D::Error> {
@@ -223,6 +302,7 @@ impl Default for PersistedPlayerSettings {
             ia_random: false,
             ia_settings: BTreeMap::new(),
             host: None,
+            swbf2_career: None,
             extra: BTreeMap::new(),
         }
     }
@@ -1088,6 +1168,51 @@ mod tests {
         app.host_config.server_name = "Changed".into();
         assert!(legacy.capture_from_shell_app(&app).unwrap());
         assert!(!written(&paths).contains("hunter2") && !written(&paths).contains("serverPasswords"));
+    }
+
+    #[test]
+    fn a_profile_keeps_its_2005_career_and_drops_one_of_another_shape() {
+        let mut kept: PersistedPlayerSettings =
+            serde_json::from_value(serde_json::json!({"swbf2Career": {"medals": [1, 2, 3, 4, 5, 6, 7, 8, 9]}})).unwrap();
+        kept.swbf2_career.as_mut().unwrap().add([1, 0, 0, 0, 0, 0, 0, 0, 255]);
+        let back = serde_json::to_value(&kept).unwrap();
+        assert_eq!((back["swbf2Career"]["medals"][0].as_u64(), back["swbf2Career"]["medals"][8].as_u64()), (Some(2), Some(264)));
+        let odd: PersistedPlayerSettings =
+            serde_json::from_value(serde_json::json!({"swbf2Career": "lots", "profileName": "Amber"})).unwrap();
+        assert_eq!((odd.swbf2_career, odd.profile_name.as_str()), (None, "Amber"));
+        assert!(serde_json::to_value(PersistedPlayerSettings::default()).unwrap().get("swbf2Career").is_none());
+    }
+
+    #[test]
+    fn one_odd_career_number_keeps_the_rest_of_the_career() {
+        let career = |medals: serde_json::Value| {
+            serde_json::from_value::<PersistedPlayerSettings>(serde_json::json!({"swbf2Career": {"medals": medals}}))
+                .unwrap().swbf2_career.map(|c| c.medals)
+        };
+        // Too large, a fraction, not a number, below zero, one too many.
+        assert_eq!(career(serde_json::json!([70000, 2.5, "x", -4, 5, 6, 7, 8, 9, 10])), Some([u16::MAX, 2, 0, 0, 5, 6, 7, 8, 9]));
+        assert_eq!(career(serde_json::json!([3])), Some([3, 0, 0, 0, 0, 0, 0, 0, 0]));
+    }
+
+    #[test]
+    fn the_career_waits_for_the_local_player_and_tries_a_failed_save_again() {
+        let mut career = None;
+        let mut record = CareerRecord::default();
+        let mut saves = 0;
+        // No local row yet, then one without medals: nothing added, nothing sealed.
+        record.step(None, &mut career, |_| -> Result<(), &str> { saves += 1; Ok(()) });
+        record.step(Some([0; 9]), &mut career, |_| -> Result<(), &str> { saves += 1; Ok(()) });
+        assert_eq!((record, career, saves), (CareerRecord::Pending, None, 0));
+        // The medals arrive; one write fails and is tried again later; the medals count once.
+        let won = [1, 0, 0, 0, 0, 0, 0, 0, 2];
+        let mut fail = true;
+        for _ in 0..u32::from(CAREER_SAVE_RETRY_FRAMES) + 2 {
+            record.step(Some(won), &mut career, |_| {
+                saves += 1;
+                if std::mem::take(&mut fail) { Err("disk full") } else { Ok(()) }
+            });
+        }
+        assert_eq!((record, career.map(|c| c.medals), saves), (CareerRecord::Saved, Some([1, 0, 0, 0, 0, 0, 0, 0, 2]), 2));
     }
 
     /// docs/invariants.md rule 9: starting and quitting without a change writes nothing, even for a

@@ -103,6 +103,16 @@ impl ScoreboardController {
         true
     }
 
+    /// Whether the peek board closes this frame. The 2005 game shows its board only while `Tab` is held, a short
+    /// press included: it closes as soon as a frame comes without `Tab`. The 2004 game's `TabHold` pins a tap open.
+    fn peek_released(&mut self) -> bool {
+        let tab_held = self.input.held.contains("Tab");
+        if self.model.family == GameFamily::Swbf2 {
+            return self.input.tab.step_held_only(tab_held);
+        }
+        self.input.tab.step(tab_held, self.input.time)
+    }
+
     /// Closes the peek scoreboard (`close`).
     ///
     /// Only `BoardState::Peek` can be closed via `close`; the end-of-match table (`BoardState::End`)
@@ -331,8 +341,7 @@ impl ScoreboardController {
         // In `Peek` mode, check `TabHold::step` to see whether releasing `Tab` should close
         // the overlay, and refresh live scores from `port` every frame while it stays open.
         if self.model.state == BoardState::Peek {
-            let tab_held = self.input.held.contains("Tab");
-            if self.input.tab.step(tab_held, self.input.time) {
+            if self.peek_released() {
                 self.model.close();
                 self.drain_model_events(port, height);
                 return;
@@ -404,6 +413,47 @@ mod tests {
         old.model.open(BoardState::Peek, &self::port(GameFamily::Swbf1, false));
         assert_eq!(old.model.mode, SortMode::Kills);
         assert_eq!(old.model.page, BoardPage::Table);
+    }
+
+    // Stock: the 2005 board shows only while Tab is held, however short the press; the 2004 board pins a tap
+    // (under 0.5 s) open until the next press.
+    #[test]
+    fn a_2005_board_closes_when_tab_is_let_go_and_a_2004_tap_stays_open() {
+        for (family, tapped_open) in [(GameFamily::Swbf2, false), (GameFamily::Swbf1, true)] {
+            let port = port(family, false);
+            let mut c = ScoreboardController::new(768.0);
+            c.input.time = 10.0;
+            c.model.open(BoardState::Peek, &port);
+            c.input.tab.start(c.input.time);
+            let _ = c.input.key("Tab", true, false, false, false, |_, _| None);
+            c.input.time = 10.05;
+            assert!(!c.peek_released(), "{family:?}: open while Tab is held");
+            let _ = c.input.key("Tab", false, false, true, true, |_, _| None);
+            c.input.time = 10.1;
+            assert_eq!(!c.peek_released(), tapped_open, "{family:?}: a tap");
+            c.input.time = 11.0;
+            assert_eq!(!c.peek_released(), tapped_open, "{family:?}: later");
+            // Held past half a second then let go: both close.
+            let mut c = ScoreboardController::new(768.0);
+            c.model.open(BoardState::Peek, &port);
+            c.input.tab.start(0.0);
+            let _ = c.input.key("Tab", true, false, false, false, |_, _| None);
+            c.input.time = 0.3;
+            assert!(!c.peek_released());
+            c.input.time = 0.8;
+            assert!(!c.peek_released());
+            let _ = c.input.key("Tab", false, false, true, true, |_, _| None);
+            c.input.time = 0.9;
+            assert!(c.peek_released(), "{family:?}: a hold closes on release");
+            // Pressed and let go before any frame looked (a quick tap, a slow frame): the 2005 board closes too.
+            let mut c = ScoreboardController::new(768.0);
+            c.model.open(BoardState::Peek, &port);
+            c.input.tab.start(0.0);
+            let _ = c.input.key("Tab", true, false, false, false, |_, _| None);
+            let _ = c.input.key("Tab", false, false, true, true, |_, _| None);
+            c.input.time = 0.016;
+            assert_eq!(!c.peek_released(), tapped_open, "{family:?}: a tap within one frame");
+        }
     }
 
     #[test]

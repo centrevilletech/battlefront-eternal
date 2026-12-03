@@ -129,6 +129,29 @@ impl<C: HasContext> WorldPass<C> {
         true
     }
 
+    /// A world draw's float value that changes every frame (a 2005 energy
+    /// material's pulse in `brightness`): set in place of the one it had, so
+    /// the draw's list does not grow. False for a name its program lacks.
+    pub fn world_uniform_set<M: MultiDraw>(&mut self, core: &Core<C, M>, w: u32, name: &str, values: &[f32]) -> bool {
+        let Some(world) = self.world.get_mut(w as usize) else { return false };
+        let program = &core.programs[world.program];
+        let Some(slot) = program.uniforms.iter().position(|(n, _, _)| n == name) else { return false };
+        set_float_uniform(&mut world.uniforms, slot, values);
+        true
+    }
+
+    /// Reads the current float material value stored on world draw `w` for
+    /// uniform `name`, if present (diagnostic capture for energy pulse checks).
+    pub fn world_uniform_get<M: MultiDraw>(&self, core: &Core<C, M>, w: u32, name: &str) -> Option<[f32; 4]> {
+        let world = self.world.get(w as usize)?;
+        let program = &core.programs[world.program];
+        let slot = program.uniforms.iter().position(|(n, _, _)| n == name)?;
+        match world.uniforms.iter().rev().find(|(s, _)| *s == slot)?.1 {
+            Value::F(_, v) => Some(v),
+            Value::I(_) => None,
+        }
+    }
+
     // A world draw's lamps this frame (a DYNAMIC bucket's, while lamps are
     // on): values [4 lamp table indices (-1: none), count], its program's
     // WORLD_LAMP_UNIFORMS, set in place of last frame's.
@@ -349,7 +372,20 @@ impl<C: HasContext> WorldPass<C> {
     }
 }
 
-// A draw's material values (the uniforms add_program was told of, by slot),
+/// Updates a float uniform slot in place so per-frame material changes (such as
+/// 2005 energy pulse `brightness`) never grow the draw item's uniform list.
+pub(crate) fn set_float_uniform(uniforms: &mut Vec<(usize, Value)>, slot: usize, values: &[f32]) {
+    let mut v = [0.0f32; 4];
+    let n = values.len().min(4);
+    v[..n].copy_from_slice(&values[..n]);
+    let value = Value::F(n, v);
+    match uniforms.iter_mut().rev().find(|(s, _)| *s == slot) {
+        Some(entry) => entry.1 = value,
+        None => uniforms.push((slot, value)),
+    }
+}
+
+// A draw's material values (the uniforms add_program was given, by slot),
 // each set only when it differs from what the program holds.
 pub(crate) fn material_values<C: HasContext>(gl: &C, stats: &mut Stats, program: &mut Program<C>, values: &[(usize, Value)]) {
     for &(slot, value) in values {
@@ -432,5 +468,28 @@ mod fade_tests {
         assert!(!super::box_beyond(&view, &[225., -5., -15.], &[235., 5., -5.], 220.));
         assert!(super::sphere_beyond(&view, &[0., 0., -300.], 50., 220.) && !super::sphere_beyond(&view, &[0., 0., -300.], 90., 220.));
         assert!(!super::box_beyond(&view, &[-5., -5., -320.], &[5., 5., -300.], f64::INFINITY));
+    }
+
+    #[test]
+    fn set_float_uniform_updates_drawn_item_brightness_in_place_without_growing() {
+        use crate::core::Value;
+        let mut uniforms = vec![
+            (2usize, Value::F(1, [1.0, 0.0, 0.0, 0.0])),
+            (5usize, Value::F(1, [1.0, 0.0, 0.0, 0.0])), // brightness slot
+            (7usize, Value::I(1)),
+        ];
+        for b in [0.25f32, 0.62, 0.99, 0.20] {
+            super::set_float_uniform(&mut uniforms, 5, &[b]);
+            assert_eq!(uniforms.len(), 3, "uniform list must not grow on per-frame pulse");
+            assert!(uniforms[1] == (5, Value::F(1, [b, 0.0, 0.0, 0.0])));
+            assert!(uniforms[0] == (2, Value::F(1, [1.0, 0.0, 0.0, 0.0])));
+            assert!(uniforms[2] == (7, Value::I(1)));
+        }
+        // Missing slot appends once, then updates in place.
+        super::set_float_uniform(&mut uniforms, 9, &[0.42]);
+        assert_eq!(uniforms.len(), 4);
+        super::set_float_uniform(&mut uniforms, 9, &[0.84]);
+        assert_eq!(uniforms.len(), 4);
+        assert!(uniforms[3] == (9, Value::F(1, [0.84, 0.0, 0.0, 0.0])));
     }
 }

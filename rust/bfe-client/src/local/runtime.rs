@@ -52,9 +52,78 @@ pub struct Input<'a> {
     pub flight_mode: bool,
 }
 
+/// Result of asking the local world to change the player's unit at a command post.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ChangeOutcome {
+    /// A 2005 mission world applied the change immediately.
+    Changed,
+    /// The rule refused the change with this human-readable reason (zero world mutation).
+    Refused(String),
+    /// A 2004 world approved the rule check; queue `HsCommandKind::Change` for the next players step.
+    UseCommand,
+}
+
 // This trait fixes the runtime boundary while cold setup and Context bodies
 // develop independently. Production must use Context; observers in tests
 // check host ordering and errors, never replace a gameplay solver.
+/// `anim=SECONDS/FUNCTION,...` or `anim=SECONDS/GROUP/CALL,...` in `BFE_BENCH`:
+/// at that battle time the local world runs the mission's own function of
+/// that name (Kashyyyk's `PlayAnimDown`, which its gate panel's death calls:
+/// the gate, its barrier and the bots' route together), or makes one call
+/// (play, pause or rewind) on that world animation group, so a film can show
+/// on cue what the battle's own event starts. Several at one time run in the
+/// order listed.
+fn bench_animation_calls() -> &'static [(f64, String, Option<bfe_sim::battle::ground_anims::AnimationCall>)] {
+    use bfe_sim::battle::ground_anims::AnimationCall;
+    static CALLS: std::sync::OnceLock<Vec<(f64, String, Option<AnimationCall>)>> = std::sync::OnceLock::new();
+    CALLS.get_or_init(|| {
+        let Ok(query) = std::env::var("BFE_BENCH") else { return Vec::new() };
+        let Some(list) = query.split('&').filter_map(|pair| pair.split_once('=')).find(|(name, _)| *name == "anim").map(|(_, list)| list) else {
+            return Vec::new();
+        };
+        list.split(',').filter_map(|item| {
+            let mut parts = item.split('/');
+            let seconds: f64 = parts.next()?.trim().parse().ok()?;
+            let name = parts.next()?.trim().to_string();
+            let call = match parts.next().map(str::trim) {
+                None => None,
+                Some("play") => Some(AnimationCall::Play),
+                Some("pause") => Some(AnimationCall::Pause),
+                Some("rewind") => Some(AnimationCall::Rewind),
+                Some(_) => return None,
+            };
+            // The nearest tick (a bench switch: a time below zero is tick 0).
+            Some((f64::from((seconds * 60. + 0.5) as u32), name, call))
+        }).collect()
+    })
+}
+
+/// `place=SECONDS/hover|soldier/X/Y/Z,...` in `BFE_BENCH`: at that battle time
+/// stands a hover vehicle or soldier at `(X, Y, Z)` in the local world so GPU
+/// films can verify moving-prop collision on cue. Inactive outside `BFE_BENCH`.
+fn bench_place_calls() -> &'static [(f64, bool, [f64; 3])] {
+    static PLACES: std::sync::OnceLock<Vec<(f64, bool, [f64; 3])>> = std::sync::OnceLock::new();
+    PLACES.get_or_init(|| {
+        let Ok(query) = std::env::var("BFE_BENCH") else { return Vec::new() };
+        let Some(list) = query.split('&').filter_map(|pair| pair.split_once('=')).find(|(name, _)| *name == "place").map(|(_, list)| list) else {
+            return Vec::new();
+        };
+        list.split(',').filter_map(|item| {
+            let mut parts = item.split('/');
+            let seconds: f64 = parts.next()?.trim().parse().ok()?;
+            let is_hover = match parts.next()?.trim() {
+                "hover" => true,
+                "soldier" => false,
+                _ => return None,
+            };
+            let x: f64 = parts.next()?.trim().parse().ok()?;
+            let y: f64 = parts.next()?.trim().parse().ok()?;
+            let z: f64 = parts.next()?.trim().parse().ok()?;
+            Some((f64::from((seconds * 60. + 0.5) as u32), is_hover, [x, y, z]))
+        }).collect()
+    })
+}
+
 pub trait Engine {
     fn replay_image(&mut self, _tick: u32, _writer: &mut bfe_storage::replay::Recorder) -> Result<(), String> { Ok(()) }
 
@@ -92,7 +161,24 @@ pub trait Engine {
     fn decline_hero_offer(&mut self, _place: usize) -> Result<bool, String> {
         Ok(false)
     }
+    /// The player takes the hero offered to the battle's character at `place`; whether an offer was open.
+    fn accept_hero_offer(&mut self, _place: usize) -> Result<bool, String> {
+        Ok(false)
+    }
+    /// The player changes unit to `class` at the command post they stand in: applied immediately (2005),
+    /// refused with a reason, or approved to run in the players step (2004).
+    fn change_unit_at_post(&mut self, _class: &str) -> Result<ChangeOutcome, String> {
+        Ok(ChangeOutcome::UseCommand)
+    }
     fn door_frame(&self, _out: &mut Vec<bfe_sim::space::SpaceDoorSnapshot>) -> Result<(), String> { Ok(()) }
+    /// A ground battle's world animation clocks (None for none).
+    fn world_anim_frame(&self, _out: &mut Option<Vec<(u16, u8, u32)>>) -> Result<(), String> { Ok(()) }
+    /// A mission's call on a world animation group, made from outside its script (the bench's `anim`).
+    fn world_animation_call(&mut self, _name: &str, _call: bfe_sim::battle::ground_anims::AnimationCall) -> bool { false }
+    /// A mission function run by name from outside its script (the bench's `anim`).
+    fn mission_call(&mut self, _name: &str) -> bool { false }
+    /// Places a hover vehicle (`is_hover`) or standing soldier at `at` (the bench's `place`).
+    fn bench_place(&mut self, _is_hover: bool, _at: [f64; 3]) -> bool { false }
     fn publish(&mut self, facts: &[f64]) -> Result<Publication<'_>, String>;
     fn acknowledge(
         &mut self,
@@ -107,6 +193,11 @@ pub trait Engine {
     }
     fn refused(&self) -> u64 {
         0
+    }
+    /// Faults the world counted in this battle. An engine with no world of its own counts none; a
+    /// world that cannot be read is an error, never a 0.
+    fn battle_faults(&self) -> Result<u32, String> {
+        Ok(0)
     }
     fn host_counters(&self) -> HostCounters {
         HostCounters::default()
@@ -182,6 +273,7 @@ impl<E: Engine> Runtime<E> {
         let mut receiver = Receiver::with_bounds(admission.registry, admission.wire_bounds);
         receiver.control_family = admission.family;
         receiver.registry = true;
+        receiver.deployed_local = true;
         receiver.welcomed = true;
         receiver.own.id = admission.player_id;
         let welcome_bytes = admission.publication;
@@ -288,6 +380,7 @@ impl<E: Engine> Runtime<E> {
         published.copy_into(&mut slot.block, &mut slot.bytes);
         self.engine.space_sample(&mut slot.space)?;
         self.engine.door_frame(&mut slot.doors)?;
+        self.engine.world_anim_frame(&mut slot.world_anim_clocks)?;
         slot.mission_score = self.engine.mission_score();
         self.engine.mission_view(0, &mut slot.mission_view);
         slot.tick = 0.0;
@@ -336,6 +429,20 @@ impl<E: Engine> Runtime<E> {
     pub fn tick(&self) -> f64 {
         self.clock.tick()
     }
+    /// The player's team as the world last published it (0 before any publication).
+    pub fn own_team(&self) -> u8 {
+        self.receiver.as_ref().map_or(self.own.team, |r| r.own.team)
+    }
+    /// The player's skipped updates so far: how many publications had a fault
+    /// for him, and the earliest reason.
+    pub fn publication_faults(&self) -> (u32, Option<&str>) {
+        (self.faults.total, self.faults.earliest.as_deref())
+    }
+    /// Total simulation boundary faults recorded on the world in this battle (an error when the
+    /// world cannot be read: a test must fail then, not read 0).
+    pub fn battle_faults(&self) -> Result<u32, String> {
+        self.engine.battle_faults()
+    }
     pub fn refusals(&self) -> u64 {
         self.refused.saturating_add(self.engine.refused())
     }
@@ -378,6 +485,27 @@ impl<E: Engine> Runtime<E> {
     /// The Decline key: the hero offered to the player passes on at once (an offer already ended is no fault).
     pub fn decline_hero_offer(&mut self, place: usize) -> Result<(), String> {
         self.engine.decline_hero_offer(place).map(|_| ())
+    }
+
+    /// The deployment screen's choice after the Enter/Use key at a command post: the world replaces the player's
+    /// soldier where he stands with `class`, returning `Some(reason)` when the rule refuses it.
+    pub fn change_unit(&mut self, team: u8, class_name: &str) -> Result<Option<String>, String> {
+        // A 2005 soldier is changed from here (his mission connection holds him), done or refused; the world spawns
+        // the class itself. A 2004 soldier is checked here so refusals report their reason immediately, and
+        // accepted changes run inside the players step where his store is live.
+        match self.engine.change_unit_at_post(class_name)? {
+            ChangeOutcome::Changed => Ok(None),
+            ChangeOutcome::Refused(why) => Ok(Some(why)),
+            ChangeOutcome::UseCommand => {
+                self.engine.human_command(HsCommandKind::Change, team, class_name, "")?;
+                Ok(None)
+            }
+        }
+    }
+
+    /// The Accept key: the hero offered to the player is theirs and their soldier leaves without a death.
+    pub fn accept_hero_offer(&mut self, place: usize) -> Result<(), String> {
+        self.engine.accept_hero_offer(place).map(|_| ())
     }
 
     // Native admission publishes tick zero to establish the controlled
@@ -430,6 +558,7 @@ impl<E: Engine> Runtime<E> {
         self.facts[WireWorldFacts::AT] = now_ms;
         self.facts[WireWorldFacts::UNIX_MS] = self.unix_ms + now_ms.floor();
         self.engine.door_frame(&mut slot.doors)?;
+        self.engine.world_anim_frame(&mut slot.world_anim_clocks)?;
         let published = self.engine.publish(&self.facts)?;
         published.copy_into(&mut slot.block, &mut slot.bytes);
         slot.tick = current_tick;
@@ -528,6 +657,21 @@ impl<E: Engine> Runtime<E> {
             return Err("local battle is closed".into());
         }
         let mut input = self.clock.input();
+        for (tick, name, call) in bench_animation_calls() {
+            if *tick == input.tick {
+                let made = match call {
+                    Some(call) => self.engine.world_animation_call(name, *call),
+                    None => self.engine.mission_call(name),
+                };
+                eprintln!("bench: animation tick={tick} name={name} call={call:?} made={made}");
+            }
+        }
+        for &(tick, is_hover, at) in bench_place_calls() {
+            if tick == input.tick {
+                let made = self.engine.bench_place(is_hover, at);
+                eprintln!("bench: place tick={tick} hover={is_hover} at={at:?} made={made}");
+            }
+        }
         self.now_ms += 1000. / 60.;
         input.at = self.now_ms;
         input.mouse_scale = 1.;

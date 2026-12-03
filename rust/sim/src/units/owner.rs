@@ -14,11 +14,13 @@ pub(crate) struct Units {
     pub(super) muzzles: muzzles::MuzzleRigs,
     /// Per-map world bounds for `GameFamily::Swbf2` battles (`None` for 2004).
     pub(crate) map_world_bounds: Option<super::damage::MapWorldBounds>,
+    /// True during a change-of-unit spawn: places the body at its exact feet with no downward raycast.
+    pub(crate) exact_spawn: bool,
 }
 impl Units {
     pub(crate) const fn new() -> Self {
         Self { spawn_path: None, infantry: None, phase: None, state: None, factory: None, hulls: None,
             body_poses: live_pose::BodyPoses::new(), muzzles: muzzles::MuzzleRigs::new(),
-            map_world_bounds: None }
+            map_world_bounds: None, exact_spawn: false }
     }
 }

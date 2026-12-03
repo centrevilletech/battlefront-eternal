@@ -198,7 +198,23 @@ pub struct Tuning {
 
 fn nonnegative(value: f64) -> bool { value.is_finite() && value >= 0.0 }
 
+/// Endurance's bonus (Energy Regen): energy comes back this many times as fast.
+pub const ENDURANCE_RESTORE: f64 = 1.5;
+
 impl Tuning {
+    /// The class's numbers for a soldier who holds Endurance's bonus (or as they are): both
+    /// recovery rates, moving and standing, times [`ENDURANCE_RESTORE`].
+    pub fn with_endurance(&self, held: bool) -> Self {
+        if !held {
+            return *self;
+        }
+        Self {
+            energy_restore: self.energy_restore * ENDURANCE_RESTORE,
+            energy_restore_idle: self.energy_restore_idle * ENDURANCE_RESTORE,
+            ..*self
+        }
+    }
+
     /// May also be checked when resolving a prepared class.
     pub fn validate(&self) -> Result<(), ProfileError> {
         let controls = [self.stand, self.crouch, self.sprint, self.jump, self.jet, self.roll, self.tumble];
@@ -751,6 +767,20 @@ impl Mover {
                 if f > 0.0 && s.abs() <= PROVISIONAL_FORWARD_ROLL_SIDE_RATIO * f { RollDirection::Forward }
                 else if s < 0.0 { RollDirection::Left } else { RollDirection::Right }
             });
+            // The game's tick drives the soldier by his keys before it looks at the roll, so a direction key
+            // pressed on the roll's own tick has already moved him when the roll boosts his motion: a roll from
+            // standing with the key and the roll pressed together goes along the key (stock captures).
+            if !controls.owns_horizontal() {
+                let mut mode = if self.posture == Posture::Crouch {
+                    tuning.crouch.mode(PROVISIONAL_CROUCH_BRAKE)
+                } else {
+                    tuning.stand.mode(PROVISIONAL_STANDING_BRAKE)
+                };
+                if self.posture != Posture::Crouch && input.forward < 0.0 && self.max_speed > 0.0 {
+                    mode.forward *= self.max_strafe / self.max_speed;
+                }
+                self.drive_swbf2_ground(input, dt, &trig, false, mode);
+            }
             self.boost_roll(&trig, self.max_speed * tuning.roll_speed_factor);
             self.posture = PROVISIONAL_ROLL_POSTURE;
             self.state_time = 0.0;

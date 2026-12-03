@@ -97,7 +97,7 @@ impl Default for Eligibility { fn default() -> Self { Self { valid: false, posts
 // EntityWorldCapture owns immutable protocol maps alongside reusable rows.
 // Foreign facts have fixed capacities independent of the current roster.
 // Only cold admission can replace definition maps or grow weapon defaults.
-pub struct Source { ordnance_ids: Vec<u32>, dynamic_faults: [StrId; 7], projectiles: super::store_projectiles::Capture, own_stagger: super::stagger::Stagger, eligibility: [Eligibility; 8], eligibility_key: Option<(f64, f64, bool)>, own: super::store_own::Capture, flight_names: [StrId; 14], pub capture: store_capture::Capture, states: [StrId; 3], world: super::store_world::Units, summaries: super::store_summaries::Summaries, stage: super::stagger::Stagger, peers: Vec<crate::gen::WireStorePeer>, input: Vec<f64>, fields: super::store_world::WorldFields, melee: super::melee::Fields, names: [StrId; 5], thrown: super::thrown::Fields,
+pub struct Source { ordnance_ids: Vec<u32>, dynamic_faults: [StrId; 7], projectiles: super::store_projectiles::Capture, own_stagger: super::stagger::Stagger, eligibility: [Eligibility; 8], eligibility_key: Option<(f64, f64, bool)>, own: super::store_own::Capture, own_turret_ask: Option<(f64, [f64; 2])>, flight_names: [StrId; 14], pub capture: store_capture::Capture, states: [StrId; 3], world: super::store_world::Units, summaries: super::store_summaries::Summaries, stage: super::stagger::Stagger, peers: Vec<crate::gen::WireStorePeer>, input: Vec<f64>, fields: super::store_world::WorldFields, melee: super::melee::Fields, names: [StrId; 5], thrown: super::thrown::Fields,
     /// What a scripted network battle's mission says at the publication being
     /// captured; none in every other battle.
     pub(crate) mission: Option<Box<super::mission::Bank>>,
@@ -291,6 +291,7 @@ impl Source {
         let team = store.character.get(character).ok_or("own spectator correction not implemented")?.team;
         let slot = store.battle.characters.iter().position(|&r| r == character).unwrap_or(255);
         let identity = connection.unit.and_then(|r| store.unit.get(r).map(|u| (r.slot as f64, u.generation))).unwrap_or((0., 0.));
+        let spawn_protected = connection.unit.and_then(|r| store.unit.get(r).map(|u| !u.combat.dead && !u.removed && crate::units::f3::spawn_protected_in(w.units, r.slot, u))).unwrap_or(false);
         let index = self.eligibility(w,tick,epoch,team)?; let eligibility = &self.eligibility[index];
         let connection = crate::battle::f4_connections::wire_view_in(w.battle,store,&handle).ok_or("own spectator correction not implemented")?;
         // The team cache holds shared capacity. Each connection's own menu also reflects its match points.
@@ -310,7 +311,7 @@ impl Source {
             &eligibility.classes
         };
         self.summaries.own(tick, epoch, store, &self.capture, character, super::store_summaries::Spawn {
-            connection, identity, team, slot, posts: &eligibility.posts, classes,
+            connection, identity, team, slot, spawn_protected, posts: &eligibility.posts, classes,
             pending: foreign.pending.then_some((foreign.pending_class, foreign.pending_post)),
             auto: foreign.auto.then_some((foreign.auto_team, foreign.auto_class, foreign.auto_post)),
         }, &mut self.own_stagger)
@@ -344,7 +345,7 @@ impl Source {
         if unit.team != 1. && unit.team != 2. { return Err("invalid own team"); }
         if self.capture.class_id(unit.class_name) == 0. { return Err("player class prerequisite missing"); }
         let defs = &crate::combat::module::defs_ref(&w.combat).weapons;
-        self.own.mounted.value.clear(); self.own.remote.value.clear();
+        self.own.mounted.value.clear(); self.own.remote.value.clear(); self.own_turret_ask = None;
         let mut vehicle = None;
         // captureMountedControl requires both the unit life and the live lease.
         // A reused hull slot alone cannot authorize a rider correction.
@@ -366,7 +367,7 @@ impl Source {
                     |weapons| self.own.mount(mode, v.target_id, v.target_generation, lease.index, &aim[..count], flags, weapons, defs))?;
                 if mode == 4 { vehicle = Some((hull, v)); }
             } else if let Some(turret) = lease.turret {
-                crate::vehicles::module::f2::live_seats::wire_own_turret_in(w.fleet,w.units,w.battle,store, turret, &mut self.own, defs)?;
+                let _ = crate::vehicles::module::f2::live_seats::wire_own_turret_in(w.fleet,w.units,w.battle,store, turret, &mut self.own, defs)?;
             } else { return Err("mounted control lease prerequisite missing"); }
         }
         if !foreign.view.profile_found { return Err("binding profile mismatch"); }
@@ -424,7 +425,7 @@ impl Source {
         if unit.team != 1. && unit.team != 2. { return Err("invalid own team"); }
         if self.capture.class_id(unit.class_name) == 0. { return Err("player class prerequisite missing"); }
         let defs = &crate::combat::module::defs_ref(&w.combat).weapons;
-        self.own.mounted.value.clear(); self.own.remote.value.clear();
+        self.own.mounted.value.clear(); self.own.remote.value.clear(); self.own_turret_ask = None;
         let mut vehicle = None;
         if let Some(lease) = unit.seat {
             let lease = store.seat_lease.get(lease).filter(|l| !l.released && l.unit == Some(reference) && l.generation == unit.generation)
@@ -443,7 +444,7 @@ impl Source {
                     |weapons| self.own.mount(mode, v.target_id, v.target_generation, lease.index, &aim[..count], flags, weapons, defs))?;
                 if mode == 4 { vehicle = Some((hull, v)); }
             } else if let Some(turret) = lease.turret {
-                crate::vehicles::module::f2::live_seats::wire_own_turret_in(w.fleet,w.units,w.battle,store, turret, &mut self.own, defs)?;
+                self.own_turret_ask = crate::vehicles::module::f2::live_seats::wire_own_turret_in(w.fleet,w.units,w.battle,store, turret, &mut self.own, defs)?;
             } else { return Err("mounted control lease prerequisite missing"); }
         }
         if !foreign.view.profile_found { return Err("binding profile mismatch"); }
@@ -520,7 +521,7 @@ pub(crate) fn wire_store_source_create_in(w: &mut crate::world::owner::World) ->
     // Intern those names cold, including the empty message and trick names.
     // No first-seen flight status may allocate during publication.
     let flight_names = ["", "barrel", "loop", "immelmann", "Locking", "Locked", "Takeoff path blocked", "Landing path blocked", "Too fast", "No landing zone", "Press SPACE to land", "Flight ceiling", "Leaving battlefield", ""].map(|n| w.sim.strings.intern_str(n));
-    owner.sources.insert(Source { ordnance_ids, dynamic_faults: ["invalid projectile sample", "invalid projectile integer", "invalid projectile channel", "invalid projectile type/orientation", "combat capture capacity exceeded", "dynamic projectile capture capacity exceeded", "combat definition absent from matched registry"].map(|s| w.sim.strings.intern_str(s)), projectiles: Default::default(), own_stagger: super::stagger::Stagger::own(), eligibility: std::array::from_fn(|_| Eligibility::default()), eligibility_key: None, own, flight_names, capture, states: [setup.unbuilt, setup.built, setup.destroyed], world: Default::default(), summaries: Default::default(), stage: super::stagger::Stagger::new(), peers: setup.peers, input: vec![0.; crate::gen::WireWorldFacts::WORDS + 256 * crate::gen::WirePublicationLink::WORDS], fields: Default::default(), melee: Default::default(), thrown: Default::default(),
+    owner.sources.insert(Source { ordnance_ids, dynamic_faults: ["invalid projectile sample", "invalid projectile integer", "invalid projectile channel", "invalid projectile type/orientation", "combat capture capacity exceeded", "dynamic projectile capture capacity exceeded", "combat definition absent from matched registry"].map(|s| w.sim.strings.intern_str(s)), projectiles: Default::default(), own_stagger: super::stagger::Stagger::own(), eligibility: std::array::from_fn(|_| Eligibility::default()), eligibility_key: None, own, own_turret_ask: None, flight_names, capture, states: [setup.unbuilt, setup.built, setup.destroyed], world: Default::default(), summaries: Default::default(), stage: super::stagger::Stagger::new(), peers: setup.peers, input: vec![0.; crate::gen::WireWorldFacts::WORDS + 256 * crate::gen::WirePublicationLink::WORDS], fields: Default::default(), melee: Default::default(), thrown: Default::default(),
         names: [setup.unbuilt, setup.built, setup.destroyed, w.sim.strings.intern_str("waiting"), w.sim.strings.intern_str("active")], mission: None, space: None }).unwrap_or(0)
 
 }
@@ -689,6 +690,7 @@ impl Source {
             let complete: &[f64] = &[6., 7., 8., 9., 10., f64::from(crate::movement::soldier::swbf2::body::DISPLAY_SCHEMA),
                 f64::from(super::mission::STATE_SCHEMA), f64::from(super::mission::SYSTEM_SCHEMA), f64::from(super::mission::FLAG_SCHEMA),
                 f64::from(super::mission::HERO_OFFER_SCHEMA), f64::from(super::mission::SPECIALIST_SCHEMA),
+                f64::from(super::mission::TALLY_SCHEMA), f64::from(super::world_anim::SCHEMA),
                 f64::from(super::space::FIGHTER_SCHEMA), f64::from(super::space::FRIGATES_SCHEMA),
                 f64::from(super::space::ORDNANCE_SCHEMA), f64::from(super::space::PROPS_SCHEMA),
                 super::melee::SCHEMA, super::thrown::SCHEMA];
@@ -770,7 +772,8 @@ impl super::publisher::World for PublicationWorld<'_> {
             u.seat.and_then(|r| store.seat_lease.get(r)).and_then(|l| l.vehicle).and_then(|r| store.vehicle.get(r)).map(|v| v.position)
                 .unwrap_or_else(|| match &u.soldier { UnitBody::Soldier(s) => s.position, UnitBody::Droideka(d) => d.position })
         });
-        super::publisher::Actor { present: true, spectator: peer.character.is_none(), unit: unit.map(|(r, u)| (r.slot as f64, u.generation)), position,
+        let spawn_protected = unit.is_some_and(|(r, u)| !u.combat.dead && !u.removed && crate::units::f3::spawn_protected_in(self.w.units, r.slot, u));
+        super::publisher::Actor { present: true, spectator: peer.character.is_none(), unit: unit.map(|(r, u)| (r.slot as f64, u.generation)), position, spawn_protected,
             ack: self.source.mailbox(&self.w,peer.id).map_or(0.,|m|m.state.ack), ack_tick: self.source.mailbox(&self.w,peer.id).map_or(0.,|m|m.state.ack_tick), discarded_input: self.source.mailbox(&self.w,peer.id).map_or(0.,|m|m.state.discarded),
             discarded_actions }
     }
@@ -781,6 +784,14 @@ impl super::publisher::World for PublicationWorld<'_> {
     fn own(&mut self, peer: u32, epoch: f64) -> super::codec::Result<super::publisher::Correction<'_>> {
         let (id, generation) = self.source.own(&self.w,peer,epoch)?;
         Ok(super::publisher::Correction { id, generation, schema: 11., payload: &self.source.own.payload.value })
+    }
+    fn own_with_ask(&mut self, peer: u32, epoch: f64) -> super::codec::Result<super::publisher::OwnCapture<'_>> {
+        let (id, generation) = self.source.own(&self.w, peer, epoch)?;
+        let turret_ask = self.source.own_turret_ask;
+        Ok(super::publisher::OwnCapture {
+            correction: super::publisher::Correction { id, generation, schema: 11., payload: &self.source.own.payload.value },
+            turret_ask,
+        })
     }
     // CombatCapture.drain runs only after shared capture succeeds.
     // Consume the foreign callback journal first, then native dynamic samples.

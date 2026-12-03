@@ -70,6 +70,10 @@ impl SpringPolygons<'_> {
     pub fn moving(&self, index: usize) -> bool {
         match self { Self::Recorded(rows) => rows[index].moving, Self::Native(rows) => rows[index].moving }
     }
+    /// A world-animated prop's polygon (a recorded gather has none).
+    pub fn prop(&self, index: usize) -> bool {
+        match self { Self::Recorded(_) => false, Self::Native(rows) => rows[index].prop }
+    }
     pub fn triangles(&self, index: usize) -> usize {
         match self { Self::Recorded(rows) => rows[index].triangles.len(), Self::Native(rows) => rows[index].tris.len() }
     }
@@ -125,6 +129,11 @@ pub trait VehicleWorld {
     fn has_water(&mut self) -> bool;
     /// Whether a point is in one of the map's death regions.
     fn in_death_region(&mut self, position: &Vector3) -> bool;
+    /// The damage a second a 2005 damage region the hull's bounding sphere reaches into does to its kind of health.
+    fn region_damage(&mut self, _hull: usize, _center: &Vector3, _radius: f64) -> f64 { 0.0 }
+    /// Whether a point of a 2005 ground battle is in a region its mission script made deadly (a craft in flight
+    /// meets these as everything else does; the map's own kill height and 2004 regions are not asked here).
+    fn in_script_death_region(&mut self, _position: &Vector3) -> bool { false }
     /// The battle's hook: a hull took `amount`, credited to `attacker`.
     fn damaged(&mut self, hull: usize, amount: f64, attacker: &crate::gen::OrdnanceOwner);
     /// Vehicles.destroyedCrew: the bots aboard a destroyed hull let go and killed.

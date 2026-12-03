@@ -88,6 +88,8 @@ pub struct Sender {
     pub(crate) edge_ack_lane: Lane,
     // The newest command's flight settings and pad, sent with its view.
     flight: Option<ClientFlightCommand>,
+    // A 2005 turret gunner's look stick as a speed (the pad's axes) when not flying.
+    turret_pad: [f64; 4],
     pointers: [Pointer; 128],
     pointer_at: usize,
     pointer_count: usize,
@@ -291,6 +293,7 @@ impl Sender {
             last_sent_swbf2: None,
             edge_ack_lane: Lane::Events,
             flight: None,
+            turret_pad: [0.; 4],
             pointers: [Pointer::default(); 128],
             pointer_at: 0,
             pointer_count: 0,
@@ -885,6 +888,7 @@ impl Sender {
             }
         }
         self.flight = flying.then(|| flight.clone());
+        self.turret_pad = if flying { [0.; 4] } else { flight.pad_axes };
         if self.local {
             self.cooldown = self.cooldown.saturating_sub(1);
             self.calm += 1;
@@ -1400,6 +1404,17 @@ impl Sender {
         }
         self.send_spawn(receiver, class_id, post_id);
     }
+    /// Ask to change unit to `class_id` at the command post he stands in, while he lives: a spawn request
+    /// sent alive, which a server with the rule takes as the change and an older one ignores.
+    pub fn request_change(&mut self, receiver: &Receiver, class_id: usize, post_id: usize) {
+        if receiver.spectator || !receiver.own.alive || !receiver.complete || receiver.corrections == 0 {
+            return;
+        }
+        let tick = self.last_tick.max(receiver.latest + 1.);
+        let edge = self.edge(3., tick);
+        edge[e::CLASS_ID] = class_id as f64;
+        edge[e::POST_ID] = post_id as f64;
+    }
     fn send_spawn(&mut self, receiver: &Receiver, class_id: usize, post_id: usize) {
         self.spawned = true;
         self.pick = None;
@@ -1407,6 +1422,15 @@ impl Sender {
         let edge = self.edge(3., tick);
         edge[e::CLASS_ID] = if class_id != 0 { class_id } else { receiver.own.class.max(1) } as f64;
         edge[e::POST_ID] = post_id as f64;
+    }
+    /// Takes back a pick that waits for the spawn wave (Back on the page that waits), as both games do: a
+    /// server that knows the rule stops holding the player ready until he picks again; an older one ignores it.
+    pub fn request_cancel(&mut self, receiver: &Receiver) {
+        if !receiver.complete || receiver.corrections == 0 || receiver.spectator || receiver.own.alive {
+            return;
+        }
+        let tick = self.last_tick.max(receiver.latest + 1.);
+        let _ = self.edge(5., tick);
     }
     pub fn request_suicide(&mut self, receiver: &Receiver) {
         if !receiver.complete || receiver.corrections == 0 || receiver.spectator || !receiver.own.alive {
@@ -1649,6 +1673,13 @@ impl Sender {
                     x[start + v::BUTTONS] = f64::from(flight.pad_buttons & 0xffff);
                 }
                 x[start + v::FLAGS] += flags;
+            } else if self.turret_pad.iter().any(|a| *a != 0.) {
+                // A 2005 turret gunner's look stick, as a turning speed: only sent when the
+                // server turns turrets by their class speeds (the controller sends looks otherwise).
+                x[start + v::FLAGS] += 16.;
+                for (out, axis) in x[start + v::AXES..start + v::AXES + 4].iter_mut().zip(self.turret_pad) {
+                    *out = axis.clamp(-1., 1.);
+                }
             }
             for state in &states[..commands] {
                 for n in [1., state.sequence, state.tick, 0.] {
@@ -1924,6 +1955,30 @@ mod tests {
         sender.spawned = false;
         sender.spawn(&receiver);
         assert_eq!(sender.edge_count, 1, "no automatic spawn follows the pick");
+    }
+
+    // Back on the page that waits for the wave takes the pick back with a cancel edge; never while
+    // alive, as a spectator or before the server's first correction.
+    #[test]
+    fn a_waiting_pick_is_taken_back_with_a_cancel_edge() {
+        let mut receiver = Receiver::new(serde_json::Value::Null);
+        receiver.welcomed = true;
+        receiver.latest = 100.;
+        let mut sender = Sender::default();
+        sender.request_cancel(&receiver);
+        assert_eq!(sender.edge_count, 0, "nothing before any correction");
+        receiver.complete = true;
+        receiver.corrections = 1;
+        for (spectator, alive) in [(true, false), (false, true)] {
+            receiver.spectator = spectator;
+            receiver.own.alive = alive;
+            sender.request_cancel(&receiver);
+            assert_eq!(sender.edge_count, 0, "spectator {spectator} alive {alive}");
+        }
+        receiver.spectator = false;
+        receiver.own.alive = false;
+        sender.request_cancel(&receiver);
+        assert_eq!((sender.edge_count, sender.edges[0][e::KIND]), (1, 5.));
     }
 
     #[test]

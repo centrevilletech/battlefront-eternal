@@ -640,7 +640,9 @@ impl HudModel {
     // pilot sees any prompt. Text handles include the current bound key.
     fn prompt_line(&self) -> f64 {
         if self.input[H::FLIGHT_PILOT] == 0. {
-            return 0.;
+            // On foot facing a post his team holds, inside its region: changing unit there (an addition to the
+            // 2004 game, the 2005 game's rule), in the same tool-tip line.
+            return if self.input[H::POST_CHANGE] != 0. { self.input[H::POST_CHANGE_TEXT] } else { 0. };
         }
         let warning = self.input[H::FLIGHT_WARNING] as usize;
         let index = if warning > 0 {
@@ -716,6 +718,7 @@ impl HudModel {
             self.teams();
             self.weapons();
             self.health();
+            self.spawn_protection();
             self.flight_prompt();
             self.capture();
             self.messages();

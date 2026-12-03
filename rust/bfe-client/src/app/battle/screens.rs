@@ -340,6 +340,7 @@ impl Live {
             state,
             receiver,
             hud,
+            false,
             projection,
             self.mode,
             &self.map_name,
@@ -373,6 +374,13 @@ impl Live {
                 }
             },
         );
+        // Flags captured, hero points and medals, by roster place.
+        for character in &mut port.characters {
+            character.tally = state.tallies.iter().find(|(slot, _)| *slot == character.slot).map_or_else(
+                Default::default,
+                |(_, t)| bfe_battle_ui::scoreboard::BoardTally { flags: i32::from(t.flags), hero_points: t.hero_points, medals: t.medals },
+            );
+        }
         for name in port.teams.iter().flatten().filter_map(|team| team.logo.as_deref()) {
             self.board.admit_emblem(name, &self.screens.catalog);
         }
@@ -383,6 +391,7 @@ impl Live {
         &mut self,
         receiver: &crate::online::receiver::Receiver,
         hud: &crate::online::hud::Hud,
+        held_by_creature: bool,
         flag_anchors: &[[f32; 3]],
         camera: &crate::scene::View,
         projection: bfe_battle_ui::spawn::view::MapProjection,
@@ -409,6 +418,7 @@ impl Live {
             state,
             receiver,
             hud,
+            held_by_creature,
             projection,
             self.mode,
             &self.map_name,

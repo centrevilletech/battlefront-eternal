@@ -156,6 +156,11 @@ pub(super) fn construct(world: &mut World, content: &Content, defs: &bfe_content
     world.units.map_world_bounds = (content.battle.family == bfe_content::GameFamily::Swbf2)
         .then(|| crate::units::damage::MapWorldBounds::from_swbf2_map(&content.battle.world));
     run_stages(world, content, cx, rows, &mut admitted, &ORDER)?;
+    // The host's spawn protection, for every admission (local, network, mission): kept beside the
+    // team damage rule once the unit service is prepared, nothing at all when off.
+    if cx.options.bots.spawn_protection > 0 {
+        crate::units::f3::set_spawn_protection_in(&mut world.units, cx.options.bots.spawn_protection);
+    }
     world.space = if crate::space::SpaceBattlefield::should_attach(content) {
         Some(Box::new(crate::space::SpaceBattlefield::build(world, content, cx, doors)))
     } else {
@@ -171,6 +176,9 @@ pub(super) fn construct(world: &mut World, content: &Content, defs: &bfe_content
         }
         None => None,
     };
+    // A 2005 battle on the ground moves the props its world animates, and their bodies with them.
+    world.battle.ground_anims = content.battle.swbf2.as_ref().filter(|_| world.space.is_none())
+        .and_then(|_| crate::battle::ground_anims::GroundAnims::admit(&content.battle, &cx.ids.prop_kernels, &cx.ids.prop_local_bounds));
     push_page_streams(world, cx)?;
     admitted.units = super::spawn::units(world)?;
     if family == bfe_family::GameFamily::Swbf2 {

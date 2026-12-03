@@ -63,6 +63,19 @@ pub struct SpawnFacts {
 
 /// spawn_view without copying the prepared path and class-point tables.
 pub fn spawn_facts<W: PostsWorld + ?Sized>(s: &Store, p: SpawnPost, world: &mut W) -> SpawnFacts {
+    let mut facts = standing_facts(s, p);
+    if let SpawnPost::MobilePost(r) = p {
+        let p = s.mobile_post.get(r).expect("a mobile post");
+        if let Some(v) = p.vehicle.filter(|_| p.active) {
+            facts.position = world.vehicle_position(s, v);
+        }
+    }
+    facts
+}
+
+/// [`spawn_facts`] with a command vehicle's post where it last stood: who holds
+/// a post and whether a team may come out of it need no world.
+pub fn standing_facts(s: &Store, p: SpawnPost) -> SpawnFacts {
     match p {
         SpawnPost::Post(r) => {
             let p = s.post.get(r).expect("a post"); let ai = p.ai.as_ref();
@@ -73,8 +86,7 @@ pub fn spawn_facts<W: PostsWorld + ?Sized>(s: &Store, p: SpawnPost, world: &mut 
         }
         SpawnPost::MobilePost(r) => {
             let p = s.mobile_post.get(r).expect("a mobile post");
-            SpawnFacts { active: p.active, owner: jsrt::conv::to_int32(p.team) as f64,
-                position: match p.vehicle { Some(v) if p.active => world.vehicle_position(s, v), _ => p.last_position },
+            SpawnFacts { active: p.active, owner: jsrt::conv::to_int32(p.team) as f64, position: p.last_position,
                 class_spawn_points: p.ai.class_spawn_points, yaw: p.yaw, ..SpawnFacts::default() }
         }
     }

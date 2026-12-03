@@ -29,6 +29,12 @@ impl<T> Pool<T> {
     pub fn get_mut(&mut self, key: usize) -> Option<&mut T> {
         let index=self.index(key)?;self.rows[index].value.as_deref_mut()
     }
+    /// The live values, in slot order.
+    pub fn values(&self) -> impl Iterator<Item = &T> { self.rows.iter().filter_map(|row| row.value.as_deref()) }
+    /// The live values, in slot order (as `values`).
+    pub fn iter(&self) -> impl Iterator<Item = &T> {
+        self.values()
+    }
     pub fn remove(&mut self, key: usize) -> bool {
         let Some(index)=self.index(key) else{return false};let row=&mut self.rows[index];
         if row.value.take().is_none() {return false;}

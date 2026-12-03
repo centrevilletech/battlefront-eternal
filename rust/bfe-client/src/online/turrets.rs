@@ -126,17 +126,35 @@ pub struct Turrets {
     /// The aim of the turret the player mans as this frame shows it (the minimap's heading).
     pub gunner_yaw: Option<f64>,
 }
+
+/// Whether the battle turns 2005 turrets by their class speeds: online when the match's record
+/// table names `TURRET_AIM`, and in Instant Action whenever this build runs a 2005 battle.
+pub(crate) fn rule_on(receiver: &Receiver) -> bool {
+    match &receiver.swbf2_plan {
+        Some(plan) => matches!(
+            plan.of(bfe_sim::wire::revisions::TURRET_AIM),
+            bfe_sim::wire::revisions::Use::Revision(_)
+        ),
+        None => receiver.control_family == bfe_family::GameFamily::Swbf2,
+    }
+}
 /// The turret the player mans, as a frame shows it: the drum's yaw and pitch in the turret's own
 /// frame (what its rig and its camera are given; both add the turret's facing themselves), and
 /// the world yaw the gunner looks along, which is that yaw plus the facing (the minimap's heading).
 /// `values` are the mounted checkpoint's yaw, pitch and their two rates: the baseline every
-/// pending command, and then the look no command has yet, is replayed on.
+/// pending command, and then the look no command has yet, is replayed on. `rule` is a 2005
+/// turret's turn by class speeds, with what its gunner asked that it has not turned yet: only
+/// when the server runs that rule (its match names the turret aim record); otherwise the servo
+/// is predicted, as the server turns it. `zoom` is the gunner's.
+#[allow(clippy::too_many_arguments)]
 fn gunner_shown(
     preview: &mut bfe_presentation::network::preview::Phase,
     view: &super::seat_view::View,
     facing: f64,
     turret: (f64, f64),
     values: &[f64],
+    rule: Option<[f64; 2]>,
+    zoom: f64,
     history: &super::replay::History,
 ) -> ([f64; 2], f64) {
     use bfe_presentation::network_layout::{net_preview_frame as p, net_preview_output as o};
@@ -145,7 +163,7 @@ fn gunner_shown(
     a[p::ENABLED] = 1.;
     a[p::PREDICTED] = 1.;
     a[p::SCALE] = 1.;
-    a[p::ZOOM] = 1.;
+    a[p::ZOOM] = if zoom.is_finite() && zoom > 0. { zoom } else { 1. };
     a[p::TURRET_ACTIVE] = 1.;
     a[p::TURRET_ID] = turret.0;
     a[p::TURRET_GENERATION] = turret.1;
@@ -154,6 +172,13 @@ fn gunner_shown(
     a[p::YAW_VEL] = values[2];
     a[p::PITCH_VEL] = values[3];
     view.preview(a, true);
+    match rule {
+        Some([ask_yaw, ask_pitch]) => {
+            a[p::ASK_YAW] = ask_yaw;
+            a[p::ASK_PITCH] = ask_pitch;
+        }
+        None => a[p::SLEW] = 0.,
+    }
     // The commands, then the look no command has yet, at the input clock's
     // fraction of the tick that look will drive.
     history.preview(preview);
@@ -463,7 +488,14 @@ impl Turrets {
                 clip,
                 nine,
                 camera,
-                aim: super::seat_view::View::new(&view),
+                aim: {
+                    // A 2005 turret turns by its class speeds (seats::turrets::Slew), as the world does.
+                    let mut aim = super::seat_view::View::new(&view);
+                    if content.family == bfe_family::GameFamily::Swbf2 {
+                        aim.slew = Some(bfe_content::odf::swbf2_turret_turn(settings));
+                    }
+                    aim
+                },
                 heard: AimHistory::default(),
             });
         }
@@ -495,6 +527,7 @@ impl Turrets {
     }
     pub fn frame(&mut self, receiver: &Receiver, history: &super::replay::History, dt: f64, effects: &mut HullEffects) {
         self.gunner_yaw = None;
+        let slew_on = rule_on(receiver);
         for row in receiver.active().filter(|r| r[r::KIND] == k::TURRET as f64) {
             if let Some((index, turret)) = self.rows.iter_mut().enumerate().find(|(_, t)| t.building == Some(row[r::BUILDING] as usize)) {
                 turret.id = row[r::ID];
@@ -543,7 +576,15 @@ impl Turrets {
                 if let Some(index) = self.source(mount.id as f64, mount.generation as f64) {
                     let turret = &self.rows[index];
                     let facing = turret.camera[bfe_presentation::layout::camera_frame::TURRET_FACING];
-                    let (shown, heading) = gunner_shown(&mut self.preview, &turret.aim, facing, (mount.id as f64, mount.generation as f64), &mount.values, history);
+                    let (shown, heading) = {
+                        let rule = turret.aim.slew.filter(|_| slew_on).map(|_| {
+                            receiver.own.turret_ask
+                                .filter(|&(ask_tick, id, _)| ask_tick == receiver.own.tick && id == mount.id)
+                                .map_or([0.; 2], |(_, _, ask)| ask)
+                        });
+                        gunner_shown(&mut self.preview, &turret.aim, facing, (mount.id as f64, mount.generation as f64), &mount.values[..mount.value_count],
+                            rule, receiver.own.zoom, history)
+                    };
                     let input = &mut self.owner.turret_input[index * t::STRIDE..][..t::STRIDE];
                     input[t::YAW] = shown[0];
                     input[t::PITCH] = shown[1];
@@ -695,9 +736,391 @@ mod gunner_tests {
     fn a_gunners_heading_is_the_turrets_facing_plus_its_drum() {
         let view = View::new(&serde_json::json!({"turret": {}, "pitchLimits": [-0.5, 0.5], "turnRate": 2., "filter": 10.}));
         let mut preview = Phase::new();
-        let (shown, heading) = gunner_shown(&mut preview, &view, 2.2, (14., 2.), &[0.3, 0.1, 0., 0., 0., 0.], &History::default());
+        let (shown, heading) = gunner_shown(&mut preview, &view, 2.2, (14., 2.), &[0.3, 0.1, 0., 0., 0., 0.], None, 1., &History::default());
         assert!((shown[0] - 0.3).abs() < 1e-12 && (shown[1] - 0.1).abs() < 1e-12, "{shown:?}");
         assert!((heading - 2.5).abs() < 1e-12, "{heading}");
+    }
+
+    // A 2005 turret's gunner: the preview replays his pending mouse commands by the world's own
+    // rule (the mouse asks for an angle, the turret turns to it at its class speeds), so the
+    // preview ends where the world's turret will be, and the aim still asked travels with it.
+    #[test]
+    fn a_2005_gunners_preview_turns_as_the_world_turns_the_turret() {
+        use crate::generated_input::{ClientCommand, ClientFlightCommand, ClientLook};
+        use bfe_presentation::network_layout::net_preview_output as o;
+        use bfe_sim::seats::turrets::{Slew, TurretDesc, TurretSide};
+        let mut view = View::new(&serde_json::json!({"turret": {}, "pitchLimits": [-0.35, 0.52], "turnRate": 3.8, "filter": 10.}));
+        view.slew = Some([1.5, 1.0, 10., 10.]);
+        let command = ClientCommand { mouse_scale: 1., has_mouse_scale: true, invert: Some(false), ..Default::default() };
+        let looks = [-100., -100., -100., -100., 0., 0., 0., 0., 0., 0., 0., 0.];
+        let mut history = History::default();
+        for (n, x) in looks.iter().enumerate() {
+            history.push(&command, &ClientLook { x: *x, y: 0. }, &ClientFlightCommand::default(), n as f64, 1., n as f64 + 1.);
+        }
+        let mut preview = Phase::new();
+        gunner_shown(&mut preview, &view, 0., (14., 2.), &[0.2, 0., 0., 0., 0., 0.], Some([0.05, 0.]), 1., &history);
+        let mut world = TurretSide { yaw: 0.2, ask_yaw: 0.05, alive: true, desc: TurretDesc { turn_rate: 3.8, filter: 10., pitch_limits: [-0.35, 0.52],
+            slew: Some(Slew { yaw_speed: 1.5, pitch_speed: 1.0, yaw_ramp: 10., pitch_ramp: 10. }), ..Default::default() }, ..Default::default() };
+        // The commands (a 2005 turret takes no loose step: its drawn aim is its last tick unwound).
+        for x in looks {
+            assert!(world.ask_by([-x * 60. / 2048., 0.], 1., 1. / 60.));
+            world.steer(1. / 60., 0., 0., 1.);
+        }
+        assert!((preview.output[o::TURRET_YAW] - world.yaw).abs() < 1e-12, "{} {}", preview.output[o::TURRET_YAW], world.yaw);
+        // Twelve ticks are not enough to reach the asked 0.05 + 4 x 100 x 3.8 / 2048 rad at 1.5 rad/s.
+        assert!(world.ask_yaw > 0.1, "{}", world.ask_yaw);
+    }
+
+    // A new client on a server that does not name the turret aim record: the server still turns
+    // 2005 turrets by the older servo, so the gunner's preview predicts that servo, not the
+    // class speeds.
+    #[test]
+    fn on_an_older_server_a_2005_gunners_preview_predicts_the_servo() {
+        use crate::generated_input::{ClientCommand, ClientFlightCommand, ClientLook};
+        use bfe_presentation::network_layout::net_preview_output as o;
+        use bfe_sim::seats::turrets::{TurretDesc, TurretSide};
+        let mut view = View::new(&serde_json::json!({"turret": {}, "pitchLimits": [-0.35, 0.52], "turnRate": 3.8, "filter": 10.}));
+        view.slew = Some([1.5, 1.0, 10., 10.]);
+        let command = ClientCommand { mouse_scale: 1., has_mouse_scale: true, invert: Some(false), ..Default::default() };
+        let looks = [-100., -100., -100., -100., 0., 0., 0., 0.];
+        let mut history = History::default();
+        for (n, x) in looks.iter().enumerate() {
+            history.push(&command, &ClientLook { x: *x, y: 0. }, &ClientFlightCommand::default(), n as f64, 1., n as f64 + 1.);
+        }
+        let mut preview = Phase::new();
+        gunner_shown(&mut preview, &view, 0., (14., 2.), &[0.2, 0., 0., 0., 0., 0.], None, 1., &history);
+        let mut servo = TurretSide { yaw: 0.2, alive: true, desc: TurretDesc { turn_rate: 3.8, filter: 10., pitch_limits: [-0.35, 0.52],
+            ..Default::default() }, ..Default::default() };
+        for x in looks {
+            servo.steer(1. / 60., -x * 60. / 2048., 0., 1.);
+        }
+        // The look no command has yet (none here) takes the servo one step further.
+        servo.steer(1. / 60., 0., 0., 1.);
+        assert!((preview.output[o::TURRET_YAW] - servo.yaw).abs() < 1e-9, "{} {}", preview.output[o::TURRET_YAW], servo.yaw);
+    }
+
+    // Rule selection across online (new server vs old server), Instant Action 2005 and 2004.
+    #[test]
+    fn class_speed_rule_runs_on_new_servers_and_instant_action_only() {
+        use super::{rule_on, Receiver};
+        use bfe_family::GameFamily;
+        use bfe_sim::wire::revisions::{plan, Entry, Supports, Table, SUPPORTS, TURRET_AIM, WRITES};
+        // 2004: off.
+        let mut r = Receiver::new(serde_json::Value::Null);
+        r.control_family = GameFamily::Swbf1;
+        assert!(!rule_on(&r));
+        // 2005 Instant Action (no network plan): on.
+        r.control_family = GameFamily::Swbf2;
+        assert!(rule_on(&r));
+        // Online 2005 new server (names TURRET_AIM): on.
+        r.swbf2_plan = Some(plan(&Table::of(WRITES), &Supports::of(SUPPORTS)).unwrap());
+        assert!(rule_on(&r));
+        // Online 2005 old server (omits TURRET_AIM): off (predicts old servo).
+        let old: Vec<Entry> = WRITES.iter().copied().filter(|e| e.kind != TURRET_AIM).collect();
+        r.swbf2_plan = Some(plan(&Table::of(&old), &Supports::of(SUPPORTS)).unwrap());
+        assert!(!rule_on(&r));
+    }
+
+    // Yaw limits are a line in the gunner's view too: wide (>180 deg), narrow and back-facing
+    // wrapped arcs clamp without wrapping, ease smoothly onto stops at fractional alpha, and
+    // never spin 360 degrees when a wrapped turret's yaw arrives negative.
+    #[test]
+    fn limited_yaw_arcs_turn_on_their_line_in_the_gunners_view() {
+        use crate::generated_input::{ClientCommand, ClientFlightCommand, ClientLook};
+        use bfe_sim::seats::turrets::{Slew, TurretDesc, TurretSide};
+        const DEG: f64 = std::f64::consts::PI / 180.;
+        let cmd = ClientCommand { mouse_scale: 1., has_mouse_scale: true, invert: Some(false), ..Default::default() };
+
+        // 1. Wide arc (-120..+120 deg): from -110 deg, flick +200 deg right (negative look.x turns yaw up).
+        // Speed 3.0 rad/s crosses the whole 200 deg (> 180 deg) inside one replay window without wrapping.
+        let mut wide = View::new(&serde_json::json!({
+            "turret": {}, "yawLimits": [-120. * DEG, 120. * DEG], "wrapYaw": false,
+            "pitchLimits": [-0.35, 0.52], "turnRate": 3.8, "filter": 10.
+        }));
+        wide.slew = Some([3.0, 1.0, 20., 10.]);
+        let mut history = History::default();
+        history.loose.alpha = 1.;
+        let flick_counts = 200. * DEG * 2048. / 3.8;
+        let mut world = TurretSide { yaw: -110. * DEG, alive: true, desc: TurretDesc {
+            turn_rate: 3.8, filter: 10., yaw_limits: Some([-120. * DEG, 120. * DEG]), wrap_yaw: false,
+            pitch_limits: [-0.35, 0.52], slew: Some(Slew { yaw_speed: 3.0, pitch_speed: 1.0, yaw_ramp: 20., pitch_ramp: 10. }), ..Default::default()
+        }, ..Default::default() };
+        let mut left = flick_counts;
+        let mut seq = 1.;
+        while left > 0. {
+            let step = left.min(16. * 2048. / 60.);
+            history.push(&cmd, &ClientLook { x: -step, y: 0. }, &ClientFlightCommand::default(), seq, 1., seq);
+            world.ask_by([step * 60. / 2048., 0.], 1., 1. / 60.);
+            world.steer(1. / 60., 0., 0., 1.);
+            left -= step;
+            seq += 1.;
+        }
+        for _ in 0..100 {
+            history.push(&cmd, &ClientLook::default(), &ClientFlightCommand::default(), seq, 1., seq);
+            world.steer(1. / 60., 0., 0., 1.);
+            seq += 1.;
+        }
+        let mut preview = Phase::new();
+        let (shown, heading) = gunner_shown(&mut preview, &wide, 0.5, (1., 1.), &[-110. * DEG, 0., 0., 0., 0., 0.], Some([0., 0.]), 1., &history);
+        assert!((world.yaw - 90. * DEG).abs() < 1e-6, "world at {} deg", world.yaw / DEG);
+        assert!((shown[0] - 90. * DEG).abs() < 1e-6 && (shown[0] - world.yaw).abs() < 1e-9, "wide arc shown {} vs world {}", shown[0] / DEG, world.yaw / DEG);
+        assert!((heading - (0.5 + shown[0])).abs() < 1e-12);
+
+        // 2. Narrow arc (-90..+90 deg): pushed hard past +90 deg from +86 deg stays on +90 deg and eases smoothly at fractional alpha.
+        let mut narrow = View::new(&serde_json::json!({
+            "turret": {}, "yawLimits": [-90. * DEG, 90. * DEG], "wrapYaw": false,
+            "pitchLimits": [-0.35, 0.52], "turnRate": 3.8, "filter": 10.
+        }));
+        narrow.slew = Some([1.5, 1.0, 10., 10.]);
+        let mut h = History::default();
+        for n in 1..=15 {
+            h.push(&cmd, &ClientLook { x: -500., y: 0. }, &ClientFlightCommand::default(), n as f64, 1., n as f64);
+        }
+        // Check easing onto the stop on a single tick that reaches +90 deg from +89.3 deg.
+        let mut ease = History::default();
+        ease.push(&cmd, &ClientLook { x: -500., y: 0. }, &ClientFlightCommand::default(), 1., 1., 1.);
+        let mut prev_y = -999.;
+        for alpha in [0., 0.25, 0.5, 0.75, 1.] {
+            ease.loose.alpha = alpha;
+            let (s, _) = gunner_shown(&mut preview, &narrow, 0., (2., 1.), &[89.3 * DEG, 0., 1.5, 0., 0., 0.], Some([0.5, 0.]), 1., &ease);
+            assert!(s[0] >= prev_y - 1e-12 && s[0] <= 90. * DEG + 1e-12, "alpha {alpha}: {} deg (prev {} deg)", s[0] / DEG, prev_y / DEG);
+            if alpha == 0. { assert!((s[0] - 89.3 * DEG).abs() < 1e-9, "alpha 0 snapped to {} deg", s[0] / DEG); }
+            if alpha == 1. { assert!((s[0] - 90. * DEG).abs() < 1e-9, "alpha 1 at {} deg", s[0] / DEG); }
+            prev_y = s[0];
+        }
+        h.loose.alpha = 1.;
+        let (s, _) = gunner_shown(&mut preview, &narrow, 0., (2., 1.), &[86. * DEG, 0., 0., 0., 0., 0.], Some([0., 0.]), 1., &h);
+        assert!((s[0] - 90. * DEG).abs() < 1e-9, "narrow arc flipped to {} deg", s[0] / DEG);
+
+        // 3. Back-facing wrapped arc (120..240 deg, wrapYaw = true): reaches both stops and handles negative wire yaw (-150 deg == +210 deg) smoothly.
+        let mut back = View::new(&serde_json::json!({
+            "turret": {}, "yawLimits": [120. * DEG, 240. * DEG], "wrapYaw": true,
+            "pitchLimits": [-0.35, 0.52], "turnRate": 3.8, "filter": 10.
+        }));
+        back.slew = Some([1.5, 1.0, 10., 10.]);
+        let mut hb = History::default();
+        for n in 1..=25 {
+            hb.push(&cmd, &ClientLook { x: -500., y: 0. }, &ClientFlightCommand::default(), n as f64, 1., n as f64);
+        }
+        hb.loose.alpha = 1.;
+        let (s_hi, _) = gunner_shown(&mut preview, &back, 0., (3., 1.), &[230. * DEG, 0., 0., 0., 0., 0.], Some([0., 0.]), 1., &hb);
+        assert!((s_hi[0] - 240. * DEG).abs() < 1e-9, "back arc hi at {} deg", s_hi[0] / DEG);
+        let mut hlo = History::default();
+        for n in 1..=25 {
+            hlo.push(&cmd, &ClientLook { x: 500., y: 0. }, &ClientFlightCommand::default(), n as f64, 1., n as f64);
+        }
+        hlo.loose.alpha = 1.;
+        let (s_lo, _) = gunner_shown(&mut preview, &back, 0., (3., 1.), &[130. * DEG, 0., 0., 0., 0., 0.], Some([0., 0.]), 1., &hlo);
+        assert!((s_lo[0] - 120. * DEG).abs() < 1e-9, "back arc lo at {} deg", s_lo[0] / DEG);
+        // Single command starting from negative wrapped wire yaw (-150 deg == 210 deg) at alpha = 0.5 must stay near 210 deg, never spin 360 deg.
+        let mut hwrap = History::default();
+        hwrap.push(&cmd, &ClientLook { x: -200., y: 0. }, &ClientFlightCommand::default(), 1., 1., 1.);
+        hwrap.loose.alpha = 0.5;
+        let (s_mid, _) = gunner_shown(&mut preview, &back, 0., (3., 1.), &[-150. * DEG, 0., 0., 0., 0., 0.], Some([0., 0.]), 1., &hwrap);
+        assert!((s_mid[0] - 210. * DEG).abs() < 2. * DEG, "wrapped negative yaw jumped to {} deg", s_mid[0] / DEG);
+    }
+
+    // End-to-end controller stick (at 220% sensitivity), keyboard turn keys, zoom, mouse scale and
+    // invert: the gunner's preview matches the world's turret and stops within the class ramp.
+    #[test]
+    fn controller_stick_turn_keys_and_zoom_match_world_in_gunners_view() {
+        use crate::generated_input::{ClientCommand, ClientFlightCommand, ClientHeld, ClientLook};
+        use crate::input::BattleInput;
+        use bfe_family::GameFamily::Swbf2;
+        use bfe_interface::hotkeys::ControlContext;
+        use bfe_sim::seats::turrets::{Slew, TurretDesc, TurretSide};
+        let mut view = View::new(&serde_json::json!({"turret": {}, "pitchLimits": [-0.35, 0.52], "turnRate": 3.8, "filter": 10.}));
+        view.slew = Some([1.5, 1.0, 10., 10.]);
+
+        // 1. Controller right stick at 220% sensitivity: hold 60 ticks, release 15 ticks.
+        let mut input = BattleInput::default();
+        input.controller.occupy(Swbf2, ControlContext::Turret);
+        input.controller.rate_turret = true;
+        input.controller.tuning.sensitivity = 220;
+        let mut history = History::default();
+        let mut world = TurretSide { alive: true, desc: TurretDesc {
+            turn_rate: 3.8, filter: 10., pitch_limits: [-0.35, 0.52],
+            slew: Some(Slew { yaw_speed: 1.5, pitch_speed: 1.0, yaw_ramp: 10., pitch_ramp: 10. }), ..Default::default()
+        }, ..Default::default() };
+        for tick in 1..=75u32 {
+            input.controller.axes = if tick <= 60 { [0., 0., 1., 0.] } else { [0.; 4] };
+            let ((cmd, look, flight, _), _) = input.sample_battle(tick, 1, true, 1., 1., false);
+            assert_eq!((look.x, look.y), (0., 0.));
+            history.push(&cmd, &look, &flight, f64::from(tick), 1., f64::from(tick));
+            world.steer(1. / 60., -flight.pad_axes[0], -flight.pad_axes[1], 1.);
+        }
+        assert_eq!((world.ask_yaw, world.yaw_vel), (0., 0.), "stick must stop within ramp with nothing banked");
+        history.loose.alpha = 1.;
+        let mut preview = Phase::new();
+        let (shown, _) = gunner_shown(&mut preview, &view, 0., (4., 1.), &[0., 0., 0., 0., 0., 0.], Some([0., 0.]), 1., &history);
+        assert!((shown[0] - world.yaw).abs() < 1e-12, "stick shown {} vs world {}", shown[0], world.yaw);
+
+        // 2. Keyboard TurnRight (NumpadMultiply) held 40 ticks then released 15 ticks.
+        let mut hk = History::default();
+        let mut wk = TurretSide { alive: true, desc: world.desc.clone(), ..Default::default() };
+        for tick in 1..=55u32 {
+            let held = if tick <= 40 { 1 << ClientHeld::TurnRight as u32 } else { 0 };
+            let cmd = ClientCommand { held, mouse_scale: 1., has_mouse_scale: true, invert: Some(false), ..Default::default() };
+            hk.push(&cmd, &ClientLook::default(), &ClientFlightCommand::default(), f64::from(tick), 1., f64::from(tick));
+            wk.steer(1. / 60., if tick <= 40 { -1. } else { 0. }, 0., 1.);
+        }
+        assert_eq!((wk.ask_yaw, wk.yaw_vel), (0., 0.));
+        hk.loose.alpha = 1.;
+        let (shown_k, _) = gunner_shown(&mut preview, &view, 0., (5., 1.), &[0., 0., 0., 0., 0., 0.], Some([0., 0.]), 1., &hk);
+        assert!((shown_k[0] - wk.yaw).abs() < 1e-12, "turn key shown {} vs world {}", shown_k[0], wk.yaw);
+
+        // 3. Zoom 2.0 + mouse_scale 1.5 + invert true + turn_rate 0 fallback.
+        let mut zview = View::new(&serde_json::json!({"turret": {}, "pitchLimits": [-0.35, 0.52], "turnRate": 0., "filter": 10.}));
+        zview.slew = Some([1.5, 1.0, 10., 10.]);
+        let mut hz = History::default();
+        let zcmd = ClientCommand { mouse_scale: 1.5, has_mouse_scale: true, invert: Some(true), ..Default::default() };
+        let mut wz = TurretSide { alive: true, desc: TurretDesc { turn_rate: 0., ..world.desc.clone() }, ..Default::default() };
+        for tick in 1..=20u32 {
+            let look = if tick <= 4 { ClientLook { x: -80., y: 60. } } else { ClientLook::default() };
+            hz.push(&zcmd, &look, &ClientFlightCommand::default(), f64::from(tick), 1., f64::from(tick));
+            wz.ask_by([-look.x * 1.5 * 60. / 2048., look.y * 1.5 * 60. / 2048.], 2., 1. / 60.);
+            wz.steer(1. / 60., 0., 0., 2.);
+        }
+        hz.loose.alpha = 1.;
+        let (shown_z, _) = gunner_shown(&mut preview, &zview, 0., (6., 1.), &[0., 0., 0., 0., 0., 0.], Some([0., 0.]), 2., &hz);
+        assert!((shown_z[0] - wz.yaw).abs() < 1e-12 && (shown_z[1] - wz.pitch).abs() < 1e-12, "{shown_z:?} vs [{}, {}]", wz.yaw, wz.pitch);
+    }
+
+    // Because TURRET_AIM travels inside the gunner's own BNO1 datagram at that correction's tick,
+    // dropped, duplicated and reordered BNO1 datagrams never mix one tick's ask with another
+    // tick's checkpoint, and the gunner's predicted stop matches the server's stop.
+    #[test]
+    fn gunners_predicted_stop_matches_server_under_loss_and_reordering() {
+        use super::super::receiver::Receiver;
+        use crate::generated_input::{ClientCommand, ClientFlightCommand, ClientLook};
+        use bfe_presentation::network::preview::Phase;
+        use bfe_sim::{
+            combat::defs::WeaponDefs,
+            gen::{Posture, Soldier, Unit, UnitBody, WireField, WireOwn, WireStoreName, WireStoreSetup},
+            movement::soldier::swbf2::{ControlSpeed, State as Swbf2State, Tuning},
+            seats::turrets::{Slew, TurretDesc, TurretSide},
+            store::Strings,
+            wire::{
+                codec::own_datagram,
+                revisions::{plan, Checks, Supports, Table, SUPPORTS, WRITES},
+                store_capture::Capture as Maps,
+                store_own::{Capture, Facts},
+                turret_aim,
+            },
+        };
+        let mut strings = Strings::new();
+        let class = strings.intern_str("synthetic_gunner");
+        let setup = WireStoreSetup {
+            item_capacity: 1, remote_capacity: 1, entity_capacity: 4, record_capacity: 4, seat_capacity: 1,
+            classes: vec![WireStoreName { name: class, id: 1 }], ..Default::default()
+        };
+        let maps = Maps::new(&setup, &strings).unwrap();
+        let defs = WeaponDefs::default();
+        let mut cap = Capture::new(&defs);
+        let facts = Facts::default();
+        let row = ControlSpeed { forward: 1.0, strafe: 1.0, turn: 1.0 };
+        let tuning = Tuning {
+            stand: row, crouch: row, sprint: row, jump: row, jet: row, jetpack: None, roll: row, tumble: row,
+            sprint_accelerate_time: 0.4, energy_capacity: 70.0, energy_floor: 0.0, energy_restore: 4.0,
+            energy_restore_idle: 6.0, energy_drain_sprint: 9.0, energy_min_sprint: 12.0, energy_cost_jump: 3.0,
+            energy_cost_jump_sprint: None, energy_cost_roll: 11.0, jump_height: 1.2, jump_forward_speed_factor: 1.1,
+            jump_strafe_speed_factor: 0.9, roll_speed_factor: 1.7, roll_frames: 25, recover_from_tumble: false,
+            getup_front_seconds: 1.0, getup_back_seconds: 1.0,
+        };
+        let body = UnitBody::Soldier(Soldier {
+            position: [0., 0., 0.], settled: [0., 0., 0.], normal: [0., 1., 0.], posture: Posture::Stand, grounded: true, ..Default::default()
+        });
+        let body_schema = cap.foot_swbf2(&body, &Swbf2State::new(&tuning), None).unwrap();
+        let mut unit = Unit { class_name: class, team: 1., alive: true, generation: 1., soldier: body, ..Default::default() };
+        unit.combat.health = 100.;
+
+        let new_plan = plan(&Table::of(WRITES), &Supports::of(SUPPORTS)).unwrap();
+        let mut receiver = Receiver::new(serde_json::Value::Null);
+        receiver.network.borrow_mut().check_records(Box::new(Checks::new(new_plan.clone(), vec![None, Some(tuning)])));
+        (receiver.registry, receiver.welcomed, receiver.swbf2_plan) = (true, true, Some(new_plan));
+
+        let mut view = View::new(&serde_json::json!({"turret": {}, "pitchLimits": [-0.35, 0.52], "turnRate": 3.8, "filter": 10.}));
+        view.slew = Some([1.5, 1.0, 10., 10.]);
+        let mut world = TurretSide {
+            alive: true,
+            desc: TurretDesc {
+                pitch_limits: [-0.35, 0.52], turn_rate: 3.8, filter: 10.,
+                slew: Some(Slew { yaw_speed: 1.5, pitch_speed: 1.0, yaw_ramp: 10., pitch_ramp: 10. }),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let cmd = ClientCommand { mouse_scale: 1., has_mouse_scale: true, invert: Some(false), ..Default::default() };
+        let flight = ClientFlightCommand::default();
+        let mut history = super::super::replay::History::default();
+        let mut packets: Vec<(u32, Vec<u8>)> = Vec::new();
+
+        // 90 ticks: strong mouse flick on ticks 4..10, then hold still until settled.
+        for tick in 1..=90u32 {
+            let look = if (4..=10).contains(&tick) { ClientLook { x: -120., y: 20. } } else { ClientLook::default() };
+            history.push(&cmd, &look, &flight, f64::from(tick), 1., f64::from(tick));
+            if look.x != 0. || look.y != 0. {
+                world.ask_by([-look.x * 60. / 2048., -look.y * 60. / 2048.], 1., 1. / 60.);
+            }
+            world.steer(1. / 60., 0., 0., 1.);
+            if tick % 3 == 0 {
+                let aim = [world.yaw, world.pitch, world.yaw_vel, world.pitch_vel, world.gun_yaw, world.gun_pitch];
+                cap.mount(3, 5., 1., 0., &aim, 0, &[], &defs).unwrap();
+                cap.envelope(&unit, body_schema, (0., 0.), 1., 1., &maps, &defs, &facts, None).unwrap();
+                let mut ask_bytes = Vec::new();
+                turret_aim::encode_safe([world.ask_yaw, world.ask_pitch], &mut ask_bytes);
+                let field = WireField { id: 5., schema: turret_aim::SCHEMA, generation: f64::from(tick), payload: ask_bytes };
+                let pkt = own_datagram(&WireOwn {
+                    epoch: 1., tick: f64::from(tick), interval: 3., baseline_tick: 0., ack_input: f64::from(tick), own_parts: 1.,
+                    correction: Some(WireField { id: 7., generation: 1., schema: 11., payload: cap.payload.value.clone() }),
+                    summaries: Some(vec![field]),
+                    ..Default::default()
+                })
+                .unwrap();
+                packets.push((tick, pkt));
+            }
+        }
+        assert_eq!((world.ask_yaw, world.yaw_vel), (0., 0.), "server turret must settle before tick 90");
+
+        // Deliver under loss (drop ticks 9, 15, 24, 33), reordering (18 before 12, 30 before 27,
+        // 60 before 54), and duplicates (18 twice), checking gunner_shown after each arrival.
+        let schedule: &[u32] = &[3, 6, 18, 12, 18, 21, 30, 27, 36, 45, 60, 54, 90];
+        let mut preview = Phase::new();
+        history.loose.alpha = 1.;
+        for &deliver_tick in schedule {
+            let (_, pkt) = packets.iter().find(|(t, _)| *t == deliver_tick).unwrap();
+            receiver.message(false, pkt, f64::from(deliver_tick) * 1000. / 60.);
+            assert_eq!(receiver.fault, None);
+            history.acknowledge(receiver.ack);
+            let mount = bfe_sim::prediction::corrections::own_mounted(&receiver.checkpoint[..receiver.checkpoint_length]).unwrap().unwrap();
+            let ask = receiver.own.turret_ask
+                .filter(|&(ask_tick, id, _)| ask_tick == receiver.own.tick && id == mount.id)
+                .map(|(_, _, ask)| ask);
+            assert!(ask.is_some(), "accepted BNO1 at tick {} must carry its matching ask", receiver.own.tick);
+            let (shown, _) = gunner_shown(&mut preview, &view, 0., (5., 1.), &mount.values[..mount.value_count], ask, 1., &history);
+            assert!((shown[0] - world.yaw).abs() < 1e-9, "after deliver {deliver_tick} (own tick {}): shown {} vs server stop {}",
+                receiver.own.tick, shown[0], world.yaw);
+        }
+    }
+
+    // F9: on a back-facing yaw arc (wrap_yaw = true), a turret whose wire yaw arrived negative
+    // wraps TURRET_PREVIEW_YAW into [-pi, pi] rather than emitting a 2*pi offset.
+    #[test]
+    fn back_facing_arc_preview_offset_wraps_a_negative_wire_yaw() {
+        use bfe_presentation::{network::preview::Phase, network_layout::net_preview_output as o};
+        use std::f64::consts::{PI, TAU};
+        let mut view = View::new(&serde_json::json!({
+            "turret": {}, "yawLimits": [120.0_f64.to_radians(), 240.0_f64.to_radians()], "wrapYaw": true,
+            "pitchLimits": [-0.35, 0.52], "turnRate": 3.8, "filter": 10.
+        }));
+        view.slew = Some([1.5, 1.0, 10., 10.]);
+        let mut history = super::super::replay::History::default();
+        history.loose.alpha = 1.;
+        let mut preview = Phase::new();
+        let neg_wire_yaw = 4.0 - TAU; // equivalent to 4.0 rad inside [120 deg, 240 deg]
+        let (shown, _) = gunner_shown(&mut preview, &view, 0., (9., 1.), &[neg_wire_yaw, 0., 0., 0., 0., 0.], Some([0., 0.]), 1., &history);
+        assert!(preview.output[o::TURRET_PREVIEW_YAW].abs() < PI, "offset carried a full turn: {}", preview.output[o::TURRET_PREVIEW_YAW]);
+        assert!((shown[0] - 4.0).abs() < 1e-12, "shown yaw off arc line: {}", shown[0]);
     }
 }
 

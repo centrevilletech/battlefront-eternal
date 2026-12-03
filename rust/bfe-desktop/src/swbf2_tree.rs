@@ -1105,13 +1105,13 @@ pub(crate) fn unlisted(path: &str) -> bool {
 }
 
 /// The optional drawing-only packs' folders at the top of a tree: the water of a world without a
-/// terrain grid, the pieces units break into, the props attached to placed objects, a map's haze
-/// and the list of the menu's movies. Each is written by optional steps of its own after the core
-/// and listed with the shared files once its step ends, never in the receipt's plan. A tree plays
-/// without them, and a pack stopped before it was listed is built again by its own step, so a file
+/// terrain grid, the pieces units break into, the pulse values of the maps' energy materials, the
+/// props attached to placed objects, a map's haze and the list of the menu's movies. Each is
+/// written by optional steps of its own after the core and listed with the shared files once its
+/// step ends, never in the receipt's plan. A tree plays without them, and a pack stopped before it was listed is built again by its own step, so a file
 /// there never decides whether the tree is complete. The tools' side is `OPTIONAL_PACKS` in
 /// tools/zero_outputs2.py (their step keys are `<folder>:...`): one rule on both sides.
-pub(crate) const OPTIONAL_PACKS: &[&str] = &["water", "pieces", "attached", "haze", "movies"];
+pub(crate) const OPTIONAL_PACKS: &[&str] = &["water", "pieces", "energy", "attached", "haze", "movies"];
 
 /// Whether `path` (relative, `/` separated) lies in one of the [`OPTIONAL_PACKS`].
 pub(crate) fn optional_pack(path: &str) -> bool {

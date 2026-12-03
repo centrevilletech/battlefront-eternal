@@ -96,6 +96,7 @@ pub(super) struct State {
     hit_policies: Vec<Option<crate::combat::impacts::HitPacket>>,
     blasts: Vec<Option<u32>>,
     friendly_fire: bool,
+    spawn_protection: super::spawn_protection::SpawnProtection,
     // Notifications reuse the shared generated event stream. An epoch resets
     // only at an outer entry; aimer commands append to their surrounding phase.
     event_epoch: u32,
@@ -262,6 +263,9 @@ impl ControlSpan {
 // tree. A unit does not create a second collision world when it is pooled.
 pub(crate) fn collision_world_in(units: &super::owner::Units) -> usize {
     units.state.as_ref().expect("prepared unit service").world
+}
+pub(crate) fn try_collision_world_in(units: &super::owner::Units) -> Option<usize> {
+    units.state.as_ref().map(|s| s.world)
 }
 pub(crate) fn tick_in(units: &super::owner::Units) -> f64 { units.state.as_ref().expect("prepared unit service").tick }
 pub(crate) fn registered_viewpoint_in(units: &super::owner::Units) -> Option<Ref<Unit>> {units.state.as_ref().expect("prepared unit service").viewpoint}
@@ -603,6 +607,7 @@ pub fn f3_init_in(world_ctx: &mut crate::world::owner::World, world: u32, level:
             hit_policies: Vec::new(),
             blasts: Vec::new(),
             friendly_fire: true,
+            spawn_protection: Default::default(),
             event_epoch: 0, running: false, failed:false, movement_faults: 0, controls_consumed: false,
             history: Some(crate::combat::history::History::new(48)),
             random_states,
@@ -753,6 +758,13 @@ pub(crate) fn before_hook_in(world_ctx: &mut crate::world::owner::World) {
 // separate value that Unit.spawn advances on reuse. Adoption changes neither.
 // Reserve the mover and shape scratch now, not on the first active tick.
 
+/// Adopt a prepared unit from an explicit row (used by allocation tests).
+pub fn f3_adopt_row(world_ctx: &mut crate::world::owner::World, adoption: &F3Adoption) -> u32 {
+    let mut heap = Vec::new();
+    adoption.put(&mut world_ctx.units.state.as_mut().expect("prepared unit service").command, &mut heap);
+    f3_adopt_in(world_ctx)
+}
+
 pub fn f3_adopt_in(world_ctx: &mut crate::world::owner::World) -> u32 {
     // Reading this row by value releases scratch before loading retained
     // class services. Nothing points into JS-owned memory after the call.
@@ -807,7 +819,15 @@ s.phase_input_slots.reserve(size.saturating_sub(s.phase_input_slots.len())); }
     unit.combat.pending_muzzles.reserve(64);
     // Slot zero binds combat's chunks draw; subsequent slots bind arsenal
     // entries. Reset installs a new arsenal through this same construction seam.
+    // Reserve room for every award weapon the class can carry so mid-tick
+    // medal re-arming reuses the unit's arsenal, random bindings, and delta
+    // publication cache without reallocating or replacing them.
     let weapons = unit.combat.weapons.len();
+    let award_room = crate::combat::module::defs_ref(&world_ctx.combat).awards(unit.class_def).len();
+    let max_weapons = weapons + award_room;
+    unit.combat.weapons.reserve(award_room);
+    unit.combat.seen.reserve(award_room);
+    world_ctx.combat.power_effects.reserve(slot as usize + 1);
     if world_ctx.units.state.as_mut().expect("prepared unit service").publication.len()<=slot as usize {
         world_ctx.units.state.as_mut().expect("prepared unit service").publication.resize_with(slot as usize+1,||crate::vehicles::f2_delta::Cache::new(0));
     }
@@ -816,7 +836,7 @@ s.phase_input_slots.reserve(size.saturating_sub(s.phase_input_slots.len())); }
     // may change controller ownership, so reserve both publication shapes at
     // adoption rather than growing its first movement or corpse publication.
     let words=crate::store::block::HEADER+F3Publication::WORDS+
-        weapons*F3WeaponView::WORDS+F3ControlView::WORDS;
+        max_weapons*F3WeaponView::WORDS+F3ControlView::WORDS;
     world_ctx.units.state.as_mut().expect("prepared unit service").publication[slot as usize]=crate::vehicles::f2_delta::Cache::borrowed(words);
     {
         // Native publications carry values as well as masks. Reserve the
@@ -832,7 +852,9 @@ s.phase_input_slots.reserve(size.saturating_sub(s.phase_input_slots.len())); }
 
     let bindings = &mut world_ctx.units.state.as_mut().expect("prepared unit service").random_bindings;
     if bindings.len() <= slot as usize { bindings.resize_with(slot as usize + 1, Vec::new); }
-    bindings[slot as usize].resize(weapons + 1, NO_STREAM);
+    let row = &mut bindings[slot as usize];
+    row.reserve((max_weapons + 1).saturating_sub(row.len()));
+    row.resize(weapons + 1, NO_STREAM);
     // Each combat invocation keeps its capped query through recursive damage.
     // A first swing must not allocate the seen set from inside a phase.
     // Melee and arc acquisition finish before the next Unit starts combat.
@@ -1149,6 +1171,54 @@ pub(crate) fn arsenal_reset_in(units: &mut super::owner::Units, id: u32) {
     if active_in(units) { units.state.as_mut().expect("prepared unit service").arsenals[id as usize] = units.state.as_mut().expect("prepared unit service").arsenals[id as usize].wrapping_add(1); }
 }
 
+/// Address of a unit slot's delta publication word buffer, for verifying that
+/// re-arming during a tick never replaces the retained cache.
+pub fn publication_words_ptr(world_ctx: &crate::world::owner::World, slot: u32) -> Option<usize> {
+    world_ctx.units.state.as_ref()?.publication.get(slot as usize).map(|cache| cache.next.words.as_ptr() as usize)
+}
+
+/// Synchronizes a living unit's random bindings, per-weapon random flags, and
+/// delta publication cache after a medal re-arm changes its arsenal (for
+/// example when Demolition appends Remote Rockets without locking the ordinary
+/// launcher). Every weapon's `random` flag and its binding come from the same
+/// weapon stream so a combat-only binding can never draw `NO_STREAM`.
+pub(crate) fn sync_rearmed_in(world_ctx: &mut crate::world::owner::World, reference: Ref<Unit>) {
+    let Some(unit) = world_ctx.sim.store.unit.get_mut(reference) else { return };
+    let weapons = unit.combat.weapons.len();
+    let Some(state) = world_ctx.units.state.as_mut() else { return };
+    let slot = reference.slot as usize;
+    if slot < state.arsenals.len() {
+        state.arsenals[slot] = state.arsenals[slot].wrapping_add(1);
+    }
+    if let Some(row) = state.random_bindings.get_mut(slot) {
+        let stream = row.iter().skip(1).copied().find(|&id| id != NO_STREAM).unwrap_or(NO_STREAM);
+        if row.len() < weapons + 1 {
+            row.resize(weapons + 1, stream);
+        }
+        for (i, weapon) in unit.combat.weapons.iter_mut().enumerate() {
+            row[i + 1] = stream;
+            weapon.random = stream != NO_STREAM;
+        }
+    }
+    if let Some(cache) = state.publication.get_mut(slot) {
+        let words = crate::store::block::HEADER
+            + F3Publication::WORDS
+            + weapons * F3WeaponView::WORDS
+            + F3ControlView::WORDS;
+        if cache.next.words.capacity() >= words {
+            cache.invalidate();
+        } else {
+            *cache = crate::vehicles::f2_delta::Cache::borrowed(words);
+            let heap: usize = state.publication.iter().map(|cache| {
+                let words = cache.next.words.capacity(); words + words.div_ceil(crate::vehicles::f2_delta::MASK_BITS)
+            }).sum();
+            state.block.heap.reserve(heap.saturating_sub(state.block.heap.len()));
+            let total = crate::store::block::HEADER + state.publication.len() * F2Delta::WORDS + heap;
+            state.block.words.reserve(total.saturating_sub(state.block.words.len()));
+        }
+    }
+}
+
 // Game.step increments the dormant viewpoint before AI can observe shapes.
 // The native world driver calls this at that slot; its host only consumes
 // the touched publication, so no setter export reenters the driver.
@@ -1275,7 +1345,11 @@ fn command_in(world_ctx: &mut crate::world::owner::World, mut recon: Option<crat
             if world_ctx.units.state.as_mut().expect("prepared unit service").owner.removed(&world_ctx.sim.store,&command.key).is_err() {return 0;}
         }
         F3Action::Health => {
-            world_ctx.sim.store.unit.get_mut(reference).unwrap().combat.health = command.value;
+            if command.value.is_finite() && command.value >= 0.0 {
+                world_ctx.sim.store.unit.get_mut(reference).unwrap().combat.health = command.value;
+            } else {
+                world_ctx.record_fault(crate::world::owner::FaultKind::Health, "invalid soldier health write");
+            }
         }
         // ClassicCombatBinding.attachController replaces a seat's default
         // stream after boarding returns. Apply that foreign scalar immediately;
@@ -1397,6 +1471,8 @@ fn apply_setting_in(world_ctx: &mut crate::world::owner::World, reference:Ref<Un
 // A missing service is a rejected boundary operation, not a panic. Keep
 // the current native frame valid until the outer phase reports its failure.
 pub(crate) fn fail_in(units: &mut super::owner::Units) {if active_in(units) {units.state.as_mut().expect("prepared unit service").failed=true;units.state.as_mut().expect("prepared unit service").layout.accepted=false;}}
+#[cfg(test)]
+pub(crate) fn failed_in(units: &super::owner::Units) -> bool {units.state.as_ref().is_some_and(|s| s.failed)}
 /// One soldier's movement state was refused for this tick: it keeps its place and the
 /// battle goes on without failing the world. The refusal is counted, and the earliest
 /// eight, then every 600th, are logged. Returns the count so far.
@@ -1581,6 +1657,9 @@ fn mutate_combat_in(world_ctx: &mut crate::world::owner::World, reference: Ref<U
         cm::put_in(world_ctx, reference, unit, combat);
         return;
     }
+    if command.action == F3Action::Damage && (command.value.is_nan() || command.value == f64::NEG_INFINITY) {
+        world_ctx.record_fault(crate::world::owner::FaultKind::Damage, "non-finite soldier damage command");
+    }
     let explosion = (command.action == F3Action::Explode).then(|| cm::blast_packet_in(&mut world_ctx.combat, command.index));
     let health_scale = world_ctx.units.state.as_ref().expect("prepared unit service").health[reference.slot as usize];
     let mut world = cm::JsWorld::with_services_in(world_ctx, reference, &unit, &combat,recon);
@@ -1597,6 +1676,8 @@ fn mutate_combat_in(world_ctx: &mut crate::world::owner::World, reference: Ref<U
                     F3OptionalState::Null => Some(None),
                     F3OptionalState::Value => Some(Some(three::Vector3::new(i.point[0],i.point[1],i.point[2]))),
                 }),
+                // A command's damage is one the battle orders (a respawn or suicide): it always lands.
+                kind: crate::combat::world::DamageKind::Ordered,
             };
             let source = command.source.map(|p| three::Vector3::new(p[0], p[1], p[2]));
             cb::damage_with(
@@ -2097,6 +2178,62 @@ pub(crate) fn health_scale_in(units: &super::owner::Units, slot: u32) -> crate::
 pub(crate) fn friendly_fire_in(units: &super::owner::Units) -> bool {
     units.state.as_ref().expect("prepared unit service").friendly_fire
 }
+/// The host's spawn protection seconds for this battle (0: none).
+pub(crate) fn set_spawn_protection_in(units: &mut super::owner::Units, seconds: u8) {
+    if let Some(state) = units.state.as_mut() {
+        state.spawn_protection.set(seconds);
+    }
+}
+/// The host's spawn protection seconds this battle was admitted with (0: none).
+#[cfg(test)]
+pub(crate) fn spawn_protection_seconds_in(units: &super::owner::Units) -> u8 {
+    units.state.as_ref().map_or(0, |state| state.spawn_protection.seconds())
+}
+/// The world tick the unit service is on, as a whole count.
+fn whole_tick(state: &State) -> u32 {
+    state.tick as u32
+}
+/// A soldier entered the battle on this world tick.
+pub(crate) fn note_spawn_in(units: &mut super::owner::Units, slot: u32) {
+    if let Some(state) = units.state.as_mut() {
+        let tick = whole_tick(state);
+        state.spawn_protection.spawned(slot, tick);
+    }
+}
+/// A body slot's spawn-protection entry (the world tick it entered on), or none.
+pub(crate) fn spawn_entry_in(units: &super::owner::Units, slot: u32) -> Option<u32> {
+    units.state.as_ref().and_then(|state| state.spawn_protection.entry(slot))
+}
+/// Gives a body slot exactly another body's spawn-protection entry (or none): never a new window.
+pub(crate) fn carry_spawn_in(units: &mut super::owner::Units, slot: u32, entry: Option<u32>) {
+    if let Some(state) = units.state.as_mut() {
+        state.spawn_protection.carry(slot, entry);
+    }
+}
+/// Clears any recorded spawn-protection entry for a body slot (e.g. awarded hero take).
+pub(crate) fn clear_spawn_in(units: &mut super::owner::Units, slot: u32) {
+    if let Some(state) = units.state.as_mut() {
+        state.spawn_protection.clear(slot);
+    }
+}
+/// Ends a human player's spawn protection when he attacks on this tick. Bots are unaffected.
+pub(crate) fn end_spawn_on_attack_in(units: &mut super::owner::Units, slot: u32, human: bool) {
+    if human {
+        clear_spawn_in(units, slot);
+    }
+}
+/// Whether this soldier's life is still under the host's spawn protection on this world tick.
+/// Awarded heroes (`unit.hero`) never receive spawn protection: protection is for a spawn at a post.
+pub(crate) fn spawn_protected_in(units: &super::owner::Units, slot: u32, unit: &Unit) -> bool {
+    units.state.as_ref().is_some_and(|state| state.spawn_protection.covers(slot, unit.human && !unit.hero, whole_tick(state)))
+}
+/// Puts the unit service on world tick `tick` (tests that hit between steps).
+#[cfg(test)]
+pub(crate) fn set_tick_in(units: &mut super::owner::Units, tick: u32) {
+    if let Some(state) = units.state.as_mut() {
+        state.tick = f64::from(tick);
+    }
+}
 
 #[cfg(test)]
 pub(crate) fn set_friendly_fire_for_test_in(units: &mut super::owner::Units, enabled: bool) {
@@ -2152,6 +2289,11 @@ fn begin_events_in(world_ctx: &mut crate::world::owner::World) {
 pub(super) fn with_rows_in<T>(store: &mut Store, state: &mut State, run: impl FnOnce(&mut Store,&mut Ownership)->T) -> T {
     run(store, &mut state.owner)
 }
+pub(super) fn owner_ref(state: &State) -> &Ownership {
+    &state.owner
+}
+pub(crate) use super::f3_construction::{can_make_in, class_body_in, ClassBody};
+
 /// Whether a body of `class` waits in its pool, so taking one needs no new id.
 pub(crate) fn pooled_in(world_ctx: &crate::world::owner::World, class: crate::store::StrId) -> bool {
     world_ctx.units.state.as_ref().is_some_and(|state|state.owner.available(class))
@@ -2183,7 +2325,11 @@ pub(crate) fn spawn_native_in(world_ctx: &mut crate::world::owner::World, unit: 
     let u=world_ctx.sim.store.unit.get_mut(unit).expect("acquired native body");
     u.team=team;u.combat.team=team;u.character=Some(character);u.controller=None;
     module::lifecycle_owned_in(world_ctx, unit.slot,Some((at,yaw)),Some(services.reborrow()));
-    world_ctx.sim.store.unit.get_mut(unit).unwrap().hero=hero==Some(true);
+    let awarded_hero = hero == Some(true);
+    world_ctx.sim.store.unit.get_mut(unit).unwrap().hero = awarded_hero;
+    if awarded_hero {
+        clear_spawn_in(&mut world_ctx.units, unit.slot);
+    }
     crate::recon::module::spawned_in(world_ctx, unit,services.recon);changed_in(world_ctx, unit);
 
     })();
@@ -2273,7 +2419,8 @@ pub(crate) fn bind_native_life_in(world_ctx: &mut crate::world::owner::World, re
     let row=&mut world_ctx.units.state.as_mut().expect("prepared unit service").random_bindings[reference.slot as usize];
     assert!(row.len()>count,"prepared weapon stream slots");
     row[0]=combat;
-    for index in 0..count {row[index+1]=weapon;unit.combat.weapons[index].random=weapon!=NO_STREAM;}
+    for entry in row.iter_mut().skip(1) { *entry = weapon; }
+    for index in 0..count {unit.combat.weapons[index].random=weapon!=NO_STREAM;}
     F3LifeStreams {key:F3UnitKey::of(reference,unit),combat,weapon,
         metadata:F3Metadata {character:unit.character,controller:unit.controller,
             team:unit.team,life:unit.generation,human:unit.human,
@@ -2677,4 +2824,31 @@ mod native_sensor_masks {
         assert_eq!(w.units.state.as_ref().unwrap().swbf2_effects.len(), 0);
         assert!(w.units.state.as_ref().unwrap().swbf2_effects.capacity() >= initial_cap);
     }
+}
+
+/// A new body put exactly where an old one stood on the ground (a change of unit at a command post): no ground
+/// search from above (which would find a roof, an overhang or a vehicle), standing still, its hit shapes made at
+/// that place now so nothing in the same tick sees them elsewhere.
+pub(crate) fn place_exactly_in(world_ctx: &mut crate::world::owner::World, unit: Ref<Unit>, at: [f64; 3]) {
+    invalidate_bounds_in(&mut world_ctx.units, unit.slot);
+    module::with_unit_in(world_ctx, unit, |world, u| {
+        match &mut u.soldier {
+            crate::gen::UnitBody::Soldier(s) => {
+                s.position = at;
+                s.previous = at;
+                s.settled = at;
+                s.velocity = [0.0; 3];
+                s.grounded = true;
+                s.air = None;
+            }
+            crate::gen::UnitBody::Droideka(d) => {
+                d.position = at;
+                d.previous = at;
+                d.settled = at;
+                d.velocity = [0.0; 3];
+                d.grounded = true;
+            }
+        }
+        u.update_spheres(unit.slot, world);
+    });
 }

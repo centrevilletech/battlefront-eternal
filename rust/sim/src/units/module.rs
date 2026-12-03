@@ -30,6 +30,24 @@ fn phase_in(units: &mut super::owner::Units) -> &mut Phase {
 units.phase.get_or_insert_with(|| Phase { world: 0, scratch: cb::Scratch::default(), droideka_classes: Vec::new(), droidekas: Vec::new() })
 }
 
+/// A 2005 droideka's current energy and its capacity, when one stands in `slot`.
+pub(crate) fn droideka_energy_in(units: &super::owner::Units, slot: u32) -> Option<(f64, f64)> {
+    let dk = units.phase.as_ref()?.droidekas.get(slot as usize)?.as_ref()?;
+    let bar = dk.swbf2_energy_bar().filter(|&b| b > 0.0)?;
+    Some((dk.swbf2_state.energy, bar))
+}
+
+/// Sets a 2005 droideka's energy to `share` of its capacity, and stops any ball sprint.
+pub(crate) fn set_droideka_energy_in(units: &mut super::owner::Units, slot: u32, share: f64) -> bool {
+    let Some(dk) = units.phase.as_mut().and_then(|p| p.droidekas.get_mut(slot as usize)).and_then(Option::as_mut) else {
+        return false;
+    };
+    let Some(bar) = dk.swbf2_energy_bar().filter(|&b| b > 0.0) else { return false };
+    dk.swbf2_state.energy = v8math::min(v8math::max(share, 0.0), 1.0) * bar;
+    dk.swbf2_state.sprinting = false;
+    true
+}
+
 // Unit's public id is also its canonical slab slot in the owning battle.
 // Look up the current slot generation rather than trusting a JS body mirror.
 // Commands validate gameplay life separately before reaching this helper.
@@ -149,6 +167,27 @@ super::f3::invalidate_bounds_in(&mut world_ctx.units,id);
     cm::put_body_in(w.w,reference,unit);
 }
 
+#[cfg(test)]
+pub(crate) fn take_impacts_owned_in(world_ctx: &mut crate::world::owner::World, id: u32, recon: Option<crate::units::f3::WorldServices<'_>>) {
+    let reference = unit_ref_in(&world_ctx.sim.store, id);
+    let world = phase_in(&mut world_ctx.units).world;
+    let mut unit = cm::take_body_in(world_ctx, reference);
+    let mut w = ModuleWorld { w: world_ctx, world, edges: Edges::default(), droideka: None, scratch: cb::Scratch::default(), recon };
+    super::damage::take_impacts(id, &mut unit, &mut w);
+    cm::put_body_in(w.w, reference, unit);
+}
+
+#[cfg(test)]
+pub(crate) fn after_tick_owned_in(world_ctx: &mut crate::world::owner::World, id: u32, level: f64, dt: f64, recon: Option<crate::units::f3::WorldServices<'_>>) {
+    let reference = unit_ref_in(&world_ctx.sim.store, id);
+    let world = phase_in(&mut world_ctx.units).world;
+    let mut unit = cm::take_body_in(world_ctx, reference);
+    let info = UnitsPhaseUnit { unit: f64::from(id), ..Default::default() };
+    let mut w = ModuleWorld { w: world_ctx, world, edges: Edges::default(), droideka: None, scratch: cb::Scratch::default(), recon };
+    after_tick(id, &mut unit, &info, level, dt, &mut w);
+    cm::put_body_in(w.w, reference, unit);
+}
+
 fn held(u: &Unit) -> bool {
     matches!(u.held, Nullable::Value(_))
 }
@@ -216,6 +255,19 @@ fn after_tick(id: u32, unit: &mut Unit, info: &UnitsPhaseUnit, level: f64, dt: f
         let p = unit.position();
         if vm::map_in(w.w).is_some_and(|m| m.in_death_region(&p)) {
             w.damage(id, unit, f64::INFINITY);
+        }
+    }
+    // A Battlefront II damage region (lava, acid, open space) hurts a soldier on foot in it each step,
+    // by his kind of health.
+    // The game tests a soldier as a sphere about his own place (his feet) of his body's radius, so the lava under
+    // Mustafar's crust takes him as he lands on it.
+    if unit.alive && unit.seat.is_none() && !held(unit) && vm::map_in(w.w).is_some_and(|m| !m.damage.is_empty()) {
+        let kind = if super::f3::active_in(&w.w.units) { super::f3::health_scale_in(&w.w.units, id) as usize } else { 0 };
+        let radius = unit.sphere(id, w).radius;
+        let center = unit.position();
+        let rate = vm::map_in(w.w).map_or(0.0, |m| m.region_damage(&center, radius, kind));
+        if rate > 0.0 && dt > 0.0 {
+            w.damage(id, unit, rate * dt);
         }
     }
 }
@@ -326,6 +378,9 @@ impl<'w, 'a> ModuleWorld<'w, 'a> {
                 } else {
                     tick_soldier_in(&mut self.w.movement, &mut self.w.collision.state, s, input, h, self.world, pass_through, None)
                 };
+                if result.is_ok() && self.w.units.infantry.as_ref().is_some_and(|p| p.melee_attacked(id)) {
+                    super::f3::end_spawn_on_attack_in(&mut self.w.units, id, unit.human);
+                }
                 if let Err(error) = result {
                     if is_soldier_fault(error, self.w.units.infantry.is_some()) {
                         super::f3::soldier_fault_in(&mut self.w.units, id, error);
@@ -445,9 +500,9 @@ impl UnitsWorld for ModuleWorld<'_, '_> {
 
     fn damage(&mut self, id: u32, unit: &mut Unit, amount: f64) {
 
-            // combat.damage(amount): onShield the same, no source, nobody
-            // credited, no info.
-            let info = DamageInfo::default();
+            // combat.damage(amount): environmental or ordered hazard (death region, water
+            // drowning, fall damage, out-of-world); always lands even under spawn protection.
+            let info = DamageInfo { kind: crate::combat::world::DamageKind::Ordered, ..Default::default() };
             self.on_combat(id, unit, |c, u, defs, _, w| cb::damage_with(c, u, defs, amount, amount, None, Attacker::Null, &info, w));
 
     }
@@ -532,6 +587,20 @@ impl UnitsWorld for ModuleWorld<'_, '_> {
         cb::reset(&mut combat, unit, &defs);
         unit.combat = combat;
         super::f3::arsenal_reset_in(&mut self.w.units, id);
+        // A new life: the host's spawn protection counts from this world tick (awarded hero takes
+        // get no fresh window: protection is for a spawn at a post).
+        let slot = unit_ref_in(&self.w.sim.store, id).slot;
+        let awarded_hero = match unit.character.and_then(|c| self.w.sim.store.character.get(c)) {
+            Some(c) => c.hero == Some(true),
+            None => unit.hero,
+        };
+        if awarded_hero {
+            // A take is not a spawn: the hero carries the protection of the soldier his holder left, or none.
+            let carried = unit.character.and_then(|c| self.w.battle.hero_award.as_ref()?.carried_protection(c));
+            super::f3::carry_spawn_in(&mut self.w.units, slot, carried);
+        } else {
+            super::f3::note_spawn_in(&mut self.w.units, slot);
+        }
     }
 
     // Unit.tick enters the real buffered PlayerCombat.update solver here.
@@ -648,6 +717,10 @@ impl UnitsWorld for ModuleWorld<'_, '_> {
 
     fn sample_muzzles(&mut self, id: u32, unit: &mut Unit, h: f64) {
         if unit.walker { assert!(muzzles::sample_in(&mut self.w.units,id, unit, h), "prepared droideka rig"); }
+    }
+
+    fn exact_spawn(&self) -> bool {
+        self.w.units.exact_spawn
     }
 }
 

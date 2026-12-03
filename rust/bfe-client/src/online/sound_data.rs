@@ -315,6 +315,13 @@ pub struct Prepared {
     pub actor_classes: Vec<usize>,
     pub weapon_classes: Vec<usize>,
     pub combat_classes: Vec<usize>,
+    /// By wire definition id: a 2005 auto turret round's gun's sound class (its
+    /// FireSound plays where the round leaves); usize::MAX for every other.
+    pub turret_fire: Vec<usize>,
+    /// The combat registry's size and the deployed definitions' paths: ids
+    /// past it sound only while the server names these same paths.
+    pub combat_count: usize,
+    pub deployed: Vec<String>,
     pub stations: Vec<(usize, [f64; 3], bool)>,
     pub posts: Vec<(usize,[f64;post::STRIDE])>,
     /// Per post: whether a placed building stands for it (its destruction
@@ -1161,7 +1168,15 @@ impl Prepared {
         let weapon_classes = defs.registry.weapons.iter().map(|name| classes.get(name).copied().unwrap_or(usize::MAX)).collect();
         // Combat definitions use their own one-based registry, independent
         // of weapon ids. Terminals carry this id after the projectile retires.
-        let combat_classes = std::iter::once(usize::MAX).chain(defs.registry.combat.iter().map(|(name,def)|classes.get(text(def.get("class"))).or_else(||classes.get(name)).copied().unwrap_or(usize::MAX))).collect();
+        let combat_classes = std::iter::once(usize::MAX).chain(defs.registry.definitions().map(|(name,def)|classes.get(text(def.get("class"))).or_else(||classes.get(name)).copied().unwrap_or(usize::MAX))).collect();
+        let mut turret_fire = vec![usize::MAX; defs.registry.combat.len() + defs.registry.deployed.len() + 1];
+        for (_, item) in defs.registry.deployed.iter().filter(|(_, d)| text(d.get("base")) == "portableturret") {
+            let Some(gun) = item.get(bfe_content::battle::DEPLOYED_KEY).and_then(|d| d.get("weapon")) else { continue };
+            let (Some(round), Some(&class)) = (gun.get("ordnance"), classes.get(text(gun.get("class")))) else { continue };
+            if let Some(at) = defs.registry.definitions().position(|(_, d)| d.same(round)) {
+                turret_fire[at + 1] = class;
+            }
+        }
         // SoundControl.post reads mission-authored VO by listener/owner side.
         // Resolve those names at admission; live summaries supply only facts.
         let mut sides = ["", "", ""];
@@ -1220,6 +1235,9 @@ impl Prepared {
             actor_classes,
             weapon_classes,
             combat_classes,
+            turret_fire,
+            combat_count: defs.registry.combat.len(),
+            deployed: defs.registry.deployed.iter().map(|(path, _)| path.clone()).collect(),
             stations,
             posts,
             post_building,

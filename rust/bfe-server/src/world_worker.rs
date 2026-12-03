@@ -1,6 +1,5 @@
 //! Native authoritative world host (`SnapshotHost` in
 //! `src/runtime/snapshot-host.js`, and `createMultiplayerWorld`).
-
 use crate::udp_peer::{ACK_MAGIC, INPUT_MAGIC};
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
@@ -33,6 +32,8 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::Path;
 
+/// The least time between two hero answers or changes of unit from one peer, in milliseconds.
+const RECORD_GAP_MS: f64 = 250.0;
 /// Canonical 7 view property names expected by `InputMailbox` (`src/sim/wasm/runtime/input-mailbox.js`
 /// and `rust/sim/src/input/owner.rs`).
 const VIEW_FIELD_NAMES: [&str; 7] = [
@@ -69,6 +70,10 @@ pub struct PlayerWelcome {
     pub team_select: bool,
     /// Server simulation tick at the moment `welcome` was generated (`m.tick`).
     pub tick: u32,
+    /// Whether the join placed the player straight onto the field (`config.autoSpawn && !spectator`,
+    /// when the battle spawns on join rather than waiting on a mission wave).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto_spawn: bool,
 }
 
 /// Single per-tick movement/look command decoded from a `BNI1` input packet
@@ -835,10 +840,10 @@ fn load_entity_registry(
             .collect()
     };
     let descriptor = json!({
-        "combatDefinitions": registry.combat.iter().map(|(p, _)| p).collect::<Vec<_>>(),
+        "combatDefinitions": registry.base_combat().iter().map(|(p, _)| p).collect::<Vec<_>>(),
         "contentEpoch": content_epoch,
         "classes": table(&registry.classes),
-        "weapons": table(&registry.weapons),
+        "weapons": table(registry.base_weapons()),
         "posts": table(&registry.posts),
         "inputCodes": input_tables(family).0,
         "bindingProfiles": [[0, {}]],
@@ -1183,6 +1188,9 @@ pub fn build_welcome_message(info: &Value, server_id: &str, player: &PlayerWelco
     map.insert("spectator".to_string(), Value::Bool(player.spectator));
     map.insert("teamSelect".to_string(), Value::Bool(player.team_select));
     map.insert("tick".to_string(), json!(player.tick));
+    if player.auto_spawn {
+        map.insert("autoSpawn".to_string(), Value::Bool(true));
+    }
     map.insert(
         "snapshotMode".to_string(),
         Value::String("snapshot-delta-v1".to_string()),
@@ -1218,6 +1226,7 @@ pub fn parse_admit_options(query: &str, fallback_map: &str) -> AdmitOptions {
     let mut unit = None;
     let (mut mode, mut tier, mut size) = ("classic", "medium", "full");
     let mut friendly_fire = true;
+    let mut spawn_protection = 0u8;
     for pair in query.trim_start_matches('?').split('&') {
         if let Some((k, v)) = pair.split_once('=') {
             match k {
@@ -1237,6 +1246,7 @@ pub fn parse_admit_options(query: &str, fallback_map: &str) -> AdmitOptions {
                 "heroes" => heroes = v == "1" || v == "true",
                 "unit" if !v.is_empty() => unit = Some(v.to_string()),
                 "ff" => friendly_fire = !(v == "0" || v == "false"),
+                "sp" => spawn_protection = v.parse::<u8>().map_or(0, |s| s.min(bfe_sim::units::spawn_protection::MAX_SECONDS)),
                 _ => {}
             }
         }
@@ -1252,7 +1262,7 @@ pub fn parse_admit_options(query: &str, fallback_map: &str) -> AdmitOptions {
         unit,
         practice_target: None,
         name: None,
-        bots: bfe_sim::world::admit::Bots { friendly_fire, ..bfe_sim::world::admit::Bots::read(mode, tier, size) },
+        bots: bfe_sim::world::admit::Bots { friendly_fire, spawn_protection, ..bfe_sim::world::admit::Bots::read(mode, tier, size) },
     }
 }
 
@@ -1288,6 +1298,9 @@ pub struct NativeWorldHost {
     flight_ceiling: Option<f64>,
     /// Each 2005 client's plan of the match, by peer id.
     plans: HashMap<String, bfe_sim::wire::revisions::Plan>,
+    /// When each peer's last hero answer and last change of unit were taken (milliseconds): one of each kind
+    /// per RECORD_GAP_MS.
+    answered_at: HashMap<String, [f64; 2]>,
     /// The classes a scripted 2005 battle's teams may choose, as joining
     /// clients are told them; none in every other battle.
     roster: Option<bfe_sim::wire::mission::Roster>,
@@ -1459,10 +1472,13 @@ struct HostAdmission {
 
 fn authority_content(context: &Context, source: u32, registry: &bfe_content::Value, defs: &Defs, mission: Option<&MissionLaunch>)
     -> Result<(Vec<u32>, bfe_sim::host::Content), String> {
+    // The deployed definitions (a 2005 auto turret, whose explosion is found
+    // through it) follow the combat registry's ids; a 2004 battle has none.
+    let definitions: Vec<(String, bfe_content::Value)> = defs.registry.definitions().cloned().collect();
     if let Some(m) = mission {
-        bfe_sim::host::mission_content_tables(context, source, registry, &defs.registry.combat, &m.building_sources)
+        bfe_sim::host::mission_content_tables(context, source, registry, &definitions, &m.building_sources)
     } else {
-        bfe_sim::host::content_tables_from_registry(context, source, registry, &defs.registry.combat)
+        bfe_sim::host::content_tables_from_registry(context, source, registry, &definitions)
     }
 }
 
@@ -1588,6 +1604,8 @@ impl NativeWorldHost {
             time_limit_minutes: number("time").filter(|n| *n <= 600),
             score_limit: number("limit").filter(|n| (1..=100_000).contains(n)),
             reinforcement_percent: number("reinf").filter(|n| (1..=1000).contains(n)),
+            // The host's spawn wave seconds (0 to 30); without it the game's own 15 s.
+            spawn_wave_seconds: number("wave").filter(|n| *n <= 30),
             // The host's Hero page (`heroes=1` turns heroes on in the admission itself): the
             // award's unlock, choice and return; a key left out keeps the game's own value.
             heroes: options.heroes.then(|| {
@@ -1867,6 +1885,7 @@ impl NativeWorldHost {
             gate,
             flight_ceiling: None,
             plans: HashMap::new(),
+            answered_at: HashMap::new(),
             roster: None,
             notices: Default::default(),
             weapon_ids: HashMap::new(),
@@ -2147,6 +2166,15 @@ impl NativeWorldHost {
     pub fn registry_message(&self) -> Value {
         use bfe_sim::wire::{mission, revisions};
         let mut message = json!({"type": "entity-registry", "registry": self.registry_descriptor});
+        // 2005 deployables' definitions (auto turrets, recon droid guns),
+        // numbered after the registry's combat ids; a client that does not
+        // know this field ignores it and still matches the registry.
+        if !self.defs.registry.deployed.is_empty() {
+            if let Some(fields) = message.as_object_mut() {
+                let paths: Vec<&str> = self.defs.registry.deployed.iter().map(|(path, _)| path.as_str()).collect();
+                fields.insert("deployed".to_string(), json!(paths));
+            }
+        }
         if let (Some(roster), Some(fields)) = (&self.roster, message.as_object_mut()) {
             let record = revisions::record_message(revisions::REGISTRY, mission::REVISION, roster.body());
             fields.insert("records".to_string(), json!([record]));
@@ -2245,7 +2273,7 @@ impl NativeWorldHost {
         self.native_by_client.insert(peer_id.to_owned(), id);
         let welcome = PlayerWelcome {
             unit_id: 0, player_id: 0, generation: 0, team: 0, class_name: String::new(),
-            spectator: true, team_select: false, tick: self.tick,
+            spectator: true, team_select: false, tick: self.tick, auto_spawn: false,
         };
         self.player_welcomes.insert(peer_id.to_owned(), welcome.clone());
         Ok(welcome)
@@ -2314,9 +2342,10 @@ impl NativeWorldHost {
             // bindPlayer's lazy network weapon stream uses the match seed.
             self.context.world_host_random(self.match_seed, (!spectator).then_some(player.unit_id))
                 .map_err(|e| e.to_string())?;
+            let definitions: Vec<(String, bfe_content::Value)> = self.defs.registry.definitions().cloned().collect();
             let (explosions, content) = bfe_sim::host::content_tables_from_registry(
                 &self.context, self.admitted_handles.store_source,
-                &self.registry_content, &self.defs.registry.combat,
+                &self.registry_content, &definitions,
             )?;
             self.context.world_host_content(explosions, content).map_err(|e| e.to_string())?;
             let edges_id = match self
@@ -2411,6 +2440,7 @@ impl NativeWorldHost {
             spectator,
             team_select,
             tick: self.tick,
+            auto_spawn: auto_spawn && !spectator,
         };
         self.player_welcomes
             .insert(peer_id.to_string(), welcome.clone());
@@ -2627,6 +2657,7 @@ impl NativeWorldHost {
             spectator,
             team_select,
             tick: self.tick,
+            auto_spawn: auto_spawn && !spectator && self.mission.is_none(),
         };
         self.player_welcomes
             .insert(peer_id.to_string(), welcome.clone());
@@ -2636,6 +2667,7 @@ impl NativeWorldHost {
     /// Removes a disconnected player from the world roster (`leave(client)`).
     pub fn remove_player(&mut self, peer_id: &str) {
         self.plans.remove(peer_id);
+        self.answered_at.remove(peer_id);
         self.notices.leave(peer_id);
         if let Some(native_id) = self.native_by_client.remove(peer_id) {
             self.client_by_native.remove(&native_id);
@@ -2807,7 +2839,7 @@ impl NativeWorldHost {
         body: &Value,
         now_ms: f64,
     ) -> bool {
-        use bfe_sim::wire::revisions::{Use, HERO_DECLINE};
+        use bfe_sim::wire::revisions::{Use, HERO_ACCEPT, HERO_DECLINE, POST_CHANGE};
         self.last_now_ms = self.last_now_ms.max(now_ms);
         if self.family != GameFamily::Swbf2 || !self.world_admitted {
             return false;
@@ -2819,8 +2851,25 @@ impl NativeWorldHost {
         if !negotiated {
             return false;
         }
+        // A person answers an offer or changes unit a few times a minute: one such record per RECORD_GAP_MS a
+        // peer, the rest dropped before the world reads them.
+        // Hero answers and changes of unit have a gap each (a decline then a change is two people's worth).
+        if matches!(kind, HERO_DECLINE | HERO_ACCEPT | POST_CHANGE) {
+            let bucket = usize::from(kind == POST_CHANGE);
+            if self.answered_at.get(peer_id).is_some_and(|at| now_ms - at[bucket] < RECORD_GAP_MS) {
+                return false;
+            }
+            match self.answered_at.get_mut(peer_id) {
+                Some(at) => at[bucket] = now_ms,
+                None => {
+                    let mut at = [f64::NEG_INFINITY; 2];
+                    at[bucket] = now_ms;
+                    self.answered_at.insert(peer_id.to_owned(), at);
+                }
+            }
+        }
         match (kind, revision) {
-            (HERO_DECLINE, 1) => {
+            (HERO_DECLINE, 1) | (HERO_ACCEPT, 1) => {
                 if !body.as_object().is_some_and(|o| o.is_empty()) {
                     return false;
                 }
@@ -2830,9 +2879,36 @@ impl NativeWorldHost {
                 let Some(&player) = self.player_by_native.get(native_id) else {
                     return false;
                 };
-                self.context
-                    .world_network_decline_hero_offer(player)
-                    .unwrap_or(false)
+                let answer = if kind == HERO_ACCEPT {
+                    self.context.world_network_accept_hero_offer(player)
+                } else {
+                    self.context.world_network_decline_hero_offer(player)
+                };
+                answer.unwrap_or(false)
+            }
+            (POST_CHANGE, 1) => {
+                // Exactly one field, the class name (1 to 64 bytes).
+                if !body.as_object().is_some_and(|o| o.len() == 1) {
+                    return false;
+                }
+                let Some(class) = body.get("class").and_then(Value::as_str).filter(|c| !c.is_empty() && c.len() <= 64) else {
+                    return false;
+                };
+                let Some(&player) = self.native_by_client.get(peer_id).and_then(|id| self.player_by_native.get(id)) else {
+                    return false;
+                };
+                match self.context.world_network_change_unit_result(player, class) {
+                    Ok(Ok(())) => true,
+                    Ok(Err(reason)) => {
+                        let cue = bfe_sim::wire::mission::Cue::Text(format!(
+                            "{}{reason}",
+                            bfe_sim::battle::rules::post_change::REFUSED,
+                        ));
+                        self.notices.tell(peer_id, self.tick, &cue);
+                        false
+                    }
+                    Err(_) => false,
+                }
             }
             _ => false,
         }
@@ -3314,6 +3390,30 @@ mod friendly_fire_tests {
         assert!(super::parse_admit_options("?map=nab2&side=rep&ai=classic&seed=1", "nab2").bots.friendly_fire);
         let off = crate::config::with_friendly_fire("?map=nab2&side=rep&ai=classic&seed=1", false);
         assert!(!super::parse_admit_options(&off, "nab2").bots.friendly_fire);
+    }
+
+    // The host's spawn protection reaches admission as whole seconds, at most 10; a query
+    // without it (every query before it, and a host that keeps it off) admits none.
+    #[test]
+    fn the_battle_query_carries_the_spawn_protection_seconds_into_admission() {
+        let plain = "?map=nab2&side=rep&ai=classic&seed=1";
+        assert_eq!(super::parse_admit_options(plain, "nab2").bots.spawn_protection, 0);
+        for (query, seconds) in [("&sp=5", 5), ("&sp=0", 0), ("&sp=99", 10), ("&sp=x", 0)] {
+            assert_eq!(super::parse_admit_options(&format!("{plain}{query}"), "nab2").bots.spawn_protection, seconds, "{query}");
+        }
+    }
+
+    #[test]
+    fn welcome_carries_auto_spawn_only_when_set() {
+        let info = serde_json::json!({"spawnProtection": 5});
+        let plain = super::PlayerWelcome {
+            unit_id: 2, player_id: 2, generation: 1, team: 1,
+            class_name: "rep_inf_trooper".into(), spectator: false, team_select: false, tick: 120,
+            auto_spawn: false,
+        };
+        assert_eq!(super::build_welcome_message(&info, "srv", &plain).get("autoSpawn"), None);
+        let auto = super::PlayerWelcome { auto_spawn: true, ..plain };
+        assert_eq!(super::build_welcome_message(&info, "srv", &auto).get("autoSpawn"), Some(&serde_json::json!(true)));
     }
 }
 

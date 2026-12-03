@@ -666,6 +666,22 @@ pub fn describe_server(
             "PICK YOUR TEAM".to_string()
         });
     }
+    // The host's damage rules, in the 2004 options screen's words: said only by a server that
+    // announces them.
+    if let Some(on) = server.friendly_fire.or_else(|| battle.and_then(|b| b.friendly_fire)) {
+        chips.push(if on { "TEAM DAMAGE ON" } else { "TEAM DAMAGE OFF" }.to_string());
+    }
+    match server.spawn_protection {
+        Some(0) => chips.push("SPAWN PROTECTION OFF".to_string()),
+        Some(seconds @ 1..=10) => chips.push(format!("SPAWN PROTECTION {seconds} S")),
+        _ => {}
+    }
+    // A Battlefront II spawn wave other than the game's 15 s.
+    match server.spawn_wave {
+        Some(0) => chips.push("SPAWN AT ONCE".to_string()),
+        Some(seconds @ 1..=30) if seconds != 15 => chips.push(format!("SPAWN WAVES {seconds} S")),
+        _ => {}
+    }
     if !server.mods.is_empty() {
         chips.push("MODS".to_string());
     }
@@ -793,6 +809,32 @@ mod join_tests {
 
     fn row(text: &str) -> ServerEntry {
         serde_json::from_str(text).unwrap()
+    }
+
+    // GAME INFO says the host's damage rules a server announces, and nothing for one that does not.
+    #[test]
+    fn game_info_says_the_hosts_damage_rules() {
+        let chips = |text: &str| describe_server(&row(text), &[], &ServerContract::current()).chips;
+        let said = |chips: &[String], chip: &str| chips.iter().any(|c| c == chip);
+        let old = chips(r#"{"id":"a","battle":{"map":"nab2"}}"#);
+        assert!(!old.iter().any(|c| c.starts_with("TEAM DAMAGE") || c.starts_with("SPAWN PROTECTION")));
+        let off = chips(r#"{"id":"a","battle":{"map":"nab2"},"friendlyFire":false,"spawnProtection":0}"#);
+        assert!(said(&off, "TEAM DAMAGE OFF") && said(&off, "SPAWN PROTECTION OFF"));
+        let on = chips(r#"{"id":"a","battle":{"map":"nab2"},"friendlyFire":true,"spawnProtection":5}"#);
+        assert!(said(&on, "TEAM DAMAGE ON") && said(&on, "SPAWN PROTECTION 5 S"));
+        // A 2005 spawn wave is said only when it is not the game's 15 s.
+        let wave = |s: u8| chips(&format!(r#"{{"id":"a","battle":{{"map":"nab2"}},"spawnWave":{s}}}"#));
+        assert!(!wave(15).iter().any(|c| c.starts_with("SPAWN")));
+        assert!(said(&wave(5), "SPAWN WAVES 5 S") && said(&wave(0), "SPAWN AT ONCE"));
+        // Out-of-range in-memory rule values never render chips.
+        let bogus = ServerEntry {
+            id: "a".into(),
+            spawn_protection: Some(255),
+            spawn_wave: Some(255),
+            ..ServerEntry::default()
+        };
+        let bogus_chips = describe_server(&bogus, &[], &ServerContract::current()).chips;
+        assert!(!bogus_chips.iter().any(|c| c.starts_with("SPAWN")), "{bogus_chips:?}");
     }
 
     // A row tells this player, before joining: the games its playlist needs,

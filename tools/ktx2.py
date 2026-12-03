@@ -326,6 +326,26 @@ def encode_one(encoder, job):
     temporary = job.target.with_name(f".{job.target.name}.{os.getpid()}.tmp")
     folder = shared_copies()
     shared = folder / shared_name(encoder, job.sha1) if folder else None
+    if shared is None:
+        return encode_or_copy(encoder, job, temporary, None)
+    # Two jobs for the same PNG at once (the same texture in two packs) would both encode it: one encodes
+    # while the other waits, then copies what was kept.
+    with shared_lock(shared):
+        return encode_or_copy(encoder, job, temporary, shared)
+
+
+_SHARED_LOCKS = {}
+_SHARED_GUARD = threading.Lock()
+
+
+def shared_lock(shared):
+    """The lock of one shared KTX2 in this process."""
+    with _SHARED_GUARD:
+        return _SHARED_LOCKS.setdefault(shared, threading.Lock())
+
+
+def encode_or_copy(encoder, job, temporary, shared):
+    """encode_one's work once it may use the shared copy `shared` (None: there is no shared folder)."""
     if shared is not None and copy_shared(shared, temporary):
         replace(temporary, job.target)
         job.copied = True

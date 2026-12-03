@@ -1,7 +1,7 @@
 //! Events and world operations for an authority-side rules handler.
 
 use super::RulesWorld;
-use super::awards::{Credit, Destroyed, SystemTransition, PersonalScore};
+use super::awards::{tally_of, Credit, Destroyed, MedalCareer, PersonalScore, PlayerTally, SystemTransition};
 pub use super::objects::{MissionObjects, NamedObject, ObjectProperty, ObjectState, RuleError, RuleResult};
 use crate::battle::spawning::TEAM_COUNT;
 use crate::gen::{Character, F3UnitKey, F4Handle, MobilePost, Post, SpawnPost, Store, Vehicle};
@@ -198,8 +198,12 @@ pub trait RuleActions {
     fn object_alive(&mut self, object: &ObjectHandle) -> RuleResult<bool> { Ok(self.object_state(object)?.alive) }
     fn object_shields(&mut self, _object: &ObjectHandle) -> RuleResult<(f64, f64, f64)> { Err(RuleError::NotAvailable) }
     fn add_landing_region(&mut self, _name: &str) -> RuleResult<()> { Err(RuleError::NotAvailable) }
+    /// AddDeathRegion (`add`) or RemoveRegion: a 2005 mission script's deadly regions.
+    fn script_death_region(&mut self, _name: &str, _add: bool) -> RuleResult<()> { Err(RuleError::NotAvailable) }
     fn set_passage_barrier(&mut self, _name: &str, _enabled: bool) -> RuleResult<()> { Err(RuleError::NotAvailable) }
     fn set_planning_arcs(&mut self, _name: &str, _blocked: bool) -> RuleResult<()> { Err(RuleError::NotAvailable) }
+    /// A mission's call on a world animation group by name.
+    fn animation(&mut self, _name: &str, _call: crate::battle::ground_anims::AnimationCall) -> RuleResult<()> { Err(RuleError::NotAvailable) }
     fn set_property(&mut self, _object: &ObjectHandle, _property: ObjectProperty) -> RuleResult<()> { Err(RuleError::NotAvailable) }
     fn set_health(&mut self, object: &ObjectHandle, value: f64) -> RuleResult<()> {
         self.set_property(object, ObjectProperty::Health(value))
@@ -217,6 +221,8 @@ pub trait RuleActions {
     fn reset_flag(&mut self, _flag: u32) -> RuleResult<()> { Err(RuleError::NotAvailable) }
     /// Credit one character's own score without touching his team's.
     fn award_personal(&mut self, _character: Ref<Character>, _points: i32) -> RuleResult<()> { Err(RuleError::NotAvailable) }
+    /// Count a flag one character captured (the boards' flags column).
+    fn count_flag_capture(&mut self, _character: Ref<Character>) -> RuleResult<()> { Err(RuleError::NotAvailable) }
 }
 
 /// The game's personal awards for a flag taken and a flag captured, as its
@@ -227,7 +233,6 @@ pub const FLAG_CAPTURE_POINTS: i32 = 10;
 /// A mode receives one batch per active tick, even when it is empty.
 pub trait EventRules {
     fn script(&self) -> Option<&crate::battle::script::ScriptRules> { None }
-    #[cfg(test)]
     fn script_mut(&mut self) -> Option<&mut crate::battle::script::ScriptRules> { None }
     fn reserve_delivery(&mut self, _batch: usize, _commands: usize) -> Option<()> { Some(()) }
     fn tick(&mut self, dt: f64, events: &EventQueue, actions: &mut dyn RuleActions);
@@ -264,6 +269,15 @@ impl BattleCapacity {
     }
 }
 
+/// Last-applied medal arsenal state for one tally slot so `medal_arsenals` recomputes only on change.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct MedalApplied {
+    pub body: Ref<crate::gen::Unit>,
+    pub generation: f64,
+    pub class: crate::store::DefId,
+    pub bonus: u16,
+}
+
 /// Retained, simulation-only mode state.
 pub struct EventDriven {
     handler: Box<dyn EventRules>,
@@ -273,6 +287,18 @@ pub struct EventDriven {
     scores: [u32; TEAM_COUNT],
     target_winner: Option<f64>,
     personal: Vec<PersonalScore>,
+    /// What the boards count beside the points. Kept apart from the mission's digest: nothing
+    /// in the battle reads it back.
+    pub(crate) tallies: Vec<PlayerTally>,
+    /// Pre-sized scratch and last-applied arsenal state per tally row so the per-tick medal hooks
+    /// never allocate and only recompute arsenals when a tally's bonus or soldier life/class changes.
+    pub(crate) medal_want: Vec<crate::store::DefId>,
+    pub(crate) medal_rearmed: Vec<Ref<crate::gen::Unit>>,
+    pub(crate) medal_kept: Vec<Option<crate::gen::Weapon>>,
+    pub(crate) medal_applied: Vec<Option<MedalApplied>>,
+    /// How medals give their bonus in this battle, and the rules ticks run (medal times).
+    career: MedalCareer,
+    ticks: u32,
     pub(crate) waves: Option<crate::battle::spawning::mission::Waves>,
     timers: Vec<Timer>,
     timer_limit: usize,
@@ -310,6 +336,13 @@ impl EventDriven {
             scores: Default::default(),
             target_winner: None,
             personal: Vec::new(),
+            tallies: Vec::new(),
+            medal_want: Vec::new(),
+            medal_rearmed: Vec::new(),
+            medal_kept: Vec::new(),
+            medal_applied: Vec::new(),
+            career: MedalCareer::Network,
+            ticks: 0,
             waves: None,
             timers: Vec::new(),
             timer_limit,
@@ -345,6 +378,15 @@ impl EventDriven {
     pub fn team_points(&self) -> &[u32; TEAM_COUNT] { &self.scores }
     pub fn score_limit(&self) -> Option<u32> { self.score_limit }
     pub fn personal_points(&self) -> &[PersonalScore] { &self.personal }
+    /// Sets `who`'s points (for tests: a class locked by points).
+    pub(crate) fn set_personal_points(&mut self, who: Ref<Character>, points: i32) {
+        match self.personal.iter_mut().find(|row| row.character == who) {
+            Some(row) => row.points = points,
+            None => self.personal.push(PersonalScore { character: who, points }),
+        }
+    }
+    /// Each player's flags captured, hero points and medals (none until he has one).
+    pub fn player_tallies(&self) -> &[PlayerTally] { &self.tallies }
     pub(crate) fn reset_personal_points(&mut self, who: Ref<Character>) {
         self.personal.retain(|row| row.character != who);
     }
@@ -353,10 +395,46 @@ impl EventDriven {
         Some((self.waves.as_mut()?, &self.personal))
     }
 
-    pub(crate) fn credit_match_points(&mut self, who: Ref<Character>, delta: i32) {
+    pub(crate) fn credit_match_points(&mut self, who: Ref<Character>, delta: i32, hero: bool) {
         let index = self.personal.iter().position(|p| p.character.slot == who.slot);
         if index.is_some() || self.personal.len() < self.personal.capacity() {
             record_personal(&mut self.personal, index, who, delta);
+            if hero {
+                let tally = tally_of(&mut self.tallies, who);
+                tally.hero_points = tally.hero_points.saturating_add(delta);
+            }
+        }
+    }
+
+    /// Points a person scored outside the rules' own awards count toward his medals for points.
+    pub fn credit_life_points(&mut self, who: Ref<Character>, delta: i32) {
+        let (ticks, career) = (self.ticks, self.career);
+        tally_of(&mut self.tallies, who).score(delta, ticks, &career);
+    }
+
+    /// How this battle's medals give their bonus (a network battle, or the Instant Action
+    /// player's career).
+    pub fn medal_career(&self) -> MedalCareer { self.career }
+    pub fn set_medal_career(&mut self, career: MedalCareer) { self.career = career; }
+
+    /// Recompute every tally row's held-bonus bitmask from its current progress and career.
+    pub fn refresh_medal_bonuses(&mut self) {
+        let career = self.career;
+        for tally in &mut self.tallies {
+            tally.bonus = tally.bonuses(&career);
+        }
+    }
+
+    /// A person's kill counts toward `medal` (the killing weapon's): `soldier` a soldier's
+    /// death (else a vehicle's), `critical` by a critical hit, `kind` the victim's kind (0 to 2
+    /// soldiers, 3 vehicles). A vehicle taken from its driver passes `taken`.
+    pub(crate) fn credit_medal(&mut self, who: Ref<Character>, medal: usize, soldier: bool, critical: bool, kind: u8, taken: bool) {
+        let Some(rule) = super::awards::MEDAL_RULES.get(medal) else { return };
+        let counts = !rule.points && rule.taken == taken && (!rule.soldiers || soldier) && (!rule.critical || critical)
+            && kind < 8 && rule.kinds & 1 << kind != 0;
+        if counts {
+            let (ticks, career) = (self.ticks, self.career);
+            tally_of(&mut self.tallies, who).count(medal, 1, ticks, &career);
         }
     }
     /// Armed native deadlines in insertion order, with remaining time in 60 Hz ticks.
@@ -402,7 +480,6 @@ impl EventDriven {
         Some((self.handler.script()?, &self.personal))
     }
 
-    #[cfg(test)]
     pub(crate) fn mission_mut(&mut self) -> Option<&mut crate::battle::script::ScriptRules> {
         self.handler.script_mut()
     }
@@ -418,13 +495,19 @@ impl EventDriven {
         }
         if let Some(rules) = self.handler.script() {
             let host = rules.host();
-            self.waves = Some(crate::battle::spawning::mission::Waves::new(host.setup.spawn_wave_delay.unwrap_or(10.0),
-                host.setup.spawn_slot_delay.unwrap_or(0.25), host.config.network, &host.setup.teams));
+            self.waves = Some(crate::battle::spawning::mission::Waves::hosted(host.setup.spawn_wave_delay.unwrap_or(10.0),
+                host.setup.spawn_slot_delay.unwrap_or(0.25), host.config.network, host.config.network_wave_seconds, &host.setup.teams));
         }
+        let roster = capacity.victims.max(capacity.registry).max(256);
         if mission {
             self.handler.reserve_delivery(limit, self.command_limit)?;
-            self.personal.try_reserve_exact(capacity.victims.max(capacity.registry).max(256)).ok()?;
+            self.personal.try_reserve_exact(roster).ok()?;
         }
+        self.tallies.try_reserve_exact(roster).ok()?;
+        self.medal_rearmed.try_reserve_exact(roster).ok()?;
+        self.medal_applied.try_reserve_exact(roster).ok()?;
+        self.medal_want.try_reserve_exact(16).ok()?;
+        self.medal_kept.try_reserve_exact(16).ok()?;
         let reserve = || {
             let mut queue = EventQueue::new(0);
             queue.events.try_reserve_exact(limit).ok()?;
@@ -501,12 +584,16 @@ impl EventDriven {
         }
         std::mem::swap(&mut self.batch, pending);
         if active {
+            self.ticks = self.ticks.saturating_add(1);
             let mut actions = Actions {
                 s,
                 world,
                 scores: &mut self.scores,
                 target_winner: &mut self.target_winner,
                 personal: &mut self.personal,
+                tallies: &mut self.tallies,
+                career: self.career,
+                ticks: self.ticks,
                 score_limit: self.score_limit,
                 command_limit: self.command_limit,
                 commands_used: 0,
@@ -517,14 +604,29 @@ impl EventDriven {
                 ctf: self.ctf.as_deref_mut(),
             };
             for event in self.batch.events() {
-                if let Event::FlagChanged { change: FlagChange::PickedUp(character), .. } = event {
-                    let _ = actions.award_personal(*character, FLAG_PICKUP_POINTS);
+                match event {
+                    Event::FlagChanged { change: FlagChange::PickedUp(character), .. } => {
+                        let _ = actions.award_personal(*character, FLAG_PICKUP_POINTS);
+                    }
+                    // A life's progress toward medals ends with it, and a held bonus past its grace.
+                    Event::MissionSoldierKilled { victim, human: true, .. } => {
+                        if let Some(tally) = actions.tallies.iter_mut().find(|t| t.character == *victim) {
+                            tally.death(self.ticks, &self.career);
+                        }
+                    }
+                    _ => {}
                 }
             }
             #[cfg(test)]
             crate::ai::owned::tests::rules_handler(||self.handler.tick(dt,&self.batch,&mut actions));
             #[cfg(not(test))]
             self.handler.tick(dt,&self.batch,&mut actions);
+            // A bonus is a person's: a bot's row (a flag, a hero's points) holds none, whatever
+            // the career.
+            for tally in self.tallies.iter_mut() {
+                let human = s.character.get(tally.character).is_some_and(|c| c.human);
+                tally.bonus = if human { tally.bonuses(&self.career) } else { 0 };
+            }
             if let Some(bots) = self.bots.as_deref_mut() {
                 bots.see_flags(self.ctf.as_deref());
                 let table = self.handler.ai_goals().unwrap_or(&crate::ai::goals::NO_GOALS);
@@ -556,6 +658,9 @@ struct Actions<'a, W: ?Sized> {
     scores: &'a mut [u32],
     target_winner: &'a mut Option<f64>,
     personal: &'a mut Vec<PersonalScore>,
+    tallies: &'a mut Vec<PlayerTally>,
+    career: MedalCareer,
+    ticks: u32,
     objects: &'a MissionObjects,
     score_limit: Option<u32>,
     command_limit: usize,
@@ -595,6 +700,18 @@ impl<W: RulesWorld + ?Sized> Actions<'_, W> {
         let total = if team_delta == 0 { current } else { self.add_team_points(team, team_delta)? };
         if let Some(r) = live {
             record_personal(self.personal, index, r, delta);
+            // The 2005 game keeps what a player scores as a hero apart (Personal Stats' Hero Points),
+            // and counts a person's points in one life toward his medals for points.
+            let (hero, human) = self.s.character.get(r).map_or((false, false), |c| (c.hero == Some(true), c.human));
+            if hero || human {
+                let tally = tally_of(self.tallies, r);
+                if hero {
+                    tally.hero_points = tally.hero_points.saturating_add(delta);
+                }
+                if human && super::awards::medals_count(self.s) {
+                    tally.score(delta, self.ticks, &self.career);
+                }
+            }
         }
         Ok(total)
     }
@@ -748,6 +865,12 @@ impl<W: RulesWorld + ?Sized> RuleActions for Actions<'_, W> {
         self.commands_used += 1;
         Ok(())
     }
+    fn script_death_region(&mut self, name: &str, add: bool) -> RuleResult<()> {
+        self.check_command()?;
+        self.world.rule_objects().ok_or(RuleError::NotAvailable)?.script_death_region(name, add)?;
+        self.commands_used += 1;
+        Ok(())
+    }
     fn set_passage_barrier(&mut self, name: &str, enabled: bool) -> RuleResult<()> {
         self.check_command()?;
         if !self.world.rule_objects().is_some_and(|port| port.passage_barrier(name, enabled)) {
@@ -759,6 +882,14 @@ impl<W: RulesWorld + ?Sized> RuleActions for Actions<'_, W> {
     fn set_planning_arcs(&mut self, name: &str, blocked: bool) -> RuleResult<()> {
         self.check_command()?;
         if !self.world.rule_objects().is_some_and(|port| port.planning_arcs(name, blocked)) {
+            return Err(RuleError::NotAvailable);
+        }
+        self.commands_used += 1;
+        Ok(())
+    }
+    fn animation(&mut self, name: &str, call: crate::battle::ground_anims::AnimationCall) -> RuleResult<()> {
+        self.check_command()?;
+        if !self.world.rule_objects().is_some_and(|port| port.animation(name, call)) {
             return Err(RuleError::NotAvailable);
         }
         self.commands_used += 1;
@@ -787,6 +918,14 @@ impl<W: RulesWorld + ?Sized> RuleActions for Actions<'_, W> {
     fn award_personal(&mut self, character: Ref<Character>, points: i32) -> RuleResult<()> {
         let team = self.character_team(character)?;
         self.apply_award(team, Some(character), points, 0).map(|_| ())
+    }
+    fn count_flag_capture(&mut self, character: Ref<Character>) -> RuleResult<()> {
+        self.character_team(character)?;
+        if super::awards::medals_count(self.s) {
+            let tally = tally_of(self.tallies, character);
+            tally.flags = tally.flags.saturating_add(1);
+        }
+        Ok(())
     }
     fn reset_flag(&mut self, flag: u32) -> RuleResult<()> {
         self.command()?;

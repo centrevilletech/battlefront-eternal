@@ -168,12 +168,14 @@ impl Live {
         }
         // The hero offered to this player: its row on his own team and the game's question with
         // the seconds left; the battle takes a spawn as the hero as the offer's acceptance.
-        // (Not one he declined.) The game's deployment screen asks nothing: the offer's question is the
+        // (Not one he declined, and not on the screen of a change of unit, which takes no hero.) The game's
+        // deployment screen asks nothing: the offer's question is the
         // battle HUD's, and its keys open this screen with the hero's row picked.
         let offer = observed
             .local_character
             .and_then(|(place, _)| observed.hero_offers.iter().find(|offer| offer.place == place))
-            .filter(|offer| declined.is_none_or(|(place, class)| *place != offer.place || *class != offer.class));
+            .filter(|offer| declined.is_none_or(|(place, class)| *place != offer.place || *class != offer.class))
+            .filter(|_| !port.changing_unit);
         port.mission.hero_offer = None;
         let row = offer.map(|offer| {
             let meta = hud.class_meta.iter().find(|c| c.class_name == offer.class);
@@ -206,6 +208,10 @@ impl Live {
         port.mission.deploy_due = observed
             .wave
             .filter(|_| observed.deploying)
+            .map(|due| due.saturating_sub(observed.tick) as f64 / 60.);
+        port.mission.deploy_next = observed
+            .wave
+            .filter(|_| observed.deploy_ready && !observed.deploying)
             .map(|due| due.saturating_sub(observed.tick) as f64 / 60.);
         port.mission.places = true;
         port.mission.unnamed_posts = true;

@@ -66,8 +66,13 @@ impl Names {
         } else {
             let wire = wire.trim();
             let class = actor.class.and_then(|id| self.class(id));
-            // A hero's name belongs to whoever plays him now: a character of another class shows
-            // its own name again, or, for a bot never seen under it, its class as an unnamed bot does.
+            // A hero's name belongs to whoever plays him now. The battle keeps each character's own
+            // name and the class says who is the hero; a server that still renames its heroes gets
+            // the same: a character of another class shows its own name again, or, for a bot never
+            // seen under it, its class as an unnamed bot does.
+            if let Some(hero) = class.filter(|class| self.heroes.iter().any(|hero| hero == class)) {
+                return hero;
+            }
             let stale = class.is_some_and(|class| class != wire) && self.heroes.iter().any(|hero| hero == wire);
             if stale {
                 match self.own.get(&actor.slot) {
@@ -239,6 +244,7 @@ pub(super) fn observed<R>(
     observed: &Observation,
     receiver: &Receiver,
     hud: &Hud,
+    held_by_creature: bool,
     projection: MapProjection,
     mode: Mode,
     map_name: &str,
@@ -390,7 +396,7 @@ pub(super) fn observed<R>(
     // The hero offered to the player, while it is open.
     // Not one he declined (his Decline key).
     let hero_offer = local
-        .and_then(|(place, _)| observed.hero_offers.iter().find(|o| o.place == place))
+        .and_then(|(place, _)| observed.hero_offers.iter().find(|o| o.place == place && !o.taken))
         .filter(|o| receiver.declined_offer.as_ref().is_none_or(|(place, class)| *place != o.place || *class != o.class))
         .map(|o| HeroOffer { hero: o.hero.as_str(), seconds: o.seconds as f32 });
     let objectives: SmallVec<[_; 16]> = observed
@@ -693,6 +699,25 @@ pub(super) fn observed<R>(
         .map(|mount| match mount {
             bfe_sim::units::infantry::screen::EnterableMount::Vehicle => Caption::Key(ENTER_VEHICLE),
             bfe_sim::units::infantry::screen::EnterableMount::Turret => Caption::Key(ENTER_TURRET),
+        })
+        // Else, a trooper in a post his team holds and facing it: the game's change of unit by the Enter/Use key.
+        .or_else(|| {
+            let trooper = body.as_ref().is_some_and(|b| b.role == Role::Trooper);
+            let own = &receiver.own;
+            // Online, only a server that takes the change (its match plan names POST_CHANGE) shows the prompt.
+            let server_changes = receiver.swbf2_plan.as_ref().is_none_or(|plan| {
+                plan.of(bfe_sim::wire::revisions::POST_CHANGE) == bfe_sim::wire::revisions::Use::Revision(1)
+            });
+            // A flag carrier or unsteady/incapacitated body changes no unit (the world refuses it the same way).
+            (phase == Phase::Playing
+                && server_changes
+                && trooper
+                && vehicle.is_none()
+                && receiver.own_steady_for_change(held_by_creature)
+                && !observed.carries_flag())
+                .then(|| hud.change_unit_post(own.team, own.position, own.yaw, own.pitch))
+                .flatten()
+                .map(|_| Caption::Key(CHANGE_UNIT))
         });
     // The capture icon: on foot and in play, the post whose region holds him while his team does not hold it.
     let capture = (phase == Phase::Playing && body.is_some() && vehicle.is_none() && receiver.own.mount.is_none())
@@ -838,8 +863,12 @@ mod tests {
         assert_eq!(names.name(7, guest, "Warden"), "Warden");
         names.remember(4, true, "Guest");
         assert_eq!(names.name(7, guest, "Warden"), "Guest");
-        // A class that is no hero's is a name like any other.
-        assert_eq!(names.name(7, bot(5, 9), "Birch"), "Birch");
+        // A battle that keeps the bot's own name: the hero's shows while its class is the hero's,
+        // its own before and after.
+        assert_eq!(names.name(7, bot(6, 9), "DX 211"), "Warden");
+        assert_eq!(names.name(7, bot(6, 3), "DX 211"), "DX 211");
+        // The local player is himself whatever he plays.
+        assert_eq!(names.name(6, bot(6, 9), "DX 211"), "Juniper");
     }
 
     #[test]

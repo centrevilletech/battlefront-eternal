@@ -134,7 +134,18 @@ impl Session {
         // water cells to this simulation module, even on maps with no hulls.
         // Only its oscillating level changes during play; import that scalar
         // with the checkpoint rather than rebuilding a water object per tick.
-        let map = MapRules { water: None, level: f64::NAN, kill_y: -500., regions: Vec::new() };
+        let map = MapRules {
+            water: None,
+            level: f64::NAN,
+            kill_y: -500.,
+            regions: Vec::new(),
+            damage: Vec::new(),
+            damage_bounds: None,
+            damage_unbounded: false,
+            named: Vec::new(),
+            scripted_names: Vec::new(),
+            scripted: Vec::new(),
+        };
         Ok(Self {
             authority,
             store,
@@ -273,6 +284,7 @@ impl Session {
             candidates: &mut self.candidates,
             enabled: &mut self.enabled,
             map: &self.map,
+            weapon_faults: 0,
         };
         // The own wire envelope carries position and angles, not eye/target
         // vectors. Restore their derived authority pose before replay, then
@@ -364,6 +376,10 @@ impl Session {
             // effects while the core still advances clocks and random state.
             self.authority.clear_changes();
             self.authority.step(&mut self.store, &mut world, 0, tick, STEP, input).map_err(|_| INVALID)?;
+            // A droid weapon input the core refused makes the whole replay invalid, never a quiet zero.
+            if world.weapon_faults > 0 {
+                return Err(INVALID);
+            }
         }
         let d = self.store.recon_droid.get(self.droid).unwrap();
         let c = self.store.recon_context.get(self.context).unwrap();
@@ -430,6 +446,7 @@ struct Environment<'a> {
     gathered: &'a mut collision::spheres::Gathered,
     candidates: &'a mut [u32],
     map: &'a MapRules,
+    weapon_faults: u32,
 }
 impl World for Environment<'_> {
     fn cast(&mut self, origin: Vector3, direction: Vector3, far: f64) -> Option<Hit> {
@@ -507,4 +524,7 @@ impl World for Environment<'_> {
     fn fire(&mut self, _: &mut Authority, _: &mut Store, _: u32, _: Vector3, _: Vector3, _: Ref<OwnerSnapshot>) {}
     fn fired(&mut self, _: &Store, _: Ref<ReconDroid>, _: Shot, _: Vector3) {}
     fn explode(&mut self, _: &mut Authority, _: &mut Store, _: u32, _: Vector3, _: Ref<OwnerSnapshot>) {}
+    fn weapon_fault(&mut self, _: &'static str) {
+        self.weapon_faults = self.weapon_faults.saturating_add(1);
+    }
 }

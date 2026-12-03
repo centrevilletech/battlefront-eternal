@@ -403,6 +403,21 @@ impl HudModel {
             self.label(m, 0., 0., &text, 0, color, 2, 1.);
         }
     }
+    // The host's spawn protection: while the player's soldier cannot be hurt, the 2004 HUD
+    // shows the whole seconds left (its time less the whole seconds gone) as a yellow
+    // gamefont_medium number just left of the top-right health bar, leaving the health bar
+    // itself unchanged and hiding once protection ends or drops below one second.
+    pub(super) fn spawn_protection(&mut self) {
+        if self.input[H::ARSENAL] == 0. {
+            return;
+        }
+        let left = self.input[H::SPAWN_PROTECTION];
+        if left.is_nan() || left < 1. {
+            return;
+        }
+        let m = rotate_y(translate(self.at(1., 0., true), 0., 25., 40.), -PI / 6.);
+        self.number(m, -150., 8., left.floor(), 2, alpha(YELLOW, 204. / 255.), 2, 1.);
+    }
     // A craft's pilot's prompt (flightPrompt), from the craft he holds now,
     // as the original game lays out its tool tips (ToolTipsDisplay, which the
     // PC game never shows): white gamefont_small at 80%, centred across the

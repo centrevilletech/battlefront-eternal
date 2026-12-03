@@ -16,6 +16,20 @@ use crate::three::{Matrix4, Quaternion, Vector3};
 use crate::value::Value;
 use std::collections::HashMap;
 
+// The most a map's world animations may hold once its mission layers are
+// merged ([`WorldAnimations::check_limits`]). The stock maps hold at most 21
+// clips, 17 groups, 12 bindings in a group, 10 hierarchies of at
+// most 5 children and 26 keys in a channel.
+pub const MAX_CLIPS: usize = 64;
+pub const MAX_GROUPS: usize = 32;
+pub const MAX_BINDINGS: usize = 256;
+pub const MAX_HIERARCHIES: usize = 64;
+pub const MAX_CHILDREN: usize = 256;
+pub const MAX_KEYS: usize = 1024;
+/// The most placed objects (a map's and its mission layers') its groups and
+/// hierarchies may move.
+pub const MAX_ANIMATED_OBJECTS: usize = 512;
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct WorldAnimKey {
     pub time: f64,
@@ -113,7 +127,9 @@ fn parse_keys_strict(value: Option<&Value>, label: &str) -> Result<Vec<WorldAnim
             .as_array()
             .ok_or_else(|| format!("{label}: expected keyframe array"))?,
     };
-    if list.len() > 65536 { return Err(format!("{label}: too many keyframes")); }
+    if list.len() > MAX_KEYS {
+        return Err(format!("{label}: {} keys in one animation channel, more than the {MAX_KEYS} a map may have", list.len()));
+    }
     let mut out = Vec::with_capacity(list.len());
     for (i, k) in list.iter().enumerate() {
         let t = to_number(k.get("time"));
@@ -144,34 +160,34 @@ fn sample_channel(keys: &[WorldAnimKey], time: f64) -> [f64; 3] {
     if time >= keys[keys.len() - 1].time {
         return keys[keys.len() - 1].value;
     }
-    for window in keys.windows(2) {
-        let (a, b) = (&window[0], &window[1]);
-        if time >= a.time && time <= b.time {
-            let span = b.time - a.time;
-            if span <= 0.0 {
-                return b.value;
-            }
-            let u = v8math::min(1.0, v8math::max(0.0, (time - a.time) / span));
-            // Type 1 is linear; other spline types use cubic Hermite tangents
-            // when non-zero tangents are authored, collapsing cleanly to linear
-            // when tangents are zero.
-            if a.kind == 1 {
-                return std::array::from_fn(|i| a.value[i] + (b.value[i] - a.value[i]) * u);
-            }
-            let u2 = u * u;
-            let u3 = u2 * u;
-            let h00 = 2.0 * u3 - 3.0 * u2 + 1.0;
-            let h10 = u3 - 2.0 * u2 + u;
-            let h01 = -2.0 * u3 + 3.0 * u2;
-            let h11 = u3 - u2;
-            return std::array::from_fn(|i| {
-                let m0 = a.tangents[i + 3] * span;
-                let m1 = b.tangents[i] * span;
-                h00 * a.value[i] + h10 * m0 + h01 * b.value[i] + h11 * m1
-            });
-        }
+    // `keys` is non-decreasing by `time`, with `keys[0].time < time < keys[last].time`.
+    // The earliest index whose time is >= `time` is in `1..keys.len()`, matching
+    // the earliest `(a, b)` window where `a.time <= time <= b.time`, duplicate
+    // timestamps included.
+    let hi = keys.partition_point(|k| k.time < time);
+    let (a, b) = (&keys[hi - 1], &keys[hi]);
+    let span = b.time - a.time;
+    if span <= 0.0 {
+        return b.value;
     }
-    keys[keys.len() - 1].value
+    let u = v8math::min(1.0, v8math::max(0.0, (time - a.time) / span));
+    // Type 1 is linear; other spline types use cubic Hermite tangents
+    // when non-zero tangents are authored, collapsing cleanly to linear
+    // when tangents are zero.
+    if a.kind == 1 {
+        return std::array::from_fn(|i| a.value[i] + (b.value[i] - a.value[i]) * u);
+    }
+    let u2 = u * u;
+    let u3 = u2 * u;
+    let h00 = 2.0 * u3 - 3.0 * u2 + 1.0;
+    let h10 = u3 - 2.0 * u2 + u;
+    let h01 = -2.0 * u3 + 3.0 * u2;
+    let h11 = u3 - u2;
+    std::array::from_fn(|i| {
+        let m0 = a.tangents[i + 3] * span;
+        let m1 = b.tangents[i] * span;
+        h00 * a.value[i] + h10 * m0 + h01 * b.value[i] + h11 * m1
+    })
 }
 
 /// Composes XYZ Euler angles (radians) into a quaternion using `v8math`
@@ -262,12 +278,27 @@ impl WorldAnimations {
         let Some(obj) = raw.as_object() else {
             return Err(format!("{source}: worldAnimations must be a JSON object"));
         };
-        for key in ["clips", "groups"] {
+        for (key, most, what) in [
+            ("clips", MAX_CLIPS, "animation clips"),
+            ("groups", MAX_GROUPS, "animation groups"),
+        ] {
             if let Some(v) = obj.get(key) {
-                if !v.as_object().is_some_and(|table| table.len() <= 4096) { return Err(format!("{source}: invalid {key} table")); }
+                let Some(table) = v.as_object() else {
+                    return Err(format!("{source}: invalid {key} table"));
+                };
+                if table.len() > most {
+                    return Err(format!("{source}: {} {what}, more than the {most} a map may have", table.len()));
+                }
             }
         }
-        if obj.get("hierarchies").is_some_and(|v| !v.as_array().is_some_and(|a| a.len() <= 4096)) { return Err(format!("{source}: invalid animation hierarchies")); }
+        if let Some(v) = obj.get("hierarchies") {
+            let Some(arr) = v.as_array() else {
+                return Err(format!("{source}: invalid animation hierarchies"));
+            };
+            if arr.len() > MAX_HIERARCHIES {
+                return Err(format!("{source}: {} animation hierarchies, more than the {MAX_HIERARCHIES} a map may have", arr.len()));
+            }
+        }
         let mut clips = Vec::new();
         if let Some(clip_map) = obj.get("clips").and_then(Value::as_object) {
             for (name, rec) in clip_map.entries() {
@@ -292,16 +323,18 @@ impl WorldAnimations {
             }
         }
         let mut groups = Vec::new();
+        let mut total_bindings = 0usize;
         if let Some(group_map) = obj.get("groups").and_then(Value::as_object) {
             for (name, rec) in group_map.entries() {
                 let declared = rec.get("bindings").and_then(Value::as_array).ok_or_else(|| format!("{source}: invalid bindings for {name}"))?;
-                if declared.len() > 4096 || declared.iter().any(|b| ["clip","object"].iter().any(|key| !b.get(key).and_then(Value::as_str).is_some_and(|s| !s.is_empty()))) {
+                total_bindings = total_bindings.saturating_add(declared.len());
+                if total_bindings > MAX_BINDINGS {
+                    return Err(format!("{source}: {total_bindings} animation bindings, more than the {MAX_BINDINGS} a map may have"));
+                }
+                if declared.iter().any(|b| ["clip","object"].iter().any(|key| !b.get(key).and_then(Value::as_str).is_some_and(|s| !s.is_empty()))) {
                     return Err(format!("{source}: invalid binding for {name}"));
                 }
-                let bindings = rec
-                    .get("bindings")
-                    .and_then(Value::as_array)
-                    .unwrap_or(&[])
+                let bindings = declared
                     .iter()
                     .filter_map(|b| {
                         let clip = b.get("clip").and_then(Value::as_str)?;
@@ -322,15 +355,19 @@ impl WorldAnimations {
             }
         }
         let mut hierarchies = Vec::new();
+        let mut total_children = 0usize;
         if let Some(list) = obj.get("hierarchies").and_then(Value::as_array) {
             for h in list {
                 let Some(parent) = h.get("parent").and_then(Value::as_str) else {
                     continue;
                 };
-                let children = h
-                    .get("children")
-                    .and_then(Value::as_array)
-                    .unwrap_or(&[])
+                let raw_children = h.get("children").and_then(Value::as_array).unwrap_or(&[]);
+                let count = raw_children.iter().filter(|c| c.as_str().is_some()).count();
+                total_children = total_children.saturating_add(count);
+                if total_children > MAX_CHILDREN {
+                    return Err(format!("{source}: {total_children} hierarchy children, more than the {MAX_CHILDREN} a map may have"));
+                }
+                let children = raw_children
                     .iter()
                     .filter_map(Value::as_str)
                     .map(str::to_string)
@@ -343,6 +380,7 @@ impl WorldAnimations {
         }
         let anims = WorldAnimations { clips, groups, hierarchies };
         anims.validate_hierarchies(source)?;
+        anims.check_limits(source)?;
         Ok(anims)
     }
 
@@ -409,6 +447,30 @@ impl WorldAnimations {
             }
         }
         false
+    }
+
+    /// Refuses a map whose merged world animations (its own and its mission
+    /// layers') pass a limit: one rule for the server and every client, so
+    /// none simulates or draws what another cut short. The groups fit every
+    /// clock a battle sends (the Space record carries 32); the rest bound the
+    /// work a tick does.
+    pub fn check_limits(&self, source: &str) -> Result<(), String> {
+        let bindings = self.groups.iter().map(|g| g.bindings.len()).sum();
+        let children = self.hierarchies.iter().map(|h| h.children.len()).sum();
+        let keys = self.clips.iter().map(|c| c.positions.len().max(c.rotations.len())).max().unwrap_or(0);
+        for (count, most, what) in [
+            (self.clips.len(), MAX_CLIPS, "animation clips"),
+            (self.groups.len(), MAX_GROUPS, "animation groups"),
+            (bindings, MAX_BINDINGS, "animation bindings"),
+            (self.hierarchies.len(), MAX_HIERARCHIES, "animation hierarchies"),
+            (children, MAX_CHILDREN, "hierarchy children"),
+            (keys, MAX_KEYS, "keys in one animation channel"),
+        ] {
+            if count > most {
+                return Err(format!("{source}: {count} {what}, more than the {most} a map may have"));
+            }
+        }
+        Ok(())
     }
 
     pub fn is_empty(&self) -> bool {
@@ -601,5 +663,76 @@ mod tests {
         .unwrap();
         let err = WorldAnimations::from_value_strict(Some(&cyclic), "test").err().unwrap();
         assert!(err.contains("cycle"), "expected cycle error: {err}");
+    }
+
+    // Each limit refuses one past it and admits the most within it: keys in a
+    // channel, bindings and children.
+    #[test]
+    fn world_animations_past_a_limit_are_refused() {
+        let key = |time: f64| WorldAnimKey { time, value: [0.0; 3], kind: 1, tangents: [0.0; 6] };
+        let clip = |keys: usize| WorldAnimClip { name: "c".into(), duration: 1.0, looping: false, local_translation: false,
+            positions: (0..keys).map(|k| key(k as f64)).collect(), rotations: Vec::new() };
+        let bind = |count: usize| (0..count).map(|i| WorldAnimBinding { clip: "c".into(), object: format!("o{i}") }).collect();
+        let group = |bindings| WorldAnimGroup { name: "g".into(), default_on: true, stop_when_controlled: false,
+            disable_hierarchies: false, bindings };
+        let tree = |children: usize| WorldAnimHierarchy { parent: "p".into(), children: (0..children).map(|i| format!("k{i}")).collect() };
+        let anims = |keys, bindings, children| WorldAnimations { clips: vec![clip(keys)], groups: vec![group(bind(bindings))],
+            hierarchies: vec![tree(children)] };
+        assert!(anims(MAX_KEYS, MAX_BINDINGS, MAX_CHILDREN).check_limits("m").is_ok());
+        for (bad, what) in [(anims(MAX_KEYS + 1, 1, 1), "1025 keys"), (anims(1, MAX_BINDINGS + 1, 1), "257 animation bindings"),
+            (anims(1, 1, MAX_CHILDREN + 1), "257 hierarchy children")] {
+            let err = bad.check_limits("m").err().unwrap();
+            assert!(err.contains(what), "{what}: {err}");
+        }
+    }
+
+    #[test]
+    fn from_value_strict_enforces_limits_before_merge() {
+        let too_many_groups = format!(
+            r#"{{"clips":{{}},"groups":{{{}}}}}"#,
+            (0..=MAX_GROUPS).map(|i| format!(r#""g{i}":{{"bindings":[]}}"#)).collect::<Vec<_>>().join(",")
+        );
+        let err = WorldAnimations::from_value_strict(Some(&parse(&too_many_groups).unwrap()), "layer").err().unwrap();
+        assert!(err.contains("33 animation groups"), "{err}");
+
+        let too_many_keys = format!(
+            r#"{{"clips":{{"c":{{"duration":10.0,"positions":[{}]}}}},"groups":{{}}}}"#,
+            (0..=MAX_KEYS).map(|i| format!(r#"{{"time":{i},"value":[0,0,0],"type":1}}"#)).collect::<Vec<_>>().join(",")
+        );
+        let err = WorldAnimations::from_value_strict(Some(&parse(&too_many_keys).unwrap()), "layer").err().unwrap();
+        assert!(err.contains("1025 keys"), "{err}");
+
+        let too_many_bindings = format!(
+            r#"{{"clips":{{}},"groups":{{"g0":{{"bindings":[{}]}},"g1":{{"bindings":[{{"clip":"c","object":"o"}}]}}}}}}"#,
+            (0..MAX_BINDINGS).map(|i| format!(r#"{{"clip":"c","object":"o{i}"}}"#)).collect::<Vec<_>>().join(",")
+        );
+        let err = WorldAnimations::from_value_strict(Some(&parse(&too_many_bindings).unwrap()), "layer").err().unwrap();
+        assert!(err.contains("257 animation bindings"), "{err}");
+    }
+
+    #[test]
+    fn sample_channel_binary_search_matches_linear_on_duplicates_and_large_channels() {
+        // Duplicate timestamps at t = 1.0 plus Hermite curve on [1.0, 2.0].
+        let keys = vec![
+            WorldAnimKey { time: 0.0, value: [0.0, 0.0, 0.0], kind: 1, tangents: [0.0; 6] },
+            WorldAnimKey { time: 1.0, value: [2.0, 0.0, 0.0], kind: 1, tangents: [0.0; 6] },
+            WorldAnimKey { time: 1.0, value: [5.0, 0.0, 0.0], kind: 2, tangents: [0.0, 0.0, 0.0, 1.0, 2.0, 0.0] },
+            WorldAnimKey { time: 2.0, value: [8.0, 4.0, 0.0], kind: 2, tangents: [1.0, -1.0, 0.0, 0.0, 0.0, 0.0] },
+        ];
+        // Matches linear scan: at t = 1.0 the earliest window [0.0, 1.0] hits key[1] (value 2.0).
+        assert_eq!(sample_channel(&keys, 1.0), [2.0, 0.0, 0.0]);
+        assert_eq!(sample_channel(&keys, 0.0), [0.0, 0.0, 0.0]);
+        assert_eq!(sample_channel(&keys, 2.0), [8.0, 4.0, 0.0]);
+        let mid = sample_channel(&keys, 1.5);
+        assert!((mid[0] - 6.5).abs() < 1e-12 && mid[1] > 2.0, "Hermite midpoint: {mid:?}");
+
+        // Large 1024-key linear ramp.
+        let big: Vec<WorldAnimKey> = (0..MAX_KEYS)
+            .map(|i| WorldAnimKey { time: i as f64, value: [i as f64 * 2.0, 0.0, 0.0], kind: 1, tangents: [0.0; 6] })
+            .collect();
+        for t in [0.0, 0.5, 511.25, 1022.75, 1023.0] {
+            let got = sample_channel(&big, t);
+            assert!((got[0] - t * 2.0).abs() < 1e-9, "t={t}: {got:?}");
+        }
     }
 }

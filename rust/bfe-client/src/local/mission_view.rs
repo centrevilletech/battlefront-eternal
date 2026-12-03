@@ -325,6 +325,8 @@ pub struct Observation {
     pub(crate) hit_marker: Option<(u32, bool)>,
     pub(crate) slots: [Option<Slot>; 2],
     pub(crate) personal: Vec<(usize, i32)>,
+    /// Flags captured, hero points and medals by roster slot, for the boards.
+    pub(crate) tallies: Vec<(usize, bfe_sim::wire::mission::Tally)>,
     pub(crate) objectives: Vec<Objective>,
     pub(crate) systems: Vec<System>,
     pub(crate) notices: Vec<NoticeAt>,
@@ -339,6 +341,11 @@ pub struct Observation {
 }
 
 impl Observation {
+    /// Whether the player carries a flag (a flag carrier changes no unit).
+    pub(crate) fn carries_flag(&self) -> bool {
+        self.local_character.is_some_and(|(place, _)| self.flags.iter().any(|f| f.carrier.is_some_and(|(c, _)| c == place)))
+    }
+
     /// The battle's flags as the HUD shows them (Capture the Flag; empty otherwise).
     pub fn flags(&self) -> &[bfe_sim::battle::ctf::FlagSight] {
         &self.flags
@@ -387,6 +394,7 @@ impl Observation {
             hit_marker: None,
             slots: [None; 2],
             personal: Vec::with_capacity(capacity),
+            tallies: Vec::with_capacity(capacity),
             objectives: Vec::with_capacity(bfe_sim::battle::script::state::MAX_OBJECTIVES),
             systems: Vec::new(),
             notices: Vec::with_capacity(32),
@@ -430,6 +438,7 @@ impl Observation {
         out.locked = self.locked;
         out.hit_marker = self.hit_marker;
         out.personal.clone_from(&self.personal);
+        out.tallies.clone_from(&self.tallies);
         out.objectives.clone_from(&self.objectives);
         out.systems.clone_from(&self.systems);
         out.notices.clone_from(&self.notices);
@@ -440,6 +449,43 @@ impl Observation {
     }
 }
 
+/// Notice shown on the 2005 HUD when a player's auto turret throw is refused at the turret pool cap.
+pub(crate) const TURRET_LIMIT_NOTICE: &str = "Turret limit reached";
+/// The 2005 game's medal names, in its order (`game.awards.medal.<name>`, `game.awards.bonus.<name>`).
+const MEDAL_NAMES: [&str; 9] = [
+    "gunslinger", "frenzy", "demolition", "technician", "marksman", "regulator", "endurance", "guardian", "warhero",
+];
+
+/// The 2005 game's messages for the local player's medals, as its message list shows them:
+/// in Instant Action (`career`) each medal earned by its name, and in any battle each bonus
+/// the player starts to hold by its text ("Award: Elite Rifle"). `seen` is the player's place
+/// and tally last time; a new place or a first look says nothing.
+pub(crate) fn medal_notices(
+    seen: &mut Option<(usize, bfe_sim::wire::mission::Tally)>,
+    now: Option<(usize, bfe_sim::wire::mission::Tally)>,
+    career: bool,
+    mut push: impl FnMut(Notice),
+) {
+    use std::fmt::Write;
+    if let (Some((was_at, was)), Some((at, tally))) = (*seen, now) {
+        if was_at == at {
+            for (medal, name) in MEDAL_NAMES.iter().enumerate() {
+                let mut key = Label::new();
+                if career && tally.medals[medal] > was.medals[medal] {
+                    let _ = write!(key, "game.awards.medal.{name}");
+                    push(Notice::Message { team: None, key });
+                    key = Label::new();
+                }
+                if tally.bonus & !was.bonus & 1 << medal != 0 {
+                    let _ = write!(key, "game.awards.bonus.{name}");
+                    push(Notice::Message { team: None, key });
+                }
+            }
+        }
+    }
+    *seen = now;
+}
+
 /// The last complete tick is retained even when the window skips publications.
 pub(crate) struct History {
     pub current: Observation,
@@ -448,9 +494,13 @@ pub(crate) struct History {
     local_life: Option<LifeId>,
     hit_cursor: u32,
     strike_cursor: u32,
+    deploy_refused_cursor: u32,
+    deploy_refused_scratch: Vec<(u32, u32)>,
     delivered: u32,
     sequence: u32,
     sampled: bool,
+    /// The local player's place and tally as last seen, for the medal messages.
+    medal_seen: Option<(usize, bfe_sim::wire::mission::Tally)>,
 }
 
 impl History {
@@ -480,9 +530,12 @@ impl History {
             local_life: None,
             hit_cursor: 0,
             strike_cursor: 0,
+            deploy_refused_cursor: 0,
+            deploy_refused_scratch: Vec::with_capacity(4),
             delivered: 0,
             sequence: 0,
             sampled: false,
+            medal_seen: None,
         })
     }
 
@@ -665,6 +718,13 @@ impl History {
                 out.personal.push((id, row.points));
             }
         }
+        out.tallies.clear();
+        for row in view.rules.player_tallies() {
+            if let Some(id) = view.battle.characters.iter().position(|c| *c == row.character) {
+                let tally = bfe_sim::wire::mission::Tally { flags: row.flags, hero_points: row.hero_points, medals: row.medals, bonus: row.bonus };
+                out.tallies.push((id, tally));
+            }
+        }
         out.objectives.clear();
         out.objectives.extend(
             view.host
@@ -701,6 +761,18 @@ impl History {
             }
         }
         self.delivered = view.host.last_notification_sequence();
+        world.collect_deploy_refused(&mut self.deploy_refused_cursor, &mut self.deploy_refused_scratch);
+        if let Some(local) = self.local_life {
+            for &(slot, generation) in &self.deploy_refused_scratch {
+                if slot == local.slot && generation == local.generation {
+                    notice(Notice::message(None, TURRET_LIMIT_NOTICE));
+                }
+            }
+        }
+        // Instant Action: the medal earned and the bonus that comes with it, on the message list.
+        // A place without a tally yet counts as none earned, so its first medal still shows.
+        let local = out.local_character.map(|(slot, _)| (slot, out.tallies.iter().find(|(at, _)| *at == slot).map_or_else(Default::default, |(_, t)| *t)));
+        medal_notices(&mut self.medal_seen, local, true, &mut notice);
         let participant = |life| out.roster.get(world.screen_character(life)?).copied().flatten();
         // The host lists the deaths it delivered on this rules tick. A death that
         // waited behind a script refusal arrives a tick late and still shows once.
@@ -959,5 +1031,34 @@ mod timer_tests {
         assert_eq!(hud_timer(name, Some(930), false), Some((name, 930)));
         assert_eq!(hud_timer(name, None, false), None);
         assert_eq!(hud_timer(name, Some(930), true), None);
+    }
+}
+
+#[cfg(test)]
+mod medal_tests {
+    use super::{medal_notices, Notice};
+    use bfe_sim::wire::mission::Tally;
+
+    fn said(seen: &mut Option<(usize, Tally)>, now: Option<(usize, Tally)>, career: bool) -> Vec<String> {
+        let mut out = Vec::new();
+        medal_notices(seen, now, career, |n| {
+            if let Notice::Message { key, .. } = n {
+                out.push(key.to_string());
+            }
+        });
+        out
+    }
+
+    #[test]
+    fn a_medal_and_the_bonus_it_starts_are_said_once_and_a_network_battle_says_the_bonus_only() {
+        let mut seen = None;
+        assert!(said(&mut seen, Some((3, Tally::default())), true).is_empty());
+        let earned = Tally { medals: [0, 1, 0, 0, 0, 0, 0, 0, 0], bonus: 0b10, ..Tally::default() };
+        assert_eq!(said(&mut seen, Some((3, earned)), true), ["game.awards.medal.frenzy", "game.awards.bonus.frenzy"]);
+        assert!(said(&mut seen, Some((3, earned)), true).is_empty());
+        let mut net = Some((3, Tally::default()));
+        assert_eq!(said(&mut net, Some((3, earned)), false), ["game.awards.bonus.frenzy"]);
+        // Another place is a new player: nothing is said for what it had.
+        assert!(said(&mut net, Some((4, Tally { medals: [2; 9], bonus: 0x1ff, ..Tally::default() })), false).is_empty());
     }
 }

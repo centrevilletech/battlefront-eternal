@@ -198,7 +198,12 @@ impl Tables {
                 labels[id as usize] = label.to_string();
             }
             // arsenal.weapons.find(w => w.name === name): the first of a name.
-            for weapon in class.weapons.iter().filter_map(|&index| defs.weapons.get(index)) {
+            for weapon in class
+                .weapons
+                .iter()
+                .chain(&class.award_weapons)
+                .filter_map(|&index| defs.weapons.get(index))
+            {
                 if let Some(weapon_id) = weapon.registry_id {
                     soldier_shots.entry((id as usize, weapon_id as u32)).or_insert_with(|| delay(&weapon.record));
                 }

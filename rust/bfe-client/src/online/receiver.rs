@@ -42,6 +42,10 @@ pub struct Own {
     pub dive: f64,
     pub fuel: f64,
     pub lock: f64,
+    /// Standing on ground, settled at its current feet, and (for 2005 soldiers) not busy rolling/tumbling/recovering.
+    pub grounded: bool,
+    pub settled: bool,
+    pub swbf2_busy: bool,
     /// A 2005 hero's power lock target (unit slot and life) while one holds,
     /// from his own soldier body.
     pub power_lock: Option<(u16, u32)>,
@@ -58,6 +62,9 @@ pub struct Own {
     pub shield_on: bool,
     pub mount: Option<(u32, u32, usize)>,
     pub mount_kind: u32,
+    /// Asked yaw and pitch of the gunner's manned 2005 turret (`(tick, turret_id, [yaw, pitch])`),
+    /// tied to the tick of his own `BNO1` correction.
+    pub turret_ask: Option<(f64, u32, [f64; 2])>,
     pub flight: Option<u8>,
     pub flight_warning: u8,
     pub flight_can_land: bool,
@@ -84,6 +91,13 @@ impl Own {
             self.air = body.air;
             self.dive = body.numbers[3];
             self.lock = body.numbers[5];
+            self.grounded = body.grounded;
+            self.settled = body.flags & 1 == 0
+                || body.vectors[0]
+                    .iter()
+                    .zip(body.vectors[3])
+                    .all(|(a, b)| a.is_finite() && b.is_finite() && (a - b).abs() <= 1e-4);
+            self.swbf2_busy = false;
         }
     }
 }
@@ -176,6 +190,23 @@ fn read_server_message(bytes: &[u8]) -> Result<Message<'_>, &'static str> {
 /// A 2005 welcome's `flightCeiling`: a JSON number that is a finite IEEE
 /// binary32 (magnitude at most 3.4028234663852886e38) widened exactly, as a
 /// mission script supplies it; none when absent or anything else.
+/// The most deployed definitions an entity registry message may name.
+pub const DEPLOYED_PATHS_MAX: usize = 4096;
+
+/// The deployed definitions' paths an entity registry message names beside
+/// its registry (`deployed`): an empty list from a server that names none;
+/// None (nothing deployed is used) for a field that is not a list of at most
+/// DEPLOYED_PATHS_MAX texts. It is judged whole before anything is kept: one
+/// stray entry would shift every id after it.
+pub(crate) fn deployed_paths(message: &serde_json::Value) -> Option<Vec<String>> {
+    let Some(field) = message.get("deployed") else { return Some(Vec::new()) };
+    let paths = field.as_array()?;
+    if paths.len() > DEPLOYED_PATHS_MAX || !paths.iter().all(serde_json::Value::is_string) {
+        return None;
+    }
+    Some(paths.iter().filter_map(|p| p.as_str().map(str::to_string)).collect())
+}
+
 /// The words of a server line that says the battle waits for more players (an operator's line
 /// marked `"waiting": true`); none for any other chat line.
 fn waiting_line(bytes: &[u8]) -> Option<String> {
@@ -200,6 +231,38 @@ fn welcome_shows_names(bytes: &[u8]) -> bool {
         show_names: Option<serde_json::Value>,
     }
     serde_json::from_slice::<Welcome>(bytes).ok().and_then(|w| w.show_names) != Some(serde_json::Value::Bool(false))
+}
+
+/// The host's spawn protection seconds from a welcome: 0 to 10, 0 when it says none or nothing.
+fn welcome_spawn_protection(bytes: &[u8]) -> u8 {
+    #[derive(Deserialize)]
+    struct Welcome {
+        #[serde(rename = "spawnProtection")]
+        spawn_protection: Option<serde_json::Value>,
+    }
+    serde_json::from_slice::<Welcome>(bytes).ok().and_then(|w| w.spawn_protection).and_then(|v| v.as_f64()).filter(|s| *s > 0.).map_or(0, |s| s.min(10.) as u8)
+}
+
+/// An opening auto-spawn life announced in `welcome` (`autoSpawn: true` and not spectating):
+/// its `((playerId, generation), tick)` so the HUD counts down its spawn protection from the
+/// exact server spawn tick without mistaking a reconnect into an already-running life.
+fn welcome_opening_spawn(bytes: &[u8]) -> Option<((f64, f64), f64)> {
+    #[derive(Deserialize)]
+    struct Welcome {
+        #[serde(rename = "autoSpawn")]
+        auto_spawn: Option<bool>,
+        spectator: Option<bool>,
+        #[serde(rename = "playerId")]
+        player_id: Option<f64>,
+        generation: Option<f64>,
+        tick: Option<f64>,
+    }
+    let w = serde_json::from_slice::<Welcome>(bytes).ok()?;
+    if w.auto_spawn != Some(true) || w.spectator == Some(true) {
+        return None;
+    }
+    let (id, gen, tick) = (w.player_id?, w.generation?, w.tick?);
+    (id.is_finite() && gen.is_finite() && tick.is_finite()).then_some(((id, gen), tick))
 }
 
 fn welcome_ceiling(bytes: &[u8]) -> Option<f64> {
@@ -268,6 +331,14 @@ pub struct Receiver {
     pub(crate) doors: crate::local::door_frames::DoorFrames,
     /// An online 2005 battle on the ground: its doors, stepped from the soldiers held here.
     pub(crate) ground_doors: Option<Box<super::ground_doors::GroundDoors>>,
+    /// A 2005 ground battle's world animation clocks as its server last sent
+    /// them (`wire::world_anim`); None before any, or from a server that sends none.
+    pub world_anim_clocks: Option<Vec<(u16, u8, u32)>>,
+    /// A battle on the ground: the look each building's state summary says
+    /// stands (0 built, 1 destroyed, 2 unbuilt), by its place in the
+    /// battle's building list; `None` before its summary arrives. A Space
+    /// battle keeps these in `space_online`.
+    pub(crate) building_looks: Vec<Option<u8>>,
     pub chat: bfe_battle_ui::ChatLog,
     flight: bfe_sim::prediction::corrections::FlightState,
     pub next_match: Option<super::rotation::NextMatch>,
@@ -279,6 +350,13 @@ pub struct Receiver {
     /// The session's Show Player Names (the host's, from the welcome): the names over other
     /// players are drawn only while it is on.
     pub show_names: bool,
+    /// The host's spawn protection in whole seconds, from the welcome (0: none, or a server
+    /// that does not say): the HUD counts it down after the player's soldier enters.
+    pub spawn_protection: u8,
+    /// When `welcome` placed the player directly onto the field (`autoSpawn: true`), the opening
+    /// life `((playerId, generation), welcomeTick)` so its spawn-protection countdown anchors to
+    /// the join spawn tick.
+    pub opening_spawn: Option<((f64, f64), f64)>,
     /// The server's words while the battle waits for its Min Players to Start (its waiting
     /// line, marked `"waiting"`), until world state arrives.
     pub waiting_for_players: Option<String>,
@@ -317,6 +395,13 @@ pub struct Receiver {
     pub latest: f64,
     pub complete: bool,
     pub registry: bool,
+    /// The deployed definitions the server names beside its registry (2005
+    /// deployables, numbered after the combat ids); empty when it names none,
+    /// None when what it named was malformed (no deployed id is used).
+    pub deployed: Option<Vec<String>>,
+    /// A local battle: its world runs this client's own content, so the deployed
+    /// ids are its own without a server naming them.
+    pub deployed_local: bool,
     expected: serde_json::Value,
     bounds: PositionBounds,
     pub estimator: EstimatorState,
@@ -351,6 +436,23 @@ pub struct Receiver {
     early_at: usize,
     early_count: usize,
 }
+
+/// Notes in `looks` the look a ground building's state summary (`200000`
+/// plus its number: its number, then its state's name) says stands. A
+/// summary this build cannot read changes nothing.
+fn note_building_look(looks: &mut Vec<Option<u8>>, id: u32, bytes: &[u8]) {
+    /// More buildings than any map holds: a number past it is not one.
+    const MOST: usize = 4096;
+    use serde::de::IgnoredAny as Rest;
+    let Some(index) = id.checked_sub(super::hud_feed::BUILDING_STATE_ID).map(|at| at as usize).filter(|at| *at < MOST) else { return };
+    let Ok((number, state, ..)) = serde_json::from_slice::<(usize, &str, Rest, Rest, Rest, Rest, Rest, Rest, Rest, Rest, Rest)>(bytes) else { return };
+    let Some(look) = ["built", "destroyed", "unbuilt"].iter().position(|name| *name == state).filter(|_| number == index) else { return };
+    if looks.len() <= index {
+        looks.resize(index + 1, None);
+    }
+    looks[index] = Some(look as u8);
+}
+
 impl Receiver {
     pub(crate) fn replay_bounds(&self)->PositionBounds { self.bounds }
     pub(crate) fn enable_local_infantry_view(&mut self) {
@@ -385,6 +487,8 @@ impl Receiver {
             swbf2_plan: None,
             flight_ceiling: None,
             show_names: true,
+            spawn_protection: 0,
+            opening_spawn: None,
             waiting_for_players: None,
             declined_offer: None,
             combat_parts: Box::default(),
@@ -408,10 +512,14 @@ impl Receiver {
             epoch: 1.,
             doors: Default::default(),
             ground_doors: None,
+            world_anim_clocks: None,
+            building_looks: Vec::new(),
             space_online: None,
             latest: 0.,
             complete: false,
             registry: false,
+            deployed: Some(Vec::new()),
+            deployed_local: false,
             expected,
             bounds,
             estimator: EstimatorState { hz: 60., window: 64., at: 0., count: 0., offset: None, dropped: None, offsets: vec![0.; 64] },
@@ -524,6 +632,7 @@ impl Receiver {
             self.clock.reset();
             self.doors.clear();
             if let Some(doors) = self.ground_doors.as_mut() { doors.reset(); }
+            self.building_looks.clear();
             self.publications.reset();
             self.roster.reset();
         }
@@ -555,6 +664,10 @@ impl Receiver {
                     if kind == k::SUMMARY && self.roster.receive(row[r::SCHEMA] as u32, id, bytes).is_none() {
                         self.fault = Some("invalid roster summary");
                         return;
+                    }
+                    // A ground building's state summary: the look its collision follows.
+                    if kind == k::SUMMARY && row[r::SCHEMA] == 7. {
+                        note_building_look(&mut self.building_looks, id, bytes);
                     }
                     self.publications.push(row, bytes);
                 }
@@ -602,6 +715,7 @@ impl Receiver {
                     }
                 });
                 self.own.mount = mount.map(|mount| (mount.id, mount.generation, mount.index as usize));
+                self.own.turret_ask = None;
                 self.own.remote = None;
                 self.own.remote_weapons = [None, None];
                 if let Ok(own_state) = bfe_sim::prediction::corrections::decode_own_player(Some(bytes), true) {
@@ -684,6 +798,10 @@ impl Receiver {
                         self.own.posture = (body.mode >= 11) as usize;
                         self.own.air = 0;
                         self.own.dive = 0.;
+                        self.own.lock = 0.;
+                        self.own.grounded = body.flags & 1 != 0;
+                        self.own.settled = true;
+                        self.own.swbf2_busy = false;
                     }
                 } else if head.body_schema == 7 {
                     if bfe_sim::prediction::corrections::decode_compact_flight_into(
@@ -699,6 +817,9 @@ impl Receiver {
                         self.own.velocity = self.flight.vectors[1];
                         self.own.yaw = self.flight.seat[0].value;
                         self.own.pitch = self.flight.seat[1].value;
+                        self.own.grounded = false;
+                        self.own.settled = false;
+                        self.own.swbf2_busy = false;
                         use bfe_sim::gen::ClientFlightEnumField as field;
                         self.own.flight = Some(self.flight.enums[field::State as usize]);
                         self.own.flight_warning = self.flight.enums[field::Warning as usize];
@@ -708,6 +829,9 @@ impl Receiver {
                     }
                 } else if head.body_schema == 10 {
                     if let Ok(body) = bfe_sim::prediction::corrections::decode_ground(head.body.get(bytes), true, [true; 2]) {
+                        self.own.grounded = false;
+                        self.own.settled = false;
+                        self.own.swbf2_busy = false;
                         self.own.position = body.position;
                         self.own.velocity = body.velocity;
                         self.own.yaw = body.seat[0].value;
@@ -819,6 +943,19 @@ impl Receiver {
             }
         }
     }
+    /// Whether the server names the world animation record: then a map
+    /// without terrain's props are placed from it, not from the Space record.
+    fn names_world_anim(&self) -> bool {
+        use bfe_sim::wire::revisions::{Use, WORLD_ANIM};
+        self.swbf2_plan.as_ref().is_some_and(|plan| plan.kinds.iter().any(|(kind, used)| *kind == WORLD_ANIM && matches!(used, Use::Revision(_))))
+    }
+
+    /// A ground building's state summary, as the receive loop notes it.
+    #[cfg(test)]
+    pub(crate) fn receive_building_summary(&mut self, id: u32, bytes: &[u8]) {
+        note_building_look(&mut self.building_looks, id, bytes);
+    }
+
     fn swbf2_state(&mut self, bytes: &[u8], now: f64) {
         // A 2005 match's checkpoint parts are datagrams of their own, read by
         // the match's plan.
@@ -841,6 +978,7 @@ impl Receiver {
             self.swbf2_displays.clear();
             self.swbf2_combat_displays.clear();
             self.swbf2_throws.clear();
+            self.own.turret_ask = None;
             self.swbf2_summary_tick = 0.;
             if let Some(mission) = &mut self.mission { mission.reset(); }
             if let Some(space) = &mut self.space_online { space.reset(); }
@@ -853,6 +991,10 @@ impl Receiver {
             self.estimator.reset();
             self.clock.reset();
             self.doors.clear();
+            if let Some(doors) = self.ground_doors.as_mut() { doors.reset(); }
+            // The next battle's world animation clocks come with its own snapshots.
+            self.world_anim_clocks = None;
+            self.building_looks.clear();
             self.publications.reset();
             self.roster.reset();
         }
@@ -926,6 +1068,19 @@ impl Receiver {
                             }
                         }
                     }
+                    if kind == k::SUMMARY && row[r::SCHEMA] == bfe_sim::wire::turret_aim::SCHEMA {
+                        if shared_snapshot {
+                            self.fault = Some("a Battlefront II record this match does not carry");
+                            return;
+                        }
+                        if bytes.is_empty() {
+                            if self.own.turret_ask.is_some_and(|(_, cur_id, _)| cur_id == id) {
+                                self.own.turret_ask = None;
+                            }
+                        } else if let Some(ask) = bfe_sim::wire::turret_aim::decode(bytes) {
+                            self.own.turret_ask = Some((tick, id, ask));
+                        }
+                    }
                     if kind == k::SUMMARY && super::mission::Mission::carries(row[r::SCHEMA] as u16) {
                         // Only a battle whose registry named a mission has one.
                         // An empty field is its removal.
@@ -936,9 +1091,29 @@ impl Receiver {
                             return;
                         }
                     }
+                    if kind == k::SUMMARY && row[r::SCHEMA] == f64::from(bfe_sim::wire::world_anim::SCHEMA) {
+                        // The battle's world animation clocks (a map without terrain's
+                        // too, beside its Space record); an empty field is their removal.
+                        if bytes.is_empty() {
+                            self.world_anim_clocks = None;
+                            if let Some(space) = self.space_online.as_mut() { space.set_anim_clocks(&[]); }
+                        } else {
+                            let clocks = self.world_anim_clocks.get_or_insert_with(|| Vec::with_capacity(bfe_sim::wire::world_anim::MAX_GROUPS));
+                            let read = bfe_sim::wire::revisions::split_revision(bytes)
+                                .and_then(|(revision, body)| if revision == bfe_sim::wire::world_anim::REVISION { Ok(body) } else { Err("invalid Battlefront II world animation field") })
+                                .and_then(|body| bfe_sim::wire::world_anim::read_into(id, body, clocks));
+                            if let Err(error) = read {
+                                self.fault = Some(error);
+                                return;
+                            }
+                            if let Some(space) = self.space_online.as_mut() { space.set_anim_clocks(clocks); }
+                        }
+                    }
                     if kind == k::SUMMARY && row[r::SCHEMA] == 7. {
                         if let Some(space) = self.space_online.as_mut() {
                             space.receive_building_summary(id, bytes);
+                        } else {
+                            note_building_look(&mut self.building_looks, id, bytes);
                         }
                     }
                     if kind == k::SUMMARY && super::space_receiver::OnlineSpace::carries(row[r::SCHEMA] as u16) {
@@ -954,6 +1129,15 @@ impl Receiver {
                             Err(error) => {
                                 self.fault = Some(error);
                                 return;
+                            }
+                        }
+                        // A server that does not name the world animation record sends
+                        // a map without terrain's clocks only here.
+                        if row[r::SCHEMA] == f64::from(bfe_sim::wire::space::FRIGATES_SCHEMA) && !self.names_world_anim() {
+                            if let Some(space) = self.space_online.as_mut() {
+                                let held = self.world_anim_clocks.get_or_insert_with(|| Vec::with_capacity(bfe_sim::wire::space::MAX_ANIM_GROUPS));
+                                bfe_sim::space::world_anim::SpaceWorldAnims::clocks_from_space_record(space.frigate_clocks(), held);
+                                space.set_anim_clocks(held);
                             }
                         }
                     }
@@ -1003,6 +1187,7 @@ impl Receiver {
                     }
                 });
                 self.own.mount = mount.map(|mount| (mount.id, mount.generation, mount.index as usize));
+                self.own.turret_ask = None;
                 self.own.remote = None;
                 self.own.remote_weapons = [None, None];
                 if let Ok(own_state) = bfe_sim::prediction::corrections::decode_own_player(Some(bytes), true) {
@@ -1073,10 +1258,12 @@ impl Receiver {
                         body.and_then(|b| swbf2_body::revision_body(b).ok()).and_then(|b| b.get(..swbf2_body::compact_len(b)?))
                     };
                     self.own.apply_compact_soldier(compact);
-                    // After the movement state: his power lock, while one holds.
-                    self.own.power_lock = body.filter(|_| head.body_schema == swbf2_body::SCHEMA)
+                    // After the movement state: his busy flags and his power lock, while one holds.
+                    let suffix = body.filter(|_| head.body_schema == swbf2_body::SCHEMA)
                         .and_then(|b| swbf2_body::revision_body(b).ok())
-                        .and_then(|b| b.get(swbf2_body::compact_len(b)?..))
+                        .and_then(|b| b.get(swbf2_body::compact_len(b)?..));
+                    self.own.swbf2_busy = suffix.is_some_and(swbf2_body::busy);
+                    self.own.power_lock = suffix
                         .and_then(|suffix| swbf2_body::split_lock(suffix).ok())
                         .and_then(|(_, lock)| lock);
                 } else if head.body_schema == bfe_sim::wire::space::OWN_BODY_SCHEMA {
@@ -1086,6 +1273,9 @@ impl Receiver {
                             Ok(bfe_sim::wire::space::OwnSpaceBody::Pilot(p)) => {
                                 self.own.position = p.position;
                                 self.own.velocity = p.velocity;
+                                self.own.grounded = false;
+                                self.own.settled = false;
+                                self.own.swbf2_busy = false;
                                 self.own.flight = Some(p.state);
                                 self.own.flight_can_land = p.can_land;
                                 self.own.flight_warning = u8::from(p.oob_warning);
@@ -1096,6 +1286,9 @@ impl Receiver {
                             Ok(bfe_sim::wire::space::OwnSpaceBody::Chair(c)) => {
                                 self.own.position = c.feet;
                                 self.own.velocity = [0.; 3];
+                                self.own.grounded = false;
+                                self.own.settled = false;
+                                self.own.swbf2_busy = false;
                                 if let Some(history) = &mut self.space {
                                     space.apply_own_to_latest(self.own.team, self.mission.as_deref(), history);
                                 }
@@ -1124,6 +1317,10 @@ impl Receiver {
                         self.own.posture = (body.mode >= 11) as usize;
                         self.own.air = 0;
                         self.own.dive = 0.;
+                        self.own.lock = 0.;
+                        self.own.grounded = body.flags & 1 != 0;
+                        self.own.settled = true;
+                        self.own.swbf2_busy = false;
                     }
                 } else if head.body_schema == 7 {
                     if bfe_sim::prediction::corrections::decode_compact_flight_into(
@@ -1139,6 +1336,9 @@ impl Receiver {
                         self.own.velocity = self.flight.vectors[1];
                         self.own.yaw = self.flight.seat[0].value;
                         self.own.pitch = self.flight.seat[1].value;
+                        self.own.grounded = false;
+                        self.own.settled = false;
+                        self.own.swbf2_busy = false;
                         use bfe_sim::gen::ClientFlightEnumField as field;
                         self.own.flight = Some(self.flight.enums[field::State as usize]);
                         self.own.flight_warning = self.flight.enums[field::Warning as usize];
@@ -1152,6 +1352,9 @@ impl Receiver {
                         self.own.velocity = body.velocity;
                         self.own.yaw = body.seat[0].value;
                         self.own.pitch = body.seat[1].value;
+                        self.own.grounded = false;
+                        self.own.settled = false;
+                        self.own.swbf2_busy = false;
                     }
                 }
                 self.own_fact.fill(0.);
@@ -1316,7 +1519,8 @@ impl Receiver {
                     return;
                 }
                 wanted["contentEpoch"] = epoch.into();
-                if let Some(save)=&mut self.recording {save.registry(&wanted); }
+                self.deployed = deployed_paths(&value);
+                if let Some(save)=&mut self.recording {save.registry(&wanted, self.deployed.as_deref().unwrap_or(&[])); }
                 if value["registry"] != wanted {
                     self.fault = Some("entity content/input registry mismatch");
                     return;
@@ -1332,6 +1536,8 @@ impl Receiver {
                 }
                 self.welcomed = true;
                 self.show_names = welcome_shows_names(bytes);
+                self.spawn_protection = welcome_spawn_protection(bytes);
+                self.opening_spawn = welcome_opening_spawn(bytes);
                 self.team_select = m.team_select;
                 self.spectator = m.spectator;
                 self.own.id = m.player_id.unwrap_or(-1.);
@@ -1423,7 +1629,8 @@ impl Receiver {
                     return;
                 }
                 wanted["contentEpoch"] = epoch.into();
-                if let Some(save)=&mut self.recording {save.registry(&wanted); }
+                self.deployed = deployed_paths(&value);
+                if let Some(save)=&mut self.recording {save.registry(&wanted, self.deployed.as_deref().unwrap_or(&[])); }
                 if value["registry"] != wanted {
                     self.fault = Some("entity content/input registry mismatch");
                     return;
@@ -1472,6 +1679,8 @@ impl Receiver {
                 }
                 self.welcomed = true;
                 self.show_names = welcome_shows_names(bytes);
+                self.spawn_protection = welcome_spawn_protection(bytes);
+                self.opening_spawn = welcome_opening_spawn(bytes);
                 self.team_select = m.team_select;
                 self.spectator = m.spectator;
                 self.own.id = m.player_id.unwrap_or(-1.);
@@ -1569,6 +1778,13 @@ impl Receiver {
         self.mission_score = view.as_ref().map(|view| view.score);
         (self.mission, self.mission_view) = (Some(mission), view);
     }
+    /// Whether a deployed id (one past the combat registry) names what this
+    /// client's `local` deployed list does: always in a local battle; online
+    /// only when the server named exactly these paths.
+    pub fn deployed_agrees(&self, local: &[String]) -> bool {
+        self.deployed_local || self.deployed.as_deref() == Some(local)
+    }
+
     pub fn error(&self) -> Option<String> {
         self.fault.map(|error| if self.fault_detail.is_empty() { error.into() } else { self.fault_detail.clone() })
     }
@@ -1648,8 +1864,9 @@ impl Receiver {
     }
     // One part of a multipart 2005 record, dispatched on the kind and
     // revision its own header names, read and checked first: refused when the
-    // match does not carry that kind or carries another revision, ignored
-    // when this client skips an optional kind, and taken only for a kind this
+    // match carries that kind at another revision or does not name a kind this
+    // build knows, ignored when this client skips an optional kind or the
+    // match does not name a kind this build does not know, and taken only for a kind this
     // build reassembles (the combat checkpoint).
     fn checkpoint_part(&mut self, bytes: &[u8]) {
         use bfe_sim::wire::{checkpoint, revisions::COMBAT};
@@ -1677,6 +1894,37 @@ impl Receiver {
     /// Latest `0x0205` hero combat display for `(slot, life)`, if present.
     pub fn swbf2_combat_display(&self, slot: u32, life: u32) -> Option<bfe_sim::wire::melee::Display> {
         self.swbf2_combat_displays.get(&slot).filter(|(known, _)| *known == life).map(|(_, display)| *display)
+    }
+    /// Whether the player's own living body is standing steady, grounded, deployed and free of incapacitations
+    /// to change unit at a command post (mirrors `bfe_sim::battle::rules::post_change::steady`).
+    pub fn own_steady_for_change(&self, held_by_creature: bool) -> bool {
+        let own = &self.own;
+        if !own.alive
+            || own.mount.is_some()
+            || own.remote.is_some()
+            || own.vehicle != 0.
+            || own.flight.is_some()
+            || held_by_creature
+        {
+            return false;
+        }
+        if self
+            .swbf2_combat_display(own.id as u32, own.generation as u32)
+            .is_some_and(|d| d.choked.is_some() || d.tumble.is_some())
+        {
+            return false;
+        }
+        if own.walker {
+            own.grounded && own.walker_mode < 11 && own.walker_mode != 3 && own.walker_mode != 4
+        } else {
+            own.grounded
+                && own.settled
+                && own.air == 0
+                && own.dive == 0.
+                && own.lock.is_finite()
+                && own.lock <= 0.
+                && !own.swbf2_busy
+        }
     }
     /// Latest `0x0206` thrown lightsaber field for `(slot, life)`, if present.
     pub fn swbf2_throw(&self, slot: u32, life: u32) -> Option<bfe_sim::wire::thrown::Throw> {
@@ -1914,6 +2162,25 @@ mod tests {
     }
 
     #[test]
+    fn a_welcome_carries_spawn_protection_and_opening_auto_spawn() {
+        assert_eq!(welcome_spawn_protection(br#"{"type":"welcome"}"#), 0);
+        assert_eq!(welcome_spawn_protection(br#"{"type":"welcome","spawnProtection":5}"#), 5);
+        assert_eq!(welcome_spawn_protection(br#"{"type":"welcome","spawnProtection":99}"#), 10);
+        assert_eq!(
+            welcome_opening_spawn(br#"{"type":"welcome","playerId":3,"generation":1,"tick":240}"#),
+            None,
+        );
+        assert_eq!(
+            welcome_opening_spawn(br#"{"type":"welcome","autoSpawn":true,"playerId":3,"generation":1,"tick":240}"#),
+            Some(((3., 1.), 240.)),
+        );
+        assert_eq!(
+            welcome_opening_spawn(br#"{"type":"welcome","autoSpawn":true,"spectator":true,"playerId":3,"generation":1,"tick":240}"#),
+            None,
+        );
+    }
+
+    #[test]
     fn vehicle_seat_occupancy_follows_qualified_leases() {
         let mut receiver = Receiver::new(serde_json::Value::Null);
         receiver.own.id = 1.;
@@ -2102,7 +2369,8 @@ mod tests {
         split(identity(6), &[5; 20], &mut parts).unwrap();
         receiver.message(false, &parts[0], 0.);
         assert_eq!((receiver.fault, receiver.combat()), (None, Some((identity(9), &[6u8; 40][..]))));
-        // A match whose table does not name checkpoints refuses a part.
+        // A match whose table does not name checkpoints, a kind this build
+        // knows, refuses a part: the server's table is wrong.
         let mut receiver = Receiver::new(serde_json::Value::Null);
         (receiver.registry, receiver.welcomed) = (true, true);
         receiver.swbf2_plan = Some(Plan { kinds: vec![(INPUT, Use::Revision(1)), (SOLDIER, Use::Revision(1))] });
@@ -2119,9 +2387,11 @@ mod tests {
 
     // A multipart record of an optional kind this build does not implement,
     // split by the real writer, is dispatched on the kind its own header names
-    // and skipped at the revision the match advertises for it; one at another
-    // revision, one the match does not name, or a carried kind at another
-    // revision than the match's, is refused.
+    // and skipped at the revision the match advertises for it, as is one of a
+    // kind the match does not name and this build does not know; one at
+    // another revision than the advertised one, one of a kind this build knows
+    // that the match does not name, or a carried kind at another revision than
+    // the match's, is refused.
     #[test]
     fn multipart_records_are_dispatched_on_their_own_kind() {
         use bfe_sim::wire::{checkpoint::{split, Anchor, Identity}, revisions::{Plan, Use, COMBAT, INPUT, SIT_OUT, SOLDIER}};
@@ -2145,7 +2415,11 @@ mod tests {
         assert_eq!(later.fault, Some("a Battlefront II record of another revision than the match's"));
         let mut unnamed = receiver(Plan { kinds: base.clone() });
         unnamed.message(false, &part(91, 2), 0.);
-        assert_eq!(unnamed.fault, Some("a Battlefront II record this match does not carry"));
+        unnamed.message(false, &part(91, 5), 0.);
+        assert_eq!((unnamed.fault, unnamed.combat()), (None, None));
+        let mut known = receiver(Plan { kinds: base.clone() });
+        known.message(false, &part(COMBAT, 1), 0.);
+        assert_eq!(known.fault, Some("a Battlefront II record this match does not carry"));
         let mut other = receiver(Plan { kinds: [base, vec![(COMBAT, Use::Revision(1))]].concat() });
         other.message(false, &part(COMBAT, 2), 0.);
         assert_eq!(other.fault, Some("a Battlefront II record of another revision than the match's"));
@@ -2235,6 +2509,56 @@ mod tests {
         let plan = Plan { kinds: vec![(SOLDIER_DISPLAY, Use::Revision(1))] };
         assert!(install_display(&mut displays, Some(&plan), bfe_family::GameFamily::Swbf2, 100_000 + 512, 1, &[1, 0, 0, 128, 1]).is_err());
         assert!(displays.is_empty());
+    }
+
+    // A 2005 battle's next epoch (the next battle on the server) forgets the
+    // world animation clocks of the last one; its own arrive with its first
+    // snapshot that has any.
+    #[test]
+    fn a_new_epoch_forgets_the_world_animation_clocks() {
+        use bfe_sim::gen::{WireField, WireSnapshot};
+        use bfe_sim::wire::revisions::{Plan, Use, INPUT, SOLDIER, WORLD_ANIM};
+        use bfe_sim::wire::world_anim;
+        let mut receiver = Receiver::new(serde_json::Value::Null);
+        receiver.network.borrow_mut().admit_swbf2();
+        (receiver.registry, receiver.welcomed) = (true, true);
+        receiver.swbf2_plan = Some(Plan { kinds: vec![(INPUT, Use::Revision(1)), (SOLDIER, Use::Revision(1)), (WORLD_ANIM, Use::Revision(1))] });
+        let mut payload = world_anim::REVISION.to_le_bytes().to_vec();
+        world_anim::write(&[(0, 1, 40)], &mut payload).unwrap();
+        let field = WireField { id: 0., schema: f64::from(world_anim::SCHEMA), generation: 1., payload };
+        let first = WireSnapshot { tick: 3., epoch: 1., slots: vec![], world: vec![field] };
+        let mut encoder = bfe_sim::wire::buffered::Encoder::new(8);
+        for part in encoder.encode(&first, None, 3., PositionBounds::LEGACY.width()).unwrap() { receiver.message(false, part, 150.); }
+        assert_eq!(receiver.fault, None);
+        assert_eq!(receiver.world_anim_clocks.as_deref(), Some(&[(0, 1, 40)][..]));
+        let next = WireSnapshot { tick: 2., epoch: 2., slots: vec![], world: vec![] };
+        let mut encoder = bfe_sim::wire::buffered::Encoder::new(8);
+        for part in encoder.encode(&next, None, 2., PositionBounds::LEGACY.width()).unwrap() { receiver.message(false, part, 300.); }
+        assert_eq!(receiver.fault, None);
+        assert_eq!(receiver.epoch, 2.);
+        assert_eq!(receiver.world_anim_clocks, None, "the last battle's clocks are kept");
+    }
+
+    // A 2004 server sends its ground buildings' state summaries as a 2005 one does: a
+    // joined 2004 client notes the look each says stands (a destroyed shield generator
+    // stops nobody, as on the server) and forgets them with the battle.
+    #[test]
+    fn a_2004_client_follows_its_ground_buildings_state_summaries() {
+        use bfe_sim::gen::{WireField, WireSnapshot};
+        let mut receiver = Receiver::new(serde_json::Value::Null);
+        (receiver.registry, receiver.welcomed) = (true, true);
+        let payload = b"[5,\"destroyed\",0,1,null,0,0,0,0,false,false]".to_vec();
+        let field = WireField { id: 200_005., schema: 7., generation: 1., payload };
+        let first = WireSnapshot { tick: 3., epoch: 1., slots: vec![], world: vec![field] };
+        let mut encoder = bfe_sim::wire::buffered::Encoder::new(8);
+        for part in encoder.encode(&first, None, 3., PositionBounds::LEGACY.width()).unwrap() { receiver.message(false, part, 150.); }
+        assert_eq!(receiver.fault, None);
+        assert_eq!(receiver.building_looks, [None, None, None, None, None, Some(1)], "the destroyed look stands");
+        let next = WireSnapshot { tick: 2., epoch: 2., slots: vec![], world: vec![] };
+        let mut encoder = bfe_sim::wire::buffered::Encoder::new(8);
+        for part in encoder.encode(&next, None, 2., PositionBounds::LEGACY.width()).unwrap() { receiver.message(false, part, 300.); }
+        assert_eq!((receiver.fault, receiver.epoch), (None, 2.));
+        assert!(receiver.building_looks.is_empty(), "the last battle's buildings are kept");
     }
 
     #[test]
@@ -2434,5 +2758,247 @@ mod tests {
                 assert_eq!(receiver.own.position, [1., 2., 3.], "{family:?}: flag bit {bit:#x} is refused");
             }
         }
+    }
+
+    /// A server's `deployed` list is judged whole.
+    /// A stray entry (which would shift every id after it into agreement) or an
+    /// overlong list makes no deployed id usable; a well formed list agrees
+    /// only when it names this client's paths, and a stream's playback is no
+    /// local battle.
+    #[test]
+    fn a_malformed_deployed_list_agrees_with_nothing() {
+        let local = ["a".to_string(), "b".to_string()];
+        let registry = |deployed: &str| format!(r#"{{"type":"entity-registry","registry":{{"contentEpoch":1}},"deployed":{deployed}}}"#);
+        let agrees = |deployed: &str| {
+            let mut receiver = Receiver::new(serde_json::json!({"contentEpoch":1}));
+            receiver.message(true, registry(deployed).as_bytes(), 0.);
+            assert!(receiver.registry && receiver.fault.is_none(), "{deployed}");
+            receiver.deployed_agrees(&local)
+        };
+        assert!(agrees(r#"["a","b"]"#));
+        assert!(!agrees(r#"["a",123,"b"]"#), "a stray entry");
+        assert!(!agrees(r#""a""#), "not a list");
+        assert!(!agrees(r#"["b","a"]"#), "another order");
+        let long = serde_json::to_string(&vec!["a"; DEPLOYED_PATHS_MAX + 1]).unwrap();
+        assert!(deployed_paths(&serde_json::from_str(&registry(&long)).unwrap()).is_none(), "overlong");
+        // A server naming nothing agrees with a client that has nothing deployed.
+        let mut receiver = Receiver::new(serde_json::json!({"contentEpoch":1}));
+        receiver.message(true, br#"{"type":"entity-registry","registry":{"contentEpoch":1}}"#, 0.);
+        assert!(receiver.deployed_agrees(&[]) && !receiver.deployed_agrees(&local));
+    }
+
+    #[test]
+    fn own_steady_for_change_checks_body_and_incapacitations() {
+        let mut receiver = Receiver::new(serde_json::Value::Null);
+        receiver.own = Own {
+            id: 7.,
+            generation: 2.,
+            alive: true,
+            grounded: true,
+            settled: true,
+            ..Default::default()
+        };
+        assert!(receiver.own_steady_for_change(false), "steady soldier");
+        assert!(!receiver.own_steady_for_change(true), "held by a creature");
+
+        receiver.own.grounded = false;
+        assert!(!receiver.own_steady_for_change(false), "ungrounded soldier");
+        receiver.own.grounded = true;
+
+        receiver.own.settled = false;
+        assert!(!receiver.own_steady_for_change(false), "unsettled soldier");
+        receiver.own.settled = true;
+
+        receiver.own.air = 1;
+        assert!(!receiver.own_steady_for_change(false), "airborne soldier");
+        receiver.own.air = 0;
+
+        receiver.own.dive = 0.25;
+        assert!(!receiver.own_steady_for_change(false), "diving soldier");
+        receiver.own.dive = 0.;
+
+        receiver.own.lock = 0.2;
+        assert!(!receiver.own_steady_for_change(false), "movement-locked soldier");
+        receiver.own.lock = 0.;
+
+        receiver.own.swbf2_busy = true;
+        assert!(!receiver.own_steady_for_change(false), "rolling/tumbling/recovering 2005 soldier");
+        receiver.own.swbf2_busy = false;
+
+        receiver.own.mount = Some((1, 1, 0));
+        assert!(!receiver.own_steady_for_change(false), "seated");
+        receiver.own.mount = None;
+
+        receiver.own.remote = Some((1, 1, 0));
+        assert!(!receiver.own_steady_for_change(false), "piloting recon droid");
+        receiver.own.remote = None;
+
+        receiver.swbf2_combat_displays.insert(
+            7,
+            (2, bfe_sim::wire::melee::Display { choked: Some(0), ..Default::default() }),
+        );
+        assert!(!receiver.own_steady_for_change(false), "Force choked");
+        receiver.swbf2_combat_displays.insert(
+            7,
+            (
+                2,
+                bfe_sim::wire::melee::Display {
+                    tumble: Some(bfe_sim::wire::melee::TumblePose {
+                        phase: 2,
+                        flags: 0,
+                        origin: 10.,
+                        angle_origin: 0.,
+                        spin_rate: 0.,
+                        heading: 0.,
+                    }),
+                    ..Default::default()
+                },
+            ),
+        );
+        assert!(!receiver.own_steady_for_change(false), "tumbling");
+        receiver.swbf2_combat_displays.clear();
+
+        receiver.own.walker = true;
+        receiver.own.walker_mode = 0;
+        assert!(receiver.own_steady_for_change(false), "deployed grounded droideka");
+        for blocked_mode in [3u8, 4, 11, 12, 13] {
+            receiver.own.walker_mode = blocked_mode;
+            assert!(!receiver.own_steady_for_change(false), "droideka mode {blocked_mode}");
+        }
+        receiver.own.walker_mode = 0;
+        receiver.own.grounded = false;
+        assert!(!receiver.own_steady_for_change(false), "airborne droideka");
+    }
+
+    // An old client (without TURRET_AIM) on a new server skips the optional TURRET_AIM field
+    // inside BNO1 and keeps working in a manned turret through its ordinary own-player correction
+    // with no fault; a new client ties it to the BNO1 tick, ignores late reordered BNO1 datagrams,
+    // clears it on vacate and epoch change, and refuses TURRET_AIM if ever sent in shared BNS1.
+    #[test]
+    fn turret_aim_field_works_in_own_datagram_and_is_skipped_by_older_clients() {
+        use bfe_sim::{
+            combat::defs::WeaponDefs,
+            gen::{Posture, Soldier, Unit, UnitBody, WireField, WireOwn, WireSnapshot, WireStoreName, WireStoreSetup},
+            movement::soldier::swbf2::{ControlSpeed, State as Swbf2State, Tuning},
+            store::Strings,
+            wire::{
+                buffered::Encoder,
+                codec::own_datagram,
+                revisions::{plan, Checks, Support, Supports, Table, SUPPORTS, TURRET_AIM, WRITES},
+                store_capture::Capture as Maps,
+                store_own::{Capture, Facts},
+                turret_aim,
+            },
+        };
+        let mut strings = Strings::new();
+        let class = strings.intern_str("synthetic_gunner");
+        let setup = WireStoreSetup {
+            item_capacity: 1, remote_capacity: 1, entity_capacity: 4, record_capacity: 4, seat_capacity: 1,
+            classes: vec![WireStoreName { name: class, id: 1 }], ..Default::default()
+        };
+        let maps = Maps::new(&setup, &strings).unwrap();
+        let defs = WeaponDefs::default();
+        let mut cap = Capture::new(&defs);
+        let facts = Facts::default();
+        let row = ControlSpeed { forward: 1.0, strafe: 1.0, turn: 1.0 };
+        let tuning = Tuning {
+            stand: row, crouch: row, sprint: row, jump: row, jet: row, jetpack: None, roll: row, tumble: row,
+            sprint_accelerate_time: 0.4, energy_capacity: 70.0, energy_floor: 0.0, energy_restore: 4.0,
+            energy_restore_idle: 6.0, energy_drain_sprint: 9.0, energy_min_sprint: 12.0, energy_cost_jump: 3.0,
+            energy_cost_jump_sprint: None, energy_cost_roll: 11.0, jump_height: 1.2, jump_forward_speed_factor: 1.1,
+            jump_strafe_speed_factor: 0.9, roll_speed_factor: 1.7, roll_frames: 25, recover_from_tumble: false,
+            getup_front_seconds: 1.0, getup_back_seconds: 1.0,
+        };
+        let body = UnitBody::Soldier(Soldier {
+            position: [0., 0., 0.], settled: [0., 0., 0.], normal: [0., 1., 0.], posture: Posture::Stand, grounded: true, ..Default::default()
+        });
+        let schema = cap.foot_swbf2(&body, &Swbf2State::new(&tuning), None).unwrap();
+        cap.mount(3, 5., 1., 0., &[0.4, -0.1, 0.2, 0., 0., 0.], 0, &[], &defs).unwrap();
+        let mut unit = Unit { class_name: class, team: 1., alive: true, generation: 1., soldier: body, ..Default::default() };
+        unit.combat.health = 100.;
+        cap.envelope(&unit, schema, (0., 0.), 1., 1., &maps, &defs, &facts, None).unwrap();
+        let corr_bytes = cap.payload.value.clone();
+        let make_ask = |tick: f64, ask: [f64; 2]| {
+            let mut payload = Vec::new();
+            turret_aim::encode_into(ask, &mut payload);
+            WireField { id: 5., schema: turret_aim::SCHEMA, generation: tick, payload }
+        };
+        let own_pkt = |epoch: f64, tick: f64, summaries: Vec<WireField>, base_summaries: Vec<WireField>| {
+            own_datagram(&WireOwn {
+                epoch, tick, interval: 3., baseline_tick: if base_summaries.is_empty() { 0. } else { 3. },
+                ack_input: tick, own_parts: 1.,
+                correction: Some(WireField { id: 7., generation: 1., schema: 11., payload: corr_bytes.clone() }),
+                baseline_payload: (!base_summaries.is_empty()).then(|| corr_bytes.clone()),
+                summaries: Some(summaries),
+                baseline_summaries: (!base_summaries.is_empty()).then_some(base_summaries),
+                ..Default::default()
+            })
+            .unwrap()
+        };
+        let classes = vec![None, Some(tuning)];
+        let mut encoder = Encoder::new(8);
+        let empty_snap = |epoch: f64, tick: f64| WireSnapshot { tick, epoch, slots: vec![], world: vec![] };
+
+        // Old client (supports everything except TURRET_AIM) on new server (WRITES includes TURRET_AIM).
+        let older_supports: Vec<Support> = SUPPORTS.iter().copied().filter(|s| s.kind != TURRET_AIM).collect();
+        let older_plan = plan(&Table::of(WRITES), &Supports::of(&older_supports)).unwrap();
+        let mut old_client = Receiver::new(serde_json::Value::Null);
+        old_client.network.borrow_mut().check_records(Box::new(Checks::new(older_plan.clone(), classes.clone())));
+        (old_client.registry, old_client.welcomed, old_client.swbf2_plan) = (true, true, Some(older_plan));
+        let ask3 = make_ask(3., [0.5, -0.1]);
+        for part in encoder.encode(&empty_snap(1., 3.), None, 3., PositionBounds::LEGACY.width()).unwrap() {
+            old_client.message(false, part, 150.);
+        }
+        old_client.message(false, &own_pkt(1., 3., vec![ask3.clone()], vec![]), 150.);
+        assert_eq!(old_client.fault, None);
+        assert_eq!(old_client.own.turret_ask, None);
+        assert_eq!(old_client.own.mount, Some((5, 1, 0)));
+        assert_eq!(old_client.own.mount_kind, k::TURRET);
+        // Delta update and removal inside BNO1 also skip cleanly on the older client.
+        old_client.message(false, &own_pkt(1., 6., vec![make_ask(6., [0.2, 0.0])], vec![ask3.clone()]), 300.);
+        assert_eq!(old_client.fault, None);
+        old_client.message(false, &own_pkt(1., 9., vec![], vec![ask3.clone()]), 450.);
+        assert_eq!(old_client.fault, None);
+
+        // New client on new server: receives asked aim inside BNO1, ignores late reordered BNO1,
+        // clears on vacate and epoch change, and refuses TURRET_AIM in shared BNS1.
+        let new_plan = plan(&Table::of(WRITES), &Supports::of(SUPPORTS)).unwrap();
+        let mut new_client = Receiver::new(serde_json::Value::Null);
+        new_client.network.borrow_mut().check_records(Box::new(Checks::new(new_plan.clone(), classes.clone())));
+        (new_client.registry, new_client.welcomed, new_client.swbf2_plan) = (true, true, Some(new_plan.clone()));
+        for part in encoder.encode(&empty_snap(1., 3.), None, 3., PositionBounds::LEGACY.width()).unwrap() {
+            new_client.message(false, part, 150.);
+        }
+        new_client.message(false, &own_pkt(1., 3., vec![ask3.clone()], vec![]), 150.);
+        assert_eq!(new_client.fault, None);
+        assert_eq!(new_client.own.turret_ask, Some((3., 5, [0.5, -0.1])));
+        // Out-of-order: tick 9 arrives before tick 6; late tick 6 must NOT overwrite tick 9's ask.
+        new_client.message(false, &own_pkt(1., 9., vec![make_ask(9., [0.1, 0.0])], vec![ask3.clone()]), 300.);
+        assert_eq!(new_client.own.turret_ask, Some((9., 5, [0.1, 0.0])));
+        new_client.message(false, &own_pkt(1., 6., vec![make_ask(6., [-0.9, 0.2])], vec![ask3.clone()]), 350.);
+        assert_eq!(new_client.fault, None);
+        assert_eq!(new_client.own.turret_ask, Some((9., 5, [0.1, 0.0])));
+        // Vacate (no TURRET_AIM in tick 12) clears own.turret_ask immediately.
+        new_client.message(false, &own_pkt(1., 12., vec![], vec![ask3.clone()]), 450.);
+        assert_eq!(new_client.fault, None);
+        assert_eq!(new_client.own.turret_ask, None);
+        // Re-install and verify epoch change clears it.
+        new_client.message(false, &own_pkt(1., 15., vec![make_ask(15., [0.4, 0.0])], vec![ask3.clone()]), 550.);
+        assert_eq!(new_client.own.turret_ask, Some((15., 5, [0.4, 0.0])));
+        for part in encoder.encode(&empty_snap(2., 1.), None, 3., PositionBounds::LEGACY.width()).unwrap() {
+            new_client.message(false, part, 650.);
+        }
+        assert_eq!(new_client.fault, None);
+        assert_eq!(new_client.own.turret_ask, None);
+
+        // A shared BNS1 snapshot carrying TURRET_AIM is refused.
+        let mut shared_check = Receiver::new(serde_json::Value::Null);
+        shared_check.network.borrow_mut().check_records(Box::new(Checks::new(new_plan.clone(), classes)));
+        (shared_check.registry, shared_check.welcomed, shared_check.swbf2_plan) = (true, true, Some(new_plan));
+        let bad_snap = WireSnapshot { tick: 3., epoch: 1., slots: vec![], world: vec![ask3] };
+        for part in encoder.encode(&bad_snap, None, 3., PositionBounds::LEGACY.width()).unwrap() {
+            shared_check.message(false, part, 150.);
+        }
+        assert!(shared_check.fault.is_some(), "TURRET_AIM in shared BNS1 must fault");
     }
 }

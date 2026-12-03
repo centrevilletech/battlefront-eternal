@@ -75,6 +75,14 @@ impl Notices {
         self.players.remove(player);
     }
 
+    /// Queues a personal cue for `player` only (never stored in `opening` or `recent`, so no other peer or
+    /// later joiner hears it). Ignored when `player` did not negotiate notices.
+    pub fn tell(&mut self, player: &str, tick: u32, cue: &Cue) {
+        if let Some(recipient) = self.players.get_mut(player) {
+            recipient.push(tick, cue);
+        }
+    }
+
     /// Queues the cues of authority tick `tick`, each for the players of its
     /// team (`team` gives a player's, now).
     pub fn queue(&mut self, tick: u32, cues: &[(u8, Cue)], team: impl Fn(&str) -> Option<u8>) {
@@ -207,5 +215,19 @@ mod tests {
         notices.join("cy", 5000, Some(1));
         assert_eq!(sent(&mut notices, 5000, |player| player == "cy"), [row("cy", 1, "hint")]);
         assert_eq!(notices.opening.len(), 2);
+    }
+
+    #[test]
+    fn tell_reaches_only_one_player_and_never_replays_to_joiners() {
+        let mut notices = Notices::default();
+        notices.join("ann", 0, Some(1));
+        notices.join("bo", 0, Some(1));
+        notices.tell("ann", 10, &text("post_change.refused:already that class"));
+        notices.tell("missing", 10, &text("post_change.refused:ignored"));
+        notices.join("cy", 10, Some(1));
+        assert_eq!(
+            sent(&mut notices, 10, |_| true),
+            [("ann".to_string(), 1, Value::String("post_change.refused:already that class".into()))]
+        );
     }
 }

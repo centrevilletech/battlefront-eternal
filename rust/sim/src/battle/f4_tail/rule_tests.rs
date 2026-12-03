@@ -79,7 +79,7 @@ fn tick(w: &mut Root, dt: f64) {
 
 fn damage(w: &mut Root, victim: Ref<Unit>, attacker: Attacker) {
     f3::with_services_in(w, |w, services| {
-        crate::combat::live::damage_in(w, victim, 1000.0, attacker, services.unwrap());
+        crate::combat::live::ordered_damage_in(w, victim, 1000.0, attacker, services.unwrap());
     });
 }
 
@@ -353,6 +353,80 @@ fn prepare_blast(w: &mut Root) {
     f3::f3_blast_binding_in(w);
 }
 
+/// The notices a tick wrote: (death records, bodies blown apart).
+fn death_and_blow_apart_notices(w: &Root) -> (usize, usize) {
+    use crate::gen::{F3BodyEvent, F3BodyNotice, EVENT_F3_BODY, EVENT_F3_DEATH};
+    let words = w.sim.events.snapshot();
+    let end = 1 + words[0] as usize;
+    let (mut at, mut deaths, mut apart) = (1, 0, 0);
+    while at + 2 <= end {
+        let (code, length) = (words[at] as u32, words[at + 1] as usize);
+        let record = &words[at + 2..at + 2 + length];
+        if code == EVENT_F3_DEATH {
+            deaths += 1;
+        } else if code == EVENT_F3_BODY && record.len() >= F3BodyNotice::WORDS {
+            let notice = F3BodyNotice::take(&record[..F3BodyNotice::WORDS], &record[F3BodyNotice::WORDS..]);
+            if notice.event == F3BodyEvent::BlowApart {
+                apart += 1;
+            }
+        }
+        at += 2 + length;
+    }
+    (deaths, apart)
+}
+
+// The three quiet exits (a hero take and a change of unit at a post, both the game's quiet way off the field,
+// and leaving to spectate) are no death: a body set to blow apart with a class explosion leaves whole, drops
+// nothing, writes no death record and no kill, and the soldier beside it is
+// unhurt. An ordinary death of the same body does all of it, so the setup is real.
+#[test]
+fn a_quiet_exit_drops_nothing_blows_nothing_apart_and_writes_no_death() {
+    let run = |exit: Option<&str>| {
+        let mut w = world();
+        let (leaver, leaver_c) = soldier(&mut w, 1.0);
+        let (near, _) = soldier(&mut w, 1.0);
+        w.sim.store.unit.get_mut(leaver).unwrap().human = true;
+        w.sim.store.character.get_mut(leaver_c).unwrap().human = true;
+        prepare_blast(&mut w);
+        w.sim.calls.result(F3ImpactRules::WORDS, |r, h| F3ImpactRules { friendly_fire: true }.put(r, h));
+        f3::f3_impact_rules_in(&mut w);
+        w.sim.calls.result(F3UnitItems::WORDS, |r, h| F3UnitItems { explosion: Some(0), ..Default::default() }.put(r, h));
+        crate::units::f3_items::f3_unit_items_in(&mut w);
+        let combat = &mut w.sim.store.unit.get_mut(leaver).unwrap().combat;
+        combat.chunks = 1.0;
+        combat.blow_apart = true;
+        prepare_tail(&mut w);
+        let events = record(&mut w);
+        let (before, _) = death_and_blow_apart_notices(&w);
+        match exit {
+            Some("hero take") | Some("unit change") => rules::hero_award::leave_quietly(&mut w, leaver),
+            Some(_) => {
+                // Spectating ends the body the same way the voluntary respawn does, marked quiet.
+                w.battle.quiet_exit = Some(leaver);
+                f3::with_services_in(&mut w, |w, services| {
+                    crate::combat::live::ordered_damage_in(w, leaver, f64::INFINITY, Attacker::Null, services.unwrap());
+                });
+                w.battle.quiet_exit = None;
+            }
+            None => damage(&mut w, leaver, Attacker::Null),
+        }
+        let (deaths, apart) = death_and_blow_apart_notices(&w);
+        tick(&mut w, 1.0);
+        let killed = events.borrow().iter().filter(|e| matches!(e, Event::UnitKilled { .. })).count();
+        let left = w.sim.store.unit.get(leaver).unwrap();
+        assert!(!left.alive, "{exit:?}: the body is gone");
+        (deaths - before, apart, killed, w.sim.store.unit.get(near).unwrap().combat.health, ())
+    };
+    let (deaths, apart, killed, near, _) = run(None);
+    assert!(deaths >= 1 && apart == 1 && killed >= 1 && near < 100.0, "an ordinary death: {deaths} {apart} {killed} {near}");
+    // The body's drop is rolled after its death record, on the same path: no record, no drop.
+    for exit in ["hero take", "unit change", "spectate"] {
+        let (deaths, apart, killed, near, _) = run(Some(exit));
+        assert_eq!((deaths, apart, killed), (0, 0, 0), "{exit}: no death record, no pieces, no kill");
+        assert_eq!(near, 100.0, "{exit}: the soldier beside it is unhurt");
+    }
+}
+
 #[test]
 fn native_blast_chain_reports_nested_victim_before_its_source() {
     let mut w = world();
@@ -565,6 +639,157 @@ fn live_step(w: &mut Root, tick: f64) {
     f4_live::f4_live_in(w);
 }
 
+#[test]
+fn remove_region_removes_space_landing_region_and_mid_tick_toggles_report_limit() {
+    let mut w = world();
+    let json = bfe_content::json::parse(r#"{"regions":[{"name":"hangar_bay","type":"box","size":[20,10,20],"center":[0,0,0]}]}"#).unwrap();
+    let bounds = crate::space::bounds::SpaceBounds::from_world_json(&json);
+    let space = crate::space::SpaceBattlefield::from_parts(
+        bounds,
+        Default::default(),
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+        0,
+        0,
+    );
+    w.space = Some(Box::new(space));
+    assert!(w.space_add_landing_region("hangar_bay").is_some());
+    assert_eq!(w.space().unwrap().bounds.landing_zones.len(), 1);
+    let map_json = bfe_content::json::parse(r#"{"scriptRegions":[
+        {"name":"pit","type":"box","size":[5,5,5],"center":[0,0,0]},
+        {"name":"pit","type":"box","size":[5,5,5],"center":[50,0,0]}]}"#).unwrap();
+    w.fleet.map = Some(crate::vehicles::native::MapRules::from_json(&map_json, -110.0));
+    prepare_tail(&mut w);
+    callback(&mut w, 40, |_, actions| {
+        assert_eq!(actions.script_death_region("hangar_bay", false), Ok(()));
+        assert_eq!(actions.script_death_region("pit", true), Ok(()));
+        // 32 calls (matching setup's 32-call cap) fill the table even when "pit" has 2 duplicate boxes;
+        // the 33rd call must return LimitReached.
+        for _ in 1..crate::vehicles::native::SCRIPTED_DEATH {
+            assert_eq!(actions.script_death_region("pit", true), Ok(()));
+        }
+        assert_eq!(actions.script_death_region("pit", true), Err(crate::battle::rules::events::RuleError::LimitReached));
+    });
+    tick(&mut w, 1.0 / 60.0);
+    assert_eq!(w.space().unwrap().bounds.landing_zones.len(), 0, "RemoveRegion must remove landing region");
+    let map = w.fleet.map.as_ref().unwrap();
+    assert!(map.in_death_region(&three::Vector3::new(0.0, 0.0, 0.0)));
+    assert!(map.in_death_region(&three::Vector3::new(50.0, 0.0, 0.0)));
+    assert_eq!(map.scripted_names.len(), crate::vehicles::native::SCRIPTED_DEATH);
+    assert_eq!(map.scripted.len(), 2);
+}
+
+#[test]
+fn space_battles_leave_script_death_and_damage_regions_inert() {
+    use crate::vehicles::VehicleWorld;
+    let mut w = world();
+    let bounds = crate::space::bounds::SpaceBounds::from_world_json(&bfe_content::Value::Null);
+    w.space = Some(Box::new(crate::space::SpaceBattlefield::from_parts(
+        bounds, Default::default(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), 0, 0,
+    )));
+    let map_json = bfe_content::json::parse(r#"{
+        "damageRegions":[{"name":"damageregion damagerate=1000 vehiclescale=200","type":"box","size":[50,50,50],"center":[0,0,0]}],
+        "scriptRegions":[{"name":"deathregioncis","type":"box","size":[50,50,50],"center":[0,0,0]}],
+        "scriptedDeath":["deathregioncis"]
+    }"#).unwrap();
+    w.fleet.map = Some(crate::vehicles::native::MapRules::from_json(&map_json, -110.0));
+    let mut vw = crate::vehicles::module::JsWorld::new_in(&mut w, 0);
+    let origin = three::Vector3::new(0.0, 0.0, 0.0);
+    assert!(!vw.in_script_death_region(&origin), "Space battle craft must ignore script death regions");
+    assert_eq!(vw.region_damage(0, &origin, 2.0), 0.0, "Space battle craft must ignore damage regions");
+}
+
 mod destruction;
 mod host;
 mod properties;
+mod spawn_protection;
+
+// The host's spawn protection stops combat hits only. A player's soldier, fresh in the battle,
+// under ten seconds of protection (or none, to show the case bites).
+fn spawned_player(seconds: u8) -> (Box<Root>, Ref<Unit>, Ref<Unit>) {
+    let mut w = world();
+    let (source, _) = soldier(&mut w, 1.0);
+    let (victim, _) = soldier(&mut w, 2.0);
+    w.sim.store.unit.get_mut(victim).unwrap().human = true;
+    prepare_blast(&mut w);
+    w.sim.calls.result(F3ImpactRules::WORDS, |r, h| F3ImpactRules { friendly_fire: true }.put(r, h));
+    f3::f3_impact_rules_in(&mut w);
+    prepare_tail(&mut w);
+    f3::set_spawn_protection_in(&mut w.units, seconds);
+    f3::note_spawn_in(&mut w.units, victim.slot);
+    (w, source, victim)
+}
+
+fn killed(w: &Root, unit: Ref<Unit>) -> bool {
+    w.sim.store.unit.get(unit).unwrap().combat.dead
+}
+
+fn is_protected(w: &Root, unit: Ref<Unit>) -> bool {
+    f3::spawn_protected_in(&w.units, unit.slot, w.sim.store.unit.get(unit).unwrap())
+}
+
+// Every death the battle orders lands on a protected player: through
+// `combat::live::ordered_damage_in` (the crew of a destroyed ground vehicle in live_seats, the
+// death of a respawn, team or class change in native_human, leaving the battlefield in
+// native_actions, the hero's timer in hero_health, the hero swap in hero_award, an animated prop
+// in f4_live) and through the Respawn command's own death (players::commands::suicide, which
+// step.rs's changes use).
+#[test]
+fn spawn_protection_lets_every_ordered_death_through() {
+    let (mut w, _, victim) = spawned_player(10);
+    assert!(is_protected(&w, victim), "victim must be spawn-protected before ordered death");
+    damage(&mut w, victim, Attacker::Null);
+    assert!(killed(&w, victim), "an ordered death lands on a protected player");
+    let (mut w, _, victim) = spawned_player(10);
+    assert!(is_protected(&w, victim), "victim must be spawn-protected before infinite ordered death");
+    f3::with_services_in(&mut w, |w, services| {
+        crate::combat::live::ordered_damage_in(w, victim, f64::INFINITY, Attacker::Null, services.unwrap());
+    });
+    assert!(killed(&w, victim), "an infinite ordered death lands on a protected player");
+    let (mut w, _, victim) = spawned_player(10);
+    assert!(is_protected(&w, victim), "victim must be spawn-protected before Respawn command");
+    crate::players::commands::suicide(&mut w, victim);
+    assert!(killed(&w, victim), "the Respawn command's death lands on a protected player");
+}
+
+// A blast touches a protected player's soldier not at all: no damage, no push and no roll to
+// blow apart at a later death; with no protection the same blast hurts him.
+#[test]
+fn spawn_protection_keeps_a_blast_off_a_new_player_entirely() {
+    for seconds in [0u8, 10] {
+        let (mut w, source, victim) = spawned_player(seconds);
+        assert_eq!(is_protected(&w, victim), seconds > 0);
+        let before = w.sim.store.unit.get(victim).unwrap().clone();
+        f3::with_services_in(&mut w, |w, services| crate::combat::live::blast_in(w, crate::store::DefId(0), [0.; 3], OrdnanceOwner::Unit(source), services));
+        let after = w.sim.store.unit.get(victim).unwrap();
+        if seconds == 0 {
+            assert!(after.combat.health < before.combat.health || after.combat.dead, "the blast hurts an unprotected player");
+        } else {
+            assert_eq!((after.combat.health, after.combat.dead, after.combat.blow_apart), (before.combat.health, false, false));
+            assert_eq!(after.velocity(), before.velocity(), "no push");
+        }
+    }
+}
+
+// The other hits stop and the other ordered deaths land: a Space weapon's hit on a soldier and a
+// power's burn or poison (both through burn_damage_in as hits) take nothing from a protected
+// player, while a craft's crew dying with it (kill_occupant, ordered, f64::MAX) does die.
+#[test]
+fn spawn_protection_stops_space_and_power_hits_but_not_a_crews_death() {
+    use crate::combat::world::DamageKind;
+    let hurt = |seconds: u8, amount: f64, kind: DamageKind| {
+        let (mut w, source, victim) = spawned_player(seconds);
+        assert_eq!(is_protected(&w, victim), seconds > 0);
+        f3::with_services_in(&mut w, |w, services| {
+            crate::combat::live::burn_damage_in(w, victim, amount, Attacker::Unit(source), services, kind);
+        });
+        let u = w.sim.store.unit.get(victim).unwrap();
+        (u.combat.health, u.combat.dead)
+    };
+    assert_eq!(hurt(10, 30.0, DamageKind::Hit), (100.0, false), "a hit on a protected player counts for nothing");
+    assert_eq!(hurt(0, 30.0, DamageKind::Hit), (70.0, false), "the same hit on an unprotected player counts");
+    assert!(hurt(10, f64::MAX, DamageKind::Ordered).1, "a crew's death with its craft lands on a protected player");
+}

@@ -518,6 +518,7 @@ mod tests {
             ping: Some(24),
             link_kind: "direct4".to_string(),
             record: CharacterRecord::default(),
+            tally: Default::default(),
         };
         c0.record.slots[0].headshots = 5;
         c0.record.slots[0].vehicles_destroyed = 2;
@@ -547,6 +548,7 @@ mod tests {
             ping: None,
             link_kind: String::new(),
             record: CharacterRecord::default(),
+            tally: Default::default(),
         };
         c1.record.slots[1].deaths = 9;
         c1.record.slots[1].victims.insert(0, 3);
@@ -565,6 +567,7 @@ mod tests {
             ping: Some(42),
             link_kind: "relay6".to_string(),
             record: CharacterRecord::default(),
+            tally: Default::default(),
         };
 
         port.characters = vec![c0, c1, c2];

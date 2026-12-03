@@ -204,6 +204,42 @@ pub fn note_swbf2_water(user_data: &Path, content: &Path, generation: Option<u32
     }
 }
 
+/// Whether a prepared 2005 tree in `content` has a map without the pulse values of its energy
+/// materials (prepared before the step existed, or the step stopped): the menu's background run
+/// builds just those, and meanwhile those materials are drawn without a pulse. As for the water,
+/// only a complete tree of the current tools generation (`generation`) is asked.
+pub fn swbf2_energy_missing(content: &Path, generation: u32) -> bool {
+    let Ok(tree) = bfe_desktop::swbf2_tree::locate(content) else {
+        return false;
+    };
+    let Ok(text) = std::fs::read_to_string(tree.dir.join(".prepare-swbf2.json")) else {
+        return false;
+    };
+    let Ok(record) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return false;
+    };
+    if record.get("swbf2Version").and_then(serde_json::Value::as_f64) != Some(f64::from(generation))
+        || record.get("complete").and_then(serde_json::Value::as_bool) != Some(true)
+    {
+        return false;
+    }
+    let done = record.get("done").and_then(serde_json::Value::as_array).map(Vec::as_slice).unwrap_or_default();
+    done.iter()
+        .filter_map(serde_json::Value::as_str)
+        .filter_map(|step| step.strip_prefix("map:"))
+        .any(|map| !tree.dir.join("energy").join(format!("{map}.json")).is_file())
+}
+
+/// Leaves the energy pulse values a prepared 2005 tree in `content` lacks to the menu's
+/// background run ([`swbf2_energy_missing`]).
+pub fn note_swbf2_energy(user_data: &Path, content: &Path, generation: Option<u32>) {
+    let Some(generation) = generation else { return };
+    if swbf2_energy_missing(content, generation) && !pending_for(user_data, content, GameFamily::Swbf2) {
+        eprintln!("game content: the pulse values of the 2005 energy materials are built in the background");
+        remember(user_data, content, GameFamily::Swbf2);
+    }
+}
+
 /// The receipt of a complete 2005 tree in `content` of tools generation `generation`, with the
 /// tree's folder: only such a tree has its optional packs built by the menu's background run.
 fn complete_swbf2_receipt(content: &Path, generation: u32) -> Option<(PathBuf, serde_json::Value)> {

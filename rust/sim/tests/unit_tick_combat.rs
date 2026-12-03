@@ -38,6 +38,7 @@ impl WeaponDraws for World {
     fn legacy(&mut self,index:u32)->f64 {self.draw(index)}
     fn seeded(&mut self,_:f64,_:f64) {}
     fn admit(&mut self,_:u32)->Admission {Admission::Yes}
+    fn record_weapon_fault(&mut self,detail:&'static str) {panic!("weapon input fault: {detail}")}
 }
 impl CombatWorld for World {
     // There is no scenery or other body in this fixture. Unexpected weapon
@@ -46,7 +47,7 @@ impl CombatWorld for World {
     fn remote_of(&mut self,_:u32)->Option<Droid> {None}
     fn remote_enter(&mut self,_:Droid,_:&mut Unit,_:&mut Combat) {}
     fn remote_kill(&mut self,_:Droid,_:&mut Unit,_:&mut Combat) {}
-    fn remote_launch(&mut self,_:u32,_:&Vector3,_:&Vector3,_:f64,_:f64,_:Option<f64>,_:&mut Unit,_:&mut Combat) {}
+    fn remote_launch(&mut self,_:u32,_:&Vector3,_:&Vector3,_:f64,_:f64,_:Option<f64>,_:&mut Unit,_:&mut Combat) -> bool { true }
     fn lock_on(&mut self,_:&Vector3,_:&Vector3,_:u32,_:&Weapon,_:Option<RepairTarget>,_:bool,_:f64)->Option<RepairTarget> {None}
     fn lock_key(&mut self,_:Option<RepairTarget>)->StrId {StrId(0)}
     fn repair(&mut self,_:u32,_:Option<RepairTarget>,_:f64,_:&mut Unit,_:&mut Combat)->bool {false}

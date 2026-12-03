@@ -101,6 +101,7 @@ impl MovementOwner {
     }
     // Pools initialize only when a mover is constructed.
     pub fn io_mut(&mut self) -> &mut [f64; IO_LEN] { &mut self.io }
+    pub fn flags(&self) -> &[u8; MAX_BODIES] { &self.flags }
     pub fn flags_mut(&mut self) -> &mut [u8; MAX_BODIES] { &mut self.flags }
 }
 impl Default for MovementOwner { fn default() -> Self { Self::new() } }

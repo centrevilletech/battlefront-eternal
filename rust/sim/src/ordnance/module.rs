@@ -21,10 +21,59 @@ pub(crate) struct OrdnanceOwnerState {
     defs: Option<Defs>,
     water: [bool; 2],
     round_ages: Vec<f64>,
+    /// The live 2005 auto turrets' aim and salvo state, beside their items.
+    pub(crate) turrets: Vec<crate::items::TurretState>,
+    /// Sequence counter and bounded ring of refused 2005 auto turret throws
+    /// `(sequence, unit_slot, unit_generation)` for HUD notices.
+    deploy_refused_seq: u32,
+    deploy_refused: Vec<(u32, u32, u32)>,
 }
 impl OrdnanceOwnerState {
     pub(crate) const fn new() -> Self {
-        Self { defs: None, water: [false; 2], round_ages: Vec::new() }
+        Self {
+            defs: None,
+            water: [false; 2],
+            round_ages: Vec::new(),
+            turrets: Vec::new(),
+            deploy_refused_seq: 0,
+            deploy_refused: Vec::new(),
+        }
+    }
+}
+
+/// Whether `def` is a 2005 portable auto turret item definition.
+pub(crate) fn is_turret_item_in(owner: &OrdnanceOwnerState, def: DefId) -> bool {
+    owner.defs.as_ref().is_some_and(|d| d.turret(def).is_some())
+}
+
+/// Record a refused 2005 auto turret throw for `(unit_slot, unit_generation)`
+/// so both local and online HUDs can show a notice to the thrower.
+pub(crate) fn record_deploy_refused_in(owner: &mut OrdnanceOwnerState, unit_slot: u32, unit_generation: u32) {
+    owner.deploy_refused_seq = owner.deploy_refused_seq.wrapping_add(1);
+    if owner.deploy_refused_seq == 0 {
+        owner.deploy_refused_seq = 1;
+    }
+    if owner.deploy_refused.len() >= 64 {
+        owner.deploy_refused.remove(0);
+    }
+    owner.deploy_refused.push((owner.deploy_refused_seq, unit_slot, unit_generation));
+}
+
+/// Collect refused 2005 turret throws newer than `*cursor`, advancing `*cursor`.
+pub(crate) fn collect_deploy_refused_in(
+    owner: &OrdnanceOwnerState,
+    cursor: &mut u32,
+    out: &mut Vec<(u32, u32)>,
+) {
+    out.clear();
+    if owner.deploy_refused_seq < *cursor {
+        *cursor = 0;
+    }
+    for &(seq, slot, generation) in &owner.deploy_refused {
+        if seq > *cursor {
+            *cursor = seq;
+            out.push((slot, generation));
+        }
     }
 }
 
@@ -293,6 +342,8 @@ fn put_row(store: &Store, shot: Shot, row: &mut [f64], heap: &mut Vec<f64>) {
 pub struct JsWorld<'w, 'a> {
         pub(crate) w: &'w mut crate::world::owner::World,
         observed_projectile: Option<GuardProjectile>,
+        /// The round whose body hit is being applied.
+        observed_round: Option<Ref<Round>>,
         /// The items' targets as last read (None: read them again before the
         /// next use), and their sides toward each team asked about.
         targets: Option<Vec<TargetState>>,
@@ -314,6 +365,7 @@ impl<'w, 'a> JsWorld<'w, 'a> {
         Self {
             w,
             observed_projectile: None,
+            observed_round: None,
             targets: None,
             relations: Vec::new(),
             near: Vec::new(),
@@ -500,7 +552,18 @@ impl World for JsWorld<'_, '_> {
     fn redirect_projectile(&mut self, shot: GuardProjectile, hit: UnitHit) -> bool {
         crate::units::infantry::contact::redirect(self, shot, hit)
     }
-    fn observe_projectile(&mut self, shot: Option<GuardProjectile>) { self.observed_projectile = shot; }
+    fn observe_projectile(&mut self, shot: Option<GuardProjectile>) {
+        self.observed_projectile = shot;
+        if shot.is_none() {
+            let _ = crate::units::f3_hulls::take_critical_hit(self.w);
+        }
+    }
+    fn observe_round(&mut self, round: Option<Ref<Round>>) {
+        self.observed_round = round;
+        if round.is_none() {
+            let _ = crate::units::f3_hulls::take_critical_hit(self.w);
+        }
+    }
     fn swbf2_round_age(&self, r: Ref<Round>) -> f64 {
         self.w.ordnance.round_ages.get(r.slot as usize).copied().unwrap_or(0.0)
     }
@@ -755,7 +818,15 @@ impl World for JsWorld<'_, '_> {
                         "damage":packet.hit.damage,"inner":packet.inner,"outer":packet.outer}));
                 }
             }
+            let shot = self.observed_round.map(GuardProjectile::Bullet).or(self.observed_projectile);
+            let firing = shot.and_then(|shot| crate::units::infantry::contact::firing(self.w, shot));
+            let critical_hull = crate::units::f3_hulls::take_critical_hit(self.w);
+            crate::units::f3_hulls::set_firing(
+                self.w,
+                firing.map(|(weapon, credit)| crate::units::f3_hulls::HullFiring { weapon, credit, critical_hull }),
+            );
             crate::combat::live::blast_in(self.w, *def,position,owner,self.recon.as_mut().map(crate::units::f3::WorldServices::reborrow));
+            crate::units::f3_hulls::set_firing(self.w, None);
             return;
         }
         // SAFETY: the module's note.
@@ -766,9 +837,17 @@ impl World for JsWorld<'_, '_> {
     fn hit(&mut self, body: Ref<Body>, def: DefArg, owner: OrdnanceOwner, direction: Vec3, point: Vec3) {
         if crate::units::f3::active_in(&self.w.units) {
             let packet = crate::units::f3_props::hit_policy_in(self.w, def);
+            // A 2005 hull this round destroys credits the weapon that launched it.
+            let shot = self.observed_round.map(GuardProjectile::Bullet).or(self.observed_projectile);
+            let firing = shot.and_then(|shot| crate::units::infantry::contact::firing(self.w, shot));
+            crate::units::f3_hulls::set_firing(
+                self.w,
+                firing.map(|(weapon, credit)| crate::units::f3_hulls::HullFiring { weapon, credit, critical_hull: None }),
+            );
             crate::combat::live::hit_body_packet_in(self.w, body, packet, owner,
                 Some(three::Vector3::new(direction[0], direction[1], direction[2])), Some(three::Vector3::new(point[0], point[1], point[2])),
                 self.recon.as_mut().expect("native world services").reborrow());
+            crate::units::f3_hulls::set_firing(self.w, None);
             return;
         }
         let (def, beam, damage) = self.def_arg(def);
@@ -793,10 +872,12 @@ impl World for JsWorld<'_, '_> {
         if let Some(impact) = observed { impact.finish(self.w, previous); }
     }
 
-    fn projectile(&mut self, shot: Shot, kind: ShotKind) {
+    fn projectile(&mut self, shot: Shot, _kind: ShotKind) {
         if self.w.units.infantry.is_some() {
+            // Every round keeps its launching weapon: a bullet's for the soldier it hits, a
+            // rocket's for the hull it destroys.
             if let Shot::Round(r) = shot {
-                if self.w.sim.store.round.get(r).is_some_and(|b| b.kind == crate::gen::RoundKind::Bullet) {
+                if self.w.sim.store.round.get(r).is_some() {
                     crate::units::infantry::contact::launch(self.w, GuardProjectile::Bullet(r));
                 }
             }
@@ -986,6 +1067,56 @@ impl World for JsWorld<'_, '_> {
         if crate::units::f3::active_in(&self.w.units) { PickupArgs {def,position}.emit(&mut self.w.sim.events); return; }
         import_pickup(&PickupArgs { def, position });
     }
+
+    fn turrets(&mut self) -> Option<&mut Vec<crate::items::TurretState>> {
+        crate::units::f3::active_in(&self.w.units).then_some(&mut self.w.ordnance.turrets)
+    }
+
+    // The thrower's attribution is captured once, as a recon droid's launch
+    // is: a later life of his body neither steers nor owns these rounds.
+    fn turret_owner(&mut self, owner: ItemOwner) -> OrdnanceOwner {
+        match owner {
+            ItemOwner::Unit(r) => {
+                let Some(unit) = self.w.sim.store.unit.get(r) else { return OrdnanceOwner::Null };
+                let key = F3UnitKey::of(r, unit);
+                match crate::combat::owners::capture(&mut self.w.sim.store, &key) {
+                    Ok(captured) => {
+                        crate::combat::owners::created(&self.w.sim.store, captured).emit(&mut self.w.sim.events);
+                        OrdnanceOwner::OwnerSnapshot(captured)
+                    }
+                    Err(_) => OrdnanceOwner::Null,
+                }
+            }
+            ItemOwner::Player => OrdnanceOwner::Player,
+            ItemOwner::Null => OrdnanceOwner::Null,
+        }
+    }
+
+    fn turret_damage(&mut self, def: DefArg, owner: OrdnanceOwner, team: f64) -> f64 {
+        if !crate::units::f3::active_in(&self.w.units) { return 0.0; }
+        let store = &self.w.sim.store;
+        let from = match owner {
+            OrdnanceOwner::Unit(r) => store.unit.get(r).map(|u| u.team),
+            OrdnanceOwner::OwnerSnapshot(r) => store.owner_snapshot.get(r).map(|o| o.team),
+            OrdnanceOwner::Vehicle(r) => store.vehicle.get(r).and_then(|v| v.team),
+            _ => None,
+        };
+        if from == Some(team) && team != 0.0 && !crate::units::f3::friendly_fire_in(&self.w.units) { return 0.0; }
+        let packet = crate::units::f3_props::hit_policy_in(self.w, def);
+        packet.damage * packet.scales[crate::combat::impacts::HealthScale::Building as usize]
+    }
+
+    fn watched_hull(&mut self, index: usize) -> bool {
+        crate::units::f3::active_in(&self.w.units) && crate::units::f3::items_in(&mut self.w.units).targets[index].hull.is_some()
+    }
+    fn item_publishable(&mut self, def: DefId) -> bool {
+        if self.w.item_publishable(def.0) {
+            true
+        } else {
+            self.w.record_fault(crate::world::owner::FaultKind::UnpublishableItem, "item definition absent from wire registry");
+            false
+        }
+    }
 }
 
 impl OrdnanceOwnerState {
@@ -1003,6 +1134,33 @@ impl OrdnanceOwnerState {
             d.explosion.resize(i + 1, def.clone());
         }
         d.explosion[i] = def;
+    }
+}
+
+#[cfg(test)]
+mod deploy_refused_tests {
+    use super::{collect_deploy_refused_in, record_deploy_refused_in, OrdnanceOwnerState};
+
+    #[test]
+    fn refused_turret_throws_advance_independent_cursors_and_stay_bounded() {
+        let mut state = OrdnanceOwnerState::new();
+        record_deploy_refused_in(&mut state, 7, 2);
+        record_deploy_refused_in(&mut state, 9, 1);
+        let (mut host_cursor, mut local_cursor) = (0, 0);
+        let mut out = Vec::new();
+        collect_deploy_refused_in(&state, &mut host_cursor, &mut out);
+        assert_eq!(out, [(7, 2), (9, 1)]);
+        // A second reader (local HUD) sees the same entries independently.
+        collect_deploy_refused_in(&state, &mut local_cursor, &mut out);
+        assert_eq!(out, [(7, 2), (9, 1)]);
+        // Nothing new returns empty.
+        collect_deploy_refused_in(&state, &mut host_cursor, &mut out);
+        assert!(out.is_empty());
+        // Ring stays bounded to 64 entries.
+        for i in 0..80 {
+            record_deploy_refused_in(&mut state, i, 1);
+        }
+        assert_eq!(state.deploy_refused.len(), 64);
     }
 }
 

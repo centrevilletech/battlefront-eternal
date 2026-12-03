@@ -1,8 +1,8 @@
 # Network contract for both games
 
 The client and dedicated server in this release use application protocol 5
-and simulation revision `bfe-sim-36`. Preview 398 used protocol 5
-and `bfe-sim-35`, Preview 396 protocol 5 and `bfe-sim-34`, Preview 394 protocol 5 and `bfe-sim-33`, Preview 393 protocol 5 and `bfe-sim-31`; Preview 391 used protocol 4 and `bfe-sim-30`. Both programs must be from a compatible release to play
+and simulation revision `bfe-sim-37`. The release before it used protocol 5 and
+`bfe-sim-36`, Preview 398 protocol 5 and `bfe-sim-35`, Preview 396 protocol 5 and `bfe-sim-34`, Preview 394 protocol 5 and `bfe-sim-33`, Preview 393 protocol 5 and `bfe-sim-31`; Preview 391 used protocol 4 and `bfe-sim-30`. Both programs must be from a compatible release to play
 online. Both games play online.
 
 Three things are kept apart below: what a 2004 battle exchanges (exactly what
@@ -32,7 +32,7 @@ features will fill in without another protocol change.
 
 ## A 2004 battle
 
-A 2004 battle uses the same messages with protocol 5 and `bfe-sim-36` as
+A 2004 battle uses the same messages with protocol 5 and `bfe-sim-37` as
 it did in Preview 391 with protocol 4 and `bfe-sim-30`. This applies to
 every rotation, including one that also plays 2005 maps.
 
@@ -114,15 +114,24 @@ The rule:
    carrier names, read and checked first: it skips a record of an optional
    kind it does not implement, whole, by that extent, only when the carrier
    names the revision the match advertises for that kind, and a writer never
-   writes one. A record of a kind the match does not name, or of another
-   revision than the match's (a skipped kind's included), is refused. A multipart record (the parts
+   writes one. A record of a kind the match does not name and the client
+   does not know (a newer build's addition) is skipped the same way, whole
+   and at any revision but 0: one record a client cannot place costs that record,
+   never the client's match. A record of a kind the client knows that the
+   match does not name is refused: the server's table is wrong, and a world
+   without that record would be a wrong world. An own correction whose body
+   is of a kind the match does not name is refused, since a player's own body
+   cannot be skipped. This is how a client reads; a server reads a client's
+   records strictly, so a kind a client writes is written only when the
+   match names it. A record of another revision than the match's (a
+   skipped kind's included) is refused. A multipart record (the parts
    datagram) is dispatched the same way, so a new multipart kind is skipped
    or refused like any other. Both ends take every send and receive decision
    from the one plan they computed at admission, including what a client's
    input packet may carry.
-6. Revision 0 does not exist on the wire: a table, offer, records-section
-   record, part or reliable record naming it is refused, even one its reader
-   would skip. Drafts below are unnumbered until they are written.
+6. Revision 0 does not exist on the wire: a table, offer, world field,
+   records-section record, part or reliable record naming it is refused, even
+   one its reader would skip. Drafts below are unnumbered until they are written.
 
 Both lists travel as standard padded base64 of fixed-size rows (4 bytes per
 table row: kind, revision u16, flags with bit 0 required; 5 bytes per offer
@@ -651,7 +660,12 @@ the four seconds after a death show no number, in either game. The THEME skins
 the count; with the SPAWN COUNTDOWN option at Enhanced (the default) it also
 moves: each second's number pops in and settles, fifteen lights (one a second of
 the wave) go out as it drains, the last three seconds glow and tick, and a short
-ring burst marks the wave. Classic shows the number still, as the game does.
+ring burst marks the wave. Classic shows the number still, as the game does. As in
+the game, once he has pressed SPAWN the page goes (a quick fade) and only the
+count stays over the battle, on the theme's panel, with the key that brings the
+page back: Escape (the original games' Back), Backspace or the pad's Back. The
+wait goes on while he picks another unit or post, and SPAWN puts the page away
+again; chat and the scoreboard key still work while only the count shows.
 
 The admission counts a mission at the most its records carry: the match, timer
 and class-availability fields, the personal, deployment and class fields of
@@ -958,9 +972,14 @@ the home flag taken from its stand, and Space bombs that fall at 9.8 m/s² times
 their class's `Gravity` while Space bolts and missiles fly without falling;
 `bfe-sim-35` added the 2005 collision barriers applying only to the mover kind
 they were made for, and the 2005 droideka's own rolling rules; `bfe-sim-36`
-adds the 2005 bots' route planner and Conquest post choice, the 2005 roll's
+added the 2005 bots' route planner and Conquest post choice, the 2005 roll's
 airborne mover, the 2004 crouch key from prone, the 2005 walkers' turn speeds and leg rules,
-and the 2005 detpack's detonation click. Older release
+and the 2005 detpack's detonation click; `bfe-sim-37` adds the 2005 death and
+damage regions, droids blown apart, deployed auto turrets and recon droids,
+the step onto level stair treads, the hero taken without a death and the change
+of unit at a post, turrets turned at their class speeds, world animations,
+medals and award weapons, the host's spawn protection and spawn wave, a
+waiting player's new pick and the refusal of bad weapon data. Older release
 pairs can keep playing together. A mixed-version join shows the update
 message before either peer enters a match.
 

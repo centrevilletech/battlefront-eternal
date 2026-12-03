@@ -118,6 +118,48 @@ impl World for NativeWorld<'_, '_> {
         std::mem::swap(store, &mut self.w.sim.store);
         hit
     }
+    fn cast_turret(&mut self, store: &mut Store, origin: Vector3, direction: Vector3, far: f64) -> Option<(Ref<crate::gen::Item>, Hit)> {
+        let dir = a(direction);
+        let (item, at) = crate::items::turret_struck_among(store, &self.w.ordnance.turrets, a(origin), dir, far)?;
+        let mut point = origin;
+        point.add_scaled_vector(&direction, at);
+        let mut normal = direction;
+        normal.negate();
+        Some((item, Hit { distance: at, point, normal }))
+    }
+    fn direct_hit_turret(
+        &mut self,
+        authority: &mut Authority,
+        store: &mut Store,
+        item: Ref<crate::gen::Item>,
+        damage: f64,
+        owner: Ref<OwnerSnapshot>,
+    ) {
+        if !damage.is_finite() || damage <= 0.0 {
+            return;
+        }
+        std::mem::swap(store, &mut self.w.sim.store);
+        let item_team = self.w.sim.store.item.get(item).map_or(0.0, |t| t.team);
+        let (owner_team, owner_human, _) = crate::combat::live::owner_facts_in(
+            &self.w.sim,
+            &mut self.w.units,
+            OrdnanceOwner::OwnerSnapshot(owner),
+        );
+        let ff = f3::friendly_fire_in(&self.w.units);
+        let scaled = damage * crate::combat::impacts::team_damage(owner_team, owner_human, item_team, false, ff);
+        if scaled > 0.0 {
+            let services = f3::WorldServices {
+                ai: self.ai.as_mut().map(|ai| &mut **ai as &mut dyn crate::ai::owned::callbacks::Callbacks),
+                recon: authority,
+                queries: self.queries,
+            };
+            let mut world = crate::ordnance::module::JsWorld::with_services(self.w, Some(services));
+            let mut cx = crate::ordnance::Cx::new(&mut world);
+            cx.hurt(item, scaled);
+            world.finish();
+        }
+        std::mem::swap(store, &mut self.w.sim.store);
+    }
     fn direct_hit(
         &mut self,
         authority: &mut Authority,
@@ -316,6 +358,9 @@ impl World for NativeWorld<'_, '_> {
             world.finish();
         }
         std::mem::swap(store, &mut self.w.sim.store);
+    }
+    fn weapon_fault(&mut self, detail: &'static str) {
+        self.w.record_fault(crate::world::owner::FaultKind::WeaponTick, detail);
     }
     // RemoteDroids.onFired is a notification after the native fire returns.
     // Sample its position and class now, since subsequent movement or slot
@@ -582,8 +627,8 @@ pub(crate) fn spawned_in(world_ctx: &mut crate::world::owner::World, owner: Ref<
     authority.mark_context(reference);
     publish_active_in(world_ctx, authority);
 }
-pub(crate) fn weapon_in(world_ctx: &mut crate::world::owner::World, definition: DefId) -> (u32, bool) {
-    f3::recon_services_in(&mut world_ctx.units).weapons[definition.0 as usize].expect("prepared remote weapon")
+pub(crate) fn weapon_opt_in(world_ctx: &mut crate::world::owner::World, definition: DefId) -> Option<(u32, bool)> {
+    f3::recon_services_in(&mut world_ctx.units).weapons.get(definition.0 as usize).copied().flatten()
 }
 /// Only changed contexts can alter a soldier's remote gate. Refresh this bit
 /// before a later aimer; full droid geometry waits for the outer publication.
@@ -740,6 +785,22 @@ pub(crate) fn piloted_in_in(services: &Services, s: &crate::gen::Store, owner: R
 pub(crate) fn kill_piloted_in(world_ctx: &mut crate::world::owner::World, owner: Ref<Unit>, mut services: f3::WorldServices<'_>) {
     let Some(droid) = piloted_in_in(f3::recon_services_in(&mut world_ctx.units), &world_ctx.sim.store, owner) else { return };
     crate::recon::module::with_native(world_ctx, None, services.recon, services.queries, services.ai.as_mut().map(|ai|&mut **ai as &mut dyn crate::ai::owned::callbacks::Callbacks), |authority, store, world| authority.kill(store, world, droid));
+}
+
+/// A player leaving the battle or changing sides: his droids still flying
+/// end quietly and their orbital strikes are called off. The count ended.
+pub(crate) fn withdraw_in(world_ctx: &mut crate::world::owner::World, character: Ref<crate::gen::Character>) -> usize {
+    let boundary = f3::external_in(world_ctx);
+    let count = f3::with_services_in(world_ctx, |world_ctx, services| {
+        let mut services = services.expect("recon services");
+        let ai = services.ai.as_mut().map(|ai| &mut **ai as &mut dyn crate::ai::owned::callbacks::Callbacks);
+        let count = with_native(world_ctx, None, services.recon, services.queries, ai,
+            |authority, store, world| authority.end_droids_of(store, world, character, false));
+        publish_active_in(world_ctx, services.recon);
+        count
+    });
+    boundary.finish(world_ctx, true);
+    count
 }
 
 /// Player and connection class realization rebinds the native context before

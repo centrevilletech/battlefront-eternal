@@ -61,6 +61,11 @@ pub(crate) fn fx() -> Option<Vec<String>> {
     Some(list.split(',').map(str::trim).filter(|n| !n.is_empty()).map(str::to_string).collect())
 }
 
+/// `heroAtTime=S`: the battle's hero unlocks by time, after S seconds.
+pub(crate) fn hero_seconds() -> Option<u32> {
+    value("heroAtTime")?.parse().ok()
+}
+
 /// The battle's seed, when `BFE_BENCH` names one.
 pub fn seed() -> Option<u32> {
     value("seed")?.parse().ok()
@@ -687,6 +692,20 @@ impl Bench {
         write!(out, r#","mount":{},"vehicle":{},"flight":{}"#,
             serde_json::to_string(&own.mount)?, own.vehicle, serde_json::to_string(&own.flight)?)?;
         write!(out, ",\"towLines\":{}", battle.scene.bridge.r.frames.line_counts[2])?;
+        // The post the player may change unit at now, and his own hero offer (class, taken).
+        let offer = receiver.mission_view.as_deref().and_then(|o| {
+            let (place, _) = o.local_character?;
+            o.hero_offers.iter().find(|s| s.place == place).map(|s| (s.class.clone(), s.taken))
+        });
+        write!(
+            out,
+            r#","postChange":{},"changeRefused":{},"heroOffer":{}"#,
+            serde_json::to_string(&battle.change_unit_post())?,
+            serde_json::to_string(&battle.change_refused())?,
+            serde_json::to_string(&offer)?,
+        )?;
+        let near = battle.scene.online.as_ref().and_then(|scene| scene.hud.nearest_own_post(own.team, own.position));
+        write!(out, r#","postNear":{}"#, serde_json::to_string(&near)?)?;
         if let Some((id, generation, _)) = own.mount {
             if let Some(angles) = battle.scene.online.as_ref().and_then(|scene| scene.hulls.seat_angles((id, generation))) {
                 write!(out, r#","mountPose":{}"#, angles)?;

@@ -143,7 +143,7 @@ impl Battle {
     fn kill(&self, r: Ref<crate::gen::Unit>) {
         self.context.owned(|w| {
             crate::units::f3::with_services_in(w, |w, services| {
-                crate::combat::live::damage_in(w, r, f64::INFINITY, Attacker::Null, services.expect("battle services"));
+                crate::combat::live::ordered_damage_in(w, r, f64::INFINITY, Attacker::Null, services.expect("battle services"));
             })
         }).unwrap();
     }

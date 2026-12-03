@@ -128,8 +128,10 @@ fn prepare_class(world: &mut World, cx: &mut Cx, calls: &mut Calls, sent: &mut S
     sent.classes.push(def.clone());
     let call = unit_class(cx, def)?;
     dispatch(world, cx, calls, class_export, call)?;
-    for weapon in def.get("weapons").and_then(Value::as_array).unwrap_or(&[]) {
-        prepare_weapon(world, cx, calls, sent, weapon, weapon_export)?;
+    for key in ["weapons", "awardWeapons"] {
+        for weapon in def.get(key).and_then(Value::as_array).unwrap_or(&[]) {
+            prepare_weapon(world, cx, calls, sent, weapon, weapon_export)?;
+        }
     }
     Ok(())
 }

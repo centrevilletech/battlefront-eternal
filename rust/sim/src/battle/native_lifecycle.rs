@@ -13,6 +13,8 @@ use crate::{
 pub struct Native {
     pub local: Option<Ref<Unit>>,
     pub character: Option<Ref<Character>>,
+    /// A change of unit at a post: the human's new body stands exactly here (feet), not on a spawn point's ground.
+    pub exact: Option<[f64; 3]>,
 }
 /// The AI reads the rows changed before its hook. The callback may submit a
 /// qualified objective or controller command, but never reimports the tables.
@@ -82,6 +84,9 @@ impl Lifecycle for Native {
             f3::spawn_native_in(w, unit, character, at, yaw.unwrap_or(0.0), services.reborrow());
             unit
         };
+        if let Some(feet) = self.exact.filter(|_| human) {
+            f3::place_exactly_in(w, unit, feet);
+        }
         let class = w.sim.store.unit.get(unit).unwrap().class_name;
         let c = w.sim.store.character.get_mut(character).unwrap();
         c.unit = Some(unit);
@@ -248,6 +253,7 @@ pub(crate) fn died(w: &mut Root,
     let team = u.team;
     let mut mission_killer = None;
     let mut mission_victim = None;
+    let mut killing_hit = None;
     // A player going to spectate in Instant Action leaves the battle: no death event, death,
     // reinforcement or credit is recorded for that body.
     let quiet = w.battle.quiet_exit == Some(unit);
@@ -268,6 +274,7 @@ pub(crate) fn died(w: &mut Root,
                 use crate::units::infantry::contact::{identity, DeathRecord};
                 let life = identity(unit, u);
                 let strike = w.units.infantry.as_ref().and_then(|i| i.strike).filter(|s| s.target == life);
+                killing_hit = strike.map(|s| (s.weapon, s.critical));
                 let credit = strike.and_then(|hit| hit.credit).or(credit);
                 let credited_life = credit.and_then(|c| c.character).and_then(|r| s.character.get(r)?.unit)
                     .and_then(|r| s.unit.get(r).map(|body| identity(r, body)));
@@ -296,6 +303,7 @@ pub(crate) fn died(w: &mut Root,
     if let Some(credit)=mission_killer { super::rules::hero_health::credited_kill(w,credit,team as i32); }
     if let (Some(credit), Some((victim, human))) = (mission_killer, mission_victim) {
         super::rules::hero_award::credited_kill(w, credit, victim, human, team as i32);
+        super::rules::awards::credit_soldier_medal(w, credit, team as i32, killing_hit);
     }
     if let Some(r) = character {
         let c = w.sim.store.character.get_mut(r).unwrap();

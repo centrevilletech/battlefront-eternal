@@ -66,6 +66,14 @@ pub struct BrowserInfo {
     pub auto_assign_teams: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub friendly_fire: Option<bool>,
+    /// Seconds a player's soldier takes no damage after it enters (0: none). Absent on an older
+    /// server, which has none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spawn_protection: Option<u8>,
+    /// Seconds between the spawn waves of its Battlefront II battles (0: a player spawns once ready);
+    /// said only by a server whose playlist has a 2005 battle.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spawn_wave: Option<u8>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub uptime: Option<u64>,
     /// `true` when joining needs a password (never the password itself); absent otherwise.
@@ -293,6 +301,8 @@ pub fn browser_info_for_family(
         bots: Some(ai.as_deref() != Some("off")),
         auto_assign_teams: Some(config.auto_assign_teams),
         friendly_fire: Some(config.friendly_fire),
+        spawn_protection: Some(config.spawn_protection),
+        spawn_wave: crate::config::names_swbf2(&config.rotation).then_some(config.spawn_wave),
         uptime: Some(uptime),
         password: config.password.as_ref().map(|_| true),
         show_names: (!config.show_names).then_some(false),

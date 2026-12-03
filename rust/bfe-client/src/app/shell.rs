@@ -174,6 +174,10 @@ pub fn host_options_from_shell(cfg: &HostConfig) -> HostOptions {
         // The game's start values (0, On) write nothing, so the server's config stays as it was.
         min_players: Some(value(s, "minPlayers").max(0) as u32).filter(|n| *n > 0),
         show_names: (value(s, "nameTags") == 1).then_some(false),
+        // Off (the game's start) writes nothing; seconds reach the server's spawnProtection.
+        spawn_protection: Some(value(s, "spawnProtection").clamp(0, 10) as u8).filter(|n| *n > 0),
+        // The game's 15 s writes nothing; other seconds reach the server's spawnWave.
+        spawn_wave: Some(value(s, "spawnWave").clamp(0, 30) as u8).filter(|n| *n != 15),
         // In the server's environment only (`bfe_desktop::host::PASSWORD_ENV`).
         password: bfe_desktop::host::HostPassword::new(cfg.password.reveal()),
         ..HostOptions::default()
@@ -3518,6 +3522,17 @@ mod multiplayer_form_tests {
         assert_eq!(options.effective_rotation(), vec!["swbf1/moss:all:conquest", "swbf2/dune7:gcw:eli"]);
         assert_eq!(options.bots.as_deref(), Some("classic"));
         assert_eq!((options.friendly_fire, options.max_players, options.ai_units_per_team), (Some(false), 12, Some(8)));
+        // Spawn protection: Off writes nothing; seconds reach the server.
+        assert_eq!(options.spawn_protection, None);
+        set(&mut cfg.settings, "spawnProtection", 5);
+        assert_eq!(options.spawn_wave, None);
+        set(&mut cfg.settings, "spawnWave", 5);
+        assert_eq!(host_options_from_shell(&cfg).spawn_wave, Some(5));
+        set(&mut cfg.settings, "spawnWave", 0);
+        assert_eq!(host_options_from_shell(&cfg).spawn_wave, Some(0));
+        set(&mut cfg.settings, "spawnWave", 15);
+        assert_eq!(host_options_from_shell(&cfg).spawn_protection, Some(5));
+        set(&mut cfg.settings, "spawnProtection", 0);
         // The mode pages: limits as shown; a mode's AI units only once changed on its page.
         assert_eq!((options.mode_rules.conquest_timer, options.mode_rules.conquest_reinforcements, options.mode_rules.hunt_timer), (Some(0), Some(100), Some(5)));
         assert_eq!((options.mode_rules.conquest_ai_units, options.mode_rules.assault_ai_units), (None, None));

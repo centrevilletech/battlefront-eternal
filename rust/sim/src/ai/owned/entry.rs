@@ -329,6 +329,8 @@ pub fn ai_world_roster_in(w:&mut World)->u32 {
         || !w.sim.store.battle.characters.is_empty() {return 0;}
     let (words,heap)=w.sim.calls.args();let input=crate::gen::AiRosterSetup::take(words,heap);
     let mut program=super::initial::Program::read(&input,&mut w.sim.strings);
+    // A scripted (2005) mission is installed before its roster: its characters keep their names.
+    let own_names=w.has_mission();
     let teams=crate::ai::control::world::TeamTable {
         relations:program.spawning.teams.iter().map(|team|Some(team.relations.iter().map(|value|*value as f64).collect())).collect(),
         factions:program.spawning.teams.iter().map(|team|team.faction).collect(),alliances:Vec::new(),
@@ -344,6 +346,7 @@ pub fn ai_world_roster_in(w:&mut World)->u32 {
             let facts=rows.state.bindings.facts(row_buildings!(rows));
             let world_id = crate::units::f3::collision_world_in(&rows.w.units);
             let mut world=super::initial::Native::new(&mut rows.w.sim.store,&input,&facts, &mut rows.w.collision, &mut rows.w.movement, &rows.w.fleet, world_id);
+            if own_names {world=world.keeping_own_names();}
             super::initial::begin(row_store_mut!(rows),&mut program,&mut rows.state.population,&mut battle.runtime.random,
                 &battle.runtime.core.teams,&facts,battle.runtime.core.options.bind.enhanced,&mut rows.w.sim.strings,&mut world);
         });

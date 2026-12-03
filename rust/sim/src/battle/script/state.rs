@@ -167,6 +167,9 @@ pub struct MarkerSight {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScriptRulesConfig {
     pub network: bool,
+    /// The host's spawn wave in seconds for a network battle (`None`: the 2005 game's 15 s; 0:
+    /// players spawn once ready), see `spawning::mission::wave_rule`.
+    pub network_wave_seconds: Option<u32>,
     /// Battle seed used to seed the deterministic script RNG stream.
     pub seed: u32,
     /// Primary team 1 index (default `1`).
@@ -218,6 +221,7 @@ impl Default for ScriptRulesConfig {
     fn default() -> Self {
         Self {
             network: false,
+            network_wave_seconds: None,
             seed: 1,
             own_team: 1,
             foe_team: 2,
@@ -1009,6 +1013,10 @@ pub struct HostState {
     pub command_posts_hidden: bool,
     pub minimap_disabled: bool,
     pub(crate) labels: VecDeque<(ScriptValueRef, Rc<str>)>,
+    /// Mission functions asked to run by name from outside the script (tools
+    /// and tests standing in for the event that calls them), run on the next
+    /// rules tick after its deliveries.
+    pub(crate) requested_calls: Vec<String>,
     pub notifications: VecDeque<SequencedNotification>,
     pub next_notification_seq: u32,
     pub dropped_notifications: u32,
@@ -1129,6 +1137,7 @@ impl HostState {
             objectives: Vec::with_capacity(16),
             team_points_visible: [false; TEAM_COUNT], command_posts_hidden: false, minimap_disabled: false,
             labels: VecDeque::with_capacity(MAX_NOTIFICATIONS),
+            requested_calls: Vec::new(),
             notifications: VecDeque::with_capacity(MAX_NOTIFICATIONS),
             next_notification_seq: 1,
             dropped_notifications: 0,

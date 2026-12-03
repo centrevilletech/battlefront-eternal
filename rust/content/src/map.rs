@@ -291,6 +291,7 @@ fn post_times(post: &mut Object, tables: [Option<&Object>; 2]) {
         let field = match key.as_str() {
             "CaptureTime" => "captureTime",
             "NeutralizeTime" => "neutralizeTime",
+            "SwitchClassRadius" => "switchClassRadius",
             _ => continue,
         };
         if let Ok(time) = raw.trim().parse::<f64>() {
@@ -468,6 +469,7 @@ fn validate_spawns_strict(spawns: &Object, label: &str) -> Result<(), String> {
 }
 
 fn validate_regions_strict(regions: &[Value], label: &str) -> Result<(), String> {
+    crate::regions::validate_region_limits(regions, label)?;
     for (i, reg) in regions.iter().enumerate() {
         let obj = reg
             .as_object()
@@ -1781,6 +1783,14 @@ impl MapAdmission {
             )?);
         }
         world_animations.validate_hierarchies(&format!("{map_json_path}.worldAnimations"))?;
+        // One rule for the server and every client: a map past a limit is
+        // refused here, never cut short later.
+        world_animations.check_limits(&format!("{map_json_path}.worldAnimations"))?;
+        let animated = placed.iter().filter(|p| world_animations.animates_object(&p.name)).count();
+        if animated > crate::world_anim::MAX_ANIMATED_OBJECTS {
+            return Err(format!("{map_json_path}: {animated} placed objects animated, more than the {} a map may have",
+                crate::world_anim::MAX_ANIMATED_OBJECTS));
+        }
         for g in &world_animations.groups {
             let mut has_placement = false;
             for binding in &g.bindings {
@@ -2676,6 +2686,23 @@ mod tests {
         let err = MapAdmission::load(&f, GameFamily::Swbf2, "m1", Some("m1_a"), &[]).err().unwrap();
         assert!(err.contains("cycle"), "expected hierarchy cycle error: {err}");
 
+        // 20b. World animations past the limits every server and client share
+        // are refused at load, never cut short: 32 groups
+        // load, 33 do not, nor 33 spread over the map and a layer.
+        let with_groups = |base: usize, layer: usize| {
+            let groups = |from: usize, count: usize| (from..from + count).map(|i| format!(r#""g{i}":{{"bindings":[]}}"#)).collect::<Vec<_>>().join(",");
+            let mut f = base_files();
+            f.insert("maps/m1/map.json", format!(r#"{{"family":"swbf2","bounds":{{"min":[-50,-50,-50],"max":[50,50,50]}},"meshes":[],"lights":[],"regions":[],"deathRegions":[],"paths":[],"spawns":{{}},"commandPosts":[],"worldAnimations":{{"clips":{{}},"groups":{{{}}}}},"missions":{{"m1_a":{{"layers":["l1"],"sides":{{}}}}}},"layerIndex":{{"l1":"one"}},"layers":{{"one":{{"worldAnimations":{{"groups":{{{}}}}}}}}}}}"#,
+                groups(0, base), groups(base, layer)).into_bytes());
+            MapAdmission::load(&f, GameFamily::Swbf2, "m1", Some("m1_a"), &[]).map(|map| map.world_animations.groups.len())
+        };
+        assert_eq!(with_groups(32, 0), Ok(32));
+        assert_eq!(with_groups(20, 12), Ok(32));
+        for (base, layer) in [(33, 0), (20, 13)] {
+            let err = with_groups(base, layer).err().unwrap();
+            assert!(err.contains("33 animation groups"), "expected a refusal of 33 groups: {err}");
+        }
+
         // 21. Void map (no terrain) missing bounds must error, while a terrain map missing bounds succeeds.
         let no_bounds_map = br#"{"family":"swbf2","meshes":[],"lights":[],"regions":[],"deathRegions":[],"paths":[],"spawns":{},"commandPosts":[],"missions":{"m1_a":{"layers":[],"sides":{}}},"layers":{}}"#;
         let mut f = base_files();
@@ -2784,5 +2811,20 @@ mod tests {
         );
         let err = MapAdmission::load(&f, GameFamily::Swbf2, "plan_map", Some("pm_a"), &[]).err().unwrap();
         assert!(err.contains("planning.bin"), "expected planning.bin in error: {err}");
+    }
+
+    #[test]
+    fn region_count_and_name_length_are_capped() {
+        let one = crate::json::parse(r#"{"name":"r","type":"box","size":[1,1,1],"center":[0,0,0]}"#).unwrap();
+        let at_cap: Vec<Value> = vec![one.clone(); crate::regions::MAX_REGIONS];
+        assert!(validate_regions_strict(&at_cap, "regions").is_ok());
+        assert!(crate::regions::validate_region_limits(&at_cap, "regions").is_ok());
+        let over_cap: Vec<Value> = vec![one; crate::regions::MAX_REGIONS + 1];
+        assert!(validate_regions_strict(&over_cap, "regions").is_err(), "over-cap regions must be rejected");
+        assert!(crate::regions::validate_region_limits(&over_cap, "regions").is_err());
+        let long_name = "a".repeat(crate::regions::MAX_REGION_NAME_LEN + 1);
+        let long_reg = crate::json::parse(&format!(r#"{{"name":"{long_name}","type":"box","size":[1,1,1],"center":[0,0,0]}}"#)).unwrap();
+        assert!(validate_regions_strict(std::slice::from_ref(&long_reg), "regions").is_err(), "over-cap region name must be rejected");
+        assert!(crate::regions::validate_region_limits(&[long_reg], "regions").is_err());
     }
 }

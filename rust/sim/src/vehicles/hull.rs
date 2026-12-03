@@ -333,7 +333,11 @@ impl Hull {
         for wheel in &mut self.wheels {
             wheel.previous = wheel.phase;
         }
-        if !self.alive || self.sleeping == Some(true) && !self.occupied() {
+        if !self.alive {
+            return;
+        }
+        if self.sleeping == Some(true) && !self.occupied() {
+            self.step_regions(w, dt);
             return;
         }
         self.aim_crew(dt);
@@ -378,9 +382,7 @@ impl Hull {
             }
         }
         self.sync_body(w);
-        if w.in_death_region(&self.position) || self.position.y < -300.0 {
-            self.damage(w, f64::INFINITY, OrdnanceOwner::Null);
-        }
+        self.step_regions(w, dt);
         // Deep water wears a walker down.
         if self.walking && self.alive {
             let hurt = self.water_damage_step(w, dt);
@@ -395,6 +397,20 @@ impl Hull {
                 && self.previous.distance_to_squared(&self.position) < 0.000001
                 && abs(self.tilt - self.previous_tilt) + abs(self.roll - self.previous_roll) < 1e-5,
         );
+    }
+
+    fn step_regions<W: VehicleWorld>(&mut self, w: &mut W, dt: f64) {
+        if w.in_death_region(&self.position) || self.position.y < -300.0 {
+            self.damage(w, f64::INFINITY, OrdnanceOwner::Null);
+        }
+        // A Battlefront II damage region hurts a living hull whose bounding sphere reaches into it, each step.
+        if self.alive {
+            let center = Vector3::new(self.position.x, self.position.y + self.center.y, self.position.z);
+            let rate = w.region_damage(self.index, &center, self.bound_radius);
+            if rate > 0.0 && dt > 0.0 {
+                self.damage(w, rate * dt, OrdnanceOwner::Null);
+            }
+        }
     }
 
     /// waterDamageStep, for this hull's clock.
@@ -601,7 +617,8 @@ impl Hull {
         w.commit_hull(self);
         w.damaged_hull(self.index, amount, &attacker);
         w.resume_hull(self);
-        self.set_health(w, self.health - amount);
+        let next = if amount.is_finite() { self.health - amount } else { 0.0 };
+        self.set_health(w, next);
     }
 
     /// captureTick: the pose at the start of a world tick, for
@@ -641,7 +658,7 @@ impl Hull {
 
     /// setHealth: down to 0, the hull is destroyed.
     pub fn set_health<W: HullDamageWorld>(&mut self, w: &mut W, value: f64) {
-        if !self.alive {
+        if !self.alive || !value.is_finite() || !self.max_health.is_finite() {
             return;
         }
         self.health = clamp(value, 0.0, self.max_health);
@@ -757,6 +774,87 @@ mod boost_tests {
         }
         assert!(hull.boosting && hull.energy == 1.0);
     }
+
+    #[test]
+    fn sleeping_hulls_and_pilotless_craft_still_meet_regions() {
+        use super::Input;
+        use crate::flight::{model::FlightInput, FlightState, FlightWorld, Member, Tuning};
+        use crate::gen::OrdnanceOwner;
+        use crate::vehicles::{Ground, Hit, Polygon, SpringPolygons, VehicleWorld};
+        use three::{Matrix4, Quaternion, Vector3};
+
+        struct RegionWorld {
+            death: bool,
+            script_death: bool,
+            dmg_rate: f64,
+            dmg_queries: usize,
+            env: crate::flight::Environment,
+        }
+        impl VehicleWorld for RegionWorld {
+            fn cast(&mut self, _: &Vector3, _: &Vector3, _: f64, _: Option<u32>) -> Option<Hit> { None }
+            fn push_walls(&mut self, _: usize, _: &[Vector3], _: f64, _: &Quaternion, _: Option<&Quaternion>, _: &Vector3, _: &mut Vector3, _: &mut Vector3, _: bool) -> bool { false }
+            fn ground(&mut self, _: f64, _: f64, _: f64) -> Option<Ground> { None }
+            fn spring_polygons<'a>(&'a mut self, _: usize, _: usize, _: &Vector3, _: f64, _: &'a mut Vec<Polygon>) -> SpringPolygons<'a> { SpringPolygons::Native(&[]) }
+            fn move_body(&mut self, _: u32, _: &Matrix4) {}
+            fn enable_body(&mut self, _: u32, _: bool) {}
+            fn body_enabled(&mut self, _: u32) -> bool { false }
+            fn water_over(&mut self, _: f64, _: f64) -> bool { false }
+            fn water_level(&mut self) -> f64 { 0.0 }
+            fn has_water(&mut self) -> bool { false }
+            fn in_death_region(&mut self, _: &Vector3) -> bool { self.death }
+            fn region_damage(&mut self, _: usize, _: &Vector3, _: f64) -> f64 { self.dmg_queries += 1; self.dmg_rate }
+            fn in_script_death_region(&mut self, _: &Vector3) -> bool { self.script_death }
+            fn damaged(&mut self, _: usize, _: f64, _: &OrdnanceOwner) {}
+            fn destroyed_crew(&mut self, _: usize) {}
+            fn destroyed(&mut self, _: usize) {}
+            fn explosion(&mut self, _: usize, _: bool, _: &Vector3) {}
+            fn effect(&mut self, _: &str, _: &Vector3) {}
+            fn raycast_units(&mut self, _: &Vector3, _: &Vector3, _: f64) -> Option<f64> { None }
+            fn clock(&mut self) -> f64 { 0.0 }
+            fn tow_released(&mut self, _: usize, _: &str) {}
+        }
+        impl FlightWorld for RegionWorld {
+            fn environment(&mut self) -> &crate::flight::Environment { &self.env }
+            fn tuning(&mut self, c: crate::flight::FlightClass) -> Tuning { Tuning::of(c) }
+            fn member_count(&mut self) -> usize { 0 }
+            fn member(&mut self, _: usize) -> Member { unreachable!() }
+            fn relation(&mut self, _: crate::flight::Team, _: crate::flight::Team) -> f64 { 0.0 }
+            fn aim_point(&mut self, _: usize) -> Vector3 { Vector3::default() }
+            fn body_is_hull(&mut self, _: u32) -> bool { false }
+            fn system_death_region(&mut self, _: &Vector3) -> bool { self.death }
+        }
+
+        // Sleeping unoccupied ground hull in a damage region takes damage.
+        let mut ground = Hull { alive: true, health: 100.0, max_health: 100.0, sleeping: Some(true), ..Hull::default() };
+        let mut w = RegionWorld { death: false, script_death: false, dmg_rate: 200.0, dmg_queries: 0, env: Default::default() };
+        ground.tick(&mut w, 0.25, &Input::default());
+        assert_eq!(ground.health, 50.0, "sleeping ground hull must take damage-region damage");
+
+        // Sleeping unoccupied ground hull killed by a death region skips region_damage.
+        w.death = true;
+        w.dmg_queries = 0;
+        ground.tick(&mut w, 0.25, &Input::default());
+        assert!(!ground.alive, "sleeping ground hull must die in newly added death region");
+        assert_eq!(w.dmg_queries, 0, "killed hull must not scan damage regions");
+
+        // Sleeping landed flyer in a damage region takes damage; in a script death region dies.
+        let mut landed = Hull { alive: true, flying: true, health: 100.0, max_health: 100.0, sleeping: Some(true), ..Hull::default() };
+        landed.flight.state = Some(FlightState::Landed);
+        let mut w = RegionWorld { death: false, script_death: false, dmg_rate: 100.0, dmg_queries: 0, env: Default::default() };
+        landed.flyer_tick(&mut w, 0.25, &FlightInput::default(), None);
+        assert_eq!(landed.health, 75.0, "sleeping landed craft must take damage-region damage");
+        w.script_death = true;
+        landed.flyer_tick(&mut w, 0.25, &FlightInput::default(), None);
+        assert!(!landed.alive, "sleeping landed craft must die in script death region");
+
+        // Pilotless flying craft inside a damage region takes damage.
+        let mut pilotless = Hull { alive: true, flying: true, health: 100.0, max_health: 100.0, sleeping: Some(false), ..Hull::default() };
+        pilotless.flight.state = Some(FlightState::Flying);
+        pilotless.position = Vector3::new(0.0, 50.0, 0.0);
+        let mut w = RegionWorld { death: false, script_death: false, dmg_rate: 200.0, dmg_queries: 0, env: Default::default() };
+        pilotless.fly(&mut w, 0.25, &FlightInput::default(), None);
+        assert_eq!(pilotless.health, 50.0, "pilotless craft must take damage-region damage");
+    }
 }
 
 #[cfg(test)]
@@ -777,5 +875,41 @@ mod turn_speed_tests {
         // A hull without them turns at its turn rate.
         let other = Hull { turn_rate: 2.0, ..Hull::default() };
         assert_eq!(other.turn_speed(&pushed, true), 2.0);
+    }
+
+    #[test]
+    fn vehicle_damage_and_set_health_never_leave_non_finite_health() {
+        use super::super::damage::HullDamageWorld;
+        use crate::gen::OrdnanceOwner;
+
+        struct StubDamage { damaged: u32, destroyed: u32 }
+        impl HullDamageWorld for StubDamage {
+            fn commit_hull(&mut self, _: &Hull) {}
+            fn resume_hull(&mut self, _: &mut Hull) {}
+            fn damaged_hull(&mut self, _: usize, _: f64, _: &OrdnanceOwner) { self.damaged += 1; }
+            fn set_damage_body(&mut self, _: u32, _: bool) {}
+            fn start_respawn(&mut self, _: usize) {}
+            fn destroy_hull_crew(&mut self, _: usize) {}
+            fn destroyed_hull(&mut self, _: usize) { self.destroyed += 1; }
+            fn release_hull_crew(&mut self, _: usize) {}
+            fn explode_hull(&mut self, _: usize, _: bool, _: &three::Vector3) {}
+            fn hull_effect(&mut self, _: &str, _: &three::Vector3) {}
+        }
+
+        let mut hull = Hull { alive: true, health: 500.0, max_health: 500.0, ..Hull::default() };
+        let mut w = StubDamage { damaged: 0, destroyed: 0 };
+        for bad in [f64::NAN, 0.0, -50.0, f64::NEG_INFINITY] {
+            hull.damage(&mut w, bad, OrdnanceOwner::Null);
+        }
+        assert!(hull.alive && hull.health == 500.0 && w.damaged == 0 && w.destroyed == 0);
+
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            hull.set_health(&mut w, bad);
+        }
+        assert!(hull.alive && hull.health == 500.0 && hull.health.is_finite() && w.destroyed == 0);
+
+        // Instant kill (+Inf) still destroys the hull cleanly with finite 0.0 health.
+        hull.damage(&mut w, f64::INFINITY, OrdnanceOwner::Null);
+        assert!(!hull.alive && hull.health == 0.0 && hull.health.is_finite() && w.destroyed == 1);
     }
 }

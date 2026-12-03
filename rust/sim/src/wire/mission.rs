@@ -282,7 +282,9 @@ pub(crate) fn hero_offer_fields<'a>(offers: &'a [crate::battle::rules::hero_awar
         let hero = Some(offer.hero.as_str()).filter(|hero| !hero.is_empty() && hero.len() <= MAX_TEXT)?;
         let class = Some(offer.class.as_str()).filter(|class| !class.is_empty() && class.len() <= MAX_TEXT)?;
         let left = (offer.seconds.max(0.0) * 60.0).round();
-        Some(HeroOffer { slot, due: tick.saturating_add(if left.is_finite() { left as u32 } else { 0 }), hero, class })
+        // A hero taken and not yet fielded ends at tick 0: no question, only its deployment row.
+        let due = if offer.taken { 0 } else { tick.saturating_add(if left.is_finite() { left as u32 } else { 0 }) };
+        Some(HeroOffer { slot, due, hero, class })
     })
 }
 
@@ -605,6 +607,65 @@ pub fn read_flag(body: &[u8]) -> Result<Flag<'_>, &'static str> {
     Ok(flag)
 }
 
+/// The player tally fields' schema (`PLAYER_STATS`, optional: a client without it shows no
+/// flags, hero points or medals, as before).
+pub const TALLY_SCHEMA: u16 = field_schema(super::revisions::PLAYER_STATS);
+/// The revision of the tally record: the revision every record here starts with.
+pub const TALLY_REVISION: u16 = REVISION;
+/// A tally field at its largest: revision, field, mask and every slot's flags, hero points and medals.
+pub const TALLY_BYTES: usize = 2 + 1 + 4 + PERSONAL_SLOTS * (2 + 4 + crate::battle::rules::awards::MEDALS + 2);
+
+/// One roster slot's tallies on the wire: flags captured, points scored as a hero, and the
+/// count of each medal earned.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Tally {
+    pub flags: u16,
+    pub hero_points: i32,
+    pub medals: [u8; crate::battle::rules::awards::MEDALS],
+    /// The medals whose bonus the player holds now, a bit each.
+    pub bonus: u16,
+}
+
+/// The tallies of the roster slots from `32 * field` (field id `field`); none for a slot with
+/// nothing counted.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Tallies {
+    pub field: u8,
+    pub rows: [Option<Tally>; PERSONAL_SLOTS],
+}
+
+/// Writes a tally field's body, after its revision.
+pub fn write_tallies(tallies: &Tallies, out: &mut Vec<u8>) {
+    out.push(tallies.field);
+    let mask = tallies.rows.iter().enumerate().filter(|(_, row)| row.is_some()).fold(0u32, |mask, (slot, _)| mask | 1 << slot);
+    out.extend(mask.to_le_bytes());
+    for row in tallies.rows.iter().flatten() {
+        out.extend(row.flags.to_le_bytes());
+        out.extend(row.hero_points.to_le_bytes());
+        out.extend(row.medals);
+        out.extend(row.bonus.to_le_bytes());
+    }
+}
+
+/// Reads a tally field's body, after its revision: a field of the battle's, at least one slot.
+pub fn read_tallies(body: &[u8]) -> Result<Tallies, &'static str> {
+    let mut r = Reader(body);
+    let (field, mask) = (r.u8()?, r.u32()?);
+    if usize::from(field) >= PERSONAL_FIELDS || mask == 0 { return Err(INVALID); }
+    let mut rows = [None; PERSONAL_SLOTS];
+    for (slot, row) in rows.iter_mut().enumerate() {
+        if mask & 1 << slot == 0 { continue; }
+        let (flags, hero_points) = (r.u16()?, r.i32()?);
+        let mut medals = [0; crate::battle::rules::awards::MEDALS];
+        for medal in &mut medals { *medal = r.u8()?; }
+        let bonus = r.u16()?;
+        if bonus >> crate::battle::rules::awards::MEDALS != 0 { return Err(INVALID); }
+        *row = Some(Tally { flags, hero_points, medals, bonus });
+    }
+    r.end()?;
+    Ok(Tallies { field, rows })
+}
+
 /// Writes a hero offer field's body, after its revision.
 pub fn write_hero_offer(offer: &HeroOffer<'_>, out: &mut Vec<u8>) {
     out.extend(offer.slot.to_le_bytes());
@@ -880,6 +941,8 @@ pub struct Bank {
     flags: Vec<crate::battle::ctf::FlagSight>,
     // The battle's open hero offers as last sampled (kept for its storage).
     hero_offers: Vec<crate::battle::rules::hero_award::HeroOfferSight>,
+    // A ground battle's world animation clocks as last sampled (kept for its storage).
+    anim_clocks: Vec<(u16, u8, u32)>,
 }
 
 // A flag's name as its field carries it: none, or one too long for the
@@ -950,6 +1013,20 @@ impl Bank {
         }
         for (field, rows) in personal.iter().enumerate().filter(|(_, rows)| rows.iter().any(Option::is_some)) {
             self.state(State::Personal(Personal { field: field as u8, rows: *rows }));
+        }
+
+        // What the boards count beside the points, by roster slot, in fields of their own kind.
+        let mut tallies = [[None; PERSONAL_SLOTS]; PERSONAL_FIELDS];
+        for row in view.rules.player_tallies() {
+            if let Some(slot) = view.battle.characters.iter().position(|c| *c == row.character) {
+                if let Some(at) = tallies.get_mut(slot / PERSONAL_SLOTS) {
+                    at[slot % PERSONAL_SLOTS] = Some(Tally { flags: row.flags, hero_points: row.hero_points, medals: row.medals, bonus: row.bonus });
+                }
+            }
+        }
+        for (field, rows) in tallies.iter().enumerate().filter(|(_, rows)| rows.iter().any(Option::is_some)) {
+            let tallies = Tallies { field: field as u8, rows: *rows };
+            self.add(TALLY_SCHEMA, u32::from(tallies.field), 60., |out| write_tallies(&tallies, out));
         }
 
         // Who waits for a body, for every roster slot: a field with nobody in
@@ -1064,6 +1141,21 @@ impl Bank {
         }
         drop(fields);
         self.hero_offers = offers;
+        // The battle's world animation clocks (a map with terrain's own, or a
+        // map without terrain's Space battlefield's, beside its Space record):
+        // they change only when the mission plays, pauses or rewinds a group.
+        if let Some(anims) = world.world_anims().filter(|anims| anims.group_count() > 0) {
+            let mut clocks = std::mem::take(&mut self.anim_clocks);
+            anims.applied_clocks(tick, &mut clocks);
+            // A map holds no more groups than the field carries (refused at load).
+            let offer = self.add(super::world_anim::SCHEMA, 0, 60., |out| {
+                out.clear();
+                out.extend(super::world_anim::REVISION.to_le_bytes());
+                let _ = super::world_anim::write(&clocks, out);
+            });
+            offer.state = fnv(&offer.payload);
+            self.anim_clocks = clocks;
+        }
     }
 }
 

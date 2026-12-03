@@ -47,6 +47,8 @@ use bfe_family::GameFamily;
 pub mod awards;
 pub mod hero_award;
 pub mod hero_health;
+pub mod post_change;
+pub mod post_change_probe;
 mod conquest;
 pub mod events;
 pub mod objects;
@@ -95,6 +97,15 @@ impl crate::world::owner::World {
         self.battle.prepared_mission = Some(Box::new(RuleSet::EventDriven(mode_rules)));
         self.battle.rule_request = Some(Selection { family: GameFamily::Swbf2, mode: mode.to_string(), parameters });
         Ok(())
+    }
+
+    /// How the scripted battle's medals give their bonus, prepared or installed.
+    pub(crate) fn set_medal_career(&mut self, career: awards::MedalCareer) {
+        if let Some(rules) = super::f4_tail::event_rules_mut_in(&mut self.battle) {
+            rules.set_medal_career(career);
+        } else if let Some(RuleSet::EventDriven(rules)) = self.battle.prepared_mission.as_deref_mut() {
+            rules.set_medal_career(career);
+        }
     }
 
     /// Supply a fresh battle-local handler for a supported family and mode.
@@ -150,6 +161,20 @@ impl RuleSet {
                 Ok(Self::EventDriven(rules.with_mission(objects, parameters.score_limit)))
             }
             _ => Err(RuleError::NotAvailable),
+        }
+    }
+
+    /// True while a 2005 mission script is installed and has not yet run `ScriptPostLoad`
+    /// to hand out opening command posts. Always false for 2004 Conquest battles.
+    pub(crate) fn awaiting_post_load(&self) -> bool {
+        match self {
+            Self::Conquest => false,
+            Self::EventDriven(mode) => mode.mission().is_some_and(|(script, _)| {
+                matches!(
+                    script.host().lifecycle,
+                    super::script::LifecycleState::Cold | super::script::LifecycleState::Loaded
+                )
+            }),
         }
     }
 

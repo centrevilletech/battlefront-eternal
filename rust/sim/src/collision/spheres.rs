@@ -50,8 +50,13 @@ pub struct Tri {
 #[derive(Debug, Default)]
 pub struct Polygon {
     pub id: f64,
-    /// It belongs to a moving body (a hull).
+    /// It belongs to a moving body (a hull, or a world-animated prop).
     pub moving: bool,
+    /// The moving body is a world-animated prop, not a vehicle hull.
+    pub prop: bool,
+    /// The moving body is a closed, outward-oriented animated prop: contacts
+    /// use the outward face normal rather than pushing penetrated spheres deeper.
+    pub closed_prop: bool,
     /// Free for the caller (touchPolygons marks the polygons it used); false
     /// as a gather makes it.
     pub done: bool,
@@ -198,6 +203,8 @@ impl Gathered {
         p.tris.clear();
         p.done = false;
         p.moving = moving;
+        p.prop = false;
+        p.closed_prop = false;
         p
     }
 }
@@ -451,14 +458,16 @@ pub fn sphere_bounds(center: [f64; 3], radius: f64) -> Bounds {
 #[allow(clippy::too_many_arguments)]
 fn gather_tree(s: &State, tree: usize, polygons: &[u32], offset: f64, matrix: Option<&[f64; 16]>, set: u32, body: Option<usize>, bounds: &Bounds, category: u8, out: &mut Gathered) {
     let t = &s.trees[tree];
+    let prop = body.is_some_and(|b| s.bodies[b].prop);
+    let closed_prop = body.is_some_and(|b| s.bodies[b].prop_closed);
     match &s.positions[t.positions] {
-        Corners::F32(p) => gather_walk(t, p.as_slice(), polygons, offset, matrix, set, body, bounds, category, out),
-        Corners::F64(p) => gather_walk(t, p.as_slice(), polygons, offset, matrix, set, body, bounds, category, out),
+        Corners::F32(p) => gather_walk(t, p.as_slice(), polygons, offset, matrix, set, body, prop, closed_prop, bounds, category, out),
+        Corners::F64(p) => gather_walk(t, p.as_slice(), polygons, offset, matrix, set, body, prop, closed_prop, bounds, category, out),
     }
 }
 
 #[allow(clippy::too_many_arguments)]
-fn gather_walk<P: Corner + ?Sized>(t: &Tree, p: &P, polygons: &[u32], offset: f64, matrix: Option<&[f64; 16]>, set: u32, body: Option<usize>, bounds: &Bounds, category: u8, out: &mut Gathered) {
+fn gather_walk<P: Corner + ?Sized>(t: &Tree, p: &P, polygons: &[u32], offset: f64, matrix: Option<&[f64; 16]>, set: u32, body: Option<usize>, prop: bool, closed_prop: bool, bounds: &Bounds, category: u8, out: &mut Gathered) {
     shapecast(t, &mut |node| box_intersects(node, bounds), &mut |index| {
         if !tree_mask_matches(t, index, category) { return false; }
         let (a, b, c) = corners(t, p, index);
@@ -473,7 +482,10 @@ fn gather_walk<P: Corner + ?Sized>(t: &Tree, p: &P, polygons: &[u32], offset: f6
         };
         let id = polygons[index] as f64 + offset;
         let key = body.map_or_else(|| id.to_bits(), |body| body_polygon_key(body,polygons[index]));
-        out.polygon_key(id,matrix.is_some(),key).tris.push(tri);
+        let polygon = out.polygon_key(id, matrix.is_some(), key);
+        polygon.prop = prop;
+        polygon.closed_prop = closed_prop;
+        polygon.tris.push(tri);
         false
     });
 }
@@ -816,6 +828,18 @@ pub fn overlaps_sphere_masked(s: &mut State, world: usize, center: [f64; 3], rad
     false
 }
 
+/// overlapsSphere without the terrain: whether any triangle of the buildings or of an enabled body comes within
+/// the radius of the center (what a droideka's spheres meet; its terrain is met by its own ground test).
+pub fn overlaps_built_masked(s: &State, world: usize, center: [f64; 3], radius: f64, enabled: &[u8], category: u8) -> bool {
+    let bounds = sphere_bounds(center, radius);
+    if tree_overlaps(s, s.worlds[world].tree, &bounds, center, radius * radius, category) { return true; }
+    let w = &s.worlds[world];
+    w.order.iter().enumerate().any(|(place, &slot)| {
+        let slot = slot as usize;
+        enabled[place] != 0 && box_intersects(&s.bodies[slot].bounds, &bounds) && overlaps_body_masked(s, slot, center, radius, category)
+    })
+}
+
 /// CollisionWorld.ground(x, z, top): the terrain's height and its face
 /// normal (turned up) straight under (x, z), searched down from `top`, or
 /// None where there is no terrain.
@@ -925,7 +949,9 @@ pub fn push_walls_masked(s: &mut State, world: usize, p: &Probes, caches: &mut (
             }
             gather_masked(s, world, point, p.radius, blockers, caches.cache(i), None, enabled, category, out);
             for polygon in out.list() {
-                let hull = p.own.is_some() && polygon.moving;
+                // Another hull gives way only as far as this probe came; a
+                // world-animated prop pushes as any building does.
+                let hull = p.own.is_some() && polygon.moving && !polygon.prop;
                 for t in &polygon.tris { push_out(t.a, t.b, t.c, &mut point, &start, hull, p.radius, h); }
             }
             if let (true, Some(g)) = (p.terrain, grid) {

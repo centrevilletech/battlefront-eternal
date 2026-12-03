@@ -84,7 +84,31 @@ impl Soldier {
     /// spawn(x, y, z, yaw): fresh, on the ground under the
     /// point (a ray down from 1.5 m above it, 50 m long).
     pub fn spawn(&mut self, x: f64, y: f64, z: f64, yaw: f64, world: &mut dyn UnitsWorld) {
-        self.spawn_with(x, y, z, yaw, |origin, direction, far| world.cast(origin, direction, far));
+        if world.exact_spawn() {
+            self.spawn_exact(x, y, z, yaw);
+        } else {
+            self.spawn_with(x, y, z, yaw, |origin, direction, far| world.cast(origin, direction, far));
+        }
+    }
+
+    /// Fresh, standing at the exact feet `(x, y, z)` with no downward raycast.
+    pub fn spawn_exact(&mut self, x: f64, y: f64, z: f64, yaw: f64) {
+        self.pass_through = None;
+        self.position = [x, y, z];
+        self.velocity = [0.0; 3];
+        self.normal = [0.0, 1.0, 0.0];
+        self.aim_yaw = yaw;
+        self.aim_pitch = -0.07;
+        self.posture = Posture::Stand;
+        self.air = None;
+        self.dive = 0.0;
+        self.state_time = 0.0;
+        self.lock = 0.0;
+        self.fuel = if self.jet.recharge > 0.0 { 0.5 } else { 0.0 };
+        self.grounded = true;
+        self.ground_adjustment = 0.0;
+        self.previous = self.position;
+        self.settled = self.position;
     }
 
     // Cold page births use the same reset with the native collision owner.
@@ -150,18 +174,29 @@ impl Droideka {
     /// JavaScript calls it (after the shield took its part, before it drops).
     pub fn absorb(&mut self, amount: f64, on_shield: f64, mut hit: impl FnMut(&Droideka, f64)) -> f64 {
         match &self.shield {
-            Some(shield) if shield.on && on_shield > 0.0 => {}
+            Some(shield) if shield.on && amount.is_finite() && on_shield.is_finite() && on_shield > 0.0 => {}
             _ => return amount,
         }
         let shield = self.shield.as_mut().unwrap();
+        if !shield.value.is_finite() {
+            shield.value = 0.0;
+            shield.on = false;
+            return amount;
+        }
         let taken = v8math::min(shield.value, on_shield);
         shield.value -= taken;
         if taken > 0.0 {
             hit(self, taken);
         }
         let shield = self.shield.as_mut().unwrap();
-        if shield.value <= 0.0 {
+        if shield.value.is_nan() || shield.value <= 0.0 {
             shield.on = false;
+        }
+        if !amount.is_finite() {
+            return if amount > 0.0 { amount } else { 0.0 };
+        }
+        if !on_shield.is_finite() {
+            return amount;
         }
         amount * (1.0 - taken / on_shield)
     }
@@ -194,7 +229,31 @@ impl Droideka {
     /// under the point, still, its shield full and down. The caller enters
     /// mode 0 and resets the rig's animator.
     pub fn spawn_place(&mut self, x: f64, y: f64, z: f64, yaw: f64, world: &mut dyn UnitsWorld) {
-        self.spawn_with(x,y,z,yaw,|p,d,far|world.cast(p,d,far));
+        if world.exact_spawn() {
+            self.spawn_exact(x, y, z, yaw);
+        } else {
+            self.spawn_with(x, y, z, yaw, |p, d, far| world.cast(p, d, far));
+        }
+    }
+
+    /// Fresh, standing at the exact feet `(x, y, z)` with no downward raycast.
+    pub fn spawn_exact(&mut self, x: f64, y: f64, z: f64, yaw: f64) {
+        self.position = [x, y, z];
+        self.previous = [x, y, z];
+        self.settled = [x, y, z];
+        self.velocity = [0.0; 3];
+        self.aim_yaw = yaw;
+        self.aim_pitch = 0.0;
+        self.legs = 0.0;
+        self.spin = 0.0;
+        self.dead = false;
+        self.grounded = true;
+        self.gun_yaw = [0.0; 2];
+        self.gun_pitch = [0.0; 2];
+        if let Some(shield) = &mut self.shield {
+            shield.on = false;
+            shield.value = shield.max;
+        }
     }
     /// Droideka.spawn uses this same reset beside the client collision owner.
     /// The query is native; only its resource mirrors return to the host.

@@ -488,14 +488,23 @@ export component MatchSetup inherits Rectangle {
             y: settings-box.entering ? (1 - Motion.body-in) * 2 * Theme.vh : 0px;
             width: parent.width;
             height: parent.height;
+            clip: true;
+            // The rows fit the room above the description box: each keeps its full height while they
+            // fit and all shrink together when they do not (ten rows at 1280x720), so no row is ever
+            // drawn under the box or left out.
+            property <length> rows-top: Theme.field-height + root.field-gap;
+            property <length> full-stride: Theme.option-height + 0.4 * Theme.vh;
+            property <length> stride: min(self.full-stride, (self.height - self.rows-top) / max(1, root.settings.length));
+            property <length> row-h: min(Theme.option-height, self.stride - 2px);
             PanelHead {
                 x: 0px; y: 0px; width: parent.width;
                 label: settings-box.leaving ? root.kept-page-label : root.pages[root.page-index];
             }
             for row[i] in root.settings: SettingLine {
                 x: 0px;
-                y: Theme.field-height + root.field-gap + i * (Theme.option-height + 0.4 * Theme.vh);
+                y: parent.rows-top + i * parent.stride;
                 width: parent.width;
+                height: parent.row-h;
                 item: row;
                 hovered => { if (!settings-box.leaving) { root.hover-setting = i; } }
                 stepped(delta) => { if (!settings-box.leaving) { root.hover-setting = i; root.setting-stepped(i, delta); } }

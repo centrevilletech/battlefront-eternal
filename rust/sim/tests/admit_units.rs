@@ -267,3 +267,30 @@ fn context_services_preserve_lazy_hooks_groups_and_per_class_caches() {
     let again=units::dispenser_calls(&mut cx,a,F3UnitKey {slot:9,generation:3,life:4.0},character).unwrap();
     assert_eq!(named(&cx,&again),named(&cx,&played),"another body, another life, one list");
 }
+
+/// Preparing a body must not search the whole battle again for a recon class
+/// it already published: each class's place is looked up once, however many
+/// bodies follow (a join prepares a body of every class, and every bot spawn
+/// prepares one). Counted, not timed.
+#[test]
+fn each_recon_class_is_searched_for_once_however_many_bodies_are_prepared() {
+    use bfe_content::{battle::{Battle,Loader},content::Content,defs::Defs};
+    use bfe_sim::{store::Strings,world::admit::{Stage,rows::{combat,Cx}}};
+    let (files,options)=service_fixture();
+    let content=Content::build(Battle::load(&Loader::new(&files),&options.map,&options.query()).unwrap()).unwrap();
+    let defs=Defs::build(&content).unwrap();
+    let mut cx=Cx::new(&content,&defs,&files,&options,Strings::new());
+    let a=&defs.classes[0];let b=&defs.classes[1];
+    combat::attach_unit(&mut cx,0,&a.record,false,Stage::Player).unwrap();
+    combat::attach_unit(&mut cx,1,&b.record,false,Stage::Player).unwrap();
+    let mut keys=Vec::new();
+    for slot in 0..12u32 {
+        let class=if slot%2==0 {a} else {b};
+        units::prepare_unit_services(&mut cx,class,F3UnitKey {slot,generation:0,life:0.0}).unwrap();
+        keys.push(cx.definitions.recon.iter().map(|(key,_)|key.clone()).collect::<Vec<_>>());
+    }
+    assert_eq!(cx.definitions.recon.len(),2,"the fixture's two droid classes");
+    assert_eq!(cx.definitions.recon_walks,2,"one search a recon class, not one a body");
+    // The keys a class was published under never change with later bodies.
+    assert!(keys.windows(2).all(|w|w[1].starts_with(&w[0])));
+}

@@ -232,6 +232,28 @@ export global MpModel {
     callback notice-decline();
 }
 
+// One GAME INFO chip (`.bfe-chip`): its words in the accent colour inside a thin frame.
+component InfoChip inherits Rectangle {
+    in property <string> label;
+    width: chip-txt.preferred-width + 14px;
+    height: 20px;
+    background: transparent;
+    border-width: 1px;
+    border-color: Theme.bfe-accent;
+    chip-txt := Text {
+        x: 7px; y: 0px;
+        width: parent.width - 14px;
+        height: parent.height;
+        text: root.label.to-uppercase();
+        font-family: Theme.font-family;
+        font-size: min(12px, max(10px, 1.3 * Theme.vh));
+        font-weight: 800;
+        letter-spacing: 0.12 * self.font-size;
+        color: Theme.bfe-accent;
+        vertical-alignment: center;
+    }
+}
+
 // Full-screen Multiplayer Server Browser (`ScreenId::Multiplayer` and `ScreenId::MultiplayerList(_)`).
 export component MultiplayerScreen inherits Rectangle {
     visible: MpModel.browser-active;
@@ -326,9 +348,22 @@ export component MultiplayerScreen inherits Rectangle {
     property <length> full-x: root.mods-x + root.mods-w + root.mods-gap;
     property <length> empty-x: root.full-x + root.toggle-full-w + root.filter-gap;
     property <length> table-y: root.bar-y + root.bar-h + root.v-gap;
-    // GAME INFO grows by the lines a long server name wraps to, so its facts stay whole; the list
-    // above gives up that height.
-    property <length> info-h: min(300px, max(160px, 26 * Theme.vh)) + root.info-name-extra;
+    // GAME INFO grows by the lines a long server name wraps to and by the rows its chips wrap to,
+    // so its facts stay whole; the list above gives up that height.
+    property <length> info-h: min(300px, max(160px, 26 * Theme.vh)) + root.info-name-extra + root.info-chips-extra;
+    property <length> info-chips-extra: !MpModel.has-selected-server || root.info-details-w < 80px || MpModel.info-chips.length == 0 ? 0px
+        : max(0px, info-chips-measure.preferred-height - 20px);
+    // The chips as the details column lays them out, measured only.
+    info-chips-measure := FlexboxLayout {
+        x: 0px; y: 0px;
+        width: root.info-details-w;
+        visible: false;
+        spacing-horizontal: 6px;
+        spacing-vertical: 4px;
+        alignment: start;
+        cross-axis-alignment: start;
+        for chip in MpModel.info-chips: InfoChip { label: chip; }
+    }
     // The details column's width, told by the column itself (it lives inside the selected server's panel).
     property <length> info-details-w: 0px;
     property <length> info-name-extra: !MpModel.has-selected-server || root.info-details-w < 80px ? 0px
@@ -841,32 +876,15 @@ export component MultiplayerScreen inherits Rectangle {
                         overflow: elide;
                     }
 
-                    // Chips row (`.bfe-chips` / `.bfe-chip`)
-                    if MpModel.info-chips.length > 0: HorizontalLayout {
-                        spacing: 6px;
-                        height: 22px;
+                    // Chips (`.bfe-chips` / `.bfe-chip`): as many rows as they need, a chip that does not
+                    // fit on a row starting the next, never cut off at the column's edge.
+                    if MpModel.info-chips.length > 0: FlexboxLayout {
+                        spacing-horizontal: 6px;
+                        spacing-vertical: 4px;
                         alignment: start;
+                        cross-axis-alignment: start;
 
-                        for chip in MpModel.info-chips: Rectangle {
-                            width: chip-txt.preferred-width + 14px;
-                            height: 20px;
-                            background: transparent;
-                            border-width: 1px;
-                            border-color: Theme.bfe-accent;
-
-                            chip-txt := Text {
-                                x: 7px; y: 0px;
-                                width: parent.width - 14px;
-                                height: parent.height;
-                                text: chip.to-uppercase();
-                                font-family: Theme.font-family;
-                                font-size: min(12px, max(10px, 1.3 * Theme.vh));
-                                font-weight: 800;
-                                letter-spacing: 0.12 * self.font-size;
-                                color: Theme.bfe-accent;
-                                vertical-alignment: center;
-                            }
-                        }
+                        for chip in MpModel.info-chips: InfoChip { label: chip; }
                     }
 
                     // 3-column facts grid (`.bfe-facts`)

@@ -309,10 +309,10 @@ fn a_hero_offer_goes_to_the_offered_humans_roster_slot_until_its_seconds_run_out
     let spawning = [a, b, c];
     let roster = [c, b, a];
     let offers = [
-        HeroOfferSight { place: 0, hero: "Hill Keeper".into(), class: "hill_keeper".into(), seconds: 26.5 },
-        HeroOfferSight { place: 1, hero: String::new(), class: "reed_warden".into(), seconds: 10.0 },
-        HeroOfferSight { place: 7, hero: "Nobody".into(), class: "empty_place".into(), seconds: 10.0 },
-        HeroOfferSight { place: 2, hero: "Quarry Pilot".into(), class: "quarry_pilot".into(), seconds: 0.0 },
+        HeroOfferSight { place: 0, hero: "Hill Keeper".into(), class: "hill_keeper".into(), seconds: 26.5, taken: false },
+        HeroOfferSight { place: 1, hero: String::new(), class: "reed_warden".into(), seconds: 10.0, taken: false },
+        HeroOfferSight { place: 7, hero: "Nobody".into(), class: "empty_place".into(), seconds: 10.0, taken: false },
+        HeroOfferSight { place: 2, hero: "Quarry Pilot".into(), class: "quarry_pilot".into(), seconds: 0.0, taken: false },
     ];
     let fields: Vec<_> = hero_offer_fields(&offers, &spawning, &roster, 1_000).collect();
     assert_eq!(fields, [HeroOffer { slot: 2, due: 1_000 + 1_590, hero: "Hill Keeper", class: "hill_keeper" },
@@ -336,4 +336,30 @@ fn specialist_rows_keep_mission_limits_and_reject_incomplete_records() {
     assert!(read_specialists(&(1u16 << CLASS_CAPACITY).to_le_bytes()).is_err());
     body[2..6].copy_from_slice(&0i32.to_le_bytes());
     assert!(read_specialists(&body).is_err());
+}
+
+#[test]
+fn a_tally_field_carries_each_present_slots_flags_hero_points_and_medals() {
+    let mut rows = [None; PERSONAL_SLOTS];
+    rows[0] = Some(Tally { flags: 3, hero_points: -2, medals: [0, 0, 0, 0, 0, 0, 1, 0, 0], bonus: 0b1_0000_0010 });
+    rows[31] = Some(Tally { flags: 0, hero_points: 40, medals: [9; 9], bonus: 0 });
+    let tallies = Tallies { field: 2, rows };
+    let mut body = Vec::new();
+    write_tallies(&tallies, &mut body);
+    assert_eq!(body.len(), 1 + 4 + 2 * (2 + 4 + 9 + 2));
+    assert_eq!(read_tallies(&body), Ok(tallies));
+    // A byte missing or left over, a field past the battle's or no slot at all refuses it.
+    assert!(read_tallies(&body[..body.len() - 1]).is_err());
+    let mut longer = body.clone();
+    longer.push(0);
+    assert!(read_tallies(&longer).is_err());
+    let mut far = body.clone();
+    far[0] = PERSONAL_FIELDS as u8;
+    assert!(read_tallies(&far).is_err());
+    assert!(read_tallies(&[0, 0, 0, 0, 0]).is_err());
+    // The field at its largest fits the bound the publication counts.
+    let full = Tallies { field: 0, rows: [Some(Tally::default()); PERSONAL_SLOTS] };
+    let mut largest = REVISION.to_le_bytes().to_vec();
+    write_tallies(&full, &mut largest);
+    assert_eq!(largest.len(), TALLY_BYTES);
 }

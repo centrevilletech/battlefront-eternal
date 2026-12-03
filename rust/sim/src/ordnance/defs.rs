@@ -309,9 +309,15 @@ pub struct Defs {
     pub item: Vec<ItemDef>,
     pub pools: Vec<(String, Field)>,
     pub swbf2_tuning: Vec<Swbf2OrdnanceTuning>,
+    /// By item class: a 2005 auto turret's gun (none for every other item).
+    pub turrets: Vec<Option<TurretDef>>,
 }
 
 impl Defs {
+    /// The item class's turret, when it is a 2005 auto turret.
+    pub fn turret(&self, item: DefId) -> Option<&TurretDef> {
+        self.turrets.get(item.0 as usize).and_then(Option::as_ref)
+    }
     pub fn ordnance(&self, id: DefId) -> &OrdnanceDef {
         &self.ordnance[id.0 as usize]
     }
@@ -328,6 +334,8 @@ impl Defs {
     /// `pools[base] ?? Infinity`.
     pub fn pool(&self, base: &Field) -> f64 {
         match base {
+            // 2005 auto turrets have the one fixed pool the capture is sized for.
+            Field::Str(name) if name == "portableturret" => crate::items::TURRET_POOL,
             Field::Str(name) => self.pools.iter().find(|(k, _)| k == name).map_or(f64::INFINITY, |(_, v)| v.or_nullish(f64::INFINITY)),
             _ => f64::INFINITY,
         }
@@ -414,5 +422,65 @@ mod tests {
         };
         assert!((to_zero.scaled_damage(80.0, 0.3).unwrap() - 40.0).abs() < 1e-9);
         assert_eq!(to_zero.scaled_damage(80.0, 0.5), Some(0.0));
+    }
+}
+
+/// A 2005 auto turret's gun and head (`portableturret`: its WeaponName's
+/// cannon and ordnance, its turret section's limits), read once when its
+/// item class is admitted. Angles in radians, times in seconds.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TurretDef {
+    /// The gun's ordnance (OrdnanceName).
+    pub ordnance: DefId,
+    /// MinRange and MaxRange of the gun: what it looks for a target within.
+    pub min_range: f64,
+    pub max_range: f64,
+    /// ShotDelay: from one salvo's start to the next.
+    pub shot_delay: f64,
+    /// SalvoCount rounds a salvo, SalvoDelay apart.
+    pub salvo_count: f64,
+    pub salvo_delay: f64,
+    /// The head's turn and pitch rates (PCMaxTurnSpeed, PCMaxPitchSpeed).
+    pub turn_speed: f64,
+    pub pitch_speed: f64,
+    /// PitchLimits.
+    pub pitch_min: f64,
+    pub pitch_max: f64,
+    /// MinSpread, MaxSpread: the gun's stray, in degrees.
+    pub spread_min: f64,
+    pub spread_max: f64,
+    /// Where the rounds leave, above the turret's feet.
+    pub muzzle_height: f64,
+    /// TargetPerson, TargetDroid, TargetVehicle, TargetBuilding.
+    pub person: bool,
+    pub droid: bool,
+    pub vehicle: bool,
+    pub building: bool,
+}
+
+impl TurretDef {
+    /// The words of an `items_turret` row, in order.
+    pub const WORDS: usize = 17;
+
+    pub fn from_row(row: &[f64]) -> TurretDef {
+        TurretDef {
+            ordnance: DefId(row[0] as u32),
+            min_range: row[1],
+            max_range: row[2],
+            shot_delay: row[3],
+            salvo_count: row[4],
+            salvo_delay: row[5],
+            turn_speed: row[6],
+            pitch_speed: row[7],
+            pitch_min: row[8],
+            pitch_max: row[9],
+            spread_min: row[10],
+            spread_max: row[11],
+            muzzle_height: row[12],
+            person: row[13] != 0.0,
+            droid: row[14] != 0.0,
+            vehicle: row[15] != 0.0,
+            building: row[16] != 0.0,
+        }
     }
 }

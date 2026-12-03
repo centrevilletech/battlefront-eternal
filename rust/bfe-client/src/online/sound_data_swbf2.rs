@@ -1365,6 +1365,11 @@ struct SoundInputs {
     registry_classes: Vec<String>,
     registry_weapons: Vec<String>,
     registry_combat: Vec<(String, String)>,
+    // A 2005 auto turret round's wire definition id and its gun's class.
+    registry_turret_guns: Vec<(usize, String)>,
+    // The combat registry's size and the deployed definitions' paths after it.
+    registry_combat_count: usize,
+    registry_deployed: Vec<String>,
     registry_posts: Vec<String>,
     world_posts: Vec<RawWorldPost>,
     objectives: Vec<String>,
@@ -1450,11 +1455,13 @@ fn capture_inputs(content: &BattleContent) -> Result<SoundInputs, String> {
         {
             for (name, val) in obj.entries() {
                 insert_odf_class(&mut base_odf_classes, name, val);
-                if let Some(weapons) = val.get("weapons").and_then(Value::as_array) {
-                    for w in weapons {
-                        let wname = text(w.get("class"));
-                        if !wname.is_empty() {
-                            insert_odf_class(&mut base_odf_classes, wname, w);
+                for key in ["weapons", "awardWeapons"] {
+                    if let Some(weapons) = val.get(key).and_then(Value::as_array) {
+                        for w in weapons {
+                            let wname = text(w.get("class"));
+                            if !wname.is_empty() {
+                                insert_odf_class(&mut base_odf_classes, wname, w);
+                            }
                         }
                     }
                 }
@@ -1601,10 +1608,17 @@ fn capture_inputs(content: &BattleContent) -> Result<SoundInputs, String> {
     let registry_weapons = defs.registry.weapons.clone();
     let registry_combat = defs
         .registry
-        .combat
-        .iter()
+        .definitions()
         .map(|(name, def)| (name.clone(), text(def.get("class")).to_string()))
         .collect();
+    let mut registry_turret_guns = Vec::new();
+    for (_, item) in defs.registry.deployed.iter().filter(|(_, d)| text(d.get("base")) == "portableturret") {
+        let Some(gun) = item.get(bfe_content::battle::DEPLOYED_KEY).and_then(|d| d.get("weapon")) else { continue };
+        let Some(round) = gun.get("ordnance") else { continue };
+        if let Some(at) = defs.registry.definitions().position(|(_, d)| d.same(round)) {
+            registry_turret_guns.push((at + 1, text(gun.get("class")).to_string()));
+        }
+    }
     let registry_posts = defs.registry.posts.clone();
     let world_posts = parse_world_posts(world);
 
@@ -1693,6 +1707,9 @@ fn capture_inputs(content: &BattleContent) -> Result<SoundInputs, String> {
         registry_classes,
         registry_weapons,
         registry_combat,
+        registry_turret_guns,
+        registry_combat_count: defs.registry.combat.len(),
+        registry_deployed: defs.registry.deployed.iter().map(|(path, _)| path.clone()).collect(),
         registry_posts,
         world_posts,
         objectives,
@@ -3145,6 +3162,12 @@ impl SoundInputs {
                 if c != usize::MAX { c } else { lookup_class(name) }
             }))
             .collect();
+        let mut turret_fire = vec![usize::MAX; self.registry_combat.len() + 1];
+        for (id, gun) in &self.registry_turret_guns {
+            if let Some(slot) = turret_fire.get_mut(*id) {
+                *slot = lookup_class(gun);
+            }
+        }
 
         let objectives_set: HashSet<&str> = self.objectives.iter().map(String::as_str).collect();
         let mut posts = Vec::new();
@@ -3272,6 +3295,9 @@ impl SoundInputs {
             actor_classes,
             weapon_classes,
             combat_classes,
+            turret_fire,
+            combat_count: self.registry_combat_count,
+            deployed: self.registry_deployed.clone(),
             stations,
             posts,
             post_building,

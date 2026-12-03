@@ -88,6 +88,9 @@ pub struct Native {
 }
 
 impl Native {
+    /// The battle's world, for tests and tools that read it beside the runtime that steps it.
+    pub fn world_context(&self) -> Context { self.context.value.clone() }
+
     pub fn use_mission_spawn_screen(&mut self) {
         self.automatic_deployment = false;
     }
@@ -307,6 +310,32 @@ impl Engine for Native {
     fn decline_hero_offer(&mut self, place: usize) -> Result<bool, String> {
         self.context.value.owned(|w| w.decline_hero_offer(place)).map_err(|e| e.to_string())
     }
+    fn accept_hero_offer(&mut self, place: usize) -> Result<bool, String> {
+        self.context.value.owned(|w| w.accept_hero_offer(place)).map_err(|e| e.to_string())
+    }
+    fn change_unit_at_post(&mut self, class: &str) -> Result<super::runtime::ChangeOutcome, String> {
+        let player = self.handles.player;
+        self.context
+            .value
+            .owned(|w| match w.change_local_unit_at_post(class) {
+                Ok(_) => super::runtime::ChangeOutcome::Changed,
+                // A 2004 player: check the rule before queueing the players-step command so refusals carry their reason.
+                Err(bfe_sim::battle::rules::post_change::NOT_A_MISSION_PLAYER) => {
+                    match w.check_player_change_unit(player, class) {
+                        Ok(()) => super::runtime::ChangeOutcome::UseCommand,
+                        Err(why) => {
+                            eprintln!("post change refused: {why}");
+                            super::runtime::ChangeOutcome::Refused(why.to_owned())
+                        }
+                    }
+                }
+                Err(why) => {
+                    eprintln!("post change refused: {why}");
+                    super::runtime::ChangeOutcome::Refused(why.to_owned())
+                }
+            })
+            .map_err(|e| e.to_string())
+    }
     // The admission's own impact rule export, run again on the live world.
     fn friendly_fire(&mut self, on: bool) -> Result<(), String> {
         let rules = bfe_sim::gen::F3ImpactRules { friendly_fire: on };
@@ -453,6 +482,34 @@ impl Engine for Native {
         if self.space_door_count > 0 { self.context.value.space_doors_into(out).map_err(|e|e.to_string())?; }
         Ok(())
     }
+    fn mission_call(&mut self, name: &str) -> bool {
+        self.context.value.owned(|w| w.mission_call(name)).unwrap_or(false)
+    }
+    fn bench_place(&mut self, is_hover: bool, at: [f64; 3]) -> bool {
+        self.context.value.owned(|w| {
+            if is_hover {
+                let mut picked = None;
+                for want in ["combatspeeder", "tank", ""] {
+                    w.vehicle_places(|i, name, pos, hovers, walks| {
+                        if pos == [0.0; 3] || !hovers || walks || picked.is_some() { return; }
+                        if want.is_empty() || name.to_ascii_lowercase().contains(want) {
+                            picked = Some(i);
+                        }
+                    });
+                    if picked.is_some() { break; }
+                }
+                picked.is_some_and(|i| w.place_vehicle(i, at))
+            } else {
+                (0..64).any(|slot| w.probe_place(slot, at, 0.))
+            }
+        }).unwrap_or(false)
+    }
+    fn world_animation_call(&mut self, name: &str, call: bfe_sim::battle::ground_anims::AnimationCall) -> bool {
+        self.context.value.owned(|w| w.world_animation_call(name, call)).unwrap_or(false)
+    }
+    fn world_anim_frame(&self, out: &mut Option<Vec<(u16, u8, u32)>>) -> Result<(), String> {
+        self.context.value.world_anim_clocks_into(out).map_err(|e| e.to_string())
+    }
     fn publish(&mut self, facts: &[f64]) -> Result<Publication<'_>, String> {
         if let Err(error) = self.context.value.world_publish_into(
             self.handles.publication,
@@ -526,6 +583,9 @@ impl Engine for Native {
     }
     fn refused(&self) -> u64 {
         self.refused.saturating_add(self.commands.refused)
+    }
+    fn battle_faults(&self) -> Result<u32, String> {
+        self.context.value.world_battle_faults().map_err(|error| error.to_string())
     }
     fn host_counters(&self) -> HostCounters {
         self.counters

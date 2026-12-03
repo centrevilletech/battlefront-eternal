@@ -221,50 +221,61 @@ impl Hero {
             self.throw_anim_start = None;
             return;
         };
+        let human = u.human;
         let held = matches!(u.held, crate::gen::Nullable::Value(_));
         let UnitBody::Soldier(body) = &u.soldier else {
             return;
         };
         let source = contact::identity(owner, u);
-        let infantry = w.units.infantry.as_mut().unwrap();
-        let Some(life) = infantry.lives[slot]
-            .as_mut()
-            .filter(|l| l.generation == u.generation && l.slab == owner.gen)
-        else {
-            return;
-        };
-        if !held
-            && pressed
-            && !self.input_lock.contains(combo::InputLockMask::RELOAD)
-            && !self.flight.is_active()
-            && self.launch_due.is_none()
-            && tick >= self.ready_at
+        let generation = u.generation;
+        let mut throw_started = false;
         {
-            let cost = binding.def.as_def().energy_drain;
-            if life
-                .movement
-                .charge(cost, &infantry.classes[self.class].tuning)
+            let infantry = w.units.infantry.as_mut().unwrap();
+            let Some(life) = infantry.lives[slot]
+                .as_mut()
+                .filter(|l| l.generation == generation && l.slab == owner.gen)
+            else {
+                return;
+            };
+            if !held
+                && pressed
+                && !self.input_lock.contains(combo::InputLockMask::RELOAD)
+                && !self.flight.is_active()
+                && self.launch_due.is_none()
+                && tick >= self.ready_at
             {
-                let can_leave_to_idle = self.state.state != weapon.machine.idle_state
-                    && weapon
-                        .machine
-                        .state(self.state.state)
-                        .transitions
-                        .iter()
-                        .any(|tr| tr.target == weapon.machine.idle_state);
-                if can_leave_to_idle {
-                    self.state.enter_idle(&weapon.machine);
-                    self.guard = None;
-                    life.guard = None;
-                    self.reaction = None;
-                    self.input_lock = combo::InputLockMask::NONE;
-                    self.entered_tick = tick;
+                let cost = binding.def.as_def().energy_drain;
+                if life
+                    .movement
+                    .charge(cost, &infantry.classes[self.class].tuning)
+                {
+                    let can_leave_to_idle = self.state.state != weapon.machine.idle_state
+                        && weapon
+                            .machine
+                            .state(self.state.state)
+                            .transitions
+                            .iter()
+                            .any(|tr| tr.target == weapon.machine.idle_state);
+                    if can_leave_to_idle {
+                        self.state.enter_idle(&weapon.machine);
+                        self.guard = None;
+                        life.guard = None;
+                        self.reaction = None;
+                        self.input_lock = combo::InputLockMask::NONE;
+                        self.entered_tick = tick;
+                    }
+                    self.launch_due = Some(tick.saturating_add(binding.windup));
+                    self.throw_anim_start = Some(u32::try_from(tick).unwrap_or(u32::MAX));
+                    throw_started = true;
                 }
-                self.launch_due = Some(tick.saturating_add(binding.windup));
-                self.throw_anim_start = Some(u32::try_from(tick).unwrap_or(u32::MAX));
             }
         }
+        if throw_started {
+            crate::units::f3::end_spawn_on_attack_in(&mut w.units, slot as u32, human);
+        }
         if !self.flight.is_active() && self.launch_due.is_none_or(|at| tick < at) {
+            let infantry = w.units.infantry.as_mut().unwrap();
+            let life = infantry.lives[slot].as_ref().unwrap();
             if let Some(sample) = infantry
                 .sample
                 .as_mut()
@@ -453,6 +464,7 @@ impl Hero {
                         weapon: Some(contact::Weapon::MeleeBinding(binding.weapon)),
                         credit: None,
                         reflected: false,
+                        critical: false,
                     },
                 );
                 let direction = combo::classify_direction(combo::relative_horizontal_angle_deg(
@@ -706,6 +718,7 @@ mod tests {
             power_input: Default::default(),
             energy_before: start_energy,
             power_thrust: 1.0,
+            endurance: false,
             blast_pending: false,
             offhand_gun_salvo: false,
             offhand_gun_anim: None,
@@ -1123,5 +1136,221 @@ mod tests {
             SaberThrowPhase::Outbound,
             "choke during outbound flight must not force early return"
         );
+    }
+
+    #[test]
+    fn saber_throw_ends_human_spawn_protection_on_press_tick_and_ignores_bots() {
+        let mut f = invented_fixture(80.0, false);
+        f.world.sim.store.unit.get_mut(f.owner).unwrap().human = true;
+        f.world.sim.store.unit.get_mut(f.owner).unwrap().hero = false;
+        crate::units::f3::set_tick_in(&mut f.world.units, 10);
+        crate::units::f3::set_spawn_protection_in(&mut f.world.units, 10);
+        crate::units::f3::note_spawn_in(&mut f.world.units, f.owner.slot);
+        let protected = |w: &World, u: Ref<Unit>| {
+            crate::units::f3::spawn_protected_in(&w.units, u.slot, w.sim.store.unit.get(u).unwrap())
+        };
+
+        // Idle tick without throwing preserves spawn protection.
+        f.step(10, false);
+        assert!(protected(&f.world, f.owner), "idle saber hero keeps protection");
+
+        // Pressing saber throw clears protection on that exact windup tick (before launch_due).
+        f.step(11, true);
+        assert_eq!(f.hero.launch_due, Some(26));
+        assert!(!protected(&f.world, f.owner), "saber throw ends spawn protection on the press tick");
+
+        // Refused throw (exhausted with partial stamina) does not clear protection.
+        let mut refused = invented_fixture(20.0, true);
+        refused.world.sim.store.unit.get_mut(refused.owner).unwrap().human = true;
+        refused.world.sim.store.unit.get_mut(refused.owner).unwrap().hero = false;
+        crate::units::f3::set_tick_in(&mut refused.world.units, 10);
+        crate::units::f3::set_spawn_protection_in(&mut refused.world.units, 10);
+        crate::units::f3::note_spawn_in(&mut refused.world.units, refused.owner.slot);
+        refused.step(11, true);
+        assert!(refused.hero.launch_due.is_none());
+        assert!(protected(&refused.world, refused.owner), "refused throw keeps protection");
+
+        // Bot throwing a saber never gains protection and never clears a human's protection.
+        let mut bot = invented_fixture(80.0, false);
+        let human = bot.world.sim.store.unit.iter()
+            .find(|(r, u)| *r != bot.owner && u.alive && !u.dead && !u.removed)
+            .unwrap().0;
+        bot.world.sim.store.unit.get_mut(bot.owner).unwrap().human = false;
+        bot.world.sim.store.unit.get_mut(human).unwrap().human = true;
+        bot.world.sim.store.unit.get_mut(human).unwrap().hero = false;
+        crate::units::f3::set_tick_in(&mut bot.world.units, 10);
+        crate::units::f3::set_spawn_protection_in(&mut bot.world.units, 10);
+        crate::units::f3::note_spawn_in(&mut bot.world.units, bot.owner.slot);
+        crate::units::f3::note_spawn_in(&mut bot.world.units, human.slot);
+        assert!(!protected(&bot.world, bot.owner));
+        bot.step(11, true);
+        assert!(protected(&bot.world, human), "bot saber throw leaves protected human untouched");
+    }
+
+    #[test]
+    fn swbf2_saber_combo_swing_ends_spawn_protection_while_guard_and_move_keep_it() {
+        let doc = serde_json::json!({
+            "nameHash": "55667788",
+            "states": [
+                {
+                    "name": "IDLE",
+                    "children": [
+                        { "key": "Duration", "values": [0.0] },
+                        {
+                            "key": "Transition",
+                            "values": ["SWING"],
+                            "children": [{ "key": "If", "children": [{ "key": "Button", "values": ["Fire", "Press"] }] }]
+                        },
+                        {
+                            "key": "Transition",
+                            "values": ["GUARD"],
+                            "children": [{ "key": "If", "children": [{ "key": "Button", "values": ["FireSecondary", "Press"] }] }]
+                        }
+                    ]
+                },
+                {
+                    "name": "GUARD",
+                    "children": [
+                        { "key": "Duration", "values": [12, "Frames"] },
+                        {
+                            "key": "Deflect",
+                            "children": [
+                                { "key": "EnergyCost", "values": [0.0] },
+                                { "key": "DeflectAngle", "values": [-90.0, 90.0] }
+                            ]
+                        },
+                        { "key": "Transition", "values": ["IDLE"] }
+                    ]
+                },
+                {
+                    "name": "SWING",
+                    "children": [
+                        { "key": "Duration", "values": [18, "Frames"] },
+                        {
+                            "key": "Attack",
+                            "children": [
+                                { "key": "Edge", "values": [0] },
+                                { "key": "DamageTime", "values": [2, 10, "Frames"] }
+                            ]
+                        },
+                        { "key": "Transition", "values": ["IDLE"] }
+                    ]
+                }
+            ]
+        });
+        let mut f = invented_fixture(80.0, false);
+        let machine = combo::ComboMachine::from_json_value(
+            &doc,
+            &f.weapon.spec,
+            combo::COMBO_ANIM_FPS,
+            |_| Some(0.5),
+        )
+        .unwrap();
+        let state_hashes: Vec<u32> = machine.state_names.iter().map(|s| combo::zero_fnv1a_lower(s)).collect();
+        f.weapon.machine = machine;
+        f.weapon.state_hashes = state_hashes;
+        let hero = Hero::new(0, &f.weapon.machine, 0);
+        let owner = f.owner;
+        let owner_class = f.world.sim.store.unit.get(owner).unwrap().class_name;
+        let infantry = f.world.units.infantry.as_mut().unwrap();
+        infantry.classes[0].name = owner_class;
+        infantry.classes[0].tuning.roll_frames = 18;
+        infantry.weapons[0] = Some(f.weapon);
+        infantry.heroes[f.slot] = Some(hero);
+        f.world.movement.select_family(bfe_family::GameFamily::Swbf2).unwrap();
+
+        {
+            let u = f.world.sim.store.unit.get_mut(owner).unwrap();
+            u.human = true;
+            u.hero = false;
+            u.controller = None;
+            u.intent = Default::default();
+            u.controls = crate::gen::Controls { pressed: vec![false, false], ..Default::default() };
+            u.combat.weapons.clear();
+            u.combat.seen.clear();
+            if let UnitBody::Soldier(body) = &mut u.soldier {
+                body.posture = crate::gen::Posture::Stand;
+                body.air = None;
+                body.grounded = true;
+                body.velocity = [0.0; 3];
+                body.lock = 0.0;
+                body.dive = 0.0;
+                body.mover = -1.0;
+            }
+        }
+        crate::units::f3::set_tick_in(&mut f.world.units, 10);
+        crate::units::f3::set_spawn_protection_in(&mut f.world.units, 10);
+        crate::units::f3::note_spawn_in(&mut f.world.units, owner.slot);
+
+        let protected = |w: &World, u: Ref<Unit>| {
+            crate::units::f3::spawn_protected_in(&w.units, u.slot, w.sim.store.unit.get(u).unwrap())
+        };
+        let step_unit = |w: &mut World, u: Ref<Unit>, forward: f64, jump: bool, roll: bool, fire: bool, guard: bool| {
+            let generation = w.sim.store.unit.get(u).unwrap().generation;
+            let unit = w.sim.store.unit.get_mut(u).unwrap();
+            unit.intent = Default::default();
+            unit.intent.forward = forward;
+            unit.intent.jump = jump;
+            let slot = u.slot as usize;
+            if w.input.players.shadows.len() <= slot {
+                w.input.players.shadows.resize_with(slot + 1, Default::default);
+            }
+            let shadow = &mut w.input.players.shadows[slot];
+            shadow.swbf2_life = generation;
+            shadow.swbf2.roll = roll;
+            let fire_bit = if fire { combo::ComboButton::Fire.bit() } else { 0 };
+            shadow.swbf2.melee_pressed = fire_bit;
+            shadow.swbf2.melee_held = fire_bit;
+            shadow.swbf2.block_pressed = guard;
+            shadow.swbf2.block = guard;
+            let info = crate::gen::UnitsPhaseUnit { unit: f64::from(u.slot), ..Default::default() };
+            crate::units::f3::with_services_in(w, |w, services| {
+                crate::units::module::tick_owned_in(
+                    w,
+                    &info,
+                    f64::NAN,
+                    1.0 / 60.0,
+                    crate::combat::combat::Edges::default(),
+                    services,
+                );
+            });
+        };
+
+        // Moving, jumping, rolling, and raising saber guard all preserve protection.
+        step_unit(&mut f.world, owner, 1.0, false, false, false, false);
+        assert!(protected(&f.world, owner), "moving keeps protection");
+        step_unit(&mut f.world, owner, 0.0, true, false, false, false);
+        for _ in 0..70 {
+            step_unit(&mut f.world, owner, 0.0, false, false, false, false);
+        }
+        assert!(protected(&f.world, owner), "jumping keeps protection");
+        step_unit(&mut f.world, owner, 1.0, false, true, false, false);
+        for _ in 0..25 {
+            step_unit(&mut f.world, owner, 0.0, false, false, false, false);
+        }
+        assert!(protected(&f.world, owner), "rolling keeps protection");
+        step_unit(&mut f.world, owner, 0.0, false, false, false, true);
+        assert!(
+            f.world.units.infantry.as_ref().unwrap().heroes[f.slot].as_ref().unwrap().guard.is_some(),
+            "combo entered GUARD deflect state"
+        );
+        assert!(protected(&f.world, owner), "saber guard keeps protection");
+
+        // Release guard back to IDLE, then swing primary saber -> ends protection on that tick.
+        for _ in 0..30 {
+            step_unit(&mut f.world, owner, 0.0, false, false, false, false);
+        }
+        assert!(
+            f.world.units.infantry.as_ref().unwrap().heroes[f.slot].as_ref().unwrap().guard.is_none(),
+            "combo returned from GUARD to IDLE"
+        );
+        assert!(protected(&f.world, owner), "returning to idle keeps protection");
+        step_unit(&mut f.world, owner, 0.0, false, false, true, false);
+        assert_eq!(f.world.soldier_movement_faults(), 0, "no SWBF2 movement checkpoint faults");
+        assert!(
+            f.world.units.infantry.as_ref().unwrap().melee_attacked(owner.slot),
+            "combo entered SWING attack state"
+        );
+        assert!(!protected(&f.world, owner), "saber swing ends spawn protection on that tick");
     }
 }

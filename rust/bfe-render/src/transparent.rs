@@ -385,6 +385,36 @@ impl<C: HasContext> TransparentPass<C> {
         true
     }
 
+    /// Updates a per-frame float material value (such as 2005 energy pulse
+    /// `brightness`) in place across every pass of transparent bucket `b`.
+    pub fn bucket_uniform_set<M: MultiDraw>(&mut self, core: &Core<C, M>, b: u32, name: &str, values: &[f32]) -> bool {
+        let Some(bucket) = self.buckets.get_mut(b as usize) else { return false };
+        let mut applied = false;
+        for pass in &mut bucket.passes {
+            let program = &core.programs[pass.program];
+            if let Some(slot) = program.uniforms.iter().position(|(n, _, _)| n == name) {
+                crate::world::set_float_uniform(&mut pass.uniforms, slot, values);
+                applied = true;
+            }
+        }
+        applied
+    }
+
+    /// Reads the current float material value stored on transparent bucket `b`
+    /// for uniform `name`, if present.
+    pub fn bucket_uniform_get<M: MultiDraw>(&self, core: &Core<C, M>, b: u32, name: &str) -> Option<[f32; 4]> {
+        let bucket = self.buckets.get(b as usize)?;
+        for pass in &bucket.passes {
+            let program = &core.programs[pass.program];
+            if let Some(slot) = program.uniforms.iter().position(|(n, _, _)| n == name) {
+                if let Some((_, Value::F(_, v))) = pass.uniforms.iter().rev().find(|(s, _)| *s == slot) {
+                    return Some(*v);
+                }
+            }
+        }
+        None
+    }
+
     // An object: kind (OBJECT_*), its geometry's index range, its state as
     // a bucket's.
     #[allow(clippy::too_many_arguments)]

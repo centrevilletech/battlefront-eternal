@@ -71,8 +71,13 @@ impl Recording {
         }
         Ok(())
     }
-    pub fn registry(&mut self, value: &serde_json::Value) {
+    /// The battle's registry, with the deployed definitions' paths the server
+    /// named beside it (none: the field is left out, as such a server sends it).
+    pub fn registry(&mut self, value: &serde_json::Value, deployed: &[String]) {
         self.setup.registry = serde_json::json!({"type":"entity-registry","registry":value});
+        if !deployed.is_empty() {
+            self.setup.registry["deployed"] = serde_json::json!(deployed);
+        }
     }
     pub fn roster(&mut self, roster: &bfe_sim::wire::mission::Roster) {
         use bfe_sim::wire::{mission, revisions};

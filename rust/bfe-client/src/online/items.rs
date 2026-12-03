@@ -24,6 +24,10 @@ fn riding_radius(definition: &[f64]) -> Option<f64> {
 pub struct Views {
     pub owner: Items,
     definitions: Vec<Option<usize>>,
+    /// Ids after the combat registry's are deployed ones (2005 auto
+    /// turrets), drawn only when the server names the same deployed paths.
+    combat_count: usize,
+    deployed: Vec<String>,
     models: Vec<Option<Model>>,
     // Each definition's steady light (LightColor as 0..1 times its alpha,
     // LightRadius), none when the radius is 0.
@@ -93,7 +97,9 @@ impl Views {
         let shadow_cascades = bridge.shadow_cascades();
         let defs = content.defs()?;
         let mut owner = Items::new();
-        let mut definitions = vec![None; defs.registry.combat.len() + 1];
+        // A 2005 auto turret is a deployed definition, after the combat ids.
+        let count = defs.registry.combat.len() + defs.registry.deployed.len();
+        let mut definitions = vec![None; count + 1];
         let mut models = Vec::new();
         let mut lights = Vec::new();
         let mut trails = Vec::new();
@@ -102,12 +108,12 @@ impl Views {
         let mut remote_guided: Vec<bool> = vec![false; defs.registry.combat.len() + 1];
         let mut remote_engines = vec![None; defs.registry.combat.len() + 1];
         let mut remote_contrails: Vec<Option<String>> = vec![None; defs.registry.combat.len() + 1];
-        for (i, (_, def)) in defs.registry.combat.iter().enumerate() {
+        for (i, (_, def)) in defs.registry.definitions().enumerate() {
             if budget.tick().await {
                 bridge.r.core.state.reset();
             }
             let base = def.get("base").and_then(bfe_content::Value::as_str).unwrap_or("");
-            if base == "droid" {
+            if base == "droid" && i < defs.registry.combat.len() {
                 let name = def.get("GeometryName").and_then(bfe_content::Value::as_str).unwrap_or("");
                 remote_models[i + 1] = Model::new(content, bridge, textures, name, shadow_cascades)?;
                 if swbf2 {
@@ -129,7 +135,7 @@ impl Views {
                 }
                 continue;
             }
-            if base != "mine" && base != "powerupitem" {
+            if base != "mine" && base != "powerupitem" && base != "portableturret" {
                 continue;
             }
             if models.len() == limit::DEFINITIONS {
@@ -173,6 +179,8 @@ impl Views {
         Ok(Self {
             owner,
             definitions,
+            combat_count: defs.registry.combat.len(),
+            deployed: defs.registry.deployed.iter().map(|(path, _)| path.clone()).collect(),
             models,
             lights,
             trails,
@@ -217,10 +225,14 @@ impl Views {
             life.1 = false;
         }
         let mut count = 0;
+        let deployed = receiver.deployed_agrees(&self.deployed);
         for row in receiver.active().filter(|r| r[net::KIND] == kind::ITEM as f64) {
             if count == limit::BATCH {
                 self.owner.apply_records(count);
                 count = 0;
+            }
+            if row[net::DEFINITION_ID] as usize > self.combat_count && !deployed {
+                continue;
             }
             let Some(definition) = self.definitions.get(row[net::DEFINITION_ID] as usize).copied().flatten() else {
                 continue;

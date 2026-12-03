@@ -302,6 +302,10 @@ pub trait SpawnPort {
     fn post_required(&self) -> bool {
         true
     }
+    /// Reason the world refused the last change of unit at a command post, while the screen stays open.
+    fn change_refused(&self) -> Option<&str> {
+        None
+    }
 }
 
 /// Default front-line post selection algorithm (`FakeSpawnPort.choosePost`):

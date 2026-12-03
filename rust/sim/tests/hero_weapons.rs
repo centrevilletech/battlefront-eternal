@@ -50,6 +50,7 @@ impl WeaponDraws for Draws {
     fn legacy(&mut self, _: u32) -> f64 { panic!("the blade has a bound stream") }
     fn seeded(&mut self, _: f64, _: f64) { panic!("melee does not seed a salvo") }
     fn admit(&mut self, _: u32) -> Admission { panic!("melee has no admission") }
+    fn record_weapon_fault(&mut self, detail: &'static str) { panic!("weapon input fault: {detail}") }
 }
 fn tick(weapon: &mut Weapon, class: &WeaponClass, draws: &mut Draws, shots: &mut Vec<Shot>, dt: f64, press: bool) {
     shots.clear();

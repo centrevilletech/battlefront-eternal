@@ -21,7 +21,7 @@ fn awarded(s: &Store, character: Ref<Character>) -> Option<Ref<Unit>> {
 }
 
 pub(crate) fn advance(w: &mut World, dt: f64) {
-    if dt <= 0.0 || w.sim.store.battle.over {
+    if !dt.is_finite() || dt <= 0.0 || w.sim.store.battle.over {
         return;
     }
     for i in 0..w.sim.store.spawning.characters.len() {
@@ -36,7 +36,7 @@ pub(crate) fn advance(w: &mut World, dt: f64) {
             f3::changed_in(w, r);
         } else {
             f3::with_services_in(w, |w, services| {
-                crate::combat::live::damage_in(
+                crate::combat::live::ordered_damage_in(
                     w,
                     r,
                     f64::INFINITY,

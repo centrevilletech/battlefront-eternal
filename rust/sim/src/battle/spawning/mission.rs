@@ -19,15 +19,54 @@ pub(crate) struct Waves {
     network: bool,
     class_limits: [Vec<ClassLimit>; TEAM_COUNT],
     pub(crate) tracks_match_points: bool,
+    /// Each player's earlier ordinary pick, kept when he picks another class: what he deploys as when his
+    /// last pick can no longer deploy at his wave, or when a hero he picked is no longer offered to him.
+    earlier: Vec<(Ref<Character>, StrId)>,
 }
 
+/// Players whose earlier pick is kept before the list must grow.
+const EARLIER_ROOM: usize = 64;
+
 impl Waves {
+    /// Keeps `class` as the player's earlier pick (one row a player).
+    pub(crate) fn remember(&mut self, who: Ref<Character>, class: StrId) {
+        match self.earlier.iter_mut().find(|(r, _)| *r == who) {
+            Some(row) => row.1 = class,
+            None => self.earlier.push((who, class)),
+        }
+    }
+
+    /// The player's earlier ordinary pick, if one is kept.
+    pub(crate) fn earlier(&self, who: Ref<Character>) -> Option<StrId> {
+        self.earlier.iter().find(|(r, _)| *r == who).map(|(_, class)| *class)
+    }
+
+    fn forget(&mut self, who: Ref<Character>) {
+        if let Some(i) = self.earlier.iter().position(|(r, _)| *r == who) {
+            self.earlier.swap_remove(i);
+        }
+    }
+
+    /// The game's own rule with nothing set by a host (tests build waves this way).
+    #[cfg(test)]
     pub(crate) fn new(
         period: f64,
         stagger: f64,
         network: bool,
         teams: &std::collections::BTreeMap<i32, crate::battle::script::TeamSetup>,
     ) -> Self {
+        Self::hosted(period, stagger, network, None, teams)
+    }
+
+    /// Waves with the host's spawn wave seconds (`None`: the game's own rule), see [`wave_rule`].
+    pub(crate) fn hosted(
+        period: f64,
+        stagger: f64,
+        network: bool,
+        host: Option<u32>,
+        teams: &std::collections::BTreeMap<i32, crate::battle::script::TeamSetup>,
+    ) -> Self {
+        let (period, network) = wave_rule(period, network, host);
         let class_limits: [Vec<ClassLimit>; TEAM_COUNT] = std::array::from_fn(|i| {
             teams
                 .get(&(i as i32))
@@ -45,12 +84,13 @@ impl Waves {
         Self {
             tick: 0,
             next_wave: 6,
-            period: ticks(if network { 15.0 } else { period }),
+            period: ticks(period),
             stagger: ticks(stagger),
             next_slot: [0; TEAM_COUNT],
             network,
             tracks_match_points: class_limits.iter().flatten().any(|c| c.points > 0),
             class_limits,
+            earlier: Vec::with_capacity(EARLIER_ROOM),
         }
     }
 
@@ -83,6 +123,8 @@ impl Waves {
         // The wait that ends on the tick of a wave has missed that wave.
         let waves = if own > 0 {
             if own < next { 0 } else { (own - next) / self.period + 1 }
+        } else if self.missed(s, c) {
+            0
         } else {
             let ahead = num(spawn.wave) - s.spawning.wave;
             if ahead <= 0.0 {
@@ -92,6 +134,15 @@ impl Waves {
             (ahead as u32).saturating_sub(1)
         };
         Some(next.saturating_add(waves.saturating_mul(self.period)).saturating_add(self.stagger))
+    }
+
+    /// Whether a player of a network battle was not ready when the wave he
+    /// was prepared for came: as in the 2005 game, he comes with the next wave
+    /// on his team's clock once he chooses, never between waves. A player who
+    /// has not yet had a wave of his own (one who joins) is not held.
+    pub(crate) fn missed(&self, s: &Store, c: &Character) -> bool {
+        let wave = c.spawn.as_ref().filter(|spawn| !spawn.ready && spawn.timer <= 0.0).map(|spawn| num(spawn.wave));
+        self.network && c.human && c.unit.is_none() && wave.is_some_and(|wave| wave > 0.0 && wave <= s.spawning.wave)
     }
 
     pub(crate) fn update<W: SpawningWorld + ?Sized>(
@@ -148,8 +199,14 @@ impl Waves {
                 .and_then(|n| s.spawning.teams[t].classes.iter().position(|c| c.name == n));
             if human {
                 if chosen.is_none_or(|i| i >= CLASS_CAPACITY || !self.can_deploy(s, t, i, r, scores)) {
-                    sp_mut(ch_mut(s, r)).ready = false;
-                    continue;
+                    // His pick lost its place before the wave: his earlier ordinary pick, if it may deploy now.
+                    let earlier = self.earlier(r).and_then(|class| Self::class_index(s, t, class))
+                        .filter(|&i| !s.spawning.teams[t].classes[i].hero && self.can_deploy(s, t, i, r, scores));
+                    let Some(i) = earlier else {
+                        sp_mut(ch_mut(s, r)).ready = false;
+                        continue;
+                    };
+                    set_class(s, r, i as f64, strings, world);
                 }
             } else if chosen.is_none_or(|i| !(s.spawning.teams[t].classes[i].hero && ch(s, r).hero == Some(true))) {
                 // A bot the hero award chose keeps the hero's class (rules::hero_award); others take the
@@ -179,6 +236,9 @@ impl Waves {
                 continue;
             }
             finish_spawn(s, r, team, post, unit, world);
+            if human {
+                self.forget(r);
+            }
             if !human || self.network {
                 self.next_slot[t] = self.tick.saturating_add(self.stagger);
             }
@@ -302,6 +362,18 @@ fn bot_may_take(hero: bool, holds: bool, alive: usize, max: usize) -> bool {
     !hero && (!holds || alive < max.saturating_sub(1))
 }
 
+/// The 2005 game's network spawn wave: in a network battle every team spawns in waves 15 s apart
+/// whatever the mission sets, players too. A host may set its own seconds (1 to 30). The host's 0
+/// means no wave for players: they spawn once ready, as offline, while bots keep the mission's own
+/// wave. Returns the period and whether players wait for it.
+pub(crate) fn wave_rule(mission: f64, network: bool, host: Option<u32>) -> (f64, bool) {
+    match (network, host) {
+        (false, _) | (true, Some(0)) => (mission, false),
+        (true, Some(seconds)) => (f64::from(seconds.min(30)), true),
+        (true, None) => (15.0, true),
+    }
+}
+
 fn ticks(seconds: f64) -> u32 {
     (jsrt::js_round(seconds * 60.0) as u32).max(1)
 }
@@ -392,14 +464,21 @@ mod tests {
                 waves.advance(&mut s);
                 sp_mut(ch_mut(&mut s, player)).timer = f64::from(left) / 60.0;
             }
-            // His wait over, he is prepared for the next wave, whenever it comes.
+            // His wait over, he is prepared for the next wave, whenever it comes, and chooses.
             let next = s.spawning.wave + 1.0;
             sp_mut(ch_mut(&mut s, player)).wave = Some(next);
+            sp_mut(ch_mut(&mut s, player)).ready = true;
+            // A teammate prepared for the same wave who has not chosen.
+            let late = waiting(&mut s, 0.0, next);
+            assert!(!waves.missed(&s, ch(&s, late)));
             while waves.tick < wave + 30 {
                 assert_eq!(due(&waves, &s), Some(wave + 30), "fell at {fell}, at {}", waves.tick);
                 waves.advance(&mut s);
             }
             assert_eq!(waves.opens_in(&s, ch(&s, player)), Some(0));
+            // Not ready when the wave came, the teammate waits for the next one on the team's clock.
+            assert!(waves.missed(&s, ch(&s, late)));
+            assert_eq!(waves.opens_in(&s, ch(&s, late)).map(|ticks| waves.tick + ticks), Some(wave + 900 + 30));
             // A teammate who deploys takes a slot before him.
             waves.next_slot[1] = waves.tick + 30;
             assert_eq!(waves.opens_in(&s, ch(&s, player)), Some(30));
@@ -410,6 +489,39 @@ mod tests {
             let (fallen, local) = (waiting(&mut s, 4.0, 9.0), Waves::new(10.0, 0.5, false, &Default::default()));
             assert_eq!(local.opens_in(&s, ch(&s, fallen)), Some(240));
         }
+    }
+
+    // The host's spawn wave: a player who chooses at any moment of the waves waits for the next
+    // one and his team's slot. The game's 15 s (also with nothing set) spreads that wait over 0.25
+    // to 15.25 s, median about 7.6; 5 s over 0.25 to 5.25; 0 lets him in at once while bots keep
+    // the mission's own wave.
+    #[test]
+    fn the_wait_after_choosing_follows_the_hosts_spawn_wave() {
+        let wait = |host: Option<u32>| -> Vec<f64> {
+            let (mut s, mut waves) = (Store::default(), Waves::hosted(10.0, 0.25, true, host, &Default::default()));
+            let mut out = Vec::new();
+            for chosen in (600..600 + 2 * 900).step_by(7) {
+                while waves.tick < chosen { waves.advance(&mut s); }
+                let next = s.spawning.wave + 1.0;
+                let player = waiting(&mut s, 0.0, next);
+                out.push(f64::from(waves.opens_in(&s, ch(&s, player)).unwrap()) / 60.0);
+            }
+            out.sort_by(f64::total_cmp);
+            out
+        };
+        let stats = |w: &[f64]| (w[0], w[w.len() / 2], w[w.len() - 1]);
+        let game = wait(None);
+        assert_eq!(game, wait(Some(15)), "nothing set is the game's 15 s");
+        let (low, median, high) = stats(&game);
+        assert!(low >= 0.25 && high <= 15.25 && (7.0..8.2).contains(&median), "15 s: {low} {median} {high}");
+        let (low, median, high) = stats(&wait(Some(5)));
+        assert!(low >= 0.25 && high <= 5.25 && (2.2..3.0).contains(&median), "5 s: {low} {median} {high}");
+        assert!(wait(Some(0)).iter().all(|w| *w == 0.0), "0: at once");
+        // Bots keep the mission's own wave at 0; at 5 they share the host's.
+        assert_eq!(wave_rule(10.0, true, Some(0)), (10.0, false));
+        assert_eq!(wave_rule(10.0, true, Some(5)), (5.0, true));
+        assert_eq!(wave_rule(10.0, true, None), (15.0, true));
+        assert_eq!(wave_rule(10.0, false, Some(5)), (10.0, false), "offline is never the host's");
     }
 
     // A human may take every class his team lists, whatever the others hold;
@@ -457,6 +569,155 @@ mod tests {
         assert!(!waves.can_deploy(&s, 1, 0, second, &scores));
         s.unit.get_mut(bot_body).unwrap().alive = false;
         assert!(waves.can_deploy(&s, 1, 0, second, &scores));
+    }
+
+    use crate::gen::{Building, MobilePost, Post, PostAi, SpawnPath};
+
+    struct Yard;
+    impl crate::battle::world::PostsWorld for Yard {
+        fn capture_team(&mut self, team: f64) -> f64 { team }
+        fn building_alive(&mut self, _: Ref<Building>) -> bool { true }
+        fn pad(&mut self, _: &Store, _: f64) -> crate::battle::mobile::Pad { unreachable!("no hull") }
+        fn vehicle_position(&mut self, _: &Store, _: Ref<Vehicle>) -> [f64; 3] { unreachable!("no hull") }
+        fn class_spawn_world(&mut self, _: &Store, _: Ref<MobilePost>) -> Vec<[f64; 4]> { unreachable!("no hull") }
+    }
+    impl SpawningWorld for Yard {
+        fn health(&mut self, _: &Store, _: Ref<Unit>) -> f64 { 100.0 }
+        fn force_kill(&mut self, _: &mut Store, _: Ref<Character>, _: Ref<Unit>) { unreachable!("no forced kill") }
+        fn request_objective(&mut self, _: &mut Store, _: Ref<Character>) {}
+        fn republish(&mut self, _: &mut Store, _: Ref<Character>) {}
+        fn hero_name(&mut self, _: StrId) -> Option<StrId> { None }
+        fn spawn_unit(&mut self, s: &mut Store, r: Ref<Character>, class: Option<StrId>, _: SpawnPost, _: [f64; 3], _: Option<f64>) -> Option<Ref<Unit>> {
+            let team = ch(s, r).team;
+            Some(s.unit.insert(Unit { alive: true, team, class_name: class.unwrap(), ..Default::default() }))
+        }
+    }
+    struct Zero;
+    impl Draws for Zero { fn next(&mut self) -> f64 { 0.0 } }
+
+    /// A network battle's one player falls at its start, chooses the scout as
+    /// soon as he may and waits for his wave; `meanwhile` runs before each
+    /// tick's deployments. The tick his body comes, its class and his post.
+    fn deploys(mut meanwhile: impl FnMut(u32, &mut Store, &Strings, Ref<Character>)) -> (u32, StrId, PostRef) {
+        let (mut s, mut strings) = (Store::default(), Strings::default());
+        let scout = strings.intern_str("scout");
+        s.spawning.teams = make_teams(8.0);
+        s.spawning.teams[1].classes = ["scout", "guard"].map(|name| SpawnClass { name: strings.intern_str(name), target: 1.0, hero: false }).to_vec();
+        s.spawning.teams[1].tickets = 100.0;
+        for (name, x) in [("gate", 0.0), ("keep", 50.0)] {
+            let ai = Some(PostAi { spawn_path: Some(SpawnPath { present: true, points: vec![[x, 0.0, 0.0, 0.0]] }), ..Default::default() });
+            let post = s.post.insert(Post { name: strings.intern_str(name), team: 1.0, active: true, position: [x, 0.0, 0.0], ai, ..Default::default() });
+            s.command_posts.posts.push(post);
+        }
+        let human = s.character.insert(Character { team: 1.0, human: true, spawn: Some(Spawn { timer: 4.0, ordinal: Some(-1.0), ..Default::default() }), ..Default::default() });
+        s.spawning.characters.push(human);
+        s.spawning.teams[1].characters.push(human);
+        prepare_runtime(&mut s, 2, 1);
+        let mut waves = Waves::new(10.0, 0.5, true, &Default::default());
+        let mut scratch = Scratch::default();
+        for tick in 1..3000 {
+            waves.advance(&mut s);
+            if awaiting_human(ch(&s, human)) {
+                let gate = s.command_posts.posts[0];
+                on_human_ready_named(&mut s, human, HumanChoice { class_name: Some(scout), post: Some(Some(SpawnPost::Post(gate))), ..Default::default() }, &strings, |_| None);
+            }
+            meanwhile(tick, &mut s, &strings, human);
+            waves.update(&mut s, &strings, &mut Yard, &mut Zero, &mut scratch, &[]);
+            if let Some(unit) = ch(&s, human).unit {
+                return (tick, s.unit.get(unit).unwrap().class_name, sp(ch(&s, human)).post);
+            }
+        }
+        panic!("he never deployed");
+    }
+
+    // What he chooses while he waits changes what he deploys as, never when.
+    #[test]
+    fn a_choice_changed_during_the_wait_deploys_with_the_same_wave() {
+        let (tick, class, post) = deploys(|_, _, _, _| {});
+        assert!(tick > 900, "he waited for a wave: {tick}");
+        // The same names in the same order: the same ids as in each battle.
+        let mut strings = Strings::default();
+        let (scout, guard) = (strings.intern_str("scout"), strings.intern_str("guard"));
+        assert_eq!(class, scout);
+        // Changed once or many times, he comes on the same tick as the last class he chose.
+        let changed = deploys(|tick, s, strings, human| {
+            if (300..700).contains(&tick) && chosen_human(ch(s, human)) {
+                let class = if tick % 2 == 1 { guard } else { scout };
+                on_human_ready_named(s, human, HumanChoice { class_name: Some(class), ..Default::default() }, strings, |_| None);
+            }
+        });
+        assert_eq!(changed, (tick, guard, post));
+        // His post lost while he waits: the same wave puts him at his team's other post.
+        let lost = deploys(|tick, s, _, _| {
+            if tick == 500 {
+                let gate = s.command_posts.posts[0];
+                s.post.get_mut(gate).unwrap().team = 2.0;
+            }
+        });
+        assert_eq!((lost.0, lost.1), (tick, scout));
+        assert_ne!(lost.2, post);
+    }
+
+    /// A player waits as the guard (a point-locked class of one) when a bot takes its only place before his
+    /// wave. The class and whether he is still ready after the wave.
+    fn guard_filled_before_the_wave(earlier: Option<&str>) -> (Option<StrId>, bool) {
+        let (mut s, mut strings) = (Store::default(), Strings::default());
+        let [scout, guard, champion] = ["scout", "guard", "champion"].map(|name| strings.intern_str(name));
+        s.spawning.teams = make_teams(8.0);
+        s.spawning.teams[1].classes = vec![
+            SpawnClass { name: scout, target: 1.0, hero: false },
+            SpawnClass { name: guard, target: 1.0, hero: false },
+            SpawnClass { name: champion, target: 0.0, hero: true },
+        ];
+        s.spawning.teams[1].tickets = 100.0;
+        let mut setup = TeamSetup::new(1);
+        setup.classes = vec![
+            UnitClassSetup { class_name: "scout".into(), min_units: 1, points_to_unlock: 0, max_units: None },
+            UnitClassSetup { class_name: "guard".into(), min_units: 1, points_to_unlock: 8, max_units: Some(1) },
+        ];
+        let mut waves = Waves::new(10.0, 0.5, true, &[(1, setup)].into());
+        let ai = Some(PostAi { spawn_path: Some(SpawnPath { present: true, points: vec![[0.0; 4]] }), ..Default::default() });
+        let gate = s.post.insert(Post { name: strings.intern_str("gate"), team: 1.0, active: true, ai, ..Default::default() });
+        s.command_posts.posts.push(gate);
+        let body = s.unit.insert(Unit { alive: true, team: 1.0, class_name: guard, ..Default::default() });
+        let bot = s.character.insert(Character { team: 1.0, unit: Some(body), ..Default::default() });
+        let human = s.character.insert(Character {
+            team: 1.0,
+            human: true,
+            class_name: Some(guard),
+            class_index: Nullable::Value(1.0),
+            spawn: Some(Spawn { timer: 0.0, ready: true, wave: Some(1.0), ordinal: Some(-1.0), post: post_ref(Some(SpawnPost::Post(gate))) }),
+            ..Default::default()
+        });
+        s.spawning.characters.push(human);
+        s.spawning.teams[1].characters.extend([bot, human]);
+        prepare_runtime(&mut s, 1, 2);
+        if let Some(class) = earlier {
+            waves.remember(human, strings.intern_str(class));
+        }
+        let scores = [PersonalScore { character: human, points: 8 }];
+        let mut scratch = Scratch::default();
+        for _ in 0..90 {
+            waves.advance(&mut s);
+            waves.update(&mut s, &strings, &mut Yard, &mut Zero, &mut scratch, &scores);
+            if let Some(unit) = ch(&s, human).unit {
+                assert_eq!(waves.earlier(human), None, "forgotten once he has a body");
+                return (Some(s.unit.get(unit).unwrap().class_name), sp(ch(&s, human)).ready);
+            }
+        }
+        (None, sp(ch(&s, human)).ready)
+    }
+
+    // His last pick lost its place: he comes as his earlier ordinary pick with the same wave; with none to
+    // fall back on, or a hero, he is told by being made to choose again (the page shows the class closed).
+    #[test]
+    fn a_pick_that_lost_its_place_falls_back_to_his_earlier_pick() {
+        let mut strings = Strings::default();
+        let scout = strings.intern_str("scout");
+        assert_eq!(guard_filled_before_the_wave(Some("scout")), (Some(scout), true));
+        assert_eq!(guard_filled_before_the_wave(None), (None, false));
+        assert_eq!(guard_filled_before_the_wave(Some("champion")), (None, false), "never a hero not given him");
+        assert_eq!(guard_filled_before_the_wave(Some("guard")), (None, false), "the same full class");
     }
 
     #[test]

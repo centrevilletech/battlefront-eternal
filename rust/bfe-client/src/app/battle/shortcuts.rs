@@ -150,4 +150,27 @@ mod tests {
         assert_eq!(board.route(&mut input, key, false, false, false), Route::ReleaseRoster);
         assert_eq!(board.route(&mut input, key, false, false, false), Route::Physical);
     }
+
+    #[test]
+    fn hidden_spawn_wait_leaves_chat_and_roster_shortcuts_working() {
+        let mut input = game(&Settings::new());
+        let hidden_wait = Overlays { spawn: false, ..Default::default() };
+        assert_eq!(
+            hidden_wait.route(&mut input, InputTrigger::Key(KeyCode::KeyT), true, false, false),
+            Route::MenuKey("KeyT")
+        );
+        assert_eq!(
+            hidden_wait.route(&mut input, InputTrigger::Key(KeyCode::KeyY), true, false, false),
+            Route::MenuKey("KeyY")
+        );
+        assert_eq!(
+            hidden_wait.route(&mut input, InputTrigger::Key(KeyCode::Tab), true, false, false),
+            Route::MenuKey("Tab")
+        );
+        let page_back = Overlays { spawn: true, ..Default::default() };
+        assert_eq!(
+            page_back.route(&mut input, InputTrigger::Key(KeyCode::KeyT), true, false, false),
+            Route::Physical
+        );
+    }
 }

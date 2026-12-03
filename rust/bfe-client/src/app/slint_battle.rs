@@ -204,6 +204,7 @@ pub(super) fn battle_overlay_visible(root: &GameUi) -> bool {
         || bm.get_waiting_prompt_visible()
         || !bm.get_battle_notice().is_empty()
         || (bm.get_spawn_visible() && bm.get_page_spawn_look())
+        || bm.get_spawn_waiting()
         || (bm.get_scoreboard_visible() && bm.get_page_score_look())
 }
 
@@ -248,7 +249,9 @@ pub(super) fn sync_battle(root: &GameUi, lists: &BattleLists, battle: &mut Battl
     let page_spawn = battle.page_battle.spawn;
     let page_score = battle.page_battle.scoreboard;
     let pause_open = battle.pause_menu.is_open;
-    let spawn_visible = page_spawn && battle.spawn_ctrl.is_open() && !pause_open;
+    // The page goes while its player waits for a server battle's spawn wave with it put away (only the count
+    // shows), after fading for `WAIT_FADE`.
+    let spawn_visible = page_spawn && battle.spawn_page_shown() && !pause_open;
     let scoreboard_visible = page_score && battle.scoreboard_ctrl.model.is_open() && !pause_open;
     let waiting_prompt_visible = !pause_open
         && battle
@@ -260,7 +263,31 @@ pub(super) fn sync_battle(root: &GameUi, lists: &BattleLists, battle: &mut Battl
     bm.set_page_spawn_look(page_spawn);
     bm.set_page_score_look(page_score);
     bm.set_spawn_visible(spawn_visible);
-    bm.set_spectate_available(battle.can_spectate() && battle.spawn_ctrl.is_open());
+    bm.set_spectate_available(battle.can_spectate() && battle.spawn_page_shown());
+    // Chosen and waiting for his team's spawn wave: the count (still in Classic, moving in Enhanced; the THEME
+    // skins it), a plain line above it and the game's own line under it; alone over the battle while the page
+    // is put away, with the key that brings the page back. Hidden while a scoreboard is up over the wait.
+    let board_open = battle.any_board_open();
+    let waiting = battle.spawn_waiting_hidden() && !board_open;
+    if battle.spawn_ctrl.is_open() && page_spawn && !pause_open && !board_open {
+        let port = &battle.spawn_port;
+        // Choosing again with no pick held: the wave he can still make, still and plainly labelled, never a
+        // count that ends in a spawn he will not get.
+        let (due, choosing) = super::battle::shown_count(battle.spawn_browsing(), port.mission.deploy_due, port.mission.deploy_next);
+        let style = if choosing { None } else { port.mission.count_style };
+        let frame = port.mission.count.frame_now(due, style);
+        let (caption, note) = if choosing { (CHOOSING_CAPTION, CHOOSING_NOTE) } else { (READY_CAPTION, port.mission.ready_note.as_str()) };
+        sync_spawn_count(&bm, &frame, style, caption, note);
+    } else {
+        sync_spawn_count(&bm, &super::spawn_count::Frame { count: None, ring: 0. }, None, READY_CAPTION, "");
+    }
+    if bm.get_spawn_waiting() != waiting {
+        bm.set_spawn_waiting(waiting);
+    }
+    let fade = battle.spawn_page_opacity() as f32;
+    if bm.get_spawn_page_opacity() != fade {
+        bm.set_spawn_page_opacity(fade);
+    }
     let mode = battle.scene.spectator.as_ref().filter(|_| !pause_open && !scoreboard_visible).map_or("", |s| s.label());
     if bm.get_spectator_mode().as_str() != mode { bm.set_spectator_mode(mode.into()); }
     let status = battle.playback.as_ref().map(|p| p.label(match &battle.authority { super::battle::BattleAuthority::InstantAction { world,.. }=>world.latest_tick() as u32, _=>0 })).unwrap_or_default();
@@ -348,12 +375,21 @@ fn sync_chat_model(root: &GameUi, lists: &BattleLists, battle: &BattleController
         }).collect::<Vec<_>>());
 }
 
+/// The line above the count while a pick waits for its wave (ours: the 2005 language table has none).
+const READY_CAPTION: &str = "Spawning in";
+/// The lines while the player has taken his pick back to choose again: the wave he can still make.
+const CHOOSING_CAPTION: &str = "Next wave in";
+const CHOOSING_NOTE: &str = "Choosing a unit or spawn point";
+
 /// The spawn wave count's properties (`SpawnWaveCount` in the spawn page): the number, the share of the wave
 /// left, the lines above and under it, and the Enhanced style's times (no motion in Classic).
-fn sync_spawn_count(bm: &BattleModel<'_>, frame: &super::spawn_count::Frame, style: Option<super::spawn_count::Style>, note: &str) {
+fn sync_spawn_count(bm: &BattleModel<'_>, frame: &super::spawn_count::Frame, style: Option<super::spawn_count::Style>, caption: &str, note: &str) {
     let text = frame.count.map(|n| n.to_string()).unwrap_or_default();
     if bm.get_deploy_due_text().as_str() != text {
         bm.set_deploy_due_text(text.into());
+    }
+    if bm.get_deploy_due_caption().as_str() != caption {
+        bm.set_deploy_due_caption(caption.into());
     }
     let note = if frame.count.is_some() { note } else { "" };
     if bm.get_deploy_due_note().as_str() != note {
@@ -483,12 +519,6 @@ fn sync_spawn_model(bm: &BattleModel<'_>, lists: &BattleLists, battle: &BattleCo
     if bm.get_hero_offer_seconds().as_str() != seconds {
         bm.set_hero_offer_seconds(seconds.into());
     }
-    // Chosen and waiting for his team's spawn wave: the count (still in Classic, moving in Enhanced; the THEME
-    // skins it), a plain line above it and the game's own line under it.
-    let style = port.mission.count_style;
-    let frame = port.mission.count.frame_now(port.mission.deploy_due, style);
-    sync_spawn_count(bm, &frame, style, &port.mission.ready_note);
-
     bm.set_roster_x(layout.roster[0] as f32);
     bm.set_roster_y(layout.label[1] as f32);
     bm.set_roster_w((layout.roster[2] - layout.roster[0]) as f32);
@@ -581,7 +611,11 @@ fn sync_spawn_model(bm: &BattleModel<'_>, lists: &BattleLists, battle: &BattleCo
     bm.set_spawn_h((layout.spawn[3] - layout.spawn[1]) as f32);
     bm.set_spawn_label("SPAWN".into());
     bm.set_can_spawn(can_spawn);
-    bm.set_class_limit_text(port.mission.specialist_note(model.team, model.class_index).into());
+    let class_note = battle
+        .change_refused()
+        .map(str::to_uppercase)
+        .unwrap_or_else(|| port.mission.specialist_note(model.team, model.class_index));
+    bm.set_class_limit_text(class_note.into());
 
     bm.set_objectives_x(layout.objectives[0] as f32);
     bm.set_objectives_y(layout.objectives[1] as f32);
@@ -927,6 +961,22 @@ pub(super) fn drain_battle_actions(
         return;
     }
     for act in drained {
+        if battle.spawn_waiting_hidden()
+            && matches!(
+                act,
+                BattleUiAction::SpawnSelectTeam(_)
+                    | BattleUiAction::SpawnToggleTeam
+                    | BattleUiAction::SpawnSelectClass(_)
+                    | BattleUiAction::SpawnSelectPin(_)
+                    | BattleUiAction::Spectate
+                    | BattleUiAction::SpawnClicked
+                    | BattleUiAction::SpawnFigureDown(..)
+                    | BattleUiAction::SpawnFigureMove(..)
+                    | BattleUiAction::SpawnFigureUp
+            )
+        {
+            continue;
+        }
         match act {
             BattleUiAction::SpawnSelectTeam(team) => {
                 if battle.spawn_ctrl.model.team != team
@@ -965,10 +1015,7 @@ pub(super) fn drain_battle_actions(
                 }
             }
             BattleUiAction::Spectate => battle.toggle_spectator(),
-            BattleUiAction::SpawnClicked => {
-                battle.spawn_ctrl.spawn(&mut battle.spawn_port);
-                battle.flush_spawn_requests();
-            }
+            BattleUiAction::SpawnClicked => battle.commit_spawn(),
             BattleUiAction::SpawnFigureDown(x, y) => {
                 battle.page_battle.drag_start([x as f64, y as f64]);
             }

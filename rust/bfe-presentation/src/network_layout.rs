@@ -274,7 +274,14 @@ pub mod net_preview_frame {
     pub const USES_EYE: usize = 73;
     pub const CAMERA: usize = 74;
     pub const TRACK_OFFSETS: usize = 77;
-    pub const STRIDE: usize = 80;
+    pub const SLEW: usize = 80;
+    pub const YAW_SPEED: usize = 81;
+    pub const PITCH_SPEED: usize = 82;
+    pub const YAW_RAMP: usize = 83;
+    pub const PITCH_RAMP: usize = 84;
+    pub const ASK_YAW: usize = 85;
+    pub const ASK_PITCH: usize = 86;
+    pub const STRIDE: usize = 87;
 }
 pub mod net_preview_command {
     pub const LOOK_AT: usize = 0;
@@ -284,7 +291,9 @@ pub mod net_preview_command {
     pub const HAS_INVERT: usize = 4;
     pub const INVERT: usize = 5;
     pub const LOOK_SENT: usize = 6;
-    pub const STRIDE: usize = 7;
+    pub const RATE_TURN: usize = 7;
+    pub const RATE_PITCH: usize = 8;
+    pub const STRIDE: usize = 9;
 }
 pub mod net_preview_look {
     pub const X: usize = 0;

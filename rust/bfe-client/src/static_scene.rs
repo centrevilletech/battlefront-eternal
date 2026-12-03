@@ -34,6 +34,15 @@ pub(crate) enum SkyMode {
 pub struct Admission {
     pub records: Vec<[f64; I::REC_STRIDE]>,
     pub record_names: Vec<Option<String>>,
+    /// Each record's prop instance (a 2005 map's placed props).
+    pub record_instances: Vec<Option<usize>>,
+    /// A 2005 ground battle's animated props.
+    pub ground_anims: Option<crate::world_anim::GroundAnimView>,
+    /// A 2005 map's energy materials drawn pulsing: (record, floor, speed) of prop parts and
+    /// (static world index, floor, speed) of world meshes, from the optional energy values.
+    pub energy_records: Vec<(usize, f64, f64)>,
+    pub energy_worlds: Vec<(usize, f64, f64)>,
+    energy_logged: u32,
     pub bones: Vec<f32>,
     pub skies: Vec<Sky>,
     pub props: usize,
@@ -288,6 +297,11 @@ pub fn props(
     let mut a = Admission {
         records: vec![],
         record_names: vec![],
+        record_instances: vec![],
+        ground_anims: None,
+        energy_records: vec![],
+        energy_worlds: vec![],
+        energy_logged: 0,
         bones: vec![],
         skies: vec![],
         props: 0,
@@ -457,6 +471,18 @@ fn prop_swbf2_texture(texture: Option<usize>, textures: &[u32], untextured: Opti
 }
 
 #[allow(clippy::too_many_arguments)]
+/// The pulse (floor, speed) of a 2005 energy material: its material flags carry the energy bit
+/// and the map's energy values name its texture with those flags. None draws it as authored.
+pub(crate) fn energy_of(energy: &[bfe_content_native::loader::EnergyMaterial], record: &Value, name: &str) -> Option<(f64, f64)> {
+    const ENERGY: u32 = 0x200_0000;
+    let flags = record["swbf2Flags"].as_u64().or_else(|| record["material"]["swbf2Flags"].as_u64()).and_then(|f| u32::try_from(f).ok())?;
+    if flags & ENERGY == 0 || energy.is_empty() {
+        return None;
+    }
+    let texture = record["texture"].as_str().unwrap_or(name).to_ascii_lowercase();
+    energy.iter().find(|e| e.flags == flags && e.texture == texture).map(|e| (e.floor, e.speed))
+}
+
 pub fn props_swbf2(
     bridge: &mut Bridge,
     content: &BattleContent,
@@ -469,6 +495,11 @@ pub fn props_swbf2(
     let mut a = Admission {
         records: vec![],
         record_names: vec![],
+        record_instances: vec![],
+        ground_anims: None,
+        energy_records: vec![],
+        energy_worlds: vec![],
+        energy_logged: 0,
         bones: vec![],
         skies: vec![],
         props: 0,
@@ -642,6 +673,10 @@ pub fn props_swbf2(
             .map(str::to_owned);
         a.records.push(row);
         a.record_names.push(instance_name);
+        a.record_instances.push(Some(part.instance));
+        if let Some((floor, speed)) = energy_of(&content.energy, &material.record, &mesh.name) {
+            a.energy_records.push((a.records.len() - 1, floor, speed));
+        }
         a.props += 1;
     }
     Ok(a)
@@ -942,6 +977,43 @@ pub fn place_skies(a: &Admission, bridge: &mut Bridge, view: &[f64], follow: boo
 impl Admission {
     pub fn update_animations(&mut self, time: f64) {
         self.animations.apply(time, &mut self.records);
+    }
+
+    /// A battle's animated props at its shown `tick`: a 2005 ground battle's
+    /// from the group clocks its server sends (`clocks`, None before any or
+    /// from a server that sends none); any other's own groups from the start.
+    /// A 2005 map's energy materials at `seconds` of the battle: each pulsing prop part's
+    /// brightness and each pulsing world mesh's, by the game's rule. Nothing without energy values.
+    pub fn update_energy(&mut self, bridge: &mut Bridge, seconds: f64) {
+        for &(record, floor, speed) in &self.energy_records {
+            self.records[record][I::REC_LOOK + 3] = bfe_content_native::loader::energy_pulse(floor, speed, seconds);
+        }
+        for &(world, floor, speed) in &self.energy_worlds {
+            let value = bfe_content_native::loader::energy_pulse(floor, speed, seconds) as f32;
+            bridge.static_world_value(world, "brightness", &[value]);
+        }
+        // Optional bench-only capture of the drawn world items' stored `brightness` uniform.
+        if !self.energy_worlds.is_empty() && self.energy_logged < 8 {
+            static LOG_ENERGY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+            let want = *LOG_ENERGY.get_or_init(|| {
+                std::env::var("BFE_BENCH").is_ok_and(|q| q.split('&').any(|p| p == "energyLog=1"))
+            });
+            if want && (seconds * 4.0) as u32 >= self.energy_logged {
+                self.energy_logged += 1;
+                let vals: Vec<_> = self.energy_worlds.iter()
+                    .map(|&(w, _, _)| (w, bridge.static_world_value_get(w, "brightness").map(|v| v[0])))
+                    .collect();
+                eprintln!("bench: energy t={seconds:.3}s stored_brightness={vals:?}");
+            }
+        }
+    }
+
+    pub fn update_battle_animations(&mut self, clocks: Option<&[(u16, u8, u32)]>, tick: f64) {
+        if let Some(view) = self.ground_anims.as_mut() {
+            view.apply(clocks, tick, &mut self.records);
+        } else {
+            self.animations.apply(tick / 60., &mut self.records);
+        }
     }
 
     pub fn update_animations_sim(&mut self, tick: u32, alpha: f64) {

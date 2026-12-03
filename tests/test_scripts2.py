@@ -216,6 +216,11 @@ class ScriptChainTests(unittest.TestCase):
                     (out / "water" / args[0]).mkdir(parents=True, exist_ok=True)
                     (out / "water" / args[0] / "water.json").write_text('{"water":null}')
                     return True
+                if stage == "energy":
+                    # The optional energy step after the map: this world has no pulsing material.
+                    (out / "energy").mkdir(parents=True, exist_ok=True)
+                    (out / "energy" / f"{args[0]}.json").write_text('{}')
+                    return True
                 if stage == "attached":
                     # The optional attached step after the map: this world has no attached set pieces.
                     (out / "attached" / args[0]).mkdir(parents=True, exist_ok=True)
@@ -365,6 +370,11 @@ class ScriptChainTests(unittest.TestCase):
                     (out / "water" / args[0]).mkdir(parents=True, exist_ok=True)
                     (out / "water" / args[0] / "water.json").write_text('{"water":null}')
                     return True
+                if stage == "energy":
+                    # The optional energy step after the map: this world has no pulsing material.
+                    (out / "energy").mkdir(parents=True, exist_ok=True)
+                    (out / "energy" / f"{args[0]}.json").write_text('{}')
+                    return True
                 if stage == "attached":
                     # The optional attached step after the map: this world has no attached set pieces.
                     (out / "attached" / args[0]).mkdir(parents=True, exist_ok=True)
@@ -421,8 +431,8 @@ class ScriptChainTests(unittest.TestCase):
                 self.assertEqual((data["swbf2Version"], data["complete"]), (PREPARED_VERSION, True))
                 self.assertEqual(data["plan"], ["effects:loom", "map:loom", "common", "audio:fabric"])
                 outputs = data["outputs"]
-                self.assertEqual(set(outputs), {"effects:loom", "map:loom", "common", "audio:fabric", "water:loom", "attached:loom",
-                                                "haze:loom", "movies:shell", "*"})
+                self.assertEqual(set(outputs), {"effects:loom", "map:loom", "common", "audio:fabric", "water:loom",
+                                                "energy:loom", "attached:loom", "haze:loom", "movies:shell", "*"})
                 listed = {entry[0]: entry[1:] for files in outputs.values() for entry in files}
                 self.assertEqual(listed["maps/loom/anim_banks.bin"], [0])
                 self.assertEqual(listed["common/common.json"], [2])
@@ -443,7 +453,7 @@ class ScriptChainTests(unittest.TestCase):
                 self.assertEqual([entry[0] for entry in outputs["*"] if not entry[0].startswith("scripts/")],
                                  ["attached/loom/props.json", "audio/fabric/bank.bin", "audio/fabric/sound.json",
                                   "audio/index.json", "audio/streams/weft.bin", "audio/streams/weft.json",
-                                  "haze/loom/haze.json", "movies/manifest.json", "water/loom/water.json"])
+                                  "energy/loom.json", "haze/loom/haze.json", "movies/manifest.json", "water/loom/water.json"])
                 self.assertFalse(any(rel.startswith(("audio/enhanced/", ".")) for rel in listed))
                 self.assertEqual(run(), [])
 
@@ -616,6 +626,9 @@ class StopAndResumeTests(unittest.TestCase):
                 return True
             if stage == "water":
                 put_file(out, f"water/{args[0]}/water.json", b'{"water":null}')
+                return True
+            if stage == "energy":
+                put_file(out, f"energy/{args[0]}.json", b'{}')
                 return True
             if stage == "attached":
                 map_id = args[0]

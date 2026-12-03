@@ -91,6 +91,9 @@ impl<'a> Native<'a> {
         }
         Self {collision,movement,fleet,world,pads,names:&input.hero_names,facts}
     }
+    /// A 2005 battle's characters keep their own names: a hero's shows only while a life is
+    /// that hero, by its class, so the start's hero class renames no one.
+    pub fn keeping_own_names(mut self)->Self {self.names=&[];self}
 }
 
 impl PostsWorld for Native<'_> {

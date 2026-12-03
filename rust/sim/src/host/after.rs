@@ -166,6 +166,32 @@ impl Authority {
                 contacts.clear();
                 self.swbf2_contacts = contacts;
                 emit_res?;
+                let mut refused = std::mem::take(&mut self.swbf2_deploy_refused);
+                refused.clear();
+                let mut cursor = self.swbf2_deploy_refused_seq;
+                let collect_res = context
+                    .world(|w| w.collect_deploy_refused(&mut cursor, &mut refused))
+                    .map_err(|e| e.message().to_string());
+                self.swbf2_deploy_refused_seq = cursor;
+                let emit_res = collect_res.and_then(|()| {
+                    for &(slot, generation) in &refused {
+                        capture.emit(
+                            context,
+                            tick - 1.0,
+                            "deployRefused",
+                            0.0,
+                            &[
+                                ("ownerId", super::capture::Token::Number(f64::from(slot))),
+                                ("ownerGeneration", super::capture::Token::Number(f64::from(generation))),
+                                ("label", super::capture::Token::Text("turret")),
+                            ],
+                        )?;
+                    }
+                    Ok(())
+                });
+                refused.clear();
+                self.swbf2_deploy_refused = refused;
+                emit_res?;
             }
         }
         self.bind_dispensers(context)?;
@@ -246,7 +272,9 @@ impl Authority {
                     let name = context
                         .intern(&class)
                         .map_err(|e| e.message().to_string())?;
-                    let text = crate::items::owned_key_text(&String::from_utf16_lossy(&class), character, slot, generation, life);
+                    let class_text = String::from_utf16_lossy(&class);
+                    let list = crate::items::owned_list_name(&class_text, facts.turret);
+                    let text = crate::items::owned_key_text(list, character, slot, generation, life);
                     let owned_key = intern(context, &text)?;
                     let binding = gen::F3DispenserBinding {
                         key: gen::F3UnitKey {

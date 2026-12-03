@@ -23,9 +23,16 @@
 //! writes, writes for a kind it writes). A client that cannot take part in a
 //! required kind is refused for that match alone, with the ordinary update
 //! text. An optional kind a client does not implement is skipped where it is
-//! read and never written. A record of a kind the match does not name is
-//! refused. A later change to a 2005 format is a new revision of its kind,
-//! never a new protocol number.
+//! read and never written. A record of a kind the match does not name and
+//! this build does not know (a newer build's addition) is skipped whole by
+//! the extent its carrier gives, like an optional kind's: one record this
+//! build cannot place costs that record, never the match. A record of a kind
+//! this build knows that the match does not name is refused: the server's
+//! table is wrong, and a world without that record would be a wrong world.
+//! Revision 0 is refused on every carrier, skipped or not. An own correction
+//! whose body is of a kind the match does not name is refused, since a
+//! player's own body cannot be skipped. A later change to a
+//! 2005 format is a new revision of its kind, never a new protocol number.
 use serde_json::{json, Map, Value};
 
 /// A record kind's number on the wire.
@@ -76,17 +83,36 @@ pub const HERO_OFFER: Kind = 30;
 pub const HERO_DECLINE: Kind = 31;
 /// Match point requirements, living units and mission maxima for the deployment screen.
 pub const SPECIALISTS: Kind = 32;
+/// Each roster slot's flags captured, points as a hero and medals, for the boards. Optional:
+/// a client without it shows none, as clients before it did.
+pub const PLAYER_STATS: Kind = 33;
+/// A human changes unit at the command post they stand in (the Enter/Use key and their deployment screen). The
+/// client writes it.
+pub const POST_CHANGE: Kind = 34;
+/// The clocks of the world animation groups of a 2005 map with terrain (`wire::world_anim`).
+pub const WORLD_ANIM: Kind = 35;
+/// A human takes the hero currently offered to them. The client writes it. (Kind 33 is the player statistics',
+/// 35 the world animation clocks'.)
+pub const HERO_ACCEPT: Kind = 36;
+/// A manned 2005 turret's asked aim, carried only in its gunner's own datagram
+/// (`BNO1` personal fields, schema `0x0225`, `wire::turret_aim`): what his mouse
+/// asked for that the turret has not turned yet, tied to the tick of his own
+/// correction. Never in shared `BNS1`, never for watchers or bots. A match that
+/// names it turns 2005 turrets by their class speeds.
+pub const TURRET_AIM: Kind = 37;
 
 /// Which side writes records of a kind this build knows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Writer { Server, Client }
 
 /// The writer of a known kind; `None` for a kind this build does not know.
+/// Every kind in `SUPPORTS`, `WRITES` or `WRITES_SPACE` must have an arm here.
 pub fn writer(kind: Kind) -> Option<Writer> {
     match kind {
-        INPUT | PILOT | HERO_DECLINE => Some(Writer::Client),
+        INPUT | PILOT | HERO_DECLINE | HERO_ACCEPT | POST_CHANGE => Some(Writer::Client),
         SOLDIER | SOLDIER_DISPLAY | COMBAT | COMBAT_DISPLAY | THROWN | ROSTER_POINTS | FIGHTER | SYSTEM | FRIGATES | ORDNANCE
-        | SPACE_PROPS | MATCH_STATE | NOTICE | SIT_OUT | BOARD | REGISTRY | FLAG | HERO_OFFER | SPECIALISTS => Some(Writer::Server),
+        | SPACE_PROPS | MATCH_STATE | NOTICE | SIT_OUT | BOARD | REGISTRY | FLAG | HERO_OFFER | SPECIALISTS
+        | PLAYER_STATS | WORLD_ANIM | TURRET_AIM => Some(Writer::Server),
         _ => None,
     }
 }
@@ -137,6 +163,11 @@ pub const WRITES: &[Entry] = &[
     Entry { kind: HERO_OFFER, revision: super::mission::REVISION, required: false },
     Entry { kind: HERO_DECLINE, revision: 1, required: false },
     Entry { kind: SPECIALISTS, revision: 1, required: false },
+    Entry { kind: PLAYER_STATS, revision: super::mission::TALLY_REVISION, required: false },
+    Entry { kind: POST_CHANGE, revision: 1, required: false },
+    Entry { kind: WORLD_ANIM, revision: super::world_anim::REVISION, required: false },
+    Entry { kind: HERO_ACCEPT, revision: 1, required: false },
+    Entry { kind: TURRET_AIM, revision: super::turret_aim::REVISION, required: false },
 ];
 
 /// What this build's server uses in a 2005 Space Assault match.
@@ -161,11 +192,19 @@ pub const WRITES_SPACE: &[Entry] = &[
     Entry { kind: HERO_OFFER, revision: super::mission::REVISION, required: false },
     Entry { kind: HERO_DECLINE, revision: 1, required: false },
     Entry { kind: SPECIALISTS, revision: 1, required: false },
+    Entry { kind: PLAYER_STATS, revision: super::mission::TALLY_REVISION, required: false },
+    Entry { kind: POST_CHANGE, revision: 1, required: false },
+    // A battle without terrain writes its world animation clocks here too
+    // (optional: a client that does not know it follows the Space record).
+    Entry { kind: WORLD_ANIM, revision: super::world_anim::REVISION, required: false },
+    Entry { kind: HERO_ACCEPT, revision: 1, required: false },
+    Entry { kind: TURRET_AIM, revision: super::turret_aim::REVISION, required: false },
 ];
 
-/// This build's entry for a kind its server writes.
+/// This build's entry for a kind its server writes, in a battle in Space
+/// or on the ground.
 pub fn written(kind: Kind) -> Option<Entry> {
-    WRITES_SPACE.iter().copied().find(|entry| entry.kind == kind)
+    WRITES_SPACE.iter().chain(WRITES).copied().find(|entry| entry.kind == kind)
 }
 
 /// What this build's client implements.
@@ -190,9 +229,17 @@ pub const SUPPORTS: &[Support] = &[
     Support { kind: HERO_OFFER, min: super::mission::REVISION, max: super::mission::REVISION },
     Support { kind: HERO_DECLINE, min: 1, max: 1 },
     Support { kind: SPECIALISTS, min: 1, max: 1 },
+    Support { kind: PLAYER_STATS, min: super::mission::TALLY_REVISION, max: super::mission::TALLY_REVISION },
+    Support { kind: POST_CHANGE, min: 1, max: 1 },
+    Support { kind: WORLD_ANIM, min: super::world_anim::REVISION, max: super::world_anim::REVISION },
+    Support { kind: HERO_ACCEPT, min: 1, max: 1 },
+    Support { kind: TURRET_AIM, min: super::turret_aim::REVISION, max: super::turret_aim::REVISION },
 ];
 
 const MALFORMED: &str = "invalid Battlefront II record table";
+/// A record of a kind this build knows that the match does not name: the
+/// server's table is not the one it writes by.
+const NOT_CARRIED: &str = "a Battlefront II record this match does not carry";
 
 // Standard padded base64: the tables travel as text in the signed hellos.
 const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -348,7 +395,11 @@ pub fn check(table: &Table, supports: &Supports) -> Result<(), Unreadable> {
 /// What one client does with a kind in a match.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Use {
-    /// The match does not name the kind: a record of it is refused.
+    /// The match does not name the kind. A record of a kind this build does
+    /// not know, at any revision but 0, is skipped where it is read once its
+    /// carrier's kind, revision and extent check out, and never written; a
+    /// record of a kind this build knows is refused (the server's table is
+    /// wrong), as is an own correction's body of the kind.
     Unnamed,
     /// An optional kind this client does not implement, at the revision the
     /// match advertises for it: a record of that revision is skipped where it
@@ -373,20 +424,24 @@ impl Plan {
         self.kinds.iter().find(|(k, _)| *k == kind).map_or(Use::Unnamed, |&(_, used)| used)
     }
     /// Whether a present record of `kind` at `revision` is skipped (true) or
-    /// read (false): a kind the match does not name, or a revision other than
-    /// the one the match advertises for it, is refused.
+    /// read (false): a kind the match does not name is skipped when this build
+    /// does not know it, and refused when it does (the server's table is
+    /// wrong); a revision other than the one the match names for its kind is
+    /// refused, and so is revision 0, which never exists on the wire.
     pub fn skips(&self, kind: Kind, revision: u16) -> Result<bool, &'static str> {
+        if revision == 0 { return Err(RECORD); }
         match self.of(kind) {
             Use::Skip(advertised) if advertised == revision => Ok(true),
             Use::Revision(used) if used == revision => Ok(false),
-            Use::Unnamed => Err("a Battlefront II record this match does not carry"),
+            Use::Unnamed if writer(kind).is_some() => Err(NOT_CARRIED),
+            Use::Unnamed => Ok(true),
             Use::Skip(_) | Use::Revision(_) => Err("a Battlefront II record of another revision than the match's"),
         }
     }
     /// The revision both sides use of a kind, refusing a kind the match does
     /// not name and an optional one this client skips.
     pub fn revision(&self, kind: Kind) -> Result<u16, &'static str> {
-        match self.of(kind) { Use::Revision(r) => Ok(r), _ => Err("a Battlefront II record this match does not carry") }
+        match self.of(kind) { Use::Revision(r) => Ok(r), _ => Err(NOT_CARRIED) }
     }
 }
 
@@ -573,9 +628,11 @@ pub fn read_section(bytes: &[u8]) -> Result<(Vec<Section<'_>>, usize), &'static 
 
 /// What a reader does with one record of a section in a match: its body when
 /// the reader takes part in the kind at the record's revision, nothing for an
-/// optional kind it skips at the revision the match advertises; a kind the
-/// match does not name, or any other revision, is refused. The section's
-/// reader has already checked the record's kind, revision and extent.
+/// optional kind it skips at the revision the match advertises and for a kind
+/// the match does not name that this build does not know; a kind this build
+/// knows that the match does not name, revision 0, and any other revision are
+/// refused. The section's reader has already checked the record's kind,
+/// revision and extent.
 pub fn sectioned<'a>(plan: &Plan, record: &Section<'a>) -> Result<Option<&'a [u8]>, &'static str> {
     match plan.skips(record.kind, record.revision).map_err(|_| RECORD)? {
         true => Ok(None),
@@ -639,8 +696,8 @@ impl bfe_presentation::network::RecordChecks for Checks {
     fn reads(&self, schema: u16) -> Result<bool, &'static str> {
         let Some(kind) = field_kind(schema) else { return Ok(true) };
         match self.plan.of(kind) {
-            Use::Unnamed => Err("a Battlefront II record this match does not carry"),
-            Use::Skip(_) => Ok(false),
+            Use::Unnamed if writer(kind).is_some() => Err(NOT_CARRIED),
+            Use::Unnamed | Use::Skip(_) => Ok(false),
             Use::Revision(_) => Ok(true),
         }
     }
@@ -699,11 +756,18 @@ impl bfe_presentation::network::RecordChecks for Checks {
                 Ok(())
             }
             (SPECIALISTS, super::mission::REVISION) if id < 2 => super::mission::read_specialists(body).map(drop),
+            (PLAYER_STATS, super::mission::TALLY_REVISION) => {
+                let tallies = super::mission::read_tallies(body)?;
+                if u32::from(tallies.field) != id { return Err(RECORD); }
+                Ok(())
+            }
+            (WORLD_ANIM, super::world_anim::REVISION) => super::world_anim::validate(id, body),
             (HERO_OFFER, super::mission::REVISION) => {
                 let offer = super::mission::read_hero_offer(body)?;
                 if u32::from(offer.slot) != id { return Err(RECORD); }
                 Ok(())
             }
+            (TURRET_AIM, super::turret_aim::REVISION) => super::turret_aim::decode(payload).map(drop).ok_or(RECORD),
             // A kind this build implements has a reader for each revision it implements.
             _ => Err(RECORD),
         }
@@ -777,9 +841,30 @@ mod tests {
 
     fn supports() -> Supports { Supports::of(SUPPORTS) }
 
+    // Every kind a server of this build writes has its entry, the ones a
+    // battle on the ground writes included.
+    #[test]
+    fn every_written_kind_has_its_entry() {
+        for entry in WRITES.iter().chain(WRITES_SPACE) {
+            assert_eq!(written(entry.kind).map(|e| (e.revision, e.required)), Some((entry.revision, entry.required)), "kind {}", entry.kind);
+        }
+        assert!(written(WORLD_ANIM).is_some_and(|e| !e.required));
+    }
+
+    // A battle without terrain writes the world animation record too, so a
+    // client of this build places props from it there as well; it stays
+    // optional, so a client that does not know it skips it.
+    #[test]
+    fn both_tables_name_the_world_animation_record_as_optional() {
+        for table in [WRITES, WRITES_SPACE] {
+            assert!(table.iter().any(|e| e.kind == WORLD_ANIM && !e.required));
+        }
+    }
+
     #[test]
     fn this_build_takes_part_in_everything_it_writes() {
         assert_eq!(Supports::read(&supports().text()).unwrap(), supports());
+        assert!(SUPPORTS.iter().all(|s| writer(s.kind).is_some()));
         for writes in [WRITES, WRITES_SPACE] {
             let table = Table::of(writes);
             assert_eq!(Table::read(&table.text()).unwrap(), table);
@@ -819,7 +904,11 @@ mod tests {
         let plan = plan(&Table::of(&[WRITES[0], WRITES[1], written(SIT_OUT).unwrap(), Entry { kind: 91, revision: 2, required: false }]), &supports()).unwrap();
         assert_eq!(plan.of(91), Use::Skip(2));
         assert_eq!((plan.skips(91, 2), plan.skips(INPUT, 1)), (Ok(true), Ok(false)));
-        assert!(plan.skips(91, 3).is_err() && plan.skips(90, 2).is_err() && plan.skips(INPUT, 2).is_err());
+        assert!(plan.skips(91, 3).is_err() && plan.skips(INPUT, 2).is_err());
+        // A kind the match does not name is skipped at any revision; it is no
+        // revision both sides use.
+        assert_eq!((plan.skips(90, 2), plan.skips(90, 7)), (Ok(true), Ok(true)));
+        assert!(plan.revision(90).is_err());
         // A reliable record message.
         assert_eq!(recorded(&plan, &record_message(91, 2, json!({"x": 1}))), Ok(None));
         assert_eq!(recorded(&plan, &record_message(91, 3, json!({"x": 1}))), Err(RECORD));
@@ -830,6 +919,88 @@ mod tests {
         assert_eq!(read(2), Ok(Ok(None)));
         assert_eq!(read(3), Ok(Err(RECORD)));
         assert!(read(0).is_err());
+    }
+
+    // The turret aim field is optional both ways: a client built before it joins a server that
+    // writes it and skips the personal field inside BNO1 (the own-player envelope keeps its
+    // earlier bytes), and a client that reads it learns from an older server's table that the
+    // server does not run the class-speed rule (it then predicts the older servo).
+    #[test]
+    fn the_turret_aim_field_is_optional_for_older_clients_and_older_servers() {
+        use bfe_presentation::network::RecordChecks;
+        let schema = field_schema(TURRET_AIM);
+        assert_eq!(f64::from(schema), super::super::turret_aim::SCHEMA);
+        let mut payload = Vec::new();
+        super::super::turret_aim::encode_into([0.5, -0.1], &mut payload);
+        for writes in [WRITES, WRITES_SPACE] {
+            // An older client: everything else as this build, no turret aim.
+            let older: Vec<Support> = SUPPORTS.iter().copied().filter(|s| s.kind != TURRET_AIM).collect();
+            let joined = plan(&Table::of(writes), &Supports::of(&older)).unwrap();
+            assert_eq!(joined.of(TURRET_AIM), Use::Skip(super::super::turret_aim::REVISION));
+            let checks = Checks::new(joined, Vec::new());
+            assert_eq!(checks.reads(schema), Ok(false));
+            assert_eq!(checks.skipped(schema, &payload), Ok(()));
+            // This build on that server reads the field and refuses a bad one.
+            let checks = Checks::new(plan(&Table::of(writes), &supports()).unwrap(), Vec::new());
+            assert_eq!(checks.reads(schema), Ok(true));
+            assert_eq!(checks.field(schema, 7, &payload), Ok(()));
+            assert!(checks.field(schema, 7, &payload[..10]).is_err());
+            // An older server: its table does not name the kind.
+            let old: Vec<Entry> = writes.iter().copied().filter(|e| e.kind != TURRET_AIM).collect();
+            let joined = plan(&Table::of(&old), &supports()).unwrap();
+            assert_eq!(joined.of(TURRET_AIM), Use::Unnamed);
+        }
+    }
+
+    // A record of a kind the match does not name is skipped only when this
+    // build does not know the kind. A kind it implements arriving unannounced
+    // means the server's table is wrong: the match ends with the plain
+    // refusal rather than showing a world without that record.
+    #[test]
+    fn an_unannounced_record_is_skipped_only_when_this_build_does_not_know_its_kind() {
+        use bfe_presentation::network::RecordChecks;
+        const CARRY: &str = "a Battlefront II record this match does not carry";
+        let ground = plan(&Table::of(WRITES), &supports()).unwrap();
+        let checks = Checks::new(ground.clone(), Vec::new());
+        assert_eq!((ground.skips(90, 2), ground.skips(90, 7)), (Ok(true), Ok(true)));
+        assert_eq!(checks.reads(field_schema(90)), Ok(false));
+        assert_eq!(checks.skipped(field_schema(90), &[2, 0, 9]), Ok(()));
+        assert_eq!(sectioned(&ground, &Section { kind: 90, revision: 2, body: &[1] }), Ok(None));
+        assert_eq!(recorded(&ground, &record_message(90, 2, json!(1))), Ok(None));
+        let server_kinds: Vec<Kind> = (1..=u8::MAX).filter(|&kind| writer(kind) == Some(Writer::Server)).collect();
+        assert!(server_kinds.len() >= 19, "{server_kinds:?}");
+        for kind in server_kinds {
+            let unnamed: Vec<Entry> = WRITES_SPACE.iter().copied().filter(|e| e.kind != kind).collect();
+            let plan = plan(&Table::of(&unnamed), &supports()).unwrap();
+            assert_eq!(plan.of(kind), Use::Unnamed, "{kind}");
+            let checks = Checks::new(plan.clone(), Vec::new());
+            for revision in [1, 2, 7] {
+                assert_eq!(plan.skips(kind, revision), Err(CARRY), "{kind} at {revision}");
+                assert_eq!(sectioned(&plan, &Section { kind, revision, body: &[1] }), Err(RECORD), "{kind}");
+                assert_eq!(recorded(&plan, &record_message(kind, revision, json!(1))), Err(RECORD), "{kind}");
+            }
+            assert_eq!(checks.reads(field_schema(kind)), Err(CARRY), "{kind}");
+            assert_eq!(checks.skipped(field_schema(kind), &[1, 0, 9]), Err(RECORD), "{kind}");
+        }
+    }
+
+    // Revision 0 does not exist on the wire: a record naming it is refused on
+    // every carrier, also one whose kind would be skipped (unannounced and
+    // unknown, or optional and not implemented).
+    #[test]
+    fn revision_0_is_refused_where_a_record_would_be_skipped() {
+        use bfe_presentation::network::RecordChecks;
+        let optional = plan(&Table::of(&[WRITES[0], WRITES[1], written(SIT_OUT).unwrap(), Entry { kind: 91, revision: 2, required: false }]),
+            &supports()).unwrap();
+        let checks = Checks::new(optional.clone(), Vec::new());
+        for kind in [90, 91] {
+            assert!(optional.skips(kind, 0).is_err(), "{kind}");
+            assert_eq!(checks.skipped(field_schema(kind), &[0, 0, 9]), Err(RECORD), "{kind}");
+            assert!(recorded(&optional, &json!({"type": "record", "kind": kind, "revision": 0, "body": 1})).is_err(), "{kind}");
+            let section = [&[1, kind][..], &0u16.to_le_bytes(), &1u16.to_le_bytes(), &[7]].concat();
+            assert!(read_section(&section).is_err(), "{kind}");
+        }
+        assert_eq!((optional.skips(90, 1), checks.skipped(field_schema(90), &[1, 0, 9])), (Ok(true), Ok(())));
     }
 
     #[test]
@@ -938,12 +1109,12 @@ mod tests {
         assert_eq!(sectioned(&plan, &records[0]), Ok(None));
         assert!(sectioned(&plan, &Section { kind: 99, revision: 3, body: &[1, 2, 3] }).is_err());
         assert_eq!(sectioned(&plan, &records[1]), Ok(Some(&[][..])));
-        assert!(sectioned(&plan, &Section { kind: 77, revision: 1, body: &[] }).is_err());
+        assert_eq!(sectioned(&plan, &Section { kind: 77, revision: 1, body: &[9] }), Ok(None));
         assert!(sectioned(&plan, &Section { kind: INPUT, revision: 2, body: &[] }).is_err());
         for cut in 0..used { assert!(read_section(&bytes[..cut]).is_err(), "{cut}"); }
         let message = record_message(99, 4, json!({"x": 1}));
         assert_eq!(recorded(&plan, &message), Ok(None));
-        assert!(recorded(&plan, &record_message(77, 1, json!(null))).is_err());
+        assert_eq!(recorded(&plan, &record_message(77, 1, json!(null))), Ok(None));
         for bad in [json!({"type": "record", "kind": 1, "revision": 0, "body": 1}), json!({"type": "record", "kind": 1, "revision": 1}),
             json!({"type": "record", "kind": 300, "revision": 1, "body": 1}), json!({"type": "combat", "kind": 1, "revision": 1, "body": 1})]
         {
@@ -971,5 +1142,26 @@ mod tests {
         assert_eq!(&buf[..count], &vec_recs[..]);
         assert!(read_section_into(&[SECTION_RECORDS as u8 + 1], &mut buf).is_err());
         assert!(read_section_into(&bytes[..used - 1], &mut buf).is_err());
+    }
+
+    // A receiver refuses a players' stats field that names
+    // another field than its record, or holds a bonus past the nine medals.
+    #[test]
+    fn a_stats_field_is_refused_for_another_records_id_or_a_bonus_past_the_medals() {
+        use bfe_presentation::network::RecordChecks;
+        use super::super::mission::{write_tallies, Tallies, Tally, PERSONAL_SLOTS, TALLY_REVISION};
+        let checks = Checks::new(plan(&Table::of(WRITES), &supports()).unwrap(), Vec::new());
+        let payload = |field: u8, bonus: u16| {
+            let mut rows = [None; PERSONAL_SLOTS];
+            rows[3] = Some(Tally { bonus, ..Tally::default() });
+            let mut out = TALLY_REVISION.to_le_bytes().to_vec();
+            write_tallies(&Tallies { field, rows }, &mut out);
+            out
+        };
+        let schema = field_schema(PLAYER_STATS);
+        assert_eq!(checks.field(schema, 1, &payload(1, 0x1ff)), Ok(()));
+        assert!(checks.field(schema, 0, &payload(1, 0)).is_err());
+        assert!(checks.field(schema, 1, &payload(1, 1 << 9)).is_err());
+        assert!(checks.field(schema, 1, &payload(1, 0x8000)).is_err());
     }
 }

@@ -501,6 +501,15 @@ fn skipping_plan() -> Plan {
     let table = Table::of(&[revisions::WRITES[0], revisions::WRITES[1], revisions::written(revisions::SIT_OUT).unwrap(), Entry { kind: 91, revision: 2, required: false }]);
     revisions::plan(&table, &Supports::of(revisions::SUPPORTS)).unwrap()
 }
+// Whether a well-formed record is skipped: kind 91 at its advertised revision,
+// or a kind the match does not name and this build does not know, at any
+// revision but 0.
+fn skippable(plan: &Plan, kind: u32, revision: u32) -> bool {
+    (kind, revision) == (91, 2)
+        || (revision != 0 && u8::try_from(kind).is_ok_and(|kind| plan.of(kind) == revisions::Use::Unnamed && revisions::writer(kind).is_none()))
+}
+// A reliable record's number field, which the reader has already checked.
+fn field(value: &Value) -> u32 { value.as_u64().and_then(|n| u32::try_from(n).ok()).unwrap() }
 // A record's kind: mostly the skipped one, sometimes a read one or any.
 fn some_kind(r: &mut Rng) -> u8 { match r.below(4) { 0 => r.byte(), 1 => revisions::INPUT, _ => 91 } }
 // A record's revision: mostly zero to four, sometimes any.
@@ -530,7 +539,7 @@ fn skipped_section_records() {
         for record in &records {
             assert!(record.kind != 0 && record.revision != 0);
             if revisions::sectioned(&plan, record) == Ok(None) {
-                assert_eq!((record.kind, record.revision), (91, 2));
+                assert!(skippable(&plan, record.kind.into(), record.revision.into()), "{} {}", record.kind, record.revision);
                 skipped += 1;
             }
         }
@@ -551,7 +560,8 @@ fn skipped_reliable_records() {
         if revisions::recorded(&plan, &message) == Ok(None) {
             let object = message.as_object().unwrap();
             assert!(object.len() == 4 && object.contains_key("body"));
-            assert_eq!((object["type"].as_str(), object["kind"].as_u64(), object["revision"].as_u64()), (Some("record"), Some(91), Some(2)));
+            assert_eq!(object["type"].as_str(), Some("record"));
+            assert!(skippable(&plan, field(&object["kind"]), field(&object["revision"])), "{message}");
             skipped += 1;
         }
     }
@@ -578,9 +588,9 @@ fn skipped_checkpoint_parts() {
             // The receiver's decision: the part's whole header, then the plan.
             let decision = checkpoint::identity(&part).map(|id| (id, plan.skips(id.kind, id.revision)));
             if truncated { assert!(decision.is_err()); }
-            if !damaged && !truncated { assert_eq!(decision.unwrap().1 == Ok(true), (kind, revision) == (91, 2)); }
+            if !damaged && !truncated { assert_eq!(decision.unwrap().1 == Ok(true), skippable(&plan, kind.into(), revision.into())); }
             if let Ok((id, Ok(true))) = decision {
-                assert_eq!((id.kind, id.revision), (91, 2));
+                assert!(skippable(&plan, id.kind.into(), id.revision.into()));
                 skipped += 1;
             }
         }

@@ -91,7 +91,8 @@ impl Prepared {
         admission.query = journal.resources.query.clone();
         (admission.explosions, admission.host_content) = bfe_sim::host::mission_content_tables(
             &context, admission.handles.store_source, &journal.resources.registry,
-            &journal.resources.definitions.registry.combat, &journal.resources.building_sources,
+            // A 2005 auto turret's explosion is found through its deployed item.
+            &journal.resources.definitions.registry.definitions().cloned().collect::<Vec<_>>(), &journal.resources.building_sources,
         )?;
         // A script whose setup fails ends as a draw: the engine reports it on its opening tick.
         let engine = Box::new(Native::scripted(context, &admission, Some(&journal.resources.definitions))?);

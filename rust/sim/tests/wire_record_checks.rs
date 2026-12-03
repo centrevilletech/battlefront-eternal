@@ -1,7 +1,8 @@
 //! A 2005 match's receiver checks every 2005 record before anything of its
 //! part is stored or acknowledged, finds the kind, revision and extent of a
 //! record it does not know from the carrier alone, and skips what the match
-//! marks optional; a 2004 battle's receiver reads every field as released.
+//! marks optional or leaves unnamed when this build does not know the kind;
+//! a 2004 battle's receiver reads every field as released.
 use bfe_presentation::{network::{RecordChecks, Session}, network_layout::net_header as h};
 use bfe_sim::gen::{WireField, WireSnapshot};
 use bfe_sim::movement::soldier::swbf2::{body, ControlSpeed, Tuning};
@@ -83,9 +84,17 @@ fn record(revision: u16, body: &[u8]) -> Vec<u8> { [&revision.to_le_bytes()[..],
 #[test]
 fn a_2005_match_refuses_invalid_and_unnamed_records_a_2004_battle_reads_them_as_released() {
     let display = revisions::field_schema(revisions::SOLDIER_DISPLAY);
-    for (schema, payload) in [(display, record(1, &[0xff])), (display, record(2, &[0, 128, 8])), (display, vec![1]),
-        (revisions::field_schema(revisions::COMBAT_DISPLAY), record(1, &[1, 2])), (0x0277, record(1, &[]))]
-    {
+    for (schema, payload) in [
+        (display, record(1, &[0xff])),
+        (display, record(2, &[0, 128, 8])),
+        (display, vec![1]),
+        (revisions::field_schema(revisions::COMBAT_DISPLAY), record(1, &[1, 2])),
+        // A kind this build knows, missing from the ground table, is refused.
+        (revisions::field_schema(revisions::FIGHTER), record(1, &[])),
+        // An unknown unannounced kind at revision 0 or truncated is refused.
+        (0x0277, record(0, &[])),
+        (0x0277, vec![1]),
+    ] {
         // As released: any field is published and the snapshot acknowledged.
         let (result, complete, _) = deliver(vec![field(2., schema, payload.clone())], None, None);
         assert!(result.is_ok() && complete, "2004 {schema:#x}");
@@ -93,6 +102,12 @@ fn a_2005_match_refuses_invalid_and_unnamed_records_a_2004_battle_reads_them_as_
         let (result, complete, _) = deliver(vec![field(2., schema, payload)], Some(checks(plan_of(WRITES))), None);
         assert!(result.is_err() && !complete, "2005 {schema:#x}: {result:?}");
     }
+    // An unannounced kind this build does not know at a nonzero revision is
+    // skipped (acknowledged, never published); a 2004 battle publishes it.
+    let (result, complete, records) = deliver(vec![field(2., 0x0277, record(1, &[]))], None, None);
+    assert!(result.is_ok() && complete && records == 1.);
+    let (result, complete, records) = deliver(vec![field(2., 0x0277, record(1, &[]))], Some(checks(plan_of(WRITES))), None);
+    assert!(result.is_ok() && complete && records == 0., "{result:?} {records}");
     // A valid display field is read and acknowledged.
     let (result, complete, records) = deliver(vec![field(100_002., display, record(1, &[0, 128, 8]))], Some(checks(plan_of(WRITES))), None);
     assert!(result.is_ok() && complete && records >= 1.);
@@ -305,4 +320,211 @@ fn a_late_correction_cannot_reset_the_class_of_the_current_life() {
     assert_eq!(seen[..3], [(3., true, 1., 3.), (9., true, 1., 9.), (6., true, 0., 9.)]);
     // Tick 12 is refused: nothing of it published, the acknowledgement still 9.
     assert_eq!(seen[3], (12., false, 0., 9.));
+}
+
+// Kind 37 (TURRET_AIM) travels only inside its gunner's own BNO1 datagram:
+// never in shared BNS1, never in a watcher's stream, never for a bot-manned
+// turret. Every BNO1 tick carries its matching ask (including when the ask
+// returns to [0, 0] against an older [0, 0] baseline), an older client skips
+// the optional field in BNO1 with no fault, and a bad/unnamed one is refused.
+#[test]
+fn turret_aim_travels_only_in_gunners_own_datagram_and_skips_for_older_clients() {
+    use bfe_presentation::network_layout::{net_kind as k, net_record as r};
+    use bfe_sim::{
+        gen::{BlockHeader, WirePublicationOutput, WireSpan},
+        store::{StrId, Strings},
+        wire::{
+            bounds::Capacity,
+            codec,
+            edges::Host as EdgeHost,
+            host::Host,
+            journal::Events,
+            publisher::{Actor, Correction, Fields, OwnCapture, Personal, Publisher, World},
+            revisions::{Support, TURRET_AIM},
+            turret_aim, Runtime,
+        },
+    };
+    struct Bench {
+        gunner_peer: u32,
+        ask: Option<(f64, [f64; 2])>,
+        own: Vec<u8>,
+        edges: Vec<EdgeHost>,
+        strings: Strings,
+    }
+    impl World for Bench {
+        fn capture(&mut self, tick: f64, epoch: f64, runtime: &mut Runtime) -> codec::Result<()> {
+            runtime.capture_canonical(tick, epoch, &[], std::iter::empty(), &self.strings)
+        }
+        fn actor(&self, peer: u32) -> Actor {
+            Actor {
+                present: true, spectator: false, unit: Some((f64::from(peer), 1.)),
+                position: Some([0., 0., 0.]), ack: 1., ack_tick: 1., discarded_input: 0., discarded_actions: 0.,
+                spawn_protected: false,
+            }
+        }
+        fn summaries(&mut self, _: u32, _: f64, fields: &mut Fields) -> codec::Result<()> { fields.clear(); Ok(()) }
+        fn own(&mut self, peer: u32, _: f64) -> codec::Result<Correction<'_>> {
+            Ok(Correction { id: f64::from(peer), generation: 1., schema: 11., payload: &self.own })
+        }
+        fn own_with_ask(&mut self, peer: u32, _: f64) -> codec::Result<OwnCapture<'_>> {
+            let turret_ask = if peer == self.gunner_peer { self.ask } else { None };
+            Ok(OwnCapture { correction: Correction { id: f64::from(peer), generation: 1., schema: 11., payload: &self.own }, turret_ask })
+        }
+        fn events(&mut self, events: &mut Events) { events.begin(); }
+        fn status(&self, id: StrId) -> &[u16] { self.strings.units(id) }
+        fn edges(&self, handle: usize) -> Option<&EdgeHost> { self.edges.get(handle) }
+    }
+    let idle = [&50f64.to_le_bytes()[..], &[0], &0f64.to_le_bytes(), &0u32.to_le_bytes()].concat();
+    let payload = own_payload(1, body::SCHEMA, &record(1, &compact(&idle)));
+    let bounds = PositionBounds::LEGACY;
+    let mut runtime = Runtime::for_battle(bounds, Capacity::LEGACY);
+    runtime.reserve_world(4, Capacity::LEGACY.fields).unwrap();
+    let mut host = Host::new(false, 100_000., 5000., 1.);
+    host.interval = 3.;
+    let mut publisher = Publisher::for_battle(bounds, Capacity::LEGACY);
+    publisher.admit(2);
+    for (id, peer, edge) in [(101u32, 1u32, 0usize), (102, 2, 1)] {
+        host.add(id, 0.);
+        let c = host.client_mut(id);
+        (c.started, c.ready) = (true, true);
+        c.publication = Some(Personal::new(peer, edge).unwrap());
+    }
+    let mut bench = Bench {
+        gunner_peer: 1, ask: Some((5., [0.0, 0.0])), own: payload.clone(),
+        edges: vec![EdgeHost::default(), EdgeHost::default()], strings: Strings::default(),
+    };
+    let mut gunner = Session::new();
+    gunner.reserve_receive();
+    gunner.admit_swbf2();
+    gunner.check_records(checks(plan_of(WRITES)));
+
+    let mut watcher = Session::new();
+    watcher.reserve_receive();
+    watcher.admit_swbf2();
+    watcher.check_records(checks(plan_of(WRITES)));
+
+    let older_supports: Vec<Support> = SUPPORTS.iter().copied().filter(|s| s.kind != TURRET_AIM).collect();
+    let older_plan = revisions::plan(&Table::of(WRITES), &Supports::of(&older_supports)).unwrap();
+    let mut old_gunner = Session::new();
+    old_gunner.reserve_receive();
+    old_gunner.admit_swbf2();
+    old_gunner.check_records(checks(older_plan));
+
+    let read_asks = |session: &Session| -> Vec<(u32, f64, Vec<u8>)> {
+        let mut out = Vec::new();
+        for at in 0..(session.header[h::RECORDS] as usize) {
+            let lease = session.leases.publications[at] as usize;
+            let row = &session.leases.records[lease * r::STRIDE..][..r::STRIDE];
+            if row[r::KIND] as u32 == k::SUMMARY && row[r::SCHEMA] == turret_aim::SCHEMA {
+                let off = row[r::PAYLOAD_OFFSET] as usize;
+                let len = row[r::PAYLOAD_LENGTH] as usize;
+                out.push((row[r::ID] as u32, row[r::TICK], session.leases.payloads[off..off + len].to_vec()));
+            }
+        }
+        out
+    };
+
+    // Tick 3: gunner at rest [0, 0] (acked as baseline 3).
+    // Tick 6: gunner flicks [0.6, -0.1] (NOT acked yet, so baseline stays 3).
+    // Tick 9: gunner stops [0, 0] again while baseline is STILL 3: must still emit [0, 0] at tick 9!
+    // Tick 12: gunner vacates (None; simulates bot-only or unmounted): emits Removed, watcher sees none.
+    let steps = [
+        (3., Some((5., [0.0, 0.0])), true),
+        (6., Some((5., [0.6, -0.1])), false),
+        (9., Some((5., [0.0, 0.0])), true),
+        (12., None, true),
+    ];
+    for (tick, ask, ack_gunner) in steps {
+        bench.ask = ask;
+        let at = tick * 1000. / 60.;
+        for id in [101u32, 102] { host.client_mut(id).heard_at = at; }
+        publisher.run(&mut host, &mut runtime, &mut bench, tick, at, 1_700_000_000_000. + at, 0.);
+        let words = &publisher.block.words;
+        let heap = words[BlockHeader::HEAP] as usize;
+        let out = WirePublicationOutput::take(&words[BlockHeader::WORDS..], &words[heap..]);
+        let span = |s: &WireSpan| publisher.bytes[s.offset as usize..(s.offset + s.length) as usize].to_vec();
+        let shared_for = |cid: u32| -> Vec<Vec<u8>> {
+            out.shared.iter().filter(|g| g.clients.contains(&cid)).flat_map(|g| g.parts.iter().map(span)).collect()
+        };
+        let own_for = |cid: u32| -> Vec<u8> {
+            out.own.iter().find(|o| o.client == cid).map(|o| span(&o.span))
+                .unwrap_or_else(|| panic!("missing BNO1 for client {cid} at tick {tick}"))
+        };
+        let gunner_bno = own_for(101);
+        let watcher_bno = own_for(102);
+
+        // Shared BNS1 parts must NEVER carry TURRET_AIM.
+        for part in shared_for(101) {
+            assert!(gunner.receive_with_bounds(&part, &bounds).is_ok());
+            assert!(read_asks(&gunner).is_empty(), "BNS1 carried TURRET_AIM at tick {tick}");
+            assert!(old_gunner.receive_with_bounds(&part, &bounds).is_ok());
+            assert!(read_asks(&old_gunner).is_empty());
+        }
+        for part in shared_for(102) {
+            assert!(watcher.receive_with_bounds(&part, &bounds).is_ok());
+            assert!(read_asks(&watcher).is_empty(), "watcher BNS1 carried TURRET_AIM at tick {tick}");
+        }
+        // Watcher BNO1 must NEVER carry TURRET_AIM.
+        assert!(watcher.receive_with_bounds(&watcher_bno, &bounds).is_ok());
+        assert!(read_asks(&watcher).is_empty(), "watcher BNO1 carried TURRET_AIM at tick {tick}");
+        host.accept_ack(102, watcher.header[h::ACK_TICK], 1.);
+
+        // Old client receiving gunner's BNO1 skips TURRET_AIM with zero fault and completes.
+        assert!(old_gunner.receive_with_bounds(&gunner_bno, &bounds).is_ok(), "old client faulted on BNO1 at tick {tick}");
+        assert!(read_asks(&old_gunner).is_empty(), "old client must skip TURRET_AIM");
+        assert_eq!(old_gunner.header[h::ACK_TICK], tick);
+
+        // New gunner receives exact TURRET_AIM at tick 3, 6, 9 and Removed at tick 12.
+        assert!(gunner.receive_with_bounds(&gunner_bno, &bounds).is_ok());
+        let got = read_asks(&gunner);
+        match ask {
+            Some((id, want)) => {
+                assert_eq!(got.len(), 1, "expected TURRET_AIM in gunner BNO1 at tick {tick}");
+                assert_eq!((got[0].0, got[0].1), (id as u32, tick));
+                assert_eq!(turret_aim::decode(&got[0].2), Some(want));
+            }
+            None => {
+                assert_eq!(got.len(), 1, "expected Removed TURRET_AIM on vacate at tick {tick}");
+                assert!(got[0].2.is_empty());
+            }
+        }
+        if ack_gunner {
+            host.accept_ack(101, gunner.header[h::ACK_TICK], 1.);
+        }
+    }
+
+    // Malformed or unnamed TURRET_AIM inside BNO1 is rejected before anything is published
+    // or acknowledged (Session::own turns own-section faults into missing/unaccepted).
+    let mut bad_payload = Vec::new();
+    turret_aim::encode_into([f64::NAN, 0.0], &mut bad_payload);
+    let mut summary = Writer::default();
+    codec::world_section_into(&mut summary, &[field(5., revisions::field_schema(TURRET_AIM), bad_payload)], &[]).unwrap();
+    let mut corr = Writer::default();
+    codec::own_correction_into(&mut corr, 1., 1., 11., &payload, None).unwrap();
+    let mut bad_own = Writer::default();
+    own_datagram_into(&mut bad_own, OwnParts {
+        epoch: 1., tick: 3., interval: 3., baseline: 0., ack: 0., second: false, count: 1.,
+        correction: Some(&corr.0), summaries: Some(&summary.0), cosmetics: None,
+    }).unwrap();
+    let mut strict = Session::new();
+    strict.reserve_receive();
+    strict.admit_swbf2();
+    strict.check_records(checks(plan_of(WRITES)));
+    assert!(strict.receive_with_bounds(&bad_own.0, &bounds).is_ok());
+    assert_eq!((strict.header[h::VALID], strict.header[h::RECORDS], strict.header[h::ACK_TICK]), (0., 0., 0.));
+
+    let mut good_payload = Vec::new();
+    turret_aim::encode_into([0.2, 0.0], &mut good_payload);
+    codec::world_section_into(&mut summary, &[field(5., revisions::field_schema(TURRET_AIM), good_payload)], &[]).unwrap();
+    own_datagram_into(&mut bad_own, OwnParts {
+        epoch: 1., tick: 3., interval: 3., baseline: 0., ack: 0., second: false, count: 1.,
+        correction: Some(&corr.0), summaries: Some(&summary.0), cosmetics: None,
+    }).unwrap();
+    let without: Vec<Entry> = WRITES.iter().copied().filter(|e| e.kind != TURRET_AIM).collect();
+    let mut unnamed = Session::new();
+    unnamed.reserve_receive();
+    unnamed.admit_swbf2();
+    unnamed.check_records(checks(plan_of(&without)));
+    assert!(unnamed.receive_with_bounds(&bad_own.0, &bounds).is_ok());
+    assert_eq!((unnamed.header[h::VALID], unnamed.header[h::RECORDS], unnamed.header[h::ACK_TICK]), (0., 0., 0.));
 }

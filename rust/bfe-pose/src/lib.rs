@@ -301,3 +301,5 @@ pub mod timeline;
 pub mod smoothing;
 
 pub mod character;
+
+pub mod slew;

@@ -356,7 +356,9 @@ impl GroundProbe {
             .copy_from_slice(world.movement.flags_mut());
         let id = crate::units::f3::collision_world_in(&world.units);
         let slots = [(); ProbeKind::SLOTS].map(|_| {
-            let mover = movement.new_mover(id, |_| {});
+            let mover = movement.new_mover(id, |m| {
+                m.step_family = bfe_family::GameFamily::Swbf2;
+            });
             movement.reserve_mover(mover, 256, 16, 512);
             Slot {
                 mover,
@@ -573,6 +575,9 @@ impl GroundProbe {
         if drive.is_none() {
             let mover = movement.mover(id);
             *mover = Mover::new(mover.world);
+            // It drives as the probe always has, but climbs steps by the 2005
+            // body's rule, so it finds no step the soldier it routes for refuses.
+            mover.step_family = bfe_family::GameFamily::Swbf2;
             mover.max_speed = 6.5;
             mover.max_strafe = 4.5;
             mover.max_jump = 7.5;
@@ -1445,6 +1450,72 @@ mod tests {
             assert!(!crosses(world, edge, street, DROP), "a planned drop stops at its limit");
             probe(world).begin_tick(2);
             assert!(crosses(world, edge, street, DEEP_DROP), "the deep drop reaches the street");
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn ground_probe_uses_the_2005_step_rule_on_ramps_and_sloped_risers() {
+        let mut vertices: Vec<f32> = Vec::new();
+        let mut triangles: Vec<u32> = Vec::new();
+        let mut quad = |a: [f32; 3], b: [f32; 3], c: [f32; 3], d: [f32; 3]| {
+            let base = (vertices.len() / 3) as u32;
+            vertices.extend(a);
+            vertices.extend(b);
+            vertices.extend(c);
+            vertices.extend(d);
+            triangles.extend([base, base + 2, base + 1, base, base + 3, base + 2]);
+        };
+        // Lane A (z in [-3, 3]): floor to x = 2, 0.35 m riser, 26 deg sloped tread to x = 3.2, level top to x = 12.
+        let rad = |deg: f64| deg * std::f64::consts::PI / 180.0;
+        let top = (0.35 + 1.2 * v8math::tan(rad(26.0))) as f32;
+        quad([-4., 0., -3.], [2., 0., -3.], [2., 0., 3.], [-4., 0., 3.]);
+        quad([2., 0., -3.], [2., 0.35, -3.], [2., 0.35, 3.], [2., 0., 3.]);
+        quad([2., 0.35, -3.], [3.2, top, -3.], [3.2, top, 3.], [2., 0.35, 3.]);
+        quad([3.2, top, -3.], [12., top, -3.], [12., top, 3.], [3.2, top, 3.]);
+        // Lane B (z in [8, 14]): continuous two-slope ramp (16 deg then 28 deg) with a flat top.
+        let y1 = (2.0 * v8math::tan(rad(16.0))) as f32;
+        let y2 = y1 + (2.0 * v8math::tan(rad(28.0))) as f32;
+        quad([-4., 0., 8.], [0., 0., 8.], [0., 0., 14.], [-4., 0., 14.]);
+        quad([0., 0., 8.], [2., y1, 8.], [2., y1, 14.], [0., 0., 14.]);
+        quad([2., y1, 8.], [4., y2, 8.], [4., y2, 14.], [2., y1, 14.]);
+        quad([4., y2, 8.], [12., y2, 8.], [12., y2, 14.], [4., y2, 14.]);
+
+        let polygons = (0..triangles.len() as u32 / 3).collect::<Vec<_>>();
+        let scene = MapCollision {
+            tri_bounds: triangle_bounds(&vertices, &triangles),
+            positions: vertices.into(),
+            indices: triangles.into(),
+            polygons: polygons.into(),
+            masks: Vec::new().into(),
+            grid: None,
+            terrain_positions: Vec::new().into(),
+            terrain_indices: Vec::new().into(),
+            has_terrain: false,
+            kill_y: -40.,
+        };
+        let ctx = Context::new();
+        let tree = build(Positions::F32(&scene.positions), &scene.indices);
+        let installed = ctx.collision_install(&scene, &tree, None).unwrap();
+        ctx.world(|world| {
+            crate::units::f3::f3_init_in(world, installed.world, -40., 0).unwrap();
+            world.ai.ground_probe = Some(Box::new(GroundProbe::new(world)));
+            probe(world).begin_tick(1);
+            assert!(
+                crosses(world, Vec3::new(-1.0, 0.0, 0.0), Vec3::new(6.0, f64::from(top), 0.0), 0),
+                "probe must climb a 0.35 m riser with a 26 deg sloped tread"
+            );
+            let slot_mover = probe(world).slots[0].mover;
+            assert_eq!(
+                probe(world).movement.mover(slot_mover).step_family,
+                bfe_family::GameFamily::Swbf2,
+                "probe mover must use the 2005 step rule"
+            );
+            probe(world).begin_tick(2);
+            assert!(
+                crosses(world, Vec3::new(-1.0, 0.0, 11.0), Vec3::new(7.0, f64::from(y2), 11.0), 0),
+                "probe must climb a continuous two-slope ramp"
+            );
         })
         .unwrap();
     }

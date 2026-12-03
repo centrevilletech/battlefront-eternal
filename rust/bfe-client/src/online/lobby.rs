@@ -301,8 +301,13 @@ mod tests {
     fn an_optional_record_this_build_does_not_implement_is_skipped() {
         let mut lobby = admitted(&[WRITES[0], WRITES[1], written(SIT_OUT), Entry { kind: 99, revision: 4, required: false }]);
         lobby.message(true, &serde_json::to_vec(&record_message(99, 4, json!({"anything": [1, 2]}))).unwrap(), 0.).unwrap();
-        // A kind the match does not name is refused.
-        assert!(lobby.message(true, &record(77, json!(null)), 0.).is_err());
+        // A kind the match does not name and this build does not know is
+        // skipped the same way; one this build knows (a fighter's record) means
+        // the table is wrong and is refused; another revision of the optional
+        // kind is refused.
+        assert!(lobby.message(true, &record(77, json!(null)), 0.).is_ok());
+        assert!(lobby.message(true, &record(bfe_sim::wire::revisions::FIGHTER, json!(null)), 0.).is_err());
+        assert!(lobby.message(true, &serde_json::to_vec(&record_message(99, 5, json!(null))).unwrap(), 0.).is_err());
     }
 
     // Generated messages near the record shapes: whatever the reader keeps

@@ -528,6 +528,8 @@ pub struct Scene {
     pub(crate) characters: Option<crate::characters::Characters>,
     /// The saberEffects setting is Enhanced (2005 blades: tinted glow, longer trail).
     pub(crate) saber_enhanced: bool,
+    /// Enhanced: soldiers taken off the field alive fade out, the player's own next body fades in.
+    pub(crate) arrivals_enhanced: bool,
     pub spawn_objectives: [Vec<String>;2],
     pub spawn_vehicles: std::collections::HashMap<String,[Vec<String>;2]>,
     pub menu_grid: Option<u32>,
@@ -1614,6 +1616,13 @@ impl Scene {
                 &static_content.record_names,
                 &static_content.records,
             );
+            if !is_space {
+                static_content.ground_anims = crate::world_anim::GroundAnimView::new(
+                    &content.content.battle,
+                    &static_content.record_instances,
+                    &static_content.records,
+                );
+            }
             static_content.portals = crate::portals::PortalCuller::new(
                 &content.map["portals"],
                 &static_content.record_names,
@@ -1757,6 +1766,12 @@ impl Scene {
             }
             for (i, id) in layer_ids.iter().take(8).enumerate() {
                 samplers[L::SAMPLERS_LAYERS + i] = textures[*id] as i32;
+            }
+            // A 2005 energy material pulses: remembered by its place among the static worlds.
+            if let Some((floor, speed)) = crate::static_scene::energy_of(&content.energy, &mesh.material.record, &mesh.name)
+                .filter(|_| !mesh.material.far)
+            {
+                static_content.energy_worlds.push((bridge.static_world_count(), floor, speed));
             }
             let world_id = bridge.static_world(
                 source,
@@ -2125,6 +2140,7 @@ impl Scene {
                 infantry,
                 characters,
                 saber_enhanced: false,
+                arrivals_enhanced: false,
                 bridge,
                 resources,
                 far_source,
@@ -2708,14 +2724,19 @@ impl Scene {
                 characters.set_hidden_crew(&[]);
                 characters.set_chair_riders(&[]);
                 characters.set_saber_enhanced(self.saber_enhanced);
+                characters.set_arrivals(self.arrivals_enhanced);
             }
-            // A ground battlefield's own animation groups (fans, spinners,
-            // swaying lamps) run from the battle's start on its shown tick,
-            // so every client draws them where the others do. Space moves
+            // A ground battlefield's animated props (fans, spinners, swaying
+            // lamps, the bridges and gates its mission moves) stand where the
+            // battle's group clocks put them at its shown tick, so every client
+            // draws them where the server has them. Space moves
             // its animated props from the battle's own frames below.
             if receiver.space.is_none() {
-                self.static_content.update_animations(receiver.clock.shown / 60.);
+                self.static_content.update_battle_animations(receiver.world_anim_clocks.as_deref(), receiver.clock.shown);
             }
+            // Energy materials pulse on every map: the Death Star's and
+            // Kamino's, maps without terrain, as much as Utapau's.
+            self.static_content.update_energy(&mut self.bridge, receiver.clock.shown / 60.);
             if let (Some(history), Some(fleet)) = (&receiver.space, &mut resources.space_fleet) {
                 // Online: the predicted own craft or chair stands in for the
                 // replicated one.
@@ -2855,6 +2876,11 @@ impl Scene {
         }
         self.bridge.r.core.profile.cpu("presentation",timer);
     }
+    pub fn set_use_hud_key(&mut self, key: &str) {
+        if let Some(online) = &mut self.online {
+            online.hud.set_use_key(&mut self.bridge, key);
+        }
+    }
     pub fn set_flight_hud_key(&mut self, key: &str) {
         if let Some(online) = &mut self.online {
             online.hud.set_flight_key(&mut self.bridge, key);
@@ -2974,8 +3000,11 @@ impl Scene {
         // In the static scenery viewer, step world animations from the view's explicit time.
         // Live battles keep world animations out of the presentation clock and drive them
         // explicitly from the fixed 60 Hz simulation tick via `update_animations_sim`.
-        if self.online.is_none() && !self.static_content.animations.is_empty() {
-            self.static_content.update_animations(view.values[35]);
+        if self.online.is_none() {
+            if !self.static_content.animations.is_empty() {
+                self.static_content.update_animations(view.values[35]);
+            }
+            self.static_content.update_energy(&mut self.bridge, view.values[35]);
         }
         if self.static_content.portals.is_active() {
             let mut wide_proj = view.values[..16].try_into().unwrap_or([0.; 16]);

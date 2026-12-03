@@ -39,6 +39,9 @@ impl WeaponDraws for Draws<'_> {
     fn legacy(&mut self, i: u32) -> f64 { self.draw(i) }
     fn seeded(&mut self, _: f64, _: f64) {}
     fn admit(&mut self, _: u32) -> Admission { Admission::Yes }
+    fn record_weapon_fault(&mut self, detail: &'static str) {
+        self.world_ctx.record_fault(crate::world::owner::FaultKind::WeaponTick, detail);
+    }
 }
 
 const INPUT_CAPACITY: usize = 262144;
@@ -585,7 +588,7 @@ impl<'w, 'a> World<'w, 'a> {
             if let Some(services) = &mut self.services {
                 // SeatsWorld.kill follows lease removal and body placement. It
                 // must finish native death and its blast before the next occupant.
-                crate::combat::live::damage_in(world_ctx, reference, f64::INFINITY, attacker, services.reborrow());
+                crate::combat::live::ordered_damage_in(world_ctx, reference, f64::INFINITY, attacker, services.reborrow());
                 return;
             }
             touch_unit_in(&mut world_ctx.fleet, &mut world_ctx.units,&world_ctx.sim.store, reference); super::publish_in(world_ctx);
@@ -1116,22 +1119,38 @@ pub(crate) fn turret_body_in(fleet:&super::super::Fleet, r: Ref<Turret>) -> Opti
 pub(crate) fn wire_turret_count_in(fleet:&super::super::Fleet) -> usize {
     fleet.seats.as_ref().map_or(0, |s| s.owner.crews.turrets.len())
 }
+pub(crate) fn wire_own_turret_mount(
+    t: &crate::seats::turrets::TurretSide,
+    id: f64,
+    life: f64,
+    weapon: Option<&crate::gen::Weapon>,
+    own: &mut crate::wire::store_own::Capture,
+    defs: &crate::combat::defs::WeaponDefs,
+) -> Result<Option<(f64, [f64; 2])>, &'static str> {
+    let aim = [t.yaw, t.pitch, t.yaw_vel, t.pitch_vel, t.gun_yaw, t.gun_pitch];
+    if let Some(weapon) = weapon {
+        own.mount(3, id, life, 0., &aim, 0, &[(weapon, t.barrel)], defs)?;
+    } else {
+        own.mount(3, id, life, 0., &aim, 0, &[], defs)?;
+    }
+    Ok(t.desc.slew.map(|_| (id, [t.ask_yaw, t.ask_pitch])))
+}
+
 /// captureMountedControl keeps the stationary gun's aim rates and barrel
-/// beside its canonical weapon. No turret publication or pose work runs here.
+/// beside its canonical weapon. Returns the turret's `(id, [ask_yaw, ask_pitch])`
+/// when it is a 2005 slewing turret (carried only in the gunner's own datagram),
+/// or `None` for a 2004 turret. No turret publication or pose work runs here.
 pub(crate) fn wire_own_turret_in(fleet:&super::super::Fleet, units:&crate::units::owner::Units, battle:&crate::battle::owner::BattleOwner, store: &Store, reference: Ref<Turret>, own: &mut crate::wire::store_own::Capture,
-    defs: &crate::combat::defs::WeaponDefs) -> Result<(), &'static str> {
+    defs: &crate::combat::defs::WeaponDefs) -> Result<Option<(f64, [f64; 2])>, &'static str> {
     let st = fleet.seats.as_ref().ok_or("mounted control lease prerequisite missing")?;
     let t = st.owner.crews.turrets.iter().find(|t| t.turret == reference).ok_or("mounted control lease prerequisite missing")?;
     let (_, member, frame, _) = crate::units::f3_props::wire_turret_in(units,battle,store, reference).ok_or("mounted control lease prerequisite missing")?;
-    let aim = [t.yaw, t.pitch, t.yaw_vel, t.pitch_vel, t.gun_yaw, t.gun_pitch];
     let id = crate::units::registry::target_id(member) as f64;
     let life = frame.target_generation.unwrap_or(0.);
     if !t.lease.and_then(|r| store.seat_lease.get(r)).is_some_and(|l| l.turret == Some(reference) && !l.released) {
         return Err("mounted control lease prerequisite missing");
     }
-    if let Some(weapon) = st.weapons.get(t.index).and_then(Option::as_ref) {
-        own.mount(3, id, life, 0., &aim, 0, &[(&weapon.state, t.barrel)], defs)
-    } else { own.mount(3, id, life, 0., &aim, 0, &[], defs) }
+    wire_own_turret_mount(t, id, life, st.weapons.get(t.index).and_then(Option::as_ref).map(|w| &w.state), own, defs)
 }
 /// Borrow completed crew angles beside the health owner's scalar sample.
 /// No posed barrel, collision or lazy rider-shape reader runs here.
@@ -1198,11 +1217,28 @@ pub(crate) fn turret_team_in(world_ctx: &mut crate::world::owner::World, r: Ref<
     Some(turret.lease.and_then(|lease| world_ctx.sim.store.seat_lease.get(lease))
         .map_or(fallback, |lease| lease.team))
 }
+/// A 2005 gunner's mouse for one command (`unit` his body), taken into the turret he mans
+/// once; false when he mans none (or a 2004 one).
+pub(crate) fn turret_ask_in(world_ctx: &mut crate::world::owner::World, unit: Ref<Unit>, look: [f64; 2], dt: f64) -> bool {
+    if world_ctx.fleet.seats.is_none() { return false; }
+    let store = &world_ctx.sim.store;
+    let Some(lease) = store.unit.get(unit).and_then(|u| u.seat) else { return false };
+    let Some((turret, holder)) = store.seat_lease.get(lease).filter(|l| !l.released).and_then(|l| Some((l.turret?, l.unit?.slot))) else { return false };
+    seats_owner(&mut world_ctx.fleet).crews.ask(turret, lease, holder, look, dt)
+}
+#[cfg(test)]
+pub(crate) fn add_test_turret_in(world_ctx: &mut crate::world::owner::World, side: crate::seats::turrets::TurretSide) {
+    seats_state(&mut world_ctx.fleet.seats).owner.add_turret(side);
+}
+#[cfg(test)]
+pub(crate) fn test_turret_ask_in(world_ctx: &crate::world::owner::World, turret: Ref<Turret>) -> Option<[f64; 2]> {
+    world_ctx.fleet.seats.as_ref()?.owner.crews.turrets.iter().find(|t| t.turret == turret).map(|t| [t.ask_yaw, t.ask_pitch])
+}
 pub(crate) fn turret_life_in(world_ctx: &mut crate::world::owner::World, r: Ref<Turret>, alive: bool, attacker: Attacker, life: f64, center: Vector3, radius: f64) {
     let Some(index) = seats_state(&mut world_ctx.fleet.seats).owner.crews.turrets.iter().position(|t| t.turret == r) else { return };
     seats_state(&mut world_ctx.fleet.seats).turret_lives[index] = life;
     let t = &mut seats_state(&mut world_ctx.fleet.seats).owner.crews.turrets[index];
-    t.alive = alive; t.last_attacker = By::Record(attacker); t.sphere = (center, radius);
+    t.set_alive(alive); t.last_attacker = By::Record(attacker); t.sphere = (center, radius);
     touch_turret_in(&mut world_ctx.fleet, r);
 }
 pub(crate) fn turret_destroyed_in(world_ctx: &mut crate::world::owner::World, r: Ref<Turret>, services: crate::units::f3::WorldServices<'_>) {
@@ -1304,8 +1340,14 @@ pub(crate) fn f2_turret_life_in(world_ctx: &mut crate::world::owner::World) {
         if a.generation < seats_state(&mut world_ctx.fleet.seats).turret_lives[index] { return; }
         seats_state(&mut world_ctx.fleet.seats).turret_lives[index] = a.generation;
         let t = &mut seats_state(&mut world_ctx.fleet.seats).owner.crews.turrets[index];
-        t.alive = a.alive; t.last_attacker = By::Record(a.attacker); t.sphere = (vec(&a.center), a.radius);
+        t.set_alive(a.alive); t.last_attacker = By::Record(a.attacker); t.sphere = (vec(&a.center), a.radius);
     }
+}
+
+// A rider leans with the turret's turn over the most it turns (a 2005 turret's class speed).
+fn turret_rider_lean(t: &crate::seats::turrets::TurretSide, timed: bool) -> f64 {
+    let top = t.desc.slew.map_or(t.desc.turn_rate, |s| s.yaw_speed);
+    if timed || !seats::truthy(top) { 0. } else { t.yaw_vel / top }
 }
 
 // The command and publication use one completed native rider sample. Do not
@@ -1317,7 +1359,7 @@ fn sample_turret_rider_in(units:&mut crate::units::owner::Units,store: &Store, c
     t.origin();let point=t.seat_point();let mut turn=three::Quaternion::default();
     let node=t.rig.seat.unwrap_or(t.rig.root);t.rig.tree.get_world_quaternion(node,&mut turn);
     let pitch=if s.timed[index] {0.}else{-t.pitch/(45.*(std::f64::consts::PI/180.))};
-    let yaw=if s.timed[index]||!seats::truthy(t.desc.turn_rate) {0.}else{t.yaw_vel/t.desc.turn_rate};
+    let yaw=turret_rider_lean(t, s.timed[index]);
     super::riders::turret_sample(units,riders, store, clips, unit, t.turret, t.desc.rider, point, turn, pitch, yaw);
 }
 
@@ -1343,7 +1385,7 @@ fn publish_turrets_in(units:&mut crate::units::owner::Units,store: &Store, clips
         let node = t.rig.seat.unwrap_or(t.rig.root); t.rig.tree.get_world_quaternion(node, &mut turn);
         out.seat_turn = [turn.x, turn.y, turn.z, turn.w];
         out.sample_pitch = if s.timed[i] { 0.0 } else { -t.pitch / (45.0 * (std::f64::consts::PI / 180.0)) };
-        out.sample_turn = if s.timed[i] || !seats::truthy(t.desc.turn_rate) { 0.0 } else { t.yaw_vel / t.desc.turn_rate };
+        out.sample_turn = turret_rider_lean(t, s.timed[i]);
         out.sample_time = s.timed[i].then_some(0.0);
         if let Some(w) = &s.weapons[i] {
             out.weapon.as_mut().unwrap().clone_from(&w.state); out.random_binding = w.random_binding;
@@ -1415,6 +1457,11 @@ impl CrewWorld for World<'_, '_> {
             };
             let body = seats_state(&mut world_ctx.fleet.seats).owner.crews.turrets[turret].desc.body;
             let round = if let Some(def) = def {
+                if let Some(u) = owner {
+                    let ur = unit_ref(&world_ctx.units, u);
+                    let human = world_ctx.sim.store.unit.get(ur).is_some_and(|unit| unit.human);
+                    crate::units::f3::end_spawn_on_attack_in(&mut world_ctx.units, ur.slot, human);
+                }
                 super::firing::fire_round_in(world_ctx, def, v3(origin), v3(direction), owner.map_or(OrdnanceOwner::Null, |u| OrdnanceOwner::Unit(unit_ref(&world_ctx.units,u))),
                     body, BeamSource::Emitter(Ref::new(lease.slot, lease.gen | EMITTER_MASK)), channel, target_id, target_generation, None, self.services.as_mut().map(crate::units::f3::WorldServices::reborrow))
             } else { None };
@@ -1738,5 +1785,28 @@ mod native_banks {
         assert_eq!(descriptor.header_words,F2SeatHeader::WORDS as u32);
         assert_eq!([descriptor.input,descriptor.ordnance,descriptor.leases,descriptor.units,descriptor.controls,descriptor.effects,
             descriptor.turrets,descriptor.events,descriptor.riders],[0;9]);
+    }
+    #[test]
+    fn rider_lean_uses_class_speed_for_2005_turrets_and_turn_rate_for_2004() {
+        use crate::seats::turrets::{Slew, TurretDesc, TurretSide};
+        let mut t2005 = TurretSide {
+            yaw_vel: 1.5,
+            desc: TurretDesc {
+                turn_rate: 3.8,
+                slew: Some(Slew { yaw_speed: 1.5, pitch_speed: 1.0, yaw_ramp: 10.0, pitch_ramp: 10.0 }),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert!((turret_rider_lean(&t2005, false) - 1.0).abs() < 1e-12);
+        assert_eq!(turret_rider_lean(&t2005, true), 0.0);
+        t2005.desc.slew = Some(Slew { yaw_speed: 0.0, pitch_speed: 1.0, yaw_ramp: 10.0, pitch_ramp: 10.0 });
+        assert_eq!(turret_rider_lean(&t2005, false), 0.0);
+        let t2004 = TurretSide {
+            yaw_vel: 1.9,
+            desc: TurretDesc { turn_rate: 3.8, slew: None, ..Default::default() },
+            ..Default::default()
+        };
+        assert!((turret_rider_lean(&t2004, false) - 0.5).abs() < 1e-12);
     }
 }

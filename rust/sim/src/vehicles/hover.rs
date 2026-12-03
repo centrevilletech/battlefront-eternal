@@ -237,7 +237,9 @@ pub fn hover_contacts<W: VehicleWorld>(v: &mut Hull, w: &mut W) -> [f64; SPRINGS
             let mut polygon: Option<usize> = None;
             let mut nearest = Vector3::default();
             for k in 0..polygons.len() {
-                if polygons.moving(k) || used[..used_count].contains(&k) {
+                // Other vehicle hulls are not ground to hover over; a
+                // world-animated prop (a gate, a platform, a bridge) is.
+                if (polygons.moving(k) && !polygons.prop(k)) || used[..used_count].contains(&k) {
                     continue;
                 }
                 for triangle in 0..polygons.triangles(k) {
@@ -370,5 +372,164 @@ mod boost_tests {
         // Reversing never boosts.
         drive(&mut hull, &class, &forward, &right, 1.0, -1.0, 0.0, false, 0.1);
         assert!((hull.velocity.z - (20.0 - 0.7)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn moving_world_props_carry_hovers_and_push_walkers_unlike_vehicle_hulls() {
+        use super::{hover_contacts, hover_physics, hover_springs};
+        use crate::collision::{
+            spheres::{push_walls_masked, Gathered, Polygon, Probes, Pushed, Tri},
+            Body, CollisionOwner,
+        };
+        use crate::vehicles::{
+            hull::{Spring, DOWN},
+            native::Collision as VehicleCollision,
+            BodyId, Ground, Hit, SpringPolygons, VehicleWorld,
+        };
+        use bfe_content::bvh::{build as build_bvh, Positions};
+        use bfe_content::install::CollisionKernel;
+        use three::{Matrix4, Quaternion};
+
+        // 1. Hover with springs (and wheeled hover): hovers over a moving prop
+        //    (prop = true), but skips a moving vehicle hull (prop = false).
+        struct DeckWorld {
+            polys: Vec<Polygon>,
+        }
+        impl VehicleWorld for DeckWorld {
+            fn cast(&mut self, _: &Vector3, _: &Vector3, _: f64, _: Option<BodyId>) -> Option<Hit> { None }
+            fn push_walls(&mut self, _: usize, _: &[Vector3], _: f64, _: &Quaternion, _: Option<&Quaternion>, _: &Vector3, _: &mut Vector3, _: &mut Vector3, _: bool) -> bool { false }
+            fn ground(&mut self, _: f64, _: f64, _: f64) -> Option<Ground> { None }
+            fn spring_polygons<'a>(&'a mut self, _: usize, _: usize, _: &Vector3, _: f64, _: &'a mut Vec<crate::vehicles::Polygon>) -> SpringPolygons<'a> {
+                SpringPolygons::Native(&self.polys)
+            }
+            fn move_body(&mut self, _: BodyId, _: &Matrix4) {}
+            fn enable_body(&mut self, _: BodyId, _: bool) {}
+            fn body_enabled(&mut self, _: BodyId) -> bool { true }
+            fn water_over(&mut self, _: f64, _: f64) -> bool { false }
+            fn water_level(&mut self) -> f64 { 0.0 }
+            fn has_water(&mut self) -> bool { false }
+            fn in_death_region(&mut self, _: &Vector3) -> bool { false }
+            fn damaged(&mut self, _: usize, _: f64, _: &crate::gen::OrdnanceOwner) {}
+            fn destroyed_crew(&mut self, _: usize) {}
+            fn destroyed(&mut self, _: usize) {}
+            fn explosion(&mut self, _: usize, _: bool, _: &Vector3) {}
+            fn effect(&mut self, _: &str, _: &Vector3) {}
+            fn raycast_units(&mut self, _: &Vector3, _: &Vector3, _: f64) -> Option<f64> { None }
+            fn clock(&mut self) -> f64 { 0.0 }
+            fn tow_released(&mut self, _: usize, _: &str) {}
+        }
+        let make_deck = |y: f64, prop: bool| vec![Polygon {
+            id: 1.0,
+            moving: true,
+            prop,
+            closed_prop: false,
+            done: false,
+            tris: vec![
+                Tri { a: [-10.0, y, -10.0], b: [-10.0, y, 10.0], c: [10.0, y, 10.0], set: u32::MAX, index: 0 },
+                Tri { a: [-10.0, y, -10.0], b: [10.0, y, 10.0], c: [10.0, y, -10.0], set: u32::MAX, index: 1 },
+            ],
+        }];
+        let make_hover = |wheeled: bool| Hull {
+            alive: true,
+            wheeled,
+            position: Vector3::new(0.0, 1.0, 0.0),
+            hover_class: Some(HoverClass {
+                altitude: if wheeled { 0.0 } else { 1.0 },
+                gravity_scale: 1.0,
+                velocity_spring: 40.0,
+                velocity_damp: 8.0,
+                springs: vec![Spring {
+                    at: Vector3::new(0.0, 0.0, 0.0),
+                    radius: 1.2,
+                    length: 1.0,
+                    factors: [1.0, 1.0, 0.0, 0.0, 0.0, 0.0],
+                }],
+                ..HoverClass::default()
+            }),
+            ..Hull::default()
+        };
+        for wheeled in [false, true] {
+            let mut on_prop = make_hover(wheeled);
+            let mut on_hull = make_hover(wheeled);
+            let mut prop_w = DeckWorld { polys: make_deck(0.0, true) };
+            let mut hull_w = DeckWorld { polys: make_deck(0.0, false) };
+            for step in 0..60 {
+                let y = f64::from(step) * 0.05;
+                prop_w.polys = make_deck(y, true);
+                hull_w.polys = make_deck(y, false);
+                hover_physics(&mut on_prop, &mut prop_w, 1.0 / 60.0, 0.0, 0.0, false);
+                let c = hover_contacts(&mut on_prop, &mut prop_w);
+                hover_springs(&mut on_prop, 1.0 / 60.0, &c);
+                hover_physics(&mut on_hull, &mut hull_w, 1.0 / 60.0, 0.0, 0.0, false);
+                let c2 = hover_contacts(&mut on_hull, &mut hull_w);
+                hover_springs(&mut on_hull, 1.0 / 60.0, &c2);
+            }
+            assert!(on_prop.position.y > 2.8, "wheeled={wheeled} carried up by moving prop: y={}", on_prop.position.y);
+            assert!(on_hull.position.y < 0.0, "wheeled={wheeled} still skips moving vehicle hull: y={}", on_hull.position.y);
+        }
+
+        // 2. Springless hover / walker raycast (`cast_masked_in`) hits a moving
+        //    world prop even when not registered as a vehicle hull in ref_of,
+        //    and walker `push_walls_masked` (p.own = Some) pushes a standing
+        //    walker out of a moving prop wall (unlike another vehicle hull).
+        let mut coll = CollisionOwner::new();
+        let empty_pos = coll.positions(&[]);
+        let empty_bvh = build_bvh(Positions::F32(&[]), &[]);
+        let empty_tree = coll.tree(empty_pos, &[], &empty_bvh);
+        let world_id = coll.world_new(empty_tree, -1, -1) as usize;
+        let empty_set = coll.set_new(empty_tree, 0, 0.0);
+        coll.world_statics(world_id as u32, empty_set);
+        // Vertical wall at z = 0 (width x=[-5,5], y=[0,4]) plus top deck at y = 2.
+        let wall_pos: Vec<f32> = vec![
+            -5.0, 0.0, 0.0,  5.0, 0.0, 0.0,  5.0, 4.0, 0.0, -5.0, 4.0, 0.0,
+            -5.0, 2.0, -5.0, -5.0, 2.0, 5.0,  5.0, 2.0, 5.0,  5.0, 2.0, -5.0,
+        ];
+        let wall_idx: Vec<u32> = vec![0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7];
+        let pos_id = coll.positions(&wall_pos);
+        let bvh = build_bvh(Positions::F32(&wall_pos), &wall_idx);
+        let tree = coll.tree(pos_id, &wall_idx, &bvh);
+        coll.tree_polygon_ids(tree, 4).copy_from_slice(&[0, 0, 1, 1]);
+        let id_mat = Matrix4::default().elements;
+        let body_slot = coll.state.bodies.len();
+        coll.state.bodies.push(Body {
+            tree: tree as usize,
+            moving: true,
+            prop: true,
+            prop_closed: false,
+            offset: 16777216.0,
+            bounds: [-5.0, 0.0, -5.0, 5.0, 4.0, 5.0],
+            matrix: id_mat,
+            inverse: id_mat,
+        });
+        coll.state.worlds[world_id].order.push(body_slot as u32);
+        coll.state.worlds[world_id].version += 1;
+        let flags = [1u8];
+        // Ray cast downward from y=4 onto the prop deck at y=2: hits even without ref_of!
+        let mut vc = VehicleCollision::new(world_id, None);
+        let hit = vc.cast_masked_in(&mut coll.state, &flags, &Vector3::new(0.0, 4.0, 2.0), &DOWN, 10.0, None, bfe_content::collision::mask::VEHICLE);
+        let hit = hit.expect("prop hit must not fall back to None").expect("ray hits prop deck");
+        assert!((hit.point.y - 2.0).abs() < 1e-6 && hit.body.is_none(), "prop deck hit: {hit:?}");
+        // Standing walker wall probe at z=0.4 (radius 1.0) against wall at z=0:
+        // pushed out when body.prop = true; stays at 0.4 when body.prop = false (another hull).
+        let probes = Probes {
+            points: &[[0.0, 1.0, 0.0]],
+            radius: 1.0,
+            q: [0.0, 0.0, 0.0, 1.0],
+            own: Some([0.0, 0.0, 0.0, 1.0]),
+            previous: [0.0, 0.0, 0.4],
+            terrain: false,
+        };
+        let mut gathered = Gathered::new();
+        let mut near = Vec::new();
+        let mut pushed_prop = Pushed { position: [0.0, 0.0, 0.4], velocity: [0.0; 3], undo_turn: false };
+        let mut no_cache = [None];
+        push_walls_masked(&mut coll.state, world_id, &probes, &mut no_cache[..], None, &flags, bfe_content::collision::mask::VEHICLE, &mut pushed_prop, &mut gathered, &mut near);
+        assert!(pushed_prop.position[2] >= 1.0, "standing walker pushed out of moving prop wall: {:?}", pushed_prop.position);
+
+        coll.state.bodies[body_slot].prop = false;
+        let mut pushed_hull = Pushed { position: [0.0, 0.0, 0.4], velocity: [0.0; 3], undo_turn: false };
+        let mut no_cache = [None];
+        push_walls_masked(&mut coll.state, world_id, &probes, &mut no_cache[..], None, &flags, bfe_content::collision::mask::VEHICLE, &mut pushed_hull, &mut gathered, &mut near);
+        assert!((pushed_hull.position[2] - 0.4).abs() < 1e-9, "standing walker still yields 0 to another hull: {:?}", pushed_hull.position);
     }
 }

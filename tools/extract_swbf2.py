@@ -560,35 +560,85 @@ MASK_ALL_BITS, MASK_VEHICLE, MASK_FLYER = 0x3F, 0x02, 0x20
 
 
 def collision_cleared(cls):
-    """The mask bits an object's class takes from its collision: the game
-    gives vehicles none of it for `VehicleCollision` CLEAR or NONE, and with
-    `UseVCollForFlyers` 1 flyers use that vehicle collision too (a hangar's
-    shield, which craft fly through and soldiers do not)."""
-    def last(key):
-        vals = [v for k, v in (cls or {}).get("props", ()) if k.lower() == key]
-        return (vals[-1] if vals else "").strip().lower()
-    if last("vehiclecollision") not in ("clear", "none"):
-        return 0
-    return MASK_VEHICLE | (MASK_FLYER if last("usevcollforflyers") == "1" else 0)
+    """The mask bits an object's class takes from collision pieces it does
+    not name: the game gives vehicles none of it for `VehicleCollision` CLEAR
+    or NONE, and with `UseVCollForFlyers` 1 flyers use that vehicle collision
+    too (a hangar's shield, which craft fly through and soldiers do not)."""
+    return collision_rules(cls, ())("")
 
 
-def _place_collision(model, matrix, meshes, shapes, skeleton, polys, cleared=0):
+# A class lists, per kind of thing, the collision pieces that thing meets:
+# its collision mesh (named CollisionMesh) and its primitives by name.
+COLLISION_KEYS = {"soldiercollision": 0x01, "vehiclecollision": 0x02, "buildingcollision": 0x04,
+                  "terraincollision": 0x08, "ordnancecollision": 0x10}
+
+
+def collision_pieces(model, meshes, shapes):
+    """The names a class's collision lists use for a model's pieces."""
+    names = ["collisionmesh"] if meshes.get(model) else []
+    return names + [str(shape.get("name") or "").lower() for shape in shapes.get(model, [])]
+
+
+def collision_rules(cls, pieces):
+    """For each collision piece (by name), the mask bits its object's class
+    takes away. As the game reads a class: a kind of thing that the class
+    names pieces for (`SoldierCollision`, `VehicleCollision`,
+    `BuildingCollision`, `TerrainCollision`, `OrdnanceCollision`) meets only
+    the named pieces, NONE or CLEAR leaves it none, and a kind the class does
+    not name meets every piece. `VehicleCollisionOnly` names a piece for
+    vehicles and takes it from soldiers and ordnance. A name that is not one
+    of the model's pieces is ignored. With `UseVCollForFlyers` 1 flyers meet
+    what vehicles meet."""
+    known = set(pieces)
+    sets = {}
+    flyers = False
+    for key, value in (cls or {}).get("props", ()):
+        key = key.lower()
+        value = str(value).strip().lower()
+        if key in COLLISION_KEYS:
+            bit = COLLISION_KEYS[key]
+            if value in ("none", "clear"):
+                sets[bit] = set()
+            elif value in known:
+                sets.setdefault(bit, set()).add(value)
+        elif key == "vehiclecollisiononly" and value in known:
+            sets.setdefault(MASK_VEHICLE, set()).add(value)
+            for bit in (COLLISION_KEYS["soldiercollision"], COLLISION_KEYS["ordnancecollision"]):
+                sets[bit] = (sets[bit] if bit in sets else set(known)) - {value}
+        elif key == "usevcollforflyers":
+            flyers = value == "1"
+
+    def cleared(name):
+        bits = 0
+        for bit, named in sets.items():
+            if name not in named:
+                bits |= bit
+        if flyers and bits & MASK_VEHICLE:
+            bits |= MASK_FLYER
+        return bits
+    return cleared
+
+
+def _place_collision(model, matrix, meshes, shapes, skeleton, polys, cls=None):
     # Keep the archive mask per triangle for soldier, flyer and vehicle queries,
-    # less the bits the object's class takes away.
+    # less the bits the object's class takes from that piece.
     masks = polys.setdefault("masks", bytearray())
+    cleared = collision_rules(cls, collision_pieces(model, meshes, shapes))
 
-    def own(mask):
-        return ((mask or MASK_ALL_BITS) & ~cleared) & 0xFF if cleared else mask
+    def own(mask, name):
+        bits = cleared(name)
+        return ((mask or MASK_ALL_BITS) & ~bits) & 0xFF if bits else mask
     for positions, faces, mask in meshes.get(model, []):
         place_mesh(positions, faces, matrix, polys)
-        masks.extend(bytes([own(mask)]) * (len(polys["poly"]) - len(masks)))
+        masks.extend(bytes([own(mask, "collisionmesh")]) * (len(polys["poly"]) - len(masks)))
     for shape in shapes.get(model, []):
         local = shape["matrix"]
         parent = shape.get("parent")
         if skeleton and parent in skeleton["names"]:
             local = mul(skeleton["model"][skeleton["names"].index(parent)], local)
         place_shape(shape["kind"], shape["size"], mul(matrix, local), polys)
-        masks.extend(bytes([own(shape.get("mask", 0))]) * (len(polys["poly"]) - len(masks)))
+        name = str(shape.get("name") or "").lower()
+        masks.extend(bytes([own(shape.get("mask", 0), name)]) * (len(polys["poly"]) - len(masks)))
 
 
 def _build_geometry_and_collision(
@@ -653,7 +703,7 @@ def _build_geometry_and_collision(
             if coll_key in c_meshes or coll_key in p_shapes:
                 skel = skeletons_by_lower.get(coll_key)
                 before = len(polys["idx"])
-                _place_collision(coll_key, matrix, c_meshes, p_shapes, skel, polys, collision_cleared(cls))
+                _place_collision(coll_key, matrix, c_meshes, p_shapes, skel, polys, cls)
                 if len(polys["idx"]) > before:
                     placed_coll += 1
 
@@ -1108,9 +1158,12 @@ def extract_map_swbf2(name, shared, sides=(), sky_sub=None, manifest=None, manif
     variant_keys = {"DestroyedGeometryName", "UnbuiltGeometryName", "ChunkGeometryName",
                     "CarriedGeometryName", "DroppedInLandingZoneGeometryName", "HoloImageGeometry"}
     live_model_names = set()
+    # The class whose collision lists a live model's pieces follow: that of the earliest placed object drawn with it.
+    live_model_class = {}
     for obj in all_placed:
         cls = classes_by_lower.get(obj["class"].lower(), {})
         model = (obj.get("model") or obj["class"]).lower()
+        live_model_class.setdefault(model, cls)
         if model in folded_models:
             live_model_names.add(model)
         for key, reference in cls.get("props", ()):
@@ -1144,7 +1197,8 @@ def extract_map_swbf2(name, shared, sides=(), sky_sub=None, manifest=None, manif
     for mname in live_model_names:
         if mname in c_meshes or mname in p_shapes:
             start_tri = len(prop_polys["idx"]) // 3
-            _place_collision(mname, IDENTITY, c_meshes, p_shapes, skeletons_by_lower.get(mname), prop_polys)
+            _place_collision(mname, IDENTITY, c_meshes, p_shapes, skeletons_by_lower.get(mname), prop_polys,
+                             live_model_class.get(mname))
             end_tri = len(prop_polys["idx"]) // 3
             if end_tri > start_tri:
                 prop_coll[mname] = {"firstTriangle": start_tri, "triangleCount": end_tri - start_tri}
@@ -1927,6 +1981,40 @@ def extract_pieces_swbf2(side, shared):
     print(f"  swbf2 pieces {side}: models={len(records)} textures={len(tex_paths)}", flush=True)
 
 
+def extract_energy_swbf2(name, shared):
+    """The pulse values of a map's energy materials (the game pulses their colour between a floor
+    brightness and full at a speed, both bytes of the material), into PUBLIC/energy/<name>.json,
+    one row per (texture, material flags) as the map's world meshes and prop segments name them.
+    Presentation only and outside the map's folder: a copy prepared before it existed gets it
+    without preparing the map again; written even when the map has none (it marks the step done)."""
+    import zero_model
+    from extract import map_archive
+
+    data = read_archive(map_archive(name))
+    sources = [(data, list(iter_all_archives(data)))]
+    sources.extend((d, list(iter_all_archives(d))) for d in shared)
+    models = {}
+    zero_model.KEEP_ENERGY_PARAMS = True
+    try:
+        for sdata, sections in sources:
+            collect_models(sdata, models, {}, sections=sections, swbf2=True)
+    finally:
+        zero_model.KEEP_ENERGY_PARAMS = False
+    rows = {}
+    for model in sorted(models, key=str.lower):
+        for part in models[model]:
+            material = part.get("material") or {}
+            params, texture = material.get("energy"), part.get("texture")
+            if params and texture:
+                # The earliest definition of a texture and flags wins, as for the models.
+                rows.setdefault((texture.lower(), material.get("swbf2Flags", 0)), params)
+    out = PUBLIC / "energy"
+    out.mkdir(parents=True, exist_ok=True)
+    table = [{"texture": t, "flags": f, "floor": p[0], "speed": p[1]} for (t, f), p in sorted(rows.items())]
+    write_text_lf(out / f"{name}.json", json.dumps({"version": 1, "materials": table}))
+    print(f"  swbf2 energy {name}: materials={len(table)}", flush=True)
+
+
 def run_extraction(args):
     from extract import shared_archives, side_archive
     from ktx2 import encode_optional
@@ -1979,6 +2067,9 @@ def run_extraction(args):
                     requested = list(dict.fromkeys([*json.loads(previous.read_text(encoding="utf-8")).get("requested", []), *requested]))
                 extract_side_swbf2(side, requested, shared, manifest=manifest)
                 encode_optional([PUBLIC / "sides" / side])
+    if only == "energy":
+        extract_energy_swbf2(args.map, shared)
+        return 0
     if only == "pieces":
         for side in sides:
             extract_pieces_swbf2(side, shared)

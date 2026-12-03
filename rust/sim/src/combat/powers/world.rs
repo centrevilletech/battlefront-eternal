@@ -303,6 +303,12 @@ fn posture_of(u: &Unit) -> Posture {
     }
 }
 
+/// Whether this body is a player's still under the host's spawn protection: a power neither
+/// throws, holds nor poisons it (its damage is a hit, stopped where every hit is).
+fn spawn_protected(w: &World, reference: Ref<Unit>) -> bool {
+    w.sim.store.unit.get(reference).is_some_and(|u| crate::units::f3::spawn_protected_in(&w.units, reference.slot, u))
+}
+
 fn body_of(reference: Ref<Unit>, u: &Unit) -> Body {
     let p = u.position();
     let [middle, radius, _] = crate::combat::combat::blast_body(posture_of(u));
@@ -596,6 +602,10 @@ impl Powers {
         let power_input = if input.bot { self.bot_input(w, &mut row, &kit_def, input.power, energy, tuning) } else { input.power };
         let before = row.state;
         let step = row.state.step(&kit_def, power_input, can_act, energy, tuning);
+        if kit_def.iter().any(|(idx, _)| !before.is_active(idx) && row.state.is_winding_up(idx)) {
+            let human = w.sim.store.unit.get(caster).is_some_and(|u| u.human);
+            crate::units::f3::end_spawn_on_attack_in(&mut w.units, life.slot, human);
+        }
         if !can_act {
             row.held = [None; MAX_AREA_TARGETS as usize];
         }
@@ -603,6 +613,8 @@ impl Powers {
             match request {
                 Request::Fire(i) => {
                     if let Some(def) = kit_def.get(i).copied() {
+                        let human = w.sim.store.unit.get(caster).is_some_and(|u| u.human);
+                        crate::units::f3::end_spawn_on_attack_in(&mut w.units, life.slot, human);
                         self.event(life, None, def.weapon, PowerEventKind::Cast, input.bot);
                         match def.effect {
                             Effect::Cone(cone) => self.strike(w, host, &row, &def, &cone, input.bot),
@@ -614,6 +626,8 @@ impl Powers {
                 Request::Acquire(i) => match kit_def.get(i).map(|d| (*d, d.effect)) {
                     // The effect starts on the tick the targets are found.
                     Some((def, Effect::Area(area))) if self.acquire(w, &mut row, &area) > 0 => {
+                        let human = w.sim.store.unit.get(caster).is_some_and(|u| u.human);
+                        crate::units::f3::end_spawn_on_attack_in(&mut w.units, life.slot, human);
                         self.event(life, None, def.weapon, PowerEventKind::Cast, input.bot);
                         if self.sustain(w, host, &mut row, &def, &area, false, true, input.bot) == 0 {
                             row.state.release(&kit_def, i, power_input.held);
@@ -815,7 +829,7 @@ impl Powers {
             if scaled > 0.0 {
                 self.hurt(w, host, &c, target, def.weapon, scaled);
             }
-            let thrown = cone.push != 0.0 && self.push(w, host, cone, c.origin, target);
+            let thrown = cone.push != 0.0 && !spawn_protected(w, target.reference) && self.push(w, host, cone, c.origin, target);
             self.event(c.key, Some(target.key), def.weapon, if thrown { PowerEventKind::Thrown } else { PowerEventKind::Hit }, bot);
         }
     }
@@ -890,9 +904,11 @@ impl Powers {
     fn blast(&mut self, w: &mut World, host: &mut dyn PowerHost, caster: Ref<Unit>, weapon: u32, blast: &def::Blast) {
         let Some(u) = w.sim.store.unit.get(caster) else { return };
         let owner = LifeKey::of(caster, u);
-        let bot = !u.human;
+        let human = u.human;
+        let bot = !human;
         let p = u.position();
         let origin = [p.x, p.y, p.z];
+        crate::units::f3::end_spawn_on_attack_in(&mut w.units, owner.slot, human);
         self.event(owner, None, weapon, PowerEventKind::Cast, bot);
         let reach = v8math::max(blast.outer, blast.push_outer);
         let mut near: Nearest<Body, MAX_CANDIDATES> = Nearest::default();
@@ -918,7 +934,7 @@ impl Powers {
                 self.hurt_from(w, host, caster, origin, b, weapon, damage);
             }
             let strength = blast.push * geometry::falloff(distance, blast.push_inner, blast.push_outer);
-            let thrown = strength > 0.0 && self.shove(w, host, origin, b, strength);
+            let thrown = strength > 0.0 && !spawn_protected(w, b.reference) && self.shove(w, host, origin, b, strength);
             if damage > 0.0 || thrown {
                 self.event(owner, Some(b.key), weapon, if thrown { PowerEventKind::Thrown } else { PowerEventKind::Hit }, bot);
             }
@@ -994,7 +1010,7 @@ impl Powers {
         let has_buff = aura.offense.is_some() || aura.defense.is_some() || aura.regen.is_some();
         for (_, b) in near.iter() {
             let mut took = w.combat.power_effects.give(b.key, aura.offense, aura.defense, aura.regen);
-            if let Some(poison) = aura.poison {
+            if let Some(poison) = aura.poison.filter(|_| !spawn_protected(w, b.reference)) {
                 took |= w.combat.power_effects.give_poison(b.key, c.key, poison);
             }
             if took {
@@ -1063,7 +1079,7 @@ impl Powers {
                 self.hurt(w, host, &c, b, def.weapon, area.damage * DT);
             }
             let footing = host.footing(w, key).unwrap_or(body_footing);
-            if area.strength > 0.0 && footing == Footing::Ground && key.unit(&w.sim.store).is_some_and(alive) {
+            if area.strength > 0.0 && footing == Footing::Ground && key.unit(&w.sim.store).is_some_and(alive) && !spawn_protected(w, b.reference) {
                 let toward = om::sub(c.origin, b.center);
                 w.combat.power_effects.hold(key, c.key, toward, def.soldier_anim);
                 if announce {
@@ -1222,9 +1238,14 @@ impl Powers {
             } else {
                 Attacker::Null
             };
-            crate::units::f3::with_services_in(w, |w, services| {
-                crate::combat::live::burn_damage_in(w, life.reference(), burn.dps * dt, attacker, services);
-            });
+            let amount = burn.dps * dt;
+            if !amount.is_finite() {
+                w.record_fault(crate::world::owner::FaultKind::Damage, "non-finite burn damage");
+            } else if amount > 0.0 {
+                crate::units::f3::with_services_in(w, |w, services| {
+                    crate::combat::live::burn_damage_in(w, life.reference(), amount, attacker, services, crate::combat::world::DamageKind::Hit);
+                });
+            }
             // The burn's effect travels with the burning life (the viewer puts
             // it on the bones the weapon names) for the seconds it has left.
             if emit_fx && burn.seconds > 0.0 && self.published.len() < self.published.capacity() {
@@ -1248,9 +1269,14 @@ impl Powers {
             } else {
                 Attacker::Null
             };
-            crate::units::f3::with_services_in(w, |w, services| {
-                crate::combat::live::burn_damage_in(w, life.reference(), poison.dps * dt, attacker, services);
-            });
+            let amount = poison.dps * dt;
+            if !amount.is_finite() {
+                w.record_fault(crate::world::owner::FaultKind::Damage, "non-finite poison damage");
+            } else if amount > 0.0 {
+                crate::units::f3::with_services_in(w, |w, services| {
+                    crate::combat::live::burn_damage_in(w, life.reference(), amount, attacker, services, crate::combat::world::DamageKind::Hit);
+                });
+            }
         }
         for slot in 0..self.lives.len() {
             let Some(row) = self.lives[slot] else { continue };

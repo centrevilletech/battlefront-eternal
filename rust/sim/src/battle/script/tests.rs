@@ -157,7 +157,7 @@ pub(crate) fn tick_world(w: &mut Root, dt: f64) {
 
 fn damage_kill_soldier(w: &mut Root, victim: Ref<Unit>, attacker: Attacker) {
     f3::with_services_in(w, |w, services| {
-        crate::combat::live::damage_in(w, victim, 1000.0, attacker, services.unwrap());
+        crate::combat::live::ordered_damage_in(w, victim, 1000.0, attacker, services.unwrap());
     });
 }
 
@@ -354,6 +354,58 @@ fn leaving_to_spectate_counts_no_death_and_the_next_death_still_counts() {
     tick_world(&mut w, 1.0 / 60.0);
     assert_eq!(deaths(&w), 1.0);
     assert_eq!(telemetry.read().scores[2], 1);
+}
+
+// Taking the 2005 hero offer while playing: the soldier leaves the field with no death, no score for
+// anyone and no lost reinforcement, the respawn wait is over at once, and the hero stays the player's
+// (listed as taken, its class open to them) until they come back.
+#[test]
+fn taking_the_hero_offer_leaves_the_soldier_without_a_death() {
+    use crate::battle::rules::hero_award::{self, HeroAward, HeroSettings};
+    use crate::gen::SpawnClass;
+    let mut w = synthetic_world();
+    let (_, _) = spawn_soldier(&mut w, 1.0, true);
+    let (taker_u, taker_c) = spawn_soldier(&mut w, 2.0, true);
+    let chain = ScriptChain::new(
+        "01_arena_match",
+        vec![
+            ScriptChunk { name: "01_arena_match".to_string(), bytes: FIXTURE_ARENA_MATCH.into() },
+            ScriptChunk { name: "01_arena_roster".to_string(), bytes: FIXTURE_ARENA_ROSTER.into() },
+        ],
+    );
+    let mut cfg = ScriptRulesConfig::strict(99);
+    cfg.assault_num_bots = Some(12);
+    let (_, telemetry, _) = admit_test_script(&mut w, chain, cfg, "eli", Some(3), Vec::new());
+    let champion = w.sim.strings.intern_str("inf_champion");
+    if w.sim.store.spawning.teams.len() < 3 {
+        w.sim.store.spawning.teams = crate::battle::spawning::make_teams(8.0);
+    }
+    w.sim.store.spawning.teams[2].classes.push(SpawnClass { name: champion, target: 0.0, hero: true });
+    if !w.sim.store.spawning.characters.contains(&taker_c) {
+        w.sim.store.spawning.characters.push(taker_c);
+    }
+    let place = w.sim.store.spawning.characters.iter().position(|&c| c == taker_c).unwrap();
+    let mut award = HeroAward::new(HeroSettings::default(), 1);
+    award.offer_to(2, taker_c);
+    w.battle.hero_award = Some(award);
+    let reinforcements = w.sim.store.battle.reinforcements.at(2.0);
+    let scores = telemetry.read().scores;
+
+    assert!(w.accept_hero_offer(place));
+    assert!(!w.accept_hero_offer(place), "the offer is taken");
+    let body = w.sim.store.unit.get(taker_u).unwrap();
+    assert!(body.combat.dead && !body.alive, "the soldier is off the field");
+    assert!(body.dead_time >= crate::units::unit::DEATH_LINGER, "nothing lingers");
+    tick_world(&mut w, 1.0 / 60.0);
+    let c = w.sim.store.character.get(taker_c).unwrap();
+    assert_eq!((c.deaths, c.unit), (0.0, None), "no death is counted");
+    assert!(c.spawn.as_ref().is_none_or(|s| s.timer <= 0.001), "the respawn wait is (all but) over");
+    assert_eq!(telemetry.read().scores, scores, "nobody scores");
+    assert_eq!(w.sim.store.battle.reinforcements.at(2.0), reinforcements, "no reinforcement is spent");
+    let mut sights = Vec::new();
+    w.hero_offers(&mut sights);
+    assert_eq!(sights.iter().map(|s| (s.place, s.taken)).collect::<Vec<_>>(), [(place, true)]);
+    assert_eq!(hero_award::offered_class(&w, taker_c).map(|(_, class)| class), Some(champion));
 }
 
 #[test]
@@ -1084,7 +1136,7 @@ fn api_return_types_typed_targets_releases_boundaries_digest_and_replay_admissio
 /// system. Every field it prepares is one its reader takes.
 #[test]
 fn a_network_capture_says_each_system_as_its_object_lives() {
-    use crate::wire::mission::{read_state, read_system, Bank, Placed, State, System, STATE_SCHEMA, SYSTEM_SCHEMA};
+    use crate::wire::mission::{read_state, read_system, read_tallies, Bank, Placed, State, System, STATE_SCHEMA, SYSTEM_SCHEMA};
     let mut w = synthetic_world();
     let (human_u, human_c) = spawn_soldier(&mut w, 1.0, true);
     let (_, enemy) = add_test_building(&mut w, 0, "crit_enemy", 2.0, 500.0);
@@ -1117,6 +1169,10 @@ fn a_network_capture_says_each_system_as_its_object_lives() {
                             .filter_map(|(slot, points)| Some((usize::from(personal.field) * 32 + slot, (*points)?)))),
                         State::Timer(_) | State::Objectives(_) | State::Deployments(_) | State::Classes(_) | State::ClassRoom(_) | State::Leaving(_) => {}
                     }
+                }
+                // A person's points also start his tallies (his life's points toward medals).
+                crate::wire::mission::TALLY_SCHEMA => {
+                    assert!(read_tallies(body).is_ok_and(|t| u32::from(t.field) == offer.id));
                 }
                 schema => panic!("schema {schema:#x}"),
             }
@@ -1513,6 +1569,7 @@ fn flat_files(mission: FlatMission, seed: u32, wall: bool)
             tier: 3,
             scale_percent: 100,
             friendly_fire: true,
+            spawn_protection: 0,
         },
     };
 
@@ -1622,7 +1679,7 @@ fn prepared_world_from(files: &dyn bfe_content::files::Files, mission: FlatMissi
     -> (Box<Root>, crate::world::admit::Admitted, ScriptTelemetryHandle) {
     use crate::world::admit::{mission::*, Bots, Options};
     let options = Options { family: GameFamily::Swbf2, mode: mission.mode.into(), practice_target: None, map:mission.map.into(), side:if mission.era=="gcw" { "all" } else {"rep"}.into(),
-        enhanced:false,seed,heroes:false,unit:None,name:None,bots:Bots {fielded:true,tier:3,scale_percent:100,friendly_fire:true} };
+        enhanced:false,seed,heroes:false,unit:None,name:None,bots:Bots {fielded:true,tier:3,scale_percent:100,friendly_fire:true,spawn_protection:0} };
     let selection = MissionSelection {family:GameFamily::Swbf2,map:options.map.clone(),era:mission.era.into(),mode:mission.mode.into(),seed};
     let mut world = Root::new();
     let (admitted,journal,tel) = admit_developer_mission(&mut world,files,&options,&selection,MissionPreferences {bots_per_team:Some(bots),direct_spawn:true,..Default::default()}).unwrap();
@@ -2641,7 +2698,7 @@ fn prepared_hero_rosters_and_offline_and_network_waves() {
         w.sim.store.character.get_mut(human).unwrap().human=true;
         w.sim.store.character.get_mut(bot).unwrap().human=false;
         for unit in [h_unit,b_unit] {
-            f3::with_services_in(w, |w,services|crate::combat::live::damage_in(w,unit,f64::INFINITY,Attacker::Null,services.unwrap()));
+            f3::with_services_in(w, |w,services|crate::combat::live::ordered_damage_in(w,unit,f64::INFINITY,Attacker::Null,services.unwrap()));
             assert!(w.sim.store.unit.get(unit).unwrap().combat.dead);
         }
         for _ in 0..239 {tick_world(w,dt);}
@@ -2676,7 +2733,7 @@ fn prepared_hero_rosters_and_offline_and_network_waves() {
     let files=bfe_content::files::DirFiles::from_resolved_root(prepared_root(), bfe_family::GameFamily::Swbf2);
     let ctx=crate::abi::context::Context::new();
     let opt=Options{family:GameFamily::Swbf2, mode:m.mode.into(), practice_target:None, map:m.map.into(),side:"all".into(),enhanced:false,seed:321,heroes:false,unit:None,name:None,
-        bots:Bots{fielded:true,tier:3,scale_percent:100,friendly_fire:true}};
+        bots:Bots{fielded:true,tier:3,scale_percent:100,friendly_fire:true,spawn_protection:0}};
     let selection=MissionSelection{map:m.map.into(),era:m.era.into(),mode:m.mode.into(),family:GameFamily::Swbf2,seed:opt.seed};
     let receipt=ctx.world_network_admit_mission(&files,&opt,&selection,MissionPreferences{bots_per_team:Some(10),..Default::default()}).unwrap();
     ctx.world_step_init(receipt.setup).unwrap();
@@ -2804,7 +2861,7 @@ fn prepared_hero_roster_and_awarded_health() {
     combat.health=combat.max_health-320.0;
     for &victim in &opponents[..2] {
         let before=w.sim.store.unit.get(mace).unwrap().combat.health;
-        f3::with_services_in(&mut w,|w,services|crate::combat::live::damage_in(w,victim,f64::INFINITY,Attacker::Unit(mace),services.unwrap()));
+        f3::with_services_in(&mut w,|w,services|crate::combat::live::ordered_damage_in(w,victim,f64::INFINITY,Attacker::Unit(mace),services.unwrap()));
         let gain=w.sim.store.unit.get(mace).unwrap().combat.health-before;
         assert!((gain-150.0).abs()<=12.0,"credited kill recovery {gain}");
     }
@@ -3784,6 +3841,7 @@ fn producer_overflow_counts_every_missed_event_and_expires_the_native_timer_once
 }
 
 pub(super) mod acceptance;
+mod medals;
 mod memory;
 mod soldier_fault;
 
@@ -3948,4 +4006,69 @@ fn each_mode_reports_its_own_score_target_to_the_view_and_wire() {
     // Conquest: tickets only, no score target.
     let (con, m) = run(6, ScriptRulesConfig::strict(27));
     assert_eq!((con, m.points_shown, m.reinforcements), (None, [false, false], [Some(120), Some(120)]));
+}
+
+#[test]
+fn setup_add_death_region_is_capped_at_runtime_limit() {
+    let mut rules = ScriptRules::new(probe_chain("regions", FIXTURE_RNG_DET), ScriptRulesConfig::strict(11)).unwrap();
+    let add = rules.vm.get_global("AddDeathRegion").unwrap();
+    let mut results = Vec::new();
+    for i in 0..crate::vehicles::native::SCRIPTED_DEATH {
+        let name = ScriptValue::String(rules.vm.intern_str(&format!("d{i}")).unwrap());
+        rules.vm.call_into(&mut rules.host, add, &[name], &mut results).unwrap();
+        assert!(matches!(results.as_slice(), [ScriptValue::Bool(true)]));
+    }
+    let extra = ScriptValue::String(rules.vm.intern_str("overflow").unwrap());
+    rules.vm.call_into(&mut rules.host, add, &[extra], &mut results).unwrap();
+    assert!(matches!(results.as_slice(), [ScriptValue::Bool(false)]), "33rd setup AddDeathRegion must fail: {results:?}");
+    assert_eq!(rules.host.setup.death_regions.len(), crate::vehicles::native::SCRIPTED_DEATH);
+    let diag = rules.host.diagnostics.errors.last().expect("limit diagnostic");
+    assert_eq!(diag.kind, DiagnosticKind::RefusedWrite);
+}
+
+#[test]
+fn script_rules_mid_tick_toggles_update_map_rules_and_report_limit() {
+    use crate::battle::rules::events::{RuleActions, RuleError, RuleResult};
+    struct MapActions { map: crate::vehicles::native::MapRules }
+    impl RuleActions for MapActions {
+        fn score(&self, _: f64) -> Option<u32> { None }
+        fn start_timer(&mut self, _: StrId, _: f64) -> bool { false }
+        fn script_death_region(&mut self, name: &str, add: bool) -> RuleResult<()> {
+            self.map.script_death_region(name, add).map_err(|e| match e {
+                crate::vehicles::native::ScriptRegionError::UnknownName => RuleError::UnknownName,
+                crate::vehicles::native::ScriptRegionError::LimitReached => RuleError::LimitReached,
+            })
+        }
+    }
+    let json = bfe_content::json::parse(r#"{"scriptRegions":[
+        {"name":"turbine","type":"box","size":[5,5,5],"center":[0,0,0]}]}"#).unwrap();
+    let mut actions = MapActions { map: crate::vehicles::native::MapRules::from_json(&json, -110.0) };
+    let mut rules = ScriptRules::new(probe_chain("toggle", FIXTURE_RNG_DET), ScriptRulesConfig::strict(11)).unwrap();
+    rules.host.phase = ScriptPhase::Tick;
+    let add = rules.vm.get_global("AddDeathRegion").unwrap();
+    let rem = rules.vm.get_global("RemoveRegion").unwrap();
+    let turbine = ScriptValue::String(rules.vm.intern_str("turbine").unwrap());
+    let mut out = Vec::new();
+
+    super::adapter::enter_actions_scope(&mut actions, || {
+        rules.vm.call_into(&mut rules.host, add, &[turbine], &mut out).unwrap();
+        assert!(matches!(out.as_slice(), [ScriptValue::Bool(true)]));
+    });
+    assert!(actions.map.in_script_death_region(&three::Vector3::new(0.0, 0.0, 0.0)));
+
+    super::adapter::enter_actions_scope(&mut actions, || {
+        rules.vm.call_into(&mut rules.host, rem, &[turbine], &mut out).unwrap();
+        assert!(matches!(out.as_slice(), [ScriptValue::Bool(true)]));
+    });
+    assert!(!actions.map.in_script_death_region(&three::Vector3::new(0.0, 0.0, 0.0)));
+
+    super::adapter::enter_actions_scope(&mut actions, || {
+        for _ in 0..crate::vehicles::native::SCRIPTED_DEATH {
+            rules.vm.call_into(&mut rules.host, add, &[turbine], &mut out).unwrap();
+            assert!(matches!(out.as_slice(), [ScriptValue::Bool(true)]));
+        }
+        rules.vm.call_into(&mut rules.host, add, &[turbine], &mut out).unwrap();
+        assert!(matches!(out.as_slice(), [ScriptValue::Bool(false)]));
+    });
+    assert_eq!(rules.host.diagnostics.errors.last().unwrap().kind, DiagnosticKind::RefusedWrite);
 }

@@ -679,6 +679,122 @@ fn an_online_hero_observes_what_the_local_world_shows_in_mos_eisley() {
     eprintln!("FOUGHT {marked} ticks with a hit marker, {locked} with a power lock");
 }
 
+// Mustafar as a server hosts it, one client: he spawns at an Imperial post and walks toward the platform's edge at
+// (-65, -47), over the lava pit, until its damage region kills him, or 25 s pass. Both views of the server
+// world agree on every tick, his death and the launcher after it among them. `BFE_LAVA_QUERY` may name another
+// battle and side (default the Empire on Mustafar's Galactic Civil War Conquest).
+/// An Imperial post whose way to the edge (-65, -47) crosses Mustafar's lava pit, by its number in the server's list.
+const LAVA_POST: u16 = 2;
+
+#[test]
+#[ignore = "requires BFE_SWBF2_PREPARED (a folder's prepared swbf2/.content)"]
+fn an_online_soldier_dies_in_a_region_in_both_views() {
+    let query = std::env::var("BFE_LAVA_QUERY").unwrap_or_else(|_| "?map=swbf2/mus1&side=imp&mode=con&era=gcw&seed=1".into());
+    let mut pair = Pair::start(&prepared_root(), &query, "mus1");
+    let classes = pair.host.registry_descriptor["classes"].as_array().unwrap().clone();
+    let class = classes.iter().find(|entry| entry[1].as_str() == Some(pair.class.as_str())).unwrap()[0].as_u64().unwrap() as u16;
+    let forward = bfe_transport::layout::SWBF2_INPUT_CODES.iter().position(|c| *c == "KeyW").unwrap();
+    let mut judge = Judge::default();
+    for _ in 0..120 {
+        pair.turn(&[], vec![]);
+        judge.see(&pair);
+    }
+    // The post he asks for, by its number in the server's list (`BFE_LAVA_POST`; 0 lets the server choose).
+    let post: u16 = std::env::var("BFE_LAVA_POST").ok().and_then(|v| v.parse().ok()).unwrap_or(LAVA_POST);
+    pair.turn(&[], vec![(3, [class.to_le_bytes(), post.to_le_bytes()].concat())]);
+    // A network spawn takes its point on the post's spawn path from the battle's gameplay stream, so where he
+    // stands first depends on what the battle drew before. He is steered first to one point of that path,
+    // (-3.6, 26.1), then along the walkway's sloped side (-20.4, -1.4), (-29.2, -13.4) toward the Imperial
+    // platform's edge (-65, -47): the way crosses the lava pit. The steering has no way round an obstacle, so the
+    // walkway is named point by point (the level tread beside the slope is a step up, and from it the straight
+    // line meets a wall).
+    let points = [[-3.6, 26.1], [-20.4, -1.4], [-29.2, -13.4], [-65.0, -47.0], [-65.0, -70.0]];
+    let (mut alive_at, mut died, mut next, mut look) = (None, None, 0usize, [0.0f64; 2]);
+    for tick in 0..1500u32 {
+        let own = &pair.receiver.own;
+        if own.alive && alive_at.is_none() { alive_at = Some((tick, own.position)); }
+        if alive_at.is_some() && !own.alive { died = Some((tick, own.position)); break; }
+        if tick % 15 == 0 && std::env::var_os("BFE_LAVA_TRACE").is_some() {
+            eprintln!("LAVA trace {tick} at {:?}", own.position);
+        }
+        while next < points.len() && (points[next][0] - own.position[0]).hypot(points[next][1] - own.position[2]) < 1.5 { next += 1; }
+        let target = points[next.min(points.len() - 1)];
+        let mut turn = (target[0] - own.position[0]).atan2(target[1] - own.position[2]) - own.yaw;
+        while turn > std::f64::consts::PI { turn -= std::f64::consts::TAU; }
+        while turn < -std::f64::consts::PI { turn += std::f64::consts::TAU; }
+        look[0] += (-turn * 120.).clamp(-80., 80.);
+        pair.act(&Act { held: if turn.abs() < 0.3 { vec![forward] } else { vec![] }, look, ..Default::default() });
+        judge.see(&pair);
+    }
+    for _ in 0..240 {
+        pair.turn(&[], vec![]);
+        judge.see(&pair);
+    }
+    eprintln!("LAVA {query}: alive from {alive_at:?}, died {died:?}, last at {:?}, waypoint {next}", pair.receiver.own.position);
+    judge.verdict(600);
+    // Over the pit, at the height of its damage region's top (59.6) and a soldier's radius above it.
+    let (_, at) = died.expect("the walk ended in a death");
+    assert!((-112.0..-10.0).contains(&at[0]) && (-57.0..41.0).contains(&at[2]) && at[1] < 62.0, "a death over the lava pit: {at:?}");
+}
+
+// Hoth Galactic Civil War Conquest as the Empire (team 1): before ScriptPostLoad runs, Empire owns
+// only the invisible control zone with no spawn path; ScriptPostLoad hands CP3 and CP6 to team 1.
+// Prove real online admission and spawn succeed in all three server timings:
+//   (1) admitted before step 1,
+//   (2) admitted in tick 1's tail after f3_step stamped tick 1 before ScriptPostLoad ran,
+//   (3) admitted on a host that stepped once before accepting an opening player.
+#[test]
+#[ignore = "requires BFE_SWBF2_PREPARED (a folder's prepared swbf2/.content)"]
+fn an_online_empire_player_starts_on_hoth_before_and_after_step_one() {
+    use bfe_sim::world::admit::Call as AdmitCall;
+    let query = "?map=swbf2/hot1&side=imp&mode=con&era=gcw&seed=1";
+    let near_empire_post = |at: [f64; 3]| {
+        (at[0] + 213.0).hypot(at[2] - 192.0) < 35.0 || (at[0] - 16.3).hypot(at[2] + 15.8) < 35.0
+    };
+    let verify = |label: &str, host: NativeWorldHost, now: f64| {
+        let mut pair = Pair::join(host, &prepared_root(), query, "hot1", now);
+        let classes = pair.host.registry_descriptor["classes"].as_array().unwrap().clone();
+        let class = classes.iter().find(|entry| entry[1].as_str() == Some(pair.class.as_str())).unwrap()[0].as_u64().unwrap() as u16;
+        let mut judge = Judge::default();
+        for _ in 0..30 {
+            pair.turn(&[], vec![]);
+            judge.see(&pair);
+        }
+        // Ask the server to spawn at an Empire post (post=0 lets the server choose).
+        pair.turn(&[], vec![(3, [class.to_le_bytes(), 0u16.to_le_bytes()].concat())]);
+        let mut spawned_at = None;
+        for _ in 0..120 {
+            pair.turn(&[], vec![]);
+            judge.see(&pair);
+            if pair.receiver.own.alive && spawned_at.is_none() {
+                spawned_at = Some(pair.receiver.own.position);
+            }
+        }
+        let at = spawned_at.unwrap_or_else(|| panic!("{label}: Empire player never spawned on Hoth"));
+        assert!(near_empire_post(at), "{label}: expected Empire start (cp3 or cp6), spawned at {at:?}");
+        eprintln!("HOTH ONLINE {label}: spawned at {at:?}");
+        judge.verdict(120);
+    };
+
+    // 1. Admitted immediately before step 1.
+    let host_pre = NativeWorldHost::load_battle(&prepared_root(), GameFamily::Swbf2, query, 1, OPEN).unwrap();
+    verify("before_step_1", host_pre, 1000.);
+
+    // 2. Admitted in tick 1's tail (f3_step stamped tick 1, ScriptPostLoad has not yet run).
+    let host_tail = NativeWorldHost::load_battle(&prepared_root(), GameFamily::Swbf2, query, 1, OPEN).unwrap();
+    host_tail.context.invoke_export("f3_step", &AdmitCall {
+        args: vec![0.0, 1.0 / 60.0, f64::NAN, 1.0],
+        ..Default::default()
+    }).unwrap();
+    verify("first_tick_tail_before_post_load", host_tail, 1000.);
+
+    // 3. Admitted on a host that stepped once (ScriptPostLoad already ran) before an opening player joins.
+    let mut host_post = NativeWorldHost::load_battle(&prepared_root(), GameFamily::Swbf2, query, 1, OPEN).unwrap();
+    let pub1 = host_post.step(1000., 1_700_000_001_000).unwrap().unwrap();
+    assert!(pub1.faults.is_empty(), "step 1 faults: {:?}", pub1.faults);
+    verify("after_step_1", host_post, 1000. + 1000. / 60.);
+}
+
 // A hosted ground battle with hulls and its bots, one client in the launcher: what reaches the client of each hull
 // the server's world has (its row and its place), of the seats its bots hold (the soldiers' seat fields) and of a
 // hull's life. One `ONLINE` line says how many of each the server had and the client saw, tick by tick at the end.
@@ -894,9 +1010,16 @@ fn play_space(root: &std::path::Path) -> (Judge, Vec<(u32, bool, bool)>, [u32; 4
             if board(&mut pair, &mut judge, &mut leaving, &mut spent, &mut look, (forward, sprint)).is_none() { continue; }
         }
         step(&mut pair, &mut judge, &controls(fly(true)), &mut leaving, &mut spent);
-        for _ in 0..7200 {
+        // Clear of the hangar and the fight first (boost, nose up for three seconds), then straight on: where the
+        // bots fight depends on everything the battle did before, and a straight run through it may not live.
+        for tick in 0..7200 {
             if !pair.receiver.own.alive { break; }
-            step(&mut pair, &mut judge, &controls(fly(false)), &mut leaving, &mut spent);
+            let mut controls_now = fly(false);
+            if tick < 180 {
+                controls_now.flight.stick_y = 0.6;
+                controls_now.flight.boost = true;
+            }
+            step(&mut pair, &mut judge, &controls(controls_now), &mut leaving, &mut spent);
         }
         if leaving.iter().any(|(_, _, server)| *server) { break; }
     }
@@ -955,13 +1078,21 @@ impl Crew {
         let defs = content.defs().unwrap();
         let descriptor = crate::online::replicas::registry_descriptor(&defs.registry, GameFamily::Swbf2);
         let bounds = bfe_sim::wire::bounds::for_battle(GameFamily::Swbf2, &content.content.battle.map_data).unwrap();
-        let plan = revisions::plan(&Table::of(WRITES), &Supports::of(revisions::SUPPORTS)).unwrap();
+        // The table the server names: a map without terrain (Mygeeto, the Death Star, Kamino...) is hosted
+        // as a Space battlefield, whose table carries the Space records.
+        let table = Table::of(if host.has_space() { WRITES_SPACE } else { WRITES });
+        let plan = revisions::plan(&table, &Supports::of(revisions::SUPPORTS)).unwrap();
         let now = 1000.;
         let mut members = Vec::new();
         for peer in peers {
             let mut receiver = Box::new(Receiver::with_bounds(descriptor.clone(), bounds));
             receiver.clock = crate::online::clock::Clock::online();
             receiver.control_family = GameFamily::Swbf2;
+            if let Some(space) = &replay.space {
+                let meta = space.meta.clone();
+                receiver.space = Some(crate::local::space::History::new(meta.counts));
+                receiver.space_online = Some(Box::new(crate::online::space_receiver::OnlineSpace::new(meta, bounds)));
+            }
             receiver.network.borrow_mut().check_records(Box::new(Checks::new(plan.clone(), replay.swbf2_classes.clone())));
             receiver.swbf2_plan = Some(plan.clone());
             let text = |receiver: &mut Receiver, value: serde_json::Value| receiver.message(true, &serde_json::to_vec(&value).unwrap(), now);
@@ -1183,7 +1314,9 @@ fn two_online_players_drive_and_gun_one_hull() {
 fn an_online_gunner_mans_a_turret_and_both_clients_see_its_aim() {
     use bfe_sim::world::admit::{mission::{MissionPreferences, MissionSelection}, Bots, Options};
     let env = |key: &str, default: &str| std::env::var(key).unwrap_or_else(|_| default.into());
-    let (bare, era) = (env("BFE_CREW_MAP", "myg1"), env("BFE_CREW_ERA", "cw"));
+    // Kashyyyk by default: on Mygeeto the turret nearest a post of the team stands where the walk below (straight
+    // on, a sidestep when stopped) cannot reach it (it ends 12.6 m short); `BFE_CREW_MAP` picks another map.
+    let (bare, era) = (env("BFE_CREW_MAP", "kas2"), env("BFE_CREW_ERA", "cw"));
     let team = 1.0;
     let options = Options { family: GameFamily::Swbf2, map: bare.clone(), mode: "con".into(), side: if era == "cw" { "rep" } else { "all" }.into(), seed: 1,
         bots: Bots::read("classic", "medium", "full"), ..Default::default() };
@@ -1212,7 +1345,7 @@ fn an_online_gunner_mans_a_turret_and_both_clients_see_its_aim() {
     }).unwrap().expect("a standing turret near a post of the team");
     let aim = |crew: &Crew| crew.host.context.owned(|w| {
         let mut out = ([0.; 3], false, [0.; 4]);
-        w.turret_aims(|index, at, _, manned, aim| if index == turret { out = (at, manned, aim); });
+        w.turret_aims(|index, at, _, gunner, aim| if index == turret { out = (at, gunner.is_some(), aim); });
         out
     }).unwrap();
     let id_of = |table: &str, name: &str| crew.host.registry_descriptor[table].as_array().unwrap().iter()
@@ -1263,7 +1396,7 @@ fn an_online_gunner_mans_a_turret_and_both_clients_see_its_aim() {
     for _ in 0..30 { crew.act(&idle); }
     // Turn slowly one way, fast the other, fire, then rest for a second: both clients are shown the turret's aim.
     let start = aim(&crew).2;
-    let (mut most, mut mounted_weapon, mut seen) = ([0.0_f64; 2], 0u32, [0u32; 2]);
+    let (mut most, mut mounted_weapon, mut seen, mut ask_seen) = ([0.0_f64; 2], 0u32, [0u32; 2], 0u32);
     let mut previous: [Option<f64>; 2] = [None; 2];
     for tick in 0..480u32 {
         let mut acts: Vec<Act> = looks.iter().map(|look| Act { look: *look, ..Default::default() }).collect();
@@ -1273,9 +1406,20 @@ fn an_online_gunner_mans_a_turret_and_both_clients_see_its_aim() {
         if (300..360).contains(&tick) && tick % 20 < 10 { acts[gunner].held.push(trigger); }
         crew.act(&acts);
         let lease = crew.members[gunner].receiver.own.mount;
+        assert_eq!(crew.members[watcher].receiver.own.turret_ask, None, "watcher must never receive TURRET_AIM");
+        assert!(
+            crew.members[watcher].receiver.publications.iter().all(|f| f.row[r::SCHEMA] != bfe_sim::wire::turret_aim::SCHEMA),
+            "watcher stream must hold no TURRET_AIM record"
+        );
         if crew.members[gunner].receiver.own.mount_kind == k::TURRET {
             let receiver = &crew.members[gunner].receiver;
+            if let Some((id, _, _)) = lease {
+                if receiver.own.turret_ask.is_some_and(|(ask_tick, cur_id, _)| ask_tick == receiver.own.tick && cur_id == id) {
+                    ask_seen += 1;
+                }
+            }
             if let Ok(Some(m)) = bfe_sim::prediction::corrections::own_mounted(&receiver.checkpoint[..receiver.checkpoint_length]) {
+                assert_eq!((m.flags, m.value_count), (0, 6), "own mounted envelope keeps its released shape");
                 if m.mode == 3 && m.weapon_count == 1 { mounted_weapon += 1; }
             }
         }
@@ -1302,15 +1446,409 @@ fn an_online_gunner_mans_a_turret_and_both_clients_see_its_aim() {
     let mut turned = end[0] - start[0];
     while turned > std::f64::consts::PI { turned -= std::f64::consts::TAU; }
     while turned < -std::f64::consts::PI { turned += std::f64::consts::TAU; }
-    println!("TURRET {{\"query\":\"{query}\",\"turret\":{turret},\"post\":\"{post}\",\"serverStart\":{start:?},\"serverEnd\":{end:?},\"shownYaw\":{shown:?},\"largestStepPerTick\":{most:?},\"ticksSeen\":{seen:?},\"ticksWithMountedWeapon\":{mounted_weapon}}}");
+    println!("TURRET {{\"query\":\"{query}\",\"turret\":{turret},\"post\":\"{post}\",\"serverStart\":{start:?},\"serverEnd\":{end:?},\"shownYaw\":{shown:?},\"largestStepPerTick\":{most:?},\"ticksSeen\":{seen:?},\"ticksWithMountedWeapon\":{mounted_weapon},\"ticksWithAskField\":{ask_seen}}}");
     assert!(turned.abs() > 0.2, "the gunner's mouse turned the turret: {turned:.3} rad");
     assert!(mounted_weapon >= 400, "the gunner's checkpoint carries the turret's weapon (its HUD): {mounted_weapon} of 480 ticks");
+    assert!(ask_seen >= 400, "the gunner received TURRET_AIM for the manned 2005 turret: {ask_seen} of 480 ticks");
+    let class_cap = match bare.as_str() { "kas2" | "myg1" => 1.5, "geo1" => 1.85, _ => 2.85 };
+    let max_step = class_cap * 3. / 60. + 0.015;
     for i in 0..2 {
         assert!(seen[i] >= 470, "client {i} was shown the turret: {seen:?}");
+        // Shared snapshots arrive at 20 Hz (3 ticks per sample); the cap catches any return to the old 3.8 rad/s rate (0.19 rad / 3 ticks).
+        assert!(most[i] <= max_step, "client {i} yaw step {:.4} exceeded class cap {:.4} ({class_cap} rad/s)", most[i], max_step);
         let mut apart = shown[i] - end[0];
         while apart > std::f64::consts::PI { apart -= std::f64::consts::TAU; }
         while apart < -std::f64::consts::PI { apart += std::f64::consts::TAU; }
         assert!(apart.abs() < 1e-3, "client {i} rests on the server's aim: {:.4} against {:.4}", shown[i], end[0]);
+    }
+}
+
+// Bot gunners at 2005 turrets in a server world with full bots and no player: how long bots man
+// turrets and what their rounds hit, per map, three seeds of three minutes each. One `TURRETBOTS`
+// line per map; run before and after a change to the turret's turn rule.
+#[test]
+#[ignore = "requires BFE_SWBF2_PREPARED (a folder's prepared swbf2/.content)"]
+fn bot_gunners_at_2005_turrets_census() {
+    use bfe_sim::units::infantry::contact::Outcome;
+    use bfe_sim::world::admit::{mission::{MissionPreferences, MissionSelection}, Bots, Options};
+    let content = std::path::PathBuf::from(std::env::var_os("BFE_SWBF2_PREPARED").expect("BFE_SWBF2_PREPARED"));
+    let maps = std::env::var("BFE_TURRET_MAPS").unwrap_or_else(|_| "myg1,kas2".into());
+    for bare in maps.split(',') {
+        let (mut manned, mut hits, mut damage, mut hull_hits, mut kills) = (0u32, 0u32, 0.0_f64, 0u32, 0u32);
+        for seed in [1, 2, 3] {
+            let options = Options { family: GameFamily::Swbf2, map: bare.into(), mode: "con".into(), side: "rep".into(), seed,
+                bots: Bots::read("classic", "medium", "full"), ..Default::default() };
+            let selection = MissionSelection { family: GameFamily::Swbf2, map: bare.into(), era: "cw".into(), mode: "con".into(), seed };
+            let host = NativeWorldHost::developer_mission(&content, &options, &selection, MissionPreferences { bots_per_team: Some(16), ..Default::default() }, 1).unwrap();
+            let query = host.query.clone();
+            let mut crew = Crew::join(host, &prepared_root(), &query, bare, &[]);
+            let (mut contacts, mut strikes) = crew.host.context.owned(|w| (w.infantry_contacts().map_or(0, |c| c.latest), w.hull_strikes().map_or(0, |s| s.latest))).unwrap();
+            for _ in 0..10_800 {
+                crew.act(&[]);
+                crew.host.context.owned(|w| {
+                    let mut gunners = Vec::new();
+                    w.turret_aims(|_, _, _, gunner, _| if let Some(g) = gunner { gunners.push(g); });
+                    manned += gunners.len() as u32;
+                    if let Some(c) = w.infantry_contacts() {
+                        for event in c.since(contacts) {
+                            if event.outcome == Outcome::Hit && event.source.is_some_and(|s| gunners.contains(&s.slot)) && event.after < event.before {
+                                hits += 1;
+                                damage += event.before - event.after;
+                                kills += u32::from(event.after <= 0.);
+                            }
+                        }
+                        contacts = c.latest;
+                    }
+                    if let Some(s) = w.hull_strikes() {
+                        hull_hits += s.since(strikes).filter(|h| h.source.is_some_and(|s| gunners.contains(&s.slot))).count() as u32;
+                        strikes = s.latest;
+                    }
+                }).unwrap();
+            }
+        }
+        let minutes = f64::from(manned) / 3600.;
+        println!("TURRETBOTS {{\"map\":\"{bare}\",\"mannedMinutes\":{minutes:.2},\"soldierHits\":{hits},\"soldierKills\":{kills},\"soldierDamage\":{damage:.0},\"hullHits\":{hull_hits},\"hitsPerMannedMinute\":{:.2}}}",
+            if minutes > 0. { f64::from(hits + hull_hits) / minutes } else { 0. });
+    }
+}
+
+/// A server world's animated props now: per prop instance, its place.
+fn server_props(host: &NativeWorldHost) -> BTreeMap<usize, [f64; 16]> {
+    host.context.owned(|w| {
+        let mut out = BTreeMap::new();
+        w.world_animation_props(|_, instance, live, _| { out.insert(instance, *live); });
+        out
+    }).unwrap()
+}
+
+/// One battle of `query` run twice for 900 ticks, the mission's `first`
+/// calls made at tick 300 and its `second` at 560: alone, and with a client
+/// joining at tick 420. The client is sent the group clocks and places every
+/// animated prop exactly where the server's world has it, tick by tick (a
+/// change reaches him with the next publication); the joined battle's props
+/// are the lone battle's. Returns the ticks he placed every prop exactly.
+fn join_mid_battle(query: &str, bare: &str, first: &[(&str, bfe_sim::battle::ground_anims::AnimationCall)],
+    second: &[(&str, bfe_sim::battle::ground_anims::AnimationCall)]) -> u32 {
+    let root = prepared_root();
+    let calls = |host: &NativeWorldHost, steps: &[(&str, bfe_sim::battle::ground_anims::AnimationCall)]| {
+        host.context.owned(|w| for (group, call) in steps { assert!(w.world_animation_call(group, *call), "{group}"); }).unwrap();
+    };
+    let mut alone = NativeWorldHost::load_battle(&root, GameFamily::Swbf2, query, 1, OPEN).unwrap();
+    let groups = alone.context.owned(|w| w.world_animation_groups()).unwrap();
+    let mut now = 1000.;
+    let mut track_alone = Vec::new();
+    for tick in 1..=900u32 {
+        idle(&mut alone, &mut now, 1);
+        track_alone.push(server_props(&alone));
+        if tick == 300 { calls(&alone, first); }
+        if tick == 560 { calls(&alone, second); }
+    }
+    let mut host = NativeWorldHost::load_battle(&root, GameFamily::Swbf2, query, 1, OPEN).unwrap();
+    let mut now = 1000.;
+    let mut track = Vec::new();
+    for tick in 1..=420u32 {
+        idle(&mut host, &mut now, 1);
+        track.push(server_props(&host));
+        if tick == 300 { calls(&host, first); }
+    }
+    let mut pair = Pair::join(host, &root, query, bare, now);
+    let content_query = bfe_family::swbf2::content_query(query, bare).unwrap();
+    let textures = crate::scene::TextureOptions { compressed: false, max_size: 4096, capabilities: 0 };
+    let content = crate::scene::Scene::online_content_swbf2(&GameFamily::Swbf2.content_dir(&root), bare, &content_query, textures, None).unwrap();
+    let (mut client, _) = bfe_sim::space::build_space_world_anims(&content.content.battle, &[], &[]);
+    assert!(!client.objects.is_empty(), "{bare} animates placed props");
+    let (mut joined, mut exact, mut late) = (None, 0u32, 0u32);
+    let mut server_clocks = Vec::new();
+    while pair.host.tick < 900 {
+        pair.turn(&[], vec![]);
+        let tick = pair.host.tick;
+        track.push(server_props(&pair.host));
+        if tick == 560 { calls(&pair.host, second); }
+        pair.host.context.owned(|w| w.world_animation_clocks(&mut server_clocks)).unwrap();
+        let Some(clocks) = pair.receiver.world_anim_clocks.clone() else { continue };
+        joined.get_or_insert(tick);
+        // The clocks may differ from the server's own and place the same
+        // (the Space record sends a group another covers whole as stopped):
+        // what counts is every prop placed where the server has it.
+        client.pose_from_clocks(&clocks, f64::from(tick));
+        let server = server_props(&pair.host);
+        if !client.objects.iter().all(|object| server.get(&object.prop_instance) == Some(&object.live_matrix)) {
+            late += 1;
+            continue;
+        }
+        exact += 1;
+    }
+    let named: Vec<String> = server_clocks.iter().map(|&(g, state, origin)| format!("{}:{state}@{origin}", groups[usize::from(g)])).collect();
+    eprintln!("JOIN {bare}: {} props, clocks first held at tick {joined:?}; {exact} ticks every prop exact, {late} ticks waiting for a change; clocks at the end {named:?}",
+        client.objects.len());
+    assert!(joined.is_some_and(|at| at <= 430), "the clocks arrive with the join: {joined:?}");
+    assert!(late <= 8, "a change arrives within a publication or two: {late}");
+    assert_eq!(track.len(), track_alone.len());
+    for (tick, (with_client, alone)) in track.iter().zip(&track_alone).enumerate() {
+        assert_eq!(with_client, alone, "tick {}: the joined battle's props are the lone battle's", tick + 1);
+    }
+    assert_eq!(pair.receiver.error(), None);
+    exact
+}
+
+// Mustafar (a map without terrain: its clocks travel in the Space record):
+// the mission raises the lava platform as the battle begins; at tick 300 it
+// drops (as when the mission's control post dies), at 560 it rises again.
+#[test]
+#[ignore = "requires BFE_SWBF2_PREPARED (a folder's prepared swbf2/.content)"]
+fn a_client_joining_mid_battle_places_the_animated_props_where_the_server_has_them() {
+    use bfe_sim::battle::ground_anims::AnimationCall::{Pause, Play, Rewind};
+    let exact = join_mid_battle("?map=swbf2/mus1&side=imp&mode=con&seed=1", "mus1",
+        &[("lava_bridge_raise", Pause), ("lava_bridge_drop", Rewind), ("lava_bridge_drop", Play)],
+        &[("lava_bridge_drop", Pause), ("lava_bridge_raise", Rewind), ("lava_bridge_raise", Play)]);
+    assert!(exact >= 460, "{exact}");
+    // Kashyyyk (a map with terrain: its own record): the sea gate goes down
+    // at tick 300 (as when its panel dies) and up again at 560.
+    let exact = join_mid_battle("?map=swbf2/kas2&side=imp&mode=con&seed=1", "kas2",
+        &[("thegateup", Pause), ("thegatedown", Rewind), ("thegatedown", Play)],
+        &[("thegatedown", Pause), ("thegateup", Rewind), ("thegateup", Play)]);
+    assert!(exact >= 460, "{exact}");
+}
+
+// The real mission callbacks in the real phase order: Mustafar's DingDong callbacks (PlayAnimRise, PlayAnimDrop) and the
+// Death Star's Panel-Chasm ones (PlayAnimExtend, PlayAnimRetract) run in a
+// tick's tail, at every phase of the publication cadence and both ways. The
+// server names the world animation record on these maps without terrain too,
+// and on every tick a publication reaches him, a client of this build places
+// every animated prop where the server has it, while a client released before
+// (the Space record's groups in their order) shows each there or where it was
+// placed, never a pose the server no longer gives it.
+#[test]
+#[ignore = "requires BFE_SWBF2_PREPARED (a folder's prepared swbf2/.content)"]
+fn mission_calls_in_the_tick_tail_reach_every_client_as_the_server_places() {
+    use bfe_sim::wire::revisions::{Use, WORLD_ANIM};
+    let root = prepared_root();
+    for (query, bare, up, down) in [("?map=swbf2/mus1&side=imp&mode=con&seed=1", "mus1", "PlayAnimRise", "PlayAnimDrop"),
+        ("?map=swbf2/dea1&side=imp&mode=con&seed=1", "dea1", "PlayAnimExtend", "PlayAnimRetract")] {
+        let mut host = NativeWorldHost::load_battle(&root, GameFamily::Swbf2, query, 1, OPEN).unwrap();
+        let mut now = 1000.;
+        idle(&mut host, &mut now, 60);
+        let mut pair = Pair::join(host, &root, query, bare, now);
+        let named = pair.receiver.swbf2_plan.as_ref().is_some_and(|plan| plan.kinds.iter().any(|(kind, used)| *kind == WORLD_ANIM && matches!(used, Use::Revision(_))));
+        assert!(named, "{bare}: the server names the world animation record");
+        let content_query = bfe_family::swbf2::content_query(query, bare).unwrap();
+        let textures = crate::scene::TextureOptions { compressed: false, max_size: 4096, capabilities: 0 };
+        let content = crate::scene::Scene::online_content_swbf2(&GameFamily::Swbf2.content_dir(&root), bare, &content_query, textures, None).unwrap();
+        let (cold, _) = bfe_sim::space::build_space_world_anims(&content.content.battle, &[], &[]);
+        let base: BTreeMap<usize, [f64; 16]> = cold.objects.iter().map(|o| (o.prop_instance, o.base_matrix)).collect();
+        let (mut fresh, mut followed) = (0u32, 0u32);
+        for step in 0..640u32 {
+            if step % 100 == 0 && step <= 500 {
+                let name = if (step / 100) % 2 == 0 { up } else { down };
+                assert!(pair.host.context.owned(|w| w.mission_call(name)).unwrap(), "{bare} {name}");
+            }
+            pair.turn(&[], vec![]);
+            let tick = pair.host.tick;
+            if pair.receiver.latest as u32 != tick { continue; }
+            let Some(clocks) = pair.receiver.world_anim_clocks.clone() else { continue };
+            fresh += 1;
+            let server = server_props(&pair.host);
+            let mut client = cold.clone();
+            client.pose_from_clocks(&clocks, f64::from(tick));
+            let record = pair.receiver.space_online.as_ref().map(|s| s.frigate_clocks().to_vec()).unwrap_or_default();
+            let in_order: Vec<(u16, u8, u32)> = record.iter().enumerate().filter(|(_, c)| c.0 != 0).map(|(g, &(s, o))| (g as u16, s, o)).collect();
+            let mut old = cold.clone();
+            old.pose_from_clocks(&in_order, f64::from(tick));
+            for (new, released) in client.objects.iter().zip(&old.objects) {
+                let held = server.get(&new.prop_instance);
+                assert_eq!(Some(&new.live_matrix), held, "{bare} tick {tick}: {} placed as the server has it", new.name);
+                let space_pose = pair.receiver.space_online.as_ref()
+                    .and_then(|s| s.world_anim_matrix(new.prop_instance))
+                    .map(|(m, _)| m);
+                assert_eq!(space_pose.as_ref(), held, "{bare} tick {tick}: OnlineSpace pose and collision for {} match server", new.name);
+                assert!(Some(&released.live_matrix) == held || Some(&released.live_matrix) == base.get(&released.prop_instance),
+                    "{bare} tick {tick}: an old client shows {} where the server no longer has it", released.name);
+                followed += u32::from(Some(&released.live_matrix) == held);
+            }
+        }
+        eprintln!("TAIL {bare}: {fresh} ticks with a publication, every prop placed as the server has it; an old client followed {followed} prop ticks of {}", fresh as usize * cold.objects.len());
+        assert!(fresh >= 150, "{bare}: {fresh}");
+        assert_eq!(pair.receiver.error(), None);
+    }
+}
+
+/// A prop's first collision body's world box now, by name.
+fn prop_box(host: &NativeWorldHost, name: &str) -> [f64; 6] {
+    host.context.owned(|w| {
+        let mut found = None;
+        w.world_animation_props(|n, _, _, body| if n.eq_ignore_ascii_case(name) { found = found.or(body); });
+        found
+    }).unwrap().unwrap_or_else(|| panic!("{name} has a body"))
+}
+
+fn within(b: &[f64; 6], p: [f64; 3]) -> bool { (0..3).all(|k| p[k] > b[k] && p[k] < b[k + 3]) }
+
+/// A soldier's slot (a bot's) that can be stood somewhere.
+fn a_soldier(host: &NativeWorldHost, at: [f64; 3]) -> u32 {
+    (0..64).find(|&slot| host.context.owned(|w| w.probe_place(slot, at, 0.)).unwrap()).expect("a soldier to stand")
+}
+
+fn call(host: &NativeWorldHost, name: &str) { assert!(host.context.owned(|w| w.mission_call(name)).unwrap(), "{name}"); }
+
+/// Runs until `name`'s box jumps (moves more than a metre in one tick) or
+/// `ticks` pass, standing the soldier in `slot` at `at` every tick before;
+/// the box before and after the jump.
+fn until_jump(host: &mut NativeWorldHost, now: &mut f64, name: &str, slot: u32, at: [f64; 3], ticks: u32) -> ([f64; 6], [f64; 6]) {
+    let mut before = prop_box(host, name);
+    for _ in 0..ticks {
+        host.context.owned(|w| w.probe_place(slot, at, 0.)).unwrap();
+        idle(host, now, 1);
+        let after = prop_box(host, name);
+        if (0..6).any(|k| (after[k] - before[k]).abs() > 1.0) { return (before, after); }
+        before = after;
+    }
+    panic!("{name} never jumped");
+}
+
+// Kashyyyk's sea gate rises (PlayAnimUp) under vehicles parked across its
+// line while it was down: moving world props are not vehicle hulls, so every
+// ground vehicle kind on Kashyyyk (hover tank, speederbike, treaded tank) is
+// carried/pushed by it and ends outside the gate, never straddling it nor
+// perched atop the 1 m blade (walkers are also covered by sim's `moving_world_props_carry_hovers_and_push_walkers_unlike_vehicle_hulls`).
+#[test]
+#[ignore = "requires BFE_SWBF2_PREPARED (a folder's prepared swbf2/.content)"]
+fn a_rising_sea_gate_leaves_every_vehicle_kind_beside_it() {
+    let root = prepared_root();
+    let mut errors = Vec::new();
+    for (label, side, prefer_sub) in [
+        ("hover tank", "imp", "fightertank"),
+        ("combat speeder", "imp", "combatspeeder"),
+        ("speederbike", "imp", "speederbike"),
+        ("treaded tank", "cis", "snail"),
+    ] {
+        let query = format!("?map=swbf2/kas2&side={side}&mode=con&seed=1&bots=0");
+        let mut host = NativeWorldHost::load_battle(&root, GameFamily::Swbf2, &query, 1, OPEN).unwrap();
+        let mut now = 1000.;
+        idle(&mut host, &mut now, 30);
+        let shut = prop_box(&host, "gate01");
+        call(&host, "PlayAnimDown");
+        idle(&mut host, &mut now, 220);
+        let down = prop_box(&host, "gate01");
+        assert!(down[4] < shut[4] - 5.0, "the gate went down: {down:?}");
+        let picked = host.context.owned(|w| {
+            let mut found = None;
+            w.vehicle_places(|i, name, at, _, _| {
+                if at == [0.0; 3] || found.is_some() { return; }
+                if name.to_ascii_lowercase().contains(prefer_sub) {
+                    found = Some((i, name.to_string()));
+                }
+            });
+            found
+        }).unwrap();
+        let Some((vehicle, class_name)) = picked else {
+            panic!("no {label} ({prefer_sub}) vehicle found on kas2 ({side})");
+        };
+        let thin_z = shut[5] - shut[2] < shut[3] - shut[0];
+        let across = [0.5 * (shut[0] + shut[3]), shut[1] + 1.5, 0.5 * (shut[2] + shut[5])];
+        assert!(host.context.owned(|w| w.place_vehicle(vehicle, across)).unwrap());
+        idle(&mut host, &mut now, 15);
+        let before_rise = host.context.owned(|w| { let mut p = [0.0; 3]; w.vehicle_places(|i, _, at, _, _| if i == vehicle { p = at; }); p }).unwrap();
+        call(&host, "PlayAnimUp");
+        idle(&mut host, &mut now, 220);
+        let up = prop_box(&host, "gate01");
+        let at = host.context.owned(|w| { let mut p = [0.0; 3]; w.vehicle_places(|i, _, at, _, _| if i == vehicle { p = at; }); p }).unwrap();
+        let (axis, half) = if thin_z { (2, 0.5 * (up[5] - up[2])) } else { (0, 0.5 * (up[3] - up[0])) };
+        let off = (at[axis] - 0.5 * (up[axis] + up[axis + 3])).abs();
+        eprintln!("GATE {label} ({class_name}) before_rise {before_rise:?} -> after {at:?}, gate {up:?}: {off:.2} m off the gate's middle");
+        if (up[4] - shut[4]).abs() >= 0.5 { errors.push(format!("{label}: gate did not rise: {up:?}")); }
+        if !(off > half + 0.8 && off < 12.0) { errors.push(format!("{label} ({class_name}) ends beside the gate, not across it or driven off: {off:.2} m")); }
+        if at[1] >= up[4] - 2.0 { errors.push(format!("{label} ({class_name}) is not perched on the gate's top: {at:?}")); }
+    }
+    assert!(errors.is_empty(), "gate vehicle failures:\n{}", errors.join("\n"));
+}
+
+// A prop that jumps in one tick never leaves a soldier or deployed item inside
+// it, tested on all three maps' real props with the
+// scripts' real call orders:
+// - Kashyyyk (gate01): PlayAnimUp -> PlayAnimDown (rewinds lowering, snaps shut
+//   through the breach where the soldier stands): put out past nearest side;
+// - Mustafar (lavatrap): PlayAnimDrop -> PlayAnimRise (mid-rise) -> PlayAnimDrop
+//   (rewinds drop, real catwalk at local y = -1.0 jumps up 3+ m under the
+//   soldier and mine standing on the catwalk): both end on the raised catwalk;
+// - Death Star (bridge1 AND takbridgeleft): retract -> mid-extend -> retract
+//   (rewinds retraction, bridge jumps out through where the soldier stands):
+//   stood on the deck.
+#[test]
+#[ignore = "requires BFE_SWBF2_PREPARED (a folder's prepared swbf2/.content)"]
+fn a_jumping_prop_never_leaves_a_soldier_or_item_inside_it() {
+    let root = prepared_root();
+    // 1. Kashyyyk's sea gate.
+    let mut host = NativeWorldHost::load_battle(&root, GameFamily::Swbf2, "?map=swbf2/kas2&side=imp&mode=con&seed=1", 1, OPEN).unwrap();
+    let mut now = 1000.;
+    idle(&mut host, &mut now, 30);
+    let shut = prop_box(&host, "gate01");
+    call(&host, "PlayAnimDown");
+    idle(&mut host, &mut now, 900);
+    let breach = [0.5 * (shut[0] + shut[3]), shut[1] + 0.1, 0.5 * (shut[2] + shut[5])];
+    let slot = a_soldier(&host, breach);
+    call(&host, "PlayAnimUp");
+    idle(&mut host, &mut now, 30);
+    call(&host, "PlayAnimDown");
+    let (_, jumped) = until_jump(&mut host, &mut now, "gate01", slot, breach, 30);
+    let feet = host.context.owned(|w| w.probe_feet(slot)).unwrap().expect("the soldier lives");
+    eprintln!("JUMP kas2 gate {jumped:?}: feet {feet:?}");
+    assert!(within(&jumped, breach), "the gate jumped through where he stood");
+    assert!(![0.3, 1.2].iter().any(|up| within(&jumped, [feet[0], feet[1] + up, feet[2]])), "left inside the gate: {feet:?}");
+
+    // 2. Mustafar's lava platform on its REAL catwalk deck (local y = -1.0,
+    //    world x in [-52.65, -48.71], z in [-38.23, 6.78], y = box[1] + 0.1).
+    let mut host = NativeWorldHost::load_battle(&root, GameFamily::Swbf2, "?map=swbf2/mus1&side=imp&mode=con&seed=1", 1, OPEN).unwrap();
+    let mut now = 1000.;
+    idle(&mut host, &mut now, 30);
+    call(&host, "PlayAnimDrop");
+    idle(&mut host, &mut now, 400);
+    call(&host, "PlayAnimRise");
+    idle(&mut host, &mut now, 100);
+    let mid = prop_box(&host, "lavatrap");
+    let catwalk_y = mid[1] + 0.1;
+    let deck = [-50.7, catwalk_y + 0.05, -16.0];
+    let slot = a_soldier(&host, deck);
+    let mine = host.context.owned(|w| w.place_test_item([-50.7, catwalk_y + 0.06, -14.0])).unwrap().expect("placed test mine");
+    idle(&mut host, &mut now, 1);
+    let on = host.context.owned(|w| w.probe_feet(slot)).unwrap().unwrap();
+    call(&host, "PlayAnimDrop");
+    let (before, jumped) = until_jump(&mut host, &mut now, "lavatrap", slot, on, 30);
+    let feet = host.context.owned(|w| w.probe_feet(slot)).unwrap().expect("the soldier lives");
+    let mine_after = host.context.owned(|w| w.item_position(mine)).unwrap().expect("mine still live");
+    let raised_catwalk = jumped[1] + 0.1;
+    eprintln!("JUMP mus1 catwalk {before:?} -> {jumped:?} (deck y={raised_catwalk:.2}): feet {feet:?}, mine {mine_after:?}");
+    assert!(jumped[1] > before[1] + 1.0, "the catwalk jumped up");
+    assert!(feet[1] >= raised_catwalk - 0.15 && feet[1] <= raised_catwalk + 1.0,
+        "soldier stood on the raised catwalk (y={raised_catwalk:.2}), not dropped underneath or thrown onto overhead pipes: {feet:?}");
+    assert!((mine_after[1] - raised_catwalk).abs() < 0.5,
+        "mine rode up onto the raised catwalk (y={raised_catwalk:.2}): {mine_after:?}");
+
+    // 3. Death Star's main bridge (bridge1) and Tak bridge (takbridgeleft).
+    for (prop_name, extend_fn, retract_fn, wait_retract, mid_ticks) in [
+        ("bridge1", "PlayAnimExtend", "PlayAnimRetract", 400u32, 20u32),
+        ("takbridgeleft", "PlayAnimTakExtend", "PlayAnimTakRetract", 400u32, 20u32),
+    ] {
+        let mut host = NativeWorldHost::load_battle(&root, GameFamily::Swbf2, "?map=swbf2/dea1&side=imp&mode=con&seed=1", 1, OPEN).unwrap();
+        let mut now = 1000.;
+        idle(&mut host, &mut now, 300);
+        let out = prop_box(&host, prop_name);
+        call(&host, retract_fn);
+        idle(&mut host, &mut now, wait_retract);
+        let back = prop_box(&host, prop_name);
+        call(&host, extend_fn);
+        idle(&mut host, &mut now, mid_ticks);
+        let long = if out[3] - out[0] > out[5] - out[2] { 0 } else { 2 };
+        let far_high = (out[long + 3] - back[long + 3]).abs() > (out[long] - back[long]).abs();
+        let mut tip = [0.5 * (out[0] + out[3]), out[4] - 0.2, 0.5 * (out[2] + out[5])];
+        tip[long] = if far_high { out[long + 3] - 0.6 } else { out[long] + 0.6 };
+        let slot = a_soldier(&host, tip);
+        call(&host, retract_fn);
+        let (_, jumped) = until_jump(&mut host, &mut now, prop_name, slot, tip, 30);
+        let feet = host.context.owned(|w| w.probe_feet(slot)).unwrap().expect("the soldier lives");
+        eprintln!("JUMP dea1 {prop_name} {jumped:?}: feet {feet:?}");
+        assert!(within(&jumped, [tip[0], tip[1] + 0.15, tip[2]]), "{prop_name} jumped through where he stood");
+        assert!(![0.15, 1.2].iter().any(|up| within(&jumped, [feet[0], feet[1] + up, feet[2]])), "left inside {prop_name}: {feet:?}");
+        assert!(feet[1] >= jumped[4] - 0.1, "stood on {prop_name}'s deck: {feet:?}");
     }
 }
 

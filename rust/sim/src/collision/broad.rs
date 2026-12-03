@@ -234,7 +234,7 @@ mod tests {
             let (x, y, z) = ((random(&mut seed) - 0.5) * 1600.0, random(&mut seed) * 40.0 - 20.0, (random(&mut seed) - 0.5) * 1600.0);
             let size = [0.5, 3.0, 12.0, 80.0][i % 4] * (0.5 + random(&mut seed));
             let bounds = if i % 37 == 5 { [f64::INFINITY, f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY] } else { [x, y, z, x + size, y + size * 0.5, z + size] };
-            s.bodies.push(Body { tree: 0, moving: i % 7 == 3, offset: 0.0, bounds, matrix: [0.0; 16], inverse: [0.0; 16] });
+            s.bodies.push(Body { tree: 0, moving: i % 7 == 3, prop: false, prop_closed: false, offset: 0.0, bounds, matrix: [0.0; 16], inverse: [0.0; 16] });
         }
         let mut order: Vec<u32> = (0..150).collect();
         order.reverse();

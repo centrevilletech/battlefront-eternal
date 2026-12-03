@@ -184,6 +184,24 @@ impl EffectTable {
         }
     }
 
+    /// Removes and returns the row of `life`, if one holds (a change of unit carries active effects onto the new body).
+    pub fn take(&mut self, life: LifeKey) -> Option<Received> {
+        let slot = self.rows.get_mut(life.slot as usize)?;
+        if slot.is_some_and(|r| r.life == life) { slot.take() } else { None }
+    }
+
+    /// Installs a row for `received.life`, ignoring an empty row.
+    pub fn put(&mut self, received: Received) {
+        if received.is_clear() {
+            return;
+        }
+        let at = received.life.slot as usize;
+        if self.rows.len() <= at {
+            self.rows.resize(at + 1, None);
+        }
+        self.rows[at] = Some(received);
+    }
+
     /// Count down every timer, then report the regeneration owed to each row
     /// whose timer is still running (life and health per second).
     pub fn tick(&mut self, dt: f64, mut regen: impl FnMut(LifeKey, f64)) {

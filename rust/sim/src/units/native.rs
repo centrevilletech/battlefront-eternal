@@ -83,6 +83,11 @@ impl DroidekaBody {
         DroidekaParts { def: self.def, clips: self.clips.clone(), rig: None }
     }
 
+    /// The 2005 droideka's energy capacity, when this body plays in a 2005 battle.
+    pub fn swbf2_energy_bar(&self) -> Option<f64> {
+        self.def.swbf2.as_ref().map(|s| s.energy_bar)
+    }
+
     // Droideka.touchPolygons consumes the same ordered triangles as page
     // prediction. Convert one borrowed triangle on the stack, not an entire
     // gather into a second set of growable vectors at each collision pass.
@@ -176,6 +181,25 @@ pub fn blast_sight_blocked_in(world_ctx: &mut crate::world::owner::World, world:
 
 /// Cold spawn and publication callbacks already borrow their Store. Lend
 /// disjoint physical owners to the same caster without acquiring a facade.
+/// A straight ray against the fixed world (buildings, props and, unless `meshes_only`, the terrain), both sides of
+/// every face, of the collision category `category`: the nearest surface's distance within `far`.
+pub(crate) fn fixed_cast_in(world_ctx: &mut crate::world::owner::World, world: usize, origin: [f64; 3], direction: [f64; 3], far: f64,
+    category: u8, meshes_only: bool) -> Option<f64> {
+    let collision_owner = &mut world_ctx.collision;
+    let s = &mut collision_owner.state;
+    let ray = collision::Ray { ox: origin[0], oy: origin[1], oz: origin[2], dx: direction[0], dy: direction[1], dz: direction[2] };
+    let candidates = &mut collision_owner.candidates;
+    let enabled = &mut collision_owner.enabled;
+    let count = broad::world_candidates_near_into(s, world, &ray, far, -1, true, false, candidates);
+    let flags = world_ctx.movement.flags_mut();
+    for (i, flag) in enabled.iter_mut().enumerate().take(count) { *flag = flags[candidates[i] as usize]; }
+    if meshes_only {
+        return collision::world_cast_fixed_ray_masked(s, world, &ray, far, &candidates[..count], &enabled[..count], category).1.map(|h| h.distance);
+    }
+    let (code, h) = collision::world_cast_ray_masked(s, world, &ray, far, v8math::hypot(direction[0], direction[2]), &candidates[..count], &enabled[..count], category);
+    (code != MISS).then_some(h.distance)
+}
+
 pub(crate) fn ordnance_cast_parts_in(collision_owner: &mut collision::CollisionOwner,
     movement: &mut crate::movement::MovementOwner, fleet: &crate::vehicles::module::Fleet,
     world: usize, origin: [f64; 3], direction: [f64; 3], far: f64,

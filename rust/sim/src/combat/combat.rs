@@ -69,7 +69,7 @@ pub struct CombatDefs {
 }
 
 #[derive(Clone, Debug, Default)]
-struct ClassFacts { add_health: f64, walkerdroid: bool, loadout:Vec<DefId>, cameras: Option<[Section; 6]>, sphere: Option<ModelSphere> }
+struct ClassFacts { add_health: f64, walkerdroid: bool, loadout:Vec<DefId>, awards:Vec<DefId>, cameras: Option<[Section; 6]>, sphere: Option<ModelSphere> }
 
 /// What a blast and a mine's trigger measure a droideka to: the sphere
 /// around its model box, carried with its body (the centre in the body's
@@ -136,6 +136,9 @@ impl CombatDefs {
         // Resolve its handles now instead of collecting a Vec on each spawn.
         let list = obj.get("weapons");
         let loadout = (0..list.len()).filter_map(|i| list.at(i).obj().and_then(|o| o.def).map(|(_,d)| d)).collect();
+        // A 2005 soldier's award weapons, armed only while their medal's bonus is held.
+        let list = obj.get("awardWeapons");
+        let awards = (0..list.len()).filter_map(|i| list.at(i).obj().and_then(|o| o.def).map(|(_,d)| d)).collect();
         // The class's cameras as admission parsed them (units::class::camera_def):
         // STAND, CROUCH, PRONE, then their ZOOM sections, ten numbers each.
         let numbers = obj.get("cameras");
@@ -146,7 +149,7 @@ impl CombatDefs {
         let walkerdroid = obj.get("base").is_str("walkerdroid");
         let sphere = if walkerdroid { model_sphere(obj.get("bounds")) } else { None };
         self.facts[i] = ClassFacts {
-            add_health:obj.get("AddHealth").num(),walkerdroid,loadout,cameras,sphere,
+            add_health:obj.get("AddHealth").num(),walkerdroid,loadout,awards,cameras,sphere,
         };
         self.classes[i] = Some(obj);
     }
@@ -157,6 +160,71 @@ impl CombatDefs {
 
     /// A class's loadout (`def.weapons || []`), as weapon classes.
     pub fn loadout(&self, id: DefId) -> &[DefId] { &self.facts[id.0 as usize].loadout }
+
+    /// A 2005 soldier class's award weapons, in its authored order (none for any other class).
+    pub fn awards(&self, id: DefId) -> &[DefId] { self.facts.get(id.0 as usize).map_or(&[], |f| &f.awards) }
+
+    /// The weapons a soldier of class `id` carries while he holds the medal bonuses `bonus`
+    /// (a bit per medal): each ordinary weapon stays in its slot unless a held bonus locks it
+    /// (`MedalsTypeToLock`), in which case the award weapon that bonus unlocks
+    /// (`MedalsTypeToUnlock`) takes its slot; any other unlocked award weapon joins after.
+    /// A channel that had a weapon in the class loadout is never left empty.
+    pub fn arsenal(&self, id: DefId, bonus: u16, out: &mut Vec<DefId>) {
+        let medal = |def: DefId, key: &str| -> Option<u16> {
+            self.weapons.class(def).base().field(key).medal_index(16).map(|m| m as u16)
+        };
+        let channel = |def: DefId| -> usize {
+            if matches!(self.weapons.class(def).base().get(K::Channel), Js::Num(x) if *x == 1.0) { 1 } else { 0 }
+        };
+        let held = |m: Option<u16>| m.is_some_and(|m| bonus & 1 << m != 0);
+        let awards = self.awards(id);
+        let is_unlocked = |d: DefId| -> Option<u16> {
+            let unlock = medal(d, "MedalsTypeToUnlock")?;
+            (held(Some(unlock)) && !held(medal(d, "MedalsTypeToLock"))).then_some(unlock)
+        };
+        let loadout = self.loadout(id);
+        out.clear();
+        let mut used_mask = 0u32;
+        let mut loadout_channels = 0u8;
+        let mut out_channels = 0u8;
+        for &d in loadout {
+            loadout_channels |= 1u8 << channel(d);
+            let lock = medal(d, "MedalsTypeToLock");
+            if held(lock) {
+                if let Some((idx, &awd)) = awards.iter().enumerate().find(|&(i, &awd)| {
+                    let already = if i < 32 { used_mask & (1u32 << i) != 0 } else { out.contains(&awd) };
+                    !already && is_unlocked(awd) == lock
+                }) {
+                    if idx < 32 {
+                        used_mask |= 1u32 << idx;
+                    }
+                    out_channels |= 1u8 << channel(awd);
+                    out.push(awd);
+                }
+            } else {
+                out_channels |= 1u8 << channel(d);
+                out.push(d);
+            }
+        }
+        for (idx, &awd) in awards.iter().enumerate() {
+            let already = if idx < 32 { used_mask & (1u32 << idx) != 0 } else { out.contains(&awd) };
+            if !already && is_unlocked(awd).is_some() {
+                out_channels |= 1u8 << channel(awd);
+                out.push(awd);
+            }
+        }
+        let missing = loadout_channels & !out_channels;
+        if missing != 0 {
+            for ch in 0..2 {
+                if missing & (1u8 << ch) == 0 {
+                    continue;
+                }
+                if let Some(&fallback) = loadout.iter().find(|&&d| channel(d) == ch) {
+                    out.push(fallback);
+                }
+            }
+        }
+    }
 
     /// A droideka class's sphere about its model box, read once as the class
     /// is prepared; None for any other class, or without a box.
@@ -806,6 +874,7 @@ pub fn update_buffered(c: &mut Combat, id: u32, u: &mut Unit, defs: &CombatDefs,
         }
         let w = &c.weapons[i];
         if w.thrown(&defs.weapons) && w.busy() && !was.throwing {
+            world.throw_started(u);
             let mut action = if w.charge > 0.7 {
                 "shoot3"
             } else if w.charge > 0.4 {
@@ -1032,8 +1101,16 @@ fn fire(c: &mut Combat, u: &mut Unit, defs: &CombatDefs, shot: &Shot, edges: &Ed
             ShotKind::Round { admission, .. } => admission,
             _ => None,
         };
+        let heat = level.get(K::HeatPerShot).or(0.0);
         let (yaw, team) = (body(u).aim_yaw, c.team);
-        world.remote_launch(i as u32, &origin, &velocity, yaw, team, admission, u, c);
+        let launched = world.remote_launch(i as u32, &origin, &velocity, yaw, team, admission, u, c);
+        if !launched {
+            let w = &mut c.weapons[i];
+            if !w.bottomless {
+                w.clip = js_min(w.clip + w.per_shot, 1.0);
+            }
+            w.heat = js_max(w.heat - heat, 0.0);
+        }
         return;
     }
     let ordnance = level.get(K::Ordnance).clone();
@@ -1108,7 +1185,7 @@ fn fire(c: &mut Combat, u: &mut Unit, defs: &CombatDefs, shot: &Shot, edges: &Ed
     let strength = level.get(K::KickStrength).clone();
     if strength.truthy() {
         c.kick.rate += KICK_RATE * strength.num() * DEG;
-        c.kick.hold += (1.0 / level.get(K::KickBuildup).or(2.0) + 2.0) * level.get(K::ShotDelay).num();
+        c.kick.hold += (1.0 / level.get(K::KickBuildup).or(2.0) + 2.0) * level.get(K::ShotDelay).or(0.0);
     }
 }
 
@@ -1172,12 +1249,8 @@ fn dispense(c: &mut Combat, u: &mut Unit, defs: &CombatDefs, shot: &Shot, world:
     velocity.multiply_scalar(level.get(K::Velocity).nn(10.0) * strength).add(&body(u).velocity);
     let most = level.get(K::MaxItems).or(0.0);
     let heat = level.get(K::HeatPerShot).or(0.0);
-    let turret = level.turret_dispenser;
     let (origin, yaw, team) = (v(c.origin), body(u).aim_yaw, c.team);
-    // A deployable turret is no item this battle can make or publish: the
-    // throw places nothing and gives the charge back, rather than leaving
-    // an item no client can be told about (which stopped the battle).
-    let made = !turret && world.dispense(i as u32, most, &origin, &velocity, yaw, team, u, c);
+    let made = world.dispense(i as u32, most, &origin, &velocity, yaw, team, u, c);
     if !made {
         let w = &mut c.weapons[i];
         if !w.bottomless {
@@ -1468,10 +1541,19 @@ pub fn explode_prepared<W: ImpactWorld + ?Sized>(c: &mut Combat, u: &mut Unit, d
     let span = away.length();
     let distance = center.distance_to(position) - 0.5 * radius;
     let mut push = explosion.push * falloff(distance, explosion.push_inner, explosion.push_outer);
+    if !push.is_finite() {
+        push = 0.0;
+    }
     let damage = scale * explosion.hit.damage * falloff(distance, explosion.inner, explosion.outer);
     let typed = explosion.hit.scales[health as usize];
-    let hurts = !was_dead && (damage > 0.0 || !(damage * typed <= 0.0));
+    let body_damage = damage * typed;
+    let hurts = !was_dead && ((damage.is_finite() && damage > 0.0) || (body_damage.is_finite() && body_damage > 0.0));
     if !(push > 0.0) && !hurts {
+        return false;
+    }
+    // The host's spawn protection: a player's soldier fresh in the battle is not touched by a
+    // blast at all (no damage, no push, no roll to blow apart at a later death).
+    if world.impact_protected(u) {
         return false;
     }
     // Terrain or a building between the blast and his sight point shields him.
@@ -1485,8 +1567,9 @@ pub fn explode_prepared<W: ImpactWorld + ?Sized>(c: &mut Combat, u: &mut Unit, d
         away.divide_scalar(span);
     }
     // The push is rolled before the damage: a droid the blast would push
-    // may be marked to blow apart at its death instead, unpushed.
-    if push > 0.0 && truthy(c.chunks) && !was_dead && c.mounted != Some(true) && b.air != Some(Air::Thrown) && world.impact_draw(c.random) <= c.chunks {
+    // may be marked to blow apart at its death instead, unpushed. Only a combat
+    // with its bound stream rolls: an unbound draw would fail the world.
+    if push > 0.0 && truthy(c.chunks) && c.random && !was_dead && c.mounted != Some(true) && b.air != Some(Air::Thrown) && world.impact_draw(c.random) <= c.chunks {
         c.blow_apart = true;
         push = 0.0;
     }
@@ -1497,8 +1580,11 @@ pub fn explode_prepared<W: ImpactWorld + ?Sized>(c: &mut Combat, u: &mut Unit, d
     let rider = c.mounted == Some(true) || u.seat.is_some();
     if !was_dead {
         let generic = explosion.hit.shield;
-        let info = DamageInfo { explosion: true, amount: Some(damage), typed: Some(typed), generic: Some(generic), known: Some(false), point: Some(None) };
-        damage_with(c, u, defs, damage * typed, damage * generic, Some(*position), owner, &info, world);
+        let body_hit = if body_damage.is_finite() && body_damage > 0.0 { body_damage } else { 0.0 };
+        let shield_raw = damage * generic;
+        let shield_hit = if shield_raw.is_finite() && shield_raw > 0.0 { shield_raw } else { 0.0 };
+        let info = DamageInfo { explosion: true, amount: Some(damage), typed: Some(typed), generic: Some(generic), known: Some(false), point: Some(None), kind: super::world::DamageKind::Hit };
+        damage_with(c, u, defs, body_hit, shield_hit, Some(*position), owner, &info, world);
         // A soldier on foot this blast killed is sent off from it along the
         // line from the blast to his feet, whether or not the explosion pushes.
         if c.dead && !rider && !c.blow_apart {
@@ -1580,7 +1666,11 @@ pub fn damage_with<W: ImpactWorld + ?Sized>(c: &mut Combat, u: &mut Unit, defs: 
 #[allow(clippy::too_many_arguments)]
 fn swbf2_damage_with<W: ImpactWorld + ?Sized>(c: &mut Combat, u: &mut Unit, defs: &CombatDefs, amount: f64, on_shield: f64, source: Option<Vector3>, attacker: Attacker, info: &DamageInfo, world: &mut W) {
     let (amount, on_shield) = match world.impact_scale(attacker) {
-        Some(scale) => (amount * scale, on_shield * scale),
+        Some(scale) if scale.is_finite() && scale >= 0.0 => (
+            if amount.is_finite() { amount * scale } else { amount },
+            if on_shield.is_finite() { on_shield * scale } else { on_shield },
+        ),
+        Some(_) => return,
         None => (amount, on_shield),
     };
     released_damage_with(c, u, defs, amount, on_shield, source, attacker, info, world);
@@ -1597,7 +1687,13 @@ fn swbf2_damage_with<W: ImpactWorld + ?Sized>(c: &mut Combat, u: &mut Unit, defs
 fn released_damage_with<W: ImpactWorld + ?Sized>(c: &mut Combat, u: &mut Unit, defs: &CombatDefs, amount: f64, on_shield: f64, source: Option<Vector3>, attacker: Attacker, info: &DamageInfo, world: &mut W) {
     let _ = defs;
     let mut amount = amount;
-    if c.dead || amount <= 0.0 {
+    if c.dead || amount.is_nan() || amount <= 0.0 {
+        return;
+    }
+    // The host's spawn protection: a hit on a player's soldier fresh in the battle counts for
+    // nothing, as the 2004 game returns before any of its damage is counted. A hurt the battle
+    // orders (a respawn, a region, a fall, a destroyed vehicle's crew) always lands.
+    if info.kind == super::world::DamageKind::Hit && world.impact_protected(u) {
         return;
     }
     if let UnitBody::Droideka(d) = &mut u.soldier {
@@ -1608,20 +1704,20 @@ fn released_damage_with<W: ImpactWorld + ?Sized>(c: &mut Combat, u: &mut Unit, d
             world.impact_shield(taken, left, source, info.explosion);
         }
     }
-    if amount <= 0.0 {
+    if amount.is_nan() || amount <= 0.0 {
         return;
     }
     c.health -= amount;
     c.last_attacker = attacker;
     world.impact_damaged(amount, attacker, info, source, u, c);
-    if c.health <= 0.0 {
+    if c.health.is_nan() || c.health <= 0.0 {
         let left = c.health;
         c.health = 0.0;
         c.dead = true;
         c.death_time = 0.0;
         c.zoom_step = 0.0;
         let air_thrown = matches!(&u.soldier, UnitBody::Soldier(s) if s.air == Some(Air::Thrown));
-        let apart = truthy(c.chunks) && !air_thrown && (c.blow_apart || world.impact_draw(c.random) <= c.chunks);
+        let apart = truthy(c.chunks) && !air_thrown && (c.blow_apart || (c.random && world.impact_draw(c.random) <= c.chunks));
         c.blow_apart = apart;
         if apart {
             world.impact_blown_apart(left, u, c);
@@ -1648,6 +1744,107 @@ pub fn reset(c: &mut Combat, u: &Unit, defs: &CombatDefs) {
     c.seen.resize_with(c.weapons.len(),Seen::default);
     c.seen.fill(Seen::default());
     c.pending_muzzles.clear();
+}
+
+/// A weapon's share of its full ammunition (0 to 1): its clip and reserve against the clips its
+/// class gives; one for a weapon without a limit.
+pub fn ammo_share(w: &crate::gen::Weapon, defs: &WeaponDefs) -> f64 {
+    let ammo = defs.class(w.def).base().get(K::Ammo).num();
+    if w.bottomless || !w.reserve.is_finite() || !(ammo > 0.0) {
+        return 1.0;
+    }
+    ((w.clip + w.reserve) / ammo).clamp(0.0, 1.0)
+}
+
+/// Fill `w` to `share` of its full ammunition, a clip first, never above what it holds now.
+fn set_ammo_share(w: &mut crate::gen::Weapon, defs: &WeaponDefs, share: f64) {
+    let ammo = defs.class(w.def).base().get(K::Ammo).num();
+    if w.bottomless || !w.reserve.is_finite() || !(ammo > 0.0) || share >= ammo_share(w, defs) {
+        return;
+    }
+    let total = js_max(share.clamp(0.0, 1.0) * ammo, 0.0);
+    w.clip = js_min(total, 1.0);
+    w.reserve = total - w.clip;
+}
+
+/// Re-arm a living soldier with `want` (a medal bonus came or went): a weapon he keeps keeps its
+/// state; a weapon that comes in gets, per trigger channel, the lowest share of the weapons that
+/// left it (else the lowest of those staying), so no share of ammunition ever rises through a
+/// swap. A channel's selection follows its weapon, or its replacement. Returns whether anything
+/// changed.
+pub fn rearm(c: &mut Combat, want: &[DefId], defs: &WeaponDefs) -> bool {
+    let mut kept = Vec::new();
+    rearm_with_scratch(c, want, defs, &mut kept)
+}
+
+/// Zero-allocation re-arm using a caller-owned reusable scratch buffer while
+/// keeping `c.weapons`'s pre-reserved capacity intact.
+pub(crate) fn rearm_with_scratch(
+    c: &mut Combat,
+    want: &[DefId],
+    defs: &WeaponDefs,
+    kept: &mut Vec<Option<crate::gen::Weapon>>,
+) -> bool {
+    if c.weapons.len() == want.len() && c.weapons.iter().zip(want).all(|(w, d)| w.def == *d) {
+        return false;
+    }
+    let channel = |d: DefId| -> usize { usize::from(matches!(defs.class(d).base().get(K::Channel), Js::Num(x) if *x == 1.0)) };
+    let selected = |weapons: &[crate::gen::Weapon], selected: [f64; 2], ch: usize| -> Option<DefId> {
+        weapons.iter().filter(|w| channel(w.def) == ch).nth(js_max(selected[ch], 0.0) as usize).map(|w| w.def)
+    };
+    let was = [selected(&c.weapons, c.selected, 0), selected(&c.weapons, c.selected, 1)];
+    let mut gone = [f64::INFINITY; 2];
+    let mut staying = [f64::INFINITY; 2];
+    for w in &c.weapons {
+        let share = ammo_share(w, defs);
+        let slot = if want.contains(&w.def) { &mut staying } else { &mut gone };
+        slot[channel(w.def)] = js_min(slot[channel(w.def)], share);
+    }
+    kept.clear();
+    for w in c.weapons.drain(..) {
+        kept.push(Some(w));
+    }
+    let mut fresh = [None; 2];
+    for &d in want {
+        let found = kept.iter().position(|w| w.as_ref().is_some_and(|w| w.def == d));
+        let weapon = match found.and_then(|i| kept[i].take()) {
+            Some(w) => w,
+            None => {
+                let ch = channel(d);
+                let mut w = crate::gen::Weapon::create(d, defs, c.player);
+                w.prepare_melee(defs.class(d));
+                let share = if gone[ch].is_finite() { gone[ch] } else if staying[ch].is_finite() { staying[ch] } else { 1.0 };
+                set_ammo_share(&mut w, defs, share);
+                fresh[ch].get_or_insert(d);
+                w
+            }
+        };
+        c.weapons.push(weapon);
+    }
+    kept.clear();
+    for ch in 0..2 {
+        let mut any = false;
+        let mut kept_pos = None;
+        let mut fresh_pos = None;
+        let mut idx = 0usize;
+        for w in &c.weapons {
+            if channel(w.def) == ch {
+                any = true;
+                if was[ch] == Some(w.def) && kept_pos.is_none() {
+                    kept_pos = Some(idx);
+                }
+                if fresh[ch] == Some(w.def) && fresh_pos.is_none() {
+                    fresh_pos = Some(idx);
+                }
+                idx += 1;
+            }
+        }
+        c.selected[ch] = if !any { 0.0 } else { kept_pos.or(fresh_pos).unwrap_or(0) as f64 };
+    }
+    c.seen.resize_with(c.weapons.len(), Seen::default);
+    c.seen.fill(Seen::default());
+    c.pending_muzzles.clear();
+    true
 }
 
 #[cfg(test)]
@@ -1710,13 +1907,14 @@ mod tests {
             fn legacy(&mut self, _: u32) -> f64 { 0.5 }
             fn seeded(&mut self, _: f64, _: f64) {}
             fn admit(&mut self, _: u32) -> Admission { Admission::Yes }
+            fn record_weapon_fault(&mut self, detail: &'static str) { panic!("weapon input fault: {detail}") }
         }
         impl CombatWorld for FakeArcWorld {
             fn cast(&mut self, _: &Vector3, _: &Vector3, _: f64, _: bool) -> Option<CastHit> { None }
             fn remote_of(&mut self, _: u32) -> Option<Droid> { None }
             fn remote_enter(&mut self, _: Droid, _: &mut Unit, _: &mut Combat) {}
             fn remote_kill(&mut self, _: Droid, _: &mut Unit, _: &mut Combat) {}
-            fn remote_launch(&mut self, _: u32, _: &Vector3, _: &Vector3, _: f64, _: f64, _: Option<f64>, _: &mut Unit, _: &mut Combat) {}
+            fn remote_launch(&mut self, _: u32, _: &Vector3, _: &Vector3, _: f64, _: f64, _: Option<f64>, _: &mut Unit, _: &mut Combat) -> bool { true }
             fn lock_on(&mut self, _: &Vector3, _: &Vector3, _: u32, _: &Weapon, _: Option<RepairTarget>, _: bool, _: f64) -> Option<RepairTarget> { None }
             fn lock_key(&mut self, _: Option<RepairTarget>) -> StrId { StrId(0) }
             fn repair(&mut self, _: u32, _: Option<RepairTarget>, _: f64, _: &mut Unit, _: &mut Combat) -> bool { false }
@@ -1865,6 +2063,7 @@ mod tests {
             fn legacy(&mut self, _: u32) -> f64 { 0.5 }
             fn seeded(&mut self, _: f64, _: f64) {}
             fn admit(&mut self, _: u32) -> Admission { Admission::Yes }
+            fn record_weapon_fault(&mut self, detail: &'static str) { panic!("weapon input fault: {detail}") }
         }
         impl CombatWorld for FakeGuidedLaunchWorld {
             fn cast(&mut self, origin: &Vector3, dir: &Vector3, far: f64, _: bool) -> Option<CastHit> {
@@ -1882,8 +2081,9 @@ mod tests {
             fn remote_of(&mut self, _: u32) -> Option<Droid> { None }
             fn remote_enter(&mut self, _: Droid, _: &mut Unit, _: &mut Combat) {}
             fn remote_kill(&mut self, _: Droid, _: &mut Unit, _: &mut Combat) {}
-            fn remote_launch(&mut self, _: u32, origin: &Vector3, velocity: &Vector3, _: f64, _: f64, _: Option<f64>, _: &mut Unit, _: &mut Combat) {
+            fn remote_launch(&mut self, _: u32, origin: &Vector3, velocity: &Vector3, _: f64, _: f64, _: Option<f64>, _: &mut Unit, _: &mut Combat) -> bool {
                 self.launches.push((*origin, *velocity));
+                true
             }
             fn lock_on(&mut self, _: &Vector3, _: &Vector3, _: u32, _: &Weapon, _: Option<RepairTarget>, _: bool, _: f64) -> Option<RepairTarget> { None }
             fn lock_key(&mut self, _: Option<RepairTarget>) -> StrId { StrId(0) }
@@ -1958,5 +2158,597 @@ mod tests {
         fire(&mut combat, &mut unit, &defs, &shot, &edges, &mut world, &mut scratch);
         let (orig, _) = world.launches[0];
         assert!((orig.y - 1.5).abs() < 1e-6 && orig.z.abs() < 1e-6, "close target must fall back to origin: {orig:?}");
+    }
+
+    #[test]
+    fn infinite_damage_with_zero_defense_or_shield_never_leaves_nan_health() {
+        use crate::combat::world::CastHit;
+        use crate::gen::{Droideka, Shield};
+        struct StubImpact { scale: Option<f64> }
+        impl ImpactWorld for StubImpact {
+            fn impact_cast(&mut self, _: &Vector3, _: &Vector3, _: f64, _: bool) -> Option<CastHit> { None }
+            fn impact_draw(&mut self, _: bool) -> f64 { 0.5 }
+            fn impact_shield(&mut self, _: f64, _: f64, _: Option<Vector3>, _: bool) {}
+            fn impact_damaged(&mut self, _: f64, _: Attacker, _: &DamageInfo, _: Option<Vector3>, _: &mut Unit, _: &mut Combat) {}
+            fn impact_died(&mut self, _: &mut Unit, _: &mut Combat) {}
+            fn impact_blown_apart(&mut self, _: f64, _: &mut Unit, _: &mut Combat) {}
+            fn impact_scale(&mut self, _: Attacker) -> Option<f64> { self.scale }
+            fn impact_family(&self) -> bfe_family::GameFamily { bfe_family::GameFamily::Swbf2 }
+        }
+        let defs = CombatDefs::default();
+        let info = DamageInfo::default();
+
+        // 2005 defense buff of 0.0 entering a death region (INFINITY) must still die, never NaN health.
+        let mut c = Combat { health: 400.0, max_health: 400.0, ..Default::default() };
+        let mut u = Unit::default();
+        let mut w = StubImpact { scale: Some(0.0) };
+        damage_with(&mut c, &mut u, &defs, f64::INFINITY, 0.0, None, Attacker::Null, &info, &mut w);
+        assert!(c.dead && c.health == 0.0 && !c.health.is_nan(), "health={} dead={}", c.health, c.dead);
+
+        // NaN, negative, or non-finite-scaled damage must do nothing and never poison health.
+        let mut c = Combat { health: 400.0, max_health: 400.0, ..Default::default() };
+        let mut w = StubImpact { scale: Some(1.0) };
+        damage_with(&mut c, &mut u, &defs, f64::NAN, 0.0, None, Attacker::Null, &info, &mut w);
+        damage_with(&mut c, &mut u, &defs, -50.0, 0.0, None, Attacker::Null, &info, &mut w);
+        let mut bad_scale = StubImpact { scale: Some(f64::NAN) };
+        damage_with(&mut c, &mut u, &defs, 50.0, 0.0, None, Attacker::Null, &info, &mut bad_scale);
+        assert!(!c.dead && c.health == 400.0);
+
+        // Shielded droideka hit by INFINITY with finite on_shield must die, never NaN health.
+        let mut c = Combat { health: 400.0, max_health: 400.0, ..Default::default() };
+        let mut d = Unit {
+            soldier: UnitBody::Droideka(Droideka {
+                shield: Some(Shield { on: true, value: 300.0, max: 300.0, ..Default::default() }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        damage_with(&mut c, &mut d, &defs, f64::INFINITY, 100.0, None, Attacker::Null, &info, &mut w);
+        assert!(c.dead && c.health == 0.0 && !c.health.is_nan(), "droideka health={} dead={}", c.health, c.dead);
+    }
+
+    /// A refused dispenser throw restores the clip and heat so the player
+    /// keeps his ammunition.
+    #[test]
+    fn a_refused_dispense_keeps_clip_and_heat() {
+        use super::super::defs::{Js, JsObj, WeaponClass};
+        use super::super::weapons::{Admission, WeaponDraws};
+        use super::super::world::{CastHit, Droid};
+        use crate::gen::{RepairTarget, Weapon};
+        use crate::store::StrId;
+        use std::rc::Rc;
+
+        struct RefusingWorld;
+        impl WeaponDraws for RefusingWorld {
+            fn draw(&mut self, _: u32) -> f64 { 0.5 }
+            fn legacy(&mut self, _: u32) -> f64 { 0.5 }
+            fn seeded(&mut self, _: f64, _: f64) {}
+            fn admit(&mut self, _: u32) -> Admission { Admission::Yes }
+            fn record_weapon_fault(&mut self, detail: &'static str) { panic!("weapon input fault: {detail}") }
+        }
+        impl CombatWorld for RefusingWorld {
+            fn cast(&mut self, _: &Vector3, _: &Vector3, _: f64, _: bool) -> Option<CastHit> { None }
+            fn aim_reach(&mut self, _: &Unit, _: &Vector3, _: &Vector3, far: f64, _: f64) -> f64 { far }
+            fn remote_of(&mut self, _: u32) -> Option<Droid> { None }
+            fn remote_enter(&mut self, _: Droid, _: &mut Unit, _: &mut Combat) {}
+            fn remote_kill(&mut self, _: Droid, _: &mut Unit, _: &mut Combat) {}
+            fn remote_launch(&mut self, _: u32, _: &Vector3, _: &Vector3, _: f64, _: f64, _: Option<f64>, _: &mut Unit, _: &mut Combat) -> bool { true }
+            fn lock_on(&mut self, _: &Vector3, _: &Vector3, _: u32, _: &Weapon, _: Option<RepairTarget>, _: bool, _: f64) -> Option<RepairTarget> { None }
+            fn lock_key(&mut self, _: Option<RepairTarget>) -> StrId { StrId(0) }
+            fn repair(&mut self, _: u32, _: Option<RepairTarget>, _: f64, _: &mut Unit, _: &mut Combat) -> bool { false }
+            fn lock_pick(&mut self, _: u32, _: &Weapon, _: &Vector3, _: &Vector3) -> LockPick { LockPick::None }
+            fn fire_round(&mut self, _: &Vector3, _: &Vector3, _: &Shot, _: bool, _: Option<(f64, f64)>, _: &mut Unit, _: &mut Combat) {}
+            fn dispense(&mut self, _: u32, _: f64, _: &Vector3, _: &Vector3, _: f64, _: f64, _: &mut Unit, _: &mut Combat) -> bool { false }
+            fn melee_strike(&mut self, _: &mut Unit, _: &mut Combat) {}
+            fn arc_targets(&mut self) -> Vec<ArcTarget> { Vec::new() }
+            fn hurt_arc_target(&mut self, _: usize, _: f64, _: &Vector3, _: &mut Unit, _: &mut Combat) {}
+            fn has_lightning(&mut self, _: &str) -> bool { false }
+            fn fired(&mut self, _: &Shot, _: &mut Unit, _: &mut Combat) {}
+            fn damaged(&mut self, _: f64, _: Attacker, _: &DamageInfo, _: Option<Vector3>, _: &mut Unit, _: &mut Combat) {}
+            fn died(&mut self, _: &mut Unit, _: &mut Combat) {}
+            fn blown_apart(&mut self, _: f64, _: &mut Unit, _: &mut Combat) {}
+            fn respawn(&mut self, _: &mut Unit, _: &mut Combat) {}
+            fn presentation(&mut self, _: &Presentation) {}
+            fn next_gun(&mut self, _: &mut Unit, _: &mut Combat) -> Option<Vector3> { None }
+            fn gun_at(&mut self, _: (f64, f64)) -> Option<Vector3> { None }
+            fn shield_hit(&mut self, _: f64, _: f64, _: Option<Vector3>, _: bool) {}
+            fn draw_combat(&mut self, _: bool) -> f64 { 0.5 }
+            fn text(&self, _: StrId) -> String { String::new() }
+            fn battle_family(&self) -> bfe_family::GameFamily { bfe_family::GameFamily::Swbf2 }
+        }
+        let mut defs = CombatDefs::default();
+        let w_fields = vec![
+            (Rc::from("base"), Js::Str("dispenser".into())),
+            (Rc::from("RoundsPerClip"), Js::Num(1.0)),
+            (Rc::from("HeatPerShot"), Js::Num(0.25)),
+            (Rc::from("MaxItems"), Js::Num(1.0)),
+            (Rc::from("Velocity"), Js::Num(10.0)),
+        ];
+        defs.weapons.set(DefId(0), WeaponClass::new(Rc::new(JsObj { fields: w_fields, def: None })));
+        let mut combat = Combat::default();
+        let mut weapon = Weapon::create(DefId(0), &defs.weapons, true);
+        // Simulate the firing step having already spent one shot's clip and added heat.
+        weapon.clip = 1.0 - weapon.per_shot;
+        weapon.heat = 0.25;
+        combat.weapons.push(weapon);
+        combat.origin = [0.0, 1.5, 0.0];
+        combat.shot_dir = [0.0, 0.0, 1.0];
+        let mut unit = Unit { human: true, ..Default::default() };
+        let shot = Shot {
+            weapon: 0,
+            kind: ShotKind::Round { yaw: 0.0, pitch: 0.0, charge: 1.0, target_id: -1.0, target_generation: -1.0, admission: None },
+        };
+        let mut world = RefusingWorld;
+        dispense(&mut combat, &mut unit, &defs, &shot, &mut world);
+        assert!((combat.weapons[0].clip - 1.0).abs() < 1e-9, "clip restored: {}", combat.weapons[0].clip);
+        assert!((combat.weapons[0].heat - 0.0).abs() < 1e-9, "heat restored: {}", combat.weapons[0].heat);
+    }
+
+    #[test]
+    fn a_weapon_with_kick_and_no_shot_delay_keeps_kick_hold_finite() {
+        use super::super::defs::{Js, JsObj, WeaponClass};
+        use super::super::weapons::{Admission, WeaponDraws};
+        use super::super::world::{CastHit, Droid};
+        use crate::gen::{RepairTarget, Weapon};
+        use crate::store::StrId;
+        use std::rc::Rc;
+
+        struct KickWorld { fired: u32 }
+        impl WeaponDraws for KickWorld {
+            fn draw(&mut self, _: u32) -> f64 { 0.5 }
+            fn legacy(&mut self, _: u32) -> f64 { 0.5 }
+            fn seeded(&mut self, _: f64, _: f64) {}
+            fn admit(&mut self, _: u32) -> Admission { Admission::Yes }
+            fn record_weapon_fault(&mut self, detail: &'static str) { panic!("weapon input fault: {detail}") }
+        }
+        impl CombatWorld for KickWorld {
+            fn cast(&mut self, _: &Vector3, _: &Vector3, _: f64, _: bool) -> Option<CastHit> { None }
+            fn remote_of(&mut self, _: u32) -> Option<Droid> { None }
+            fn remote_enter(&mut self, _: Droid, _: &mut Unit, _: &mut Combat) {}
+            fn remote_kill(&mut self, _: Droid, _: &mut Unit, _: &mut Combat) {}
+            fn remote_launch(&mut self, _: u32, _: &Vector3, _: &Vector3, _: f64, _: f64, _: Option<f64>, _: &mut Unit, _: &mut Combat) -> bool { true }
+            fn lock_on(&mut self, _: &Vector3, _: &Vector3, _: u32, _: &Weapon, _: Option<RepairTarget>, _: bool, _: f64) -> Option<RepairTarget> { None }
+            fn lock_key(&mut self, _: Option<RepairTarget>) -> StrId { StrId(0) }
+            fn repair(&mut self, _: u32, _: Option<RepairTarget>, _: f64, _: &mut Unit, _: &mut Combat) -> bool { false }
+            fn lock_pick(&mut self, _: u32, _: &Weapon, _: &Vector3, _: &Vector3) -> LockPick { LockPick::None }
+            fn fire_round(&mut self, _: &Vector3, _: &Vector3, _: &Shot, _: bool, _: Option<(f64, f64)>, _: &mut Unit, _: &mut Combat) {
+                self.fired += 1;
+            }
+            fn dispense(&mut self, _: u32, _: f64, _: &Vector3, _: &Vector3, _: f64, _: f64, _: &mut Unit, _: &mut Combat) -> bool { false }
+            fn melee_strike(&mut self, _: &mut Unit, _: &mut Combat) {}
+            fn arc_targets(&mut self) -> Vec<ArcTarget> { Vec::new() }
+            fn hurt_arc_target(&mut self, _: usize, _: f64, _: &Vector3, _: &mut Unit, _: &mut Combat) {}
+            fn has_lightning(&mut self, _: &str) -> bool { false }
+            fn fired(&mut self, _: &Shot, _: &mut Unit, _: &mut Combat) {}
+            fn damaged(&mut self, _: f64, _: Attacker, _: &DamageInfo, _: Option<Vector3>, _: &mut Unit, _: &mut Combat) {}
+            fn died(&mut self, _: &mut Unit, _: &mut Combat) {}
+            fn blown_apart(&mut self, _: f64, _: &mut Unit, _: &mut Combat) {}
+            fn respawn(&mut self, _: &mut Unit, _: &mut Combat) {}
+            fn presentation(&mut self, _: &Presentation) {}
+            fn gun_at(&mut self, _: (f64, f64)) -> Option<Vector3> { None }
+            fn next_gun(&mut self, _: &mut Unit, _: &mut Combat) -> Option<Vector3> { None }
+            fn shield_hit(&mut self, _: f64, _: f64, _: Option<Vector3>, _: bool) {}
+            fn draw_combat(&mut self, _: bool) -> f64 { 0.5 }
+            fn text(&self, _: StrId) -> String { String::new() }
+        }
+
+        let mut defs = CombatDefs::default();
+        let ord = Js::Obj(Rc::new(JsObj { fields: vec![(Rc::from("base"), Js::Str("bolt".into()))], def: None }));
+        let fields = vec![
+            (Rc::from("base"), Js::Str("cannon".into())),
+            (Rc::from("channel"), Js::Num(0.0)),
+            (Rc::from("ordnance"), ord),
+            (Rc::from("KickStrength"), Js::Num(2.0)),
+        ];
+        defs.weapons.set(DefId(0), WeaponClass::new_for_family(bfe_family::GameFamily::Swbf2, Rc::new(JsObj { fields, def: None })));
+        let mut combat = Combat::default();
+        combat.weapons.push(Weapon::create(DefId(0), &defs.weapons, true));
+        combat.origin = [0.0, 1.5, 0.0];
+        combat.shot_dir = [0.0, 0.0, 1.0];
+        let mut unit = Unit::default();
+        let shot = Shot {
+            weapon: 0,
+            kind: ShotKind::Round { yaw: 0.0, pitch: 0.0, charge: 1.0, target_id: -1.0, target_generation: -1.0, admission: None },
+        };
+        let mut world = KickWorld { fired: 0 };
+        let mut scratch = ArcScratch::default();
+        fire(&mut combat, &mut unit, &defs, &shot, &Edges::default(), &mut world, &mut scratch);
+        assert_eq!(world.fired, 1);
+        assert!(combat.kick.hold.is_finite(), "kick.hold must stay finite without ShotDelay: {}", combat.kick.hold);
+        assert!(combat.kick.rate.is_finite());
+    }
+
+    #[test]
+    fn soldier_damage_and_blast_entries_never_leave_nan_health() {
+        use super::super::impacts::{bubble_hit, hit, BlastPacket, HealthScale, HitPacket, ImpactWorld};
+        use super::super::world::CastHit;
+        use crate::gen::{Droideka, Shield};
+
+        struct StubImpact {
+            family: bfe_family::GameFamily,
+            scale: Option<f64>,
+            damaged_calls: u32,
+        }
+        impl ImpactWorld for StubImpact {
+            fn impact_cast(&mut self, _: &Vector3, _: &Vector3, _: f64, _: bool) -> Option<CastHit> { None }
+            fn impact_draw(&mut self, _: bool) -> f64 { 0.5 }
+            fn impact_shield(&mut self, _: f64, _: f64, _: Option<Vector3>, _: bool) {}
+            fn impact_damaged(&mut self, _: f64, _: Attacker, _: &DamageInfo, _: Option<Vector3>, _: &mut Unit, _: &mut Combat) {
+                self.damaged_calls += 1;
+            }
+            fn impact_died(&mut self, _: &mut Unit, _: &mut Combat) {}
+            fn impact_blown_apart(&mut self, _: f64, _: &mut Unit, _: &mut Combat) {}
+            fn impact_scale(&mut self, _: Attacker) -> Option<f64> { self.scale }
+            fn impact_family(&self) -> bfe_family::GameFamily { self.family }
+        }
+
+        let mut defs = CombatDefs::default();
+        defs.facts.push(Default::default());
+        let info = DamageInfo::default();
+        let mut u = Unit::default();
+
+        // Direct soldier damage: NaN, 0, negative, -Inf all rejected; health untouched.
+        for family in [bfe_family::GameFamily::Swbf1, bfe_family::GameFamily::Swbf2] {
+            let mut c = Combat { health: 300.0, max_health: 300.0, ..Default::default() };
+            let mut w = StubImpact { family, scale: Some(1.0), damaged_calls: 0 };
+            for bad in [f64::NAN, 0.0, -25.0, f64::NEG_INFINITY] {
+                damage_with(&mut c, &mut u, &defs, bad, bad, None, Attacker::Null, &info, &mut w);
+            }
+            assert!(!c.dead && c.health == 300.0 && w.damaged_calls == 0, "family={family:?}");
+
+            // SWBF2 bad scale (NaN, -1.0, +Inf) rejected without poisoning health.
+            for bad_scale in [f64::NAN, -1.0, f64::INFINITY] {
+                let mut sw = StubImpact { family: bfe_family::GameFamily::Swbf2, scale: Some(bad_scale), damaged_calls: 0 };
+                damage_with(&mut c, &mut u, &defs, 50.0, 50.0, None, Attacker::Null, &info, &mut sw);
+                assert!(!c.dead && c.health == 300.0 && sw.damaged_calls == 0);
+            }
+        }
+
+        // Instant kill (+Inf) with SWBF2 zero defense buff still kills cleanly to 0.0 (never NaN).
+        let mut c = Combat { health: 400.0, max_health: 400.0, ..Default::default() };
+        let mut w = StubImpact { family: bfe_family::GameFamily::Swbf2, scale: Some(0.0), damaged_calls: 0 };
+        damage_with(&mut c, &mut u, &defs, f64::INFINITY, 0.0, None, Attacker::Null, &info, &mut w);
+        assert!(c.dead && c.health == 0.0 && c.health.is_finite());
+
+        // Shielded droideka hit by NaN, negative, or +Inf with finite shield damage never gets NaN health/shield.
+        let mut c = Combat { health: 400.0, max_health: 400.0, ..Default::default() };
+        let mut d = Unit {
+            soldier: UnitBody::Droideka(Droideka {
+                shield: Some(Shield { on: true, value: 300.0, max: 300.0, ..Default::default() }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let mut w = StubImpact { family: bfe_family::GameFamily::Swbf2, scale: Some(1.0), damaged_calls: 0 };
+        damage_with(&mut c, &mut d, &defs, f64::NAN, f64::NAN, None, Attacker::Null, &info, &mut w);
+        assert!(!c.dead && c.health == 400.0);
+        damage_with(&mut c, &mut d, &defs, f64::INFINITY, 100.0, None, Attacker::Null, &info, &mut w);
+        assert!(c.dead && c.health == 0.0 && c.health.is_finite());
+
+        // Hit packet & bubble hit with NaN/Inf/negative damage or scale leave health and shield finite and untouched.
+        let mut c = Combat { health: 250.0, max_health: 250.0, ..Default::default() };
+        let mut d = Unit {
+            soldier: UnitBody::Droideka(Droideka {
+                shield: Some(Shield { on: true, value: 200.0, max: 200.0, ..Default::default() }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let mut w = StubImpact { family: bfe_family::GameFamily::Swbf2, scale: Some(1.0), damaged_calls: 0 };
+        for bad in [f64::NAN, -10.0, f64::INFINITY, f64::NEG_INFINITY] {
+            let packet = HitPacket { damage: bad, shield: 1.0, scales: [1.0; 5] };
+            hit(&mut c, &mut d, &defs, &packet, HealthScale::Person, 1.0, false, Vector3::default(), None, Attacker::Null, &mut w);
+            bubble_hit(&c, &mut d, &packet, 1.0, Vector3::default(), &mut w);
+            let good_packet = HitPacket { damage: 50.0, shield: 1.0, scales: [1.0; 5] };
+            hit(&mut c, &mut d, &defs, &good_packet, HealthScale::Person, bad, false, Vector3::default(), None, Attacker::Null, &mut w);
+            bubble_hit(&c, &mut d, &good_packet, bad, Vector3::default(), &mut w);
+        }
+        assert!(!c.dead && c.health == 250.0 && w.damaged_calls == 0);
+        if let UnitBody::Droideka(dd) = &d.soldier {
+            assert_eq!(dd.shield.as_ref().unwrap().value, 200.0);
+        }
+
+        // Blast with NaN or Inf damage/push leaves soldier health finite and untouched.
+        let mut c = Combat { health: 250.0, max_health: 250.0, ..Default::default() };
+        let mut s = Unit::default();
+        for bad in [f64::NAN, -20.0, f64::INFINITY] {
+            let blast = BlastPacket {
+                hit: HitPacket { damage: bad, shield: bad, scales: [1.0; 5] },
+                inner: 5.0,
+                outer: 10.0,
+                push: bad,
+                push_inner: 5.0,
+                push_outer: 10.0,
+            };
+            explode_prepared(&mut c, &mut s, &defs, &blast, HealthScale::Person, &Vector3::default(), Attacker::Null, 1.0, &mut w);
+        }
+        assert!(!c.dead && c.health == 250.0 && c.health.is_finite());
+        assert!(crate::battle::props::supply_health(100.0, 200.0, f64::NAN).is_none());
+        assert!(crate::battle::props::supply_health(100.0, 200.0, f64::INFINITY).is_none());
+        assert!(crate::battle::props::supply_health(100.0, 200.0, -10.0).is_none());
+    }
+
+    #[test]
+    fn refused_remote_launch_and_dispense_refund_clip_and_heat() {
+        use super::super::defs::{Js, JsObj, WeaponClass};
+        use super::super::weapons::{Admission, WeaponDraws};
+        use super::super::world::{CastHit, Droid};
+        use crate::gen::{RepairTarget, Weapon};
+        use crate::store::StrId;
+        use std::rc::Rc;
+
+        struct RefusingWorld(bool);
+        impl WeaponDraws for RefusingWorld {
+            fn draw(&mut self, _: u32) -> f64 { 0.5 }
+            fn legacy(&mut self, _: u32) -> f64 { 0.5 }
+            fn seeded(&mut self, _: f64, _: f64) {}
+            fn admit(&mut self, _: u32) -> Admission { Admission::Yes }
+            fn record_weapon_fault(&mut self, detail: &'static str) { panic!("weapon input fault: {detail}") }
+        }
+        impl CombatWorld for RefusingWorld {
+            fn cast(&mut self, _: &Vector3, _: &Vector3, _: f64, _: bool) -> Option<CastHit> { None }
+            fn remote_of(&mut self, _: u32) -> Option<Droid> { None }
+            fn remote_enter(&mut self, _: Droid, _: &mut Unit, _: &mut Combat) {}
+            fn remote_kill(&mut self, _: Droid, _: &mut Unit, _: &mut Combat) {}
+            // `true`: a launch's ordinary outcome (a droid placed, or no free droid slot) or an item
+            // placed, so the throw is spent. `false`: refused, so the throw comes back.
+            fn remote_launch(&mut self, _: u32, _: &Vector3, _: &Vector3, _: f64, _: f64, _: Option<f64>, _: &mut Unit, _: &mut Combat) -> bool { self.0 }
+            fn lock_on(&mut self, _: &Vector3, _: &Vector3, _: u32, _: &Weapon, _: Option<RepairTarget>, _: bool, _: f64) -> Option<RepairTarget> { None }
+            fn lock_key(&mut self, _: Option<RepairTarget>) -> StrId { StrId(0) }
+            fn repair(&mut self, _: u32, _: Option<RepairTarget>, _: f64, _: &mut Unit, _: &mut Combat) -> bool { false }
+            fn lock_pick(&mut self, _: u32, _: &Weapon, _: &Vector3, _: &Vector3) -> LockPick { LockPick::None }
+            fn fire_round(&mut self, _: &Vector3, _: &Vector3, _: &Shot, _: bool, _: Option<(f64, f64)>, _: &mut Unit, _: &mut Combat) {}
+            fn dispense(&mut self, _: u32, _: f64, _: &Vector3, _: &Vector3, _: f64, _: f64, _: &mut Unit, _: &mut Combat) -> bool { self.0 }
+            fn melee_strike(&mut self, _: &mut Unit, _: &mut Combat) {}
+            fn arc_targets(&mut self) -> Vec<ArcTarget> { Vec::new() }
+            fn hurt_arc_target(&mut self, _: usize, _: f64, _: &Vector3, _: &mut Unit, _: &mut Combat) {}
+            fn has_lightning(&mut self, _: &str) -> bool { false }
+            fn fired(&mut self, _: &Shot, _: &mut Unit, _: &mut Combat) {}
+            fn damaged(&mut self, _: f64, _: Attacker, _: &DamageInfo, _: Option<Vector3>, _: &mut Unit, _: &mut Combat) {}
+            fn died(&mut self, _: &mut Unit, _: &mut Combat) {}
+            fn blown_apart(&mut self, _: f64, _: &mut Unit, _: &mut Combat) {}
+            fn respawn(&mut self, _: &mut Unit, _: &mut Combat) {}
+            fn presentation(&mut self, _: &Presentation) {}
+            fn gun_at(&mut self, _: (f64, f64)) -> Option<Vector3> { None }
+            fn next_gun(&mut self, _: &mut Unit, _: &mut Combat) -> Option<Vector3> { None }
+            fn shield_hit(&mut self, _: f64, _: f64, _: Option<Vector3>, _: bool) {}
+            fn draw_combat(&mut self, _: bool) -> f64 { 0.5 }
+            fn text(&self, _: StrId) -> String { String::new() }
+        }
+
+        let mut defs = CombatDefs::default();
+        let droid_obj = Js::Obj(Rc::new(JsObj { fields: vec![(Rc::from("class"), Js::Str("unknown_droid".into()))], def: None }));
+        let remote_fields = vec![
+            (Rc::from("base"), Js::Str("remote".into())),
+            (Rc::from("channel"), Js::Num(1.0)),
+            (Rc::from("RoundsPerClip"), Js::Num(2.0)),
+            (Rc::from("ammo"), Js::Num(2.0)),
+            (Rc::from("HeatPerShot"), Js::Num(0.25)),
+            (Rc::from("droid"), droid_obj),
+        ];
+        let item_obj = Js::Obj(Rc::new(JsObj { fields: vec![(Rc::from("base"), Js::Str("mine".into()))], def: None }));
+        let disp_fields = vec![
+            (Rc::from("base"), Js::Str("dispenser".into())),
+            (Rc::from("channel"), Js::Num(1.0)),
+            (Rc::from("RoundsPerClip"), Js::Num(2.0)),
+            (Rc::from("ammo"), Js::Num(2.0)),
+            (Rc::from("HeatPerShot"), Js::Num(0.25)),
+            (Rc::from("item"), item_obj),
+        ];
+        defs.weapons.set(DefId(0), WeaponClass::new_for_family(bfe_family::GameFamily::Swbf2, Rc::new(JsObj { fields: remote_fields, def: None })));
+        defs.weapons.set(DefId(1), WeaponClass::new_for_family(bfe_family::GameFamily::Swbf2, Rc::new(JsObj { fields: disp_fields, def: None })));
+
+        let mut combat = Combat::default();
+        let mut remote_w = Weapon::create(DefId(0), &defs.weapons, true);
+        remote_w.clip -= remote_w.per_shot;
+        remote_w.heat = 0.25;
+        let mut disp_w = Weapon::create(DefId(1), &defs.weapons, true);
+        disp_w.clip -= disp_w.per_shot;
+        disp_w.heat = 0.25;
+        combat.weapons.push(remote_w);
+        combat.weapons.push(disp_w);
+        combat.origin = [0.0, 1.5, 0.0];
+        combat.shot_dir = [0.0, 0.0, 1.0];
+        let mut unit = Unit::default();
+        let mut world = RefusingWorld(false);
+        let mut scratch = ArcScratch::default();
+
+        for weapon_idx in [0u32, 1u32] {
+            let shot = Shot {
+                weapon: weapon_idx,
+                kind: ShotKind::Round { yaw: 0.0, pitch: 0.0, charge: 1.0, target_id: -1.0, target_generation: -1.0, admission: None },
+            };
+            fire(&mut combat, &mut unit, &defs, &shot, &Edges::default(), &mut world, &mut scratch);
+            assert!((combat.weapons[weapon_idx as usize].clip - 1.0).abs() < 1e-6, "clip must be refunded for weapon {weapon_idx}");
+            assert!((combat.weapons[weapon_idx as usize].heat - 0.0).abs() < 1e-6, "heat must be refunded for weapon {weapon_idx}");
+        }
+
+        // A launch's ordinary outcome (a droid placed, or no free droid slot) spends the throw, as
+        // the original game does, and so does a dispense that placed its item: nothing comes back.
+        let mut world = RefusingWorld(true);
+        for weapon_idx in [0u32, 1u32] {
+            let w = &mut combat.weapons[weapon_idx as usize];
+            w.clip = 1.0 - w.per_shot;
+            w.heat = 0.25;
+            let shot = Shot {
+                weapon: weapon_idx,
+                kind: ShotKind::Round { yaw: 0.0, pitch: 0.0, charge: 1.0, target_id: -1.0, target_generation: -1.0, admission: None },
+            };
+            fire(&mut combat, &mut unit, &defs, &shot, &Edges::default(), &mut world, &mut scratch);
+            let w = &combat.weapons[weapon_idx as usize];
+            assert!((w.clip - (1.0 - w.per_shot)).abs() < 1e-6, "an ordinary outcome keeps the throw spent for weapon {weapon_idx}");
+            assert!((w.heat - 0.25).abs() < 1e-6, "an ordinary outcome keeps the heat for weapon {weapon_idx}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod rearm_tests {
+    use super::*;
+    use crate::combat::defs::DefTable;
+
+    // Rifle (channel 0, 4 clips), pistol (channel 0, bottomless), grenade (channel 1, 3 clips),
+    // award rifle (channel 0, 5 clips).
+    fn defs() -> WeaponDefs {
+        let mut defs = WeaponDefs::default();
+        for (i, (channel, rounds, ammo)) in [(0., 50., 4.), (0., 0., 0.), (1., 1., 3.), (0., 40., 5.)].into_iter().enumerate() {
+            let fields = vec![
+                ("base".into(), Js::Str("cannon".into())),
+                ("channel".into(), Js::Num(channel)),
+                ("RoundsPerClip".into(), Js::Num(rounds)),
+                ("ammo".into(), Js::Num(ammo)),
+            ];
+            defs.set(DefId(i as u32), WeaponClass::new(Rc::new(JsObj { fields, def: None })));
+        }
+        defs
+    }
+
+    #[test]
+    fn a_swap_and_back_never_raises_a_share_of_ammunition_and_keeps_the_rest() {
+        let defs = defs();
+        let mut c = Combat { player: true, ..Combat::default() };
+        super::super::weapons::arm_into(&[DefId(0), DefId(1), DefId(2)], &defs, true, &mut c.weapons);
+        // The rifle has a third of a clip and one more left (1.33 of 4: a third), the grenades two of three.
+        (c.weapons[0].clip, c.weapons[0].reserve) = (1. / 3., 1.);
+        (c.weapons[2].clip, c.weapons[2].reserve) = (1., 1.);
+        c.selected = [0., 0.];
+        let rifle = ammo_share(&c.weapons[0], &defs);
+        // A: rifle. B: the award rifle in its place.
+        assert!(rearm(&mut c, &[DefId(1), DefId(2), DefId(3)], &defs));
+        let award = ammo_share(&c.weapons[2], &defs);
+        assert!((award - rifle).abs() < 1e-9, "{award} {rifle}");
+        assert_eq!((c.weapons[0].def, c.weapons[1].def, c.weapons[2].def), (DefId(1), DefId(2), DefId(3)));
+        // The selection follows the replaced weapon to its replacement; the grenades kept theirs.
+        assert_eq!(c.selected, [1., 0.]);
+        assert_eq!((c.weapons[1].clip, c.weapons[1].reserve), (1., 1.));
+        // The award rifle fires half its rounds, then the bonus is lost: A again.
+        (c.weapons[2].clip, c.weapons[2].reserve) = (0.5, 0.);
+        let spent = ammo_share(&c.weapons[2], &defs);
+        assert!(rearm(&mut c, &[DefId(0), DefId(1), DefId(2)], &defs));
+        let back = ammo_share(&c.weapons[0], &defs);
+        assert!(back <= spent + 1e-9 && back <= rifle + 1e-9, "{back} {spent} {rifle}");
+        // Nothing to change: nothing changes.
+        assert!(!rearm(&mut c, &[DefId(0), DefId(1), DefId(2)], &defs));
+    }
+
+    fn weapon_obj(fields: Vec<(&str, Js)>) -> WeaponClass {
+        let mut all: Vec<(Rc<str>, Js)> = vec![("base".into(), Js::Str("cannon".into()))];
+        all.extend(fields.into_iter().map(|(k, v)| (k.into(), v)));
+        WeaponClass::new(Rc::new(JsObj { fields: all, def: None }))
+    }
+
+    fn class_obj(weapons: &[u32], awards: &[u32]) -> Rc<JsObj> {
+        let list = |ids: &[u32]| {
+            Js::Arr(Rc::new(
+                ids.iter()
+                    .map(|&id| Js::Obj(Rc::new(JsObj { fields: vec![], def: Some((DefTable::Weapon, DefId(id))) })))
+                    .collect(),
+            ))
+        };
+        Rc::new(JsObj {
+            fields: vec![("weapons".into(), list(weapons)), ("awardWeapons".into(), list(awards))],
+            def: None,
+        })
+    }
+
+    #[test]
+    fn award_weapon_swaps_never_empty_a_channel_for_any_bonus_combination() {
+        // Five award medals: Gunslinger (0), Frenzy (1), Demolition (2), Marksman (4), Regulator (5).
+        const AWARD_MEDALS: [u16; 5] = [0, 1, 2, 4, 5];
+        let mut defs = CombatDefs::default();
+        // Base ordinary weapons:
+        // 0: rifle (ch 0, locked by Frenzy 1)
+        // 1: pistol (ch 0, locked by Gunslinger 0)
+        // 2: launcher (ch 1, locked by Demolition 2)
+        // 3: sniper (ch 0, locked by Marksman 4)
+        // 4: shotgun (ch 0, locked by Regulator 5)
+        // 5: grenade (ch 1, unlocked always)
+        defs.weapons.set(DefId(0), weapon_obj(vec![("channel", Js::Num(0.)), ("MedalsTypeToLock", Js::Num(1.))]));
+        defs.weapons.set(DefId(1), weapon_obj(vec![("channel", Js::Num(0.)), ("MedalsTypeToLock", Js::Num(0.))]));
+        defs.weapons.set(DefId(2), weapon_obj(vec![("channel", Js::Num(1.)), ("MedalsTypeToLock", Js::Num(2.))]));
+        defs.weapons.set(DefId(3), weapon_obj(vec![("channel", Js::Num(0.)), ("MedalsTypeToLock", Js::Num(4.))]));
+        defs.weapons.set(DefId(4), weapon_obj(vec![("channel", Js::Num(0.)), ("MedalsTypeToLock", Js::Num(5.))]));
+        defs.weapons.set(DefId(5), weapon_obj(vec![("channel", Js::Num(1.))]));
+        // Award weapons:
+        // 6: Elite Rifle (ch 0, unlocks on 1, cross-locked by 0)
+        // 7: Precision Pistol (ch 0, unlocks on 0, cross-locked by 1)
+        // 8: Remote Rockets (ch 1, unlocks on 2, cross-locked by 4)
+        // 9: Beam Rifle (ch 0, unlocks on 4, cross-locked by 5)
+        // 10: Flechette Shotgun (ch 0, unlocks on 5, cross-locked by 4)
+        defs.weapons.set(DefId(6), weapon_obj(vec![("channel", Js::Num(0.)), ("MedalsTypeToUnlock", Js::Num(1.)), ("MedalsTypeToLock", Js::Num(0.))]));
+        defs.weapons.set(DefId(7), weapon_obj(vec![("channel", Js::Num(0.)), ("MedalsTypeToUnlock", Js::Num(0.)), ("MedalsTypeToLock", Js::Num(1.))]));
+        defs.weapons.set(DefId(8), weapon_obj(vec![("channel", Js::Num(1.)), ("MedalsTypeToUnlock", Js::Num(2.)), ("MedalsTypeToLock", Js::Num(4.))]));
+        defs.weapons.set(DefId(9), weapon_obj(vec![("channel", Js::Num(0.)), ("MedalsTypeToUnlock", Js::Num(4.)), ("MedalsTypeToLock", Js::Num(5.))]));
+        defs.weapons.set(DefId(10), weapon_obj(vec![("channel", Js::Num(0.)), ("MedalsTypeToUnlock", Js::Num(5.)), ("MedalsTypeToLock", Js::Num(4.))]));
+
+        // Class 0: rifle + pistol on ch 0, launcher on ch 1; cross-locked awards on both channels.
+        defs.set_class(DefId(0), class_obj(&[0, 1, 2], &[6, 7, 8]));
+        // Class 1: single locked weapon on ch 0 (no matching award weapon listed at all) + grenade on ch 1.
+        defs.set_class(DefId(1), class_obj(&[3, 5], &[]));
+        // Class 2: sniper + shotgun on ch 0, launcher on ch 1; cross-locked awards.
+        defs.set_class(DefId(2), class_obj(&[3, 4, 2], &[9, 10, 8]));
+
+        let in_ch = |d: DefId, ch: f64| matches!(defs.weapons.class(d).base().get(K::Channel), Js::Num(x) if *x == ch);
+        let mut out = Vec::new();
+        for class_id in [DefId(0), DefId(1), DefId(2)] {
+            let base_has = [0., 1.].map(|ch| defs.loadout(class_id).iter().any(|&d| in_ch(d, ch)));
+            // Every pair of the five award medals (including same-medal singletons).
+            for &a in &AWARD_MEDALS {
+                for &b in &AWARD_MEDALS {
+                    let bonus = (1u16 << a) | (1u16 << b);
+                    defs.arsenal(class_id, bonus, &mut out);
+                    for (ch, &has) in base_has.iter().enumerate() {
+                        if has {
+                            assert!(
+                                out.iter().any(|&d| in_ch(d, ch as f64)),
+                                "class {:?} bonus {bonus:#x} left channel {ch} empty: {out:?}",
+                                class_id
+                            );
+                        }
+                    }
+                }
+            }
+            // All 32 subsets of the five award medals.
+            for mask in 0u16..32 {
+                let mut bonus = 0u16;
+                for (i, &m) in AWARD_MEDALS.iter().enumerate() {
+                    if mask & (1 << i) != 0 {
+                        bonus |= 1 << m;
+                    }
+                }
+                defs.arsenal(class_id, bonus, &mut out);
+                for (ch, &has) in base_has.iter().enumerate() {
+                    if has {
+                        assert!(
+                            out.iter().any(|&d| in_ch(d, ch as f64)),
+                            "class {:?} subset {bonus:#x} left channel {ch} empty: {out:?}",
+                            class_id
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn empty_and_null_medal_fields_never_read_as_gunslinger() {
+        let mut defs = CombatDefs::default();
+        // Ordinary weapons whose MedalsTypeToLock is null, empty, whitespace, or false: none may lock on Gunslinger (0).
+        defs.weapons.set(DefId(0), weapon_obj(vec![("channel", Js::Num(0.)), ("MedalsTypeToLock", Js::Null)]));
+        defs.weapons.set(DefId(1), weapon_obj(vec![("channel", Js::Num(0.)), ("MedalsTypeToLock", Js::Str("".into()))]));
+        defs.weapons.set(DefId(2), weapon_obj(vec![("channel", Js::Num(0.)), ("MedalsTypeToLock", Js::Str("   ".into()))]));
+        defs.weapons.set(DefId(3), weapon_obj(vec![("channel", Js::Num(0.)), ("MedalsTypeToLock", Js::Bool(false))]));
+        // Award weapons whose MedalsTypeToUnlock is null, empty, whitespace, or false: none may unlock on Gunslinger (0).
+        defs.weapons.set(DefId(4), weapon_obj(vec![("channel", Js::Num(0.)), ("MedalsTypeToUnlock", Js::Null)]));
+        defs.weapons.set(DefId(5), weapon_obj(vec![("channel", Js::Num(0.)), ("MedalsTypeToUnlock", Js::Str("".into()))]));
+        defs.weapons.set(DefId(6), weapon_obj(vec![("channel", Js::Num(0.)), ("MedalsTypeToUnlock", Js::Str("  ".into()))]));
+        defs.weapons.set(DefId(7), weapon_obj(vec![("channel", Js::Num(0.)), ("MedalsTypeToUnlock", Js::Bool(false))]));
+        // String "0" IS Gunslinger 0.
+        defs.weapons.set(DefId(8), weapon_obj(vec![("channel", Js::Num(0.)), ("MedalsTypeToUnlock", Js::Str("0".into()))]));
+        defs.set_class(DefId(0), class_obj(&[0, 1, 2, 3], &[4, 5, 6, 7, 8]));
+
+        let mut out = Vec::new();
+        defs.arsenal(DefId(0), 1 << 0, &mut out);
+        assert_eq!(out, vec![DefId(0), DefId(1), DefId(2), DefId(3), DefId(8)]);
     }
 }

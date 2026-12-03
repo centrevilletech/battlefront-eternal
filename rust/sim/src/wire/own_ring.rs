@@ -5,12 +5,13 @@ use super::{codec::Result, host::Own, ring::SnapshotRing};
 
 struct Row { value: Own, payload: Vec<u8>, fields: Vec<WireField> }
 impl Row {
-    // prepareOwn reserves two personal fields and one complete correction.
-    // Nested buffers belong to the row across optional-section changes.
-    // They are never dropped when a dead player temporarily has no body.
+    // prepareOwn reserves three personal fields (spawn, personal record and a
+    // manned 2005 turret's asked aim) and one complete correction. Nested
+    // buffers belong to the row across optional-section changes. They are
+    // never dropped when a dead player temporarily has no body.
     fn new() -> Self {
-        Self { value: Own { payload: None, summaries: Vec::with_capacity(2) }, payload: Vec::with_capacity(768),
-            fields: (0..2).map(|_| WireField { payload: Vec::with_capacity(96), ..Default::default() }).collect() }
+        Self { value: Own { payload: None, summaries: Vec::with_capacity(3) }, payload: Vec::with_capacity(768),
+            fields: (0..3).map(|_| WireField { payload: Vec::with_capacity(96), ..Default::default() }).collect() }
     }
     // prepareOwn replaces personal fields rather than merging omissions.
     // Return the previous optional payload to its original byte bank first.

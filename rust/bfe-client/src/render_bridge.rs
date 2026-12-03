@@ -1800,6 +1800,27 @@ impl BfeRenderer {
     /// How many static worlds `static_world_settings` revisits; a loading step
     /// goes through them one at a time (`static_world_setting`).
     pub fn static_world_count(&self) -> usize { self.static_recipes.len() }
+    /// Sets a near static world's (opaque or transparent) float material value
+    /// each frame in place of the last (a 2005 energy material's pulse in
+    /// `brightness`); `index` is its place in the static worlds
+    /// (`static_world_count` before it was added). False for any other world.
+    pub fn static_world_value(&mut self, index: usize, name: &str, values: &[f32]) -> bool {
+        match self.static_worlds.get(index) {
+            Some(slot) if !slot.far && !slot.transparent => self.r.world.world_uniform_set(&self.r.core, slot.item, name, values),
+            Some(slot) if !slot.far && slot.transparent => self.r.transparent.bucket_uniform_set(&self.r.core, slot.item, name, values),
+            _ => false,
+        }
+    }
+
+    /// Reads the current float material value stored on near static world
+    /// `index` for uniform `name`, if present.
+    pub fn static_world_value_get(&self, index: usize, name: &str) -> Option<[f32; 4]> {
+        match self.static_worlds.get(index) {
+            Some(slot) if !slot.far && !slot.transparent => self.r.world.world_uniform_get(&self.r.core, slot.item, name),
+            Some(slot) if !slot.far && slot.transparent => self.r.transparent.bucket_uniform_get(&self.r.core, slot.item, name),
+            _ => None,
+        }
+    }
     /// At most how many programs `static_world_setting` builds when lamp
     /// lighting changes: only a near, dynamic, lit world's material reads the
     /// lamps (`Material::new`), so only those can change program.

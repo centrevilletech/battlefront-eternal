@@ -107,9 +107,14 @@ export global BattleModel {
     // line under them ("" while nothing waits).
     in-out property <string> deploy-due-text: "";
     in-out property <string> deploy-due-note: "";
+    // The line above the number: "Spawning in" for a held pick, "Next wave in" while he chooses again.
+    in-out property <string> deploy-due-caption: "Spawning in";
     // The share of the wave left (0 to 1) and the Enhanced motion (none in Classic).
     in-out property <float> deploy-due-ring: 0;
     in-out property <CountMotionModel> deploy-due-motion;
+    // Only the count shows (the page put away for the wave), and the page's opacity while it fades away.
+    in-out property <bool> spawn-waiting: false;
+    in-out property <float> spawn-page-opacity: 1;
     in-out property <string> countdown-text: "";
     in-out property <bool> countdown-winning: false;
     in-out property <float> countdown-y: 0.0;
@@ -534,16 +539,6 @@ export component BattleSpawnScreen inherits Rectangle {
         height: pin.label-h * pin.label-scale * 1px;
         mouse-cursor: pointer;
         clicked => { BattleModel.select-pin(pin.id); }
-    }
-
-    // Chosen in a server's battle: the seconds to his team's spawn wave, centred as the 2005 game's ready screen
-    // counts them, skinned by the THEME, moving in Enhanced. Last, above the stage, outside the cached chrome.
-    SpawnWaveCount {
-        count: BattleModel.deploy-due-text;
-        caption: "Spawning in";
-        note: BattleModel.deploy-due-note;
-        ring: BattleModel.deploy-due-ring;
-        motion: BattleModel.deploy-due-motion;
     }
 }
 
@@ -1075,6 +1070,27 @@ export component BattleScreen inherits Rectangle {
         y: 0px;
         width: parent.width;
         height: parent.height;
+        // Fading away for the wave (`WAIT_FADE`); otherwise 1, and no layer of its own.
+        opacity: BattleModel.spawn-page-opacity;
+    }
+
+    // Chosen in a server's battle: the seconds to his team's spawn wave, centred as the 2005 game's ready screen
+    // counts them, skinned by the THEME, moving in Enhanced; over the page, or alone over the battle once the page
+    // is put away for the wave (with the themes' panel and the key that brings the page back). It takes no input.
+    if ((BattleModel.spawn-visible && BattleModel.page-spawn-look) || BattleModel.spawn-waiting)
+        && !BattleModel.scoreboard-visible
+        && !BattleModel.pause-open : SpawnWaveCount {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        count: BattleModel.deploy-due-text;
+        caption: BattleModel.deploy-due-caption;
+        note: BattleModel.deploy-due-note;
+        ring: BattleModel.deploy-due-ring;
+        motion: BattleModel.deploy-due-motion;
+        alone: BattleModel.spawn-waiting;
+        panel-opacity: BattleModel.spawn-waiting ? 1 - BattleModel.spawn-page-opacity : 0;
     }
 
     if BattleModel.scoreboard-visible
@@ -1134,7 +1150,12 @@ export component BattleScreen inherits Rectangle {
         y: parent.height - root.foot - self.height;
         variant: ButtonVariant.small;
         label: "Spectate [F6]";
-        activated => { BattleModel.spectate(); }
+        opacity: BattleModel.spawn-page-opacity;
+        activated => {
+            if (!BattleModel.spawn-waiting) {
+                BattleModel.spectate();
+            }
+        }
     }
 
     if BattleModel.spectator-mode != "" : Rectangle {

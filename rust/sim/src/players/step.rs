@@ -185,6 +185,12 @@ pub fn run(w: &mut World, input: &WorldTickInput) {
         // spawn reads the current body: a class change replaces it mid-list.
         let was_alive = alive(w, unit);
         let human = std::mem::take(&mut p.human_taken);
+        // A change of unit is done within its call (the new soldier stands before the next choice is read), so
+        // a later choice of the same tick sees the new soldier.
+        let character = p.character.as_ref().and_then(|h| crate::battle::f4_core::resolve_character_ref(&w.battle, &w.sim.store, h));
+        // A spawn asked while he lives is a change of unit in a 2004 battle (its input carries no other way);
+        // a 2005 client asks with its own record or command.
+        let spawn_changes = w.movement.family() == bfe_family::GameFamily::Swbf1;
         for choice in &human {
             match choice.kind {
                 HsCommandKind::Suicide if was_alive => commands::suicide(w, unit),
@@ -195,12 +201,30 @@ pub fn run(w: &mut World, input: &WorldTickInput) {
                         connection(w, p, F4ConnectionOp::Team, None, None);
                     }
                 }
-                HsCommandKind::Spawn => {
-                    // A class change may replace the body; later choices
-                    // see the new life (`!p.unit.alive` reads it fresh).
-                    if !body(w, p).is_some_and(|current| alive(w, current)) {
+                HsCommandKind::Spawn | HsCommandKind::Change => {
+                    let living = body(w, p).filter(|&current| alive(w, current));
+                    if living.is_none() && matches!(choice.kind, HsCommandKind::Spawn) {
                         p.changed = true;
                         connection(w, p, F4ConnectionOp::Spawn, choice.class_name, choice.post);
+                    } else if matches!(choice.kind, HsCommandKind::Change) || spawn_changes {
+                        // A change of unit at the post he stands in (the world checks it all and spawns the class
+                        // there itself; the post the choice names is not used).
+                        if let (Some(current), Some(class), Some(c)) = (living, choice.class_name, character) {
+                            let via = p.character.clone().map(|target| crate::battle::rules::post_change::Via {
+                                target, ordinal: p.ordinal, auto_respawn: p.auto_respawn });
+                            // Refused, nothing changed (not even p.changed); done, the new soldier stands.
+                            if crate::battle::rules::post_change::change_body(w, c, current, class, via).is_ok() {
+                                p.changed = true;
+                            }
+                        }
+                    }
+                }
+                // Back on the page that waits for the wave: a mission's player takes his choice back.
+                HsCommandKind::Cancel if !was_alive => {
+                    let character = p.character.as_ref()
+                        .and_then(|h| crate::battle::f4_connections::wire_character_in(&w.battle, &w.sim.store, h));
+                    if let Some(character) = character {
+                        p.changed |= crate::battle::f4_connections::mission::cancel(w, character);
                     }
                 }
                 _ => {}
@@ -225,6 +249,8 @@ pub fn run(w: &mut World, input: &WorldTickInput) {
     super::rows::flights(w, &mut players);
     views_block(w, &mut players, tick);
     w.input.players = players;
+    // A soldier changed at a post who spawned this tick takes the old one's place before he is published.
+    crate::battle::rules::post_change::advance(w);
 }
 
 /// What the host mirrors after the tick: the players whose connection

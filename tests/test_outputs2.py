@@ -198,14 +198,30 @@ class InventoryTests(unittest.TestCase):
             self.assertFalse(products.first_person_complete(root, products.inventory(root)["common"]))
 
     def test_an_older_generation_prepares_again_only_what_each_later_generation_changed(self):
-        from zero_mission2 import HULL_RIGS_VERSION, MAPS_CURRENT_VERSION, OWN_SOUND_VERSION, still_done
+        from zero_mission2 import (COLLISION_LISTS_VERSION, HULL_RIGS_VERSION, MAPS_CURRENT_VERSION, OWN_SOUND_VERSION,
+                                   PREPARED_VERSION, still_done)
         done = ["map:alpha", "map:spa6", "map:spa60", "side:north", "effects:alpha", "common", "audio:alphabank"]
         kept = ["effects:alpha", "common", "audio:alphabank"]
         self.assertEqual(still_done(done, MAPS_CURRENT_VERSION - 1), kept)
-        self.assertEqual(still_done(done, MAPS_CURRENT_VERSION), ["map:alpha", "map:spa60"] + kept)
-        # Maps and armies stay; only the maps whose missions share a sound sub-level are prepared again.
-        self.assertEqual(still_done(done, HULL_RIGS_VERSION), ["map:alpha", "map:spa60", "side:north"] + kept)
-        self.assertEqual(still_done(done, OWN_SOUND_VERSION), done)
+        # From generation 13 to 15 every map is prepared again for the collision lists of 16 as well.
+        self.assertEqual(still_done(done, MAPS_CURRENT_VERSION), kept)
+        self.assertEqual(still_done(done, HULL_RIGS_VERSION), ["side:north"] + kept)
+        # 15 -> 16: every map again (its collision masks), and only the maps: armies, effect packs, the shared step
+        # and the sound are kept.
+        self.assertEqual(still_done(done, OWN_SOUND_VERSION), ["side:north"] + kept)
+        self.assertEqual(COLLISION_LISTS_VERSION, OWN_SOUND_VERSION + 1)
+        if PREPARED_VERSION == COLLISION_LISTS_VERSION:
+            self.assertEqual(still_done(done, COLLISION_LISTS_VERSION), done)
+
+    def test_every_generation_the_tools_step_to_names_its_rule(self):
+        import zero_mission2
+        self.assertEqual(zero_mission2.unruled_generations(), [], "a generation step needs a rule in GENERATION_RULES")
+        # A step with no rule stops the preparation instead of keeping an older tree whole under the new number.
+        top = zero_mission2.PREPARED_VERSION + 1
+        self.assertEqual(zero_mission2.unruled_generations(top), [top])
+        with mock.patch.object(zero_mission2, "PREPARED_VERSION", top):
+            with self.assertRaises(RuntimeError):
+                zero_mission2.still_done(["map:alpha", "common"], top - 1)
 
     def test_a_mission_sound_record_needs_a_plain_mission_name(self):
         import zero_sound
@@ -517,6 +533,32 @@ class InventoryTests(unittest.TestCase):
             other = root / "other"
             other.mkdir()
             self.assertEqual(products.Receipt(path, other).data["done"], [])
+
+    def test_an_update_stopped_half_way_keeps_the_trees_enhanced_sound_choice(self):
+        # A tree prepared without the Enhanced sound (its tools were not on that computer) is updated; the record is
+        # rewritten as soon as the core steps start, and the update stops there. The next start must still read the
+        # choice, or it asks for sound steps the computer cannot make and ends on "tools missing".
+        import prepare
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            game = root / "game"
+            game.mkdir()
+            path = root / ".prepare-swbf2.json"
+            path.write_text(json.dumps({
+                "family": "swbf2", "game": str(game), "version": prepare.STATE_VERSION,
+                "mapImportVersion": prepare.MAP_IMPORT_VERSION, "muzzleVersion": prepare.SIDE_EXPORT_VERSION,
+                "commonVersion": prepare.COMMON_VERSION, "swbf2Version": 15, "complete": True,
+                "done": ["common", "map:tat2"], "extras": {"enhancedSound": False, "soundSteps": 35},
+            }))
+            state = products.Receipt(path, game)
+            state.save(swbf2Version=16, complete=False)
+            state.mark("map:tat2")
+            again = json.loads(path.read_text())
+            self.assertEqual((again["complete"], again["extras"]), (False, {"enhancedSound": False, "soundSteps": 35}))
+            self.assertEqual(products.Receipt(path, game).data["extras"]["enhancedSound"], False)
+            # A record without the field keeps having none.
+            path.write_text(json.dumps({**again, "extras": None}))
+            self.assertNotIn("extras", products.Receipt(path, game).data)
 
     def test_receipt_keeps_the_work_of_a_copy_that_moved_and_records_where_it_is_now(self):
         import prepare

@@ -134,12 +134,17 @@ impl<F: Lifecycle> PlayerServices for World<'_, Actions<'_, '_, F, NoHuman>> {
         point: [f64; 4],
     ) -> Option<Ref<Unit>> {
         let local = self.local.expect("native human viewpoint");
+        let position = if self.services.w.battle.has_rule_events() {
+            super::native_actions::settle_spawn_in(self.services.w, [point[0], point[1], point[2]])
+        } else {
+            [point[0], point[1], point[2]]
+        };
         let request = F4PlayerRequest {
             character: self.prepared.local_character,
             body: Some(local),
             class_name: class,
             post,
-            position: [point[0], point[1], point[2]],
+            position,
             yaw: point[3],
             local: true,
         };
@@ -197,7 +202,7 @@ impl<F: Lifecycle> PlayerServices for World<'_, Actions<'_, '_, F, NoHuman>> {
                 self.services.services.reborrow(),
             );
             w.battle.quiet_exit = spectating.then_some(unit);
-            crate::combat::live::damage_in(
+            crate::combat::live::ordered_damage_in(
                 w,unit,
                 f64::INFINITY,
                 Attacker::Null,

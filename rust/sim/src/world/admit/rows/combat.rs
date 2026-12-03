@@ -154,17 +154,24 @@ impl CombatRows {
         let weapons = def.get("weapons").filter(|value| value.truthy()).unwrap_or(&empty);
         let list = weapons.as_array().ok_or_else(|| AdmitError::Content { stage: Stage::Combat, message: "class weapons are not an array".into() })?;
         for weapon in list { self.weapon(weapon, strings)?; }
+        // A 2005 soldier's award weapons, armed while their medal's bonus is held.
+        let awards = def.get("awardWeapons").filter(|value| value.as_array().is_some_and(|a| !a.is_empty()));
+        for weapon in awards.and_then(Value::as_array).into_iter().flatten() { self.weapon(weapon, strings)?; }
         // A soldier's held rounds converge on his crosshair's point in the
         // world (combat's crosshair_aim), from his class's cameras; `bounds`
         // (the model's box) gives a droideka's blast sphere.
         let cameras = Value::Array(crate::units::class::camera_def(def).sections.iter()
             .flat_map(|s| s.eye.into_iter().chain(s.center).chain(s.offset).chain([s.tilt]))
             .map(Value::Number).collect::<Vec<_>>().into());
-        let mut row = vec![7.0, 5.0];
+        let mut row = vec![7.0, if awards.is_some() { 6.0 } else { 5.0 }];
         for (key, value) in [("AddHealth", def.get("AddHealth")), ("base", def.get("base")), ("weapons", Some(weapons)),
             ("cameras", Some(&cameras)), ("bounds", def.get("bounds"))] {
             row.push(strings.intern_str(key).0 as f64);
             row.extend(value_words(value, strings, Some(&self.weapons)));
+        }
+        if let Some(awards) = awards {
+            row.push(strings.intern_str("awardWeapons").0 as f64);
+            row.extend(value_words(Some(awards), strings, Some(&self.weapons)));
         }
         self.calls.push(ExportCall::new("cmb_class", vec![id.0 as f64], row).with_strings(strings));
         self.sent_classes.insert(id.0);
@@ -237,6 +244,36 @@ mod tests {
     use super::*;
     use crate::combat::module::{cmb_class_in, cmb_new_in, cmb_weapon_in, cmb_weapon_set_in};
     use crate::world::owner::World;
+
+    #[test]
+    fn marshaled_award_weapons_reach_combat_defs_and_swap_in_place() {
+        let class = bfe_content::json::parse(r#"{"base":"soldier","MaxHealth":125,"weapons":[{"base":"cannon","class":"rifle","channel":0,"RoundsPerClip":50,"ammo":4,"MedalsTypeToLock":1},{"base":"cannon","class":"pistol","channel":0,"RoundsPerClip":0,"ammo":0,"MedalsTypeToLock":0}],"awardWeapons":[{"base":"cannon","class":"award_rifle","channel":0,"RoundsPerClip":36,"ammo":4,"MedalsTypeToUnlock":1},{"base":"cannon","class":"award_pistol","channel":0,"RoundsPerClip":16,"ammo":6,"MedalsTypeToUnlock":0}]}"#).unwrap();
+        let mut rows = CombatRows::default();
+        let mut strings = Strings::new();
+        let class_id = rows.class(&class, &mut strings).unwrap();
+        let mut world = World::new();
+        world.sim.strings = strings;
+        for call in rows.calls {
+            world.sim.calls.result(call.call.row.len(), |row, _| row.copy_from_slice(&call.call.row));
+            match call.name {
+                "cmb_weapon" => cmb_weapon_in(&mut world, call.call.args[0] as u32),
+                "cmb_class" => cmb_class_in(&mut world, call.call.args[0] as u32),
+                _ => panic!("unexpected construction call"),
+            }
+        }
+        let defs = crate::combat::module::defs_ref(&world.combat);
+        assert_eq!(defs.loadout(class_id), &[DefId(0), DefId(1)]);
+        assert_eq!(defs.awards(class_id), &[DefId(2), DefId(3)]);
+        let mut want = Vec::new();
+        defs.arsenal(class_id, 0, &mut want);
+        assert_eq!(want, [DefId(0), DefId(1)]);
+        defs.arsenal(class_id, 1 << 1, &mut want);
+        assert_eq!(want, [DefId(2), DefId(1)]);
+        defs.arsenal(class_id, (1 << 0) | (1 << 1), &mut want);
+        assert_eq!(want, [DefId(2), DefId(3)]);
+        defs.arsenal(class_id, 0, &mut want);
+        assert_eq!(want, [DefId(0), DefId(1)]);
+    }
 
     #[test]
     fn marshaled_loadout_constructs_native_combat_and_accepts_cold_settings() {
@@ -418,20 +455,31 @@ fn contiguous_sent(sent:HashSet<u32>)->Result<usize,AdmitError> {
 fn save_sent(entries:&mut Vec<(String,f64)>,kind:&str,table:&Definitions,sent:impl Iterator<Item=u32>)->Result<(),AdmitError> {
     let registered_kind=kind.replace("-sent:",":");
     // The first registered receipt of each id, and the keys already present.
-    let mut paths:HashMap<u32,String>=HashMap::new();
+    // Both borrow the table: this runs for every body prepared, and copying
+    // every key of the whole table each time cost more than the work itself.
+    // A key made below always starts with `kind`, so only those can match.
+    let mut paths:HashMap<u32,&str>=HashMap::new();
     for (key,number) in entries.iter() {
         if !(number.is_finite()&&*number>=0.0&&number.fract()==0.0&&*number<=u32::MAX as f64) {continue;}
-        if let Some(path)=key.strip_prefix(registered_kind.as_str()) {paths.entry(*number as u32).or_insert_with(||path.to_string());}
+        if let Some(path)=key.strip_prefix(registered_kind.as_str()) {paths.entry(*number as u32).or_insert(path);}
     }
-    let mut present:HashSet<String>=entries.iter().map(|(key,_)|key.clone()).collect();
+    let present:HashSet<&str>=entries.iter().map(|(key,_)|key.as_str()).filter(|key|key.starts_with(kind)).collect();
+    let mut added:Vec<(String,f64)>=Vec::new();
+    let mut new_keys:HashSet<String>=HashSet::new();
+    let mut failure=None;
     for id in sent {
-        if id as usize>=table.values.len() {return Err(AdmitError::Content {stage:Stage::Content,message:"sent definition is absent".into()});}
-        let path=paths.get(&id)
-            .ok_or_else(||AdmitError::Content {stage:Stage::Content,message:"sent definition receipt is absent".into()})?;
+        if id as usize>=table.values.len() {failure=Some("sent definition is absent");break;}
+        let Some(path)=paths.get(&id) else {failure=Some("sent definition receipt is absent");break;};
         let key=format!("{kind}{path}");
-        if present.insert(key.clone()) {entries.push((key,id as f64));}
+        if !present.contains(key.as_str()) && new_keys.insert(key.clone()) {added.push((key,id as f64));}
     }
-    Ok(())
+    // Appended in the order the ids came, those before a failure included,
+    // exactly as when each was pushed as it was found.
+    entries.extend(added);
+    match failure {
+        Some(message)=>Err(AdmitError::Content {stage:Stage::Content,message:message.into()}),
+        None=>Ok(()),
+    }
 }
 
 /// Restore the actual previously assigned tables from Cx, run one construction

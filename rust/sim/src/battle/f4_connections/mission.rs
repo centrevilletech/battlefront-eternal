@@ -3,7 +3,7 @@
 //! a body: the local player's, and every player's of a server's battle.
 use super::{wire_character_in, Entry};
 use crate::{
-    battle::{f4_core, spawning},
+    battle::spawning,
     gen::*,
     store::{Ref, StrId},
     world::owner::World,
@@ -49,6 +49,8 @@ pub(crate) fn bind(w: &mut World, player: u32) -> Result<Ref<Character>, &'stati
     // The mission owns the personal countdown after an actual death.
     if spawn.timer == f64::INFINITY {
         spawn.timer = 0.;
+        // A place taken by a joining player: the wave its last holder was prepared for is not his.
+        spawn.wave = Some(0.0);
     }
     let connections = w.battle.connections.as_mut().unwrap();
     connections.rows[character.slot as usize].as_mut().ok_or("missing mission connection")?.mission = Some(player);
@@ -135,9 +137,30 @@ pub(super) fn withdraw(w: &mut World, character: Ref<Character>) {
     if let Some(spawn) = spawn { spawn.ready = false; }
 }
 
+/// The player takes his choice back while he waits for his wave, as both games
+/// do when he brings the spawn page back: no wave takes him until he chooses
+/// again. Nothing for a player who has not chosen or has a body.
+pub(crate) fn cancel(w: &mut World, character: Ref<Character>) -> bool {
+    let bound = w.battle.connections.as_ref()
+        .and_then(|rows| rows.rows.get(character.slot as usize)?.as_ref())
+        .is_some_and(|entry| entry.mission.is_some());
+    let Some(c) = w.sim.store.character.get_mut(character).filter(|c| bound && spawning::chosen_human(c)) else {
+        return false;
+    };
+    if let Some(spawn) = c.spawn.as_mut() { spawn.ready = false; }
+    true
+}
+
 /// A player's choice, refused while he cannot make one and where the mission
 /// has no room for another of the class. Until the mission has given him a
 /// body he may choose again. Naming no class chooses the one he last was.
+///
+/// A choice that replaces one he has made keeps the wave he waits for; it is
+/// refused, and his earlier choice stands, unless he could deploy as it at
+/// the wave: a hero only while the hero is offered to him, a post only while
+/// his team may come out of it. A player who was not ready when his wave came
+/// (he took his choice back, or chose too late) is held for the next wave on
+/// his team's clock, as the 2005 game holds him, never let in between waves.
 pub(super) fn request(
     w: &mut World,
     entry: &mut Entry,
@@ -145,26 +168,40 @@ pub(super) fn request(
     class: Option<StrId>,
     post: Option<StrId>,
 ) -> bool {
-    let Some(class) = class.or(entry.view.class_name) else {
+    let offered = crate::battle::rules::hero_award::offered_class(w, character).map(|(_, hero)| hero);
+    let Some(c) = w.sim.store.character.get(character) else {
         return false;
     };
-    let team = w.sim.store.character.get(character).map(|c| c.team);
-    let full = team.zip(w.event_rules()).is_some_and(|(team, rules)| {
-        let team = team as usize;
+    let roster = w.sim.store.spawning.teams.iter().find(|t| t.index == c.team);
+    // The hero is his only while the battle offers it to him.
+    let locked_hero = |class: StrId| offered != Some(class)
+        && roster.is_some_and(|t| t.classes.iter().any(|r| r.name == class && r.hero));
+    // Naming no class repeats his last one; a hero no longer his gives way to the class the battle gave him since.
+    let Some(class) = class.or(entry.view.class_name.filter(|&k| !locked_hero(k)).or(c.class_name)) else {
+        return false;
+    };
+    let earlier = c.class_name.filter(|&k| k != class && !roster.is_some_and(|t| t.classes.iter().any(|r| r.name == k && r.hero)));
+    let listed = roster.is_some_and(|t| t.classes.iter().any(|r| r.name == class));
+    let hero_refused = locked_hero(class);
+    let team = c.team as usize;
+    let full = w.event_rules().is_some_and(|rules| {
         rules.waves.as_ref().is_some_and(|waves| !waves.can_choose(&w.sim.store, team, class, character, rules.personal_points()))
     });
+    // Not ready when his wave came, he comes with the next one on his team's clock.
+    let missed = w.event_rules().and_then(|rules| rules.waves.as_ref())
+        .is_some_and(|waves| waves.missed(&w.sim.store, w.sim.store.character.get(character).expect("the player's character")));
     let store = &mut w.sim.store;
-    let Some(c) = store.character.get(character) else {
-        return false;
-    };
-    let roster = store.spawning.teams.iter().find(|t| t.index == c.team);
+    let c = store.character.get(character).expect("the player's character");
+    let again = spawning::chosen_human(c);
     if full
         || store.battle.over
-        || !spawning::awaiting_human(c)
-        || !roster.is_some_and(|t| t.classes.iter().any(|r| r.name == class))
+        || !(again || spawning::awaiting_human(c))
+        || !listed
+        || hero_refused
     {
         return false;
     }
+    let team = c.team;
     let post = match post {
         None => None,
         Some(name) => {
@@ -181,6 +218,9 @@ pub(super) fn request(
                         .map(|(r, _)| SpawnPost::MobilePost(r))
                 });
             let Some(found) = found else { return false };
+            if again && !spawning::may_spawn_at(store, found, team) {
+                return false;
+            }
             Some(Some(found))
         }
     };
@@ -193,9 +233,20 @@ pub(super) fn request(
             ..Default::default()
         },
         &w.sim.strings,
-        |class| f4_core::mission_hero_name(&w.battle, class),
+        // A 2005 player keeps his name as the hero: the screens show the hero's by his class.
+        |_| None,
     );
+    if missed {
+        let next = store.spawning.wave + 1.0;
+        if let Some(spawn) = store.character.get_mut(character).and_then(|c| c.spawn.as_mut()) { spawn.wave = Some(next); }
+    }
     entry.view.class_name = Some(class);
+    // The ordinary class he had before stays his to fall back on (spawning::mission::Waves::earlier).
+    if let Some(earlier) = earlier {
+        if let Some(waves) = crate::battle::f4_tail::event_rules_mut(w).and_then(|rules| rules.waves.as_mut()) {
+            waves.remember(character, earlier);
+        }
+    }
     true
 }
 
@@ -292,7 +343,7 @@ mod tests {
         assert!(!request(&mut w, &mut entry, human, Some(other), None));
         assert_eq!(entry.view.class_name, Some(scout));
 
-        let credit = |w: &mut Root, delta| f4_tail::event_rules_mut(w).unwrap().credit_match_points(human, delta);
+        let credit = |w: &mut Root, delta| f4_tail::event_rules_mut(w).unwrap().credit_match_points(human, delta, false);
         credit(&mut w, 8);
         assert!(!request(&mut w, &mut entry, human, Some(guard), None), "the bot holds the only place");
         w.sim.store.unit.get_mut(body_guard).unwrap().alive = false;
@@ -321,5 +372,177 @@ mod tests {
         assert_eq!(w.local_spawn_due(100), Some(220));
         w.sim.store.character.get_mut(local_human).unwrap().spawn.as_mut().unwrap().timer = 0.0;
         assert_eq!(w.local_spawn_due(100), None);
+    }
+
+    /// A player who has chosen and waits for his wave may choose again, as
+    /// often as he likes: the last choice he could deploy as is the one the
+    /// wave takes, and the wave he waits for stays the same. A choice he could
+    /// not deploy as leaves his earlier one standing.
+    #[test]
+    fn a_waiting_player_replaces_his_choice_until_the_wave_takes_him() {
+        use crate::battle::{posts::post_ref, spawning::{self, queue_of}};
+        let mut w = crate::battle::script::tests::synthetic_world();
+        crate::battle::script::tests::prepare_mission_tail(&mut w);
+        crate::battle::f4_connections::f4_connections_init_in(&mut w, 8);
+        let [scout, guard, champion] = ["scout", "guard", "champion"].map(|name| w.sim.strings.intern_str(name));
+        w.sim.store.spawning.teams = make_teams(8.0);
+        w.sim.store.spawning.teams[1].classes = vec![
+            SpawnClass { name: scout, target: 1.0, hero: false },
+            SpawnClass { name: guard, target: 1.0, hero: false },
+            SpawnClass { name: champion, target: 0.0, hero: true },
+        ];
+        let mut setup = TeamSetup::new(1);
+        setup.classes = [("scout", None), ("guard", Some(1))]
+            .map(|(name, max_units)| UnitClassSetup { class_name: name.into(), min_units: 1, points_to_unlock: 0, max_units })
+            .to_vec();
+        setup.classes[1].points_to_unlock = 8;
+        let mut script = ScriptRules::with_goal_handles(ScriptChain::new("selection", Vec::new()), ScriptRulesConfig::strict(1), w.goal_handles()).unwrap();
+        script.host_mut().setup.teams.insert(1, setup);
+        f4_tail::install_rules_for_test(&mut w, RuleSet::EventDriven(EventDriven::new(script, 8, 8))).unwrap();
+        // Two posts of his team, a fallen one of his team and the enemy's.
+        let post = |w: &mut Root, name: &str, team: f64, active: bool| {
+            let name = w.sim.strings.intern_str(name);
+            let ai = Some(PostAi { spawn_path: Some(SpawnPath { present: true, points: vec![[0.0; 4]] }), ..Default::default() });
+            (name, SpawnPost::Post(w.sim.store.post.insert(Post { name, team, active, ai, ..Default::default() })))
+        };
+        let (gate, gate_post) = post(&mut w, "gate", 1.0, true);
+        let (keep, keep_post) = post(&mut w, "keep", 1.0, true);
+        let (fallen, _) = post(&mut w, "fallen", 1.0, false);
+        let (far, far_post) = post(&mut w, "far", 2.0, true);
+
+        let body_guard = w.sim.store.unit.insert(Unit { alive: true, class_name: guard, ..Default::default() });
+        let bot_guard = w.sim.store.character.insert(Character { team: 1.0, unit: Some(body_guard), ..Default::default() });
+        let human = w.sim.store.character.insert(Character {
+            team: 1.0,
+            human: true,
+            spawn: Some(Spawn { timer: 0.0, ready: false, wave: Some(3.0), ordinal: Some(0.0), post: post_ref(Some(gate_post)) }),
+            ..Default::default()
+        });
+        w.sim.store.spawning.teams[1].characters.extend([bot_guard, human]);
+        queue_of(&mut w.sim.store.spawning, gate_post)[3] = 1.0;
+        let entry = || Entry { handle: F4Handle::default(), ordinal: 1.0, view: F4ConnectionView { class_name: Some(scout), ..Default::default() }, mission: Some(1) };
+        w.battle.connections.as_mut().unwrap().rows[human.slot as usize] = Some(entry());
+        let mut entry = entry();
+
+        let spawn = |w: &Root| { let c = w.sim.store.character.get(human).unwrap(); let s = c.spawn.as_ref().unwrap(); (c.class_name, s.ready, s.wave, s.post) };
+        let at = |post: SpawnPost| post_ref(Some(post));
+        assert!(request(&mut w, &mut entry, human, Some(scout), Some(gate)));
+        assert_eq!(spawn(&w), (Some(scout), true, Some(3.0), at(gate_post)));
+
+        // A class locked by points, then one at its maximum, is refused: the scout stands.
+        assert!(!request(&mut w, &mut entry, human, Some(guard), None), "locked");
+        let credit = |w: &mut Root, delta| f4_tail::event_rules_mut(w).unwrap().credit_match_points(human, delta, false);
+        credit(&mut w, 8);
+        assert!(!request(&mut w, &mut entry, human, Some(guard), None), "the bot holds the only guard");
+        assert_eq!((spawn(&w), entry.view.class_name), ((Some(scout), true, Some(3.0), at(gate_post)), Some(scout)));
+        // The place free, he changes to it; the wave he waits for stays.
+        w.sim.store.unit.get_mut(body_guard).unwrap().alive = false;
+        assert!(request(&mut w, &mut entry, human, Some(guard), None));
+        assert_eq!((spawn(&w), entry.view.class_name), ((Some(guard), true, Some(3.0), at(gate_post)), Some(guard)));
+        // His waiting choice holds no place: the class's count is of bodies, counted when one comes.
+        assert_eq!(w.mission_class_has_room(1, "guard"), Some(true));
+
+        // The hero, only while it is offered to him.
+        w.battle.hero_award = Some(crate::battle::rules::hero_award::HeroAward::new(Default::default(), 1));
+        assert!(!request(&mut w, &mut entry, human, Some(champion), None), "no offer");
+        assert_eq!(spawn(&w).0, Some(guard));
+        w.battle.hero_award.as_mut().unwrap().offer_for_test(1, human);
+        assert!(request(&mut w, &mut entry, human, Some(champion), None), "the offer is his");
+        assert_eq!(spawn(&w).0, Some(champion));
+        assert_eq!(w.sim.store.character.get(human).unwrap().hero, Some(true));
+
+        // A post the enemy holds, or one fallen, is refused with the class he named.
+        assert!(!request(&mut w, &mut entry, human, Some(scout), Some(far)));
+        assert!(!request(&mut w, &mut entry, human, Some(scout), Some(fallen)));
+        assert_eq!(spawn(&w), (Some(champion), true, Some(3.0), at(gate_post)));
+        // Another of his posts: his place in its queue moves with him, once.
+        assert!(request(&mut w, &mut entry, human, Some(scout), Some(keep)));
+        assert_eq!(spawn(&w), (Some(scout), true, Some(3.0), at(keep_post)));
+        assert_eq!((queue_of(&mut w.sim.store.spawning, gate_post)[3], queue_of(&mut w.sim.store.spawning, keep_post)[3]), (0.0, 1.0));
+
+        // Many changes: the last stands, one place is held, the wave is the same.
+        for i in 0..200 {
+            let (class, post) = if i % 2 == 0 { (guard, gate) } else { (scout, keep) };
+            assert!(request(&mut w, &mut entry, human, Some(class), Some(post)));
+        }
+        assert_eq!(spawn(&w), (Some(scout), true, Some(3.0), at(keep_post)));
+        assert_eq!((queue_of(&mut w.sim.store.spawning, gate_post)[3], queue_of(&mut w.sim.store.spawning, keep_post)[3]), (0.0, 1.0));
+        assert_eq!(queue_of(&mut w.sim.store.spawning, far_post)[3], 0.0);
+
+        // Back on the page he takes his choice back; choosing again readies him for the same wave.
+        assert!(cancel(&mut w, human));
+        assert!(!cancel(&mut w, human), "nothing more to take back");
+        assert_eq!(spawn(&w), (Some(scout), false, Some(3.0), at(keep_post)));
+        assert!(request(&mut w, &mut entry, human, Some(guard), Some(gate)));
+        assert_eq!(spawn(&w), (Some(guard), true, Some(3.0), at(gate_post)));
+
+        // A bot never chooses this way, nor a player with a body.
+        assert!(!request(&mut w, &mut entry, bot_guard, Some(scout), None));
+        assert!(!cancel(&mut w, bot_guard));
+        let body = w.sim.store.unit.insert(Unit { alive: true, class_name: guard, ..Default::default() });
+        w.sim.store.character.get_mut(human).unwrap().unit = Some(body);
+        assert!(!request(&mut w, &mut entry, human, Some(scout), None));
+        assert!(!cancel(&mut w, human));
+        assert!(!spawning::chosen_human(w.sim.store.character.get(human).unwrap()));
+    }
+
+    /// The hero is a player's only while the battle offers it to him, whatever way he picks it (a first pick,
+    /// a pick after taking his back, naming no class); when the offer ends after he picked it, he goes back
+    /// to his earlier ordinary pick, never to the head of the list.
+    #[test]
+    fn the_hero_is_his_only_while_offered_and_an_ended_offer_returns_his_earlier_pick() {
+        let mut w = crate::battle::script::tests::synthetic_world();
+        crate::battle::script::tests::prepare_mission_tail(&mut w);
+        crate::battle::f4_connections::f4_connections_init_in(&mut w, 8);
+        let [scout, guard, champion] = ["scout", "guard", "champion"].map(|name| w.sim.strings.intern_str(name));
+        w.sim.store.spawning.teams = make_teams(8.0);
+        w.sim.store.spawning.teams[1].classes = vec![
+            SpawnClass { name: scout, target: 1.0, hero: false },
+            SpawnClass { name: guard, target: 1.0, hero: false },
+            SpawnClass { name: champion, target: 0.0, hero: true },
+        ];
+        let mut setup = TeamSetup::new(1);
+        setup.classes = ["scout", "guard"]
+            .map(|name| UnitClassSetup { class_name: name.into(), min_units: 1, points_to_unlock: 0, max_units: None })
+            .to_vec();
+        let mut script = ScriptRules::with_goal_handles(ScriptChain::new("selection", Vec::new()), ScriptRulesConfig::strict(1), w.goal_handles()).unwrap();
+        script.host_mut().setup.teams.insert(1, setup);
+        f4_tail::install_rules_for_test(&mut w, RuleSet::EventDriven(EventDriven::new(script, 8, 8))).unwrap();
+        w.sim.store.spawning.heroes = true;
+        let human = w.sim.store.character.insert(Character {
+            team: 1.0,
+            human: true,
+            spawn: Some(Spawn { timer: 0.0, ready: false, wave: Some(3.0), ..Default::default() }),
+            ..Default::default()
+        });
+        w.sim.store.spawning.characters.push(human);
+        w.sim.store.spawning.teams[1].characters.push(human);
+        let entry = || Entry { handle: F4Handle::default(), ordinal: 1.0, view: F4ConnectionView { class_name: Some(scout), ..Default::default() }, mission: Some(1) };
+        w.battle.connections.as_mut().unwrap().rows[human.slot as usize] = Some(entry());
+        let mut entry = entry();
+        w.battle.hero_award = Some(crate::battle::rules::hero_award::HeroAward::new(Default::default(), 1));
+        let pick = |w: &Root| { let c = w.sim.store.character.get(human).unwrap(); (c.class_name, c.spawn.as_ref().unwrap().ready) };
+
+        // Not offered: a first pick of the hero is refused and changes nothing.
+        assert!(!request(&mut w, &mut entry, human, Some(champion), None));
+        assert_eq!(pick(&w), (None, false));
+        assert!(request(&mut w, &mut entry, human, Some(scout), None));
+        // Taken back, then the hero: refused too; the scout stays his, not ready.
+        assert!(cancel(&mut w, human));
+        assert!(!request(&mut w, &mut entry, human, Some(champion), None));
+        assert_eq!(pick(&w), (Some(scout), false));
+        // Naming no class when his last named one is a hero no longer his: the class he has.
+        entry.view.class_name = Some(champion);
+        assert!(request(&mut w, &mut entry, human, None, None));
+        assert_eq!((pick(&w), entry.view.class_name), ((Some(scout), true), Some(scout)));
+
+        // Offered: he picks the hero; the offer ends (declined here, or run out) before his wave.
+        w.battle.hero_award.as_mut().unwrap().offer_for_test(1, human);
+        assert!(request(&mut w, &mut entry, human, Some(champion), None));
+        assert_eq!(pick(&w), (Some(champion), true));
+        assert!(w.decline_hero_offer(0));
+        crate::battle::rules::hero_award::advance(&mut w);
+        assert_eq!(pick(&w), (Some(scout), true), "his earlier pick, still ready for his wave");
+        assert_eq!(w.sim.store.character.get(human).unwrap().hero, Some(false));
     }
 }

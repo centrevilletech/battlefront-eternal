@@ -20,6 +20,8 @@ export global Theme {
     // A key moved the selection and the pointer has not moved since: only the selected row is lit.
     in-out property <bool> keyboard-nav: false;
     in-out property <string> controller-confirm;
+    // The pad's Back button glyph while a pad drives the menus ("" with keyboard and mouse).
+    in-out property <string> controller-back;
     in-out property <length> viewport-width: 1280px;
     in-out property <length> viewport-height: 720px;
     // Device pixels per logical pixel (the screen's line boxes round in device pixels).

@@ -82,6 +82,7 @@ pub(crate) fn register_all(vm: &mut ScriptVm<HostState>) -> Result<(), ScriptErr
         ("DisableBarriers", host_disable_barriers),
         ("BlockPlanningGraphArcs", host_block_planning_graph_arcs),
         ("AddDeathRegion", host_add_death_region),
+        ("RemoveRegion", host_remove_region),
         // Group 5: Events & callbacks (family-checked release forms)
         ("OnCharacterDeath", host_on_character_death),
         ("ReleaseCharacterDeath", host_release_character_death),
@@ -229,7 +230,36 @@ const CTF_BINDINGS: &[(&str, ScriptNativeFn<HostState>)] = &[
     // BlockPlanningGraphArcs.
     ("EnableBarriers", host_enable_barriers),
     ("UnblockPlanningGraphArcs", host_unblock_planning_graph_arcs),
+    // The world animation groups a mission starts, stops and rewinds (the
+    // Death Star's bridges, Kashyyyk's sea gate, Mustafar's lava platform).
+    ("PlayAnimation", host_play_animation),
+    ("PauseAnimation", host_pause_animation),
+    ("RewindAnimation", host_rewind_animation),
 ];
+
+fn host_play_animation(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
+    animation(ctx, crate::battle::ground_anims::AnimationCall::Play)
+}
+
+fn host_pause_animation(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
+    animation(ctx, crate::battle::ground_anims::AnimationCall::Pause)
+}
+
+fn host_rewind_animation(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
+    animation(ctx, crate::battle::ground_anims::AnimationCall::Rewind)
+}
+
+/// One call on a world animation group by name; true when the battle has it.
+fn animation(ctx: &mut ScriptCallCtx<'_, HostState>, call: crate::battle::ground_anims::AnimationCall) -> Result<(), ScriptError> {
+    charge(ctx)?;
+    let name = check_string(ctx, 0)?;
+    if let Some(Ok(())) = with_actions(|actions| actions.animation(&name, call)) {
+        ctx.push_return(ScriptValue::Bool(true))
+    } else {
+        record_rule_error(ctx.host_mut(), RuleError::NotAvailable, "world animation group");
+        ctx.push_return(ScriptValue::Bool(false))
+    }
+}
 
 pub(super) fn charge(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
     let n = ctx.arg_count();
@@ -1234,10 +1264,40 @@ fn host_enable_barriers(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), Sc
 }
 
 fn host_add_death_region(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
+    script_death_region(ctx, true, "AddDeathRegion")
+}
+
+fn host_remove_region(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
+    script_death_region(ctx, false, "RemoveRegion")
+}
+
+/// AddDeathRegion(name) and RemoveRegion(name): the world's region of that name kills whatever enters it,
+/// or no longer does. Before the battle runs, the setup keeps the names for admission.
+fn script_death_region(ctx: &mut ScriptCallCtx<'_, HostState>, add: bool, op: &str) -> Result<(), ScriptError> {
     charge(ctx)?;
-    check_string_id(ctx, 0)?;
-    record_rule_error(ctx.host_mut(), RuleError::NotAvailable, "mission region or navigation");
-    ctx.push_return(ScriptValue::Bool(false))
+    let name = check_string(ctx, 0)?;
+    if matches!(ctx.host().phase, ScriptPhase::PostLoad | ScriptPhase::Tick) {
+        let result = with_actions(|actions| actions.script_death_region(&name, add))
+            .unwrap_or(Err(RuleError::NotAvailable));
+        if let Err(error) = result {
+            record_rule_error(ctx.host_mut(), error, op);
+            return ctx.push_return(ScriptValue::Bool(false));
+        }
+    } else {
+        if add {
+            let regions = &mut ctx.host_mut().setup.death_regions;
+            if regions.len() >= crate::vehicles::native::SCRIPTED_DEATH {
+                record_rule_error(ctx.host_mut(), RuleError::LimitReached, op);
+                return ctx.push_return(ScriptValue::Bool(false));
+            }
+            regions.push(name);
+        } else {
+            let setup = &mut ctx.host_mut().setup;
+            setup.death_regions.retain(|region| !region.eq_ignore_ascii_case(&name));
+            setup.landing_regions.retain(|region| !region.eq_ignore_ascii_case(&name));
+        }
+    }
+    ctx.push_return(ScriptValue::Bool(true))
 }
 
 // ---------------------------------------------------------------------------
@@ -2466,7 +2526,11 @@ fn host_can_character_interact_with_flag(ctx: &mut ScriptCallCtx<'_, HostState>)
 fn host_add_flag_capture_points(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
     charge(ctx)?;
     let Some(character) = arg_character(ctx, 0) else { return Ok(()) };
-    match with_actions(|a| a.award_personal(character, crate::battle::rules::events::FLAG_CAPTURE_POINTS)) {
+    // The 2005 game counts the capture on the capturer's flags column and gives him its points.
+    match with_actions(|a| {
+        a.count_flag_capture(character)?;
+        a.award_personal(character, crate::battle::rules::events::FLAG_CAPTURE_POINTS)
+    }) {
         Some(Ok(())) => {}
         other => record_rule_error(ctx.host_mut(), other.and_then(Result::err).unwrap_or(RuleError::NotAvailable), "AddFlagCapturePoints"),
     }

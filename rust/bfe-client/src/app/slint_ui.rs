@@ -1197,6 +1197,10 @@ impl SlintHost {
         self.root.global::<Theme>().set_controller_confirm(glyph.into());
     }
 
+    pub(super) fn controller_back(&self, glyph: &str) {
+        self.root.global::<Theme>().set_controller_back(glyph.into());
+    }
+
     pub fn repeat_pointer(&mut self) {
         self.root.window().dispatch_event(UiEvent::PointerMoved {
             position: self.cursor_position,

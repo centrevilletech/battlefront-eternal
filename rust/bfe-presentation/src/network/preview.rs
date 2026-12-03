@@ -143,7 +143,7 @@ impl Phase {
     }
     // A command can have no look and still advances a turret's servo filter.
     // The optional loose-look group advances it once more, even when empty.
-    fn steer(a: &[f64], state: &mut [f64; 4], looks: &[f64], scale: f64, invert: bool) {
+    fn steer(a: &[f64], state: &mut [f64; 6], looks: &[f64], scale: f64, invert: bool, rate: [f64; 2]) {
         let mut x = 0.;
         let mut y = 0.;
         for look in looks.as_chunks::<{ l::STRIDE }>().0 {
@@ -155,6 +155,19 @@ impl Phase {
         // reversals and the filtered velocity at authored turret arc limits.
         let turn = -clamp(x / (2048. * TICK), -16., 16.);
         let pitch = clamp(y / (2048. * TICK), -16., 16.);
+        // A 2005 turret: the mouse asks for an angle and the stick or keys for a speed, and the
+        // turret turns at its class speeds, by the world's own rule (bfe_pose::slew, as
+        // seats::turrets::TurretSide::ask_by then steer).
+        if a[f::SLEW] != 0. {
+            let gain = if a[f::TURN_RATE].is_finite() && a[f::TURN_RATE] > 0. { a[f::TURN_RATE] } else { a[f::YAW_SPEED] };
+            let rule = bfe_pose::slew::Rule { yaw_speed: a[f::YAW_SPEED], pitch_speed: a[f::PITCH_SPEED], yaw_ramp: a[f::YAW_RAMP],
+                pitch_ramp: a[f::PITCH_RAMP], gain };
+            let limits = bfe_pose::slew::Limits { yaw: (a[f::HAS_YAW_ARC] != 0.).then_some([a[f::ARC_LOW], a[f::ARC_HIGH]]),
+                wrap: a[f::WRAP_YAW] != 0., pitch: [a[f::TURRET_PITCH_LOW], a[f::TURRET_PITCH_HIGH]] };
+            bfe_pose::slew::ask(state, &rule, &limits, [turn, pitch], a[f::ZOOM], TICK);
+            bfe_pose::slew::tick(state, &rule, &limits, rate, a[f::ZOOM], TICK);
+            return;
+        }
         let k = min(1., a[f::FILTER] * TICK);
         let rate = a[f::TURN_RATE];
         state[2] += (turn * rate - state[2]) * k;
@@ -230,7 +243,7 @@ impl Phase {
         }
         let mut yaw = a[f::OWN_YAW];
         let mut pitch = a[f::OWN_PITCH];
-        let mut turret = [a[f::TURRET_YAW], a[f::TURRET_PITCH], a[f::YAW_VEL], a[f::PITCH_VEL]];
+        let mut turret = [a[f::TURRET_YAW], a[f::TURRET_PITCH], a[f::YAW_VEL], a[f::PITCH_VEL], a[f::ASK_YAW], a[f::ASK_PITCH]];
         let mut vehicle = [
             if a[f::HAS_LOOK_YAW] != 0. { a[f::LOOK_YAW] } else { a[f::SEAT_YAW] },
             if a[f::HAS_LOOK_PITCH] != 0. { a[f::LOOK_PITCH] } else { a[f::SEAT_PITCH] },
@@ -242,6 +255,8 @@ impl Phase {
         // frames rebuild all scratch angles. Lockstep has no outstanding
         // commands; it only interpolates the current canonical servo state.
         let count = if a[f::FROZEN] != 0. || a[f::LOCKSTEP] != 0. { 0 } else { (a[f::COMMANDS] as usize).min(lim::PREVIEW_COMMANDS) };
+        // Where a 2005 turret stood before the last command's tick: that tick is drawn from there.
+        let mut last_before: Option<[f64; 2]> = None;
         for row in self.commands[..count * c::STRIDE].as_chunks::<{ c::STRIDE }>().0 {
             let start = (row[c::LOOK_AT] as usize).min(lim::PREVIEW_LOOKS);
             let n = (row[c::LOOK_COUNT] as usize).min(lim::PREVIEW_LOOKS - start);
@@ -252,7 +267,8 @@ impl Phase {
                 Self::own_look(a, &mut yaw, &mut pitch, looks);
             }
             if a[f::TURRET_ACTIVE] != 0. {
-                Self::steer(a, &mut turret, looks, scale, invert);
+                last_before = Some([turret[0], turret[1]]);
+                Self::steer(a, &mut turret, looks, scale, invert, [row[c::RATE_TURN], row[c::RATE_PITCH]]);
             }
             if a[f::VEHICLE_ACTIVE] != 0. {
                 Self::vehicle_look(a, &mut vehicle, looks, scale, invert);
@@ -266,9 +282,13 @@ impl Phase {
         // Where the servo stands before the loose step: the step is drawn
         // from here to where it ends.
         let before = [turret[0], turret[1]];
+        // A 2005 turret turns at its class speeds toward what is asked, so its drawn aim is its
+        // last tick unwound by its speed (smooth at any frame rate); the loose counts join the aim
+        // asked with the next command.
+        let slew = a[f::SLEW] != 0.;
         if a[f::HAS_LOOSE] != 0. {
-            if a[f::TURRET_ACTIVE] != 0. {
-                Self::steer(a, &mut turret, looks, a[f::SCALE], a[f::INVERT] != 0.);
+            if a[f::TURRET_ACTIVE] != 0. && !slew {
+                Self::steer(a, &mut turret, looks, a[f::SCALE], a[f::INVERT] != 0., [0.; 2]);
             }
             if a[f::VEHICLE_ACTIVE] != 0. {
                 Self::vehicle_look(a, &mut vehicle, looks, a[f::SCALE], a[f::INVERT] != 0.);
@@ -311,16 +331,29 @@ impl Phase {
             // the stop at once (a yaw arc drops its velocity). Without a
             // loose step (lockstep) only the canonical servo is known, and
             // its last step is unwound.
-            let (shown, pitch) = if a[f::HAS_LOOSE] != 0. {
+            // A 2005 turret draws its last command's tick from where it stood before it, so a tick
+            // that ends on a stop eases onto it (its yaw on the arc's line, never across the back).
+            let on_arc = |y: f64| if a[f::WRAP_YAW] != 0. && y < 0. { y + std::f64::consts::TAU } else { y };
+            let slewed = last_before.filter(|_| slew);
+            let (shown, pitch) = if let Some(from) = slewed {
+                let (to, from_y) = if a[f::HAS_YAW_ARC] != 0. { (on_arc(turret[0]), on_arc(from[0])) } else { (turret[0], from[0]) };
+                let turned = if a[f::HAS_YAW_ARC] != 0. { to - from_y } else { wrap(to - from_y) };
+                (to - turned * (1. - alpha), turret[1] - (turret[1] - from[1]) * (1. - alpha))
+            } else if a[f::HAS_LOOSE] != 0. && !slew {
                 (before[0] + wrap(turret[0] - before[0]) * alpha, before[1] + (turret[1] - before[1]) * alpha)
             } else {
                 let back = TICK * (1. - alpha);
-                (turret[0] - turret[2] * back, turret[1] - turret[3] * back)
+                let cur = if slew && a[f::HAS_YAW_ARC] != 0. { on_arc(turret[0]) } else { turret[0] };
+                (cur - turret[2] * back, turret[1] - turret[3] * back)
             };
-            output[o::TURRET_PREVIEW_YAW] = wrap(
-                (if a[f::HAS_YAW_ARC] != 0. { arc(shown, a[f::WRAP_YAW] != 0., a[f::ARC_LOW], a[f::ARC_HIGH]) } else { shown })
-                    - a[f::TURRET_YAW],
-            );
+            output[o::TURRET_PREVIEW_YAW] = if slew && a[f::HAS_YAW_ARC] != 0. {
+                clamp(shown, a[f::ARC_LOW], a[f::ARC_HIGH]) - on_arc(a[f::TURRET_YAW])
+            } else {
+                wrap(
+                    (if a[f::HAS_YAW_ARC] != 0. { arc(shown, a[f::WRAP_YAW] != 0., a[f::ARC_LOW], a[f::ARC_HIGH]) } else { shown })
+                        - a[f::TURRET_YAW],
+                )
+            };
             output[o::TURRET_PREVIEW_PITCH] =
                 clamp(pitch, a[f::TURRET_PITCH_LOW], a[f::TURRET_PITCH_HIGH]) - a[f::TURRET_PITCH];
             output[o::TURRET_YAW] = turret[0];
@@ -337,7 +370,17 @@ impl Phase {
             output[o::TURRET_PREVIEW_PITCH] = 0.;
             self.turret = None;
         }
-        output[o::SHOWN_YAW] = a[f::FACING] + a[f::TURRET_YAW] + output[o::TURRET_PREVIEW_YAW];
+        let base_yaw = if a[f::TURRET_ACTIVE] != 0.
+            && a[f::SLEW] != 0.
+            && a[f::HAS_YAW_ARC] != 0.
+            && a[f::WRAP_YAW] != 0.
+            && a[f::TURRET_YAW] < 0.
+        {
+            a[f::TURRET_YAW] + std::f64::consts::TAU
+        } else {
+            a[f::TURRET_YAW]
+        };
+        output[o::SHOWN_YAW] = a[f::FACING] + base_yaw + output[o::TURRET_PREVIEW_YAW];
         output[o::SHOWN_PITCH] = a[f::TURRET_PITCH] + output[o::TURRET_PREVIEW_PITCH];
     }
 }

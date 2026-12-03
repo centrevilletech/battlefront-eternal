@@ -96,6 +96,12 @@ pub struct MissionPreferences {
     pub score_limit: Option<u32>,
     /// A Conquest battle's reinforcements as a percentage of the count its script sets.
     pub reinforcement_percent: Option<u32>,
+    /// A network battle's spawn wave in seconds (the host's, 0 to 30; `None`: the game's 15 s).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spawn_wave_seconds: Option<u32>,
+    /// The Instant Action player's career: how many of each 2005 medal his profile holds
+    /// (none: a fresh career). Network battles do not read it.
+    pub career: Option<[u16; 9]>,
 }
 
 /// The journal retains the resolved request and its native construction rows.
@@ -605,6 +611,7 @@ pub(super) fn prepare<T>(
         chain,
         ScriptRulesConfig {
             network,
+            network_wave_seconds: preferences.spawn_wave_seconds,
             seed: selection.seed,
             assault_num_bots: preferences.bots_per_team,
             assault_score_limit: preferences.assault_target.or(preferences.score_limit.filter(|_| mode == "ass")),
@@ -639,11 +646,7 @@ pub(super) fn prepare<T>(
         .find(|(_, team)| team.name.as_deref().is_some_and(|name| name.eq_ignore_ascii_case(&options.side)))
         .map(|(number, _)| *number);
     let own = named.unwrap_or(if matches!(options.side.as_str(), "cis" | "imp") { 2 } else { 1 });
-    let wave = if network {
-        15.0
-    } else {
-        setup.spawn_wave_delay.unwrap_or(10.0)
-    };
+    let wave = crate::battle::spawning::mission::wave_rule(setup.spawn_wave_delay.unwrap_or(10.0), network, preferences.spawn_wave_seconds).0;
     let stagger = setup.spawn_slot_delay.unwrap_or(0.25);
     if wave <= 0.0 || stagger <= 0.0 {
         return Err(error("invalid spawn period"));
@@ -692,6 +695,11 @@ pub(super) fn prepare<T>(
         .map(|(key, value)| (key.into(), value.clone())).collect());
     mission.set("teams".into(), teams);
     mission.set("era".into(), ContentValue::str(&selection.era));
+    // The regions the script made deadly before the battle runs (AddDeathRegion in its setup).
+    if !setup.death_regions.is_empty() {
+        let names = setup.death_regions.iter().map(|name| ContentValue::str(name)).collect();
+        mission.set("deathRegions".into(), ContentValue::Array(Rc::new(names)));
+    }
     for (key, height) in [
         ("maxFlyHeight", setup.max_fly_height),
         ("maxPlayerFlyHeight", setup.max_player_fly_height),
@@ -767,6 +775,12 @@ pub(super) fn prepare<T>(
         .prepare_script_rules(&selection.mode, params, rules)
         .map_err(|e| error(format!("{e:?}")))?;
     let result = construct(&mut fresh, content, &tracked, &opt)?;
+    // A network battle's medals give their bonus at once; Instant Action's by the player's career.
+    fresh.set_medal_career(if network {
+        crate::battle::rules::awards::MedalCareer::Network
+    } else {
+        crate::battle::rules::awards::MedalCareer::Career(preferences.career.unwrap_or_default())
+    });
     if opt.heroes && !opt.bots.fielded {
         admit_player_heroes(&mut fresh.sim.store.spawning);
     }

@@ -33,6 +33,29 @@ OWN_SOUND_VERSION = 15
 # The maps whose missions share a sound sub-level with another map's: the
 # Galactic Civil War space battles share spa1gcw, the Clone Wars ones spa2cw.
 SHARED_SOUND_MAPS = ("spa1", "spa3", "spa6", "spa7", "spa8", "spa9")
+# The generation from which a map's collision masks follow each class's collision lists (SoldierCollision,
+# VehicleCollision, ..., VehicleCollisionOnly: extract_swbf2.collision_rules): every map prepared before it is
+# prepared again. Only the map step writes collision masks (the map's, its props' and its layers'), so nothing
+# else is: armies, effect packs, the shared step and the sound do not read collision lists.
+COLLISION_LISTS_VERSION = 16
+# Every generation since the first prepared files that still play (OLDEST_RULED), each with the rule
+# still_done applies for it. A generation step (content-version.json "swbf2") with no rule here stops the
+# preparation instead of keeping every step of an older tree and calling it the new generation.
+OLDEST_RULED = 13
+GENERATION_RULES = {
+    MAPS_CURRENT_VERSION: "every map (skinned ground-hull rigs)",
+    HULL_RIGS_VERSION: "every army (ground vehicles' rigs)",
+    OWN_SOUND_VERSION: "the maps whose missions share a sound sub-level",
+    COLLISION_LISTS_VERSION: "every map (collision lists)",
+}
+
+
+def unruled_generations(prepared=None):
+    """The generations from OLDEST_RULED to `prepared` (the tools' own) that name no rule in GENERATION_RULES."""
+    top = PREPARED_VERSION if prepared is None else prepared
+    return [generation for generation in range(OLDEST_RULED, top + 1) if generation not in GENERATION_RULES]
+
+
 # A map's optional drawing-only packs, each its own step after the map, in <kind>/<map>/ with its
 # marker file written last: (kind, marker, label). Never in the receipt's plan or the content
 # fingerprint, so a tree prepared before a pack existed gains it quietly in the menu's background run.
@@ -56,10 +79,16 @@ def run_order(item):
 def still_done(done, version):
     """The finished steps a preparation of an older generation keeps, by a named
     rule for each later generation: every map unless it predates
-    MAPS_CURRENT_VERSION, every army unless it predates HULL_RIGS_VERSION, and
-    the maps of SHARED_SOUND_MAPS unless they are at OWN_SOUND_VERSION."""
+    MAPS_CURRENT_VERSION or COLLISION_LISTS_VERSION, every army unless it predates
+    HULL_RIGS_VERSION, and the maps of SHARED_SOUND_MAPS unless they are at
+    OWN_SOUND_VERSION. A tools generation with no rule (unruled_generations) is an
+    error, never a tree kept whole under a new number."""
+    missing = unruled_generations()
+    if missing and version < PREPARED_VERSION:
+        raise RuntimeError(f"the 2005 tools step to generation {PREPARED_VERSION} with no rule for generation(s) "
+                           f"{missing} in zero_mission2.GENERATION_RULES: which prepared steps must run again?")
     prefixes = []
-    if version < MAPS_CURRENT_VERSION:
+    if version < MAPS_CURRENT_VERSION or version < COLLISION_LISTS_VERSION:
         prefixes.append("map:")
     if version < HULL_RIGS_VERSION:
         prefixes.append("side:")
@@ -589,6 +618,32 @@ def prepare_opening(args, *, initializing=False):
             # Each reads its side and the shared archives into memory: at most two at once.
             steps.append(step(f"pieces:{side}", "extra", f"Wreck pieces of army {side}", 1, True, build_pieces,
                               group=("pieces", lambda: 2)))
+        # The pulse values of each map's energy materials (presentation only), as the pieces: an
+        # optional step after the map, in energy/<map>.json, listed with the shared files and never
+        # in the receipt's plan; until it has run the game draws those materials without a pulse.
+        for map_id in manifests_by_map:
+            def build_energy(m=map_id):
+                work = products.new_workspace(PUBLIC)
+                try:
+                    result = run_tool("extract.py", m, "--only", "energy", env=dict(os.environ, BFE_CONTENT_DIR=str(work)))
+                    if not result:
+                        return result
+                    marker = f"energy/{m}.json"
+                    rows = [row for row in products.inventory(work, verify_links=False).get("*", []) if row[0] == marker]
+                    if not rows:
+                        return Ran(False, [f"No {marker} was written."])
+                    with pieces_lock:
+                        installed = products.publish_shared(PUBLIC, work, rows)
+                        shared_out.update((row[0], row) for row in installed)
+                        record_shared()
+                    return result
+                except (OSError, ValueError) as error:
+                    return Ran(False, [str(error)])
+                finally:
+                    # The retrying removal (zero_retry), as the other steps' scratch folders: on Windows a scan or
+                    # Explorer may hold a file there for a moment.
+                    rmtree(work, ignore_errors=True)
+            steps.append(step(f"energy:{map_id}", "extra", f"Energy materials of {map_id}", 1, True, build_energy))
         # Drawing-only props attached to placed objects (Jabba on his bed, the rancor in its pit):
         # an optional step after the map, in attached/<map>/, listed with the shared files and never
         # in the receipt's plan or the content fingerprint, so existing libraries gain them quietly
@@ -758,6 +813,8 @@ def prepare_opening(args, *, initializing=False):
                 cached = (PUBLIC / "water" / key[6:] / "water.json").is_file()
             elif key.startswith("pieces:"):
                 cached = pieces_listed(PUBLIC, key[7:], prior.get("*"))
+            elif key.startswith("energy:"):
+                cached = (PUBLIC / "energy" / f"{key[7:]}.json").is_file()
             elif key.startswith(tuple(f"{kind}:" for kind, _, _ in OPTIONAL_MAP_PACKS)):
                 kind, map_id = key.split(":", 1)
                 marker = next(m for k, m, _ in OPTIONAL_MAP_PACKS if k == kind)
@@ -822,8 +879,8 @@ def prepare_opening(args, *, initializing=False):
                 state.mark(key)
             elif (keep or key.startswith(OPTIONAL_PREFIXES)) and phase == "extra":
                 # Optional: the game keeps playing the Classic sound for it (or its world without
-                # the water, or its units without pieces); the receipt says it is missing (extras),
-                # and a later run tries it again.
+                # the water, its units without pieces, or its energy materials without a pulse); the
+                # receipt says it is missing (extras), and a later run tries it again.
                 optional_failures.append({"id": key, "label": label, "error": why(result)})
             else:
                 errors.append({"id": key, "label": label, "error": why(result), "cause": cause(result)})

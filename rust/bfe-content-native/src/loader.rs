@@ -92,6 +92,10 @@ pub struct BattleContent {
     /// Each 2005 craft class's model as a rig with its takeoff clip (empty for
     /// 2004 and for prepared copies without `craftrigs.json`).
     pub craft_rigs: Vec<bfe_content::content::CraftRig>,
+    /// A 2005 map's energy materials, from the optional `energy/<map>.json`: per texture (lower
+    /// case) and material flags, the floor brightness and pulse speed bytes. Empty for 2004 and for a
+    /// copy whose energy step has not run yet (those materials then draw without a pulse).
+    pub energy: Vec<EnergyMaterial>,
     /// Optional 2005 drawing-only props attached to placed objects (`attached/<map>/`).
     /// Never read by simulation or included in the content fingerprint.
     pub attached_props: Option<AttachedProps>,
@@ -659,6 +663,7 @@ impl Loader {
             terrain_bvh,
             defs: Default::default(),
             craft_rigs: Vec::new(),
+            energy: Vec::new(),
             attached_props: None,
         })
     }
@@ -977,6 +982,10 @@ impl Loader {
         any.push(effect_textures);
         any.push(haze_textures);
         let texture_paths = collect_texture_paths(any);
+        // The optional energy step's file: a copy without it (or with a damaged one) draws no pulse.
+        let energy = textures.read(&format!("energy/{map}.json")).ok()
+            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+            .map(|json| energy_materials(&json)).unwrap_or_default();
         let prop_attributes = swbf2_battle.map_admission.props_attributes_buf.as_deref()
             .map(<[u8]>::to_vec).unwrap_or_default();
         Ok(BattleContent {
@@ -1004,6 +1013,7 @@ impl Loader {
             terrain_bvh,
             defs: Default::default(),
             craft_rigs,
+            energy,
             attached_props,
         })
     }
@@ -1859,6 +1869,49 @@ pub fn placed_mesh<'a>(
         .or_else(|| models.iter().find(|m| m.name == name))
 }
 
+/// One 2005 energy material: the game pulses its colour between `floor` / 255 and full, `speed`
+/// setting the pace (both the material's own bytes).
+#[derive(Clone, Debug, PartialEq)]
+pub struct EnergyMaterial {
+    pub texture: String,
+    pub flags: u32,
+    pub floor: f64,
+    pub speed: f64,
+}
+
+/// The rows of an `energy/<map>.json` (version 1) the game can use: a texture, its flags and two bytes.
+pub fn energy_materials(json: &serde_json::Value) -> Vec<EnergyMaterial> {
+    if json.get("version").and_then(serde_json::Value::as_u64) != Some(1) {
+        return Vec::new();
+    }
+    let rows = json.get("materials").and_then(serde_json::Value::as_array).map(Vec::as_slice).unwrap_or_default();
+    // A map's world names a few (the stock ones at most 4): a file with more
+    // than any map has is not a map's, and none of it pulses.
+    if rows.len() > MAX_ENERGY_MATERIALS {
+        eprintln!("battle loading: {} energy materials, more than the {MAX_ENERGY_MATERIALS} a map may have; none pulse", rows.len());
+        return Vec::new();
+    }
+    rows.iter().filter_map(|row| {
+        let byte = |key: &str| row.get(key).and_then(serde_json::Value::as_u64).filter(|v| *v <= 255).map(|v| v as f64);
+        Some(EnergyMaterial {
+            texture: row.get("texture")?.as_str()?.to_ascii_lowercase(),
+            flags: u32::try_from(row.get("flags")?.as_u64()?).ok()?,
+            floor: byte("floor")?,
+            speed: byte("speed")?,
+        })
+    }).collect()
+}
+
+/// The most energy materials a map's file may name.
+pub const MAX_ENERGY_MATERIALS: usize = 4096;
+
+/// The 2005 energy pulse: the colour's scale at `seconds` for a material's `floor` and `speed`
+/// bytes, between floor / 255 and 1: w + (floor / 255)(1 - w), w = 0.5 + 0.5 sin(speed x 2 pi x 10 / 255 x seconds).
+pub fn energy_pulse(floor: f64, speed: f64, seconds: f64) -> f64 {
+    let w = 0.5 + 0.5 * v8math::sin(speed * std::f64::consts::TAU * 10. / 255. * seconds);
+    w + floor / 255. * (1. - w)
+}
+
 #[cfg(test)]
 mod placed_mesh_tests {
     use super::*;
@@ -2046,5 +2099,43 @@ mod far_terrain_tests {
         assert_eq!(far.geometry.buffers, near.geometry.buffers);
         assert_eq!(far.geometry.indices, near.geometry.indices);
         assert!(!near.material.far);
+    }
+}
+
+#[cfg(test)]
+mod energy_tests {
+    use super::*;
+
+    #[test]
+    fn energy_rows_read_whole_and_the_pulse_stays_between_the_floor_and_full() {
+        let json = serde_json::json!({"version": 1, "materials": [
+            {"texture": "DEA1_Bldg_Over_Bridge_Comp", "flags": 33554448, "floor": 64, "speed": 25},
+            {"texture": "bad", "flags": 1, "floor": 300, "speed": 1},
+            {"flags": 1, "floor": 1, "speed": 1}]});
+        let rows = energy_materials(&json);
+        assert_eq!(rows, vec![EnergyMaterial { texture: "dea1_bldg_over_bridge_comp".into(), flags: 33554448, floor: 64., speed: 25. }]);
+        assert!(energy_materials(&serde_json::json!({"version": 2, "materials": []})).is_empty());
+        // Speed 25 is about one pulse a second (25 x 10 / 255 Hz); never below 64 / 255, never above 1.
+        let (mut low, mut high) = (f64::INFINITY, f64::NEG_INFINITY);
+        for tick in 0..600 {
+            let b = energy_pulse(64., 25., f64::from(tick) / 60.);
+            low = low.min(b);
+            high = high.max(b);
+        }
+        assert!((low - 64. / 255.).abs() < 1e-3 && (high - 1.).abs() < 1e-3, "{low} {high}");
+        // Floor 255: no pulse at all.
+        assert_eq!(energy_pulse(255., 25., 0.3), 1.);
+        // Speed 0: the brightness the sine's zero gives, for good.
+        assert!((energy_pulse(0., 0., 7.) - 0.5).abs() < 1e-12);
+    }
+
+    // A file naming more materials than any map has is refused whole, not
+    // read row by row.
+    #[test]
+    fn an_energy_file_past_the_limit_is_refused_whole() {
+        let row = serde_json::json!({"texture": "t", "flags": 33554448, "floor": 64, "speed": 25});
+        let file = |count: usize| serde_json::json!({"version": 1, "materials": vec![row.clone(); count]});
+        assert_eq!(energy_materials(&file(MAX_ENERGY_MATERIALS)).len(), MAX_ENERGY_MATERIALS);
+        assert!(energy_materials(&file(MAX_ENERGY_MATERIALS + 1)).is_empty());
     }
 }

@@ -263,7 +263,8 @@ pub(crate) fn cables_words_in(w: &mut crate::world::owner::World) -> &[f64] { &f
 // Weapon.update chooses draws in the same order as its JS implementation.
 // Seed/admission hooks remain no-ops for mounted weapons, matching the original
 // Vehicle.fireSeat path rather than the infantry prediction path.
-struct Draws<'a> { units:&'a mut crate::units::owner::Units, hull: Ref<Vehicle>, seat: u32, weapon: u32, random:Option<crate::ai::random::SharedRandom>, binding:u32 }
+// Input faults are held here while the units are borrowed and counted on the world right after the update.
+struct Draws<'a> { units:&'a mut crate::units::owner::Units, hull: Ref<Vehicle>, seat: u32, weapon: u32, random:Option<crate::ai::random::SharedRandom>, binding:u32, faults: u32, fault: &'static str }
 impl WeaponDraws for Draws<'_> {
     fn draw(&mut self, _: u32) -> f64 {
             if let Some(random)=self.random.as_mut() {return crate::ai::random::Random::uniform(random);}
@@ -273,6 +274,7 @@ impl WeaponDraws for Draws<'_> {
     fn legacy(&mut self, i: u32) -> f64 { self.draw(i) }
     fn seeded(&mut self, _: f64, _: f64) {}
     fn admit(&mut self, _: u32) -> Admission { Admission::Yes }
+    fn record_weapon_fault(&mut self, detail: &'static str) { self.faults = self.faults.saturating_add(1); self.fault = detail; }
 }
 
 /// Load only fields read by firing geometry. No Hull copy is ever written
@@ -443,8 +445,10 @@ fn fire_seat_in(world_ctx: &mut crate::world::owner::World, r: Ref<Vehicle>, sea
         w.update_lock(&class, dt, picked);
     }
     let suppressed = tow && world_ctx.sim.store.vehicle.get(r).unwrap().tow_target >= 0.0;
-    update_mounted(&mut w, weapon as u32, &class, dt, !suppressed && (held || pressed), !suppressed && pressed, reload,
-        &mut Draws { units:&mut world_ctx.units,hull: r, seat: seat as u32, weapon: weapon as u32, random, binding }, &mut shots);
+    let mut draws = Draws { units:&mut world_ctx.units,hull: r, seat: seat as u32, weapon: weapon as u32, random, binding, faults: 0, fault: "" };
+    update_mounted(&mut w, weapon as u32, &class, dt, !suppressed && (held || pressed), !suppressed && pressed, reload, &mut draws, &mut shots);
+    let (faults, fault) = (draws.faults, draws.fault);
+    for _ in 0..faults { world_ctx.record_fault(crate::world::owner::FaultKind::WeaponTick, fault); }
     { let m = firing_state(&mut world_ctx.fleet.firing, &mut world_ctx.sim.strings).weapons.get_mut(wr).unwrap(); m.state = w; m.input = input; m.class = Some(class); m.dirty = true; }
     for shot in &shots {
         if !world_ctx.sim.store.vehicle.get(r).is_some_and(|v| v.alive) { break; }
@@ -488,6 +492,10 @@ fn emit_in(world_ctx: &mut crate::world::owner::World, r: Ref<Vehicle>, seat: us
         let owner = match v.seat_leases[seat].unit { crate::store::Nullable::Value(u) => OrdnanceOwner::Unit(u), _ => OrdnanceOwner::Vehicle(r) };
         (owner, v.body, v.target_generation, v.flight_class)
     };
+    if let OrdnanceOwner::Unit(u) = owner {
+        let human = world_ctx.sim.store.unit.get(u).is_some_and(|unit| unit.human);
+        crate::units::f3::end_spawn_on_attack_in(&mut world_ctx.units, u.slot, human);
+    }
     let config = crate::flight::FlightWorld::tuning(&mut JsWorld::new_in(world_ctx, r.slot), class.unwrap_or_default());
     let (ordnance, channel, emitter) = {
         let weapon = firing_state(&mut world_ctx.fleet.firing, &mut world_ctx.sim.strings).weapons.get(wr).unwrap();

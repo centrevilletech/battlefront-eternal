@@ -98,6 +98,7 @@ pub mod screens;
 use screens::HeroRow;
 #[cfg(test)]
 mod admission_controls;
+mod change_screen;
 mod shortcuts;
 #[cfg(feature = "host-stills")]
 mod stills_aim;
@@ -183,6 +184,14 @@ fn next_online_launch(launch: &MultiplayerLaunch, next: Option<&crate::online::r
         launch.map.clear();
     }
     launch
+}
+
+/// The Instant Action player: his profile's name and its Battlefront II career (how many of
+/// each medal it holds; none for a fresh one).
+#[derive(Clone, Copy, Debug)]
+pub struct IaPlayer<'a> {
+    pub name: &'a str,
+    pub career: Option<[u16; 9]>,
 }
 
 /// Worker-owned admission results contain no GL objects or render-thread Rc values.
@@ -336,6 +345,10 @@ pub struct PendingSpawnChoice {
 pub struct LiveSpawnPort {
     /// Current human player life phase, selected team, class, and command post.
     pub human: HumanSpawnFacts,
+    /// The screen is open for a change of unit at a post: no team switch.
+    pub changing_unit: bool,
+    /// Reason the world refused the last change of unit at a post, while the screen stays open.
+    pub change_refused: Option<String>,
     /// Team headers, faction icons, objectives, and reinforcement ticket counts for teams 1 and 2.
     pub teams: [SpawnTeamFacts; 2],
     /// Selectable unit class rosters for teams 1 and 2.
@@ -367,6 +380,9 @@ pub struct MissionLauncher {
     /// body (a server's battle: his team spawns every 15 seconds). The 2005
     /// game shows them once he has chosen, centred on the screen.
     pub deploy_due: Option<f64>,
+    /// Seconds to the spawn wave the player can still make while he holds no pick (he took his back to
+    /// choose again): the server deploys him with it if he picks before it comes, else with the wave after it.
+    pub deploy_next: Option<f64>,
     /// The game's line under that count ("Change Unit or Spawn Point").
     pub ready_note: String,
     /// How the count moves: none for the game's still number (Classic).
@@ -392,6 +408,354 @@ pub struct MissionLauncher {
     /// The player's open hero offer as the spawn screen shows it: the game's
     /// question with the hero's name ("Play as %s?") and the seconds left.
     pub hero_offer: Option<(String, f64)>,
+}
+
+/// How long the spawn page takes to put itself away for the wave (the menus' own fade).
+pub const WAIT_FADE: f64 = bfe_shell::transition::PAGE_FADE;
+
+/// Whether a keyboard key brings the spawn page back while only the wave countdown shows:
+/// Escape (the 2004 and 2005 games' Back key on their ready screen; the pad's Back arrives as Escape)
+/// and Backspace (the menus' secondary Back key).
+pub fn spawn_wait_back_key(code: &str) -> bool {
+    matches!(code, "Escape" | "Backspace")
+}
+
+/// Which of the spawn page and the scoreboard has the player's keys, pointer, wheel and pad, and which is drawn,
+/// in both games: the one notion of "the spawn page is visible" every handler asks.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct OverlayRoute {
+    /// The spawn page is open (shown, or put away for the wave with only the count up).
+    pub spawn_open: bool,
+    /// The page is put away for the wave: only the count shows.
+    pub spawn_hidden: bool,
+    /// Either game's scoreboard is open.
+    pub board_open: bool,
+}
+
+impl OverlayRoute {
+    /// The spawn page is visible: open, not put away for the wave, no board over it.
+    pub fn spawn_visible(self) -> bool {
+        self.spawn_open && !self.spawn_hidden && !self.board_open
+    }
+
+    /// Tab opens the board in both games, alive or waiting for the wave; on the visible spawn page it steps the
+    /// posts instead.
+    pub fn tab_opens_board(self, code: &str, down: bool, repeat: bool) -> bool {
+        code == "Tab" && down && !repeat && !self.board_open && !self.spawn_visible()
+    }
+
+    /// The board over the wait: the hidden page draws nothing and the board is updated and drawn.
+    pub fn board_over_wait(self) -> bool {
+        self.spawn_open && self.spawn_hidden && self.board_open
+    }
+
+    /// An open board takes the pointer, the clicks and the wheel before the spawn page.
+    pub fn board_takes_pointer(self) -> bool {
+        self.board_open
+    }
+
+    /// A Back key brings the put-away page back (or keeps the earlier pick) only with no board over it.
+    pub fn back_reaches_page(self, code: &str) -> bool {
+        spawn_wait_back_key(code) && self.spawn_open && !self.board_open
+    }
+
+    /// The pad's buttons speak the spawn page's keys (A spawns, the shoulders step the posts) only while it is
+    /// visible; over a board they are the board's.
+    pub fn pad_on_spawn_page(self) -> bool {
+        self.spawn_visible()
+    }
+}
+
+/// Whether only the count shows: the battle holds a chosen deployment that still waits for its wave, and the
+/// player has not brought the page back.
+pub fn waiting_hidden(due: Option<f64>, page_back: bool) -> bool {
+    due.is_some_and(|s| s.is_finite() && s > 0.) && !page_back
+}
+
+/// The spawn page's wave state: the player has chosen in a server battle and waits for his team's spawn wave. The
+/// page fades away (`WAIT_FADE`) and only the count stays over the battle, until the player brings the page back
+/// (`page_back`, Escape, Backspace or the pad's Back) to pick another unit or post; SPAWN puts it away again.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SpawnWait {
+    /// The player brought the page back during the wait.
+    pub page_back: bool,
+    /// Seconds into the page's fade away, up to `WAIT_FADE`.
+    pub fade: f64,
+    /// In a server's battle the player took his pick back to choose again (both games' Back): the client
+    /// asked the server to stop holding him ready, and keeps his earlier pick to send again if he leaves
+    /// the page without choosing.
+    pub browsing: bool,
+}
+
+/// What the wave count shows: the seconds and whether they are the wave he can still make while he chooses
+/// (no pick held: the count says he is choosing and never promises a spawn), else his chosen pick's wave.
+/// A server that ignores the take-back keeps him chosen: its count stays the chosen one.
+pub fn shown_count(browsing: bool, due: Option<f64>, next: Option<f64>) -> (Option<f64>, bool) {
+    match (browsing, due) {
+        (true, None) => (next, true),
+        _ => (due, false),
+    }
+}
+
+impl SpawnWait {
+    /// Back while only the count shows: the page comes back; in a server's battle the pick is taken back too
+    /// (true: send the cancel).
+    pub fn back(&mut self, online: bool) -> bool {
+        self.page_back = true;
+        self.browsing = online;
+        online
+    }
+
+    /// Back again on the brought-back page without choosing: true when an earlier pick is to be sent again
+    /// (he is ready with it as before); the page puts itself away for its wave.
+    pub fn keep(&mut self) -> bool {
+        let keep = self.browsing;
+        if keep {
+            self.browsing = false;
+            self.page_back = false;
+        }
+        keep
+    }
+
+    /// A pick confirmed on the page: he is chosen again with it.
+    pub fn picked(&mut self) {
+        self.browsing = false;
+        self.page_back = false;
+    }
+
+    /// Only the count shows: the page is open and not under the pause menu, and the wait is hidden.
+    pub fn hidden(&self, open: bool, paused: bool, due: Option<f64>) -> bool {
+        open && !paused && waiting_hidden(due, self.page_back)
+    }
+
+    /// The page has finished fading away.
+    pub fn gone(&self, hidden: bool) -> bool {
+        hidden && self.fade >= WAIT_FADE
+    }
+
+    /// The page's opacity: 1 shown, falling smoothly to 0 over `WAIT_FADE`.
+    pub fn opacity(&self, hidden: bool) -> f64 {
+        if !hidden {
+            return 1.;
+        }
+        let t = (self.fade / WAIT_FADE).clamp(0., 1.);
+        1. - t * t * (3. - 2. * t)
+    }
+
+    /// One frame: a page that closed or a choice the battle no longer holds ends the state; while hidden the fade
+    /// runs, otherwise it restarts. True on the frame the fade ends (the page's stage stops being drawn).
+    pub fn step(&mut self, open: bool, paused: bool, due: Option<f64>, dt: f64) -> bool {
+        if !open || due.is_none() {
+            self.page_back = false;
+        }
+        if !open {
+            self.browsing = false;
+        }
+        if self.hidden(open, paused, due) {
+            let before = self.fade;
+            self.fade = (before + dt.max(0.)).min(WAIT_FADE);
+            before < WAIT_FADE && self.fade >= WAIT_FADE
+        } else {
+            self.fade = 0.;
+            false
+        }
+    }
+}
+
+#[cfg(test)]
+mod spawn_wait_tests {
+    use super::*;
+    use bfe_battle_ui::scoreboard::{ScoreboardController, WorldScoreboardPort};
+    use bfe_battle_ui::OwnedUiSurface;
+
+    const FRAME: f64 = 1. / 60.;
+
+    fn board(family: GameFamily) -> (ScoreboardController, WorldScoreboardPort, OwnedUiSurface) {
+        let mut port = WorldScoreboardPort::new();
+        port.family = family;
+        port.network = true;
+        (ScoreboardController::try_with_family(family, 768.).unwrap(), port, OwnedUiSurface::new(1024, 768))
+    }
+
+    // One frame of the battle's overlay update for the board, as `update_and_build_overlays` runs it: the
+    // board is updated whenever the spawn page is not visible, told only whether the page is visible.
+    fn frame(c: &mut ScoreboardController, port: &mut WorldScoreboardPort, surface: &OwnedUiSurface, route: OverlayRoute) {
+        if !route.spawn_visible() {
+            c.update(FRAME, port, surface, route.spawn_visible(), false);
+        }
+    }
+
+    // Tab opens the board and a held Tab closes it on release, in both games, alive and dead (waiting for
+    // the wave with only the count up); the 2005 battle always has its mission screen, which once kept
+    // Tab from opening anything there.
+    #[test]
+    fn tab_opens_and_closes_the_board_in_both_games_alive_and_waiting() {
+        for family in [GameFamily::Swbf1, GameFamily::Swbf2] {
+            for (spawn_open, spawn_hidden, how) in [(false, false, "alive"), (true, true, "waiting for the wave")] {
+                let (mut c, mut port, surface) = board(family);
+                let mut route = OverlayRoute { spawn_open, spawn_hidden, board_open: false };
+                assert!(route.tab_opens_board("Tab", true, false), "{family:?} {how}: Tab opens the board");
+                assert!(c.peek(&port, &surface, route.spawn_visible(), false), "{family:?} {how}");
+                let _ = c.input.key("Tab", true, false, false, false, |_, _| None);
+                route.board_open = c.model.is_open();
+                assert!(route.board_open && !route.spawn_visible());
+                assert_eq!(route.board_over_wait(), spawn_hidden);
+                assert!(!route.tab_opens_board("Tab", true, false), "an open board is not opened again");
+                // Held past half a second: the board stays open while held, refreshed every frame.
+                for _ in 0..40 {
+                    frame(&mut c, &mut port, &surface, route);
+                    assert!(c.model.is_open(), "{family:?} {how}: held, the board stays");
+                }
+                // Released: it closes.
+                let _ = c.input.key("Tab", false, false, false, false, |_, _| None);
+                frame(&mut c, &mut port, &surface, route);
+                frame(&mut c, &mut port, &surface, route);
+                assert!(!c.model.is_open(), "{family:?} {how}: released, the board closes");
+                // A tap: the 2004 board stays pinned open; the 2005 board shows only while Tab is held.
+                assert!(c.peek(&port, &surface, false, false));
+                let _ = c.input.key("Tab", true, false, false, false, |_, _| None);
+                frame(&mut c, &mut port, &surface, route);
+                let _ = c.input.key("Tab", false, false, false, false, |_, _| None);
+                for _ in 0..60 {
+                    frame(&mut c, &mut port, &surface, route);
+                }
+                assert_eq!(c.model.is_open(), family == GameFamily::Swbf1, "{family:?} {how}: tapped");
+            }
+        }
+        // On the visible spawn page Tab steps the posts.
+        assert!(!OverlayRoute { spawn_open: true, spawn_hidden: false, board_open: false }.tab_opens_board("Tab", true, false));
+    }
+
+    // The board over the wait for the wave, in both games: it keeps the pointer, the clicks and the wheel,
+    // Back keys do not pull the page back under it (nor keep the earlier pick), and the pad's buttons are the
+    // board's; with the board closed the wait is as before.
+    #[test]
+    fn the_board_over_the_wave_wait_keeps_the_input_and_the_page_stays_put_away() {
+        for family in [GameFamily::Swbf1, GameFamily::Swbf2] {
+            let over = OverlayRoute { spawn_open: true, spawn_hidden: true, board_open: true };
+            assert!(!over.spawn_visible() && over.board_over_wait(), "{family:?}");
+            assert!(over.board_takes_pointer());
+            assert!(!over.back_reaches_page("Backspace") && !over.back_reaches_page("Escape"));
+            assert!(!over.pad_on_spawn_page());
+            // The scoreboard told the page is visible would close itself: it is told it is not.
+            let (mut c, mut port, surface) = board(family);
+            assert!(c.peek(&port, &surface, over.spawn_visible(), false));
+            c.update(FRAME, &mut port, &surface, over.spawn_visible(), false);
+            assert!(c.model.is_open(), "{family:?}: the board over the wait stays open");
+            // Without the board: Back brings the page back, the pad speaks the page's keys once it is back.
+            let wait = OverlayRoute { board_open: false, ..over };
+            assert!(wait.back_reaches_page("Backspace") && wait.back_reaches_page("Escape"));
+            assert!(!wait.board_takes_pointer() && !wait.pad_on_spawn_page());
+            let back = OverlayRoute { spawn_hidden: false, ..wait };
+            assert!(back.spawn_visible() && back.pad_on_spawn_page());
+        }
+    }
+
+    // Only a chosen deployment that still waits hides the page; the player bringing it back shows it.
+    #[test]
+    fn only_a_waiting_choice_hides_the_page() {
+        assert!(!waiting_hidden(None, false), "nothing chosen: the page stays");
+        assert!(waiting_hidden(Some(5.), false));
+        assert!(!waiting_hidden(Some(5.), true), "brought back");
+        assert!(!waiting_hidden(Some(0.), false), "the wave has come");
+        assert!(!waiting_hidden(Some(f64::NAN), false));
+    }
+
+    // Back in a server's battle takes the pick back (a cancel is sent) and the count turns to the wave he can
+    // still make, labelled as choosing; confirming holds a pick again; Back again keeps the earlier pick (sent
+    // again); a server that ignores the take-back keeps him chosen and its count stays; Instant Action only
+    // brings the page back.
+    #[test]
+    fn back_takes_the_pick_back_and_the_count_follows_the_server() {
+        let frame = 1. / 60.;
+        // A server that knows the rule: chosen (due 9 s), Back, then it reports him not chosen.
+        let mut wait = SpawnWait::default();
+        wait.step(true, false, Some(9.), WAIT_FADE);
+        assert!(wait.back(true), "a cancel goes to the server");
+        assert!(wait.browsing && wait.page_back);
+        assert_eq!(shown_count(wait.browsing, Some(9.), Some(9.)), (Some(9.), false), "until the server answers");
+        wait.step(true, false, None, frame);
+        assert!(wait.browsing && !wait.hidden(true, false, None), "the page stays while he chooses");
+        assert_eq!(shown_count(wait.browsing, None, Some(8.)), (Some(8.), true), "the wave he can still make");
+        assert_eq!(shown_count(wait.browsing, None, None), (None, true), "no count from the server: none shows");
+        // Confirming: chosen again; the server's count is his pick's.
+        wait.picked();
+        assert!(!wait.browsing && !wait.page_back);
+        assert_eq!(shown_count(wait.browsing, Some(7.), None), (Some(7.), false));
+        assert!(!wait.keep(), "nothing taken back: Back again keeps nothing");
+        // Back, then Back again without choosing: the earlier pick goes again and the page puts itself away.
+        wait.back(true);
+        assert!(wait.keep() && !wait.browsing && !wait.page_back);
+        wait.step(true, false, Some(6.), frame);
+        assert!(wait.hidden(true, false, Some(6.)));
+        // An older server ignores the take-back: still chosen, its count stays the chosen one.
+        wait.back(true);
+        wait.step(true, false, Some(5.), frame);
+        assert!(!wait.hidden(true, false, Some(5.)), "the page is back as before");
+        assert_eq!(shown_count(wait.browsing, Some(5.), None), (Some(5.), false));
+        assert!(wait.keep());
+        // The page closing (his body came) forgets the take-back.
+        wait.back(true);
+        wait.step(false, false, None, frame);
+        assert_eq!(wait, SpawnWait::default());
+        // Instant Action: the page only comes back; nothing to take back or keep.
+        assert!(!wait.back(false));
+        assert!(!wait.browsing && wait.page_back && !wait.keep());
+    }
+
+    // Escape (the original games' Back) and Backspace bring the page back; Space, Enter, Tab and chat do not.
+    #[test]
+    fn only_back_keys_bring_the_spawn_page_back() {
+        assert!(spawn_wait_back_key("Escape"));
+        assert!(spawn_wait_back_key("Backspace"));
+        for other in ["Enter", "Space", "Tab", "KeyT", "KeyY", "ArrowDown", "F6"] {
+            assert!(!spawn_wait_back_key(other), "{other} must not act as Back");
+        }
+    }
+
+    // Pressing SPAWN in a server battle: the page fades away over WAIT_FADE and is gone; Escape brings it back at
+    // once while the wait goes on; SPAWN hides it again (a new fade); the wave ends the state whether hidden or
+    // open; the pause menu shows no clock-only state; a closed page forgets the choice to show it.
+    #[test]
+    fn the_page_fades_away_comes_back_and_goes_again() {
+        let mut wait = SpawnWait::default();
+        let due = Some(9.);
+        let frame = 1. / 60.;
+        assert!(!wait.step(true, false, None, frame), "choosing: nothing waits");
+        assert_eq!(wait.opacity(wait.hidden(true, false, None)), 1.);
+        let mut ended = 0;
+        for _ in 0..20 {
+            ended += u32::from(wait.step(true, false, due, frame));
+        }
+        let hidden = wait.hidden(true, false, due);
+        assert!(hidden && wait.gone(hidden) && wait.opacity(hidden) == 0., "{wait:?}");
+        assert_eq!(ended, 1, "the stage is put away once");
+        // Halfway through a fade the page is half there.
+        let mut half = SpawnWait::default();
+        for _ in 0..((WAIT_FADE / 2. * 60.).round() as u32) {
+            half.step(true, false, due, frame);
+        }
+        assert!((half.opacity(true) - 0.5).abs() < 0.05 && !half.gone(true));
+        // Escape: the page is back at once, the wait goes on.
+        wait.page_back = true;
+        assert!(!wait.step(true, false, due, frame));
+        assert!(!wait.hidden(true, false, due) && wait.opacity(false) == 1.);
+        // SPAWN again: hidden again, a new fade.
+        wait.page_back = false;
+        assert!(!wait.step(true, false, due, frame) && !wait.gone(wait.hidden(true, false, due)));
+        // The pause menu over it: no clock-only state.
+        assert!(!wait.hidden(true, true, due));
+        // The wave ends while the page is open: the state resets cleanly for the next life.
+        wait.page_back = true;
+        assert!(!wait.step(false, false, None, frame));
+        assert_eq!(wait, SpawnWait::default());
+        // The wave ends while hidden (clock-only): the state resets cleanly too.
+        let mut direct = SpawnWait::default();
+        direct.step(true, false, due, WAIT_FADE);
+        assert!(direct.gone(direct.hidden(true, false, due)));
+        assert!(!direct.step(false, false, None, frame));
+        assert_eq!(direct, SpawnWait::default());
+    }
 }
 
 /// The spawn screen's Math.random (gives its model no
@@ -572,6 +936,8 @@ impl LiveSpawnPort {
         }
 
         Self {
+            changing_unit: false,
+            change_refused: None,
             human: HumanSpawnFacts {
                 phase: "unspawned".to_string(),
                 team: 1,
@@ -673,7 +1039,10 @@ impl LiveSpawnPort {
 impl SpawnPort for LiveSpawnPort {
     /// Returns the human player's current spawn state.
     fn human_state(&self) -> HumanSpawnFacts {
-        self.human.clone()
+        // The screen of a change at a post switches no teams (the game hides its team buttons there).
+        let mut human = self.human.clone();
+        human.can_switch_teams &= !self.changing_unit;
+        human
     }
 
     /// Returns faction metadata and reinforcement ticket count for `team` (`1` or `2`).
@@ -807,6 +1176,10 @@ impl SpawnPort for LiveSpawnPort {
     fn post_required(&self) -> bool {
         !self.mission.places
     }
+
+    fn change_refused(&self) -> Option<&str> {
+        self.change_refused.as_deref()
+    }
 }
 
 /// Scoreboard port wrapping [`WorldScoreboardPort`] and tracking `DONE` / restart triggers.
@@ -937,6 +1310,7 @@ impl LiveScoreboardPort {
                     crate::online::roster::LINKS[c.link].into()
                 },
                 record,
+                tally: Default::default(),
             });
         }
     }
@@ -996,6 +1370,10 @@ impl ScoreboardPort for LiveScoreboardPort {
     /// Returns post-match medal/award rows.
     fn awards(&self) -> Vec<AwardRow> {
         self.inner.awards()
+    }
+    /// Returns the 2005 medals the character at `slot` earned.
+    fn medals(&self, slot: usize) -> Vec<(&'static str, u8)> {
+        self.inner.medals(slot)
     }
     /// Returns the local player's team number (`1` or `2`).
     fn human_team(&self) -> i32 {
@@ -1185,7 +1563,15 @@ pub struct BattleController {
     /// Monotonic 60 Hz client input tick counter.
     pub input_tick: u32,
     /// The hero offer was accepted while playing: the deployment screen picks the hero's row when it opens.
-    hero_pick_pending: bool,
+    hero_pick_pending: Option<String>,
+    /// The spawn screens around the player (change_screen): the change of unit at a post, the death screen after
+    /// the dying hold (whether he was alive last frame, and a death screen still due).
+    screens: change_screen::Screens,
+    /// The spawn page put away while its player waits for a server battle's spawn wave (only the count shows).
+    spawn_wait: SpawnWait,
+    /// The last pick sent to a server (team, class and post registry ids): sent again when the player takes it
+    /// back to choose and leaves the page without choosing.
+    held_pick: Option<(u8, u16, u16)>,
     /// Fractional frame time accumulator for 60 Hz input stepping.
     pub input_accumulator: f64,
     /// A paused or hidden local world has been sent the command that lets go of the keys.
@@ -1215,6 +1601,8 @@ pub struct BattleController {
     pub(super) hud_lists_chat: bool,
     /// How black this frame's 2005 end display fade is: the shared chat box darkens with it.
     pub(super) hud_end_darkness: f32,
+    /// Where this Instant Action battle's medals stand in the profile's career.
+    career: super::settings::CareerRecord,
     /// The map's boundary and the LEAVING BATTLEFIELD warning's state.
     leaving: super::leaving::LeavingFeed,
     /// The next online battle has been said in the log (the fade holds it for a moment and asks again
@@ -1249,10 +1637,6 @@ pub struct BattleController {
     switch_role: bool,
     seek_receiver: Option<Box<Receiver>>,
     pub(super) playback: Option<super::replays::Playback>,
-    /// Whether the local player was alive on the previous frame (used to detect death -> spawn screen).
-    pub was_alive: bool,
-    /// The player died and the spawn screen has not reopened for it yet.
-    pub death_screen_pending: bool,
     /// This window shows the battle as over (the bench's `end=`).
     forced_end: bool,
     /// The deathCamera setting as last read (`"classic"` or `"enhanced"`).
@@ -1299,7 +1683,7 @@ impl BattleController {
         request: BattleRequest,
         playlist_index: usize,
         bots: &BotSettings,
-        player_name: &str,
+        player: IaPlayer<'_>,
         textures: crate::scene::TextureOptions,
         scene_ready: impl FnOnce(Result<crate::scene::Prepared, String>) + Send,
     ) -> Result<InstantAdmission, String> {
@@ -1343,14 +1727,18 @@ impl BattleController {
             let selection = MissionSelection { family, map: map_id.clone(), era: era.clone(), mode: mode.clone(), seed };
             // The Hero page: heroes on or off, and the award's unlock, choice and return.
             let no_values = bfe_shell::screens::match_pages::Values::new();
-            let hero = bfe_shell::screens::match_pages::hero_rule(request.ai.as_ref().map_or(&no_values, |ai| &ai.rules));
+            let mut hero = bfe_shell::screens::match_pages::hero_rule(request.ai.as_ref().map_or(&no_values, |ai| &ai.rules));
+            // A bench battle may unlock the hero by time (`heroAtTime=S` in BFE_BENCH).
+            if let Some(seconds) = super::bench::hero_seconds() {
+                (hero.on, hero.by_points, hero.seconds) = (true, false, seconds);
+            }
             let launch = BattleOptions { family, map: map_id.clone(), mode: mode.clone(), seed,
                 side: side.into(), unit: std::env::var("BFE_DEV_SWBF2_UNIT").ok(), heroes: hero.on,
                 ai: if bots.mode == "enhanced" { Ai::Enhanced } else { Ai::Classic } };
             launch.check()?;
             let population = bfe_sim::world::admit::Bots { friendly_fire: bots.friendly_fire,
                 ..bfe_sim::world::admit::Bots::read(&bots.mode, &bots.difficulty, &bots.size) };
-            let options = LocalOptions::world_from(launch, Some(player_name), population)?;
+            let options = LocalOptions::world_from(launch, Some(player.name), population)?;
             let assault_target = std::env::var("BFE_DEV_SWBF2_ASSAULT_TARGET").ok()
                 .map(|value| value.parse().map_err(|_| "invalid mission score limit"))
                 .transpose()?;
@@ -1376,6 +1764,8 @@ impl BattleController {
                 score_limit: rules.score_limit,
                 reinforcement_percent: super::bench::reinforcement_percent().or(rules.reinforcement_percent),
                 heroes: Some(hero_settings(&hero)),
+                // The profile's career decides when a medal gives its bonus (Instant Action only).
+                career: player.career,
                 ..Default::default()
             };
             // The mission script composes the battle's description in a fraction
@@ -1443,7 +1833,7 @@ impl BattleController {
         let battle = BattleOptions {
             family, mode: mode.clone(), ..BattleOptions::from_args(&arguments)?
         };
-        let options = LocalOptions::world_from(battle, Some(player_name), population)?;
+        let options = LocalOptions::world_from(battle, Some(player.name), population)?;
         let bots_fielded = options.bots.fielded;
         let setup = super::replays::LocalSetup { options: options.clone(), mission: None,
             request: request.clone(), index: playlist_index as u32, era: era.clone() };
@@ -1547,6 +1937,7 @@ impl BattleController {
         receiver.registry = true;
         receiver.welcomed = true;
         receiver.own.id = admitted.player_id;
+        receiver.deployed_local = true;
 
         let replay = Box::new(
             replicas
@@ -2021,7 +2412,10 @@ impl BattleController {
             scene: Box::new(scene),
             input: BattleInput::default(),
             input_tick: 0,
-            hero_pick_pending: false,
+            hero_pick_pending: None,
+            screens: Default::default(),
+            spawn_wait: SpawnWait::default(),
+            held_pick: None,
             input_accumulator: 0.0,
             keys_released: false,
             commands_sent: 0,
@@ -2037,6 +2431,7 @@ impl BattleController {
             chat,
             hud_lists_chat: false,
             hud_end_darkness: 0.,
+            career: Default::default(),
             leaving: Default::default(),
             rotation_told: false,
             frame_seconds: 0.,
@@ -2056,8 +2451,6 @@ impl BattleController {
             switch_role: false,
             playback: None,
             seek_receiver: None,
-            was_alive: false,
-            death_screen_pending: false,
             forced_end: false,
             death_classic: false,
             lens: bfe_presentation::cameras::lens::Lens::player(1.0, 1.0, 1.0),
@@ -2187,7 +2580,7 @@ impl BattleController {
         if !self.can_spectate() || self.playback.is_some() { return; }
         if matches!(self.authority, BattleAuthority::Online { .. }) { self.switch_role = true; return; }
         self.input.clear();
-        self.death_screen_pending = false;
+        self.screens.death_pending = false;
         if self.scene.spectator.take().is_some() {
             self.spawn_port.human.spectator = false;
             self.spawn_ctrl.open(&mut self.spawn_port, OpenReason::Start, self.height);
@@ -2222,6 +2615,97 @@ impl BattleController {
             || self.pause_menu.is_open
             || self.pause_menu.waiting()
             || self.chat.is_open()
+    }
+
+    /// Whether the 2005 mission scoreboard (Tab) is currently open: the 2005 boards are the scoreboard's pages.
+    pub fn mission_board_open(&self) -> bool {
+        self.mission_screen.is_some() && self.scoreboard_ctrl.model.is_open()
+    }
+
+    /// Whether either game's scoreboard is open.
+    pub fn any_board_open(&self) -> bool {
+        self.scoreboard_ctrl.model.is_open()
+    }
+
+    /// Which of the spawn page and the scoreboard has the input and is drawn (see [`OverlayRoute`]).
+    pub fn overlay_route(&self) -> OverlayRoute {
+        OverlayRoute {
+            spawn_open: self.spawn_ctrl.is_open(),
+            spawn_hidden: self.spawn_waiting_hidden(),
+            board_open: self.any_board_open(),
+        }
+    }
+
+    /// Chosen in a server battle and waiting for the spawn wave, with the spawn page put away: only the count shows
+    /// over the battle, as the 2005 game's ready screen. Escape (the games' Back), Backspace or the pad's Back
+    /// brings the page back; SPAWN puts it away again.
+    pub fn spawn_waiting_hidden(&self) -> bool {
+        self.spawn_wait.hidden(self.spawn_ctrl.is_open(), self.pause_menu.is_open, self.spawn_port.mission.deploy_due)
+    }
+
+    /// The player took his pick back to choose again in a server's battle (see [`SpawnWait::browsing`]).
+    pub fn spawn_browsing(&self) -> bool {
+        self.spawn_wait.browsing
+    }
+
+    /// Whether the spawn page is drawn: open, and not yet faded away for the wave.
+    pub fn spawn_page_shown(&self) -> bool {
+        self.spawn_ctrl.is_open() && !self.spawn_wait.gone(self.spawn_waiting_hidden())
+    }
+
+    /// How far the page is through putting itself away for the wave: 1 shown, 0 gone.
+    pub fn spawn_page_opacity(&self) -> f64 {
+        self.spawn_wait.opacity(self.spawn_waiting_hidden())
+    }
+
+    /// One frame of the wave's clock-only state: the page fades away once the player has chosen, and the stage
+    /// behind it stops being drawn when the fade ends.
+    fn step_spawn_wait(&mut self, dt: f64) {
+        let (open, paused, due) = (self.spawn_ctrl.is_open(), self.pause_menu.is_open, self.spawn_port.mission.deploy_due);
+        if self.spawn_wait.step(open, paused, due, dt) {
+            self.page_battle.put_away();
+        }
+        if self.spawn_wait.hidden(open, paused, due) {
+            // Never let a stale held Space/Enter act on the hidden spawn page.
+            self.spawn_ctrl.input.held.clear();
+        }
+    }
+
+    /// SPAWN on the page (key, mouse or its button): the choice goes to the server, and while it waits for the
+    /// wave the page puts itself away again (only when the choice was eligible and accepted).
+    pub(super) fn commit_spawn(&mut self) {
+        if self.spawn_ctrl.spawn(&mut self.spawn_port).is_some() {
+            self.flush_spawn_requests();
+            self.spawn_wait.picked();
+        }
+    }
+
+    /// Back while only the wave count shows: the page comes back. In a server's battle the pick is taken
+    /// back as both games do (a cancel): no wave takes him while he chooses. A server that ignores it keeps
+    /// him chosen, and the page behaves as before.
+    fn spawn_page_back(&mut self) {
+        let online = matches!(self.authority, BattleAuthority::Online { .. }) && self.held_pick.is_some();
+        if self.spawn_wait.back(online) {
+            if let BattleAuthority::Online { client, .. } = &mut self.authority {
+                client.sender.request_cancel(&client.receiver);
+                eprintln!("spawn pick taken back to choose");
+            }
+        }
+    }
+
+    /// Back again on the brought-back page without choosing: his earlier pick is sent again and he is ready
+    /// with it, as before; the page puts itself away for its wave. False when there is no pick to keep.
+    fn keep_spawn_pick(&mut self) -> bool {
+        let Some((team, class_id, post_id)) = self.held_pick.filter(|_| self.spawn_wait.browsing) else {
+            return false;
+        };
+        self.spawn_wait.keep();
+        if let BattleAuthority::Online { client, .. } = &mut self.authority {
+            dispatch_online_spawn(&mut client.sender, &client.receiver, self.mission_screen.is_some(), team,
+                usize::from(class_id), usize::from(post_id));
+            eprintln!("spawn pick kept: team={team} class={class_id} post={post_id}");
+        }
+        true
     }
 
     /// Returns true when the window should lock/grab the mouse cursor for 3D camera look.
@@ -2334,7 +2818,28 @@ impl BattleController {
         if let Some(choice) = self.spawn_port.pending_spawn.take() {
             eprintln!("spawn requested: team={} class={} post={}", choice.team, choice.class_name, choice.post_name);
             self.first_life_spawned = true;
+            // The screen of a change at a post: the world replaces the soldier where he stands with the class picked
+            // (it checks the rule and picks the post and place itself; nothing else is sent).
+            let changing = self.screens.change.is_open() && self.authority.receiver().own.alive;
+            if changing {
+                self.screens.change.asked(self.authority.receiver().own.generation);
+            } else {
+                // Confirming on a brought-back spawn page (via Enter, pad A, Space, click or button)
+                // puts the page away again while the wave continues underneath.
+                self.spawn_wait.picked();
+                self.held_pick = Some((choice.team, choice.class_reg_id, choice.post_reg_id));
+            }
             match &mut self.authority {
+                BattleAuthority::InstantAction { world, .. } if changing => {
+                    world.send(WorldMessage::ChangeUnit { team: choice.team, class_name: choice.class_name });
+                }
+                BattleAuthority::Online { client, .. } if changing => {
+                    if client.changes_unit_at_posts() {
+                        let _ = client.change_unit_at_post(&choice.class_name);
+                    } else {
+                        client.sender.request_change(&client.receiver, choice.class_reg_id as usize, choice.post_reg_id as usize);
+                    }
+                }
                 BattleAuthority::InstantAction { world, .. } => {
                     world.send(WorldMessage::Spawn {
                         team: choice.team,
@@ -2444,6 +2949,8 @@ impl BattleController {
         self.spawn_port.mission.count_style = (settings.interface.get_string("spawnCountEffects") != "classic")
             .then(super::spawn_count::Style::from_env)
             .flatten();
+        // A soldier taken off for the hero or a change of unit fades away with the unit effects.
+        self.scene.arrivals_enhanced = settings.interface.get_string("destructionEffects") == "enhanced";
         // The effect looks the client reads the same two settings for.
         if let Some(online) = &mut self.scene.online {
             let enhanced = |name: &str| settings.interface.get_string(name) != "classic";
@@ -2486,6 +2993,10 @@ impl BattleController {
             strings?.get(&bfe_content::odf::fnv(key)).map(String::as_str)
         });
         self.scene.set_flight_hud_key(&caption);
+        // The 2004 change-unit prompt names the player's own Use key.
+        let use_key = bfe_interface::player_bindings(settings.interface.get_bindings_ref("keyBindings"))
+            .get("presses.use").and_then(|codes| codes.first().cloned()).unwrap_or_default();
+        self.scene.set_use_hud_key(&bfe_interface::key_name(&use_key));
         let f_scale = settings.interface.get_f64("flightSensitivity");
         self.input.device.flight_scale = if f_scale.is_finite() && f_scale > 0.0 {
             f_scale.clamp(0.2, 3.0)
@@ -2524,6 +3035,24 @@ impl BattleController {
         swbf2_context(receiver, classes)
     }
 
+    /// The player works a 2005 turret (not a Space chair or a vehicle's gun) that the battle
+    /// turns by its class speeds: Instant Action always, online when the server's match names the
+    /// turret aim record. The look stick then asks for a speed instead of moving the aim.
+    pub(super) fn rate_turret(&self) -> bool {
+        use bfe_presentation::network_layout::net_kind as k;
+        use bfe_sim::wire::revisions::{Use, TURRET_AIM};
+        if self.authority.family() != GameFamily::Swbf2 {
+            return false;
+        }
+        let receiver = self.authority.receiver();
+        let turret = receiver.own.mount.is_some() && receiver.own.mount_kind == k::TURRET
+            && !receiver.in_space_chair() && !receiver.in_space_gunner();
+        turret && match &self.authority {
+            BattleAuthority::InstantAction { .. } => true,
+            _ => receiver.swbf2_plan.as_ref().is_some_and(|plan| matches!(plan.of(TURRET_AIM), Use::Revision(_))),
+        }
+    }
+
     pub(super) fn set_pad_captions(&mut self, [takeoff, accept, decline]: [&str; 3], hints: Vec<String>) {
         self.scene.set_flight_hud_key(takeoff);
         if let Some(live) = &mut self.mission_screen {
@@ -2551,28 +3080,32 @@ impl BattleController {
     }
 
     /// The hero offer's keys, the 2005 game's (Accept: Page Up or F1, Decline: Page Down or F2, as bound):
-    /// Accept leaves the player's soldier, as the pause menu's Respawn does, so the deployment screen opens with
-    /// the hero's row picked (on that screen it picks the row again); Decline closes the offer for the player.
+    /// Accept takes the hero: the soldier leaves the field without a death and the deployment screen opens
+    /// with the hero's row picked (on that screen it picks the row again); Decline closes the offer for the
+    /// player.
     fn hero_offer_keys(&mut self, accept: bool, decline: bool) {
         let receiver = match &mut self.authority {
             BattleAuthority::InstantAction { receiver, .. } => receiver,
             BattleAuthority::Online { client, .. } => &mut client.receiver,
         };
-        let offer = receiver.mission_view.as_deref().and_then(|o| {
-            let (place, _) = o.local_character?;
-            o.hero_offers.iter().find(|s| s.place == place).map(|s| (s.place, s.class.clone()))
-        });
+        let own = |taken: bool| {
+            receiver.mission_view.as_deref().and_then(|o| {
+                let (place, _) = o.local_character?;
+                o.hero_offers.iter().find(|s| s.place == place && s.taken == taken).map(|s| (s.place, s.class.clone()))
+            })
+        };
+        let (offer, taken) = (own(false), own(true));
         // A declined offer is forgotten when it ends, so a later one shows.
         if receiver.declined_offer.is_some() && receiver.declined_offer != offer {
             receiver.declined_offer = None;
         }
         let open = offer.clone().filter(|o| receiver.declined_offer.as_ref() != Some(o));
         let alive = receiver.own.alive;
-        // Accepted while playing: the deployment screen, once open, has the hero's row picked (the game's).
-        if open.is_none() {
-            self.hero_pick_pending = false;
+        // Taken while playing: the deployment screen, once open, has the hero's row picked (the game's).
+        if open.is_none() && taken.is_none() {
+            self.hero_pick_pending = None;
         }
-        let pick = if self.hero_pick_pending && self.spawn_ctrl.is_open() {
+        let pick = if self.hero_pick_pending.is_some() && self.spawn_ctrl.is_open() {
             HeroKey::PickRow
         } else {
             hero_offer_key(open.is_some(), alive, self.spawn_ctrl.is_open(), accept, decline)
@@ -2595,21 +3128,86 @@ impl BattleController {
                 }
             }
             HeroKey::LeaveSoldier => {
-                eprintln!("hero offer: accepted; the soldier is left for the deployment screen");
-                self.pause_menu.respawn_triggered += 1;
-                self.hero_pick_pending = true;
+                // The game's accept: the hero is the player's and the soldier leaves without a death; a server
+                // without that answer is left the old way, through the respawn.
+                eprintln!("hero offer: accepted; the soldier leaves for the deployment screen");
+                let place = open.as_ref().map(|(place, _)| *place);
+                match &mut self.authority {
+                    BattleAuthority::InstantAction { world, .. } => {
+                        if let Some(place) = place {
+                            world.send(WorldMessage::AcceptHero(place));
+                        }
+                    }
+                    BattleAuthority::Online { client, .. } => {
+                        if !client.accept_hero_offer().unwrap_or(false) {
+                            self.pause_menu.respawn_triggered += 1;
+                        }
+                    }
+                }
+                self.hero_pick_pending = open.as_ref().map(|(_, class)| class.clone());
             }
             HeroKey::PickRow => {
-                let class = open.map(|(_, class)| class).unwrap_or_default();
+                let class = self.hero_pick_pending.clone().or(open.map(|(_, class)| class)).unwrap_or_default();
                 let team = self.spawn_ctrl.model.team;
                 if let Some(index) = self.spawn_port.roster(team).iter().position(|c| c.class_name == class) {
                     // Picked once the screen takes a choice (it may still be opening).
                     if self.spawn_ctrl.model.class_index == index || self.spawn_ctrl.model.select_class(&self.spawn_port, index) {
-                        self.hero_pick_pending = false;
+                        self.hero_pick_pending = None;
                     }
                 }
             }
         }
+    }
+
+    /// The Enter/Use key at a command post (the 2005 game's rule, brought to 2004 battles as an addition):
+    /// alive on foot with nothing to board, inside the capture region of a post his team holds and facing
+    /// it, the deployment screen opens while he lives; the class picked there changes his unit where he
+    /// stands, and closing the screen keeps his soldier.
+    fn post_change_key(&mut self, pressed: bool, settings: &AppSettingsStore) {
+        if !pressed || self.spawn_ctrl.is_open() || self.pause_menu.is_open || self.scene.spectator.is_some() {
+            return;
+        }
+        let Some(post) = self.change_unit_post() else { return };
+        eprintln!("post change: the deployment screen at {post}");
+        self.spawn_port.changing_unit = true;
+        self.sync_ports_cold(&settings.player.profile_name);
+        self.spawn_ctrl.open(&mut self.spawn_port, OpenReason::Death, self.height);
+        let _ = self.spawn_ctrl.model.select_post(&self.spawn_port, &post);
+        self.screens.change.open(post);
+    }
+
+    /// The post the player may change unit at now, as his HUD reads the posts: none in a seat, by something
+    /// to board (the key boards it first), while unsteady/incapacitated, or as a hero (whose class is on no roster).
+    pub(crate) fn change_unit_post(&self) -> Option<String> {
+        // Online 2005: only a server that takes the change (its match names POST_CHANGE). Online 2004: the change
+        // is a spawn asked alive; a server without the rule ignores it.
+        if let BattleAuthority::Online { client, .. } = &self.authority {
+            if self.authority.family() == GameFamily::Swbf2 && !client.changes_unit_at_posts() {
+                return None;
+            }
+        }
+        let receiver = self.authority.receiver();
+        let own = &receiver.own;
+        let replicas = self.scene.online.as_ref()?;
+        let held = replicas.animated.held(own.id as u32, own.generation as u32).is_some();
+        if !receiver.own_steady_for_change(held) {
+            return None;
+        }
+        let boarding = receiver.mission_view.as_deref().and_then(|o| o.enterable_mount).or_else(|| replicas.hud.enterable_mount());
+        // A flag carrier changes no unit (the world refuses it the same way).
+        if receiver.mission_view.as_deref().is_some_and(|o| o.carries_flag()) {
+            return None;
+        }
+        let side = usize::from(own.team == 2);
+        if boarding.is_some() || !self.spawn_port.class_registry_ids[side].contains(&own.class) {
+            return None;
+        }
+        replicas.hud.change_unit_post(own.team, own.position, own.yaw, own.pitch).map(str::to_string)
+    }
+
+    /// Reason the world refused the last change of unit at a post, while the screen stays open.
+    pub(crate) fn change_refused(&self) -> Option<&str> {
+        self.screens.change.reason()
     }
 
     fn sync_swbf2_sprint(&mut self) {
@@ -2674,6 +3272,28 @@ impl BattleController {
         resources.shot_aim.borrow().clear_to_unit(origin, target, receiver.own.id as u32, enemy.key.0).then_some((assist, enemy.key.0))
     }
 
+    /// An Instant Action 2005 battle's end: the local player's medals join his profile's career,
+    /// once, at the earliest End frame that shows his row with a medal (medals stop counting when the
+    /// boards freeze, before End); a failed write is tried again. A network battle's medals never
+    /// join (the game's network battles keep no career).
+    fn record_career(&mut self, settings: &mut AppSettingsStore) {
+        if self.career == super::settings::CareerRecord::Saved
+            || self.playback.is_some()
+            || self.scoreboard_ctrl.model.state != BoardState::End
+            || self.authority.family() != bfe_family::GameFamily::Swbf2
+            || !matches!(self.authority, BattleAuthority::InstantAction { .. })
+        {
+            return;
+        }
+        let medals = self.scoreboard_port.inner.characters.iter().find(|c| c.local).map(|c| c.tally.medals);
+        let mut career = settings.player.swbf2_career;
+        self.career.step(medals, &mut career, |kept| {
+            settings.player.swbf2_career = kept;
+            settings.save_player()
+        });
+        settings.player.swbf2_career = career;
+    }
+
     /// Steps the battle simulation/network client and renders one complete frame into
     /// `self.scene.canvas.framebuffer`.
     ///
@@ -2716,6 +3336,7 @@ impl BattleController {
         let frame_timer=self.scene.bridge.r.core.profile.clock();
         self.scene.resolution_frame_begin();
         let dt = dt.clamp(0.0, 0.1);
+        self.record_career(settings);
         self.pause_page.save(settings);
         self.elapsed_s += elapsed_dt;
 
@@ -2943,6 +3564,8 @@ impl BattleController {
         }
         let (accept, decline) = step_cmds.iter().flatten().fold((false, false), |(a, d), (.., keys)| (a || keys.accept, d || keys.decline));
         self.hero_offer_keys(accept, decline);
+        let used = step_cmds.iter().flatten().any(|(cmd, ..)| cmd.actions & (1 << crate::generated_input::ClientAction::Use as u8) != 0);
+        self.post_change_key(used, settings);
 
         let receive_timer=self.scene.bridge.r.core.profile.clock();
         let hitch_receive=bfe_render::hitch::span("battle receive and present");
@@ -3241,43 +3864,55 @@ impl BattleController {
         // Admission may already publish a living first body before the user
         // commits the screen. A real click must close it even without a new
         // false-to-true alive edge (the scripted driver used to close it itself).
-        if own_alive && self.first_life_spawned && self.spawn_ctrl.is_open() {
-            eprintln!("spawn answer: authoritative player alive; closing spawn screen");
+        // The spawn screens around the player (change_screen::Screens, where each transition is tested): a change
+        // of unit's screen closes when the new soldier stands or he falls; the death screen opens after the 4 s
+        // dying hold (opening early hides the death shot and lets COMMIT_WAIT cancel an early SPAWN click), never
+        // while a change screen still stands over him.
+        let change_refused = match &mut self.authority {
+            BattleAuthority::InstantAction { world, .. } => world.take_change_refused(),
+            BattleAuthority::Online { client, .. } => client
+                .receiver
+                .mission
+                .as_deref_mut()
+                .and_then(crate::online::mission::Mission::take_change_refused),
+        };
+        if let Some(reason) = change_refused {
+            eprintln!("post change refused: {reason}");
+            apply_change_refusal(&mut self.screens.change, &mut self.spawn_ctrl, reason);
+        }
+        self.screens.change.sync_class(self.spawn_ctrl.model.class_index);
+        let dying = (own_dead && !own_removed)
+            || self.scene.online.as_ref().is_some_and(|r| r.hud.own_summary.valid && r.hud.own_summary.phase == 2);
+        let facts = change_screen::Facts {
+            alive: own_alive,
+            generation: self.authority.receiver().own.generation,
+            dying,
+            first_life_spawned: self.first_life_spawned,
+            death_screen: self.scene.spectator.is_none()
+                && (self.authority.family() == GameFamily::Swbf1 || self.mission_screen.is_some())
+                && !self.scene.online.as_ref().is_some_and(|r| r.hud.over),
+            dt: elapsed_dt,
+        };
+        let changing = self.screens.change.is_open();
+        let acts = self.screens.frame(&facts, self.spawn_ctrl.is_open());
+        if acts.close {
+            eprintln!("{}", if !changing { "spawn answer: authoritative player alive; closing spawn screen" }
+                else if own_alive { "post change: the new soldier stands; closing spawn screen" }
+                else { "post change: the soldier fell with the screen open; the death screen follows" });
             self.spawn_ctrl.close(&mut self.spawn_port);
         }
-        if own_alive && !self.was_alive {
-            self.was_alive = true;
-            self.death_screen_pending = false;
+        if acts.spawned {
             self.player_spawns += 1;
-            if self.spawn_ctrl.is_open() && self.first_life_spawned {
-                self.spawn_ctrl.close(&mut self.spawn_port);
-            }
-        } else if !own_alive && self.was_alive {
-            self.was_alive = false;
-            self.death_screen_pending = true;
         }
-        // emits awaitingSpawn only after the 4 s dying hold
-        // completes (phase == Awaiting, corpse removed). Opening early hides
-        // DeathShot and causes COMMIT_WAIT (1.0 s) to cancel an early SPAWN click.
-        if self.death_screen_pending && self.scene.spectator.is_none()
-            && (self.authority.family() == GameFamily::Swbf1 || self.mission_screen.is_some())
-            && !own_alive
-            && !self.scene.online.as_ref().is_some_and(|r| r.hud.over)
-        {
-            let dying = (own_dead && !own_removed)
-                || self
-                    .scene
-                    .online
-                    .as_ref()
-                    .is_some_and(|r| r.hud.own_summary.valid && r.hud.own_summary.phase == 2);
-            if !dying {
-                self.death_screen_pending = false;
-                if !self.spawn_ctrl.is_open() {
-                    self.sync_ports_cold(&settings.player.profile_name);
-                    self.spawn_ctrl
-                        .open(&mut self.spawn_port, OpenReason::Death, self.height);
-                }
-            }
+        // The change screen's flag before any screen opens this frame (the death screen's ports read it).
+        self.spawn_port.changing_unit = self.screens.change.is_open();
+        let refused = self.screens.change.reason();
+        if self.spawn_port.change_refused.as_deref() != refused {
+            self.spawn_port.change_refused = refused.map(str::to_owned);
+        }
+        if acts.open_death && !self.spawn_ctrl.is_open() {
+            self.sync_ports_cold(&settings.player.profile_name);
+            self.spawn_ctrl.open(&mut self.spawn_port, OpenReason::Death, self.height);
         }
 
         // A 2005 battle decided while the player chooses how to deploy shows its end display.
@@ -3329,10 +3964,19 @@ impl BattleController {
         // Fades and message lifetimes keep elapsed time when a slow frame
         // exceeds the movement step limit.
         self.scene.bridge.hud_model.input[H::DT] = elapsed_dt;
+        // A 2004 soldier who may change unit at the post he faces: the prompt in the tool-tip line.
+        let post_change = self.authority.family() == GameFamily::Swbf1 && !self.is_overlay_open() && self.change_unit_post().is_some();
+        self.scene.bridge.hud_model.input[H::POST_CHANGE] = f64::from(u8::from(post_change));
         self.scene.bridge.hud_model.stats_line.len = 0;
         if settings.interface.get_bool("showStats") {
             self.update_stats_line();
         }
+        if self.spawn_ctrl.is_open() && self.mission_screen.is_some() {
+            self.sync_ports_cold(&settings.player.profile_name);
+        }
+        self.step_spawn_wait(dt);
+        // The 2005 boards are pages of their own (the Slint board): the live screen gives way to them, while
+        // the player plays and while he waits for his wave with only the count up.
         let board = board_due || self.scoreboard_ctrl.model.is_open();
         let mission_drawn = if let (Some(screen),Some(replicas)) =
             (&mut self.mission_screen,&self.scene.online) {
@@ -3341,7 +3985,8 @@ impl BattleController {
                 view = *screen.end_camera.get_or_insert(view);
             }
             screen.apply_bindings(&settings.interface);
-            (self.scene.spectator.is_none() || receiver.mission_score.is_some_and(|s| s.outcome.is_some())) && !self.pause_menu.is_open && !self.spawn_ctrl.is_open() && !board && screen.draw_live(receiver,&replicas.hud,replicas.flags.anchors(),&view,
+            let held = replicas.animated.held(receiver.own.id as u32, receiver.own.generation as u32).is_some();
+            (self.scene.spectator.is_none() || receiver.mission_score.is_some_and(|s| s.outcome.is_some())) && !self.pause_menu.is_open && !self.spawn_ctrl.is_open() && !board && screen.draw_live(receiver,&replicas.hud,held,replicas.flags.anchors(),&view,
                 self.spawn_ctrl.view.map_proj,&mut self.scene.bridge.hud_model.batch,self.size,
                 alpha_interp as f32,&mut self.chat,self.elapsed_s * 1000.0)
         } else {false};
@@ -3376,7 +4021,7 @@ impl BattleController {
         // PageTheme is a compositor over the finished battle, just as its
         // CSS overlay is over the canvas. Defer only the pause UI until its
         // backdrop has been filtered; the renderer still draws the world.
-        let page_spawn=self.page_battle.spawn&&self.spawn_ctrl.is_open()&&!self.pause_menu.is_open;
+        let page_spawn=self.page_battle.spawn&&self.spawn_page_shown()&&!self.pause_menu.is_open&&!self.any_board_open();
         self.scene.stage_backdrop=page_spawn;
         let page_score=self.page_battle.scoreboard&&self.scoreboard_ctrl.model.is_open()&&!self.pause_menu.is_open;
         let pause_groups=self.scene.bridge.r.hud.input[render_hud::IN_GROUPS];
@@ -3386,14 +4031,15 @@ impl BattleController {
         let mission_entry = self.mission_screen.is_some() && self.player_spawns == 0 && !own_alive
             && self.scene.spectator.is_none()
             && !self.authority.receiver().mission_score.is_some_and(|score| score.outcome.is_some());
-        if page_spawn || mission_entry {self.page_battle.direct(&mut view);}
+        let spawn_full = page_spawn && self.spawn_page_opacity() >= 0.999;
+        if spawn_full || mission_entry {self.page_battle.direct(&mut view);}
         let motion=match &self.authority{BattleAuthority::InstantAction{replay,..}=>replay.fleet.vehicle_motion(),BattleAuthority::Online{client,..}=>client.replay.fleet.vehicle_motion()};
         self.scene.vehicle_motion(motion.0,motion.1,dt)?;
         let pause_blur = self.pause_page.blur_factor(self.pause_menu.is_open);
         let pause_visual = self.pause_menu.is_open || pause_blur > 0.005;
         super::bench::apply_view(&mut view);
         self.scene.set_direct(self.direct_allowed && !overlay_active && !pause_visual && !page_spawn && !page_score);
-        let behind=if page_spawn {self.page_battle.backdrop()} else {super::page_battle::Backdrop::Draw};
+        let behind=if spawn_full {self.page_battle.backdrop()} else {super::page_battle::Backdrop::Draw};
         // Instant Action's world stands still behind the pause menu: its
         // filtered frame is drawn once and shown again once the 0.25 s open
         // blur reaches full strength, until something changes it.
@@ -3413,8 +4059,12 @@ impl BattleController {
                 // A kept frame (a slow machine's in-between frame) already holds the stage.
                 if behind!=super::page_battle::Backdrop::Reuse {
                     let class = self.page_battle.class_id;
+                    let fade = self.spawn_page_opacity();
+                    self.page_battle.set_fade(fade);
                     self.page_battle.draw(&mut self.scene,class,&self.pause_page.theme,self.spawn_ctrl.view.map_proj,&self.spawn_ctrl.model,&self.spawn_port)?;
-                    self.page_battle.drawn_behind(&self.scene);
+                    if fade >= 0.999 {
+                        self.page_battle.drawn_behind(&self.scene);
+                    }
                 }
             } else {
                 self.pause_page.blur.apply(&self.scene.bridge.r.core.gl,self.scene.canvas.framebuffer,4.);
@@ -3532,7 +4182,7 @@ impl BattleController {
         self.scene.bridge.hud_model.input[H::FOV] = 60.0;
 
 
-        let spawn_open = self.spawn_ctrl.is_open();
+        let route = self.overlay_route();
         let menu_open = self.pause_menu.is_open;
 
         // When the Escape pause menu is open, it hides the live HUD and draws over a dark scrim.
@@ -3544,8 +4194,9 @@ impl BattleController {
         }
 
         // When the spawn screen is open, synchronize HUD inputs, draw the tactical map,
-        // team emblems, class/post panels, and cursor pointer.
-        if spawn_open {
+        // team emblems, class/post panels, and cursor pointer. A board opened over the wait for the wave is
+        // updated and drawn below instead (the hidden page draws nothing).
+        if route.spawn_open && !route.board_over_wait() {
             self.spawn_ctrl.update(
                 dt,
                 &mut self.spawn_port,
@@ -3554,6 +4205,11 @@ impl BattleController {
                 false,
                 unit_random(),
             );
+            self.screens.change.sync_class(self.spawn_ctrl.model.class_index);
+            let refused = self.screens.change.reason();
+            if self.spawn_port.change_refused.as_deref() != refused {
+                self.spawn_port.change_refused = refused.map(str::to_owned);
+            }
             self.spawn_ctrl.view.sync_hud_inputs(
                 &self.spawn_ctrl.model,
                 &self.spawn_port,
@@ -3562,6 +4218,11 @@ impl BattleController {
             );
             if self.page_battle.spawn {super::page_battle::PageBattle::map_team(&mut self.scene.bridge.hud_model,self.spawn_ctrl.model.team);}
             self.scene.bridge.hud_model_update();
+            // Put away for the wave: only the page's count (Slint) shows over the battle, no HUD of the page.
+            if self.page_battle.spawn && !self.spawn_page_shown() {
+                self.scene.bridge.hud_model.batch.begin();
+                return;
+            }
             if self.page_battle.spawn {
                 let status = super::slint_battle::spawn_battle_status(self);
                 self.page_battle.scale=self.size[0] as f64/self.page_size[0].max(1) as f64;
@@ -3625,7 +4286,7 @@ impl BattleController {
                     dt,
                     &mut self.scoreboard_port,
                     &surface,
-                    spawn_open,
+                    route.spawn_visible(),
                     menu_open,
                 );
             }
@@ -3896,7 +4557,7 @@ impl BattleController {
         if let (Some(playback), BattleAuthority::InstantAction { world, .. }) = (&mut self.playback, &mut self.authority) {
             if playback.key(code, down && !repeat, world) { return; }
         }
-        if code == "F6" && self.can_spectate() {
+        if code == "F6" && self.can_spectate() && !self.spawn_waiting_hidden() {
             if down && !repeat { self.toggle_spectator(); }
             return;
         }
@@ -3922,14 +4583,16 @@ impl BattleController {
         if self.authority.family() != GameFamily::Swbf2 { return false; }
         self.sync_input_settings(settings);
         self.sync_swbf2_context();
+        // The 2005 boards are Slint pages routed as the scoreboard (no live-screen input of their own).
+        let spawn_visible = self.overlay_route().spawn_visible();
         let overlays = shortcuts::Overlays {
             chat: self.chat.is_open(), pause: self.pause_menu.is_open,
-            spawn: self.spawn_ctrl.is_open(), scoreboard: self.scoreboard_ctrl.model.is_open(),
+            spawn: spawn_visible, scoreboard: self.any_board_open(),
         };
         match overlays.route(&mut self.input, trigger, down, repeat, self.modifiers_chat) {
             shortcuts::Route::Physical => false,
             shortcuts::Route::Gameplay(key) => {
-                if !repeat { self.input.key_with_modifiers(key, down, self.modifiers_shift_or_ctrl); }
+                if !self.spawn_ctrl.is_open() && !repeat { self.input.key_with_modifiers(key, down, self.modifiers_shift_or_ctrl); }
                 true
             }
             shortcuts::Route::MenuKey(key) => {
@@ -4003,13 +4666,15 @@ impl BattleController {
             && !self.pause_menu.is_open
             && matches!(code, "KeyT" | "KeyY")
         {
+            let spawn_shown = self.spawn_ctrl.is_open() && !self.spawn_waiting_hidden();
+            let board_open = self.any_board_open();
             let act = route_battle_key(
                 code,
                 repeat,
                 false,
                 &mut self.chat,
-                self.spawn_ctrl.is_open(),
-                self.scoreboard_ctrl.model.is_open(),
+                spawn_shown,
+                board_open,
                 self.pause_menu.is_open,
                 self.elapsed_s * 1000.0,
             );
@@ -4022,15 +4687,23 @@ impl BattleController {
         // Scoreboard bindDom owns Escape while its table or a detail page is
         // visible. Back closes a peek table or returns from details; the same
         // press must not open the pause menu behind it.
-        // An online battle's end table always has a way out, whatever the network does: Escape
-        // leaves for the Multiplayer screen (BACK still turns its pages).
+        // An online 2004 battle's end table always has a way out, whatever the network does:
+        // Escape leaves for the Multiplayer screen (BACK still turns its pages). The 2005 game's
+        // back on its end screens returns from Personal Stats to Team Stats, and on Team Stats
+        // leaves the statistics as DONE does: the player stays for the server's next battle.
         if code == "Escape"
             && down
             && !repeat
             && self.scoreboard_ctrl.model.state == BoardState::End
             && matches!(self.authority, BattleAuthority::Online { .. })
         {
-            self.leave_requested = true;
+            if self.scoreboard_ctrl.model.family != GameFamily::Swbf2 {
+                self.leave_requested = true;
+            } else if self.scoreboard_ctrl.model.page == BoardPage::Table {
+                self.scoreboard_ctrl.act(ScoreboardAction::Done, &mut self.scoreboard_port, self.height);
+            } else {
+                self.scoreboard_ctrl.back(&self.scoreboard_port, self.height);
+            }
             return;
         }
         if !self.pause_menu.is_open && self.scoreboard_ctrl.model.is_open() && code == "Escape" {
@@ -4038,6 +4711,32 @@ impl BattleController {
                 self.scoreboard_ctrl
                     .back(&self.scoreboard_port, self.height);
             }
+            return;
+        }
+
+        // The screen of a change at a post closes on Escape and the soldier plays on unchanged (dead, Escape is
+        // the death screen's as usual).
+        let alive = self.authority.receiver().own.alive;
+        if code == "Escape" && down && !repeat && !self.pause_menu.is_open && self.spawn_ctrl.is_open() && self.screens.change.escape(alive) {
+            self.spawn_ctrl.close(&mut self.spawn_port);
+            self.input.clear();
+            return;
+        }
+        // Waiting for the wave with only the count up: Escape (the 2004 and 2005 games' Back; the pad's Back
+        // arrives as Escape) or Backspace brings the spawn page back to pick another unit or post, and the wait
+        // goes on underneath.
+        // With a board over the wait the keys are the board's: the page is not pulled back under it.
+        let route = self.overlay_route();
+        if route.back_reaches_page(code) && down && !repeat && !self.pause_menu.is_open && route.spawn_hidden {
+            self.spawn_page_back();
+            self.input.clear();
+            return;
+        }
+        // Back again on that page without choosing: he is ready with his earlier pick, as before.
+        if route.back_reaches_page(code) && down && !repeat && !self.pause_menu.is_open && !self.chat.is_open()
+            && self.keep_spawn_pick()
+        {
+            self.input.clear();
             return;
         }
 
@@ -4075,8 +4774,8 @@ impl BattleController {
             }
         }
 
-        // 4. Spawn screen input when open.
-        if self.spawn_ctrl.is_open() {
+        // 4. Spawn screen input when open (not while it is put away for the wave: then no key acts on it).
+        if self.overlay_route().spawn_visible() {
             let fh = self.scene.bridge.hud_model.fonts[0].height;
             let (height, model, view, port) = (
                 self.height,
@@ -4091,14 +4790,14 @@ impl BattleController {
                     view.hit(x, y, height, fh, model, port)
                 });
             if action == SpawnInputAction::Spawn {
-                self.spawn_ctrl.spawn(&mut self.spawn_port);
-                self.flush_spawn_requests();
+                self.commit_spawn();
             }
             return;
         }
 
-        // 5. Scoreboard toggle on Tab or navigation when open.
-        if code == "Tab" && down && !repeat && !self.scoreboard_ctrl.model.is_open() {
+        // 5. Scoreboard toggle on Tab or navigation when open, in both games (the 2005 boards are the
+        // scoreboard's pages), alive or with only the wave's count up.
+        if self.overlay_route().tab_opens_board(code, down, repeat) {
             self.sync_ports_cold(&settings.player.profile_name);
             if let Some(replicas) = &self.scene.online {
                 let surface = HudBatchSurface {
@@ -4158,6 +4857,12 @@ impl BattleController {
             return;
         }
 
+        // Put away for the wave: chat, the scoreboard and Back were handled above. Never let any other key
+        // act on the hidden spawn page (including recording Space as held) or leak into 3D gameplay input.
+        if self.spawn_ctrl.is_open() && self.spawn_waiting_hidden() {
+            return;
+        }
+
         // 6. Track held `Space` while inactive so holding `Space` during the death camera
         // spawns on the first frame `SpawnScreen` opens.
         if down {
@@ -4189,7 +4894,7 @@ impl BattleController {
     /// Coordinates and hit regions also serve click dispatch.
     pub fn cursor_icon(&self) -> winit::window::CursorIcon {
         use winit::window::CursorIcon;
-        if self.page_battle.spawn && self.spawn_ctrl.is_open() && !self.pause_menu.is_open {
+        if self.page_battle.spawn && self.spawn_page_shown() && !self.pause_menu.is_open {
             if self.page_battle.dragging() {
                 return CursorIcon::Grabbing;
             }
@@ -4220,11 +4925,11 @@ impl BattleController {
         );
         if self.pause_menu.is_open {
             self.pause_menu.move_pointer(pt[0], pt[1], self.height, takes_focus);
-        } else if self.spawn_ctrl.is_open() {
+        } else if self.overlay_route().board_takes_pointer() {
+            self.scoreboard_ctrl.input.move_cursor(pt[0], pt[1]);
+        } else if self.spawn_page_shown() {
             if self.page_battle.spawn {self.page_battle.pointer(self.page_cursor());}
             self.spawn_ctrl.input.move_cursor(pt[0], pt[1], self.height);
-        } else if self.scoreboard_ctrl.model.is_open() {
-            self.scoreboard_ctrl.input.move_cursor(pt[0], pt[1]);
         }
     }
 
@@ -4270,7 +4975,10 @@ impl BattleController {
             }
             return;
         }
-        if self.spawn_ctrl.is_open() {
+        // An open board takes the click before the spawn page (a board over the wave's wait).
+        if self.spawn_ctrl.is_open() && !self.overlay_route().board_takes_pointer() {
+            // Put away for the wave: no click acts on the hidden page (and none fires).
+            if self.spawn_waiting_hidden() {return;}
             if self.page_battle.spawn && self.page_battle.button(self.page_cursor(),button,down) {return;}
             if (button == 0 || button == 2) && down {
                 let fh = self.scene.bridge.hud_model.fonts[0].height;
@@ -4289,8 +4997,7 @@ impl BattleController {
                     |x, y| view.hit(x, y, height, fh, model, port),
                 );
                 if action == SpawnInputAction::Spawn {
-                    self.spawn_ctrl.spawn(&mut self.spawn_port);
-                    self.flush_spawn_requests();
+                    self.commit_spawn();
                 }
             }
             return;
@@ -4346,21 +5053,24 @@ impl BattleController {
     /// the player's active weapon slot in `self.input` during 3D combat.
     pub fn handle_wheel(&mut self, delta_y: f64, settings: &mut AppSettingsStore) {
         if self.scene.spectator.is_some() && !self.is_overlay_open() { return; }
-        if !self.spawn_ctrl.is_open() && !self.scoreboard_ctrl.model.is_open() && delta_y != 0. {
+        let route = self.overlay_route();
+        if !route.spawn_visible() && !route.board_open && delta_y != 0. {
             let trigger = if delta_y < 0. { InputTrigger::WheelUp } else { InputTrigger::WheelDown };
             if self.handle_overlay_binding(trigger, true, false, settings) {
                 self.handle_overlay_binding(trigger, false, false, settings);
                 return;
             }
         }
-        if self.spawn_ctrl.is_open() {
-            self.spawn_ctrl
-                .input
-                .wheel(&self.spawn_ctrl.model, delta_y, true);
-        } else if self.scoreboard_ctrl.model.is_open() {
+        if route.board_takes_pointer() {
             self.scoreboard_ctrl
                 .model
                 .scroll(if delta_y > 0.0 { 1 } else { -1 });
+        } else if route.spawn_hidden {
+            // Put away for the wave: the wheel turns nothing on the hidden page.
+        } else if route.spawn_open {
+            self.spawn_ctrl
+                .input
+                .wheel(&self.spawn_ctrl.model, delta_y, true);
         } else if !self.pause_menu.is_open {
             // `delta_y` follows DOM `WheelEvent.deltaY` (`< 0` up, `> 0` down), whereas
             // `Input::wheel(y)` expects `> 0` for `WheelUp` (`NextPrimary`) and `< 0` for `WheelDown`.
@@ -4504,6 +5214,18 @@ fn reset_hud_layer(input: &mut [f64]) {
     }
 }
 
+/// Records a post-change refusal reason and uncommits the spawn screen only while the change
+/// screen is still open, so a late refusal never cancels a spawn click made on the death screen.
+fn apply_change_refusal(
+    change: &mut change_screen::ChangeScreen,
+    spawn_ctrl: &mut SpawnScreenController,
+    reason: String,
+) {
+    if change.refused(reason, spawn_ctrl.model.class_index) {
+        spawn_ctrl.uncommit();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4593,7 +5315,7 @@ mod tests {
     // list's first post when that is the enemy's.
     #[test]
     fn a_spawn_naming_no_post_deploys_at_a_post_of_the_players_team() {
-        let meta = |id, name: &str, team| HudPostMeta { id, name: name.into(), display_name: String::new(), position: [0.; 3], team, active: true };
+        let meta = |id, name: &str, team| HudPostMeta { id, name: name.into(), display_name: String::new(), position: [0.; 3], team, active: true, switch_radius: 0., spawnable: true };
         let metas = [meta(1, "east_yard", 2), meta(2, "west_yard", 1), meta(3, "dock", 2), meta(4, "mill", 1)];
         let mut port = LiveSpawnPort::from_hud_meta(&[], &metas, &std::collections::HashMap::new(), "cw");
         let request = |port: &mut LiveSpawnPort, post: &str| {
@@ -4609,10 +5331,115 @@ mod tests {
     }
 
     #[test]
+    fn a_late_change_refusal_never_uncommits_a_death_screen_spawn() {
+        use bfe_battle_ui::spawn::SpawnState;
+        let classes = [HudClassMeta {
+            jedi_controls: false,
+            team: 1,
+            side: "rep".into(),
+            class_name: "rep_inf_rifleman".into(),
+            registry_id: 1,
+            roster_order: 0,
+            display_name: "Clone Trooper".into(),
+            weapons: vec![],
+            weapon_ids: vec![],
+        }];
+        let metas = [HudPostMeta {
+            id: 2,
+            name: "west_yard".into(),
+            display_name: "West Yard".into(),
+            position: [0.; 3],
+            team: 1,
+            active: true,
+            switch_radius: 5.0,
+            spawnable: true,
+        }];
+        let mut port = LiveSpawnPort::from_hud_meta(
+            &classes,
+            &metas,
+            &std::collections::HashMap::new(),
+            "cw",
+        );
+        let mut summary = HudOwnSummary {
+            valid: true,
+            team: 1,
+            phase: 1,
+            post_count: 1,
+            ..Default::default()
+        };
+        summary.posts[0] = 2;
+        port.sync_from_hud(&[[0.; 4]; 8], &metas, &summary, false, 1);
+
+        let mut spawn_ctrl = SpawnScreenController::for_mission(768.0);
+        let mut screens = change_screen::Screens {
+            was_alive: true,
+            ..Default::default()
+        };
+
+        // Open the change-unit screen while alive and commit a class pick.
+        screens.change.open("west_yard".into());
+        spawn_ctrl.open(&mut port, OpenReason::Start, 768.0);
+        assert!(spawn_ctrl.spawn(&mut port).is_some());
+        assert_eq!(spawn_ctrl.model.state, SpawnState::Committed);
+        screens.change.asked(4.0);
+
+        // A refusal while the change screen is open uncommits and records the reason.
+        apply_change_refusal(
+            &mut screens.change,
+            &mut spawn_ctrl,
+            "already that class".into(),
+        );
+        assert!(screens.change.is_open());
+        assert_eq!(screens.change.reason(), Some("already that class"));
+        assert_eq!(spawn_ctrl.model.state, SpawnState::Choosing);
+
+        // Player retries on the change screen, then falls before the answer arrives.
+        assert!(spawn_ctrl.spawn(&mut port).is_some());
+        assert_eq!(spawn_ctrl.model.state, SpawnState::Committed);
+        screens.change.asked(4.0);
+        let dying = change_screen::Facts {
+            alive: false,
+            generation: 4.0,
+            dying: true,
+            first_life_spawned: true,
+            death_screen: true,
+            dt: 1.0 / 60.0,
+        };
+        for _ in 0..180 {
+            let acts = screens.frame(&dying, spawn_ctrl.is_open());
+            if acts.close {
+                spawn_ctrl.close(&mut port);
+            }
+        }
+        assert!(!screens.change.is_open());
+        assert!(!spawn_ctrl.is_open());
+
+        // Dying hold ends, death screen opens, and the player clicks SPAWN.
+        summary.phase = 3;
+        port.sync_from_hud(&[[0.; 4]; 8], &metas, &summary, false, 1);
+        let awaiting = change_screen::Facts { dying: false, ..dying };
+        let acts = screens.frame(&awaiting, spawn_ctrl.is_open());
+        assert!(acts.open_death);
+        spawn_ctrl.open(&mut port, OpenReason::Death, 768.0);
+        assert!(spawn_ctrl.spawn(&mut port).is_some());
+        assert_eq!(spawn_ctrl.model.state, SpawnState::Committed);
+
+        // A late refusal from the earlier post-change request must leave the death-screen spawn committed.
+        apply_change_refusal(
+            &mut screens.change,
+            &mut spawn_ctrl,
+            "not enough room to unfold here".into(),
+        );
+        assert!(!screens.change.is_open());
+        assert_eq!(screens.change.reason(), None);
+        assert_eq!(spawn_ctrl.model.state, SpawnState::Committed);
+    }
+
+    #[test]
     fn mobile_spawn_choice_follows_live_position_and_authority_eligibility() {
         let mut meta = HudPostMeta {
             id: 22, name: "transport-14".into(), display_name: "AT-AT".into(),
-            position: [158., -6., 119.], team: 1, active: false,
+            position: [158., -6., 119.], team: 1, active: false, switch_radius: 0., spawnable: true,
         };
         let mut port = LiveSpawnPort::from_hud_meta(&[], &[meta.clone()], &std::collections::HashMap::new(), "gcw");
         assert!(!port.posts(1)[0].eligible);
@@ -4800,7 +5627,7 @@ mod startup_policy_tests {
         request.mode = "eli".into();
         let textures = crate::scene::TextureOptions { compressed: false, max_size: 512, capabilities: 0 };
         let error = BattleController::prepare_instant_action(folder, request, 0, &BotSettings::default(),
-            "Player", textures, |_| panic!("setup draw sent a scene")).err().unwrap();
+            IaPlayer { name: "Player", career: None }, textures, |_| panic!("setup draw sent a scene")).err().unwrap();
         let common: serde_json::Value = serde_json::from_slice(&std::fs::read(root.join("common/common.json")).unwrap()).unwrap();
         let label = |key| common["strings"][bfe_content::zero_hash::fnv1a_hex(key)].as_str().unwrap();
         let expected = format!("{} ({}) could not start. The battle ended in a draw.",
@@ -4933,7 +5760,7 @@ mod family_tests {
     fn prepare(request: BattleRequest, index: usize) -> String {
         let textures = crate::scene::TextureOptions { compressed: false, max_size: 0, capabilities: 0 };
         let root = std::path::Path::new("/nonexistent/content");
-        BattleController::prepare_instant_action(root, request, index, &BotSettings::default(), "Pilot", textures, |_| {})
+        BattleController::prepare_instant_action(root, request, index, &BotSettings::default(), super::IaPlayer { name: "Pilot", career: None }, textures, |_| {})
             .err()
             .unwrap_or_default()
     }

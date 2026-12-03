@@ -81,6 +81,8 @@ pub(super) struct PageBattle {
     pub shot: Option<bfe_battle_ui::spawn::CameraShot>,
     /// The stage has the 2004 look's room (a 2005 battle's stage stands in the battle behind).
     room: bool,
+    /// Visibility multiplier for the stage as the spawn page fades out to the wave clock.
+    fade: f64,
 }
 /// An explicitly named view wins. Unknown names retain the Classic
 /// fallback; no override follows the front end that launched the battle.
@@ -162,6 +164,7 @@ impl PageBattle {
             director: director::Director::new(scene.spawn_shots.clone()),
             post: None,
             shot: if swbf2 { scene.spawn_shots.first().copied() } else { None },
+            fade: 1.,
         })
     }
     /// The look the stage's backdrop takes: the 2004 look's room hides the
@@ -270,6 +273,17 @@ impl PageBattle {
         self.rig.dragging = false;
         self.labels.forget();
         self.drawn = None;
+    }
+    /// The page put itself away while its player waits for a server battle's spawn wave (only the count shows):
+    /// as a close, so bringing it back plays its entry again.
+    pub fn put_away(&mut self) {
+        if self.was_open {
+            eprintln!("page spawn view put away for the wave");
+        }
+        self.was_open = false;
+        self.kept.forget();
+        self.strength = 0.;
+        self.rig.dragging = false;
     }
     pub fn update(
         &mut self,
@@ -561,6 +575,9 @@ impl PageBattle {
             ));
         }
     }
+    pub fn set_fade(&mut self, fade: f64) {
+        self.fade = fade.clamp(0., 1.);
+    }
     pub fn draw(
         &mut self,
         scene: &mut Scene,
@@ -575,12 +592,14 @@ impl PageBattle {
         self.drawn = Some(pose);
         let look = BattleLook::new(theme);
         let aspect = self.layout.width / self.layout.height;
+        let fade = self.fade;
+        let strength = self.strength * fade;
         gpu.before(
             &mut scene.bridge,
             &self.rig,
             aspect,
             look.index,
-            self.strength,
+            strength,
             self.dip,
         );
         unsafe {
@@ -592,7 +611,7 @@ impl PageBattle {
             &mut scene.bridge,
             &self.rig,
             look.index,
-            self.strength,
+            strength,
             self.pulse,
             dt,
         );
@@ -612,32 +631,36 @@ impl PageBattle {
         if let Some(characters) = scene.characters.as_mut().filter(|_| fresh || !soldier_stage) {
             characters.restart_preview();
         }
-        if let Some(characters) = scene.characters.as_mut().filter(|_| !walker) {
-            // The 2005 soldier stage uses the same model and attachments as the battle.
-            characters.set_saber_enhanced(saber_enhanced);
-            let records = characters.preview(
-                &mut scene.bridge,
-                class,
-                &self.rig.parent(scale),
-                dt,
-                &self.rig.inverse,
-                &self.rig.projection,
-                look.index,
-                self.building,
-            );
-            scene.draw_deployment_figure(records, locked)?;
-        } else if let Some(online) = &mut scene.online {
-            let records = online.preview(
-                &mut scene.bridge,
-                class,
-                &self.rig.parent(scale),
-                dt,
-                &self.rig.inverse,
-                &self.rig.projection,
-                look.index,
-                self.building,
-            );
-            scene.draw_deployment_figure(records..records, locked)?;
+        // Opaque stage props (unit figure and emblems) leave as the fade away begins so they never sit opaque over
+        // the fading backdrop and count panel.
+        if fade >= 0.999 {
+            if let Some(characters) = scene.characters.as_mut().filter(|_| !walker) {
+                // The 2005 soldier stage uses the same model and attachments as the battle.
+                characters.set_saber_enhanced(saber_enhanced);
+                let records = characters.preview(
+                    &mut scene.bridge,
+                    class,
+                    &self.rig.parent(scale),
+                    dt,
+                    &self.rig.inverse,
+                    &self.rig.projection,
+                    look.index,
+                    self.building,
+                );
+                scene.draw_deployment_figure(records, locked)?;
+            } else if let Some(online) = &mut scene.online {
+                let records = online.preview(
+                    &mut scene.bridge,
+                    class,
+                    &self.rig.parent(scale),
+                    dt,
+                    &self.rig.inverse,
+                    &self.rig.projection,
+                    look.index,
+                    self.building,
+                );
+                scene.draw_deployment_figure(records..records, locked)?;
+            }
         }
         self.pins.clear();
         for (index, post) in port.posts.iter().enumerate() {
@@ -680,42 +703,44 @@ impl PageBattle {
             &mut scene.bridge,
             &self.rig,
             look.index,
-            self.strength,
+            strength,
             self.flare,
             &self.pins,
         );
-        let sides = &port.teams;
-        // The other team's emblem wakes (larger, opaque, spinning the other way) while the pointer is over
-        // its plate or emblem and the player may switch to it (hoverTeam / woken).
-        let woken = if model.can_switch_teams(port) {
-            let l = self.layout;
-            let boxed = (l.height * 0.074).clamp(46., 80.) + l.width * 0.007;
-            (0..2).find(|&i| {
-                let plate = l.teams[i];
-                let (left, right) = if i == 0 {
-                    (plate[0] - boxed, plate[2])
-                } else {
-                    (plate[0], plate[2] + boxed)
-                };
-                i as u8 + 1 != model.team
-                    && self.cursor[0] >= left
-                    && self.cursor[0] <= right
-                    && self.cursor[1] >= plate[1]
-                    && self.cursor[1] <= plate[3]
-            })
-        } else {
-            None
-        };
-        gpu.logos(
-            &mut scene.bridge,
-            &self.rig,
-            self.layout,
-            model.team,
-            self.logo_spin,
-            self.logo_swap / 0.4,
-            woken,
-            [sides[0].side.as_str(), sides[1].side.as_str()],
-        );
+        if fade >= 0.999 {
+            let sides = &port.teams;
+            // The other team's emblem wakes (larger, opaque, spinning the other way) while the pointer is over
+            // its plate or emblem and the player may switch to it (hoverTeam / woken).
+            let woken = if model.can_switch_teams(port) {
+                let l = self.layout;
+                let boxed = (l.height * 0.074).clamp(46., 80.) + l.width * 0.007;
+                (0..2).find(|&i| {
+                    let plate = l.teams[i];
+                    let (left, right) = if i == 0 {
+                        (plate[0] - boxed, plate[2])
+                    } else {
+                        (plate[0], plate[2] + boxed)
+                    };
+                    i as u8 + 1 != model.team
+                        && self.cursor[0] >= left
+                        && self.cursor[0] <= right
+                        && self.cursor[1] >= plate[1]
+                        && self.cursor[1] <= plate[3]
+                })
+            } else {
+                None
+            };
+            gpu.logos(
+                &mut scene.bridge,
+                &self.rig,
+                self.layout,
+                model.team,
+                self.logo_spin,
+                self.logo_swap / 0.4,
+                woken,
+                [sides[0].side.as_str(), sides[1].side.as_str()],
+            );
+        }
         scene.bridge.r.core.state.reset();
         Ok(())
     }

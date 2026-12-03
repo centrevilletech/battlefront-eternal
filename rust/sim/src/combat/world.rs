@@ -45,8 +45,23 @@ pub struct ArcTarget {
 /// A hurt's `info` as onDamaged receives it ({ ...info, source }): what the
 /// AI's alerts and the damage event read. Fields the hurt's info did not
 /// carry are None (a fall's damage has none at all).
+/// What a hurt is to the host's spawn protection. A hit (a round, a melee strike, a blast, an
+/// arc, a power's burn or poison, a Space weapon on a soldier) is stopped while its victim is
+/// protected; anything the battle itself orders (a respawn or suicide, a death or damage region,
+/// a fall or leaving the world, leaving the battlefield, the crew of a destroyed vehicle or craft,
+/// an animated prop, the hero's timer) always lands. Every hurt defaults to a hit unless its
+/// caller asks for an ordered death.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DamageKind {
+    #[default]
+    Hit,
+    Ordered,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct DamageInfo {
+    /// A hit, which spawn protection stops, or a hurt the battle orders, which always lands.
+    pub kind: DamageKind,
     /// "explosion" for a blast's (the only kind combat itself makes).
     pub explosion: bool,
     pub amount: Option<f64>,
@@ -112,6 +127,8 @@ pub trait CombatWorld: WeaponDraws {
     fn remote_of(&mut self, weapon: u32) -> Option<Droid>;
     fn remote_enter(&mut self, droid: Droid, unit: &mut Unit, combat: &mut Combat);
     fn remote_kill(&mut self, droid: Droid, unit: &mut Unit, combat: &mut Combat);
+    /// remoteLaunch: `false` only when the droid is refused because it cannot be published (the
+    /// throw is handed back); every other outcome, no free droid slot among them, spends it.
     #[allow(clippy::too_many_arguments)]
     fn remote_launch(
         &mut self,
@@ -123,7 +140,7 @@ pub trait CombatWorld: WeaponDraws {
         admission: Option<f64>,
         unit: &mut Unit,
         combat: &mut Combat,
-    );
+    ) -> bool;
 
     // ---- A repair tool (lockOn, repair).
     #[allow(clippy::too_many_arguments)]
@@ -191,6 +208,8 @@ pub trait CombatWorld: WeaponDraws {
     fn detonator_trigger(&mut self, _weapon: u32, _unit: &mut Unit, _combat: &mut Combat) -> bool {
         false
     }
+    /// A thrown or dispensed weapon started its throw on this tick.
+    fn throw_started(&mut self, _unit: &Unit) {}
     /// meleeStrike().
     fn melee_strike(&mut self, unit: &mut Unit, combat: &mut Combat);
     /// Record the weapon responsible for this chain before it can synchronously kill a target.
@@ -203,6 +222,10 @@ pub trait CombatWorld: WeaponDraws {
     /// The game family of the battle this world belongs to.
     fn battle_family(&self) -> bfe_family::GameFamily {
         bfe_family::GameFamily::Swbf1
+    }
+    /// Whether this unit's life is still under the host's spawn protection (no damage at all).
+    fn spawn_protected(&self, _unit: &Unit) -> bool {
+        false
     }
     /// arcTargets(): what the arc caster can link.
     fn arc_targets(&mut self) -> Vec<ArcTarget>;

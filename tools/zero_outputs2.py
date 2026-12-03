@@ -235,6 +235,10 @@ class Receipt:
                          missionInputs=saved.get("missionInputs"), outputs=saved.get("outputs"),
                          previousOutputs=saved.get("previousOutputs"), sharedFiles=saved.get("sharedFiles"),
                          addOns=[], skippedAddOns=[], failed=[], skipped=[], failures=[])
+        # What the tree was prepared with (the Enhanced sound or not) stays in every rewrite of the record until
+        # the run's end writes it anew: an update stopped half way is resumed with the same choice.
+        if isinstance(saved.get("extras"), dict):
+            self.data["extras"] = saved["extras"]
 
     def done(self, key):
         return key in self.data["done"]
@@ -328,11 +332,11 @@ def unlisted(rel):
 
 # The optional drawing-only packs' folders, each written by optional steps of its own (step keys "<folder>:...") and
 # listed with the shared files once its step ends, never in the receipt's plan: the water of a world without a
-# terrain grid, the pieces units break into, the props attached to placed objects, a map's haze and the list of the
-# menu's movies. A library plays without them, and a pack stopped before it was listed is built again by its own
+# terrain grid, the pieces units break into, the pulse values of the maps' energy materials (energy/<map>.json),
+# the props attached to placed objects, a map's haze and the list of the menu's movies. A library plays without them, and a pack stopped before it was listed is built again by its own
 # step, so a file there never decides whether a core step is done. The client's check of a library walks past the
 # same folders (OPTIONAL_PACKS in rust/bfe-desktop/src/swbf2_tree.rs): one rule on both sides.
-OPTIONAL_PACKS = ("water", "pieces", "attached", "haze", "movies")
+OPTIONAL_PACKS = ("water", "pieces", "energy", "attached", "haze", "movies")
 
 
 def listed(rows):

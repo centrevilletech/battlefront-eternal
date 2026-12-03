@@ -362,6 +362,7 @@ mod tests {
             fn legacy(&mut self, _weapon: u32) -> f64 { 0.5 }
             fn seeded(&mut self, _seed: f64, _value: f64) {}
             fn admit(&mut self, _weapon: u32) -> Admission { Admission::Yes }
+            fn record_weapon_fault(&mut self, detail: &'static str) { panic!("weapon input fault: {detail}") }
         }
 
         let mut w = World::new();
@@ -448,6 +449,7 @@ mod tests {
             power_input: Default::default(),
             energy_before: 100.0,
             power_thrust: 1.0,
+            endurance: false,
             blast_pending: false,
             offhand_gun_salvo: false,
             offhand_gun_anim: None,
@@ -606,6 +608,7 @@ mod tumble_tests {
             power_input: Default::default(),
             energy_before: 100.0,
             power_thrust: 1.0,
+            endurance: false,
             blast_pending: false,
             offhand_gun_salvo: false,
             offhand_gun_anim: None,
@@ -843,6 +846,7 @@ mod tumble_tests {
             power_input: Default::default(),
             energy_before: 100.0,
             power_thrust: 1.0,
+            endurance: false,
             blast_pending: false,
             offhand_gun_salvo: false,
             offhand_gun_anim: None,

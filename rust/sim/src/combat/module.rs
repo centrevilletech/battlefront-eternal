@@ -45,6 +45,11 @@ fn content(owner: &mut CombatOwner) -> &mut Content {
     })
 }
 
+/// Install prebuilt combat definitions on a world (for deterministic tests).
+pub fn set_defs_in(w: &mut crate::world::owner::World, defs: CombatDefs) {
+    content(&mut w.combat).defs = Rc::new(defs);
+}
+
 /// The combat classes and weapons the battle has given the module (a
 /// command's or the units' phase's own handle on them).
 pub(crate) fn defs_in(owner: &mut CombatOwner) -> Rc<CombatDefs> { content(owner).definitions() }
@@ -132,7 +137,14 @@ fn obj_of(v: Js) -> Rc<JsObj> {
 
 /// Weapon class `id` (the battle's weapon table), its definition in the
 /// call block.
-pub(crate) fn cmb_weapon_in(w: &mut crate::world::owner::World, id: u32) { let family = w.movement.family(); let value = call_value(&w.sim); content(&mut w.combat).weapon_for_family(family, id, value); }
+pub(crate) fn cmb_weapon_in(w: &mut crate::world::owner::World, id: u32) {
+    let family = w.movement.family();
+    let value = call_value(&w.sim);
+    let faults = content(&mut w.combat).weapon_for_family(family, id, value);
+    if faults > 0 {
+        w.record_fault(crate::world::owner::FaultKind::WeaponData, "invalid numeric field in weapon definition");
+    }
+}
 
 /// Unit class `id` (the battle's unitClass table): what combat reads of it
 /// (AddHealth, base, its loadout, its cameras, its model's box), in the
@@ -410,6 +422,15 @@ impl JsWorld<'_, '_> {
             crate::units::f3::put_arc_in(&mut self.w.units, self.r, targets);
         }
     }
+
+    /// Give back a recon slot reserved for a launch that is refused.
+    fn release_admission(&mut self, token: f64) {
+        if let Some(services) = self.recon.as_mut() {
+            if let Some(reservation) = services.recon.reservation(token) {
+                services.recon.cancel(reservation);
+            }
+        }
+    }
 }
 
 impl WeaponDraws for JsWorld<'_, '_> {
@@ -434,6 +455,26 @@ impl WeaponDraws for JsWorld<'_, '_> {
             .recon
             .reserve(&self.w.sim.store)
             .map_or(Admission::No, |r| Admission::Token(crate::recon::Authority::token(r)));
+    }
+
+    fn admit_visible(&mut self, weapon: u32, state: &mut Weapon) -> Admission {
+        if !self.remotes {
+            return Admission::Yes;
+        }
+        if let Some((class, _)) = crate::recon::module::weapon_opt_in(self.w, state.def) {
+            if !self.w.remote_publishable(class) {
+                self.w.record_fault(
+                    crate::world::owner::FaultKind::UnpublishableRemote,
+                    "recon droid class absent from wire registry",
+                );
+                return Admission::No;
+            }
+        }
+        self.admit(weapon)
+    }
+
+    fn record_weapon_fault(&mut self, detail: &'static str) {
+        self.w.record_fault(crate::world::owner::FaultKind::WeaponTick, detail);
     }
 }
 
@@ -490,13 +531,29 @@ impl CombatWorld for JsWorld<'_, '_> {
         return;
     }
 
-    fn remote_launch(&mut self, weapon: u32, origin: &Vector3, velocity: &Vector3, yaw: f64, team: f64, admission: Option<f64>, unit: &mut Unit, combat: &mut Combat) {
+    fn remote_launch(&mut self, weapon: u32, origin: &Vector3, velocity: &Vector3, yaw: f64, team: f64, admission: Option<f64>, unit: &mut Unit, combat: &mut Combat) -> bool {
         // CombatWorld.remoteLaunch is a no-op for bots without a context,
         // even though their remote weapon still consumes its throw.
-        let Some(context) = crate::recon::module::context_for_in(self.w, self.r, self.life) else { return };
+        let Some(context) = crate::recon::module::context_for_in(self.w, self.r, self.life) else { return true };
         let definition = combat.weapons[weapon as usize].def;
-        let (class, immediate) = crate::recon::module::weapon_in(self.w, definition);
+        let Some((class, immediate)) = crate::recon::module::weapon_opt_in(self.w, definition) else {
+            if let Some(token) = admission {
+                self.release_admission(token);
+            }
+            self.w.record_fault(crate::world::owner::FaultKind::UnpublishableRemote, "remote weapon has no prepared droid class");
+            return false;
+        };
+        if !self.w.remote_publishable(class) {
+            if let Some(token) = admission {
+                self.release_admission(token);
+            }
+            self.w.record_fault(crate::world::owner::FaultKind::UnpublishableRemote, "recon droid class absent from wire registry");
+            return false;
+        }
         let (origin, velocity) = (*origin, *velocity);
+        // From here the throw is spent whatever happens, as in the original game: no free droid
+        // slot, or a launch the authority refuses, still uses it up. Only the two refusals above
+        // (a droid that cannot be published) hand the throw back.
         self.changing(unit, combat, |w, authority| {
             let mut services = authority.unwrap();
             let authority = services.recon;
@@ -514,7 +571,7 @@ impl CombatWorld for JsWorld<'_, '_> {
                 crate::recon::module::publish_active_in(w, authority);
             }
         });
-        return;
+        true
     }
 
     fn lock_on(&mut self, eye: &Vector3, dir: &Vector3, _weapon: u32, tool: &Weapon, current: Option<RepairTarget>, held: bool, team: f64) -> Option<RepairTarget> {
@@ -592,6 +649,14 @@ impl CombatWorld for JsWorld<'_, '_> {
     fn dispense(&mut self, weapon: u32, most: f64, origin: &Vector3, velocity: &Vector3, yaw: f64, team: f64, unit: &mut Unit, combat: &mut Combat) -> bool {
         let w = &combat.weapons[weapon as usize];
         let service = crate::units::f3::weapon_service_in(&self.w.units, w.def, w.level);
+        let Some(def) = service.item else {
+            self.w.record_fault(crate::world::owner::FaultKind::UnpublishableItem, "dispenser has no prepared item definition");
+            return false;
+        };
+        if !self.w.item_publishable(def.0) {
+            self.w.record_fault(crate::world::owner::FaultKind::UnpublishableItem, "dispenser item absent from wire registry");
+            return false;
+        }
         // Borrow buffers out of the sidecar before F1 can recursively
         // damage or publish items. No binding borrow crosses that work.
         let mut frame = crate::units::f3::items_in(&mut self.w.units).take(self.r.slot, self.life, w.def, w.level as u32);
@@ -604,6 +669,12 @@ impl CombatWorld for JsWorld<'_, '_> {
             world.finish();
         });
         crate::units::f3::items_in(&mut self.w.units).restore(frame);
+        if !made
+            && self.w.movement.family() == bfe_family::GameFamily::Swbf2
+            && service.item.is_some_and(|d| crate::ordnance::module::is_turret_item_in(&self.w.ordnance, d))
+        {
+            crate::ordnance::module::record_deploy_refused_in(&mut self.w.ordnance, self.r.slot, self.life as u32);
+        }
         return made;
     }
 
@@ -643,7 +714,14 @@ impl CombatWorld for JsWorld<'_, '_> {
             world.finish();
         });
         crate::units::f3::items_in(&mut self.w.units).restore(frame);
+        if count > 0 {
+            crate::units::f3::end_spawn_on_attack_in(&mut self.w.units, self.r.slot, unit.human);
+        }
         count > 0
+    }
+
+    fn throw_started(&mut self, unit: &Unit) {
+        crate::units::f3::end_spawn_on_attack_in(&mut self.w.units, self.r.slot, unit.human);
     }
 
     fn melee_strike(&mut self, unit: &mut Unit, combat: &mut Combat) {
@@ -667,6 +745,10 @@ impl CombatWorld for JsWorld<'_, '_> {
 
     fn battle_family(&self) -> bfe_family::GameFamily {
         self.w.movement.family()
+    }
+
+    fn spawn_protected(&self, unit: &Unit) -> bool {
+        crate::units::f3::spawn_protected_in(&self.w.units, self.r.slot, unit)
     }
 
     fn arc_targets_into(&mut self, out: &mut Vec<ArcTarget>) {
@@ -709,17 +791,25 @@ impl CombatWorld for JsWorld<'_, '_> {
         let Some(super::live::ArcVictim::Unit(target)) = self.arc.as_ref().and_then(|a| a.get(index).copied()) else {
             return;
         };
-        let Some((victim_life, victim_team, victim_human)) = self
+        let Some((victim_life, victim_team, victim_human, protected)) = self
             .w
             .sim
             .store
             .unit
             .get(target)
             .filter(|u| u.alive && !u.dead && !u.removed)
-            .map(|u| (super::powers::LifeKey::of(target, u), u.team, u.human))
+            .map(|u| (
+                super::powers::LifeKey::of(target, u),
+                u.team,
+                u.human,
+                crate::units::f3::spawn_protected_in(&self.w.units, target.slot, u),
+            ))
         else {
             return;
         };
+        if protected {
+            return;
+        }
         let ff = crate::units::f3::friendly_fire_in(&self.w.units);
         if super::impacts::team_damage(self.team, self.human, victim_team, victim_human, ff) <= 0.0 {
             return;
@@ -784,6 +874,7 @@ impl CombatWorld for JsWorld<'_, '_> {
     }
 
     fn fired(&mut self, shot: &Shot, unit: &mut Unit, combat: &mut Combat) {
+        crate::units::f3::end_spawn_on_attack_in(&mut self.w.units, self.r.slot, unit.human);
         // instrument.onFired is a pure notice. Capture its origin and life
         // now; later separation or reuse must not change the journal row.
         crate::wire::shots::native_observe_in(self.w, self.r.slot as f64, unit.generation, unit.generation);
@@ -881,6 +972,11 @@ impl CombatWorld for JsWorld<'_, '_> {
             }
         });
         unit.controller = controller;
+        // A quiet exit (a hero take, a change of unit, spectating) is no death: no death record, no kill line,
+        // and its body drops nothing.
+        if self.w.battle.quiet_exit == Some(self.r) {
+            return;
+        }
         F3DeathNotice {
             key,
             attacker,
@@ -908,6 +1004,11 @@ impl CombatWorld for JsWorld<'_, '_> {
     }
 
     fn blown_apart(&mut self, health: f64, unit: &mut Unit, combat: &mut Combat) {
+        // A quiet exit leaves whole: no death blast, no pieces.
+        if self.w.battle.quiet_exit == Some(self.r) {
+            combat.blow_apart = false;
+            return;
+        }
         let reference = self.r;
         self.changing(unit, combat, |w, recon| super::live::blow_apart_in(w, reference, health, recon));
         return;
@@ -1100,9 +1201,11 @@ impl Content {
             .copied()
             .unwrap_or_else(|| super::impacts::BlastPacket::read(&Js::Undefined))
     }
-    fn weapon_for_family(&mut self, family: bfe_family::GameFamily, id: u32, value: Js) {
+    fn weapon_for_family(&mut self, family: bfe_family::GameFamily, id: u32, value: Js) -> u32 {
         let class = WeaponClass::new_for_family(family, obj_of(value));
+        let faults = class.data_faults();
         Rc::make_mut(&mut self.defs).weapons.set(DefId(id), class);
+        faults
     }
     fn class(&mut self, id: u32, value: Js) {
         let class = obj_of(value);
@@ -1121,6 +1224,27 @@ impl Content {
 
 
 pub(crate) fn defs_ref(owner:&CombatOwner)->&CombatDefs { &owner.content.as_ref().expect("prepared combat content").defs }
+
+/// Tests give a prepared battle one more weapon class (`fields` over a cannon).
+#[cfg(test)]
+pub(crate) fn test_weapon(owner: &mut CombatOwner, fields: &[(&str, f64)]) -> DefId {
+    let defs = Rc::make_mut(&mut content(owner).defs);
+    let id = DefId(u32::try_from(defs.weapons.classes.len()).expect("few weapon classes"));
+    let mut all = vec![("base".into(), Js::Str("cannon".into()))];
+    all.extend(fields.iter().map(|(k, v)| ((*k).into(), Js::Num(*v))));
+    defs.weapons.set(id, WeaponClass::new(Rc::new(JsObj { fields: all, def: None })));
+    id
+}
+
+#[cfg(test)]
+pub(crate) fn test_weapon_js(owner: &mut CombatOwner, fields: &[(&str, Js)]) -> DefId {
+    let defs = Rc::make_mut(&mut content(owner).defs);
+    let id = DefId(u32::try_from(defs.weapons.classes.len()).expect("few weapon classes"));
+    let mut all = vec![("base".into(), Js::Str("cannon".into()))];
+    all.extend(fields.iter().map(|(k, v)| ((*k).into(), v.clone())));
+    defs.weapons.set(id, WeaponClass::new(Rc::new(JsObj { fields: all, def: None })));
+    id
+}
 
 #[cfg(test)]
 #[test]
@@ -1211,4 +1335,105 @@ fn swbf2_burn_arc_target_respects_friendly_fire_policy() {
         world.combat.power_effects.burning(ally_life).is_some(),
         "teammate should ignite when friendly fire is on"
     );
+}
+
+#[cfg(test)]
+#[test]
+fn swbf2_burn_arc_target_respects_spawn_protection() {
+    use crate::battle::script::tests::combat_arena;
+
+    let mut world = combat_arena();
+    world.movement.select_family(bfe_family::GameFamily::Swbf2).unwrap();
+    let caster = world.sim.store.unit.iter()
+        .find(|(_, u)| u.team == 1.0 && u.alive && !u.dead && !u.removed)
+        .unwrap().0;
+    let victim = world.sim.store.unit.iter()
+        .find(|(_, u)| u.team == 2.0 && u.alive && !u.dead && !u.removed)
+        .unwrap().0;
+    world.sim.store.unit.get_mut(victim).unwrap().human = true;
+    let victim_life = super::powers::LifeKey::of(victim, world.sim.store.unit.get(victim).unwrap());
+
+    crate::units::f3::set_tick_in(&mut world.units, 0);
+    crate::units::f3::set_spawn_protection_in(&mut world.units, 3);
+    crate::units::f3::note_spawn_in(&mut world.units, victim.slot);
+    crate::units::f3::with_services_in(&mut world, |world, services| {
+        let (unit, combat) = take_in(world, caster);
+        let mut scene = JsWorld::with_services_in(world, caster, &unit, &combat, services);
+        scene.arc = Some(vec![super::live::ArcVictim::Unit(victim)]);
+        scene.apply_burn_arc_target(0, 25.0, 2.0, None);
+        scene.finish();
+        put_in(world, caster, unit, combat);
+    });
+    assert!(
+        world.combat.power_effects.burning(victim_life).is_none(),
+        "spawn-protected player must not be ignited"
+    );
+
+    crate::units::f3::set_tick_in(&mut world.units, 180);
+    crate::units::f3::with_services_in(&mut world, |world, services| {
+        let (unit, combat) = take_in(world, caster);
+        let mut scene = JsWorld::with_services_in(world, caster, &unit, &combat, services);
+        scene.arc = Some(vec![super::live::ArcVictim::Unit(victim)]);
+        scene.apply_burn_arc_target(0, 25.0, 2.0, None);
+        scene.finish();
+        put_in(world, caster, unit, combat);
+    });
+    assert!(
+        world.combat.power_effects.burning(victim_life).is_some(),
+        "player ignites once spawn protection ends"
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn unpublishable_item_and_remote_are_refused_at_creation_and_counted() {
+    use crate::gen::{WireStoreDefinition, WireStoreSetup};
+    use crate::wire::store_capture::Capture;
+    use crate::world::owner::World;
+
+    let mut world = World::new();
+    let unbuilt = world.sim.strings.intern_str("unbuilt");
+    let built = world.sim.strings.intern_str("built");
+    let destroyed = world.sim.strings.intern_str("destroyed");
+    let setup = WireStoreSetup {
+        unbuilt,
+        built,
+        destroyed,
+        item_capacity: 8,
+        remote_capacity: 8,
+        entity_capacity: 16,
+        record_capacity: 64,
+        seat_capacity: 8,
+        items: vec![WireStoreDefinition { definition: 0, id: 1 }],
+        remotes: vec![WireStoreDefinition { definition: 0, id: 1 }],
+        ..Default::default()
+    };
+    let capture = Capture::new(&setup, &world.sim.strings).unwrap();
+    // Directly exercise World::item_publishable and World::remote_publishable against Capture's maps.
+    assert_eq!(capture.item_id(0), 1.0);
+    assert_eq!(capture.item_id(1), 0.0);
+    assert!(capture.remote_id(0).is_some());
+    assert!(capture.remote_id(1).is_none());
+
+    // Without a wire source, spawn is permitted; with a wire source, unregistered defs are refused.
+    assert!(world.item_publishable(1));
+    assert!(world.remote_publishable(1));
+    world.sim.calls.result(WireStoreSetup::WORDS, |row, heap| setup.put(row, heap));
+    let source = crate::wire::store_source::wire_store_source_create_in(&mut world);
+    assert!(source > 0);
+    assert!(world.item_publishable(0));
+    assert!(!world.item_publishable(1), "unregistered item def must be refused");
+    assert!(world.remote_publishable(0));
+    assert!(!world.remote_publishable(1), "unregistered remote class must be refused");
+
+    // Spawning an unregistered item via ordnance Cx::spawn must refuse, spawn nothing, and count a battle fault.
+    {
+        let mut ord = crate::ordnance::module::JsWorld::with_services(&mut world, None);
+        let mut cx = crate::ordnance::Cx::new(&mut ord);
+        assert!(cx.spawn(DefId(1), [0.0; 3], [0.0; 3], 0.0, ItemOwner::Null, 1.0).is_none());
+        ord.finish();
+    }
+    assert!(world.sim.store.items.items.is_empty(), "unpublishable item must never enter world");
+    assert_eq!(world.battle_faults(), 1);
+    assert_eq!(world.fault_counts().unpublishable_item, 1);
 }

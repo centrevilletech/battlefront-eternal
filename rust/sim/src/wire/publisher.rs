@@ -14,6 +14,7 @@ const OUTPUT_WORDS: usize = 4096;
 #[derive(Default, Clone, Copy)]
 pub struct Actor {
     pub present: bool, pub spectator: bool, pub unit: Option<(f64, f64)>, pub position: Option<[f64; 3]>,
+    pub spawn_protected: bool,
     pub ack: f64, pub ack_tick: f64, pub discarded_input: f64, pub discarded_actions: f64,
 }
 pub struct Correction<'a> { pub id: f64, pub generation: f64, pub schema: f64, pub payload: &'a [u8] }
@@ -25,6 +26,10 @@ pub struct Correction<'a> { pub id: f64, pub generation: f64, pub schema: f64, p
 /// decoding them.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct OwnFacts { pub client: u32, pub epoch: f64, pub tick: f64, pub complete: bool, pub correction: Option<(f64, u8)> }
+/// A manned 2005 turret's `(turret_id, [ask_yaw, ask_pitch])` for its gunner's own datagram.
+pub type TurretAsk = (f64, [f64; 2]);
+/// Own correction paired with an optional manned 2005 turret's asked aim.
+pub struct OwnCapture<'a> { pub correction: Correction<'a>, pub turret_ask: Option<TurretAsk> }
 /// The source owns canonical records. Implementations supply only retained
 /// borrows; neither an actor facade nor a host callback is invoked here.
 pub trait World {
@@ -33,20 +38,26 @@ pub trait World {
     fn actor(&self, peer: u32) -> Actor;
     fn summaries(&mut self, peer: u32, epoch: f64, fields: &mut Fields) -> Result<()>;
     fn own(&mut self, peer: u32, epoch: f64) -> Result<Correction<'_>>;
+    /// Own correction together with a manned 2005 turret's `(turret_id, [ask_yaw, ask_pitch])`
+    /// when the player is manning one; `None` for 2004, bots and unmounted players.
+    fn own_with_ask(&mut self, peer: u32, epoch: f64) -> Result<OwnCapture<'_>> {
+        Ok(OwnCapture { correction: self.own(peer, epoch)?, turret_ask: None })
+    }
     fn events(&mut self, events: &mut super::journal::Events);
     fn created(&self) -> &[WireDynamicFact] { &[] }
     fn retired(&self) -> &[u32] { &[] }
     fn status(&self, id: crate::store::StrId) -> &[u16];
     fn edges(&self,_handle:usize)->Option<&super::edges::Host> {None}
 }
-/// Own summaries have two protocol fields. Their nested byte allocations
-/// return to this client when the next staggered capture replaces them.
+/// Own summaries hold up to three protocol fields (spawn, personal record and a
+/// manned 2005 turret's asked aim). Their nested byte allocations return to
+/// this client when the next staggered capture replaces them.
 pub struct Fields { pub values: Vec<WireField>, spare: Vec<WireField> }
 impl Default for Fields {
-    // ownSummaryFields keeps only the spawn and personal-record schemas.
-    // Separate free and live banks let a replacement reuse both byte vectors.
+    // ownSummaryFields keeps the spawn, personal-record and gunner turret-aim schemas.
+    // Separate free and live banks let a replacement reuse every byte vector.
     // A failed copy returns its bank before the next publication retries.
-    fn default() -> Self { Self { values: Vec::with_capacity(2), spare: (0..2).map(|_| WireField { payload: Vec::with_capacity(900), ..Default::default() }).collect() } }
+    fn default() -> Self { Self { values: Vec::with_capacity(3), spare: (0..3).map(|_| WireField { payload: Vec::with_capacity(900), ..Default::default() }).collect() } }
 }
 impl Fields {
     pub fn clear(&mut self) { self.spare.extend(self.values.drain(..)); }
@@ -56,6 +67,27 @@ impl Fields {
         field.id = source.id; field.schema = source.schema; field.generation = source.generation;
         field.payload.clear(); field.payload.extend_from_slice(&source.payload); self.values.push(field); Ok(())
     }
+    pub fn remove_schema(&mut self, schema: f64) {
+        let mut i = 0;
+        while i < self.values.len() {
+            if self.values[i].schema == schema {
+                let field = self.values.remove(i);
+                self.spare.push(field);
+            } else {
+                i += 1;
+            }
+        }
+    }
+    pub fn push_turret_ask(&mut self, id: f64, tick: f64, ask: [f64; 2]) -> Result<()> {
+        let mut field = self.spare.pop().ok_or("own summary capacity exceeded")?;
+        if super::turret_aim::LEN > field.payload.capacity() { self.spare.push(field); return Err("summary exceeds bounds"); }
+        field.id = id;
+        field.schema = super::turret_aim::SCHEMA;
+        field.generation = tick;
+        super::turret_aim::encode_safe(ask, &mut field.payload);
+        self.values.push(field);
+        Ok(())
+    }
 }
 pub struct Personal {
     // The transport client id and the source's qualified peer id have
@@ -63,7 +95,7 @@ pub struct Personal {
     // Native ACK admission consults this ring before settling the outbox.
     // Queued event identities remain independent of own-body baselines.
     pub peer: u32, pub ring: own_ring::Ring, pub outbox: delivery::Outbox,
-    pub fields: Fields, pub cached: bool,
+    pub fields: Fields, pub cached: bool, pub spawn_protected: bool,
     /// Qualified identity in this battle's edge bank. A released owner never
     /// follows the next occupant of its storage slot.
     pub edges: usize,
@@ -71,7 +103,7 @@ pub struct Personal {
 }
 impl Personal {
     pub fn new(peer: u32, edges: usize) -> Result<Self> {
-        Ok(Self { peer, ring: own_ring::Ring::new(128)?, outbox: delivery::Outbox::new(300.), fields: Fields::default(), cached: false, edges,
+        Ok(Self { peer, ring: own_ring::Ring::new(128)?, outbox: delivery::Outbox::new(300.), fields: Fields::default(), cached: false, spawn_protected: false, edges,
             correction: Writer(Vec::with_capacity(2200)), summaries: Writer(Vec::with_capacity(2048)), packet: Writer(Vec::with_capacity(1100)) })
     }
 }
@@ -309,14 +341,25 @@ impl Publisher {
                 let group = if recipient.full { Some(self.group(runtime, tick, host.epoch, base, host.interval)?) } else { None };
                 if recipient.full && base == 0. { c.metrics[6] += 1.; }
                 let p = c.publication.as_mut().unwrap();
-                if !p.cached || tick >= c.summaries_due {
+                if !p.cached || tick >= c.summaries_due || p.spawn_protected != recipient.actor.spawn_protected {
                     if recipient.actor.spectator { p.fields.clear(); } else { world.summaries(p.peer, host.epoch, &mut p.fields)?; }
-                    p.cached = true; c.summaries_due = tick + 6.;
+                    p.cached = true; p.spawn_protected = recipient.actor.spawn_protected; c.summaries_due = tick + 6.;
                 }
                 // An awaiting player can publish spawn choices before a body
                 // exists. Keep those summaries, but never fabricate a physics
                 // checkpoint for a bodiless actor.
-                let correction = if recipient.actor.spectator || recipient.actor.unit.is_none() { None } else { Some(world.own(p.peer, host.epoch)?) };
+                let (correction, turret_ask) = if recipient.actor.spectator || recipient.actor.unit.is_none() {
+                    (None, None)
+                } else {
+                    let captured = world.own_with_ask(p.peer, host.epoch)?;
+                    (Some(captured.correction), captured.turret_ask)
+                };
+                // A manned 2005 turret's asked aim travels only in its gunner's own datagram,
+                // refreshed every publication tick (never cached across ticks and never in BNS1).
+                p.fields.remove_schema(super::turret_aim::SCHEMA);
+                if let Some((turret_id, ask)) = turret_ask {
+                    p.fields.push_turret_ask(turret_id, tick, ask)?;
+                }
                 // prepareOwn stores exactly the new personal field set, while
                 // a missing correction inherits its chosen baseline's body.
                 // It commits before cosmetic packing, as the prior host did.
@@ -401,5 +444,93 @@ impl Publisher {
             let start = at + i * WirePublishedGroup::WORDS; heap[start..start + WirePublishedGroup::WORDS].copy_from_slice(&words);
         }
         self.block.finish();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        gen::WireField,
+        store::Strings,
+        wire::{bounds::Capacity, edges::Host as EdgeHost, host::Host, journal::Events, PositionBounds},
+    };
+
+    struct ToggleWorld {
+        protected: bool,
+        summary_calls: Vec<f64>,
+        own: Vec<u8>,
+        strings: Strings,
+    }
+
+    impl World for ToggleWorld {
+        fn capture(&mut self, tick: f64, epoch: f64, runtime: &mut Runtime) -> Result<()> {
+            runtime.capture_canonical(tick, epoch, &[], std::iter::empty(), &self.strings)
+        }
+        fn actor(&self, peer: u32) -> Actor {
+            Actor {
+                present: true,
+                spectator: false,
+                unit: Some((f64::from(peer), 1.)),
+                position: Some([0., 0., 0.]),
+                spawn_protected: self.protected,
+                ack: 1.,
+                ack_tick: 1.,
+                discarded_input: 0.,
+                discarded_actions: 0.,
+            }
+        }
+        fn summaries(&mut self, _peer: u32, _epoch: f64, fields: &mut Fields) -> Result<()> {
+            self.summary_calls.push(if self.protected { 1. } else { 0. });
+            fields.clear();
+            let mut payload = vec![0u8; 28];
+            payload[14] = if self.protected { 3 } else { 1 };
+            fields.push(&WireField { id: 65536., schema: 3., generation: 1., payload })
+        }
+        fn own(&mut self, _peer: u32, _epoch: f64) -> Result<Correction<'_>> {
+            Ok(Correction { id: 1., generation: 1., schema: 11., payload: &self.own })
+        }
+        fn events(&mut self, events: &mut Events) { events.begin(); }
+        fn status(&self, id: StrId) -> &[u16] { self.strings.units(id) }
+        fn edges(&self, _handle: usize) -> Option<&EdgeHost> { None }
+    }
+
+    #[test]
+    fn publisher_refreshes_own_summaries_immediately_when_spawn_protection_changes() {
+        let bounds = PositionBounds::LEGACY;
+        let mut runtime = Runtime::for_battle(bounds, Capacity::FULL);
+        runtime.reserve_world(4, Capacity::FULL.fields).unwrap();
+        let mut host = Host::new(false, 100_000., 5000., 1.);
+        let mut publisher = Publisher::for_battle(bounds, Capacity::FULL);
+        publisher.admit(1);
+        host.add(1, 0.);
+        {
+            let c = host.client_mut(1);
+            c.started = true;
+            c.ready = true;
+            c.publication = Some(Personal::new(1, 0).unwrap());
+        }
+        let mut world = ToggleWorld { protected: true, summary_calls: Vec::new(), own: vec![0; 16], strings: Strings::default() };
+
+        // Tick 2 (online interval=2): initial publish captures protected=true (summaries_due = 8).
+        host.client_mut(1).heard_at = 32.;
+        publisher.run(&mut host, &mut runtime, &mut world, 2., 32., 1_700_000_000_032., 0.);
+        assert_eq!(world.summary_calls, vec![1.]);
+
+        // Tick 4: unchanged protection before summaries_due uses cached summaries.
+        host.client_mut(1).heard_at = 64.;
+        publisher.run(&mut host, &mut runtime, &mut world, 4., 64., 1_700_000_000_064., 0.);
+        assert_eq!(world.summary_calls, vec![1.]);
+
+        // Tick 6: protection flips to false before summaries_due -> refreshes immediately on tick 6.
+        world.protected = false;
+        host.client_mut(1).heard_at = 96.;
+        publisher.run(&mut host, &mut runtime, &mut world, 6., 96., 1_700_000_000_096., 0.);
+        assert_eq!(world.summary_calls, vec![1., 0.]);
+
+        // Tick 8: stays false before new summaries_due (12) -> no redundant refresh.
+        host.client_mut(1).heard_at = 128.;
+        publisher.run(&mut host, &mut runtime, &mut world, 8., 128., 1_700_000_000_128., 0.);
+        assert_eq!(world.summary_calls, vec![1., 0.]);
     }
 }
