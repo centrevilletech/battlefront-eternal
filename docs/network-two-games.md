@@ -428,15 +428,14 @@ battle's table fails as an unknown action or held input.
 
 On the authority, a 2005 battle's command layer consumes a `prone` press
 without effect, and a roll press while seated likewise; both are receipted so
-neither repeats on a later life. The game reads the roll button's level on
-every tick a soldier could roll, so the roll is asked for on every tick the
-held roll code is down. A sender that sends that code still sends the press
-edge, for a server that knows only the edge; once a connection has sent the
-code, its press edges are consumed without effect, so a press taken late can
-never roll after the release. A held set the mailbox only repeats (no command
-of the connection taken that tick, its packet lost or not yet in) starts no
-roll, so a lost release cannot roll him again. A connection that never sends
-the code rolls on its press edges as before. A `targetLock` press on foot is a hero's
+neither repeats on a later life. A soldier asks to roll if any fresh command
+taken in that tick carries the held roll code, including a tap whose release
+arrives in the same tick. The sender also sends one press edge. If the tap's
+command was lost, that edge can recover it once the last held sample is more
+than 45 command ticks old. Inside that window the server suppresses the edge
+as a possible duplicate. Repeating an old held set in the absence of a fresh
+command cannot start a roll. A connection that never sends the held code
+rolls on its press edges. A `targetLock` press on foot is a hero's
 power lock: it takes a lock on the enemy nearest his aim, or lets a held one
 go, as the same key does in a local battle; in a seat it stays the vehicle's.
 A 2004 battle's `targetLock` is a pilot's alone. Block is held from its press edge to its
