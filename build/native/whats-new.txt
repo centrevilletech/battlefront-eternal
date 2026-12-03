@@ -4,8 +4,5 @@
 # The game shows them once after it updates (What's new), in the update notice, and in Options,
 # UPDATES under separate NEW and BUG FIXES headings. Lines starting with # are comments and are
 # not shown. Write them for each preview in the change that merges it; no dashes between words.
-New: If SPAWN gets no answer, the spawn page now says why and sends again by itself
-Fixed: In Battlefront II Instant Action you can spawn again when your team is down to its last tickets; before, the spawn page stopped answering until the battle ended
-Fixed: In Enhanced, Battlefront II stairs and flat walls in a building's shade are shaded again, seen on Naboo
-Fixed: In Enhanced, far ground in Battlefront II no longer turns into dark squares, seen from Mos Eisley's rooftops
-New: Submit a bug report from the pause menu: your message goes with the game's logs and system details
+New: Battlefront II turret gunners and the fighter tank's gunner stand in their seat with hands on the gun, and turn with it
+Fixed: Battlefront II gunners were drawn beside or outside their turret, almost a metre from where shots could hit them
