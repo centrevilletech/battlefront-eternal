@@ -820,6 +820,14 @@ impl Presentation {
             turn,
             ..Particle::default()
         };
+        if self.content.swbf2_particle_axes && !def.register_step {
+            // These particles stay attached throughout their lifetime. Keep
+            // offsets and velocities relative to the effect as it moves.
+            let mut inverse = effect.quaternion;
+            inverse.conjugate();
+            p.position.apply_quaternion(&inverse);
+            p.velocity.apply_quaternion(&inverse);
+        }
         if def.geometry.r#type == "emitter" && def.child != 0 {
             let child_content = def.child;
             let mut at = position;
@@ -889,6 +897,10 @@ impl Presentation {
             let disp = travel(&def.transformer.position, age, &mut vel);
             pos.add(&disp);
             if !def.register_step {
+                if self.content.swbf2_particle_axes {
+                    pos.apply_quaternion(&effect.quaternion);
+                    vel.apply_quaternion(&effect.quaternion);
+                }
                 pos.add(&effect.position);
             }
             size = scalar_track(&def.transformer.size, age, size) * effect.scale;

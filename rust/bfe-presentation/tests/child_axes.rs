@@ -4,7 +4,7 @@ use bfe_presentation::{
 };
 use serde_json::json;
 
-fn child_draw(swbf2: bool, nested: bool, registered: bool, rotation: f64) -> Vec<f64> {
+fn present_flat(swbf2: bool, nested: bool, registered: bool, rotation: f64) -> Presentation {
     let mut content: serde_json::Value =
         serde_json::from_str(include_str!("../../../tests/fixtures/presentation.json")).unwrap();
     let mut flat = content["definitions"][0].clone();
@@ -47,7 +47,11 @@ fn child_draw(swbf2: bool, nested: bool, registered: bool, rotation: f64) -> Vec
     cmd[c::EMITTER] = 1e18;
     p.frame();
     assert_eq!(p.header[h::DRAWS], 1.);
-    p.draws[..d::STRIDE].to_vec()
+    p
+}
+
+fn child_draw(swbf2: bool, nested: bool, registered: bool, rotation: f64) -> Vec<f64> {
+    present_flat(swbf2, nested, registered, rotation).draws[..d::STRIDE].to_vec()
 }
 
 fn check(row: &[f64], field: usize, expected: [f64; 3]) {
@@ -61,6 +65,22 @@ fn child_origin_follows_the_turned_parent_and_its_offsets_use_the_games_axes() {
     for registered in [false, true] {
         check(&child_draw(true, true, registered, 0.), d::POSITION, [23., 0., -2.]);
         check(&child_draw(false, true, registered, 0.), d::POSITION, [17., 0., -2.]);
+    }
+}
+
+#[test]
+fn a_live_socket_moves_attached_particles_and_leaves_released_ones_in_place() {
+    for (registered, expected) in [(false, 33.), (true, 17.)] {
+        let mut p = present_flat(true, false, registered, 0.);
+        p.input[f::FRAME] = 1.;
+        let cmd = &mut p.input[f::STRIDE..];
+        cmd[c::SEQUENCE] = 2.;
+        cmd[c::KIND] = ck::SYNC as f64;
+        cmd[c::POSITION] = 30.;
+        cmd[c::QUATERNION + 1] = 0.;
+        cmd[c::QUATERNION + 3] = 1.;
+        p.frame();
+        check(&p.draws, d::POSITION, [expected, 0., 0.]);
     }
 }
 

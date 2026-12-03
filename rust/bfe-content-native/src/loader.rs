@@ -129,6 +129,7 @@ impl BattleContent {
 }
 pub struct EnvironmentInstance {
     pub effect: String,
+    pub owner: Option<String>,
     /// Column-major world matrix, as three's Matrix4.fromArray reads it.
     pub matrix: [f64; 16],
     /// The node of its object it hangs from.
@@ -612,6 +613,7 @@ impl Loader {
                 let matrix = item.get("matrix").and_then(Authored::as_array);
                 if let (Some(name), Some(matrix)) = (name, matrix.filter(|m| m.len() == 16)) {
                     environment_instances.push(EnvironmentInstance {
+                        owner: None,
                         effect: format!("{}{name}", crate::effects::ENVIRONMENT),
                         matrix: std::array::from_fn(|i| matrix[i].as_f64().unwrap_or(0.)),
                         hardpoint: item.get("hardpoint").and_then(Authored::as_str).unwrap_or("").to_string(),

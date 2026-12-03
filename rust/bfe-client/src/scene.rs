@@ -2096,6 +2096,9 @@ impl Scene {
         } else {
             (None, infantry::Admission::classic())
         };
+        if let Some(resources) = &mut online {
+            resources.combat.map_effects.bind_attachments(&content, &static_content);
+        }
         if let Some(fleet) = online.as_mut().and_then(|r| r.space_fleet.as_mut()) {
             fleet.bind_props(&content, &static_content);
         }
@@ -2815,6 +2818,7 @@ impl Scene {
                 };
             resources.animation_view(camera);
             self.bridge.r.core.profile.cpu("camera preparation", camera_timer);
+            resources.combat.map_effects.pose_attachments(&self.static_content);
             resources.finish_frame(receiver, replay, &world.elements, cue, &mut self.bridge.r.core.profile);
             resources.capture_shot_scene(receiver, replay, camera);
             // The drawn view follows the drawn body (a jump's take-off holds it on the ground for a few frames),
