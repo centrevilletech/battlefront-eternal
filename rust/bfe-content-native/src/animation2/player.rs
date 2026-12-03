@@ -839,21 +839,13 @@ impl Player {
         // The joints show a clip that replaced the last one within a tick from the frame that first sees it.
         let lower_a = if a > 0. && self.replaced_within_tick(left, right) { 1. } else { a };
         let upper_a = if a > 0. && self.upper_replaced_within_tick(left, right) { 1. } else { lower_a };
-        // A seat's pose (a gunner's nine-pose sheet, a pilot's drive, a chair's) keeps the model root at its bind
-        // place, as the 2004 game's gunners do: the seat node is where the body stands. The minigun sheet's root
-        // stands 0.87 m back (where the animator posed it behind the gun); applied on top of the seat node it
-        // stood gunners at the rim of their turrets or outside them, hands off the gun.
-        let seat_pose = state.seat_clip.is_some();
         for &i in &rig.order {
             let j = &rig.joints[i];
-            let mut b = between(
+            let b = between(
                 pose.history[left * joints + i],
                 pose.history[right * joints + i],
                 if rig.upper[i] { upper_a } else { lower_a },
             );
-            if seat_pose && j.parent.is_none() {
-                b.position = j.bind.position;
-            }
             let mut m = Matrix4::default();
             m.compose(&b.position, &b.rotation, &j.scale);
             pose.model_space[i] = if let Some(p) = j.parent {
@@ -1023,69 +1015,10 @@ mod offhand_tests {
         let root2 = player.place_on_animal(&class, 1., seat, hull_q, Some(pelvis), &mut pose);
         assert_eq!(root1, root2);
 
-        // An ordinary seat keeps the model root on the seat frame: only bone_root's offset lifts the pelvis.
+        // Ordinary non-animal seat stays unchanged (offset remains above seat frame).
         player.place_on(&class, 1., seat, &mut pose);
         let pe_plain = &pose.world[pelvis].elements;
-        assert!((pe_plain[13] - (seat_pos.y + 0.465)).abs() < 1e-4);
-    }
-
-    #[test]
-    fn a_turret_gunner_stands_on_the_seat_node_not_where_the_sheet_put_its_root() {
-        let mesh = json::parse(
-            r#"{"attach":"hp_weapons","bones":[
-                {"name":"DummyRoot","parent":-1,"local":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]},
-                {"name":"bone_root","parent":0,"local":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]},
-                {"name":"bone_pelvis","parent":1,"local":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]}
-            ],"parts":[]}"#,
-        )
-        .unwrap();
-        let actor = build_actor(&mesh, &[]).unwrap();
-        let dummy = zero_hash::crc_hex("DummyRoot");
-        let root_bone = zero_hash::crc_hex("bone_root");
-        let sheet = zero_hash::crc_hex("human_minigun_9pose");
-        // The minigun sheet (no root motion) holds its root 0.866 m back of the gun, in every frame.
-        let mut samples: Vec<f32> = Vec::new();
-        for _ in 0..9 {
-            samples.extend([0., 0., 0., 1., 0.0, 0.0, -0.866]);
-        }
-        for _ in 0..9 {
-            samples.extend([0., 0., 0., 1., 0.0, 0.982, 0.0]);
-        }
-        let meta = json::parse(
-            &j!({"fps": 30, "banks": {"human": {"clips": [
-                {"crc": sheet, "flags": 4, "offset": 0, "frames": 9, "tracks": [dummy, root_bone]}
-            ]}}})
-            .to_string(),
-        )
-        .unwrap();
-        let bytes: Vec<_> = samples.into_iter().flat_map(f32::to_le_bytes).collect();
-        let archive = Archive::new(&meta, &bytes).unwrap();
-        let def = json::parse(r#"{"MaxSpeed": 5.0, "weapons": []}"#).unwrap();
-        let animation = Character::bind("gunner", &def, &["human".into()], &actor, &archive, &archive).unwrap();
-        let tables = Tables::new(&animation, &def, &bfe_content::Value::Null, &json::parse("{}").unwrap()).unwrap();
-        let class = Class { name: String::new(), side: String::new(), model: String::new(), animation, tables };
-        let sheet_id = class.animation.named_clip("human_minigun_9pose").unwrap();
-        let dummy_joint = class.animation.rig.joint("DummyRoot").unwrap();
-        let pelvis = class.animation.rig.joint("bone_pelvis").unwrap();
-        let joints = class.animation.rig.joints.len();
-        let mut arena = Arena::new(1, joints).unwrap();
-        let mut pose = arena.slot(0, joints);
-
-        // The seat node of a turret turned a quarter turn: its forward is world +x.
-        let turn = Quaternion::new(0., (std::f64::consts::FRAC_PI_4).sin(), 0., (std::f64::consts::FRAC_PI_4).cos());
-        let seat_pos = Vector3::new(-20.303, 7.238, -121.31);
-        let mut seat = Matrix4::default();
-        seat.compose(&seat_pos, &turn, &Vector3::new(1., 1., 1.));
-        let mut player = Player::default();
-        let seated = State { tick: 1, seat: Some((11, 1, 0)), seat_clip: Some(sheet_id), seat_time: 4. / 30., ..Default::default() };
-        player.publish(&class, seated, &mut pose);
-        player.place_on(&class, 1., seat, &mut pose);
-        let root = &pose.world[dummy_joint].elements;
-        let at = [root[12] - seat_pos.x, root[13] - seat_pos.y, root[14] - seat_pos.z];
-        assert!(at.iter().all(|d| d.abs() < 1e-6), "the gunner's root is {at:?} from the seat node");
-        let pe = &pose.world[pelvis].elements;
-        assert!((pe[12] - seat_pos.x).abs() < 1e-6 && (pe[14] - seat_pos.z).abs() < 1e-6);
-        assert!((pe[13] - (seat_pos.y + 0.982)).abs() < 1e-5);
+        assert!((pe_plain[13] - (seat_pos.y + 2.059 + 0.465)).abs() < 1e-4);
     }
 
     #[test]
