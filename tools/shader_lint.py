@@ -320,9 +320,16 @@ def lint_squares(source):
     return findings
 
 
+# The texture units OpenGL 3.3 and OpenGL ES 3.0 promise one stage, and a sampler's declaration with
+# its array size, if it has one.
+SAMPLERS_PROMISED = 16
+SAMPLER = re.compile(r"\buniform\s+(?:(?:highp|mediump|lowp)\s+)?[iu]?sampler\w+\s+([A-Za-z_]\w*)\s*(?:\[([^\]]*)\])?\s*;")
+
+
 def lint(source):
     """What a strict compiler refuses in one stage's text, as (line, message) pairs."""
     findings = []
+    samplers = 0
 
     def refuse(line, message):
         findings.append((line, message))
@@ -356,6 +363,20 @@ def lint(source):
         if not text.startswith("#"):
             if compiled and text:
                 code_seen = True
+                # Every sampler the stage declares where it is compiled, read or not: a driver may
+                # give each a texture unit before it drops the ones nothing reads, and refuse the
+                # program whose stage then has more than the 16 every driver promises.
+                for sampler in SAMPLER.finditer(row):
+                    try:
+                        count = 1 if sampler.group(2) is None else evaluated(sampler.group(2), macros)
+                    except Refused:
+                        count = 1
+                    if samplers <= SAMPLERS_PROMISED < samplers + count:
+                        refuse(number, f"sampler {sampler.group(1)} brings this stage's declared samplers to "
+                                       f"{samplers + count}: OpenGL 3.3 and OpenGL ES 3.0 promise one stage "
+                                       f"{SAMPLERS_PROMISED} texture units, and a driver may count a sampler "
+                                       "nothing reads; declare a sampler only where the stage reads it")
+                    samplers += count
             continue
         match = re.match(r"#\s*([A-Za-z_]\w*)?(.*)", text, re.S)
         name, rest = match.group(1), match.group(2).strip()

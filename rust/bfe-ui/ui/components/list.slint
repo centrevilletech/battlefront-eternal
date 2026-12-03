@@ -39,10 +39,12 @@ export component PageListRow inherits Interaction {
             opacity: root.selected-row && root.visual-state == ControlState.focused ? 1 : 0;
             animate opacity { duration: Theme.row-duration; }
         }
+        // A row sits 4px inside its list's border; its words start on the same line as the
+        // heading strip and dropdown above the list.
         HorizontalLayout {
             x: 0px; y: 0px; width: parent.width; height: parent.height;
-            padding-left: 0.9 * Theme.list-font-size;
-            padding-right: 0.9 * Theme.list-font-size;
+            padding-left: Theme.label-inset - 4px;
+            padding-right: Theme.label-inset - 4px;
             spacing: Theme.list-font-size;
             for cell[index] in root.cells: Text {
                 min-width: 0px;

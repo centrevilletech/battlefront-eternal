@@ -224,6 +224,44 @@ class SquareTests(unittest.TestCase):
         self.assertEqual(found(body), [])
 
 
+class SamplerTests(unittest.TestCase):
+    """OpenGL 3.3 and OpenGL ES 3.0 promise one stage 16 texture units. A driver may give every declared
+    sampler a unit before it drops the ones nothing reads: the painted ground declared 18 (its layers,
+    the shadow maps it reads and four of the library's it never did) and read 12."""
+
+    LAYERS = "".join(f"uniform sampler2D layerMap{n};\n" for n in range(8))
+    MAIN = "out vec4 c;\nvoid main() { c = vec4(1.0); }\n"
+
+    def test_the_seventeenth_declared_sampler_is_a_finding(self):
+        sixteen = (self.LAYERS + "uniform highp sampler2DShadow cascadeMaps[ 4 ];\n"
+                   "uniform highp sampler2DShadow unitMaps[2];\nuniform sampler2D farMap;\nuniform sampler2D detailMap;\n")
+        self.assertEqual(found(sixteen + self.MAIN), [])
+        said = shader_lint.lint(HEAD + sixteen + "uniform sampler2D map;\nuniform sampler2D layer1Map;\n" + self.MAIN)
+        # Said once, where the count passes the promise, with the sampler that passed it.
+        self.assertEqual([line for line, _ in said], [15], said)
+        self.assertIn("sampler map brings this stage's declared samplers to 17", said[0][1])
+        # An array passes it by all of its elements at once.
+        said = found(self.LAYERS + self.LAYERS.replace("layerMap", "other") + "uniform sampler2D directionalShadowMap[ 4 ];\n"
+                     + self.MAIN)
+        self.assertEqual(len(said), 1)
+        self.assertIn("sampler directionalShadowMap brings this stage's declared samplers to 20", said[0])
+
+    def test_only_what_the_stage_compiles_is_counted(self):
+        # The library's unused shadow maps, sized by a name, and a block the stage leaves out.
+        body = ("#define NUM_DIR_LIGHT_SHADOWS 4\n" + self.LAYERS
+                + "uniform sampler2D directionalShadowMap[ NUM_DIR_LIGHT_SHADOWS ];\n"
+                "uniform highp sampler2DShadow cascadeMaps[NUM_DIR_LIGHT_SHADOWS];\n"
+                "#ifdef PAINTED\nuniform sampler2D map;\nuniform sampler2D layer1Map;\n#endif\n"
+                "#if 0 > 0\nuniform sampler2D spotLightMap[ 0 ];\nuniform sampler2D pointShadowMap[ 9 ];\n#endif\n")
+        self.assertEqual(found(body + self.MAIN), [])
+        said = found("#define PAINTED\n" + body + self.MAIN)
+        self.assertEqual(len(said), 1)
+        self.assertIn("sampler map brings this stage's declared samplers to 17", said[0])
+        # A sampler passed to a function and a uniform that is no sampler declare none.
+        self.assertEqual(found(body + "uniform vec4 mapScale[ 9 ];\nfloat tap(highp sampler2DShadow depthMap) { return 1.0; }\n"
+                               + self.MAIN), [])
+
+
 class DumpTests(unittest.TestCase):
     def test_a_dump_is_read_once_per_distinct_text(self):
         import tempfile

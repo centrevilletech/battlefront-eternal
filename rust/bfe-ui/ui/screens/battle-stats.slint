@@ -211,13 +211,6 @@ component Stats2TeamPanel inherits Rectangle {
         width: 100%;
         height: root.plan.head-h;
         background: transparent;
-        Rectangle {
-            x: 0.2 * Theme.vw;
-            y: (parent.height - self.height) / 2;
-            width: root.team-font * 0.24;
-            height: root.team-font * 0.95;
-            background: root.team-color;
-        }
         BoardText {
             x: 0.2 * Theme.vw + root.team-font * 0.8;
             width: parent.width * 0.7;

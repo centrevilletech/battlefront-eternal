@@ -139,5 +139,54 @@ class ContentCheckTest(unittest.TestCase):
                 self.assertEqual(refresh.call_count, 2)  # a manifest that no longer reads: the step repairs it
 
 
+class PlannedUpkeepTests(unittest.TestCase):
+    """The sound upkeep a preparation ends with is in its plan from the start. It used to appear as a step
+    only when it began, after the last planned one: an update's time left did not count the Enhanced sound's
+    verification, which then ran for minutes."""
+
+    AUDIO = ("audio:quilt", "extra", "Enhancing sound: quilt", 6, True)
+    NO_TOOLS = ("audio:quilt", "extra", "Enhancing sound: quilt", 6, False)
+
+    @staticmethod
+    def options(**given):
+        return SimpleNamespace(**{"core_only": False, "no_enhanced_sound": False, **given})
+
+    def test_a_whole_preparation_plans_its_sound_upkeep(self):
+        import prepare
+        keys = lambda rows: [row["key"] for row in rows]  # noqa: E731
+        with tempfile.TemporaryDirectory() as directory, patch.object(prepare, "PUBLIC", Path(directory)):
+            with patch.dict(os.environ, {"BFE_FAMILY": "swbf2"}):
+                self.assertEqual(keys(prepare.planned_sound_upkeep(self.options(), [self.AUDIO])), ["sound:enhanced"])
+                # No Enhanced sound yet and no tools to make any, the sound left out, or a run of the core
+                # alone (a later run does the upkeep): nothing is planned.
+                self.assertEqual(prepare.planned_sound_upkeep(self.options(), [self.NO_TOOLS]), [])
+                self.assertEqual(prepare.planned_sound_upkeep(self.options(no_enhanced_sound=True), [self.AUDIO]), [])
+                self.assertEqual(prepare.planned_sound_upkeep(self.options(core_only=True), [self.AUDIO]), [])
+                # Enhanced sound an earlier run made is verified whatever this run can make.
+                (Path(directory) / "audio/enhanced").mkdir(parents=True)
+                rows = prepare.planned_sound_upkeep(self.options(), [self.NO_TOOLS])
+                self.assertEqual(rows, [dict(key="sound:enhanced", phase="extra", label="Verifying Enhanced Sound",
+                                             weight=3, available=True)])
+            with patch.dict(os.environ, {"BFE_FAMILY": "swbf1"}):
+                self.assertEqual(keys(prepare.planned_sound_upkeep(self.options(), [self.AUDIO])),
+                                 ["sound:manifests", "sound:enhanced"])
+                self.assertEqual(keys(prepare.planned_sound_upkeep(self.options(no_enhanced_sound=True), [])),
+                                 ["sound:manifests"])
+
+    def test_a_planned_step_with_nothing_to_do_is_told_done_as_kept(self):
+        import prepare
+        rows = [dict(key="sound:enhanced", phase="extra", label="Verifying Enhanced Sound", weight=3, available=True)]
+        with (tempfile.TemporaryDirectory() as directory, patch.object(prepare, "PUBLIC", Path(directory)),
+              patch.object(prepare, "emit") as emit, patch.dict(os.environ, {"BFE_FAMILY": "swbf2"})):
+            # No sound folder at all: the upkeep has nothing to do, and the plan's row is not left waiting.
+            prepare.maintain_sound(self.options(), locked=True, planned=rows)
+            emit.assert_called_once_with("step", key="sound:enhanced", label="Verifying Enhanced Sound", phase="extra",
+                                         weight=3, status="done", cached=True)
+            emit.reset_mock()
+            # Outside a plan (the check at each start) nothing is said.
+            prepare.maintain_sound(self.options())
+            emit.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()

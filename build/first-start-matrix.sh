@@ -43,7 +43,9 @@
 # games the player owns (prepared, and listed by Instant Action with at least one map), no battle
 # start failed, the preparation (where one runs) ends without a failure, and after it the 2005
 # record is complete. An unfinished library must open with NO preparation; so must an upgraded
-# one unless the build under test prepares a newer generation.
+# one unless the build under test prepares a newer generation. Where it does, the unfinished case
+# cannot be run on that preview's library at all (the build prepares every map again): it is
+# skipped with a line that says the kept libraries are too old and which generation is needed.
 # A start on a library that was there (upgraded, unfinished, broken) must also have KEPT it, or
 # it proves nothing: a library the client takes for another copy's is cleared and prepared from
 # nothing, and that start ends as well as any (an upgrade was once "proven" so, with libraries
@@ -119,6 +121,16 @@ for rel in ("resources/bfe-release.json", "bfe-release.json"):
 else:
     client = next(p for p in (Path(sys.argv[1]) / n for n in ("bfe-client", "bfe-client.exe")) if p.is_file())
     print("client-" + hashlib.sha256(client.read_bytes()).hexdigest()[:12])' "$1"
+}
+
+# A whole number a JSON file holds under KEY (nothing where it cannot be read): the generation
+# of the 2005 game a library's record names, or the one a package's tools prepare.
+number_in() { # number_in FILE KEY
+  python3 -I -c 'import json, sys
+try:
+    value = json.load(open(sys.argv[1], encoding="utf-8"))[sys.argv[2]]
+    if type(value) is int: print(value)
+except Exception: pass' "$1" "$2"
 }
 
 # The games as Steam keeps them, in the lane's own home (Linux) or Wine prefix (Windows): hard
@@ -427,7 +439,7 @@ EOF
 
 # One player: fresh, then the previous preview's library upgraded, then that library unfinished.
 lane() { # lane PLATFORM OWN APP PREVIOUS
-  local platform=$1 own=$2 app=$3 previous=$4 name kept
+  local platform=$1 own=$2 app=$3 previous=$4 name kept have makes
   lane_paths "$platform" "$own"
   wanted() { [[ "$1" =~ $cases ]]; }
   name=$platform-$own-fresh
@@ -472,9 +484,19 @@ lane() { # lane PLATFORM OWN APP PREVIOUS
   fi
   name=$platform-$own-unfinished
   if [ "$own" != 2004 ] && wanted "$name"; then
-    restore
-    unfinish "$userdata/game-data/swbf2/.content/.prepare-swbf2.json"
-    play "$platform" "$own" "$app" "$name" none 0 all kept
+    # An unfinished library must open with no preparation, which only a library of the generation
+    # this build prepares can do: on an older one the build prepares every map again, as it
+    # should. That is no fault of the build and no proof of anything, so the case is not run and
+    # the results say why (the upgraded case above is the one that proves the older library).
+    have=$(number_in "$kept/userdata/game-data/swbf2/.content/.prepare-swbf2.json" swbf2Version)
+    makes=$(number_in "$app/resources/tools/content-version.json" swbf2)
+    if [ -n "$have" ] && [ -n "$makes" ] && [ "$have" != "$makes" ]; then
+      echo "SKIP $name: the kept library is too old for this case. The previous preview given prepared generation $have of the 2005 game and this build prepares generation $makes, so it prepares every map again and no library of that preview can open without a preparation. Give a previous preview that prepares generation $makes (--previous-$platform, once without --quick, which keeps its libraries) to run it." | tee -a "$out/results.txt"
+    else
+      restore
+      unfinish "$userdata/game-data/swbf2/.content/.prepare-swbf2.json"
+      play "$platform" "$own" "$app" "$name" none 0 all kept
+    fi
   fi
 }
 

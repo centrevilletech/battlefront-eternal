@@ -23,10 +23,7 @@ pub struct IaSetup {
     pub error: Option<String>,
 }
 
-/// What a 2005 battle takes from its mode's settings page: only values the
-/// player changed from the game's start (as Host a Server maps them for a
-/// hosted server: Conquest AI units, timer and reinforcements, Space Assault AI
-/// units and score, Hunt timer and score).
+/// Unit counts chosen on a 2005 mode page and limits changed from that mode's defaults.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ModeRules {
     pub units_per_team: Option<u32>,
@@ -41,7 +38,8 @@ pub fn mode_rules(values: &match_pages::Values, mode: &str) -> ModeRules {
         let control = match_pages::control(id)?;
         values.get(id)?;
         let value = match_pages::value(values, id);
-        (value != control.start).then_some(value.max(0) as u32)
+        // A mode's unit count overrides Global even when the player chose 16.
+        (match_pages::follows(id).is_some() || value != control.start).then_some(value.max(0) as u32)
     };
     match mode {
         "con" | "conquest" => ModeRules {

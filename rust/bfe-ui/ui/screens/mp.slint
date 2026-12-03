@@ -327,12 +327,15 @@ export component MultiplayerScreen inherits Rectangle {
     property <length> bar-h: root.ctrl-h + 2 * root.bar-pad-y;
     property <length> filters-y: root.bar-y + root.bar-pad-y;
     property <length> source-x: root.pad-side + root.bar-pad-x;
-    property <length> source-w: 115px;
+    // The boxes were sized for a value 10px in; each grows by the room its value gained since,
+    // and the search field takes the difference.
+    property <length> value-room: Theme.label-inset - 10px;
+    property <length> source-w: 115px + root.value-room;
     property <length> filter-gap: 0.8 * Theme.vw;
-    property <length> map-w: 180px;
-    property <length> era-w: 164px;
-    property <length> ping-w: 128px;
-    property <length> mods-w: MpModel.mods-filter-shown ? 140px : 0px;
+    property <length> map-w: 180px + root.value-room;
+    property <length> era-w: 164px + root.value-room;
+    property <length> ping-w: 128px + root.value-room;
+    property <length> mods-w: MpModel.mods-filter-shown ? 140px + root.value-room : 0px;
     property <length> mods-gap: MpModel.mods-filter-shown ? root.filter-gap : 0px;
     property <length> toggle-full-w: full-toggle.preferred-width;
     property <length> toggle-empty-w: empty-toggle.preferred-width;

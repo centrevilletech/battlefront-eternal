@@ -1474,6 +1474,24 @@ mod tests {
         assert!(app.cannot_play_message(GameFamily::Swbf2, "dea1").starts_with("DEATH STAR cannot"));
     }
 
+    #[test]
+    fn instant_action_uses_the_unit_count_shown_on_its_mode_page() {
+        use ia_setup::{mode_rules, IaControl};
+        for (mode, id) in [("con", "conAiUnits"), ("ass", "assAiUnits")] {
+            let mut app = ShellApp::new(test_shell_data(), None);
+            app.ia_control(IaControl::Setting("aiUnits".into(), 32));
+            let chosen = app.ia_battle_ai();
+            assert_eq!(mode_rules(&chosen.rules, mode).units_per_team, None);
+            assert_eq!(chosen.units_per_team, Some(32));
+            for units in [16, 0, 32] {
+                app.ia_control(IaControl::Setting(id.into(), units));
+                let chosen = app.ia_battle_ai();
+                assert_eq!(app.ia_setting(id), units);
+                assert_eq!(mode_rules(&chosen.rules, mode).units_per_team, Some(units as u32));
+            }
+        }
+    }
+
     // JOIN on a server every battle of which needs a game this player has not
     // prepared opens finding and preparing that game (the button reads ADD
     // BATTLEFRONT II); with the game prepared, or a playlist that also has

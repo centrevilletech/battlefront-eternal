@@ -296,7 +296,7 @@ float getSpotAttenuation( const in float coneCosine, const in float penumbraCosi
 #endif
 #ifdef USE_SHADOWMAP
 	#if 4 > 0
-		uniform sampler2D directionalShadowMap[ 4 ];
+
 		in vec4 vDirectionalShadowCoord[ 4 ];
 		struct DirectionalLightShadow {
 			float shadowIntensity;
@@ -475,7 +475,11 @@ float getSpotAttenuation( const in float coneCosine, const in float penumbraCosi
 		return mix( 1.0, shadow, shadowIntensity );
 	}
 #endif
-  uniform sampler2D map;
+  // Painted ground reads its layers, not `map`: a sampler nobody reads is not declared, for a
+  // driver that counts declared samplers against its limit.
+  #if defined( SKY ) || defined( FAR ) || !defined( TERRAIN ) || !defined( TERRAIN_LAYERS )
+    uniform sampler2D map;
+  #endif
   uniform vec3 sunDirection;
   uniform vec3 sunColor;
   uniform vec3 characterAmbient;
@@ -512,7 +516,9 @@ float getSpotAttenuation( const in float coneCosine, const in float penumbraCosi
     in vec3 vBinormal;
   #endif
   #ifdef TERRAIN
-    uniform sampler2D layer1Map;
+    #if !defined( SKY ) && !defined( FAR ) && !defined( TERRAIN_LAYERS )
+      uniform sampler2D layer1Map;
+    #endif
     uniform sampler2D detailMap;
     uniform vec2 layerScales;
     uniform vec4 groundReach;

@@ -242,17 +242,25 @@ impl<C: HasContext> PostPass<C> {
     }
 
     // A target: a framebuffer over one of three's targets' colour textures.
-    pub fn add_target<M: MultiDraw>(&mut self, core: &mut Core<C, M>, texture: u32) -> u32 {
+    // An image the driver does not draw into is an error with nothing kept,
+    // never a target that draws nothing.
+    pub fn add_target<M: MultiDraw>(&mut self, core: &mut Core<C, M>, texture: u32) -> Result<u32, String> {
         let gl = &core.gl;
         unsafe {
-            let fb = core.hold_framebuffer(gl.create_framebuffer().unwrap());
+            let fb = gl.create_framebuffer()?;
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fb));
             gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(core.textures[texture as usize]), 0);
+            let status = gl.check_framebuffer_status(glow::FRAMEBUFFER);
             gl.bind_framebuffer(glow::FRAMEBUFFER, core.canvas_framebuffer);
+            if status != glow::FRAMEBUFFER_COMPLETE {
+                gl.delete_framebuffer(fb);
+                return Err(format!("incomplete post target (status 0x{status:x})"));
+            }
+            let fb = core.hold_framebuffer(fb);
             let slot = self.targets.iter().position(Option::is_none).unwrap_or(self.targets.len());
             if slot == self.targets.len() { self.targets.push(None); }
             self.targets[slot] = Some((texture, fb));
-            slot as u32
+            Ok(slot as u32)
         }
     }
 
@@ -403,6 +411,10 @@ mod target_tests {
     unsafe extern "system" fn image(_: u32, _: i32, _: i32, _: i32, _: i32, _: i32, _: u32, _: u32, _: *const c_void) {}
     unsafe extern "system" fn parameter(_: u32, _: u32, _: i32) {}
     unsafe extern "system" fn attach(_: u32, _: u32, _: u32, _: u32, _: i32) {}
+    thread_local! { static REFUSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+    extern "system" fn status(_: u32) -> u32 {
+        if REFUSED.get() { glow::FRAMEBUFFER_INCOMPLETE_ATTACHMENT } else { glow::FRAMEBUFFER_COMPLETE }
+    }
     unsafe extern "system" fn pointer(_: u32, _: i32, _: u32, _: u8, _: i32, _: *const c_void) {}
     fn live_framebuffers() -> usize { DEVICE.with_borrow(|d| d.framebuffers.len()) }
 
@@ -425,20 +437,31 @@ mod target_tests {
                 "glTexImage2D" => image as *const c_void,
                 "glTexParameteri" => parameter as *const c_void,
                 "glFramebufferTexture2D" => attach as *const c_void,
+                "glCheckFramebufferStatus" => status as *const c_void,
                 "glVertexAttribPointer" => pointer as *const c_void,
                 _ => std::ptr::null(),
             })
         };
         let mut core = Core::new(gl, NoMulti, 4, 4);
         let mut post = PostPass::new(&mut core);
-        for _ in 0..3 {
+        // Three images the driver draws into, then one it does not (a half-float one on a driver
+        // without them): an error the scene can answer, with no framebuffer and no target kept.
+        for round in 0..4 {
+            REFUSED.set(round == 3);
             let texture = core.add_texture(unsafe { core.gl.create_texture().unwrap() });
             let target = post.add_target(&mut core, texture);
-            assert_eq!(target, 0);
+            if round < 3 {
+                assert_eq!(target, Ok(0));
+            } else {
+                let refused = target.unwrap_err();
+                assert!(refused.starts_with("incomplete post target"), "{refused}");
+                assert_eq!(post.targets.iter().flatten().count(), 0);
+            }
             core.forget_texture(texture);
             post.forget_texture(&core, texture);
+            assert_eq!(live_framebuffers(), 0);
         }
-        assert_eq!(live_framebuffers(), 0);
+        REFUSED.set(false);
         drop(core);
     }
 }

@@ -395,6 +395,11 @@ pub struct Core<C: HasContext, M: MultiDraw> {
     /// when a check asks for it (`Some`): the renderer smoke records them for each program. A
     /// refusal is the build's error as before. `None` in play: the logs are not read.
     pub driver_notes: Option<Vec<String>>,
+    /// The textures one fragment shader may read while a developer's switch holds every
+    /// program to the number all drivers promise (driver.rs): a program that reads more is
+    /// refused as such a driver's linker would refuse it. `None` in play: the driver's own
+    /// linker keeps its own limit.
+    pub fragment_units: Option<i32>,
     pub(crate) geometries: Vec<Geometry<C>>,
     pub(crate) textures: Vec<C::Texture>,
     pub(crate) far_map: Option<C::Texture>,
@@ -505,7 +510,8 @@ impl<C: HasContext, M: MultiDraw> Core<C, M> {
         let lamp_texture = upload_texture(&gl, 1, 1);
         unsafe { gl.bind_texture(glow::TEXTURE_2D, None) };
         Core {
-            gl, multi, scene_stamp: 0, programs: vec![], owned_programs: vec![], instance_programs: vec![], builds: 0, longest_build: 0., driver_notes: None, geometries: vec![], textures: vec![], far_map: None, frame_ubos, framebuffers: vec![],
+            gl, multi, scene_stamp: 0, programs: vec![], owned_programs: vec![], instance_programs: vec![], builds: 0, longest_build: 0., driver_notes: None,
+            fragment_units: crate::driver::Without::from_environment().units.then_some(crate::driver::UNITS_PROMISED), geometries: vec![], textures: vec![], far_map: None, frame_ubos, framebuffers: vec![],
             shadow_input: vec![0.0; SHADOW_FLOATS], shadow: vec![0.0; SHADOW_FLOATS], shadow_ubo, shadow_maps: vec![], unit_maps: vec![],
             light2_input: vec![0.0; LIGHT2_FLOATS], light2: vec![0.0; LIGHT2_FLOATS], light2_ubo, light2_active: false, light2_dirty: false,
             lamp_texture, lamps: vec![], lamps_dirty: false, frame: vec![0.0; FRAME_FLOATS],
@@ -670,6 +676,19 @@ impl<C: HasContext, M: MultiDraw> Core<C, M> {
                 let log = gl.get_program_info_log(program);
                 if !log.trim().is_empty() {
                     notes.push(format!("link: {}", log.trim()));
+                }
+            }
+            if let Some(most) = self.fragment_units {
+                // The samplers the linker kept that the fragment stage declares, an array
+                // counted for each of its elements.
+                let read: i32 = (0..gl.get_active_uniforms(program))
+                    .filter_map(|index| gl.get_active_uniform(program, index))
+                    .filter(|uniform| crate::driver::is_sampler(uniform.utype) && crate::driver::declares_sampler(&fs, uniform.name.trim_end_matches("[0]")))
+                    .map(|uniform| uniform.size.max(1))
+                    .sum();
+                if read > most {
+                    gl.delete_program(program);
+                    return Err(format!("link: the fragment shader reads {read} textures and this driver takes {most}"));
                 }
             }
             if let Some(block) = gl.get_uniform_block_index(program, "BfeFrame") {

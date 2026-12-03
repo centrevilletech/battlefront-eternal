@@ -86,7 +86,7 @@ export global Theme {
     out property <color> dialog-input-focus-border: #e59700;
     out property <length> dialog-input-radius: 3px;
     out property <length> dialog-input-font-size: 16px;
-    out property <length> dialog-input-pad-x: 10px;
+    out property <length> dialog-input-pad-x: self.label-inset;
     out property <length> dialog-button-pad-x: 18px;
     // Buttons of the screen's dialogs sit outside `.bfe-page`, so `font: inherit` does not reach them
     // and they keep the earlier build's 13.333px default (`html[data-bfe-theme] dialog button`).
@@ -162,6 +162,10 @@ export global Theme {
     out property <float> option-disabled-opacity: 0.42;
     out property <float> tab-disabled-opacity: 0.5;
     out property <length> button-padding: 1.4 * self.button-font-size;
+    // The room a small button keeps before its label. Every label that starts at the edge of its
+    // heading strip, field or list box keeps the same room, so no text sits against a border or an
+    // angled corner in any look.
+    out property <length> label-inset: 1.4 * self.button-small-font-size;
     out property <length> option-padding: 1.2 * self.vw;
     out property <length> row-gap: 2 * self.vw;
     out property <length> body-gap: 1.6 * self.vh;

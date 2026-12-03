@@ -180,8 +180,7 @@ export component PageBrand inherits Wordmark {
 }
 
 // Top-left planet name on a loading screen, where the look has no bitmap lettering
-// (LOOKS.eternal.type / LOOKS.bf2.type). The Eternal look underlines it in the
-// menus' accent.
+// (LOOKS.eternal.type / LOOKS.bf2.type). Only the name: no rule under it in any look.
 export component LoadingPlanetText inherits Rectangle {
     in property <string> label;
     in property <length> unit: 1px;
@@ -231,13 +230,6 @@ export component LoadingPlanetText inherits Rectangle {
         stroke-width: Theme.bf2 ? 2 * root.unit : 0px;
         stroke-style: outside;
         vertical-alignment: center;
-    }
-    if Theme.eternal && root.label != "": Rectangle {
-        x: 0px;
-        y: root.size * 1.34;
-        width: min(48 * root.unit, glyph.preferred-width);
-        height: max(2px, 3 * root.unit);
-        background: Theme.bfe-accent-fill;
     }
 }
 

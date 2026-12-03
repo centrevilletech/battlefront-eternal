@@ -23,7 +23,8 @@ export component PageButton inherits Interaction {
     property <bool> lit: (!root.dialog && (root.active || root.highlighted)) || root.variant == ButtonVariant.accept;
     property <length> size: root.dialog ? root.dialog-font-size : root.small ? Theme.button-small-font-size : Theme.button-font-size * (root.compact ? 0.82 : 1);
     property <float> tracking: root.dialog ? 0.1 : root.small ? Theme.button-small-tracking : root.compact ? min(Theme.button-tracking, 0.12) : Theme.button-tracking;
-    property <length> pad-x: root.dialog ? Theme.dialog-button-pad-x : (root.compact ? 0.6 : 1.4) * root.size;
+    property <length> pad-x: root.dialog ? Theme.dialog-button-pad-x : root.compact ? 0.6 * root.size
+        : root.small ? Theme.label-inset : Theme.button-padding;
     preferred-height: root.dialog ? 43px : root.small ? Theme.button-small-height : Theme.button-height;
     height: self.preferred-height;
     in property <length> min-btn-width: root.small ? Theme.button-small-min-width : 0px;

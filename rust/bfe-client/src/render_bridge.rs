@@ -624,7 +624,7 @@ pub fn motion_history_commit_frame(&mut self)  { self.r.cameras.history.commit()
 pub fn motion_record_stride(&mut self) -> u32 { bfe_render::motion::REC_STRIDE as u32 }
 pub fn motion_records_at(&mut self) -> u32 { bfe_render::motion::IN_RECORDS as u32 }
 pub fn motion_extra(&mut self, program: u32, geometry: u32, max: u32, layout: &[u32]) -> u32 { self.r.motion.add_extra(&mut self.r.core, program, geometry, max, layout) }
-pub fn post_target(&mut self, texture: u32) -> u32 { self.r.post.add_target(&mut self.r.core, texture) }
+pub fn post_target(&mut self, texture: u32) -> Result<u32, String> { self.r.post.add_target(&mut self.r.core, texture) }
 pub fn post_chain_begin_frame(&mut self)  { self.r.post_chain.begin(); }
 pub fn post_chain_plan_frame(&mut self) -> u32 { self.r.post_chain.plan(&mut self.r.post.input) as u32 }
 pub fn scene_canopy_reserve(&mut self, count: u32, generation: u32)  { self.r.scene.canopies.reserve(count as usize,generation); }

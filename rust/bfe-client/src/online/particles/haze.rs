@@ -7,7 +7,6 @@
 //! the particles reach, and a frame with none of them in view costs nothing.
 use super::{Batch, BattleContent, Bridge, Particles, Prepared, Resources};
 use bfe_render::effects as draw;
-use glow::HasContext;
 
 /// Haze particles a frame.
 const CAPACITY: usize = 1024;
@@ -88,18 +87,12 @@ fn target(size: [i32; 2], half_float: bool) -> String {
     .to_string()
 }
 
-/// Whether a context draws into half-float colour targets, which the haze
-/// field needs: every desktop context does and OpenGL ES from 3.2 on; ES 3.0
-/// and 3.1 only where an extension says so.
-fn half_float_targets(embedded: bool, version: (u32, u32), has: impl Fn(&str) -> bool) -> bool {
-    !embedded || version >= (3, 2) || has("GL_EXT_color_buffer_half_float") || has("GL_EXT_color_buffer_float")
-}
-
-/// Whether this display can draw heat haze at all.
-pub(super) fn supported(bridge: &Bridge) -> bool {
-    let gl = &bridge.r.core.gl;
-    let version = gl.version();
-    half_float_targets(version.is_embedded, (version.major, version.minor), |name| gl.supported_extensions().contains(name))
+/// Whether this display can draw heat haze at all. The haze field needs a
+/// half-float colour target, and the driver was asked whether it draws into
+/// one by making one (bfe-render's driver.rs): no version of OpenGL ES
+/// promises it, 3.2 included, only its extensions do.
+pub(super) fn supported(gpu: &Resources) -> bool {
+    gpu.limits().half_float
 }
 
 /// Without heat haze the hot air is not drawn at all: its particles have no
@@ -357,19 +350,6 @@ pub(super) fn haze_vertex(vertex: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn haze_needs_half_float_colour_targets() {
-        let none = |_: &str| false;
-        // Desktop OpenGL and OpenGL ES 3.2 draw into them without asking.
-        assert!(half_float_targets(false, (3, 3), none));
-        assert!(half_float_targets(true, (3, 2), none));
-        // ES 3.0 and 3.1 only with one of the two extensions.
-        assert!(!half_float_targets(true, (3, 0), none));
-        assert!(!half_float_targets(true, (3, 1), none));
-        assert!(half_float_targets(true, (3, 0), |name| name == "GL_EXT_color_buffer_half_float"));
-        assert!(half_float_targets(true, (3, 1), |name| name == "GL_EXT_color_buffer_float"));
-    }
 
     #[test]
     fn the_field_is_half_the_frame_rounded_up() {
