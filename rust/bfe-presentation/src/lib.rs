@@ -17,6 +17,22 @@ use three::{Quaternion, Vector3};
 
 const NONE: usize = usize::MAX;
 const DEG: f64 = std::f64::consts::PI / 180.0;
+
+// In 2005 a flat particle's whole rotation value selects its axes. The
+// fractional part turns it around the selected axis in revolutions.
+fn billboard_axes(rotation: f64) -> (Vector3, Vector3) {
+    let plane = rotation.trunc();
+    let angle = (rotation - plane) * std::f64::consts::TAU;
+    let (s, c) = (v8math::sin(angle), v8math::cos(angle));
+    match plane as i32 {
+        0 => (Vector3::new(1., 0., 0.), Vector3::new(0., s, c)),
+        1 => (Vector3::new(0., 1., 0.), Vector3::new(s, 0., c)),
+        2 => (Vector3::new(0., 0., 1.), Vector3::new(c, s, 0.)),
+        3 => (Vector3::new(s, c, 0.), Vector3::new(c, -s, 0.)),
+        4 => (Vector3::new(s, 0., c), Vector3::new(c, 0., -s)),
+        _ => (Vector3::new(0., s, c), Vector3::new(0., c, -s)),
+    }
+}
 #[derive(Clone, Copy, Deserialize)]
 #[serde(untagged)]
 pub enum Value {
@@ -121,13 +137,9 @@ pub struct Definition {
 pub struct Content {
     pub definitions: Vec<Definition>,
     pub groups: Vec<Vec<usize>>,
-    /// Model particles keep their effect's own orientation, turned only by their
-    /// start rotation and spin about their up axis (the 2005 game's packs, whose
-    /// authors ask for a random turn with those values where they want one).
-    /// Unset, each takes a random orientation at birth, as the released 2004
-    /// presentation does.
-    #[serde(default)]
-    pub held_model_turn: bool,
+    /// Use the 2005 rules for model orientation, flat particles and child emitters.
+    #[serde(default, alias = "held_model_turn")]
+    pub swbf2_particle_axes: bool,
 }
 
 // A seed is part of an effect's birth event. No host callback or platform RNG
@@ -778,11 +790,12 @@ impl Presentation {
             color[3] *= (birth - em.delay) / sp.fade_in_time;
         }
         let size = rng.range(sp.size) * em.size;
-        let rotation = rng.range(sp.start_rotation) * DEG;
-        let spin = rng.range(sp.rotation_velocity) * DEG;
+        let angle_unit = if self.content.swbf2_particle_axes && def.geometry.r#type == "billboard" { 1.0 } else { DEG };
+        let rotation = rng.range(sp.start_rotation) * angle_unit;
+        let spin = rng.range(sp.rotation_velocity) * angle_unit;
         let mut turn = Quaternion::default();
         if def.geometry.r#type == "geometry" {
-            if self.content.held_model_turn {
+            if self.content.swbf2_particle_axes {
                 turn = effect.quaternion;
                 if em.nozzle {
                     let mut nozzle = em.turn;
@@ -818,7 +831,9 @@ impl Presentation {
                 content: child_content,
                 position: at,
                 previous: at,
-                quaternion: effect.quaternion,
+                // A 2005 child follows its particle's world position. Its own
+                // offsets and directions start on the world axes.
+                quaternion: if self.content.swbf2_particle_axes { Quaternion::default() } else { effect.quaternion },
                 velocity,
                 scale: effect.scale,
                 random: Random { seed, draws: 0 },
@@ -909,13 +924,18 @@ impl Presentation {
                 shape = 1.0;
                 rotation = 0.0;
             } else if g.r#type == "billboard" {
-                let cos = v8math::cos(rotation);
-                let sin = v8math::sin(rotation);
-                let mut a = Vector3::new(cos, 0.0, sin);
-                a.apply_quaternion(&effect.quaternion);
+                let (mut a, mut b) = if self.content.swbf2_particle_axes {
+                    billboard_axes(rotation)
+                } else {
+                    let cos = v8math::cos(rotation);
+                    let sin = v8math::sin(rotation);
+                    (Vector3::new(cos, 0.0, sin), Vector3::new(-sin, 0.0, cos))
+                };
+                if !self.content.swbf2_particle_axes || !def.register_step {
+                    a.apply_quaternion(&effect.quaternion);
+                    b.apply_quaternion(&effect.quaternion);
+                }
                 axis = [a.x, a.y, a.z];
-                let mut b = Vector3::new(-sin, 0.0, cos);
-                b.apply_quaternion(&effect.quaternion);
                 axis2 = [b.x, b.y, b.z];
                 shape = 2.0;
                 rotation = 0.0;

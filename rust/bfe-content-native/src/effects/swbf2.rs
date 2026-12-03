@@ -41,9 +41,14 @@ pub(crate) fn compile(library: &Value) -> Result<super::Effects, String> {
             // Heat haze (the Enhanced exhaust's hot air) bends the same screen copy.
             geometry["blend"] = "haze".into();
         }
+        let flat = geometry["type"] == "billboard";
         if geometry["type"] == "streak" {
             // Adjacent samples define the strip even when both particle velocities are zero.
             geometry["type"] = "trail".into();
+            definition["gpu"] = false.into();
+        }
+        if flat {
+            // The CPU quad carries the two axes selected by the particle.
             definition["gpu"] = false.into();
         }
         if hsv_keys(definition) {

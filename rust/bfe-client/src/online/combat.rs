@@ -762,9 +762,7 @@ impl Combat {
         crate::loading_work::frame().await;
         bridge.r.core.state.reset();
         let mut presented: bfe_presentation::Content = serde_json::from_value(library.descriptor.clone()).map_err(|e| e.to_string())?;
-        // A 2005 model particle stands as its effect is turned (a shield
-        // generator's glass tank upright round its beam).
-        presented.held_model_turn = content.content.battle.family == bfe_content::GameFamily::Swbf2;
+        presented.swbf2_particle_axes = swbf2;
         let effects = bfe_presentation::Presentation::new(
             presented,
             bfe_presentation::Limits { effects: 1024, emitters: 4096, particles: particle_limit, commands: 2048, events: 32768 },
