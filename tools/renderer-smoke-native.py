@@ -691,6 +691,85 @@ def driver_messages(variant_results: list[dict]) -> dict:
             "driverMessages": [{"count": count, "message": message} for message, count in distinct.most_common(40)]}
 
 
+# The developer switch that makes the renderer behave as if the driver had refused a feature
+# (rust/bfe-render/src/driver.rs), and what it can withhold: each alone, and all together.
+DRIVER_SWITCH = "BFE_DEV_DRIVER_WITHOUT"
+DRIVER_NAMES = ["half-float", "half-float-msaa", "texture-storage", "texture-units"]
+DRIVER_CASES = DRIVER_NAMES + ["all"]
+
+
+def driver_limits_row(events: list[dict], case: str) -> dict:
+    """The smoke's report of the driver's limits: every target and image a Battlefront II battle
+    asks for was made and is what the limits say, with exactly `case` withheld ("": nothing)."""
+    row = next((e for e in events if e.get("stage") == "driver-limits"), None)
+    if row is None:
+        raise RuntimeError("render-smoke did not report the driver's limits")
+    wanted = DRIVER_NAMES if case == "all" else [case] if case else []
+    if row.get("without") != wanted:
+        raise RuntimeError(f"the developer switch \"{case}\" withheld {row.get('without')}, not {wanted}")
+    if not row.get("ok"):
+        raise RuntimeError(f"without {case or 'nothing'}, the driver's limits did not give what a battle asks for: "
+                           f"{json.dumps(row)}")
+    return row
+
+
+def run_driver_cases(
+    render_smoke_bin: Path,
+    content_dir: Path,
+    work_dir: Path,
+    width: int,
+    height: int,
+    backend: str,
+    env: dict[str, str],
+    records: list[dict],
+    base_digests: dict[str, str],
+) -> None:
+    """The scene once more under each developer switch: as if the driver drew into no half-float
+    image, took no multisampled half-float buffer, had no texture storage call, took no more than
+    16 textures in a fragment shader, and all four at once. Each run has to make every target a
+    battle asks for (the missing thing is stepped around, never an error) and draw the six
+    families' pictures as the full driver does, pixel for pixel. The catalog is not compiled
+    again: the main run already holds every program to 16 textures."""
+    t0 = time.monotonic()
+    from concurrent.futures import ThreadPoolExecutor
+
+    def one(case: str):
+        out = work_dir / f"driver-{case}.jsonl"
+        proc = subprocess.run(
+            [str(render_smoke_bin), "--scene-only", "--content", str(content_dir), "--map", "room",
+             "--frame-json", str(work_dir / "frame.json"), "--width", str(width), "--height", str(height),
+             "--backend", backend, "--output", str(out),
+             *(["--context", env["BFE_SMOKE_CONTEXT"]] if env.get("BFE_SMOKE_CONTEXT") else [])],
+            env={**env, DRIVER_SWITCH: case}, text=True, encoding="utf-8", errors="replace", capture_output=True)
+        return case, proc, out
+
+    with ThreadPoolExecutor(max_workers=min(len(DRIVER_CASES), os.cpu_count() or 2)) as pool:
+        done = list(pool.map(one, DRIVER_CASES))
+    for case, proc, out in done:
+        if proc.returncode != 0:
+            raise RuntimeError(f"render-smoke without {case} failed (exit {proc.returncode}):\n"
+                               f"stderr: {proc.stderr.strip()[-2000:]}")
+        events = [json.loads(line) for line in out.read_text(encoding="utf-8").splitlines() if line.strip()]
+        row = driver_limits_row(events, case)
+        digests = {e["family"]: e["digest"] for e in events if e.get("stage") == "family-draw"}
+        if digests != base_digests:
+            changed = sorted(family for family in base_digests if digests.get(family) != base_digests[family])
+            raise RuntimeError(f"without {case}, these families draw another picture: {changed}")
+        records.append({
+            "step": "driver-case",
+            "ok": True,
+            "without": case,
+            "limits": row["line"],
+            "targets": [{"asked": t["asked"], "given": t["given"]} for t in row["targets"]],
+            "temporalUpscaler": row["temporalUpscaler"],
+            "imagesStored": row["imagesStored"],
+            "levelsGivenAlone": row["levelsGivenAlone"],
+            "samePictures": len(digests),
+        })
+    records.append({"step": "driver-cases", "ok": True, "cases": len(done),
+                    "elapsedMs": round((time.monotonic() - t0) * 1000.0, 1)})
+
+
 def run_render_smoke(
     repo_root: Path,
     render_smoke_bin: Path,
@@ -702,8 +781,9 @@ def run_render_smoke(
     env: dict[str, str],
     stream_lines: list[str],
     records: list[dict],
-) -> None:
-    """Run `render-smoke` to compile/link all 1,675 variants and draw all 6 families."""
+) -> dict[str, str]:
+    """Run `render-smoke` to compile/link all 1,675 variants and draw all 6 families. Returns
+    each family's picture digest, for the runs under the developer switch to be held to."""
     t0 = time.monotonic()
     shader_manifests = load_shader_manifests(repo_root)
 
@@ -854,6 +934,17 @@ def run_render_smoke(
         verify_png_file(family_png, width, height)
 
     sheet_meta = verify_png_file(families_png, width * 2, height * 3)
+    # What the driver draws into and takes, and that it gave every target a battle asks for.
+    limits = driver_limits_row(events, "")
+    records.append({
+        "step": "driver-limits",
+        "ok": True,
+        "limits": limits["line"],
+        "targets": [{"asked": t["asked"], "given": t["given"]} for t in limits["targets"]],
+        "temporalUpscaler": limits["temporalUpscaler"],
+        "imagesStored": limits["imagesStored"],
+        "levelsGivenAlone": limits["levelsGivenAlone"],
+    })
     # The compiler and the linker of the software driver have nothing to say about any program:
     # what one driver warns of (a global read before main sets it, say) another refuses.
     said = driver_messages(variant_results)
@@ -898,6 +989,7 @@ def run_render_smoke(
             "elapsedMs": round((time.monotonic() - t0) * 1000.0, 1),
         }
     )
+    return {d["family"]: d["digest"] for d in family_draws}
 
 
 def run_strict_shader_checks(
@@ -1003,6 +1095,9 @@ def main() -> int:
                         help="Fail when glslangValidator is not installed (CI)")
     parser.add_argument("--shaders-only", action="store_true",
                         help="Run only the strict shader check (needs no display)")
+    parser.add_argument("--no-driver-cases", action="store_true",
+                        help="Leave out the runs under the developer switch that withholds a driver feature "
+                             f"({DRIVER_SWITCH}: {', '.join(DRIVER_CASES)})")
     args = parser.parse_args()
 
     repo_root = Path(__file__).resolve().parent.parent
@@ -1031,6 +1126,8 @@ def main() -> int:
             pass
 
     env = dict(os.environ)
+    # The main run is of the driver as it is; the switch is set for each of its own runs.
+    env.pop(DRIVER_SWITCH, None)
     if not args.hardware_gl:
         env["LIBGL_ALWAYS_SOFTWARE"] = "1"
         env["GALLIUM_DRIVER"] = env.get("GALLIUM_DRIVER", "llvmpipe")
@@ -1049,7 +1146,7 @@ def main() -> int:
             run_strict_shader_checks(render_smoke_bin, work_dir, records, args.glslang, args.require_glslang)
             if not args.shaders_only:
                 write_synthetic_content(content_dir)
-                run_render_smoke(
+                digests = run_render_smoke(
                     repo_root,
                     render_smoke_bin,
                     content_dir,
@@ -1061,6 +1158,9 @@ def main() -> int:
                     stream_lines,
                     records,
                 )
+                if not args.no_driver_cases:
+                    run_driver_cases(render_smoke_bin, content_dir, work_dir, args.width, args.height,
+                                     args.backend, env, records, digests)
                 png_path.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(work_dir / "render-smoke-families.png", png_path)
     except Exception as exc:

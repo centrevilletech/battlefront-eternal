@@ -85,7 +85,29 @@ pub struct GpuResources {
     world_fallbacks: [Option<u32>; 2],
     white_fallback: Option<u32>,
     pub canvas: Option<glow::Framebuffer>,
+    // What the driver renders to and takes: everything until it is asked.
+    limits: crate::driver::Limits,
+    stored: u32,
+    levelled: u32,
 }
+
+// What became of one try at a target: made, or not complete at its plain
+// framebuffer or at its multisampled one (the driver's status).
+enum Built {
+    Complete(Target),
+    Plain(u32),
+    Multisampled(u32),
+}
+
+// Whether a sized colour format holds floats: a kind of colour target not
+// every driver draws into.
+fn float_colour(internal: u32) -> bool {
+    matches!(
+        internal,
+        glow::RGBA16F | glow::RGBA32F | glow::RGB16F | glow::RGB32F | glow::RG16F | glow::RG32F | glow::R16F | glow::R32F
+    )
+}
+
 impl GpuResources {
     pub fn texture_bytes(&self) -> u64 {
         self.physical.iter().filter_map(|p| {
@@ -130,7 +152,25 @@ impl GpuResources {
             canvas: None,
             world_fallbacks: [None; 2],
             white_fallback: None,
+            limits: crate::driver::Limits::UNASKED,
+            stored: 0,
+            levelled: 0,
         }
+    }
+    /// Asks the driver what it renders to and takes (less what the developer
+    /// switch withholds), once, before any image or target is made.
+    pub fn ask_driver(&mut self) -> crate::driver::Limits {
+        self.limits = crate::driver::Limits::ask(&self.gl, crate::driver::Without::from_environment());
+        self.limits
+    }
+    /// What the driver renders to and takes, as far as it is known: a target
+    /// the driver did not complete lowers it.
+    pub fn limits(&self) -> crate::driver::Limits {
+        self.limits
+    }
+    /// For a device whose limits are known without asking.
+    pub fn assume(&mut self, limits: crate::driver::Limits) {
+        self.limits = limits;
     }
     pub fn epoch(&self)->u32{self.epoch}
     pub fn source(&mut self, descriptor: &str) -> Result<u32, String> {
@@ -537,7 +577,10 @@ impl GpuResources {
         let sampling = &p.sampling;
         let gl = &self.gl;
         let (base, ty, internal) = format(d)?;
-        let immutable = !d.render_target || [1026, 1027].contains(&d.format);
+        // Storage made in one call where the driver has it (OpenGL ES 3,
+        // OpenGL 4.2 or its extension). Elsewhere each level is given its
+        // size and pixels by itself, as a target's own image always is.
+        let immutable = (!d.render_target || [1026, 1027].contains(&d.format)) && self.limits.storage;
         let allocation = (d.width, d.height, d.depth, internal, immutable);
         let allocate = p.allocation != Some(allocation);
         let levels = match &s.pixels {
@@ -702,7 +745,30 @@ impl GpuResources {
             if let Pixels::Blocks(bytes, mips) = &s.pixels {
                 for (level, mip) in mips.iter().enumerate() {
                     let bytes = &bytes[mip.offset..mip.offset + mip.length];
-                    if d.format > 30000 {
+                    if !immutable && d.format > 30000 {
+                        gl.compressed_tex_image_2d(
+                            d.target,
+                            level as i32,
+                            internal as i32,
+                            mip.width,
+                            mip.height,
+                            0,
+                            bytes.len() as i32,
+                            bytes,
+                        );
+                    } else if !immutable {
+                        gl.tex_image_2d(
+                            d.target,
+                            level as i32,
+                            internal as i32,
+                            mip.width,
+                            mip.height,
+                            0,
+                            base,
+                            ty,
+                            glow::PixelUnpackData::Slice(Some(bytes)),
+                        );
+                    } else if d.format > 30000 {
                         gl.compressed_tex_sub_image_2d(
                             d.target,
                             level as i32,
@@ -806,10 +872,31 @@ impl GpuResources {
                 gl.generate_mipmap(d.target);
             }
         }
+        // What was asked of the driver, for a check to read: an image's storage
+        // in one call, or its levels given by themselves in that call's place.
+        if allocate && immutable {
+            self.stored += 1;
+        } else if !immutable && !d.render_target {
+            self.levelled += match &s.pixels {
+                Pixels::Blocks(_, mips) => mips.len() as u32,
+                _ => u32::from(allocate),
+            };
+        }
         p.seen = s.version;
         p.allocation = Some(allocation);
         p.levels = levels;
         Ok(())
+    }
+    /// How many images were given their storage in one call, and how many
+    /// levels were given their size by themselves where the driver has no
+    /// such call.
+    pub fn storage_counts(&self) -> (u32, u32) {
+        (self.stored, self.levelled)
+    }
+    /// Whether the image a sample reads holds half-floats (or floats) now: a
+    /// target's colour image the driver does not draw into was made 8-bit.
+    pub fn half_float_image(&self, sample: u32) -> Result<bool, String> {
+        self.float_source(self.physical[self.sample_ref(sample)?.physical].source)
     }
     pub fn target(&mut self, descriptor: &str) -> Result<u32, String> {
         let id = self.targets.len();
@@ -830,6 +917,30 @@ impl GpuResources {
             .and_then(Option::as_ref)
             .ok_or_else(|| "unknown render target".into())
     }
+    /// How many samples the target was made with: what was asked for, or the
+    /// fewer this driver takes on a colour image of its kind.
+    pub fn target_samples(&self, id: u32) -> Result<i32, String> {
+        Ok(self.target_ref(id)?.desc.samples)
+    }
+    // Whether the image holds floats: a colour target not every driver draws into.
+    fn float_source(&self, source: usize) -> Result<bool, String> {
+        let s = self.sources.get(source).and_then(Option::as_ref).ok_or("disposed source")?;
+        Ok(float_colour(format(&s.desc)?.2))
+    }
+    // The image becomes 8-bit where it stands: its texture keeps its name and
+    // is given its storage again by the next upload.
+    fn eight_bit(&mut self, source: usize) -> Result<(), String> {
+        let s = self.sources.get_mut(source).and_then(Option::as_mut).ok_or("disposed source")?;
+        s.desc.data_type = 1009;
+        s.desc.internal = None;
+        s.version = s.version.wrapping_add(1);
+        Ok(())
+    }
+    // A target the driver completes: the samples asked for where it takes
+    // them on a colour image of this kind, then fewer, then none; a
+    // half-float colour image where it draws into one, then an 8-bit one. A
+    // missing format never makes an error here. Only a plain 8-bit target the
+    // driver does not complete does: there is nothing less to make.
     fn make_target(&mut self, id: usize, mut desc: TargetDesc) -> Result<(), String> {
         if desc.width < 1 || desc.height < 1 {
             return Err("invalid framebuffer size".into());
@@ -837,9 +948,41 @@ impl GpuResources {
         if desc.cube {
             desc.samples = 0;
         }
-        desc.samples = desc
-            .samples
-            .clamp(0, unsafe { self.gl.get_parameter_i32(glow::MAX_SAMPLES) });
+        let wanted = desc.samples.max(0);
+        let colour = self.physical[self.sample_ref(desc.color)?.physical].source;
+        if !self.limits.half_float && self.float_source(colour)? {
+            self.eight_bit(colour)?;
+        }
+        desc.samples = wanted.min(self.limits.samples_for(self.float_source(colour)?));
+        let target = loop {
+            let float = self.float_source(colour)?;
+            match self.build_target(&desc)? {
+                Built::Complete(target) => break target,
+                Built::Multisampled(status) => {
+                    let fewer = crate::driver::fewer(desc.samples);
+                    eprintln!(
+                        "graphics: this driver completes no {} target with {} samples (status 0x{status:x}): {fewer} from here on",
+                        if float { "half-float" } else { "8-bit" },
+                        desc.samples
+                    );
+                    self.limits.lower(float, fewer);
+                    desc.samples = fewer;
+                }
+                Built::Plain(status) if float => {
+                    eprintln!("graphics: this driver completes no half-float target (status 0x{status:x}): 8-bit colour from here on");
+                    self.limits.refuse_half_float();
+                    self.eight_bit(colour)?;
+                    desc.samples = wanted.min(self.limits.samples);
+                }
+                Built::Plain(status) => return Err(format!("incomplete native render target (status 0x{status:x})")),
+            }
+        };
+        *self.targets.get_mut(id).ok_or("invalid target id")? = Some(target);
+        self.bind_current()
+    }
+    // One try at the target as described: its framebuffers, or which of them
+    // the driver did not complete, with everything the try made given back.
+    fn build_target(&mut self, desc: &TargetDesc) -> Result<Built, String> {
         self.upload(desc.color)?;
         if let Some(depth) = desc.depth {
             self.upload(depth)?;
@@ -864,7 +1007,9 @@ impl GpuResources {
             msaa: None,
             buffers: Vec::new(),
         };
+        let mut incomplete = None;
         unsafe {
+            'made: {
             for face in 0..if desc.cube { 6 } else { 1 } {
                 let fb = self.gl.create_framebuffer()?;
                 target.faces.push(fb);
@@ -913,9 +1058,10 @@ impl GpuResources {
                         Some(rb),
                     );
                 }
-                if self.gl.check_framebuffer_status(glow::FRAMEBUFFER) != glow::FRAMEBUFFER_COMPLETE
-                {
-                    return Err("incomplete native render target".into());
+                let status = self.gl.check_framebuffer_status(glow::FRAMEBUFFER);
+                if status != glow::FRAMEBUFFER_COMPLETE {
+                    incomplete = Some(Built::Plain(status));
+                    break 'made;
                 }
             }
             if desc.samples > 0 {
@@ -953,14 +1099,31 @@ impl GpuResources {
                         Some(rb),
                     );
                 }
-                if self.gl.check_framebuffer_status(glow::FRAMEBUFFER) != glow::FRAMEBUFFER_COMPLETE
-                {
-                    return Err("incomplete native multisample target".into());
+                let status = self.gl.check_framebuffer_status(glow::FRAMEBUFFER);
+                if status != glow::FRAMEBUFFER_COMPLETE {
+                    incomplete = Some(Built::Multisampled(status));
+                }
+            }
+            }
+            if incomplete.is_some() {
+                // Nothing of a try the driver did not complete stays: its
+                // framebuffers and buffers are deleted (the binding falls back
+                // to the window's), and the errors a refused buffer raised are
+                // read off, so no later check finds them.
+                for fb in target.faces.drain(..).chain(target.msaa.take()) {
+                    self.gl.delete_framebuffer(fb);
+                }
+                for rb in target.buffers.drain(..) {
+                    self.gl.delete_renderbuffer(rb);
+                }
+                for _ in 0..16 {
+                    if self.gl.get_error() == glow::NO_ERROR {
+                        break;
+                    }
                 }
             }
         }
-        *self.targets.get_mut(id).ok_or("invalid target id")? = Some(target);
-        self.bind_current()
+        Ok(incomplete.unwrap_or(Built::Complete(target)))
     }
     pub fn dispose_target(&mut self, id: u32) {
         if let Some(target) = self.targets.get_mut(id as usize).and_then(Option::take) {

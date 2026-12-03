@@ -175,7 +175,7 @@ impl Prepared {
             particles.refraction = Some(refraction::Refraction::new(&materials, &mut particles, textures, resources, bridge)?);
         }
         if let Some(hazes) = hazes.filter(|v| !v.is_empty()) {
-            let made = if haze::supported(bridge) {
+            let made = if haze::supported(resources) {
                 haze::Haze::new(&hazes, &mut particles, textures, resources, bridge)
             } else {
                 Err("this display has no half-float colour targets".to_string())

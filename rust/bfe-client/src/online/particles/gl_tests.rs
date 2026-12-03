@@ -154,6 +154,7 @@ impl HeadlessRender {
     ) -> Result<Self, String> {
         let mut bridge = Bridge::new(gl_core, Ranges::new(gl_ranges));
         let mut gpu = Resources::new(gl_gpu);
+        gpu.ask_driver();
 
         // 90 deg FOV, aspect 1.0, near 0.1, far 100.0; identity view, eye at origin.
         let near = 0.1_f64;
@@ -632,7 +633,7 @@ fn heat_haze_bends_only_the_scene_behind_its_hot_air() {
         let Some(mut ctx) = HeadlessRender::open_api_or_skip(name, &[api]) else {
             continue;
         };
-        if !super::haze::supported(&ctx.bridge) {
+        if !super::haze::supported(&ctx.gpu) {
             say_skipped(name, &format!("{api:?} here draws into no half-float colour image, so a battle leaves the haze out"));
             continue;
         }
