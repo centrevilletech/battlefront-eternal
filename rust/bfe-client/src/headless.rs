@@ -28,6 +28,21 @@ impl Headless {
 /// `LIBGL_ALWAYS_SOFTWARE=1` Mesa offers only the software one).
 #[cfg(not(target_os = "macos"))]
 pub fn headless() -> Result<Headless, String> {
+    headless_with(&[false, true])
+}
+
+/// As [`headless`], with one kind of context and no other: desktop OpenGL 3.3 (`true`), or
+/// OpenGL ES 3.0 (`false`), which is what the game's own window asks a driver for unless it is
+/// started with `--desktop-gl`. A driver compiles the same shader with a different compiler for
+/// each, so the shader probe asks for both.
+#[cfg(not(target_os = "macos"))]
+pub fn headless_of(desktop: bool) -> Result<Headless, String> {
+    headless_with(&[desktop])
+}
+
+/// The first of `apis` (desktop OpenGL 3.3 for `true`, OpenGL ES 3.0 for `false`) a device gives.
+#[cfg(not(target_os = "macos"))]
+fn headless_with(apis: &[bool]) -> Result<Headless, String> {
     let mut last = String::from("no EGL device");
     for device in glutin::api::egl::device::Device::query_devices().map_err(|e| e.to_string())? {
         let made = (|| {
@@ -40,18 +55,20 @@ pub fn headless() -> Result<Headless, String> {
                 .map_err(|e| e.to_string())?
                 .next()
                 .ok_or("no EGL config")?;
-            let gles_attrs = ContextAttributesBuilder::new()
-                .with_context_api(ContextApi::Gles(Some(Version::new(3, 0))))
-                .build(None);
-            let gl_core_attrs = ContextAttributesBuilder::new()
-                .with_context_api(ContextApi::OpenGl(Some(Version::new(3, 3))))
-                .build(None);
-            let not_current = unsafe {
-                display
-                    .create_context(&config, &gles_attrs)
-                    .or_else(|_| display.create_context(&config, &gl_core_attrs))
-                    .map_err(|e| e.to_string())?
-            };
+            let mut made = Err(String::from("no kind of context asked for"));
+            for &desktop in apis {
+                let api = if desktop {
+                    ContextApi::OpenGl(Some(Version::new(3, 3)))
+                } else {
+                    ContextApi::Gles(Some(Version::new(3, 0)))
+                };
+                let attrs = ContextAttributesBuilder::new().with_context_api(api).build(None);
+                made = unsafe { display.create_context(&config, &attrs) }.map_err(|e| e.to_string());
+                if made.is_ok() {
+                    break;
+                }
+            }
+            let not_current = made?;
             let context = not_current
                 .make_current_surfaceless()
                 .map_err(|e| e.to_string())?;

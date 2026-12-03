@@ -17,7 +17,7 @@ sys.path.insert(0, str(HERE))
 import prepare_check  # noqa: E402
 import zero_family  # noqa: E402
 import zero_language  # noqa: E402
-from test_addon_import import chunk, ucfb, write  # noqa: E402
+from test_addon_import import chunk, recorder_env, ucfb, write  # noqa: E402
 from test_language import text as locl_archive  # noqa: E402
 
 
@@ -91,7 +91,7 @@ class FamilyProfileTests(unittest.TestCase):
             recorder.write_text("#!/usr/bin/env python3\nimport json, sys\n"
                                 "print(json.dumps({'schema': 1, 'script': sys.argv[-1], 'calls': []}))\n")
             recorder.chmod(0o755)
-            with mock.patch.dict(os.environ, {"BFE_SCRIPT_TOOL": str(recorder)}):
+            with mock.patch.dict(os.environ, recorder_env(recorder)):
                 report = prepare_check.check(game, family="swbf2")
                 self.assertTrue(report["ok"], report["problems"])
                 self.assertEqual(report["counts"], {"maps": 2, "missions": 2, "sides": 0, "sublevels": 0})
@@ -106,7 +106,7 @@ class FamilyProfileTests(unittest.TestCase):
                 self.assertEqual([p["code"] for p in report["problems"]], ["program"])
             (game / "spa/spa6.lvl").unlink()
             for mode, expected in (("absent", "BFE_SCRIPT_TOOL"), ("failure", "rc=3"), ("schema", "schema 99")):
-                with self.subTest(mode=mode), mock.patch.dict(os.environ, {"BFE_SCRIPT_TOOL": str(recorder)}):
+                with self.subTest(mode=mode), mock.patch.dict(os.environ, recorder_env(recorder)):
                     if mode == "absent":
                         os.environ.pop("BFE_SCRIPT_TOOL")
                     elif mode == "failure":
@@ -121,7 +121,7 @@ class FamilyProfileTests(unittest.TestCase):
                     self.assertTrue(any(p["code"] == "program" for p in problems))
 
             recorder.write_text("#!/usr/bin/env python3\nimport time\ntime.sleep(300)\n")
-            with (mock.patch.dict(os.environ, {"BFE_SCRIPT_TOOL": str(recorder)}),
+            with (mock.patch.dict(os.environ, recorder_env(recorder)),
                   mock.patch.object(zero_family, "RECORDER_TIMEOUT_SECONDS", 0.1)):
                 problems = prepare_check.check(game, family="swbf2")["problems"]
                 for mission in ("tat2g_eli", "spa6c_ass"):
@@ -248,7 +248,7 @@ class FamilyProfileTests(unittest.TestCase):
             )
             recorder.chmod(0o755)
             recorded = []
-            with mock.patch.dict(os.environ, {"BFE_SCRIPT_TOOL": str(recorder)}):
+            with mock.patch.dict(os.environ, recorder_env(recorder)):
                 problems = prepare_check.stock_problems(game, family="swbf2", recorded_assets=recorded)
             self.assertEqual([item["map"] for item in recorded], ["tat2"])
             self.assertEqual(len(problems), 1, problems)
@@ -278,7 +278,7 @@ class FamilyProfileTests(unittest.TestCase):
                                 "print(json.dumps({'schema': 1, 'script': sys.argv[-1], 'calls': "
                                 "[{'name': 'ReadDataFile', 'args': ['side/rep.lvl']}]}))\n")
             recorder.chmod(0o755)
-            with mock.patch.dict(os.environ, {"BFE_SCRIPT_TOOL": str(recorder)}):
+            with mock.patch.dict(os.environ, recorder_env(recorder)):
                 report = prepare_check.check(game, family="swbf2")
             self.assertTrue(report["ok"], report["problems"])
             self.assertEqual(report["problems"], [])
@@ -304,7 +304,7 @@ class FamilyProfileTests(unittest.TestCase):
                                 "print(json.dumps({'schema': 1, 'script': sys.argv[-1], 'calls': "
                                 "[{'name': 'ReadDataFile', 'args': ['side/rep.lvl']}]}))\n")
             recorder.chmod(0o755)
-            with mock.patch.dict(os.environ, {"BFE_SCRIPT_TOOL": str(recorder)}):
+            with mock.patch.dict(os.environ, recorder_env(recorder)):
                 report = prepare_check.check(game, family="swbf2")
             self.assertTrue(report["ok"], report["problems"])
             self.assertEqual(report["game"], str(disc))

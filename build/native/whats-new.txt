@@ -4,8 +4,10 @@
 # The game shows them once after it updates (What's new), in the update notice, and in Options,
 # UPDATES under separate NEW and BUG FIXES headings. Lines starting with # are comments and are
 # not shown. Write them for each preview in the change that merges it; no dashes between words.
-New: Starting Battlefront Eternal while it is already running brings its window forward, instead of preparing the same files a second time
-Fixed: A game library you looked into with Explorer or Finder opens to the menu again, instead of being refused or prepared again
-Fixed: Preparing on Windows no longer stops when an antivirus scan or Explorer holds a file for a moment, or under a user name with accents
-Fixed: A library with only Battlefront II stays ready after an update, gets its sound updates, and no longer shows the 2004 game as not prepared
-Fixed: A library with both games gets the sound updates of both
+New: After an update, the page that brings your prepared game files up to date says so, and its time left counts only the work that is still to do
+New: If preparing stops, the page marks the part that failed and has a button that opens the log folder
+New: On Windows the game checks that the drive has enough room before it starts preparing
+Fixed: The menu opens sooner for a library copied or moved to this computer: its Enhanced sound is checked behind the menu
+Fixed: Trying again after a failed preparation keeps the log of the failure
+Fixed: Hosting with Battlefront II alone no longer offers Battlefront (2004) maps or starts the server on one
+Fixed: A battle that stops while you play says what happened in plain words and keeps the details in a log

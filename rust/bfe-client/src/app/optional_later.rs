@@ -42,6 +42,16 @@ struct Record {
     attached_tried: Vec<String>,
 }
 
+impl Record {
+    /// Whether this record is about the content folder `content`: the same folder however its
+    /// path is spelled on a system that does not tell upper from lower case (Windows gives one
+    /// folder as `C:\Users\...` and `c:\users\...`; told apart, the work left for later was
+    /// forgotten and what a run could not build was asked for again at every start).
+    fn is_for(&self, content: &Path) -> bool {
+        bfe_desktop::paths::same_path(Some(Path::new(&self.content)), Some(content), super::settings::current_platform_str())
+    }
+}
+
 #[derive(serde::Serialize, serde::Deserialize, Clone)]
 struct Queued {
     family: String,
@@ -67,14 +77,14 @@ fn write(user_data: &Path, record: &Record) {
 
 fn record_for(user_data: &Path, content: &Path) -> Record {
     read(user_data)
-        .filter(|record| Path::new(&record.content) == content)
+        .filter(|record| record.is_for(content))
         .unwrap_or_else(|| Record { content: content.to_string_lossy().into_owned(), ..Default::default() })
 }
 
 /// The games of `content` with optional work left for later.
 pub fn pending(user_data: &Path, content: &Path) -> Vec<GameFamily> {
     read(user_data)
-        .filter(|record| Path::new(&record.content) == content)
+        .filter(|record| record.is_for(content))
         .map(|record| record.families.iter().filter_map(|f| GameFamily::parse(f)).collect())
         .unwrap_or_default()
 }
@@ -87,7 +97,7 @@ pub fn pending_for(user_data: &Path, content: &Path, family: GameFamily) -> bool
 /// The games queued for `content` (prepared whole in the background), each with its copy.
 pub fn queued(user_data: &Path, content: &Path) -> Vec<(GameFamily, PathBuf)> {
     read(user_data)
-        .filter(|record| Path::new(&record.content) == content)
+        .filter(|record| record.is_for(content))
         .map(|record| {
             record.games.iter().filter_map(|q| Some((GameFamily::parse(&q.family)?, PathBuf::from(&q.game)))).collect()
         })
@@ -124,7 +134,7 @@ pub fn queue_game(user_data: &Path, content: &Path, family: GameFamily, game: &P
 
 /// The optional work of `family` in `content` is done (or a whole preparation ran).
 pub fn forget(user_data: &Path, content: &Path, family: GameFamily) {
-    if let Some(mut record) = read(user_data).filter(|record| Path::new(&record.content) == content) {
+    if let Some(mut record) = read(user_data).filter(|record| record.is_for(content)) {
         record.families.retain(|f| f != family.as_str());
         write(user_data, &record);
     }
@@ -132,7 +142,7 @@ pub fn forget(user_data: &Path, content: &Path, family: GameFamily) {
 
 /// `family` of `content` was prepared whole (in the background or the foreground).
 pub fn unqueue(user_data: &Path, content: &Path, family: GameFamily) {
-    if let Some(mut record) = read(user_data).filter(|record| Path::new(&record.content) == content) {
+    if let Some(mut record) = read(user_data).filter(|record| record.is_for(content)) {
         record.games.retain(|q| q.family != family.as_str());
         write(user_data, &record);
     }
@@ -351,6 +361,17 @@ impl Later {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_record_is_about_its_folder_however_the_system_spells_it() {
+        let record = Record { content: "/Games/Battlefront Eternal/game-data".into(), ..Default::default() };
+        assert!(record.is_for(Path::new("/Games/Battlefront Eternal/game-data")));
+        assert!(record.is_for(Path::new("/Games/Battlefront Eternal/./game-data")));
+        assert!(!record.is_for(Path::new("/Games/Battlefront Eternal/other")));
+        // Windows and macOS do not tell upper from lower case in a path; Linux does.
+        let other_case = record.is_for(Path::new("/games/battlefront eternal/GAME-DATA"));
+        assert_eq!(other_case, !cfg!(target_os = "linux"));
+    }
 
     #[test]
     fn the_record_follows_each_game_of_one_content_folder() {

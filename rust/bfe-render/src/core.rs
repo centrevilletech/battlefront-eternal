@@ -391,6 +391,10 @@ pub struct Core<C: HasContext, M: MultiDraw> {
     // such build to cost.
     pub(crate) builds: u32,
     pub(crate) longest_build: f64,
+    /// What the driver's compiler and linker say about programs it ACCEPTS (warnings), kept
+    /// when a check asks for it (`Some`): the renderer smoke records them for each program. A
+    /// refusal is the build's error as before. `None` in play: the logs are not read.
+    pub driver_notes: Option<Vec<String>>,
     pub(crate) geometries: Vec<Geometry<C>>,
     pub(crate) textures: Vec<C::Texture>,
     pub(crate) far_map: Option<C::Texture>,
@@ -501,7 +505,7 @@ impl<C: HasContext, M: MultiDraw> Core<C, M> {
         let lamp_texture = upload_texture(&gl, 1, 1);
         unsafe { gl.bind_texture(glow::TEXTURE_2D, None) };
         Core {
-            gl, multi, scene_stamp: 0, programs: vec![], owned_programs: vec![], instance_programs: vec![], builds: 0, longest_build: 0., geometries: vec![], textures: vec![], far_map: None, frame_ubos, framebuffers: vec![],
+            gl, multi, scene_stamp: 0, programs: vec![], owned_programs: vec![], instance_programs: vec![], builds: 0, longest_build: 0., driver_notes: None, geometries: vec![], textures: vec![], far_map: None, frame_ubos, framebuffers: vec![],
             shadow_input: vec![0.0; SHADOW_FLOATS], shadow: vec![0.0; SHADOW_FLOATS], shadow_ubo, shadow_maps: vec![], unit_maps: vec![],
             light2_input: vec![0.0; LIGHT2_FLOATS], light2: vec![0.0; LIGHT2_FLOATS], light2_ubo, light2_active: false, light2_dirty: false,
             lamp_texture, lamps: vec![], lamps_dirty: false, frame: vec![0.0; FRAME_FLOATS],
@@ -640,6 +644,12 @@ impl<C: HasContext, M: MultiDraw> Core<C, M> {
                     gl.delete_program(program);
                     return Err(format!("{} shader: {}", if stage == glow::VERTEX_SHADER { "vertex" } else { "fragment" }, log));
                 }
+                if let Some(notes) = self.driver_notes.as_mut() {
+                    let log = gl.get_shader_info_log(s);
+                    if !log.trim().is_empty() {
+                        notes.push(format!("{} shader: {}", if stage == glow::VERTEX_SHADER { "vertex" } else { "fragment" }, log.trim()));
+                    }
+                }
                 gl.attach_shader(program, s);
                 shaders.push(s);
             }
@@ -655,6 +665,12 @@ impl<C: HasContext, M: MultiDraw> Core<C, M> {
                 let log = gl.get_program_info_log(program);
                 gl.delete_program(program);
                 return Err(format!("link: {log}"));
+            }
+            if let Some(notes) = self.driver_notes.as_mut() {
+                let log = gl.get_program_info_log(program);
+                if !log.trim().is_empty() {
+                    notes.push(format!("link: {}", log.trim()));
+                }
             }
             if let Some(block) = gl.get_uniform_block_index(program, "BfeFrame") {
                 gl.uniform_block_binding(program, block, 0);
