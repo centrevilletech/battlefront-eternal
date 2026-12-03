@@ -512,3 +512,54 @@ fn swbf2_bolts_and_beams_use_half_widths_single_glow_and_skip_sniper_rail_when_f
     assert_eq!(o.header[hd::BLASTERS], 1.0);
     assert_ne!(o.calls()[cl::KIND], ck::TOUCH as f64);
 }
+
+// A 2005 bolt lights what it passes as the game does in both looks: its class's LightColor with
+// that colour's alpha folded in, out to LightRadius. Enhanced lit with its capsule's colour at full
+// strength over its own reach: a droid's red bolt 1.3 times as bright as the game's light, which
+// the owner saw as his soldier flashing red.
+#[test]
+fn a_2005_bolt_lights_as_its_class_does_in_both_looks() {
+    let mut o = Ordnance::new();
+    register_style(&mut o, 0, 0.1, 1.0, 3.0, 0.0);
+    // The droids' rifle: LightColor 253 43 43 150, LightRadius 4; the capsule's colour at full strength.
+    let class_light = [253.0 / 255.0 * 150.0 / 255.0, 43.0 / 255.0 * 150.0 / 255.0, 43.0 / 255.0 * 150.0 / 255.0];
+    let s = &mut o.style_input;
+    s[st::STYLE_FLAGS] = f64::from(1u32 << sf::SWBF2);
+    s[st::LIGHT_RADIUS] = 4.0;
+    s[st::LIGHT_COLOR..st::LIGHT_COLOR + 3].copy_from_slice(&class_light);
+    s[st::LOOK_COLOR..st::LOOK_COLOR + 3].copy_from_slice(&[1.0, 43.0 / 253.0, 43.0 / 253.0]);
+    s[st::LOOK_LIGHT_RADIUS] = 5.0;
+    o.set_style(0);
+    for enhanced in [false, true] {
+        o.input[fr::VERSION] = VERSION as f64;
+        o.input[fr::ENHANCED_BOLTS] = if enhanced { 1.0 } else { 0.0 };
+        o.input[fr::ENHANCED_SNIPER] = 0.0;
+        o.input[fr::RECORDS] = 1.0;
+        o.input[fr::NET_COMMANDS] = 0.0;
+        let at = fr::STRIDE;
+        o.input[at..at + rc::STRIDE].fill(0.0);
+        o.input[at + rc::KIND] = kind::BOLT as f64;
+        o.input[at + rc::KEY] = 7.0;
+        o.input[at + rc::ALPHA] = 1.0;
+        o.input[at + rc::FLOWN] = 5.0;
+        o.input[at + rc::DRAWN] = 1.0;
+        o.input[at + rc::FADE] = 1.0;
+        o.input[at + rc::SPEED] = 300.0;
+        o.input[at + rc::LIFE] = 1.0;
+        o.input[at + rc::MERGE] = 8.0;
+        o.input[at + rc::POSITION + 2] = 5.0;
+        o.input[at + rc::DIRECTION + 2] = 1.0;
+        o.present();
+        o.present();
+        let calls = o.header[hd::CALLS] as usize;
+        let light = (0..calls)
+            .map(|i| &o.calls()[i * cl::STRIDE..(i + 1) * cl::STRIDE])
+            .find(|call| call[cl::KIND] == ck::LIGHT as f64)
+            .unwrap_or_else(|| panic!("enhanced {enhanced}: the bolt carries no light"));
+        for (channel, want) in class_light.iter().enumerate() {
+            assert!((light[cl::B + channel] - want).abs() < 1e-9, "enhanced {enhanced}: channel {channel} {} not {want}", light[cl::B + channel]);
+        }
+        assert_eq!(light[cl::S0], 4.0, "enhanced {enhanced}: its reach");
+        assert_eq!(&light[cl::A..cl::A + 3], &[0.0, 0.0, 5.0], "enhanced {enhanced}: at the bolt's head");
+    }
+}

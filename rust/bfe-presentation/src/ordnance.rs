@@ -885,8 +885,13 @@ impl Ordnance {
             let c = s.look_color;
             self.out
                 .blaster(end, position, c, s.look_brightness * fade, s.look_core, s.look_glow, 0.37, 1.0);
-            self.out
-                .light(position, [c[0] * 0.75, c[1] * 0.75, c[2] * 0.75], s.look_light_radius);
+            if s.is_swbf2() {
+                // Enhanced draws a 2005 beam its own way but lights no more than the class does.
+                self.out.light(position, s.glow_color, or(s.light_radius, 3.0));
+            } else {
+                self.out
+                    .light(position, [c[0] * 0.75, c[1] * 0.75, c[2] * 0.75], s.look_light_radius);
+            }
             return;
         }
         let width = if s.is_swbf2() { or(s.laser_width, 0.3) } else { or(s.laser_width, 0.3) / 2.0 };
@@ -1127,8 +1132,15 @@ impl Ordnance {
             };
             let c = s.look_color;
             self.out.blaster(&p, &tail, c, s.look_brightness * fade, s.look_core * thin, s.look_glow * thin, seed, 0.55);
-            self.out
-                .light(&light_at, [c[0] * 0.75, c[1] * 0.75, c[2] * 0.75], s.look_light_radius);
+            if s.is_swbf2() {
+                // The 2005 game's bolt light in both looks: its class's LightColor (with its alpha)
+                // out to LightRadius. Enhanced used the capsule's colour at full strength, 1.3 to 2
+                // times as bright, and lit bolts whose class carries no light.
+                self.out.light(&light_at, s.light_color, or(s.light_radius, 0.0));
+            } else {
+                self.out
+                    .light(&light_at, [c[0] * 0.75, c[1] * 0.75, c[2] * 0.75], s.look_light_radius);
+            }
             return;
         }
         // Classic bolts: 2004 uses half-scaled core and double glow; 2005 uses

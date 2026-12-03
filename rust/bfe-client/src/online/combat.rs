@@ -452,6 +452,13 @@ fn channels(v: &bfe_content::Value, key: &str) -> Option<Vec<f64>> {
         _ => None,
     }
 }
+/// Whether a round of this class lights its surroundings (out to its LightRadius). A 2005 bolt
+/// does only when its class names a LightColor (three numbers or more): the class's own colour is
+/// none, so a LightRadius alone lights nothing. The vehicles' lasers name a radius and no colour,
+/// and drew a white light here.
+fn carries_light(def: &bfe_content::Value, base: &str, swbf2: bool) -> bool {
+    !(swbf2 && matches!(base, "bolt" | "bullet")) || channels(def, "LightColor").is_some_and(|rgba| rgba.len() >= 3)
+}
 fn color(v: &bfe_content::Value, key: &str) -> [f64; 3] {
     let a = channels(v, key).unwrap_or_default();
     let channel = |i: usize| a.get(i).copied().unwrap_or(255.) / 255.;
@@ -592,6 +599,9 @@ impl Combat {
                 }
             }));
             row[s::LIGHT_COLOR..s::LIGHT_COLOR + 3].copy_from_slice(&color(def, "LightColor"));
+            if !carries_light(def, base, swbf2) {
+                row[s::LIGHT_RADIUS] = 0.;
+            }
             row[s::GLOW_COLOR..s::GLOW_COLOR + 3].copy_from_slice(&color(def, "LaserGlowColor"));
             row[s::FLIGHT] = if base == "bullet" || base == "fatray" {
                 1.
@@ -2584,6 +2594,21 @@ mod tests {
         assert_eq!((channels(&def, "LightColor"), channels(&def, "LaserGlowColor"), channels(&def, "Effect")), (None, None, None));
         assert_eq!(color(&def, "LightColor"), [1.; 3]);
         assert_eq!(rail_color(&def), [120., 160., 255.]);
+    }
+
+    #[test]
+    fn a_2005_bolt_without_a_light_colour_lights_nothing() {
+        // The vehicles' laser: a radius, no colour. The droids' rifle: both. A 2005 beam and
+        // every 2004 round keep the rule they had (white when the class names no colour).
+        let vehicle = bfe_content::json::parse(r#"{"LightRadius":5,"LaserGlowColor":"249 42 42 100"}"#).unwrap();
+        let rifle = bfe_content::json::parse(r#"{"LightRadius":4,"LightColor":"253 43 43 150"}"#).unwrap();
+        let unreadable = bfe_content::json::parse(r#"{"LightRadius":4,"LightColor":"253 43"}"#).unwrap();
+        assert!(!carries_light(&vehicle, "bolt", true));
+        assert!(!carries_light(&vehicle, "bullet", true));
+        assert!(!carries_light(&unreadable, "bolt", true));
+        assert!(carries_light(&rifle, "bolt", true));
+        assert!(carries_light(&vehicle, "beam", true));
+        assert!(carries_light(&vehicle, "bolt", false));
     }
 
     #[test]
