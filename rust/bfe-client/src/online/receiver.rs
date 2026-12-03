@@ -632,6 +632,7 @@ impl Receiver {
             self.clock.reset();
             self.doors.clear();
             if let Some(doors) = self.ground_doors.as_mut() { doors.reset(); }
+            self.building_looks.clear();
             self.publications.reset();
             self.roster.reset();
         }
@@ -663,6 +664,10 @@ impl Receiver {
                     if kind == k::SUMMARY && self.roster.receive(row[r::SCHEMA] as u32, id, bytes).is_none() {
                         self.fault = Some("invalid roster summary");
                         return;
+                    }
+                    // A ground building's state summary: the look its collision follows.
+                    if kind == k::SUMMARY && row[r::SCHEMA] == 7. {
+                        note_building_look(&mut self.building_looks, id, bytes);
                     }
                     self.publications.push(row, bytes);
                 }
@@ -2532,6 +2537,28 @@ mod tests {
         assert_eq!(receiver.fault, None);
         assert_eq!(receiver.epoch, 2.);
         assert_eq!(receiver.world_anim_clocks, None, "the last battle's clocks are kept");
+    }
+
+    // A 2004 server sends its ground buildings' state summaries as a 2005 one does: a
+    // joined 2004 client notes the look each says stands (a destroyed shield generator
+    // stops nobody, as on the server) and forgets them with the battle.
+    #[test]
+    fn a_2004_client_follows_its_ground_buildings_state_summaries() {
+        use bfe_sim::gen::{WireField, WireSnapshot};
+        let mut receiver = Receiver::new(serde_json::Value::Null);
+        (receiver.registry, receiver.welcomed) = (true, true);
+        let payload = b"[5,\"destroyed\",0,1,null,0,0,0,0,false,false]".to_vec();
+        let field = WireField { id: 200_005., schema: 7., generation: 1., payload };
+        let first = WireSnapshot { tick: 3., epoch: 1., slots: vec![], world: vec![field] };
+        let mut encoder = bfe_sim::wire::buffered::Encoder::new(8);
+        for part in encoder.encode(&first, None, 3., PositionBounds::LEGACY.width()).unwrap() { receiver.message(false, part, 150.); }
+        assert_eq!(receiver.fault, None);
+        assert_eq!(receiver.building_looks, [None, None, None, None, None, Some(1)], "the destroyed look stands");
+        let next = WireSnapshot { tick: 2., epoch: 2., slots: vec![], world: vec![] };
+        let mut encoder = bfe_sim::wire::buffered::Encoder::new(8);
+        for part in encoder.encode(&next, None, 2., PositionBounds::LEGACY.width()).unwrap() { receiver.message(false, part, 300.); }
+        assert_eq!((receiver.fault, receiver.epoch), (None, 2.));
+        assert!(receiver.building_looks.is_empty(), "the last battle's buildings are kept");
     }
 
     #[test]
