@@ -1770,9 +1770,24 @@ mod admission_tests {
         admit_played(case, descriptor, password, battle_mod, None)
     }
 
+    /// A loopback socket for one decision. These tests open one for every case while the rest of the
+    /// suite runs beside them, and Windows now and then answers that it has no buffer space left for
+    /// another socket: wait a moment and ask again instead of failing the test on the machine's load.
+    fn loopback_socket() -> UdpSocket {
+        let mut last = None;
+        for _ in 0..30 {
+            match UdpSocket::bind("127.0.0.1:0") {
+                Ok(socket) => return socket,
+                Err(error) => last = Some(error),
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        panic!("no loopback socket after thirty tries: {last:?}");
+    }
+
     fn admit_played(case: &Case, descriptor: Option<&Descriptor>, password: Option<&crate::config::Password>, battle_mod: Option<&str>,
         play: Option<&Value>) -> AdmitDecision {
-        let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let socket = loopback_socket();
         let (mut relays, mut bindings) = (Relays::default(), Bindings::default());
         let banned = case.banned;
         let mut is_banned = |_: &str| banned;
