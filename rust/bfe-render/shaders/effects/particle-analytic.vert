@@ -108,7 +108,12 @@ in vec2 uv;
     }
   }
   if (left > 0.0) displacement += velocity * left;
-  vec3 iPosition = spawnPosition + displacement + origin.xyz * settings.y;
+  vec3 iPosition = spawnPosition + displacement;
+  if (settings.w > 0.5) {
+    iPosition = rotateBy(iPosition, turn);
+    velocity = rotateBy(velocity, turn);
+  }
+  iPosition += origin.xyz * settings.y;
   float particleSize = spawnShape.x;
   float effectScale = clock.y;
   left = age;

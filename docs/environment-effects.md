@@ -56,6 +56,11 @@ and the engine's rules are in docs/formats.md, "Sky and effects config"):
   its panorama, in its haze and lightning. A sea under a dry sky (Kashyyyk:
   Islands) keeps the whole sky and reflects it (docs/rendering.md, "The storm
   keeps the sky's horizon models" and the section after it).
+- **The sun.** A map can put the bright disc in one part of the sky and light
+  the ground from another. Under Graphics > Ocean and sky, Classic draws the
+  disc and its glare where the map places them. Enhanced draws them at the
+  source of the outdoor light, so a soldier's shadow falls away from the sun.
+  Walking under an indoor light leaves the sun in the same part of the sky.
 
 The haze and snow are client-side presentation like the rain: the same
 code draws them whether the local world thread or a server runs the
@@ -67,7 +72,7 @@ is mostly fill rate, as in the original.
 Not yet drawn (data noted in docs/formats.md): sun shafts (`Godray` and the
 `godray` objects: Endor's 135 clusters, Yavin's trees), Tatooine's heat
 shimmer, sky lightning and thunder (Kamino's Enhanced storm sky has its
-own), Endor's canopy shadow map, the sun flares, colour control and the
+own), Endor's canopy shadow map, colour control and the
 Citadel's stars. The sky's flyers are drawn (below).
 
 Checks: `cargo test --locked --workspace`, `python3 -m unittest discover -s tests

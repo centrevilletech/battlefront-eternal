@@ -8,8 +8,11 @@
 //! both modes.
 use super::effects::Spawner;
 use bfe_content_native::BattleContent;
+mod attachments;
+use attachments::Attachment;
 
 struct Instance {
+    source: usize,
     group: usize,
     position: [f64; 3],
     turn: [f64; 4],
@@ -57,6 +60,7 @@ impl Wakes {
 
 pub struct MapEffects {
     instances: Vec<Instance>,
+    attachments: Vec<Attachment>,
     reach: f64,
     // The last frame's projection then view matrix, and its eye.
     camera: Option<([f64; 32], [f64; 3])>,
@@ -89,7 +93,7 @@ pub struct MapEffects {
 impl MapEffects {
     pub fn new(content: &BattleContent, names: &[(String, usize)], warmups: &[f64]) -> Self {
         let mut instances = Vec::new();
-        for item in &content.environment_instances {
+        for (source, item) in content.environment_instances.iter().enumerate() {
             let Some(&(_, group)) = names.iter().find(|(n, _)| *n == item.effect) else {
                 continue;
             };
@@ -116,6 +120,7 @@ impl MapEffects {
                 super::fountains::Fountain { slot, position, level, low }
             });
             instances.push(Instance {
+                source,
                 fountain,
                 volume,
                 group,
@@ -145,7 +150,7 @@ impl MapEffects {
                 eprintln!("fx-map unknown effect {name}");
             }
         }
-        Self { instances, reach: end.max(90.), camera: None, enhanced: true, jets: false, volumes: Vec::with_capacity(32), fountains: Vec::with_capacity(8), started: 0, visible: 0, show, show_next: 0, show_clock: 0., show_handle: None, blasts: Vec::new(), wakes: Wakes::new(), report: wanted.map(|_| 0.) }
+        Self { instances, attachments: Vec::new(), reach: end.max(90.), camera: None, enhanced: true, jets: false, volumes: Vec::with_capacity(32), fountains: Vec::with_capacity(8), started: 0, visible: 0, show, show_next: 0, show_clock: 0., show_handle: None, blasts: Vec::new(), wakes: Wakes::new(), report: wanted.map(|_| 0.) }
     }
 
     /// EnvironmentWakes.update for the player's soldier (None when dead,
@@ -184,6 +189,12 @@ impl MapEffects {
 
     /// Start the effects that came into view and kill the ones that left.
     pub fn update(&mut self, effects: &mut Spawner, dt: f64) {
+        for attachment in &self.attachments {
+            let i = &self.instances[attachment.effect];
+            if let Some(handle) = i.handle {
+                effects.sync(handle, i.position, Some(i.turn), None);
+            }
+        }
         let Some((camera, eye)) = self.camera else {
             return;
         };
