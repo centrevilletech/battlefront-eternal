@@ -465,12 +465,24 @@ def prepare_opening(args, *, initializing=False):
     outputs = {}
     errors = []
     optional_failures = []  # optional steps that failed in a run keeping the receipt complete
+
+    def cannot_start(key, error, during):
+        """The run stops before any step: the receipt says why, except in the menu's background run on a
+        complete receipt, which leaves the receipt as it was. The game plays from the tree meanwhile, the
+        log says why, and the client tries the optional work again later (a missing mission recorder once
+        turned a complete library into one that had to be prepared again)."""
+        if keep_wanted:
+            print(f"the optional work stopped before its steps; the prepared game is kept as it was: {error}",
+                  flush=True)
+        else:
+            state.save(complete=False, failed=[key], failures=[{"id": key, "error": str(error)}])
+        emit("error", message=plainly(error, during))
+        return 1
+
     try:
         listed = listed_missions()
     except (ValueError, OSError, RuntimeError) as error:
-        state.save(complete=False, failed=["missions"], failures=[{"id": "missions", "error": str(error)}])
-        emit("error", message=plainly(error, "reading the game's list of battles (shell.lvl and mission.lvl)"))
-        return 1
+        return cannot_start("missions", error, "reading the game's list of battles (shell.lvl and mission.lvl)")
     sound_stage = SoundStage(args.jobs)
     with stream_session(PUBLIC) as directory:
         sides = {}
@@ -520,10 +532,7 @@ def prepare_opening(args, *, initializing=False):
                 steps.append(step(key, "core", map_id, 8, True,
                                   lambda m=map_id, f=tuple(flags): run_core("extract.py", m, "--only", "map", *f)))
         except (ValueError, OSError, RuntimeError) as error:
-            key = f"map:{map_id}"
-            state.save(complete=False, failed=[key], failures=[{"id": key, "error": str(error)}])
-            emit("error", message=plainly(error, f"reading what the battles of {map_id} need (mission.lvl)"))
-            return 1
+            return cannot_start(f"map:{map_id}", error, f"reading what the battles of {map_id} need (mission.lvl)")
         for side, names in sides.items():
             side_key = f"side:{side}"
             if state.done(side_key) and not zero_normalize2.side_products_current(PUBLIC / "sides" / side):
@@ -868,6 +877,13 @@ def prepare_opening(args, *, initializing=False):
             for field in ("extras", "missions"):
                 if field in saved_receipt:
                     state.data[field] = saved_receipt[field]
+            # So do the optional packs it listed, as the end lists them (each whole shared file outside the
+            # sound and the scripts): a run stopped for a battle once left every pack built before unlisted,
+            # to be built again by the next run.
+            shared_out.update((rel, row) for rel, row in actual_shared.items()
+                              if rel not in shared_out and rel.split("/", 1)[0] not in ("audio", "scripts")
+                              and products.matches([recorded_shared.get(rel)], [row]))
+            record_shared()
         # The optional packs stay out of the recorded plan: a build that does not know them plays the tree.
         state.data.update(swbf2Version=PREPARED_VERSION, missionInputs=inputs, outputs=outputs,
                           plan=[key for key in plan if not key.startswith(OPTIONAL_PREFIXES)])
