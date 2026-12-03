@@ -343,6 +343,7 @@ class ScriptChainTests(unittest.TestCase):
             source.write_bytes(archive())
             world = root / "maps/loom/map.json"
             ran = []
+            optional = []  # the optional packs built again
             writes_record = [True]
 
             def put(out, rel, data):
@@ -365,6 +366,8 @@ class ScriptChainTests(unittest.TestCase):
                     return write_effect_pack(out)
                 map_file = out / "maps/loom/map.json"
                 stage = args[args.index("--only") + 1]
+                if stage in ("attached", "haze"):
+                    optional.append(stage)
                 if stage == "water":
                     # The optional water step after the map: this world has no water kept apart.
                     (out / "water" / args[0]).mkdir(parents=True, exist_ok=True)
@@ -465,7 +468,10 @@ class ScriptChainTests(unittest.TestCase):
                 saved = json.loads(receipt.read_bytes())
                 self.assertFalse(saved["complete"])
                 self.assertIn(["audio/streams/weft.bin", 4], saved["previousOutputs"]["*"])
+                # The resume keeps the optional packs the stopped run kept (their files are still listed).
+                optional.clear()
                 self.assertEqual(run(), ["map"])
+                self.assertEqual(optional, [])
                 self.assertEqual(stream.read_bytes(), b"reed")
                 self.assertNotIn("previousOutputs", json.loads(receipt.read_bytes()))
 

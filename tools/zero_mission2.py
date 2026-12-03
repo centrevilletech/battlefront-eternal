@@ -462,7 +462,13 @@ def prepare_opening(args, *, initializing=False):
         prior = {}
     previous = state.data.pop("previousOutputs", None)
     if isinstance(previous, dict):
+        # A run that stopped wrote only the shared rows of the steps it had kept, so its "*" lacks the optional
+        # packs' files: the earlier full list keeps them (each is checked on disk at its size before it counts),
+        # and the newer row of a file stands over the older one.
+        shared = {**rows_by_path(previous.get("*")), **rows_by_path(prior.get("*"))}
         prior = {**previous, **prior}
+        if shared:
+            prior["*"] = sorted(shared.values())
     # The files the inventory leaves out (the list of suns) are no part of what a step recorded either: a
     # receipt that lists them, and a library that has them unlisted, both keep their shared step.
     prior = {key: products.listed(rows) for key, rows in prior.items()}
