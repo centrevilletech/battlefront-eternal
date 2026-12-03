@@ -10,7 +10,7 @@ import re
 import stat
 import tempfile
 
-from zero_paths import is_link
+from zero_paths import is_link, same_bytes
 from zero_retry import replace, rmtree, unlink
 from zero_sound_health import old_manifest_directory, original_part
 
@@ -552,8 +552,10 @@ def merge_sound_index(root, work):
     installed index, which keeps the other steps' entries. Returns the installed index's row."""
     target = root / SOUND_INDEX
     check_existing(target, directory=False)
+    installed = None
     try:
-        index = json.loads(target.read_bytes())
+        installed = target.read_bytes()
+        index = json.loads(installed)
     except (FileNotFoundError, ValueError, UnicodeError):
         index = {}
     added = json.loads((work / SOUND_INDEX).read_bytes())
@@ -567,16 +569,23 @@ def merge_sound_index(root, work):
         else:
             index[field] = entries
     data = json.dumps(index, indent=1, sort_keys=True).encode("utf-8")
-    target.parent.mkdir(parents=True, exist_ok=True)
-    temp = target.with_name("index.json.part")
-    temp.write_bytes(data)
-    replace(temp, target)
+    # An index that already reads so stays, with its time (publish_shared).
+    if data != installed:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        temp = target.with_name("index.json.part")
+        temp.write_bytes(data)
+        replace(temp, target)
     return [SOUND_INDEX, len(data)]
 
 
 def publish_shared(root, work, rows):
     """Install the shared files one step wrote (its sound banks and streams, its script bodies) and merge its
-    sound index into the installed one, last. Returns the rows installed, the index's as installed."""
+    sound index into the installed one, last. Returns the rows installed, the index's as installed.
+
+    Sound that a step wrote again exactly as it is installed stays where it is, with its time. An update of the
+    maps prepares every map again and each writes its era's sound: the same bytes. Replaced, every one of those
+    files looked changed, and the Enhanced sound made from them (a hundred thousand files of a 2005 library) was
+    verified from nothing: five minutes on a player's computer for an update that had changed no sound."""
     for rel, *rest in rows:
         relative_name(rel)
         if len(rest) == 2 and rel != f"scripts/{rest[1]}.luac":
@@ -590,7 +599,10 @@ def publish_shared(root, work, rows):
         target = root / rel
         check_existing(target, directory=False)
         target.parent.mkdir(parents=True, exist_ok=True)
-        replace(work / rel, target)
+        if rel.startswith("audio/") and same_bytes(work / rel, target):
+            unlink(work / rel)
+        else:
+            replace(work / rel, target)
         installed.append(row)
     return installed
 

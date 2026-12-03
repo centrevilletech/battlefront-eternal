@@ -407,9 +407,23 @@ def session_sample_choices(session):
         return choices
 
 
-def chosen_sample(sid, choice, *, variant=False):
+def chosen_sample(sid, choice, *, variant=False, opened=None):
+    """The job that makes one sample: its sound read from its bank. `opened` keeps the last banks open between
+    calls ({bank: file}, closed by its owner): the check of a library's samples reads some seventeen thousand
+    of them from thirty banks, and opening the bank for each was most of its time on Windows."""
     bank, offset, frames, rate, kind, loop = choice
-    with (PUBLIC / bank / "bank.bin").open("rb") as handle:
+    if opened is None:
+        with (PUBLIC / bank / "bank.bin").open("rb") as handle:
+            handle.seek(offset)
+            pcm = handle.read(frames * 2)
+    else:
+        handle = opened.get(bank)
+        if handle is None:
+            if len(opened) >= 4:
+                for other in opened.values():
+                    other.close()
+                opened.clear()
+            handle = opened[bank] = (PUBLIC / bank / "bank.bin").open("rb")
         handle.seek(offset)
         pcm = handle.read(frames * 2)
     if len(pcm) != frames * 2:
@@ -1437,24 +1451,44 @@ def restore_battle_manifests():
     return ok
 
 
-def battle_sample(sid, report, battle, variant):
-    """The released sound reader follows the battle-relative file and its parity verdict."""
+def battle_sample(sid, report, battle, variant, stamps=None):
+    """The released sound reader follows the battle-relative file and its parity verdict. `stamps` is the
+    Enhanced sound's listing (health.listing): a battle's file with the size and time of the shared one is its
+    link, or its copy made in the same moment, and is not asked about again."""
     if not report.get("file"):
         return report
     master = OUT / report["file"]
     name = f"samples/{sid}.flac" if variant else report["file"]
     alias = battle / name
+    if stamps is not None:
+        shared = stamps.get(report["file"])
+        if shared is not None and shared[0] is not None and stamps.get(f"{battle.name}/{name}") == shared:
+            return {**report, "file": name} if variant else report
     if not alias.exists() or (not master.samefile(alias) and not filecmp.cmp(master, alias, shallow=False)):
         place_stream(master, alias)
     return {**report, "file": name} if variant else report
 
 
 def repair_samples(choices=None, changed=None):
+    """Every battle's samples as its manifest names them, each made again when it is not as its record says.
+    The banks the samples are read from stay open between samples, and the files' sizes and times come from one
+    reading of the folders (chosen_sample, battle_sample)."""
+    opened = {}
+    try:
+        return repair_samples_with(choices, changed, opened)
+    finally:
+        for handle in opened.values():
+            handle.close()
+
+
+def repair_samples_with(choices, changed, opened):
+    import zero_sound_health as health
     manifests = sorted(OUT.glob("*/manifest.json"))
     if not manifests:
         return True
     if choices is None:
         choices = shared_sample_choices()
+    stamps = health.listing(OUT)
     verified = {}
     ok = True
     for path in manifests:
@@ -1479,11 +1513,15 @@ def repair_samples(choices=None, changed=None):
                     or name.startswith(f"enhanced/samples/{sid}-") for name in changed
                 ):
                     continue
-                job = chosen_sample(sid, request, variant=True) if variant else chosen_sample(sid, request)
+                job = chosen_sample(sid, request, variant=variant, opened=opened)
                 cache_key = job[-1] if variant else sid
                 if cache_key not in verified:
                     _, verified[cache_key] = sample_job(job)
-                report = battle_sample(sid, verified[cache_key], path.parent, variant)
+                    # The job may just have made the shared file again: its size and time as they are now.
+                    made = verified[cache_key].get("file")
+                    if made:
+                        stamps[made] = health.stamp(OUT / made)
+                report = battle_sample(sid, verified[cache_key], path.parent, variant, stamps)
                 if samples[sid] != report:
                     samples[sid] = report
                     manifest_changed = True
@@ -1506,30 +1544,44 @@ def repair_samples(choices=None, changed=None):
 
 
 def repair_streams(progress=None, *, record=None):
-    """Verify changed files. A failed repair is retried only after its inputs change."""
+    """Verify changed files. A failed repair is retried only after its inputs change.
+
+    Every file's size and time come from one reading of the folders (health.listing), and a file that is as it
+    was when it was verified is not asked about again. A 2005 library holds a hundred thousand stream files,
+    most of them a battle's link to a shared one: a call a file for each of the three looks this takes at one,
+    and a path worked out for each, were most of the five minutes a player's update spent here on a check that
+    found nothing to repair. Files are named as the record names them: from the Enhanced sound's folder, "/"
+    between the parts."""
     import zero_sound_health as health
     root = OUT.parent.parent
     if record is None:
         record = health.load(root)
     previous = record.get("streams", {})
+    stamps = health.listing(OUT)
     files_checked = {}
     inodes = {}
+    sources = {}
     encoded = linked = 0
     errors = (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError, subprocess.SubprocessError)
+    absent = [None, None]
 
-    def status(path, frames, source):
-        key = path.relative_to(OUT).as_posix()
-        stamp = health.stamp(path)
+    def restamp(key):
+        """A file this run changed, or another process may have: its size and time are read again."""
+        stamps[key] = health.stamp(OUT / key)
+
+    def status(key, frames, source):
+        stamp = stamps.get(key, absent)
         if key in files_checked and files_checked[key][:2] == stamp:
             return files_checked[key][2]
         old = previous.get(key)
         if isinstance(old, list) and old[:2] == stamp:
-            denied = old[2:5] == ["failed", source, "permission"] and old[6:] == [os.access(path.parent, os.W_OK)]
+            denied = old[2:5] == ["failed", source, "permission"] and old[6:] == [os.access((OUT / key).parent, os.W_OK)]
             if old[2:] == ["ok"] or old[2:5] == ["failed", source, "source"] or denied:
                 files_checked[key] = old
                 return old[2]
         verdict = "damaged"
         if stamp[0] is not None:
+            path = OUT / key
             info = path.stat()
             inode = (info.st_dev, info.st_ino or key, *stamp)
             if inode not in inodes:
@@ -1539,15 +1591,15 @@ def repair_streams(progress=None, *, record=None):
         files_checked[key] = [*stamp, verdict]
         return verdict
 
-    def failed(path, source, error):
-        key = path.relative_to(OUT).as_posix()
+    def failed(key, source, error):
         if health.permission_failure(error):
-            reason = ["permission", str(error), os.access(path.parent, os.W_OK)]
+            reason = ["permission", str(error), os.access((OUT / key).parent, os.W_OK)]
         elif health.retryable_io(error) or isinstance(error, subprocess.SubprocessError):
             reason = ["retry", str(error)]
         else:
             reason = ["source", str(error)]
-        files_checked[key] = [*health.stamp(path), "failed", source, *reason]
+        restamp(key)
+        files_checked[key] = [*stamps[key], "failed", source, *reason]
         print(f"Enhanced Sound kept {key}: {error}", flush=True)
 
     previous_battle = None
@@ -1566,42 +1618,49 @@ def repair_streams(progress=None, *, record=None):
             if not files:
                 continue
             frames = report["frames"]
-            index = PUBLIC / "streams" / (stream + ".json")
-            bank = index.with_suffix(".bin")
-            source = [health.stamp(index), health.stamp(bank)]
-            bad = {layout for layout, file in files.items() if status(OUT / file, frames, source) == "damaged"}
+            if stream not in sources:
+                # A stream's index and data are every segment's of it: asked about once.
+                index = PUBLIC / "streams" / (stream + ".json")
+                bank = index.with_suffix(".bin")
+                sources[stream] = (index, bank, [health.stamp(index), health.stamp(bank)])
+            index, bank, source = sources[stream]
+            bad = {layout for layout, file in files.items() if status(file, frames, source) == "damaged"}
             if bad:
                 with segment_lock(OUT, stream, key):
-                    bad = {layout for layout in bad if status(OUT / files[layout], frames, source) == "damaged"}
+                    # Another process may have made it while this one waited for the lock.
+                    for layout in bad:
+                        restamp(files[layout])
+                    bad = {layout for layout in bad if status(files[layout], frames, source) == "damaged"}
                     if bad:
                         try:
                             args = segment_args(stream, key, json.loads(index.read_bytes()), bank.read_bytes(),
                                                 report["kind"], report["loop"], OUT)
                             encode_segment(args, bad)
                             for layout in bad:
-                                master = OUT / files[layout]
-                                if status(master, frames, source) != "ok":
-                                    failed(master, source, "incomplete encode")
+                                restamp(files[layout])
+                                if status(files[layout], frames, source) != "ok":
+                                    failed(files[layout], source, "incomplete encode")
                                 else:
                                     encoded += 1
                         except errors as error:
                             for layout in bad:
-                                failed(OUT / files[layout], source, error)
+                                failed(files[layout], source, error)
             if battle is not None:
                 for file in files.values():
-                    master, target = OUT / file, battle / file
-                    master_state = status(master, frames, source)
-                    alias_source = [*source, health.stamp(master)]
-                    if status(target, frames, alias_source) == "damaged":
+                    alias = f"{battle.name}/{file}"
+                    master_state = status(file, frames, source)
+                    alias_source = [*source, stamps.get(file, absent)]
+                    if status(alias, frames, alias_source) == "damaged":
                         if master_state != "ok":
-                            failed(target, alias_source, "shared stream unavailable")
+                            failed(alias, alias_source, "shared stream unavailable")
                             continue
                         try:
-                            place_stream(master, target)
-                            files_checked[target.relative_to(OUT).as_posix()] = [*health.stamp(target), "ok"]
+                            place_stream(OUT / file, OUT / alias)
+                            restamp(alias)
+                            files_checked[alias] = [*stamps[alias], "ok"]
                             linked += 1
                         except errors as error:
-                            failed(target, alias_source, error)
+                            failed(alias, alias_source, error)
         except errors as error:
             print(f"Could not verify Enhanced Sound stream {stream}/{key}: {error}", flush=True)
     record["streams"] = files_checked
