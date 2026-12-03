@@ -27,6 +27,8 @@ pub struct Screens {
     /// Geometry and glyph layers omitted by the most recent draw budget.
     pub omitted_quads: usize,
     playing: super::playing::Memory,
+    /// The aiming reticle's look (the reticleEffects setting) and its motion's state.
+    pub reticle: super::playing::ReticleStyle,
 }
 
 impl Screens {
@@ -46,6 +48,7 @@ impl Screens {
             end_darkness: 0.,
             omitted_quads: 0,
             playing: Default::default(),
+            reticle: Default::default(),
         }
     }
     /// Opens, updates or closes the entry line the next draws show.
@@ -71,6 +74,7 @@ impl Screens {
             return;
         }
         let mut p = Painter::new(surface, &self.catalog, viewport);
+        p.sharp = self.reticle.enhanced;
         match view.phase {
             // The statistics come after the end display's fade, on black; the boards draw
             // over it.
@@ -86,6 +90,7 @@ impl Screens {
                     &self.hero_keys,
                     &self.pad_hints,
                     &mut self.playing,
+                    &mut self.reticle,
                 );
                 if let Some((team, cursor)) = self.entry {
                     super::playing::chat_entry(&mut p, &ChatEntry { team, draft: &self.draft, cursor });

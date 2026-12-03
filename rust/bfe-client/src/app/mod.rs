@@ -1222,6 +1222,7 @@ impl StandaloneWindowApp {
                     optional_later::attached_tried(&self.settings.paths.user_data, &folder, generation);
                     optional_later::haze_tried(&self.settings.paths.user_data, &folder, generation);
                     optional_later::movies_tried(&self.settings.paths.user_data, &folder, generation);
+                    optional_later::reticles_tried(&self.settings.paths.user_data, &folder, generation);
                     // The menu's movies follow what is prepared now, without a restart.
                     if let Some(shell) = self.shell.as_mut() {
                         shell.refresh_backdrop(&self.settings);

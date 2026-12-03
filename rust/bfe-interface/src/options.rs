@@ -1261,10 +1261,10 @@ pub const OPTIONS: [OptionSpec; 69] = [
         None,
         &CHOICES_CLASSIC,
     ),
-    // `reticleEffects`: the 2004 aiming reticles and hit ring (`classic` vs. `enhanced`). Classic is
-    // the game's textures; Enhanced draws them as sharp outlines traced from the player's own
-    // textures at the screen's size, and moves them briefly when the aim's state changes.
-    // Default `"enhanced"`; not part of `PRESET_KEYS`. Not shown in 2005 battles.
+    // `reticleEffects`: both games' aiming reticles and hit marks (`classic` vs. `enhanced`). Classic
+    // is the game's pictures; Enhanced draws them as sharp outlines (the 2004 textures traced, the
+    // 2005 HUD models' own outlines) from the player's own files at the screen's size, and moves
+    // them briefly when the aim's state changes. Default `"enhanced"`; not part of `PRESET_KEYS`.
     OptionSpec::choice(
         "reticleEffects",
         "video",

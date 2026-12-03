@@ -378,6 +378,134 @@ fn projected_reticle_moves_with_aim_colors_by_relation_and_shows_hit_and_scope()
     assert!(!surface.batch.draws.iter().any(|d| d.texture == 903));
 }
 
+// The Enhanced reticle asks for each piece's sharp picture at the piece's own screen size and draws
+// it in place of the HUD's picture, its corner on a whole pixel at rest; the rings' segments too.
+// Classic asks for none. A lock on an enemy pops the reticle larger for a moment.
+#[test]
+fn the_enhanced_reticle_draws_sharp_pictures_at_their_screen_size_and_moves_on_a_lock() {
+    let mut catalog = Catalog::default();
+    catalog.layout = Layout::read(
+        br#"{"file":"1playerhud","entries":[
+            {"name":"group","values":["player1reticule"],"children":[
+                {"name":"position","values":[0.5,0.5,0.0,"Viewport"]},
+                {"name":"Scale","values":[0.75,0.75,0.75]},
+                {"name":"Model3D","values":["player1reticule_shape"],"children":[
+                    {"name":"Mesh","values":["hud_main_reticule"]},
+                    {"name":"Scale","values":[0.30,0.30,0.30]},
+                    {"name":"alpha","values":[0.44]}
+                ]},
+                {"name":"Model3D","values":["player1reticule_outline"],"children":[
+                    {"name":"Mesh","values":["hud_main_reticule_outline"]},
+                    {"name":"Scale","values":[0.30,0.30,0.30]},
+                    {"name":"alpha","values":[0.40]},
+                    {"name":"color","values":[0.0,0.0,0.0]}
+                ]},
+                {"name":"BarSegmented","values":["clipring"],"children":[
+                    {"name":"AngleStart","values":[-120.0]},
+                    {"name":"AngleEnd","values":[120.0]},
+                    {"name":"NumSegments","values":[4.0]},
+                    {"name":"EventValue","values":["player1.weapon1.totalClipFraction"]},
+                    {"name":"Rect","values":[80.0,80.0,"Center","Center"]},
+                    {"name":"Segment","values":["Segment"],"children":[
+                        {"name":"Bitmap","values":["clipseg"]},
+                        {"name":"BitmapRect","values":[8.0,8.0,"Center","Center"]}
+                    ]}
+                ]}
+            ]}
+        ]}"#.as_slice(),
+        br#"{"file":"hudtransforms","entries":[]}"#.as_slice(),
+    ).unwrap();
+    catalog.meshes.extend([
+        ("hud_main_reticule".into(), "mesh.ret".into()),
+        ("hud_main_reticule_outline".into(), "mesh.out".into()),
+    ]);
+    for key in ["mesh.ret", "mesh.out"] {
+        catalog.bounds.insert(key.into(), [-1.25, -1.25, 1.25, 1.25]);
+    }
+    let mut surface = OwnedUiSurface::default();
+    surface.textures.extend([("mesh.ret".into(), 901), ("mesh.out".into(), 902), ("clipseg".into(), 906)]);
+    surface.sharp.extend([("mesh.ret".into(), 991), ("mesh.out".into(), 992), ("clipseg".into(), 996)]);
+    let mut screens = Screens::new(catalog);
+    let mut view = super::screens_tests::view();
+    view.tick = 100;
+    view.body = Some(Body {
+        subject: Subject::default(),
+        role: Role::Trooper,
+        health: Gauge::default(),
+        stamina: Gauge::default(),
+        blocking: false,
+        map: [Sample::steady(0.5); 2],
+        yaw: Sample::default(),
+        slots: [
+            Some(Slot {
+                kind: SlotKind::Weapon,
+                name: Caption::Literal("Carbine"),
+                icon: "carbine",
+                changed_at: Some(1),
+                rounds: Some(12),
+                reserve: Some(48),
+                charge: None,
+                ready_at: None,
+                clip: Some(Gauge { value: Sample::steady(0.75), maximum: 1. }),
+                heat: None,
+                overheated: false,
+                refire: None,
+            }),
+            None,
+        ],
+        reticle: "",
+    });
+    view.aim = Aim { position: Some([0.5, 0.5]), visible: true, relation: AimRelation::None, hit: None, scope: None };
+    // Classic: the HUD's own pictures, no sharp picture asked for.
+    screens.draw(&mut surface, &view, [1024., 768.], 0.);
+    assert!(surface.asked.is_empty());
+    assert!(surface.batch.draws.iter().any(|d| d.texture == 901));
+    // Enhanced at rest: the shape is 2.5 units at a scale of 0.75 x 0.30, one screen pixel a unit here.
+    screens.reticle.enhanced = true;
+    surface.batch.begin();
+    screens.draw(&mut surface, &view, [1024., 768.], 0.);
+    let side = 2.5 * 0.75 * 0.30 * super::paint::MODEL_UNIT;
+    let px = side.round() as u32;
+    assert!(surface.asked.contains(&("mesh.ret".into(), [px, px])), "{:?}", surface.asked);
+    assert!(surface.asked.contains(&("mesh.out".into(), [px, px])));
+    assert!(surface.asked.iter().any(|(name, _)| name == "clipseg"));
+    assert!(!surface.batch.draws.iter().any(|d| matches!(d.texture, 901 | 902 | 906)));
+    let q = quad(&surface, 991);
+    let corner = plane_corner(&surface, q, 0);
+    assert!(corner.iter().all(|v| (v - v.round()).abs() < 1e-3), "a whole pixel: {corner:?}");
+    let rest = f64::from(plane_corner(&surface, q, 3)[0] - corner[0]);
+    assert!((rest - side).abs() < 0.01, "{rest} {side}");
+    assert!(surface.batch.draws.iter().any(|d| d.texture == 996));
+    // With motion: aimed at an enemy, the reticle pops larger, then settles back to rest.
+    screens.reticle.look.motion = Some(bfe_render::hud_model::LIVELY);
+    surface.batch.begin();
+    screens.draw(&mut surface, &view, [1024., 768.], 0.);
+    view.tick = 101;
+    view.aim.relation = AimRelation::Enemy;
+    surface.batch.begin();
+    screens.draw(&mut surface, &view, [1024., 768.], 0.);
+    // (It also turns into place: measured along the quad's diagonal.)
+    let q = quad(&surface, 991);
+    let [a, b] = [plane_corner(&surface, q, 0), plane_corner(&surface, q, 3)];
+    let popped = f64::from(b[0] - a[0]).hypot(f64::from(b[1] - a[1])) / std::f64::consts::SQRT_2;
+    assert!(popped > rest * 1.02, "pops on a lock: {popped} vs {rest}");
+    assert!(f64::from(b[0] - a[0]).abs() < popped, "turned");
+    view.tick = 160;
+    surface.batch.begin();
+    screens.draw(&mut surface, &view, [1024., 768.], 0.);
+    let q = quad(&surface, 991);
+    let settled = f64::from(plane_corner(&surface, q, 3)[0] - plane_corner(&surface, q, 0)[0]);
+    assert!((settled - side).abs() < 0.01, "settled: {settled}");
+    // Without sharp pictures (a library without the reticle pack, or with one cut off half way: the
+    // client makes none), Enhanced draws the HUD's own pictures, as Classic does.
+    surface.sharp.clear();
+    surface.batch.begin();
+    screens.draw(&mut surface, &view, [1024., 768.], 0.);
+    for texture in [901, 902, 906] {
+        assert!(surface.batch.draws.iter().any(|d| d.texture == texture), "{texture} drawn");
+    }
+}
+
 /// Every drawn quad as `[left, top, right, bottom]` in window pixels.
 fn window_quads(surface: &OwnedUiSurface, size: [f64; 2]) -> Vec<[f64; 4]> {
     surface.batch.position[..surface.batch.count * 12]

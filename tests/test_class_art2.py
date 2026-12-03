@@ -156,7 +156,7 @@ class ClassArtwork(unittest.TestCase):
                             # invented map: no water, no pulsing material), and the list of the menu's movies beside them.
                             self.assertEqual(prepare_at(dest.resolve() if existing else dest),
                                              {"effects:loom", "map:loom", "water:loom", "energy:loom", "attached:loom",
-                                              "haze:loom", "movies:shell", "common"})
+                                              "haze:loom", "movies:shell", "reticles:hud", "common"})
                             receipt = dest / ".prepare-swbf2.json"
                             saved = receipt.read_bytes(), receipt.stat().st_mtime_ns
                             self.assertEqual(prepare_at(dest), set())

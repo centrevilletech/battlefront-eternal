@@ -4143,6 +4143,12 @@ impl BattleController {
                 self.spawn_ctrl.view.map_proj,&mut self.scene.bridge.hud_model.batch,self.size,
                 alpha_interp as f32,&mut self.chat,self.elapsed_s * 1000.0)
         } else {false};
+        if mission_drawn {
+            // The Enhanced reticle's pictures this frame asked for, for the next frames.
+            if let Some(screen) = self.mission_screen.as_mut() {
+                screen.make_sharp(&mut self.scene.bridge.r.core, &mut self.scene.bridge.hud_model.assets);
+            }
+        }
         self.hud_lists_chat = mission_drawn && self.mission_screen.as_ref().is_some_and(|screen| screen.messages_drawn());
         let shown = self.mission_screen.as_ref().filter(|_| mission_drawn);
         self.hud_end_darkness = shown.map_or(0., |screen| screen.end_darkness());

@@ -24,6 +24,10 @@ pub(in crate::app::battle) struct Live {
     binding_revision: Option<u64>,
     pub screens: Screens,
     pub art: ScreenArt,
+    /// The Enhanced reticle's sharp pictures, made at the sizes the HUD asks for.
+    pub(super) sharp: super::SharpArt,
+    /// The developer switch `BFE_RETICLE_DEMO` (the reticle's states for stills and films).
+    pub(super) demo: super::sharp::Demo,
     pub weapon_icons: std::collections::HashMap<String, Vec<slint::Image>>,
     pub map_name: String,
     pub map_image: String,
@@ -119,17 +123,26 @@ impl Live {
                 weapon_icons.insert(class.class_name.clone(), icons);
             }
         }
+        let mut scopes = Vec::new();
         for scope in ["weapon_scope2", "weapon_scope3", "weapon_scope4"] {
             for side in ["all", "cis", "imp", "rep", "tur"] {
                 let rel = format!("sides/{side}/textures/{scope}.png");
                 if let Ok(path) = child(root, &rel) {
                     if let Ok(uploaded) = upload(core, assets, &path) {
                         art.insert(scope.to_owned(), uploaded);
+                        scopes.push((scope.to_owned(), path));
                         break;
                     }
                 }
             }
         }
+        // The Enhanced reticle's pictures come from the same prepared files, and its pieces' outlines
+        // from the reticles pack where the library has it.
+        let sharp = super::SharpArt::new(
+            catalog.textures.iter().map(|(name, path)| (name.clone(), path.clone())).chain(scopes),
+            super::sharp::read_shapes(root),
+        );
+        screens.reticle.look.motion = super::sharp::motion_from_env();
         let map_name = format!("mapname.name.{map}");
         let mut map_image = String::new();
         let mut map_asset = None;
@@ -229,6 +242,8 @@ impl Live {
             screens,
             names,
             art,
+            sharp,
+            demo: super::sharp::Demo::from_env(),
             mode,
             map_name,
             map_image,
@@ -237,6 +252,21 @@ impl Live {
             team_labels: None,
             feed: Default::default(),
         })
+    }
+
+    /// Makes the Enhanced reticle's sharp pictures the last draw asked for (a few a frame): the
+    /// next frames draw them.
+    pub fn make_sharp(&mut self, core: &mut Gl, assets: &mut Vec<Asset>) {
+        let art = &mut self.art;
+        let made = self.sharp.make(|w, h, rgba| {
+            let texture = ShellHost::upload_rgba(&core.gl, w as i32, h as i32, rgba)?;
+            let id = register(core, assets, texture, w, h);
+            art.register((id, w, h));
+            Ok(id)
+        });
+        if made {
+            core.state.reset();
+        }
     }
 
     pub fn apply_bindings(&mut self, settings: &bfe_interface::Settings) {
