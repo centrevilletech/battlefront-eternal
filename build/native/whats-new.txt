@@ -7,5 +7,4 @@
 New: If SPAWN gets no answer, the spawn page now says why and sends again by itself
 Fixed: In Battlefront II Instant Action you can spawn again when your team is down to its last tickets; before, the spawn page stopped answering until the battle ended
 Fixed: In Enhanced, Battlefront II stairs and flat walls in a building's shade are shaded again, seen on Naboo
-Fixed: Battlefront II turret gunners and the fighter tank's gunner stand in their seat with hands on the gun, not beside or outside it
 Fixed: In Enhanced, far ground in Battlefront II no longer turns into dark squares, seen from Mos Eisley's rooftops
