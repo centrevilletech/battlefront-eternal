@@ -30,6 +30,8 @@ compilers of several Windows drivers follow it. A battle then stops at its first
   names; a desktop driver reads that text with the compiler of its desktop GLSL, where they are
   taken ("'noise3' : built-in redefinition is not allowed"), and stops the battle. No name that
   begins with gl_ or holds two underscores in a row either.
+- No `pow(x, 2.0)`: pow of a negative number is undefined, and a driver that takes its logarithm
+  gives NaN where the shader meant a square (`lint_squares`).
 
 With --glslang the reference compiler also validates each distinct stage, warnings counted as
 errors: as it is written (GLSL ES 3.00 or 3.10, or desktop GLSL 3.30) and, for GLSL ES text, once
@@ -288,6 +290,36 @@ def lint_names(source):
     return findings
 
 
+def lint_squares(source):
+    """Every `pow(x, 2.0)` of one stage's text, as (line, message) pairs.
+
+    GLSL leaves pow undefined for a negative x, whatever the exponent, and the drivers that compute it as
+    exp2(y * log2(x)) give NaN there: `exp(-pow((r - R) / 0.3, 2.0))` is not a number for every r below R.
+    Through bloom and the temporal filter one such pixel becomes a black square that stays. A square is
+    written `x * x` (the shaders' bfeSquare)."""
+    plain = uncommented(source)
+    findings = []
+    for match in re.finditer(r"(?<![\w.])pow\s*\(", plain):
+        depth, at, last, parts = 1, match.end(), match.end(), []
+        while at < len(plain) and depth:
+            piece = plain[at]
+            if piece in "([":
+                depth += 1
+            elif piece in ")]":
+                depth -= 1
+                if depth == 0:
+                    parts.append(plain[last:at])
+            elif piece == "," and depth == 1:
+                parts.append(plain[last:at])
+                last = at + 1
+            at += 1
+        if len(parts) == 2 and re.fullmatch(r"2(?:\.0*)?", parts[1].strip()):
+            findings.append((plain.count("\n", 0, match.start()) + 1,
+                             f"pow({' '.join(parts[0].split())}, {parts[1].strip()}): pow of a negative number is "
+                             "undefined (NaN on drivers that take its logarithm); write the square as x * x"))
+    return findings
+
+
 def lint(source):
     """What a strict compiler refuses in one stage's text, as (line, message) pairs."""
     findings = []
@@ -414,6 +446,7 @@ def lint(source):
     for entry in stack:
         refuse(entry[3], "an #if that is never closed")
     findings.extend(lint_names(source))
+    findings.extend(lint_squares(source))
     return findings
 
 

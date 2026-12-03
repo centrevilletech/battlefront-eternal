@@ -1,5 +1,5 @@
 #version 300 es
-
+highp float bfeSquare( highp float a ) { return a * a; }
 layout(location = 0) out highp vec4 pc_fragColor;
 
 
@@ -114,7 +114,7 @@ void main(){
           float strength=motion[j].w*exp(-age*1.8);
           density*=1.-clamp(exp(-r*r/(radius*radius))*strength*.94,0.,.98);
           // Displaced steam curls around the wake instead of simply vanishing.
-          density*=1.+.35*strength*exp(-pow((r-radius)*3.,2.))*n;
+          density*=1.+.35*strength*exp(-bfeSquare((r-radius)*3.))*n;
         }
       }
     }

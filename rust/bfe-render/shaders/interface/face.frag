@@ -1,3 +1,4 @@
+highp float bfeSquare( highp float a ) { return a * a; }
 // HoloMap (face): The map's picture in the hologram's colour, the posts' and the ring's
 // kept; a split of red and blue at the sides, scan lines, a band of light
 // rolling up, a glow round the rim.
@@ -20,7 +21,7 @@
     float picture = smoothstep(0.015, 0.1, col.b - max(col.r, col.g));
     vec3 holo = mix(col * 1.7, tint * lum * 2.7, picture);
     float scan = 0.8 + 0.2 * sin(vUv.y * 520.0 - time * 7.0);
-    float band = exp(-pow((fract(vUv.y * 0.55 - time * 0.11) - 0.5) * 8.0, 2.0));
+    float band = exp(-bfeSquare((fract(vUv.y * 0.55 - time * 0.11) - 0.5) * 8.0));
     float flicker = 0.95 + 0.05 * sin(time * 41.0) * sin(time * 13.0);
     float rim = smoothstep(0.84, 1.0, r);
     vec3 c = holo * scan * (1.0 + 0.7 * band) + tint * (0.05 + 0.05 * band + 0.55 * rim * rim);

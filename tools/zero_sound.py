@@ -63,7 +63,7 @@ except ImportError:  # the plain loops decode the same, slower
     np = None
 
 ROOT = Path(__file__).resolve().parents[1]
-from zero_paths import GAME, atomic_write, read_archive, replace_durably, resolve, shared_lock, write_text_lf  # noqa: E402
+from zero_paths import GAME, atomic_write, holds, read_archive, replace_durably, resolve, shared_lock, write_text_lf  # noqa: E402
 from zero_paths import PUBLIC as _PUBLIC  # noqa: E402
 PUBLIC = _PUBLIC / "audio"
 
@@ -447,8 +447,12 @@ def sound_file(path, root=None):
 
 
 def write_bank(path, pcm):
-    """A battle can continue reading its complete bank while preparation replaces it."""
-    atomic_write(path, pcm, "bank", sync=True)
+    """A battle can continue reading its complete bank while preparation replaces it. A bank that is there
+    with these very bytes stays as it is, with its time: a map prepared again (an update of the maps) writes
+    the same sound, and what was made from it and verified against it (the Enhanced sound) must not be taken
+    for changed and checked all over again."""
+    if not holds(path, pcm):
+        atomic_write(path, pcm, "bank", sync=True)
 
 
 # The parts of a sound record that belong to one mission and its map, which a
@@ -459,8 +463,11 @@ OWN_PARTS = ("sublevel", "map", "sides", "mission", "classes", "world", "names")
 
 def write_manifest(path, record):
     # Flushed: the start-up sound step rewrites every prepared manifest in place, and an unflushed one can be left
-    # by a power cut as a right-sized file of zeros that no size check sees.
-    atomic_write(path, json.dumps(record).encode(), "manifest", sync=True)
+    # by a power cut as a right-sized file of zeros that no size check sees. A manifest that already reads as
+    # these bytes stays, with its time (write_bank).
+    data = json.dumps(record).encode()
+    if not holds(path, data):
+        atomic_write(path, data, "manifest", sync=True)
 
 
 def low_voice_rule(args):
@@ -877,9 +884,11 @@ def write_audio(map_name, mission_name, mission_calls, sides, map_data, side_arc
         index = json.loads(index_path.read_text(encoding="utf-8")) if index_path.exists() else {}
         index.setdefault("missions", {})[mission_name] = sub
         index.setdefault("maps", {})[map_name] = sub
-        temporary = index_path.with_suffix(".json.part")
-        write_text_lf(temporary, json.dumps(index, indent=1, sort_keys=True))
-        replace_durably(temporary, index_path)
+        text = json.dumps(index, indent=1, sort_keys=True)
+        if not holds(index_path, text.encode("utf-8")):
+            temporary = index_path.with_suffix(".json.part")
+            write_text_lf(temporary, text)
+            replace_durably(temporary, index_path)
     kinds = {}
     for o in objects:
         kinds[o["type"]] = kinds.get(o["type"], 0) + 1

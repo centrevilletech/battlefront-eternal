@@ -133,7 +133,8 @@ impl<G: HasContext, M: MultiDraw> Core<G, M> {
         let (vs, fs, clamp) = context_sources(s, gather, clamp_supported);
         let attributes = s.attributes.iter().map(|(n, l)| (n.to_string(), *l)).collect::<Vec<_>>();
         let uniforms = s.uniforms.iter().map(|(n, _)| n.to_string()).collect::<Vec<_>>();
-        let id = self.add_program_lamps(s.kind, &vs, &fs, &attributes, &uniforms, s.lamps)?;
+        // A driver's refusal is kept with the program it refused: its own text names a line only.
+        let id = self.add_program_lamps(s.kind, &vs, &fs, &attributes, &uniforms, s.lamps).map_err(|refused| format!("{key}: {refused}"))?;
         self.builds = self.builds.saturating_add(1);
         self.longest_build = self.longest_build.max(started.elapsed().as_secs_f64());
         self.programs[id as usize].depth_clamp = clamp;

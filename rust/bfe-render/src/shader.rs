@@ -269,9 +269,12 @@ vec4 bfeLightSphere(int i) { return bfePointLights[2 * bfeLightIndex[i >> 2][i &
 vec4 bfeLightColor(int i) { return bfePointLights[2 * bfeLightIndex[i >> 2][i & 3] + 1]; }
 ";
 
+// `bfeRow` (and the resolve pass's `outputSize`) start with a value: a helper defined before main
+// reads the global that main sets as it starts, and a compiler that follows the text in order
+// says it is "used uninitialized" (Mesa warns; a stricter one may refuse).
 const INSTANCE_VERTEX: &str = "uniform int bfeInstanceBase;
 flat out int vBfeRow;
-int bfeRow;
+int bfeRow = 0;
 mat4 modelMatrix; mat4 modelViewMatrix; mat3 normalMatrix; mat4 bindMatrixInverse; mat4 bindMatrix;
 ";
 
@@ -292,7 +295,7 @@ const INSTANCE_VERTEX_LOAD: &str = "void bfeLoad() {
 ";
 
 const INSTANCE_FRAGMENT: &str = "flat in int vBfeRow;
-int bfeRow;
+int bfeRow = 0;
 ";
 
 const INSTANCE_FRAGMENT_LOAD: &str = "void bfeLoad() { bfeRow = vBfeRow; bfeLoadLook(); bfeLoadExtras(); }
@@ -499,7 +502,7 @@ pub const ROW_PREVIOUS_BIND_INVERSE: usize = ROW_EXTRA;
 
 const MOTION_VERTEX: &str = "uniform highp sampler2D bfeInstances;
 uniform int bfeInstanceBase;
-int bfeRow; int bfeBoneBase; int bfePreviousBoneBase;
+int bfeRow = 0; int bfeBoneBase; int bfePreviousBoneBase;
 mat4 modelMatrix; mat4 modelViewMatrix; mat3 normalMatrix; mat4 bindMatrixInverse; mat4 bindMatrix; mat4 previousModel; mat4 previousBindInverse;
 vec4 bfeTexel(int x) { int cols = max(textureSize(bfeInstances, 0).x >> 5, 1); return texelFetch(bfeInstances, ivec2((bfeRow % cols) * 32 + x, bfeRow / cols), 0); }
 void bfeLoad() {
@@ -567,6 +570,14 @@ pub fn for_driver(vs: &str, fs: &str, kind: Kind, lamps: bool, desktop: bool, pa
 // without it (a GL 3.3 driver, macOS) the version line must name desktop GLSL
 // 3.30, which takes the same language and ignores the precision statements.
 pub fn desktop_glsl(embedded: bool, es3_compatible: bool) -> bool { !embedded && !es3_compatible }
+/// What a driver's compiler said when it refused a stage, with the version line the stage was
+/// sent under: the same program is GLSL ES 3.00, 3.10 or desktop GLSL 3.30 text by the context,
+/// and a line number means nothing without knowing which. Begins `vertex shader: ` or
+/// `fragment shader: `, which is how a battle's start reads that the driver refused it.
+pub fn refusal(vertex: bool, log: &str, source: &str) -> String {
+    let stage = if vertex { "vertex" } else { "fragment" };
+    format!("{stage} shader: {} (sent as {})", log.trim_end(), source.lines().next().unwrap_or("").trim())
+}
 /// How a context's driver is given the shaders, in one line for the logs: the driver's own
 /// version strings, the kind of context, the form the stages are sent in and the extensions that
 /// decide it. A fault report without it cannot say which form the driver's compiler refused.
@@ -620,6 +631,12 @@ mod tests {
         let fallback = super::to_desktop_glsl("#version 300 es\n#define A 1\nprecision highp float;\nvec2 r = unpackHalf2x16(packHalf2x16(v));\n", false);
         assert!(fallback.starts_with("#version 330 core\n#define A 1\nuint bfeHalf("), "{fallback}");
         assert!(fallback.ends_with("precision highp float;\nvec2 r = bfeUnpackHalf2x16(bfePackHalf2x16(v));\n"), "{fallback}");
+    }
+    #[test]
+    fn a_refusal_names_the_stage_and_the_version_it_was_sent_under() {
+        let said = super::refusal(false, "ERROR: 0:81: 'noise3' : built-in redefinition is not allowed\n\n", "#version 300 es\nprecision highp float;\n");
+        assert_eq!(said, "fragment shader: ERROR: 0:81: 'noise3' : built-in redefinition is not allowed (sent as #version 300 es)");
+        assert!(super::refusal(true, "bad", "#version 330 core\n").starts_with("vertex shader: bad (sent as #version 330 core)"));
     }
     #[test]
     fn the_driver_line_says_which_form_the_stages_are_sent_in() {

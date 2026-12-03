@@ -348,6 +348,45 @@ class EnhancedStreamsTests(unittest.TestCase):
             with mock.patch.object(audio, "OUT", out), mock.patch.object(audio, "PUBLIC", public):
                 self.assertEqual(audio.repair_streams(), (0, 0))
 
+    def test_a_verified_library_is_looked_over_again_without_a_call_a_file(self):
+        """The second look at streams that were verified reads the folders' lists and asks the system about
+        no stream file by itself: a 2005 library has a hundred thousand of them, and a call for each, three
+        times over, was minutes of a player's update that found nothing to repair."""
+        import zero_sound_health as health
+        with tempfile.TemporaryDirectory() as directory:
+            public = Path(directory) / "audio"
+            out = public / "enhanced"
+            stream, key, report = audio.segment_job(segment(out))
+            file = report["files"]["1ch"]
+            for battle in ("linen", "silk", "wool"):
+                alias = out / battle / file
+                alias.parent.mkdir(parents=True)
+                alias.hardlink_to(out / file)
+                (out / battle / "manifest.json").write_text(json.dumps({"streams": {stream: {key: report}}}))
+            with (mock.patch.object(audio, "OUT", out), mock.patch.object(audio, "PUBLIC", public),
+                  mock.patch.dict(os.environ, {"XDG_CACHE_HOME": directory})):
+                read = []
+                complete = audio.complete_opus
+                with mock.patch.object(audio, "complete_opus", side_effect=lambda path, *a, **k: read.append(path) or complete(path, *a, **k)):
+                    self.assertEqual(audio.repair_streams(), (0, 0))
+                self.assertEqual(len(read), 1, "the battles' links are the shared file: read once")
+                verdicts = health.load(public.parent)["streams"]
+                self.assertEqual(sorted(verdicts), sorted([file, *(f"{battle}/{file}" for battle in ("linen", "silk", "wool"))]))
+                self.assertTrue(all(row[2:] == ["ok"] and row[:2] == health.stamp(out / name) for name, row in verdicts.items()))
+                asked = []
+                stamp = health.stamp
+                with (mock.patch.object(health, "stamp", side_effect=lambda path: asked.append(Path(path)) or stamp(path)),
+                      mock.patch.object(audio, "complete_opus", side_effect=AssertionError("read a verified stream again")),
+                      mock.patch.object(audio, "place_stream", side_effect=AssertionError("placed a verified link again"))):
+                    self.assertEqual(audio.repair_streams(), (0, 0))
+                self.assertEqual([path for path in asked if out in path.parents], [], "no stream file asked about by itself")
+                self.assertEqual(len(asked), 2, "the stream's index and data, once for all its segments' battles")
+                self.assertEqual(health.load(public.parent)["streams"], verdicts)
+                # A battle's file that goes missing is seen in the folder's list and put back.
+                (out / "silk" / file).unlink()
+                self.assertEqual(audio.repair_streams(), (0, 1))
+                self.assertTrue((out / "silk" / file).samefile(out / file))
+
     def test_progress_is_said_by_length_when_asked(self):
         """Progress counts the sound made against the whole by length; sound
         made before leaves the whole; nothing is printed unless asked."""

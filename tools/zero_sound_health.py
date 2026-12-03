@@ -147,6 +147,38 @@ def content(path):
 MANIFESTS = ("sound.json", "index.json")
 
 
+def listing(folder, folders=None):
+    """Every file under folder with its size and time, {name from folder with "/": [size, time]}, read from the
+    folders' own lists: one reading a folder, not a call a file.
+
+    A 2005 library's Enhanced sound is a hundred thousand files, most of them a battle's link to a shared
+    stream. Asking the system about each of them, several times over, was minutes of a player's update on a
+    Windows computer whose check then found nothing to repair. A folder's list carries each file's size and
+    time on Windows; elsewhere the cost is the call a file it always was. The names of the folders read are
+    added to `folders` when it is given ("" for folder itself, then "name/"). A folder that is a link is not
+    entered and a link to a folder is no file, as os.walk has it; a folder that cannot be read is skipped."""
+    found = {}
+    pending = [("", folder)]
+    while pending:
+        prefix, path = pending.pop()
+        try:
+            with os.scandir(path) as entries:
+                if folders is not None:
+                    folders.append(prefix)
+                for entry in entries:
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            pending.append((f"{prefix}{entry.name}/", entry.path))
+                        elif not entry.is_dir():
+                            info = entry.stat()
+                            found[prefix + entry.name] = [info.st_size, info.st_mtime_ns]
+                    except OSError:
+                        found[prefix + entry.name] = [None, None]
+        except OSError:
+            continue
+    return found
+
+
 def inputs(audio, enhanced=False, digests=True):
     """File metadata, and for the original sound's manifests and index (about 8 MB in all) their contents, which
     the start-up step rewrites in place. Include source banks so restoring one permits another repair."""
@@ -162,12 +194,12 @@ def inputs(audio, enhanced=False, digests=True):
                               if p.is_dir() and p.name != "enhanced" and not p.is_symlink()}
     if enhanced:
         result["@sampleTreatments"] = 2
-        for directory, _, files in os.walk(audio / "enhanced"):
-            prefix = Path(directory).relative_to(audio).as_posix() + "/"
-            if not os.access(directory, os.W_OK):
-                result[prefix + "@writable"] = False
-            for name in files:
-                result[prefix + name] = stamp(os.path.join(directory, name))
+        folders = []
+        for name, value in listing(audio / "enhanced", folders).items():
+            result["enhanced/" + name] = value
+        for prefix in folders:
+            if not os.access(audio / "enhanced" / prefix, os.W_OK):
+                result[f"enhanced/{prefix}@writable"] = False
     return result
 
 

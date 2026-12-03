@@ -1,5 +1,5 @@
 #version 300 es
-
+highp float bfeSquare( highp float a ) { return a * a; }
 
 
 
@@ -85,7 +85,7 @@ in vec2 uv;
     for (int k = 0; k < 8; k++) {
       vec3 q = p + L * reach * (float(k) + 0.5) / 8.0;
       float r = length(q.xz), R = 0.6 + 1.45 * sqrt(max(2.0 * (APEX * 0.9 - q.y) / 9.81, 0.0));
-      depth += 0.9 * exp(-pow((r - R) / 0.3, 2.0)) * step(q.y, APEX * 0.95) * reach / 8.0;
+      depth += 0.9 * exp(-bfeSquare((r - R) / 0.3)) * step(q.y, APEX * 0.95) * reach / 8.0;
     }
     float l2 = max(dot(L.xz, L.xz), 1e-4), tc = -dot(p.xz, L.xz) / l2, rc = 0.15 + 0.05 * clamp(p.y + L.y * tc, 0.0, APEX);
     float miss = length(p.xz + L.xz * tc), half_ = sqrt(max(rc * rc - miss * miss, 0.0)) / sqrt(l2);

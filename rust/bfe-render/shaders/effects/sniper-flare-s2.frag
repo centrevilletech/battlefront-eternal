@@ -1,5 +1,5 @@
 #version 300 es
-
+highp float bfeSquare( highp float a ) { return a * a; }
 layout(location = 0) out highp vec4 pc_fragColor;
 
 
@@ -72,7 +72,7 @@ float luminance( const in vec3 rgb ) {
       energy = vec3(1.0) * core + rgb * (bloom + rays);
     } else {
       float width = max(vParam.y, 0.02);
-      float band = exp(-pow((r - (1.0 - width)) / width, 2.0));
+      float band = exp(-bfeSquare((r - (1.0 - width)) / width));
       energy = mix(rgb, vec3(1.0), 0.35) * band * 1.6;
     }
     energy *= vColor.a * (1.0 - smoothstep(0.85, 1.0, r));
