@@ -16,6 +16,7 @@ pub(super) fn draw(
     hero_keys: &[String; 2],
     pad_hints: &[String],
     memory: &mut Memory,
+    style: &mut ReticleStyle,
 ) {
     // Bound labels attached to instruments before admitting optional lists into the frame.
     p.glyph_limit = 32;
@@ -43,6 +44,10 @@ pub(super) fn draw(
         let offset = [at[0] - anchor[0], at[1] - anchor[1]];
         // A ground hull's seat aims with its own weapon's reticle picture.
         let seat_reticle = v.vehicle.and_then(|seat| seat.ground).map(|ground| ground.reticle);
+        let weapon = match body {
+            Some(b) => weapon_mark(b.slots[0].as_ref()),
+            None => weapon_mark(v.vehicle.as_ref().and_then(|seat| seat.slots[0].as_ref())),
+        };
         reticle(
             p,
             body.map(|b| b.reticle).or(seat_reticle).unwrap_or(""),
@@ -52,6 +57,8 @@ pub(super) fn draw(
             v.tick,
             f,
             scoped,
+            style,
+            weapon,
         );
         if v.vehicle.is_none() && !scoped {
             if let Some(body) = body {
@@ -375,6 +382,26 @@ fn leaving(p: &mut Painter<'_>, v: &BattleView<'_>, f: f32, memory: &mut Leaving
     };
     let centre = [PLANE[0] * 0.5, PLANE[1] * 0.5];
     p.set_line(setting, centre, [0.; 2], color, format_args!("{text}"));
+}
+
+/// The aiming reticle's look (the reticleEffects setting). Classic draws the HUD's own pictures
+/// exactly as the game sizes them; Enhanced draws them from their outlines at the screen's own
+/// size and moves them briefly when the aim's state changes, with the 2004 reticle's motion
+/// (`bfe_render::hud_model::reticle_look`): drawing only, about the reticle's own centre.
+#[derive(Clone, Debug, Default)]
+pub struct ReticleStyle {
+    pub enhanced: bool,
+    /// The state motion; its `motion` None keeps the reticle still.
+    pub look: bfe_render::hud_model::reticle_look::ReticleLook,
+    /// Battle seconds of the last frame the motion was stepped at.
+    clock: Option<f64>,
+}
+
+/// A weapon's mark for the reticle's motion (a change plays the weapon switch): never 0.
+fn weapon_mark(slot: Option<&Slot<'_>>) -> u32 {
+    slot.map_or(1, |s| {
+        s.icon.bytes().fold(0x811c_9dc5_u32, |h, b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193)) | 1
+    })
 }
 
 /// What the playing screen remembers from one frame to the next.
@@ -787,6 +814,15 @@ pub(super) fn segmented_bar(
     } else {
         (p.surface.solid_texture(), [6., 6.], color)
     };
+    // Enhanced: the segment's sharp picture made at its own screen size.
+    let solid = p.surface.solid_texture();
+    let texture = match w.segment.as_ref().map(|seg| seg.bitmap.as_str()) {
+        Some(name) if p.sharp && !name.is_empty() && texture != solid => match p.sharp_art(name, sw, sh) {
+            0 => texture,
+            sharp => sharp,
+        },
+        _ => texture,
+    };
     let bounds = [-sw * 0.5, -sh * 0.5, sw * 0.5, sh * 0.5];
     for i in 0..n {
         let amount = (fill * n as f64 - i as f64).clamp(0., 1.);
@@ -900,13 +936,18 @@ fn scope_overlay(p: &mut Painter<'_>, name: &str) -> bool {
             0,
         );
     }
+    // Enhanced: each quarter is the scope's sharp picture made at the quarter's screen size.
+    let quarter = match p.sharp_art(name, rx, ry) {
+        0 => tex,
+        sharp => sharp,
+    };
     for (rect, uv) in [
         ([cx - rx, cy - ry, rx, ry], [0., 0., 1., 1.]),
         ([cx, cy - ry, rx, ry], [1., 0., 0., 1.]),
         ([cx - rx, cy, rx, ry], [0., 1., 1., 0.]),
         ([cx, cy, rx, ry], [1., 1., 0., 0.]),
     ] {
-        p.image(rect, tex, uv, WHITE, 0);
+        p.image(rect, quarter, uv, WHITE, 0);
     }
     true
 }
@@ -921,6 +962,8 @@ pub(super) fn reticle(
     tick: u32,
     f: f32,
     scoped: bool,
+    style: &mut ReticleStyle,
+    weapon: u32,
 ) {
     let color = match aim.relation {
         AimRelation::Enemy => team_color(false),
@@ -928,6 +971,15 @@ pub(super) fn reticle(
         _ if target.is_some_and(|t| t.lock == Lock::Locked) => team_color(false),
         _ => WHITE,
     };
+    if style.enhanced {
+        let relation = match aim.relation {
+            AimRelation::Enemy => 2,
+            AimRelation::Friendly => 1,
+            _ if target.is_some_and(|t| t.lock == Lock::Locked) => 2,
+            _ => 0,
+        };
+        return enhanced_reticle(p, desired, aim, at, tick, f, scoped, style, weapon, relation, color);
+    }
     let layout = &p.catalog.layout;
     let tinted = |w: &bfe_render::hud_model2::Widget| [color[0], color[1], color[2], w.color[3]];
     // Back to front as the definition lists them: outline, shape, bullseye. A scope keeps only
@@ -976,6 +1028,90 @@ pub(super) fn reticle(
             let mut col = w.color;
             col[3] *= factor;
             p.model(&w.mesh, at, w.scale, col);
+        }
+    }
+}
+
+/// The Enhanced reticle: the pieces [`reticle`] draws, from their sharp pictures (the models'
+/// outlines made at the screen's size), with the 2004 reticle's state motion: the colour
+/// cross-fades, an enemy pops and turns it into place, a friend a gentler pop, a lost target a soft
+/// settle, a hit a quick snap, a weapon switch fades the old reticle out larger, a zoom arrives
+/// from larger. Drawing only, about the reticle's own centre.
+#[allow(clippy::too_many_arguments)]
+fn enhanced_reticle(
+    p: &mut Painter<'_>,
+    desired: &str,
+    aim: &Aim<'_>,
+    at: [f64; 2],
+    tick: u32,
+    f: f32,
+    scoped: bool,
+    style: &mut ReticleStyle,
+    weapon: u32,
+    relation: u32,
+    color: Color,
+) {
+    let frac = if f.is_finite() { f.clamp(0., 1.) } else { 0. };
+    let now = (f64::from(tick) + f64::from(frac)) / 60.;
+    let dt = style.clock.map_or(0., |then| (now - then).clamp(0., 0.25));
+    style.clock = Some(now);
+    style.look.advance(dt);
+    let hits = aim.hit.map_or(0., |h| f64::from(h.tick) + if h.critical { 0.5 } else { 0. });
+    let shown = style.look.observe(0, relation, weapon, color, scoped, hits);
+    let pose = style.look.pose(0);
+    let layout = &p.catalog.layout;
+    let tinted = |w: &Widget, alpha: f64| [shown[0], shown[1], shown[2], w.color[3] * alpha];
+    let plain = |w: &Widget, alpha: f64| [w.color[0], w.color[1], w.color[2], w.color[3] * alpha];
+    // The reticle being switched away from, fading out larger.
+    if let (false, Some((_, old))) = (scoped, style.look.leaving(0)) {
+        if let Some(w) = layout.named("player1reticule_outline") {
+            p.model_posed(&w.mesh, at, w.scale, plain(w, old.alpha), old.scale, old.turn);
+        }
+        if let Some(w) = layout.named("player1reticule_shape") {
+            p.model_posed(&w.mesh, at, w.scale, tinted(w, old.alpha), old.scale, old.turn);
+        }
+    }
+    if !scoped {
+        if let Some(w) = layout.named("player1reticule_outline") {
+            p.model_posed(&w.mesh, at, w.scale, plain(w, pose.alpha), pose.scale, pose.turn);
+        }
+        if let Some(w) = layout.named("player1reticule_shape") {
+            match p.model_rect(&w.mesh, at, w.scale) {
+                // A weapon's own reticle picture (the 2005 game's own data names none it has)
+                // is drawn as Classic draws it.
+                Some(rect) if !desired.is_empty() && p.art(desired) != 0 => {
+                    p.icon(rect, desired, tinted(w, pose.alpha));
+                }
+                _ => {
+                    p.model_posed(&w.mesh, at, w.scale, tinted(w, pose.alpha), pose.scale, pose.turn);
+                }
+            }
+        }
+    }
+    if let Some(w) = layout.named("player1reticule_bullseye") {
+        p.model_posed(&w.mesh, at, w.scale, tinted(w, pose.alpha), pose.scale, pose.turn);
+    }
+    if let Some(hit) = aim.hit.filter(|h| tick >= h.tick) {
+        let name = if hit.critical { "player1reticule_criticalhit" } else { "player1reticule_hit" };
+        let Some(w) = layout.named(name) else {
+            return;
+        };
+        let age = ((tick - hit.tick) as f64 + f64::from(frac)) / 60.;
+        let [fade_in, hold, fade_out] = w.fade;
+        let shown_for = fade_in + hold + w.sustain;
+        let factor = if fade_in > 0. && age < fade_in {
+            age / fade_in
+        } else if age < shown_for {
+            1.
+        } else if fade_out > 0. {
+            (1. - (age - shown_for) / fade_out).clamp(0., 1.)
+        } else {
+            0.
+        };
+        if factor > 0. {
+            let mut col = w.color;
+            col[3] *= factor;
+            p.model_posed(&w.mesh, at, w.scale, col, 1., 0.);
         }
     }
 }
@@ -1216,9 +1352,15 @@ fn target_info(p: &mut Painter<'_>, t: &Target<'_>, team: u8, f: f32) {
             let (v0, v1) = if dy > 0. { (v0, v1) } else { (v1, v0) };
             let w = art.rect[2].abs().min((r - l) / 2.);
             let h = art.rect[3].abs().min((b - t0) / 2.);
+            // Enhanced: a corner that shows its whole picture is drawn from its sharp picture.
+            let whole = (u1 - u0).abs() == 1. && (v1 - v0).abs() == 1.;
+            let texture = match if whole { p.sharp_art(&art.bitmap, w, h) } else { 0 } {
+                0 => p.art(&art.bitmap),
+                sharp => sharp,
+            };
             p.image(
                 [x.min(x + dx * w), y.min(y + dy * h), w, h],
-                p.art(&art.bitmap),
+                texture,
                 [u0, v0, u1, v1],
                 tint,
                 0,

@@ -451,6 +451,16 @@ void main() {
     vec2 ground = vWorld.xz;
     #ifdef FAR
       vec4 texel = texture(map, (ground - farOrigin) / layerScales);
+      // Enhanced terrain: the far ground keeps the near ground's colour. A
+      // map's small picture of its ground can be far darker than the layers
+      // it stands for (Mos Eisley's is half as bright), so past the near
+      // scene the sand turned to dark patches 8 m wide. The picture's mean
+      // (its smallest level) is brought to the near layers' mean (bakedLit,
+      // set for a 2005 far ground only), channel by channel.
+      if (terrainShade > 0.5 && bakedLit.r + bakedLit.g + bakedLit.b > 0.0) {
+        vec3 pictureMean = textureLod(map, vec2(0.5), 16.0).rgb;
+        texel.rgb *= clamp(bakedLit / max(pictureMean, vec3(0.004)), vec3(0.5), vec3(3.0));
+      }
     #else
       #ifdef TERRAIN_LAYERS
         vec4 texel = paintedGround(ground, 1.0 + terrainShade * 23.0 * smoothstep(60.0, 220.0, vDepth));
@@ -630,16 +640,20 @@ void main() {
           float inShade = bfeShadeW;
           bfeSunShade = mix(shadow, bfeUnitShade(), inShade);
         }
-        // The game casts no shadow of its world onto a world model: a wall, a
-        // round tower or a dome's side is lit by its smooth normals alone, and
-        // only soldiers and vehicles shade it. The cascades' static depth drew
-        // a ledge's or a neighbour's shadow across such a wall of few faces as
-        // a hard line at a face edge (Mos Eisley's docking bay, cantina and
-        // towers). The buildings' shadows stay where they read as shade, on
-        // the ground, floors and roofs that face up; a wall takes the moving
-        // casters' shadow only, the change spread over steep slopes.
-        float wall = 1.0 - smoothstep(0.35, 0.7, geoNormal.y);
-        bfeSunShade = mix(bfeSunShade, bfeUnitShade(), wall);
+        // The game casts no shadow of its world onto a world model: a round
+        // wall, a tower or a dome is lit by the smooth normals its model
+        // carries, and only soldiers and vehicles shade it. Its few flat faces
+        // stand in for the curve, so the cascades' static depth drew a ledge's
+        // or a neighbour's shadow across it with a hard line at each face edge
+        // (Mos Eisley's docking bay, cantina and towers). Where the model's
+        // normals bend across a face (curvature over about 1/125 m: the
+        // interpolated normal's change a metre, constant over a face), the
+        // sun takes the moving casters' shadow only. Flat-shaded walls, stairs
+        // and floors keep the buildings' shadows.
+        vec2 bendStep = vec2(length(dFdx(vWorld)), length(dFdy(vWorld)));
+        vec2 bendTurn = vec2(length(dFdx(vNormalW)), length(dFdy(vNormalW)));
+        float bend = max(bendTurn.x / max(bendStep.x, 1e-6), bendTurn.y / max(bendStep.y, 1e-6));
+        bfeSunShade = mix(bfeSunShade, bfeUnitShade(), smoothstep(0.002, 0.008, bend));
       #endif
     #endif
     float sunShadowFactor = (shadowReg < 0) ? bfeSunShade : 1.0;

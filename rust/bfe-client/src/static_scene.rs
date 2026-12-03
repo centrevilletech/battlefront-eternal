@@ -286,6 +286,20 @@ fn mul(a: &[f64; 16], b: &[f64; 16]) -> [f64; 16] {
         (0..4).map(|k| a[k * 4 + r] * b[c * 4 + k]).sum()
     })
 }
+/// The mesh of a placed part, or None, logged once a model, when the content has no such part:
+/// drawing is never the simulation's, so the rest of the model is drawn and the battle starts
+/// (only a part the simulation needs may refuse a battle).
+pub(crate) fn placed_part<'a>(content: &'a BattleContent, model: &str, source: usize) -> Option<&'a bfe_content_native::loader::Mesh> {
+    let mesh = content.placed_mesh(model, source);
+    if mesh.is_none() {
+        static LOGGED: std::sync::Mutex<std::collections::BTreeSet<String>> = std::sync::Mutex::new(std::collections::BTreeSet::new());
+        if LOGGED.lock().map_or(true, |mut logged| logged.insert(model.to_string())) {
+            eprintln!("battle loading: placed model {model} has no part {source}; drawn without it");
+        }
+    }
+    mesh
+}
+
 pub fn props(
     bridge: &mut Bridge,
     content: &BattleContent,
@@ -320,9 +334,9 @@ pub fn props(
         if a.records.len() >= 65536 || part.bones.len() > I::BONES_LEN {
             return Err("placed prop admission capacity".into());
         }
-        let mesh = content
-            .placed_mesh(&part.model, part.source)
-            .ok_or("missing placed model resource")?;
+        let Some(mesh) = placed_part(content, &part.model, part.source) else {
+            continue;
+        };
         let material = &mesh.material;
         // Only the map's own props are baked: hosts that admit their models here (vehicles, turrets, animated
         // props) pose the bones afterwards, every frame.
@@ -522,11 +536,11 @@ pub fn props_swbf2(
         if a.records.len() >= 65536 || part.bones.len() > I::BONES_LEN {
             return Err("placed prop admission capacity".into());
         }
-        let mesh = content
-            .placed_mesh(&part.model, part.source)
-            .ok_or("missing placed model resource")?;
+        let Some(mesh) = placed_part(content, &part.model, part.source) else {
+            continue;
+        };
         let material = &mesh.material;
-        let surface = material.extended.as_ref().ok_or("missing extended model surface")?;
+        let surface =material.extended.as_ref().ok_or("missing extended model surface")?;
         let bump_tex = surface.bump.as_ref().and_then(|name| bump_lookup.get(&name.to_ascii_lowercase()).copied());
         let colours = part.colours.as_deref();
         let baked = colours.is_some_and(|c| !c.light.is_empty());

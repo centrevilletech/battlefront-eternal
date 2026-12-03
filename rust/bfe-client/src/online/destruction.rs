@@ -178,9 +178,8 @@ pub struct Destructions {
 }
 
 fn shape_of(content: &BattleContent, name: &str) -> Option<([f64; 3], [f64; 3], f64, [f64; 3], Vec<f64>)> {
-    let prefix = format!("{name}/");
     let mut points = Vec::new();
-    for mesh in content.models.iter().filter(|m| m.name.starts_with(&prefix)) {
+    for mesh in content.model_parts(name) {
         for v in mesh.geometry.buffers[0].chunks_exact(32) {
             let p: [f64; 3] = std::array::from_fn(|axis| f32::from_le_bytes(v[axis * 4..axis * 4 + 4].try_into().unwrap()) as f64);
             points.push(Vector3::new(p[0], p[1], p[2]));

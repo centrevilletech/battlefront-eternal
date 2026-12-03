@@ -20,6 +20,7 @@
 //! ```
 pub mod battle;
 pub(crate) mod bench;
+mod bug_report;
 pub mod cli;
 mod control_strings;
 mod control_capture;
@@ -1221,6 +1222,7 @@ impl StandaloneWindowApp {
                     optional_later::attached_tried(&self.settings.paths.user_data, &folder, generation);
                     optional_later::haze_tried(&self.settings.paths.user_data, &folder, generation);
                     optional_later::movies_tried(&self.settings.paths.user_data, &folder, generation);
+                    optional_later::reticles_tried(&self.settings.paths.user_data, &folder, generation);
                     // The menu's movies follow what is prepared now, without a restart.
                     if let Some(shell) = self.shell.as_mut() {
                         shell.refresh_backdrop(&self.settings);
@@ -1877,6 +1879,139 @@ impl StandaloneWindowApp {
             shell.app.popup = Some(PopupState::Notice { message: error });
         }
         release_freed_memory();
+    }
+
+    /// What a bug report says of this program and this computer (the battle adds its own
+    /// part): build, simulation and game data, system, graphics, display, settings and games,
+    /// and where the logs are. Nothing of the player's but his settings.
+    fn bug_env(
+        settings: &AppSettingsStore,
+        shell: Option<&ShellHost>,
+        gpu_driver: &str,
+        window: [u32; 2],
+        fullscreen: bool,
+        hosting_log: Option<std::path::PathBuf>,
+    ) -> bug_report::Env {
+        let release = cli::release_version();
+        let own_dir = std::env::current_exe().ok().and_then(|exe| exe.parent().map(std::path::Path::to_path_buf));
+        // The release's commit, from the file the release build puts beside the program.
+        let commit = own_dir.as_ref().and_then(|dir| {
+            ["resources/bfe-release.json", "bfe-release.json"].iter().find_map(|file| {
+                let value: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join(file)).ok()?).ok()?;
+                Some(value.get("commit")?.as_str()?.to_string())
+            })
+        });
+        // The content folder in use (a start may name another than the settings').
+        let content = shell.and_then(|shell| shell.content_dir.as_ref()).unwrap_or(&settings.paths.content_root);
+        let about = bfe_shell::version::AboutInfo::from_content_dir(
+            &bfe_content::layout::family_dir(content, bfe_family::GameFamily::Swbf1),
+            release.as_deref(),
+        );
+        let line = bfe_shell::version::version_line(Some(&about), None);
+        let build = line.split("   ").next().unwrap_or("").to_lowercase();
+        let client = format!(
+            "{build} (version {}), commit {}",
+            release.as_deref().unwrap_or(concat!(env!("CARGO_PKG_VERSION"), " source build")),
+            commit.as_deref().unwrap_or("not recorded"),
+        );
+        // The preparations' own records (their generations) are read by the send, off the frame:
+        // the 2005 game's is a large file.
+        let simulation = format!(
+            "{}; {}",
+            bfe_shell::version::DEFAULT_SIMULATION,
+            line.split("   ").skip(2).collect::<Vec<_>>().join(" "),
+        );
+        let records = vec![
+            ("2004 content record".to_string(), content.join(".prepare.json")),
+            (
+                "2005 content record".to_string(),
+                bfe_content::layout::family_dir(content, bfe_family::GameFamily::Swbf2).join(".prepare-swbf2.json"),
+            ),
+        ];
+        let system = format!(
+            "{} {}, {} logical cores",
+            std::env::consts::OS,
+            std::env::consts::ARCH,
+            std::thread::available_parallelism().map_or(0, usize::from),
+        );
+        let graphics = format!("{}; {gpu_driver}", shell.map_or("", |shell| shell.gpu_renderer()));
+        let look = settings.player.shell.menu_theme.as_str();
+        let display = format!(
+            "window {} x {}, {}, menu look {}",
+            window[0],
+            window[1],
+            if fullscreen { "full screen" } else { "windowed" },
+            match look {
+                "bf1" => "Battlefront (2004)",
+                "bf2" => "Battlefront II (2005)",
+                _ => "Eternal",
+            },
+        );
+        // Every setting with a short value (graphics, sound, play); key bindings are lists
+        // and stay out, and so does anything that names the player.
+        let mut options = String::new();
+        for (key, value) in &settings.interface.values {
+            if bug_report::names_the_player(key) {
+                continue;
+            }
+            let short = match value.to_json() {
+                serde_json::Value::Number(number) => number.to_string(),
+                serde_json::Value::Bool(flag) => flag.to_string(),
+                serde_json::Value::String(text) if text.len() <= 32 => text,
+                _ => continue,
+            };
+            options.push_str(&format!("{key}={short} "));
+        }
+        let prepared = shell.map_or([false; 2], |shell| shell.app.data.prepared_games());
+        let game = |family: bfe_family::GameFamily, name: &str| {
+            format!(
+                "{name}: {}, game folder {}",
+                if prepared[usize::from(family == bfe_family::GameFamily::Swbf2)] { "prepared" } else { "not prepared" },
+                settings.desktop.game_dir_for(family).unwrap_or("not set"),
+            )
+        };
+        let games = format!(
+            "{}; {}; content folder {}",
+            game(bfe_family::GameFamily::Swbf1, "Battlefront (2004)"),
+            game(bfe_family::GameFamily::Swbf2, "Battlefront II (2005)"),
+            content.display(),
+        );
+        // Every log the game writes: the log folder, the user folder and the folders in it
+        // (their `*.log` files, not their contents' contents), the updater's and a hosted server's.
+        let logs = settings.paths.prepare_log_file.parent().map(std::path::Path::to_path_buf).unwrap_or_default();
+        let mut log_places = vec![logs.clone(), settings.paths.user_data.clone()];
+        log_places.extend(
+            std::fs::read_dir(&settings.paths.user_data)
+                .into_iter()
+                .flatten()
+                .filter_map(|entry| Some(entry.ok()?.path()))
+                .filter(|path| path.is_dir() && *path != logs && path != content),
+        );
+        // The launcher icon's bakes keep their log a folder deeper.
+        log_places.extend(
+            std::fs::read_dir(bfe_desktop::icon::icon_root(&settings.paths.user_data))
+                .into_iter()
+                .flatten()
+                .filter_map(|entry| Some(entry.ok()?.path()))
+                .filter(|path| path.is_dir()),
+        );
+        log_places.extend(settings.paths.update_root.clone());
+        log_places.extend(hosting_log);
+        bug_report::Env {
+            facts: vec![
+                ("client".to_string(), client),
+                ("simulation".to_string(), simulation),
+                ("system".to_string(), system),
+                ("graphics".to_string(), graphics),
+                ("display".to_string(), display),
+                ("settings".to_string(), options.trim_end().to_string()),
+                ("games".to_string(), games),
+            ],
+            build,
+            records,
+            log_places,
+            save_dir: logs,
+        }
     }
 
     /// A running battle stopped on `error`, the program's or the graphics driver's own text: it
@@ -4156,6 +4291,20 @@ impl StandaloneWindowApp {
                         &mut self.slint_ui,
                         &self.settings,
                     );
+                    // SEND on the bug report sheet: what this program knows goes with the
+                    // battle's moment to a thread that sends it; the frame only starts it.
+                    if battle.take_bug_send() {
+                        let hosting_log = self.host_controller.try_lock().ok().map(|host| host.log_path());
+                        battle.bug.send(Self::bug_env(
+                            &self.settings,
+                            self.shell.as_deref(),
+                            &self.gpu_driver,
+                            [self.window_size.width, self.window_size.height],
+                            self.fullscreen,
+                            hosting_log,
+                        ));
+                    }
+                    battle.step_bug_report();
                     if let Some(ui) = &mut self.slint_ui {
                         ui.sync_battle(battle);
                     }

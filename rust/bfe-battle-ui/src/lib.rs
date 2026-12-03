@@ -847,10 +847,11 @@ mod tests {
             "Escape within 250ms of pointer unlock is ignored"
         );
 
-        // Navigate down to RESPAWN (index 2) and press Enter -> opens confirm-suicide with NO (1) focused.
+        // Navigate down from RESUME GAME to RESPAWN (index 3, under the bug report row, RESUME GAME
+        // and OPTIONS) and press Enter -> opens confirm-suicide with NO (1) focused.
         menu.handle_key("ArrowDown", true, false, &surface, &settings);
         menu.handle_key("ArrowDown", true, false, &surface, &settings);
-        assert_eq!(menu.focused_row, 2);
+        assert_eq!(menu.focused_row, 3);
         menu.handle_key("Enter", true, false, &surface, &settings);
         assert_eq!(menu.top().map(|s| s.id()), Some("confirm-suicide"));
         // Pressing Enter immediately chooses NO (focused_button == 1), returning to Main without respawning.
@@ -864,6 +865,95 @@ mod tests {
         menu.handle_key("Enter", true, false, &surface, &settings);
         assert_eq!(menu.respawn_triggered, 1);
         assert!(!menu.is_open);
+    }
+
+    // The bug report row stands above the game's rows; the menu still opens on RESUME GAME, so
+    // Escape then Enter resumes as it always did. Its sheet takes Tab, the arrows and Enter,
+    // swallows every other key and is left by CANCEL or Escape, never by Backspace.
+    #[test]
+    fn the_bug_report_row_is_first_and_its_sheet_keeps_the_keys() {
+        use crate::pause::menu::{BUG_CANCEL, BUG_MESSAGE, BUG_SEND, RESUME_ROW};
+        let surface = OwnedUiSurface::new(1024, 768);
+        let settings: BTreeMap<String, String> = BTreeMap::new();
+        let focus = |menu: &PauseMenu| match menu.top() {
+            Some(PauseScreenState::BugReport { focus }) => Some(*focus),
+            _ => None,
+        };
+        let mut menu = PauseMenu::new();
+        menu.handle_key("Escape", true, false, &surface, &settings);
+        menu.handle_key("Escape", false, false, &surface, &settings);
+        let rows = menu.visible_rows(&surface);
+        assert_eq!(rows[0], (PauseRowId::BugReport, "SUBMIT BUG REPORT".to_string()));
+        assert_eq!(rows[RESUME_ROW].0, PauseRowId::Resume);
+        assert_eq!(menu.focused_row, RESUME_ROW, "the menu opens on RESUME GAME");
+        // Enter straight after opening resumes.
+        menu.handle_key("Enter", true, false, &surface, &settings);
+        assert!(!menu.is_open);
+
+        // Up from RESUME GAME is the bug report row; Enter opens its sheet on the message.
+        menu.open("key", 768.0);
+        menu.handle_key("ArrowUp", true, false, &surface, &settings);
+        assert_eq!(menu.focused_row, 0);
+        menu.handle_key("Enter", true, false, &surface, &settings);
+        assert_eq!(menu.top().map(|s| s.id()), Some("bugreport"));
+        assert_eq!(focus(&menu), Some(BUG_MESSAGE));
+        assert!(menu.is_open, "the battle stays paused under the sheet");
+
+        // Keys that are not the sheet's go nowhere: Backspace and W do not leave or move it.
+        for key in ["Backspace", "KeyW", "KeyS", "ArrowUp", "ArrowLeft"] {
+            assert!(menu.handle_key(key, true, false, &surface, &settings), "{key} is swallowed");
+            assert_eq!(focus(&menu), Some(BUG_MESSAGE), "{key}");
+        }
+        // Tab walks message, SEND, CANCEL and round; the arrows move between the parts.
+        menu.handle_key("Tab", true, false, &surface, &settings);
+        assert_eq!(focus(&menu), Some(BUG_SEND));
+        menu.handle_key("Tab", true, false, &surface, &settings);
+        assert_eq!(focus(&menu), Some(BUG_CANCEL));
+        menu.handle_key("Tab", true, false, &surface, &settings);
+        assert_eq!(focus(&menu), Some(BUG_MESSAGE));
+        menu.handle_key("ArrowDown", true, false, &surface, &settings);
+        assert_eq!(focus(&menu), Some(BUG_SEND));
+        menu.handle_key("ArrowRight", true, false, &surface, &settings);
+        assert_eq!(focus(&menu), Some(BUG_CANCEL));
+        menu.handle_key("ArrowLeft", true, false, &surface, &settings);
+        assert_eq!(focus(&menu), Some(BUG_SEND));
+        menu.handle_key("ArrowUp", true, false, &surface, &settings);
+        assert_eq!(focus(&menu), Some(BUG_MESSAGE));
+
+        // With the message lit Enter and Space are the box's (a new line, a word's space): they
+        // never press SEND. On SEND, Enter asks the client to send, once per press (a held key
+        // does not repeat it) and the sheet stays for the answer.
+        menu.handle_key("Enter", true, false, &surface, &settings);
+        menu.handle_key("Space", true, false, &surface, &settings);
+        assert_eq!((focus(&menu), menu.bug_send_triggered), (Some(BUG_MESSAGE), 0));
+        menu.handle_key("Tab", true, false, &surface, &settings);
+        menu.handle_key("Enter", true, false, &surface, &settings);
+        menu.handle_key("Enter", true, true, &surface, &settings);
+        assert_eq!((focus(&menu), menu.bug_send_triggered), (Some(BUG_SEND), 1));
+
+        // CANCEL and Escape both return to the pause menu, which stays open on the row it left.
+        menu.handle_key("ArrowRight", true, false, &surface, &settings);
+        menu.handle_key("Space", true, false, &surface, &settings);
+        assert_eq!(menu.top(), Some(&PauseScreenState::Main));
+        assert_eq!(menu.focused_row, 0);
+        menu.handle_key("Enter", true, false, &surface, &settings);
+        assert_eq!(focus(&menu), Some(BUG_MESSAGE));
+        menu.handle_key("Escape", true, false, &surface, &settings);
+        menu.handle_key("Escape", false, false, &surface, &settings);
+        assert_eq!(menu.top(), Some(&PauseScreenState::Main));
+        assert!(menu.is_open, "Escape on the sheet leaves the sheet, not the menu");
+
+        // A click: the parts light, SEND asks the client, CANCEL leaves; outside the sheet
+        // these do nothing.
+        menu.press_bug_report(true);
+        assert_eq!(menu.bug_send_triggered, 1, "no sheet, no send");
+        menu.handle_key("Enter", true, false, &surface, &settings);
+        menu.focus_bug_report(BUG_CANCEL);
+        assert_eq!(focus(&menu), Some(BUG_CANCEL));
+        menu.press_bug_report(true);
+        assert_eq!((focus(&menu), menu.bug_send_triggered), (Some(BUG_SEND), 2));
+        menu.press_bug_report(false);
+        assert_eq!(menu.top(), Some(&PauseScreenState::Main));
     }
 
 

@@ -100,6 +100,7 @@ use screens::HeroRow;
 mod admission_controls;
 mod change_screen;
 mod shortcuts;
+mod spawn_answer;
 #[cfg(feature = "host-stills")]
 mod stills_aim;
 use bfe_interface::hotkeys::ControlContext;
@@ -315,7 +316,7 @@ pub enum BattleTransition {
 }
 
 /// Pending spawn selection queued from `LiveSpawnPort::request`.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 ///
 /// Created by [`LiveSpawnPort::request`] when the player clicks `SPAWN` or presses
 /// `Enter`/`Space` on the spawn screen, and consumed on the next frame by
@@ -1574,6 +1575,8 @@ pub struct BattleController {
     /// The last pick sent to a server (team, class and post registry ids): sent again when the player takes it
     /// back to choose and leaves the page without choosing.
     held_pick: Option<(u8, u16, u16)>,
+    /// The SPAWN that waits for the battle's answer: said on the page and sent again when none comes.
+    spawn_answer: spawn_answer::SpawnAnswer,
     /// Fractional frame time accumulator for 60 Hz input stepping.
     pub input_accumulator: f64,
     /// A paused or hidden local world has been sent the command that lets go of the keys.
@@ -1594,6 +1597,10 @@ pub struct BattleController {
     pub pause_menu: PauseMenu,
     /// True while an option page (opened from the pause menu's OPTIONS) is drawn over the paused battle.
     pub(super) options_open: bool,
+    /// The pause menu's bug report sheet: the player's message and its send.
+    pub(super) bug: super::bug_report::BugSheet,
+    /// The bug report sheet was up on the last frame.
+    bug_sheet_up: bool,
     pub(super) pause_page: super::page_pause::PagePause,
     pub(super) page_battle: super::page_battle::PageBattle,
     /// `bfe-battle-ui` in-battle text chat controller (`All` / `Team`).
@@ -1922,18 +1929,22 @@ impl BattleController {
         receiver.control_family = family;
         if world.stream.is_none() && family == GameFamily::Swbf2 {
             receiver.enable_local_infantry_view();
-            if admitted.space_counts.fighters > 0 {
+            if admitted.space_counts.any() {
                 receiver.space = Some(crate::local::space::History::new(admitted.space_counts));
-                replicas.reserve_space_fleet(admitted.space_counts.fighters);
+                if admitted.space_counts.fighters > 0 {
+                    replicas.reserve_space_fleet(admitted.space_counts.fighters);
+                }
             }
         }
-        if admitted.space_counts.fighters > 0 {
+        if admitted.space_counts.any() {
             receiver.space = Some(crate::local::space::History::new(admitted.space_counts));
-            if let Some(fleet) = &mut replicas.space_fleet {
-                fleet.reserve(admitted.space_counts.fighters);
-            }
-            if let Some(effects) = &mut replicas.space_effects {
-                effects.reserve_fleet(admitted.space_counts.fighters);
+            if admitted.space_counts.fighters > 0 {
+                if let Some(fleet) = &mut replicas.space_fleet {
+                    fleet.reserve(admitted.space_counts.fighters);
+                }
+                if let Some(effects) = &mut replicas.space_effects {
+                    effects.reserve_fleet(admitted.space_counts.fighters);
+                }
             }
         }
         receiver.registry = true;
@@ -2419,6 +2430,7 @@ impl BattleController {
             screens: Default::default(),
             spawn_wait: SpawnWait::default(),
             held_pick: None,
+            spawn_answer: Default::default(),
             input_accumulator: 0.0,
             keys_released: false,
             commands_sent: 0,
@@ -2429,6 +2441,8 @@ impl BattleController {
             scoreboard_ctrl,
             pause_menu,
             options_open: false,
+            bug: Default::default(),
+            bug_sheet_up: false,
             pause_page,
             page_battle,
             chat,
@@ -2831,6 +2845,7 @@ impl BattleController {
                 // puts the page away again while the wave continues underneath.
                 self.spawn_wait.picked();
                 self.held_pick = Some((choice.team, choice.class_reg_id, choice.post_reg_id));
+                self.spawn_answer.asked(choice.clone());
             }
             match &mut self.authority {
                 BattleAuthority::InstantAction { world, .. } if changing => {
@@ -3027,6 +3042,105 @@ impl BattleController {
         }
     }
 
+    /// The battle as it is now, for a bug report: which game, map and mode, offline or on which
+    /// server, and where the player is and what he is in. Never the player's name.
+    pub(super) fn bug_moment(&self) -> super::bug_report::Moment {
+        let game = if self.authority.family() == GameFamily::Swbf2 { "Battlefront II (2005)" } else { "Battlefront (2004)" };
+        let receiver = self.authority.receiver();
+        let own = &receiver.own;
+        let (map, era, link) = match &self.authority {
+            BattleAuthority::InstantAction { map_id, era, .. } => (map_id.as_str(), era.as_str(), "offline (Instant Action)".to_string()),
+            BattleAuthority::Online { map_id, era, launch, client, .. } => (
+                map_id.as_str(),
+                era.as_str(),
+                format!(
+                    "online ({}{}), server id {}, round trip {} ms, server ticks dropped {:.0}, corrections {}",
+                    launch.kind.as_str(),
+                    if launch.relay_always { ", relayed" } else { "" },
+                    launch.server_id,
+                    client.endpoint.connection.as_ref().map_or_else(|| "unknown".to_string(), |c| format!("{:.0}", c.rtt)),
+                    client.receiver.server_dropped,
+                    client.replay.smoother.count,
+                ),
+            ),
+        };
+        let battle = format!(
+            "{game}, map {map}, mode {}, era {era}, {link}, battle time {:.0} s, tick {:.0}, frames {}, mean frame {:.1} ms",
+            self.authority.mode(),
+            self.elapsed_s,
+            own.tick,
+            self.frames,
+            1000. * self.frame_seconds / self.frames.max(1) as f64,
+        );
+        let team = usize::from(own.team.clamp(1, 2)) - 1;
+        let unit = self.spawn_port.class_registry_ids[team]
+            .iter()
+            .position(|id| *id == own.class)
+            .and_then(|at| self.spawn_port.rosters[team].get(at))
+            .map_or_else(|| format!("class {}", own.class), |class| class.class_name.clone());
+        let state = if self.scene.spectator.is_some() {
+            "watching as a spectator"
+        } else if self.spawn_ctrl.is_open() && !own.alive {
+            "on the spawn screen"
+        } else if own.alive {
+            "alive"
+        } else {
+            "dead"
+        };
+        let within = match self.controller_context() {
+            ControlContext::Infantry => "on foot",
+            ControlContext::Jedi => "on foot (Jedi controls)",
+            ControlContext::Vehicle => "in a vehicle",
+            ControlContext::Starfighter => "flying",
+            ControlContext::Turret => "at a turret or gunner seat",
+        };
+        let camera = match &self.authority {
+            BattleAuthority::InstantAction { camera, .. } => camera.position,
+            BattleAuthority::Online { client, .. } => client.camera.position,
+        };
+        let player = format!(
+            "team {}, unit {unit}, {state}, {within}, position [{:.1}, {:.1}, {:.1}], facing {:.0} degrees, pitch {:.0}, health {:.0}, mount {:?} (kind {}), {} view, camera [{:.1}, {:.1}, {:.1}]",
+            own.team,
+            own.position[0],
+            own.position[1],
+            own.position[2],
+            own.yaw.to_degrees(),
+            own.pitch.to_degrees(),
+            own.health,
+            own.mount,
+            own.mount_kind,
+            if self.first_person() { "first person" } else { "third person" },
+            camera[0],
+            camera[1],
+            camera[2],
+        );
+        super::bug_report::Moment { battle, player, title: format!("{game} {map} {}", self.authority.mode()) }
+    }
+
+    /// The bug report sheet is up with its message box lit and free to type in.
+    pub(super) fn bug_message_lit(&self) -> bool {
+        use bfe_battle_ui::pause::{menu::BUG_MESSAGE, PauseScreenState};
+        matches!(self.pause_menu.top(), Some(PauseScreenState::BugReport { focus }) if *focus == BUG_MESSAGE) && !self.bug.view().busy
+    }
+
+    /// SEND was pressed on the bug report sheet since the last call.
+    pub(super) fn take_bug_send(&mut self) -> bool {
+        std::mem::take(&mut self.pause_menu.bug_send_triggered) > 0
+    }
+
+    /// Once a frame: takes a send's answer, returns to the pause menu when the thanks has
+    /// stood, and forgets a failure's note when the sheet is left.
+    pub(super) fn step_bug_report(&mut self) {
+        let up = matches!(self.pause_menu.top(), Some(bfe_battle_ui::pause::PauseScreenState::BugReport { .. }));
+        if self.bug.step() && up {
+            self.pause_menu.leave_bug_report();
+        }
+        if self.bug_sheet_up && !up {
+            self.bug.left();
+        }
+        self.bug_sheet_up = up;
+    }
+
     pub(super) fn controller_context(&self) -> ControlContext {
         let receiver = self.authority.receiver();
         if self.authority.family() == GameFamily::Swbf1 {
@@ -3217,6 +3331,44 @@ impl BattleController {
     /// Reason the world refused the last change of unit at a post, while the screen stays open.
     pub(crate) fn change_refused(&self) -> Option<&str> {
         self.screens.change.reason()
+    }
+
+    /// The page's line about a SPAWN the battle has not answered, while it waits (see `spawn_answer`).
+    pub(crate) fn spawn_note(&self) -> Option<&'static str> {
+        self.spawn_answer.note()
+    }
+
+    /// One frame of the wait for the battle's answer to SPAWN: when none comes, the page says why and the
+    /// pick is sent again.
+    fn step_spawn_answer(&mut self, alive: bool, dt: f64) {
+        let team = self.spawn_port.human.team;
+        // His team's tickets are no more than its soldiers alive (a 2005 battle's tickets; none in a mode
+        // without them).
+        let no_reinforcements = self.authority.receiver().mission_view.as_deref().is_some_and(|o| {
+            o.reinforcements.get(usize::from(team == 2)).copied().flatten().is_some_and(|tickets| {
+                let living = o.bodies.iter().filter(|b| b.team == team && b.alive).count();
+                i32::try_from(living).unwrap_or(i32::MAX) >= tickets
+            })
+        });
+        let facts = spawn_answer::Facts {
+            alive,
+            open: self.spawn_ctrl.is_open() && self.scene.spectator.is_none(),
+            browsing: self.spawn_wait.browsing,
+            due: self.spawn_port.mission.deploy_due,
+            no_reinforcements,
+        };
+        if let spawn_answer::Act::Resend(pick) = self.spawn_answer.frame(facts, dt) {
+            eprintln!(
+                "spawn unanswered: {}; the pick is sent again (team={} class={} post={} times={})",
+                self.spawn_answer.note().unwrap_or_default(),
+                pick.team,
+                pick.class_name,
+                pick.post_name,
+                self.spawn_answer.resent,
+            );
+            self.spawn_port.pending_spawn = Some(pick);
+            self.flush_spawn_requests();
+        }
     }
 
     fn sync_swbf2_sprint(&mut self) {
@@ -3936,6 +4088,7 @@ impl BattleController {
             self.sync_ports_cold(&settings.player.profile_name);
             self.spawn_ctrl.open(&mut self.spawn_port, OpenReason::Death, self.height);
         }
+        self.step_spawn_answer(own_alive, elapsed_dt);
 
         // A 2005 battle decided while the player chooses how to deploy shows its end display.
         if self.mission_screen.is_some() && self.spawn_ctrl.is_open()
@@ -4012,6 +4165,12 @@ impl BattleController {
                 self.spawn_ctrl.view.map_proj,&mut self.scene.bridge.hud_model.batch,self.size,
                 alpha_interp as f32,&mut self.chat,self.elapsed_s * 1000.0)
         } else {false};
+        if mission_drawn {
+            // The Enhanced reticle's pictures this frame asked for, for the next frames.
+            if let Some(screen) = self.mission_screen.as_mut() {
+                screen.make_sharp(&mut self.scene.bridge.r.core, &mut self.scene.bridge.hud_model.assets);
+            }
+        }
         self.hud_lists_chat = mission_drawn && self.mission_screen.as_ref().is_some_and(|screen| screen.messages_drawn());
         let shown = self.mission_screen.as_ref().filter(|_| mission_drawn);
         self.hud_end_darkness = shown.map_or(0., |screen| screen.end_darkness());
@@ -4057,6 +4216,15 @@ impl BattleController {
         if spawn_full || mission_entry {self.page_battle.direct(&mut view);}
         let motion=match &self.authority{BattleAuthority::InstantAction{replay,..}=>replay.fleet.vehicle_motion(),BattleAuthority::Online{client,..}=>client.replay.fleet.vehicle_motion()};
         self.scene.vehicle_motion(motion.0,motion.1,dt)?;
+        // The pause menu just opened: what the battle is at this moment goes into a bug report,
+        // should the player send one, with a small picture of the frame behind the menu.
+        if self.bug.opened(self.pause_menu.open_events) {
+            let moment = self.bug_moment();
+            self.bug.set_moment(moment);
+        }
+        if !self.pause_menu.is_open && self.bug.picture_due() {
+            self.bug.picture_not_taken();
+        }
         let pause_blur = self.pause_page.blur_factor(self.pause_menu.is_open);
         let pause_visual = self.pause_menu.is_open || pause_blur > 0.005;
         super::bench::apply_view(&mut view);
@@ -4072,6 +4240,13 @@ impl BattleController {
         } else if behind==super::page_battle::Backdrop::Draw {
             let _hitch=bfe_render::hitch::span("scene draw");
             self.scene.draw(&view)?;
+            // Before the menu's blur goes over it: the frame as the player saw it.
+            if self.bug.picture_due() && self.pause_menu.is_open {
+                let reading = std::time::Instant::now();
+                let pixels = self.scene.pixels();
+                self.bug.take_picture(pixels, self.scene.size);
+                eprintln!("bug report: the frame behind the menu was read in {:.1} ms", reading.elapsed().as_secs_f64() * 1000.);
+            }
         } else {
             self.page_battle.show_behind(&mut self.scene,behind);
         }

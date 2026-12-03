@@ -477,12 +477,24 @@ def prepare_opening(args, *, initializing=False):
     outputs = {}
     errors = []
     optional_failures = []  # optional steps that failed in a run keeping the receipt complete
+
+    def cannot_start(key, error, during):
+        """The run stops before any step: the receipt says why, except in the menu's background run on a
+        complete receipt, which leaves the receipt as it was. The game plays from the tree meanwhile, the
+        log says why, and the client tries the optional work again later (a missing mission recorder once
+        turned a complete library into one that had to be prepared again)."""
+        if keep_wanted:
+            print(f"the optional work stopped before its steps; the prepared game is kept as it was: {error}",
+                  flush=True)
+        else:
+            state.save(complete=False, failed=[key], failures=[{"id": key, "error": str(error)}])
+        emit("error", message=plainly(error, during))
+        return 1
+
     try:
         listed = listed_missions()
     except (ValueError, OSError, RuntimeError) as error:
-        state.save(complete=False, failed=["missions"], failures=[{"id": "missions", "error": str(error)}])
-        emit("error", message=plainly(error, "reading the game's list of battles (shell.lvl and mission.lvl)"))
-        return 1
+        return cannot_start("missions", error, "reading the game's list of battles (shell.lvl and mission.lvl)")
     sound_stage = SoundStage(args.jobs)
     with stream_session(PUBLIC) as directory:
         sides = {}
@@ -532,10 +544,7 @@ def prepare_opening(args, *, initializing=False):
                 steps.append(step(key, "core", map_id, 8, True,
                                   lambda m=map_id, f=tuple(flags): run_core("extract.py", m, "--only", "map", *f)))
         except (ValueError, OSError, RuntimeError) as error:
-            key = f"map:{map_id}"
-            state.save(complete=False, failed=[key], failures=[{"id": key, "error": str(error)}])
-            emit("error", message=plainly(error, f"reading what the battles of {map_id} need (mission.lvl)"))
-            return 1
+            return cannot_start(f"map:{map_id}", error, f"reading what the battles of {map_id} need (mission.lvl)")
         for side, names in sides.items():
             side_key = f"side:{side}"
             if state.done(side_key) and not zero_normalize2.side_products_current(PUBLIC / "sides" / side):
@@ -730,6 +739,32 @@ def prepare_opening(args, *, initializing=False):
             finally:
                 rmtree(work, ignore_errors=True)
         steps.append(step("movies:shell", "extra", "Menu movies", 1, True, build_movies))
+        # The aiming reticle's models as outlines (the Enhanced reticle, drawn sharp at the screen's size):
+        # an optional step like the movies' list, in reticles/, so a library prepared before it existed
+        # gains it quietly in the menu's background run and is never sent to preparation for it.
+        def build_reticles():
+            import zero_reticles2
+            work = products.new_workspace(PUBLIC)
+            try:
+                zero_reticles2.write(GAME, work)
+                prefix = zero_reticles2.FOLDER + "/"
+                rows = [row for row in products.inventory(work, verify_links=False).get("*", [])
+                        if row[0].startswith(prefix)]
+                if not any(row[0] == zero_reticles2.MANIFEST for row in rows):
+                    return Ran(False, [f"No {zero_reticles2.MANIFEST} was written."])
+                with water_lock:
+                    wanted = {row[0] for row in rows}
+                    installed = products.publish_shared(PUBLIC, work, rows)
+                    for rel in [rel for rel in shared_out if rel.startswith(prefix) and rel not in wanted]:
+                        shared_out.pop(rel)
+                    shared_out.update((row[0], row) for row in installed)
+                    record_shared()
+                return Ran(True, [])
+            except (OSError, ValueError, KeyError) as error:
+                return Ran(False, [str(error)])
+            finally:
+                rmtree(work, ignore_errors=True)
+        steps.append(step("reticles:hud", "extra", "Aiming reticle shapes", 1, True, build_reticles))
         def common_and_first_person():
             work = here.work
             result = run_core("extract.py", "--only", "common")
@@ -830,6 +865,8 @@ def prepare_opening(args, *, initializing=False):
                 cached = optional_listed(PUBLIC, f"{kind}/{map_id}/", marker, prior.get("*"))
             elif key.startswith("movies:"):
                 cached = optional_listed(PUBLIC, "movies/", "manifest.json", prior.get("*"))
+            elif key.startswith("reticles:"):
+                cached = optional_listed(PUBLIC, "reticles/", "shapes.json", prior.get("*"))
             else:
                 cached = True  # Enhanced Sound has its own manifest and verification.
             if key in done and cached:
@@ -879,6 +916,13 @@ def prepare_opening(args, *, initializing=False):
             for field in ("extras", "missions"):
                 if field in saved_receipt:
                     state.data[field] = saved_receipt[field]
+            # So do the optional packs it listed, as the end lists them (each whole shared file outside the
+            # sound and the scripts): a run stopped for a battle once left every pack built before unlisted,
+            # to be built again by the next run.
+            shared_out.update((rel, row) for rel, row in actual_shared.items()
+                              if rel not in shared_out and rel.split("/", 1)[0] not in ("audio", "scripts")
+                              and products.matches([recorded_shared.get(rel)], [row]))
+            record_shared()
         # The optional packs stay out of the recorded plan: a build that does not know them plays the tree.
         state.data.update(swbf2Version=PREPARED_VERSION, missionInputs=inputs, outputs=outputs,
                           plan=[key for key in plan if not key.startswith(OPTIONAL_PREFIXES)])

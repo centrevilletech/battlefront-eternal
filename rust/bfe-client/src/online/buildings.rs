@@ -420,12 +420,13 @@ impl Buildings {
         }
         if let Some((frame, alpha)) = receiver.space.as_ref().and_then(|s| s.sample(receiver.clock.shown)) {
             for building in &mut self.rows {
+                let dead_state = if building.looks[1].is_some() { 1 } else { 2 };
                 if let Some(system) = frame.system(building.id) {
-                    building.state(usize::from(!system.alive));
+                    building.state(if system.alive { 0 } else { dead_state });
                     building.health = system.health;
                 } else if let Ok(index) = frame.turrets.binary_search_by_key(&building.id, |t| t.building) {
                     let turret = &frame.turrets[index];
-                    building.state(usize::from(!turret.alive));
+                    building.state(if turret.alive { 0 } else { dead_state });
                     if let Some(health) = turret.health {
                         building.health = f64::from(health);
                     }
@@ -553,14 +554,15 @@ impl Buildings {
     /// Where each building (not a power-up droid) destroyed since the last
     /// call stands; one already destroyed when first watched is not new.
     pub fn newly_wrecked(&mut self) -> Vec<[f64; 3]> {
+        let is_wrecked = |b: &Building| b.state == 1 || (b.turret && b.state != 0);
         let first = self.wrecked.len() != self.rows.len();
         if first {
-            self.wrecked = self.rows.iter().map(|b| b.state == 1).collect();
+            self.wrecked = self.rows.iter().map(is_wrecked).collect();
             return Vec::new();
         }
         let mut out = Vec::new();
         for (b, was) in self.rows.iter().zip(self.wrecked.iter_mut()) {
-            let now = b.state == 1;
+            let now = is_wrecked(b);
             if now && !*was && !b.station {
                 let p = &b.placement.elements;
                 out.push([p[12], p[13], p[14]]);
@@ -632,5 +634,71 @@ impl Buildings {
             }
         }
         (records, bones)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_turret(id: usize, state: usize, at: [f64; 3]) -> Building {
+        let mut placement = Matrix4::default();
+        placement.elements[12..15].copy_from_slice(&at);
+        Building {
+            turret: true,
+            station: false,
+            id,
+            moving_instance: None,
+            looks: [None, None, None],
+            state,
+            health: if state == 0 { 800. } else { 0. },
+            settings: Settings { rotate_speed: 1., wait_time: 2., wobble_factor: 0., max_health: 800. },
+            placement,
+            mode: false,
+            active: 0.,
+            yaw: 0.,
+            wait: 2.,
+            turning: false,
+            direction: 1.,
+            span: 1.,
+            seed: 1,
+            station_bounds: [[0.; 3]; 2],
+            objective: None,
+        }
+    }
+
+    #[test]
+    fn buildable_turret_triggers_newly_wrecked_on_unbuilt_transition_and_keeps_pad_state() {
+        // Starts unbuilt (state = 2, no DestroyedGeometryName).
+        let mut buildings = Buildings { rows: vec![test_turret(20, 2, [10., 2., 30.])], wrecked: Vec::new() };
+        assert!(buildings.newly_wrecked().is_empty(), "initial observation must not fire");
+        // Engineer builds it (2 -> 0): not wrecked.
+        buildings.rows[0].state(0);
+        assert!(buildings.newly_wrecked().is_empty(), "building a turret must not fire newly_wrecked");
+        // Destroyed (0 -> 2, Unbuilt pad): must fire newly_wrecked for Enhanced destruction!
+        buildings.rows[0].state(2);
+        assert_eq!(buildings.newly_wrecked(), vec![[10., 2., 30.]], "destroyed buildable turret (0 -> 2) must trigger newly_wrecked");
+        // Stays unbuilt: must not re-fire.
+        assert!(buildings.newly_wrecked().is_empty());
+
+        // Space/no-terrain turret update when !alive with looks[1] == None must select state 2 (Unbuilt), not 1 (Destroyed).
+        let mut receiver = Receiver::new(serde_json::Value::Null);
+        let counts = crate::local::space::Counts { turrets: 1, ..Default::default() };
+        let mut hist = crate::local::space::History::new(counts);
+        let mut frame = crate::local::space::Frame::reserved(counts);
+        frame.tick = 10;
+        frame.turrets.push(crate::local::space::Aim {
+            building: 20,
+            alive: false,
+            health: Some(0.0),
+            ..Default::default()
+        });
+        hist.publish(&mut frame);
+        receiver.space = Some(hist);
+        receiver.clock.shown = 10.0;
+        buildings.rows[0].state(0);
+        let mut fx = HullEffects::new();
+        buildings.frame(&receiver, 1.0 / 60.0, &mut fx);
+        assert_eq!(buildings.rows[0].state, 2, "dead turret with no destroyed look must use unbuilt state (2), not hide its pad (1)");
     }
 }

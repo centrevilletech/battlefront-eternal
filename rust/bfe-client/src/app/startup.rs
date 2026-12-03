@@ -387,6 +387,7 @@ impl StartupContentState {
                 super::optional_later::note_swbf2_attached(&snapshot.paths.user_data, dir, generation);
                 super::optional_later::note_swbf2_haze(&snapshot.paths.user_data, dir, generation);
                 super::optional_later::note_swbf2_movies(&snapshot.paths.user_data, dir, generation);
+                super::optional_later::note_swbf2_reticles(&snapshot.paths.user_data, dir, generation);
             }
             let _ = tx.send((Box::new(state), snapshot.desktop));
         });

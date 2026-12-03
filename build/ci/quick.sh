@@ -158,5 +158,7 @@ cat <<EOF
   - Linux arm64, Windows (the crates, and the preparation tools with the installer's Python),
     the app and renderer smokes, and the macOS check of the project Mac
 Before a release, by hand (it needs both games): build/first-start-matrix.sh, the start of every
-kind of player with the packaged client; --quick takes about 6 minutes.
+kind of player with the packaged client; --quick takes about 6 minutes. When a change touches what
+a battle loads or draws: build/mission-start-pass.sh, every 2005 mission started by the real client
+on a library with every optional pack (about 15 minutes on a 50 core machine).
 EOF

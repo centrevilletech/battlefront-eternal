@@ -207,7 +207,7 @@ fn main() -> Result<(), String> {
                     0,
                 );
             }
-            art.draw(&mut screens, &mut host.batch, &view, viewport, 0.5);
+            art.draw(&mut screens, &mut host.batch, &view, viewport, 0.5, None);
         };
         draw();
         let now = Instant::now();

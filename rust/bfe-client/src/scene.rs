@@ -372,6 +372,43 @@ fn texture_capabilities(has:impl Fn(&str)->bool,renderer:&str,embedded:bool)->u3
     if bfe_render::texture_format::unpacks_bc7(renderer){capabilities|=64;}
     capabilities
 }
+/// A 2005 near ground's mean colour (0 to 1): each layer picture's mean, by that layer's
+/// weight summed over the ground's vertices (eight weight bytes a vertex, one a layer).
+/// None when there are no weights or a weighted layer's pixels cannot be read.
+fn ground_mean(textures: &bfe_content_native::textures::Library, layers: &[usize], weights: &[u8]) -> Option<[f64; 3]> {
+    let (rows, rest) = weights.as_chunks::<8>();
+    if layers.is_empty() || rows.is_empty() || !rest.is_empty() {
+        return None;
+    }
+    let mut share = [0f64; 8];
+    for row in rows {
+        for (k, w) in row.iter().enumerate() {
+            share[k] += f64::from(*w);
+        }
+    }
+    let (mut sum, mut total) = ([0.; 3], 0.);
+    for (k, &id) in layers.iter().take(8).enumerate() {
+        if share[k] <= 0. {
+            continue;
+        }
+        let rgba = textures.cpu_pixels(id).ok()?;
+        let texels = rgba.as_chunks::<4>().0;
+        if texels.is_empty() {
+            return None;
+        }
+        let mut mean = [0.; 3];
+        for t in texels {
+            for (m, v) in mean.iter_mut().zip(t) {
+                *m += f64::from(*v);
+            }
+        }
+        for (s, m) in sum.iter_mut().zip(mean) {
+            *s += share[k] * m / (texels.len() as f64 * 255.);
+        }
+        total += share[k];
+    }
+    (total > 0.).then(|| sum.map(|v| v / total))
+}
 /// An RGBA image's grey and alpha, when its red, green and blue are equal in every texel.
 fn grey_alpha(rgba: &[u8]) -> Option<Vec<u8>> {
     let (texels, rest) = rgba.as_chunks::<4>();
@@ -1341,9 +1378,9 @@ impl Scene {
         let prop_bumps = if is_swbf2 {
             let mut prop_bumps = std::collections::HashMap::new();
             for part in &placed.parts {
-                let mesh = content
-                    .placed_mesh(&part.model, part.source)
-                    .ok_or("missing placed model resource")?;
+                let Some(mesh) = crate::static_scene::placed_part(&content, &part.model, part.source) else {
+                    continue;
+                };
                 let bump_name = mesh.material.extended.as_ref().and_then(|s| s.bump.as_deref());
                 if let Some(name) = bump_name.filter(|s| !s.is_empty()) {
                     let lower = name.to_ascii_lowercase();
@@ -1416,9 +1453,9 @@ impl Scene {
             used[id] = true;
         }
         for part in &placed.parts {
-            let mesh = content
-                .placed_mesh(&part.model, part.source)
-                .ok_or("missing placed model resource")?;
+            let Some(mesh) = crate::static_scene::placed_part(&content, &part.model, part.source) else {
+                continue;
+            };
             if let Some(id) = mesh.material.texture {
                 used[id] = true;
             }
@@ -1690,6 +1727,18 @@ impl Scene {
             )?;
             static_content.foliage += 1;
         }
+        // A 2005 far ground's target colour: its near ground's layers (Enhanced terrain brings
+        // the far picture to it in ext-world.frag).
+        let far_ground_mean = if is_swbf2 && content.world.iter().any(|m| m.material.far && m.material.kind == MaterialKind::Terrain) {
+            content.world.iter().zip(&layer_ids)
+                .find(|(m, ids)| m.material.kind == MaterialKind::Terrain && !m.material.far && !ids.is_empty())
+                .and_then(|(m, ids)| ground_mean(&content.textures, ids, m.geometry.buffers.get(1).map_or(&[][..], |w| w.as_slice())))
+        } else {
+            None
+        };
+        if crate::loading_work::checkpoint().await {
+            bridge.r.core.state.reset();
+        }
         let mut far_slot = bfe_render::far::FAR_SLOTS;
         let mut far_world_slots = Vec::new();
         let mut near_world_ids = Vec::new();
@@ -1732,6 +1781,9 @@ impl Scene {
                 .map(|b| f32::from_le_bytes(b.try_into().unwrap()))
                 .collect::<Vec<_>>();
             let mut authored = mesh.material.record.clone();
+            if let Some(mean) = far_ground_mean.filter(|_| mesh.material.far && mesh.material.kind == MaterialKind::Terrain) {
+                authored["groundMean"] = serde_json::json!(mean);
+            }
             let name = mesh.name.to_ascii_lowercase();
             if canopy_texture.is_some() && (name.contains("treebillboard") || name.contains("bush"))
             {

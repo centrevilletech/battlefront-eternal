@@ -115,6 +115,40 @@ def raster(parts, texture, limit=128):
     return width,height,out
 
 
+def outlines(parts, limit=128):
+    """The model's triangles in raster()'s pixel frame, for drawing it as outlines at any size: (width,
+    height, [[ax, ay, bx, by, cx, cy], ...]), every triangle turning the same way. The frame is raster()'s
+    to the bit (the same plane, scale and one pixel margin), so the outlines lie exactly on its picture."""
+    points = [p for part in parts for p in part["positions"]]
+    if not points:
+        return None
+    if any(len(p) != 3 or any(not math.isfinite(c) for c in p) for p in points):
+        raise ConfigError("invalid icon vertex")
+    low = list(map(min, zip(*points)))
+    spans = [hi - lo for hi, lo in zip(map(max, zip(*points)), low)]
+    axes = sorted(sorted(range(3), key=lambda a: -spans[a])[:2])
+    x, y = axes
+    if min(spans[x], spans[y]) <= 0:
+        return None
+    scale = (limit - 2) / max(spans[x], spans[y])
+    width, height = [max(2, math.ceil(spans[a] * scale) + 2) for a in axes]
+    triangles = []
+    for part in parts:
+        xy = [(1 + (p[x] - low[x]) * scale, height - 1 - (p[y] - low[y]) * scale) for p in part["positions"]]
+        ids = part["indices"]
+        for a, b, c in zip(ids[::3], ids[1::3], ids[2::3]):
+            (ax, ay), (bx, by), (cx, cy) = xy[a], xy[b], xy[c]
+            det = (by - cy) * (ax - cx) + (cx - bx) * (ay - cy)
+            if abs(det) < 1e-9:
+                continue
+            if det < 0:
+                (bx, by), (cx, cy) = (cx, cy), (bx, by)
+            if len(triangles) >= 4096:
+                raise ConfigError("too many outline triangles")
+            triangles.append([round(v, 4) for v in (ax, ay, bx, by, cx, cy)])
+    return width, height, triangles
+
+
 def _rotation_terms(degrees):
     rx, ry, rz = (math.radians(a) for a in degrees)
     return (cos(rx), sin(rx), cos(ry), sin(ry), cos(rz), sin(rz))

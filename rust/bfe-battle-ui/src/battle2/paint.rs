@@ -2,7 +2,7 @@ use super::Caption;
 use crate::BattleUiSurface;
 use bfe_render::{
     hud_model2::{catalog::Catalog, Widget, PLANE},
-    interface::{anchor, Color, Font, Matrix, QUADS, UV},
+    interface::{anchor, rotate_z, translate, Color, Font, Matrix, QUADS, UV},
 };
 use std::fmt::{Arguments, Write};
 
@@ -132,6 +132,8 @@ pub struct Painter<'a> {
     pub limit: usize,
     pub glyph_limit: usize,
     pub omitted_quads: usize,
+    /// The Enhanced reticle: its pieces are drawn from sharp pictures at their screen size.
+    pub sharp: bool,
 }
 
 impl<'a> Painter<'a> {
@@ -160,7 +162,86 @@ impl<'a> Painter<'a> {
             limit: QUADS - 1,
             glyph_limit: 512,
             omitted_quads: 0,
+            sharp: false,
         }
+    }
+
+    /// The whole screen pixels a plane rect of size `w` by `h` covers.
+    pub fn pixels(&self, w: f64, h: f64) -> [u32; 2] {
+        [w, h].map(|v| (v.abs() * self.unit).round().clamp(1., 4096.) as u32)
+    }
+
+    /// A sharp picture of art `name` covering a plane rect of size `w` by `h` (the Enhanced
+    /// reticle), or 0: Classic, or while the client has none of that size yet.
+    pub fn sharp_art(&mut self, name: &str, w: f64, h: f64) -> u32 {
+        if !self.sharp || name.is_empty() {
+            return 0;
+        }
+        let pixels = self.pixels(w, h);
+        if pixels.iter().any(|&v| v > 2048) {
+            return 0;
+        }
+        self.surface.sharp(name, pixels)
+    }
+
+    /// The plane point `xy` moved to the nearest whole screen pixel (the plane centred, as
+    /// [`Painter::place`] with 0.5 leaves it), so a sharp picture lands texel for pixel.
+    pub fn snap(&self, xy: [f64; 2]) -> [f64; 2] {
+        std::array::from_fn(|i| {
+            let px = (xy[i] - PLANE[i] / 2.) * self.unit + self.viewport[i] / 2.;
+            (px.round() - self.viewport[i] / 2.) / self.unit + PLANE[i] / 2.
+        })
+    }
+
+    /// The name of the picture a HUD model is drawn with (its prepared icon), or `mesh` itself.
+    pub fn mesh_picture(&self, mesh: &str) -> &'a str {
+        let catalog = self.catalog;
+        catalog
+            .meshes
+            .get(mesh)
+            .or_else(|| catalog.meshes.iter().find(|(name, _)| name.eq_ignore_ascii_case(mesh)).map(|(_, icon)| icon))
+            .map_or("", String::as_str)
+    }
+
+    /// Draw a model's picture as [`Painter::model`] does, scaled by `grow` and turned by `turn`
+    /// radians about `at` (the reticle's motion), from its sharp picture when there is one; at
+    /// rest a sharp picture's corner sits on a whole pixel.
+    #[allow(clippy::too_many_arguments)]
+    pub fn model_posed(&mut self, mesh: &str, at: [f64; 2], scale: [f64; 2], color: Color, grow: f64, turn: f64) -> bool {
+        let Some(mut rect) = self.model_rect(mesh, at, scale) else {
+            return false;
+        };
+        let name = self.mesh_picture(mesh);
+        let sharp = self.sharp_art(name, rect[2], rect[3]);
+        let (texture, uv) = if sharp != 0 {
+            if grow == 1. && turn == 0. {
+                let corner = self.snap([rect[0], rect[1]]);
+                rect[0] = corner[0];
+                rect[1] = corner[1];
+            }
+            (sharp, UV)
+        } else {
+            let texture = self.mesh_art(mesh);
+            if texture == 0 {
+                return false;
+            }
+            let asset = self.surface.asset(texture);
+            let uv = if asset.width > 2. && asset.height > 2. {
+                [1. / asset.width, 1. / asset.height, 1. - 1. / asset.width, 1. - 1. / asset.height]
+            } else {
+                UV
+            };
+            (texture, uv)
+        };
+        let bounds = [
+            (rect[0] - at[0]) * grow,
+            (rect[1] - at[1]) * grow,
+            (rect[0] + rect[2] - at[0]) * grow,
+            (rect[1] + rect[3] - at[1]) * grow,
+        ];
+        let local = rotate_z(translate(self.matrix, at[0], at[1], 0.), turn);
+        self.projected_image(local, bounds, texture, uv, color, 0);
+        true
     }
 
     /// Pin the plane to the window's edges (0 = left or top, 0.5 = centred, 1 = right or

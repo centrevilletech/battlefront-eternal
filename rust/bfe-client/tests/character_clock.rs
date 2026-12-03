@@ -115,16 +115,47 @@ fn both_playout_clocks_keep_root_and_joints_moving_through_a_clip_change() {
     }
 }
 
+/// A model root with one joint under it. The seat clip moves the joint with time (as `character`'s clip moves its
+/// only joint) and also holds the model root 0.5 m off its bind place, as a gunner sheet holds it where the
+/// animator posed the body.
+fn seated_character() -> Class {
+    let mesh = json::parse(
+        r#"{"bones":[{"name":"lantern","parent":-1,"local":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]},
+            {"name":"wick","parent":0,"local":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]}],"parts":[]}"#,
+    )
+    .unwrap();
+    let actor = build_actor(&mesh, &[]).unwrap();
+    let frames = 241;
+    let mut samples = Vec::new();
+    let name = "ochre_test_crouch_idle_full";
+    let clips = vec![json!({"crc":zero_hash::crc_hex(name),"flags":0,"offset":0,"frames":frames,
+        "tracks":[zero_hash::crc_hex("lantern"), zero_hash::crc_hex("wick")]})];
+    for _ in 0..frames {
+        samples.extend([0f32, 0., 0., 1., 0., 0., -0.5]);
+    }
+    for i in 0..frames {
+        samples.extend([0f32, 0., 0., 1., 0., i as f32 / 30. + 0.125, 0.]);
+    }
+    let meta =
+        json::parse(&json!({"fps":30,"banks":{"ochre":{"clips":clips}}}).to_string()).unwrap();
+    let bytes: Vec<_> = samples.into_iter().flat_map(f32::to_le_bytes).collect();
+    let archive = Archive::new(&meta, &bytes).unwrap();
+    let def = json::parse(r#"{"weapons":[{"AnimationBank":"test"}]}"#).unwrap();
+    let animation = Character::bind("traveler", &def, &["ochre".into()], &actor, &archive, &archive).unwrap();
+    let tables = Tables::new(&animation, &def, &bfe_content::Value::Null, &bfe_content::Value::Null).unwrap();
+    Class { side: String::new(), name: "traveler".into(), model: String::new(), animation, tables }
+}
+
 #[test]
 fn a_mounted_character_samples_the_seat_clip_in_the_vehicle_frame() {
-    let class = character();
+    let class = seated_character();
     let id = class
         .animation
         .named_clip("ochre_test_crouch_idle_full")
         .unwrap();
     let mut player = Player::default();
-    let mut arena = Arena::new(1, 1).unwrap();
-    let mut pose = arena.slot(0, 1);
+    let mut arena = Arena::new(1, 2).unwrap();
+    let mut pose = arena.slot(0, 2);
     let state = State {
         tick: 12,
         position: [10., -10., 21.],
@@ -138,12 +169,16 @@ fn a_mounted_character_samples_the_seat_clip_in_the_vehicle_frame() {
     seat.make_rotation_z(std::f64::consts::FRAC_PI_2);
     seat.set_position_v3(&three::Vector3::new(3., 4., 5.));
     player.place_on(&class, 12., seat, &mut pose);
-    let joint = &pose.world[0].elements;
+    // The model root stands on the seat; the clip's own root offset is not applied on a seat.
+    let root = &pose.world[0].elements;
+    assert!((root[12] - 3.).abs() < 1e-6 && (root[13] - 4.).abs() < 1e-6 && (root[14] - 5.).abs() < 1e-6);
+    // The joint shows the seat clip at the seat time (1.375 m up the clip), turned by the vehicle frame.
+    let joint = &pose.world[1].elements;
     assert!((joint[12] - (3. - 1.375)).abs() < 1e-6);
     assert!((joint[13] - 4.).abs() < 1e-6 && (joint[14] - 5.).abs() < 1e-6);
     seat.elements[12] += 1.;
     player.place_on(&class, 12., seat, &mut pose);
-    assert!((pose.world[0].elements[12] - (4. - 1.375)).abs() < 1e-6);
+    assert!((pose.world[1].elements[12] - (4. - 1.375)).abs() < 1e-6);
 }
 
 #[test]

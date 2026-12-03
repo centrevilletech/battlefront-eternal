@@ -69,6 +69,8 @@ Windows, niceness 10 elsewhere); the steps they start inherit it.
 BFE_KEEP_COMPLETE=1 (the menu's background run of the optional work) keeps a
 complete record complete while the run goes on, so a run stopped for a battle
 does not leave the game looking unfinished; the end of the run records as usual.
+A run of it that cannot start (the 2005 mission recorder missing) leaves the
+record as it was, and an optional step that fails is tried again by a later run.
 --additions runs none of the steps: it adds to content already prepared the
 files that were added since and that one quick tool makes (the 2004 end of
 battle's picture and either game's list of its maps' suns, which the common

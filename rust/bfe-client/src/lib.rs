@@ -2,6 +2,14 @@
 //! World; this crate supplies clocks and generated command records.
 extern crate self as bfe_client;
 
+/// What this crate prints is also kept for a bug report (`client_log`): the same line on the
+/// console, and the newest lines of the session in memory.
+macro_rules! eprintln {
+    () => { $crate::client_log::line(format_args!("")) };
+    ($($arg:tt)*) => { $crate::client_log::line(format_args!($($arg)*)) };
+}
+pub mod client_log;
+
 pub mod app;
 
 /// The first argument that makes the client the 2005 mission recorder the preparation tools run

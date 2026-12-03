@@ -730,6 +730,7 @@ print(json.dumps({
                    if key != "*" and not products.matches(prior.get(key), actual.get(key, []))),
     "haze": zero_mission2.optional_listed(root, "haze/zz1/", "haze.json", shared),
     "movies": zero_mission2.optional_listed(root, "movies/", "manifest.json", shared),
+    "reticles": zero_mission2.optional_listed(root, "reticles/", "shapes.json", shared),
 }))
 "#;
     let tools = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools");
@@ -764,18 +765,21 @@ fn optional_packs_never_decide_a_library_on_either_side() {
     const HAZE: &str = "haze/zz1/haze.json";
     const FOG: &str = "haze/zz1/textures/fog.png";
     const MOVIES: &str = "movies/manifest.json";
+    const RETICLES: &str = "reticles/shapes.json";
     let haze = br#"{"atmosphere":null}"#;
     let fog = b"made-up fog texture";
     let movies = br#"{"version":1,"backdrop":[],"movies":{}}"#;
+    let reticles = br#"{"version":1,"shapes":{}}"#;
     let all = |dir: &Path| {
         put(dir, FOG, fog);
         put(dir, HAZE, haze);
         put(dir, MOVIES, movies);
+        put(dir, RETICLES, reticles);
     };
     let listed = |fields: &mut serde_json::Map<String, Value>| {
         // As the steps' ends record them: with the shared files.
         let shared = fields["outputs"]["*"].as_array_mut().unwrap();
-        for (rel, len) in [(FOG, fog.len()), (HAZE, haze.len()), (MOVIES, movies.len())] {
+        for (rel, len) in [(FOG, fog.len()), (HAZE, haze.len()), (MOVIES, movies.len()), (RETICLES, reticles.len())] {
             shared.push(json!([rel, len]));
         }
     };
@@ -789,6 +793,7 @@ fn optional_packs_never_decide_a_library_on_either_side() {
         ("a step building the haze again replaced a file and removed another", true, &|dir| {
             put(dir, FOG, b"another made-up fog texture, longer");
             put(dir, MOVIES, movies);
+            put(dir, RETICLES, reticles);
         }, [false, true]),
         ("the player removed the packs the record lists", true, &|_| {}, [false, false]),
     ];
@@ -805,11 +810,13 @@ fn optional_packs_never_decide_a_library_on_either_side() {
             assert_eq!(view["core"], json!([]), "{what}: the tools would run core steps again");
             assert_eq!(view["haze"], json!(haze_built), "{what}: the haze built");
             assert_eq!(view["movies"], json!(movies_built), "{what}: the movies built");
+            // The reticle shapes live and are rebuilt as the movies' list is.
+            assert_eq!(view["reticles"], json!(movies_built), "{what}: the reticle shapes built");
         }
     }
     // A folder whose name only starts with a pack's is not one: an unlisted file there still asks
     // for a preparation pass.
-    for rel in ["hazes/zz1/haze.json", "moviesx/manifest.json"] {
+    for rel in ["hazes/zz1/haze.json", "moviesx/manifest.json", "reticlesx/shapes.json"] {
         let dir = swbf2_dir(&s.join(&rel.replace('/', "-")));
         tree(&dir, &game, same);
         put(&dir, rel, b"{}");

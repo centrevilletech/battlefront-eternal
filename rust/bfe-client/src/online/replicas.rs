@@ -665,8 +665,7 @@ impl Replicas {
             }
             let mut parts=Vec::new();
             if let Some(name)=weapon.geometry.map(|n|defs.names.text(n)) {
-                let prefix=format!("{name}/");
-                for mesh in content.models.iter().filter(|m|m.name.starts_with(&prefix)) {
+                for mesh in content.model_parts(name) {
                     let geometry=mesh.geometry.register(&mut bridge.r,"interface/model")?;
                     let map=mesh.material.texture.map_or(-1,|t|textures[t]as i32);
                     let mut style=appearance::style("model");style.depth_test=Some(true);style.depth_write=Some(true);style.cutoff=Some(-1.);
@@ -855,7 +854,13 @@ impl Replicas {
             family: content.content.battle.family,
             first_person,
             descriptor,
-            space_effects: if space_fleet.is_some() { super::combat::swbf2::space::SpaceEffects::new(content, &mut combat)? } else { None },
+            space_effects: if space_fleet.is_some()
+                || content.content.battle.swbf2.as_ref().is_some_and(|s| !s.map_admission.has_terrain)
+            {
+                super::combat::swbf2::space::SpaceEffects::new(content, &mut combat)?
+            } else {
+                None
+            },
             space_fleet,
             wire_bounds,
             turns,
