@@ -38,6 +38,11 @@ SHARED_SOUND_MAPS = ("spa1", "spa3", "spa6", "spa7", "spa8", "spa9")
 # prepared again. Only the map step writes collision masks (the map's, its props' and its layers'), so nothing
 # else is: armies, effect packs, the shared step and the sound do not read collision lists.
 COLLISION_LISTS_VERSION = 16
+# The generation from which a map's large cylinder primitives keep their rims within 3 cm of the authored radius
+# (extract_swbf2.cylinder_segments: Mygeeto's platform beside the CIS flag): every map prepared before it is
+# prepared again. Only the map step places a map's and its props' collision primitives; an army's collision is
+# not refined (zero_world.place_shape keeps 16 sides unless the map step asks), so nothing else is.
+CYLINDERS_VERSION = 17
 # Every generation since the first prepared files that still play (OLDEST_RULED), each with the rule
 # still_done applies for it. A generation step (content-version.json "swbf2") with no rule here stops the
 # preparation instead of keeping every step of an older tree and calling it the new generation.
@@ -47,6 +52,7 @@ GENERATION_RULES = {
     HULL_RIGS_VERSION: "every army (ground vehicles' rigs)",
     OWN_SOUND_VERSION: "the maps whose missions share a sound sub-level",
     COLLISION_LISTS_VERSION: "every map (collision lists)",
+    CYLINDERS_VERSION: "every map (large cylinders)",
 }
 
 
@@ -79,8 +85,8 @@ def run_order(item):
 def still_done(done, version):
     """The finished steps a preparation of an older generation keeps, by a named
     rule for each later generation: every map unless it predates
-    MAPS_CURRENT_VERSION or COLLISION_LISTS_VERSION, every army unless it predates
-    HULL_RIGS_VERSION, and the maps of SHARED_SOUND_MAPS unless they are at
+    MAPS_CURRENT_VERSION, COLLISION_LISTS_VERSION or CYLINDERS_VERSION, every army
+    unless it predates HULL_RIGS_VERSION, and the maps of SHARED_SOUND_MAPS unless they are at
     OWN_SOUND_VERSION. A tools generation with no rule (unruled_generations) is an
     error, never a tree kept whole under a new number."""
     missing = unruled_generations()
@@ -88,7 +94,7 @@ def still_done(done, version):
         raise RuntimeError(f"the 2005 tools step to generation {PREPARED_VERSION} with no rule for generation(s) "
                            f"{missing} in zero_mission2.GENERATION_RULES: which prepared steps must run again?")
     prefixes = []
-    if version < MAPS_CURRENT_VERSION or version < COLLISION_LISTS_VERSION:
+    if version < MAPS_CURRENT_VERSION or version < COLLISION_LISTS_VERSION or version < CYLINDERS_VERSION:
         prefixes.append("map:")
     if version < HULL_RIGS_VERSION:
         prefixes.append("side:")

@@ -198,8 +198,8 @@ class InventoryTests(unittest.TestCase):
             self.assertFalse(products.first_person_complete(root, products.inventory(root)["common"]))
 
     def test_an_older_generation_prepares_again_only_what_each_later_generation_changed(self):
-        from zero_mission2 import (COLLISION_LISTS_VERSION, HULL_RIGS_VERSION, MAPS_CURRENT_VERSION, OWN_SOUND_VERSION,
-                                   PREPARED_VERSION, still_done)
+        from zero_mission2 import (COLLISION_LISTS_VERSION, CYLINDERS_VERSION, HULL_RIGS_VERSION, MAPS_CURRENT_VERSION,
+                                   OWN_SOUND_VERSION, PREPARED_VERSION, still_done)
         done = ["map:alpha", "map:spa6", "map:spa60", "side:north", "effects:alpha", "common", "audio:alphabank"]
         kept = ["effects:alpha", "common", "audio:alphabank"]
         self.assertEqual(still_done(done, MAPS_CURRENT_VERSION - 1), kept)
@@ -210,8 +210,11 @@ class InventoryTests(unittest.TestCase):
         # and the sound are kept.
         self.assertEqual(still_done(done, OWN_SOUND_VERSION), ["side:north"] + kept)
         self.assertEqual(COLLISION_LISTS_VERSION, OWN_SOUND_VERSION + 1)
-        if PREPARED_VERSION == COLLISION_LISTS_VERSION:
-            self.assertEqual(still_done(done, COLLISION_LISTS_VERSION), done)
+        # 16 -> 17: every map again (large cylinders in its and its props' collision), and only the maps.
+        self.assertEqual(still_done(done, COLLISION_LISTS_VERSION), ["side:north"] + kept)
+        self.assertEqual(CYLINDERS_VERSION, COLLISION_LISTS_VERSION + 1)
+        if PREPARED_VERSION == CYLINDERS_VERSION:
+            self.assertEqual(still_done(done, CYLINDERS_VERSION), done)
 
     def test_every_generation_the_tools_step_to_names_its_rule(self):
         import zero_mission2
