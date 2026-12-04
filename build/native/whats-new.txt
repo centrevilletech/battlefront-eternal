@@ -4,5 +4,6 @@
 # The game shows them once after it updates (What's new), in the update notice, and in Options,
 # UPDATES under separate NEW and BUG FIXES headings. Lines starting with # are comments and are
 # not shown. Write them for each preview in the change that merges it; no dashes between words.
-New: Shadows cost less when the camera moves: a shadow map that has to be redrawn is drawn once instead of being copied whole first, which trims the slowest frames in large battles
-Fixed: Moving the camera across a large map no longer causes short slow frames from shadow maps being copied in full
+New: Particle effects that scatter in a circle now match their true radius and speed across Battlefront and Battlefront II, keeping star fields, fountains, fires and explosions true to size
+Fixed: On Coruscant, the stars inside the Jedi Temple star chamber stay in the room instead of appearing outside over the courtyard and night sky
+Fixed: Bonfire flames on Kashyyyk Islands rise from the fire again, and explosions on land and in space stay at their intended size instead of flinging sparks far outside the blast
