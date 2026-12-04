@@ -14,10 +14,12 @@ const WALKER_HOLD: f64 = 7.5;
 const WALKER_PRESS: f64 = 3.0;
 const WALKER_STUCK_RADIUS: f64 = 10.0;
 /// Enhanced, 2005: how far behind a hover backing off its footprint is set down,
-/// the deepest drop to a floor there that still carries it, and how far below
-/// it the floor it stands on is looked for.
+/// the deepest drop to a floor there that still carries it, how high above its
+/// own floor that floor is looked for from, and how far below it the floor it
+/// stands on is looked for.
 const BACK_LOOK: f64 = 4.0;
 const LEDGE_DROP: f64 = 2.0;
+const LEDGE_RISE: f64 = 2.5;
 const FLOOR_REACH: f64 = 6.0;
 const REQUEST_LIFE: f64 = 0.5;
 const UP: Vector3 = Vector3::new(0.0, 1.0, 0.0);
@@ -335,7 +337,9 @@ fn hover_blocked(state: &mut Steer, unit: &UnitView, env: &Env, valid: bool, sti
 /// place it backs to is [`BACK_LOOK`] m behind it; there each corner of its
 /// footprint and its centre must find a floor no more than [`LEDGE_DROP`] m
 /// below the floor under it now, or it would drop (Mygeeto fighter tanks backed
-/// off the collector approach into the level below and circled there). Asked
+/// off the collector approach into the level below and circled there). Each
+/// floor is looked for from [`LEDGE_RISE`] m above the floor under it, so
+/// ground that rises there (a ramp, a step up) is found and is no ledge. Asked
 /// only while it is backing off.
 fn backs_off_ledge<W: World + ?Sized>(w: &mut W, unit: &UnitView) -> bool {
     let Some(h) = unit.vehicle else { return false };
@@ -344,14 +348,14 @@ fn backs_off_ledge<W: World + ?Sized>(w: &mut W, unit: &UnitView) -> bool {
     from.add(&UP);
     // No floor under it now: nothing to measure a drop from.
     let Some(under) = w.cast(&from, &DOWN, 1.0 + FLOOR_REACH, hull.body) else { return false };
-    let top = from.y - under.distance + 1.0;
+    let top = from.y - under.distance + LEDGE_RISE;
     let (fx, fz) = (sin(hull.yaw), cos(hull.yaw));
     let (lo, hi) = (hull.bounds_min, hull.bounds_max);
     let middle = ((lo.x + hi.x) / 2.0, (lo.z + hi.z) / 2.0);
     for (x, z) in [middle, (lo.x, lo.z), (lo.x, hi.z), (hi.x, lo.z), (hi.x, hi.z)] {
         let z = z - BACK_LOOK;
         let at = Vector3::new(hull.position.x + fz * x + fx * z, top, hull.position.z - fx * x + fz * z);
-        if w.cast(&at, &DOWN, 1.0 + LEDGE_DROP, hull.body).is_none() {
+        if w.cast(&at, &DOWN, LEDGE_RISE + LEDGE_DROP, hull.body).is_none() {
             return true;
         }
     }
@@ -731,11 +735,19 @@ mod hover_recovery_tests {
     };
     use crate::vehicles::{BodyId, Hit};
 
-    /// The deck: a floor at height 0 where z >= -2, nothing below within reach beyond. The hover's steering bag,
-    /// its hull and the ground are all that is read; every other service is unused.
+    /// The deck: a floor at height 0 for -2 <= z <= 2; behind it (z < -2) and ahead of it (z > 2) a floor at the
+    /// given height, or nothing within reach. The hover's steering bag, its hull and the ground are all that is
+    /// read; every other service is unused.
     struct Deck {
         steer: Option<Steer>,
         enhanced: bool,
+        behind: Option<f64>,
+        ahead: Option<f64>,
+    }
+    impl Deck {
+        fn new(enhanced: bool) -> Deck {
+            Deck { steer: None, enhanced, behind: None, ahead: Some(0.0) }
+        }
     }
     impl crate::ai::vehicles::random::Draws for Deck {
         fn next_a(&mut self) -> u32 { 0 }
@@ -771,9 +783,9 @@ mod hover_recovery_tests {
         fn write_decay(&mut self, _: Obj, _: Decay) { unimplemented!() }
         fn write_vehicle_intent(&mut self, _: Obj, _: SeatIntent) { unimplemented!() }
         fn cast(&mut self, origin: &Vector3, direction: &Vector3, far: f64, _: Option<BodyId>) -> Option<Hit> {
-            (direction.y < -0.99 && origin.z >= -2.0 && origin.y >= 0.0 && origin.y <= far).then(|| Hit {
-                distance: origin.y, point: Vector3::new(origin.x, 0.0, origin.z), normal: UP, terrain: true, body: None,
-            })
+            let floor = if origin.z < -2.0 { self.behind } else if origin.z > 2.0 { self.ahead } else { Some(0.0) };
+            let h = floor.filter(|&h| direction.y < -0.99 && origin.y >= h && origin.y - h <= far)?;
+            Some(Hit { distance: origin.y - h, point: Vector3::new(origin.x, h, origin.z), normal: UP, terrain: true, body: None })
         }
         fn query(&mut self, _: &Vector3, _: f64, _: QueryFilter) -> List<Obj> { unimplemented!() }
         fn relation(&mut self, _: f64, _: f64) -> f64 { unimplemented!() }
@@ -846,22 +858,31 @@ mod hover_recovery_tests {
     #[test]
     fn a_hover_freeing_itself_on_a_ledge_turns_where_it_stands_from_the_first_tick() {
         let request = Request { valid: true, steering_target: Vector3::new(6.0, 1.0, -6.0), ..Request::default() };
-        let mut enhanced = Deck { steer: None, enhanced: true };
+        let mut enhanced = Deck::new(true);
         let out = input(&mut enhanced, &request, 10.0, 1.0, 1.0 / 60.0);
         assert_eq!((out.forward, out.right, out.turn), (0.0, 0.0, 0.5), "{out:?}");
-        let mut classic = Deck { steer: None, enhanced: false };
+        let mut classic = Deck::new(false);
         let out = input(&mut classic, &request, 10.0, 1.0, 1.0 / 60.0);
         assert_eq!((out.forward, out.turn), (-1.0, 0.5), "{out:?}");
         assert!(out.right != 0.0, "Classic keeps its sideways stick: {out:?}");
     }
 
-    /// Enhanced: a hover that stood for two seconds without a request (a hold at a post) drives on the first tick it
+    /// Enhanced: ground that rises 1.2 m behind it (a step up, a ramp) is no ledge: it backs off.
+    #[test]
+    fn rising_ground_behind_is_no_ledge() {
+        let request = Request { valid: true, steering_target: Vector3::new(6.0, 1.0, -6.0), ..Request::default() };
+        let mut w = Deck { behind: Some(1.2), ..Deck::new(true) };
+        let out = input(&mut w, &request, 10.0, 1.0, 1.0 / 60.0);
+        assert_eq!((out.forward, out.turn), (-1.0, 0.5), "a step up behind: it backs off: {out:?}");
+    }
+
+    /// Enhanced: a hover that stood for two seconds without a request (a hold at a post) drives on as soon as it
     /// moves again; only pressing on 1.75 s without coming 0.8 m starts its recovery.
     #[test]
     fn a_hover_that_stood_still_does_not_free_itself_on_the_first_tick_it_moves_again() {
         let go = Request { valid: true, steering_target: Vector3::new(0.0, 1.0, 20.0), ..Request::default() };
         let stop = Request { valid: false, ..go };
-        let mut w = Deck { steer: None, enhanced: true };
+        let mut w = Deck::new(true);
         let mut now = 10.0;
         for _ in 0..4 {
             input(&mut w, &go, now, 0.0, 0.25);
