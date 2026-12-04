@@ -804,16 +804,19 @@ impl<'a, W: World + ?Sized> Cx<'a, W> {
             }
         }
         if life <= 0.0 {
+            // A round that has reached the impact its launch found bursts there a tick on, by its
+            // ExplosionImpact alone: it met something, it did not run out. Only a round whose life ends in
+            // flight expires (the 2004 rocket names one blast for both, which burst twice on every wall).
+            if self.round(r).impact.is_some() {
+                self.round(r).dead = true;
+                return;
+            }
             let expire = self.ord(def).explosion_expire.clone();
             if expire.truthy() {
                 let position = self.round(r).position;
                 self.w.explosion(&expire, position, owner);
             }
-            if self.round(r).impact.is_some() {
-                self.round(r).dead = true;
-            } else {
-                self.remove_round(r);
-            }
+            self.remove_round(r);
             return;
         }
         let o = self.round(r);
@@ -1408,6 +1411,8 @@ mod beam_tests {
         building: Option<crate::battle::props::State>,
         // Where every step crosses into water (none: there is no water).
         water: Option<Vec3>,
+        // Where each blast went off.
+        blasts: Vec<Vec3>,
     }
 
     impl World for FakeBeamWorld {
@@ -1446,7 +1451,7 @@ mod beam_tests {
         fn water_crossing(&mut self, _: Vec3, _: Vec3) -> Option<Vec3> { self.water }
         fn waver(&mut self) -> f64 { 0.0 }
         fn spin(&mut self) -> f64 { 0.0 }
-        fn explosion(&mut self, _: &Field, _: Vec3, _: OrdnanceOwner) {}
+        fn explosion(&mut self, _: &Field, at: Vec3, _: OrdnanceOwner) { self.blasts.push(at); }
         fn hit(&mut self, _: Ref<Body>, _: DefArg, _: OrdnanceOwner, _: Vec3, _: Vec3) {}
         fn hit_unit(&mut self, unit: Ref<Unit>, def: DefArg, _: Point, _: OrdnanceOwner, _: Nullable<HitPart>, _: Vec3) {
             let dmg = match def {
@@ -1504,7 +1509,7 @@ mod beam_tests {
                 UnitHit { unit: u3, distance: 75.0, point: [0.0, 1.0, 75.0], normal: [0.0, 0.0, -1.0], part: Nullable::Value(HitPart::Body) },
             ],
             damaged: Vec::new(),
-            turrets: Vec::new(), family: None, hull: None, building: None, water: None,
+            turrets: Vec::new(), family: None, hull: None, building: None, water: None, blasts: Vec::new(),
         };
         let mut cx = Cx::new(&mut world);
         cx.fire_round(DefId(0), [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], OrdnanceOwner::Player, None, None, BeamSource::Null, 0.0, None, None);
@@ -1545,13 +1550,50 @@ mod beam_tests {
         }));
         let static_hit = floor.map(|_| Hit { distance: 0.2, point: [0.0, 0.0, 0.0], normal: [0.0, 1.0, 0.0], terrain, body: body.then(|| Ref::new(1, 1)) });
         let mut world = FakeBeamWorld { store: Store::default(), strings: Strings::default(), defs, cast_far: None, static_hit,
-            pierce_hits: Vec::new(), damaged: Vec::new(), turrets: Vec::new(), family, hull: hull.then(|| Ref::new(2, 1)), building, water };
+            pierce_hits: Vec::new(), damaged: Vec::new(), turrets: Vec::new(), family, hull: hull.then(|| Ref::new(2, 1)), building, water,
+            blasts: Vec::new() };
         let mut cx = Cx::new(&mut world);
         cx.fire_round(DefId(0), [0.0, 0.3, 0.0], [0.0, -1.0, 0.0], OrdnanceOwner::Player, None, None, BeamSource::Null, 0.0, None, None);
         cx.update(1.0 / 60.0);
         let r = cx.s().ordnance.grenades[0];
         let g = cx.s().grenade.get(r).expect("the grenade is still out");
         (g.velocity[1], g.resting, g.position[1])
+    }
+
+    /// A straight round (the 2004 rocket: 40 m/s, one 300 blast named as both its ExplosionImpact and its
+    /// ExplosionExpire) that meets a wall bursts once, by its impact blast, 0.2 m off the wall; one that meets
+    /// nothing expires once where its life runs out.
+    #[test]
+    fn a_round_that_meets_a_wall_bursts_once_and_only_one_that_runs_out_expires() {
+        let world_with = |life: f64, wall: bool| {
+            let mut defs = Defs::default();
+            defs.ordnance.push(OrdnanceDef::read(|k| match k {
+                "base" => Field::Str("bullet".into()),
+                "Velocity" => Field::Num(40.0),
+                "LifeSpan" => Field::Num(life),
+                "Damage" => Field::Num(120.0),
+                "ExplosionImpact" | "ExplosionExpire" => Field::Explosion(DefId(0)),
+                _ => Field::Undefined,
+            }));
+            FakeBeamWorld { store: Store::default(), strings: Strings::default(), defs, cast_far: None,
+                static_hit: wall.then_some(Hit { distance: 1.0, point: [0.0, 1.0, 1.0], normal: [0.0, 0.0, -1.0], terrain: false, body: None }),
+                pierce_hits: Vec::new(), damaged: Vec::new(), turrets: Vec::new(), family: None, hull: None, building: None, water: None,
+                blasts: Vec::new() }
+        };
+        let fly = |world: &mut FakeBeamWorld| {
+            let mut cx = Cx::new(world);
+            cx.fire_round(DefId(0), [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], OrdnanceOwner::Player, None, None, BeamSource::Null, 0.0, None, None);
+            for _ in 0..20 {
+                cx.update(1.0 / 60.0);
+            }
+        };
+        let mut world = world_with(8.0, true);
+        fly(&mut world);
+        assert_eq!(world.blasts, vec![[0.0, 1.0, 0.8]], "one burst, 0.2 m off the wall");
+        let mut world = world_with(0.1, false);
+        fly(&mut world);
+        assert_eq!(world.blasts.len(), 1, "one expiry: {:?}", world.blasts);
+        assert!((world.blasts[0][2] - 4.0).abs() < 1e-9, "where its life ran out: {:?}", world.blasts);
     }
 
     /// The 2005 sticky class holds 1 cm off what it meets and sinks in water at 2 m/s; the 2004 game's
@@ -1624,7 +1666,7 @@ mod beam_tests {
         }));
         defs.swbf2_tuning.push(Swbf2OrdnanceTuning { range: Some(250.0), pass_through: true, ..Default::default() });
         let mut world = FakeBeamWorld { store: Store::default(), strings: Strings::default(), defs, cast_far: None,
-            static_hit: None, pierce_hits: Vec::new(), damaged: Vec::new(), turrets: Vec::new(), family: None, hull: None, building: None, water: None };
+            static_hit: None, pierce_hits: Vec::new(), damaged: Vec::new(), turrets: Vec::new(), family: None, hull: None, building: None, water: None, blasts: Vec::new() };
         let near = stand_turret(&mut world, 20.0);
         let far = stand_turret(&mut world, 40.0);
         let mut cx = Cx::new(&mut world);
@@ -1646,7 +1688,7 @@ mod beam_tests {
         }));
         defs.swbf2_tuning.push(Swbf2OrdnanceTuning::default());
         let mut world = FakeBeamWorld { store: Store::default(), strings: Strings::default(), defs, cast_far: None,
-            static_hit: None, pierce_hits: Vec::new(), damaged: Vec::new(), turrets: Vec::new(), family: None, hull: None, building: None, water: None };
+            static_hit: None, pierce_hits: Vec::new(), damaged: Vec::new(), turrets: Vec::new(), family: None, hull: None, building: None, water: None, blasts: Vec::new() };
         let turret = stand_turret(&mut world, 10.0);
         let mut cx = Cx::new(&mut world);
         cx.fire_round(DefId(0), [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], OrdnanceOwner::Player, None, None, BeamSource::Null, 0.0, None, None);
@@ -1670,7 +1712,7 @@ mod beam_tests {
         }));
         defs.swbf2_tuning.push(Swbf2OrdnanceTuning { acceleration: 0.0, ..Default::default() });
         let mut world = FakeBeamWorld { store: Store::default(), strings: Strings::default(), defs, cast_far: None,
-            static_hit: None, pierce_hits: Vec::new(), damaged: Vec::new(), turrets: Vec::new(), family: None, hull: None, building: None, water: None };
+            static_hit: None, pierce_hits: Vec::new(), damaged: Vec::new(), turrets: Vec::new(), family: None, hull: None, building: None, water: None, blasts: Vec::new() };
         let turret = stand_turret(&mut world, 10.0);
         let mut cx = Cx::new(&mut world);
         cx.fire_round(DefId(0), [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], OrdnanceOwner::Player, None, None, BeamSource::Null, 0.0, None, None);
@@ -1706,7 +1748,7 @@ mod beam_tests {
             static_hit: None,
             pierce_hits: Vec::new(),
             damaged: Vec::new(),
-            turrets: Vec::new(), family: None, hull: None, building: None, water: None,
+            turrets: Vec::new(), family: None, hull: None, building: None, water: None, blasts: Vec::new(),
         };
         let mut cx = Cx::new(&mut world);
         cx.fire_round(DefId(0), [0.0, 2.0, 0.0], [0.0, 0.0, 1.0], OrdnanceOwner::Player, None, None, BeamSource::Null, 1.0, None, None);
