@@ -115,6 +115,11 @@ pub(super) fn capture(
         .ok_or("missing battle prediction resources")?;
     let history = History::default();
     let mut subject = None;
+    // The fixed eye, the point it looks at and the subject's feet.
+    let mut look = None;
+    // effects=1: the effects check (see `effects_check`). Its blast starts
+    // ten ticks before the frozen frame, its bolt in the last tick.
+    let check = super::value("effects").filter(|v| !v.is_empty() && v != "0");
     for t in 1..=tick {
         let command = ClientCommand {
             generation: world.receiver().own.generation,
@@ -160,15 +165,39 @@ pub(super) fn capture(
             let dist = if far { 13. } else { 4.2 };
             let aim = Vector3::new(p[0], p[1] + if far { 1.8 } else { 0.9 }, p[2]);
             let eye = Vector3::new(aim.x - dist * 0.63, aim.y + dist * 0.27, aim.z + dist);
+            // eye=x,y,z,yaw,pitch[,fovY] (degrees; the yaw as a bug report's
+            // facing gives it): an eye of its own in place of the one behind
+            // the subject, looking that way, with that vertical field of view.
+            let spot: Vec<f64> = super::value("eye").map(|v| v.split(',').filter_map(|s| s.parse().ok()).collect()).unwrap_or_default();
+            let (eye, aim) = if spot.len() >= 5 {
+                let (yaw, pitch) = (spot[3].to_radians(), spot[4].to_radians());
+                let at = |d: f64| Vector3::new(spot[0] + d * pitch.cos() * yaw.sin(), spot[1] + d * pitch.sin(), spot[2] + d * pitch.cos() * yaw.cos());
+                (at(0.), at(4.2))
+            } else {
+                (eye, aim)
+            };
+            let mut projection = camera.snapshot().values[..16].to_vec();
+            if let Some(fov) = spot.get(5).filter(|_| projection[5] != 0.) {
+                let focal = 1. / (fov.to_radians() / 2.).tan();
+                projection[0] *= focal / projection[5];
+                projection[5] = focal;
+            }
             let mut m = Matrix4::default();
             m.look_at(&eye, &aim, &Vector3::new(0., 1., 0.))
                 .set_position_v3(&eye)
                 .invert();
-            let view = serde_json::json!({"position":[eye.x,eye.y,eye.z],"inverse":m.elements,"projection":camera.snapshot().values[..16].to_vec()});
+            let feet = if spot.len() >= 5 { [aim.x, aim.y - 0.9, aim.z] } else { *p };
+            look = Some(([eye.x, eye.y, eye.z], [aim.x, aim.y, aim.z], feet));
+            let view = serde_json::json!({"position":[eye.x,eye.y,eye.z],"inverse":m.elements,"projection":projection});
             std::fs::write(&view_file, serde_json::to_vec(&view).unwrap())
                 .map_err(|e| e.to_string())?;
             eprintln!("fixed battle {map} target {picked:?} census={census:?}");
             subject = Some(picked.0);
+        }
+        if let (Some(_), Some(look)) = (&check, look) {
+            if t == tick.saturating_sub(10) || t == tick {
+                start_check_effect(&mut scene, look, tick, t == tick)?;
+            }
         }
         scene.present_network(receiver, &replay, &history, &mut camera, 1. / 60.);
         receiver.publications.clear();
@@ -191,6 +220,17 @@ pub(super) fn capture(
         opts.size[1] as u32,
         &scene.pixels()?,
     )?;
+    if let Some(spec) = check {
+        // A settings change re-sizes what the frame's presentation sizes
+        // (the particles' depth among them): each combination presents the
+        // standing world once, as a frame of the game would.
+        let mut present = |scene: &mut Scene| {
+            let receiver = world.receiver_mut();
+            scene.present_network(receiver, &replay, &history, &mut camera, 0.);
+            receiver.publications.clear();
+        };
+        return effects_check(&mut scene, &view, opts.size, &spec, out, &mut present);
+    }
     let draws: usize = super::value("draws").and_then(|v| v.parse().ok()).unwrap_or(48).clamp(8, 960);
     let mut times = vec![0.; draws];
     for t in &mut times {
@@ -207,6 +247,168 @@ pub(super) fn capture(
         times[draws / 2], times[draws * 95 / 100]
     );
     Ok(true)
+}
+
+/// The effects check's blast: a thermal detonator's where the battle has
+/// one, else the first explosion it lists.
+const CHECK_BLASTS: [&str; 2] = ["com_sfx_weap_grenade_thermal_exp", "com_sfx_weap_rad_exp_md"];
+
+/// One of the effects check's two effects, started in front of the fixed eye
+/// (`look`: the eye, the point it looks at and the subject's feet): a blast
+/// two metres to the right of the point the eye looks at (the right half of
+/// the window), its centre half way between that point and the subject's
+/// feet, or (`bolt`) a rifle bolt flying leftward from a metre before that
+/// point (the left half).
+fn start_check_effect(scene: &mut Scene, look: ([f64; 3], [f64; 3], [f64; 3]), tick: u32, bolt: bool) -> Result<(), String> {
+    let (eye, aim, feet) = look;
+    let unit = |v: [f64; 3]| {
+        let length = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt().max(1e-9);
+        v.map(|c| c / length)
+    };
+    let forward = unit(std::array::from_fn(|i| aim[i] - eye[i]));
+    let right = unit([-forward[2], 0., forward[0]]);
+    let combat = &mut scene.online.as_mut().ok_or("missing battle presentation")?.combat;
+    if bolt {
+        let weapon = combat.bolt_weapon().ok_or("no weapon of the battle fires a bolt")?;
+        let origin = std::array::from_fn(|i| aim[i] - forward[i] - 0.5 * right[i]);
+        combat.predict(weapon, 0, f64::from(tick), 0, origin, right.map(|c| -c), [0., 0.], &mut |_, _, _| None);
+        eprintln!("effects check: bolt of weapon {weapon} from {origin:.2?}");
+    } else {
+        let blast = CHECK_BLASTS.iter().find_map(|name| combat.find_effect_group(name))
+            .or_else(|| combat.effect_names.iter().find(|(name, _)| name.contains("_exp")).map(|(_, id)| *id))
+            .ok_or("no explosion effect in the battle")?;
+        let name = combat.effect_names.iter().find(|(_, id)| *id == blast).map_or("?", |(name, _)| name.as_str()).to_string();
+        let at: [f64; 3] = std::array::from_fn(|i| (aim[i] + feet[i]) / 2. + 2. * right[i]);
+        // Between two frames, as a droid's death blast is asked for: it joins
+        // the next frame's spawn batch.
+        combat.present_effect(Some(blast), at, 7);
+        eprintln!("effects check: blast {name} at {at:.2?}");
+    }
+    Ok(())
+}
+
+/// effects=1 (`all`: the whole matrix; any other value: the bench's own
+/// settings alone): the effects check. With the check's bolt and blast in
+/// view, the frozen frame is drawn at every combination of upscaler, render
+/// scale, antialiasing and water quality three times: as it is, with its
+/// soft particles reading no depth (`reference`: every effect drawn whole,
+/// whatever the frame did with the scene's depth), and without its effect
+/// draws. The window pixels the effects change are counted on each side
+/// (`bolt` left, `blast` right; `noise` is the same count between two draws
+/// without them). A line per combination, then `effects check: done`, or
+/// `effects check: FAILED` naming each combination where a count is under
+/// nine tenths of its reference or a quarter of the largest seen (bolts only
+/// in a battle where a reference frame shows the check's bolt).
+fn effects_check(
+    scene: &mut Scene,
+    view: &crate::scene::View,
+    size: [i32; 2],
+    spec: &str,
+    out: &std::path::Path,
+    present: &mut dyn FnMut(&mut Scene),
+) -> Result<bool, String> {
+    let mut combos = Vec::new();
+    if spec == "all" {
+        for upscaler in ["spatial", "temporal", "off"] {
+            for scale in [1.0, 1.5, 2.0] {
+                for aa in ["off", "4x", "8x"] {
+                    for water in ["low", "ultra"] {
+                        combos.push(Some((upscaler, scale, aa, water)));
+                    }
+                }
+            }
+        }
+    } else {
+        combos.push(None);
+    }
+    let settle = |scene: &mut Scene| -> Result<Vec<u8>, String> {
+        // A temporal history settles over a few frames.
+        for _ in 0..6 {
+            scene.draw(view)?;
+        }
+        scene.pixels()
+    };
+    let mut rows = Vec::new();
+    for combo in combos {
+        if let Some((upscaler, scale, aa, water)) = combo {
+            scene.set_resolution(scale, 0., 0.)?;
+            scene.set_post_effects(true, true, true, upscaler)?;
+            scene.set_antialiasing(aa, upscaler)?;
+            scene.set_water_settings(&crate::water_host::Settings { quality: water.into(), ..Default::default() })?;
+            present(scene);
+        }
+        use bfe_render::effects::{IN_DRAWS, IN_SOFT};
+        let with = settle(scene)?;
+        let soft = scene.bridge.r.effects.input[IN_SOFT];
+        scene.bridge.r.effects.input[IN_SOFT] = 0.;
+        let reference = settle(scene);
+        scene.bridge.r.effects.input[IN_SOFT] = soft;
+        let reference = reference?;
+        let draws = scene.bridge.r.effects.input[IN_DRAWS];
+        scene.bridge.r.effects.input[IN_DRAWS] = 0.;
+        let without = settle(scene).and_then(|without| Ok((without, settle(scene)?)));
+        scene.bridge.r.effects.input[IN_DRAWS] = draws;
+        let (without, again) = without?;
+        let drawn = changed_sides(&with, &without, size);
+        let whole = changed_sides(&reference, &without, size);
+        let noise = changed_sides(&without, &again, size);
+        let name = combo.map_or("bench settings".to_string(), |(u, s, a, w)| format!("upscaler={u} scale={s} antialiasing={a} water={w}"));
+        eprintln!(
+            "effects check: {name} bolt={} blast={} reference={}/{} noise={}",
+            drawn.0, drawn.1, whole.0, whole.1, noise.0 + noise.1
+        );
+        if rows.is_empty() {
+            super::super::script::write_png(&out.join("effects-without.png"), size[0] as u32, size[1] as u32, &without)?;
+        }
+        rows.push((name, drawn, whole));
+    }
+    let most = |pick: fn(&(usize, usize)) -> usize| rows.iter().map(|r| pick(&r.1)).max().unwrap_or(0);
+    let (bolts, blasts) = (most(|d| d.0), most(|d| d.1));
+    // A player's predicted bolt shows in a frozen 2004 frame; in a 2005 one
+    // it may not show at all, even without depth reads. Bolts are judged
+    // where a reference draws one (more than a temporal frame's shimmer).
+    let judge_bolts = rows.iter().any(|r| (r.2).0 > 1000);
+    if !judge_bolts {
+        eprintln!("effects check: the check's bolt shows in no reference frame of this battle; bolts not judged");
+    }
+    let failed: Vec<&str> = rows
+        .iter()
+        // Softening trims an effect only where it meets the scene: an effect
+        // drawn with its depth reads shows at least nine tenths of what it
+        // shows without them.
+        .filter(|(_, (bolt, blast), (whole_bolt, whole_blast))| {
+            let bolt_short = judge_bolts && (bolt * 10 < whole_bolt * 9 || bolt * 4 < bolts || *bolt == 0);
+            bolt_short || blast * 10 < whole_blast * 9 || blast * 4 < blasts || *blast == 0
+        })
+        .map(|r| r.0.as_str())
+        .collect();
+    if failed.is_empty() {
+        eprintln!("effects check: done, {} combinations", rows.len());
+    } else {
+        eprintln!("effects check: FAILED at {}", failed.join("; "));
+    }
+    Ok(true)
+}
+
+/// The pixels of two RGBA images of `size` that differ by more than a
+/// faint step (summed over red, green and blue), in the left two fifths of
+/// the window (the bolt's side) and the right two fifths (the blast's), so
+/// that neither's glow is counted as the other.
+fn changed_sides(a: &[u8], b: &[u8], size: [i32; 2]) -> (usize, usize) {
+    let width = size[0].max(1) as usize;
+    let mut sides = (0, 0);
+    for (i, (p, q)) in a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0).enumerate() {
+        let step: i32 = (0..3).map(|c| (i32::from(p[c]) - i32::from(q[c])).abs()).sum();
+        if step > 48 {
+            let x = i % width;
+            if x * 5 < width * 2 {
+                sides.0 += 1;
+            } else if x * 5 >= width * 3 {
+                sides.1 += 1;
+            }
+        }
+    }
+    sides
 }
 
 /// The battle a parade walks: its units at the tick, what the frame's records are made from,
