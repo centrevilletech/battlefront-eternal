@@ -999,7 +999,8 @@ off a wall, bridged floor seams, a destroyed
 turret's own destruction and the power-ups a killed soldier drops; `bfe-sim-40`
 adds 2005 hover wall probes from the floor the hover rides over, and the
 Enhanced 2005 hover's footprint test before backing off and its own progress
-count for freeing itself. Older release
+count for freeing itself, and a hero offer kept open over a spawn already under
+way. Older release
 pairs can keep playing together. A mixed-version join shows the update
 message before either peer enters a match.
 

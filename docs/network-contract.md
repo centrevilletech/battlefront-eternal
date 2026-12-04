@@ -225,8 +225,9 @@ registry), so a `bfe-sim-38` peer gets the update message. This release keeps
 protocol 5 and uses `bfe-sim-40`: a 2005 hover's wall probes start from the
 floor it hovers over (on the server and in the client's replay of hulls), and
 an Enhanced 2005 hover backs off only onto ground that carries it and frees
-itself when it is held without progress. A `bfe-sim-39` peer gets the update
-message. No record kind is added.
+itself when it is held without progress; a 2005 hero offer made to a player
+between lives is not ended by a spawn already under way. A `bfe-sim-39` peer
+gets the update message. No record kind is added.
 Update clients and dedicated servers together. A 2004 battle simulates, publishes and exchanges
 exactly what it did under `bfe-sim-29` and protocol 3: the same input tables,
 numeric adapter and decoder, the same snapshot and own-correction bytes, the
