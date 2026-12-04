@@ -466,6 +466,19 @@ mod upscaler_tests {
             assert_eq!((super::upscaler_mode(choice, true), super::upscaler_mode(choice, false)), (wanted, wanted));
         }
     }
+    // Above the window's size the scene is supersampled: the temporal
+    // upscaler stands down to the spatial present, whose shader averages
+    // the scene pixels each window pixel covers. Standing down to OFF
+    // would minify through one bilinear fetch and fine detail shimmers.
+    #[test]
+    fn above_the_windows_size_temporal_stands_down_to_the_averaging_present() {
+        assert_eq!(super::post_mode_at(mode::TEMPORAL, 1.5), mode::SPATIAL);
+        assert_eq!(super::post_mode_at(mode::TEMPORAL, 1.0), mode::TEMPORAL);
+        assert_eq!(super::post_mode_at(mode::TEMPORAL, 0.75), mode::TEMPORAL);
+        assert_eq!(super::post_mode_at(mode::OFF, 1.5), mode::OFF);
+        assert_eq!(super::post_mode_at(mode::BILINEAR, 1.5), mode::BILINEAR);
+        assert_eq!(super::post_mode_at(mode::SPATIAL, 1.5), mode::SPATIAL);
+    }
 }
 #[cfg(test)]
 mod texture_capability_tests {
@@ -765,6 +778,17 @@ fn upscaler_mode(upscaler: &str, temporal_images: bool) -> usize {
         "off" => mode::OFF,
         _ if temporal_images => mode::TEMPORAL,
         _ => mode::SPATIAL,
+    }
+}
+/// The post chain's mode at one present scale: above the window's own
+/// size the temporal upscaler stands down to the spatial present, which
+/// averages the supersampled scene pixels each window pixel covers.
+fn post_mode_at(wanted: usize, scale: f64) -> usize {
+    use bfe_render::post_chain::layout::mode;
+    if wanted == mode::TEMPORAL && scale > 1.0 {
+        mode::SPATIAL
+    } else {
+        wanted
     }
 }
 fn post_image(size:[i32;2],slot:usize)->String{
@@ -2414,16 +2438,15 @@ impl Scene {
     /// window's own size the scene is supersampled (and multisampled where
     /// chosen), so the temporal upscaler's motion vectors, history images
     /// and resolve only spend fill to reconstruct pixels already drawn.
-    /// It stands down there and the plain present (with FXAA as set) draws.
+    /// It stands down there to the spatial present (with FXAA as set),
+    /// whose shader averages the scene pixels each window pixel covers:
+    /// a plain single fetch there would minify the supersampled scene
+    /// through one bilinear tap and fine detail would shimmer.
     fn effective_post_mode(&self) -> usize {
-        use bfe_render::post_chain::layout::mode;
-        if self.upscaler_wanted == mode::TEMPORAL
-            && effective_scale(self.size, self.render_scale, self.adaptive_scale) > 1.0
-        {
-            mode::OFF
-        } else {
-            self.upscaler_wanted
-        }
+        post_mode_at(
+            self.upscaler_wanted,
+            effective_scale(self.size, self.render_scale, self.adaptive_scale),
+        )
     }
     /// Whether the temporal upscaler has its images here: its history, motion and velocity
     /// are half-float (signed, and finer than 8 bits), so the driver has to draw into those.
