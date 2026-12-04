@@ -2833,6 +2833,7 @@ impl Scene {
             return Ok(());
         }
         self.size = new_size;
+        if let Some(host) = &mut self.water { host.set_window(new_size); }
         self.render_size = [0, 0];
         self.bridge.r.core.state.reset();
         self.canvas = Canvas::new(load(), new_size)?;
