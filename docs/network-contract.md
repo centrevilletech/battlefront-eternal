@@ -235,7 +235,10 @@ own sphere, a straight round of either game that meets a wall or the ground
 bursts once (a 2004 rocket burst twice, so 2004 battles with rockets now play
 out differently from earlier releases), a 2005 soldier's own shots in a jump
 or a fall are predicted, a held 2005 trigger is answered when the gun can
-fire, and a 2005 reload put away goes on when the weapon is taken out again.
+fire, a 2005 reload put away goes on when the weapon is taken out again, a 2005
+soldier's fire press ends his sprint and fires on that tick, and a weapon's zoom
+ends when its soldier may not fire, reloads, rolls up as a droideka, takes a
+remote droid, changes his gun in hand on a rearm or boards in Space.
 A `bfe-sim-40` peer gets the update message. No record kind is added.
 Update clients and dedicated servers together. A 2004 battle publishes and exchanges
 what it did under `bfe-sim-29` and protocol 3: the same input tables,

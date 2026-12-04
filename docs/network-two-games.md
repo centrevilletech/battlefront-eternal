@@ -1004,8 +1004,10 @@ way; `bfe-sim-41` adds the 2005 thermal detonator that bounces off the map and
 holds only to vehicles and buildings, a 2005 soldier's own blasts, the 2005
 blast measured to the model's sphere, the single burst of a straight round that
 meets a wall or the ground (both games), the predicted 2005 shot in a jump or a
-fall, the held 2005 trigger answered when the gun can fire, and the 2005 reload
-that goes on after the weapon is put away. Older release
+fall, the held 2005 trigger answered when the gun can fire, the 2005 reload
+that goes on after the weapon is put away, the 2005 fire press that ends a
+sprint and fires on its tick, and a zoom that ends whenever its soldier may not
+fire, reloads, rolls up, takes a remote droid, rearms or boards. Older release
 pairs can keep playing together. A mixed-version join shows the update
 message before either peer enters a match.
 
