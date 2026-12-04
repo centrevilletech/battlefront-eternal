@@ -8,7 +8,7 @@ use super::super::goto::{GotoMode, GotoWorld, Resolved};
 use super::super::math::Vec3;
 use super::super::units::{kind, Air, ClassDef, JetView, NavUnit, SizeType, SoldierView, UnitRef};
 use super::super::{Nav, PlannerOptions};
-use super::goto::{Swbf2GotoWorld, Swbf2GroundGoto};
+use super::goto::{DropCheck, Swbf2GotoWorld, Swbf2GroundGoto};
 use super::graph::{RouteQuery, ARC_JET_JUMP, ARC_JUMP, ARC_ONE_WAY};
 use super::ProbeKind;
 use super::load::{boundary_edges_from_swbf2, HINT_BIT_TYPE7, HINT_BIT_TYPE8};
@@ -39,6 +39,8 @@ struct TestWorld {
     forced_drops: usize,
     /// How many more forced checks the held rays cover (none left: a forced check cannot tell either).
     forced_left: usize,
+    /// The drop check never looks (as for a walk past its reach, a line that is not finite, or no probe).
+    unseen_drops: bool,
 }
 
 impl TestWorld {
@@ -56,6 +58,7 @@ impl TestWorld {
             no_drop_rays: false,
             forced_drops: 0,
             forced_left: usize::MAX,
+            unseen_drops: false,
         }
     }
 
@@ -128,13 +131,16 @@ impl Swbf2GotoWorld for TestWorld {
     fn objective_area(&self, _unit: &NavUnit, _point: Vec3) -> bool {
         self.objective
     }
-    fn drop_between(&mut self, _from: Vec3, _to: Vec3, forced: bool) -> Option<bool> {
+    fn drop_between(&mut self, _from: Vec3, _to: Vec3, forced: bool) -> DropCheck {
+        if self.unseen_drops {
+            return DropCheck::Unseen;
+        }
         let forced = forced && self.forced_left > 0;
         if forced {
             self.forced_drops += 1;
             self.forced_left -= 1;
         }
-        (forced || !self.no_drop_rays).then_some(false)
+        if forced || !self.no_drop_rays { DropCheck::Clear } else { DropCheck::Wait }
     }
     fn foot(&mut self, p: Vec3) -> Option<Vec3> {
         if self.flat {
@@ -3843,6 +3849,34 @@ fn a_short_walk_waits_for_its_drop_check_and_never_goes_unchecked() {
     nav.swbf2_ground_tick(&mut h, &mut unit, &mut world, 1.0 / 60.0);
     assert!(h.cursor.is_some() && !h.failed, "it starts on the next tick");
     assert_eq!(world.forced_drops, 1, "after its check, made whatever the room");
+}
+
+/// A short soldier walk whose drop check never looks (past its reach, not a finite line, no probe) is not waited
+/// for: it starts in the tick it was ordered, holds no rays, and asks for no forced check. (Before, "cannot tell"
+/// for such a walk read as "no rays yet": a walk at the reach's boundary waited for ever, holding the tick's drop
+/// rays from every other bot.)
+#[test]
+fn a_short_walk_whose_drop_check_never_looks_starts_without_waiting() {
+    let data = json::parse_bytes(br#"{"schema":2,"plan":{
+        "branchCount":1,
+        "hubs":[
+            {"position":[0,0,0],"radius":12,"slots":[0,255,255,255,255,255,255,255],"weightCounts":[0,0,0,0,0],"weights":[]},
+            {"position":[80,0,0],"radius":3,"slots":[0,255,255,255,255,255,255,255],"weightCounts":[0,0,0,0,0],"weights":[]}
+        ],
+        "arcs":[{"start":0,"end":1,"filterFlags":1}]
+    },"barriers":[]}"#).unwrap();
+    let mut nav = MapNavigation::new_swbf2(&data, None, None, Default::default()).unwrap();
+    let ctrl = nav.new_control();
+    let mut h = Swbf2GroundGoto::new(ctrl);
+    let mut world = TestWorld::new(3);
+    world.unseen_drops = true;
+    let mut unit = make_soldier(1, Vec3::new(0.0, 0.0, 0.0), false);
+    let goal = Vec3::new(6.0, 0.0, 0.0);
+    nav.swbf2.as_mut().unwrap().begin_tick(1);
+    nav.swbf2_ground_goto(&mut h, &mut unit, &mut world, goal, GotoMode::Route);
+    assert!(h.cursor.is_some() && !h.failed && !nav.swbf2_ground_waiting(&h), "it starts at once");
+    assert_eq!(nav.swbf2.as_ref().unwrap().drop_holder(), None, "no rays held for it");
+    assert_eq!(world.forced_drops, 0);
 }
 
 /// Seven short soldier walks ordered in one tick whose drop checks find no rays: the tick begins no more route

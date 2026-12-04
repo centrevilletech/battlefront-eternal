@@ -28,8 +28,29 @@ const NODE_FLAG_JET_JUMP: i32 = 0x40;
 /// Horizontal distance (metres) at or above which routed orders plan on the
 /// planning graph rather than trying local barrier search first.
 const GRAPH_RANGE_SQ: f64 = 2500.0;
-/// The longest walk the drop check looks along (`owned::walk::DROP_REACH`).
-const DROP_CHECK_REACH: f64 = 30.0;
+/// The longest walk the drop check looks along.
+pub(crate) const DROP_CHECK_REACH: f64 = 30.0;
+
+/// Whether a straight walk from `from` to `to` lies within the drop check's reach: the one rule for that boundary,
+/// used by the check itself and by the walks that wait for it (a walk outside it, or not a finite line, is never
+/// checked and never waited for).
+pub(crate) fn drop_check_reaches(from: Vec3, to: Vec3) -> bool {
+    v8math::hypot(to.x - from.x, to.z - from.z) <= DROP_CHECK_REACH
+}
+
+/// What the drop check of a soldier's straight walk answered ([`Swbf2GotoWorld::drop_between`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DropCheck {
+    /// Floor under every sample.
+    Clear,
+    /// A sample with nothing under it.
+    Drop,
+    /// The tick's rays cannot cover it now: the walk waits for the rays held for it in a later tick.
+    Wait,
+    /// It is never checked: beyond [`drop_check_reaches`], not a finite line, or no collision to look with. The
+    /// walk is not waited for.
+    Unseen,
+}
 
 /// Lookahead distance (metres) tested against 2D planning barriers every tick.
 const BARRIER_LOOKAHEAD: f64 = 5.0;
@@ -130,11 +151,11 @@ pub trait Swbf2GotoWorld: GotoWorld {
         false
     }
     /// Whether a soldier's straight walk from `from` to `to` passes over a drop (a rule of ours: the floor
-    /// sampled along the line, under a per-tick ray allowance). `None` when it cannot tell (too long, or the
-    /// tick's allowance is spent; never when `forced`, which casts past the allowance). A world without collision
-    /// sees none.
-    fn drop_between(&mut self, _from: Vec3, _to: Vec3, _forced: bool) -> Option<bool> {
-        Some(false)
+    /// sampled along the line, under a per-tick ray allowance). [`DropCheck::Wait`] when the tick's allowance
+    /// cannot cover it (`forced` casts from the rays held for the oldest waiting walk); [`DropCheck::Unseen`] when
+    /// it is never checked. A world without collision sees none.
+    fn drop_between(&mut self, _from: Vec3, _to: Vec3, _forced: bool) -> DropCheck {
+        DropCheck::Clear
     }
     fn crosses(&mut self, from: Vec3, to: Vec3, unit: &NavUnit, _movement: u8) -> bool {
         self.line_of_walk(from, to, unit)
@@ -1488,14 +1509,17 @@ impl super::super::route::MapNavigation {
             // is decided without its check, and none waits for ever.
             let soldier_short = !prefer_graph && unit.kind == kind::SOLDIER;
             let forced = self.swbf2.as_ref().is_some_and(|s| s.drop_holder() == Some(h.control));
+            // Only a walk the check can see waits for it (`drop_check_reaches`, the check's own rule).
             let drop = if !soldier_short {
-                Some(false)
+                DropCheck::Clear
+            } else if !drop_check_reaches(start, dest) {
+                DropCheck::Unseen
             } else if self.swbf2.as_ref().is_some_and(|s| s.drop_check_waits(h.control)) {
-                None
+                DropCheck::Wait
             } else {
                 world.drop_between(start, dest, forced)
             };
-            if soldier_short && drop.is_none() && straight <= DROP_CHECK_REACH {
+            if drop == DropCheck::Wait {
                 if let Some(s) = self.swbf2.as_mut() {
                     s.give_back_order_start(h.control);
                 }
@@ -1504,7 +1528,7 @@ impl super::super::route::MapNavigation {
                 h.walk_waits = true;
                 return;
             }
-            if soldier_short && drop == Some(true) {
+            if drop == DropCheck::Drop {
                 let hub = self
                     .swbf2
                     .as_ref()
@@ -1515,23 +1539,21 @@ impl super::super::route::MapNavigation {
                 // floor at the soldier's own level, and each leg seen to be clear of drops. A leg the tick's rays
                 // cannot see makes the walk wait for its forced check, as the direct line does.
                 let barriers = &mut self.common.barriers;
-                // A leg longer than the drop check looks along cannot be seen at all: that detour is not usable
-                // (rather than waited for).
-                let reach_sq = DROP_CHECK_REACH * DROP_CHECK_REACH;
+                // A leg the drop check cannot see at all makes that detour unusable (rather than waited for).
                 let usable = hub.filter(|hub| {
                     h2(start.x, start.z, hub.x, hub.z) > 1.0
-                        && h2(start.x, start.z, hub.x, hub.z) <= reach_sq
-                        && h2(hub.x, hub.z, dest.x, dest.z) <= reach_sq
+                        && drop_check_reaches(start, *hub)
+                        && drop_check_reaches(*hub, dest)
                         && !barriers.segment_blocked(start, *hub, radius, mask, None)
                         && !barriers.segment_blocked(*hub, dest, radius, mask, None)
                         && world.foot(*hub).is_some()
                 });
-                // (hub, whether a leg passes over a drop: None when a leg could not be seen).
+                // (hub, what the legs' checks found: the first leg's answer unless it is clear).
                 let legs = usable.map(|hub| match world.drop_between(start, hub, forced) {
-                    Some(false) => (hub, world.drop_between(hub, dest, forced)),
+                    DropCheck::Clear => (hub, world.drop_between(hub, dest, forced)),
                     other => (hub, other),
                 });
-                if let Some((_, None)) = legs {
+                if let Some((_, DropCheck::Wait)) = legs {
                     if let Some(s) = self.swbf2.as_mut() {
                         s.give_back_order_start(h.control);
                     }
@@ -1540,7 +1562,7 @@ impl super::super::route::MapNavigation {
                     h.walk_waits = true;
                     return;
                 }
-                if let Some((hub, Some(false))) = legs {
+                if let Some((hub, DropCheck::Clear)) = legs {
                     let pts = [hub, dest];
                     let flags = [0i32; 2];
                     h.cursor = Some(Swbf2Cursor::direct(dest, rev));
@@ -1571,7 +1593,7 @@ impl super::super::route::MapNavigation {
 
             // A straight walk over a drop the check found is never taken: with no usable detour by the hub (or one
             // whose legs could not be seen clear), the walk goes by the route graph.
-            if !prefer_graph && !walled_short && drop != Some(true) {
+            if !prefer_graph && !walled_short && drop != DropCheck::Drop {
                 let mut pts = [Vec3::default(); 32];
                 let mut flags = [0i32; 32];
                 let built = {

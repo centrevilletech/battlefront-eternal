@@ -19,7 +19,7 @@ use super::super::control::world::{ControlObs, HelperObs};
 use super::super::nav::{
     goto::{FlyGoto, GotoMode, GotoWorld, GroundGoto, Resolved},
     math::{d2, Vec3},
-    swbf2::{NavWalkStatus, ProbeKind, RouteQuery, Swbf2GotoWorld, Swbf2GroundGoto},
+    swbf2::{goto::DropCheck, NavWalkStatus, ProbeKind, RouteQuery, Swbf2GotoWorld, Swbf2GroundGoto},
     units::{
         traversal_mask, Air, ClassDef, JetView, NavUnit, Posture, SizeType, SoldierView, UnitRef,
     },
@@ -1724,7 +1724,7 @@ impl Swbf2GotoWorld for ExternalWorld<'_> {
     fn wall_between(&mut self, from: Vec3, to: Vec3, within: f64) -> bool {
         super::walk::wall_between(self.w, from, to, within)
     }
-    fn drop_between(&mut self, from: Vec3, to: Vec3, forced: bool) -> Option<bool> {
+    fn drop_between(&mut self, from: Vec3, to: Vec3, forced: bool) -> DropCheck {
         if forced { super::walk::drop_between_forced(self.w, from, to) } else { super::walk::drop_between(self.w, from, to) }
     }
 }
@@ -1866,7 +1866,7 @@ impl Swbf2GotoWorld for World<'_> {
     fn wall_between(&mut self, from: Vec3, to: Vec3, within: f64) -> bool {
         super::walk::wall_between(self.w, from, to, within)
     }
-    fn drop_between(&mut self, from: Vec3, to: Vec3, forced: bool) -> Option<bool> {
+    fn drop_between(&mut self, from: Vec3, to: Vec3, forced: bool) -> DropCheck {
         if forced { super::walk::drop_between_forced(self.w, from, to) } else { super::walk::drop_between(self.w, from, to) }
     }
 }

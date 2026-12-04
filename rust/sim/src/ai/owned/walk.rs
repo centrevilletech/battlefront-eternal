@@ -4,6 +4,7 @@ use crate::{
     ai::nav::{
         executor::PathExecutor,
         math::Vec3,
+        swbf2::goto::{drop_check_reaches, DropCheck},
         swbf2::walk::{
             drive_limit, ProbeKind, DEEP_DROP, DEEP_DROP_LIMIT, DROP, MAX_DROP, PARAPET_DROP,
         },
@@ -138,8 +139,6 @@ fn wall_between_in(world: &mut World, a: Vec3, b: Vec3, within: f64) -> bool {
 
 /// Spacing of the drop samples along a short walk.
 pub(crate) const DROP_SPACING: f64 = 1.5;
-/// The longest walk the drop check looks along (20 samples).
-pub(crate) const DROP_REACH: f64 = 30.;
 /// The drop check's rays in one tick, across all bots (about a millisecond at the worst measured ray cost).
 pub(crate) const DROP_RAYS_PER_TICK: usize = 64;
 /// The rays the ground probe's budgeted users cast in one tick: the most the second simulation batch's Classic
@@ -148,7 +147,7 @@ pub(crate) const DROP_RAYS_PER_TICK: usize = 64;
 /// can wait goes on next tick). A rule of ours for cost.
 pub(crate) const TICK_RAY_ROOM: u32 = 241;
 /// The rays held at a tick's start, out of both `TICK_RAY_ROOM` and `DROP_RAYS_PER_TICK`, for the oldest walk that
-/// waits for its drop check (the direct line and the two legs of its detour, `DROP_REACH / DROP_SPACING` samples
+/// waits for its drop check (the direct line and the two legs of its detour, `DROP_CHECK_REACH / DROP_SPACING` samples
 /// each): its check is cast that tick, within the room, whatever the other users spend.
 pub(crate) const DROP_HOLD: u32 = 60;
 /// The rays of a floor check's setup (up to five under the start, one under the end, two of headroom): its first
@@ -158,30 +157,32 @@ const FLOOR_SETUP_RAYS: usize = 8;
 /// Whether a soldier's straight walk from `a` to `b` passes over a drop: the floor is sampled every
 /// [`DROP_SPACING`] along the flat line, and a sample whose downward ray meets nothing (floor, slope or wall
 /// top) from 1 m above the higher end to 3 m below the lower end is a drop; the check stops at the earliest such
-/// sample. `None` when it cannot tell: a walk longer than [`DROP_REACH`], or the tick's ray allowance cannot
-/// cover the walk's samples (a check starts only when its worst case fits, so none is cut short). A rule of ours
-/// (Utapau's sinkhole rim: a short walk from the rim to the post platform cut the corner over the void).
-pub(super) fn drop_between(world: &mut World, a: Vec3, b: Vec3) -> Option<bool> {
+/// sample. [`DropCheck::Unseen`] for a walk it never checks (beyond [`drop_check_reaches`], the one rule for its
+/// reach, not a finite line, or no ground probe); [`DropCheck::Wait`] when the tick's ray allowance cannot cover the
+/// walk's samples (a check starts only when its worst case fits, so none is cut short). A rule of ours (Utapau's
+/// sinkhole rim: a short walk from the rim to the post platform cut the corner over the void).
+pub(super) fn drop_between(world: &mut World, a: Vec3, b: Vec3) -> DropCheck {
     drop_between_in(world, a, b, false)
 }
 
 /// [`drop_between`] for the walk the tick's held rays are for (the oldest waiting for its check): its rays come out
 /// of what is held (`DROP_HOLD`), so the tick's other users cannot spend them first; past what is held it is an
 /// ordinary check.
-pub(super) fn drop_between_forced(world: &mut World, a: Vec3, b: Vec3) -> Option<bool> {
+pub(super) fn drop_between_forced(world: &mut World, a: Vec3, b: Vec3) -> DropCheck {
     drop_between_in(world, a, b, true)
 }
 
-fn drop_between_in(world: &mut World, a: Vec3, b: Vec3, forced: bool) -> Option<bool> {
-    if ![a.x, a.y, a.z, b.x, b.y, b.z].into_iter().all(f64::is_finite) {
-        return None;
+fn drop_between_in(world: &mut World, a: Vec3, b: Vec3, forced: bool) -> DropCheck {
+    if ![a.x, a.y, a.z, b.x, b.y, b.z].into_iter().all(f64::is_finite) || !drop_check_reaches(a, b) {
+        return DropCheck::Unseen;
     }
     let length = v8math::hypot(b.x - a.x, b.z - a.z);
-    if length.is_nan() || length > DROP_REACH {
-        return None;
-    }
     if length <= DROP_SPACING {
-        return Some(false);
+        return DropCheck::Clear;
+    }
+    // No probe to look with: never checked, so never waited for.
+    if world.ai.ground_probe.is_none() {
+        return DropCheck::Unseen;
     }
     let steps = v8math::trunc(length / DROP_SPACING) as usize;
     world.ai.sync_rays();
@@ -193,21 +194,21 @@ fn drop_between_in(world: &mut World, a: Vec3, b: Vec3, forced: bool) -> Option<
     if from_hold {
         world.ai.drop_held -= steps as u32;
     } else if rays_left(world) < steps {
-        // The tick's other rays come first: a check that would take the tick past its room cannot tell.
-        return None;
+        // The tick's other rays come first: a check that would take the tick past its room waits.
+        return DropCheck::Wait;
     }
     let keep = if from_hold { 0 } else { world.ai.drop_held as usize };
     let Some(probe) = world.ai.ground_probe.as_mut() else {
         if from_hold {
             world.ai.drop_held += steps as u32;
         }
-        return None;
+        return DropCheck::Unseen;
     };
     if !probe.take_drop_rays(steps, keep) {
         if from_hold {
             world.ai.drop_held += steps as u32;
         }
-        return None;
+        return DropCheck::Wait;
     }
     let (top, bottom) = (v8math::max(a.y, b.y) + 1., v8math::min(a.y, b.y) - 3.);
     let mut used = 0;
@@ -227,7 +228,7 @@ fn drop_between_in(world: &mut World, a: Vec3, b: Vec3, forced: bool) -> Option<
     if from_hold {
         world.ai.drop_held += (steps - used) as u32;
     }
-    Some(found)
+    if found { DropCheck::Drop } else { DropCheck::Clear }
 }
 
 fn headroom(world: &mut World, p: Vec3) -> bool {
@@ -1117,6 +1118,7 @@ impl Survey for GroundSurvey<'_> {
 mod tests {
     use super::*;
     use crate::abi::context::Context;
+    use crate::ai::nav::swbf2::goto::DROP_CHECK_REACH;
     use bfe_content::{
         bvh::{build, Positions},
         collision::{triangle_bounds, MapCollision},
@@ -1285,8 +1287,12 @@ mod tests {
             let per = v8math::trunc(20. / DROP_SPACING) as usize;
             let before = test_cast_count();
             let mut answered = 0;
-            while let Some(drop) = drop_between(world, a, b) {
-                assert!(!drop, "the deck has floor all along");
+            loop {
+                match drop_between(world, a, b) {
+                    DropCheck::Clear => {}
+                    DropCheck::Wait => break,
+                    other => panic!("the deck has floor all along: {other:?}"),
+                }
                 answered += 1;
                 assert!(answered <= DROP_RAYS_PER_TICK, "the allowance ends");
             }
@@ -1294,10 +1300,39 @@ mod tests {
             assert!(test_cast_count() - before <= DROP_RAYS_PER_TICK, "never more rays than the allowance in a tick");
             // The next tick has its allowance back; a walk longer than the reach is not judged.
             world.ai.ground_probe.as_mut().unwrap().begin_tick(11);
-            assert_eq!(drop_between(world, a, b), Some(false));
-            assert_eq!(drop_between(world, a, Vec3::new(a.x + DROP_REACH + 1., 0., -4.)), None);
+            assert_eq!(drop_between(world, a, b), DropCheck::Clear);
+            assert_eq!(drop_between(world, a, Vec3::new(a.x + DROP_CHECK_REACH + 1., 0., -4.)), DropCheck::Unseen);
             // Over the deck's end there is nothing below: a drop.
-            assert_eq!(drop_between(world, Vec3::new(40., 0., -4.), Vec3::new(60., 0., -4.)), Some(true));
+            assert_eq!(drop_between(world, Vec3::new(40., 0., -4.), Vec3::new(60., 0., -4.)), DropCheck::Drop);
+        })
+        .unwrap();
+    }
+
+    /// The reach of the drop check at its boundary: a walk whose squared length is exactly 900 (its root exactly 30)
+    /// while `v8math::hypot` gives 30.000000000000004. Before, the planner counted it within reach (by the square) and the
+    /// check did not (by `hypot`), and its "cannot tell" read as "no rays yet": the walk waited for ever, holding the
+    /// tick's drop rays from every other bot. One rule (`drop_check_reaches`) now decides the boundary for both, and
+    /// a walk out of reach is answered as such, never as a wait.
+    #[test]
+    fn a_walk_at_the_drop_checks_reach_is_answered() {
+        multi_body_corridor().world(|world| {
+            world.ai.ground_probe = Some(Box::new(GroundProbe::new(world)));
+            world.ai.begin_probe_tick(10);
+            let (a, b) = (Vec3::new(0., 0., 0.), Vec3::new(28.273508513, 0., 10.030389641749544));
+            let (dx, dz) = (b.x - a.x, b.z - a.z);
+            assert!(dx * dx + dz * dz <= 900. && v8math::sqrt(dx * dx + dz * dz) <= 30., "within the planner's old gates");
+            assert!(v8math::hypot(dx, dz) > 30., "beyond the check's old reach");
+            assert!(!drop_check_reaches(a, b), "the one rule: out of reach");
+            assert_eq!(drop_between(world, a, b), DropCheck::Unseen);
+            assert_eq!(drop_between_forced(world, a, b), DropCheck::Unseen);
+            // Just inside the reach it is checked.
+            let c = Vec3::new(28.27, 0., 10.);
+            assert!(drop_check_reaches(a, c));
+            assert!(matches!(drop_between(world, a, c), DropCheck::Clear | DropCheck::Drop));
+            // A line that is not finite, or no probe to look with: never checked, never a wait.
+            assert_eq!(drop_between(world, a, Vec3::new(f64::NAN, 0., 0.)), DropCheck::Unseen);
+            world.ai.ground_probe = None;
+            assert_eq!(drop_between(world, a, c), DropCheck::Unseen);
         })
         .unwrap();
     }
@@ -1309,14 +1344,14 @@ mod tests {
             world.ai.begin_probe_tick(10);
             let (a, b) = (Vec3::new(0., 0., -4.), Vec3::new(20., 0., -4.));
             let per = v8math::trunc(20. / DROP_SPACING) as u32;
-            // The tick's other users have cast all but a check's worth less one: it cannot tell, and casts nothing.
+            // The tick's other users have cast all but a check's worth less one: it waits, and casts nothing.
             world.ai.rays = TICK_RAY_ROOM - per + 1;
             let before = test_cast_count();
-            assert_eq!(drop_between(world, a, b), None);
+            assert_eq!(drop_between(world, a, b), DropCheck::Wait);
             assert_eq!(test_cast_count(), before, "no ray past the room");
             // With its rays' worth left it runs, and every ray it casts counts.
             world.ai.rays = TICK_RAY_ROOM - per;
-            assert_eq!(drop_between(world, a, b), Some(false));
+            assert_eq!(drop_between(world, a, b), DropCheck::Clear);
             assert!(world.ai.rays <= TICK_RAY_ROOM);
             // The next tick starts its count again.
             world.ai.begin_probe_tick(11);
@@ -1340,20 +1375,20 @@ mod tests {
             // Every other user has cast its whole room.
             world.ai.rays = TICK_RAY_ROOM - DROP_HOLD;
             assert!(!ray_room(world, 1), "the held rays are not the others'");
-            assert_eq!(drop_between(world, a, b), None, "an ordinary check cannot tell");
+            assert_eq!(drop_between(world, a, b), DropCheck::Wait, "an ordinary check waits");
             let before = test_cast_count();
             for _ in 0..3 {
-                assert_eq!(drop_between_forced(world, a, b), Some(false));
+                assert_eq!(drop_between_forced(world, a, b), DropCheck::Clear);
             }
             assert_eq!(test_cast_count() - before, 3 * per as usize);
             assert!(world.ai.rays <= TICK_RAY_ROOM, "rays {}", world.ai.rays);
             // The allowance's held part was the walk's: nothing is left past it for another check this tick.
-            assert_eq!(drop_between(world, a, b), None);
+            assert_eq!(drop_between(world, a, b), DropCheck::Wait);
             // A tick with no walk waiting holds nothing.
             world.ai.begin_probe_tick(11);
             world.ai.hold_drop_rays(11, false);
             assert_eq!(world.ai.drop_held, 0);
-            assert_eq!(drop_between(world, a, b), Some(false));
+            assert_eq!(drop_between(world, a, b), DropCheck::Clear);
             // The movement's own floor rays, however many, are not counted in the room: the held rays stay the
             // waiting walk's. (Before, 237 of them a tick left it nothing, tick after tick.)
             world.ai.begin_probe_tick(12);
@@ -1362,12 +1397,12 @@ mod tests {
                 let _ = floor_at(world, a, 0.32, 1.25);
             }
             assert_eq!(world.ai.rays, 0);
-            assert_eq!(drop_between_forced(world, a, b), Some(false));
+            assert_eq!(drop_between_forced(world, a, b), DropCheck::Clear);
             // And the held rays never take the counted rays past the room.
             world.ai.begin_probe_tick(13);
             world.ai.hold_drop_rays(13, true);
             world.ai.rays = TICK_RAY_ROOM - 5;
-            assert_eq!(drop_between_forced(world, a, b), None);
+            assert_eq!(drop_between_forced(world, a, b), DropCheck::Wait);
             assert_eq!(world.ai.rays, TICK_RAY_ROOM - 5);
         })
         .unwrap();
