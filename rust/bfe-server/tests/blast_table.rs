@@ -120,15 +120,18 @@ impl Rig {
         }
     }
 
-    /// The human player joins and spawns as his team's first class. Whether his soldier stands.
+    /// The human player joins and spawns as his team's heavy class (rocket and mines; else its first class).
+    /// Whether his soldier stands.
     fn deploy(&mut self) -> bool {
+        let heavy = |name: &str| ["rocketeer", "assault", "arc_trooper", "vanguard", "shock"].iter().any(|k| name.contains(k));
         let team_select = self.family == GameFamily::Swbf2;
         let welcome = self.host.add_player(PEER, "Human 0", false, false, team_select).unwrap();
         self.host.handle_start(PEER, self.now);
         let packet = match self.family {
             GameFamily::Swbf2 => {
                 let Some(place) = self.world(|w| w.probe_place_named("Human 0")) else { return false };
-                let Some(name) = self.world(|w| w.probe_roster(place)).into_iter().find(|(_, hero)| !hero).map(|(n, _)| n) else { return false };
+                let roster: Vec<String> = self.world(|w| w.probe_roster(place)).into_iter().filter(|(_, hero)| !hero).map(|(n, _)| n).collect();
+                let Some(name) = roster.iter().find(|n| heavy(n)).or(roster.first()).cloned() else { return false };
                 let Some(class) = registry_id(&self.host, "classes", &name) else { return false };
                 let Some(team) = self.world(|w| w.probe_team(place)) else { return false };
                 let post = self.world(|w| w.probe_posts()).into_iter()
@@ -138,7 +141,9 @@ impl Rig {
             }
             GameFamily::Swbf1 => {
                 self.idle(240);
-                let Some(class) = registry_id(&self.host, "classes", &welcome.class_name) else { return false };
+                let roster = self.world(|w| w.probe_human_places().first().map(|&p| w.probe_tail_roster(p)).unwrap_or_default());
+                let name = roster.iter().find(|n| heavy(n)).cloned().unwrap_or(welcome.class_name.clone());
+                let Some(class) = registry_id(&self.host, "classes", &name) else { return false };
                 input_2004(welcome.generation, self.host.tick, class)
             }
         };
@@ -198,8 +203,60 @@ impl Rig {
         println!("TABLE {} {kind} {} human={} posture={posture} d={d:.1} damage={damage} max={} {verdict}", self.label, v.class, v.human, v.max_health);
     }
 
-    /// Every row of the table for every class seen (one victim each, bots and the human).
-    fn table(&mut self) {
+    /// A soldier's own blasts beside him, as his: his thermal detonator at 1 m and 3 m, his rocket into the floor
+    /// 0.5 m away, his mine 3 m away set off by an enemy stood on it. Rows `grenade-own`, `rocket-own`, `mine-own`.
+    fn own_rows(&mut self, v: &Victim, posture: u8, (dx, dz): (f64, f64), victims: &[Victim]) {
+        let (feet, yaw) = (v.feet, 0.0);
+        let carried = |part: &str| v.weapons.iter().find(|w| w.contains(part) && !w.contains("award")).cloned();
+        let floor_at = |rig: &Rig, d: f64| {
+            let at = [feet[0] + d * dx, feet[1], feet[2] + d * dz];
+            [at[0], rig.world(|w| w.probe_floor(at)).unwrap_or(feet[1]), at[2]]
+        };
+        if let Some(weapon) = carried("thermaldetonator").or_else(|| carried("grenade")) {
+            for d in [1.0, 3.0] {
+                let at = floor_at(self, d);
+                let at = [at[0], at[1] + 0.1, at[2]];
+                let damage = self.take(v.slot, feet, yaw, posture, 3, |w| w.probe_ordnance(v.slot, &weapon, at, [0.0; 3], Some(0.0)));
+                self.row("grenade-own", v, posture, d, damage);
+            }
+        }
+        if let Some(weapon) = carried("rocket_launcher") {
+            let at = floor_at(self, 0.5);
+            let from = [at[0], at[1] + 1.0, at[2]];
+            let damage = self.take(v.slot, feet, yaw, posture, 6, |w| w.probe_ordnance(v.slot, &weapon, from, [0.0, -1.0, 0.0], None));
+            self.row("rocket-own", v, posture, 0.5, damage);
+        }
+        if let Some(weapon) = carried("mine") {
+            let at = floor_at(self, 3.0);
+            let enemy = victims.iter().find(|e| e.alive && e.team != v.team && e.slot != v.slot).map(|e| e.slot);
+            let damage = enemy.and_then(|enemy| self.mine_take(v.slot, feet, posture, enemy, &weapon, at));
+            self.row("mine-own", v, posture, 3.0, damage);
+        }
+    }
+
+    /// The damage the soldier in `victim` takes from his own mine put down at `at` and set off by the enemy in
+    /// `enemy` stood on it (both held still), within a second.
+    fn mine_take(&mut self, victim: u32, feet: [f64; 3], posture: u8, enemy: u32, weapon: &str, at: [f64; 3]) -> Option<f64> {
+        if !self.world(|w| w.probe_stand(victim, feet, 0.0, posture, Some(BIG))) || !self.world(|w| w.probe_put_item(victim, weapon, at)) {
+            return None;
+        }
+        for _ in 0..60 {
+            self.world(|w| (w.probe_stand(victim, feet, 0.0, posture, None), w.probe_stand(enemy, at, 0.0, 0, None)));
+            self.step();
+            let (health, alive) = self.world(|w| w.probe_health(victim))?;
+            if !alive {
+                return None;
+            }
+            if health < BIG {
+                return Some(BIG - health);
+            }
+        }
+        Some(0.0)
+    }
+
+    /// Every row of the table for every class seen (one victim each, bots and the human); with `own_only`, only
+    /// the rows of their own blasts.
+    fn table(&mut self, own_only: bool) {
         let mut seen: Vec<(String, bool)> = Vec::new();
         let victims = self.world(|w| w.probe_victims());
         for v in &victims {
@@ -225,6 +282,10 @@ impl Rig {
             let (feet, yaw) = (v.feet, 0.0);
             let postures: &[u8] = if v.human { &[0, 1, 2] } else { &[0] };
             for &posture in postures {
+                self.own_rows(&v, posture, (dx, dz), &victims);
+                if own_only {
+                    continue;
+                }
                 // Nothing fired: what the battle's other soldiers do to him while he is held for 20 ticks.
                 let control = self.take(v.slot, feet, yaw, posture, 20, |_| true);
                 self.row("control", &v, posture, 0.0, control);
@@ -235,16 +296,6 @@ impl Rig {
                         let at = [at[0], floor + 0.1, at[2]];
                         let damage = self.take(v.slot, feet, yaw, posture, 3, |w| w.probe_ordnance(*owner, weapon, at, [0.0; 3], Some(0.0)));
                         self.row("grenade", &v, posture, d, damage);
-                    }
-                }
-                // His own thermal detonator beside him (the 2005 game hurts the owner too).
-                if let Some(weapon) = v.weapons.iter().find(|w| w.contains("thermaldetonator") && !w.contains("award")).cloned() {
-                    for d in [1.0, 3.0] {
-                        let at = [feet[0] + d * dx, feet[1], feet[2] + d * dz];
-                        let floor = self.world(|w| w.probe_floor(at)).unwrap_or(feet[1]);
-                        let at = [at[0], floor + 0.1, at[2]];
-                        let damage = self.take(v.slot, feet, yaw, posture, 3, |w| w.probe_ordnance(v.slot, &weapon, at, [0.0; 3], Some(0.0)));
-                        self.row("grenade-own", &v, posture, d, damage);
                     }
                 }
                 if let Some((owner, weapon)) = &rocket {
@@ -263,7 +314,7 @@ impl Rig {
                     }
                 }
             }
-            if grenade.is_none() || rocket.is_none() {
+            if !own_only && (grenade.is_none() || rocket.is_none()) {
                 println!("TABLE {} note {} human={} grenade shooter {:?} rocket shooter {:?}", self.label, v.class, v.human, grenade, rocket);
             }
         }
@@ -352,12 +403,50 @@ fn battle(family: GameFamily, query: &str, label: &str) {
     println!("TABLE {label} human deployed={human}");
     // Bots of most classes are out after half a minute.
     rig.idle(60 * 30);
-    rig.table();
+    let own_only = query.contains("ff=0");
+    rig.table(own_only);
     // Where the players stood when they reported the grenade and the rocket (Coruscant, Clone Wars).
-    if label.starts_with("2005-cor1") {
+    if label.starts_with("2005-cor1") && !own_only {
         rig.spot("grenade-report", [-23.6, 8.1, -7.9]);
         rig.spot("rocket-report", [-12.1, 7.0, -10.8]);
         rig.spot("near-report", [-18.6, 7.0, -12.6]);
+    }
+}
+
+/// The 2004 rocket fired into the floor 1 to 4 m from a soldier, tick by tick: the weapon's round and blasts as the
+/// battle admitted them, every round in flight within 12 m of him, his damage so far and where he stands.
+/// `TRACE` lines.
+#[test]
+#[ignore = "requires the 2004 content (BFE_CONTENT_DIR)"]
+fn a_2004_rocket_into_the_floor_traced() {
+    let mut rig = Rig::load(GameFamily::Swbf1, "?map=nab2&side=rep&ai=classic&seed=1", "2004-trace");
+    rig.idle(60 * 30);
+    let victims = rig.world(|w| w.probe_victims());
+    for v in victims.iter().filter(|v| v.alive) {
+        let Some((owner, weapon)) = shooter(&victims, v.team, v.slot, "rocket_launcher") else { continue };
+        let Some((dx, dz)) = rig.open_way(v.feet, 7.0) else { continue };
+        println!("TRACE victim {} weapon {weapon} {}", v.class, rig.world(|w| w.probe_weapon_blast(owner, &weapon)).unwrap_or_default());
+        let feet = v.feet;
+        for d in [1.0, 2.0, 3.0, 4.0] {
+            let at = [feet[0] + d * dx, feet[1], feet[2] + d * dz];
+            let floor = rig.world(|w| w.probe_floor(at)).unwrap_or(feet[1]);
+            let from = [at[0], floor + 1.0, at[2]];
+            if !rig.world(|w| w.probe_stand(v.slot, feet, 0.0, 0, Some(BIG))) {
+                break;
+            }
+            let fired = rig.world(|w| w.probe_ordnance(owner, &weapon, from, [0.0, -1.0, 0.0], None));
+            println!("TRACE d={d} fired={fired} from={from:?} floor={floor:.3} feet={feet:?}");
+            for tick in 0..8 {
+                let rounds: Vec<_> = rig.world(|w| w.probe_rounds()).into_iter().filter(|r| apart(r.2, feet) < 12.0).collect();
+                println!("TRACE d={d} tick={tick} rounds={rounds:?}");
+                rig.world(|w| w.probe_stand(v.slot, feet, 0.0, 0, None));
+                rig.step();
+                let (health, alive) = rig.world(|w| w.probe_health(v.slot)).unwrap_or((f64::NAN, false));
+                let at = rig.world(|w| w.probe_victims()).into_iter().find(|x| x.slot == v.slot).map(|x| x.feet);
+                println!("TRACE d={d} tick={tick} damage={:.1} alive={alive} at={at:?}", BIG - health);
+            }
+        }
+        break;
     }
 }
 
@@ -387,6 +476,11 @@ fn blast_table() {
         (GameFamily::Swbf2, "?map=geo1&era=cw&mode=con&side=rep&seed=3&ai=classic", "2005-geo1-classic"),
         (GameFamily::Swbf1, "?map=nab2&side=rep&ai=classic&seed=1", "2004-nab2-classic"),
         (GameFamily::Swbf1, "?map=nab2&side=rep&ai=enhanced&seed=1", "2004-nab2-enhanced"),
+        // Friendly fire off: the own-blast rows only.
+        (GameFamily::Swbf2, "?map=cor1&era=cw&mode=con&side=rep&seed=3&ai=classic&ff=0", "2005-cor1-classic-ff0"),
+        (GameFamily::Swbf2, "?map=cor1&era=cw&mode=con&side=rep&seed=3&ai=enhanced&ff=0", "2005-cor1-enhanced-ff0"),
+        (GameFamily::Swbf1, "?map=nab2&side=rep&ai=classic&seed=1&ff=0", "2004-nab2-classic-ff0"),
+        (GameFamily::Swbf1, "?map=nab2&side=rep&ai=enhanced&seed=1&ff=0", "2004-nab2-enhanced-ff0"),
     ] {
         let has = std::env::var_os(if family == GameFamily::Swbf2 { "BFE_SWBF2_PREPARED" } else { "BFE_CONTENT_DIR" }).is_some();
         if has {

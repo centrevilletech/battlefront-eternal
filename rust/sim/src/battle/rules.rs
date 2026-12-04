@@ -50,6 +50,7 @@ pub mod hero_health;
 pub mod post_change;
 pub mod post_change_probe;
 pub mod blast_probe;
+pub mod death_probe;
 mod conquest;
 pub mod events;
 pub mod objects;

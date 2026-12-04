@@ -74,12 +74,7 @@ impl World {
     /// grenade of it put down still at `from` that goes off when the fuse has run; without, a round of it fired
     /// from `from` along `direction`. Whether he carries such a weapon.
     pub fn probe_ordnance(&mut self, owner: u32, weapon: &str, from: [f64; 3], direction: [f64; 3], fuse: Option<f64>) -> bool {
-        let Some(r) = self.sim.store.unit.reference(owner) else { return false };
-        let defs = crate::combat::module::defs_in(&mut self.combat);
-        let Some(u) = self.sim.store.unit.get(r) else { return false };
-        let Some((def, level)) = u.combat.weapons.iter()
-            .find(|w| defs.weapons.has(w.def) && defs.weapons.class(w.def).base().field("class").str() == Some(weapon))
-            .map(|w| (w.def, w.level)) else { return false };
+        let Some((r, def, level)) = self.probe_weapon(owner, weapon) else { return false };
         let service = crate::units::f3::weapon_service_in(&self.units, def, level);
         let Some(ordnance) = service.ordnance else { return false };
         let owner = OrdnanceOwner::Unit(r);
@@ -93,6 +88,60 @@ impl World {
         }
         world.finish();
         true
+    }
+
+    /// The weapon of class `weapon` that the soldier in `owner` carries: its weapon definition and level.
+    fn probe_weapon(&mut self, owner: u32, weapon: &str) -> Option<(crate::store::Ref<crate::gen::Unit>, crate::store::DefId, f64)> {
+        let r = self.sim.store.unit.reference(owner)?;
+        let defs = crate::combat::module::defs_in(&mut self.combat);
+        let u = self.sim.store.unit.get(r)?;
+        u.combat.weapons.iter()
+            .find(|w| defs.weapons.has(w.def) && defs.weapons.class(w.def).base().field("class").str() == Some(weapon))
+            .map(|w| (r, w.def, w.level))
+    }
+
+    /// What the round of the weapon of class `weapon` (carried by the soldier in `owner`) is admitted as: its base,
+    /// its direct damage and its impact and expiry blasts as the battle's blasts read them.
+    pub fn probe_weapon_blast(&mut self, owner: u32, weapon: &str) -> Option<String> {
+        let (_, def, level) = self.probe_weapon(owner, weapon)?;
+        let id = crate::units::f3::weapon_service_in(&self.units, def, level).ordnance?;
+        let o = crate::ordnance::module::defs_in(&mut self.ordnance).ordnance(id).clone();
+        let blast = |w: &mut World, f: &crate::ordnance::defs::Field| match f {
+            crate::ordnance::defs::Field::Explosion(d) => Some(crate::units::f3::blast_packet_in(w, *d)),
+            _ => None,
+        };
+        let (impact, expire) = (blast(self, &o.explosion_impact), blast(self, &o.explosion_expire));
+        Some(format!("base={:?} damage={:?} velocity={:?} life={:?} impact={impact:?} expire={expire:?}", o.base, o.damage, o.velocity, o.life_span))
+    }
+
+    /// The item (a mine) of the dispenser of class `weapon` that the soldier in `owner` carries, put down at `at` as
+    /// his, on his team. Whether it was put down.
+    pub fn probe_put_item(&mut self, owner: u32, weapon: &str, at: [f64; 3]) -> bool {
+        let Some((r, def, level)) = self.probe_weapon(owner, weapon) else { return false };
+        let Some(item) = crate::units::f3::weapon_service_in(&self.units, def, level).item else { return false };
+        let Some(team) = self.sim.store.unit.get(r).map(|u| u.team) else { return false };
+        let mut world = crate::ordnance::module::JsWorld::with_services(self, None);
+        let put = crate::ordnance::Cx::new(&mut world).spawn(item, at, [0.0; 3], 0.0, crate::gen::ItemOwner::Unit(r), team).is_some();
+        world.finish();
+        put
+    }
+
+    /// Every item out (mines, power-ups, turrets): its slot and life, where it is, whether it is gone.
+    pub fn probe_items(&self) -> Vec<(u32, u32, [f64; 3], bool)> {
+        let s = &self.sim.store;
+        s.items.items.iter().filter_map(|&r| s.item.get(r).map(|i| (r.slot, r.gen, i.position, i.gone == Some(true)))).collect()
+    }
+
+    /// Every round in flight: its slot and life, where it is, its owner's slot (-1: no soldier's), whether it is spent.
+    pub fn probe_rounds(&self) -> Vec<(u32, u32, [f64; 3], f64, bool)> {
+        let s = &self.sim.store;
+        s.ordnance.rounds.iter().filter_map(|&r| s.round.get(r).map(|o| {
+            let owner = match o.owner {
+                OrdnanceOwner::Unit(u) => f64::from(u.slot),
+                _ => -1.0,
+            };
+            (r.slot, r.gen, o.position, owner, o.dead || o.gone == Some(true))
+        })).collect()
     }
 
     /// The height of the floor under `at` (the terrain, a building, a prop) within 2 m above and below it.
