@@ -7,3 +7,4 @@
 New: Battlefront II vehicles, thrown grenades, mines, pickups and deployed turrets take the light of the place they are in, as soldiers do: a room's own colours and lamps.
 Fixed: Battlefront II droidekas are no longer drawn black. They were lit by the 2004 game's light, which Coruscant, Mustafar and other maps leave dark.
 Fixed: On Coruscant, soldiers and droids no longer turn black in a doorway's shadow with Enhanced shadows on.
+Fixed: With the render scale above 100 percent, 4x antialiasing no longer repeats work the larger picture already does, so frames are faster on Macs and integrated graphics
