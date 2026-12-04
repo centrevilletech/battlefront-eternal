@@ -1188,10 +1188,12 @@ impl<'a, W: World + ?Sized> Cx<'a, W> {
             g.resting
         };
         if !resting {
+            // How fast it sinks in water: 0.2 m/s in the 2004 game, 2 m/s for the 2005 sticky class.
+            let sink = if self.w.battle_family() == bfe_family::GameFamily::Swbf2 { -2.0 } else { -0.2 };
             let (sinking, previous, position) = {
                 let g = self.grenade(r);
                 if g.sinking == Some(true) {
-                    g.velocity = [0.0, -0.2, 0.0];
+                    g.velocity = [0.0, sink, 0.0];
                 } else {
                     g.velocity[1] += g.gravity * dt;
                 }
@@ -1199,11 +1201,11 @@ impl<'a, W: World + ?Sized> Cx<'a, W> {
                 g.position = add_scaled(g.position, g.velocity, dt);
                 (g.sinking, g.previous, g.position)
             };
-            // Into the water: it sinks at 0.2 m/s with its fuse running.
+            // Into the water: it sinks with its fuse running.
             if sinking != Some(true) && self.w.water_crossing(previous, position).is_some() {
                 let g = self.grenade(r);
                 g.sinking = Some(true);
-                g.velocity = [0.0, -0.2, 0.0];
+                g.velocity = [0.0, sink, 0.0];
                 if g.fuse.is_none() {
                     g.fuse = Some(fuse_life);
                 }
@@ -1257,8 +1259,13 @@ impl<'a, W: World + ?Sized> Cx<'a, W> {
             self.w.grenade_contact(r);
         }
         let sticks = self.sticks(def, &hit);
+        let swbf2 = self.w.battle_family() == bfe_family::GameFamily::Swbf2;
         let g = self.grenade(r);
         if sticks {
+            // The 2005 sticky class holds 1 cm off what it met (it bounces from 10 cm off it).
+            if swbf2 {
+                g.position = add_scaled(hit.point, n, 0.01);
+            }
             g.velocity = [0.0, 0.0, 0.0];
             g.resting = true;
             return;
@@ -1399,6 +1406,8 @@ mod beam_tests {
         family: Option<bfe_family::GameFamily>,
         hull: Option<Ref<Vehicle>>,
         building: Option<crate::battle::props::State>,
+        // Where every step crosses into water (none: there is no water).
+        water: Option<Vec3>,
     }
 
     impl World for FakeBeamWorld {
@@ -1434,7 +1443,7 @@ mod beam_tests {
         fn shooter(&mut self, _: OrdnanceOwner, _: f64) -> Shooter { Shooter { fire_id: 0.0, unit: 0.0, generation: 0.0 } }
         fn missile_target(&mut self, _: f64, _: f64) -> Option<Vec3> { None }
         fn navigate_missile(&mut self, _: Vec3, _: &mut Vec3, _: Option<StrId>, _: f64, _: f64, _: f64) -> f64 { -1.0 }
-        fn water_crossing(&mut self, _: Vec3, _: Vec3) -> Option<Vec3> { None }
+        fn water_crossing(&mut self, _: Vec3, _: Vec3) -> Option<Vec3> { self.water }
         fn waver(&mut self) -> f64 { 0.0 }
         fn spin(&mut self) -> f64 { 0.0 }
         fn explosion(&mut self, _: &Field, _: Vec3, _: OrdnanceOwner) {}
@@ -1495,7 +1504,7 @@ mod beam_tests {
                 UnitHit { unit: u3, distance: 75.0, point: [0.0, 1.0, 75.0], normal: [0.0, 0.0, -1.0], part: Nullable::Value(HitPart::Body) },
             ],
             damaged: Vec::new(),
-            turrets: Vec::new(), family: None, hull: None, building: None,
+            turrets: Vec::new(), family: None, hull: None, building: None, water: None,
         };
         let mut cx = Cx::new(&mut world);
         cx.fire_round(DefId(0), [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], OrdnanceOwner::Player, None, None, BeamSource::Null, 0.0, None, None);
@@ -1516,6 +1525,14 @@ mod beam_tests {
     /// the tick it meets the floor. The class is the 2005 game's: sticky, holding to vehicles and standing
     /// buildings, never to the terrain or a destroyed building.
     fn thermal_on_floor(family: Option<bfe_family::GameFamily>, terrain: bool, body: bool, hull: bool, building: Option<crate::battle::props::State>) -> (f64, bool) {
+        let (up, resting, _) = thermal_dropped(family, Some((terrain, body, hull, building)), None);
+        (up, resting)
+    }
+
+    /// The same throw onto the fake world's floor (`floor`: whether it is the terrain, a body, a hull's, a
+    /// building's; none: no floor) or into its water (crossed at `water`): upward speed, rest, height after a tick.
+    fn thermal_dropped(family: Option<bfe_family::GameFamily>, floor: Option<(bool, bool, bool, Option<crate::battle::props::State>)>, water: Option<Vec3>) -> (f64, bool, f64) {
+        let (terrain, body, hull, building) = floor.unwrap_or((false, false, false, None));
         let mut defs = Defs::default();
         defs.ordnance.push(OrdnanceDef::read(|k| match k {
             "base" => Field::Str("sticky".into()),
@@ -1526,15 +1543,31 @@ mod beam_tests {
             "StickBuilding" | "StickVehicle" => Field::Num(1.0),
             _ => Field::Undefined,
         }));
-        let mut world = FakeBeamWorld { store: Store::default(), strings: Strings::default(), defs, cast_far: None,
-            static_hit: Some(Hit { distance: 0.2, point: [0.0, 0.0, 0.0], normal: [0.0, 1.0, 0.0], terrain, body: body.then(|| Ref::new(1, 1)) }),
-            pierce_hits: Vec::new(), damaged: Vec::new(), turrets: Vec::new(), family, hull: hull.then(|| Ref::new(2, 1)), building };
+        let static_hit = floor.map(|_| Hit { distance: 0.2, point: [0.0, 0.0, 0.0], normal: [0.0, 1.0, 0.0], terrain, body: body.then(|| Ref::new(1, 1)) });
+        let mut world = FakeBeamWorld { store: Store::default(), strings: Strings::default(), defs, cast_far: None, static_hit,
+            pierce_hits: Vec::new(), damaged: Vec::new(), turrets: Vec::new(), family, hull: hull.then(|| Ref::new(2, 1)), building, water };
         let mut cx = Cx::new(&mut world);
         cx.fire_round(DefId(0), [0.0, 0.3, 0.0], [0.0, -1.0, 0.0], OrdnanceOwner::Player, None, None, BeamSource::Null, 0.0, None, None);
         cx.update(1.0 / 60.0);
         let r = cx.s().ordnance.grenades[0];
         let g = cx.s().grenade.get(r).expect("the grenade is still out");
-        (g.velocity[1], g.resting)
+        (g.velocity[1], g.resting, g.position[1])
+    }
+
+    /// The 2005 sticky class holds 1 cm off what it meets and sinks in water at 2 m/s; the 2004 game's
+    /// grenades hold 10 cm off and sink at 0.2 m/s.
+    #[test]
+    fn a_2005_thermal_detonator_holds_a_centimetre_off_and_sinks_at_two_metres_a_second() {
+        use crate::battle::props::State;
+        let swbf2 = Some(bfe_family::GameFamily::Swbf2);
+        let (_, resting, y) = thermal_dropped(swbf2, Some((false, true, false, Some(State::Built))), None);
+        assert!(resting && (y - 0.01).abs() < 1e-9, "held at {y}");
+        let (_, resting, y) = thermal_dropped(None, Some((false, false, false, None)), None);
+        assert!(resting && (y - 0.1).abs() < 1e-9, "the 2004 grenade held at {y}");
+        let (down, resting, _) = thermal_dropped(swbf2, None, Some([0.0, 0.0, 0.0]));
+        assert!(!resting && down == -2.0, "sinking at {down}");
+        let (down, _, _) = thermal_dropped(None, None, Some([0.0, 0.0, 0.0]));
+        assert_eq!(down, -0.2, "the 2004 grenade sinks at 0.2 m/s");
     }
 
     /// The 2005 thermal detonator bounces off the map's own floors and walls (no game object: the temple floors
@@ -1591,7 +1624,7 @@ mod beam_tests {
         }));
         defs.swbf2_tuning.push(Swbf2OrdnanceTuning { range: Some(250.0), pass_through: true, ..Default::default() });
         let mut world = FakeBeamWorld { store: Store::default(), strings: Strings::default(), defs, cast_far: None,
-            static_hit: None, pierce_hits: Vec::new(), damaged: Vec::new(), turrets: Vec::new(), family: None, hull: None, building: None };
+            static_hit: None, pierce_hits: Vec::new(), damaged: Vec::new(), turrets: Vec::new(), family: None, hull: None, building: None, water: None };
         let near = stand_turret(&mut world, 20.0);
         let far = stand_turret(&mut world, 40.0);
         let mut cx = Cx::new(&mut world);
@@ -1613,7 +1646,7 @@ mod beam_tests {
         }));
         defs.swbf2_tuning.push(Swbf2OrdnanceTuning::default());
         let mut world = FakeBeamWorld { store: Store::default(), strings: Strings::default(), defs, cast_far: None,
-            static_hit: None, pierce_hits: Vec::new(), damaged: Vec::new(), turrets: Vec::new(), family: None, hull: None, building: None };
+            static_hit: None, pierce_hits: Vec::new(), damaged: Vec::new(), turrets: Vec::new(), family: None, hull: None, building: None, water: None };
         let turret = stand_turret(&mut world, 10.0);
         let mut cx = Cx::new(&mut world);
         cx.fire_round(DefId(0), [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], OrdnanceOwner::Player, None, None, BeamSource::Null, 0.0, None, None);
@@ -1637,7 +1670,7 @@ mod beam_tests {
         }));
         defs.swbf2_tuning.push(Swbf2OrdnanceTuning { acceleration: 0.0, ..Default::default() });
         let mut world = FakeBeamWorld { store: Store::default(), strings: Strings::default(), defs, cast_far: None,
-            static_hit: None, pierce_hits: Vec::new(), damaged: Vec::new(), turrets: Vec::new(), family: None, hull: None, building: None };
+            static_hit: None, pierce_hits: Vec::new(), damaged: Vec::new(), turrets: Vec::new(), family: None, hull: None, building: None, water: None };
         let turret = stand_turret(&mut world, 10.0);
         let mut cx = Cx::new(&mut world);
         cx.fire_round(DefId(0), [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], OrdnanceOwner::Player, None, None, BeamSource::Null, 0.0, None, None);
@@ -1673,7 +1706,7 @@ mod beam_tests {
             static_hit: None,
             pierce_hits: Vec::new(),
             damaged: Vec::new(),
-            turrets: Vec::new(), family: None, hull: None, building: None,
+            turrets: Vec::new(), family: None, hull: None, building: None, water: None,
         };
         let mut cx = Cx::new(&mut world);
         cx.fire_round(DefId(0), [0.0, 2.0, 0.0], [0.0, 0.0, 1.0], OrdnanceOwner::Player, None, None, BeamSource::Null, 1.0, None, None);
