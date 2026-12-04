@@ -236,6 +236,36 @@ pub(crate) fn actor_key_extended(
         .map(|s| s.key.clone())
         .ok_or_else(|| format!("unowned extended prop material {defines:?} skin={skinned} cascades={cascades}"))
 }
+/// The 2005 drawing's program for a placed or moving part. The catalog has no program for a
+/// blended, cut out or scrolled surface that also has a highlight (a blade, a canopy's glass):
+/// such a part takes its surface's program without the highlight, as the flags and the view
+/// models do. `Err` when the catalog has neither.
+pub(crate) fn prop_key_extended(
+    material: &bfe_content_native::loader::Material,
+    cascades: usize,
+    skinned: bool,
+    has_bump: bool,
+    baked: bool,
+) -> Result<String, String> {
+    actor_key_extended(material, cascades, skinned, has_bump, baked).or_else(|reason| {
+        if material.flags & 0x20 == 0 {
+            return Err(reason);
+        }
+        let plain = bfe_content_native::loader::Material {
+            kind: material.kind,
+            extended: material.extended.clone(),
+            blend: material.blend,
+            cutout: material.cutout,
+            double_sided: material.double_sided,
+            flags: material.flags & !0x20,
+            far: material.far,
+            texture: material.texture,
+            bump: material.bump,
+            record: material.record.clone(),
+        };
+        actor_key_extended(&plain, cascades, skinned, has_bump, baked).map_err(|_| reason)
+    })
+}
 // What a part uploads, hashed: two parts with one key share geometry only when their uploads are the same (a
 // baked part's posed positions and normals; a skinned part's joints and weights as well).
 fn contents(part: &bfe_content_native::placed::Part, positions: &[f32], normals: &[f32], bake: bool) -> u64 {
@@ -459,21 +489,55 @@ pub fn props(
     Ok(a)
 }
 
-/// Every part of a 2005 moving prop, building or turret takes the 2005 drawing
-/// with its own material (glow, bump, specular, the 2005 lights), whether or not
-/// it carries baked vertex light; a 2004 one keeps the released drawing.
+/// Every part of a 2005 moving prop, building, turret or vehicle, and of a model a 2005
+/// battle carries, throws, drops or deploys, takes the 2005 drawing with its own material
+/// (glow, bump, specular, the 2005 lights), whether or not it carries baked vertex light;
+/// a 2004 one keeps the released drawing.
 fn swbf2_moving_parts(family: bfe_content_native::GameFamily) -> bool {
     family == bfe_content_native::GameFamily::Swbf2
 }
 
+/// The models a battle moves, in the drawing of the battle's own game. The released drawing
+/// lights a model with the map's one ambient colour, the sun and the lights near it, and that
+/// is the whole of a 2004 map's light. A 2005 map's light is also in its shade regions (each
+/// with its own ambient colours and sun scale), its second sun and its static lights, and its
+/// one ambient colour may be nothing at all: on the released drawing a 2005 model out of the
+/// sun was drawn dark or black, with its glow, specular and untextured parts lost.
 pub(crate) fn moving_props(
     bridge: &mut Bridge, content: &BattleContent, textures: &[u32],
     placed: bfe_content_native::placed::Placements, cascades: usize,
 ) -> Result<Admission, String> {
-    if swbf2_moving_parts(content.family) {
-        props_swbf2(bridge, content, textures, placed, cascades, false, &Default::default())
-    } else {
-        props(bridge, content, textures, placed, cascades, false)
+    if !swbf2_moving_parts(content.family) {
+        return props(bridge, content, textures, placed, cascades, false);
+    }
+    // A model takes the 2005 drawing whole or keeps the released one whole. A part whose
+    // material was resolved without a 2005 surface, or for whose surface the catalog has no
+    // 2005 program, has only the released drawing: no battle is refused for one.
+    let unfit = placed.parts.iter().find_map(|part| {
+        let mesh = placed_part(content, &part.model, part.source)?;
+        if mesh.material.extended.is_none() {
+            return Some((part.model.as_str(), "its material has no 2005 surface".to_string()));
+        }
+        let baked = part.colours.as_deref().is_some_and(|colours| !colours.light.is_empty());
+        prop_key_extended(&mesh.material, cascades, true, false, baked).err().map(|reason| (part.model.as_str(), reason))
+    });
+    if let Some((model, reason)) = unfit {
+        note_released(model, &reason);
+        return props(bridge, content, textures, placed, cascades, false);
+    }
+    props_swbf2(bridge, content, textures, placed, cascades, false, &Default::default())
+}
+
+/// Says once which model of a 2005 battle keeps the released drawing, and why (a rig's parts
+/// are numbered: the rig is named once).
+fn note_released(model: &str, reason: &str) {
+    static SAID: std::sync::Mutex<std::collections::BTreeSet<String>> = std::sync::Mutex::new(std::collections::BTreeSet::new());
+    let name = match model.rsplit_once(':') {
+        Some((rig, part)) if !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()) => rig,
+        _ => model,
+    };
+    if SAID.lock().map(|mut said| said.insert(name.to_string())).unwrap_or(false) {
+        eprintln!("moving model {name}: kept on the released drawing ({reason})");
     }
 }
 
@@ -544,7 +608,7 @@ pub fn props_swbf2(
         let bump_tex = surface.bump.as_ref().and_then(|name| bump_lookup.get(&name.to_ascii_lowercase()).copied());
         let colours = part.colours.as_deref();
         let baked = colours.is_some_and(|c| !c.light.is_empty());
-        let key = actor_key_extended(material, cascades, !bake, bump_tex.is_some(), baked)?;
+        let key = prop_key_extended(material, cascades, !bake, bump_tex.is_some(), baked)?;
         let program = bridge.add_owned_program(&key)?;
         let (positions, normals) = if bake { bake_pose(&part) } else { (part.positions.clone(), part.normals.clone()) };
         let mut fingerprint = contents(&part, &positions, &normals, bake);
@@ -1251,6 +1315,46 @@ mod tests {
         // alone must still reach the 2005 drawing; a 2004 part never does.
         assert!(super::swbf2_moving_parts(GameFamily::Swbf2));
         assert!(!super::swbf2_moving_parts(GameFamily::Swbf1));
+    }
+    #[test]
+    fn a_2005_moving_part_whose_highlight_the_catalog_lacks_takes_its_surface_without_it() {
+        use bfe_content_native::loader::{Blend, Material, MaterialKind};
+        // A lit part (flag 1) with a highlight (flag 0x20 and a specular colour).
+        let part = |blend: Blend, cutout: bool| Material {
+            extended: None,
+            kind: MaterialKind::Dynamic,
+            blend,
+            cutout,
+            double_sided: false,
+            flags: 0x21,
+            far: false,
+            texture: None,
+            bump: None,
+            record: serde_json::json!({"specular": [40.0, 1.0, 1.0, 1.0]}),
+        };
+        // The shadow settings' cascades, as a vehicle is admitted; a held model has none.
+        for cascades in [0, 2, 3, 4] {
+            // An opaque one has its own program.
+            let opaque = part(Blend::Opaque, false);
+            let own = super::actor_key_extended(&opaque, cascades, true, false, false).unwrap();
+            assert_eq!(super::prop_key_extended(&opaque, cascades, true, false, false).unwrap(), own);
+            // A blade or a canopy's glass (blended) and a grille (cut out) have none: a battle
+            // that admitted one on the 2005 drawing was refused. Each takes its surface's
+            // program without the highlight.
+            for (blend, cutout) in [(Blend::Alpha, false), (Blend::Additive, false), (Blend::Opaque, true)] {
+                let lacking = part(blend, cutout);
+                assert!(super::actor_key_extended(&lacking, cascades, true, false, false).is_err());
+                let plain = Material { flags: 0x1, ..part(blend, cutout) };
+                let key = super::prop_key_extended(&lacking, cascades, true, false, false).unwrap();
+                assert_eq!(key, super::actor_key_extended(&plain, cascades, true, false, false).unwrap());
+                assert_ne!(key, own);
+            }
+            // A surface the catalog has in no form stays an error, with the reason of the
+            // surface as it is: the model then keeps the released drawing.
+            let neither = part(Blend::Alpha, true);
+            let reason = super::actor_key_extended(&neither, cascades, true, false, false).unwrap_err();
+            assert_eq!(super::prop_key_extended(&neither, cascades, true, false, false).unwrap_err(), reason);
+        }
     }
     use super::*;
     #[test]
