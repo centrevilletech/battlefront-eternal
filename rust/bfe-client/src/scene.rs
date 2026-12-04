@@ -2412,9 +2412,13 @@ impl Scene {
     /// chosen), so the temporal upscaler's motion vectors, history images
     /// and resolve only spend fill to reconstruct pixels already drawn.
     /// It stands down there and the plain present (with FXAA as set) draws.
+    /// macOS keeps it at every scale: measured on the office iMac (M4,
+    /// kas2 at 3840x2109), standing down was slower there (the far scene
+    /// takes multisamples again and its GL waits inside draws).
     fn effective_post_mode(&self) -> usize {
         use bfe_render::post_chain::layout::mode;
         if self.upscaler_wanted == mode::TEMPORAL
+            && !cfg!(target_os = "macos")
             && effective_scale(self.size, self.render_scale, self.adaptive_scale) > 1.0
         {
             mode::OFF
@@ -2753,7 +2757,7 @@ impl Scene {
         // effective_post_mode), and the far scene then takes samples like
         // any other choice.
         let temporal = upscaler_mode(upscaler, limits.half_float && !self.temporal_refused) == bfe_render::post_chain::layout::mode::TEMPORAL
-            && effective_scale(self.size, self.render_scale, self.adaptive_scale) <= 1.0;
+            && (cfg!(target_os = "macos") || effective_scale(self.size, self.render_scale, self.adaptive_scale) <= 1.0);
         let far_samples = if temporal { 0 } else { samples };
         // The setting's own pass; `fxaa` leaves it out under the temporal upscaler.
         frame.aa = match choice {
