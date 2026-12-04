@@ -290,17 +290,21 @@ fn names(m: Motion, d: Direction, crouch: bool, alert: bool) -> Vec<String> {
             "thrown_landfrontsoft".into(),
         ],
         Motion::Fire => vec![format!("{stance}_shoot")],
+        // A thrown or dropped offhand weapon (a grenade, a mine, a dispenser: FireAnim unset) plays the bank's
+        // shoot_secondary2, the overhand throw: the free hand goes back and down, then over the head and forward,
+        // letting go about half a second in. A weapon with FireAnim 1 (a buff, a wrist rocket) plays
+        // shoot_secondary, the free arm brought forward at chest height.
         Motion::FireSecondary => {
-            let mut forms = vec![format!("{stance}_shoot_secondary")];
+            let mut forms = vec![format!("{stance}_shoot_secondary2")];
             if crouch {
-                forms.push("stand_shoot_secondary".into());
+                forms.push("stand_shoot_secondary2".into());
             }
             forms
         }
         Motion::FireSecondary2 => {
-            let mut forms = vec![format!("{stance}_shoot_secondary2")];
+            let mut forms = vec![format!("{stance}_shoot_secondary")];
             if crouch {
-                forms.push("stand_shoot_secondary2".into());
+                forms.push("stand_shoot_secondary".into());
             }
             forms
         }
@@ -701,7 +705,7 @@ impl Tables {
                                     record_name(id, form);
                                 }
                                 // A crouched throw borrows the standing clip (the human
-                                // banks have no crouch_shoot_secondary): it owns the
+                                // banks have no crouch_shoot_secondary2): it owns the
                                 // upper body only and the legs stay crouched.
                                 row.stood = posture
                                     && form.starts_with("stand_")
@@ -1748,16 +1752,20 @@ pub(super) mod blend_tests {
         let fallback_sample = no_offhand_tables.sample(&character, &swinging, 0.);
         assert!(fallback_sample.combo_action);
         assert_eq!(fallback_sample.action.unwrap().base, character.named_clip("cedar_sabre_swing_full"));
-        // Gun hero secondary2 resolves along pistol -> tool with crouch fallback and upper tuning.
-        let gun_off = State { weapon: 1, crouch: true, action: Action::FireSecondary2, elapsed: 0.1, ..Default::default() };
+        // A gun hero's throw (an offhand weapon without FireAnim) is the bank's overhand shoot_secondary2, along
+        // pistol -> tool with crouch fallback and upper tuning.
+        let gun_off = State { weapon: 1, crouch: true, action: Action::FireSecondary, elapsed: 0.1, ..Default::default() };
         let gun_sample = tables.sample(&character, &gun_off, 0.);
-        let gun_row = gun_sample.action.expect("gun secondary2 row");
+        let gun_row = gun_sample.action.expect("gun throw row");
         assert_eq!(gun_row.base, character.named_clip("cedar_tool_stand_shoot_secondary2"));
         assert!(gun_row.aims && gun_row.blend_in == 0.15 && gun_row.blend_out == 0.15);
         // Borrowed from the standing stance while crouched: upper body only.
         assert!(gun_row.stood);
         let standing = tables.sample(&character, &State { crouch: false, ..gun_off }, 0.);
-        assert!(!standing.action.expect("standing secondary2 row").stood);
+        assert!(!standing.action.expect("standing throw row").stood);
+        // A FireAnim 1 weapon (a buff, a wrist rocket) brings the arm forward: shoot_secondary.
+        let cast = tables.sample(&character, &State { action: Action::FireSecondary2, ..gun_off }, 0.);
+        assert_eq!(cast.action.expect("gun cast row").base, character.named_clip("cedar_tool_stand_shoot_secondary"));
         assert!(tables.offhand_weapon(2) && tables.fire_anim(2) == 1 && tables.instant_anim(2));
         assert!(!tables.offhand_weapon(1));
         // Throw action resolves the combo machine's throwAnimations clip.
