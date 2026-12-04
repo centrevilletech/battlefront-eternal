@@ -849,9 +849,13 @@ fn post_image(size:[i32;2],slot:usize)->String{
 // The reduced far image never drops below this many lines: smaller, the mountains and forests the far scene
 // draws on open maps (Kashyyyk) blur into one smear.
 const FAR_MIN_LINES: f64 = 540.;
-/// The far image's size: the scene's, or with reduced far terrain down to half of it, but no fewer than
+/// The far image's size: the scene's, never above the window's own size
+/// (it is distant scenery read by screen position, so above the window's
+/// size a supersampled scene already holds a far sample a window pixel),
+/// or with reduced far terrain down to half of that, but no fewer than
 /// FAR_MIN_LINES lines (so a 960x540 scene keeps a full-size far image and a 1920x1080 one gets 960x540).
-fn far_extent(size: [i32; 2], reduced: bool) -> [i32; 2] {
+fn far_extent(size: [i32; 2], window: [i32; 2], reduced: bool) -> [i32; 2] {
+    let size = [size[0].min(window[0]).max(1), size[1].min(window[1]).max(1)];
     if !reduced { return size; }
     let scale = (FAR_MIN_LINES / size[1].max(1) as f64).clamp(0.5, 1.);
     size.map(|v| ((v as f64 * scale).round() as i32).max(1))
@@ -2635,7 +2639,7 @@ impl Scene {
     pub fn set_far_terrain(&mut self, reduced: bool) -> Result<(), String> {
         if self.reduced_far_terrain == reduced { return Ok(()); }
         self.reduced_far_terrain = reduced;
-        let far = far_extent(self.render_size, reduced);
+        let far = far_extent(self.render_size, self.size, reduced);
         self.bridge.r.core.state.reset();
         self.resources.source_desc(self.far_source, &frame_image(far))?;
         self.resources.resize_target(self.far_target, &frame_target(far, self.far_sample, false, self.frame.as_ref().map_or(0, |f| f.far_samples)))?;
@@ -2781,7 +2785,7 @@ impl Scene {
             }
         }
         self.bridge.r.core.state.reset();
-        let far = far_extent(size, self.reduced_far_terrain);
+        let far = far_extent(size, self.size, self.reduced_far_terrain);
         self.resources.source_desc(self.far_source, &frame_image(far))?;
         self.resources.resize_target(self.far_target, &frame_target(far, self.far_sample, false, self.frame.as_ref().map_or(0, |f| f.far_samples)))?;
         if let Some(frame) = &self.frame {
@@ -2882,7 +2886,7 @@ impl Scene {
             frame.samples = self.resources.target_samples(frame.target)?;
         }
         if far_samples != frame.far_samples {
-            self.resources.resize_target(self.far_target, &frame_target(far_extent(self.render_size, self.reduced_far_terrain), self.far_sample, false, far_samples))?;
+            self.resources.resize_target(self.far_target, &frame_target(far_extent(self.render_size, self.size, self.reduced_far_terrain), self.far_sample, false, far_samples))?;
             frame.far_samples = self.resources.target_samples(self.far_target)?;
         }
         self.bridge.r.core.state.reset();
@@ -3228,7 +3232,7 @@ impl Scene {
                 (_, Some(frame)) => frame.target as f64,
             };
             row[b::SAMPLE] = -1.;
-            let size = match role { r::HUD0 => self.size, r::FAR => far_extent(self.render_size, self.reduced_far_terrain), _ => self.render_size };
+            let size = match role { r::HUD0 => self.size, r::FAR => far_extent(self.render_size, self.size, self.reduced_far_terrain), _ => self.render_size };
             row[b::WIDTH] = size[0] as f64;
             row[b::HEIGHT] = size[1] as f64;
             row[b::SCISSOR + 2] = size[0] as f64;
@@ -4989,14 +4993,19 @@ mod camera_tests {
     }
     #[test]
     fn the_reduced_far_image_is_half_the_scene_and_never_empty(){
-        assert_eq!(far_extent([1920,1080],true),[960,540]);
-        assert_eq!(far_extent([3840,2160],true),[1920,1080]);
+        assert_eq!(far_extent([1920,1080],[1920,1080],true),[960,540]);
+        assert_eq!(far_extent([3840,2160],[3840,2160],true),[1920,1080]);
         // Never fewer than 540 lines: Minimum's 960x540 scene keeps a full-size far image.
-        assert_eq!(far_extent([1280,720],true),[960,540]);
-        assert_eq!(far_extent([960,540],true),[960,540]);
-        assert_eq!(far_extent([480,270],true),[480,270]);
-        assert_eq!(far_extent([1,1],true),[1,1]);
-        assert_eq!(far_extent([1920,1080],false),[1920,1080]);
+        assert_eq!(far_extent([1280,720],[1280,720],true),[960,540]);
+        assert_eq!(far_extent([960,540],[960,540],true),[960,540]);
+        assert_eq!(far_extent([480,270],[480,270],true),[480,270]);
+        assert_eq!(far_extent([1,1],[1,1],true),[1,1]);
+        assert_eq!(far_extent([1920,1080],[1920,1080],false),[1920,1080]);
+        // Above the window's own size the far image stops at the window's
+        // size, reduced or not; at or below it the scene's size stands.
+        assert_eq!(far_extent([3840,2108],[2560,1405],false),[2560,1405]);
+        assert_eq!(far_extent([3840,2108],[2560,1405],true),[1280,703]);
+        assert_eq!(far_extent([1920,1080],[2560,1405],false),[1920,1080]);
     }
 
     #[test]
