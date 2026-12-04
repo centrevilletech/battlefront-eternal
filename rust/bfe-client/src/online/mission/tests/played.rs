@@ -1983,6 +1983,7 @@ fn two_same_team_players_pass_a_declined_hero_offer_on() {
     let mut first_offered: Option<(usize, u8, String)> = None;
     let mut passed_to: Option<(usize, u8, String)> = None;
     let mut first_closed_after_decline = false;
+    let mut stray_at: Option<Instant> = None;
     let start = Instant::now();
     let decline_bytes = record_message(HERO_DECLINE, 1, serde_json::json!({})).to_string();
     let players = [&mut p0, &mut p1, &mut p2];
@@ -1995,9 +1996,21 @@ fn two_same_team_players_pass_a_declined_hero_offer_on() {
             // Find which team has two humans (team 1 with 3 auto-assigned players).
             let same_team_other = (0..3).find(|&j| j != i && places[j].is_some_and(|(_, t)| t == team));
             if let (None, Some(hero), Some(other)) = (&first_offered, &has_own, same_team_other) {
-                // First send an unsolicited decline from `other` (who has no offer) to prove it is ignored.
-                let _ = players[other].endpoint.send(Lane::Events, true, decline_bytes.as_bytes());
-                // Now decline from the offered player `i`.
+                // First an unsolicited decline from `other` (who has no offer), to prove it is ignored. It is sent
+                // and flushed, and given a second to reach the server, before `i` answers: sent unflushed with
+                // `i`'s decline, it could arrive after the offer had passed on to `other` and decline that one
+                // (the failure seen whenever player 0 was offered before player 2). A real client sends a decline
+                // only while its own offer is open.
+                let Some(at) = stray_at else {
+                    let _ = players[other].endpoint.send(Lane::Events, true, decline_bytes.as_bytes());
+                    let _ = players[other].endpoint.flush();
+                    stray_at = Some(Instant::now());
+                    continue;
+                };
+                if at.elapsed() < Duration::from_secs(1) {
+                    continue;
+                }
+                // Now decline from the offered player `i`, whose offer the stray decline left open.
                 let sent = players[i].endpoint.send(Lane::Events, true, decline_bytes.as_bytes()).unwrap();
                 assert!(sent, "HERO_DECLINE reliable message queued");
                 let _ = players[i].endpoint.flush();
