@@ -303,6 +303,12 @@ pub struct Sound {
     fade: f64,
     /// The own body's feet above its origin as drawn (Replicas::own_feet).
     pub own_feet: [f64; 3],
+    /// Before a 2005 player's first deploy, the team the spawn screen has picked for them: the
+    /// battle's music and voice-over are that team's, as the battle's own record of the player's
+    /// team only follows at the deploy (BattleController::sync_music_team).
+    pub choosing_team: Option<u8>,
+    /// The music track last written to the log (`battle music:` lines).
+    music_logged: Option<usize>,
     /// Every turret seat as drawn this frame (Hulls::sound_turrets).
     pub turret_seats: Vec<((u32, u32), usize, bool, f64, f64, f64, [f64; 3])>,
     // The client's replay ran for the player's own body this frame.
@@ -430,6 +436,8 @@ impl Sound {
             volumes: [1.; 6],
             fade: 1.,
             own_feet: [f64::NAN; 3],
+            choosing_team: None,
+            music_logged: None,
             turret_seats: Vec::new(),
             replaying: false,
             assets: prepared.streams,
@@ -1652,7 +1660,7 @@ impl Sound {
             frame[frame::FX + axis] = -listener[8 + axis];
             frame[frame::UX + axis] = listener[4 + axis];
         }
-        frame[frame::TEAM] = receiver.own.team as f64;
+        frame[frame::TEAM] = f64::from(self.choosing_team.unwrap_or(receiver.own.team));
         frame[frame::HUMAN] = 1.;
         for (at, volume) in [
             frame::EFFECTS_VOLUME,
@@ -2152,6 +2160,15 @@ impl Sound {
         }
         self.assets.update_durations(&mut runtime.phase.streams);
         runtime.step(&mut self.queries);
+        // The music the director plays, in the log once per change, with the team it chose for.
+        let music = runtime.phase.director.tracks.iter().find(|t| t.playing()).map(|t| t.sound);
+        if music != self.music_logged {
+            self.music_logged = music;
+            if let Some(sound) = music {
+                let name = self.sound_names.get(sound).map_or("?", String::as_str);
+                eprintln!("battle music: {name} for team {}", runtime.phase.frame[frame::TEAM]);
+            }
+        }
         // For a battle's summary: the supply stations humming after this step.
         self.station_loops = self
             .stations

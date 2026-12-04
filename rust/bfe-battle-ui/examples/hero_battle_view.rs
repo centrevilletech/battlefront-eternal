@@ -16,6 +16,7 @@ fn main() {
         target: Some(42),
         reinforcements: Some(17),
         show_score,
+        bleed: 0.,
     });
     let subject = Subject {
         id: 18,

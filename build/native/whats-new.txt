@@ -4,7 +4,6 @@
 # The game shows them once after it updates (What's new), in the update notice, and in Options,
 # UPDATES under separate NEW and BUG FIXES headings. Lines starting with # are comments and are
 # not shown. Write them for each preview in the change that merges it; no dashes between words.
-New: Battlefront II puts your own team's reinforcements or points first at the top of the screen, on the left in blue, with the enemy's on the right in red, as the original game does
-New: On Linux the app launcher takes the icon made from your game files as soon as it is ready, at every icon size it has of ours, without starting the game again
-Fixed: Battlefront II no longer swaps the two teams' reinforcement counts when your side is the map's second team (the Republic on Coruscant, for one), so running out no longer looks like a win
-Fixed: Linux installs made with the website's install script kept the packaged icon in the app launcher; they now show the icon made from your game files
+New: Battlefront II: a team's reinforcement count flashes each time it loses a reinforcement to bleeding, as in the original game
+Fixed: Battlefront II: the music at the start of a battle is your own team's, even when you change team on the spawn screen
+Fixed: The Steam shortcut keeps the icon made from your game files after a new one is made, instead of losing its icon

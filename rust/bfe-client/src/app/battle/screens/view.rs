@@ -279,6 +279,8 @@ pub(super) fn observed<R>(
             target: observed.score.target,
             reinforcements: observed.reinforcements[i],
             show_score: observed.show_points[i],
+            // The rate the mission's script gave the team (SetBleedRate), as published.
+            bleed: hud.teams.get(i + 1).map_or(0., |t| t[3]).max(0.) as f32,
         }
     });
     let body = observed

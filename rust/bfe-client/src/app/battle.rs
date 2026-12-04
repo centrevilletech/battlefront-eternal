@@ -3371,6 +3371,21 @@ impl BattleController {
         }
     }
 
+    /// Before a 2005 player first stands the battle's music (and voice-over) is the team the
+    /// spawn screen has picked, from the first note: the world's record of the player's team only
+    /// follows at the deploy. See [`music_team`].
+    fn sync_music_team(&mut self) {
+        let alive = self.authority.receiver().own.alive;
+        let page = self.spawn_ctrl.model.team;
+        let screen = (self.spawn_ctrl.is_open() && matches!(page, 1 | 2)).then_some(page);
+        // A spectator chooses no team: the world's record (if any) as before.
+        let swbf2 = self.authority.family() == GameFamily::Swbf2 && self.scene.spectator.is_none();
+        let deployed = self.player_spawns > 0;
+        let Some(online) = self.scene.online.as_mut() else { return };
+        let choosing = &mut online.sound.choosing_team;
+        *choosing = if swbf2 { music_team(*choosing, screen, deployed, alive) } else { None };
+    }
+
     fn sync_swbf2_sprint(&mut self) {
         if self.authority.family() != GameFamily::Swbf2 { return; }
         let predicted = match &self.authority {
@@ -4078,6 +4093,7 @@ impl BattleController {
         if acts.spawned {
             self.player_spawns += 1;
         }
+        self.sync_music_team();
         // The change screen's flag before any screen opens this frame (the death screen's ports read it).
         self.spawn_port.changing_unit = self.screens.change.is_open();
         let refused = self.screens.change.reason();
@@ -6219,6 +6235,35 @@ mod offered_content_tests {
         assert!(energy.iter().all(|&e| e == 83.), "{energy:?}");
         println!("offered generation: energy 50 after the replacement; fresh offer: energy 83");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// The team a 2005 battle's music plays for until the player first stands
+/// (`Sound::choosing_team`, `None`: the world's record of the player's team): 0 (no music) until
+/// the spawn screen has offered its team, as the game publishes nothing for a player without a
+/// team; then the team the screen shows (a switch there changes the music at once); after the
+/// deploy, that pick until the player stands, as the world's record of the team only follows then.
+fn music_team(kept: Option<u8>, screen: Option<u8>, deployed: bool, alive: bool) -> Option<u8> {
+    if alive || deployed {
+        return None;
+    }
+    screen.or(kept).or(Some(0))
+}
+
+#[cfg(test)]
+mod music_team_tests {
+    #[test]
+    fn the_music_waits_for_the_spawn_screens_team_and_follows_it_until_the_player_stands() {
+        // The battle has begun, the spawn screen not yet open: no music.
+        assert_eq!(super::music_team(None, None, false, false), Some(0));
+        // Instant Action starts the player on team 2; the screen offers it, then the player picks team 1.
+        assert_eq!(super::music_team(Some(0), Some(2), false, false), Some(2));
+        assert_eq!(super::music_team(Some(2), Some(1), false, false), Some(1));
+        // Deploying (the screen put away, the world still has team 2): the pick holds.
+        assert_eq!(super::music_team(Some(1), None, false, false), Some(1));
+        // Standing, and every later life: the world's own team.
+        assert_eq!(super::music_team(Some(1), None, false, true), None);
+        assert_eq!(super::music_team(None, Some(2), true, false), None);
     }
 }
 
