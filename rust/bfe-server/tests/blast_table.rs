@@ -140,10 +140,9 @@ impl Rig {
                 input_2005(welcome.generation, self.host.tick + 1, &[(1, 3, [class.to_le_bytes(), post.to_le_bytes()].concat())])
             }
             GameFamily::Swbf1 => {
+                // The 2004 player spawns as his welcome class (a 2004 client asks for no other first).
                 self.idle(240);
-                let roster = self.world(|w| w.probe_human_places().first().map(|&p| w.probe_tail_roster(p)).unwrap_or_default());
-                let name = roster.iter().find(|n| heavy(n)).cloned().unwrap_or(welcome.class_name.clone());
-                let Some(class) = registry_id(&self.host, "classes", &name) else { return false };
+                let Some(class) = registry_id(&self.host, "classes", &welcome.class_name) else { return false };
                 input_2004(welcome.generation, self.host.tick, class)
             }
         };
@@ -489,7 +488,9 @@ fn blast_table() {
         (GameFamily::Swbf1, "?map=nab2&side=rep&ai=enhanced&seed=1&ff=0", "2004-nab2-enhanced-ff0"),
     ] {
         let has = std::env::var_os(if family == GameFamily::Swbf2 { "BFE_SWBF2_PREPARED" } else { "BFE_CONTENT_DIR" }).is_some();
-        if has {
+        // BFE_TABLE_ONLY: only the battles whose label holds it.
+        let wanted = std::env::var("BFE_TABLE_ONLY").map(|only| label.contains(&only)).unwrap_or(true);
+        if has && wanted {
             battle(family, query, label);
         }
     }
