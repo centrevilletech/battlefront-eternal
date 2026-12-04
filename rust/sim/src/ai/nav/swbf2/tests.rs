@@ -41,6 +41,8 @@ struct TestWorld {
     forced_left: usize,
     /// The drop check never looks (as for a walk past its reach, a line that is not finite, or no probe).
     unseen_drops: bool,
+    /// Pits `[x0, z0, x1, z1]`: a checked line across one finds a drop.
+    pits: Vec<[f64; 4]>,
 }
 
 impl TestWorld {
@@ -59,7 +61,16 @@ impl TestWorld {
             forced_drops: 0,
             forced_left: usize::MAX,
             unseen_drops: false,
+            pits: Vec::new(),
         }
+    }
+
+    fn over_pit(&self, a: Vec3, b: Vec3) -> bool {
+        (0..=40).any(|i| {
+            let t = f64::from(i) / 40.;
+            let (x, z) = (a.x + (b.x - a.x) * t, a.z + (b.z - a.z) * t);
+            self.pits.iter().any(|&[x0, z0, x1, z1]| x > x0 && x < x1 && z > z0 && z < z1)
+        })
     }
 
     fn with_wall(mut self, x0: f64, z0: f64, x1: f64, z1: f64) -> Self {
@@ -131,7 +142,7 @@ impl Swbf2GotoWorld for TestWorld {
     fn objective_area(&self, _unit: &NavUnit, _point: Vec3) -> bool {
         self.objective
     }
-    fn drop_between(&mut self, _from: Vec3, _to: Vec3, forced: bool) -> DropCheck {
+    fn drop_between(&mut self, from: Vec3, to: Vec3, forced: bool) -> DropCheck {
         if self.unseen_drops {
             return DropCheck::Unseen;
         }
@@ -140,7 +151,13 @@ impl Swbf2GotoWorld for TestWorld {
             self.forced_drops += 1;
             self.forced_left -= 1;
         }
-        if forced || !self.no_drop_rays { DropCheck::Clear } else { DropCheck::Wait }
+        if !forced && self.no_drop_rays {
+            DropCheck::Wait
+        } else if self.over_pit(from, to) {
+            DropCheck::Drop
+        } else {
+            DropCheck::Clear
+        }
     }
     fn foot(&mut self, p: Vec3) -> Option<Vec3> {
         if self.flat {
@@ -3697,6 +3714,94 @@ fn a_soldier_pressed_against_a_parapet_steps_back_and_around_and_reports_wall_no
     assert!(stepped_back_and_around, "sustained parapet press must step back and around");
     let normal = nav.swbf2.as_ref().unwrap().wall_normal(h.control).expect("recent wall normal");
     assert!(normal.x < -0.9, "outward parapet normal should point back from wall: {normal:?}");
+}
+
+/// A rule of ours: a soldier's sidestep round a wall never walks him off a drop, and when it ends his walk plans
+/// its way again from where he stands. At the Death Star's CP4 spawn a soldier pressed on a wall stepped onto a
+/// side platform and cut back across the pit to his old line.
+#[test]
+fn a_sidestep_keeps_off_a_drop_and_the_walk_plans_again_after_it() {
+    let sidestep = |pits: Vec<[f64; 4]>| {
+        let data = json::parse_bytes(br#"{"schema":2}"#).unwrap();
+        let mut nav = MapNavigation::new_swbf2(&data, None, None, Default::default()).unwrap();
+        let mut world = TestWorld::new(71);
+        world.pits = pits;
+        let mut unit = make_soldier(1, Vec3::new(0.0, 0.0, 0.0), false);
+        let mut h = Swbf2GroundGoto::new(nav.new_control());
+        nav.swbf2_ground_goto(&mut h, &mut unit, &mut world, Vec3::new(10.0, 0.0, 0.0), GotoMode::Route);
+        let mut side = None;
+        for _ in 0..40 {
+            unit.soldier.as_mut().unwrap().avoidance = Some(Vec3::new(-1.0, 0.0, 0.0));
+            world.time += 1.0 / 60.0;
+            let _ = nav.swbf2_navigation_input(h.control, &mut unit, 1.0 / 60.0, None, true, &mut world);
+            let target = nav.controls[h.control].request.steering_target;
+            if target.x < unit.position.x - 0.5 && v8math::abs(target.z) > 1.0 {
+                side = Some(target.z.signum());
+                break;
+            }
+        }
+        (nav, h, unit, world, side)
+    };
+    let (_, _, _, _, open) = sidestep(Vec::new());
+    assert_eq!(open, Some(1.0), "with floor on both sides the step goes north, toward the node's side");
+    let (mut nav, mut h, mut unit, mut world, south) = sidestep(vec![[-10.0, 1.0, 10.0, 10.0]]);
+    assert_eq!(south, Some(-1.0), "a pit to the north: the step goes south");
+    let (_, _, _, _, none) = sidestep(vec![[-10.0, 1.0, 10.0, 10.0], [-10.0, -10.0, 10.0, -1.0]]);
+    assert_eq!(none, None, "pits on both sides: no step");
+    // The step runs its course; then the walk asks for its way again from where the soldier stands.
+    for _ in 0..45 {
+        world.time += 1.0 / 60.0;
+        let _ = nav.swbf2_navigation_input(h.control, &mut unit, 1.0 / 60.0, None, true, &mut world);
+    }
+    assert!(nav.swbf2.as_ref().unwrap().wall_press[h.control].rejoin, "the ended step asks for a new plan");
+    let replans = h.replans;
+    nav.swbf2_ground_tick(&mut h, &mut unit, &mut world, 1.0 / 60.0);
+    assert_eq!(h.replans, replans + 1, "the walk planned again");
+    assert!(!h.failed && !nav.swbf2.as_ref().unwrap().wall_press[h.control].rejoin);
+}
+
+/// A rule of ours: a fight's straight slide (a direct walk) that would take a soldier off a drop is not made; the
+/// move that asked for it picks again. From the Death Star's CP3 bridge, slides toward a target took soldiers into
+/// the pit.
+#[test]
+fn a_direct_slide_over_a_drop_is_not_made() {
+    let slide = |pits: Vec<[f64; 4]>| {
+        let data = json::parse_bytes(br#"{"schema":2}"#).unwrap();
+        let mut nav = MapNavigation::new_swbf2(&data, None, None, Default::default()).unwrap();
+        let mut world = TestWorld::new(9);
+        world.pits = pits;
+        let mut unit = make_soldier(1, Vec3::new(0.0, 0.0, 0.0), false);
+        let mut h = Swbf2GroundGoto::new(nav.new_control());
+        nav.swbf2_ground_goto(&mut h, &mut unit, &mut world, Vec3::new(6.0, 0.0, 2.0), GotoMode::Direct);
+        h.failed
+    };
+    assert!(!slide(Vec::new()), "floor all the way: the slide is made");
+    assert!(slide(vec![[2.0, -1.0, 4.0, 4.0]]), "a pit on the way: no slide");
+}
+
+/// A rule of ours: a soldier off the graph whose cheaper end of the nearest arc lies across a pit starts his route
+/// at the arc's other end, whose way is clear. The Death Star's CP3 spawn stands on a narrow bridge; the straight
+/// walk to the far end of the nearest arc took soldiers off it into the pit.
+#[test]
+fn a_soldier_off_the_graph_does_not_start_his_route_across_a_drop() {
+    let data = json::parse_bytes(br#"{"schema":2,"plan":{
+        "hubs":[{"position":[0,0,0],"radius":2},{"position":[20,0,0],"radius":2},{"position":[60,0,0],"radius":2}],
+        "arcs":[{"start":0,"end":1,"filterFlags":1},{"start":1,"end":2,"filterFlags":1}]
+    }}"#).unwrap();
+    let first_waypoint = |pits: Vec<[f64; 4]>| {
+        let mut nav = MapNavigation::new_swbf2(&data, None, None, Default::default()).unwrap();
+        let mut world = TestWorld::new(5);
+        world.pits = pits;
+        let mut unit = make_soldier(1, Vec3::new(0.0, 0.0, 8.0), false);
+        let mut h = Swbf2GroundGoto::new(nav.new_control());
+        nav.swbf2_ground_goto(&mut h, &mut unit, &mut world, Vec3::new(60.0, 0.0, 0.0), GotoMode::Route);
+        assert!(!h.failed && nav.control_following(h.control));
+        nav.controls[h.control].executor.as_ref().unwrap().waypoint
+    };
+    let plain = first_waypoint(Vec::new());
+    assert!(v8math::hypot(plain.x - 20.0, plain.z) <= 2.0, "no pit: the cheaper end, straight: {plain:?}");
+    let ours = first_waypoint(vec![[3.0, 1.0, 17.0, 7.0]]);
+    assert!(v8math::hypot(ours.x, ours.z) <= 2.0, "a pit on the way: the arc's other end: {ours:?}");
 }
 
 #[test]
