@@ -108,4 +108,22 @@ impl World {
         let world = crate::units::f3::collision_world_in(&self.units);
         crate::units::native::blast_sight_blocked_in(self, world, from, to, None)
     }
+
+    /// Whether the terrain alone cuts the line from `from` to `to`, as the blast test reads it.
+    pub fn probe_terrain_cuts(&mut self, from: [f64; 3], to: [f64; 3]) -> bool {
+        let world = crate::units::f3::collision_world_in(&self.units);
+        crate::collision::terrain_cuts_sight(&mut self.collision.state, world, from, to)
+    }
+
+    /// Every grenade out: its slot and generation, where it is, whether it rests, its owner's team (NaN: none).
+    pub fn probe_grenades(&self) -> Vec<(u32, u32, [f64; 3], bool, f64)> {
+        let s = &self.sim.store;
+        s.ordnance.grenades.iter().filter_map(|&r| s.grenade.get(r).filter(|g| g.gone != Some(true)).map(|g| {
+            let team = match g.owner {
+                OrdnanceOwner::Unit(u) => s.unit.get(u).map_or(f64::NAN, |u| u.team),
+                _ => f64::NAN,
+            };
+            (r.slot, r.gen, g.position, g.resting, team)
+        })).collect()
+    }
 }
