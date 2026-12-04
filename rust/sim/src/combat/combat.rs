@@ -69,7 +69,10 @@ pub struct CombatDefs {
 }
 
 #[derive(Clone, Debug, Default)]
-struct ClassFacts { add_health: f64, walkerdroid: bool, loadout:Vec<DefId>, awards:Vec<DefId>, cameras: Option<[Section; 6]>, sphere: Option<ModelSphere> }
+struct ClassFacts { add_health: f64, walkerdroid: bool, loadout:Vec<DefId>, awards:Vec<DefId>, cameras: Option<[Section; 6]>, sphere: Option<ModelSphere>,
+    /// The model's own bounding sphere as its file stores it (centre in the body's frame, radius): what a 2005
+    /// blast measures a soldier to.
+    stored_sphere: Option<ModelSphere> }
 
 /// What a blast and a mine's trigger measure a droideka to: the sphere
 /// around its model box, carried with its body (the centre in the body's
@@ -98,6 +101,15 @@ fn model_sphere(bounds: &Js) -> Option<ModelSphere> {
     let size = [high[0] - low[0], high[1] - low[1], high[2] - low[2]];
     let center = [(low[0] + high[0]) * 0.5, (low[1] + high[1]) * 0.5, (low[2] + high[2]) * 0.5];
     Some(ModelSphere { center, radius: 0.5 * (size[0] * size[0] + size[1] * size[1] + size[2] * size[2]).sqrt() })
+}
+
+/// A class model's stored bounding sphere (`sphere`: centre x, y, z and radius, as the model file holds it).
+fn stored_sphere(sphere: &Js) -> Option<ModelSphere> {
+    if sphere.len() != 4 {
+        return None;
+    }
+    let v: [f64; 4] = std::array::from_fn(|i| sphere.at(i).num());
+    (v.iter().all(|x| x.is_finite()) && v[3] > 0.0).then_some(ModelSphere { center: [v[0], v[1], v[2]], radius: v[3] })
 }
 
 #[derive(Default)]
@@ -148,8 +160,9 @@ impl CombatDefs {
         }));
         let walkerdroid = obj.get("base").is_str("walkerdroid");
         let sphere = if walkerdroid { model_sphere(obj.get("bounds")) } else { None };
+        let stored_sphere = stored_sphere(obj.get("sphere"));
         self.facts[i] = ClassFacts {
-            add_health:obj.get("AddHealth").num(),walkerdroid,loadout,awards,cameras,sphere,
+            add_health:obj.get("AddHealth").num(),walkerdroid,loadout,awards,cameras,sphere,stored_sphere,
         };
         self.classes[i] = Some(obj);
     }
@@ -1531,9 +1544,20 @@ pub fn explode_prepared<W: ImpactWorld + ?Sized>(c: &mut Combat, u: &mut Unit, d
                 b.posture
             };
             let [middle, radius, sight] = blast_body(stance);
-            let mut center = b.position;
-            center.y += middle;
-            (center, radius, Vector3 { x: b.position.x, y: b.position.y + sight, z: b.position.z })
+            let sight_point = Vector3 { x: b.position.x, y: b.position.y + sight, z: b.position.z };
+            match facts.stored_sphere.filter(|_| world.impact_family() == bfe_family::GameFamily::Swbf2) {
+                // A 2005 soldier is measured to his model's own bounding sphere, carried with his body
+                // whatever his stance (the 2005 game sets it from the model and his frame, not his posture).
+                Some(sphere) => {
+                    let [x, y, z] = sphere.carried([b.position.x, b.position.y, b.position.z], b.aim_yaw);
+                    (Vector3 { x, y, z }, sphere.radius, sight_point)
+                }
+                None => {
+                    let mut center = b.position;
+                    center.y += middle;
+                    (center, radius, sight_point)
+                }
+            }
         }
     };
     let mut away = Vector3::default();
@@ -2356,6 +2380,47 @@ mod tests {
         assert_eq!(world.fired, 1);
         assert!(combat.kick.hold.is_finite(), "kick.hold must stay finite without ShotDelay: {}", combat.kick.hold);
         assert!(combat.kick.rate.is_finite());
+    }
+
+    /// A 2005 soldier is measured to his model's stored bounding sphere whatever his stance; a 2004 soldier to his
+    /// stance's sphere. A thermal detonator's blast (450, 4.5 m to 6.5 m) on the floor 5.5 m from his feet.
+    #[test]
+    fn a_2005_blast_measures_a_soldier_to_his_models_own_sphere() {
+        use super::super::impacts::{BlastPacket, HealthScale, HitPacket, ImpactWorld};
+        use super::super::world::CastHit;
+        use crate::combat::defs::{Js, JsObj};
+        use crate::gen::{Attacker, Combat, Posture, Soldier, Unit, UnitBody};
+        use bfe_family::GameFamily;
+        struct Stub(GameFamily);
+        impl ImpactWorld for Stub {
+            fn impact_cast(&mut self, _: &Vector3, _: &Vector3, _: f64, _: bool) -> Option<CastHit> { None }
+            fn impact_draw(&mut self, _: bool) -> f64 { 0.5 }
+            fn impact_shield(&mut self, _: f64, _: f64, _: Option<Vector3>, _: bool) {}
+            fn impact_damaged(&mut self, _: f64, _: Attacker, _: &DamageInfo, _: Option<Vector3>, _: &mut Unit, _: &mut Combat) {}
+            fn impact_died(&mut self, _: &mut Unit, _: &mut Combat) {}
+            fn impact_blown_apart(&mut self, _: f64, _: &mut Unit, _: &mut Combat) {}
+            fn impact_family(&self) -> GameFamily { self.0 }
+        }
+        // The 2005 clone rifleman's model sphere: centre 1.04 m up (1.5 cm behind), radius 1.253 m.
+        let sphere = Js::Arr(std::rc::Rc::new([0.0, 1.04, -0.015, 1.253].map(Js::Num).to_vec()));
+        let mut defs = CombatDefs::default();
+        defs.set_class(crate::store::DefId(0), std::rc::Rc::new(JsObj { fields: vec![(std::rc::Rc::from("sphere"), sphere)], def: None }));
+        let blast = BlastPacket { hit: HitPacket { damage: 450.0, scales: [1.0; 5], shield: 1.0 }, inner: 4.5, outer: 6.5,
+            push: 0.0, push_inner: 0.0, push_outer: 0.0, hurt_owner: true };
+        let taken = |family: GameFamily, posture: Posture| {
+            let mut u = Unit { alive: true, soldier: UnitBody::Soldier(Soldier { posture, ..Default::default() }), ..Default::default() };
+            let mut c = Combat { health: 10_000.0, max_health: 10_000.0, ..Default::default() };
+            explode_prepared(&mut c, &mut u, &defs, &blast, HealthScale::Person, &Vector3::new(5.5, 0.1, 0.0), Attacker::Null, 1.0, &mut Stub(family));
+            10_000.0 - c.health
+        };
+        // 2005: 5.580 m to the centre less half of 1.253 m = 4.953 m: 450 x 0.773 = 348.0, in every stance.
+        for posture in [Posture::Stand, Posture::Crouch, Posture::Prone] {
+            let got = taken(GameFamily::Swbf2, posture);
+            assert!((got - 348.01).abs() < 0.05, "2005 {posture:?}: {got}");
+        }
+        // 2004 standing: 5.573 m to a centre 1 m up less half of 1.4626 m = 4.842 m: 373.1.
+        let got = taken(GameFamily::Swbf1, Posture::Stand);
+        assert!((got - 373.08).abs() < 0.05, "2004 standing: {got}");
     }
 
     #[test]
