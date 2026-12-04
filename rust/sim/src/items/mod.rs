@@ -1252,7 +1252,7 @@ mod tests {
             base: Field::Str(base.into()), gravity: num(1.0), rebound: num(0.0), friction: num(1.0),
             life_span, max_health: num(200.0), health_type: Field::Undefined,
             explosion_death: Field::Undefined, explosion_trigger: Field::Undefined, explosion_expire: Field::Undefined,
-            trigger_radius: Field::Undefined, suppress_radius: Field::Undefined,
+            trigger_radius: Field::Undefined, suppress_radius: Field::Undefined, gifts: Default::default(),
         };
         let mut landmine = item("mine", Field::Undefined);
         landmine.trigger_radius = num(1.0);

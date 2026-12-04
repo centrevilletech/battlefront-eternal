@@ -431,7 +431,10 @@ fn run<const BOTS: usize>() {
         total_distance_queries > 4 * 120,
         "expected route_distance queries answered beyond the old allowance, got {total_distance_queries}"
     );
-    assert_eq!(waits, 0, "every order is answered when it is given (no waiting for a later tick's work)");
+    // Six orders start a tick across all bots (`ORDER_STARTS_PER_TICK`): the tick that gives every bot a new order
+    // leaves the rest waiting, deferred, and they start on later ticks (the unit test
+    // `bot_orders_past_the_ticks_allowance_wait_a_tick_and_keep_their_goal` holds that), allocating nothing.
+    assert!(waits > 0, "the tick's order allowance was exercised");
     assert!(world.walled > 0, "walled route starts were exercised");
     assert_eq!(
         allocs, 0,

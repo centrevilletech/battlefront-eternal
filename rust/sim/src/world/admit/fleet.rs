@@ -867,9 +867,14 @@ fn attach_turrets(world: &mut World, cx: &mut Cx, rows: &mut Rows) -> Result<(),
         .map(|(i, desc)| (i, desc.clone())).collect();
     for _ in &turrets { world.sim.store.units.add(|id| Member::TurretTarget(Ref::new(id, 0))); }
     // registerObjectives (game.js after the turrets): every
-    // destructible command post's building an ObjectiveTarget.
-    let posts = instances.iter().filter(|desc| desc.get("base").and_then(Value::as_str) == Some("commandpost")
-        && desc.get("model").and_then(Value::as_str).and_then(|m| models.get(m)).is_some_and(Value::truthy)).count();
+    // destructible command post's building an ObjectiveTarget. In 2005,
+    // mission Destroy goals also target destructible buildings.
+    let swbf2 = cx.battle.family == bfe_content::GameFamily::Swbf2;
+    let posts = instances.iter().filter(|desc| {
+        let base = desc.get("base").and_then(Value::as_str);
+        (base == Some("commandpost") || (swbf2 && base == Some("destructablebuilding")))
+            && desc.get("model").and_then(Value::as_str).and_then(|m| models.get(m)).is_some_and(Value::truthy)
+    }).count();
     for _ in 0..posts { world.sim.store.units.add(|id| Member::ObjectiveTarget(Ref::new(id, 0))); }
     let mut calls = Vec::new();
     for (index, (instance, desc)) in turrets.iter().enumerate() {

@@ -216,6 +216,11 @@ impl<C:Changes+?Sized,M:Mounted,H:Hooks<C,M>> World for Frame<'_, '_,C,M,H> {
     fn arsenal_select(&mut self, u: Obj, index: usize)-> bool { self.rows.select(u,index) }
     fn use_classic_random(&mut self, u: Obj) { self.hooks.use_classic_random(self.rows,self.random,u) }
     fn object_buffer(&self)-> List<Obj> { self.rows.state.buffers.units.take() }
+    fn queries_this_tick(&self) -> u32 { self.rows.state.queries.work.get()[0] }
+    fn note_scans_done(&self) {
+        let q = &self.rows.state.queries;
+        q.scans_peak.set(q.scans_peak.get().max(q.work.get()[0]));
+    }
     fn query(&mut self, center: &Vector3, radius: f64, filter: QueryFilter)-> List<Obj> {
         let mut candidates = self.hooks.query(self.rows,self.random,center,radius,filter);
         if H::SABER_ENGAGEMENT {

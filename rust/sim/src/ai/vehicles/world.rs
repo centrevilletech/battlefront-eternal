@@ -311,6 +311,8 @@ pub struct StuckAt {
 /// the fields are written one by one from then on.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Steer {
+    /// Position and time at the start of a 2005 walker's requested movement.
+    pub ground_progress: Option<(StuckAt, f64)>,
     pub moving_turn_at: Option<f64>,
     pub loop_: Option<bool>,
     pub loop_at: Option<f64>,
@@ -340,6 +342,7 @@ impl Steer {
     /// steerState's bag.
     pub fn full() -> Steer {
         Steer {
+            ground_progress: None,
             moving_turn_at: Some(f64::NEG_INFINITY),
             loop_: Some(false),
             loop_at: Some(f64::NEG_INFINITY),
@@ -367,6 +370,7 @@ impl Steer {
     /// The pilot input's `{}`.
     pub fn empty() -> Steer {
         Steer {
+            ground_progress: None,
             moving_turn_at: None,
             loop_: None,
             loop_at: None,

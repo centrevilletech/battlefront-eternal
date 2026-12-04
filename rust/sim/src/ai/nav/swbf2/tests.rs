@@ -8,7 +8,7 @@ use super::super::goto::{GotoMode, GotoWorld, Resolved};
 use super::super::math::Vec3;
 use super::super::units::{kind, Air, ClassDef, JetView, NavUnit, SizeType, SoldierView, UnitRef};
 use super::super::{Nav, PlannerOptions};
-use super::goto::{Swbf2GotoWorld, Swbf2GroundGoto};
+use super::goto::{DropCheck, Swbf2GotoWorld, Swbf2GroundGoto};
 use super::graph::{RouteQuery, ARC_JET_JUMP, ARC_JUMP, ARC_ONE_WAY};
 use super::ProbeKind;
 use super::load::{boundary_edges_from_swbf2, HINT_BIT_TYPE7, HINT_BIT_TYPE8};
@@ -34,6 +34,13 @@ struct TestWorld {
     min_clear_above_y: f64,
     /// Every walk goes into the soldier's own objective area.
     objective: bool,
+    /// The drop check finds no rays left in the tick (it cannot tell unless forced); the forced checks made.
+    no_drop_rays: bool,
+    forced_drops: usize,
+    /// How many more forced checks the held rays cover (none left: a forced check cannot tell either).
+    forced_left: usize,
+    /// The drop check never looks (as for a walk past its reach, a line that is not finite, or no probe).
+    unseen_drops: bool,
 }
 
 impl TestWorld {
@@ -48,6 +55,10 @@ impl TestWorld {
             no_work: Vec::new(),
             min_clear_above_y: f64::NEG_INFINITY,
             objective: false,
+            no_drop_rays: false,
+            forced_drops: 0,
+            forced_left: usize::MAX,
+            unseen_drops: false,
         }
     }
 
@@ -119,6 +130,17 @@ impl GotoWorld for TestWorld {
 impl Swbf2GotoWorld for TestWorld {
     fn objective_area(&self, _unit: &NavUnit, _point: Vec3) -> bool {
         self.objective
+    }
+    fn drop_between(&mut self, _from: Vec3, _to: Vec3, forced: bool) -> DropCheck {
+        if self.unseen_drops {
+            return DropCheck::Unseen;
+        }
+        let forced = forced && self.forced_left > 0;
+        if forced {
+            self.forced_drops += 1;
+            self.forced_left -= 1;
+        }
+        if forced || !self.no_drop_rays { DropCheck::Clear } else { DropCheck::Wait }
     }
     fn foot(&mut self, p: Vec3) -> Option<Vec3> {
         if self.flat {
@@ -2139,6 +2161,24 @@ fn a_2005_jet_request_jumps_along_its_vector_lights_in_the_jump_and_ends_on_requ
 }
 
 #[test]
+fn a_2005_droideka_never_emits_crouch_from_posture_control() {
+    use super::super::analogs::Intent;
+    use super::goto::apply_jet_and_posture_swbf2;
+    let mut unit = make_soldier(9, Vec3::new(0., 0., 0.), true);
+    unit.kind = crate::ai::nav::units::kind::DROIDEKA;
+    // Rolled (reported as Crouch) with standing stance: must not press crouch.
+    unit.soldier.as_mut().unwrap().posture = crate::ai::nav::units::Posture::Crouch;
+    let mut intent = Intent::default();
+    apply_jet_and_posture_swbf2(&unit, &mut intent, false, false, Vec3::default(), 0., false);
+    assert!(!intent.crouch && !intent.prone);
+    // Deployed (Stand) with crouching combat stance: must not press crouch.
+    unit.soldier.as_mut().unwrap().posture = crate::ai::nav::units::Posture::Stand;
+    let mut intent = Intent::default();
+    apply_jet_and_posture_swbf2(&unit, &mut intent, false, false, Vec3::default(), 1., false);
+    assert!(!intent.crouch && !intent.prone);
+}
+
+#[test]
 fn a_body_jetting_at_a_target_steers_its_stick_at_the_target_and_only_in_the_jet() {
     use super::goto::jet_stick;
     let mut unit = make_soldier(8, Vec3::new(0., 5., 0.), true);
@@ -3457,6 +3497,8 @@ fn swbf2_spreads_routes_across_weighted_branches_and_hub_discs() {
         let mut h = Swbf2GroundGoto::new(ctrl);
         let mut world = TestWorld::new(seed);
         let mut unit = make_soldier(1, Vec3::new(0.0, 0.0, 0.0), false);
+        // One order a tick (the tick's order starts are limited).
+        nav.swbf2.as_mut().unwrap().begin_tick(seed);
         nav.swbf2_ground_goto(&mut h, &mut unit, &mut world, goal, GotoMode::Route);
         assert!(!h.failed, "seed {seed} should plan");
         let leg = nav.swbf2.as_ref().unwrap().legs[ctrl].expect("first leg");
@@ -3630,4 +3672,469 @@ fn a_one_way_arc_takes_no_point_and_a_jump_arc_only_as_the_nearest() {
     let graph = nav.swbf2.as_ref().unwrap().graph.as_ref().unwrap();
     let att = graph.attach_2d(Vec3::new(10., 0., 0.), 1, false);
     assert_eq!((att.kind, att.arc), (0, Some(1)), "the jump arc, as the nearest: {att:?}");
+}
+
+#[test]
+fn a_soldier_pressed_against_a_parapet_steps_back_and_around_and_reports_wall_normal() {
+    let data = json::parse_bytes(br#"{"schema":2}"#).unwrap();
+    let mut nav = MapNavigation::new_swbf2(&data, None, None, Default::default()).unwrap();
+    let mut world = TestWorld::new(71);
+    let mut unit = make_soldier(1, Vec3::new(0.0, 0.0, 0.0), false);
+    let mut h = Swbf2GroundGoto::new(nav.new_control());
+    nav.swbf2_ground_goto(&mut h, &mut unit, &mut world, Vec3::new(10.0, 0.0, 0.0), GotoMode::Route);
+    let mut stepped_back_and_around = false;
+    for _ in 0..30 {
+        unit.soldier.as_mut().unwrap().avoidance = Some(Vec3::new(-1.0, 0.0, 0.0));
+        world.time += 1.0 / 60.0;
+        let _ = nav.swbf2_navigation_input(h.control, &mut unit, 1.0 / 60.0, None, true, &mut world);
+        let target = nav.controls[h.control].request.steering_target;
+        if target.x < unit.position.x - 0.5 && v8math::abs(target.z) > 1.0 {
+            stepped_back_and_around = true;
+            assert_ne!(nav.controls[h.control].avoid_side, 0.0);
+            break;
+        }
+    }
+    assert!(stepped_back_and_around, "sustained parapet press must step back and around");
+    let normal = nav.swbf2.as_ref().unwrap().wall_normal(h.control).expect("recent wall normal");
+    assert!(normal.x < -0.9, "outward parapet normal should point back from wall: {normal:?}");
+}
+
+#[test]
+fn a_direct_walk_stalled_against_a_parapet_fails_instead_of_pressing_forever() {
+    let data = json::parse_bytes(br#"{"schema":2}"#).unwrap();
+    let mut nav = MapNavigation::new_swbf2(&data, None, None, Default::default()).unwrap();
+    let mut world = TestWorld::new(73);
+    let mut unit = make_soldier(1, Vec3::new(0.0, 0.0, 0.0), false);
+    let mut h = Swbf2GroundGoto::new(nav.new_control());
+    nav.swbf2_ground_goto(&mut h, &mut unit, &mut world, Vec3::new(10.0, 0.0, 0.0), GotoMode::Direct);
+    for _ in 0..240 {
+        world.time += 1.0 / 60.0;
+        nav.swbf2_ground_tick(&mut h, &mut unit, &mut world, 1.0 / 60.0);
+        if h.failed {
+            break;
+        }
+    }
+    assert!(h.failed, "stalled GotoMode::Direct walk must fail rather than press forever");
+}
+
+#[test]
+fn a_short_walk_across_a_parapet_from_inside_a_hub_detours_through_an_unwalled_hub() {
+    let data = json::parse_bytes(br#"{"schema":2,"plan":{
+        "hubs":[
+            {"position":[0,12,0],"radius":4},
+            {"position":[0,12,12],"radius":3}
+        ],
+        "arcs":[
+            {"start":0,"end":1,"filterFlags":1}
+        ]
+    }}"#).unwrap();
+    let mut nav = MapNavigation::new_swbf2(&data, None, None, Default::default()).unwrap();
+    let mut world = TestWorld::new(79).with_wall(5.0, -20.0, 5.0, 20.0);
+    let mut unit = make_soldier(1, Vec3::new(2.0, 12.0, 0.0), false);
+    let mut h = Swbf2GroundGoto::new(nav.new_control());
+    nav.swbf2_ground_goto(&mut h, &mut unit, &mut world, Vec3::new(12.0, 0.0, 0.0), GotoMode::Route);
+    assert!(!h.failed && nav.control_following(h.control));
+    let wp = nav.controls[h.control].executor.as_ref().unwrap().waypoint;
+    assert!(wp.z > 6.0 && wp.x < 5.0, "expected detour toward unwalled hub 1 instead of parapet: {wp:?}");
+}
+
+#[test]
+fn bot_orders_past_the_ticks_allowance_wait_a_tick_and_keep_their_goal() {
+    let data = json::parse_bytes(br#"{"schema":2,"plan":{
+        "branchCount":1,
+        "hubs":[
+            {"position":[0,0,0],"radius":3,"slots":[0,255,255,255,255,255,255,255],"weightCounts":[0,0,0,0,0],"weights":[]},
+            {"position":[80,0,0],"radius":3,"slots":[0,255,255,255,255,255,255,255],"weightCounts":[0,0,0,0,0],"weights":[]}
+        ],
+        "arcs":[{"start":0,"end":1,"filterFlags":1}]
+    },"barriers":[]}"#).unwrap();
+    let mut nav = MapNavigation::new_swbf2(&data, None, None, Default::default()).unwrap();
+    let goal = Vec3::new(80.0, 0.0, 0.0);
+    let allowance = super::Swbf2Nav::ORDER_STARTS_PER_TICK;
+    let mut bots = Vec::new();
+    nav.swbf2.as_mut().unwrap().begin_tick(1);
+    for seed in 0..allowance as u32 + 4 {
+        let ctrl = nav.new_control();
+        let mut h = Swbf2GroundGoto::new(ctrl);
+        let mut world = TestWorld::new(seed + 1);
+        let mut unit = make_soldier(1, Vec3::new(0.0, 0.0, 0.0), false);
+        nav.swbf2_ground_goto(&mut h, &mut unit, &mut world, goal, GotoMode::Route);
+        bots.push((ctrl, h, unit, world));
+    }
+    let planned = |nav: &MapNavigation, ctrl: usize| nav.swbf2.as_ref().unwrap().legs[ctrl].is_some();
+    assert_eq!(bots.iter().filter(|b| planned(&nav, b.0)).count(), allowance, "the tick plans its allowance");
+    assert!(bots.iter().all(|b| !b.1.failed), "no order fails for waiting");
+    nav.swbf2.as_mut().unwrap().begin_tick(2);
+    for (_, h, unit, world) in bots.iter_mut() {
+        nav.swbf2_ground_tick(h, unit, world, 1.0 / 60.0);
+    }
+    assert!(bots.iter().all(|b| planned(&nav, b.0)), "the waiting orders start on the next tick");
+    assert!(
+        bots.iter().all(|b| (b.1.destination.x - goal.x).abs() < 0.1 && (b.1.destination.z - goal.z).abs() < 0.1),
+        "with the goal they were given"
+    );
+}
+
+/// Bots late in the order the AI runs them are not kept waiting by earlier bots' fresh orders: the tick's route
+/// starts go to the oldest waiting walks first, and a waiting walk keeps its replans when it starts.
+#[test]
+fn a_waiting_route_walk_starts_before_fresh_orders_given_ahead_of_it() {
+    let data = json::parse_bytes(br#"{"schema":2,"plan":{
+        "branchCount":1,
+        "hubs":[
+            {"position":[0,0,0],"radius":3,"slots":[0,255,255,255,255,255,255,255],"weightCounts":[0,0,0,0,0],"weights":[]},
+            {"position":[80,0,0],"radius":3,"slots":[0,255,255,255,255,255,255,255],"weightCounts":[0,0,0,0,0],"weights":[]}
+        ],
+        "arcs":[{"start":0,"end":1,"filterFlags":1}]
+    },"barriers":[]}"#).unwrap();
+    let mut nav = MapNavigation::new_swbf2(&data, None, None, Default::default()).unwrap();
+    let goal = Vec3::new(80.0, 0.0, 0.0);
+    let allowance = super::Swbf2Nav::ORDER_STARTS_PER_TICK;
+    let planned = |nav: &MapNavigation, ctrl: usize| nav.swbf2.as_ref().unwrap().legs[ctrl].is_some();
+    // The late bot asks after the tick's allowance has gone to bots earlier in the order.
+    nav.swbf2.as_mut().unwrap().begin_tick(1);
+    let give = |nav: &mut MapNavigation, seed: u32| {
+        let ctrl = nav.new_control();
+        let mut h = Swbf2GroundGoto::new(ctrl);
+        let mut world = TestWorld::new(seed);
+        let mut unit = make_soldier(1, Vec3::new(0.0, 0.0, 0.0), false);
+        nav.swbf2_ground_goto(&mut h, &mut unit, &mut world, goal, GotoMode::Route);
+        (ctrl, h, unit, world)
+    };
+    for seed in 0..allowance as u32 {
+        give(&mut nav, 100 + seed);
+    }
+    let (late, mut h, mut unit, mut world) = give(&mut nav, 1);
+    h.replans = 1;
+    assert!(!planned(&nav, late) && nav.swbf2_ground_waiting(&h), "past the allowance the walk waits");
+    // Every later tick, earlier bots give fresh orders before the late bot asks again.
+    for tick in 2..5 {
+        nav.swbf2.as_mut().unwrap().begin_tick(tick);
+        for seed in 0..allowance as u32 {
+            give(&mut nav, 1000 * tick + seed);
+        }
+        nav.swbf2_ground_tick(&mut h, &mut unit, &mut world, 1.0 / 60.0);
+        if planned(&nav, late) {
+            assert_eq!(tick, 2, "the waiting walk starts on the next tick");
+            assert_eq!(h.replans, 1, "with its replans as they were");
+            return;
+        }
+    }
+    panic!("the late bot's walk never started");
+}
+
+/// A short soldier walk whose drop check finds no rays left in the tick is not decided without it: it waits a tick
+/// (its start given back), then checks whatever the room and starts.
+#[test]
+fn a_short_walk_waits_for_its_drop_check_and_never_goes_unchecked() {
+    let data = json::parse_bytes(br#"{"schema":2,"plan":{
+        "branchCount":1,
+        "hubs":[
+            {"position":[0,0,0],"radius":12,"slots":[0,255,255,255,255,255,255,255],"weightCounts":[0,0,0,0,0],"weights":[]},
+            {"position":[80,0,0],"radius":3,"slots":[0,255,255,255,255,255,255,255],"weightCounts":[0,0,0,0,0],"weights":[]}
+        ],
+        "arcs":[{"start":0,"end":1,"filterFlags":1}]
+    },"barriers":[]}"#).unwrap();
+    let mut nav = MapNavigation::new_swbf2(&data, None, None, Default::default()).unwrap();
+    let ctrl = nav.new_control();
+    let mut h = Swbf2GroundGoto::new(ctrl);
+    let mut world = TestWorld::new(3);
+    world.no_drop_rays = true;
+    let mut unit = make_soldier(1, Vec3::new(0.0, 0.0, 0.0), false);
+    let goal = Vec3::new(6.0, 0.0, 0.0);
+    nav.swbf2.as_mut().unwrap().begin_tick(1);
+    nav.swbf2_ground_goto(&mut h, &mut unit, &mut world, goal, GotoMode::Route);
+    assert!(h.cursor.is_none() && nav.swbf2_ground_waiting(&h) && world.forced_drops == 0, "the unchecked walk waits");
+    nav.swbf2.as_mut().unwrap().begin_tick(2);
+    nav.swbf2_ground_tick(&mut h, &mut unit, &mut world, 1.0 / 60.0);
+    assert!(h.cursor.is_some() && !h.failed, "it starts on the next tick");
+    assert_eq!(world.forced_drops, 1, "after its check, made whatever the room");
+}
+
+/// A short soldier walk whose drop check never looks (past its reach, not a finite line, no probe) is not waited
+/// for: it starts in the tick it was ordered, holds no rays, and asks for no forced check. (Before, "cannot tell"
+/// for such a walk read as "no rays yet": a walk at the reach's boundary waited for ever, holding the tick's drop
+/// rays from every other bot.)
+#[test]
+fn a_short_walk_whose_drop_check_never_looks_starts_without_waiting() {
+    let data = json::parse_bytes(br#"{"schema":2,"plan":{
+        "branchCount":1,
+        "hubs":[
+            {"position":[0,0,0],"radius":12,"slots":[0,255,255,255,255,255,255,255],"weightCounts":[0,0,0,0,0],"weights":[]},
+            {"position":[80,0,0],"radius":3,"slots":[0,255,255,255,255,255,255,255],"weightCounts":[0,0,0,0,0],"weights":[]}
+        ],
+        "arcs":[{"start":0,"end":1,"filterFlags":1}]
+    },"barriers":[]}"#).unwrap();
+    let mut nav = MapNavigation::new_swbf2(&data, None, None, Default::default()).unwrap();
+    let ctrl = nav.new_control();
+    let mut h = Swbf2GroundGoto::new(ctrl);
+    let mut world = TestWorld::new(3);
+    world.unseen_drops = true;
+    let mut unit = make_soldier(1, Vec3::new(0.0, 0.0, 0.0), false);
+    let goal = Vec3::new(6.0, 0.0, 0.0);
+    nav.swbf2.as_mut().unwrap().begin_tick(1);
+    nav.swbf2_ground_goto(&mut h, &mut unit, &mut world, goal, GotoMode::Route);
+    assert!(h.cursor.is_some() && !h.failed && !nav.swbf2_ground_waiting(&h), "it starts at once");
+    assert_eq!(nav.swbf2.as_ref().unwrap().drop_holder(), None, "no rays held for it");
+    assert_eq!(world.forced_drops, 0);
+}
+
+/// Seven short soldier walks ordered in one tick whose drop checks find no rays: the tick begins no more route
+/// searches than its starts, the walks wait in the order they were given, and every later tick the oldest one starts
+/// (on the rays held for it), however the bots' turns fall. (Before, a walk that gave its start back returned it to
+/// the tick, so a seventh search began, and each went back at one fixed place: the line came out reversed and the
+/// younger walks went first.)
+#[test]
+fn walks_waiting_for_their_drop_checks_keep_their_order_and_the_ticks_starts() {
+    let data = json::parse_bytes(br#"{"schema":2,"plan":{
+        "branchCount":1,
+        "hubs":[
+            {"position":[0,0,0],"radius":12,"slots":[0,255,255,255,255,255,255,255],"weightCounts":[0,0,0,0,0],"weights":[]},
+            {"position":[80,0,0],"radius":3,"slots":[0,255,255,255,255,255,255,255],"weightCounts":[0,0,0,0,0],"weights":[]}
+        ],
+        "arcs":[{"start":0,"end":1,"filterFlags":1}]
+    },"barriers":[]}"#).unwrap();
+    let mut nav = MapNavigation::new_swbf2(&data, None, None, Default::default()).unwrap();
+    let goal = Vec3::new(6.0, 0.0, 0.0);
+    let starts = super::Swbf2Nav::ORDER_STARTS_PER_TICK;
+    nav.swbf2.as_mut().unwrap().begin_tick(1);
+    let mut walks: Vec<_> = (0..7u32).map(|seed| {
+        let ctrl = nav.new_control();
+        let mut h = Swbf2GroundGoto::new(ctrl);
+        let mut world = TestWorld::new(10 + seed);
+        world.no_drop_rays = true;
+        let mut unit = make_soldier(1, Vec3::new(0.0, 0.0, 0.0), false);
+        nav.swbf2_ground_goto(&mut h, &mut unit, &mut world, goal, GotoMode::Route);
+        (ctrl, h, unit, world)
+    }).collect();
+    let ctrls: Vec<usize> = walks.iter().map(|w| w.0).collect();
+    let s = nav.swbf2.as_ref().unwrap();
+    assert!(s.route_starts[0] as usize <= starts, "searches begun in the tick: {}", s.route_starts[0]);
+    assert_eq!(s.waiting_walks.iter().map(|w| w.who).collect::<Vec<_>>(), ctrls, "waiting in the order given");
+    assert!(walks.iter().all(|(_, h, _, _)| h.cursor.is_none() && nav.swbf2_ground_waiting(h)));
+    for tick in 2..9u32 {
+        nav.swbf2.as_mut().unwrap().begin_tick(tick);
+        // The youngest bots take their turns first.
+        for (_, h, unit, world) in walks.iter_mut().rev() {
+            if h.cursor.is_none() {
+                nav.swbf2_ground_tick(h, unit, world, 1.0 / 60.0);
+            }
+        }
+        assert!(nav.swbf2.as_ref().unwrap().route_starts[0] as usize <= starts, "tick {tick}");
+        let started: Vec<usize> = walks.iter().filter(|w| w.1.cursor.is_some() && !w.1.failed).map(|w| w.0).collect();
+        assert_eq!(started, ctrls[..(tick - 1) as usize], "tick {tick}: the oldest walks have started, in order");
+    }
+}
+
+/// Two walks wait for their drop checks; the first is cancelled and a new soldier on its control is given an order:
+/// the new walk asks afresh, behind the walk still waiting, which starts first. (Before, the cancelled walk's place
+/// stayed in the line and the new soldier inherited it.)
+#[test]
+fn a_cancelled_walk_leaves_the_line_and_a_new_walk_on_its_control_asks_afresh() {
+    let data = json::parse_bytes(br#"{"schema":2,"plan":{
+        "branchCount":1,
+        "hubs":[
+            {"position":[0,0,0],"radius":12,"slots":[0,255,255,255,255,255,255,255],"weightCounts":[0,0,0,0,0],"weights":[]},
+            {"position":[80,0,0],"radius":3,"slots":[0,255,255,255,255,255,255,255],"weightCounts":[0,0,0,0,0],"weights":[]}
+        ],
+        "arcs":[{"start":0,"end":1,"filterFlags":1}]
+    },"barriers":[]}"#).unwrap();
+    let mut nav = MapNavigation::new_swbf2(&data, None, None, Default::default()).unwrap();
+    let goal = Vec3::new(6.0, 0.0, 0.0);
+    nav.swbf2.as_mut().unwrap().begin_tick(1);
+    let (c0, c1) = (nav.new_control(), nav.new_control());
+    let walk = |nav: &mut MapNavigation, ctrl: usize, seed: u32| {
+        let mut h = Swbf2GroundGoto::new(ctrl);
+        let mut world = TestWorld::new(seed);
+        world.no_drop_rays = true;
+        let mut unit = make_soldier(1, Vec3::new(0.0, 0.0, 0.0), false);
+        nav.swbf2_ground_goto(&mut h, &mut unit, &mut world, goal, GotoMode::Route);
+        (h, unit, world)
+    };
+    let (mut h0, _, _) = walk(&mut nav, c0, 1);
+    let (mut h1, mut u1, mut w1) = walk(&mut nav, c1, 2);
+    let line = |nav: &MapNavigation| nav.swbf2.as_ref().unwrap().waiting_walks.iter().map(|w| w.who).collect::<Vec<_>>();
+    assert_eq!(line(&nav), [c0, c1]);
+    nav.swbf2_ground_cancel(&mut h0);
+    assert_eq!(line(&nav), [c1], "the cancelled walk left the line");
+    let (mut h2, mut u2, mut w2) = walk(&mut nav, c0, 3);
+    assert_eq!(line(&nav), [c1, c0], "the new walk asks behind the one waiting");
+    nav.swbf2.as_mut().unwrap().begin_tick(2);
+    nav.swbf2_ground_tick(&mut h2, &mut u2, &mut w2, 1.0 / 60.0);
+    nav.swbf2_ground_tick(&mut h1, &mut u1, &mut w1, 1.0 / 60.0);
+    assert!(h1.cursor.is_some() && h2.cursor.is_none(), "the walk that waited longer starts first");
+}
+
+/// Two walks wait for their drop checks. The first starts on the rays held for it, then its order is given again in
+/// the same tick (its target moved) and the held rays are spent: the new walk waits behind the second, which starts
+/// on the next tick. (Before, the new walk took the first one's age and its hold, and the second never started.)
+#[test]
+fn a_walk_given_again_after_its_start_does_not_keep_the_first_ones_place() {
+    let data = json::parse_bytes(br#"{"schema":2,"plan":{
+        "branchCount":1,
+        "hubs":[
+            {"position":[0,0,0],"radius":12,"slots":[0,255,255,255,255,255,255,255],"weightCounts":[0,0,0,0,0],"weights":[]},
+            {"position":[80,0,0],"radius":3,"slots":[0,255,255,255,255,255,255,255],"weightCounts":[0,0,0,0,0],"weights":[]}
+        ],
+        "arcs":[{"start":0,"end":1,"filterFlags":1}]
+    },"barriers":[]}"#).unwrap();
+    let mut nav = MapNavigation::new_swbf2(&data, None, None, Default::default()).unwrap();
+    nav.swbf2.as_mut().unwrap().begin_tick(1);
+    let (ca, cb) = (nav.new_control(), nav.new_control());
+    let mut walks: Vec<_> = [ca, cb].into_iter().enumerate().map(|(i, ctrl)| {
+        let mut h = Swbf2GroundGoto::new(ctrl);
+        let mut world = TestWorld::new(20 + i as u32);
+        world.no_drop_rays = true;
+        let mut unit = make_soldier(1, Vec3::new(0.0, 0.0, 0.0), false);
+        nav.swbf2_ground_goto(&mut h, &mut unit, &mut world, Vec3::new(6.0, 0.0, 0.0), GotoMode::Route);
+        (h, unit, world)
+    }).collect();
+    for tick in 2..6u32 {
+        nav.swbf2.as_mut().unwrap().begin_tick(tick);
+        for (_, _, world) in walks.iter_mut() {
+            world.forced_left = 1;
+        }
+        let (h, unit, world) = &mut walks[0];
+        if h.cursor.is_none() {
+            nav.swbf2_ground_tick(h, unit, world, 1.0 / 60.0);
+        }
+        // Its target moved: the order is given again.
+        let goal = Vec3::new(6.0 + 0.4 * f64::from(tick), 0.0, 0.0);
+        nav.swbf2_ground_goto(h, unit, world, goal, GotoMode::Route);
+        let (h, unit, world) = &mut walks[1];
+        if h.cursor.is_none() {
+            nav.swbf2_ground_tick(h, unit, world, 1.0 / 60.0);
+        }
+        if walks[1].0.cursor.is_some() {
+            assert!(tick <= 3, "the second walk started at tick {tick}");
+            return;
+        }
+    }
+    panic!("the second walk never started");
+}
+
+/// A walk past the tick's starts waits; its owner then gives it no further order for many ticks (a bot following
+/// its leader in formation decides again only now and then). The tick's start goes on with it: it keeps its place
+/// and begins on the next tick. (Before, a waiting walk asked again only when its owner did: its place lapsed after
+/// two ticks and the bot stood until its next decision.)
+#[test]
+fn a_waiting_walk_begins_without_its_owner_asking_again() {
+    let data = json::parse_bytes(br#"{"schema":2,"plan":{
+        "branchCount":1,
+        "hubs":[
+            {"position":[0,0,0],"radius":3,"slots":[0,255,255,255,255,255,255,255],"weightCounts":[0,0,0,0,0],"weights":[]},
+            {"position":[80,0,0],"radius":3,"slots":[0,255,255,255,255,255,255,255],"weightCounts":[0,0,0,0,0],"weights":[]}
+        ],
+        "arcs":[{"start":0,"end":1,"filterFlags":1}]
+    },"barriers":[]}"#).unwrap();
+    let mut nav = MapNavigation::new_swbf2(&data, None, None, Default::default()).unwrap();
+    let goal = Vec3::new(80.0, 0.0, 0.0);
+    nav.swbf2.as_mut().unwrap().begin_tick(1);
+    for seed in 0..super::Swbf2Nav::ORDER_STARTS_PER_TICK as u32 {
+        let ctrl = nav.new_control();
+        let mut h = Swbf2GroundGoto::new(ctrl);
+        let mut world = TestWorld::new(100 + seed);
+        let mut unit = make_soldier(1, Vec3::new(0.0, 0.0, 0.0), false);
+        nav.swbf2_ground_goto(&mut h, &mut unit, &mut world, goal, GotoMode::Route);
+    }
+    let ctrl = nav.new_control();
+    let mut h = Swbf2GroundGoto::new(ctrl);
+    let mut world = TestWorld::new(1);
+    let mut unit = make_soldier(1, Vec3::new(0.0, 0.0, 0.0), false);
+    nav.swbf2_ground_goto(&mut h, &mut unit, &mut world, goal, GotoMode::Route);
+    assert!(nav.swbf2_ground_waiting(&h) && nav.swbf2_ground_place(0, &h).is_some(), "waits in the line");
+    for tick in 2..6u32 {
+        nav.swbf2.as_mut().unwrap().begin_tick(tick);
+        if nav.swbf2_ground_place(0, &h).is_some() {
+            nav.swbf2_ground_resume(&mut h, &mut unit, &mut world);
+        }
+        if !nav.swbf2_ground_waiting(&h) {
+            assert_eq!(tick, 2, "begins on the next tick");
+            assert!(nav.swbf2.as_ref().unwrap().legs[ctrl].is_some());
+            return;
+        }
+    }
+    panic!("the waiting walk never began");
+}
+
+/// Four walks wait in the reverse of their helpers' order. The tick's start goes on with them as `resume_walks`
+/// does (oldest first by the key `swbf2_ground_place` gives, a cursor past each one served): every one is served
+/// and begins. (Before, the key was a place in the line, which moves as walks are served: two were passed over and
+/// one, no longer asked, lost its place.)
+#[test]
+fn every_waiting_walk_is_served_at_the_ticks_start_however_the_line_moves() {
+    let data = json::parse_bytes(br#"{"schema":2,"plan":{
+        "branchCount":1,
+        "hubs":[
+            {"position":[0,0,0],"radius":3,"slots":[0,255,255,255,255,255,255,255],"weightCounts":[0,0,0,0,0],"weights":[]},
+            {"position":[80,0,0],"radius":3,"slots":[0,255,255,255,255,255,255,255],"weightCounts":[0,0,0,0,0],"weights":[]}
+        ],
+        "arcs":[{"start":0,"end":1,"filterFlags":1}]
+    },"barriers":[]}"#).unwrap();
+    let mut nav = MapNavigation::new_swbf2(&data, None, None, Default::default()).unwrap();
+    let goal = Vec3::new(80.0, 0.0, 0.0);
+    nav.swbf2.as_mut().unwrap().begin_tick(1);
+    for seed in 0..super::Swbf2Nav::ORDER_STARTS_PER_TICK as u32 {
+        let ctrl = nav.new_control();
+        let mut h = Swbf2GroundGoto::new(ctrl);
+        let mut world = TestWorld::new(100 + seed);
+        let mut unit = make_soldier(1, Vec3::new(0.0, 0.0, 0.0), false);
+        nav.swbf2_ground_goto(&mut h, &mut unit, &mut world, goal, GotoMode::Route);
+    }
+    let mut waiting: Vec<_> = (0..4u32).map(|seed| {
+        (Swbf2GroundGoto::new(nav.new_control()), make_soldier(1, Vec3::new(0.0, 0.0, 0.0), false), TestWorld::new(200 + seed))
+    }).collect();
+    for (h, unit, world) in waiting.iter_mut().rev() {
+        nav.swbf2_ground_goto(h, unit, world, goal, GotoMode::Route);
+        assert!(nav.swbf2_ground_waiting(h));
+    }
+    nav.swbf2.as_mut().unwrap().begin_tick(2);
+    let mut last = None;
+    loop {
+        let next = waiting.iter().enumerate()
+            .filter_map(|(slot, (h, _, _))| nav.swbf2_ground_place(slot, h).map(|(p, _)| ((p.0, p.1, p.2), slot)))
+            .filter(|(order, _)| last < Some(*order))
+            .min();
+        let Some((order, slot)) = next else { break };
+        last = Some(order);
+        let (h, unit, world) = &mut waiting[slot];
+        nav.swbf2_ground_resume(h, unit, world);
+    }
+    let still: Vec<usize> = waiting.iter().enumerate().filter(|(_, w)| nav.swbf2_ground_waiting(&w.0)).map(|(i, _)| i).collect();
+    assert!(still.is_empty(), "walks passed over: {still:?}");
+}
+
+/// The same seven waiting walks, but on the next tick the sixth finds rays enough for its own check: it still waits
+/// behind the older walks, and only the oldest starts. (Before, it used the rays left over and started ahead of the
+/// five walks waiting before it.)
+#[test]
+fn a_younger_waiting_walk_with_rays_to_spare_does_not_start_ahead_of_older_ones() {
+    let data = json::parse_bytes(br#"{"schema":2,"plan":{
+        "branchCount":1,
+        "hubs":[
+            {"position":[0,0,0],"radius":12,"slots":[0,255,255,255,255,255,255,255],"weightCounts":[0,0,0,0,0],"weights":[]},
+            {"position":[80,0,0],"radius":3,"slots":[0,255,255,255,255,255,255,255],"weightCounts":[0,0,0,0,0],"weights":[]}
+        ],
+        "arcs":[{"start":0,"end":1,"filterFlags":1}]
+    },"barriers":[]}"#).unwrap();
+    let mut nav = MapNavigation::new_swbf2(&data, None, None, Default::default()).unwrap();
+    let goal = Vec3::new(6.0, 0.0, 0.0);
+    nav.swbf2.as_mut().unwrap().begin_tick(1);
+    let mut walks: Vec<_> = (0..7u32).map(|seed| {
+        let ctrl = nav.new_control();
+        let mut h = Swbf2GroundGoto::new(ctrl);
+        let mut world = TestWorld::new(10 + seed);
+        world.no_drop_rays = true;
+        let mut unit = make_soldier(1, Vec3::new(0.0, 0.0, 0.0), false);
+        nav.swbf2_ground_goto(&mut h, &mut unit, &mut world, goal, GotoMode::Route);
+        (ctrl, h, unit, world)
+    }).collect();
+    walks[5].3.no_drop_rays = false;
+    nav.swbf2.as_mut().unwrap().begin_tick(2);
+    for (_, h, unit, world) in walks.iter_mut().rev() {
+        nav.swbf2_ground_tick(h, unit, world, 1.0 / 60.0);
+    }
+    let started: Vec<usize> = walks.iter().filter(|w| w.1.cursor.is_some()).map(|w| w.0).collect();
+    assert_eq!(started, [walks[0].0], "only the oldest");
+    assert!(walks[5].1.cursor.is_none() && nav.swbf2_ground_waiting(&walks[5].1));
 }

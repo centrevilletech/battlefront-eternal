@@ -714,6 +714,10 @@ pub trait World: Draws {
     /// `units.query(center, radius, out, filter)`: living members by their
     /// broadphase sphere, in registry order, filtered.
     fn query(&mut self, center: &Vector3, radius: f64, filter: QueryFilter) -> List<Obj>;
+    /// Registry queries made so far this tick (the Enhanced 2005 checks yield to the scans: cost).
+    fn queries_this_tick(&self) -> u32 { 0 }
+    /// Observation only (cost): the Enhanced 2005 check pass starts; the tick's queries so far are the scans'.
+    fn note_scans_done(&self) {}
     /// `units.relation(a, b)`.
     fn relation(&mut self, a: f64, b: f64) -> f64;
     /// `units.living()`: every living member, in registry order.

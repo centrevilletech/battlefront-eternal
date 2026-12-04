@@ -132,6 +132,20 @@ impl Population {
         let index=self.index(post_ref(Some(post))).ok_or(Stale::Post)?;
         if !present(store,post) {return Err(Stale::Post);}
         if old==new {return Ok(());}
+        if self.swbf2 && !self.enhanced {
+            if new>0. {
+                for team in 1..8 {
+                    let team=team as f64;let before=teams.relation(team,old);let after=teams.relation(team,new);
+                    if before<1. && after>0. {
+                        let defend=row(store,&self.policies[index],facts).defend_weight(teams.faction(team));
+                        if defend.is_nan() || defend<=0. {
+                            self.reassign(store,commands,roster,random,teams,facts,now,post,team);
+                        }
+                    }
+                }
+            }
+            return Ok(());
+        }
         for team in 1..8 {
             let team=team as f64;let before=teams.relation(team,old);let after=teams.relation(team,new);
             if (before<1. && after>0.)||(before>=1. && after<1.) {
@@ -193,7 +207,8 @@ impl Population {
             if view.friendly(team,&|a,b|teams.relation(a,b)) && !defend { continue; }
             if driver && v8math::to_int32(view.bans)&v8math::to_int32(mask)!=0 { continue; }
             if exclude && previous==Some(i) && !defend { continue; }
-            let mut weight=view.weight(team,faction);
+            // A 2005 map writes its weights by the post's owner (Enhanced 2005 only).
+            let mut weight=if self.swbf2 { view.weight_swbf2(team,faction,&|a,b|teams.relation(a,b)) } else { view.weight(team,faction) };
             if defend { weight=(if weight>0. {weight}else{100.})*2.; }
             if !(weight>0.) {continue;}
             if !defend && owner==0. {weight*=1.5;}

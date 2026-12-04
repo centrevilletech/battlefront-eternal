@@ -1959,16 +1959,42 @@ def piece_models(units):
     return names
 
 
+def pickup_models(units, classes):
+    """The models (GeometryName, lower case) of the power-ups a side's soldiers drop at their death
+    (DropItemClass), from a prepared units.json's classes and the side's class tables (classes.json)."""
+    table = {name.lower(): entry for name, entry in ((classes or {}).get("entc") or {}).items()}
+    names = set()
+    for d in (units or {}).values():
+        for k, v in d.get("properties") or ():
+            if k.lower() != "dropitemclass" or not isinstance(v, str):
+                continue
+            current, geometry, seen = v.strip().lower(), None, set()
+            while current in table and current not in seen and geometry is None:
+                seen.add(current)
+                entry = table[current]
+                found = [value for key, value in entry.get("properties") or () if key.lower() == "geometryname"]
+                geometry = found[-1] if found else None
+                current = str(entry.get("base") or "").lower()
+            if isinstance(geometry, str) and geometry.split():
+                names.add(geometry.split()[0].lower())
+    return names
+
+
 def extract_pieces_swbf2(side, shared):
     """The pieces a side's droids, droidekas and hulls come apart in, and the ones their death
     explosions throw, with the textures the side's folder lacks, into PUBLIC/pieces/<side>/ (chunks.json last, written
     even when the side has none). Presentation only and outside the side's own folder: a copy
     prepared before the pieces existed gets them without preparing its side again. Reads the
-    prepared side's units.json for its classes."""
+    prepared side's units.json for its classes. The models of the power-ups its soldiers drop
+    (pickup_models, from its classes.json) are in the same pack, and pickups.json, written after
+    chunks.json, names them: a pack built before they were has no pickups.json and is built again."""
     from extract import side_archive, write_meshes, write_textures
 
     units_file = json.loads((PUBLIC / "sides" / side / "units.json").read_text(encoding="utf-8"))
-    wanted = piece_models(units_file.get("units"))
+    classes_path = PUBLIC / "sides" / side / "classes.json"
+    classes = json.loads(classes_path.read_text(encoding="utf-8")) if classes_path.exists() else {}
+    pickups = pickup_models(units_file.get("units"), classes)
+    wanted = piece_models(units_file.get("units")) | pickups
     out = PUBLIC / "pieces" / side
     out.mkdir(parents=True, exist_ok=True)
     records, tex_paths = {}, {}
@@ -1992,7 +2018,9 @@ def extract_pieces_swbf2(side, shared):
                     if part.get(k) and part[k].lower() not in side_has}
             tex_paths = _write_textures_once(write_textures, textures, used, out / "textures")
     write_text_lf(out / "chunks.json", json.dumps({"models": records, "textures": tex_paths}))
-    print(f"  swbf2 pieces {side}: models={len(records)} textures={len(tex_paths)}", flush=True)
+    write_text_lf(out / "pickups.json", json.dumps({"models": sorted(n for n in pickups if n in records)}))
+    print(f"  swbf2 pieces {side}: models={len(records)} textures={len(tex_paths)} "
+          f"pickups={sum(n in records for n in pickups)}", flush=True)
 
 
 def extract_energy_swbf2(name, shared):

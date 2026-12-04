@@ -173,6 +173,7 @@ impl Core {
         self.objective_scratch.reserve(posts);
         self.objectives.threat_at.reserve(posts);
         self.objectives.recruit_at.reserve(posts.saturating_mul(7));
+        self.objectives.last_owner.reserve(posts);
         self.repair.reservations.reserve(self.character_count);
         self.repair.futile.reserve(repair_jobs);
         self.human_order.reserve(targets.saturating_sub(self.human_order.len()));
@@ -882,7 +883,9 @@ impl Core {
                     let character = self.controllers[ci].character;
                     w.character(character).objective
                 });
-                Made::Kind(AgentKind::Objective(ObjectiveAgent::new(flavor, enhanced, post, classes)))
+                let mut agent = ObjectiveAgent::new(flavor, enhanced, post, classes);
+                agent.swbf2 = self.options.swbf2;
+                Made::Kind(AgentKind::Objective(agent))
             }
             4.0 => Made::Kind(AgentKind::WaitSecondary),
             5.0 => {
@@ -1467,7 +1470,18 @@ impl Core {
                 *retried_at = position;
             }
         }
-        let cube = v::scale(agents::random_cube(&mut || d.b_uniform()), 10.0);
+        let mut cube = v::scale(agents::random_cube(&mut || d.b_uniform()), 10.0);
+        if self.options.swbf2 {
+            if let Some(n) = self.controllers[ci].nav_control.and_then(|c| c.wall_normal) {
+                let dot = cube.x * n.x + cube.z * n.z;
+                if dot < 0.0 {
+                    cube.x -= 2.0 * dot * n.x;
+                    cube.z -= 2.0 * dot * n.z;
+                }
+                cube.x += n.x * 2.0;
+                cube.z += n.z * 2.0;
+            }
+        }
         let point = v::add(position, cube);
         self.helper_goto(w, ci, point, world::GotoMode::Straight);
         let now = self.now(w);
@@ -1484,6 +1498,25 @@ impl Core {
         let forward_speed = u.soldier.and_then(|s| s.max_speed).or_else(|| u.class_def.as_ref().and_then(|c| c.max_speed)).unwrap_or(0.0);
         let radius = w.unit_sphere_radius(unit).unwrap_or(0.5);
         patrol::arrived_at_objective(&w.post(post), u.position, forward_speed, radius, offset, self.options.bind.population)
+    }
+
+    /// cpOffset: a point drawn within the post's capture region. The 2005 bots draw again, up to three more times,
+    /// while the point has no floor under it (a rule of ours: the capture region of a post on a ledge, such as
+    /// Utapau's cp2 over the sinkhole, reaches over the drop, and a bot walked straight off the edge to it); after
+    /// four floorless draws they take the region's centre. The 2004 bots draw once.
+    fn post_offset<W:AiWorld+?Sized>(&self, w: &mut W, post: &world::PostSnap, center: Vec3, d: &mut dyn Draws) -> Vec3 {
+        let population = self.options.bind.population;
+        let offset = patrol::cp_offset(post, population, d);
+        if !self.options.swbf2 || w.objective_floor(v::add(center, offset)) {
+            return offset;
+        }
+        for _ in 0..3 {
+            let again = patrol::cp_offset(post, population, d);
+            if w.objective_floor(v::add(center, again)) {
+                return again;
+            }
+        }
+        Vec3::new(0.0, 0.0, 0.0)
     }
 
     fn approach<W:AiWorld+?Sized>(&mut self, w: &mut W, d: &mut dyn Draws, ci: usize) {
@@ -1512,7 +1545,7 @@ impl Core {
         let offset = if let Some(point) = support_point {
             v::sub(point, center)
         } else {
-            patrol::cp_offset(&post, population, d)
+            self.post_offset(w, &post, center, d)
         };
         let point = v::add(center, offset);
         if let Some(o) = self.objective_mut(ci) {
@@ -2416,7 +2449,7 @@ impl Core {
                 let Some(post) = post else { return };
                 let post_snap = w.post(post).clone();
                 let center = patrol::cp_center(&post_snap, population);
-                let offset = patrol::cp_offset(&post_snap, population, d);
+                let offset = self.post_offset(w, &post_snap, center, d);
                 self.helper_goto(w, ci, v::add(center, offset), world::GotoMode::Route);
                 if let Some(o) = self.objective_mut(ci) {
                     o.patrol.centered = false;
@@ -2518,9 +2551,42 @@ impl Core {
                 }
             };
             if stale {
-                self.request_objective(w, d, ci, true);
-                self.request_state(Owner::Patrol(ci), fsm::DONE);
-                return;
+                let swbf2_classic = self.options.swbf2 && !self.options.bind.enhanced;
+                if swbf2_classic
+                    && population
+                    && post.is_some_and(|p| patrol::has_capture_region_pop(&w.post(p), population))
+                {
+                    let seat = w.crew(character);
+                    let picked = if let Some(driver) = seat
+                        .as_ref()
+                        .and_then(|s| (!s.is_driver).then_some(s.driver))
+                        .flatten()
+                    {
+                        if !w.character(driver).human {
+                            w.character(driver).objective
+                        } else {
+                            self.objectives_select(w, d, character, false, post)
+                        }
+                    } else {
+                        self.objectives_select(w, d, character, false, post)
+                    };
+                    if picked != post {
+                        self.objectives_publish(w, character, picked);
+                        if seat.as_ref().is_some_and(|s| s.is_driver) {
+                            for other in w.crew_occupants(character) {
+                                if other != character && !w.character(other).human {
+                                    self.objectives_publish(w, other, picked);
+                                }
+                            }
+                        }
+                        self.request_state(Owner::Patrol(ci), fsm::DONE);
+                        return;
+                    }
+                } else {
+                    self.request_objective(w, d, ci, !swbf2_classic);
+                    self.request_state(Owner::Patrol(ci), fsm::DONE);
+                    return;
+                }
             }
         }
         match state {
@@ -2570,8 +2636,11 @@ impl Core {
                             let center = patrol::cp_center(&w.post(p), population);
                             self.helper_goto(w, ci, center, world::GotoMode::Route);
                         } else if expires == 0.0 {
+                            // An Enhanced 2005 bot that cannot step into the capture region chooses again after
+                            // 6 s instead of standing 20 s outside it.
+                            let wait = if self.options.swbf2 && self.objectives.enhanced { 6.0 } else { 20.0 };
                             if let Some(o) = self.objective_mut(ci) {
-                                o.patrol.expires = now + 20.0;
+                                o.patrol.expires = now + wait;
                             }
                         } else if expires < now {
                             if self.request_objective(w, d, ci, true).is_some() {
@@ -2873,8 +2942,21 @@ impl Core {
             let now = self.now(w);
             let revalidate_at = self.objective(ci).map(|o| o.snipe.revalidate_at).unwrap_or(0.0);
             if now > revalidate_at {
+                // Enhanced 2005: a soldier holds a snipe hint 8 s (a scout 30 s) when nothing is in sight, then goes
+                // back to its post order and takes no hint for 30 s.
+                let enhanced = self.options.swbf2 && self.objectives.enhanced;
+                let scout = self.objective(ci).is_some_and(|o| o.flavor == ObjectiveFlavor::Scout);
+                let hold = if scout { 30.0 } else { 8.0 };
+                if revalidate_at > 0.0 && enhanced
+                    && !(self.options.bind.combat && self.combat_retained(w, ci, |w| w.combat_current_target(ci)).is_some()) {
+                    if let Some(o) = self.objective_mut(ci) {
+                        o.snipe.retry_at = Some(now + 30.0);
+                    }
+                    self.request_state(Owner::Snipe(ci), fsm::DONE);
+                    return;
+                }
                 if let Some(o) = self.objective_mut(ci) {
-                    o.snipe.revalidate_at = now + 15.0;
+                    o.snipe.revalidate_at = now + if enhanced { hold } else { 15.0 };
                 }
                 let hint = self.objective(ci).and_then(|o| o.snipe.hint);
                 let suitable = match hint {
@@ -4640,6 +4722,23 @@ impl Core {
         if old_owner == new_owner {
             return;
         }
+        if self.options.swbf2 && !self.options.bind.enhanced {
+            if new_owner > 0.0 {
+                for team in 1..8 {
+                    let team = team as f64;
+                    let before = self.relation(team, old_owner);
+                    let after = self.relation(team, new_owner);
+                    if before < 1.0 && after > 0.0 {
+                        let faction = self.faction(team);
+                        let defend = w.objective_post(post).defend_weight(faction);
+                        if defend.is_nan() || defend <= 0.0 {
+                            self.objectives_reassign(w, d, post, team);
+                        }
+                    }
+                }
+            }
+            return;
+        }
         for team in 1..8 {
             let team = team as f64;
             let before = self.relation(team, old_owner);
@@ -4725,6 +4824,26 @@ impl Core {
         };
         let mut list=w.index_buffer();
         let mut weights=w.weight_buffer();
+        // Enhanced 2005 fairness: the posts each side holds, and this side's largest weight on the map.
+        let (mut own, mut foe, mut top) = (0.0, 0.0, 0.0f64);
+        if self.options.swbf2 {
+            let side = |values: &[f64; 6]| if faction >= 0.0 && faction == v8math::trunc(faction) {
+                values.get(faction as usize).copied().unwrap_or(0.0)
+            } else { 0.0 };
+            for i in 0..w.posts_len() {
+                let snap = w.post(i);
+                if !snap.active {
+                    continue;
+                }
+                let owner = goals::owner_of(&snap);
+                if owner == team {
+                    own += 1.0;
+                } else if owner != 0.0 && self.relation(team, owner) < 0.0 {
+                    foe += 1.0;
+                }
+                top = v8math::max(top, v8math::max(side(&snap.ai.atk), side(&snap.ai.def)));
+            }
+        }
         for i in 0..w.posts_len() {
             let snap = w.post(i).clone();
             if !snap.active {
@@ -4740,7 +4859,29 @@ impl Core {
             if exclude_previous && previous == Some(i) && !defend {
                 continue;
             }
-            let mut weight = goals::post_weight(&snap, team, faction);
+            // A 2005 map writes its weights by the post's owner, not by team number (Enhanced 2005 only).
+            let mut weight = if self.options.swbf2 {
+                goals::post_weight_swbf2(&snap, team, faction, &|a, b| self.relation(a, b))
+            } else {
+                goals::post_weight(&snap, team, faction)
+            };
+            if self.options.swbf2 && !defend {
+                let owner = goals::owner_of(&snap);
+                let taken = owner != 0.0 && self.relation(team, owner) < 0.0;
+                // Every post an enemy holds is worth retaking (some maps give a side no attack weight at all), and a
+                // side holding fewer posts than its enemy (so losing tickets) weighs the posts it does not hold double.
+                if taken && patrol::has_capture_region_pop(&snap, self.options.bind.population) {
+                    weight = v8math::max(weight, v8math::max(top * 0.25, 1.0));
+                }
+                if own < foe && (taken || owner == 0.0) {
+                    weight *= 2.0;
+                }
+                // A side holding no more posts than its enemy retakes its own neutralised posts before pushing on
+                // (four times their weight; they stand next to its ground).
+                if own <= foe && owner == 0.0 && self.objectives.last_owner.get(i) == Some(&team) {
+                    weight = v8math::max(weight, 1.0) * 4.0;
+                }
+            }
             if defend {
                 weight = (if weight > 0.0 { weight } else { 100.0 }) * 2.0;
             }
@@ -4796,8 +4937,12 @@ impl Core {
         let nearest = dists.iter().copied().fold(f64::INFINITY, v8math::min);
         let mut total = 0.0;
         for i in 0..list.len() {
-            let ratio = nearest / dists[i];
-            weights[i] *= ratio * ratio;
+            // A 2005 battle draws by the weights alone, as the 2005 game's own choice does: the nearest-first pull
+            // sent a side defending a line of posts (Hoth, Endor) to win nearly every battle.
+            if !self.options.swbf2 {
+                let ratio = nearest / dists[i];
+                weights[i] *= ratio * ratio;
+            }
             total += weights[i];
         }
         let mut draw = d.a_uniform() * total;
@@ -4820,6 +4965,9 @@ impl Core {
             return;
         }
         self.objectives.poll_at = now + 1.0;
+        if self.options.swbf2 && self.objectives.last_owner.len() < w.posts_len() {
+            self.objectives.last_owner.resize(w.posts_len(), 0.0);
+        }
         for post in 0..w.posts_len() {
             let (active, neutral, team) = {
                 let snap = w.post(post);
@@ -4829,6 +4977,9 @@ impl Core {
                 continue;
             }
             let owner = v8math::to_int32(team) as f64;
+            if self.options.swbf2 && owner != 0.0 {
+                self.objectives.last_owner[post] = owner;
+            }
             if owner == 0.0 || !(neutral > 0.0) {
                 continue;
             }
@@ -4854,7 +5005,9 @@ impl Core {
         }
         let position = w.post(post).position;
         let bans = w.post(post).ai.bans;
-        let found_units = w.units_query(position, 80.0, &mut |u| u.team == team && !u.human);
+        // Enhanced 2005: a contested post is reinforced from farther (120 m) and by more (6) than the 2004 rule.
+        let (reach, defenders) = if self.options.swbf2 { (120.0, 6.0) } else { (80.0, 4.0) };
+        let found_units = w.units_query(position, reach, &mut |u| u.team == team && !u.human);
         let mut already = 0.0;
         let mut found=w.recruit_buffer();
         for unit in found_units {
@@ -4894,7 +5047,7 @@ impl Core {
         w.sort_recruits(&mut found);
         let mut sent = 0.0;
         for (_, character) in found {
-            if already + sent >= 4.0 {
+            if already + sent >= defenders {
                 break;
             }
             self.objectives_publish(w, character, Some(post));

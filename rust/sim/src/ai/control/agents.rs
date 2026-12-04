@@ -104,6 +104,8 @@ pub struct ObjectiveAgent {
     /// 2005: failed walks to the post in a row, and when the next walk starts (0: none waits).
     pub failed_walks: u8,
     pub retry_at: f64,
+    /// A 2005 battle (the Enhanced policies have 2005 rules).
+    pub swbf2: bool,
 }
 
 impl ObjectiveAgent {
@@ -128,6 +130,7 @@ impl ObjectiveAgent {
             service: None,
             failed_walks: 0,
             retry_at: 0.0,
+            swbf2: false,
         }
     }
 }

@@ -55,7 +55,7 @@ pub(crate) fn observe_navigation(w:&mut crate::world::owner::World,nav:&mut crat
     )
 }
 pub(crate) fn supported_floor(w:&mut crate::world::owner::World, p:crate::ai::nav::math::Vec3, above:f64, below:f64)->Option<crate::ai::nav::math::Vec3> {
-    super::walk::support(w,p,above,below)
+    super::walk::floor_at(w,p,above,below)
 }
 /// Navigation already reserved the mover work for this segment.
 pub fn crosses(w: &mut crate::world::owner::World, a: crate::ai::nav::math::Vec3, b: crate::ai::nav::math::Vec3, movement:u8) -> bool {

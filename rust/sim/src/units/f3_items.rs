@@ -442,6 +442,33 @@ pub(crate) fn unit_sphere(unit: &Unit, model: Option<crate::combat::combat::Mode
     }
 }
 
+/// A 2005 power-up's other gifts to a soldier: its energy, up to his class's, while he has less; its offense and
+/// defense buffs, each while he holds none that lasts longer. Whether he took any.
+fn gifts_in(world_ctx: &mut crate::world::owner::World, r: Ref<Unit>, generation: f64, life: crate::combat::powers::LifeKey, definition: DefId) -> bool {
+    use crate::combat::powers::Buff;
+    let [energy, offense_time, offense, defense_time, defense] = crate::ordnance::module::defs_in(&mut world_ctx.ordnance).item(definition).gifts.clone();
+    let mut took = false;
+    let energy = energy.or_nullish(0.0);
+    if energy.is_finite() && energy > 0.0 {
+        if let Some(infantry) = world_ctx.units.infantry.as_deref_mut() {
+            took |= infantry.give_energy(&mut world_ctx.movement.swbf2, r.slot, r.gen, generation, energy);
+        }
+    }
+    // A buff needs a finite, positive time and a finite multiplier of at least 0; and the battle's powers, whose
+    // tick wears buffs off (a battle whose class powers were refused gives none).
+    let buff = |time: crate::ordnance::defs::Field, value: crate::ordnance::defs::Field| {
+        let (seconds, value) = (time.or_nullish(0.0), value.or_nullish(1.0));
+        (seconds.is_finite() && seconds > 0.0 && value.is_finite() && value >= 0.0).then_some(Buff { seconds, value })
+    };
+    let (offense, defense) = (buff(offense_time, offense), buff(defense_time, defense));
+    if world_ctx.combat.powers.is_some() && (offense.is_some() || defense.is_some()) {
+        let effects = &mut world_ctx.combat.power_effects;
+        effects.reserve(r.slot as usize + 1);
+        took |= effects.give(life, offense, defense, None);
+    }
+    took
+}
+
 // A power-up writes health and reserve ammunition directly. Hull health borrows the existing native death services, preserving
 // the original kill path even for a negative authored health amount.
 pub(crate) fn give_in(world_ctx: &mut crate::world::owner::World, index: usize, definition: DefId, services: Option<super::f3::WorldServices<'_>>) -> bool {
@@ -465,10 +492,13 @@ pub(crate) fn give_in(world_ctx: &mut crate::world::owner::World, index: usize, 
             }
         }
         let p = unit.position(); let position = [p.x,p.y,p.z];
+        let generation = unit.generation;
+        let life_key = crate::combat::powers::LifeKey::of(r, unit);
         if health { F3PowerupEffect {name:profile.health_effect,position}.emit(&mut world_ctx.sim.events); }
         if ammo { F3PowerupEffect {name:profile.ammo_effect,position}.emit(&mut world_ctx.sim.events); }
         if health || ammo { super::f3::changed_in(world_ctx, r); }
-        health || ammo
+        let gifts = gifts_in(world_ctx, r, generation, life_key, definition);
+        health || ammo || gifts
     } else {
         let r = hull.unwrap();
         let scale = super::f3_hulls::health_scale_in(&world_ctx.units, r) as usize;

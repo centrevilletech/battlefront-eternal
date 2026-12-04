@@ -28,6 +28,29 @@ const NODE_FLAG_JET_JUMP: i32 = 0x40;
 /// Horizontal distance (metres) at or above which routed orders plan on the
 /// planning graph rather than trying local barrier search first.
 const GRAPH_RANGE_SQ: f64 = 2500.0;
+/// The longest walk the drop check looks along.
+pub(crate) const DROP_CHECK_REACH: f64 = 30.0;
+
+/// Whether a straight walk from `from` to `to` lies within the drop check's reach: the one rule for that boundary,
+/// used by the check itself and by the walks that wait for it (a walk outside it, or not a finite line, is never
+/// checked and never waited for).
+pub(crate) fn drop_check_reaches(from: Vec3, to: Vec3) -> bool {
+    v8math::hypot(to.x - from.x, to.z - from.z) <= DROP_CHECK_REACH
+}
+
+/// What the drop check of a soldier's straight walk answered ([`Swbf2GotoWorld::drop_between`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DropCheck {
+    /// Floor under every sample.
+    Clear,
+    /// A sample with nothing under it.
+    Drop,
+    /// The tick's rays cannot cover it now: the walk waits for the rays held for it in a later tick.
+    Wait,
+    /// It is never checked: beyond [`drop_check_reaches`], not a finite line, or no collision to look with. The
+    /// walk is not waited for.
+    Unseen,
+}
 
 /// Lookahead distance (metres) tested against 2D planning barriers every tick.
 const BARRIER_LOOKAHEAD: f64 = 5.0;
@@ -50,6 +73,13 @@ const NO_GAIN_SECONDS: f64 = 5.0;
 const NO_GAIN_SECONDS_DROIDEKA: f64 = 6.0;
 const NODE_NEAR: f64 = 0.2;
 const STUCK_NOW: f64 = 6.5;
+
+/// Sustained opposing wall-contact thresholds for stepping back and around low
+/// parapets and ledges without triggering facing reversals on brief wall grazes.
+const WALL_PRESS_TRIGGER: f64 = 0.35;
+const WALL_DETOUR_DURATION: f64 = 0.65;
+const WALL_NORMAL_HOLD: f64 = 4.0;
+const WALL_PROGRESS_RADIUS_SQ: f64 = 0.45 * 0.45;
 
 /// The leap branch of a 2005 soldier's controller update: one jump press
 /// carrying the request's vector while no jet sequence runs.
@@ -77,6 +107,11 @@ pub(super) fn apply_jet_and_posture_swbf2(
     stance: f64,
     end: bool,
 ) -> (bool, bool, bool) {
+    // A 2005 droideka folds and unfolds only through wanted_mode; sending
+    // crouch from posture control would toggle its deploy state every tick.
+    if unit.kind == kind::DROIDEKA {
+        return (pending, jetting, end);
+    }
     let running = pending || jetting;
     let Some(s) = unit.soldier.as_ref().filter(|_| running) else {
         let (pending, jetting) =
@@ -114,6 +149,13 @@ pub trait Swbf2GotoWorld: GotoWorld {
     /// [`Swbf2Cursor::init_graph`]). A world without collision sees none.
     fn wall_between(&mut self, _from: Vec3, _to: Vec3, _within: f64) -> bool {
         false
+    }
+    /// Whether a soldier's straight walk from `from` to `to` passes over a drop (a rule of ours: the floor
+    /// sampled along the line, under a per-tick ray allowance). [`DropCheck::Wait`] when the tick's allowance
+    /// cannot cover it (`forced` casts from the rays held for the oldest waiting walk); [`DropCheck::Unseen`] when
+    /// it is never checked. A world without collision sees none.
+    fn drop_between(&mut self, _from: Vec3, _to: Vec3, _forced: bool) -> DropCheck {
+        DropCheck::Clear
     }
     fn crosses(&mut self, from: Vec3, to: Vec3, unit: &NavUnit, _movement: u8) -> bool {
         self.line_of_walk(from, to, unit)
@@ -288,6 +330,9 @@ pub struct Swbf2GroundGoto {
     aim_point: Vec3,
     aim_target: Option<UnitRef>,
     deferred: bool,
+    /// With `deferred`: the walk itself waits for the tick's route starts (its order is set up; it begins again
+    /// with `begin_walk`), not a whole order given in the air.
+    walk_waits: bool,
     rerouted: bool,
 }
 
@@ -316,6 +361,7 @@ impl Swbf2GroundGoto {
             aim_point: Vec3::default(),
             aim_target: None,
             deferred: false,
+            walk_waits: false,
             rerouted: false,
         }
     }
@@ -748,6 +794,116 @@ impl super::super::route::MapNavigation {
         }
     }
 
+    /// Sustained parapet/ledge unstick for 2005 ground units: brief wall brushes
+    /// keep steering straight at the node (avoiding corridor facing reversals),
+    /// while pressing into an opposing wall without progress steps back and around
+    /// along the outward wall normal and reports `avoid_side` to recovery.
+    fn update_wall_press(
+        &mut self,
+        control: usize,
+        dt: f64,
+        unit: &NavUnit,
+        contact: Option<Vec3>,
+    ) {
+        if unit.kind != kind::SOLDIER && unit.kind != kind::DROIDEKA {
+            return;
+        }
+        let req = self.common.controls[control].request;
+        let Some(wp_slot) = self
+            .swbf2
+            .as_mut()
+            .and_then(|s| s.wall_press.get_mut(control))
+        else {
+            return;
+        };
+        if wp_slot.normal_age < WALL_NORMAL_HOLD {
+            wp_slot.normal_age = v8math::min(WALL_NORMAL_HOLD, wp_slot.normal_age + dt);
+        }
+        if !req.valid || airborne(unit) {
+            wp_slot.pressed = 0.0;
+            wp_slot.detour_left = 0.0;
+            return;
+        }
+        let pos = unit.position;
+        if wp_slot.detour_left > 0.0 {
+            wp_slot.detour_left = v8math::max(0.0, wp_slot.detour_left - dt);
+            if let Some(c) = contact {
+                let cl = v8math::sqrt(c.x * c.x + c.z * c.z);
+                if cl > 1e-6 {
+                    let (nx, nz) = (c.x / cl, c.z / cl);
+                    if nx * wp_slot.detour_x + nz * wp_slot.detour_z < -0.35 {
+                        // Detour ran into a corner wall: end early and flip side after cooldown.
+                        wp_slot.detour_left = 0.0;
+                        wp_slot.pressed = 0.0;
+                        wp_slot.side = if wp_slot.side >= 0.0 { -1.0 } else { 1.0 };
+                        wp_slot.normal_x = nx;
+                        wp_slot.normal_z = nz;
+                        wp_slot.normal_age = 0.0;
+                        return;
+                    }
+                }
+            }
+            let (dx, dz, side) = (wp_slot.detour_x, wp_slot.detour_z, wp_slot.side);
+            self.common.controls[control].request.steering_target =
+                Vec3::new(pos.x + 3.0 * dx, pos.y, pos.z + 3.0 * dz);
+            self.common.controls[control].avoid_side = side;
+            return;
+        }
+        if h2(pos.x, pos.z, wp_slot.anchor_x, wp_slot.anchor_z) > WALL_PROGRESS_RADIUS_SQ {
+            wp_slot.anchor_x = pos.x;
+            wp_slot.anchor_z = pos.z;
+            wp_slot.pressed = v8math::max(0.0, wp_slot.pressed - dt * 2.0);
+        }
+        let Some(c) = contact else {
+            wp_slot.pressed = v8math::max(0.0, wp_slot.pressed - dt * 2.0);
+            return;
+        };
+        let cl = v8math::sqrt(c.x * c.x + c.z * c.z);
+        if cl <= 1e-6 {
+            return;
+        }
+        let (nx, nz) = (c.x / cl, c.z / cl);
+        let to_x = req.waypoint.x - pos.x;
+        let to_z = req.waypoint.z - pos.z;
+        let to_len = v8math::sqrt(to_x * to_x + to_z * to_z);
+        if to_len <= 0.05 {
+            return;
+        }
+        let (ux, uz) = (to_x / to_len, to_z / to_len);
+        if nx * ux + nz * uz >= -0.25 {
+            return;
+        }
+        wp_slot.normal_x = nx;
+        wp_slot.normal_z = nz;
+        wp_slot.normal_age = 0.0;
+        wp_slot.pressed += dt;
+        if wp_slot.pressed < WALL_PRESS_TRIGGER {
+            return;
+        }
+        let (tx, tz) = (nz, -nx);
+        let chosen = if wp_slot.side != 0.0 {
+            wp_slot.side
+        } else if tx * ux + tz * uz >= 0.0 {
+            1.0
+        } else {
+            -1.0
+        };
+        let rx = 0.55 * nx + 0.85 * chosen * tx;
+        let rz = 0.55 * nz + 0.85 * chosen * tz;
+        let rl = v8math::sqrt(rx * rx + rz * rz);
+        let (dx, dz) = if rl > 1e-6 { (rx / rl, rz / rl) } else { (nx, nz) };
+        wp_slot.detour_x = dx;
+        wp_slot.detour_z = dz;
+        wp_slot.detour_left = WALL_DETOUR_DURATION;
+        wp_slot.pressed = 0.0;
+        wp_slot.side = chosen;
+        wp_slot.anchor_x = pos.x;
+        wp_slot.anchor_z = pos.z;
+        self.common.controls[control].request.steering_target =
+            Vec3::new(pos.x + 3.0 * dx, pos.y, pos.z + 3.0 * dz);
+        self.common.controls[control].avoid_side = chosen;
+    }
+
     /// 2005 navigation half of the AI input step.
     pub fn swbf2_navigation_input(
         &mut self,
@@ -759,11 +915,17 @@ impl super::super::route::MapNavigation {
         world: &mut dyn Swbf2GotoWorld,
     ) -> Intent {
         self.control_attach(control, Some(unit));
-        // The path follower steers straight at its active node without wall-contact swings.
+        let wall_contact = unit
+            .soldier
+            .as_ref()
+            .and_then(|s| s.avoidance)
+            .filter(|c| c.x * c.x + c.z * c.z > 1e-6);
+        // The path follower steers straight at its active node without 1-tick wall-contact swings.
         if let Some(s) = unit.soldier.as_mut().filter(|s| s.avoidance.is_some()) {
             s.avoidance = Some(Vec3::default());
         }
         self.swbf2_control_update(control, dt, unit, world);
+        self.update_wall_press(control, dt, unit, wall_contact);
         let (request, hold) = {
             let c = &self.controls[control];
             (c.request, c.executor.as_ref().map(|e| e.hold))
@@ -980,12 +1142,15 @@ impl super::super::route::MapNavigation {
         {
             return;
         }
+        // An order waits (deferred) while its soldier is airborne (and, routed, when the tick's route starts are
+        // spent: begin_walk).
         if airborne(unit) && self.controls[h.control].executor.is_some() {
             h.mode = mode;
             h.requested = point;
             h.failed = false;
             h.arrived = false;
             h.deferred = true;
+            h.walk_waits = false;
             return;
         }
         self.start_order(h, unit, world, point, mode);
@@ -1073,6 +1238,14 @@ impl super::super::route::MapNavigation {
         match h.mode {
             GotoMode::Straight => self.start_straight(h, unit, world, point),
             GotoMode::Direct => self.start_direct(h, unit, point),
+            // Every route walk (an order, a follow and its refresh, a replan, a next leg) begins here, under the
+            // tick's route starts: past them the walk waits, deferred, and begins on a later tick with its goal.
+            GotoMode::Route if self.swbf2.as_mut().is_some_and(|s| !s.take_order_start(h.control)) => {
+                // It stands while it waits: the walk it replaces stops, never goes on toward an old goal.
+                self.stand_while_waiting(h.control, unit);
+                h.deferred = true;
+                h.walk_waits = true;
+            }
             GotoMode::Route => self.start_route(h, unit, world, point),
         }
     }
@@ -1257,6 +1430,10 @@ impl super::super::route::MapNavigation {
         world: &mut dyn Swbf2GotoWorld,
         point: Vec3,
     ) {
+        if let Some(nav) = self.swbf2.as_mut() {
+            nav.route_starts[0] = nav.route_starts[0].saturating_add(1);
+            nav.route_starts[2] = nav.route_starts[2].saturating_add(1);
+        }
         let (radius, mask) = (traversal_radius(unit), traversal_mask(unit));
         if mask == 0 {
             self.fail_walk(h, unit);
@@ -1323,7 +1500,100 @@ impl super::super::route::MapNavigation {
                 || height_diff
                 || jump_single;
 
-            if !prefer_graph {
+            // A rule of ours: a soldier's short straight walk that passes over a drop goes by the centre of its
+            // start hub first.
+            // The check draws on a per-tick ray allowance. When the tick's rays cannot cover it, the walk waits in
+            // the line of waiting walks at the place its first request gives it; the oldest waiting walk of a tick
+            // casts from rays held for it at the tick's start (`forced`, within the tick's room). While a walk waits
+            // for its check, no other walk's check goes ahead of it: they wait behind it, in the order asked. No walk
+            // is decided without its check, and none waits for ever.
+            let soldier_short = !prefer_graph && unit.kind == kind::SOLDIER;
+            let forced = self.swbf2.as_ref().is_some_and(|s| s.drop_holder() == Some(h.control));
+            // Only a walk the check can see waits for it (`drop_check_reaches`, the check's own rule).
+            let drop = if !soldier_short {
+                DropCheck::Clear
+            } else if !drop_check_reaches(start, dest) {
+                DropCheck::Unseen
+            } else if self.swbf2.as_ref().is_some_and(|s| s.drop_check_waits(h.control)) {
+                DropCheck::Wait
+            } else {
+                world.drop_between(start, dest, forced)
+            };
+            if drop == DropCheck::Wait {
+                if let Some(s) = self.swbf2.as_mut() {
+                    s.give_back_order_start(h.control);
+                }
+                self.stand_while_waiting(h.control, unit);
+                h.deferred = true;
+                h.walk_waits = true;
+                return;
+            }
+            if drop == DropCheck::Drop {
+                let hub = self
+                    .swbf2
+                    .as_ref()
+                    .and_then(|s| s.graph.as_ref())
+                    .and_then(|g| g.hubs.get(s_hub))
+                    .map(|hub| Vec3::new(hub.x, start.y, hub.z));
+                // Only a detour that helps and can be walked: neither leg across a planning barrier, the hub's
+                // floor at the soldier's own level, and each leg seen to be clear of drops. A leg the tick's rays
+                // cannot see makes the walk wait for its forced check, as the direct line does.
+                let barriers = &mut self.common.barriers;
+                // A leg the drop check cannot see at all makes that detour unusable (rather than waited for).
+                let usable = hub.filter(|hub| {
+                    h2(start.x, start.z, hub.x, hub.z) > 1.0
+                        && drop_check_reaches(start, *hub)
+                        && drop_check_reaches(*hub, dest)
+                        && !barriers.segment_blocked(start, *hub, radius, mask, None)
+                        && !barriers.segment_blocked(*hub, dest, radius, mask, None)
+                        && world.foot(*hub).is_some()
+                });
+                // (hub, what the legs' checks found: the first leg's answer unless it is clear).
+                let legs = usable.map(|hub| match world.drop_between(start, hub, forced) {
+                    DropCheck::Clear => (hub, world.drop_between(hub, dest, forced)),
+                    other => (hub, other),
+                });
+                if let Some((_, DropCheck::Wait)) = legs {
+                    if let Some(s) = self.swbf2.as_mut() {
+                        s.give_back_order_start(h.control);
+                    }
+                    self.stand_while_waiting(h.control, unit);
+                    h.deferred = true;
+                    h.walk_waits = true;
+                    return;
+                }
+                if let Some((hub, DropCheck::Clear)) = legs {
+                    let pts = [hub, dest];
+                    let flags = [0i32; 2];
+                    h.cursor = Some(Swbf2Cursor::direct(dest, rev));
+                    if !self.install_leg_nodes(h, unit, &pts, &flags, None, 0, true, true) {
+                        self.fail_walk(h, unit);
+                    }
+                    return;
+                }
+                // No detour clear of the drop, and the route graph has no hop to go by (both ends in one hub): the
+                // walk is given up rather than taken across the drop.
+                if q.hops == 0 {
+                    self.fail_walk(h, unit);
+                    return;
+                }
+            }
+
+            let recent_wall = self
+                .swbf2
+                .as_ref()
+                .is_some_and(|s| s.wall_normal(h.control).is_some());
+            let walled_short = !prefer_graph
+                && unit.kind == kind::SOLDIER
+                && (v8math::abs(dest.y - start.y) > 2.5
+                    || ((h.replans > 0 || recent_wall)
+                        && straight > 2.5
+                        && straight <= 25.0
+                        && world.wall_between(start, dest, straight)));
+
+            // A straight walk over a drop the check found is never taken: with no usable detour by the hub (or one
+            // whose legs could not be seen clear), the walk goes by the route graph.
+            if !prefer_graph && !walled_short && drop != DropCheck::Drop {
                 let mut pts = [Vec3::default(); 32];
                 let mut flags = [0i32; 32];
                 let built = {
@@ -1352,8 +1622,18 @@ impl super::super::route::MapNavigation {
             let clearance = if unit.kind == kind::DROIDEKA { 4.0 } else { 0.0 };
             let soldier = unit.kind == kind::SOLDIER;
             // A rule of ours for soldiers: no first point behind a wall (see best_hub_route_2d_unwalled).
+            let first_reach = if walled_short {
+                v8math::min(straight, 25.0)
+            } else {
+                super::graph::NEAR_WALL
+            };
             let mut walled = |p: Vec3, first: bool| {
-                soldier && world.wall_between(start, p, if first { super::graph::NEAR_WALL } else { f64::INFINITY })
+                soldier
+                    && world.wall_between(
+                        start,
+                        p,
+                        if first { first_reach } else { f64::INFINITY },
+                    )
             };
             let cursor = self
                 .swbf2
@@ -1757,23 +2037,36 @@ impl super::super::route::MapNavigation {
         }
     }
 
+    /// At the tick's start: a walk waiting in the line asks again for its start, whether or not its owner gives it
+    /// another order this tick, so it keeps its place and begins as soon as its turn comes.
     pub fn swbf2_ground_resume(
         &mut self,
-        _h: &mut Swbf2GroundGoto,
-        _unit: &mut NavUnit,
-        _world: &mut dyn Swbf2GotoWorld,
+        h: &mut Swbf2GroundGoto,
+        unit: &mut NavUnit,
+        world: &mut dyn Swbf2GotoWorld,
     ) {
+        if h.deferred && h.walk_waits {
+            let point = h.requested;
+            self.begin_walk(h, unit, world, point);
+        }
     }
 
     pub(crate) fn swbf2_ground_abandon(&mut self, h: &mut Swbf2GroundGoto) {
         h.deferred = false;
         h.last_tick_time = None;
-        if let Some(leg) = self.swbf2.as_mut().unwrap().legs.get_mut(h.control) {
+        let nav = self.swbf2.as_mut().unwrap();
+        nav.forget_walk(h.control);
+        if let Some(leg) = nav.legs.get_mut(h.control) {
             *leg = None;
         }
     }
 
     pub(crate) fn swbf2_ground_cancel(&mut self, h: &mut Swbf2GroundGoto) {
+        // A cancelled walk leaves the line of waiting walks: a later walk on this control (another soldier's, or
+        // this one's next order) asks afresh, behind the walks already waiting.
+        if let Some(nav) = self.swbf2.as_mut() {
+            nav.forget_walk(h.control);
+        }
         self.drop_order(h.control);
         h.deferred = false;
         h.target = None;
@@ -1795,19 +2088,50 @@ impl super::super::route::MapNavigation {
             if let Some(held) = state.held.get_mut(h.control) {
                 *held = false;
             }
+            if let Some(wp) = state.wall_press.get_mut(h.control) {
+                wp.pressed = 0.0;
+                wp.detour_left = 0.0;
+            }
         }
     }
 
-    pub(crate) fn swbf2_ground_waiting(&self, _h: &Swbf2GroundGoto) -> bool {
-        false
+    /// A walk that waits stands: the walk it replaces stops, and so does a wall detour (its sidestep), a jump or
+    /// leap it had pending and a jet its old path asked for, so a waiting soldier neither walks nor steps nor jumps
+    /// nor jets until its walk begins.
+    fn stand_while_waiting(&mut self, control: usize, unit: &NavUnit) {
+        self.control_stop(control, Some(unit));
+        let c = &mut self.common.controls[control];
+        c.avoid_side = 0.0;
+        c.jet = crate::ai::nav::control::JetRequest::default();
+        c.jetting = false;
+        if let Some(state) = self.swbf2.as_mut() {
+            state.set_jump_pending(control, false);
+            if let Some(wp) = state.wall_press.get_mut(control) {
+                wp.pressed = 0.0;
+                wp.detour_left = 0.0;
+            }
+        }
     }
 
+    /// A walk waiting to begin: an order given in the air, or a walk past the tick's route starts. It goes on by
+    /// itself (`swbf2_ground_tick`), so a caller waits rather than gives the walk up.
+    pub(crate) fn swbf2_ground_waiting(&self, h: &Swbf2GroundGoto) -> bool {
+        h.deferred
+    }
+
+    /// The age of a walk waiting in the line of waiting walks (the tick it first asked, its turn in that tick, then
+    /// its helper slot), so the tick's start goes on with waiting walks oldest first (`resume_walks`); none for any
+    /// other walk. An age, not a place: serving one walk does not move the others.
     pub(crate) fn swbf2_ground_place(
         &self,
-        _slot: usize,
-        _h: &Swbf2GroundGoto,
-    ) -> Option<((bool, u32, usize), ProbeKind)> {
-        None
+        slot: usize,
+        h: &Swbf2GroundGoto,
+    ) -> Option<((u32, u32, usize), ProbeKind)> {
+        if !(h.deferred && h.walk_waits) {
+            return None;
+        }
+        let (since, turn) = self.swbf2.as_ref()?.waiting_age(h.control)?;
+        Some(((since, turn, slot), ProbeKind::Plan))
     }
 
     fn stuck_walk(&mut self, h: &mut Swbf2GroundGoto, unit: &NavUnit) {
@@ -1882,7 +2206,13 @@ impl super::super::route::MapNavigation {
         }
         if h.deferred {
             let (point, mode) = (h.requested, h.mode);
-            self.start_order(h, unit, world, point, mode);
+            if h.walk_waits {
+                // The walk asks again with its order as it was: its replans, its progress and its path's later
+                // points stand (starting the order again would clear them).
+                self.begin_walk(h, unit, world, point);
+            } else {
+                self.start_order(h, unit, world, point, mode);
+            }
             return;
         }
         if let Some(target) = h.target {
@@ -1986,8 +2316,14 @@ impl super::super::route::MapNavigation {
                     self.stuck_walk(h, unit);
                     return;
                 }
+            } else if h.mode == GotoMode::Direct {
+                h.stationary += elapsed;
+                if h.stationary >= stall_limit {
+                    self.fail_walk(h, unit);
+                    return;
+                }
             }
-            if h.mode == GotoMode::Route && h.target.is_none() {
+            if (h.mode == GotoMode::Route || h.mode == GotoMode::Direct) && h.target.is_none() {
                 let to_node = d2(unit.position, active_wp);
                 if d2(h.best_for, active_wp) > 0.01 {
                     h.best_for = active_wp;
@@ -2000,7 +2336,11 @@ impl super::super::route::MapNavigation {
                 } else {
                     h.no_gain += elapsed;
                     if h.no_gain >= no_gain_limit {
-                        self.stuck_walk(h, unit);
+                        if h.mode == GotoMode::Direct {
+                            self.fail_walk(h, unit);
+                        } else {
+                            self.stuck_walk(h, unit);
+                        }
                         return;
                     }
                 }
@@ -2051,6 +2391,10 @@ impl super::super::route::MapNavigation {
         unit: &mut NavUnit,
         _: &mut dyn Swbf2GotoWorld,
     ) {
+        // A stopped walk leaves the line of waiting walks, as a cancelled one does.
+        if let Some(nav) = self.swbf2.as_mut() {
+            nav.forget_walk(h.control);
+        }
         self.drop_order(h.control);
         h.deferred = false;
         h.target = None;

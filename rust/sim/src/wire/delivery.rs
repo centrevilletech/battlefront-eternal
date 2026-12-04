@@ -26,6 +26,7 @@ impl Receipt {
 
 pub struct Outbox {
     range: f64,
+    explosion_range: f64,
     entries: Vec<Entry>, candidates: Vec<Entry>, sort: SortScratch<Entry>,
     inflight: VecDeque<Sent>, spare: Vec<Sent>,
     projectiles: JsMap<f64, Projectile>,
@@ -41,10 +42,13 @@ impl Outbox {
     pub fn new(range: f64) -> Self {
         let mut projectiles = JsMap::new(); projectiles.reserve(256);
         let mut sort = SortScratch::default(); sort.reserve(256);
-        Self { range, entries: Vec::with_capacity(512), candidates: Vec::with_capacity(256), sort,
+        Self { range, explosion_range: range, entries: Vec::with_capacity(512), candidates: Vec::with_capacity(256), sort,
             inflight: VecDeque::with_capacity(32), spare: (0..32).map(|_| Sent { tick: 0., events: Vec::with_capacity(RECEIPTS) }).collect(),
             projectiles, first: Writer(Vec::with_capacity(1100)), second: Writer(Vec::with_capacity(1100)),
             dropped: 0., owed_dropped: 0., resent: 0., history_evictions: 0, pruned: f64::NEG_INFINITY }
+    }
+    pub fn set_explosion_range(&mut self, range: f64) {
+        self.explosion_range = range;
     }
     /// CosmeticOutbox admits a batch before packing. Measured battles need
     /// fewer than 256 queued events and 128 projectile identities per peer.
@@ -71,7 +75,8 @@ impl Outbox {
             if event.bytes.len() < 19 || event.meta.key.len() > 11 { self.dropped += 1.; continue; }
             let known = event.meta.projectile.and_then(|id| self.projectiles.get(&id));
             let confirmed = known.is_some_and(|k| k.confirmed);
-            let mut d2 = cosmetics::cosmetic_priority(&event.view, position, owner, self.range);
+            let range = if event.meta.kind == Kind::Explosion { self.explosion_range } else { self.range };
+            let mut d2 = cosmetics::cosmetic_priority(&event.view, position, owner, range);
             if event.meta.kind == Kind::Terminal {
                 if known.is_some() { d2 = d2.or(Some(self.range * self.range)); }
                 else if event.schema == 7. { continue; }
@@ -192,5 +197,83 @@ impl Outbox {
         out.push(self.projectiles.size() as f64);
         let mut cursor = 0; while let Some((at, id, p)) = self.projectiles.next_after(cursor) { cursor = at + 1; out.extend([id, p.expires, p.confirmed as u8 as f64]); }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::wire::{cosmetics::View, journal::Events};
+
+    fn explosion_payload(expiry_tick: u32, pos: [f64; 3]) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(33);
+        bytes.extend_from_slice(&expiry_tick.to_le_bytes());
+        bytes.extend_from_slice(&1u32.to_le_bytes());
+        for c in pos {
+            bytes.extend_from_slice(&c.to_le_bytes());
+        }
+        bytes.push(0);
+        bytes
+    }
+
+    #[test]
+    fn lost_explosion_survives_until_resend_window() {
+        let mut journal = Events::default();
+        let near_pos = [10.0, 0.0, 0.0];
+        let payload = explosion_payload(28, near_pos);
+        bfe_presentation::ordnance::codec::record_facts(5.0, 10.0, &payload)
+            .expect("schema 5 payload must pass codec validation");
+        journal.emit_raw(
+            1.0,
+            1.0,
+            10.0,
+            5.0,
+            &payload,
+            View { schema: 5.0, position: Some(near_pos), owner: Owner::default(), ..Default::default() },
+        );
+
+        let mut outbox = Outbox::new(300.0);
+        outbox.prepare(journal.cosmetics().len()).unwrap();
+        outbox.offer(journal.cosmetics(), Some([0.0, 0.0, 0.0]), Owner::number(7.0));
+        assert_eq!(outbox.load().0, 1);
+        outbox.pack(10.0, 1100.0, 1100.0, true, 0.0).unwrap();
+        assert!(!outbox.bytes().0.is_empty());
+
+        // Packet at tick 10 is lost (never ACKed). At tick 40 (RESEND = 30 ticks later),
+        // the owed explosion must still be alive to resend, not dropped at tick 28.
+        outbox.pack(40.0, 1100.0, 1100.0, true, 0.0).unwrap();
+        assert_eq!(outbox.owed_dropped, 0.0, "owed explosion must not expire before RESEND = 30 ticks");
+        assert!(outbox.resent >= 1.0, "lost explosion must be marked for resend at tick 40");
+        assert!(!outbox.bytes().0.is_empty(), "resent packet at tick 40 must carry the explosion");
+    }
+
+    #[test]
+    fn distant_null_owner_explosion_is_delivered() {
+        let mut journal = Events::default();
+        let far_pos = [340.0, 0.0, 0.0];
+        let payload = explosion_payload(28, far_pos);
+        bfe_presentation::ordnance::codec::record_facts(5.0, 10.0, &payload)
+            .expect("schema 5 payload must pass codec validation");
+        journal.emit_raw(
+            2.0,
+            1.0,
+            10.0,
+            5.0,
+            &payload,
+            View { schema: 5.0, position: Some(far_pos), owner: Owner::default(), ..Default::default() },
+        );
+
+        // 2004 keeps its 300 m range; 2005 widens explosions to 600 m so distant
+        // (340 m) null-owner turret explosions are offered and packed.
+        let mut outbox = Outbox::new(300.0);
+        outbox.prepare(journal.cosmetics().len()).unwrap();
+        outbox.offer(journal.cosmetics(), Some([0.0, 0.0, 0.0]), Owner::number(7.0));
+        assert_eq!(outbox.load().0, 0, "default 300 m range keeps released 2004 cutoff");
+
+        outbox.set_explosion_range(600.0);
+        outbox.offer(journal.cosmetics(), Some([0.0, 0.0, 0.0]), Owner::number(7.0));
+        assert_eq!(outbox.load().0, 1, "widened (600 m) range must admit distant (340 m) null-owner explosion");
+        outbox.pack(10.0, 1100.0, 1100.0, true, 0.0).unwrap();
+        assert!(!outbox.bytes().0.is_empty(), "packet must carry distant turret explosion");
     }
 }

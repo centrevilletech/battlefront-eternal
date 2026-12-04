@@ -19,7 +19,7 @@ use super::super::control::world::{ControlObs, HelperObs};
 use super::super::nav::{
     goto::{FlyGoto, GotoMode, GotoWorld, GroundGoto, Resolved},
     math::{d2, Vec3},
-    swbf2::{NavWalkStatus, ProbeKind, RouteQuery, Swbf2GotoWorld, Swbf2GroundGoto},
+    swbf2::{goto::DropCheck, NavWalkStatus, ProbeKind, RouteQuery, Swbf2GotoWorld, Swbf2GroundGoto},
     units::{
         traversal_mask, Air, ClassDef, JetView, NavUnit, Posture, SizeType, SoldierView, UnitRef,
     },
@@ -492,6 +492,7 @@ impl Navigation {
             status,
             has_executor: c.executor.is_some(),
             avoid_side: c.avoid_side,
+            wall_normal: self.nav.swbf2.as_ref().and_then(|s| s.wall_normal(binding.control)),
             stance: c.stance,
             jet_pending: c.jet.pending,
             jet_vector: c.jet.vector,
@@ -592,18 +593,20 @@ impl Navigation {
     ) {
         let mut last = None;
         loop {
+            // Oldest first by each waiting walk's age (it does not change as others are served, so none is passed
+            // over), helpers before external walks of the same age.
             let helper_next = self.ground_helpers.iter().enumerate().filter_map(|(slot, entry)| {
                 let (life, h) = entry.as_ref()?;
-                let (place, kind) = self.nav.swbf2_ground_place(slot, h)?;
-                let order = (place.0, place.1, false, place.2);
+                let (age, kind) = self.nav.swbf2_ground_place(slot, h)?;
+                let order = (age.0, age.1, false, age.2);
                 (last < Some(order) && w.ai.has_probe_work(kind)).then_some((order, Some(*life)))
             });
             let external_next = self.external_walks.iter().enumerate().filter_map(|(slot, entry)| {
                 if !entry.active {
                     return None;
                 }
-                let (place, kind) = self.nav.swbf2_ground_place(slot, &entry.helper)?;
-                let order = (place.0, place.1, true, place.2);
+                let (age, kind) = self.nav.swbf2_ground_place(slot, &entry.helper)?;
+                let order = (age.0, age.1, true, age.2);
                 (last < Some(order) && w.ai.has_probe_work(kind)).then_some((order, None))
             });
             let Some((order, life)) = helper_next.chain(external_next).min() else {
@@ -789,8 +792,8 @@ impl Navigation {
         if !self.nav.swbf2.as_mut().unwrap().take_external_start() {
             return NavWalkStatus::Failed;
         }
-        let snapped = match super::walk::support(w, raw, 0.32, 1.25)
-            .or_else(|| super::walk::support(w, raw, 8.0, 8.0))
+        let snapped = match super::walk::floor_at(w, raw, 0.32, 1.25)
+            .or_else(|| super::walk::floor_at(w, raw, 8.0, 8.0))
         {
             Some(p) => p,
             None if approach > 0.0 => raw,
@@ -1689,10 +1692,10 @@ impl Swbf2GotoWorld for ExternalWorld<'_> {
         self.approach
     }
     fn step_floor(&mut self, point: Vec3) -> Option<Vec3> {
-        super::walk::support(self.w, point, 0.65, 0.75)
+        super::walk::floor_at(self.w, point, 0.65, 0.75)
     }
     fn combat_floor(&mut self, point: Vec3) -> Option<Vec3> {
-        super::walk::support(self.w, point, 0.45, 2.5)
+        super::walk::floor_at(self.w, point, 0.45, 2.5)
     }
     fn sees_approach(&mut self, at: Vec3, target: Vec3) -> bool {
         super::walk::sees_approach(self.w, at, target)
@@ -1700,17 +1703,17 @@ impl Swbf2GotoWorld for ExternalWorld<'_> {
     fn approach_floor(&mut self, point: Vec3) -> Option<Vec3> {
         if self.approach.is_some() {
             self.foot(point)
-                .or_else(|| super::walk::support(self.w, point, 1.0, 2.0))
+                .or_else(|| super::walk::floor_at(self.w, point, 1.0, 2.0))
         } else {
             self.foot(point)
-                .or_else(|| super::walk::support(self.w, point, 8., 8.))
+                .or_else(|| super::walk::floor_at(self.w, point, 8., 8.))
         }
     }
     fn column_floor(&mut self, p: Vec3) -> Option<Vec3> {
-        super::walk::support(self.w, p, 0.32, super::walk::COLUMN_DEPTH)
+        super::walk::floor_at(self.w, p, 0.32, super::walk::COLUMN_DEPTH)
     }
     fn foot(&mut self, p: Vec3) -> Option<Vec3> {
-        super::walk::support(self.w, p, 0.32, 1.25)
+        super::walk::floor_at(self.w, p, 0.32, 1.25)
     }
     fn as_goto_world_mut(&mut self) -> &mut dyn GotoWorld {
         self
@@ -1720,6 +1723,9 @@ impl Swbf2GotoWorld for ExternalWorld<'_> {
     }
     fn wall_between(&mut self, from: Vec3, to: Vec3, within: f64) -> bool {
         super::walk::wall_between(self.w, from, to, within)
+    }
+    fn drop_between(&mut self, from: Vec3, to: Vec3, forced: bool) -> DropCheck {
+        if forced { super::walk::drop_between_forced(self.w, from, to) } else { super::walk::drop_between(self.w, from, to) }
     }
 }
 
@@ -1836,21 +1842,21 @@ impl Swbf2GotoWorld for World<'_> {
         }
     }
     fn step_floor(&mut self, point: Vec3) -> Option<Vec3> {
-        super::walk::support(self.w,point,0.65,0.75)
+        super::walk::floor_at(self.w,point,0.65,0.75)
     }
     fn combat_floor(&mut self, point: Vec3) -> Option<Vec3> {
-        super::walk::support(self.w, point, 0.45, 2.5)
+        super::walk::floor_at(self.w, point, 0.45, 2.5)
     }
     fn sees_approach(&mut self, at: Vec3, target: Vec3) -> bool {
         super::walk::sees_approach(self.w, at, target)
     }
     fn approach_floor(&mut self, point: Vec3) -> Option<Vec3> {
-        self.foot(point).or_else(|| super::walk::support(self.w, point, 8., 8.))
+        self.foot(point).or_else(|| super::walk::floor_at(self.w, point, 8., 8.))
     }
     fn column_floor(&mut self, p: Vec3) -> Option<Vec3> {
-        super::walk::support(self.w, p, 0.32, super::walk::COLUMN_DEPTH)
+        super::walk::floor_at(self.w, p, 0.32, super::walk::COLUMN_DEPTH)
     }
-    fn foot(&mut self, p: Vec3) -> Option<Vec3> { super::walk::support(self.w, p, 0.32, 1.25) }
+    fn foot(&mut self, p: Vec3) -> Option<Vec3> { super::walk::floor_at(self.w, p, 0.32, 1.25) }
     fn as_goto_world_mut(&mut self) -> &mut dyn GotoWorld {
         self
     }
@@ -1859,6 +1865,9 @@ impl Swbf2GotoWorld for World<'_> {
     }
     fn wall_between(&mut self, from: Vec3, to: Vec3, within: f64) -> bool {
         super::walk::wall_between(self.w, from, to, within)
+    }
+    fn drop_between(&mut self, from: Vec3, to: Vec3, forced: bool) -> DropCheck {
+        if forced { super::walk::drop_between_forced(self.w, from, to) } else { super::walk::drop_between(self.w, from, to) }
     }
 }
 

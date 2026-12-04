@@ -70,6 +70,13 @@ pub fn buildings(world: &mut World, cx: &Cx) -> Result<Vec<props::BuildingBindin
                 binding.generation = Some(1.0); binding.category = 4; binding.kind = 9.0;
                 buildings += 1;
             }
+            "destructablebuilding" if cx.battle.family == bfe_content::GameFamily::Swbf2 => {
+                let id = *objective_ids.get(objectives).ok_or_else(|| error("a destructible building has no registry target"))?;
+                objectives += 1;
+                binding.member = Some(Member::ObjectiveTarget(Ref::new(id, 0)));
+                binding.generation = Some(1.0); binding.category = 4; binding.kind = 9.0;
+                buildings += 1;
+            }
             "trap" => {
                 binding.trap = Some(trap(world, cx, desc, &data)?);
                 // LiveObjects.attachTraps (teamOfSide): a trap placed

@@ -305,9 +305,11 @@ fn swbf2_optional_missing(
 /// Only a complete tree of the current tools generation (`generation`) is asked: an older one
 /// gets its pieces at its next preparation, never from a background run that would redo its
 /// core. A side counts as having its pieces when the receipt lists its `pieces/<side>/` files
-/// (with `chunks.json`) and each is there at its listed size, so a damaged pack is rebuilt.
+/// (with `pickups.json`, written last) and each is there at its listed size, so a damaged pack is
+/// rebuilt, and so is a pack built before it held the models of the power-ups the side's soldiers
+/// drop (`chunks.json` alone).
 pub fn swbf2_pieces_missing(content: &Path, generation: u32) -> Vec<String> {
-    swbf2_optional_missing(content, generation, "side:", "pieces/", "chunks.json")
+    swbf2_optional_missing(content, generation, "side:", "pieces/", "pickups.json")
 }
 
 /// Whether a prepared 2005 tree in `content` has a map without its optional drawing-only attached
@@ -625,10 +627,17 @@ mod tests {
             std::fs::create_dir_all(tree.join("pieces").join(side)).unwrap();
             std::fs::write(tree.join("pieces").join(side).join("chunks.json"), r#"{"models":{}}"#).unwrap();
         }
-        assert_eq!(swbf2_pieces_missing(&content, 15), ["cis", "rep"], "files the receipt does not list");
+        // A pack built before it held the dropped power-ups' models (no pickups.json): built again.
         receipt(15, true, r#"["pieces/cis/chunks.json",13],["pieces/rep/chunks.json",13]"#);
+        assert_eq!(swbf2_pieces_missing(&content, 15), ["cis", "rep"], "packs without the power-ups");
+        for side in ["cis", "rep"] {
+            std::fs::write(tree.join("pieces").join(side).join("pickups.json"), r#"{"models":[]}"#).unwrap();
+        }
+        assert_eq!(swbf2_pieces_missing(&content, 15), ["cis", "rep"], "files the receipt does not list");
+        let both = r#"["pieces/cis/chunks.json",13],["pieces/rep/chunks.json",13],["pieces/cis/pickups.json",13],["pieces/rep/pickups.json",13]"#;
+        receipt(15, true, both);
         assert!(swbf2_pieces_missing(&content, 15).is_empty());
-        receipt(15, true, r#"["pieces/cis/chunks.json",13],["pieces/rep/chunks.json",13],["pieces/rep/chunks.bin",40]"#);
+        receipt(15, true, &format!(r#"{both},["pieces/rep/chunks.bin",40]"#));
         assert_eq!(swbf2_pieces_missing(&content, 15), ["rep"], "a listed file missing");
         // A finished run that could not build rep: not asked for again at the next start.
         pieces_tried(&dir, &content, Some(15));

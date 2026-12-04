@@ -9,8 +9,8 @@ use three::Vector3;
 
 use super::aim::resolve;
 use super::binding::CombatAi;
-use super::weapons_ai::{consume_fire, def_at, selected_weapon, sniper_weapon};
-use super::world::{uniform, Draws, Gen, Obj, World};
+use super::weapons_ai::{consume_fire_held, def_at, selected_weapon, sniper_weapon};
+use super::world::{uniform, Draws, Gen, Obj, QueryFilter, World};
 
 const DEG: f64 = std::f64::consts::PI / 180.0;
 
@@ -59,6 +59,30 @@ pub struct EnhancedAimer {
     pub lost_at: f64,
     pub acquired_at: f64,
     pub ready_at: f64,
+    /// Enhanced 2005: when the line of fire was last checked, at which target, and whether a friend stood in it.
+    pub line_at: f64,
+    pub line_target: Option<Obj>,
+    pub line_blocked: bool,
+    /// Enhanced 2005: the last grenade checks the bot made, one per target.
+    pub grenades: [GrenadeCheck; GRENADE_TARGETS],
+}
+
+/// How many targets' grenade answers a bot keeps.
+pub const GRENADE_TARGETS: usize = 4;
+
+/// Enhanced 2005: a grenade check about one target: when it was made and whether a grenade there was clear of
+/// friends.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GrenadeCheck {
+    pub target: Option<Obj>,
+    pub at: f64,
+    pub clear: bool,
+}
+
+impl Default for GrenadeCheck {
+    fn default() -> Self {
+        Self { target: None, at: f64::NEG_INFINITY, clear: false }
+    }
 }
 
 /// Equality of the source's numeric `${id}:${generation}` keys. Missing ids
@@ -95,7 +119,32 @@ impl EnhancedAimer {
             lost_at: f64::NEG_INFINITY,
             acquired_at: f64::NEG_INFINITY,
             ready_at: f64::NEG_INFINITY,
+            line_at: f64::NEG_INFINITY,
+            line_target: None,
+            line_blocked: false,
+            grenades: [GrenadeCheck::default(); GRENADE_TARGETS],
         }
+    }
+
+    /// Enhanced 2005: the answer about a grenade at `target` if it is fresh (younger than `GRENADE_REUSE` s): whether
+    /// it was clear of friends.
+    pub fn grenade_answer(&self, target: Obj, now: f64) -> Option<bool> {
+        self.grenades.iter().find(|g| g.target == Some(target) && now - g.at < GRENADE_REUSE).map(|g| g.clear)
+    }
+
+    /// Records a grenade check just made about `target`, in its own place or the one made longest ago.
+    pub fn answer_grenade(&mut self, target: Obj, now: f64, clear: bool) {
+        let mut slot = 0;
+        for (i, g) in self.grenades.iter().enumerate() {
+            if g.target == Some(target) {
+                slot = i;
+                break;
+            }
+            if g.at < self.grenades[slot].at {
+                slot = i;
+            }
+        }
+        self.grenades[slot] = GrenadeCheck { target: Some(target), at: now, clear };
     }
 
     /// `gaussian()`.
@@ -245,6 +294,15 @@ pub struct EnhancedCombat {
     pub hooked: bool,
 }
 
+/// The end-of-tick checks are made only while the tick's registry queries are below this (`weapons_ai::CheckRoom`):
+/// the most the Classic 2005 bots make in a tick at Normal. They run after every scan of the tick, so they never lift
+/// a tick past it, save the few that waited past a tick the AI phase filled.
+pub const QUERY_ROOM: u32 = 18;
+/// How long a bot's last line answer stands (s).
+const LINE_REUSE: f64 = 0.25;
+/// How long a bot's last grenade answer stands for the same target (s).
+pub const GRENADE_REUSE: f64 = 0.5;
+
 /// The seed of the Enhanced aim's generator.
 pub fn seed_c(seed: f64) -> u32 {
     v8math::to_uint32(seed) ^ 0x51ed_270b
@@ -252,8 +310,11 @@ pub fn seed_c(seed: f64) -> u32 {
 
 impl EnhancedCombat {
     pub fn new(tier: f64) -> EnhancedCombat {
-        EnhancedCombat { profile: profile(tier), skills: HashMap::new(), hooked: false }
+        EnhancedCombat {
+            profile: profile(tier), skills: HashMap::new(), hooked: false,
+        }
     }
+
 
     /// `aimerOf(controller)`: made at first ask, with its
     /// Character's skill (drawn once a Character).
@@ -348,6 +409,8 @@ impl EnhancedCombat {
     /// `consumeFire(controller, unit, step, intent)`: held while
     /// reacting.
     pub fn consume_fire<W: World + ?Sized>(&mut self, w: &mut W, cx: &mut CombatAi, controller: Obj, unit: Obj, step: f64, intent: bool) {
+        // A friend in the line or near the grenade's mark: a charge being built is held, not let go into him.
+        let mut hold_charge = false;
         if self.ensure_aimer(w, controller) {
             let target = resolve(w, w.ctl(controller).target);
             let now = w.time();
@@ -355,13 +418,33 @@ impl EnhancedCombat {
                 a.observe(w, target, now);
                 a.reacting(now)
             });
-            if reacting {
+            // In a 2005 battle an Enhanced bot also holds the trigger while a friend stands in its line of fire: along
+            // the gun's aim to the target, or to `LINE_REACH` when it fires at where its target was last seen.
+            // The answer about this target stands `LINE_REUSE` s; past that, the shot about to be fired is checked
+            // now (one registry query for a shot that is really made), so a bot never holds its fire waiting.
+            let firing = { let c = w.ctl(controller); c.fire_a || c.fire_b };
+            let stale = !reacting && w.uses_swbf2() && firing
+                && w.ctl(controller).perception.as_ref().and_then(|p| p.enhanced.as_ref())
+                    .is_some_and(|a| a.line_target != target || now - a.line_at >= LINE_REUSE);
+            if stale {
+                let b = friend_in_line_of_fire(w, controller, unit, target);
+                if let Some(a) = w.ctl_mut(controller).perception.as_mut().and_then(|p| p.enhanced.as_mut()) {
+                    (a.line_at, a.line_blocked, a.line_target) = (now, b, target);
+                }
+            }
+            let blocked = !reacting && w.uses_swbf2() && firing
+                && w.ctl(controller).perception.as_ref().and_then(|p| p.enhanced.as_ref()).is_some_and(|a| a.line_blocked);
+            // A grenade is checked the same way (`weapons_ai::grenade_throw_held`).
+            let held = !reacting && !blocked && w.uses_swbf2() && firing
+                && target.is_some_and(|t| super::weapons_ai::grenade_throw_held(w, &cx.shared.weapons, controller, unit, t, now));
+            if reacting || blocked || held {
                 let c = w.ctl_mut(controller);
                 c.fire_a = false;
                 c.fire_b = false;
             }
+            hold_charge = blocked || held;
         }
-        consume_fire(w, &mut cx.shared, controller, Some(unit));
+        consume_fire_held(w, &mut cx.shared, controller, Some(unit), hold_charge);
         if !self.hooked && intent {
             let aim = self.update_aim(w, cx, controller, step);
             w.set_intent_aim(unit, aim);
@@ -379,6 +462,66 @@ impl EnhancedCombat {
         }
         direction
     }
+}
+
+/// How near the line from the gun to the target a friend's body may stand before an Enhanced 2005 bot holds fire,
+/// and how far short of the target (the target's own body) the check ends, in metres.
+const LINE_CLEARANCE: f64 = 0.8;
+const TARGET_MARGIN: f64 = 1.5;
+/// How far along its aim a bot firing at where its target was last seen checks for friends, in metres.
+const LINE_REACH: f64 = 60.0;
+
+/// Whether a living friendly soldier (or droideka) of `unit`'s side stands within `LINE_CLEARANCE` of the line along
+/// the bot's aim (its gun's direction as the aimer left it): up to `TARGET_MARGIN` short of `target` when it has one,
+/// else up to `LINE_REACH`. Reads the registry's pooled query buffer (no allocation). Enhanced 2005 only.
+pub fn friend_in_line_of_fire<W: World + ?Sized>(w: &mut W, controller: Obj, unit: Obj, target: Option<Obj>) -> bool {
+    // A repair tool, a mine layer and the like hurt no friend along a line.
+    if super::weapons_ai::harmless_along_its_line(w, controller, unit) {
+        return false;
+    }
+    let from = w.origin(unit);
+    let reach = match target {
+        Some(t) => {
+            let to = w.aim_point(t);
+            let (x, y, z) = (to.x - from.x, to.y - from.y, to.z - from.z);
+            (x * x + y * y + z * z).sqrt() - TARGET_MARGIN
+        }
+        None => LINE_REACH,
+    };
+    let aim = w.ctl(controller).perception.as_ref().map(|p| p.aimer.direction);
+    let Some(aim) = aim else { return false };
+    let norm = (aim.x * aim.x + aim.y * aim.y + aim.z * aim.z).sqrt();
+    let usable = reach > 0.0 && norm > 1e-6;
+    if !usable {
+        return false;
+    }
+    let (dx, dy, dz) = (aim.x / norm * reach, aim.y / norm * reach, aim.z / norm * reach);
+    let length = reach;
+    let team = w.unit_scalars(unit).team;
+    let centre = Vector3 { x: from.x + dx * 0.5, y: from.y + dy * 0.5, z: from.z + dz * 0.5 };
+    let found = w.query(&centre, length * 0.5 + LINE_CLEARANCE, QueryFilter::Ally { except: unit, team });
+    for friend in found {
+        if Some(friend) == target {
+            continue;
+        }
+        // Enclosed vehicle crew (`targetable_false`, the vehicle's own seats among them) cannot be hit, as the
+        // crowd scan counts them.
+        let s = w.unit_scalars(friend);
+        if !s.alive || s.targetable_false || (s.kind != 0.0 && s.kind != 3.0) {
+            continue;
+        }
+        let at = w.aim_point(friend);
+        let along = ((at.x - from.x) * dx + (at.y - from.y) * dy + (at.z - from.z) * dz) / length;
+        if !(along > 0.0 && along < length) {
+            continue;
+        }
+        let (px, py, pz) = (from.x + dx * along / length, from.y + dy * along / length, from.z + dz * along / length);
+        let (ex, ey, ez) = (at.x - px, at.y - py, at.z - pz);
+        if ex * ex + ey * ey + ez * ez < LINE_CLEARANCE * LINE_CLEARANCE {
+            return true;
+        }
+    }
+    false
 }
 
 #[cfg(test)]

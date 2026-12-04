@@ -210,6 +210,14 @@ impl<C:Changes+?Sized,M:Mounted,S:Services<C,M>> World<'_,'_,C,M,S> {
             crate::ai::combat::weapons_ai::has_weapon_for_target(frame, &combat.shared.weapons, unit, target)
         })
     }
+    /// 2005: the crowd checks the bots' weapon choices asked for, served oldest first in the tick's room
+    /// (`weapons_ai::settle_end_of_tick`).
+    pub(super) fn settle_end_of_tick(&mut self, full: bool) {
+        self.combat(|frame, combat| {
+            let clusters = combat.shared.clusters.clone();
+            crate::ai::combat::weapons_ai::settle_end_of_tick(frame, combat.enhanced.as_mut(), &clusters, full);
+        });
+    }
     /// Advance the 2005 aim-error sphere for every living human-controlled unit
     /// (bots update theirs in `CombatAi::update_aim`).
     pub(super) fn step_human_aim_miss(&mut self, dt: f64) {
@@ -352,6 +360,11 @@ impl<C:Changes+?Sized,M:Mounted,S:Services<C,M>> AiWorld for World<'_,'_,C,M,S> 
     fn tickets(&self,team:f64)->Option<f64> {Some(crate::battle::spawning::tickets(row_store!(self.rows),team))}
     fn reinforcements(&self,team:f64)->Option<f64> {counted(row_store!(self.rows),team)}
     fn mine_ground_height(&mut self, point: Vec3) -> f64 { Services::mine_ground_height(self.services,self.rows,self.random,self.combat,self.facts,self.settings,point) }
+    // The redraw of a floorless walk point (a rule of ours) under the tick's ray room: without room the draw
+    // stands, as the game takes it.
+    fn objective_floor(&mut self, point: Vec3) -> bool {
+        !super::walk::ray_room(self.rows.w, 1) || super::live::supported_floor(self.rows.w,point,2.,8.).is_some()
+    }
     fn emit_vo(&mut self, unit: UKey, event: &str, property: &str, command: f64, context: Option<f64>, positional: Option<bool>, notice: Option<bool>) { Services::emit_vo(self.services,self.rows,self.random,self.combat,self.facts,self.settings,unit,event,property,command,context,positional,notice) }
     // Hearing notifies the control owner at each append. Its private combat
     // list is refreshed by the next ingest/response feed before it is read;

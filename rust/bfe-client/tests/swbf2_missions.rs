@@ -6,7 +6,7 @@
 //! home it got.
 //!
 //! `BFE_SWBF2_PREPARED` names the prepared 2005 content (`<content>/swbf2/.content`),
-//! `BFE_MISSION` the mission (`map:era:mode`, for example `kas2:cw:con`); `BFE_MISSION_SEED`
+//! `BFE_MISSION` the mission (`map:era:mode`, for example `kas2:cw:con`); `BFE_MISSION_AI` (`enhanced`, else Classic), `BFE_MISSION_SEED`
 //! (default 1), `BFE_MISSION_SIDE` (the player's side, `rep`/`cis` or `all`/`imp`; default team one's),
 //! `BFE_MISSION_TICKS` (default 3,600, one minute) and `BFE_MISSION_BOTS` (bots per
 //! team, default the mission's own), `BFE_MISSION_HEROES=1` (the battle's heroes on, the hero page as it opens)
@@ -49,6 +49,8 @@ struct Report {
     stage: &'static str,
     error: Option<String>,
     ticks: u32,
+    /// The side the mission script names for team 1 and team 2.
+    factions: [String; 2],
     roster: [u32; 4],
     most_alive: [u32; 4],
     most_heroes: [u32; 4],
@@ -78,6 +80,8 @@ struct Report {
     bled: [i32; 2],
     set_down: [i32; 2],
     outcome: String,
+    /// Every 30 s: [tickets 1, tickets 2, posts 1, posts 2, kills 1, kills 2].
+    timeline: Vec<[i32; 6]>,
     /// Lives that fell more than [`FALL`] metres below where they began: team, where the life began, its lowest
     /// point and that tick, and the last tick it was seen alive.
     falls: Vec<Fall>,
@@ -223,6 +227,7 @@ impl Report {
         let _ = write!(out, ",\"error\":{}", self.error.as_deref().map_or("null".into(), quoted));
         let _ = write!(out, ",\"mostHeroes\":{:?},\"firstHero\":[{}]", self.most_heroes,
             self.first_hero.iter().map(|t| t.map_or("null".into(), |t| t.to_string())).collect::<Vec<_>>().join(","));
+        let _ = write!(out, ",\"factions\":[{},{}]", quoted(&self.factions[0]), quoted(&self.factions[1]));
         let _ = write!(out, ",\"roster\":{:?},\"mostAlive\":{:?},\"kills\":{:?},\"deaths\":{:?}", self.roster, self.most_alive, self.kills, self.deaths);
         let points = |p: Option<[u32; 2]>| p.map_or("null".into(), |p| format!("{p:?}"));
         let _ = write!(out, ",\"pointsFirst\":{},\"pointsLast\":{},\"target\":{},\"over\":{}",
@@ -242,6 +247,7 @@ impl Report {
         let _ = write!(out, ",\"hurt\":{},\"hurtAt\":[{}]", self.hurt, hurt.join(","));
         let vehicles: Vec<String> = self.vehicles.iter().map(|(class, v)| format!("{}:{v:?}", quoted(class))).collect();
         let _ = write!(out, ",\"vehicles\":{{{}}}", vehicles.join(","));
+        let _ = write!(out, ",\"timeline\":{:?}", self.timeline);
         if !self.flags.is_empty() {
             let flags: Vec<String> = self.flags.iter().map(|f| format!("{{\"name\":{},\"taken\":{},\"dropped\":{},\"homeAgain\":{},\"farthest\":{:.1},\"nearest\":{:.1},\"nearestRise\":{:.1},\"captureNearest\":{:.1},\"captureRise\":{:.1},\"captureAt\":[{:.1},{:.1},{:.1}],\"home\":[{:.1},{:.1},{:.1}]}}",
                 quoted(&f.name), f.taken, f.dropped, f.home_again, f.farthest, f.nearest, f.nearest_rise, f.capture_nearest.min(9999.0), f.capture_rise, f.capture_at[0], f.capture_at[1], f.capture_at[2], f.home[0], f.home[1], f.home[2])).collect();
@@ -280,11 +286,21 @@ fn battle(root: &std::path::Path, mission: &str, seed: u32, ticks: u32, report: 
         seed,
         ..Default::default()
     };
-    options.bots = Bots::read("classic", "medium", "full");
+    // BFE_MISSION_AI=enhanced runs the battle with the Enhanced AI setting (Classic by default).
+    let ai = std::env::var("BFE_MISSION_AI").unwrap_or_default();
+    options.enhanced = ai == "enhanced";
+    // BFE_MISSION_TIER: the bots' difficulty (easy, medium or hard; medium by default).
+    let tier = std::env::var("BFE_MISSION_TIER").unwrap_or("medium".into());
+    options.bots = Bots::read(if options.enhanced { "enhanced" } else { "classic" }, &tier, "full");
     options.heroes = env::<u32>("BFE_MISSION_HEROES") == Some(1);
     let selection = MissionSelection {
         family: options.family, map: options.map.clone(), era: era.into(), mode: options.mode.clone(), seed,
     };
+    // Which side the mission script makes team 1 and team 2 (a script may make either army team 1).
+    let files = bfe_content::files::DirFiles::from_resolved_root(root, selection.family);
+    if let Ok(factions) = bfe_sim::world::admit::mission::team_factions(&files, &selection) {
+        report.factions = factions.map(Option::unwrap_or_default);
+    }
     let preferences = MissionPreferences {
         bots_per_team: env("BFE_MISSION_BOTS"),
         // The hero page by time instead of by points, for a look at the other unlock.
@@ -365,8 +381,13 @@ fn battle(root: &std::path::Path, mission: &str, seed: u32, ticks: u32, report: 
     // and every character's name, kills, deaths and tallies at the end.
     let roster_trace = std::env::var_os("BFE_MISSION_ROSTER").is_some();
     let mut names: Vec<(String, bool)> = Vec::new();
+    // BFE_MISSION_TIMING: the wall time of every simulation step (mean, 99th percentile and worst), printed at the end.
+    let mut step_times: Option<Vec<f64>> = std::env::var_os("BFE_MISSION_TIMING").map(|_| Vec::with_capacity(ticks as usize));
     for tick in 1..=ticks {
-        if let Err(error) = runtime.step_into_slot(&mut slot) {
+        let started = std::time::Instant::now();
+        let stepped = runtime.step_into_slot(&mut slot);
+        if let Some(times) = step_times.as_mut() { times.push(started.elapsed().as_secs_f64() * 1000.0); }
+        if let Err(error) = stepped {
             report.error = Some(format!("tick {tick}: {error}"));
             break;
         }
@@ -578,6 +599,11 @@ fn battle(root: &std::path::Path, mission: &str, seed: u32, ticks: u32, report: 
             }
             report.tickets_first.get_or_insert([tickets[1], tickets[2]]);
             report.tickets_last = Some([tickets[1], tickets[2]]);
+            // Every 30 s: tickets, posts held, kills and alive soldiers of team 1 and team 2.
+            if tick % 1_800 == 0 {
+                report.timeline.push([tickets[1], tickets[2], report.posts_last[1] as i32, report.posts_last[2] as i32,
+                    report.kills[1] as i32, report.kills[2] as i32]);
+            }
             for team in 0..2 { report.most_bleed[team] = report.most_bleed[team].max(view.host.post_rules.rates[team + 1]); }
             report.outcome = format!("{:?}", score.outcome);
             let d = &view.host.diagnostics;
@@ -656,6 +682,14 @@ fn battle(root: &std::path::Path, mission: &str, seed: u32, ticks: u32, report: 
             pub_reason.unwrap_or("")
         ));
         report.stage = "fault";
+    }
+    if let Some(mut times) = step_times {
+        if !times.is_empty() {
+            let mean = times.iter().sum::<f64>() / times.len() as f64;
+            times.sort_by(f64::total_cmp);
+            let p99 = times[(times.len() * 99 / 100).min(times.len() - 1)];
+            println!("TIMING steps {} mean_ms {mean:.3} p99_ms {p99:.3} worst_ms {:.3}", times.len(), times[times.len() - 1]);
+        }
     }
     runtime.close();
 }

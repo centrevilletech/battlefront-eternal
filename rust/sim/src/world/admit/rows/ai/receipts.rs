@@ -358,13 +358,14 @@ fn content_from_receipts(
         let prop_ids = definition_ids(cx, &descriptions)?;
         for (((b, desc), id), owner) in bindings.iter().zip(descriptions).zip(prop_ids).zip(&owners)
         {
-            let command = desc.get("base").and_then(Value::as_str) == Some("commandpost");
+            let base = desc.get("base").and_then(Value::as_str);
+            let objective = matches!(base, Some("commandpost" | "destructablebuilding"));
             let target_name = desc
                 .get("class")
                 .filter(|v| v.truthy())
                 .or_else(|| desc.get("model").filter(|v| v.truthy()))
                 .and_then(Value::as_str)
-                .unwrap_or(if command { "commandpost" } else { "turret" });
+                .unwrap_or(if objective { "commandpost" } else { "turret" });
             facts.props.push(PropFacts {
                 desc,
                 def: id,
@@ -373,7 +374,7 @@ fn content_from_receipts(
                 member: b.binding.member,
                 target_name: Some(target_name),
                 target_class: b.binding.member.map(|_| {
-                    if command {
+                    if objective {
                         desc.get("settings").unwrap_or(desc)
                     } else {
                         desc

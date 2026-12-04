@@ -322,18 +322,28 @@ impl Difficulty {
         self.tier == HARD
     }
 
+    // Enhanced 2005 scans at least as often as both the Classic schedule and the shipped Enhanced one: the shorter
+    // cycle and the larger sight budget of the two (Normal 10 ticks as shipped, Hard 3 as Classic).
     pub fn cycle(&self) -> f64 {
+        let classic = if self.hard() { 3.0 } else { 15.0 };
+        if self.enhanced && self.swbf2 {
+            return v8math::min(classic, enhanced_schedule(self.tier).0);
+        }
         if self.enhanced {
             return enhanced_schedule(self.tier).0;
         }
-        if self.hard() { 3.0 } else { 15.0 }
+        classic
     }
 
     pub fn los_budget(&self) -> f64 {
+        let classic = if self.hard() { 12.0 } else { 6.0 };
+        if self.enhanced && self.swbf2 {
+            return v8math::max(classic, enhanced_schedule(self.tier).1);
+        }
         if self.enhanced {
             return enhanced_schedule(self.tier).1;
         }
-        if self.hard() { 12.0 } else { 6.0 }
+        classic
     }
 
     pub fn vehicle_bucket(&self) -> f64 {
@@ -364,7 +374,7 @@ pub struct MissionCall {
 }
 
 /// Every team's skill by tier, Enhanced.
-/// What the game's AI auto balance reads at one AI update (00439470, 004393b0, 00439320).
+/// What the game's AI auto balance reads at one AI update.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BalanceInputs {
     /// The mission's SetFlagGameplayType name ("1flag", "2flag", "campaign" matter).

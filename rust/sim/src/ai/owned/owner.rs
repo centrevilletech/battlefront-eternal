@@ -13,6 +13,15 @@ pub struct Owner {
     process:Process,
     battle:Option<Box<Battle>>,
     pub(super) ground_probe: Option<Box<super::walk::GroundProbe>>,
+    /// The ground probe's rays cast this tick by the work that can wait (`walk::cast`; the movement's own floor and
+    /// wall rays are not counted, `walk::unbudgeted`), and the tick they count for: one budget the probe's checks and
+    /// the short-walk drop check share (`walk::TICK_RAY_ROOM`).
+    pub(super) rays: u32,
+    ray_tick: Option<u32>,
+    /// The rays of this tick's room (and of its drop-check allowance) held for the oldest walk waiting for its drop
+    /// check (`walk::DROP_HOLD`), and the tick they were held in.
+    pub(super) drop_held: u32,
+    hold_tick: Option<u32>,
     /// Named 2005 navigation calls a mission made while the battle was on
     /// loan, applied in order when it comes back (`EnableBarriers` /
     /// `DisableBarriers`, `BlockPlanningGraphArcs` / `UnblockPlanningGraphArcs`).
@@ -117,8 +126,22 @@ impl Owner {
         self.ground_probe.as_ref().is_some_and(|p| p.has_work(kind))
     }
     pub(crate) fn begin_probe_tick(&mut self, tick: u32) {
+        self.begin_rays(tick);
         if let Some(probe) = &mut self.ground_probe {
             probe.begin_tick(tick);
+        }
+    }
+    /// A new tick's ray budget (once a tick, however often it is asked).
+    pub(super) fn begin_rays(&mut self, tick: u32) {
+        if self.ray_tick != Some(tick) {
+            self.ray_tick = Some(tick);
+            self.rays = 0;
+        }
+    }
+    /// The ray budget follows the ground probe's tick (while the probe is lent to a check, its tick stands).
+    pub(super) fn sync_rays(&mut self) {
+        if let Some(tick) = self.ground_probe.as_ref().and_then(|p| p.tick()) {
+            self.begin_rays(tick);
         }
     }
     pub(crate) fn begin_nav_tick(&mut self, tick: u32) {
@@ -128,12 +151,28 @@ impl Owner {
             .and_then(|b| b.state.navigation.nav.swbf2.as_mut())
         {
             swbf2.begin_tick(tick);
+            let hold = swbf2.drop_holder().is_some();
+            if self.ray_tick != Some(tick) {
+                self.ray_tick = Some(tick);
+                self.rays = 0;
+            }
             if let Some(probe) = &mut self.ground_probe {
                 probe.begin_tick(tick);
             }
+            self.hold_drop_rays(tick, hold);
         }
     }
-    pub const fn new() -> Self { Self { process: Process::new(), battle: None, ground_probe: None, pending_barriers: Vec::new() } }
+    pub const fn new() -> Self { Self { process: Process::new(), battle: None, ground_probe: None, rays: 0, ray_tick: None, drop_held: 0, hold_tick: None, pending_barriers: Vec::new() } }
+
+    /// At a tick's start (once a tick): hold `walk::DROP_HOLD` rays of the tick's room and drop allowance for the
+    /// oldest walk waiting for its drop check, if one does (`hold`). Every other ray user sees the room less what is
+    /// held, so the walk's check is cast within the tick's room, never past it.
+    pub(crate) fn hold_drop_rays(&mut self, tick: u32, hold: bool) {
+        if self.hold_tick != Some(tick) {
+            self.hold_tick = Some(tick);
+            self.drop_held = if hold { super::walk::DROP_HOLD } else { 0 };
+        }
+    }
 
     /// createClassicAI/createEnhancedAI starts after the previous battle's
     /// last callback. Process caches move across that boundary exactly once.
@@ -161,6 +200,12 @@ impl Owner {
             Difficulty::classic(DifficultyOptions {tier:input.tier,profile_tier:input.profile_tier,player_team:input.player_team,
                 second_player_team:input.second_player_team,network:input.network,override_:input.skill_override,skills:(input.player_skill,input.enemy_skill),swbf2})
         };
+        if input.enhanced&&swbf2 {
+            // Enhanced in a 2005 battle: the same skill for both sides, read through the 2005 game's skill curves,
+            // and the 2005 game's own auto balance (entry.rs) where a human side is set.
+            difficulty.swbf2=true;
+            difficulty.refresh();
+        }
         difficulty.apply(&calls);
         let b=&input.capabilities;
         let bind=Bind {nav:b.navigation,combat:b.combat,combat_agent:b.combat_agent,population:b.population,vehicles:b.vehicles,
@@ -177,7 +222,8 @@ impl Owner {
             follow_near:input.follow_near,follow_far:input.follow_far,hard:input.hard,lod_disabled:input.lod_disabled,swbf2};
         let mut core=control::Core::new(options,teams,difficulty,c.characters);
         core.prepare(c.posts,c.registry,capacity.repair_jobs as usize);
-        let (shared,vehicles)=self.process.begin();
+        let (mut shared,vehicles)=self.process.begin();
+        shared.enhanced_swbf2=input.enhanced&&swbf2;
         let random=match input.streams.as_ref() {Some(states)=>RandomState::from_stream_states(input.seed,[states.a,states.b,states.c],b.random_b),None=>RandomState::with_random_b(input.seed,b.random_b)};
         // classicBinding.consumeFire samples the spawn direction until the
         // first post-movement aim hook runs. Starting hooked skips that first
@@ -264,6 +310,12 @@ impl Owner {
     /// agents first releases their shared weapon and vehicle references.
     pub fn finish(&mut self) {
         self.pending_barriers.clear();
+        // The next battle's ticks count from zero again: its ray room starts empty.
+        self.rays = 0;
+        self.ray_tick = None;
+        // Nor are rays held for a walk that was waiting when it ended.
+        self.drop_held = 0;
+        self.hold_tick = None;
         let Some(battle)=self.battle.take() else{return};
         self.ground_probe = None;
         let Battle {combat,vehicles,..}=*battle;
@@ -312,6 +364,7 @@ impl Battle {
     /// Scheduler work is gameplay-visible LOD, so report its real counters
     /// beside boundary traffic instead of inferring work from phase calls.
     fn phase_counters(&mut self,dt:f64) {
+        self.state.queries.roll_work();
         self.counters.phases=self.counters.phases.wrapping_add(1);
         self.counters.live_controllers=self.runtime.core.live.len() as u32;
         // Whole-phase diagnostics prove that the owned perception/target/fire
@@ -438,8 +491,12 @@ impl Battle {
         assert!(self.ready,"prepare native AI before its phase");
         self.state.import_journal(journal)?;
         if SWBF2 {
-            self.state.navigation.nav.swbf2.as_mut().unwrap().begin_tick(input.tick as u32);
+            let swbf2 = self.state.navigation.nav.swbf2.as_mut().unwrap();
+            swbf2.begin_tick(input.tick as u32);
+            let hold = swbf2.drop_holder().is_some();
+            w.ai.begin_rays(input.tick);
             if let Some(probe) = &mut w.ai.ground_probe { probe.begin_tick(input.tick as u32); }
+            w.ai.hold_drop_rays(input.tick, hold);
         }
         self.state.phase_facts(input,cameras);
         self.facts=super::world::Facts {time:facts.time,paused:facts.paused,network_views:input.network_views,lod_disabled:input.lod_disabled,network_secondary:facts.network_secondary};
@@ -454,6 +511,10 @@ impl Battle {
             self.runtime.phase(&mut world,input.dt);
             if world.rows.state.navigation.nav.swbf2.is_some() && self.runtime.core.options.bind.combat && !self.facts.paused {
                 world.step_human_aim_miss(input.dt);
+                // Whether the tick's own work (scans, heard steps, orders) already made the room of the checks that
+                // wait for it: only then may a check that waited go past it.
+                let full = world.rows.state.queries.work.get()[0] >= crate::ai::combat::enhanced::QUERY_ROOM;
+                world.settle_end_of_tick(full);
             }
         });
 

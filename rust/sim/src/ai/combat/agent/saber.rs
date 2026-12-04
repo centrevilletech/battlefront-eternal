@@ -288,7 +288,8 @@ mod leap_tests {
         fn arsenal_select(&mut self, _u: super::super::Obj, _index: usize) -> bool { true }
         fn use_classic_random(&mut self, _u: super::super::Obj) {}
         fn object_buffer(&self) -> crate::ai::owned::scratch::List<super::super::Obj> { unimplemented!() }
-        fn query(&mut self, _center: &Vector3, _radius: f64, _filter: super::super::super::world::QueryFilter) -> crate::ai::owned::scratch::List<super::super::Obj> { unimplemented!() }
+        // No crowd round any target here (the 2005 grenade choice counts one).
+        fn query(&mut self, _center: &Vector3, _radius: f64, _filter: super::super::super::world::QueryFilter) -> crate::ai::owned::scratch::List<super::super::Obj> { crate::ai::owned::scratch::List::from(Vec::new()) }
         fn relation(&mut self, a: f64, b: f64) -> f64 { if a == b { 1.0 } else { -1.0 } }
         fn living(&mut self) -> crate::ai::owned::scratch::List<super::super::Obj> { unimplemented!() }
         fn los(&mut self, _from: &Vector3, _to: &Vector3, _a: Option<super::super::Obj>, _b: Option<super::super::Obj>) -> bool { true }

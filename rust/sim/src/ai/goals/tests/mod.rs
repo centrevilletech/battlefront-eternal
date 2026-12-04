@@ -16,6 +16,7 @@ mod fights;
 mod hunt;
 mod live;
 mod orders;
+mod sight;
 mod subjects;
 
 fn name(text: &str) -> StoredArg { StoredArg::Name(text.as_bytes().into()) }

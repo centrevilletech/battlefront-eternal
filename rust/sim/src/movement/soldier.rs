@@ -3,7 +3,7 @@
 //! pass against the terrain, the buildings and the bodies.
 
 use super::scene::{Kind, Scene};
-use crate::collision::{js_max, js_min};
+use crate::collision::{js_max, js_min, triangle_normal};
 use bfe_family::GameFamily;
 
 pub mod swbf2;
@@ -907,6 +907,13 @@ impl Mover {
                     self.step_up(parts, trig, scene);
                     self.snap_ground(trig, scene);
                 }
+                if self.step_family == GameFamily::Swbf2
+                    && !self.grounded
+                    && self.velocity.y <= LEAVING
+                    && self.posture != Posture::Prone
+                {
+                    self.bridge_floor_seam(parts, trig, scene, walking);
+                }
                 i += 1.0;
             }
         }
@@ -1075,6 +1082,118 @@ impl Mover {
         self.velocity.add_scaled(normal, -into);
     }
 
+    /// 2005: bridge a narrow floor seam or cusp pocket when walkable floor
+    /// edges surround the soldier's lower body footprint within `lower.r + SLACK`
+    /// at foot height. A straight cliff edge, convex corner, steep slope, or pit
+    /// wider than the soldier's footprint never surrounds the centre, so only
+    /// sub-diameter seams between walkable floors are bridged.
+    fn bridge_floor_seam(&mut self, parts: &[Part], trig: &Trig, scene: &mut Scene, walking: bool) {
+        let Some(lower) = parts.iter().find(|part| part.role == Role::Lower) else { return };
+        let cx = self.position.x + trig.sin1 * lower.z;
+        let cz = self.position.z + trig.cos1 * lower.z;
+        let foot_y = self.position.y;
+        let radius = lower.r + SLACK;
+        let radius_sq = radius * radius;
+        let y_lo = foot_y - if walking { GROUND_SNAP } else { SLACK };
+        let step_hi = self.step_start.y + SLACK * 2.0;
+        let y_hi = js_max(step_hi, foot_y + STEP_HEIGHT);
+        let mid_y = 0.5 * (y_lo + y_hi);
+        let half_h = 0.5 * (y_hi - y_lo);
+        let gather_r = js_hypot2(radius, half_h);
+        scene.gather_uncached(V3::new(cx, mid_y, cz), gather_r, usize::try_from(self.pass_through).ok());
+
+        let mut dirs = [(0.0f64, 0.0f64); 32];
+        let mut dir_count = 0usize;
+        let mut direct_under = false;
+        let mut w_sum = 0.0;
+        let mut y_sum = 0.0;
+        let mut n_sum = V3::ZERO;
+
+        for polygon in scene.polygons() {
+            for tri in &polygon.tris {
+                let mut surf = V3::from(triangle_normal(tri.a, tri.b, tri.c));
+                if surf.y < 0.0 {
+                    surf.negate();
+                }
+                if surf.y <= GROUND_NORMAL {
+                    continue;
+                }
+                let mut tri_best_d_sq = f64::INFINITY;
+                let mut tri_best_y = 0.0;
+                let mut sample = |q: [f64; 3]| {
+                    if q[1] < y_lo || q[1] > y_hi {
+                        return;
+                    }
+                    let dx = q[0] - cx;
+                    let dz = q[2] - cz;
+                    let d_sq = dx * dx + dz * dz;
+                    if d_sq > radius_sq + 1e-9 {
+                        return;
+                    }
+                    if d_sq < tri_best_d_sq {
+                        tri_best_d_sq = d_sq;
+                        tri_best_y = q[1];
+                    }
+                    let len = js_hypot2(dx, dz);
+                    if len <= 1e-5 {
+                        if q[1] <= step_hi {
+                            direct_under = true;
+                        }
+                    } else {
+                        push_dir(&mut dirs, &mut dir_count, dx / len, dz / len);
+                    }
+                };
+                let q_close = scene.closest_point(tri, V3::new(cx, foot_y, cz));
+                sample(q_close);
+                for (p0, p1) in [(tri.a, tri.b), (tri.b, tri.c), (tri.c, tri.a)] {
+                    let (pts, n_pts) = seg_circle_pts(cx, cz, radius_sq, p0, p1);
+                    for q in &pts[..n_pts] {
+                        sample(*q);
+                    }
+                }
+                if tri_best_d_sq.is_finite() {
+                    let w = 1.0 / (tri_best_d_sq.sqrt() + 0.05);
+                    w_sum += w;
+                    y_sum += w * tri_best_y;
+                    n_sum.add_scaled(surf, w);
+                }
+            }
+        }
+
+        if w_sum <= 0.0 || (!direct_under && !origin_in_hull(&dirs[..dir_count])) {
+            return;
+        }
+        let target_y = y_sum / w_sum;
+        let mut normal = n_sum;
+        normal.normalize();
+        if normal.y <= GROUND_NORMAL {
+            normal = V3::UP;
+        }
+        let height = target_y + (lower.r / normal.y - lower.y);
+        if height > foot_y + SLACK {
+            if scene.cast(V3::new(cx, foot_y + SLACK, cz), V3::UP, height - foot_y).is_some() {
+                return;
+            }
+            let saved_y = self.position.y;
+            self.position.y = height;
+            if !self.clear(parts, trig, scene) {
+                self.position.y = saved_y;
+                return;
+            }
+        }
+        let into = self.velocity.dot(normal);
+        if into < 0.0 {
+            if !walking {
+                let forward = normal.x * trig.sin1 + normal.z * trig.cos1;
+                self.collision_damage += contact_damage(&self.threshold, &self.scale, into * normal.y, normal.y, forward);
+            }
+            self.velocity.add_scaled(normal, -into);
+        }
+        self.position.y = height - SLACK * 0.25;
+        self.normal = normal;
+        self.grounded = true;
+    }
+
     #[inline(always)]
     fn part_center(&self, part: &Part, trig: &Trig) -> V3 {
         V3::new(self.position.x + trig.sin1 * part.z, self.position.y + part.y, self.position.z + trig.cos1 * part.z)
@@ -1189,6 +1308,7 @@ impl Mover {
             }
         }
         let mut d = depth;
+        let mut walkable_rim = false;
         if self.posture == Posture::Prone && self.air == Air::None {
             if n.y > GROUND_NORMAL {
                 if vn < LEAVING && !(self.grounded && n.y <= self.normal.y) {
@@ -1214,6 +1334,9 @@ impl Mover {
                     self.grounded = true;
                 }
             } else {
+                walkable_rim = self.step_family == GameFamily::Swbf2
+                    && n.y > 0.0
+                    && surface.y > GROUND_NORMAL;
                 if n.y < 0.0 {
                     push.y = 0.0;
                     let len = push.length();
@@ -1222,7 +1345,9 @@ impl Mover {
                         d /= len;
                     }
                 }
-                flatten(&mut clip);
+                if !walkable_rim {
+                    flatten(&mut clip);
+                }
             }
         } else if part.role == Role::Upper {
             if n.y > 0.0 {
@@ -1256,7 +1381,7 @@ impl Mover {
         }
         let mut shove = push;
         shove.multiply_scalar(d);
-        if shove.y > 0.0 {
+        if shove.y > 0.0 && !walkable_rim {
             shove.y = js_max(shove.y - SLACK, 0.0);
         }
         self.position.add(shove);
@@ -1302,6 +1427,79 @@ fn along_plane(push: &mut V3, plane: V3, into: f64, depth: f64) -> f64 {
     }
     push.divide_scalar(len);
     depth / len
+}
+
+/// Segment endpoints and horizontal circle intersections within `radius_sq` of `(cx, cz)`.
+fn seg_circle_pts(cx: f64, cz: f64, radius_sq: f64, p0: [f64; 3], p1: [f64; 3]) -> ([[f64; 3]; 4], usize) {
+    let mut out = [[0.0; 3]; 4];
+    let mut count = 0usize;
+    let fx = p0[0] - cx;
+    let fz = p0[2] - cz;
+    if fx * fx + fz * fz <= radius_sq {
+        out[count] = p0;
+        count += 1;
+    }
+    let gx = p1[0] - cx;
+    let gz = p1[2] - cz;
+    if gx * gx + gz * gz <= radius_sq {
+        out[count] = p1;
+        count += 1;
+    }
+    let dx = p1[0] - p0[0];
+    let dy = p1[1] - p0[1];
+    let dz = p1[2] - p0[2];
+    let a = dx * dx + dz * dz;
+    if a > 1e-12 {
+        let b = 2.0 * (fx * dx + fz * dz);
+        let c = fx * fx + fz * fz - radius_sq;
+        let disc = b * b - 4.0 * a * c;
+        if disc >= 0.0 {
+            let s = disc.sqrt();
+            let inv = 0.5 / a;
+            for t in [(-b - s) * inv, (-b + s) * inv] {
+                if (0.0..=1.0).contains(&t) && count < 4 {
+                    out[count] = [p0[0] + t * dx, p0[1] + t * dy, p0[2] + t * dz];
+                    count += 1;
+                }
+            }
+        }
+    }
+    (out, count)
+}
+
+/// Deduplicated unit horizontal direction insert for the stack support-hull test.
+fn push_dir(dirs: &mut [(f64, f64); 32], count: &mut usize, ux: f64, uz: f64) {
+    for &(ex, ez) in &dirs[..*count] {
+        if ux * ex + uz * ez > 0.996 {
+            return;
+        }
+    }
+    if *count < dirs.len() {
+        dirs[*count] = (ux, uz);
+        *count += 1;
+    }
+}
+
+/// True iff the 2D origin lies in the closed convex hull of unit directions `dirs`.
+fn origin_in_hull(dirs: &[(f64, f64)]) -> bool {
+    if dirs.len() < 2 {
+        return false;
+    }
+    for &(ax, az) in dirs {
+        let mut all_ccw = true;
+        for &(bx, bz) in dirs {
+            let cross = ax * bz - az * bx;
+            let dot = ax * bx + az * bz;
+            if cross < -1e-9 || (cross <= 1e-9 && dot < 0.0) {
+                all_ccw = false;
+                break;
+            }
+        }
+        if all_ccw {
+            return false;
+        }
+    }
+    true
 }
 
 /// contactDamage(rule, into, up, forward).

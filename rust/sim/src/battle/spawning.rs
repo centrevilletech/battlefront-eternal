@@ -650,7 +650,12 @@ pub fn choose_post_with_scratch<W: SpawningWorld + ?Sized>(s: &mut Store, r: Ref
     listed(s, world, scratch);
     let list = &*scratch;
     let c = ch(s, r);
-    if let Some(goal) = goal {
+    if let Some(mut goal) = goal {
+        // Enhanced in a 2005 battle (a scripted one): one bot in two (by its slot) spawns where an empty vehicle
+        // waits for a crew.
+        if world.avoids_hulls() && r.slot.is_multiple_of(2) {
+            if let Some(at) = idle_vehicle_by_spawn(s, list, c.team) { goal = at; }
+        }
         let mut best = None;
         let mut best_distance = f64::INFINITY;
         for (i, p) in list.views.iter().enumerate() {
@@ -666,6 +671,26 @@ pub fn choose_post_with_scratch<W: SpawningWorld + ?Sized>(s: &mut Store, r: Ref
     } else {
         retain_spawn_post(&s.spawning, old, list, c.team, &mut BoundDraws(random, world))
     }
+}
+
+/// Enhanced 2005: where a living vehicle with nobody aboard stands within 40 m of a post `team` can spawn at and no
+/// living soldier of `team` is within 15 m of it (nobody on the way to it): the one nearest its post, or None.
+fn idle_vehicle_by_spawn(s: &Store, list: &Scratch, team: f64) -> Option<[f64; 3]> {
+    let mut best: Option<([f64; 3], f64)> = None;
+    for (_, v) in s.vehicle.iter() {
+        if !v.alive || v.driver.is_some() || v.seats.iter().any(|seat| seat.lease.is_some()) { continue; }
+        let at = [v.matrix[12], v.matrix[13], v.matrix[14]];
+        let near_spawn = list.views.iter().filter(|p| friendly_spawn(&s.spawning, p, team))
+            .map(|p| v8math::hypot(p.position[0] - at[0], p.position[2] - at[2]))
+            .fold(f64::INFINITY, v8math::min);
+        if near_spawn > 40.0 || best.is_some_and(|(_, d)| d <= near_spawn) { continue; }
+        let claimed = s.unit.iter().any(|(_, u)| u.alive && u.team == team && match &u.soldier {
+            crate::gen::UnitBody::Soldier(b) => v8math::hypot(b.position[0] - at[0], b.position[2] - at[2]) < 15.0,
+            crate::gen::UnitBody::Droideka(b) => v8math::hypot(b.position[0] - at[0], b.position[2] - at[2]) < 15.0,
+        });
+        if !claimed { best = Some((at, near_spawn)); }
+    }
+    best.map(|(at, _)| at)
 }
 
 /// The owner of a post, as the queues' categories ask it.

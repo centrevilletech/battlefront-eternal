@@ -1466,7 +1466,7 @@ mod beam_tests {
             base: Field::Str("portableturret".into()), gravity: num(1.0), rebound: num(0.0), friction: num(1.0),
             life_span: Field::Undefined, max_health: num(50.0), health_type: Field::Undefined,
             explosion_death: Field::Undefined, explosion_trigger: Field::Undefined, explosion_expire: Field::Undefined,
-            trigger_radius: Field::Undefined, suppress_radius: Field::Undefined,
+            trigger_radius: Field::Undefined, suppress_radius: Field::Undefined, gifts: Default::default(),
         });
         world.defs.turrets.resize(def.0 as usize + 1, None);
         world.defs.turrets[def.0 as usize] = Some(TurretDef::from_row(&[0.0; TurretDef::WORDS]));

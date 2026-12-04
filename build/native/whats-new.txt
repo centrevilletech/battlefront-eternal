@@ -4,7 +4,8 @@
 # The game shows them once after it updates (What's new), in the update notice, and in Options,
 # UPDATES under separate NEW and BUG FIXES headings. Lines starting with # are comments and are
 # not shown. Write them for each preview in the change that merges it; no dashes between words.
-New: Large battles at a render scale above 100 percent run faster on Macs and integrated graphics: an Apple M4 at 150 percent scale draws a 32 per team frame in about 16 milliseconds, down from 20
-Fixed: On Macs, the temporal upscaler no longer runs when the picture is already drawn larger than the window
-Fixed: Shadows above 100 percent render scale are drawn at the detail the window can show, not more
-Fixed: A stall on Macs when soldiers' animation data was sent to the graphics card each frame
+New: In Enhanced Battlefront II Conquest, enemy soldiers come looking for you, and bots hold their fire when a friend stands in the line.
+New: Classic Battlefront II bots follow more of the original game's rules: grenades only into an enemy crowd, and walls and drops checked before a short walk.
+Fixed: Battlefront II soldiers drop health, ammo and other power-ups when killed, as in the original game.
+Fixed: Battlefront II spider walkers and other walkers back off a wall they cannot pass instead of pushing against it.
+Fixed: Destroyed Battlefront II turrets play their destruction, and soldiers no longer fall through narrow floor seams.

@@ -712,10 +712,10 @@ fn on_foot_gun_throw_melee_and_deploy_each_end_spawn_protection_on_that_tick() {
     ]);
     arm(&mut w, player);
     let mine_base = w.sim.strings.intern_str("mine");
-    let mut item_words = [0.0; 24];
+    let mut item_words = [0.0; 2 * crate::items::module::ITEM_FIELDS.len()];
     item_words[0] = 5.0;
     item_words[1] = f64::from(mine_base.0);
-    w.sim.calls.result(24, |row, _| row.copy_from_slice(&item_words));
+    w.sim.calls.result(item_words.len(), |row, _| row.copy_from_slice(&item_words));
     crate::items::module::items_def_in(&mut w, 0);
     let det_name = w.sim.strings.intern_str("test_detpack");
     let owned_key = w.sim.strings.intern_str("test_detpack:owned");

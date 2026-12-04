@@ -148,6 +148,9 @@ impl MapNavigation {
 
     pub fn control_dispose(&mut self, control: usize) {
         self.drop_order(control);
+        if let Some(wp) = self.swbf2.as_mut().and_then(|s| s.wall_press.get_mut(control)) {
+            *wp = Default::default();
+        }
         self.common.control_dispose(control);
     }
     pub(crate) fn observe_collision(&mut self, epoch: (u64, u64), flags: &[u8]) -> bool {

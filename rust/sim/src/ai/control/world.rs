@@ -616,6 +616,7 @@ pub struct ControlObs {
     pub status: f64,
     pub has_executor: bool,
     pub avoid_side: f64,
+    pub wall_normal: Option<Vec3>,
     pub stance: f64,
     pub jet_pending: bool,
     pub jet_vector: Vec3,
@@ -625,7 +626,7 @@ pub struct ControlObs {
 
 impl Default for ControlObs {
     fn default() -> Self {
-        ControlObs { status: 0.0, has_executor: false, avoid_side: 0.0, stance: 0.0, jet_pending: false, jet_vector: Vec3::default(), request: Default::default() }
+        ControlObs { status: 0.0, has_executor: false, avoid_side: 0.0, wall_normal: None, stance: 0.0, jet_pending: false, jet_vector: Vec3::default(), request: Default::default() }
     }
 }
 
@@ -775,6 +776,9 @@ pub trait AiWorld: Characters {
     fn tickets(&self, team: f64) -> Option<f64>;
     fn reinforcements(&self, team: f64) -> Option<f64>;
     fn mine_ground_height(&mut self, point: Vec3) -> f64;
+    /// Whether a floor lies under a post's walk point, from 2 m above it to 8 m below (a rule of ours for the
+    /// 2005 bots: a point drawn over a drop is drawn again). A world without collision answers yes.
+    fn objective_floor(&mut self, _point: Vec3) -> bool { true }
     /// The simulation journal's voice records (emitVo):
     /// fields are (event, property, command kind or -1, context,
     /// positional, notice) as each call site spells them.

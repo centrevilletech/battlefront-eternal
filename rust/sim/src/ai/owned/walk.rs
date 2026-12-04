@@ -4,6 +4,7 @@ use crate::{
     ai::nav::{
         executor::PathExecutor,
         math::Vec3,
+        swbf2::goto::{drop_check_reaches, DropCheck},
         swbf2::walk::{
             drive_limit, ProbeKind, DEEP_DROP, DEEP_DROP_LIMIT, DROP, MAX_DROP, PARAPET_DROP,
         },
@@ -39,6 +40,8 @@ pub(crate) fn test_cast_count() -> usize {
 fn cast(world: &mut World, p: Vec3, d: [f64; 3], far: f64) -> Option<crate::units::world::CastHit> {
     #[cfg(test)]
     TEST_CASTS.with(|c| c.set(c.get() + 1));
+    world.ai.sync_rays();
+    world.ai.rays = world.ai.rays.saturating_add(1);
     let id = crate::units::f3::collision_world_in(&world.units);
     crate::units::native::cast_static_in(
         world,
@@ -48,6 +51,18 @@ fn cast(world: &mut World, p: Vec3, d: [f64; 3], far: f64) -> Option<crate::unit
         far,
         true,
     )
+}
+
+/// Whether `n` more rays fit in this tick's ray room (`TICK_RAY_ROOM`, less the rays held for a waiting walk's drop
+/// check).
+pub(super) fn ray_room(world: &mut World, n: u32) -> bool {
+    world.ai.sync_rays();
+    world.ai.rays.saturating_add(n) <= TICK_RAY_ROOM.saturating_sub(world.ai.drop_held)
+}
+
+/// The rays left in this tick's room for every user but the waiting walk's drop check.
+fn rays_left(world: &World) -> usize {
+    TICK_RAY_ROOM.saturating_sub(world.ai.drop_held).saturating_sub(world.ai.rays) as usize
 }
 
 /// How far below a goal its floor is looked for.
@@ -63,7 +78,30 @@ pub(super) fn support(world: &mut World, p: Vec3, above: f64, below: f64) -> Opt
     (hit.normal.y > GROUND_NORMAL).then_some(Vec3::new(p.x, hit.point.y, p.z))
 }
 
+/// Runs `f`, a query of the bots' movement itself (a floor under a step or a goal, a wall test, a line to an
+/// approach): it cannot wait, so its rays are cast whenever asked and are not counted in the tick's ray room. The
+/// room bounds the work that can wait (the probe's checks, the drop checks), so the part of it held for the oldest
+/// waiting walk stays that walk's whatever else the tick casts.
+fn unbudgeted<R>(world: &mut World, f: impl FnOnce(&mut World) -> R) -> R {
+    world.ai.sync_rays();
+    let before = world.ai.rays;
+    let out = f(world);
+    let spent = world.ai.rays.saturating_sub(before);
+    world.ai.rays -= spent;
+    out
+}
+
+/// The floor under `p` for the bots' movement (not counted in the ray room: `unbudgeted`).
+pub(super) fn floor_at(world: &mut World, p: Vec3, above: f64, below: f64) -> Option<Vec3> {
+    unbudgeted(world, |world| support(world, p, above, below))
+}
+
+/// Whether a soldier at `at` sees a goal's approach (not counted in the ray room: `unbudgeted`).
 pub(super) fn sees_approach(world: &mut World, at: Vec3, target: Vec3) -> bool {
+    unbudgeted(world, |world| sees_approach_in(world, at, target))
+}
+
+fn sees_approach_in(world: &mut World, at: Vec3, target: Vec3) -> bool {
     let start = Vec3::new(at.x, at.y + 1.4, at.z);
     let delta = [
         target.x - start.x,
@@ -76,8 +114,13 @@ pub(super) fn sees_approach(world: &mut World, at: Vec3, target: Vec3) -> bool {
 
 /// Whether a wall stands within `within` metres on the way from a soldier at `a` to a route point at `b`: one ray
 /// against the soldier collision from knee height at `a` toward knee height over the floor found under `b` at `a`'s
-/// level. A wall (|n.y| < 0.3, the mover's own wall test) blocks; a floor or ramp does not. A rule of ours.
+/// level. A wall (|n.y| < 0.3, the mover's own wall test) blocks; a floor or ramp does not. A rule of ours. Not
+/// counted in the ray room (`unbudgeted`).
 pub(super) fn wall_between(world: &mut World, a: Vec3, b: Vec3, within: f64) -> bool {
+    unbudgeted(world, |world| wall_between_in(world, a, b, within))
+}
+
+fn wall_between_in(world: &mut World, a: Vec3, b: Vec3, within: f64) -> bool {
     const KNEE: f64 = 0.6;
     if ![a.x, a.y, a.z, b.x, b.y, b.z].into_iter().all(f64::is_finite) {
         return false;
@@ -92,6 +135,100 @@ pub(super) fn wall_between(world: &mut World, a: Vec3, b: Vec3, within: f64) -> 
         && length > 0.05
         && reach > 0.0
         && cast(world, start, delta.map(|x| x / length), reach).is_some_and(|hit| hit.normal.y.abs() < 0.3)
+}
+
+/// Spacing of the drop samples along a short walk.
+pub(crate) const DROP_SPACING: f64 = 1.5;
+/// The drop check's rays in one tick, across all bots (about a millisecond at the worst measured ray cost).
+pub(crate) const DROP_RAYS_PER_TICK: usize = 64;
+/// The rays the ground probe's budgeted users cast in one tick: the most the second simulation batch's Classic
+/// battles cast in a tick (249) less the few a check casts past its share (measured: up to 6). The drop check
+/// starts only when its rays fit under it, and a probe check is given only the rays left under it (a check that
+/// can wait goes on next tick). A rule of ours for cost.
+pub(crate) const TICK_RAY_ROOM: u32 = 241;
+/// The rays held at a tick's start, out of both `TICK_RAY_ROOM` and `DROP_RAYS_PER_TICK`, for the oldest walk that
+/// waits for its drop check (the direct line and the two legs of its detour, `DROP_CHECK_REACH / DROP_SPACING` samples
+/// each): its check is cast that tick, within the room, whatever the other users spend.
+pub(crate) const DROP_HOLD: u32 = 60;
+/// The rays of a floor check's setup (up to five under the start, one under the end, two of headroom): its first
+/// piece, cast only when it fits.
+const FLOOR_SETUP_RAYS: usize = 8;
+
+/// Whether a soldier's straight walk from `a` to `b` passes over a drop: the floor is sampled every
+/// [`DROP_SPACING`] along the flat line, and a sample whose downward ray meets nothing (floor, slope or wall
+/// top) from 1 m above the higher end to 3 m below the lower end is a drop; the check stops at the earliest such
+/// sample. [`DropCheck::Unseen`] for a walk it never checks (beyond [`drop_check_reaches`], the one rule for its
+/// reach, not a finite line, or no ground probe); [`DropCheck::Wait`] when the tick's ray allowance cannot cover the
+/// walk's samples (a check starts only when its worst case fits, so none is cut short). A rule of ours (Utapau's
+/// sinkhole rim: a short walk from the rim to the post platform cut the corner over the void).
+pub(super) fn drop_between(world: &mut World, a: Vec3, b: Vec3) -> DropCheck {
+    drop_between_in(world, a, b, false)
+}
+
+/// [`drop_between`] for the walk the tick's held rays are for (the oldest waiting for its check): its rays come out
+/// of what is held (`DROP_HOLD`), so the tick's other users cannot spend them first; past what is held it is an
+/// ordinary check.
+pub(super) fn drop_between_forced(world: &mut World, a: Vec3, b: Vec3) -> DropCheck {
+    drop_between_in(world, a, b, true)
+}
+
+fn drop_between_in(world: &mut World, a: Vec3, b: Vec3, forced: bool) -> DropCheck {
+    if ![a.x, a.y, a.z, b.x, b.y, b.z].into_iter().all(f64::is_finite) || !drop_check_reaches(a, b) {
+        return DropCheck::Unseen;
+    }
+    let length = v8math::hypot(b.x - a.x, b.z - a.z);
+    if length <= DROP_SPACING {
+        return DropCheck::Clear;
+    }
+    // No probe to look with: never checked, so never waited for.
+    if world.ai.ground_probe.is_none() {
+        return DropCheck::Unseen;
+    }
+    let steps = v8math::trunc(length / DROP_SPACING) as usize;
+    world.ai.sync_rays();
+    let held = world.ai.drop_held as usize;
+    // The held rays are spent from the hold and the allowance together, so the room the others see stays the same.
+    // Even these never take the tick past its room: rays cast outside the budgets (a floor under a goal, a wall
+    // test) may have used it, and then the walk waits for the next tick's hold.
+    let from_hold = forced && steps <= held && world.ai.rays as usize + steps <= TICK_RAY_ROOM as usize;
+    if from_hold {
+        world.ai.drop_held -= steps as u32;
+    } else if rays_left(world) < steps {
+        // The tick's other rays come first: a check that would take the tick past its room waits.
+        return DropCheck::Wait;
+    }
+    let keep = if from_hold { 0 } else { world.ai.drop_held as usize };
+    let Some(probe) = world.ai.ground_probe.as_mut() else {
+        if from_hold {
+            world.ai.drop_held += steps as u32;
+        }
+        return DropCheck::Unseen;
+    };
+    if !probe.take_drop_rays(steps, keep) {
+        if from_hold {
+            world.ai.drop_held += steps as u32;
+        }
+        return DropCheck::Wait;
+    }
+    let (top, bottom) = (v8math::max(a.y, b.y) + 1., v8math::min(a.y, b.y) - 3.);
+    let mut used = 0;
+    let mut found = false;
+    for i in 1..=steps {
+        let t = i as f64 * DROP_SPACING / length;
+        let p = Vec3::new(a.x + (b.x - a.x) * t, top, a.z + (b.z - a.z) * t);
+        used += 1;
+        if cast(world, p, [0., -1., 0.], top - bottom).is_none() {
+            found = true;
+            break;
+        }
+    }
+    if let Some(probe) = world.ai.ground_probe.as_mut() {
+        probe.return_drop_rays(steps - used);
+    }
+    if from_hold {
+        world.ai.drop_held += (steps - used) as u32;
+    }
+    if found { DropCheck::Drop } else { DropCheck::Clear }
 }
 
 fn headroom(world: &mut World, p: Vec3) -> bool {
@@ -122,6 +259,11 @@ fn floor_line(
             .all(f64::is_finite)
         {
             return Some(false);
+        }
+        // The setup's rays (up to five under the start, one under the end, two of headroom) start only when they
+        // all fit; otherwise the check goes on next tick.
+        if !work.fits(FLOOR_SETUP_RAYS) {
+            return None;
         }
         // A narrow crease can place the centre ray on a steep face while the
         // soldier still has ground under its footprint.
@@ -172,7 +314,8 @@ fn floor_line(
     let normal = [-dz / span, dx / span];
     let steps = (span / 0.7).ceil() as usize;
     while l.step <= steps {
-        if work.spent() {
+        // A step's five rays (the floor, headroom, three across) start only when they all fit.
+        if work.spent() || !work.fits(5) {
             return None;
         }
         let p = l.at;
@@ -229,6 +372,7 @@ pub(crate) fn try_crosses(
     {
         return Some(false);
     }
+    world.ai.sync_rays();
     let Some(mut probe) = world.ai.ground_probe.take() else {
         return Some(false);
     };
@@ -301,15 +445,30 @@ impl Check {
     fn asks(&self, a: Vec3, b: Vec3, movement: u8) -> bool {
         movement == self.movement && a == self.a && b == self.b
     }
+    fn key(&self) -> Asked {
+        asked(self.a, self.b, self.movement)
+    }
 }
 
-/// The private body of one kind of check, and the check that ran out of work.
+/// What a check asks (its two ends and the movement), the key of its request in a slot's lines.
+type Asked = [f64; 7];
+
+fn asked(a: Vec3, b: Vec3, movement: u8) -> Asked {
+    [a.x, a.y, a.z, b.x, b.y, b.z, f64::from(movement)]
+}
+
+/// Room in a slot's lines: one request (and one answer) for every soldier that asks.
+const PROBE_ASKS: usize = 256;
+
+/// The private body of one kind of check: the one check in progress (it ran out of work; the slot's mover holds
+/// its place), the requests waiting behind it (`ai::line`, oldest first, none dropped), and the answers waiting to
+/// be read.
 struct Slot {
     mover: u32,
     steering: steering::Steering,
     stopped: Option<Check>,
-    /// The last stopped check that a later tick finished.
-    finished: Option<(Check, bool)>,
+    waiting: crate::ai::line::Line<Asked, ()>,
+    finished: crate::ai::line::Line<Asked, bool>,
     resumed: Option<u32>,
 }
 
@@ -324,6 +483,7 @@ pub(super) struct GroundProbe {
     tick: Option<u32>,
     direct_checks: usize,
     work: usize,
+    drop_rays: usize,
 }
 
 impl GroundProbe {
@@ -332,11 +492,17 @@ impl GroundProbe {
     /// A stopped check, and its answer, lapse when nothing asks for them this long.
     const KEEP: u32 = 8;
 
+    /// The tick the probe's allowances are for.
+    pub(super) fn tick(&self) -> Option<u32> {
+        self.tick
+    }
+
     pub(super) fn begin_tick(&mut self, tick: u32) {
         if self.tick != Some(tick) {
             self.tick = Some(tick);
             self.direct_checks = Self::DIRECT_CHECKS;
             self.work = 0;
+            self.drop_rays = DROP_RAYS_PER_TICK;
         }
     }
 
@@ -364,7 +530,8 @@ impl GroundProbe {
                 mover,
                 steering: steering::Steering::new(),
                 stopped: None,
-                finished: None,
+                waiting: crate::ai::line::Line::with_capacity(PROBE_ASKS),
+                finished: crate::ai::line::Line::with_capacity(PROBE_ASKS),
                 resumed: None,
             }
         });
@@ -379,7 +546,23 @@ impl GroundProbe {
             tick: None,
             direct_checks: Self::DIRECT_CHECKS,
             work: 0,
+            drop_rays: DROP_RAYS_PER_TICK,
         }
+    }
+
+    /// Reserve `n` rays of the tick's drop-check allowance, leaving `keep` (held for a waiting walk); false (and
+    /// nothing taken) when they do not fit.
+    pub(super) fn take_drop_rays(&mut self, n: usize, keep: usize) -> bool {
+        if n.saturating_add(keep) > self.drop_rays {
+            return false;
+        }
+        self.drop_rays -= n;
+        true
+    }
+
+    /// Give back reserved rays a check did not cast.
+    pub(super) fn return_drop_rays(&mut self, n: usize) {
+        self.drop_rays = (self.drop_rays + n).min(DROP_RAYS_PER_TICK);
     }
 
     /// Follow the live collision bodies. Stopped checks belong to the bodies they met.
@@ -409,8 +592,11 @@ impl GroundProbe {
                 .count();
             self.movement.flags_mut()[..bodies].copy_from_slice(flags);
             for slot in &mut self.slots {
-                slot.stopped = None;
-                slot.finished = None;
+                // Answers about the old bodies go; a check in progress starts again on the new ones, first in line.
+                if let Some(check) = slot.stopped.take() {
+                    slot.waiting.put_back(0, check.key(), f64::from(check.tick), ());
+                }
+                slot.finished.clear();
             }
         }
     }
@@ -425,16 +611,30 @@ impl GroundProbe {
     ) -> Option<bool> {
         self.observe(world);
         let tick = self.tick.unwrap_or(0);
+        // A check whose asker cannot wait for it (a direct line, a question, a turn) is answered now, as the shipped
+        // game answers it: only its kind's work allowance bounds it, not the ray room (`go_on`).
+        let fits = |probe: &Self, world: &mut World| {
+            probe.has_work(kind) && (!kind.waits() || ray_room(world, FLOOR_SETUP_RAYS as u32))
+        };
         if kind.waits() {
-            self.resume(world, kind, tick);
-            let slot = &self.slots[kind.slot()];
-            if let Some((done, clear)) = &slot.finished {
-                if done.asks(a, b, movement) && tick.abs_diff(done.tick) <= Self::KEEP {
-                    return Some(*clear);
-                }
+            self.serve(world, kind, tick);
+            let key = asked(a, b, movement);
+            let slot = &mut self.slots[kind.slot()];
+            if let Some(done) = slot.finished.get(key) {
+                return Some(done.what);
             }
-        }
-        if !self.has_work(kind) {
+            if let Some(check) = slot.stopped.as_mut().filter(|c| c.asks(a, b, movement)) {
+                // Its requester still asks: it keeps its place however long the stall.
+                check.tick = tick;
+                return None;
+            }
+            // A request starts at once only with nothing of its kind ahead of it and room for its first piece (the
+            // floor setup's rays); otherwise it waits in the line, its place kept, and is served oldest first.
+            if slot.stopped.is_some() || !slot.waiting.is_empty() || !fits(self, world) {
+                self.slots[kind.slot()].waiting.ask(key, f64::from(tick), ());
+                return None;
+            }
+        } else if !fits(self, world) {
             return None;
         }
         let mut check = Check::new(a, b, movement, tick);
@@ -445,37 +645,60 @@ impl GroundProbe {
         result
     }
 
-    /// The check that stopped for work goes on before any other of its kind,
-    /// whoever asks first in this tick.
-    fn resume(&mut self, world: &mut World, kind: ProbeKind, tick: u32) {
-        if !self.has_work(kind) {
+    /// Once a tick, while work and rays last: the check in progress goes on, then the waiting requests start
+    /// oldest first, each finished answer kept for its requester (`KEEP` ticks). A request whose requester stopped
+    /// asking, or a check in progress nothing went on with, lapses after `KEEP` ticks.
+    fn serve(&mut self, world: &mut World, kind: ProbeKind, tick: u32) {
+        let s = kind.slot();
+        if self.slots[s].resumed == Some(tick) {
             return;
         }
-        let slot = &mut self.slots[kind.slot()];
-        if slot.resumed == Some(tick) {
-            return;
-        }
-        slot.resumed = Some(tick);
-        let Some(mut check) = slot.stopped.take() else {
-            return;
-        };
-        if tick.abs_diff(check.tick) > Self::KEEP {
-            return;
-        }
-        let result = self.go_on(world, &mut check, kind);
-        let slot = &mut self.slots[kind.slot()];
-        check.tick = tick;
-        match result {
-            Some(clear) => slot.finished = Some((check, clear)),
-            None => slot.stopped = Some(check),
+        self.slots[s].resumed = Some(tick);
+        let now = f64::from(tick);
+        self.slots[s].finished.forget_unasked(now, f64::from(Self::KEEP));
+        self.slots[s].waiting.forget_unasked(now, f64::from(Self::KEEP));
+        while self.has_work(kind) && ray_room(world, FLOOR_SETUP_RAYS as u32) {
+            let mut check = match self.slots[s].stopped.take() {
+                Some(check) if tick.abs_diff(check.tick) <= Self::KEEP => check,
+                Some(_) => continue,
+                None => match self.slots[s].waiting.take_first() {
+                    Some(next) => {
+                        let k = next.who;
+                        Check::new(Vec3::new(k[0], k[1], k[2]), Vec3::new(k[3], k[4], k[5]), k[6] as u8, tick)
+                    }
+                    None => break,
+                },
+            };
+            let result = self.go_on(world, &mut check, kind);
+            check.tick = tick;
+            match result {
+                Some(clear) => {
+                    self.slots[s].finished.ask(check.key(), now, clear);
+                }
+                None => {
+                    self.slots[s].stopped = Some(check);
+                    break;
+                }
+            }
         }
     }
 
+    /// Goes on with `check` while its kind's work allowance lasts. A check that can wait also stops where the ray
+    /// room ends; one that cannot is not counted in the room (`unbudgeted`), as the movement's own rays.
     fn go_on(&mut self, world: &mut World, check: &mut Check, kind: ProbeKind) -> Option<bool> {
         let left = kind.allowance().saturating_sub(self.work);
-        let mut work = Work::new(left, self.enabled, self.moves);
-        let result = self.walk(world, check, kind.slot(), &mut work);
-        self.work += work.used();
+        let (result, used) = if kind.waits() {
+            let mut work = Work::new(left, self.enabled, self.moves).with_rays(rays_left(world));
+            let result = self.walk(world, check, kind.slot(), &mut work);
+            (result, work.used())
+        } else {
+            let mut work = Work::new(left, self.enabled, self.moves);
+            unbudgeted(world, |world| {
+                let result = self.walk(world, check, kind.slot(), &mut work);
+                (result, work.used())
+            })
+        };
+        self.work += used;
         result
     }
 
@@ -895,6 +1118,7 @@ impl Survey for GroundSurvey<'_> {
 mod tests {
     use super::*;
     use crate::abi::context::Context;
+    use crate::ai::nav::swbf2::goto::DROP_CHECK_REACH;
     use bfe_content::{
         bvh::{build, Positions},
         collision::{triangle_bounds, MapCollision},
@@ -1018,6 +1242,8 @@ mod tests {
             world.ai.ground_probe = Some(Box::new(GroundProbe::new(world)));
             for _ in 0..GroundProbe::DIRECT_CHECKS {
                 world.ai.ground_probe.as_mut().unwrap().begin_tick(10);
+                // This test is about the direct checks' own allowance: the tick's ray room is left out of it.
+                world.ai.rays = 0;
                 assert!(line_of_walk(world, start, end));
             }
             assert!(!line_of_walk(world, start, end));
@@ -1030,6 +1256,154 @@ mod tests {
             assert!(!line_of_walk(world, start, end));
             world.ai.ground_probe.as_mut().unwrap().begin_tick(12);
             assert!(line_of_walk(world, start, end));
+        })
+        .unwrap();
+    }
+
+    /// A direct check's asker cannot wait for it: with the tick's ray room spent by the work that can wait, a clear
+    /// line is still found clear (as the shipped game finds it), and its rays are not counted in the room. (Before,
+    /// the spent room made every such line read "not walkable", and the answer was lost.)
+    #[test]
+    fn a_direct_check_is_answered_whatever_the_ray_room() {
+        stepped_floor().world(|world| {
+            let start = Vec3::new(-6., 3., 0.);
+            let end = Vec3::new(-4., 3., 0.);
+            world.ai.ground_probe = Some(Box::new(GroundProbe::new(world)));
+            world.ai.begin_probe_tick(10);
+            world.ai.rays = TICK_RAY_ROOM;
+            assert!(line_of_walk(world, start, end));
+            assert_eq!(world.ai.rays, TICK_RAY_ROOM, "not counted in the room");
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn the_drop_check_stays_inside_its_ray_allowance_per_tick() {
+        multi_body_corridor().world(|world| {
+            world.ai.ground_probe = Some(Box::new(GroundProbe::new(world)));
+            world.ai.ground_probe.as_mut().unwrap().begin_tick(10);
+            // A clear 20 m walk on the deck: 13 samples, all floor.
+            let (a, b) = (Vec3::new(0., 0., -4.), Vec3::new(20., 0., -4.));
+            let per = v8math::trunc(20. / DROP_SPACING) as usize;
+            let before = test_cast_count();
+            let mut answered = 0;
+            loop {
+                match drop_between(world, a, b) {
+                    DropCheck::Clear => {}
+                    DropCheck::Wait => break,
+                    other => panic!("the deck has floor all along: {other:?}"),
+                }
+                answered += 1;
+                assert!(answered <= DROP_RAYS_PER_TICK, "the allowance ends");
+            }
+            assert_eq!(answered, DROP_RAYS_PER_TICK / per, "whole checks only, until the allowance is spent");
+            assert!(test_cast_count() - before <= DROP_RAYS_PER_TICK, "never more rays than the allowance in a tick");
+            // The next tick has its allowance back; a walk longer than the reach is not judged.
+            world.ai.ground_probe.as_mut().unwrap().begin_tick(11);
+            assert_eq!(drop_between(world, a, b), DropCheck::Clear);
+            assert_eq!(drop_between(world, a, Vec3::new(a.x + DROP_CHECK_REACH + 1., 0., -4.)), DropCheck::Unseen);
+            // Over the deck's end there is nothing below: a drop.
+            assert_eq!(drop_between(world, Vec3::new(40., 0., -4.), Vec3::new(60., 0., -4.)), DropCheck::Drop);
+        })
+        .unwrap();
+    }
+
+    /// The reach of the drop check at its boundary: a walk whose squared length is exactly 900 (its root exactly 30)
+    /// while `v8math::hypot` gives 30.000000000000004. Before, the planner counted it within reach (by the square) and the
+    /// check did not (by `hypot`), and its "cannot tell" read as "no rays yet": the walk waited for ever, holding the
+    /// tick's drop rays from every other bot. One rule (`drop_check_reaches`) now decides the boundary for both, and
+    /// a walk out of reach is answered as such, never as a wait.
+    #[test]
+    fn a_walk_at_the_drop_checks_reach_is_answered() {
+        multi_body_corridor().world(|world| {
+            world.ai.ground_probe = Some(Box::new(GroundProbe::new(world)));
+            world.ai.begin_probe_tick(10);
+            let (a, b) = (Vec3::new(0., 0., 0.), Vec3::new(28.273508513, 0., 10.030389641749544));
+            let (dx, dz) = (b.x - a.x, b.z - a.z);
+            assert!(dx * dx + dz * dz <= 900. && v8math::sqrt(dx * dx + dz * dz) <= 30., "within the planner's old gates");
+            assert!(v8math::hypot(dx, dz) > 30., "beyond the check's old reach");
+            assert!(!drop_check_reaches(a, b), "the one rule: out of reach");
+            assert_eq!(drop_between(world, a, b), DropCheck::Unseen);
+            assert_eq!(drop_between_forced(world, a, b), DropCheck::Unseen);
+            // Just inside the reach it is checked.
+            let c = Vec3::new(28.27, 0., 10.);
+            assert!(drop_check_reaches(a, c));
+            assert!(matches!(drop_between(world, a, c), DropCheck::Clear | DropCheck::Drop));
+            // A line that is not finite, or no probe to look with: never checked, never a wait.
+            assert_eq!(drop_between(world, a, Vec3::new(f64::NAN, 0., 0.)), DropCheck::Unseen);
+            world.ai.ground_probe = None;
+            assert_eq!(drop_between(world, a, c), DropCheck::Unseen);
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn the_drop_check_yields_when_the_ticks_rays_reach_their_room() {
+        multi_body_corridor().world(|world| {
+            world.ai.ground_probe = Some(Box::new(GroundProbe::new(world)));
+            world.ai.begin_probe_tick(10);
+            let (a, b) = (Vec3::new(0., 0., -4.), Vec3::new(20., 0., -4.));
+            let per = v8math::trunc(20. / DROP_SPACING) as u32;
+            // The tick's other users have cast all but a check's worth less one: it waits, and casts nothing.
+            world.ai.rays = TICK_RAY_ROOM - per + 1;
+            let before = test_cast_count();
+            assert_eq!(drop_between(world, a, b), DropCheck::Wait);
+            assert_eq!(test_cast_count(), before, "no ray past the room");
+            // With its rays' worth left it runs, and every ray it casts counts.
+            world.ai.rays = TICK_RAY_ROOM - per;
+            assert_eq!(drop_between(world, a, b), DropCheck::Clear);
+            assert!(world.ai.rays <= TICK_RAY_ROOM);
+            // The next tick starts its count again.
+            world.ai.begin_probe_tick(11);
+            assert_eq!(world.ai.rays, 0);
+        })
+        .unwrap();
+    }
+
+    /// A walk waits for its drop check: the next tick holds rays for it at its start. The tick's other users spend
+    /// all they may; their checks cannot tell, the waiting walk's check (direct line and both detour legs) is cast
+    /// from the held rays, and the tick never passes its room or its drop allowance. (Before, the waiting walk's
+    /// check was cast whatever the room: six of them took a tick 78 rays past it.)
+    #[test]
+    fn the_rays_held_for_a_waiting_walk_keep_its_check_inside_the_ticks_room() {
+        multi_body_corridor().world(|world| {
+            world.ai.ground_probe = Some(Box::new(GroundProbe::new(world)));
+            world.ai.begin_probe_tick(10);
+            world.ai.hold_drop_rays(10, true);
+            let (a, b) = (Vec3::new(0., 0., -4.), Vec3::new(20., 0., -4.));
+            let per = v8math::trunc(20. / DROP_SPACING) as u32;
+            // Every other user has cast its whole room.
+            world.ai.rays = TICK_RAY_ROOM - DROP_HOLD;
+            assert!(!ray_room(world, 1), "the held rays are not the others'");
+            assert_eq!(drop_between(world, a, b), DropCheck::Wait, "an ordinary check waits");
+            let before = test_cast_count();
+            for _ in 0..3 {
+                assert_eq!(drop_between_forced(world, a, b), DropCheck::Clear);
+            }
+            assert_eq!(test_cast_count() - before, 3 * per as usize);
+            assert!(world.ai.rays <= TICK_RAY_ROOM, "rays {}", world.ai.rays);
+            // The allowance's held part was the walk's: nothing is left past it for another check this tick.
+            assert_eq!(drop_between(world, a, b), DropCheck::Wait);
+            // A tick with no walk waiting holds nothing.
+            world.ai.begin_probe_tick(11);
+            world.ai.hold_drop_rays(11, false);
+            assert_eq!(world.ai.drop_held, 0);
+            assert_eq!(drop_between(world, a, b), DropCheck::Clear);
+            // The movement's own floor rays, however many, are not counted in the room: the held rays stay the
+            // waiting walk's. (Before, 237 of them a tick left it nothing, tick after tick.)
+            world.ai.begin_probe_tick(12);
+            world.ai.hold_drop_rays(12, true);
+            for _ in 0..237 {
+                let _ = floor_at(world, a, 0.32, 1.25);
+            }
+            assert_eq!(world.ai.rays, 0);
+            assert_eq!(drop_between_forced(world, a, b), DropCheck::Clear);
+            // And the held rays never take the counted rays past the room.
+            world.ai.begin_probe_tick(13);
+            world.ai.hold_drop_rays(13, true);
+            world.ai.rays = TICK_RAY_ROOM - 5;
+            assert_eq!(drop_between_forced(world, a, b), DropCheck::Wait);
+            assert_eq!(world.ai.rays, TICK_RAY_ROOM - 5);
         })
         .unwrap();
     }
@@ -1121,6 +1495,33 @@ mod tests {
         probe.work = ProbeKind::Plan.allowance() - left;
     }
 
+    /// Two requests of one kind that find the tick's rays spent both wait, in the order asked; the next tick answers
+    /// both, oldest first, whichever asks first then. (Before the line, the second took the first's place as the
+    /// stopped check and the first was lost.)
+    #[test]
+    fn two_requests_without_rays_both_wait_and_are_answered_oldest_first() {
+        multi_body_corridor().world(|world| {
+            world.ai.ground_probe = Some(Box::new(GroundProbe::new(world)));
+            let a = Vec3::new(0., 0., 0.);
+            let (first, second) = (Vec3::new(1.5, 0., 0.), Vec3::new(0., 0., -1.5));
+            begin(world, 1, 400);
+            let _ = ray_room(world, 0);
+            world.ai.rays = TICK_RAY_ROOM;
+            assert_eq!(try_crosses(world, a, first, 0, ProbeKind::Plan), None);
+            assert_eq!(try_crosses(world, a, second, 0, ProbeKind::Plan), None);
+            let order: Vec<Asked> = probe(world).slots[0].waiting.iter().map(|w| w.who).collect();
+            assert_eq!(order, [asked(a, first, 0), asked(a, second, 0)]);
+            assert!(probe(world).slots[0].stopped.is_none(), "nothing started without its rays");
+            begin(world, 2, 400);
+            assert_eq!(try_crosses(world, a, second, 0, ProbeKind::Plan), Some(true));
+            assert!(probe(world).slots[0].finished.get(asked(a, first, 0)).is_some(), "the first was served first");
+            let spent = probe(world).work;
+            assert_eq!(try_crosses(world, a, first, 0, ProbeKind::Plan), Some(true));
+            assert_eq!(probe(world).work, spent, "its answer was waiting");
+        })
+        .unwrap();
+    }
+
     #[test]
     fn a_check_that_runs_out_of_work_goes_on_first_in_the_next_tick() {
         multi_body_corridor().world(|world| {
@@ -1136,7 +1537,7 @@ mod tests {
             assert_eq!(try_crosses(world, a, near, 0, ProbeKind::Leg), Some(true));
             // Whoever asks first in the next tick, the stopped check goes on.
             let mut tick = 1;
-            while probe(world).slots[0].finished.is_none() {
+            while probe(world).slots[0].finished.get(asked(a, b, 0)).is_none() {
                 tick += 1;
                 assert!(tick < 12);
                 begin(world, tick, 400);
@@ -1195,7 +1596,7 @@ mod tests {
                         break;
                     }
                 }
-                assert!(probe(world).slots[0].finished.is_some());
+                assert!(!probe(world).slots[0].finished.is_empty());
             };
             for stopped_once in [true, false] {
                 finish(world, stopped_once);
@@ -1203,7 +1604,11 @@ mod tests {
                 *flag = 1 - *flag;
                 assert_eq!(try_crosses(world, a, near, 0, ProbeKind::Leg), Some(true));
                 let slot = &probe(world).slots[0];
-                assert!(slot.stopped.is_none() && slot.finished.is_none());
+                assert!(slot.stopped.is_none() && slot.finished.is_empty());
+                if stopped_once {
+                    // The check in progress starts again on the new bodies, first in its line.
+                    assert_eq!(slot.waiting.place(asked(a, b, 0)), Some(0));
+                }
             }
             // Nothing asks for a while. The bodies that move on their own may
             // stand elsewhere by then.
@@ -1232,11 +1637,12 @@ mod tests {
                 assert_eq!(probe(world).work, ProbeKind::Plan.allowance());
                 assert_eq!(probe(world).slots[0].stopped.as_ref().unwrap().tick, 1);
             }
-            // Once work returns after KEEP ticks without progress, the stale check lapses.
+            // Once work returns after KEEP ticks without progress, the stale check lapses; the request that kept
+            // asking meanwhile waited in the line and is answered.
             probe(world).begin_tick(11);
             assert_eq!(try_crosses(world, a, near, 0, ProbeKind::Plan), Some(true));
             assert!(probe(world).slots[0].stopped.is_none());
-            assert!(probe(world).slots[0].finished.is_none());
+            assert!(probe(world).slots[0].finished.get(asked(a, b, 0)).is_none());
         })
         .unwrap();
     }
@@ -1260,10 +1666,15 @@ mod tests {
                     // Half of them press against the wall in the deck.
                     let z = if n % 2 == 0 { 4. } else { -4. + 0.1 * n as f64 };
                     let (a, b) = (Vec3::new(0., 0., z), Vec3::new(42., 0., z));
+                    // The work allowance alone: the tick's ray room is left out of this test.
+                    world.ai.rays = 0;
                     let _ = try_crosses(world, a, b, 0, kind);
                 }
                 let work = probe(world).work;
-                assert!(work >= kind.allowance() && work < kind.allowance() + 200, "{kind:?} {work}");
+                // A waiting kind's first check stops on its work or on the tick's rays, and the requests after it
+                // then wait in its line instead of starting more checks; other kinds start a check each time.
+                let stopped = kind.waits() && probe(world).slots[kind.slot()].stopped.is_some();
+                assert!((work >= kind.allowance() || stopped) && work < kind.allowance() + 200, "{kind:?} {work}");
                 assert!(work >= last);
                 last = work;
             }
