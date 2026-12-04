@@ -4,5 +4,7 @@
 # The game shows them once after it updates (What's new), in the update notice, and in Options,
 # UPDATES under separate NEW and BUG FIXES headings. Lines starting with # are comments and are
 # not shown. Write them for each preview in the change that merges it; no dashes between words.
-New: With the render scale above 100 percent, water, bloom and soft focus are worked out at the window's size, so large battles run faster on Macs and integrated graphics with the same picture
-Fixed: Frame rate at high render scales in Enhanced: an Apple M4 at 150 percent scale went from about 34 to about 20 milliseconds a frame in a 32 per team battle
+New: Large battles at a render scale above 100 percent run faster on Macs and integrated graphics: an Apple M4 at 150 percent scale draws a 32 per team frame in about 16 milliseconds, down from 20
+Fixed: On Macs, the temporal upscaler no longer runs when the picture is already drawn larger than the window
+Fixed: Shadows above 100 percent render scale are drawn at the detail the window can show, not more
+Fixed: A stall on Macs when soldiers' animation data was sent to the graphics card each frame

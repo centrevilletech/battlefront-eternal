@@ -2415,13 +2415,9 @@ impl Scene {
     /// chosen), so the temporal upscaler's motion vectors, history images
     /// and resolve only spend fill to reconstruct pixels already drawn.
     /// It stands down there and the plain present (with FXAA as set) draws.
-    /// macOS keeps it at every scale: measured on the office iMac (M4,
-    /// kas2 at 3840x2109), standing down was slower there (the far scene
-    /// takes multisamples again and its GL waits inside draws).
     fn effective_post_mode(&self) -> usize {
         use bfe_render::post_chain::layout::mode;
         if self.upscaler_wanted == mode::TEMPORAL
-            && !cfg!(target_os = "macos")
             && effective_scale(self.size, self.render_scale, self.adaptive_scale) > 1.0
         {
             mode::OFF
@@ -2578,6 +2574,12 @@ impl Scene {
 
     pub fn set_shadows(&mut self,choice:&str)->Result<(),String>{
         let(count,size)=crate::shadows::quality(choice);
+        // Above the window's own size a cascade texel is already finer
+        // than a window pixel can show: cap the maps at the window's
+        // longer side there (the preset's size at native scale stands).
+        let size = if effective_scale(self.size, self.render_scale, self.adaptive_scale) > 1.0 {
+            size.min(self.size[0].max(self.size[1]).max(1) as usize)
+        } else { size };
         self.bridge.r.world.depth_prepass(&mut self.bridge.r.core, count > 0)?;
         if self.features[L::FEATURES_SHADOWS] as usize==count&&self.shadow_size==size{return Ok(());}
         if let Some(shadows)=self.shadows.take(){shadows.dispose(&mut self.bridge,&mut self.resources)?;}
@@ -2786,7 +2788,7 @@ impl Scene {
         // effective_post_mode), and the far scene then takes samples like
         // any other choice.
         let temporal = upscaler_mode(upscaler, limits.half_float && !self.temporal_refused) == bfe_render::post_chain::layout::mode::TEMPORAL
-            && (cfg!(target_os = "macos") || effective_scale(self.size, self.render_scale, self.adaptive_scale) <= 1.0);
+            && effective_scale(self.size, self.render_scale, self.adaptive_scale) <= 1.0;
         let far_samples = if temporal { 0 } else { samples };
         // The setting's own pass; `fxaa` leaves it out under the temporal upscaler.
         frame.aa = match choice {

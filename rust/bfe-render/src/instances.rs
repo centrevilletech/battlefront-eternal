@@ -341,8 +341,13 @@ impl<C: HasContext> InstancePass<C> {
             let tex_width = self.pack_cols * ROW_TEXELS;
             let upload_height = used.div_ceil(self.pack_cols);
             state.bind_texture(gl, stats, UNIT_INSTANCES, Some(self.instance_texture));
-            if upload_height > self.tex_height {
-                let new_height = upload_height.next_power_of_two().min(self.max_tex_height);
+            // Orphan the storage first: a fresh image each upload lets the
+            // driver retire the one still being read instead of stalling
+            // the submit on it (measured on the office iMac).
+            {
+                let new_height = if upload_height > self.tex_height {
+                    upload_height.next_power_of_two().min(self.max_tex_height)
+                } else { self.tex_height };
                 gl.tex_image_2d(
                     glow::TEXTURE_2D, 0, glow::RGBA32F as i32,
                     tex_width as i32, new_height as i32, 0,
@@ -356,6 +361,12 @@ impl<C: HasContext> InstancePass<C> {
             stats.gl_calls += 1;
             if bone_cursor > 0 {
                 state.bind_texture(gl, stats, UNIT_BONES, Some(self.bone_texture));
+                gl.tex_image_2d(
+                    glow::TEXTURE_2D, 0, glow::RGBA32F as i32,
+                    self.bone_texels as i32, self.bone_rows as i32, 0,
+                    glow::RGBA, glow::FLOAT, glow::PixelUnpackData::Slice(None),
+                );
+                stats.gl_calls += 1;
                 let rows = (bone_cursor * 4).div_ceil(self.bone_texels);
                 gl.tex_sub_image_2d(glow::TEXTURE_2D, 0, 0, 0, self.bone_texels as i32, rows as i32, glow::RGBA, glow::FLOAT,
                     glow::PixelUnpackData::Slice(Some(bytes(&self.bone_upload[..rows * self.bone_texels * 4]))));
