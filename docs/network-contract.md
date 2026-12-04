@@ -236,6 +236,8 @@ bursts once (a 2004 rocket burst twice, so 2004 battles with rockets now play
 out differently from earlier releases), a 2005 soldier's own shots in a jump
 or a fall are predicted, a held 2005 trigger is answered when the gun can
 fire, a 2005 reload put away goes on when the weapon is taken out again, a 2005
+weapon whose soldier may not fire stops (a charge ends with nothing thrown, a
+shot in its wind-up is not fired) and a charge spends no press, a 2005
 soldier's fire press ends his sprint and fires on that tick, and a weapon's zoom
 ends when its soldier may not fire, reloads, rolls up as a droideka, takes a
 remote droid, changes his gun in hand on a rearm or boards in Space.
