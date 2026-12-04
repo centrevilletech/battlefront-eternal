@@ -3292,7 +3292,7 @@ impl Scene {
             })
             .max()
             .unwrap_or(0);
-        if component==Component::All{let first=records;if let Some(online)=&mut self.online{(records,bones)=online.append(&mut self.bridge,records,bones);}if let Some(c)=&mut self.characters{(records,bones)=c.append(&mut self.bridge,records,bones);}if self.online.is_some(){crate::app::bench::drawn(&self.bridge,&view.values,first,records,self.characters.as_ref());}}
+        if component==Component::All{let first=records;let online_timer=self.bridge.r.core.profile.clock();if let Some(online)=&mut self.online{(records,bones)=online.append(&mut self.bridge,records,bones);}self.bridge.r.core.profile.cpu("replica instance append",online_timer);let characters_timer=self.bridge.r.core.profile.clock();if let Some(c)=&mut self.characters{(records,bones)=c.append(&mut self.bridge,records,bones);}self.bridge.r.core.profile.cpu("character instance append",characters_timer);if self.online.is_some(){crate::app::bench::drawn(&self.bridge,&view.values,first,records,self.characters.as_ref());}}
         self.bridge.r.core.profile.cpu("actor instance append",append_timer);
         let lamp_timer = self.bridge.r.core.profile.clock();
         let online=&self.online;

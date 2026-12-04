@@ -2570,7 +2570,9 @@ impl Replicas {
             if fade >= 1. {
                 continue;
             }
+            let place_timer = bridge.r.core.profile.clock();
             self.units.refresh_actor(slot.actor);
+            bridge.r.core.profile.cpu("actor place", place_timer);
             let output = &self.units.output[slot.actor * o::STRIDE..];
             let count = output[o::SKIN_COUNT] as usize;
             if records == draw::MAX_RECORDS {
