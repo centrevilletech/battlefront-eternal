@@ -729,20 +729,21 @@ impl Presentation {
         let def = &self.content.definitions[em.definition];
         let sp = &def.spawner;
         let rng = &mut effect.random;
-        let mut dir = Vector3::default();
+        let mut dir = Vector3::new(
+            rng.range(sp.r#box[0]),
+            rng.range(sp.r#box[1]),
+            rng.range(sp.r#box[2]),
+        );
+        // Circle spawners normalize the sampled direction to unit length before
+        // applying position_scale and velocity_scale, falling back to +Y when
+        // the sampled vector is zero. Spread keeps the box vector unnormalized.
         if sp.shape == "circle" {
-            dir.random_direction(&mut || rng.next());
-            dir.set(
-                sp.r#box[0][0] + ((dir.x + 1.0) / 2.0) * (sp.r#box[0][1] - sp.r#box[0][0]),
-                sp.r#box[1][0] + ((dir.y + 1.0) / 2.0) * (sp.r#box[1][1] - sp.r#box[1][0]),
-                sp.r#box[2][0] + ((dir.z + 1.0) / 2.0) * (sp.r#box[2][1] - sp.r#box[2][0]),
-            );
-        } else {
-            dir.set(
-                rng.range(sp.r#box[0]),
-                rng.range(sp.r#box[1]),
-                rng.range(sp.r#box[2]),
-            );
+            let length = dir.length();
+            if length > 0.0 {
+                dir.divide_scalar(length);
+            } else {
+                dir.set(0.0, 1.0, 0.0);
+            }
         }
         let position_scale = rng.range(sp.position_scale);
         let velocity_scale = rng.range(sp.velocity_scale);
