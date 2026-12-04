@@ -1048,6 +1048,31 @@ fn spawn_point<W: SpawningWorld + ?Sized>(s: &Store, post: SpawnPost, allied: bo
     [at[0], at[1], at[2], yaw]
 }
 
+/// Where the 2005 game puts a soldier who changes unit at his own team's post `post` (Classic): at one of the
+/// post's own spawn points, as a spawn there is (its spawn path, else its class spawn points, else the post
+/// itself), never where he stood. No draw is spent: of the points no living hull stands over, the one nearest
+/// `near` (where he stood); of two as near, the earlier in the table's order.
+pub(crate) fn change_point(s: &Store, post: Ref<crate::gen::Post>, near: [f64; 3]) -> [f64; 3] {
+    let p = s.post.get(post).expect("a post");
+    let ai = p.ai.as_ref();
+    let path = ai.and_then(|a| a.spawn_path.as_ref()).filter(|path| path.present && !path.points.is_empty()).map(|path| path.points.as_slice());
+    let points = path.or_else(|| ai.map(|a| a.class_spawn_world.as_slice()).filter(|points| !points.is_empty()));
+    let Some(points) = points else { return p.position };
+    let distance = |at: &[f64; 4]| v8math::hypot3(at[0] - near[0], at[1] - near[1], at[2] - near[2]);
+    let mut best: Option<(&[f64; 4], f64)> = None;
+    for at in points {
+        if s.vehicle.iter().any(|(_, v)| v.alive && hull_covers(v, [at[0], at[1], at[2]])) {
+            continue;
+        }
+        let d = distance(at);
+        if best.is_none_or(|(_, least)| d < least) {
+            best = Some((at, d));
+        }
+    }
+    let at = best.map_or(&points[0], |(at, _)| at);
+    [at[0], at[1], at[2]]
+}
+
 /// Whether a living hull stands over a point: the point in the hull's own frame lies inside its footprint, a
 /// soldier's width and a little height beyond it.
 fn hull_covers(v: &Vehicle, at: [f64; 3]) -> bool {

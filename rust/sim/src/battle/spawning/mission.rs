@@ -5,8 +5,23 @@ use crate::battle::rules::awards::PersonalScore;
 
 #[derive(Clone, Copy, Debug)]
 struct ClassLimit {
+    minimum: usize,
     maximum: usize,
     points: i32,
+}
+
+/// The AI setting and the player's battle-size multiplier.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct BotLimit {
+    pub(crate) per_team: u32,
+    pub(crate) unit_scale: f64,
+}
+
+impl BotLimit {
+    fn fielded(self) -> usize {
+        if self.per_team == 0 || self.unit_scale == 0.0 { return 0 }
+        (jsrt::js_round(f64::from(self.per_team) * self.unit_scale) as usize).max(1)
+    }
 }
 
 #[derive(Debug)]
@@ -17,6 +32,9 @@ pub(crate) struct Waves {
     stagger: u32,
     next_slot: [u32; TEAM_COUNT],
     network: bool,
+    player_waves: bool,
+    /// Conquest's limit on living AI in each primary army.
+    pub(crate) live_bot_limit: Option<BotLimit>,
     class_limits: [Vec<ClassLimit>; TEAM_COUNT],
     pub(crate) tracks_match_points: bool,
     /// Each player's earlier ordinary pick, kept when he picks another class: what he deploys as when his
@@ -66,7 +84,7 @@ impl Waves {
         host: Option<u32>,
         teams: &std::collections::BTreeMap<i32, crate::battle::script::TeamSetup>,
     ) -> Self {
-        let (period, network) = wave_rule(period, network, host);
+        let (period, player_waves) = wave_rule(period, network, host);
         let class_limits: [Vec<ClassLimit>; TEAM_COUNT] = std::array::from_fn(|i| {
             teams
                 .get(&(i as i32))
@@ -74,6 +92,7 @@ impl Waves {
                     t.classes
                         .iter()
                         .map(|c| ClassLimit {
+                            minimum: c.min_units.max(0) as usize,
                             maximum: c.max_units.map_or(usize::MAX, |n| n.max(0) as usize),
                             points: c.points_to_unlock,
                         })
@@ -88,6 +107,8 @@ impl Waves {
             stagger: ticks(stagger),
             next_slot: [0; TEAM_COUNT],
             network,
+            player_waves,
+            live_bot_limit: None,
             tracks_match_points: class_limits.iter().flatten().any(|c| c.points > 0),
             class_limits,
             earlier: Vec::with_capacity(EARLIER_ROOM),
@@ -116,10 +137,17 @@ impl Waves {
     pub(crate) fn opens_in(&self, s: &Store, c: &Character) -> Option<u32> {
         let spawn = c.spawn.as_ref().filter(|spawn| c.unit.is_none() && spawn.timer.is_finite())?;
         let own = jsrt::js_round(spawn.timer.max(0.0) * 60.0) as u32;
-        if c.human && !self.network {
+        if c.human && !self.player_waves {
             return Some(own);
         }
         let next = self.next_wave.saturating_sub(self.tick);
+        if !c.human && self.live_bot_limit.is_some() && matches!(c.team as usize, 1 | 2) && spawn.ready && own > 0 {
+            // A reserve has already made its wave. If a new wave intervenes,
+            // its opening stagger still applies when the reserve tries again.
+            let slot = self.next_slot[c.team as usize].saturating_sub(self.tick);
+            let opens = if own < next { slot } else { (own - (own - next) % self.period).saturating_add(self.stagger) };
+            return Some(own.max(opens));
+        }
         // The wait that ends on the tick of a wave has missed that wave.
         let waves = if own > 0 {
             if own < next { 0 } else { (own - next) / self.period + 1 }
@@ -142,7 +170,7 @@ impl Waves {
     /// has not yet had a wave of his own (one who joins) is not held.
     pub(crate) fn missed(&self, s: &Store, c: &Character) -> bool {
         let wave = c.spawn.as_ref().filter(|spawn| !spawn.ready && spawn.timer <= 0.0).map(|spawn| num(spawn.wave));
-        self.network && c.human && c.unit.is_none() && wave.is_some_and(|wave| wave > 0.0 && wave <= s.spawning.wave)
+        self.player_waves && c.human && c.unit.is_none() && wave.is_some_and(|wave| wave > 0.0 && wave <= s.spawning.wave)
     }
 
     pub(crate) fn update<W: SpawningWorld + ?Sized>(
@@ -154,12 +182,20 @@ impl Waves {
         scratch: &mut Scratch,
         scores: &[PersonalScore],
     ) {
+        // This pass can add bodies, but none leave it. Several network reserves
+        // can try on the same tick after the team has reached its allowance.
+        let mut full = [false; TEAM_COUNT];
+        let army_limit = self.live_bot_limit.map(BotLimit::fielded);
         for i in 0..s.spawning.characters.len() {
             let r = s.spawning.characters[i];
-            if ch(s, r).unit.is_some() {
+            let c = ch(s, r);
+            if c.unit.is_some() {
                 continue;
             }
-            let time = sp(ch(s, r)).timer;
+            let t = c.team as usize;
+            let human = c.human;
+            let limit = army_limit.filter(|_| matches!(t, 1 | 2));
+            let time = sp(c).timer;
             // A parked place never counts down: it waits for a player to take it.
             if !time.is_finite() {
                 continue;
@@ -171,11 +207,13 @@ impl Waves {
                 if remaining != 0 {
                     continue;
                 }
-                prepare_with_scratch(s, r, strings, world, random, scratch);
+                // A capacity retry keeps the class, post and wave it prepared for.
+                // A new life prepares after its personal death wait.
+                if human || limit.is_none() || !sp(ch(s, r)).ready {
+                    prepare_with_scratch(s, r, strings, world, random, scratch);
+                }
             }
             let c = ch(s, r);
-            let t = c.team as usize;
-            let human = c.human;
             // The game holds back only its bots while their team's tickets are at or under its living count. A
             // player is never held by it: a death takes a ticket and a living soldier together, so a team that
             // gets there never gets out, and its players would not spawn again in the battle.
@@ -185,7 +223,7 @@ impl Waves {
             {
                 continue;
             }
-            if (!human || self.network)
+            if (!human || self.player_waves)
                 && (num(sp(c).wave) > s.spawning.wave || self.next_slot[t] > self.tick)
             {
                 continue;
@@ -214,8 +252,16 @@ impl Waves {
             } else if chosen.is_none_or(|i| !(s.spawning.teams[t].classes[i].hero && ch(s, r).hero == Some(true))) {
                 // A bot the hero award chose keeps the hero's class (rules::hero_award); others take the
                 // picker's.
-                let alive = alive_by_class(s, t);
-                let Some(i) = self.bot_class(s, t, &alive, random, world) else {
+                let population = (!full[t]).then(|| population(s, t));
+                let Some(alive) = population.filter(|p| limit.is_none_or(|n| p.bots < n)) else {
+                    full[t] = true;
+                    sp_mut(ch_mut(s, r)).timer = 5.0;
+                    if !self.network {
+                        self.next_slot[t] = self.tick.saturating_add(self.stagger);
+                    }
+                    continue;
+                };
+                let Some(i) = self.bot_class(s, t, &alive, limit.is_some(), random, world) else {
                     continue;
                 };
                 if chosen != Some(i) {
@@ -241,22 +287,33 @@ impl Waves {
             finish_spawn(s, r, team, post, unit, world);
             if human {
                 self.forget(r);
+            } else if limit.is_some() {
+                sp_mut(ch_mut(s, r)).ready = false;
             }
-            if !human || self.network {
+            if !human || self.player_waves {
                 self.next_slot[t] = self.tick.saturating_add(self.stagger);
             }
         }
     }
 }
-/// How many members of the team's roster live in each class.
-fn alive_by_class(s: &Store, t: usize) -> [usize; CLASS_CAPACITY] {
+#[derive(Default)]
+struct Population {
+    by_class: [usize; CLASS_CAPACITY],
+    bots: usize,
+    has_player: bool,
+}
+
+/// Count class occupancy and AI bodies in the same visit, including seated soldiers.
+fn population(s: &Store, t: usize) -> Population {
     let roster = &s.spawning.teams[t];
-    let mut alive = [0usize; CLASS_CAPACITY];
+    let mut alive = Population::default();
     for other in &roster.characters {
         let member = ch(s, *other);
+        alive.has_player |= player_held(member);
         if let Some(body) = member.unit.and_then(|r| s.unit.get(r)).filter(|u| u.alive) {
+            alive.bots += usize::from(!member.human && !body.combat.dead);
             if let Some(index) = roster.classes.iter().position(|k| k.name == body.class_name).filter(|&i| i < CLASS_CAPACITY) {
-                alive[index] += 1;
+                alive.by_class[index] += 1;
             }
         }
     }
@@ -266,7 +323,7 @@ fn alive_by_class(s: &Store, t: usize) -> [usize; CLASS_CAPACITY] {
 /// A character a player holds: human, with a body or a running clock (a
 /// parked place waits for a player and holds none).
 fn player_held(c: &crate::gen::Character) -> bool {
-    c.human && (c.unit.is_some() || sp(c).timer.is_finite())
+    c.human && (c.unit.is_some() || c.spawn.as_ref().is_some_and(|s| s.timer.is_finite()))
 }
 
 impl Waves {
@@ -285,7 +342,7 @@ impl Waves {
 
     fn room_at(&self, s: &Store, team: usize, i: usize) -> bool {
         self.class_limits.get(team).and_then(|rows| rows.get(i)).is_none_or(|limit|
-            limit.points == 0 || limit.maximum == usize::MAX || alive_by_class(s, team)[i] < limit.maximum)
+            limit.points == 0 || limit.maximum == usize::MAX || population(s, team).by_class[i] < limit.maximum)
     }
 
     pub(crate) fn can_deploy(&self, s: &Store, team: usize, i: usize, who: Ref<Character>, scores: &[PersonalScore]) -> bool {
@@ -298,7 +355,7 @@ impl Waves {
         let Some(limits) = self.class_limits.get(team).filter(|rows| rows.iter().any(|c| c.points > 0)) else {
             return result;
         };
-        let counts = alive_by_class(s, team);
+        let counts = population(s, team).by_class;
         for (i, limit) in limits.iter().take(CLASS_CAPACITY).enumerate().filter(|(_, c)| c.points > 0) {
             result[i] = Some(Specialist {
                 points: limit.points,
@@ -317,7 +374,8 @@ impl Waves {
         &self,
         s: &Store,
         t: usize,
-        alive: &[usize; CLASS_CAPACITY],
+        population: &Population,
+        army: bool,
         random: &mut dyn ContextDraws<W>,
         world: &mut W,
     ) -> Option<usize> {
@@ -326,7 +384,8 @@ impl Waves {
         if n == 0 {
             return None;
         }
-        let holds = holds_places(self.tick, roster.characters.iter().any(|&c| player_held(ch(s, c))));
+        let holds = holds_places(self.tick, population.has_player);
+        let alive = &population.by_class;
         let mut order = [0usize; CLASS_CAPACITY];
         for (i, slot) in order.iter_mut().enumerate().take(n) {
             *slot = i;
@@ -336,12 +395,16 @@ impl Waves {
             order.swap(k, j.min(k));
         }
         let max = |i: usize| self.class_limits[t].get(i).map_or(usize::MAX, |limit| limit.maximum);
+        // Reserves have character places but do not raise the fielded class minimums.
+        let minimum = |i: usize| if army {
+            self.class_limits[t].get(i).map_or(0.0, |limit| limit.minimum as f64)
+        } else { roster.classes[i].target };
         let open = |i: usize| bot_may_take(roster.classes[i].hero, holds, alive[i], max(i));
         let order = &order[..n];
         order
             .iter()
             .copied()
-            .find(|&i| open(i) && (alive[i] as f64) < roster.classes[i].target)
+            .find(|&i| open(i) && (alive[i] as f64) < minimum(i))
             .or_else(|| order.iter().copied().find(|&i| open(i) && alive[i] < max(i)))
     }
 }
@@ -598,6 +661,56 @@ mod tests {
     struct Zero;
     impl Draws for Zero { fn next(&mut self) -> f64 { 0.0 } }
 
+    #[test]
+    fn battle_size_scales_the_ai_allowance_and_zero_disables_ordinary_bots() {
+        for (per_team, unit_scale, bodies) in [(16, 1., 16), (16, 0.75, 12), (15, 0.5, 8), (1, 0.5, 1), (0, 1., 0), (16, 0., 0)] {
+            assert_eq!(BotLimit { per_team, unit_scale }.fielded(), bodies);
+        }
+    }
+
+    #[test]
+    fn a_reserve_retries_after_five_seconds_without_missing_its_wave() {
+        for network in [false, true] {
+            let (mut s, mut strings) = (Store::default(), Strings::default());
+            let scout = strings.intern_str("scout");
+            s.spawning.teams = make_teams(8.);
+            s.spawning.teams[1].tickets = 100.;
+            s.spawning.teams[1].classes.push(SpawnClass { name: scout, target: 2., hero: false });
+            let ai = Some(PostAi { spawn_path: Some(SpawnPath { present: true, points: vec![[0.; 4]] }), ..Default::default() });
+            let post = s.post.insert(Post { name: strings.intern_str("gate"), team: 1., active: true, ai, ..Default::default() });
+            s.command_posts.posts.push(post);
+            let [fielded, reserve] = ["first", "second"].map(|name| {
+                let name = strings.intern_str(name);
+                let r = insert(&mut s, 1., false, -1., name, &mut strings).unwrap();
+                set_class(&mut s, r, 0., &strings, &mut Yard);
+                r
+            });
+            prepare_runtime(&mut s, 1, 2);
+            let mut waves = Waves::new(10., 0.25, network, &Default::default());
+            waves.live_bot_limit = Some(BotLimit { per_team: 1, unit_scale: 1. });
+            let mut scratch = Scratch::default();
+            let mut retry = None;
+            for tick in 1..=330 {
+                waves.advance(&mut s);
+                waves.update(&mut s, &strings, &mut Yard, &mut Zero, &mut scratch, &[]);
+                if retry.is_none() && sp(ch(&s, reserve)).timer == 5. {
+                    assert!(ch(&s, fielded).unit.is_some());
+                    assert_eq!(waves.opens_in(&s, ch(&s, reserve)), Some(300));
+                    retry = Some(tick + 300);
+                    on_death(&mut s, fielded, &mut Yard);
+                }
+                if let Some(due) = retry {
+                    assert_eq!(ch(&s, reserve).unit.is_some(), tick >= due, "tick {tick}, network {network}");
+                    if tick == due {
+                        assert!(ch(&s, fielded).unit.is_none(), "the casualty still waits for its next wave");
+                        break;
+                    }
+                }
+            }
+            assert!(retry.is_some_and(|due| due <= waves.tick));
+        }
+    }
+
     /// A network battle's one player falls at its start, chooses the scout as
     /// soon as he may and waits for his wave; `meanwhile` runs before each
     /// tick's deployments. The tick his body comes, its class and his post.
@@ -747,7 +860,7 @@ mod tests {
         let body = s.unit.insert(Unit { alive: true, class_name: overflow_class, ..Default::default() });
         let member = s.character.insert(Character { team: 1.0, unit: Some(body), ..Default::default() });
         s.spawning.teams[1].characters.push(member);
-        let counts = alive_by_class(&s, 1);
+        let counts = population(&s, 1).by_class;
         assert_eq!(counts, [0; CLASS_CAPACITY]);
     }
 }

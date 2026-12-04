@@ -627,6 +627,12 @@ fn validate_part_bind_and_streams(
     Ok(())
 }
 
+/// The 2005 placed objects the battle keeps as buildings (destructible,
+/// each with its own explosion): the same bases the simulation's live
+/// objects take.
+pub const SWBF2_BUILDING_BASES: [&str; 7] =
+    ["trap", "powerupstation", "armedbuilding", "commandpost", "destructablebuilding", "prop", "remoteterminal"];
+
 /// True for non-gameplay auxiliary regions (sound streams/spaces/triggers,
 /// lighting shadow volumes, and map bounds boxes).
 pub fn is_auxiliary_region(name: &str) -> bool {
@@ -1511,6 +1517,9 @@ impl MapAdmission {
         let class_defs = map_data.get("classes").and_then(Value::as_object);
         let mut placed = Vec::with_capacity(raw_placed.len());
         let mut normalized_instances: Vec<Value> = Vec::with_capacity(raw_placed.len());
+        // Each explosion a placed building names, made once per map and
+        // shared by every building that names it (by its name in lower case).
+        let mut building_explosions: BTreeMap<String, Option<Value>> = BTreeMap::new();
 
         for (index, (layer, raw)) in raw_placed.into_iter().enumerate() {
             let name = raw
@@ -1659,6 +1668,24 @@ impl MapAdmission {
                 inst_obj.set(Rc::from("model"), Value::str(m));
             }
             inst_obj.set(Rc::from("settings"), settings.clone());
+            // A building on a ground map sets off the explosion its class
+            // names (`ExplosionName`, from the map's class table) when it is
+            // destroyed: a supply droid's small blast, a turret's, a door's.
+            // A Space map's placed objects blast through their own
+            // attachments, which read the same class record.
+            if has_terrain && SWBF2_BUILDING_BASES.contains(&base.as_str()) && !inst_obj.has("explosion") {
+                if let Some(exp_name) = prop_ci("ExplosionName").filter(|s| !s.is_empty()) {
+                    let exp = building_explosions
+                        .entry(exp_name.to_ascii_lowercase())
+                        .or_insert_with(|| {
+                            map_classes.as_ref().and_then(|classes| crate::battle::swbf2_explosion_from_classes(classes, &exp_name))
+                        })
+                        .clone();
+                    if let Some(exp) = exp {
+                        inst_obj.set(Rc::from("explosion"), exp);
+                    }
+                }
+            }
             inst_obj.set(Rc::from("team"), Value::Number(f64::from(team)));
             if let Some(r) = radius {
                 inst_obj.set(Rc::from("radius"), Value::Number(r));
@@ -1841,6 +1868,7 @@ impl MapAdmission {
         }
 
         let mut cp_spawn_keys: Vec<String> = Vec::new();
+        let mut cp_ally_keys: Vec<String> = Vec::new();
         let mut command_posts = Vec::with_capacity(raw_cps.len());
         for (cp_idx, cp) in raw_cps.into_iter().enumerate() {
             let mut cp_obj = cp
@@ -1869,6 +1897,16 @@ impl MapAdmission {
                 cp_obj.set(Rc::from("spawnPath"), Value::str(&canon));
                 if !cp_spawn_keys.iter().any(|k| k == &canon) {
                     cp_spawn_keys.push(canon);
+                }
+            }
+            // The path a friend's locals spawn on while a friend holds the post (Kashyyyk's Wookiees at
+            // the Republic base): kept with the spawn paths. A post naming a path the map lacks spawns none.
+            if let Some(ally) = cp.get("allyPath").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                if let Some(canon) = canonicalize_key(ally, |k| spawns_obj.has(k), &spawn_lower, &mut canonicalized_refs) {
+                    cp_obj.set(Rc::from("allyPath"), Value::str(&canon));
+                    if !cp_ally_keys.iter().any(|k| k == &canon) {
+                        cp_ally_keys.push(canon);
+                    }
                 }
             }
             // Resolve named captureRegion -> `capture` region object for simulation consumers.
@@ -1907,6 +1945,15 @@ impl MapAdmission {
         // formation paths and camera rails). Keep all authored paths in `paths`
         // and restrict `world.spawns` to spawn paths actually named by composed
         // command posts so simulation fallback spawns never pick non-spawn paths.
+        // Append ally paths after the post spawn paths to preserve the default spawn at index zero.
+        // When no post has a spawn path, keep all authored paths.
+        if !cp_spawn_keys.is_empty() {
+            for key in cp_ally_keys {
+                if !cp_spawn_keys.contains(&key) {
+                    cp_spawn_keys.push(key);
+                }
+            }
+        }
         let filtered_spawns_obj = if !cp_spawn_keys.is_empty() {
             let mut only_cp = Object::new();
             for key in &cp_spawn_keys {
@@ -2162,6 +2209,93 @@ mod tests {
         post_times(&mut post, [Some(&other_classes), classes.as_object()]);
         assert_eq!(post.get("captureTime").and_then(Value::as_f64), Some(4.25));
         assert_eq!(post.get("neutralizeTime").and_then(Value::as_f64), Some(21.0));
+    }
+
+    // A placed building on a ground map gets the explosion its class names
+    // (`ExplosionName`) from the map's class table, its parents' properties
+    // inherited and the old names read as the simulation's; buildings naming
+    // the same one share it. A Space map's placed objects get none here:
+    // they blast through their own attachments.
+    #[test]
+    fn a_ground_maps_building_gets_the_explosion_its_class_names() {
+        let files = |terrain: bool| {
+            let mut files = MemFiles::default();
+            files.insert("maps/m1/collision.bin", f32_bytes(&[0.0, 0.0, 0.0, 4.0, 0.0, 0.0, 0.0, 0.0, 4.0]));
+            files.insert("maps/m1/collision_index.bin", u32_bytes(&[0, 1, 2]));
+            files.insert("maps/m1/collision_poly.bin", u32_bytes(&[0]));
+            files.insert("maps/m1/props.bin", f32_bytes(&[0.0; 24]));
+            files.insert("maps/m1/props_index.bin", u32_bytes(&[0, 1, 2]));
+            files.insert("maps/m1/props_collision.bin", f32_bytes(&[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0]));
+            files.insert("maps/m1/props_collision_index.bin", u32_bytes(&[0, 1, 2]));
+            files.insert("maps/m1/props_collision_poly.bin", u32_bytes(&[0]));
+            if terrain {
+                files.insert("maps/m1/terrain_collision.bin", f32_bytes(&[0.0, 0.0, 0.0, 4.0, 0.0, 0.0, 0.0, 0.0, 4.0, 4.0, 0.0, 4.0]));
+                files.insert("maps/m1/terrain_collision_index.bin", u32_bytes(&[0, 1, 2, 1, 3, 2]));
+            }
+            files.insert(
+                "maps/m1/props.json",
+                br#"{
+                    "family": "swbf2",
+                    "models": {"box": [{"vertexOffset":0,"vertexCount":3,"indexOffset":0,"indexCount":3,"texture":""}]},
+                    "collision": {"box": {"firstTriangle": 0, "triangleCount": 1}},
+                    "instances": [
+                        {"name":"health","class":"health_droid","base":"powerupstation","model":"box","matrix":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]},
+                        {"name":"ammo","class":"ammo_droid","base":"powerupstation","model":"box","matrix":[1,0,0,0,0,1,0,0,0,0,1,0,4,0,0,1]},
+                        {"name":"crate","class":"plain_crate","base":"destructablebuilding","model":"box","matrix":[1,0,0,0,0,1,0,0,0,0,1,0,8,0,0,1]},
+                        {"name":"lost","class":"lost_droid","base":"powerupstation","model":"box","matrix":[1,0,0,0,0,1,0,0,0,0,1,0,12,0,0,1]}
+                    ]
+                }"#
+                .to_vec(),
+            );
+            files.insert(
+                "maps/m1/map.json",
+                br#"{
+                    "family": "swbf2",
+                    "bounds": {"min": [-50, -50, -50], "max": [50, 50, 50]},
+                    "meshes": [], "lights": [], "regions": [], "deathRegions": [], "paths": [],
+                    "spawns": {"sp1": [[0, 1, 0, 0]]},
+                    "commandPosts": [],
+                    "classes": {
+                        "health_droid": {"base": "powerupstation", "properties": [["ExplosionName", "droid_exp"]]},
+                        "ammo_droid": {"base": "powerupstation", "properties": [["ExplosionName", "DROID_EXP"]]},
+                        "plain_crate": {"base": "destructablebuilding", "properties": []},
+                        "lost_droid": {"base": "powerupstation", "properties": [["ExplosionName", "not_in_the_table"]]}
+                    },
+                    "missions": {"m1_a": {"layers": [], "sides": {}}},
+                    "layers": {}
+                }"#
+                .to_vec(),
+            );
+            files.insert(
+                "maps/m1/classes.json",
+                br#"{"expc": {
+                    "droid_exp_root": {"name": "droid_exp_root", "base": "explosion", "properties": [["Damage","20.0"],["DamageRadius","2.0"],["ArmorScale","5.0"]]},
+                    "droid_exp": {"name": "droid_exp", "base": "droid_exp_root", "properties": [["HealthScale","1.0"],["SoundProperty","small_exp defer"]]}
+                }}"#
+                .to_vec(),
+            );
+            files
+        };
+        let ground = MapAdmission::load(&files(true), GameFamily::Swbf2, "m1", Some("m1_a"), &[]).unwrap();
+        assert!(ground.has_terrain);
+        let instances = ground.props.as_ref().and_then(|p| p.get("instances")).and_then(Value::as_array).unwrap();
+        let explosion = |i: usize| instances[i].get("explosion").cloned();
+        let health = explosion(0).expect("the health droid's explosion");
+        assert_eq!(health.get("class").and_then(Value::as_str), Some("droid_exp"));
+        assert_eq!(health.get("base").and_then(Value::as_str), Some("explosion"));
+        for (key, value) in [("Damage", 20.0), ("DamageRadiusOuter", 2.0), ("PersonScale", 1.0), ("DroidScale", 1.0), ("VehicleScale", 5.0), ("BuildingScale", 5.0)] {
+            assert_eq!(health.get(key).and_then(Value::as_f64), Some(value), "{key}");
+        }
+        assert_eq!(health.get("SoundProperty").and_then(Value::as_str), Some("small_exp defer"));
+        let ammo = explosion(1).expect("the ammo droid's explosion, its name in another case");
+        assert!(matches!((&health, &ammo), (Value::Object(a), Value::Object(b)) if Rc::ptr_eq(a, b)), "one explosion, shared");
+        assert!(explosion(2).is_none(), "a class that names no explosion has none");
+        assert!(explosion(3).is_none(), "a name the class table lacks gives none");
+
+        let space = MapAdmission::load(&files(false), GameFamily::Swbf2, "m1", Some("m1_a"), &[]).unwrap();
+        assert!(!space.has_terrain);
+        let instances = space.props.as_ref().and_then(|p| p.get("instances")).and_then(Value::as_array).unwrap();
+        assert!(instances.iter().all(|i| i.get("explosion").is_none()), "a Space map's objects blast through their attachments");
     }
 
     #[test]

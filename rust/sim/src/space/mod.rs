@@ -55,7 +55,7 @@ use combat::{
 };
 use flight::{
     attach_vehicle_pack_to_profile, parse_flight_profile, placed_prop_ci, step_vehicle_pads,
-    HullMeets, SpaceFighter, SpaceFlightProfile, SpaceFlightState, SpaceLockTargetKind, SpaceOrdnanceKind,
+    HullMeets, SpaceFighter, SpaceFlightProfile, SpaceFlightState, EXIT_HULL_TOP_PAD, SpaceLockTargetKind, SpaceOrdnanceKind,
     SpacePilotId, SpacePilotInput, SpaceTrick, SpaceVehiclePad,
 };
 use objects::{
@@ -97,6 +97,8 @@ pub const PROVISIONAL_PAD_MAX_SPAWN_COUNT: u32 = 8;
 
 /// Admission ceiling across all vehicle pads, including optional layers.
 pub const MAX_PREPARED_FIGHTERS: usize = 1024;
+/// In Enhanced a pair of autonomous guns covers a flying fighter.
+const ENHANCED_GUNS_PER_FIGHTER: u8 = 2;
 pub const PROVISIONAL_PAD_RESPAWN_SECONDS: f64 = 8.0;
 pub const PROVISIONAL_PAD_ENEMY_EXPIRY_SECONDS: f64 = 20.0;
 pub const PROVISIONAL_PAD_FIELD_EXPIRY_SECONDS: f64 = 40.0;
@@ -357,6 +359,8 @@ pub struct SpaceBattlefield {
     /// works (by attachment index).
     craft_spheres: Vec<crate::ai::combat::aim::AimMiss>,
     gun_spheres: Vec<crate::ai::combat::aim::AimMiss>,
+    /// Autonomous guns aligned on each fighter during the current Enhanced targeting pass.
+    guns_on_craft: Vec<u8>,
     /// The drifting direction of each craft's gunner seats a bot works (by
     /// craft index, then seat 1 to 5).
     seat_spheres: Vec<[crate::ai::combat::aim::AimMiss; 5]>,
@@ -1244,6 +1248,7 @@ impl SpaceBattlefield {
         let pilots = pilots::PilotBots::build(&bounds, &pads, &fighters, &profiles, &content.battle.world,
             pilots::PROVISIONAL_UNIT_SLOTS.max(construction * 2), buildings.len());
         let (craft_spheres, gun_spheres) = (vec![Default::default(); fighters.len()], vec![Default::default(); buildings.len()]);
+        let guns_on_craft = vec![0; fighters.len()];
         let seat_spheres = vec![Default::default(); fighters.len()];
         Self {
             bounds,
@@ -1287,6 +1292,7 @@ impl SpaceBattlefield {
             hidden_dead_crew: Vec::with_capacity(64),
             craft_spheres,
             gun_spheres,
+            guns_on_craft,
             seat_spheres,
         }
     }
@@ -1342,6 +1348,7 @@ impl SpaceBattlefield {
         let blast_capacity = MAX_SPACE_PROJECTILES + buildings.len();
         let lock_cap = fighters.len() + buildings.len() + 16;
         let (craft_spheres, gun_spheres) = (vec![Default::default(); fighters.len()], vec![Default::default(); buildings.len()]);
+        let guns_on_craft = vec![0; fighters.len()];
         let seat_spheres = vec![Default::default(); fighters.len()];
         Self {
             bounds,
@@ -1383,6 +1390,7 @@ impl SpaceBattlefield {
             hidden_dead_crew: Vec::with_capacity(64),
             craft_spheres,
             gun_spheres,
+            guns_on_craft,
             seat_spheres,
         }
     }
@@ -2043,6 +2051,31 @@ impl SpaceBattlefield {
     }
 
     /// Shows `meets` the bodies of every craft's hull that stop it.
+    /// Where a person getting out of craft `idx` stands
+    /// ([`SpaceFighter::dismount_on_deck`]), the hulls shown to soldiers for the
+    /// search and the earlier view put back. `landed` false: the eject hold in
+    /// the air.
+    fn exit_point(&mut self, collision: &mut CollisionOwner, idx: usize, landed: bool) -> Option<[f64; 3]> {
+        let prev = self.shown_hulls;
+        if prev != HullMeets::Soldiers {
+            self.show_hulls(collision, HullMeets::Soldiers);
+        }
+        let f = &self.fighters[idx];
+        let out = f.dismount_on_deck(&self.profiles[f.profile_index], &self.bounds, collision, self.collision_world, landed);
+        if prev != HullMeets::Soldiers {
+            self.show_hulls(collision, prev);
+        }
+        out
+    }
+
+    /// Where a person goes who must leave craft `idx` though no side is clear
+    /// (a bot put out of its seat, an eject): on the hull's top, never in it.
+    fn hull_top(&self, idx: usize) -> [f64; 3] {
+        let f = &self.fighters[idx];
+        let top = self.profiles[f.profile_index].contact_bounds_max[1];
+        [f.position[0], f.position[1] + top + EXIT_HULL_TOP_PAD, f.position[2]]
+    }
+
     fn show_hulls(&mut self, collision: &mut CollisionOwner, meets: HullMeets) {
         for f in &self.fighters {
             f.show_hull(&self.profiles[f.profile_index], collision, meets);
@@ -2257,7 +2290,8 @@ impl SpaceBattlefield {
             }
             if let Some(pilot) = notice.dismounted_pilot {
                 if let Some(r) = crate::combat::owners::resolve(&world.sim.store, pilot.owner) {
-                    let exit = self.fighters[idx].dismount_position(&self.profiles[profile_idx]);
+                    let landed = self.fighters[idx].state == SpaceFlightState::Landed;
+                    let exit = self.exit_point(&mut world.collision, idx, landed).unwrap_or_else(|| self.hull_top(idx));
                     if let Some(u) = world.sim.store.unit.get_mut(r) {
                         if let UnitBody::Soldier(body) = &mut u.soldier { place_rider(body, exit, [0.0;3]); }
                     }
@@ -2333,8 +2367,15 @@ impl SpaceBattlefield {
                     let dist = world.collision.ray_hit(self.collision_world as u32, ray, aim_range, body.map_or(-1, |i| i as i32))
                         .filter(|(code, _)| *code != MISS).map_or(aim_range, |(_, hit)| hit.distance);
                     let reticle = std::array::from_fn(|axis| pos[axis] + fwd[axis] * dist);
+                    // The 2005 game's AutoAimSize only picks a player's HUD target: no shot
+                    // is pulled toward a craft, a bot's or a player's. Enhanced keeps the pull
+                    // for people only, as an aim assist.
+                    let seat = self.profiles[profile_idx].weapons[widx].seat;
+                    let assisted = self.fighters[idx].occupant(seat).is_some_and(|p| p.is_human)
+                        && world.ai.battle().is_some_and(|b| b.combat.enhanced.is_some());
+                    let pull: &[LockCandidate] = if assisted { &self.lock_candidates } else { &[] };
                     let (emitted, origin, direction) = try_fire_fighter_weapon(&mut self.fighters[idx], &self.profiles[profile_idx],
-                        widx, dt, held, input.boost, reticle, &self.lock_candidates, &mut self.rng, &mut self.ordnance);
+                        widx, dt, held, input.boost, reticle, pull, &mut self.rng, &mut self.ordnance);
                     if emitted > 0 {
                         if let Some(pilot) = self.fighters[idx].occupant(seat) {
                             if let Some(u) = crate::combat::owners::resolve(&world.sim.store, pilot.owner) {
@@ -2399,6 +2440,10 @@ impl SpaceBattlefield {
         // 8. Step self-piloted auto-turrets (with LOS + velocity lead + warm-up)
         //    and manned remote turrets, reading canonical `f3_props` alive/team.
         if f3_active {
+            let enhanced = pilots::enhanced(world);
+            if enhanced {
+                self.guns_on_craft.fill(0);
+            }
             for att_idx in 0..self.buildings.len() {
                 let bidx = self.buildings[att_idx].building_index;
                 let Some(facts) = building_core(world, bidx) else {
@@ -2444,7 +2489,8 @@ impl SpaceBattlefield {
 
                         if filter.target_vehicle {
                             for f in &self.fighters {
-                                if !f.alive || f.team == 0 || f.team == t_team {
+                                if !f.alive || f.team == 0 || f.team == t_team
+                                    || (enhanced && self.guns_on_craft[f.id] >= ENHANCED_GUNS_PER_FIGHTER) {
                                     continue;
                                 }
                                 let dsq = dist_sq(t_pos, f.position);
@@ -2539,12 +2585,14 @@ impl SpaceBattlefield {
                             let target_pos = target.pos;
                             let target_vel = target.vel;
                             // A craft or soldier is aimed at off its lead point by its sphere of miss.
+                            // Enhanced: a gun tracking a craft that crosses its view fast misses wider.
+                            let tracking = if enhanced { aim::enhanced_tracking_share(t_pos, target_pos, target_vel) } else { 1.0 };
                             let aim_point = target.craft.and_then(|i| {
                                 let lead = lead_target_point(t_pos, target_pos, target_vel, lead_speed)?;
                                 let f = &self.fighters[i];
                                 let flying = aim::craft_flying(f);
                                 let ceiling = if flying { 0.0 } else { aim::offset_ceiling(&mut self.rng) };
-                                Some(aim::miss_point(t_pos, lead, self.gun_spheres[att_idx].dir, self.craft_spheres[i].radius,
+                                Some(aim::miss_point(t_pos, lead, self.gun_spheres[att_idx].dir, self.craft_spheres[i].radius * tracking,
                                     aim::human_aboard(f), flying, ceiling, bubble))
                             }).or_else(|| {
                                 let (radius, is_human) = target.soldier?;
@@ -2572,6 +2620,12 @@ impl SpaceBattlefield {
                                     let (_, fire_dir) =
                                         aim_turret_toward(turret, &t_matrix, dir, dt);
                                     let aligned = objects::turret_fire_aligned(fire_dir, to_aim, target.craft.is_some());
+                                    if let Some(id) = target.craft.filter(|_| enhanced && aligned) {
+                                        let f = &self.fighters[id];
+                                        if f.state == SpaceFlightState::Flying && !self.profiles[f.profile_index].is_command_flyer {
+                                            self.guns_on_craft[id] += 1;
+                                        }
+                                    }
                                     step_turret_fire(
                                         turret,
                                         &t_matrix,
@@ -3414,15 +3468,25 @@ impl World {
         (0..count).find(|&s| f.occupant(s).is_none_or(|p| !p.is_human))
     }
 
-    /// The nearest live landed craft of `team` a person could board.
+    /// The live landed craft of `team` a person could board whose hull is
+    /// nearest him: measured to the craft's box, so a soldier beside a large
+    /// craft takes it, not a small one whose middle is nearer.
     pub fn space_nearest_boardable(&self, point: [f64; 3], team: i32) -> Option<usize> {
         let space = self.space()?;
-        let mut best: Option<(usize, f64)> = None;
+        let mut best: Option<(usize, (f64, f64))> = None;
         for f in &space.fighters {
             if !f.alive || f.state != SpaceFlightState::Landed || f.team != team || self.space_person_seat(f.id).is_none() {
                 continue;
             }
-            let d = dist_sq(point, f.position);
+            let model = &space.profiles[f.profile_index];
+            let mut local = three::Vector3::new(point[0], point[1], point[2]);
+            local.apply_matrix4(&three::Matrix4 { elements: f.inverse });
+            let outside = |axis: usize, value: f64| {
+                v8math::max(0.0, v8math::max(model.contact_bounds_min[axis] - value, value - model.contact_bounds_max[axis]))
+            };
+            let d = [outside(0, local.x), outside(1, local.y), outside(2, local.z)].iter().map(|v| v * v).sum::<f64>();
+            // Beside two hulls at once, the nearer middle.
+            let d = (d, dist_sq(point, f.position));
             if best.is_none_or(|(_, b)| d < b) {
                 best = Some((f.id, d));
             }
@@ -3461,7 +3525,7 @@ impl World {
                     self.space_reseat_bot(bot, Some(receipt), state);
                 }
                 None => {
-                    let exit = f.dismount_position(&space.profiles[f.profile_index]);
+                    let exit = space.exit_point(&mut self.collision, fighter, true).unwrap_or_else(|| space.hull_top(fighter));
                     if let Some(r) = crate::combat::owners::resolve(&self.sim.store, bot.owner) {
                         if let Some(UnitBody::Soldier(s)) = self.sim.store.unit.get_mut(r).map(|u| &mut u.soldier) {
                             place_rider(s, exit, [0.0; 3]);
@@ -3585,14 +3649,15 @@ impl World {
         self.space_unit_key(view.unit?)
     }
 
-    /// Leave a landed ship at the outer wing on its current deck.
+    /// Leave a landed ship beside it on its deck ([`SpaceFighter::dismount_on_deck`]);
+    /// None (still aboard) when no side is clear.
     pub fn space_leave_seat(&mut self, seat: SpaceSeat) -> Option<[f64; 3]> {
         let unit = living_occupant(self, seat.owner)?;
         let space = self.space.as_mut()?;
-        let f = space.fighters.get_mut(seat.fighter)?;
+        let f = space.fighters.get(seat.fighter)?;
         if !f.alive || f.generation != seat.generation || f.state != SpaceFlightState::Landed || f.occupant(seat.seat)?.owner != seat.owner { return None; }
-        let p = &space.profiles[f.profile_index];
-        let exit = f.dismount_position(p);
+        let exit = space.exit_point(&mut self.collision, seat.fighter, true)?;
+        let f = &mut space.fighters[seat.fighter];
         *f.occupant_mut(seat.seat)? = None;
         if seat.seat == 0 { f.pending_input = Default::default(); }
         if let UnitBody::Soldier(s) = &mut self.sim.store.unit.get_mut(unit)?.soldier { place_rider(s, exit, [0.0;3]); }
@@ -5853,15 +5918,11 @@ pub(crate) mod tests {
         assert_eq!(run(Some(1), 0.2), 0);
     }
 
-    /// A gun of team 1 that fires on its own at a craft of team 2 flying
-    /// about 290 m away, ridden by a human or by a bot: how far, in radians, the
-    /// gun's barrel lies off the craft's exact lead after a second.
-    fn gun_lies_off_the_lead(human: bool) -> f64 {
-        let profile = SpaceFlightProfile { bounds_min: [-6.0, -2.0, -6.0], bounds_max: [6.0, 2.0, 6.0], max_speed: 15.0, mid_speed: 10.0, ..Default::default() };
-        let gun = |w: &mut World| {
-            add_synthetic_building(w, 0, 1.0, 900.0, [0.0; 3], [None; 3], false);
-            vec![SpaceBuildingAttachment {
-                building_index: 0, instance: 0, name: "gun".into(), class: "gun".into(), base: "armedbuilding".into(),
+    fn test_ship_guns(w: &mut World, count: usize) -> Vec<SpaceBuildingAttachment> {
+        (0..count).map(|index| {
+            add_synthetic_building(w, index as u32, 1.0, 900.0, [0.0; 3], [None; 3], false);
+            SpaceBuildingAttachment {
+                building_index: index, instance: index, name: format!("gun{index}"), class: "gun".into(), base: "armedbuilding".into(),
                 bodies: [None; 3], animated_index: None, matrix: Matrix4::default().elements, position: [0.0; 3],
                 center: [0.0; 3], local_center_offset: [0.0; 3], radius: 2.0, sphere: None, visible: true,
                 lock_on_enabled: false, ai_damage_threshold: 0.0, damage_category: SpaceDamageCategory::Building,
@@ -5882,9 +5943,51 @@ pub(crate) mod tests {
                     remote_operator: None, pending_remote_aim: None, pending_remote_fire: false,
                     pending_remote_spread_scale: None, kick: Default::default(),
                 }),
-            }]
+            }
+        }).collect()
+    }
+
+    #[test]
+    fn enhanced_ship_guns_cover_fighters_in_pairs() {
+        let fire = |enhanced, command_flyer, another_fighter| {
+            let profile = SpaceFlightProfile { is_command_flyer: command_flyer, ..Default::default() };
+            let craft = [(2, [0., 0., 40.]), (2, [40., 0., 50.])];
+            let targets = if another_fighter { &craft[..] } else { &craft[..1] };
+            let mut w = round_scene(profile, targets, false, |w| test_ship_guns(w, 4));
+            let settings = AiColdSettings {
+                enhanced,
+                capacity: AiCapacity { scopes: 2, ..Default::default() },
+                ..Default::default()
+            };
+            w.ai.begin_swbf2(crate::ai::nav::Nav::empty(Default::default()), &settings, &mut w.sim.strings, Default::default());
+            let mut near = [false; 4];
+            let mut far = [false; 4];
+            for _ in 0..8 {
+                assert!(w.space_step_tick(SPACE_FIXED_DT));
+                for event in &w.space().unwrap().events {
+                    if let SpaceEvent::WeaponFired { building: Some(gun), direction, .. } = event {
+                        if direction[0] > 0.3 {
+                            far[*gun] = true;
+                        } else {
+                            near[*gun] = true;
+                        }
+                    }
+                }
+            }
+            [near, far].map(|guns| guns.into_iter().filter(|fired| *fired).count())
         };
-        let mut w = round_scene(profile, &[(2, [-260.0, 20.0, 120.0])], false, gun);
+        assert_eq!(fire(false, false, true), [4, 0]);
+        assert_eq!(fire(true, false, true), [2, 2]);
+        assert_eq!(fire(true, false, false), [2, 0]);
+        assert_eq!(fire(true, true, false), [4, 0]);
+    }
+
+    /// A gun of team 1 that fires on its own at a craft of team 2 flying
+    /// about 290 m away, ridden by a human or by a bot: how far, in radians, the
+    /// gun's barrel lies off the craft's exact lead after a second.
+    fn gun_lies_off_the_lead(human: bool) -> f64 {
+        let profile = SpaceFlightProfile { bounds_min: [-6.0, -2.0, -6.0], bounds_max: [6.0, 2.0, 6.0], max_speed: 15.0, mid_speed: 10.0, ..Default::default() };
+        let mut w = round_scene(profile, &[(2, [-260.0, 20.0, 120.0])], false, |w| test_ship_guns(w, 1));
         let rider = add_synthetic_soldier(&mut w, 2.0, [0.0, 900.0, 0.0]);
         let key = w.space_unit_key(rider).unwrap();
         let owner = w.space_launch_owner(&key).unwrap();

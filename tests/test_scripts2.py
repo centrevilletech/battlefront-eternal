@@ -343,6 +343,7 @@ class ScriptChainTests(unittest.TestCase):
             source.write_bytes(archive())
             world = root / "maps/loom/map.json"
             ran = []
+            optional = []  # the optional packs built again
             writes_record = [True]
 
             def put(out, rel, data):
@@ -365,6 +366,8 @@ class ScriptChainTests(unittest.TestCase):
                     return write_effect_pack(out)
                 map_file = out / "maps/loom/map.json"
                 stage = args[args.index("--only") + 1]
+                if stage in ("attached", "haze"):
+                    optional.append(stage)
                 if stage == "water":
                     # The optional water step after the map: this world has no water kept apart.
                     (out / "water" / args[0]).mkdir(parents=True, exist_ok=True)
@@ -467,7 +470,10 @@ class ScriptChainTests(unittest.TestCase):
                 saved = json.loads(receipt.read_bytes())
                 self.assertFalse(saved["complete"])
                 self.assertIn(["audio/streams/weft.bin", 4], saved["previousOutputs"]["*"])
+                # The resume keeps the optional packs the stopped run kept (their files are still listed).
+                optional.clear()
                 self.assertEqual(run(), ["map"])
+                self.assertEqual(optional, [])
                 self.assertEqual(stream.read_bytes(), b"reed")
                 self.assertNotIn("previousOutputs", json.loads(receipt.read_bytes()))
 
@@ -575,9 +581,8 @@ class Stop(BaseException):
     """The player closed the window: the preparation ends where it is."""
 
 
-class StopAndResumeTests(unittest.TestCase):
-    """Two invented maps, each with its own sound bank, both playing the same shared stream: a preparation
-    stopped part-way keeps every step that finished, and the resumed one ends with what one run leaves."""
+class TwoMapPreparation(unittest.TestCase):
+    """Two invented maps with their own sound banks and a shared stream."""
 
     MAPS = ("loom", "spool")
     pieces_fail = False
@@ -594,7 +599,7 @@ class StopAndResumeTests(unittest.TestCase):
         """The game's list of battles, as the mission recorder reads it."""
         return []
 
-    def prepare(self, game, root, *, stop=None, expect=0):
+    def prepare(self, game, root, *, stop=None, stream_bytes=None, expect=0):
         """One preparation of the two maps into root: the steps' tools it ran, and the step events. stop
         names where the window closes: ("extract", map) half-way through the map's extraction, ("install",
         map) after the map's own products are installed and one of its shared files, ("publish", prefix)
@@ -681,7 +686,7 @@ class StopAndResumeTests(unittest.TestCase):
             put_file(out, f"audio/{bank}/sound.json", b'{"streams": ["weft"], "samples": {}}')
             put_file(out, f"audio/{bank}/bank.bin", b"")
             put_file(out, "audio/streams/weft.json", b'{"segments":{"reed":[0,4,2,8000]}}')
-            put_file(out, "audio/streams/weft.bin", b"reed")
+            put_file(out, "audio/streams/weft.bin", stream_bytes[map_id] if stream_bytes else b"reed")
             put_file(out, "audio/index.json", json.dumps(
                 {"maps": {map_id: bank}, "missions": {manifest["script"]: bank}}).encode())
             (map_dir / "map.json").write_text(json.dumps({
@@ -689,15 +694,15 @@ class StopAndResumeTests(unittest.TestCase):
                 "layers": {}}))
             return True
 
-        def install(root_, work, rows):
+        def install(root_, work, rows, **options):
             if stop and stop[0] == "install" and any(row[0].startswith(f"audio/{stop[1]}cw/") for row in rows):
                 first = next(row for row in rows if row[0].startswith("audio/streams/"))
-                install_shared(root_, work, [first])
+                install_shared(root_, work, [first], **options)
                 raise Stop()
             if stop and stop[0] == "publish" and any(row[0].startswith(stop[1]) for row in rows):
-                install_shared(root_, work, rows[:1])
+                install_shared(root_, work, rows[:1], **options)
                 raise Stop()
-            return install_shared(root_, work, rows)
+            return install_shared(root_, work, rows, **options)
 
         with (mock.patch("zero_mission2.GAME", game), mock.patch("zero_paths.PUBLIC", root),
               mock.patch("zero_mission2.OPENING_MISSIONS", {m: f"{m}c_spin" for m in self.MAPS}),
@@ -725,6 +730,8 @@ class StopAndResumeTests(unittest.TestCase):
         receipt = json.loads((root / ".prepare-swbf2.json").read_bytes())
         return files, {k: receipt.get(k) for k in ("done", "outputs", "sharedFiles", "complete", "failed", "plan")}
 
+
+class StopAndResumeTests(TwoMapPreparation):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
         self.game = Path(self.directory.name)
@@ -809,6 +816,60 @@ class StopAndResumeTests(unittest.TestCase):
         def before(root, receipt):
             (root / "audio/loomcw/sound.json").write_bytes(b'{"streams": [], "samples": {}}')
         self.assertEqual(self.resumed(("extract", "spool"), before=before), ["loom", "spool", "common"])
+
+
+class MapWriterOrderTests(TwoMapPreparation):
+    def test_an_update_and_a_fresh_preparation_choose_the_same_bytes_in_opposite_map_orders(self):
+        from zero_mission2 import run_order
+        import zero_outputs2
+        with tempfile.TemporaryDirectory() as tmp:
+            game = Path(tmp)
+            put_file(game, "mission.lvl", ucfb(script("loomc_spin", body("loom")),
+                                                script("spoolc_spin", body("loom")), archive()))
+            streams = {"loom": b"warp", "spool": b"shuttle"}
+            fresh = game / "fresh"
+            with mock.patch("zero_mission2.run_order", side_effect=lambda step: (run_order(step), step[0] == "map:loom")):
+                ran, _ = self.prepare(game, fresh, stream_bytes=streams)
+            self.assertEqual([key for key in ran if key in self.MAPS], ["spool", "loom"])
+            rel = "audio/streams/weft.bin"
+            receipt = ".prepare-swbf2.json"
+            self.assertEqual((fresh / rel).read_bytes(), streams["spool"])
+            for folder, prior, writes in (("kept", b"shuttle", 0), ("changed", b"another", 1)):
+                with self.subTest(folder=folder):
+                    updated = game / folder
+                    with mock.patch("zero_mission2.PREPARED_VERSION", 16):
+                        self.prepare(game, updated, stream_bytes=dict.fromkeys(self.MAPS, prior))
+                    self.assertEqual(json.loads((updated / receipt).read_bytes())["swbf2Version"], 16)
+                    target = updated / rel
+                    before = target.stat()
+                    with mock.patch.object(zero_outputs2, "replace", wraps=zero_outputs2.replace) as replace:
+                        ran, _ = self.prepare(game, updated, stream_bytes=streams)
+                    self.assertEqual([key for key in ran if key in self.MAPS], ["loom", "spool"])
+                    self.assertEqual(sum(call.args[1] == target for call in replace.call_args_list), writes)
+                    if not writes:
+                        self.assertEqual((target.stat().st_ino, target.stat().st_mtime_ns),
+                                         (before.st_ino, before.st_mtime_ns))
+                    self.assertEqual(self.tree(updated)[0], self.tree(fresh)[0])
+                    self.assertEqual((updated / receipt).read_bytes(), (fresh / receipt).read_bytes())
+
+    def test_a_stopped_update_retries_a_map_with_unpublished_shared_bytes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            game = Path(tmp)
+            put_file(game, "mission.lvl", ucfb(script("loomc_spin", body("loom")),
+                                                script("spoolc_spin", body("loom")), archive()))
+            updated, fresh = game / "updated", game / "fresh"
+            streams = {"loom": b"warp", "spool": b"shuttle"}
+            with mock.patch("zero_mission2.PREPARED_VERSION", 16):
+                self.prepare(game, updated)
+            self.prepare(game, updated, stream_bytes=streams, stop=("extract", "spool"))
+            receipt = updated / ".prepare-swbf2.json"
+            self.assertNotIn("map:loom", json.loads(receipt.read_bytes())["done"])
+            self.assertEqual((updated / "audio/streams/weft.bin").read_bytes(), b"reed")
+            ran, _ = self.prepare(game, updated, stream_bytes=streams)
+            self.assertEqual([key for key in ran if key in self.MAPS], ["loom", "spool"])
+            self.prepare(game, fresh, stream_bytes=streams)
+            self.assertEqual(self.tree(updated)[0], self.tree(fresh)[0])
+            self.assertEqual(receipt.read_bytes(), (fresh / receipt.name).read_bytes())
 
 
 class PiecesStepTests(StopAndResumeTests):

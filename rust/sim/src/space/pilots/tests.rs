@@ -166,26 +166,26 @@ fn weapons_are_used_on_what_their_flags_allow_and_bombers_prefer_systems() {
     let systems = [object(40, 1, 50.0), object(41, 2, 300.0)];
     let traffic = [enemy, friend];
     // The fighter's weapons hurt an object little: the craft ranks first.
-    let pick = choose(&traffic, &systems, &lf, &me, [0.0, 0.0, 1.0]);
+    let pick = choose(&traffic, &systems, &lf, &me, [0.0, 0.0, 1.0], None);
     assert_eq!(pick[0], PilotTarget::Craft { index: 7, generation: 3 });
     assert_eq!(pick[1], PilotTarget::Building { index: 41, life: 41.0 });
     // The bomber goes for the object, never its own team's 40.
-    let pick = choose(&traffic, &systems, &lb, &me, [0.0, 0.0, 1.0]);
+    let pick = choose(&traffic, &systems, &lb, &me, [0.0, 0.0, 1.0], None);
     assert_eq!(pick[0], PilotTarget::Building { index: 41, life: 41.0 }, "never the own team's system 40");
     // Of two objects at the same distance, the one its own guns cover ranks
     // after; one whose shield is nearly gone ranks first.
     let covered = System { exposure: 1.9, ..object(42, 2, 300.0) };
     let open = object(43, 2, 300.0);
-    assert_eq!(choose(&[], &[covered, open], &lb, &me, [0.0, 0.0, 1.0])[0], PilotTarget::Building { index: 43, life: 43.0 });
+    assert_eq!(choose(&[], &[covered, open], &lb, &me, [0.0, 0.0, 1.0], None)[0], PilotTarget::Building { index: 43, life: 43.0 });
     let fresh = System { shield: 7700.0, left: 1.0, ..object(44, 2, 280.0) };
     let nearly = System { shield: 340.0, left: 0.045, ..object(45, 2, 600.0) };
-    assert_eq!(choose(&[], &[fresh, nearly], &lb, &me, [0.0, 0.0, 1.0])[0], PilotTarget::Building { index: 45, life: 45.0 });
+    assert_eq!(choose(&[], &[fresh, nearly], &lb, &me, [0.0, 0.0, 1.0], None)[0], PilotTarget::Building { index: 45, life: 45.0 });
     // A hull section carries the shared shield only while it is up.
     let section = System { hull: true, shield: 0.0, ..object(46, 2, 100.0) };
-    assert_eq!(choose(&[], &[section], &lb, &me, [0.0, 0.0, 1.0])[0], PilotTarget::None);
+    assert_eq!(choose(&[], &[section], &lb, &me, [0.0, 0.0, 1.0], None)[0], PilotTarget::None);
     // A weapon that does an object next to nothing leaves it alone.
     let feeble = SpaceFlightProfile { weapons: vec![SpaceWeaponSpec { max_damage: 1.0, shot_delay: 1.0, ..weapon(1, false, true, 0.0, 870.0) }], ..Default::default() };
-    assert_eq!(choose(&[], &[open], &Loadout::of(&feeble), &me, [0.0, 0.0, 1.0])[0], PilotTarget::None);
+    assert_eq!(choose(&[], &[open], &Loadout::of(&feeble), &me, [0.0, 0.0, 1.0], None)[0], PilotTarget::None);
 }
 
 #[test]
@@ -224,7 +224,7 @@ fn a_lock_weapon_counts_only_against_objects_that_can_be_locked() {
         left: 1.0,
     };
     let (near, far) = (object(41, false, 300.0), object(42, true, 700.0));
-    let pick = |systems: &[System], l: &Loadout| choose(&[], systems, l, &me, [0.0, 0.0, 1.0])[0];
+    let pick = |systems: &[System], l: &Loadout| choose(&[], systems, l, &me, [0.0, 0.0, 1.0], None)[0];
     // The nearer object cannot be locked: the fighter takes the farther one,
     // and nothing when the nearer is all there is.
     assert_eq!(pick(&[near, far], &lf), PilotTarget::Building { index: 42, life: 42.0 });
@@ -2636,4 +2636,61 @@ fn the_seat_keys_pass_a_persons_seat_and_trade_places_with_a_bot() {
     assert_eq!((mine.seat, seat_of(&w, bot)), (1, Some(2)));
     let mine = w.space_switch_seat(mine, -1).expect("back the other way, past the person");
     assert_eq!((mine.seat, seat_of(&w, bot)), (2, Some(1)));
+}
+
+#[test]
+fn a_person_beside_a_large_craft_boards_it_not_a_small_one_whose_middle_is_nearer() {
+    let large = SpaceFlightProfile { contact_bounds_min: [-12.0, -2.0, -6.0], contact_bounds_max: [12.0, 2.0, 6.0], ..fighter_profile() };
+    let (mut w, keys) = scene(vec![fighter_profile(), large], &[(0, 1, [0.0; 3]), (1, 1, [18.0, 0.0, 0.0])], &[(1, [8.0, 0.0, 0.0])], &[], |_, _| Vec::new());
+    let person = &keys[0];
+    w.sim.store.unit.get_mut(person.reference()).unwrap().human = true;
+    // His middle is 8 m from the small craft's and 10 m from the large one's, but he stands at the large one's side.
+    assert_eq!(w.space_nearest_boardable([8.0, 0.0, 0.0], 1), Some(1));
+    assert_eq!(w.space_board_person(person, 1).map(|s| s.fighter), Some(1));
+    // Clear of both hulls, the nearer hull wins.
+    assert_eq!(w.space_nearest_boardable([-6.0, 0.0, 0.0], 1), Some(0));
+}
+
+/// A deck south of an opening at z = 0 (team 1's), its craft landed at `xs`
+/// on the row where incoming craft set down, and one more craft (the last
+/// one) in flight far off, choosing a spot.
+fn landing_row(xs: &[f64]) -> (Box<World>, usize) {
+    let z = -(PROVISIONAL_EXIT_INSIDE + 10.0);
+    let mut craft: Vec<[f64; 3]> = xs.iter().map(|&x| [x, 0.0, z]).collect();
+    craft.push([0.0, 0.0, -400.0]);
+    let (mut w, _) = deck(&craft, &[], &[]);
+    let space = w.space_mut().unwrap();
+    space.bounds.forcefields.push(opening([0.0, 5.0, 0.0]));
+    space.pilots = PilotBots::build(&space.bounds, &space.pads, &space.fighters, &space.profiles, &parse("{}").unwrap(), 64, 0);
+    let me = craft.len() - 1;
+    fly(&mut w, me, [0.0, 300.0, 600.0]);
+    (w, me)
+}
+
+#[test]
+fn a_full_deck_offers_no_landing_spot_and_a_free_side_is_taken() {
+    // Hulls 5 m round each: five craft across the row leave no room anywhere.
+    let (w, me) = landing_row(&[-15.0, -7.5, 0.0, 7.5, 15.0]);
+    let space = w.space().unwrap();
+    let f = space.fighters[me].clone_view();
+    assert_eq!(space.pilots.routes.exits[0].team, 1);
+    assert_eq!(space.pilots.landing_spot(&w, &f, 0), None, "the deck is full");
+    // Two craft on the west side: the spot is on the east side, clear of both hulls.
+    let (w, me) = landing_row(&[-15.0, -7.5]);
+    let space = w.space().unwrap();
+    let f = space.fighters[me].clone_view();
+    let spot = space.pilots.landing_spot(&w, &f, 0).expect("room on the east side");
+    assert!(spot[0] - (-7.5) >= 10.0, "{spot:?}");
+}
+
+#[test]
+fn a_craft_taking_off_still_holds_its_spot() {
+    let (mut w, me) = landing_row(&[-15.0, -7.5, 0.0, 7.5, 15.0]);
+    for i in 0..5 {
+        w.space_mut().unwrap().fighters[i].state = SpaceFlightState::TakingOff;
+    }
+    let space = w.space().unwrap();
+    let f = space.fighters[me].clone_view();
+    assert_eq!(space.pilots.landing_spot(&w, &f, 0), None, "rising craft still hold the deck");
+    assert!(PilotBots::spot_taken(&w, &f, space.fighters[2].position), "no setting down over a rising craft");
 }

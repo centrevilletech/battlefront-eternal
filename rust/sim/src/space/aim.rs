@@ -74,6 +74,28 @@ pub fn craft_bound(p: &SpaceFlightProfile) -> f64 {
 /// The share of a box's diagonal across that the game takes as its radius.
 pub const BOUND_SHARE: f64 = 0.25;
 
+/// Enhanced only: the turn rate (radians a second) of a target across a gun's
+/// view that doubles the gun's sphere of miss.
+pub const ENHANCED_TRACK_RATE: f64 = 0.1;
+/// Enhanced only: the most a fast crossing target grows the sphere by.
+pub const ENHANCED_TRACK_MAX: f64 = 4.0;
+
+/// Enhanced only: how much wider a ship's gun misses a target crossing its
+/// view: 1 plus the target's turn rate seen from the gun over
+/// [`ENHANCED_TRACK_RATE`], at most [`ENHANCED_TRACK_MAX`]. A target flying
+/// straight at or away from the gun keeps the Classic sphere.
+pub fn enhanced_tracking_share(gun: [f64; 3], target: [f64; 3], velocity: [f64; 3]) -> f64 {
+    let d = [target[0] - gun[0], target[1] - gun[1], target[2] - gun[2]];
+    let dist = v8math::hypot3(d[0], d[1], d[2]);
+    if dist.is_nan() || dist <= 1.0 {
+        return 1.0;
+    }
+    let u = [d[0] / dist, d[1] / dist, d[2] / dist];
+    let along = velocity[0] * u[0] + velocity[1] * u[1] + velocity[2] * u[2];
+    let across = v8math::hypot3(velocity[0] - along * u[0], velocity[1] - along * u[1], velocity[2] - along * u[2]);
+    v8math::min(ENHANCED_TRACK_MAX, 1.0 + across / dist / ENHANCED_TRACK_RATE)
+}
+
 /// Advances the drifting direction of a gun a bot works by one tick (the gun
 /// stands still). A gun with no bot at it has none.
 pub fn step_gun_sphere(sphere: &mut AimMiss, worked: bool, opposing_skill: f64, dt: f64, rng: &mut SpaceRng) {

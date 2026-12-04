@@ -1563,6 +1563,8 @@ pub struct BattleController {
     pub input: BattleInput,
     /// Monotonic 60 Hz client input tick counter.
     pub input_tick: u32,
+    /// The 2005 turret's Mouse Turn Assist: what a fast sweep left turning (`turretTurnAssist`).
+    turn_assist: crate::input::TurnAssist,
     /// The hero offer was accepted while playing: the deployment screen picks the hero's row when it opens.
     hero_pick_pending: Option<String>,
     /// The spawn screens around the player (change_screen): the change of unit at a post, the death screen after
@@ -2423,6 +2425,7 @@ impl BattleController {
             scene: Box::new(scene),
             input: BattleInput::default(),
             input_tick: 0,
+            turn_assist: Default::default(),
             hero_pick_pending: None,
             screens: Default::default(),
             spawn_wait: SpawnWait::default(),
@@ -3167,6 +3170,12 @@ impl BattleController {
         }
     }
 
+    /// The 2005 turret the player mans, when the battle turns it by its class speeds: its top speed
+    /// over its mouse gain (the Mouse Turn Assist's measure); none elsewhere.
+    fn gunner_share(&self) -> Option<f64> {
+        self.rate_turret().then(|| self.scene.online.as_ref()?.turrets.gunner_share).flatten()
+    }
+
     pub(super) fn set_pad_captions(&mut self, [takeoff, accept, decline]: [&str; 3], hints: Vec<String>) {
         self.scene.set_flight_hud_key(takeoff);
         if let Some(live) = &mut self.mission_screen {
@@ -3401,10 +3410,20 @@ impl BattleController {
         self.sync_swbf2_sprint();
         self.input_tick = self.input_tick.wrapping_add(1);
         // The transport revision can consume the resolved 2005 actions at this boundary.
-        let ((command, look, flight, view), actions) = self.input.sample_battle(
+        let ((command, mut look, flight, view), actions) = self.input.sample_battle(
             self.input_tick, generation, active_gameplay,
             self.aspect, settings.interface.mouse_scale(), settings.player.shell.invert_y,
         );
+        // A 2005 turret turned by its class speeds: the gunner's Mouse Turn Assist shapes the
+        // mouse the gunner sends (their own input; the battle turns the turret as for any mouse).
+        // Only while the battle has the input: chat, the pause menu, the scoreboard or another
+        // window stops a run-on at once (the still mouse there is not a pointer resting at an edge).
+        let turret = if active_gameplay {
+            self.gunner_share().map(|share| (settings.interface.get_bool("turretTurnAssist"), share))
+        } else {
+            None
+        };
+        self.turn_assist.step(&mut look, command.mouse_scale, turret);
         (command, look, flight, view, actions)
     }
 
@@ -3696,8 +3715,11 @@ impl BattleController {
         // Mouse motion those steps did not take (a frame between two ticks,
         // which is most frames above 60 a second): the view turns by it in
         // this frame, and the next step's command carries the same counts.
-        let loose = if active_gameplay { self.input.device.loose_look() } else { ClientLook::default() };
+        let mut loose = if active_gameplay { self.input.device.loose_look() } else { ClientLook::default() };
         let (mouse_scale, invert_mouse) = (settings.interface.mouse_scale(), settings.player.shell.invert_y);
+        if let Some(share) = self.gunner_share().filter(|_| !settings.interface.get_bool("turretTurnAssist")) {
+            crate::input::TurnAssist::hold_to_speed(&mut loose, mouse_scale, share);
+        }
         for (_, _, _, actions, _) in step_cmds.iter().flatten() {
             if actions.map {
                 self.scene.bridge.hud_model_observe(
@@ -3800,7 +3822,7 @@ impl BattleController {
                     let pilot_controls = (receiver.control_family == GameFamily::Swbf2 && receiver.space.is_some())
                         .then(|| crate::local::space::controls(&cmd, &look, &flight, extra.use_held));
                     let infantry_controls = (receiver.control_family == GameFamily::Swbf2).then_some(bfe_sim::units::infantry::Controls {
-                        sprint: extra.sprint, roll: extra.roll, block: extra.block, block_pressed: extra.block_pressed,
+                        sprint: extra.sprint, roll: extra.roll || extra.roll_held, block: extra.block, block_pressed: extra.block_pressed,
                         melee_held: extra.melee_held, melee_pressed: extra.melee_pressed,
                         offhand_pressed: extra.offhand_pressed,
                         lock_pressed: extra.target_lock,

@@ -1,7 +1,8 @@
 //! The change of unit at a command post and the hero offer's answers through the server, on prepared 2005
 //! content (Mos Eisley conquest), with a client that sends what it likes: the change is one step of the world's
-//! that the client cannot steer, costs a hostile client nothing, carries health and ammunition exactly, and the
-//! hero taken comes back to the team on every way out.
+//! that the client cannot steer, costs a hostile client nothing, carries health and ammunition exactly (Enhanced:
+//! in place; Classic: at the post's spawn point with a full load), and the hero taken comes back to the team on
+//! every way out.
 use bfe_family::GameFamily;
 use bfe_server::udp_peer::{ACK_MAGIC, INPUT_MAGIC};
 use bfe_server::world_worker::NativeWorldHost;
@@ -58,8 +59,20 @@ impl Battle {
         Self::try_on(query, humans).unwrap_or_else(|why| panic!("{query}: {why}"))
     }
 
-    /// The same, or why the battle or a player was refused.
+    /// The same, or why the battle or a player was refused. The change plays Enhanced's rule (in place, with
+    /// his shares) whatever the AI setting: the tests below are of that rule; `classic` makes a Classic battle.
     fn try_on(query: &str, humans: usize) -> Result<Self, String> {
+        let b = Self::try_on_as(query, humans)?;
+        b.host.context.owned(|w| w.probe_enhanced(true)).unwrap();
+        Ok(b)
+    }
+
+    /// A Classic battle of `query` (its `ai` classic or off): the change as the stock game makes it.
+    fn classic(query: &str, humans: usize) -> Self {
+        Self::try_on_as(query, humans).unwrap_or_else(|why| panic!("{query}: {why}"))
+    }
+
+    fn try_on_as(query: &str, humans: usize) -> Result<Self, String> {
         let root = std::path::PathBuf::from(std::env::var_os("BFE_SWBF2_PREPARED").expect("set BFE_SWBF2_PREPARED"));
         let mut host = NativeWorldHost::load_for(&root, query, 1, GameFamily::Swbf2, OPEN)?;
         let now = 1000.;
@@ -223,6 +236,47 @@ fn a_change_at_a_post_is_one_step_of_the_world() {
     assert!(close(after.position, before.position) < 0.5, "where he stood: {:?} {:?}", after.position, before.position);
     assert_eq!((after.deaths, after.tickets, after.team), (before.deaths, before.tickets, before.team), "no death, no reinforcement");
     assert!((after.health / after.max_health - 0.5).abs() < 0.01, "half health carried: {}/{}", after.health, after.max_health);
+}
+
+/// Classic, as the stock game does it (filmed twice, Utapau and Jabba's Palace): the new soldier stands at the
+/// post's spawn point, facing as he faced, with the new class's full load, his health share carried; no death,
+/// no reinforcement; his spawn protection runs on from his spawn, never a new window.
+#[test]
+#[ignore = "requires prepared Battlefront II content (BFE_SWBF2_PREPARED)"]
+fn a_classic_change_comes_at_the_posts_spawn_point_with_a_full_load() {
+    let mut b = Battle::classic("?map=tat2&era=gcw&mode=con&side=all&seed=3&ai=classic&sp=10", 1);
+    let place = b.deploy(0);
+    let post = b.pose(place);
+    assert!(b.host.context.owned(|w| w.probe_load(place, None, |_, _, _, _| (0.0, 0.0))).unwrap());
+    let before = b.soldier(place).unwrap();
+    assert!(b.host.context.owned(|w| w.probe_load(place, Some(before.max_health * 0.5), |_, r, c, _| (r, c))).unwrap());
+    let before = b.soldier(place).unwrap();
+    let protection = b.host.context.owned(|w| w.probe_protection(place)).unwrap();
+    let class = b.other_class(place, &before.class);
+    assert!(b.record(0, POST_CHANGE, json!({ "class": class })), "the rule allows it");
+    let mut after = None;
+    for _ in 0..3 {
+        b.tick(0, vec![]);
+        after = b.soldier(place).filter(|s| s.generation != before.generation);
+        if after.is_some() { break; }
+    }
+    let after = after.expect("the new soldier stands within three ticks");
+    assert_eq!(after.class, class);
+    let points = b.host.context.owned(|w| w.probe_spawn_points(&post)).unwrap();
+    assert!(!points.is_empty(), "{post} has spawn points");
+    let nearest = points.iter().map(|p| close(*p, after.position)).fold(f64::INFINITY, f64::min);
+    assert!(nearest < 0.5, "at a spawn point of {post}: {:?}, nearest {nearest:.2} m; he stood at {:?}", after.position, before.position);
+    let wanted = points.iter().copied().min_by(|a, c| close(*a, before.position).total_cmp(&close(*c, before.position))).unwrap();
+    assert!(close(wanted, after.position) < 0.5, "the spawn point nearest where he stood: {wanted:?}, he stands at {:?}", after.position);
+    let turn = (after.yaw - before.yaw).rem_euclid(std::f64::consts::TAU);
+    assert!(turn.min(std::f64::consts::TAU - turn) < 0.01, "facing as he faced: {} -> {}", before.yaw, after.yaw);
+    assert!(!after.ammo.is_empty());
+    for (reserve, clip, most, _) in &after.ammo {
+        assert!(((reserve + clip) / most - 1.).abs() < 1e-9, "the new class's full load: {:?}", after.ammo);
+    }
+    assert!((after.health / after.max_health - 0.5).abs() < 0.01, "half health carried: {}/{}", after.health, after.max_health);
+    assert_eq!((after.deaths, after.tickets, after.team), (before.deaths, before.tickets, before.team), "no death, no reinforcement");
+    assert_eq!(b.host.context.owned(|w| w.probe_protection(place)).unwrap(), protection, "his spawn protection, never a new one");
 }
 
 /// No steering: after POST_CHANGE the client's own team switch and spawn at another post change

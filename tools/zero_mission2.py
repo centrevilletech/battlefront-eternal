@@ -38,6 +38,11 @@ SHARED_SOUND_MAPS = ("spa1", "spa3", "spa6", "spa7", "spa8", "spa9")
 # prepared again. Only the map step writes collision masks (the map's, its props' and its layers'), so nothing
 # else is: armies, effect packs, the shared step and the sound do not read collision lists.
 COLLISION_LISTS_VERSION = 16
+# The generation from which a map's large cylinder primitives keep their rims within 3 cm of the authored radius
+# (extract_swbf2.cylinder_segments: Mygeeto's platform beside the CIS flag): every map prepared before it is
+# prepared again. Only the map step places a map's and its props' collision primitives; an army's collision is
+# not refined (zero_world.place_shape keeps 16 sides unless the map step asks), so nothing else is.
+CYLINDERS_VERSION = 17
 # Every generation since the first prepared files that still play (OLDEST_RULED), each with the rule
 # still_done applies for it. A generation step (content-version.json "swbf2") with no rule here stops the
 # preparation instead of keeping every step of an older tree and calling it the new generation.
@@ -47,6 +52,7 @@ GENERATION_RULES = {
     HULL_RIGS_VERSION: "every army (ground vehicles' rigs)",
     OWN_SOUND_VERSION: "the maps whose missions share a sound sub-level",
     COLLISION_LISTS_VERSION: "every map (collision lists)",
+    CYLINDERS_VERSION: "every map (large cylinders)",
 }
 
 
@@ -79,8 +85,8 @@ def run_order(item):
 def still_done(done, version):
     """The finished steps a preparation of an older generation keeps, by a named
     rule for each later generation: every map unless it predates
-    MAPS_CURRENT_VERSION or COLLISION_LISTS_VERSION, every army unless it predates
-    HULL_RIGS_VERSION, and the maps of SHARED_SOUND_MAPS unless they are at
+    MAPS_CURRENT_VERSION, COLLISION_LISTS_VERSION or CYLINDERS_VERSION, every army
+    unless it predates HULL_RIGS_VERSION, and the maps of SHARED_SOUND_MAPS unless they are at
     OWN_SOUND_VERSION. A tools generation with no rule (unruled_generations) is an
     error, never a tree kept whole under a new number."""
     missing = unruled_generations()
@@ -88,7 +94,7 @@ def still_done(done, version):
         raise RuntimeError(f"the 2005 tools step to generation {PREPARED_VERSION} with no rule for generation(s) "
                            f"{missing} in zero_mission2.GENERATION_RULES: which prepared steps must run again?")
     prefixes = []
-    if version < MAPS_CURRENT_VERSION or version < COLLISION_LISTS_VERSION:
+    if version < MAPS_CURRENT_VERSION or version < COLLISION_LISTS_VERSION or version < CYLINDERS_VERSION:
         prefixes.append("map:")
     if version < HULL_RIGS_VERSION:
         prefixes.append("side:")
@@ -456,7 +462,13 @@ def prepare_opening(args, *, initializing=False):
         prior = {}
     previous = state.data.pop("previousOutputs", None)
     if isinstance(previous, dict):
+        # A run that stopped wrote only the shared rows of the steps it had kept, so its "*" lacks the optional
+        # packs' files: the earlier full list keeps them (each is checked on disk at its size before it counts),
+        # and the newer row of a file stands over the older one.
+        shared = {**rows_by_path(previous.get("*")), **rows_by_path(prior.get("*"))}
         prior = {**previous, **prior}
+        if shared:
+            prior["*"] = sorted(shared.values())
     # The files the inventory leaves out (the list of suns) are no part of what a step recorded either: a
     # receipt that lists them, and a library that has them unlisted, both keep their shared step.
     prior = {key: products.listed(rows) for key, rows in prior.items()}
@@ -801,11 +813,8 @@ def prepare_opening(args, *, initializing=False):
         known_shared = {**rows_by_path(previous.get("*") if isinstance(previous, dict) else None), **recorded_shared}
         shared_files = state.data.get("sharedFiles")
         if not isinstance(shared_files, dict):
-            # A receipt from before each step listed its shared files: they stand for every map while
-            # the whole shared inventory still holds.
-            whole = (products.matches(prior.get("*"), actual.get("*", []))
-                     and products.shared_present(PUBLIC, actual.get("*", []), sounds))
-            shared_files = {key: sorted(set(actual_shared) - {products.SOUND_INDEX}) for key in chains} if whole else {}
+            # Older receipts have no map owners. Their maps run once to identify the files each writes.
+            shared_files = {}
         installed_index = read_record(PUBLIC / products.SOUND_INDEX)
         sound_of = installed_index.get("missions") if isinstance(installed_index.get("missions"), dict) else {}
 
@@ -888,6 +897,8 @@ def prepare_opening(args, *, initializing=False):
                 emit("step", key=key, phase=phase, label=label, weight=weight, **known[key])
         if kept_files and products.SOUND_INDEX in actual_shared:
             shared_out[products.SOUND_INDEX] = actual_shared[products.SOUND_INDEX]
+        map_files = products.MapFiles(directory, kept_files)
+        waiting_maps = []
 
         def record_shared():
             outputs["*"] = sorted(shared_out.values())
@@ -959,7 +970,8 @@ def prepare_opening(args, *, initializing=False):
             own = products.publish(PUBLIC, work, key, written.get(key, []), actual.get(key, []), prior.get(key),
                                    record=record)
             products.install_unlisted(PUBLIC, work)
-            installed = products.publish_shared(PUBLIC, work, shared_rows)
+            installed = products.publish_shared(PUBLIC, work, shared_rows, map_key=key,
+                                                writers=map_files if key in chains else None)
             outputs[key] = own
             shared_out.update((row[0], row) for row in installed)
             kept_files[key] = sorted(row[0] for row in installed if row[0] != products.SOUND_INDEX)
@@ -977,7 +989,11 @@ def prepare_opening(args, *, initializing=False):
             finally:
                 if work:
                     rmtree(work, ignore_errors=True)
-            finish(item, result, started)
+            if result and map_files.waits_for(item[0]):
+                # A stop discards uninstalled candidates. The receipt must still ask for their maps.
+                waiting_maps.append((item, started))
+            else:
+                finish(item, result, started)
 
         core = sorted((s for s in pending if s[1] == "core"), key=run_order)
         if pending:
@@ -1000,6 +1016,17 @@ def prepare_opening(args, *, initializing=False):
                 return (*item[:5], run, *item[6:])
 
             run_steps([in_workspace(s) for s in core], args.jobs, step_ended)
+            if waiting_maps:
+                try:
+                    if any(error["id"] in chains for error in errors):
+                        raise ValueError("Shared files are waiting for unfinished maps.")
+                    shared_out.update((row[0], row) for row in map_files.publish(PUBLIC))
+                    record_shared()
+                    result = Ran(True, [])
+                except (OSError, ValueError) as error:
+                    result = Ran(False, [str(error)])
+                for item, started in waiting_maps:
+                    finish(item, result, started)
         if all(state.done(s[0]) for s in steps if s[1] == "core"):
             # Every step's shared files are in: list them all, and remove those this preparation wrote
             # before that no step needs now.

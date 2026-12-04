@@ -985,6 +985,147 @@ impl Input {
     }
 }
 
+/// The 2005 turret's Mouse Turn Assist (`turretTurnAssist`), as the stock game's turret behaves
+/// with it (filmed: Mygeeto's particle cannon, both settings). A battle that turns 2005 turrets by
+/// their class speeds asks a tick's mouse counts x scale / 2048 x the turret's mouse gain of turn
+/// (`bfe_pose::slew::ask`): with `share` its top speed over that gain, counts x scale x 60 / 2048 /
+/// share ticks of its top speed. This shapes the counts the gunner sends.
+///
+/// - On (the game's default): a sweep of 14 counts a tick or faster (at the default mouse scale)
+///   turns the turret at its top speed and keeps it turning that way after the hand stops, for six
+///   seconds, unless the mouse goes the other way (the film: 16 counts a frame or more ran on at
+///   the top speed for about six seconds, 12 were followed exactly; the threshold between them and
+///   whether the run-on is a time or an angle are not settled).
+/// - Off: the turret follows the mouse up to its top speed and nothing beyond it is kept, so it
+///   stops within a few frames of the hand.
+///
+/// Slower mouse movement is sent as it is either way.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct TurnAssist {
+    /// The way a sweep left the turret turning (+1 or -1) and the ticks it turns on.
+    run: Option<(f64, u32)>,
+    /// The last ticks' counts across (at the mouse scale), oldest overwritten: a sweep is judged by
+    /// their mean, so one tick that gathered two frames' counts does not start a run-on.
+    recent: [f64; 8],
+    at: usize,
+}
+
+impl TurnAssist {
+    /// Ticks a sweep keeps the turret turning after the hand stops.
+    pub const RUN_ON_TICKS: u32 = 360;
+    /// The counts a tick (at the mouse scale, the mean of the last eight ticks) that start a run-on:
+    /// the film's 12 a frame were followed, 16 and more ran on; the middle of them.
+    pub const RUN_ON_COUNTS: f64 = 14.;
+
+    /// The counts a tick sends that ask for one tick of the turret's top speed (`share`: its top
+    /// speed over its mouse gain).
+    fn top(mouse_scale: f64, share: f64) -> f64 {
+        let scale = if mouse_scale.is_finite() && mouse_scale > 0. { mouse_scale.min(2.) } else { 1. };
+        let share = if share.is_finite() && share > 0. { share } else { 1. };
+        2048. / (60. * scale) * share
+    }
+
+    /// Off: of `look` only what turns the turret by its top speed in a tick is kept.
+    pub fn hold_to_speed(look: &mut ClientLook, mouse_scale: f64, share: f64) {
+        let top = Self::top(mouse_scale, share);
+        look.x = look.x.clamp(-top, top);
+        look.y = look.y.clamp(-top, top);
+    }
+
+    /// One tick's counts `look`: `turret` is the setting and the turret's share (see `top`) while the
+    /// player mans a 2005 turret the battle turns by its class speeds, none elsewhere (nothing
+    /// changes, nothing runs on).
+    pub fn step(&mut self, look: &mut ClientLook, mouse_scale: f64, turret: Option<(bool, f64)>) {
+        let Some((assist, share)) = turret else {
+            *self = Self::default();
+            return;
+        };
+        if !assist {
+            *self = Self::default();
+            Self::hold_to_speed(look, mouse_scale, share);
+            return;
+        }
+        let top = Self::top(mouse_scale, share);
+        let x = if look.x.is_finite() { look.x } else { 0. };
+        let scale = if mouse_scale.is_finite() && mouse_scale > 0. { mouse_scale.min(2.) } else { 1. };
+        self.recent[self.at] = x * scale;
+        self.at = (self.at + 1) % self.recent.len();
+        let sweep = self.recent.iter().sum::<f64>() / self.recent.len() as f64;
+        if sweep.abs() >= Self::RUN_ON_COUNTS && x * sweep > 0. {
+            // The sweep turns the turret at its top speed from here: what is beyond it is the run-on's,
+            // never kept on top of it.
+            look.x = x.clamp(-top, top);
+            self.run = Some((x.signum(), Self::RUN_ON_TICKS));
+        } else if let Some((way, left)) = self.run {
+            if x * way < 0. || left == 0 {
+                self.run = None;
+            } else {
+                look.x = way * x.abs().max(top);
+                self.run = Some((way, left - 1));
+            }
+        }
+    }
+}
+
 pub mod controller;
 mod battle;
 pub use battle::{BattleCommands, BattleInput, Swbf2Actions};
+
+#[cfg(test)]
+mod turn_assist_tests {
+    use super::*;
+    use bfe_pose::slew::{ask, tick, Limits, Rule, State};
+
+    /// A free turret turning at 85 degrees a second with a mouse gain of 3.8 rad/s (as our
+    /// Mygeeto particle cannon measured in a real client), the gunner's counts of each tick shaped
+    /// by the assist (`None`: no turret); the angle turned (signed, degrees) after each tick.
+    fn turn(counts: &[f64], assist: Option<bool>) -> Vec<f64> {
+        let (top, gain) = (85f64.to_radians(), 3.8);
+        let rule = Rule { yaw_speed: top, pitch_speed: top, yaw_ramp: top * 30., pitch_ramp: top * 30., gain };
+        let limits = Limits { yaw: None, wrap: false, pitch: [-1., 1.] };
+        let (mut s, mut turned, dt) = (State::default(), 0., 1. / 60.);
+        let mut shaping = TurnAssist::default();
+        counts.iter().map(|&x| {
+            let mut look = ClientLook { x, y: 0. };
+            shaping.step(&mut look, 1., assist.map(|on| (on, top / gain)));
+            let before = s[0];
+            ask(&mut s, &rule, &limits, [look.x * 60. / 2048., 0.], 1., dt);
+            tick(&mut s, &rule, &limits, [0., 0.], 1., dt);
+            let step = s[0] - before;
+            turned += (step + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU) - std::f64::consts::PI;
+            turned.to_degrees()
+        }).collect()
+    }
+
+    /// As the 2005 game behaves on Mygeeto's turret: with the assist a fast sweep runs on at the top
+    /// speed for about six seconds after the hand stops; without it the turret follows at most its
+    /// own speed and stops within a few frames of the mouse. A slow mouse is followed alike.
+    #[test]
+    fn the_assist_runs_a_fast_sweep_on_and_without_it_nothing_is_kept() {
+        // A 0.17 s burst of 480 counts, then the hand still for seven seconds.
+        let burst: Vec<f64> = (0..430).map(|t| if t < 10 { 48. } else { 0. }).collect();
+        let (on, off, none) = (turn(&burst, Some(true)), turn(&burst, Some(false)), turn(&burst, None));
+        // On: the burst and six seconds after it at the top speed, then it stops.
+        let ran = 370. / 60. * 85.;
+        assert!((on[380] - ran).abs() < 10., "ran on {:.0} degrees, not {ran:.0}", on[380]);
+        assert!(on[200] > on[100] + 120., "still turning three seconds after the hand stopped");
+        assert!((on[429] - on[400]).abs() < 1e-9, "it stops");
+        // Off: never faster than the turret, and still within four frames of the hand.
+        assert!(off[9] <= 10. * 85. / 60. + 1e-9, "{:.2}", off[9]);
+        assert!((off[429] - off[14]).abs() < 1e-9, "stopped within four frames: {:.2} then {:.2}", off[14], off[429]);
+        assert!(off[429] < 16., "{:.2}", off[429]);
+        // No turret: the counts go as they are (the battle keeps what they ask, as before).
+        assert!(none[429] > 40. && none[429] < 60., "{:.2}", none[429]);
+        // Slow: the film's 12 counts a frame is followed alike, and does not run on.
+        let slow: Vec<f64> = (0..120).map(|t| if t < 60 { 12. } else { 0. }).collect();
+        assert_eq!(turn(&slow, Some(true)), turn(&slow, Some(false)));
+        // A sweep the other way stops the run-on.
+        let back: Vec<f64> = (0..200).map(|t| if t < 10 { 48. } else if t == 60 { -1. } else { 0. }).collect();
+        let stopped = turn(&back, Some(true));
+        assert!((stopped[199] - stopped[90]).abs() < 1e-9 && stopped[199] < 100., "{:.1}", stopped[199]);
+        // At a mouse scale of 2 a tick is held to the same turn.
+        let mut look = ClientLook { x: 500., y: -500. };
+        TurnAssist::hold_to_speed(&mut look, 2., 0.5);
+        assert!((look.x * 2. * 60. / 2048. - 0.5).abs() < 1e-12 && (look.y * 2. * 60. / 2048. + 0.5).abs() < 1e-12, "{look:?}");
+    }
+}

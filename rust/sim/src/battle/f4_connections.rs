@@ -177,14 +177,15 @@ pub(crate) fn plays_mission(battle: &BattleOwner, character: Ref<Character>) -> 
 /// A change of unit's new soldier for a 2005 connection player, made now as the battle's spawn makes one:
 /// `class` at `post`, standing at `at` facing `yaw`. The spawn's own bookkeeping (the connection's view, the
 /// spawn notice) is the native lifecycle's.
-pub(crate) fn realize_now(w: &mut Root, character: Ref<Character>, class: crate::store::StrId, post: Ref<Post>, at: [f64; 3], yaw: f64)
-    -> Option<Ref<Unit>> {
+pub(crate) fn realize_now(w: &mut Root, character: Ref<Character>, class: crate::store::StrId, post: Ref<Post>, at: [f64; 3], yaw: f64,
+    exact: bool) -> Option<Ref<Unit>> {
     use super::native_actions::Lifecycle;
     let local = super::f4_tail::local_body(&w.battle).map(|(unit, _)| unit);
     f3::with_services_in(w, |w, services| {
         let services = services?;
         // As the host's tail runs a server's players: by their connection, never as the local viewpoint.
-        let mut native = super::native_lifecycle::Native { local, character: None, exact: Some(at) };
+        // `exact`: his feet at `at` itself; else set down from `at` as a spawn at the post is.
+        let mut native = super::native_lifecycle::Native { local, character: None, exact: exact.then_some(at) };
         native.spawn(w, character, Some(class), SpawnPost::Post(post), at, Some(yaw), services)
     })
 }

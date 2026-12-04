@@ -24,6 +24,7 @@ pub(crate) struct BattleOwner {
     /// Named centres recorded from the composed map at event-mode admission.
     pub(crate) map_goal_regions: Option<crate::ai::goals::GoalRegions>,
     pub(super) prepared_mission: Option<Box<super::rules::RuleSet>>,
+    pub(crate) mission_bot_names: Vec<(usize, super::names::BotNames)>,
     pub(crate) rule_request: Option<super::rules::Selection>,
     pub(super) roster: Option<f4_roster::State>,
     pub(super) connections: Option<f4_connections::State>,
@@ -52,7 +53,7 @@ impl BattleOwner {
     pub(crate) const fn new() -> Self {
         Self { live: None, core: None, io: None, metadata: None, live_phase: None,
             tail: None, rule_events: None, death_tickets: super::rules::DeathTickets::Conquest, hero_award: None, ground_doors: None, ground_anims: None,
-            rule_factory: None, prepared_mission: None, rule_request: None, map_goal_regions: None, roster: None, connections: None,
+            rule_factory: None, prepared_mission: None, mission_bot_names: Vec::new(), rule_request: None, map_goal_regions: None, roster: None, connections: None,
             goal_handles: None, melee_driver: None, soldier_phase: crate::units::f3::released_step_in, bot_phase: crate::ai::owned::entry::native_phase_in::<false>, parked_goal_bots: Vec::new(), goal_installations: 0,
             spectate_exit: false, quiet_exit: None, post_change_at: Vec::new(), post_change_chain: Vec::new(), held_choice: Vec::new() }
     }

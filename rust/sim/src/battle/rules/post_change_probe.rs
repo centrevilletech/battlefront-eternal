@@ -428,6 +428,28 @@ impl World {
         super::hero_award::live_body(self, character)
     }
 
+    /// The spawn points of the post named `name` a soldier is set down at there (its spawn path, else its class
+    /// spawn points), feet only.
+    pub fn probe_spawn_points(&self, name: &str) -> Vec<[f64; 3]> {
+        let s = &self.sim.store;
+        let named = |id: &crate::store::StrId| self.sim.strings.units(*id).iter().copied().eq(name.encode_utf16());
+        let Some(ai) = s.command_posts.posts.iter().filter_map(|&r| s.post.get(r)).find(|p| named(&p.name)).and_then(|p| p.ai.as_ref()) else {
+            return Vec::new();
+        };
+        let path = ai.spawn_path.as_ref().filter(|path| path.present && !path.points.is_empty()).map(|path| &path.points);
+        path.unwrap_or(&ai.class_spawn_world).iter().map(|at| [at[0], at[1], at[2]]).collect()
+    }
+
+    /// Plays the battle Enhanced (`on`) or Classic from now, whatever its AI setting.
+    pub fn probe_enhanced(&mut self, on: bool) {
+        crate::battle::f4_tail::set_enhanced(&mut self.battle, on);
+    }
+
+    /// The tick the living soldier at `place` entered his spawn protection (none: he has none).
+    pub fn probe_protection(&self, place: usize) -> Option<u32> {
+        crate::units::f3::spawn_entry_in(&self.units, self.probe_unit(place)?.slot)
+    }
+
     /// The living body of the character at `place`.
     pub fn probe_body(&mut self, place: usize) -> Option<BodyProbe> {
         use crate::gen::UnitBody;

@@ -36,7 +36,7 @@ use crate::gen::{F3UnitKey, Unit, UnitBody};
 use crate::store::Ref;
 use crate::world::owner::World;
 use steer::{escape_from, heading, hull_reach, lead, traffic_escape, Traffic};
-use targets::{choose, craft_alive, drop_over, object_reach, object_weapon, usable, Loadout, System};
+use targets::{choose, Pressure, craft_alive, drop_over, object_reach, object_weapon, usable, Loadout, System};
 use three::Vector3;
 use vec::{add, clamp, dist, dot, len, scale, sub, unit};
 
@@ -81,6 +81,25 @@ pub const PROVISIONAL_SEAT_CHOICES: usize = 4;
 /// The most craft the pilots scan: the battle's admitted fighter slots. More
 /// are counted (`PilotCensus::craft_truncated`) and left out.
 pub const MAX_CRAFT: usize = super::MAX_PREPARED_FIGHTERS;
+
+/// Enhanced only: a craft a person flies counts as this many bots already
+/// chasing it, so bots spread over the enemy rather than all turn on him.
+pub const ENHANCED_HUMAN_PRESSURE: f64 = 1.0;
+/// Enhanced only: each bot already chasing a craft makes it this much farther
+/// (as a share of its distance score) for the next bot choosing a target.
+pub const ENHANCED_PRESSURE_WEIGHT: f64 = 0.75;
+/// Enhanced only: ship objects (critical systems, guns, shields) weigh this
+/// share of their Classic score, so bots attack and defend objectives more.
+pub const ENHANCED_SYSTEM_SHARE: f64 = 0.6;
+/// Enhanced only: after this long on one craft a bot breaks off (it shuns that
+/// craft as a bot giving up does) and chooses again.
+pub const ENHANCED_BOUT_LIMIT_S: f64 = 8.0;
+
+/// Whether the battle runs the Enhanced AI setting (lane l2ai's test, the
+/// battle's combat layer carries the Enhanced state).
+pub fn enhanced(world: &World) -> bool {
+    world.ai.battle().is_some_and(|b| b.combat.enhanced.is_some())
+}
 /// The most ship objects the target scan keeps; more are counted
 /// (`PilotCensus::systems_truncated`) and left out.
 pub const MAX_SYSTEMS: usize = 256;
@@ -254,6 +273,8 @@ struct Bot {
     target: PilotTarget,
     /// Tick of the latest shot (or lock) at the target, or of its choice.
     shot_tick: u32,
+    /// Tick the current target was chosen (Enhanced's break-off).
+    engaged_tick: u32,
     /// A craft given up for lack of a shot, ignored until `shun_until`.
     shunned: PilotTarget,
     shun_until: u32,
@@ -308,6 +329,12 @@ struct Bot {
 }
 
 /// A census count saturates at `u32::MAX`: it is a diagnostic and never decides anything.
+/// Whether a craft in `state` holds the deck under it: landed, setting down,
+/// or rising from it.
+fn holds_deck(state: SpaceFlightState) -> bool {
+    matches!(state, SpaceFlightState::Landed | SpaceFlightState::Landing | SpaceFlightState::TakingOff)
+}
+
 fn bump(count: &mut u32, by: u32) {
     *count = count.saturating_add(by);
 }
@@ -392,6 +419,12 @@ pub struct PilotCensus {
     /// given up after the time limit.
     pub approach_rounds: u32,
     pub return_timeouts: u32,
+    /// Landing spots given up because another craft set down there first.
+    pub landing_spots_retaken: u32,
+    /// Returns and raids given up because the deck was full.
+    pub landing_decks_full: u32,
+    /// Enhanced only: dogfights broken off after `ENHANCED_BOUT_LIMIT_S`.
+    pub enhanced_break_offs: u32,
     /// Ship objects given up because no side had a clear line to them.
     pub objects_unreachable: u32,
     /// Dives begun on ship objects, and runs broken off.
@@ -465,6 +498,10 @@ pub struct PilotBots {
     loadouts: Vec<Loadout>,
     traffic: Vec<Traffic>,
     systems: Vec<System>,
+    /// Enhanced only (the battle's AI setting, read each tick): per craft, how
+    /// many bots chase it this tick, plus [`ENHANCED_HUMAN_PRESSURE`] when a
+    /// person flies it; empty under Classic.
+    pressure: Vec<f64>,
     /// Bots the goal controller keeps on foot: per unit slot, the life held.
     held: Vec<Option<f64>>,
     pub routes: Routes,
@@ -570,6 +607,7 @@ impl PilotBots {
             loadouts: profiles.iter().map(Loadout::of).collect(),
             traffic: Vec::with_capacity(fighters.len().min(MAX_CRAFT)),
             systems: Vec::with_capacity(MAX_SYSTEMS.min(buildings)),
+            pressure: Vec::with_capacity(fighters.len().min(MAX_CRAFT)),
             held: vec![None; unit_slots],
             routes: Routes::build(bounds, pads, map),
             tick: 0,
@@ -688,6 +726,7 @@ impl PilotBots {
         self.lure = self.lure_radius(world);
         self.snapshot(world);
         self.reserve_for_humans(world);
+        self.count_pressure(world);
         let slots = world.sim.store.unit.slots() as usize;
         if slots > self.bots.len() {
             bump(&mut self.census.unclaimed_slots, count(slots - self.bots.len()));
@@ -748,6 +787,31 @@ impl PilotBots {
     }
 
     /// The craft aloft and the enemy systems worth attacking, this tick.
+    /// Enhanced only: how hard each craft is pressed this tick (see
+    /// [`Self::pressure`]). One pass over the bots and one over the craft;
+    /// nothing under Classic.
+    fn count_pressure(&mut self, world: &World) {
+        self.pressure.clear();
+        if !enhanced(world) {
+            return;
+        }
+        let Some(space) = world.space() else { return };
+        let n = space.fighters.len().min(MAX_CRAFT);
+        self.pressure.resize(n, 0.0);
+        for f in space.fighters.iter().take(n) {
+            if f.alive && f.pilot.is_some_and(|p| p.is_human) {
+                self.pressure[f.id] = ENHANCED_HUMAN_PRESSURE;
+            }
+        }
+        for b in self.bots.iter().filter(|b| b.active) {
+            if let PilotTarget::Craft { index, .. } = b.target {
+                if let Some(p) = self.pressure.get_mut(index) {
+                    *p += 1.0;
+                }
+            }
+        }
+    }
+
     fn snapshot(&mut self, world: &World) {
         self.traffic.clear();
         let Some(space) = world.space() else { return };
@@ -1647,9 +1711,11 @@ impl PilotBots {
                     }
                 }
                 SpaceFlightState::Flying => {
-                    // Slow down over the deck, then ask to land.
+                    // Slow down over the deck, then ask to land, never over another craft.
                     throttle = 0.0;
-                    if !bot.action_down && matches!(world.space_landing_permission(seat), SpaceLandingPermission::Allowed { .. }) {
+                    if !bot.action_down && !Self::spot_taken(world, &f, f.position)
+                        && matches!(world.space_landing_permission(seat), SpaceLandingPermission::Allowed { .. })
+                    {
                         input.takeoff_or_land = true;
                         bump(&mut self.census.land_presses, 1);
                     }
@@ -1740,6 +1806,13 @@ impl PilotBots {
                     if bot.no_shot(tick) {
                         bot.give_up(tick);
                         bump(&mut self.census.dogfights_given_up, 1);
+                    } else if !self.pressure.is_empty()
+                        && matches!(bot.target, PilotTarget::Craft { .. })
+                        && tick.saturating_sub(bot.engaged_tick) as f64 * super::SPACE_FIXED_DT > ENHANCED_BOUT_LIMIT_S
+                    {
+                        // Enhanced: a pass, then break off and choose again.
+                        bot.give_up(tick);
+                        bump(&mut self.census.enhanced_break_offs, 1);
                     }
                     // A pilot keeps to a run on a ship object until it breaks off.
                     let committed = matches!(bot.target, PilotTarget::Building { .. })
@@ -1747,7 +1820,8 @@ impl PilotBots {
                     if think && !committed {
                         bump(&mut self.census.target_searches, 1);
                         let me = Traffic { id: f.id, generation: 0, team: f.team, position: f.position, velocity: f.velocity, reach: 0.0 };
-                        let ranked = choose(&self.traffic, &self.systems, &loadout, &me, f.forward);
+                        let pressure = (!self.pressure.is_empty()).then_some(Pressure { per_craft: &self.pressure, own: bot.target });
+                        let ranked = choose(&self.traffic, &self.systems, &loadout, &me, f.forward, pressure);
                         // A craft behind a hull is not seen: one sight ray per pick.
                         let chosen = ranked.into_iter().find(|t| match *t {
                             PilotTarget::Craft { index, .. } => !bot.shuns(*t, tick) && craft_in_sight(world, seat.fighter, index),
@@ -1759,6 +1833,7 @@ impl PilotBots {
                             bot.run = Run::Approach;
                             bot.aiming = false;
                             bot.shot_tick = tick;
+                            bot.engaged_tick = tick;
                         }
                     }
                     let (w, t, fire) = self.attack(world, bot, &f, &loadout, dt);
@@ -1775,7 +1850,7 @@ impl PilotBots {
                     // Choose the way in once: home to a free pad of the team (else
                     // the side of the deck), or a transport to the enemy deck.
                     let choice = if bot.phase == PilotPhase::Return {
-                        self.routes.nearest_exit(f.team, f.position).map(|e| (e, self.landing_spot(world, &f, e)))
+                        self.routes.nearest_exit(f.team, f.position).and_then(|e| Some((e, self.landing_spot(world, &f, e)?)))
                     } else {
                         self.routes
                             .exits
@@ -1783,7 +1858,7 @@ impl PilotBots {
                             .enumerate()
                             .filter(|(_, e)| e.team != f.team && e.team > 0)
                             .min_by(|a, b| dist(a.1.outside, f.position).total_cmp(&dist(b.1.outside, f.position)))
-                            .map(|(i, _)| (i, self.landing_spot(world, &f, i)))
+                            .and_then(|(i, _)| Some((i, self.landing_spot(world, &f, i)?)))
                     };
                     // The spot search weighs at most the admitted craft slots.
                     let craft = world.space().map_or(0, |s| s.fighters.len());
@@ -1797,6 +1872,7 @@ impl PilotBots {
                             bot.track = self.routes.exits[exit].track(spot, pv.reach + PROVISIONAL_TRACK_MARGIN);
                             bot.step = 1;
                         }
+                        // No way in, or the deck there is full: back to the fight.
                         None => bot.phase = PilotPhase::Fight,
                     }
                 } else if let Some(exit) = self.routes.exits.get(bot.exit).cloned() {
@@ -1815,6 +1891,25 @@ impl PilotBots {
                             // along the opening's axis by following the line (a point
                             // on the axis a little ahead), through the opening, then
                             // over the spot. Off the axis halfway in: go round again.
+                            // A spot another craft has set down on since is given up
+                            // for the next free one.
+                            // Checked when the bot thinks, not every tick.
+                            if bot.step >= 2 && think && Self::spot_taken(world, &f, bot.spot) {
+                                match self.landing_spot(world, &f, bot.exit) {
+                                    Some(spot) => {
+                                        bot.spot = spot;
+                                        bot.track = exit.track(spot, pv.reach + PROVISIONAL_TRACK_MARGIN);
+                                        bump(&mut self.census.landing_spots_retaken, 1);
+                                    }
+                                    None => {
+                                        // The deck filled up: back to the fight, outside.
+                                        bot.phase = PilotPhase::Fight;
+                                        bot.step = 0;
+                                        bot.since = tick;
+                                        bump(&mut self.census.landing_decks_full, 1);
+                                    }
+                                }
+                            }
                             let outside = pv.approach(&self.routes, bot.exit);
                             let depth = exit.depth(f.position);
                             let above = add(bot.spot, [0.0, PROVISIONAL_SPOT_HEIGHT, 0.0]);
@@ -1859,7 +1954,9 @@ impl PilotBots {
                                 // At the spot's depth, land where it is rather than run on
                                 // toward the back of the hangar.
                                 let deep = depth > exit.depth(bot.spot) - PROVISIONAL_SPOT_REACH;
+                                // Never set down over another craft's hull.
                                 if (flat < lead || behind || deep) && !bot.action_down
+                                    && !Self::spot_taken(world, &f, f.position)
                                     && matches!(world.space_landing_permission(seat), SpaceLandingPermission::Allowed { .. })
                                 {
                                     input.takeoff_or_land = true;
@@ -2000,16 +2097,22 @@ impl PilotBots {
     }
 
     /// Where a craft coming in through `exit` sets down: inside the landing
-    /// region past the opening, in the gap across it farthest from every pad's
-    /// track and every craft on the deck, so it neither blocks a takeoff nor
-    /// lands where a pad brings its next craft. Bounded: nine tracks, each
-    /// searched inward in eight steps for the landing region, against the pads
-    /// and at most the admitted craft slots (the caller counts any more).
-    fn landing_spot(&self, world: &World, f: &CraftView, exit: usize) -> [f64; 3] {
+    /// region past the opening, in the gap across it with the most room
+    /// between its hull and every pad's craft (across the track), every craft
+    /// on the deck or setting down, and every spot another bot is flying in to,
+    /// so it neither blocks a takeoff, lands where a pad brings its next craft,
+    /// nor sets down on or into another craft. Bounded: nine tracks, each
+    /// searched inward in eight steps for the landing region, against the pads,
+    /// at most the admitted craft slots (the caller counts any more) and the
+    /// bot slots. None when the deck is full: every track's spot lies within
+    /// a hull's room of a craft there or coming (a pad's track only makes a
+    /// spot less wanted, it never refuses one).
+    fn landing_spot(&self, world: &World, f: &CraftView, exit: usize) -> Option<[f64; 3]> {
         let e = &self.routes.exits[exit];
         let fallback = routes::PROVISIONAL_EXIT_INSIDE + 10.0;
-        let Some(space) = world.space.as_deref() else { return e.track_point(0.0, fallback) };
-        let mut best = (f64::NEG_INFINITY, e.track_point(0.0, fallback));
+        let Some(space) = world.space.as_deref() else { return Some(e.track_point(0.0, fallback)) };
+        let me = space.profiles.get(f.profile_index).map_or(0.0, |p| p.footprint_radius());
+        let mut best: Option<(f64, [f64; 3])> = None;
         for k in 0..9 {
             let track = (k as f64 - 4.0) / 4.0 * v8math::max(0.0, e.half[0] - 15.0);
             // The first depth on this track inside the landing region, a little past its edge.
@@ -2018,18 +2121,51 @@ impl PilotBots {
                 .find(|d| space.bounds.landing_zone_at(e.track_point(track, *d)).is_some())
                 .map_or(fallback, |d| d + 8.0);
             let spot = e.track_point(track, depth);
-            let mut gap = f64::INFINITY;
+            let mut clear = f64::INFINITY;
+            for (at, room) in self.deck_holders(space, f.id) {
+                clear = v8math::min(clear, v8math::hypot(at[0] - spot[0], at[2] - spot[2]) - room - me);
+            }
+            if clear < 0.0 {
+                continue;
+            }
+            let mut gap = clear;
             for pad in space.pads.iter().filter(|p| e.depth(p.position) > 0.0 && e.near(p.position, 0.0)) {
-                gap = v8math::min(gap, (e.track(pad.position, 0.0) - track).abs());
+                let half = space.profiles.get(pad.profile_index).map_or(0.0, |p| v8math::max(-p.contact_bounds_min[0], p.contact_bounds_max[0]));
+                gap = v8math::min(gap, (e.track(pad.position, 0.0) - track).abs() - half - me);
             }
-            for o in space.fighters.iter().take(MAX_CRAFT).filter(|o| o.alive && o.id != f.id && o.state == SpaceFlightState::Landed) {
-                gap = v8math::min(gap, v8math::hypot(o.position[0] - spot[0], o.position[2] - spot[2]));
-            }
-            if gap > best.0 {
-                best = (gap, spot);
+            if best.is_none_or(|(g, _)| gap > g) {
+                best = Some((gap, spot));
             }
         }
-        best.1
+        best.map(|(_, spot)| spot)
+    }
+
+    /// Deck floor held by others than craft `own`: each craft landed or
+    /// setting down, and each spot another bot's craft is flying in to land
+    /// on, with the room its hull takes ([`SpaceFlightProfile::footprint_radius`]).
+    /// At most the admitted craft slots and the bot slots.
+    fn deck_holders<'a>(&'a self, space: &'a super::SpaceBattlefield, own: usize) -> impl Iterator<Item = ([f64; 3], f64)> + 'a {
+        let room = move |profile: usize| space.profiles.get(profile).map_or(0.0, |p| p.footprint_radius());
+        let resting = space.fighters.iter().take(MAX_CRAFT)
+            .filter(move |o| o.alive && o.id != own && holds_deck(o.state))
+            .map(move |o| (o.position, room(o.profile_index)));
+        let coming = self.bots.iter()
+            .filter(move |b| b.active && b.craft != own && matches!(b.phase, PilotPhase::Return | PilotPhase::Raid) && b.step >= 1)
+            .filter_map(move |b| {
+                let o = space.fighters.get(b.craft).filter(|o| o.alive && o.generation == b.craft_gen && o.state == SpaceFlightState::Flying)?;
+                Some((b.spot, room(o.profile_index)))
+            });
+        resting.chain(coming)
+    }
+
+    /// Whether a craft landed or setting down now holds the deck at `spot`
+    /// (its hull within reach of craft `f`'s there).
+    fn spot_taken(world: &World, f: &CraftView, spot: [f64; 3]) -> bool {
+        let Some(space) = world.space.as_deref() else { return false };
+        let me = space.profiles.get(f.profile_index).map_or(0.0, |p| p.footprint_radius());
+        space.fighters.iter().take(MAX_CRAFT)
+            .filter(|o| o.alive && o.id != f.id && holds_deck(o.state))
+            .any(|o| v8math::hypot(o.position[0] - spot[0], o.position[2] - spot[2]) < me + space.profiles.get(o.profile_index).map_or(0.0, |p| p.footprint_radius()))
     }
 
     /// Steering, throttle and triggers (cannon, missile, lock) for an attack.

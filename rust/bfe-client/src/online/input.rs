@@ -237,8 +237,8 @@ const ONLINE_MAX_LEAD: f64 = 24.;
 // world's own keys for them), which only a craft's command carries. A 2005
 // soldier's sprint on foot uses the boost code; his own levels
 // (SOLDIER_CODES) follow.
-const KEYS: [&str; 14] = ["KeyW", "KeyS", "KeyD", "KeyA", "NumpadMultiply", "NumpadDivide", "Mouse0", "Mouse2", "Space",
-    "ShiftLeft", "KeyZ", "KeyC", "KeyR", "KeyB"];
+const KEYS: [&str; 15] = ["KeyW", "KeyS", "KeyD", "KeyA", "NumpadMultiply", "NumpadDivide", "Mouse0", "Mouse2", "Space",
+    "ShiftLeft", "KeyZ", "KeyC", "KeyR", "KeyB", "Numpad1"];
 const FLIGHT_KEYS: [(ClientFlightHeld, u32); 2] = [(ClientFlightHeld::Boost, 9), (ClientFlightHeld::RollLock, 10)];
 // ClientCommand.actions bit order (ClientAction).
 const ACTIONS: [&str; 16] = crate::generated_input::ClientAction::NAMES;
@@ -1081,7 +1081,8 @@ impl Sender {
         self.swbf2_melee_held = if on_foot { melee_held } else { 0 };
         let swbf2_controls = bfe_sim::units::infantry::Controls {
             sprint: on_foot && (c.held & (1u32 << crate::generated_input::ClientHeld::Sprint as u32) != 0),
-            roll: on_foot && (c.actions & allowed & (1u32 << ROLL) != 0),
+            // The roll button's level travels with the held codes, its press as an edge for an older server.
+            roll: on_foot && (c.actions & allowed & (1u32 << ROLL) != 0 || self.soldier.roll),
             block: on_foot && (block_held || block_tapped),
             block_pressed: on_foot && ((!block_was && block_held) || block_tapped),
             hold_to_block: on_foot && self.soldier.hold_to_block,
@@ -2902,6 +2903,50 @@ mod tests {
         // Flying, the 2005 soldier's foot inputs stay home too.
         receiver.own.flight = Some(0);
         assert_eq!(sent(new, &receiver), (vec![0.], vec!["KeyW"]));
+    }
+
+    // The roll button held for ten seconds puts its level in the held codes of
+    // every command and sends one press edge, as a tap does: never an edge a
+    // tick. The command after the release no longer carries the level.
+    #[test]
+    fn a_held_roll_button_sends_a_level_and_one_press_edge_like_a_tap() {
+        use crate::input::BattleInput;
+        use bfe_interface::{hotkeys::ControlContext, Settings};
+        use winit::keyboard::KeyCode;
+        let mut receiver = Receiver::new(serde_json::Value::Null);
+        receiver.welcomed = true;
+        receiver.complete = true;
+        receiver.corrections = 1;
+        receiver.own.generation = 1.;
+        // `release` is the index of the command that sees the button up. Zero means a tap before sampling.
+        let run = |release: u32| {
+            let mut input = BattleInput::default();
+            input.set_profile(bfe_family::GameFamily::Swbf2, &Settings::new());
+            input.set_context(ControlContext::Infantry);
+            let mut sender = Sender::for_inputs(WireInputs::new(bfe_family::GameFamily::Swbf2));
+            let mut levels = Vec::new();
+            input.key(KeyCode::AltLeft, true);
+            for tick in 0..600u32 {
+                if tick == release {
+                    input.key(KeyCode::AltLeft, false);
+                }
+                let ((mut command, look, flight, _), extra) = input.sample_battle(tick + 1, 1, true, 1., 1., false);
+                extra.put(&mut command);
+                sender.soldier = extra.soldier(false);
+                sender.tick(&command, &look, &flight, &receiver, 0., 0.);
+                let held = sender.latest.unwrap().held;
+                levels.push((0..KEYS.len()).any(|bit| held & (1 << bit) != 0 && sender.inputs.codes()[sender.held[bit]] == "Numpad1"));
+            }
+            let presses = sender.edges[..sender.edge_count].iter().filter(|row| row[e::ACTION] == 21.).count();
+            (presses, levels)
+        };
+        let (tap, tap_levels) = run(0);
+        let (held, held_levels) = run(600);
+        assert_eq!((tap, held), (1, 1), "one roll press edge for a tap and for ten seconds held");
+        assert_eq!(tap_levels.iter().filter(|on| **on).count(), 1, "a tap is one command's level");
+        assert!(held_levels.iter().all(|on| *on));
+        let (_, levels) = run(90);
+        assert!(levels[..90].iter().all(|on| *on) && !levels[90..].iter().any(|on| *on));
     }
 
     // A 2005 soldier's crouch and reload holds and his hold-to-block setting

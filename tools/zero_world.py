@@ -216,8 +216,8 @@ def place_mesh(positions, polys, matrix, out):
             out["poly"].append(number)
 
 
-def place_shape(kind, size, matrix, out):
-    polys = shape_polygons(kind, size)
+def place_shape(kind, size, matrix, out, segments=16):
+    polys = shape_polygons(kind, size, segments=segments)
     points = [p for poly in polys for p in poly]
     numbered = []
     at = 0

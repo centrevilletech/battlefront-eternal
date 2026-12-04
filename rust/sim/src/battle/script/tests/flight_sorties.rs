@@ -47,27 +47,38 @@ impl Battle {
     }
 
     fn start_mode(mode: &str, class: &str, bots: u32, flying: Flying) -> Self {
+        Self::start_on(("spa6", "cw", "rep"), mode, class, bots, flying).unwrap()
+    }
+
+    fn start_on(on: (&str, &str, &str), mode: &str, class: &str, bots: u32, flying: Flying) -> Result<Self, String> {
+        Self::start_seeded(on, mode, class, bots, flying, 81)
+    }
+
+    fn start_seeded((map, era, side): (&str, &str, &str), mode: &str, class: &str, bots: u32, flying: Flying, seed: u32) -> Result<Self, String> {
         let files = bfe_content::files::DirFiles::from_resolved_root(prepared_root(), bfe_family::GameFamily::Swbf2);
+        // BFE_SPACE_AI=enhanced: the battle runs the Enhanced AI setting.
+        let enhanced = std::env::var("BFE_SPACE_AI").is_ok_and(|v| v == "enhanced");
         let options = Options {
-            family: GameFamily::Swbf2, mode: mode.into(), practice_target: None, map: "spa6".into(),
-            side: "rep".into(), unit: Some(class.into()), seed: 81, heroes: false, enhanced: false,
+            family: GameFamily::Swbf2, mode: mode.into(), practice_target: None, map: map.into(),
+            side: side.into(), unit: Some(class.into()), seed, heroes: false, enhanced,
             name: None, bots: Bots::default(),
         };
         let selection = MissionSelection {
-            family: GameFamily::Swbf2, map: "spa6".into(), era: "cw".into(), mode: mode.into(), seed: 81,
+            family: GameFamily::Swbf2, map: map.into(), era: era.into(), mode: mode.into(), seed,
         };
         let mut world = World::new();
         let preferences = MissionPreferences { bots_per_team: Some(bots), direct_spawn: true, ..Default::default() };
-        let (admitted, _, _) = admit_developer_mission(&mut world, &files, &options, &selection, preferences).unwrap();
+        let (admitted, _, _) = admit_developer_mission(&mut world, &files, &options, &selection, preferences)
+            .map_err(|e| format!("{e:?}"))?;
         world.step_init(&admitted.setup);
         if flying == Flying::Nobody {
             assert!(world.space_set_pilots_disabled(true));
         }
         println!("SORTIE class={class} bots={bots} flying={flying:?} notify={:?}", world.space_pilot_notify_radius());
-        Battle {
+        Ok(Battle {
             world, admitted, tick: 0, flying, human_hits: Vec::new(),
             clock: WorldClockState { hz: 60., max_steps: 4., max_debt: 8., budget: f64::INFINITY, ..Default::default() },
-        }
+        })
     }
 
     fn advance(&mut self) {
@@ -746,6 +757,54 @@ fn run_pilot(bots: u32, flying: Flying) -> PilotRun {
     run
 }
 
+// Measurement, not a check: the standard pilot sortie (`pilot`: walk to the
+// V-wing, take off, attack the CIS sensor from a flank, break off when hurt,
+// fly home and land) with both teams' bots flying, over seeds (BFE_SEEDS,
+// default 1..=12), under the AI setting BFE_SPACE_AI (classic or enhanced).
+// One SORTIE line per seed: how it ended and when (seconds from boarding),
+// the sensor hull the human took, his award, and hits on his craft by source.
+#[test]
+#[ignore = "requires the prepared Space Assault mission; prints a table"]
+fn prepared_space_sortie_survival() {
+    if !prepared() {
+        return;
+    }
+    let ai = std::env::var("BFE_SPACE_AI").unwrap_or_else(|_| "classic".into());
+    let seeds: Vec<u32> = std::env::var("BFE_SEEDS").ok()
+        .map_or_else(|| (1..=12).collect(), |s| s.split(',').filter_map(|v| v.parse().ok()).collect());
+    for seed in seeds {
+        let Ok(mut b) = Battle::start_seeded(("spa6", "cw", "rep"), "ass", PILOT, POPULATION, Flying::Both, seed) else { continue };
+        // Start beside the craft the sortie flies (the script's walk is not what is measured).
+        b.advance();
+        let key = b.world.space_player_unit(b.admitted.handles.player).unwrap();
+        let seat_at = {
+            let space = b.world.space().unwrap();
+            space.fighters.iter()
+                .find(|f| f.alive && f.team == 1 && space.profiles[f.profile_index].class_name.contains("vwing"))
+                .map(|f| f.seat_world_position(&space.profiles[f.profile_index], 0))
+        };
+        if let Some(at) = seat_at {
+            put_soldier(&mut b.world, key.reference(), at);
+        }
+        let Ok(run) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| pilot(&mut b))) else {
+            println!("SORTIE ai={ai} seed={seed} ending=script_failed");
+            continue;
+        };
+        let (how, at) = match run.ending {
+            Ending::Completed { tick, .. } => ("home", tick),
+            Ending::CraftLost { tick, phase } => (if phase < 4 { "lost_on_the_way" } else { "lost" }, tick),
+            Ending::NoTransport { tick } => ("no_craft", tick),
+            Ending::NotDelivered { tick } => ("not_delivered", tick),
+        };
+        let mut by: std::collections::BTreeMap<String, f64> = std::collections::BTreeMap::new();
+        for (_, hull, _, from) in &b.human_hits {
+            *by.entry(from.clone()).or_default() += hull;
+        }
+        println!("SORTIE ai={ai} seed={seed} ending={how} t={:.1} sensor_hull_by_human={:.0}/{:.0} kill={} award={:?} hits={} by={by:?}",
+            f64::from(at) / 60., run.own_hull, run.sensor_hull, run.kill_tick.is_some(), run.award, b.human_hits.len());
+    }
+}
+
 fn run_marine(bots: u32, flying: Flying) -> MarineRun {
     let mut b = Battle::start(MARINE, bots, flying);
     let run = marine(&mut b);
@@ -1080,6 +1139,596 @@ fn prepared_parked_craft_drawn_gaps() {
                     landed.map_or("-".into(), |h| format!("{:+6.3}", h + bottom)),
                     root_moves[0], root_moves[1],
                 );
+            }
+        }
+    }
+}
+
+/// The prepared Space Assault missions with their sides and their two soldier
+/// classes each.
+const SPACE_MISSIONS: [(&str, &str); 6] = [("spa1", "gcw"), ("spa3", "cw"), ("spa6", "cw"), ("spa7", "cw"), ("spa8", "gcw"), ("spa9", "gcw")];
+
+fn space_classes(era: &str) -> [(&'static str, [&'static str; 2]); 2] {
+    if era == "cw" {
+        [("rep", ["rep_inf_ep3_pilot", "rep_inf_ep3_marine"]), ("cis", ["cis_inf_pilot", "cis_inf_marine"])]
+    } else {
+        [("all", ["all_inf_pilot", "all_inf_marine"]), ("imp", ["imp_inf_pilot", "imp_inf_marine"])]
+    }
+}
+
+fn put_soldier(world: &mut World, unit: Ref<Unit>, at: [f64; 3]) {
+    if let Some(crate::gen::UnitBody::Soldier(body)) = world.sim.store.unit.get_mut(unit).map(|u| &mut u.soldier) {
+        body.previous = at;
+        body.position = at;
+        body.settled = at;
+        body.velocity = [0.; 3];
+    }
+}
+
+// Measurement, not a check: on every prepared Space Assault mission, for each
+// side and soldier class, the player stands at the exit point of each parked
+// craft and presses use through the same calls the player's key goes through.
+// One BOARD line per craft: its class, team, pad, distance from the player's
+// spawn, and yes or the reason for no.
+#[test]
+#[ignore = "requires the prepared Space Assault missions; prints a table"]
+fn prepared_space_boarding_matrix() {
+    if !prepared() {
+        return;
+    }
+    let only = std::env::var("BFE_BOARD_MAP").ok();
+    let modes = std::env::var("BFE_BOARD_MODES").unwrap_or_else(|_| "ass,1flag".into());
+    // BFE_BOARD_BOTS: bots a team, flying; the test starts five seconds in.
+    let bots: u32 = std::env::var("BFE_BOARD_BOTS").ok().and_then(|s| s.parse().ok()).unwrap_or(0);
+    for (map, era) in SPACE_MISSIONS {
+        if only.as_deref().is_some_and(|m| m != map) {
+            continue;
+        }
+        for mode in modes.split(',') {
+            for (side, classes) in space_classes(era) {
+                for class in classes {
+                    let mut b = match Battle::start_on((map, era, side), mode, class, bots, if bots > 0 { Flying::Both } else { Flying::Nobody }) {
+                        Ok(b) => b,
+                        Err(e) => { println!("BOARD {map} {mode} {side} {class} admission failed: {e}"); continue }
+                    };
+                    for _ in 0..if bots > 0 { 300 } else { 3 } {
+                        b.advance();
+                    }
+                    let Some(key) = b.world.space_player_unit(b.admitted.handles.player) else {
+                        println!("BOARD {map} {mode} {side} {class} no player unit");
+                        continue;
+                    };
+                    let team = key.validate(&b.world.sim.store).map(|u| u.team as i32).unwrap_or(-1);
+                    let spawn = b.world.space_unit_position(key.reference()).unwrap();
+                    let parked: Vec<usize> = b.world.space().unwrap().fighters.iter()
+                        .filter(|f| f.alive && f.state == SpaceFlightState::Landed).map(|f| f.id).collect();
+                    let (mut home_yes, mut home_all) = (0, 0);
+                    for id in parked {
+                        let (cls, craft_team, pad, points, from_spawn) = {
+                            let space = b.world.space().unwrap();
+                            let f = &space.fighters[id];
+                            let p = &space.profiles[f.profile_index];
+                            let pad = space.pads.get(f.pad_index).map_or(String::from("-"), |p| format!("{}(team {}) pad_y={:.2} deck_y={:.2}", p.name, p.team, p.position[1], p.floor_y));
+                            let pad = format!("{pad} craft_y={:.2}", f.position[1]);
+                            // The exit point, then a metre out from each side of the hull, at its bottom.
+                            let (r, u, fw) = (f.right(), f.up(), f.forward());
+                            let (lo, hi) = (p.contact_bounds_min, p.contact_bounds_max);
+                            let at = |x: f64, z: f64| -> [f64; 3] { std::array::from_fn(|i| f.position[i] + r[i] * x + u[i] * lo[1] + fw[i] * z) };
+                            let mid = [(lo[0] + hi[0]) / 2., (lo[2] + hi[2]) / 2.];
+                            let points = [("exit", f.dismount_position(p)), ("right", at(hi[0] + 1., mid[1])), ("left", at(lo[0] - 1., mid[1])),
+                                ("front", at(mid[0], hi[2] + 1.)), ("back", at(mid[0], lo[2] - 1.))];
+                            (p.class_name.clone(), f.team, pad, points, distance(spawn, f.position))
+                        };
+                        let mut results = Vec::new();
+                        for (name, point) in points {
+                            if b.world.space().unwrap().fighters[id].state != SpaceFlightState::Landed {
+                                results.push(format!("{name}:gone({:?})", b.world.space().unwrap().fighters[id].state));
+                                continue;
+                            }
+                            // Dropped there, the soldier settles on whatever deck is there.
+                            put_soldier(&mut b.world, key.reference(), [point[0], point[1] + 0.5, point[2]]);
+                            for _ in 0..60 {
+                                b.world.space_drive_unit(key.reference(), None, 0., 0., false, None);
+                                b.advance();
+                            }
+                            if !key.validate(&b.world.sim.store).is_ok_and(|u| u.alive && !u.combat.dead) {
+                                results.push(format!("{name}:killed"));
+                                break;
+                            }
+                            let feet = b.world.space_unit_position(key.reference()).unwrap();
+                            let nearest = b.world.space_nearest_boardable(feet, team);
+                            let result = match nearest {
+                                None if craft_team != team => "no(team)".to_string(),
+                                None => "no(none)".to_string(),
+                                Some(n) => match b.world.space_board_person(&key, n) {
+                                    Some(seat) => {
+                                        let r = if seat.fighter == id { "yes".to_string() } else { format!("other({n})") };
+                                        assert!(b.world.space_leave_seat(seat).is_some());
+                                        r
+                                    }
+                                    None if n != id => format!("no(nearest {n})"),
+                                    None => format!("no(reach feet_y={:.2})", feet[1]),
+                                },
+                            };
+                            results.push(format!("{name}:{result}"));
+                        }
+                        let any = results.iter().any(|r| r.ends_with(":yes"));
+                        let result = format!("{} {}", if any { "yes" } else { "NO" }, results.join(" "));
+                        let home = from_spawn < 300.;
+                        if home {
+                            home_all += 1;
+                            home_yes += usize::from(result.starts_with("yes"));
+                        }
+                        println!("BOARD {map} {mode} {side} {class} player_team={team} craft={id} {cls} craft_team={craft_team} pad={pad} from_spawn={from_spawn:.0} home={home} -> {result}");
+                    }
+                    println!("BOARDSUM {map} {mode} {era} {side} {class} player_team={team} home_boardable={home_yes}/{home_all}");
+                }
+            }
+        }
+    }
+}
+
+// Measurement, not a check: on every prepared Space Assault mission, each
+// side's player takes each craft class parked in his hangar, is set hovering
+// over each registered landing region, lands, gets out and stands. One LAND
+// line per landing: where the craft rests against the deck the soldier then
+// stands on (sink < 0 = the craft's LandedHeight point under that deck), and
+// where the soldier was put out and came to stand.
+#[test]
+#[ignore = "requires the prepared Space Assault missions; prints a table"]
+fn prepared_space_landing_heights() {
+    if !prepared() {
+        return;
+    }
+    let only = std::env::var("BFE_BOARD_MAP").ok();
+    for (map, era) in SPACE_MISSIONS {
+        if only.as_deref().is_some_and(|m| m != map) {
+            continue;
+        }
+        for (side, [class, _]) in space_classes(era) {
+            let mut b = match Battle::start_on((map, era, side), "ass", class, 0, Flying::Nobody) {
+                Ok(b) => b,
+                Err(e) => { println!("LAND {map} {side} admission failed: {e}"); continue }
+            };
+            for _ in 0..3 {
+                b.advance();
+            }
+            let key = b.world.space_player_unit(b.admitted.handles.player).unwrap();
+            let team = key.validate(&b.world.sim.store).map(|u| u.team as i32).unwrap();
+            let spawn = b.world.space_unit_position(key.reference()).unwrap();
+            let mut seen = std::collections::BTreeSet::new();
+            let crafts: Vec<usize> = b.world.space().unwrap().fighters.iter()
+                .filter(|f| f.alive && f.state == SpaceFlightState::Landed && f.team == team && distance(spawn, f.position) < 300.)
+                .filter(|f| seen.insert(b.world.space().unwrap().profiles[f.profile_index].class_name.clone()))
+                .map(|f| f.id).collect();
+            let zones: Vec<_> = b.world.space().unwrap().bounds.landing_zones.clone();
+            let pads: Vec<_> = b.world.space().unwrap().pads.clone();
+            for id in crafts {
+                let (parked, parked_turn) = { let f = &b.world.space().unwrap().fighters[id]; (f.position, f.quaternion) };
+                // Inside each hangar: 20 m and 35 m ahead of each pad (the way its craft face), over that pad's deck.
+                for pad in &pads {
+                    let m = &pad.matrix;
+                    let grid: Vec<[f64; 3]> = [20., 35.].iter().map(|&a| [pad.position[0] + m[8] * a, pad.floor_y, pad.position[2] + m[10] * a]).collect();
+                    let zone = zones.iter().find(|z| z.contains([grid[0][0], pad.floor_y + 2., grid[0][2]])).map_or("-".to_string(), |z| z.name.clone());
+                    for (point, spot) in grid.iter().enumerate() {
+                        let (cls, rest, at_seat, alive) = {
+                            let space = b.world.space().unwrap();
+                            let f = &space.fighters[id];
+                            let p = &space.profiles[f.profile_index];
+                            (p.class_name.clone(), p.rest_height(), f.seat_world_position(p, 0), f.alive)
+                        };
+                        if !alive {
+                            println!("LAND {map} {side} craft {id} lost");
+                            break;
+                        }
+                        put_soldier(&mut b.world, key.reference(), at_seat);
+                        let Some(seat) = b.world.space_board_seat(&key, id, 0) else {
+                            let u = b.world.sim.store.unit.get(key.reference()).map(|u| (u.alive, u.combat.dead));
+                            let f = &b.world.space().unwrap().fighters[id];
+                            println!("LAND {map} {side} {cls} could not board player={u:?} craft_state={:?} pilot={}", f.state, f.pilot.is_some());
+                            break;
+                        };
+                        let floor = spot[1];
+                        let hover = [spot[0], floor + rest + 5., spot[2]];
+                        let ray_y = {
+                            let w = &mut *b.world;
+                            let space = w.space.as_deref().unwrap();
+                            let ignore = space.fighters[id].kernel_body.map_or(-1, |k| k as i32);
+                            crate::space::flight::cast_flyer_ray(hover, [0., -1., 0.], 64., ignore, &space.bounds, &mut w.collision, space.collision_world)
+                                .map(|(_, hit, _)| hit.py)
+                        };
+                        {
+                            let f = &mut b.world.space_mut().unwrap().fighters[id];
+                            f.position = hover;
+                            f.velocity = [0.; 3];
+                            f.airspeed = 0.;
+                            f.gear = 0.;
+                            f.state = SpaceFlightState::Flying;
+                            f.state_time = 0.;
+                        }
+                        let mut landed = None;
+                        for t in 0..900 {
+                            let f = &b.world.space().unwrap().fighters[id];
+                            if f.state == SpaceFlightState::Landed || !f.alive {
+                                landed = Some(t);
+                                break;
+                            }
+                            let input = SpacePilotInput { takeoff_or_land: f.state == SpaceFlightState::Flying && !f.action_held, ..Default::default() };
+                            b.world.space_control_seat(seat, input);
+                            b.advance();
+                        }
+                        let (craft, state) = { let f = &b.world.space().unwrap().fighters[id]; (f.position, f.state) };
+                        let head = format!("LAND {map} {side} {cls} pad={}(team {}) zone={zone} point={point} at=({:.0},{:.0}) pad_deck={:.2} ray_y={}",
+                            pad.name, pad.team, spot[0], spot[2], floor, ray_y.map_or("-".into(), |y| format!("{y:.2}")));
+                        let (Some(ticks), SpaceFlightState::Landed) = (landed, state) else {
+                            println!("{head} not landed state={state:?} y={:.2}", craft[1]);
+                            // Set down level on the deck at this point (an exit needs a deck under it), a tick
+                            // to place its hull there, and out; with no clear side there, the same on its
+                            // own pad. The next landing then starts from a seat that can be left.
+                            for at in [[spot[0], floor + rest, spot[2]], parked] {
+                                if let Some(f) = b.world.space_mut().unwrap().fighters.get_mut(id).filter(|f| f.alive) {
+                                    f.state = SpaceFlightState::Landed;
+                                    f.position = at;
+                                    f.quaternion = parked_turn;
+                                    f.velocity = [0.; 3];
+                                }
+                                b.advance();
+                                if b.world.space_leave_seat(seat).is_some() {
+                                    break;
+                                }
+                            }
+                            continue;
+                        };
+                        let Some(exit) = b.world.space_leave_seat(seat) else {
+                            println!("{head} landed but could not leave");
+                            continue;
+                        };
+                        for _ in 0..60 {
+                            b.world.space_drive_unit(key.reference(), None, 0., 0., false, None);
+                            b.advance();
+                        }
+                        let stood = b.world.space_unit_position(key.reference()).unwrap();
+                        let bottom = craft[1] - rest;
+                        println!(
+                            "{head} ticks={ticks} craft_y={:.2} rest={rest:.2} rest_point={bottom:.2} over_ray={} over_pad_deck={:+.2} exit_y={:.2} stood_y={:.2} exit_vs_stood={:+.2} stood_vs_rest_point={:+.2}",
+                            craft[1], ray_y.map_or("-".into(), |y| format!("{:+.2}", bottom - y)), bottom - floor, exit[1], stood[1], exit[1] - stood[1], stood[1] - bottom,
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Measurement, not a check: with the mission's bots flying, how many craft
+// stand parked in each team's hangar (alive, landed, within 300 m of a pad
+// of that team) every five seconds for two minutes from the start, with their crews.
+#[test]
+#[ignore = "requires the prepared Space Assault missions; prints a table"]
+fn prepared_space_parked_census() {
+    if !prepared() {
+        return;
+    }
+    let only = std::env::var("BFE_BOARD_MAP").ok();
+    for (map, era) in SPACE_MISSIONS {
+        if only.as_deref().is_some_and(|m| m != map) {
+            continue;
+        }
+        let [(side, [class, _]), _] = space_classes(era);
+        let Ok(mut b) = Battle::start_on((map, era, side), "ass", class, 16, Flying::Both) else { continue };
+        for second in 0..=120 {
+            if second % 5 == 0 {
+                let space = b.world.space().unwrap();
+                let mut line = format!("PARKED {map} t={second:3}");
+                for team in [1, 2] {
+                    let home: Vec<_> = space.pads.iter().filter(|p| p.team == team).map(|p| p.position).collect();
+                    let near = |q: [f64; 3]| home.iter().any(|&p| distance(p, q) < 300.);
+                    let landed = space.fighters.iter().filter(|f| f.alive && f.team == team && f.state == SpaceFlightState::Landed && near(f.position));
+                    let (mut empty, mut bot) = (0, 0);
+                    for f in landed {
+                        if f.occupied() { bot += 1 } else { empty += 1 }
+                    }
+                    let alive = space.fighters.iter().filter(|f| f.alive && f.team == team).count();
+                    line += &format!(" team{team}: parked_empty={empty} parked_crewed={bot} alive={alive}");
+                }
+                println!("{line}");
+            }
+            for _ in 0..60 {
+                b.advance();
+            }
+        }
+    }
+}
+
+// Measurement, not a check: time to die on a set pass. On Space Mygeeto with the
+// mission's bots flying (16 a side), the human Republic pilot boards a parked
+// craft (BFE_TTD_CRAFT, default arc170; also vwing, gunship), takes off, and flies
+// at full throttle without boost or evasion at a point 250 m over the CIS ship's
+// sensor, then straight on along that line, for at most two minutes. Seeds
+// BFE_SEEDS (default 1..=12). One TTD line per seed: seconds from clearing the
+// hangar's region to death (or "alive"), hull every 5 s, enemy craft pointing at
+// him within 800 m every 5 s, and the hull lost by source (craft class or ship
+// object name).
+#[test]
+#[ignore = "requires the prepared Space Assault mission; prints a table"]
+fn prepared_space_time_to_die() {
+    if !prepared() {
+        return;
+    }
+    let want = std::env::var("BFE_TTD_CRAFT").unwrap_or_else(|_| "arc170".into());
+    let seeds: Vec<u32> = std::env::var("BFE_SEEDS").ok()
+        .map_or_else(|| (1..=12).collect(), |s| s.split(',').filter_map(|v| v.parse().ok()).collect());
+    for seed in seeds {
+        let Ok(mut b) = Battle::start_seeded(("spa6", "cw", "rep"), "ass", PILOT, 16, Flying::Both, seed) else { continue };
+        b.advance();
+        let key = b.world.space_player_unit(b.admitted.handles.player).unwrap();
+        let Some(id) = b.world.space().unwrap().fighters.iter()
+            .find(|f| f.alive && f.team == 1 && f.state == SpaceFlightState::Landed && !f.occupied()
+                && b.world.space().unwrap().profiles[f.profile_index].class_name.contains(want.as_str()))
+            .map(|f| f.id) else { println!("TTD seed={seed} no parked {want}"); continue };
+        let at_seat = { let s = b.world.space().unwrap(); let f = &s.fighters[id]; f.seat_world_position(&s.profiles[f.profile_index], 0) };
+        put_soldier(&mut b.world, key.reference(), at_seat);
+        let Some(seat) = b.world.space_board_seat(&key, id, 0) else { println!("TTD seed={seed} could not board"); continue };
+        let class = { let s = b.world.space().unwrap(); s.profiles[s.fighters[id].profile_index].class_name.clone() };
+        let sensor = b.world.space_building_by_name("cis_cap1_sensor2").unwrap();
+        let point = b.world.space().unwrap().buildings.iter().find(|a| a.building_index == sensor).unwrap().center;
+        let goal = [point[0], point[1] + 250., point[2]];
+        let (mut took_off, mut clear, mut line, mut dir) = (None, None::<u32>, String::new(), None::<[f64; 3]>);
+        let start_hits = b.human_hits.len();
+        let mut died = None;
+        while b.tick < 60 * 150 {
+            let space = b.world.space().unwrap();
+            let f = &space.fighters[id];
+            if !(f.alive && f.generation == seat.generation) {
+                died = Some(b.tick);
+                break;
+            }
+            if clear.is_none() && f.state == SpaceFlightState::Flying && space.bounds.landing_zone_at(f.position).is_none() {
+                clear = Some(b.tick);
+            }
+            if let Some(c) = clear {
+                if (b.tick - c).is_multiple_of(300) {
+                    let chasers = space.fighters.iter().filter(|o| {
+                        if !o.alive || o.team != 2 || o.state != SpaceFlightState::Flying {
+                            return false;
+                        }
+                        let d = distance(o.position, f.position);
+                        let to: [f64; 3] = std::array::from_fn(|i| (f.position[i] - o.position[i]) / v8math::max(d, 1e-6));
+                        let fw = o.forward();
+                        d < 800. && to[0] * fw[0] + to[1] * fw[1] + to[2] * fw[2] > 0.9
+                    }).count();
+                    line += &format!(" t{}={:.0}%/{chasers}", (b.tick - c) / 60, 100. * f.health / f.max_health);
+                }
+                if b.tick - c >= 60 * 120 {
+                    break;
+                }
+            }
+            let input = match took_off {
+                None if f.state == SpaceFlightState::Landed => SpacePilotInput { takeoff_or_land: !f.action_held, ..Default::default() },
+                None if f.state == SpaceFlightState::Flying => { took_off = Some(b.tick); SpacePilotInput { throttle: 1.0, ..Default::default() } }
+                None => SpacePilotInput::default(),
+                Some(t) if b.tick - t < 110 => SpacePilotInput { throttle: 1.0, ..Default::default() },
+                Some(_) => {
+                    // At the point, keep the line it was flown on.
+                    if dir.is_none() && distance(f.position, goal) < 150. {
+                        dir = Some(f.forward());
+                    }
+                    let to = dir.map_or(goal, |d| std::array::from_fn(|i| f.position[i] + d[i] * 1000.));
+                    aim(f, to, 1., false)
+                }
+            };
+            b.world.space_control_seat(seat, input);
+            b.advance();
+        }
+        let mut by: std::collections::BTreeMap<String, f64> = std::collections::BTreeMap::new();
+        for (_, hull, _, from) in &b.human_hits[start_hits..] {
+            *by.entry(from.clone()).or_default() += hull;
+        }
+        let ttd = match (died, clear) {
+            (Some(d), Some(c)) => format!("{:.1}", f64::from(d - c) / 60.),
+            (Some(_), None) => "died_in_hangar".into(),
+            (None, _) => "alive".into(),
+        };
+        println!("TTD {class} seed={seed} ttd={ttd} hits={}{line} by={by:?}", b.human_hits.len() - start_hits);
+    }
+}
+
+/// Whether two craft standing on a deck share floor: their collision boxes,
+/// turned by their headings, overlap seen from above (separating axes) and
+/// their heights overlap.
+fn decks_overlap(space: &crate::space::SpaceBattlefield, a: &SpaceFighter, b: &SpaceFighter) -> bool {
+    let rect = |f: &SpaceFighter| {
+        let p = &space.profiles[f.profile_index];
+        let (lo, hi) = (p.contact_bounds_min, p.contact_bounds_max);
+        let (r, n) = (f.right(), f.forward());
+        let flat = |v: [f64; 3]| { let l = v8math::max(v8math::hypot(v[0], v[2]), 1e-9); [v[0] / l, v[2] / l] };
+        let (r, n) = (flat(r), flat(n));
+        let corners: Vec<[f64; 2]> = [(lo[0], lo[2]), (hi[0], lo[2]), (hi[0], hi[2]), (lo[0], hi[2])].iter()
+            .map(|&(x, z)| [f.position[0] + r[0] * x + n[0] * z, f.position[2] + r[1] * x + n[1] * z]).collect();
+        (corners, [r, n], [f.position[1] + lo[1], f.position[1] + hi[1]])
+    };
+    let (ca, axa, ya) = rect(a);
+    let (cb, axb, yb) = rect(b);
+    if ya[1] < yb[0] || yb[1] < ya[0] {
+        return false;
+    }
+    axa.iter().chain(axb.iter()).all(|ax| {
+        let span = |c: &[[f64; 2]]| c.iter().map(|p| p[0] * ax[0] + p[1] * ax[1]).fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), d| (v8math::min(l, d), v8math::max(h, d)));
+        let (sa, sb) = (span(&ca), span(&cb));
+        sa.0 < sb.1 && sb.0 < sa.1
+    })
+}
+
+// Measurement, not a check: over seeds (BFE_SEEDS, default 1..=12) of every
+// Space Assault mission with its bots flying (BFE_MINUTES, default 5), how
+// often two craft share deck floor. One OVERLAP line per new pair: who came
+// last (a craft landing onto another, a craft made on a pad another stands
+// on, or neither), the pad or landing region, and both classes and teams.
+// One LANDINGS line per seed: craft that set down, by team.
+#[test]
+#[ignore = "requires the prepared Space Assault missions; prints a table"]
+fn prepared_space_landing_overlaps() {
+    if !prepared() {
+        return;
+    }
+    let only = std::env::var("BFE_BOARD_MAP").ok();
+    let seeds: Vec<u32> = std::env::var("BFE_SEEDS").ok()
+        .map_or_else(|| (1..=12).collect(), |s| s.split(',').filter_map(|v| v.parse().ok()).collect());
+    let minutes: u32 = std::env::var("BFE_MINUTES").ok().and_then(|s| s.parse().ok()).unwrap_or(5);
+    for (map, era) in SPACE_MISSIONS {
+        if only.as_deref().is_some_and(|m| m != map) {
+            continue;
+        }
+        let [(side, [class, _]), _] = space_classes(era);
+        for &seed in &seeds {
+            let Ok(mut b) = Battle::start_seeded((map, era, side), "ass", class, 16, Flying::Both, seed) else {
+                println!("OVERLAP {map} seed={seed} admission failed");
+                continue;
+            };
+            let mut seen = std::collections::BTreeSet::new();
+            let mut pairs = std::collections::BTreeSet::new();
+            let mut state: Vec<(u32, SpaceFlightState)> = Vec::new();
+            let (mut landings, mut overlaps) = ([0u32; 3], [0u32; 3]);
+            for tick in 0..minutes * 3600 {
+                b.advance();
+                if tick % 10 != 0 {
+                    continue;
+                }
+                let space = b.world.space().unwrap();
+                // What happened since the last look: craft made (new generation) or set down.
+                let mut fresh = Vec::new();
+                let mut set_down = Vec::new();
+                state.resize(space.fighters.len(), (u32::MAX, SpaceFlightState::Flying));
+                for f in space.fighters.iter().filter(|f| f.alive) {
+                    let (generation, was) = state[f.id];
+                    if seen.insert((f.id, f.generation)) && f.state == SpaceFlightState::Landed && generation != f.generation {
+                        fresh.push(f.id);
+                    } else if f.state == SpaceFlightState::Landed && was != SpaceFlightState::Landed {
+                        set_down.push(f.id);
+                        landings[f.team.clamp(0, 2) as usize] += 1;
+                    }
+                    state[f.id] = (f.generation, f.state);
+                }
+                let resting = |f: &&SpaceFighter| f.alive && matches!(f.state, SpaceFlightState::Landed | SpaceFlightState::Landing);
+                let craft: Vec<&SpaceFighter> = space.fighters.iter().filter(resting).collect();
+                for (i, a) in craft.iter().enumerate() {
+                    for c in &craft[i + 1..] {
+                        if !decks_overlap(space, a, c) {
+                            continue;
+                        }
+                        let key = (a.id, a.generation, c.id, c.generation);
+                        if !pairs.insert(key) {
+                            continue;
+                        }
+                        let (last, how) = if fresh.contains(&c.id) { (c, "made_on_occupied_pad") } else if fresh.contains(&a.id) { (a, "made_on_occupied_pad") }
+                            else if set_down.contains(&c.id) || c.state == SpaceFlightState::Landing { (c, "landed_onto") }
+                            else if set_down.contains(&a.id) || a.state == SpaceFlightState::Landing { (a, "landed_onto") } else { (c, "other") };
+                        let other = if last.id == a.id { c } else { a };
+                        overlaps[last.team.clamp(0, 2) as usize] += 1;
+                        let zone = space.bounds.landing_zone_at(last.position).map_or("-".to_string(), |z| z.name.clone());
+                        let class = |f: &SpaceFighter| space.profiles[f.profile_index].class_name.clone();
+                        println!(
+                            "OVERLAP {map} seed={seed} t={:.1} {how} last={}(team {}, {:?}, crew={}) on={}(team {}, {:?}, crew={}) zone={zone} pad={} dy={:+.2} flat={:.1}",
+                            f64::from(tick) / 60., class(last), last.team, last.state, last.occupied(), class(other), other.team, other.state, other.occupied(),
+                            space.pads.get(other.pad_index).map_or("-", |p| p.name.as_str()), last.position[1] - other.position[1],
+                            v8math::hypot(last.position[0] - other.position[0], last.position[2] - other.position[2]),
+                        );
+                    }
+                }
+            }
+            println!("LANDINGS {map} seed={seed} team1={} team2={} overlaps team1={} team2={}", landings[1], landings[2], overlaps[1], overlaps[2]);
+        }
+    }
+}
+
+// Measurement, not a check: the deck a landing craft finds in every hangar.
+// Over a grid round each pad (3 m over its deck), the craft's downward deck
+// ray against the same ray through every collision. One DECK line per point
+// where they differ or the craft's ray finds no deck at the pad's height.
+#[test]
+#[ignore = "requires the prepared Space Assault missions; prints a table"]
+fn prepared_space_hangar_decks() {
+    if !prepared() {
+        return;
+    }
+    let only = std::env::var("BFE_BOARD_MAP").ok();
+    for (map, era) in SPACE_MISSIONS {
+        if only.as_deref().is_some_and(|m| m != map) {
+            continue;
+        }
+        let [(side, [class, _]), _] = space_classes(era);
+        let Ok(mut b) = Battle::start_on((map, era, side), "ass", class, 0, Flying::Nobody) else { continue };
+        b.advance();
+        let w = &mut *b.world;
+        let space = w.space.as_deref().unwrap();
+        let (mut same, mut odd) = (0, 0);
+        for pad in &space.pads {
+            let m = pad.matrix;
+            for i in -4..=4 {
+                for k in -2..=6 {
+                    let (x, z) = (f64::from(i) * 6., f64::from(k) * 6.);
+                    let at = [pad.position[0] + m[0] * x + m[8] * z, pad.floor_y + 3., pad.position[2] + m[2] * x + m[10] * z];
+                    let flyer = crate::space::flight::cast_flyer_ray(at, [0., -1., 0.], 64., -1, &space.bounds, &mut w.collision, space.collision_world)
+                        .map(|(code, hit, _)| (code, hit.py));
+                    let any = w.collision.ray_hit(space.collision_world as u32,
+                        crate::collision::Ray { ox: at[0], oy: at[1], oz: at[2], dx: 0., dy: -1., dz: 0. }, 64., -1).map(|(code, hit)| (code, hit.py));
+                    let deck = |y: Option<f64>| y.is_some_and(|y| (y - pad.floor_y).abs() < 0.6);
+                    if flyer.map(|h| h.1) == any.map(|h| h.1) && deck(flyer.map(|h| h.1)) {
+                        same += 1;
+                        continue;
+                    }
+                    odd += 1;
+                    let zone = space.bounds.landing_zones.iter().find(|z| z.contains([at[0], pad.floor_y + 2., at[2]]));
+                    println!("DECK {map} pad={}(team {}) off=({x:+.0},{z:+.0}) at=({:.1},{:.1}) pad_deck={:.2} flyer={flyer:?} all={any:?} zone={:?}",
+                        pad.name, pad.team, at[0], at[2], pad.floor_y, zone.map(|z| (z.name.clone(), z.floor_y)));
+                }
+            }
+        }
+        println!("DECKSUM {map} same_deck={same} other={odd}");
+    }
+}
+
+// Measurement, not a check: each landing region seen from above, one REGION
+// row per 3 m strip: the height the craft's deck ray finds under each 3 m cell
+// against the deck of the region's nearest pad ('.' within 0.6 m, '+' higher,
+// a digit for every 3 m lower, '_' nothing within 64 m).
+#[test]
+#[ignore = "requires the prepared Space Assault missions; prints a table"]
+fn prepared_space_landing_region_maps() {
+    if !prepared() {
+        return;
+    }
+    let only = std::env::var("BFE_BOARD_MAP").ok();
+    for (map, era) in SPACE_MISSIONS {
+        if only.as_deref().is_some_and(|m| m != map) {
+            continue;
+        }
+        let [(side, [class, _]), _] = space_classes(era);
+        let Ok(mut b) = Battle::start_on((map, era, side), "ass", class, 0, Flying::Nobody) else { continue };
+        b.advance();
+        let w = &mut *b.world;
+        let space = w.space.as_deref().unwrap();
+        for zone in &space.bounds.landing_zones {
+            let Some(pad) = space.pads.iter().min_by(|a, c| distance(a.position, zone.center).total_cmp(&distance(c.position, zone.center))) else { continue };
+            let deck = pad.floor_y;
+            let m = zone.matrix;
+            println!("REGION {map} {} team={} recorded_floor={:?} deck={deck:.2} (pad {}) half={:?}", zone.name, zone.team, zone.floor_y, pad.name, zone.half_extents);
+            let (nx, nz) = ((zone.half_extents[0] / 3.).ceil() as i32, (zone.half_extents[2] / 3.).ceil() as i32);
+            for k in -nz..=nz {
+                let mut row = String::new();
+                for i in -nx..=nx {
+                    let (x, z) = (f64::from(i) * 3., f64::from(k) * 3.);
+                    let at = [m[0] * x + m[8] * z + m[12], deck + 3., m[2] * x + m[10] * z + m[14]];
+                    let hit = crate::space::flight::cast_flyer_ray(at, [0., -1., 0.], 64., -1, &space.bounds, &mut w.collision, space.collision_world)
+                        .map(|(_, hit, _)| hit.py - deck);
+                    row.push(match hit {
+                        None => '_',
+                        Some(d) if d.abs() < 0.6 => '.',
+                        Some(d) if d > 0. => '+',
+                        Some(d) => char::from_digit(((-d / 3.).ceil() as u32).min(9), 10).unwrap(),
+                    });
+                }
+                println!("REGION {map} {} z={:+4.0} {row}", zone.name, f64::from(k) * 3.);
             }
         }
     }

@@ -1424,17 +1424,31 @@ fn pairs_to_value(pairs: &[(String, String)]) -> Value {
     ))
 }
 
-fn materialize_swbf2_explosion_from_classes(classes: &Value, name: &str) -> Option<Value> {
-    let expc = classes.get("expc").and_then(Value::as_object)?;
-    let (base, pairs) = resolve_swbf2_class_entry(expc, name)?;
+/// A 2005 class of one section of a class table (`entc`, `wpnc`, `ordc`,
+/// `expc`) as one record: its name as `class`, the engine class at the root
+/// of its `base` chain as `base`, and the whole chain's properties, the
+/// root's first, so a later value wins. A name the table lacks is none.
+pub fn swbf2_class_record(classes: &Value, section: &str, name: &str) -> Option<Object> {
+    let table = classes.get(section).and_then(Value::as_object)?;
+    let (base, pairs) = resolve_swbf2_class_entry(table, name)?;
     let mut obj = Object::new();
     obj.set(Rc::from("class"), Value::str(name));
     if !base.is_empty() {
         obj.set(Rc::from("base"), Value::str(&base));
     }
     obj.set(Rc::from("properties"), pairs_to_value(&pairs));
-    for (k, v) in &pairs {
-        obj.set(Rc::from(k.as_str()), Value::str(v));
+    Some(obj)
+}
+
+/// A 2005 explosion class (`expc`) as the simulation reads an explosion: the
+/// class record with each property as a field, numbers read and the old
+/// names aliased. The one resolver for an explosion a class names by name:
+/// a side's rounds, a placed building's `ExplosionName` on a ground map,
+/// and a Space map's placed objects (which read the record itself).
+pub fn swbf2_explosion_from_classes(classes: &Value, name: &str) -> Option<Value> {
+    let mut obj = swbf2_class_record(classes, "expc", name)?;
+    for (k, v) in read_property_pairs(obj.get("properties")) {
+        obj.set(Rc::from(k.as_str()), Value::str(&v));
     }
     Some(coerce_swbf2_explosion(&Value::Object(Rc::new(obj))))
 }
@@ -1450,7 +1464,7 @@ fn materialize_swbf2_ordnance_from_classes(classes: &Value, name: &str) -> Optio
     obj.set(Rc::from("properties"), pairs_to_value(&pairs));
     for (k, v) in &pairs {
         if SWBF2_EXPLOSION_KEYS.contains(&k.as_str()) {
-            if let Some(exp) = materialize_swbf2_explosion_from_classes(classes, v) {
+            if let Some(exp) = swbf2_explosion_from_classes(classes, v) {
                 obj.set(Rc::from(k.as_str()), exp);
                 continue;
             }
@@ -1624,7 +1638,7 @@ fn resolve_swbf2_explosion_keys(obj: &Object, side_classes: Option<&Value>, keys
                 return Some(coerce_swbf2_explosion(exp_val));
             }
             if let Some(exp_name) = exp_val.as_str().filter(|s| !s.is_empty()) {
-                if let Some(exp) = side_classes.and_then(|sc| materialize_swbf2_explosion_from_classes(sc, exp_name)) {
+                if let Some(exp) = side_classes.and_then(|sc| swbf2_explosion_from_classes(sc, exp_name)) {
                     return Some(exp);
                 }
             }

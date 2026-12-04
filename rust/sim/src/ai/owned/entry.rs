@@ -329,6 +329,9 @@ pub fn ai_world_roster_in(w:&mut World)->u32 {
         || !w.sim.store.battle.characters.is_empty() {return 0;}
     let (words,heap)=w.sim.calls.args();let input=crate::gen::AiRosterSetup::take(words,heap);
     let mut program=super::initial::Program::read(&input,&mut w.sim.strings);
+    for (team, names) in w.battle.mission_bot_names.drain(..) {
+        program.naming.teams[team] = Some(names);
+    }
     // A scripted (2005) mission is installed before its roster: its characters keep their names.
     let own_names=w.has_mission();
     let teams=crate::ai::control::world::TeamTable {

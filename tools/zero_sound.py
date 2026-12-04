@@ -765,7 +765,7 @@ def write_audio(map_name, mission_name, mission_calls, sides, map_data, side_arc
     With own_record, the mission's own parts (OWN_PARTS) also go to
     <sub-level>/<mission>.json, which only its map writes: several maps'
     missions share a sub-level (the 2005 space battles), and the sub-level's
-    sound.json holds the parts of whichever map wrote it last."""
+    prepared sound.json holds the parts of the greatest map ID that writes it."""
     if own_record and not (mission_name.isascii() and mission_name.replace("_", "").isalnum()):
         raise ValueError(f"A mission name that cannot name its sound record: {mission_name!r}")
     mission = mission_reader(mission_calls)

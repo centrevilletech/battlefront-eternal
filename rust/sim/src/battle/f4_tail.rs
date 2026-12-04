@@ -1232,6 +1232,18 @@ pub(crate) fn local_body(battle: &BattleOwner) -> Option<(crate::store::Ref<Unit
 }
 
 /// Whether `class` is in `team`'s roster as the battle tail keeps it (a 2004 battle's rosters).
+/// Whether the battle plays Enhanced (else Classic).
+pub(crate) fn enhanced(battle: &BattleOwner) -> bool {
+    battle.tail.as_ref().is_some_and(|state| state.owner.prepared.enhanced)
+}
+
+/// Tests and tools: plays the battle Enhanced (`on`) or Classic from now. A battle without its tail stays as it is.
+pub(crate) fn set_enhanced(battle: &mut BattleOwner, on: bool) {
+    if let Some(state) = battle.tail.as_mut() {
+        state.owner.prepared.enhanced = on;
+    }
+}
+
 pub(crate) fn roster_has(battle: &BattleOwner, team: f64, class: StrId) -> bool {
     battle.tail.as_ref().and_then(|state| state.human.human.prepared.rosters.get(team as usize)).is_some_and(|r| r.contains(&class))
 }

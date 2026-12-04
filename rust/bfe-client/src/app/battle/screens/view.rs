@@ -439,13 +439,13 @@ pub(super) fn observed<R>(
     let rows: SmallVec<[_; 64]> = receiver
         .roster
         .rows()
-        .filter_map(|(i, r)| Some((i, r, r.name(), roster_team(i, r.team, local)?)))
+        .map(|(i, r)| (i, r, r.name()))
         .collect();
     let mut scores: SmallVec<[_; 64]> = rows
         .iter()
-        .map(|(i, r, name, team)| ScoreRow {
+        .filter_map(|(i, r, name)| Some(ScoreRow {
             player: *i as u32,
-            team: *team,
+            team: roster_team(*i, r.team, local)?,
             name: names.name(player, observed.roster.get(*i).copied().flatten()
                 .unwrap_or(mission::Participant { slot: *i, human: r.human, class: None }), name),
             score: observed
@@ -457,11 +457,11 @@ pub(super) fn observed<R>(
             deaths: r.deaths.into(),
             assists: 0,
             ping: r.ping,
-        })
+        }))
         .collect();
     scores.sort_unstable_by(|a, b| compare_score_rows(a, b, player));
     let name = |actor: mission::Participant| {
-        let wire = rows.iter().find(|r| r.0 == actor.slot).map_or("", |r| r.2.as_ref());
+        let wire = rows.get(actor.slot).map_or("", |r| r.2.as_ref());
         names.name(player, actor, wire)
     };
     // Command posts changing hands, in the language's own words with the team's
