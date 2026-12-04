@@ -389,7 +389,8 @@ fn construct_vehicles(world: &mut World, cx: &mut Cx, data: &Value, kernel: usiz
                 ColdWorld { world, kernel, locals: &locals }.move_body(body, &Matrix4::default());
                 let index = made.len();
                 let id = world.sim.store.vehicle.insert(Vehicle::default());
-                let (hull, extra) = build(&HullSource { name: &name, def, template, slot: pad, slot_matrix: &desc.matrix }, index, id, body);
+                let swbf2 = world.movement.family() == bfe_family::GameFamily::Swbf2;
+                let (hull, extra) = build(&HullSource { name: &name, def, template, slot: pad, slot_matrix: &desc.matrix, swbf2 }, index, id, body);
                 world.sim.store.vehicles.vehicles.push(id);
                 hulls.push(hull);
                 extras.push(extra);
@@ -655,7 +656,8 @@ fn prepare_variants(world: &mut World, cx: &mut Cx, rows: &mut Rows, data: &Valu
         ColdWorld { world, kernel, locals: &locals }.move_body(body, &Matrix4::default());
         let index = made.len();
         let id = world.sim.store.vehicle.insert(Vehicle::default());
-        let (built, extra) = build(&HullSource { name: &hull.name, def, template, slot: hull.pad, slot_matrix: &desc.matrix }, index, id, body);
+        let swbf2 = world.movement.family() == bfe_family::GameFamily::Swbf2;
+        let (built, extra) = build(&HullSource { name: &hull.name, def, template, slot: hull.pad, slot_matrix: &desc.matrix, swbf2 }, index, id, body);
         let mut m = Made { index, pad: hull.pad, name: hull.name.clone(), hull: id, body, body_ref: Ref::default(), spawned: false, prepared: true, target: 0, template: at, collider: None };
         // The row names its body object: the pool numbers it at its import.
         m.body_ref = Ref::new(cx.ids.body_pool, 1);

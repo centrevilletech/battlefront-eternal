@@ -268,6 +268,8 @@ pub struct HullSource<'a> {
     /// Its pad: its place in the battle's list and its matrix.
     pub slot: usize,
     pub slot_matrix: &'a [f64; 16],
+    /// A 2005 battle's hull (its hover probes start from its floor).
+    pub swbf2: bool,
 }
 
 /// The Vehicle constructor: hull `index` of the battle's list, its store
@@ -330,10 +332,21 @@ pub fn build(src: &HullSource, index: usize, id: crate::store::Ref<crate::gen::V
     } else {
         num(s("SetAltitude"), 0.5)
     };
-    let support_probes = if creature { [-1.0, 0.0, 1.0].iter().map(|&x| Vector3::new(x * size.x * 0.3, 0.0, 0.0)).collect() } else { probes.clone() };
     let class = HullClass::new(def, motion.turn_rate);
     let wheeled = src.name.contains("hailfire");
     let repulsor = !walking && !wheeled;
+    // A 2005 hover's wall probes start from the floor its springs hold it over (its rest height under it), never
+    // below it: a shape reaching under that floor put them under it, where they met walls buried beneath it (the
+    // Utapau pad's fighter tank, held at full throttle by a cliff face 6 cm under the vehicle floor it hovered on).
+    if src.swbf2 && repulsor && !flying {
+        let floor = -super::hover::rest_height(&class.hover);
+        if bounds_min.y < floor {
+            for p in &mut probes {
+                p.y = floor + probe_radius + 0.12;
+            }
+        }
+    }
+    let support_probes = if creature { [-1.0, 0.0, 1.0].iter().map(|&x| Vector3::new(x * size.x * 0.3, 0.0, 0.0)).collect() } else { probes.clone() };
     let e = src.slot_matrix;
     let hover_phase = (e[12] * 0.13 + e[14] * 0.17) % (PI * 2.0);
     // The wheels: their rims lie in local XZ, local Y their axle; the

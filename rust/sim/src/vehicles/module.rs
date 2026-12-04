@@ -1153,7 +1153,8 @@ impl Fleet {
         let def = defs.get(name)?;
         let model = def.get("model").and_then(Value::as_str)?;
         let template = templates.get(model)?;
-        let source = super::build::HullSource { name, def, template, slot: 0, slot_matrix: &[0.0; 16] };
+        // Only the pose is kept: the probes do not matter here.
+        let source = super::build::HullSource { name, def, template, slot: 0, slot_matrix: &[0.0; 16], swbf2: false };
         let (hull, extras) = super::build::build(&source, 0, Ref::default(), 0);
         Some((hull.pose?, extras.seat_turn_rates))
     }
