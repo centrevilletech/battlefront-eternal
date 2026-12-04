@@ -9,6 +9,8 @@ pub(super) struct Work {
     used: usize,
     cast: usize,
     step: usize,
+    /// The rays it may still cast: what the tick's ray budget has left (`walk::TICK_RAY_ROOM`).
+    rays: usize,
 }
 
 impl Work {
@@ -20,6 +22,7 @@ impl Work {
             used: 0,
             cast: 0,
             step: 0,
+            rays: usize::MAX,
         }
     }
     /// `enabled` bodies in the world are tried by a ray, and every one that
@@ -30,10 +33,21 @@ impl Work {
             used: 4,
             cast: 3 + enabled / 40,
             step: 3 + moves / 3,
+            rays: usize::MAX,
         }
     }
+    /// The same, with at most `rays` rays: a check that reaches them stops as one whose work is spent.
+    pub fn with_rays(mut self, rays: usize) -> Self {
+        self.rays = rays;
+        self
+    }
     pub fn spent(&self) -> bool {
-        self.used >= self.limit
+        self.used >= self.limit || self.rays == 0
+    }
+    /// Whether a piece of `n` rays fits in what is left: a check starts a piece only when it does, so no piece takes
+    /// the tick past its ray room.
+    pub fn fits(&self, n: usize) -> bool {
+        self.used < self.limit && self.rays >= n
     }
     pub fn used(&self) -> usize {
         self.used
@@ -41,6 +55,7 @@ impl Work {
     /// One ray against the static world.
     pub fn cast(&mut self) {
         self.used += self.cast;
+        self.rays = self.rays.saturating_sub(1);
     }
     /// One mover step among `triangles`. Trying the space over a step ahead
     /// asks for every part of the body again and again.

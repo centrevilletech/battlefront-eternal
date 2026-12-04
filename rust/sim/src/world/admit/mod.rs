@@ -633,6 +633,42 @@ mod bot_settings {
                 assert!(rows::battle::stock::id_limit(w, GameFamily::Swbf1) > most);
             })
             .unwrap();
+        // 3. 2005 destructible buildings are admitted as ObjectiveTargets with
+        //    live AI target entries whose team follows SetProperty("Team", ...).
+        ctx.owned(|w| {
+            let id = crate::units::f3_props::building_target_id_in(&w.units, 0)
+                .expect("destructablebuilding must receive a registry target id");
+            let member = w.sim.store.units.by_id(id).expect("registry member for destructablebuilding");
+            assert!(matches!(member, crate::gen::Member::ObjectiveTarget(_)));
+            let battle = w.ai.battle().expect("AI battle prepared");
+            let obj = battle
+                .state
+                .queries
+                .object(&battle.state.entities, member)
+                .expect("AI target query must resolve destructablebuilding");
+            let entity = battle.state.entities.get(obj).expect("ObjectiveEntry entity");
+            assert!(matches!(entity, crate::ai::owned::entities::Entity::ObjectiveEntry(_)));
+            // Initial team is 0; SetProperty("Team", 2) must propagate to AI scene.
+            crate::units::f3_props::rule_property(
+                w,
+                0,
+                crate::battle::rules::objects::ObjectProperty::Team(2.0),
+            )
+            .unwrap();
+            let battle = w.ai.battle().unwrap();
+            let live = crate::battle::f4::live_if(&w.battle).unwrap();
+            let target = match entity {
+                crate::ai::owned::entities::Entity::ObjectiveEntry(r) => crate::gen::RepairTarget::Building(r),
+                _ => unreachable!(),
+            };
+            let view = battle
+                .state
+                .buildings
+                .combat(&live.buildings, Some(&live.traps), target, true)
+                .expect("combat view for ObjectiveEntry");
+            assert_eq!(view.team, 2.0, "SetProperty Team must reach AI building target");
+        })
+        .unwrap();
     }
 
     // A 2005 ground map's supply droid sets off the explosion its class

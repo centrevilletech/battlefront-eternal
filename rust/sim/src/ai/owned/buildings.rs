@@ -125,6 +125,18 @@ impl Buildings {
         };
         Some((binding,view))
     }
+    pub fn set_team(&mut self, target: RepairTarget, team: f64) {
+        let Some(index) = (match target {
+            RepairTarget::Building(r) => self.buildings.get(r.slot as usize).copied().flatten(),
+            RepairTarget::Turret(r) => self.turrets.get(r.slot as usize).copied().flatten(),
+            RepairTarget::Vehicle(_) => None,
+        }) else {
+            return;
+        };
+        if let Some(binding) = self.rows.get_mut(index).filter(|b| b.target == target) {
+            binding.definition.team = team;
+        }
+    }
     pub fn objective(
         &mut self,
         entities: &mut Entities,

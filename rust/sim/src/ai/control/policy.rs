@@ -28,6 +28,7 @@ pub struct Input {
     pub state: f64,
     pub repair: bool,
     pub enhanced: bool,
+    pub swbf2: bool,
     pub helper: u8,
     pub patrol_moving: bool,
     pub patrol_post: Option<usize>,
@@ -60,6 +61,7 @@ impl Input {
             AgentKind::Objective(o) => {
                 out.repair = o.flavor == ObjectiveFlavor::Repair;
                 out.enhanced = o.enhanced;
+                out.swbf2 = o.swbf2;
                 out.helper = if out.repair {
                     if out.state == 4. {
                         1
@@ -244,13 +246,13 @@ pub fn accepts_target(
         Kind::Objective => {
             if input.enhanced {
                 if let Some(unit) = input.unit {
-                    if input.on_run()
-                        && (input.capturing(w)
-                            || !(super::agents::horizontal_distance_sq(
-                                w.position(target),
-                                w.position(unit),
-                            ) < 20. * 20.))
-                    {
+                    // Enhanced 2005: a bot running to its post takes on an enemy its weapons can engage (the
+                    // `can_engage` below) at any distance; one standing in the capture region fights an enemy within
+                    // 25 m and otherwise keeps capturing.
+                    let gap = super::agents::horizontal_distance_sq(w.position(target), w.position(unit));
+                    let far = !input.swbf2 && !(gap < 20. * 20.);
+                    let hold = input.capturing(w) && !(input.swbf2 && gap < 25. * 25.);
+                    if input.on_run() && (hold || far) {
                         return false;
                     }
                 }

@@ -57,6 +57,27 @@ pub(crate) struct WalkLeg {
     pub barrier_blocked: bool,
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct WallPress {
+    /// Outward horizontal wall normal from the mover's collision push-back.
+    pub normal_x: f64,
+    pub normal_z: f64,
+    /// Seconds elapsed since the last opposing wall contact.
+    pub normal_age: f64,
+    /// Seconds spent pressing into an opposing wall without making progress.
+    pub pressed: f64,
+    /// Remaining seconds to hold the step-back/sidestep detour.
+    pub detour_left: f64,
+    /// Unit horizontal detour direction (step back and around the wall).
+    pub detour_x: f64,
+    pub detour_z: f64,
+    /// Position snapshot used to measure stalled progress against a wall.
+    pub anchor_x: f64,
+    pub anchor_z: f64,
+    /// Stable sidestep sign (+1.0 or -1.0) held across a wall press.
+    pub side: f64,
+}
+
 /// 2005 navigation state attached to `Nav` only for `GameFamily::Swbf2` maps.
 /// Always `None` for 2004 battles.
 #[derive(Clone, Debug)]
@@ -67,9 +88,23 @@ pub struct Swbf2Nav {
     pub(crate) floors: walk::Floors,
     pub(crate) revision: u64,
     query_tick: Option<u32>,
+    /// Observation only (cost): route walks begun this tick, the most begun in one tick, and all begun.
+    pub route_starts: [u32; 3],
     #[cfg(test)]
     trips_left: u8,
     external_starts_left: usize,
+    order_starts_left: usize,
+    /// Route walks waiting for the allowance, one per control, first come first served; true for a walk that waits
+    /// for its drop check's rays.
+    waiting_walks: crate::ai::line::Line<usize, bool>,
+    /// The waiting walks this tick's allowance is held for (at most `ORDER_STARTS_PER_TICK`).
+    admitted: Vec<usize>,
+    /// The walks that took one of this tick's starts, with their requests (a walk that cannot use its start goes
+    /// back to its own place in the line).
+    started_walks: Vec<crate::ai::line::Waiting<usize, bool>>,
+    /// The oldest walk that waits for its drop check: this tick's held drop rays are its (`walk::DROP_HOLD`), and
+    /// no other walk's drop check goes ahead of its.
+    drop_holder: Option<usize>,
     #[cfg(test)]
     row_entries_left: usize,
     pub(crate) legs: Vec<Option<WalkLeg>>,
@@ -82,6 +117,7 @@ pub struct Swbf2Nav {
     pub(crate) jump_pending: Vec<bool>,
     pub(crate) held: Vec<bool>,
     pub(crate) orders: Vec<Option<(usize, usize)>>,
+    pub(crate) wall_press: Vec<WallPress>,
     /// Dedicated pre-sized corner search for live 2005 leg barrier detours.
     pub(crate) barrier_search: super::search::BarrierSearch,
     /// Ground routes that found no way, by why: an observation for tests and
@@ -130,9 +166,15 @@ impl Swbf2Nav {
             floors: Default::default(),
             revision: 0,
             query_tick: None,
+            route_starts: [0; 3],
             #[cfg(test)]
             trips_left: Self::TRIPS_PER_TICK,
             external_starts_left: Self::EXTERNAL_STARTS_PER_TICK,
+            order_starts_left: Self::ORDER_STARTS_PER_TICK,
+            waiting_walks: crate::ai::line::Line::with_capacity(256),
+            admitted: Vec::with_capacity(Self::ORDER_STARTS_PER_TICK),
+            started_walks: Vec::with_capacity(Self::ORDER_STARTS_PER_TICK),
+            drop_holder: None,
             #[cfg(test)]
             row_entries_left: walk::SearchBudget::ROW_ENTRIES,
             legs: Vec::new(),
@@ -142,6 +184,7 @@ impl Swbf2Nav {
             jump_pending: Vec::new(),
             held: Vec::new(),
             orders: Vec::new(),
+            wall_press: Vec::new(),
             barrier_search: {
                 let mut s = super::search::BarrierSearch::new(Some(128.0), Some(128.0));
                 s.reserve();
@@ -153,6 +196,10 @@ impl Swbf2Nav {
 
     #[cfg(test)]
     const TRIPS_PER_TICK: u8 = 6;
+    /// Route walks begun in one tick across all bots (orders, follows and their refreshes, replans, next legs; the
+    /// rest wait a tick): the most the second simulation batch's Classic battles began in a tick (6), so a burst
+    /// never costs a tick more.
+    pub(crate) const ORDER_STARTS_PER_TICK: usize = 6;
     /// Maximum new external ground walks started across all callers per tick.
     pub(crate) const EXTERNAL_STARTS_PER_TICK: usize = 2;
 
@@ -161,17 +208,131 @@ impl Swbf2Nav {
     pub fn begin_tick(&mut self, tick: u32) {
         if self.query_tick != Some(tick) {
             self.query_tick = Some(tick);
+            self.route_starts[1] = self.route_starts[1].max(self.route_starts[0]);
+            self.route_starts[0] = 0;
             #[cfg(test)]
             {
                 self.trips_left = Self::TRIPS_PER_TICK;
                 self.row_entries_left = walk::SearchBudget::ROW_ENTRIES;
             }
             self.external_starts_left = Self::EXTERNAL_STARTS_PER_TICK;
+            // A waiting walk whose helper has not asked for two ticks (it began another way, or its soldier left)
+            // gives up its place; the oldest waiting walks hold this tick's allowance first.
+            self.waiting_walks.forget_unasked(f64::from(tick), 2.);
+            // The oldest walk waiting for its drop check holds the tick's held rays and one of its starts; the
+            // other starts go to the oldest walks that wait only for a start. A walk waiting for its drop check
+            // behind the holder waits on (its check could not go ahead of the holder's).
+            self.drop_holder = self.waiting_walks.iter().find(|w| w.what).map(|w| w.who);
+            self.admitted.clear();
+            self.admitted.extend(self.drop_holder);
+            for w in self.waiting_walks.iter() {
+                if self.admitted.len() == Self::ORDER_STARTS_PER_TICK {
+                    break;
+                }
+                if !w.what {
+                    self.admitted.push(w.who);
+                }
+            }
+            self.order_starts_left = Self::ORDER_STARTS_PER_TICK - self.admitted.len();
+            self.started_walks.clear();
+        }
+    }
+
+    /// The age of the walk on `control` in the line of waiting walks (the tick it first asked, its turn in that
+    /// tick), if it waits: an order that serving other walks does not change.
+    pub(crate) fn waiting_age(&self, control: usize) -> Option<(u32, u32)> {
+        self.waiting_walks.get(control).map(|w| (v8math::to_uint32(w.since), w.turn))
+    }
+
+    /// The walk this tick's held drop rays are for, if one waits for its drop check.
+    pub(crate) fn drop_holder(&self) -> Option<usize> {
+        self.drop_holder
+    }
+
+    /// Whether a walk on `control` must wait for its drop check because an older walk waits for its own: the tick's
+    /// holder goes first, and while any walk waits for its check (even one that began waiting this tick) no walk
+    /// that is not the holder checks ahead of it.
+    pub(crate) fn drop_check_waits(&self, control: usize) -> bool {
+        match self.drop_holder {
+            Some(holder) => holder != control,
+            None => self.waiting_walks.iter().any(|w| w.what && w.who != control),
+        }
+    }
+
+    /// The walk on `control` was cancelled or given up: it leaves the line and holds none of the tick's starts or
+    /// rays, so no later walk on the control inherits its place.
+    pub(crate) fn forget_walk(&mut self, control: usize) {
+        self.waiting_walks.take(control);
+        self.admitted.retain(|&c| c != control);
+        self.started_walks.retain(|w| w.who != control);
+        if self.drop_holder == Some(control) {
+            self.drop_holder = None;
         }
     }
 
     pub(crate) fn query_tick(&self) -> Option<u32> {
         self.query_tick
+    }
+
+    /// Take one of the tick's route walk starts for control `control`. A walk past the allowance waits, deferred,
+    /// in a first come, first served line, and starts with its goal on a later tick: each tick the allowance goes
+    /// to the line's oldest walks before any new one, so a walk at place p in the line starts within 2 * (p / 6 + 1)
+    /// ticks (its helper asks at least every second tick) and no bot or team can be kept waiting. A walk waiting
+    /// for its drop check starts when it is the oldest such walk: within 2 ticks for each walk waiting for its check
+    /// ahead of it.
+    pub(crate) fn take_order_start(&mut self, control: usize) -> bool {
+        let tick = f64::from(self.query_tick.unwrap_or(0));
+        // The control's earlier walk this tick was decided (it began, or failed): this is a new walk, a new request
+        // with its own age, and the rays held for the earlier one are not its.
+        if let Some(i) = self.started_walks.iter().position(|w| w.who == control) {
+            self.started_walks.remove(i);
+            if self.drop_holder == Some(control) {
+                self.drop_holder = None;
+            }
+        }
+        if self.waiting_walks.place(control).is_some() {
+            if let Some(i) = self.admitted.iter().position(|&c| c == control) {
+                self.admitted.remove(i);
+                if let Some(item) = self.waiting_walks.take(control) {
+                    self.started_walks.push(item);
+                }
+                return true;
+            }
+            let drop = self.waiting_walks.get(control).is_some_and(|w| w.what);
+            self.waiting_walks.ask(control, tick, drop);
+            return false;
+        }
+        match self.order_starts_left.checked_sub(1) {
+            Some(left) => {
+                self.order_starts_left = left;
+                let item = self.waiting_walks.request(control, tick, false);
+                self.started_walks.push(item);
+                true
+            }
+            None => {
+                // Bounded by the controls: every control has room for its one request.
+                self.waiting_walks.ask(control, tick, false);
+                false
+            }
+        }
+    }
+
+    /// A walk that took a start but could not use it this tick (its drop check found no rays) waits for its drop
+    /// check, back at the place its first request gives it: after every walk that asked before it, ahead of every
+    /// walk that asked after it. The start stays spent (its route search was made), so a tick never begins more
+    /// than `ORDER_STARTS_PER_TICK` searches.
+    pub(crate) fn give_back_order_start(&mut self, control: usize) {
+        let tick = f64::from(self.query_tick.unwrap_or(0));
+        let item = match self.started_walks.iter().position(|w| w.who == control) {
+            Some(i) => self.started_walks.remove(i),
+            None => self.waiting_walks.request(control, tick, true),
+        };
+        // It had its start this tick: it is not among the walks the tick's starts are held for.
+        if let Some(i) = self.admitted.iter().position(|&c| c == control) {
+            self.admitted.remove(i);
+        }
+        let waits = crate::ai::line::Waiting { what: true, asked: tick, ..item };
+        self.waiting_walks.put_back_in_order(waits);
     }
 
     pub(crate) fn take_external_start(&mut self) -> bool {
@@ -312,6 +473,21 @@ impl Swbf2Nav {
             self.legs.resize(capacity, None);
             self.orders.resize(capacity, None);
             self.order_stamps.resize(capacity, 0);
+            self.wall_press.resize(capacity, WallPress::default());
+        }
+        // Room in the line of waiting walks for every control's one request.
+        if self.waiting_walks.capacity() < capacity && self.waiting_walks.is_empty() {
+            self.waiting_walks = crate::ai::line::Line::with_capacity(capacity);
+        }
+    }
+
+    /// Outward horizontal wall normal from a recent sustained wall press on `control`.
+    pub(crate) fn wall_normal(&self, control: usize) -> Option<super::math::Vec3> {
+        let wp = self.wall_press.get(control)?;
+        if wp.normal_age < 4.0 && (wp.normal_x != 0.0 || wp.normal_z != 0.0) {
+            Some(super::math::Vec3::new(wp.normal_x, 0.0, wp.normal_z))
+        } else {
+            None
         }
     }
 

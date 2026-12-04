@@ -11,9 +11,22 @@ pub struct Queries {
     targets:Vec<Option<(Member,crate::ai::combat::world::Obj)>>,
     masks:Vec<Option<f64>>,
     reverse:Vec<Option<(crate::ai::combat::world::Obj,Member)>>,
+    /// Observation only (cost): live registry queries and the members they returned, this tick, the most in one
+    /// tick, and all (calls, members for each).
+    pub work:std::cell::Cell<[u32;6]>,
+    /// Observation only: all live queries by filter kind (hostile, not neutral, ally or neutral, ally, except, except two).
+    pub by_kind:std::cell::Cell<[u32;6]>,
+    /// Observation only: the most queries a tick made before the Enhanced 2005 check pass (the scans' peak).
+    pub scans_peak:std::cell::Cell<u32>,
 }
 impl Queries {
-    pub fn new(capacity:usize,depth:usize)->Self {Self {members:Pool::new(depth,capacity),objects:Pool::new(depth,capacity),targets:vec![None;capacity],masks:Vec::new(),reverse:vec![None;capacity]}}
+    pub fn new(capacity:usize,depth:usize)->Self {Self {members:Pool::new(depth,capacity),objects:Pool::new(depth,capacity),targets:vec![None;capacity],masks:Vec::new(),reverse:vec![None;capacity],work:std::cell::Cell::new([0;6]),by_kind:std::cell::Cell::new([0;6]),scans_peak:std::cell::Cell::new(0)}}
+    /// Starts a tick of the cost counters.
+    pub fn roll_work(&self) {
+        let mut k=self.work.get();
+        k[2]=k[2].max(k[0]);k[3]=k[3].max(k[1]);k[0]=0;k[1]=0;
+        self.work.set(k);
+    }
     /// Bind F2/F4 target identities at construction. Registry ids and hull
     /// slab slots are independent; retaining the full member rejects reuse.
     pub fn target(&mut self,member:Member,obj:crate::ai::combat::world::Obj) {
@@ -148,8 +161,18 @@ impl World for F3<'_> {
 impl Queries {
     pub fn query_live(&self,w:&mut crate::world::owner::World,entities:&super::entities::Entities,center:&three::Vector3,radius:f64,
         filter:crate::ai::combat::world::QueryFilter)->List<crate::ai::combat::world::Obj> {
-        self.query_with_context(&mut F3 {w},entities,center,radius,
-            &mut |world,obj,team|filter.keeps(obj,team,&mut |a,b|crate::units::f3::relation_in(&world.w.units,a,b)))
+        let found=self.query_with_context(&mut F3 {w},entities,center,radius,
+            &mut |world,obj,team|filter.keeps(obj,team,&mut |a,b|crate::units::f3::relation_in(&world.w.units,a,b)));
+        let mut k=self.work.get();
+        let n=u32::try_from(found.len()).unwrap_or(u32::MAX);
+        k[0]=k[0].saturating_add(1);k[1]=k[1].saturating_add(n);k[4]=k[4].saturating_add(1);k[5]=k[5].saturating_add(n);
+        self.work.set(k);
+        use crate::ai::combat::world::QueryFilter as Q;
+        let kind=match filter {Q::Hostile {..}=>0,Q::NotNeutral {..}=>1,Q::AllyOrNeutral {..}=>2,Q::Ally {..}=>3,Q::Except {..}=>4,Q::ExceptTwo {..}=>5};
+        let mut by=self.by_kind.get();
+        by[kind]=by[kind].saturating_add(1);
+        self.by_kind.set(by);
+        found
     }
     pub fn living_live(&self,w:&mut crate::world::owner::World,entities:&super::entities::Entities)->List<crate::ai::combat::world::Obj> {
         self.living_world(&mut F3 {w},entities)

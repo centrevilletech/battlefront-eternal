@@ -357,6 +357,35 @@ fn enhanced_population_keeps_threat_window_and_defense_exception() {
     COUNTING.with(|active|active.set(false));assert_eq!(ALLOCATIONS.with(Cell::get),0);assert_eq!(draws.0,3);
 }
 #[test]
+fn swbf2_enhanced_population_keeps_owner_change_reassignment() {
+    use bfe_sim::{gen::*,battle::commands::Commands,ai::{owned::{population::{Population,Recruitment},scratch::List},control::world::TeamTable}};
+    struct NoRecruit;
+    impl Recruitment for NoRecruit {
+        fn query(&mut self,_:&mut Store,_:bfe_sim::ai::nav::math::Vec3,_:f64,_:f64,_:&TeamTable)->List<Member> {List::from(vec![])}
+        fn mask(&self,_:&Unit)->f64 {0.}
+    }
+    let run = |enhanced: bool| {
+        let mut store=crate::ai::owned::tests::empty_world();
+        let captured=store.post.insert(Post {active:true,team:1.,ai:Some(PostAi {spawn_path:Some(SpawnPath {present:true,points:vec![]}),..PostAi::default()}),..Post::default()});
+        let enemy=store.post.insert(Post {active:true,team:2.,position:[40.,0.,0.],..Post::default()});
+        let character=store.character.insert(Character {team:1.,objective:PostRef::Post(captured),..Character::default()});
+        let mut owner=Commands::new(1);
+        let handle=owner.adopt(&store,character);
+        let mut population=Population::new(2,1,enhanced);
+        population.swbf2=true;
+        population.add(&store,policy(SpawnPost::Post(captured))).unwrap();
+        population.add(&store,policy(SpawnPost::Post(enemy))).unwrap();
+        let teams=TeamTable::default();
+        let mut draws=ZeroDraws(0);
+        population.owner_changed(&mut store,&mut owner,&[handle],&mut draws,&teams,&PopulationFacts,&mut NoRecruit,0.,SpawnPost::Post(captured),0.,1.).unwrap();
+        (store.character.get(character).unwrap().objective, PostRef::Post(captured), PostRef::Post(enemy))
+    };
+    let (classic, captured, _) = run(false);
+    assert_eq!(classic, captured, "2005 Classic leaves bots on a captured defendable post");
+    let (enhanced, _, enemy) = run(true);
+    assert_eq!(enhanced, enemy, "2005 Enhanced keeps owner-change reassignment");
+}
+#[test]
 fn class_jobs_read_native_ammo_and_keep_owned_by_presence() {
     use std::rc::Rc;
     use bfe_sim::{gen::*,store::{DefId,StrId},combat::defs::{Js,JsObj,DefTable,WeaponClass},ai::owned::classes::{Classes,DispenserKeys}};

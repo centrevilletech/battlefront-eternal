@@ -29,6 +29,8 @@ pub struct Census {
     decisions: Decisions,
     /// The battle's end has been reported.
     ended: bool,
+    /// Each unit slot's class as last seen.
+    seen_classes: HashMap<u32, u32>,
 }
 
 /// Droideka bots counted every tick: ticks alive, folding/rolled/unfolding,
@@ -138,6 +140,15 @@ struct Behaviour {
     explosions: u32,
     blast_victims: u32,
     run: u32,
+    /// Bot hits on a team mate by the attacker's class, those just before an explosion (its blast's), and the
+    /// pending ones of the current run; hits a bot dealt himself.
+    friend_hits: BTreeMap<u32, u32>,
+    friend_blast: u32,
+    friend_run: u32,
+    self_hits: u32,
+    /// Deaths by the victim's class and enemy kills by the killer's class.
+    class_deaths: BTreeMap<u32, u32>,
+    class_kills: BTreeMap<u32, u32>,
     zero_hits: u32,
     team_hits: [u32; TEAMS],
     /// Alive bot soldiers' seconds standing, crouched and prone.
@@ -356,13 +367,15 @@ impl Census {
         let mut out_posts = String::new();
         let mut objectives = String::new();
         let cl = &mut self.classes;
+        let seen_classes = std::mem::take(&mut self.seen_classes);
         let mut seated_slots = HashSet::new();
         let (teams, reinforcements, humans, classes) = context.owned(|w| {
             over = w.sim.store.battle.game_over;
             let store = &w.sim.store;
             let mut teams = [Team::default(); TEAMS];
             let mut humans = HashSet::new();
-            let mut classes: HashMap<u32, u32> = HashMap::new();
+            // Each slot's class as last seen (a unit killed and removed between two passes keeps its class).
+            let mut classes: HashMap<u32, u32> = seen_classes.clone();
             let mut next = HashMap::with_capacity(last.len());
             for (r, unit) in store.unit.iter() {
                 let p = unit.position();
@@ -505,6 +518,7 @@ impl Census {
                 .map(|(_, c)| format!("{}:{}/{}", c.team, c.kills, c.team_kills)).collect();
             (teams, reinforcements, humans, classes)
         })?;
+        self.seen_classes = classes.clone();
         let seen = self.journal_seen;
         let positions = &self.last;
         let (shots, damage) = (&mut self.shots, &mut self.damage);
@@ -520,8 +534,11 @@ impl Census {
             for record in journal.records().filter(|r| r.seq >= start && r.seq < head) {
                 match &record.event {
                     Event::Damage { .. } | Event::HullDamage { .. } | Event::PropDamage { .. } => behaviour.run += 1,
-                    Event::Explosion { .. } => { behaviour.explosions += 1; behaviour.blast_victims += behaviour.run; behaviour.run = 0; }
-                    _ => behaviour.run = 0,
+                    Event::Explosion { .. } => {
+                        behaviour.explosions += 1; behaviour.blast_victims += behaviour.run; behaviour.run = 0;
+                        behaviour.friend_blast += behaviour.friend_run; behaviour.friend_run = 0;
+                    }
+                    _ => { behaviour.run = 0; behaviour.friend_run = 0; }
                 }
                 match &record.event {
                     Event::Shot { source, team, weapon, repair, melee, .. } => {
@@ -547,6 +564,11 @@ impl Census {
                         *behaviour.grenades.entry(def.map_or(0, |d| d.0)).or_default() += 1;
                     }
                     Event::Death { target, team, attacker, attacker_team, .. } => {
+                        // Deaths by the victim's class; enemy kills by the killer's class.
+                        *behaviour.class_deaths.entry(classes.get(&target.id).copied().unwrap_or(0)).or_default() += 1;
+                        if attacker.is_some_and(|a| a.id != target.id) && attacker_team != team {
+                            *behaviour.class_kills.entry(attacker.and_then(|a| classes.get(&a.id)).copied().unwrap_or(0)).or_default() += 1;
+                        }
                         let how = match attacker {
                             None => "none",
                             Some(a) if a.id == target.id => "self",
@@ -565,6 +587,12 @@ impl Census {
                     Event::Damage { target, team, position, attacker, attacker_team, amount, .. } => {
                         *damage += 1;
                         if attacker.is_some() && !human(attacker) && !humans.contains(&target.id) { *matrix.entry(format!("{attacker_team}>{team}")).or_default() += 1; }
+                        // A bot's hit on a team mate (not himself), by the attacker's class; those a blast made.
+                        if attacker_team == team && attacker.is_some_and(|a| a.id != target.id) && !human(attacker) {
+                            behaviour.friend_run += 1;
+                            *behaviour.friend_hits.entry(attacker.and_then(|a| classes.get(&a.id)).copied().unwrap_or(0)).or_default() += 1;
+                        }
+                        if attacker.is_some_and(|a| a.id == target.id) { behaviour.self_hits += 1; }
                         if humans.contains(&target.id) {
                             behaviour.hits_on_players += 1;
                         } else if human(attacker) {
@@ -680,6 +708,11 @@ impl Census {
                 v["longestRecoveryWedgeTicks"] = self.motion.longest_wedge.into();
             }
             v["causes"] = serde_json::json!(b.causes);
+            v["friendHits"] = map(&b.friend_hits);
+            v["friendBlastHits"] = b.friend_blast.into();
+            v["selfHits"] = b.self_hits.into();
+            v["classDeaths"] = map(&b.class_deaths);
+            v["classKills"] = map(&b.class_kills);
             v["classTicks"] = map(&cl.alive);
             v["classJetTicks"] = map(&cl.jet);
             v["classJets"] = map(&cl.jets);

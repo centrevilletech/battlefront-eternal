@@ -382,6 +382,12 @@ fn ref_of<W: World + ?Sized>(w: &W, u: Option<Obj>) -> Option<Ref> {
 // ---------------------------------------------------------------------------
 // The scan.
 
+#[cfg(test)]
+thread_local! {
+    /// Test record: the controllers whose sight scan ran, in order.
+    pub(crate) static SIGHT_SCANS: std::cell::RefCell<Vec<Obj>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 /// `scan(controller, world, dispatch)`.
 pub fn scan<W: World + ?Sized>(w: &mut W, cx: &mut CombatAi, controller: Obj) -> f64 {
     let unit = w.ctl(controller).unit;
@@ -389,6 +395,9 @@ pub fn scan<W: World + ?Sized>(w: &mut W, cx: &mut CombatAi, controller: Obj) ->
     if !w.unit_scalars(unit).alive || w.ctl(controller).perception.is_none() {
         return 0.0;
     }
+    // Every scan the scheduler gives runs: no budget holds a bot's sight back (the scheduler's own cycle bounds it).
+    #[cfg(test)]
+    SIGHT_SCANS.with(|s| s.borrow_mut().push(controller));
     w.ctl_mut(controller).perception.as_mut().unwrap().heap.clear();
     let mut special = false;
     let mut targets = w.object_buffer();
@@ -609,6 +618,11 @@ pub fn record_target<W: World + ?Sized>(w: &mut W, cx: &mut Shared, controller: 
         let p = w.ctl_mut(controller).perception.as_mut().unwrap();
         p.candidate = r;
         p.candidate_point = *point;
+    }
+    // The 2005 game keeps its own crowd count (weapons_ai::swbf2_cluster_valid); the 2004 scan below shares
+    // its timestamp and must not run there.
+    if w.uses_swbf2() {
+        return;
     }
     let t = w.unit_sensor(target);
     if t.kind != 0.0 {

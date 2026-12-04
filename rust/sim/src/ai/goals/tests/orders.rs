@@ -171,3 +171,184 @@ fn an_unassigned_table_restores_released_publication_after_a_loaned_reset() {
     core.publish_objective(ci, 0);
     assert!(numbers(&arena).is_empty(), "Conquest publication clears a queued interrupt");
 }
+
+#[test]
+fn a_2005_conquest_bot_with_no_post_requests_one_instead_of_hunting() {
+    use crate::gen::{AiPostPolicy, Post, PostRef, SpawnPost};
+    let bots = vec![rifle(1.0, -10.0, 0.0), rifle(2.0, 140.0, 140.0)];
+    let conquest = Op::Add { team: 1, kind: "Conquest", weight: 100.0, target: StoredArg::None, extra: StoredArg::None };
+    let mut arena = Arena::build(&bots, None, 99, ArenaRules::Goals(vec![conquest]));
+    // Install one enemy command post and mark the navigation as 2005.
+    let post = arena.w.sim.store.post.insert(Post {
+        active: true,
+        team: 2.0,
+        position: [40.0, 0.0, 0.0],
+        ..Default::default()
+    });
+    arena.w.sim.store.command_posts.posts.push(post);
+    {
+        let battle = arena.w.ai.battle_mut().unwrap();
+        let policy = AiPostPolicy {
+            post: SpawnPost::Post(post),
+            attack: [10.0; 6],
+            defend: [10.0; 6],
+            bans: 0.0,
+            spawn: false,
+            ally: false,
+            class_spawn_points: 0.0,
+        };
+        battle.state.population.swbf2 = true;
+        battle
+            .state
+            .posts
+            .register(&arena.w.sim.store, &mut battle.state.population, policy, Default::default())
+            .unwrap();
+        let mut swbf2 = crate::ai::nav::swbf2::Swbf2Nav::new(None, Default::default(), 0);
+        swbf2.reserve_controls(battle.state.navigation.nav.controls.len());
+        battle.state.navigation.nav.swbf2 = Some(Box::new(swbf2));
+        battle.runtime.core.options.swbf2 = true;
+    }
+    let ch = arena.w.sim.store.character.iter().next().unwrap().0;
+    arena.w.sim.store.character.get_mut(ch).unwrap().objective = PostRef::Null;
+    arena.activate();
+    arena.run(15);
+    assert_ne!(
+        arena.w.sim.store.character.get(ch).unwrap().objective,
+        PostRef::Null,
+        "2005 Conquest bot without a post must request one"
+    );
+    assert_eq!(arena.bots().unwrap().observe(0), ("conquest", "objective"));
+}
+#[test]
+fn a_2005_destroy_bot_walks_around_a_wall_until_it_has_line_of_sight() {
+    let run = |wall_at_x0: bool| {
+        let bots = vec![rifle(1.0, -10.0, 0.0), rifle(2.0, 140.0, 140.0)];
+        let mast = BuildingSpec { name: "mast", team: 2.0, pos: [5.0, 0.0, 0.0], health: 1.0e9, targetable: true };
+        let mut arena = Arena::build_with_wall(&bots, Some(mast), 99, ArenaRules::Goals(vec![destroy_mast()]), wall_at_x0);
+        {
+            let battle = arena.w.ai.battle_mut().unwrap();
+            let mut swbf2 = crate::ai::nav::swbf2::Swbf2Nav::new(None, Default::default(), 0);
+            swbf2.reserve_controls(battle.state.navigation.nav.controls.len());
+            battle.state.navigation.nav.swbf2 = Some(Box::new(swbf2));
+            battle.runtime.core.options.swbf2 = true;
+        }
+        arena.activate();
+        let mut attacked = false;
+        for _ in 0..60 {
+            arena.step_one();
+            let c = arena.controller(0);
+            if is_goal_attack(&c.commands.current) || c.commands.queue.iter().any(is_goal_attack) {
+                attacked = true;
+            }
+        }
+        (attacked, arena.unit_pos(0)[0])
+    };
+    let (walled_attack, walled_x) = run(true);
+    let (clear_attack, clear_x) = run(false);
+    assert!(
+        !walled_attack && walled_x > -8.0,
+        "2005 Destroy bot behind a wall within 30 m must keep advancing instead of stopping to shoot through the wall (attacked={walled_attack}, x={walled_x:.2})"
+    );
+    assert!(
+        clear_attack && clear_x < -9.0,
+        "2005 Destroy bot with clear line of sight within 30 m must hold and attack (attacked={clear_attack}, x={clear_x:.2})"
+    );
+}
+
+#[test]
+fn a_2005_classic_bot_patrolling_its_friendly_post_does_not_churn_every_5_seconds() {
+    use crate::gen::{AiPostPolicy, Built, Post, PostAi, PostRef, RegionType, SpawnPath, SpawnPost};
+    let bots = vec![rifle(1.0, -10.0, 0.0), rifle(2.0, 140.0, 140.0)];
+    let conquest = Op::Add { team: 1, kind: "Conquest", weight: 100.0, target: StoredArg::None, extra: StoredArg::None };
+    let mut arena = Arena::build(&bots, None, 101, ArenaRules::Goals(vec![conquest]));
+    // Friendly defendable post where the bot starts, plus an enemy post with Value_ATK == 0.
+    let home = arena.w.sim.store.post.insert(Post {
+        active: true,
+        team: 1.0,
+        position: [-10.0, 0.0, 0.0],
+        radius: Some(12.0),
+        capture: Some(Built {
+            r#type: RegionType::Cylinder,
+            center: [-10.0, 0.0, 0.0],
+            radius: 12.0,
+            half: [12.0, 4.0, 12.0],
+            ..Default::default()
+        }),
+        ai: Some(PostAi {
+            spawn_path: Some(SpawnPath { present: true, points: vec![] }),
+            ..PostAi::default()
+        }),
+        ..Default::default()
+    });
+    let enemy = arena.w.sim.store.post.insert(Post {
+        active: true,
+        team: 2.0,
+        position: [120.0, 0.0, 0.0],
+        radius: Some(12.0),
+        ..Default::default()
+    });
+    arena.w.sim.store.command_posts.posts.push(home);
+    arena.w.sim.store.command_posts.posts.push(enemy);
+    {
+        let battle = arena.w.ai.battle_mut().unwrap();
+        battle.state.population.swbf2 = true;
+        battle
+            .state
+            .posts
+            .register(
+                &arena.w.sim.store,
+                &mut battle.state.population,
+                AiPostPolicy {
+                    post: SpawnPost::Post(home),
+                    attack: [0.0; 6],
+                    defend: [10.0; 6],
+                    bans: 0.0,
+                    spawn: true,
+                    ally: false,
+                    class_spawn_points: 1.0,
+                },
+                Default::default(),
+            )
+            .unwrap();
+        battle
+            .state
+            .posts
+            .register(
+                &arena.w.sim.store,
+                &mut battle.state.population,
+                AiPostPolicy {
+                    post: SpawnPost::Post(enemy),
+                    attack: [0.0; 6],
+                    defend: [10.0; 6],
+                    bans: 0.0,
+                    spawn: true,
+                    ally: false,
+                    class_spawn_points: 1.0,
+                },
+                Default::default(),
+            )
+            .unwrap();
+        let mut swbf2 = crate::ai::nav::swbf2::Swbf2Nav::new(None, Default::default(), 0);
+        swbf2.reserve_controls(battle.state.navigation.nav.controls.len());
+        battle.state.navigation.nav.swbf2 = Some(Box::new(swbf2));
+        battle.runtime.core.options.swbf2 = true;
+    }
+    let ch = arena.w.sim.store.character.iter().next().unwrap().0;
+    arena.w.sim.store.character.get_mut(ch).unwrap().objective = PostRef::Post(home);
+    arena.activate();
+    // Run past 5 s so patrol_on_tick's 5 s stale check fires while patrolling the friendly post.
+    arena.run(400);
+    let battle = arena.w.ai.battle().unwrap();
+    let ci = battle.runtime.core.controller_of_character(0).unwrap();
+    let start_time = battle.runtime.core.objective(ci).expect("objective agent active").patrol.start_time;
+    assert_eq!(
+        arena.w.sim.store.character.get(ch).unwrap().objective,
+        PostRef::Post(home),
+        "bot stays assigned to its defendable friendly post"
+    );
+    assert_eq!(
+        start_time,
+        crate::ai::control::patrol::REVALIDATE_SENTINEL,
+        "re-picking the same friendly post must not tear down and restart patrol every 5 s"
+    );
+}

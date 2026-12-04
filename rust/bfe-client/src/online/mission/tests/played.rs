@@ -232,6 +232,32 @@ struct SteppedClient {
     burst: Option<(f64, f64)>,
 }
 
+/// What scripted players need of a 2005 battle's content, loaded once for all of them: the content (each builds
+/// its own replay from it, which they never run), the registry their receivers check records against, the
+/// battle's bounds and the classes' movement.
+struct LightKit {
+    content: bfe_content_native::BattleContent,
+    descriptor: serde_json::Value,
+    bounds: bfe_sim::wire::PositionBounds,
+    classes: Vec<Option<bfe_sim::movement::soldier::swbf2::Tuning>>,
+}
+
+impl LightKit {
+    fn load(root: &std::path::Path, entry: &str, ai: &str) -> Self {
+        let query = bfe_server::config::query_for_rotation(entry, ai).unwrap();
+        let bare_map = bfe_family::swbf2::Entry::parse_complete(entry).unwrap().map;
+        let content_query = bfe_family::swbf2::content_query(&query, &bare_map).unwrap();
+        let textures = crate::scene::TextureOptions { compressed: false, max_size: 4096, capabilities: 0 };
+        let folder = GameFamily::Swbf2.content_dir(root);
+        let content = crate::scene::Scene::online_content_swbf2(&folder, &bare_map, &content_query, textures, None).unwrap();
+        let classes = Replay::new(&content).unwrap().swbf2_classes;
+        let defs = content.defs().unwrap();
+        let descriptor = crate::online::replicas::registry_descriptor(&defs.registry, GameFamily::Swbf2);
+        let bounds = bfe_sim::wire::bounds::for_battle(GameFamily::Swbf2, &content.content.battle.map_data).unwrap();
+        Self { content, descriptor, bounds, classes }
+    }
+}
+
 /// An in-process authoritative 2005 battle and its connected clients, stepped
 /// tick by tick on a virtual clock (`now += 1000 / 60` ms).
 struct SteppedBattle {
@@ -314,6 +340,30 @@ impl SteppedBattle {
             burst: None,
         });
         self.clients.len() - 1
+    }
+
+    /// A scripted player with no prediction: its receiver and sender only, on the content `kit` loaded once.
+    fn join_light(&mut self, kit: &LightKit, id: &str, delay_ms: f64) {
+        use bfe_sim::wire::revisions::{self, Supports, Table, SUPPORTS, WRITES, WRITES_SPACE};
+        let mut receiver = Box::new(Receiver::with_bounds(kit.descriptor.clone(), kit.bounds));
+        receiver.clock = crate::online::clock::Clock::online();
+        receiver.control_family = GameFamily::Swbf2;
+        let table = Table::of(if self.host.has_space() { WRITES_SPACE } else { WRITES });
+        let plan = revisions::plan(&table, &Supports::of(SUPPORTS)).unwrap();
+        receiver.network.borrow_mut().check_records(Box::new(Checks::new(plan.clone(), kit.classes.clone())));
+        receiver.swbf2_plan = Some(plan.clone());
+        let now = self.now;
+        receiver.message(true, &serde_json::to_vec(&self.host.registry_message()).unwrap(), now);
+        let welcome = self.host.add_player(id, id, false, true, false).unwrap();
+        self.host.set_plan(id, Some(plan));
+        receiver.message(true, &serde_json::to_vec(&self.host.welcome_message(&serde_json::json!({}), "server", &welcome)).unwrap(), now);
+        self.host.handle_start(id, now);
+        assert_eq!(receiver.error(), None);
+        let sender = Box::new(Sender::with_inputs(&[], crate::input_family::WireInputs::new(GameFamily::Swbf2)));
+        self.clients.push(SteppedClient {
+            id: id.to_owned(), receiver, sender, replay: Replay::new(&kit.content).unwrap(), delay_ms, rough: false, states: 0,
+            to_client: VecDeque::new(), to_server: VecDeque::new(), up_ms: 0., up_batch_ms: 0., burst: None,
+        });
     }
 
     fn enqueue_state(client: &mut SteppedClient, now: f64, bytes: &[u8]) {
@@ -842,16 +892,17 @@ fn a_player_redeploys_with_the_wave_his_view_shows() {
 }
 
 // How long a joined player waits for a body on a real 2005 battle (BFE_PLAYED_WAIT, default Mos Eisley Conquest),
-// measured in server ticks on the stepped server: a battle's opening spawn, then BFE_PLAYED_WAIT_LIVES (30)
+// measured in server ticks on the stepped server: a battle's opening spawn, then BFE_PLAYED_WAIT_LIVES (20)
 // deaths, each followed at once by the same choice as soon as his screen may take one. Per life: the ticks from the
 // death to his screen opening, from his choice to his body, and the due tick his view showed when he chose.
+// (The Classic bots of bfe-sim-38 end this battle after about 29 lives of the probe, so 30 no longer fit in it.)
 #[test]
 #[ignore = "requires BFE_SWBF2_PREPARED (a folder's prepared swbf2/.content)"]
 fn a_joined_players_spawn_waits_are_measured() {
     let prepared = std::path::PathBuf::from(std::env::var_os("BFE_SWBF2_PREPARED").expect("BFE_SWBF2_PREPARED"));
     let root = prepared.parent().and_then(std::path::Path::parent).unwrap().to_path_buf();
     let entry = std::env::var("BFE_PLAYED_WAIT").unwrap_or("swbf2/tat2:gcw:con".into());
-    let lives: usize = std::env::var("BFE_PLAYED_WAIT_LIVES").ok().and_then(|n| n.parse().ok()).unwrap_or(30);
+    let lives: usize = std::env::var("BFE_PLAYED_WAIT_LIVES").ok().and_then(|n| n.parse().ok()).unwrap_or(20);
     let mut battle = SteppedBattle::start(&root, &entry, "classic");
     battle.join(&root, &entry, "classic", "one", false, true, 40., false);
     let mut panel = Plain::default();
@@ -2394,4 +2445,73 @@ fn join_matrix_case(entry: &str, root: &std::path::Path, ticks: u32) {
         assert!(o.turns >= ticks, "{entry} p{}: {} of {ticks} turns", i + 1, o.turns);
         assert_eq!(o.snaps, 0, "{entry} p{}: prediction snapped", i + 1);
     }
+}
+
+/// The bot table with players: one 2005 battle on the in-process stepped server with `BFE_TABLE_PLAYERS` (16)
+/// scripted players joined to both sides, who walk, turn, strafe, fire and jump the whole battle, so the bots hear
+/// and see moving people as on a busy server. BFE_SWBF2_PREPARED, BFE_MISSION (`map:era:mode`), BFE_MISSION_AI
+/// (classic or enhanced), BFE_MISSION_TIER (easy, medium or hard), BFE_MISSION_SEED, BFE_MISSION_TICKS (72,000).
+/// Prints a MISSION line with the result and a BOTSTATES line with the AI's counted cost, as the missions harness
+/// does, so the table's tools read both.
+#[test]
+#[ignore = "requires BFE_SWBF2_PREPARED (a folder's prepared swbf2/.content)"]
+fn a_battle_with_scripted_players_for_the_bot_table() {
+    let prepared = std::path::PathBuf::from(std::env::var_os("BFE_SWBF2_PREPARED").expect("BFE_SWBF2_PREPARED"));
+    let root = prepared.parent().and_then(std::path::Path::parent).unwrap().to_path_buf();
+    let mission = std::env::var("BFE_MISSION").expect("BFE_MISSION is map:era:mode");
+    let entry = format!("swbf2/{mission}");
+    let ai = std::env::var("BFE_MISSION_AI").unwrap_or("classic".into());
+    let tier = std::env::var("BFE_MISSION_TIER").unwrap_or("medium".into());
+    let seed: u32 = std::env::var("BFE_MISSION_SEED").ok().and_then(|n| n.parse().ok()).unwrap_or(1);
+    let ticks: u32 = std::env::var("BFE_MISSION_TICKS").ok().and_then(|n| n.parse().ok()).unwrap_or(72_000);
+    let players: usize = std::env::var("BFE_TABLE_PLAYERS").ok().and_then(|n| n.parse().ok()).unwrap_or(16);
+    let mut query = bfe_server::config::query_for_rotation(&entry, &ai).unwrap().replace("seed=1", &format!("seed={seed}"));
+    if tier != "medium" { query.push_str(&format!("&tier={tier}")); }
+    let host = bfe_server::world_worker::NativeWorldHost::load_battle(&root, GameFamily::Swbf2, &query, 1, bfe_test_gate::OPEN).unwrap();
+    assert!(!host.has_space(), "a ground battle");
+    let mut battle = SteppedBattle { host, now: 1000., clients: Vec::new() };
+    let kit = LightKit::load(&root, &entry, &ai);
+    for i in 0..players {
+        battle.join_light(&kit, &format!("p{i}"), 40. + (i % 4) as f64 * 20.);
+    }
+    let mut states = bfe_sim::host::bot_states::BotStates::default();
+    let (mut outcome, mut alive, mut moved) = (String::new(), 0u32, 0.0);
+    let mut last: Vec<Option<[f64; 3]>> = vec![None; players];
+    for tick in 1..=ticks {
+        battle.step(|i, _| {
+            let phase = (tick + 37 * i as u32) % 400;
+            let mut held = 1u32 << ClientHeld::Forward as u8;
+            if (100..160).contains(&phase) { held |= 1 << ClientHeld::Left as u8; }
+            if (200..260).contains(&phase) { held |= 1 << ClientHeld::Right as u8; }
+            let mut command = ClientCommand { held, ..Default::default() };
+            if tick % 15 == i as u32 % 15 { command.primary_count = 1; }
+            if phase == 300 { command.actions |= 1 << ClientAction::Jump as u8; }
+            (command, ClientLook { x: if (tick + i as u32).is_multiple_of(3) { 4. } else { 0. }, y: 0. })
+        });
+        for (i, client) in battle.clients.iter_mut().enumerate() {
+            let own = &client.receiver.own;
+            if own.alive {
+                alive += 1;
+                if let Some(was) = last[i] { moved += (own.position[0] - was[0]).hypot(own.position[2] - was[2]); }
+                last[i] = Some(own.position);
+            } else {
+                last[i] = None;
+            }
+            client.receiver.publications.clear();
+        }
+        states.sample(&battle.host.context, tick).unwrap();
+        let over = battle.host.context.owned(|world| {
+            let view = world.mission_view()?;
+            let score = view.score();
+            outcome = format!("{:?}", score.outcome);
+            Some(score.over)
+        });
+        if matches!(over, Ok(Some(true))) {
+            println!("MISSION {{\"mission\":{mission:?},\"seed\":{seed},\"ticks\":{tick},\"outcome\":{outcome:?},\"players\":{players},\"playerTicksAlive\":{alive},\"playerMetres\":{moved:.0}}}");
+            println!("BOTSTATES {{\"mission\":{mission:?},\"seed\":{seed},\"ticks\":{tick},\"account\":{}}}", states.json());
+            return;
+        }
+    }
+    println!("MISSION {{\"mission\":{mission:?},\"seed\":{seed},\"ticks\":{ticks},\"outcome\":{outcome:?},\"players\":{players},\"playerTicksAlive\":{alive},\"playerMetres\":{moved:.0}}}");
+    println!("BOTSTATES {{\"mission\":{mission:?},\"seed\":{seed},\"ticks\":{ticks},\"account\":{}}}", states.json());
 }

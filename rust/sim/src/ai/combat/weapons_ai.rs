@@ -621,6 +621,10 @@ fn max_health_of(u: &UnitView) -> f64 {
 
 /// `weaponUtility(owner, weapon, target)`: (ok, score).
 pub fn weapon_utility<W: World + ?Sized>(w: &mut W, table: &WeaponAiTable, owner: Obj, weapon: usize, target: Obj) -> (bool, f64) {
+    weapon_utility_with_cluster(w, table, owner, weapon, target, false)
+}
+
+fn weapon_utility_with_cluster<W: World + ?Sized>(w: &mut W, table: &WeaponAiTable, owner: Obj, weapon: usize, target: Obj, swbf2_cluster: bool) -> (bool, f64) {
     let def = def_at(w, owner, weapon);
     let ordnance = def.get("ordnance").clone();
     let owner_kind = w.unit_scalars(owner).kind;
@@ -641,7 +645,15 @@ pub fn weapon_utility<W: World + ?Sized>(w: &mut W, table: &WeaponAiTable, owner
     }
     let ai = table.weapon_ai(&def);
     let mask = if w.uses_swbf2() { ai.ai_category_mask } else { ai.category_mask };
-    if owner_soldier && target_kind == 0.0 && mask & shl1(category_of(&t)) == 0 {
+    if w.uses_swbf2() {
+        if mask & shl1(category_of(&t)) == 0 {
+            let droideka_vehicle = target_kind == 3.0 && (mask & 8) != 0;
+            let soldier_cluster = owner_soldier && target_kind == 0.0 && swbf2_cluster;
+            if !droideka_vehicle && !soldier_cluster {
+                return (false, 0.0);
+            }
+        }
+    } else if owner_soldier && target_kind == 0.0 && mask & shl1(category_of(&t)) == 0 {
         return (false, 0.0);
     }
     if !ordnance.truthy() {
@@ -703,19 +715,104 @@ impl Default for Choice {
     }
 }
 
-/// The per-target-controller cluster timestamps.
+/// The per-target-controller cluster timestamps, and the 2005 crowd answers about the target, one per shooter team.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ClusterState {
     pub scan_at: f64,
     pub flagged_at: f64,
     pub generation: f64,
+    pub swbf2: [CrowdAnswer; CROWD_TEAMS],
+}
+
+/// How many shooter teams' crowd answers a target keeps: one for every team a battle can have.
+pub const CROWD_TEAMS: usize = 8;
+
+/// A 2005 crowd answer about a target for one shooter team (`team` NaN: none), the body and life it was made about,
+/// and when it was made.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CrowdAnswer {
+    pub team: f64,
+    pub body: Option<Obj>,
+    pub life: f64,
+    pub valid: bool,
+    pub at: f64,
+}
+
+impl Default for CrowdAnswer {
+    fn default() -> Self {
+        Self { team: f64::NAN, body: None, life: f64::NAN, valid: false, at: f64::NEG_INFINITY }
+    }
 }
 
 /// `clusters`: keyed by the target's controller, else
 /// the target.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct Clusters {
     pub states: HashMap<Obj, ClusterState>,
+    /// The 2005 crowd checks weapon choices asked for, waiting in the order asked (`ai::line`), answered after the
+    /// AI phase (`settle_swbf2_crowds`): one request per key and shooter team, its target.
+    pub asks: crate::ai::line::Line<(Obj, f64), Obj>,
+}
+
+/// Room in the line of crowd checks: one for each soldier and shooter team, every team a battle can have
+/// (`CROWD_TEAMS`) asking about up to 512 soldiers (more than a battle fields).
+const CROWD_ASKS: usize = 512 * CROWD_TEAMS;
+
+impl Default for Clusters {
+    fn default() -> Self {
+        Self { states: HashMap::new(), asks: crate::ai::line::Line::with_capacity(CROWD_ASKS) }
+    }
+}
+
+/// A 2005 crowd check a weapon choice asked for: the cluster key, the target, the shooter's team and when (s).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CrowdAsk {
+    pub key: Obj,
+    pub target: Obj,
+    pub team: f64,
+    pub asked: f64,
+}
+
+/// The end-of-tick crowd checks answered in one tick, and the tick's registry queries they stay under (the 2005
+/// Classic peak of the second simulation batch at Normal, 18 a tick): a rule of ours for the scans' cost. A check
+/// asked `END_WAIT` (s) ago or more is answered whatever room the AI phase already filled, at most
+/// `WAITED_END_CHECKS` a tick, oldest first: a check waits for room, never for ever.
+const END_CHECKS: u32 = 8;
+const CROWD_QUERY_ROOM: u32 = super::enhanced::QUERY_ROOM;
+const END_WAIT: f64 = 0.25;
+const WAITED_END_CHECKS: u32 = 2;
+
+/// The room the end-of-tick checks have in one tick (`END_CHECKS` under the query room; past it, when the AI phase
+/// left the tick `full`, `WAITED_END_CHECKS` of those that waited).
+#[derive(Clone, Copy, Debug)]
+pub struct CheckRoom {
+    left: u32,
+    past: u32,
+}
+
+impl CheckRoom {
+    pub fn new(full: bool) -> Self {
+        Self { left: END_CHECKS, past: if full { WAITED_END_CHECKS } else { 0 } }
+    }
+
+    /// Whether a check asked at `since` has waited long enough to go past a full tick.
+    pub fn waited(&self, now: f64, since: f64) -> bool {
+        now - since >= END_WAIT
+    }
+
+    /// Whether one more registry query of a check fits (in the room, or past it for one that `waited`); `take`
+    /// spends it.
+    pub fn fits<W: World + ?Sized>(&mut self, w: &W, waited: bool, take: bool) -> bool {
+        if self.left > 0 && w.queries_this_tick() < CROWD_QUERY_ROOM {
+            if take { self.left -= 1; }
+            true
+        } else if waited && self.past > 0 {
+            if take { self.past -= 1; }
+            true
+        } else {
+            false
+        }
+    }
 }
 
 impl Clusters {
@@ -725,15 +822,138 @@ impl Clusters {
     pub fn state(&mut self, target: Obj, controller: Option<Obj>, generation: f64, create: bool) -> Option<Obj> {
         let key = controller.unwrap_or(target);
         if !self.states.contains_key(&key) && create {
-            self.states.insert(key, ClusterState { scan_at: f64::NEG_INFINITY, flagged_at: f64::NEG_INFINITY, generation });
+            self.states.insert(key, ClusterState {
+                scan_at: f64::NEG_INFINITY,
+                flagged_at: f64::NEG_INFINITY,
+                generation,
+                swbf2: [CrowdAnswer::default(); CROWD_TEAMS],
+            });
         }
         let s = self.states.get_mut(&key)?;
         if controller.is_none() && s.generation != generation {
             s.scan_at = f64::NEG_INFINITY;
             s.flagged_at = f64::NEG_INFINITY;
             s.generation = generation;
+            s.swbf2 = [CrowdAnswer::default(); CROWD_TEAMS];
         }
         Some(key)
+    }
+}
+
+/// The 2005 game's crowd check on a soldier target: it passes while more than
+/// three exposed enemy soldiers stand within 9 m of him and no friendly soldier
+/// does. Enclosed vehicle crew (`targetable_false`) are ignored, pure neutrals
+/// do not inflate the enemy count, and mutual-friend locals (such as Jawas)
+/// veto the throw. An answer stands up to one second per target and shooter team; an older one (or none for
+/// this team) is asked for again and answered after the AI phase (`settle_swbf2_crowds`, a rule of ours for
+/// the scans' cost), the choice meanwhile seeing no crowd.
+pub(crate) fn swbf2_cluster_valid<W: World + ?Sized>(
+    w: &mut W,
+    clusters: &RefCell<Clusters>,
+    target: Obj,
+    shooter_team: f64,
+    now: f64,
+) -> bool {
+    let t = w.unit_sensor(target);
+    if t.kind != 0.0 {
+        return false;
+    }
+    let mut c = clusters.borrow_mut();
+    let Some(key) = c.state(target, t.controller, t.generation, true) else { return false };
+    // The answer about this life of the target (a soldier born again stands somewhere else).
+    let answer = c.states[&key].swbf2.into_iter()
+        .find(|a| a.team == shooter_team && a.body == Some(target) && a.life == t.generation);
+    let fresh = answer.is_some_and(|a| f(a.at + 1.0) > f(now));
+    if !fresh {
+        // Waits in the line (a repeated ask keeps its place); meanwhile the choice sees no crowd (the safe answer:
+        // an old one may have a friend in it now).
+        c.asks.ask((key, shooter_team), now, target);
+    }
+    fresh && answer.is_some_and(|a| a.valid)
+}
+
+/// After the AI phase (2005): the crowd checks the weapon choices asked for are answered oldest first in the room the
+/// AI phase left (`CheckRoom`); when the oldest does not fit, nothing younger goes ahead of it. (The Enhanced friend
+/// checks are made at once, for the shot or throw about to be made and the target the bot holds.)
+pub fn settle_end_of_tick<W: World + ?Sized>(w: &mut W, enhanced: Option<&mut super::enhanced::EnhancedCombat>,
+    clusters: &RefCell<Clusters>, full: bool) {
+    if enhanced.is_some() && w.uses_swbf2() {
+        w.note_scans_done();
+    }
+    let mut room = CheckRoom::new(full);
+    while serve_first_crowd(w, clusters, &mut room) {}
+}
+
+/// After the AI phase, the crowd checks alone (the 2005 Classic bots, and tests): oldest first within `CheckRoom`.
+pub fn settle_swbf2_crowds<W: World + ?Sized>(w: &mut W, clusters: &RefCell<Clusters>, full: bool) {
+    settle_end_of_tick(w, None, clusters, full);
+}
+
+/// Answers the oldest crowd check if `room` takes it; false (it keeps its place) when it does not. An ask whose
+/// target died or changed hands leaves the line unanswered, taking no room.
+fn serve_first_crowd<W: World + ?Sized>(w: &mut W, clusters: &RefCell<Clusters>, room: &mut CheckRoom) -> bool {
+    let now = w.time();
+    let (ask, waited) = {
+        let mut c = clusters.borrow_mut();
+        let Some(first) = c.asks.first() else { return false };
+        let waited = room.waited(now, first.since);
+        if !room.fits(w, waited, false) {
+            return false;
+        }
+        let first = c.asks.take_first().unwrap();
+        (CrowdAsk { key: first.who.0, target: first.what, team: first.who.1, asked: first.since }, waited)
+    };
+    if !w.unit_life(ask.target).0 {
+        return true;
+    }
+    let t = w.unit_sensor(ask.target);
+    if t.kind != 0.0 || clusters.borrow_mut().state(ask.target, t.controller, t.generation, false) != Some(ask.key) {
+        return true;
+    }
+    room.fits(w, waited, true);
+    swbf2_crowd_scan(w, clusters, ask, &t.position, t.generation, now);
+    true
+}
+
+/// One crowd scan round a soldier target, stored as the answer for the shooter's team.
+fn swbf2_crowd_scan<W: World + ?Sized>(w: &mut W, clusters: &RefCell<Clusters>, ask: CrowdAsk, at: &Vector3, life: f64, now: f64) {
+    let (target, key, shooter_team) = (ask.target, ask.key, ask.team);
+    let t_position = *at;
+    let found = w.query(&t_position, 9.0, QueryFilter::Except { except: Some(target) });
+    let mut enemies = 0u32;
+    let mut friendlies = 0u32;
+    for &u in found.iter() {
+        let us = w.unit_scalars(u);
+        if !us.alive || us.targetable_false || (us.kind != 0.0 && us.kind != 3.0) {
+            continue;
+        }
+        let d2 = length_sq32(f(us.position.x - t_position.x), f(us.position.y - t_position.y), f(us.position.z - t_position.z));
+        if d2.is_nan() || d2 >= 81.0 {
+            continue;
+        }
+        let rel = w.relation(shooter_team, us.team);
+        if rel > 0.0 {
+            friendlies += 1;
+        } else if rel < 0.0 {
+            enemies += 1;
+        }
+    }
+    let valid = enemies > 3 && friendlies == 0;
+    let mut c = clusters.borrow_mut();
+    if let Some(s) = c.states.get_mut(&key) {
+        s.scan_at = f(now);
+        // The shooter team's own answer, else the one made longest ago: each team keeps the answer it asked for.
+        let mut slot = 0;
+        for (i, a) in s.swbf2.iter().enumerate() {
+            if a.team == shooter_team {
+                slot = i;
+                break;
+            }
+            if a.at < s.swbf2[slot].at {
+                slot = i;
+            }
+        }
+        s.swbf2[slot] = CrowdAnswer { team: shooter_team, body: Some(target), life, valid, at: f(now) };
     }
 }
 
@@ -767,6 +987,78 @@ pub fn has_weapon_for_target<W: World + ?Sized>(w: &mut W, table: &WeaponAiTable
     false
 }
 
+/// Enhanced 2005: a grenade is not thrown at a target nearer than `GRENADE_SELF` metres (the thrower's own blast)
+/// or one with a friendly soldier within `GRENADE_FRIEND` metres of it.
+const GRENADE_SELF: f64 = 8.0;
+const GRENADE_FRIEND: f64 = 7.0;
+
+/// Whether a grenade at `target` would catch a friendly soldier near it (the end-of-tick check pass). Reads the
+/// registry's pooled query buffer (no allocation).
+pub(crate) fn grenade_endangers_friends<W: World + ?Sized>(w: &mut W, unit: Obj, target: Obj) -> bool {
+    let aim = w.aim_point(target);
+    let team = w.unit_scalars(unit).team;
+    let found = w.query(&aim, GRENADE_FRIEND, QueryFilter::Ally { except: unit, team });
+    for friend in found {
+        if friend == target {
+            continue;
+        }
+        let s = w.unit_scalars(friend);
+        if s.alive && (s.kind == 0.0 || s.kind == 3.0) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Enhanced 2005: whether a grenade at `target` is known clear of friends: a fresh answer (`GRENADE_REUSE` s) stands;
+/// without one, when `check_now` (the target the bot holds, or the throw about to be made) the check is made at once
+/// (one registry query) and kept. `None`: not known (another target with no fresh answer: nothing is asked for it,
+/// so no request can wait or be lost; its throw is checked at the trigger), or the bot has no Enhanced aimer.
+fn grenade_known_clear<W: World + ?Sized>(w: &mut W, controller: Obj, unit: Obj, target: Obj, now: f64, check_now: bool) -> Option<bool> {
+    let known = w.ctl(controller).perception.as_ref()?.enhanced.as_ref()?.grenade_answer(target, now);
+    if known.is_some() || !check_now {
+        return known;
+    }
+    let clear = !grenade_endangers_friends(w, unit, target);
+    if let Some(a) = w.ctl_mut(controller).perception.as_mut().and_then(|p| p.enhanced.as_mut()) {
+        a.answer_grenade(target, now, clear);
+    }
+    Some(clear)
+}
+
+/// Enhanced 2005: whether a soldier about to throw its selected grenade at `target` holds the throw (with no fresh
+/// answer about the target, the throw is checked at once): when a friend stands near the target or the target is within
+/// the thrower's own blast (`GRENADE_SELF`), unless the target is a soldier and the thrower has no other loaded
+/// weapon that can hurt it (a soldier with only grenades, or with a tool that cannot hurt a soldier, still throws at
+/// a soldier: the weapon choice's rule).
+/// The weapon choice is made now and then; the trigger is pulled every tick, so the rule is kept here too.
+pub(crate) fn grenade_throw_held<W: World + ?Sized>(w: &mut W, table: &WeaponAiTable, controller: Obj, unit: Obj, target: Obj, now: f64) -> bool {
+    if w.unit_scalars(unit).kind != 0.0 {
+        return false;
+    }
+    // Only a soldier target makes a refused grenade a soldier's fallback (the weapon choice's rule).
+    let soldier_target = w.unit_scalars(target).kind == 0.0;
+    let Some(selected) = selected_weapon(w, unit, Some(controller)) else { return false };
+    if !def_at(w, unit, selected).get("base").is_str("grenade") {
+        return false;
+    }
+    // The throw about to be made is checked now when no fresh answer stands (one registry query for a throw that is
+    // really made).
+    let Some(clear) = grenade_known_clear(w, controller, unit, target, now, true) else { return false };
+    let origin = w.origin(unit);
+    let aim = w.aim_point(target);
+    let near = length_sq32(f(aim.x - origin.x), f(aim.y - origin.y), f(aim.z - origin.z)) < GRENADE_SELF * GRENADE_SELF;
+    if clear && !near {
+        return false;
+    }
+    !soldier_target || (0..w.weapon_count(unit)).any(|i| {
+        i != selected
+            && w.weapon(unit, i).is_some_and(|wv| ammo_count(&wv) > 0.0)
+            && !def_at(w, unit, i).get("base").is_str("grenade")
+            && weapon_utility(w, table, unit, i, target).0
+    })
+}
+
 /// `selectWeapon(controller, unit, target, switchAllowed,
 /// world)`.
 pub fn select_weapon<W: World + ?Sized>(w: &mut W, cx: &mut Shared, controller: Option<Obj>, unit: Obj, target: Option<Obj>, switch_allowed: bool) -> Choice {
@@ -780,35 +1072,62 @@ pub fn select_weapon<W: World + ?Sized>(w: &mut W, cx: &mut Shared, controller: 
     let origin = w.origin(unit);
     let aim = w.aim_point(target);
     let d2 = length_sq32(f(aim.x - origin.x), f(aim.y - origin.y), f(aim.z - origin.z));
-    let owner_soldier = w.unit_scalars(unit).kind == 0.0;
+    let shooter_scalars = w.unit_scalars(unit);
+    let owner_soldier = shooter_scalars.kind == 0.0;
     let range_scale = controller.map(|c| w.ctl(c).range_scale).unwrap_or(None);
     let roll = controller.map(|c| w.ctl(c).roll);
     let swbf2 = w.uses_swbf2();
+    let target_scalars = w.unit_scalars(target);
+    let swbf2_cluster = if swbf2 && target_scalars.kind == 0.0 {
+        swbf2_cluster_valid(w, &cx.clusters, target, shooter_scalars.team, now)
+    } else {
+        false
+    };
     let mut best: Option<usize> = None;
     let mut best_score = -1.0;
     let mut best_big = false;
     let mut best_in_band = false;
+    // A rule of ours: a 2005 soldier with no other weapon that can engage this target at any range (an Ewok's
+    // spears and rocks are grenades; his tool cannot hurt a soldier) still throws a grenade the crowd rule
+    // refused rather than stand unarmed.
+    let mut grenade_fallback: Option<usize> = None;
+    let mut other_weapon = false;
+    let current = controller.and_then(|c| resolve(w, w.ctl(c).target));
     for i in 0..count {
         if !(ammo_count(&w.weapon(unit,i).expect("arsenal member")) > 0.0) {
             continue;
         }
-        let melee_throw = swbf2 && def_at(w, unit, i).get("base").is_str("meleethrow");
+        let def = def_at(w, unit, i);
+        // Enhanced 2005: a grenade is refused within `GRENADE_SELF`, or when a friend is known to stand near the
+        // target (`grenade_known_clear`: the target the bot holds is checked at once; another target with no fresh
+        // answer is not refused, so a target only a grenade can hurt is still taken, and its throw is checked at the
+        // trigger). A refused grenade stays the fallback of a soldier with no other weapon (below), so an Ewok still
+        // throws rather than stand unarmed.
+        let refused = cx.enhanced_swbf2 && owner_soldier && def.get("base").is_str("grenade") && {
+            let aimer = controller.is_some_and(|c| w.ctl(c).perception.as_ref().is_some_and(|p| p.enhanced.is_some()));
+            d2 < GRENADE_SELF * GRENADE_SELF
+                || !aimer
+                || controller.and_then(|c| grenade_known_clear(w, c, unit, target, now, current == Some(target))) == Some(false)
+        };
+        let melee_throw = swbf2 && def.get("base").is_str("meleethrow");
         if switch_allowed && melee_throw && w.melee_throw_reloading(unit) {
             continue;
         }
-        let (ok, score) = weapon_utility(w, &cx.weapons, unit, i, target);
+        let (ok, score) = weapon_utility_with_cluster(w, &cx.weapons, unit, i, target, swbf2_cluster);
         if !ok {
             continue;
         }
-        let def = def_at(w, unit, i);
+        if !def.get("base").is_str("grenade") {
+            other_weapon = true;
+        }
         let cap = capacity(&w.weapon(unit,i).expect("arsenal member"));
         let big = cap > 20.0;
         let better = best_score < score;
         let a = cx.weapons.weapon_ai(&def);
-        let range = effective_range(&cx.weapons, w.unit_scalars(unit).kind, range_scale, &def);
+        let range = effective_range(&cx.weapons, shooter_scalars.kind, range_scale, &def);
         if d2 <= f(a.min_range * a.min_range) || f(range * range) <= d2 {
             // Out of the band: a fallback while nothing in band is found.
-            if best_in_band || melee_throw {
+            if best_in_band || melee_throw || refused {
                 continue;
             }
             let (kind,speed)=w.unit_weapon_motion(unit);
@@ -823,10 +1142,39 @@ pub fn select_weapon<W: World + ?Sized>(w: &mut W, cx: &mut Shared, controller: 
             }
             continue;
         }
+        if refused {
+            // Taken as the fallback even while its answer is to come: the bot takes its target meanwhile, and the
+            // trigger waits for the answer (`grenade_throw_held`).
+            if target_scalars.kind == 0.0 && grenade_fallback.is_none() {
+                grenade_fallback = Some(i);
+            }
+            continue;
+        }
         let mut take = !best_in_band || (if best_big { big && better } else { big || better });
-        let t = w.unit(target);
-        if grenade_priority(&mut cx.clusters.borrow_mut(), roll, &t, &def, owner_soldier, now) {
-            take = true;
+        if !swbf2 {
+            let t = w.unit(target);
+            if grenade_priority(&mut cx.clusters.borrow_mut(), roll, &t, &def, owner_soldier, now) {
+                take = true;
+            }
+        } else if owner_soldier && def.get("base").is_str("grenade") {
+            // The 2005 game asks this of every in-band grenade a soldier holds, whatever came before it: a
+            // soldier target clears the choice, and a crowd round him (or a droideka) takes it back on a roll
+            // against the team's skill; for a droideka a failed roll leaves the choice as it was.
+            if target_scalars.kind == 0.0 {
+                take = false;
+            }
+            if target_scalars.kind == 3.0 || (target_scalars.kind == 0.0 && swbf2_cluster) {
+                let bot_id = v8math::to_int32(roll.unwrap_or(0.0));
+                let step = v8math::trunc(f(now * 10.0)) as i32;
+                let skill = w.team_skill(shooter_scalars.team);
+                let limit = v8math::trunc(f(swbf2_skill_t(skill) * 100.0)) as i32;
+                if bot_id.wrapping_add(step).rem_euclid(100) <= limit {
+                    take = true;
+                }
+            }
+            if !take && target_scalars.kind == 0.0 && grenade_fallback.is_none() {
+                grenade_fallback = Some(i);
+            }
         }
         if take {
             best_big = big;
@@ -835,10 +1183,17 @@ pub fn select_weapon<W: World + ?Sized>(w: &mut W, cx: &mut Shared, controller: 
             best = Some(i);
         }
     }
+    if best.is_none() && !other_weapon {
+        if let Some(i) = grenade_fallback {
+            best = Some(i);
+            best_in_band = true;
+        }
+    }
     let Some(best) = best else { return out };
+    let best_def = def_at(w, unit, best);
     out.ok = true;
     out.index = Some(best);
-    let best_ai = cx.weapons.weapon_ai(&def_at(w, unit, best));
+    let best_ai = cx.weapons.weapon_ai(&best_def);
     out.action = if swbf2 { best_ai.swbf2_action } else { best_ai.action };
     out.in_band = best_in_band;
     if switch_allowed && selected_weapon(w, unit, controller) != Some(best) {
@@ -941,14 +1296,16 @@ impl FireControl {
 pub struct Shared {
     pub weapons:Rc<WeaponAiTable>,
     pub clusters:Rc<RefCell<Clusters>>,
+    /// The battle is a 2005 one with the Enhanced AI setting (its weapon choice adds the Enhanced rules).
+    pub enhanced_swbf2:bool,
 }
 impl Clone for Shared {
-    fn clone(&self)->Self {Self {weapons:self.weapons.clone(),clusters:Rc::new(RefCell::new(self.clusters.borrow().clone()))}}
+    fn clone(&self)->Self {Self {weapons:self.weapons.clone(),clusters:Rc::new(RefCell::new(self.clusters.borrow().clone())),enhanced_swbf2:self.enhanced_swbf2}}
 }
 impl Shared {
     /// Native vehicle dispatch and combat use the same cluster authority. A
     /// scope borrows it only for the pure edit, never across a world query.
-    pub fn share(&self)->Self {Self {weapons:self.weapons.clone(),clusters:self.clusters.clone()}}
+    pub fn share(&self)->Self {Self {weapons:self.weapons.clone(),clusters:self.clusters.clone(),enhanced_swbf2:self.enhanced_swbf2}}
     pub fn register(&mut self,records:&[(String,Registered)])->usize {
         Rc::get_mut(&mut self.weapons).expect("AI records load before native services bind").register(records)
     }
@@ -1641,11 +1998,46 @@ mod swbf2_cadence_tests {
         swbf2: bool,
         throw_reloading: bool,
         line_clear: bool,
+        now: f64,
+        skill: f64,
+        lease_count: usize,
         shooter: UnitView,
         target: UnitView,
+        nearby: Vec<UnitView>,
+        relations: Vec<(f64, f64, f64)>,
         weapons: Vec<super::super::world::WeaponView>,
         selected: Option<usize>,
         ctl: super::super::world::Ctl,
+        tick_queries: u32,
+    }
+
+    impl Default for TestWeaponWorld {
+        fn default() -> Self {
+            Self {
+                swbf2: false,
+                throw_reloading: false,
+                line_clear: true,
+                now: 1.0,
+                skill: 10.0,
+                lease_count: 0,
+                shooter: UnitView::default(),
+                target: UnitView::default(),
+                nearby: Vec::new(),
+                relations: Vec::new(),
+                weapons: Vec::new(),
+                selected: None,
+                ctl: super::super::world::Ctl { perception: Some(Default::default()), ..Default::default() },
+                tick_queries: 0,
+            }
+        }
+    }
+
+    /// The weapon choice once the crowd check it asked for has been answered after the AI phase.
+    fn settled_choice(w: &mut TestWeaponWorld, shared: &mut Shared) -> Choice {
+        let _ = select_weapon(w, shared, Some(10), 1, Some(2), true);
+        let clusters = shared.clusters.clone();
+        settle_swbf2_crowds(w, &clusters, false);
+        select_weapon(w, shared, Some(10), 1, Some(2), true)
     }
 
     impl super::super::world::Draws for TestWeaponWorld {
@@ -1656,35 +2048,65 @@ mod swbf2_cadence_tests {
 
     impl World for TestWeaponWorld {
         fn uses_swbf2(&self) -> bool { self.swbf2 }
+        fn team_skill(&self, _team: f64) -> f64 { self.skill }
         fn melee_throw_reloading(&self, _unit: Obj) -> bool { self.throw_reloading }
-        fn time(&self) -> f64 { 1.0 }
+        fn time(&self) -> f64 { self.now }
+        fn queries_this_tick(&self) -> u32 { self.tick_queries }
         fn difficulty(&self) -> super::super::world::DifficultyView { Default::default() }
         fn mission_stay_in_turrets(&self) -> bool { false }
         fn mission_no_jet_obstacle_test(&self) -> bool { false }
         fn ai_stay_in_turrets(&mut self) -> bool { false }
         fn unit(&self, u: Obj) -> UnitView {
-            if u == 1 { self.shooter.clone() } else { self.target.clone() }
+            if u == self.shooter.obj {
+                self.shooter.clone()
+            } else if u == self.target.obj {
+                self.target.clone()
+            } else if let Some(found) = self.nearby.iter().find(|n| n.obj == u) {
+                found.clone()
+            } else {
+                UnitView { obj: u, ..Default::default() }
+            }
         }
         fn has_arsenal(&self, _u: Obj) -> bool { true }
         fn weapon_count(&self, _u: Obj) -> usize { self.weapons.len() }
         fn current_weapon(&self, _u: Obj, _channel: f64) -> Option<usize> { self.selected }
         fn weapon(&self, _u: Obj, index: usize) -> Option<super::super::world::WeaponView> { self.weapons.get(index).cloned() }
-        fn body_lease_count(&self, _u: Obj) -> usize { 0 }
+        fn body_lease_count(&self, _u: Obj) -> usize { self.lease_count }
         fn body_lease(&self, _u: Obj, _index: usize) -> Option<super::super::world::LeaseView> { None }
         fn weapon_settings(&self, _u: Obj, _index: usize) -> super::super::world::WeaponSettings { unimplemented!() }
         fn edit_weapon<R>(&mut self, _u: Obj, _index: usize, _edit: impl FnOnce(&mut super::super::world::WeaponSettings) -> R) -> R { unimplemented!() }
-        fn origin(&mut self, u: Obj) -> Vector3 { if u == 1 { self.shooter.position } else { self.target.position } }
+        fn origin(&mut self, u: Obj) -> Vector3 { self.unit(u).position }
         fn forward(&mut self, _u: Obj) -> Vector3 { Vector3 { x: 1.0, y: 0.0, z: 0.0 } }
-        fn aim_point(&mut self, u: Obj) -> Vector3 { if u == 1 { self.shooter.position } else { self.target.position } }
+        fn aim_point(&mut self, u: Obj) -> Vector3 { self.unit(u).position }
         fn sphere(&mut self, _u: Obj) -> super::super::world::Sphere { super::super::world::Sphere { center: Vector3::default(), radius: 1.0 } }
         fn set_intent_buttons(&mut self, _u: Obj, _b0: f64, _b1: f64) {}
         fn set_intent_aim(&mut self, _u: Obj, _aim: Option<Vector3>) {}
         fn arsenal_select(&mut self, _u: Obj, index: usize) -> bool { self.selected = Some(index); true }
         fn use_classic_random(&mut self, _u: Obj) {}
-        fn object_buffer(&self) -> crate::ai::owned::scratch::List<Obj> { unimplemented!() }
-        fn query(&mut self, _center: &Vector3, _radius: f64, _filter: QueryFilter) -> crate::ai::owned::scratch::List<Obj> { unimplemented!() }
-        fn relation(&mut self, a: f64, b: f64) -> f64 { if a == b { 1.0 } else { -1.0 } }
-        fn living(&mut self) -> crate::ai::owned::scratch::List<Obj> { unimplemented!() }
+        fn object_buffer(&self) -> crate::ai::owned::scratch::List<Obj> { crate::ai::owned::scratch::List::from(Vec::new()) }
+        fn query(&mut self, center: &Vector3, radius: f64, filter: QueryFilter) -> crate::ai::owned::scratch::List<Obj> {
+            self.tick_queries += 1;
+            let r2 = radius * radius;
+            let mut out = Vec::new();
+            for u in std::iter::once(&self.shooter).chain(std::iter::once(&self.target)).chain(self.nearby.iter()) {
+                if !u.alive { continue; }
+                if !filter.keeps(u.obj, u.team, &mut |a, b| if a == b { 1.0 } else { -1.0 }) { continue; }
+                let dx = u.position.x - center.x;
+                let dy = u.position.y - center.y;
+                let dz = u.position.z - center.z;
+                if dx * dx + dy * dy + dz * dz <= r2 {
+                    out.push(u.obj);
+                }
+            }
+            crate::ai::owned::scratch::List::from(out)
+        }
+        fn relation(&mut self, a: f64, b: f64) -> f64 {
+            if let Some(&(_, _, rel)) = self.relations.iter().find(|&&(x, y, _)| x == a && y == b) {
+                return rel;
+            }
+            if a == b { 1.0 } else { -1.0 }
+        }
+        fn living(&mut self) -> crate::ai::owned::scratch::List<Obj> { crate::ai::owned::scratch::List::from(vec![self.shooter.obj]) }
         fn los(&mut self, _from: &Vector3, _to: &Vector3, _a: Option<Obj>, _b: Option<Obj>) -> bool { self.line_clear }
         fn curves_for(&mut self, _team: f64) -> Option<super::super::world::Curves> { None }
         fn character_team(&self, _character: Obj) -> f64 { 1.0 }
@@ -1743,13 +2165,12 @@ mod swbf2_cadence_tests {
         let blaster = Rc::new(JsObj { fields: vec![("base".into(), Js::Str("cannon".into()))], def: None });
         let mut w = TestWeaponWorld {
             swbf2: true,
-            throw_reloading: false,
             line_clear: false,
             shooter: UnitView { obj: 1, alive: true, team: 1.0, generation: 1.0, ..Default::default() },
             target: UnitView { obj: 2, alive: true, team: 2.0, generation: 1.0, position: Vector3 { x: 15.0, y: 0.0, z: 0.0 }, ..Default::default() },
             weapons: vec![super::super::world::WeaponView { def: blaster, clip: 10.0, reserve: 10.0, rounds: Js::Num(10.0), ..Default::default() }],
             selected: Some(0),
-            ctl: super::super::world::Ctl { perception: Some(Default::default()), ..Default::default() },
+            ..Default::default()
         };
         assert!(!line_veto(&mut w, 10, 1), "no target, nothing to test");
         w.ctl.target = Some(Ref { obj: 2, generation: 1.0 });
@@ -1767,13 +2188,11 @@ mod swbf2_cadence_tests {
         let view = |channel: f64| super::super::world::WeaponView { def: rocket.clone(), channel: Js::Num(channel), clip: 1.0, reserve: 0.0, rounds: Js::Num(1.0), ..Default::default() };
         let mut w = TestWeaponWorld {
             swbf2: true,
-            throw_reloading: false,
-            line_clear: true,
             shooter: UnitView { obj: 1, alive: true, team: 1.0, generation: 1.0, ..Default::default() },
             target: UnitView { obj: 2, alive: true, team: 2.0, generation: 1.0, ..Default::default() },
             weapons: vec![view(2.0), view(1.0)],
             selected: Some(0),
-            ctl: super::super::world::Ctl { perception: Some(Default::default()), ..Default::default() },
+            ..Default::default()
         };
         assert!(switch_weapon(&mut w, 10, 1, 0));
         assert_eq!(w.ctl.perception.as_ref().unwrap().fire.channel, 0.0, "a channel beyond the two buttons is its place's");
@@ -1803,8 +2222,6 @@ mod swbf2_cadence_tests {
 
         let make_world = |swbf2: bool, def: Rc<JsObj>, target_kind: f64, target_category: f64| TestWeaponWorld {
             swbf2,
-            throw_reloading: false,
-            line_clear: true,
             shooter: UnitView { obj: 1, alive: true, team: 1.0, kind: 0.0, generation: 1.0, ..Default::default() },
             target: UnitView {
                 obj: 2,
@@ -1818,7 +2235,7 @@ mod swbf2_cadence_tests {
             },
             weapons: vec![super::super::world::WeaponView { def, clip: 10.0, reserve: 10.0, rounds: Js::Num(10.0), ..Default::default() }],
             selected: Some(0),
-            ctl: super::super::world::Ctl { perception: Some(Default::default()), ..Default::default() },
+            ..Default::default()
         };
 
         // 2005 bot can aim the blaster at a craft (category 3) and a building (category 4).
@@ -1881,8 +2298,6 @@ mod swbf2_cadence_tests {
         });
         let mut w = TestWeaponWorld {
             swbf2: true,
-            throw_reloading: false,
-            line_clear: true,
             shooter: UnitView { obj: 1, alive: true, team: 1.0, kind: 0.0, generation: 1.0, ..Default::default() },
             target: UnitView {
                 obj: 2,
@@ -1900,7 +2315,7 @@ mod swbf2_cadence_tests {
                 super::super::world::WeaponView { def: rifle_def, bottomless: true, rounds: Js::Num(30.0), ..Default::default() },
             ],
             selected: Some(1),
-            ctl: super::super::world::Ctl { perception: Some(Default::default()), ..Default::default() },
+            ..Default::default()
         };
         let mut shared = Shared::default();
         // Ready thrown blade in band wins over the lower-damage rifle.
@@ -1918,5 +2333,572 @@ mod swbf2_cadence_tests {
         w.target.position.x = 2.0;
         let too_close = select_weapon(&mut w, &mut shared, Some(10), 1, Some(2), true);
         assert_eq!((too_close.ok, too_close.index), (true, Some(1)));
+    }
+
+    #[test]
+    fn a_2005_grenade_requires_a_pure_enemy_cluster_or_droideka() {
+        let gren_exp = Js::Obj(Rc::new(JsObj {
+            fields: vec![
+                ("Damage".into(), Js::Num(400.0)),
+                ("DamageRadiusInner".into(), Js::Num(3.0)),
+                ("DamageRadiusOuter".into(), Js::Num(6.0)),
+            ],
+            def: None,
+        }));
+        let gren_ord = Js::Obj(Rc::new(JsObj {
+            fields: vec![("base".into(), Js::Str("grenade".into())), ("ExplosionExpire".into(), gren_exp)],
+            def: None,
+        }));
+        let gren_def = Rc::new(JsObj {
+            fields: vec![
+                ("base".into(), Js::Str("grenade".into())),
+                ("MinRange".into(), Js::Str("5".into())),
+                ("MaxRange".into(), Js::Str("25".into())),
+                ("ordnance".into(), gren_ord),
+            ],
+            def: None,
+        });
+        let rifle_ord = Js::Obj(Rc::new(JsObj {
+            fields: vec![("base".into(), Js::Str("bolt".into())), ("Damage".into(), Js::Num(40.0))],
+            def: None,
+        }));
+        let rifle_def = Rc::new(JsObj {
+            fields: vec![
+                ("base".into(), Js::Str("cannon".into())),
+                ("MinRange".into(), Js::Str("0".into())),
+                ("MaxRange".into(), Js::Str("60".into())),
+                ("ordnance".into(), rifle_ord),
+            ],
+            def: None,
+        });
+        let enemy = |obj: Obj, dx: f64| UnitView {
+            obj, alive: true, team: 2.0, kind: 0.0, generation: 1.0,
+            position: Vector3 { x: 15.0 + dx, y: 0.0, z: 0.0 }, ..Default::default()
+        };
+        let mut w = TestWeaponWorld {
+            swbf2: true,
+            now: 1.0,
+            skill: 20.0,
+            shooter: UnitView { obj: 1, alive: true, team: 1.0, kind: 0.0, generation: 1.0, ..Default::default() },
+            target: UnitView {
+                obj: 2, alive: true, team: 2.0, kind: 0.0, category: Some(0.0), generation: 1.0,
+                combat_max_health: Js::Num(100.0), position: Vector3 { x: 15.0, y: 0.0, z: 0.0 }, ..Default::default()
+            },
+            weapons: vec![
+                super::super::world::WeaponView { def: rifle_def, bottomless: true, rounds: Js::Num(30.0), ..Default::default() },
+                super::super::world::WeaponView { def: gren_def, clip: 1.0, reserve: 3.0, rounds: Js::Num(1.0), ..Default::default() },
+            ],
+            selected: Some(0),
+            ..Default::default()
+        };
+        let mut shared = Shared::default();
+        // Lone enemy soldier: grenade rejected, rifle kept.
+        let lone = settled_choice(&mut w, &mut shared);
+        assert_eq!(lone.index, Some(0));
+        // Four other enemies within 9 m, zero friendlies: cluster passes, grenade chosen.
+        w.now = 3.0;
+        w.nearby = vec![enemy(3, 1.0), enemy(4, 2.0), enemy(5, -1.0), enemy(6, -2.0)];
+        let pure = settled_choice(&mut w, &mut shared);
+        assert_eq!(pure.index, Some(1));
+        // One friendly within 9 m of target vetoes the cluster.
+        w.now = 5.0;
+        w.nearby.push(UnitView {
+            obj: 7, alive: true, team: 1.0, kind: 0.0, generation: 1.0,
+            position: Vector3 { x: 16.0, y: 0.0, z: 0.0 }, ..Default::default()
+        });
+        let mixed = settled_choice(&mut w, &mut shared);
+        assert_eq!(mixed.index, Some(0));
+        // Droideka target (kind 3.0) allows grenade even without a cluster.
+        w.now = 7.0;
+        w.nearby.clear();
+        w.target.kind = 3.0;
+        let deka = select_weapon(&mut w, &mut shared, Some(10), 1, Some(2), true);
+        assert_eq!(deka.index, Some(1));
+        // A soldier with only grenade-class weapons (e.g. spears/rocks) has no earlier in-band weapon
+        // and still engages a lone soldier without requiring a cluster.
+        w.now = 9.0;
+        w.target.kind = 0.0;
+        w.weapons.remove(0);
+        w.selected = Some(0);
+        let grenade_only = settled_choice(&mut w, &mut shared);
+        assert_eq!(grenade_only.index, Some(0));
+    }
+
+    fn grenade_view() -> super::super::world::WeaponView {
+        let exp = Js::Obj(Rc::new(JsObj {
+            fields: vec![("Damage".into(), Js::Num(400.0)), ("DamageRadiusInner".into(), Js::Num(3.0)), ("DamageRadiusOuter".into(), Js::Num(6.0))],
+            def: None,
+        }));
+        let ord = Js::Obj(Rc::new(JsObj { fields: vec![("base".into(), Js::Str("grenade".into())), ("ExplosionExpire".into(), exp)], def: None }));
+        let def = Rc::new(JsObj {
+            fields: vec![
+                ("base".into(), Js::Str("grenade".into())),
+                ("MinRange".into(), Js::Str("5".into())),
+                ("MaxRange".into(), Js::Str("25".into())),
+                ("ordnance".into(), ord),
+            ],
+            def: None,
+        });
+        super::super::world::WeaponView { def, clip: 1.0, reserve: 3.0, rounds: Js::Num(1.0), ..Default::default() }
+    }
+
+    fn small_rifle_view(max_range: &str) -> super::super::world::WeaponView {
+        let ord = Js::Obj(Rc::new(JsObj { fields: vec![("base".into(), Js::Str("bolt".into())), ("Damage".into(), Js::Num(40.0))], def: None }));
+        let def = Rc::new(JsObj {
+            fields: vec![
+                ("base".into(), Js::Str("cannon".into())),
+                ("MinRange".into(), Js::Str("0".into())),
+                ("MaxRange".into(), Js::Str(max_range.into())),
+                ("ordnance".into(), ord),
+            ],
+            def: None,
+        });
+        super::super::world::WeaponView { def, clip: 10.0, reserve: 10.0, rounds: Js::Num(10.0), ..Default::default() }
+    }
+
+    fn grenade_world(weapons: Vec<super::super::world::WeaponView>, skill: f64) -> TestWeaponWorld {
+        let mut w = TestWeaponWorld {
+            swbf2: true,
+            now: 7.0,
+            skill,
+            shooter: UnitView { obj: 1, alive: true, team: 1.0, kind: 0.0, generation: 1.0, ..Default::default() },
+            target: UnitView {
+                obj: 2, alive: true, team: 2.0, kind: 0.0, category: Some(0.0), generation: 1.0,
+                combat_max_health: Js::Num(100.0), position: Vector3 { x: 15.0, y: 0.0, z: 0.0 }, ..Default::default()
+            },
+            weapons,
+            selected: Some(0),
+            ..Default::default()
+        };
+        w.ctl.unit = Some(1);
+        w
+    }
+
+    #[test]
+    fn a_2005_crowd_answer_is_not_spoiled_by_the_2004_target_record() {
+        // A fresh crowd of five round the target, no friend of the thrower: the grenade wins as soon as the
+        // crowd check is answered, even when the 2004 target record ran on the same target in the same second.
+        let mut w = grenade_world(vec![small_rifle_view("60"), grenade_view()], 20.0);
+        w.nearby = (3..7).map(|obj| UnitView {
+            obj, alive: true, team: 2.0, kind: 0.0, generation: 1.0,
+            position: Vector3 { x: 15.0 + (obj as f64 - 4.5), y: 0.0, z: 0.0 }, ..Default::default()
+        }).collect();
+        let mut shared = Shared::default();
+        let at = w.target.position;
+        super::super::perception::record_target(&mut w, &mut shared, 10, 2, &at);
+        let pick = settled_choice(&mut w, &mut shared);
+        assert_eq!(pick.index, Some(1), "the opening crowd is seen");
+    }
+
+    #[test]
+    fn a_2005_crowd_check_is_answered_after_the_ai_phase_under_the_ticks_query_room() {
+        let mut w = grenade_world(vec![small_rifle_view("60"), grenade_view()], 20.0);
+        w.nearby = (3..7).map(|obj| UnitView {
+            obj, alive: true, team: 2.0, kind: 0.0, generation: 1.0,
+            position: Vector3 { x: 15.0 + (obj as f64 - 4.5), y: 0.0, z: 0.0 }, ..Default::default()
+        }).collect();
+        let mut shared = Shared::default();
+        let clusters = shared.clusters.clone();
+        // The choice asks (once, however often it is made) and keeps its rifle meanwhile.
+        for _ in 0..3 {
+            assert_eq!(select_weapon(&mut w, &mut shared, Some(10), 1, Some(2), true).index, Some(0));
+        }
+        assert_eq!(clusters.borrow().asks.len(), 1);
+        // A tick that has made the Classic peak of registry queries answers nothing: the ask waits.
+        w.tick_queries = CROWD_QUERY_ROOM;
+        settle_swbf2_crowds(&mut w, &clusters, true);
+        assert_eq!(clusters.borrow().asks.len(), 1);
+        assert_eq!(select_weapon(&mut w, &mut shared, Some(10), 1, Some(2), true).index, Some(0));
+        // The next tick has room: answered, and the crowd takes the grenade.
+        w.tick_queries = 0;
+        settle_swbf2_crowds(&mut w, &clusters, false);
+        assert!(clusters.borrow().asks.is_empty());
+        assert_eq!(select_weapon(&mut w, &mut shared, Some(10), 1, Some(2), true).index, Some(1));
+    }
+
+    /// An Enhanced 2005 shooter with the given weapons, its controller (10) set up for the end-of-tick checks.
+    fn enhanced_grenade_world(weapons: Vec<super::super::world::WeaponView>) -> TestWeaponWorld {
+        let mut w = grenade_world(weapons, 20.0);
+        w.shooter.controller = Some(10);
+        let mut perception = super::super::perception::Perception::default();
+        perception.aimer.direction = Vector3 { x: 1.0, y: 0.0, z: 0.0 };
+        perception.enhanced = Some(super::super::enhanced::EnhancedAimer::new(super::super::enhanced::profile(2.0), 10.0));
+        w.ctl.perception = Some(perception);
+        w
+    }
+
+    /// Six shooter teams weigh one target with a crowd of another side round it, tick after tick: each team keeps
+    /// its own answer and sees the crowd, and once the target is born again no team reads the old life's answer.
+    /// (Before, one answer a target, then four: each team's scan overwrote another's, and they never saw it.)
+    #[test]
+    fn each_shooter_team_keeps_its_own_crowd_answer_about_a_target() {
+        let mut w = grenade_world(vec![small_rifle_view("60"), grenade_view()], 20.0);
+        w.nearby = (3..7).map(|obj| UnitView {
+            obj, alive: true, team: 3.0, kind: 0.0, generation: 1.0,
+            position: Vector3 { x: 15.0 + (obj as f64 - 4.5), y: 0.0, z: 0.0 }, ..Default::default()
+        }).collect();
+        w.target.controller = Some(30);
+        let clusters = Shared::default().clusters.clone();
+        let teams = [1.0, 4.0, 5.0, 6.0, 7.0, 8.0];
+        let mut seen = [0; 6];
+        for _ in 0..60 {
+            w.now += 1. / 60.;
+            let now = w.now;
+            for (k, team) in teams.into_iter().enumerate() {
+                if swbf2_cluster_valid(&mut w, &clusters, 2, team, now) {
+                    seen[k] += 1;
+                }
+            }
+            w.tick_queries = 0;
+            settle_swbf2_crowds(&mut w, &clusters, false);
+        }
+        assert!(seen.iter().all(|&n| n >= 55), "{seen:?}");
+        // The target is born again (a controlled soldier keeps its key): no team reads the old life's answer.
+        let now = w.now;
+        assert!(swbf2_cluster_valid(&mut w, &clusters, 2, 1.0, now));
+        w.target.generation = 2.0;
+        assert!(!swbf2_cluster_valid(&mut w, &clusters, 2, 1.0, now), "a new life asks afresh");
+    }
+
+    /// An Enhanced 2005 soldier whose only weapon that can hurt a droideka is its grenade weighs one it has no answer
+    /// about: the grenade is its weapon (taking the target never waits for a check), and the throw is checked at the
+    /// trigger. (Before, a target the bot did not yet hold counted as not clear, and a target only a grenade can hurt
+    /// was never taken, so it was never checked either.)
+    #[test]
+    fn a_target_only_a_grenade_can_hurt_is_taken_and_its_throw_checked() {
+        let mut w = enhanced_grenade_world(vec![grenade_view()]);
+        w.target.kind = 3.0;
+        w.target.position.x = 18.0;
+        let mut shared = Shared { enhanced_swbf2: true, ..Default::default() };
+        assert_eq!(select_weapon(&mut w, &mut shared, Some(10), 1, Some(2), false).index, Some(0), "taken");
+        let now = w.now;
+        assert!(!grenade_throw_held(&mut w, &shared.weapons, 10, 1, 2, now), "checked at the trigger: clear");
+        // A friend beside it: the throw is held (a droideka is no soldier: no fallback rule).
+        w.nearby = vec![UnitView { obj: 4, alive: true, team: 1.0, kind: 0.0, generation: 1.0, position: Vector3 { x: 18.0, y: 0.0, z: 3.0 }, ..Default::default() }];
+        w.now += 1.0;
+        let now = w.now;
+        assert!(grenade_throw_held(&mut w, &shared.weapons, 10, 1, 2, now), "friend beside the droideka");
+    }
+
+    /// An Enhanced 2005 soldier with only grenades weighs two enemy soldiers every tick: both can be taken (taking a
+    /// target never waits for a check). (Before, one check per bot: weighing the second soldier threw away the first
+    /// one's answer, and neither ever became a target.)
+    #[test]
+    fn an_enhanced_grenade_soldier_weighing_two_soldiers_gets_an_answer_for_each() {
+        let mut w = enhanced_grenade_world(vec![grenade_view()]);
+        w.nearby = vec![UnitView {
+            obj: 3, alive: true, team: 2.0, kind: 0.0, category: Some(0.0), generation: 1.0,
+            combat_max_health: Js::Num(100.0), position: Vector3 { x: 17.0, y: 0.0, z: 0.0 }, ..Default::default()
+        }];
+        let mut shared = Shared { enhanced_swbf2: true, ..Default::default() };
+        let clusters = shared.clusters.clone();
+        let mut enhanced = super::super::enhanced::EnhancedCombat::new(2.0);
+        let mut taken = [0; 2];
+        for _ in 0..6 {
+            w.now += 1. / 60.;
+            for (k, target) in [2, 3].into_iter().enumerate() {
+                if select_weapon(&mut w, &mut shared, Some(10), 1, Some(target), false).index.is_some() {
+                    taken[k] += 1;
+                }
+            }
+            w.tick_queries = 0;
+            settle_end_of_tick(&mut w, Some(&mut enhanced), &clusters, false);
+        }
+        assert!(taken[0] >= 4 && taken[1] >= 4, "both soldiers taken once answered: {taken:?}");
+    }
+
+    /// A grenade-only soldier weighs five enemy soldiers every tick, its own target last (more than it keeps checks
+    /// for): every one can be taken every tick (taking a target never waits for a check), and its throw is never held
+    /// waiting for one (it is checked at the trigger). (Before, the first soldiers weighed held every check,
+    /// and a soldier weighed after them, though the only one in sight, was never taken.)
+    #[test]
+    fn a_grenade_soldier_takes_its_target_however_many_soldiers_it_weighs_first() {
+        let mut w = enhanced_grenade_world(vec![grenade_view()]);
+        w.nearby = (3..7).map(|obj| UnitView {
+            obj, alive: true, team: 2.0, kind: 0.0, category: Some(0.0), generation: 1.0,
+            combat_max_health: Js::Num(100.0), position: Vector3 { x: 12.0 + obj as f64, y: 0.0, z: 0.0 }, ..Default::default()
+        }).collect();
+        w.ctl.target = Some(Ref { obj: 6, generation: 1.0 });
+        let mut shared = Shared { enhanced_swbf2: true, ..Default::default() };
+        let clusters = shared.clusters.clone();
+        let mut enhanced = super::super::enhanced::EnhancedCombat::new(2.0);
+        for tick in 0..6 {
+            w.now += 1. / 60.;
+            for target in [2, 3, 4, 5, 6] {
+                assert!(select_weapon(&mut w, &mut shared, Some(10), 1, Some(target), false).index.is_some(), "{target} at {tick}");
+            }
+            let now = w.now;
+            assert!(!grenade_throw_held(&mut w, &shared.weapons, 10, 1, 6, now), "the throw is checked, never held waiting (tick {tick})");
+            w.tick_queries = 0;
+            settle_end_of_tick(&mut w, Some(&mut enhanced), &clusters, false);
+        }
+    }
+
+    /// The trigger keeps the grenade rule between weapon choices: with no fresh answer the throw is checked at once
+    /// (never held waiting), and a soldier does not throw when a friend stands beside the target and a rifle is at
+    /// hand, nor within its own blast.
+    #[test]
+    fn an_enhanced_soldier_holds_a_grenade_throw_until_its_friend_check_clears_it() {
+        let mut w = enhanced_grenade_world(vec![small_rifle_view("60"), grenade_view()]);
+        w.selected = Some(1);
+        let shared = Shared::default();
+        let (table, clusters) = (&shared.weapons, shared.clusters.clone());
+        let mut enhanced = super::super::enhanced::EnhancedCombat::new(2.0);
+        let now = w.now;
+        // No answer yet: the throw about to be made is checked at once, and it is clear.
+        assert!(!grenade_throw_held(&mut w, table, 10, 1, 2, now), "checked now, clear");
+        settle_end_of_tick(&mut w, Some(&mut enhanced), &clusters, false);
+        assert!(!grenade_throw_held(&mut w, table, 10, 1, 2, now), "clear");
+        // The target comes within the thrower's own blast: held while the rifle can take it.
+        w.target.position.x = 6.0;
+        assert!(grenade_throw_held(&mut w, table, 10, 1, 2, now), "too near");
+        w.target.position.x = 15.0;
+        // A friend three metres beside the target, a fresh check: held.
+        w.nearby = vec![UnitView { obj: 4, alive: true, team: 1.0, kind: 0.0, generation: 1.0, position: Vector3 { x: 15.0, y: 0.0, z: 3.0 }, ..Default::default() }];
+        w.now += 1.0;
+        let now = w.now;
+        assert!(grenade_throw_held(&mut w, table, 10, 1, 2, now), "checked now: friend beside the target");
+        settle_end_of_tick(&mut w, Some(&mut enhanced), &clusters, false);
+        assert!(grenade_throw_held(&mut w, table, 10, 1, 2, now), "friend beside the target");
+        // With only grenades the soldier still throws (the weapon choice's rule).
+        w.weapons = vec![grenade_view()];
+        w.selected = Some(0);
+        assert!(!grenade_throw_held(&mut w, table, 10, 1, 2, now), "grenades only");
+    }
+
+    #[test]
+    fn a_2005_crowd_check_that_waited_is_answered_in_a_tick_without_room() {
+        let mut w = grenade_world(vec![small_rifle_view("60"), grenade_view()], 20.0);
+        w.nearby = (3..7).map(|obj| UnitView {
+            obj, alive: true, team: 2.0, kind: 0.0, generation: 1.0,
+            position: Vector3 { x: 15.0 + (obj as f64 - 4.5), y: 0.0, z: 0.0 }, ..Default::default()
+        }).collect();
+        let mut shared = Shared::default();
+        let clusters = shared.clusters.clone();
+        assert_eq!(select_weapon(&mut w, &mut shared, Some(10), 1, Some(2), true).index, Some(0));
+        // Every tick full before the checks (Hard, or many players moving): the ask waits a quarter second, then is
+        // answered past the room.
+        w.tick_queries = CROWD_QUERY_ROOM + 10;
+        for _ in 0..14 {
+            w.now += 1. / 60.;
+            settle_swbf2_crowds(&mut w, &clusters, true);
+            assert_eq!(clusters.borrow().asks.len(), 1);
+        }
+        w.now += 2. / 60.;
+        settle_swbf2_crowds(&mut w, &clusters, true);
+        assert!(clusters.borrow().asks.is_empty());
+        assert_eq!(select_weapon(&mut w, &mut shared, Some(10), 1, Some(2), true).index, Some(1));
+    }
+
+    #[test]
+    fn the_2005_grenade_rule_holds_for_every_way_a_grenade_is_chosen() {
+        let mut shared = Shared::default();
+        // The primary out of its band (reach 10 m, target at 15 m): no grenade at a lone soldier.
+        let mut w = grenade_world(vec![small_rifle_view("10"), grenade_view()], 20.0);
+        assert_ne!(select_weapon(&mut w, &mut shared, Some(10), 1, Some(2), true).index, Some(1), "primary out of band");
+        // The grenade earlier in the arsenal than the rifle: no grenade at a lone soldier.
+        let mut w = grenade_world(vec![grenade_view(), small_rifle_view("60")], 20.0);
+        assert_eq!(select_weapon(&mut w, &mut shared, Some(10), 1, Some(2), true).index, Some(1), "arsenal order");
+        // A droideka with the skill roll failing: the game leaves the ordinary choice standing (only a soldier
+        // target clears it), so the grenade, scoring higher than this small rifle, is still taken.
+        let mut w = grenade_world(vec![small_rifle_view("60"), grenade_view()], 1.0);
+        w.target.kind = 3.0;
+        assert_eq!(select_weapon(&mut w, &mut shared, Some(10), 1, Some(2), true).index, Some(1), "droideka roll");
+        // A unit carrying only grenades still acts against a lone soldier.
+        let mut w = grenade_world(vec![grenade_view()], 20.0);
+        assert_eq!(select_weapon(&mut w, &mut shared, Some(10), 1, Some(2), true).index, Some(0), "grenades only");
+    }
+
+    #[test]
+    fn an_enhanced_2005_soldier_with_only_grenades_still_throws_when_the_friend_check_refuses() {
+        let mut shared = Shared { enhanced_swbf2: true, ..Default::default() };
+        // No friend-check answer yet (an Ewok's spears and rocks are grenades): still its weapon.
+        let mut w = grenade_world(vec![grenade_view()], 20.0);
+        assert_eq!(select_weapon(&mut w, &mut shared, Some(10), 1, Some(2), true).index, Some(0), "unanswered");
+        // The enemy inside the thrower's own blast distance.
+        let mut w = grenade_world(vec![grenade_view()], 20.0);
+        w.target.position.x = 6.0;
+        assert_eq!(select_weapon(&mut w, &mut shared, Some(10), 1, Some(2), true).index, Some(0), "close enemy");
+        // With a rifle that can reach, the refused grenade is not the choice.
+        let mut w = grenade_world(vec![small_rifle_view("60"), grenade_view()], 20.0);
+        assert_eq!(select_weapon(&mut w, &mut shared, Some(10), 1, Some(2), true).index, Some(0), "rifle beside");
+    }
+
+    #[test]
+    fn vehicle_weapon_respects_2005_ai_category_mask_against_infantry_and_allows_craft_or_droidekas() {
+        let mortar_ord = Js::Obj(Rc::new(JsObj {
+            fields: vec![("base".into(), Js::Str("shell".into())), ("Damage".into(), Js::Num(1500.0))],
+            def: None,
+        }));
+        let cannon_ord = Js::Obj(Rc::new(JsObj {
+            fields: vec![("base".into(), Js::Str("bolt".into())), ("Damage".into(), Js::Num(350.0))],
+            def: None,
+        }));
+        let mortar_def = Rc::new(JsObj {
+            fields: vec![
+                ("base".into(), Js::Str("cannon".into())),
+                ("MaxRange".into(), Js::Str("160".into())),
+                ("AITargetPerson".into(), Js::Str("0".into())),
+                ("AITargetAnimal".into(), Js::Str("0".into())),
+                ("AITargetDroid".into(), Js::Str("0".into())),
+                ("ordnance".into(), mortar_ord),
+            ],
+            def: None,
+        });
+        let cannon_def = Rc::new(JsObj {
+            fields: vec![
+                ("base".into(), Js::Str("cannon".into())),
+                ("MaxRange".into(), Js::Str("160".into())),
+                ("ordnance".into(), cannon_ord),
+            ],
+            def: None,
+        });
+        let make = |swbf2: bool, target_kind: f64, category: f64| TestWeaponWorld {
+            swbf2,
+            now: 10.0,
+            shooter: UnitView { obj: 1, alive: true, team: 2.0, kind: 6.0, generation: 1.0, ..Default::default() },
+            target: UnitView {
+                obj: 2,
+                alive: true,
+                team: 1.0,
+                kind: target_kind,
+                category: Some(category),
+                generation: 1.0,
+                combat_max_health: Js::Num(400.0),
+                position: Vector3 { x: 40.0, y: 0.0, z: 0.0 },
+                ..Default::default()
+            },
+            weapons: vec![
+                super::super::world::WeaponView { def: mortar_def.clone(), bottomless: true, rounds: Js::Num(4.0), ..Default::default() },
+                super::super::world::WeaponView { def: cannon_def.clone(), bottomless: true, rounds: Js::Num(20.0), ..Default::default() },
+            ],
+            selected: Some(1),
+            ..Default::default()
+        };
+        let mut shared = Shared::default();
+        // 2005 hover skips anti-vehicle mortar against a soldier and picks the cannon.
+        let mut w_soldier = make(true, 0.0, 0.0);
+        assert_eq!(select_weapon(&mut w_soldier, &mut shared, Some(10), 1, Some(2), true).index, Some(1));
+        // Against another vehicle, building, or droideka, the mortar is eligible and wins on damage.
+        let mut w_vehicle = make(true, 6.0, 3.0);
+        assert_eq!(select_weapon(&mut w_vehicle, &mut shared, Some(10), 1, Some(2), true).index, Some(0));
+        let mut w_building = make(true, 9.0, 4.0);
+        assert_eq!(select_weapon(&mut w_building, &mut shared, Some(10), 1, Some(2), true).index, Some(0));
+        let mut w_droideka = make(true, 3.0, 2.0);
+        assert_eq!(select_weapon(&mut w_droideka, &mut shared, Some(10), 1, Some(2), true).index, Some(0));
+    }
+
+    #[test]
+    fn the_2005_grenade_crowd_skips_seated_crew_and_protects_mutual_friend_or_neutral_locals() {
+        let mut shared = Shared::default();
+        // 1. Four enclosed vehicle crew (targetable_false) near a lone enemy soldier do not form a crowd.
+        let mut w = grenade_world(vec![small_rifle_view("60"), grenade_view()], 20.0);
+        w.nearby = (3..7)
+            .map(|obj| UnitView {
+                obj,
+                alive: true,
+                targetable_false: true,
+                team: 2.0,
+                kind: 0.0,
+                generation: 1.0,
+                position: Vector3 { x: 15.0 + (obj as f64 - 4.5), y: 0.0, z: 0.0 },
+                ..Default::default()
+            })
+            .collect();
+        assert_eq!(
+            settled_choice(&mut w, &mut shared).index,
+            Some(0),
+            "enclosed seated vehicle crew must not count as exposed soldiers in a grenade crowd"
+        );
+
+        // 2. Mutual-friend locals (team 3 friendly to both 1 and 2, like Mos Eisley Jawas) neither
+        // count as grenade targets nor allow a throw when standing next to four real enemies.
+        w.now = 10.0;
+        w.relations = vec![(1.0, 3.0, 1.0), (2.0, 3.0, 1.0)];
+        w.nearby = (3..7)
+            .map(|obj| UnitView {
+                obj,
+                alive: true,
+                team: 3.0,
+                kind: 0.0,
+                generation: 1.0,
+                position: Vector3 { x: 15.0 + (obj as f64 - 4.5), y: 0.0, z: 0.0 },
+                ..Default::default()
+            })
+            .collect();
+        assert_eq!(
+            settled_choice(&mut w, &mut shared).index,
+            Some(0),
+            "mutual-friend locals must not trigger grenades"
+        );
+        w.now = 12.0;
+        w.nearby = (3..7)
+            .map(|obj| UnitView {
+                obj,
+                alive: true,
+                team: 2.0,
+                kind: 0.0,
+                generation: 1.0,
+                position: Vector3 { x: 15.0 + (obj as f64 - 4.5), y: 0.0, z: 0.0 },
+                ..Default::default()
+            })
+            .collect();
+        w.nearby.push(UnitView {
+            obj: 7,
+            alive: true,
+            team: 3.0,
+            kind: 0.0,
+            generation: 1.0,
+            position: Vector3 { x: 16.0, y: 0.0, z: 0.0 },
+            ..Default::default()
+        });
+        assert_eq!(
+            settled_choice(&mut w, &mut shared).index,
+            Some(0),
+            "a mutual-friend local inside the blast zone must veto the grenade"
+        );
+
+        // 3. Pure neutral locals (relation 0) must not inflate the enemy count.
+        w.now = 14.0;
+        w.relations = vec![(1.0, 4.0, 0.0), (2.0, 4.0, 0.0)];
+        w.nearby = (3..7)
+            .map(|obj| UnitView {
+                obj,
+                alive: true,
+                team: 4.0,
+                kind: 0.0,
+                generation: 1.0,
+                position: Vector3 { x: 15.0 + (obj as f64 - 4.5), y: 0.0, z: 0.0 },
+                ..Default::default()
+            })
+            .collect();
+        assert_eq!(
+            settled_choice(&mut w, &mut shared).index,
+            Some(0),
+            "neutral locals must not inflate the grenade crowd"
+        );
+
+        // 4. Asymmetric locals (team 3 allied with team 1, hostile to team 2): team 2 sees them as
+        // valid enemy crowd members around a team 1 soldier.
+        w.now = 16.0;
+        w.shooter.team = 2.0;
+        w.target.team = 1.0;
+        w.relations = vec![(1.0, 3.0, 1.0), (2.0, 3.0, -1.0)];
+        w.nearby = (3..7)
+            .map(|obj| UnitView {
+                obj,
+                alive: true,
+                team: 3.0,
+                kind: 0.0,
+                generation: 1.0,
+                position: Vector3 { x: 15.0 + (obj as f64 - 4.5), y: 0.0, z: 0.0 },
+                ..Default::default()
+            })
+            .collect();
+        assert_eq!(
+            settled_choice(&mut w, &mut shared).index,
+            Some(1),
+            "enemies allied with the target still count as a valid grenade crowd"
+        );
     }
 }

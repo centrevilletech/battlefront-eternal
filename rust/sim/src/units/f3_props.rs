@@ -865,13 +865,17 @@ pub(crate) fn rule_property(w: &mut crate::world::owner::World, index: usize,
     let entry = &mut f3::props_in(&mut w.units).entries[index];
     match property {
         ObjectProperty::Team(team) => {
+            let target = entry.target;
             entry.team = team;
             entry.target_team = team;
-            if let RepairTarget::Building(building) = entry.target {
+            if let RepairTarget::Building(building) = target {
                 for &post in &w.sim.store.command_posts.posts {
                     let p = w.sim.store.post.get_mut(post).unwrap();
                     if p.building == Some(building) { assign_post_team(p, team); }
                 }
+            }
+            if let Some(battle) = w.ai.battle_mut() {
+                battle.state.buildings.set_team(target, team);
             }
         }
         ObjectProperty::MaxHealth(max) => {

@@ -60,6 +60,13 @@ pub struct BotStates {
     neutralised: [u32; TEAMS],
     first_capture: Option<u32>,
     seconds_run: u32,
+    /// This second's bots (team, position, state), and per team the bot-seconds walking (not fighting, not
+    /// capturing) with a soldier of the other side within 20 m (distance only: walls are not looked at).
+    this_second: Vec<(usize, [f64; 3], usize)>,
+    walk_past: [u32; TEAMS],
+    /// The AI's cost counters as last read: registry queries (peak calls and members in one tick, all calls and
+    /// members) and 2005 route walks begun (peak in one tick, all).
+    cost: [u32; 13],
     /// A spot to watch (x, z, radius): every second, one `SPOT` line on stdout per bot within the radius
     /// across the ground, with its state and what its controller holds.
     pub spot: Option<[f64; 3]>,
@@ -97,6 +104,12 @@ impl BotStates {
         let rules = crate::battle::f4_tail::event_rules_in(&w.battle);
         let bots = rules.and_then(|r| r.goal_bots_view());
         let battle = w.ai.battle();
+        if let Some(b) = battle {
+            let q = b.state.queries.work.get();
+            let r = b.state.navigation.nav.swbf2.as_ref().map_or([0; 3], |s| s.route_starts);
+            let k = b.state.queries.by_kind.get();
+            self.cost = [q[2], q[3], q[4], q[5], r[1], r[2], k[0], k[1], k[2], k[3], k[4], k[5], b.state.queries.scans_peak.get()];
+        }
         // Each living bot body's controller, by unit slot.
         let mut controller_of: HashMap<u32, usize> = HashMap::new();
         if let Some(battle) = battle {
@@ -170,7 +183,7 @@ impl BotStates {
             // An objective order's post: its owner as this bot sees it.
             let objective = match c.agent.as_ref().map(|a| &a.kind) {
                 Some(crate::ai::control::agents::AgentKind::Objective(o)) => o.post.and_then(|i| battle.state.population.post(i)),
-                _ => None,
+                _ => crate::battle::posts::spawn_post(ch.objective),
             };
             let post = objective.map_or("-", |p| {
                 let (owner, _) = crate::battle::posts::team_of(store, p);
@@ -194,6 +207,7 @@ impl BotStates {
                 IDLE
             };
             self.seconds[team][state] += 1;
+            self.this_second.push((team, at, state));
             let agent = c.agent.as_ref().map_or(-1.0, |a| a.fsm.state);
             *self.plans[state].entry(format!("{goal}/{plan} post {post} agent{agent}")).or_default() += 1;
             let watched = self.spot.is_some_and(|[x, z, r]| v8math::hypot(at[0] - x, at[2] - z) <= r);
@@ -215,7 +229,12 @@ impl BotStates {
                     crate::gen::SpawnPost::Post(r) => store.post.get(r).map(|q| q.position),
                     crate::gen::SpawnPost::MobilePost(_) => None,
                 }).map_or("-".into(), |q| format!("{}", ((q[0] - at[0]).hypot(q[2] - at[2]) / 10.0).floor() * 10.0));
-                let key = format!("fsm{} agent{agent} cmd{} {goal}/{plan} post {post} at{far} helper {helper} exec{}:{} req{}", c.fsm.state,
+                // The combat agent's engagement pattern and its state, when the bot is fighting.
+                let pattern = battle.state.agents.get_core(ci).and_then(|a| match &a.behavior {
+                    crate::ai::owned::agents::Behavior::Combat(m) => Some((m.pattern, m.patterns.state)),
+                    _ => None,
+                }).map_or("-".to_string(), |(p, s)| format!("{p}:{s}"));
+                let key = format!("fsm{} agent{agent} pat{pattern} cmd{} {goal}/{plan} post {post} at{far} helper {helper} exec{}:{} req{}", c.fsm.state,
                     c.commands.current.kind, c.executor_status(), u8::from(route),
                     request.map_or("-".into(), |d| format!("{:.0}", d.min(99.0))));
                 if watched {
@@ -227,6 +246,22 @@ impl BotStates {
                     *self.detail[state].entry(key).or_default() += 1;
                 }
             }
+        }
+        if second {
+            for (team, at, state) in &self.this_second {
+                if *state != WALKING || !(1..=2).contains(team) {
+                    continue;
+                }
+                let near = self.this_second.iter().any(|(t, p, _)| (1..=2).contains(t) && t != team
+                    && {
+                        let (x, y, z) = (p[0] - at[0], p[1] - at[1], p[2] - at[2]);
+                        x * x + y * y + z * z < 400.0
+                    });
+                if near {
+                    self.walk_past[*team] += 1;
+                }
+            }
+            self.this_second.clear();
         }
     }
 
@@ -266,8 +301,8 @@ impl BotStates {
         for (i, minute) in self.taken.iter().enumerate() {
             let _ = write!(out, "{}{minute:?}", if i == 0 { "" } else { "," });
         }
-        let _ = write!(out, "],\"neutralised\":{:?},\"firstCapture\":{}", self.neutralised,
-            self.first_capture.map_or("null".into(), |t| t.to_string()));
+        let _ = write!(out, "],\"neutralised\":{:?},\"firstCapture\":{},\"walkPast\":{:?},\"cost\":{:?}", self.neutralised,
+            self.first_capture.map_or("null".into(), |t| t.to_string()), self.walk_past, self.cost);
         out.push_str(",\"cells\":{");
         for state in SPINNING..STATES.len() {
             let mut cells: Vec<_> = self.cells.iter().filter(|((s, _, _), _)| *s == state).collect();

@@ -125,13 +125,13 @@ pub(crate) fn native_phase_in<const GOALS: bool>(w:&mut World)->u32 {
 
 /// The 2005 game's AI auto balance, recomputed at every AI update of a 2005 Classic battle with
 /// one human team (00439470): the offsets the mission's mode, points and reinforcement counts
-/// give (`difficulty::auto_balance`), 0 otherwise. Enhanced bots and 2004 battles keep theirs.
+/// give (`difficulty::auto_balance`), 0 otherwise. Enhanced 2005 bots take it too; 2004 battles keep theirs.
 fn auto_balance_swbf2(w:&mut World) {
     use crate::ai::control::difficulty::{auto_balance,BalanceInputs,FlagMode};
     use crate::battle::rules::events::Reinforcements;
     let Some((p1,p2))=w.ai.battle().and_then(|b|{
         let d=b.settings.difficulty.borrow();
-        (d.swbf2&&!d.enhanced).then(||(d.is_player_team(1.0),d.is_player_team(2.0)))
+        d.swbf2.then(||(d.is_player_team(1.0),d.is_player_team(2.0)))
     }) else {return};
     let offsets=if p1==p2 {(0,0)} else {
         w.mission_view().map_or((0,0),|view|{

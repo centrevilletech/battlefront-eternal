@@ -203,6 +203,7 @@ struct Bot {
     goal: Option<Assigned>,
     attacking: Option<EntRef>,
     next_attack: f64,
+    destroy_sight: bool,
     sample_slot: Option<usize>,
     /// Keeps its course this pass (a flag offense carrying, escorting, or
     /// within reach of a lying flag).
@@ -231,6 +232,7 @@ impl Default for Bot {
             goal: None,
             attacking: None,
             next_attack: f64::NEG_INFINITY,
+            destroy_sight: false,
             sample_slot: None,
             holds: false,
             aims: false,
@@ -673,6 +675,7 @@ impl GoalController {
         bot.plan = Plan::Idle;
         bot.next_pick = now;
         bot.next_check = now;
+        bot.destroy_sight = false;
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -682,7 +685,15 @@ impl GoalController {
     ) {
         let goal = *self.assignments.goal(link.slot).expect("assigned goal");
         self.change_goal(core, world, character, view, Some(link), now);
-        let base = match (goal.kind, world.character(character).objective) {
+        let mut objective = world.character(character).objective;
+        if goal.kind == GoalKind::Conquest
+            && objective.is_none()
+            && world.rows.state.navigation.nav.swbf2.is_some()
+        {
+            let mut draws = world.random.share();
+            objective = core.request_objective(world, &mut draws, view.ci, false);
+        }
+        let base = match (goal.kind, objective) {
             (GoalKind::Conquest, Some(post)) => Base::Objective(post),
             _ => Base::Wait,
         };
@@ -1336,16 +1347,36 @@ impl GoalController {
         if self.bots[character].attacking.is_some_and(|t| t != target) {
             // The subject's combat target changed (a rebuilt object).
             self.bots[character].attacking = None;
+            self.bots[character].destroy_sight = false;
+            self.bots[character].next_check = now;
             let mut draws = world.random.share();
             core.cancel_attack(world, &mut draws, view.ci);
         }
-        if horizontal(position, subject.position) < ATTACK_RANGE {
-            if now >= self.bots[character].next_attack && core.attack(view.ci, target) == Attack::Started {
-                self.bots[character].attacking = Some(target);
-                self.bots[character].next_attack = now + ATTACK_RETRY;
+        let dist = horizontal(position, subject.position);
+        if dist < ATTACK_RANGE {
+            let swbf2 = world.rows.state.navigation.nav.swbf2.is_some();
+            let in_sight = if !swbf2 || dist < 4.0 {
+                true
+            } else {
+                if now >= self.bots[character].next_check {
+                    let from = crate::ai::owned::live::origin(world.rows, view.unit);
+                    let to = crate::ai::owned::live::sphere(world.rows, target.unit).center;
+                    self.bots[character].destroy_sight =
+                        crate::ai::owned::live::los(world.rows, &from, &to, Some(view.unit), Some(target.unit));
+                    self.bots[character].next_check = now + 0.5;
+                }
+                self.bots[character].destroy_sight
+            };
+            if in_sight {
+                if now >= self.bots[character].next_attack && core.attack(view.ci, target) == Attack::Started {
+                    self.bots[character].attacking = Some(target);
+                    self.bots[character].next_attack = now + ATTACK_RETRY;
+                }
+                self.steer(core, world, character, view, None, Some(subject.position));
+                return;
             }
-            self.steer(core, world, character, view, None, Some(subject.position));
-            return;
+        } else {
+            self.bots[character].destroy_sight = false;
         }
         self.steer(core, world, character, view, Some(subject.position), None);
     }

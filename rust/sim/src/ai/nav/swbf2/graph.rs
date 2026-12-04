@@ -919,7 +919,7 @@ impl Swbf2Graph {
         let (s_hub, _, q, s_att, e_att) = plain;
         let inside = s_att.kind == 1 || self.contains_hub_2d(s_hub, from);
         let first = if q.hops == 0 { to } else { self.hubs[s_hub].pos() };
-        if inside || (q.hops == 0 && s_att.kind == 2) || !walled(first, true) {
+        if (inside && q.hops > 0) || (q.hops == 0 && s_att.kind == 2) || !walled(first, true) {
             return (plain, false);
         }
         let (_, e_cands) = self.attach_endpoints_2d(to, mask, can_jet, false);
@@ -947,7 +947,7 @@ impl Swbf2Graph {
                 }
             }
             let Some((_, e_hub, q)) = best else { continue };
-            if self.leads_back(hub, s_hub, e_hub, q.distance, mask, can_jet) {
+            if s_hub != e_hub && self.leads_back(hub, s_hub, e_hub, q.distance, mask, can_jet) {
                 continue;
             }
             tests += 1;

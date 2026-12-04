@@ -79,6 +79,15 @@ pub fn role_of(class: Option<&super::world::ClassView>) -> f64 {
 pub fn dispatch<W:World+?Sized>(w:&mut W,cx:&mut CombatAi,controller:Option<Obj>,unit:Obj,target:Obj,switch_allowed:bool)->Engagement {
     let mut choice = released_dispatch(w, cx, controller, unit, target, switch_allowed);
     w.foot_engagement(unit, &mut choice);
+    // An Enhanced 2005 soldier does not stand still in a fight: the standing pattern becomes the game's own
+    // pause-and-move (move to a near point, pause 1.9 s, move again). One with a sniper weapon keeps standing.
+    if choice.pattern == 2.0 && cx.enhanced.is_some() && w.uses_swbf2() && w.unit_scalars(unit).kind == 0.0 {
+        let sniper = super::weapons_ai::selected_weapon(w, unit, controller)
+            .is_some_and(|i| super::weapons_ai::sniper_weapon(&cx.shared.weapons, Some(&super::weapons_ai::def_at(w, unit, i))));
+        if !sniper {
+            choice.pattern = 3.0;
+        }
+    }
     choice
 }
 
@@ -921,7 +930,10 @@ impl CombatAgent {
                         self.aligned = true;
                         self.align_at = f(t + f(look_hold(w.uses_swbf2())));
                     } else if self.align_at < t {
-                        if self.looks < 2.0 {
+                        // An Enhanced 2005 bot looks once where its fight was, then goes back to its order
+                        // (the game's look-round turns twice more).
+                        let looks = if cx.enhanced.is_some() && w.uses_swbf2() { 0.0 } else { 2.0 };
+                        if self.looks < looks {
                             self.next_look(w);
                             self.aligned = false;
                         } else {

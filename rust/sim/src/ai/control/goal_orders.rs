@@ -308,6 +308,13 @@ impl<'a> GoalCore<'a> {
 
     pub fn set_base(&mut self, ci: usize, base: Base) -> Change { set_base(&mut self.core.controllers[ci].commands, base) }
 
+    /// Request a command-post objective for a bot that currently has none.
+    pub fn request_objective<W: AiWorld + ?Sized>(
+        &mut self, w: &mut W, d: &mut dyn Draws, ci: usize, exclude_previous: bool,
+    ) -> Option<usize> {
+        self.core.request_objective(w, d, ci, exclude_previous)
+    }
+
     /// Request a jet or force-jump on `ci` along `vector`.
     pub fn request_jet<W: AiWorld + ?Sized>(&mut self, w: &mut W, ci: usize, vector: Vec3) {
         self.core.request_jet(w, ci, vector);

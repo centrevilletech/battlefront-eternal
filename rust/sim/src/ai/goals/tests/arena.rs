@@ -29,7 +29,7 @@ use bfe_content::{
     collision::{triangle_bounds, MapCollision, TriangleGrid},
 };
 use bfe_family::GameFamily;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 const DT: f64 = 1.0 / 60.0;
@@ -303,9 +303,30 @@ pub(crate) struct Arena {
     pub handles: Rc<RefCell<Vec<Option<u32>>>>,
 }
 
+thread_local! {
+    /// The AI setting and difficulty tier the next arena is built with (Classic, Hard by default).
+    static ARENA_AI: Cell<(bool, f64)> = const { Cell::new((false, 3.0)) };
+}
+
 impl Arena {
     pub(crate) fn build(bots: &[BotSpec], building: Option<BuildingSpec>, score_limit: u32, rules: ArenaRules) -> Self {
         Self::build_with_wall(bots, building, score_limit, rules, false)
+    }
+
+    /// A 2005 arena with the Enhanced or Classic AI at difficulty `tier` (1 Easy, 2 Normal, 3 Hard).
+    pub(crate) fn build_ai(bots: &[BotSpec], rules: ArenaRules, enhanced: bool, tier: f64) -> Self {
+        ARENA_AI.with(|c| c.set((enhanced, tier)));
+        let mut arena = Self::build(bots, None, 9999, rules);
+        ARENA_AI.with(|c| c.set((false, 3.0)));
+        let battle = arena.w.ai.battle_mut().unwrap();
+        let mut swbf2 = crate::ai::nav::swbf2::Swbf2Nav::new(None, Default::default(), 0);
+        swbf2.reserve_controls(battle.state.navigation.nav.controls.len());
+        battle.state.navigation.nav.swbf2 = Some(Box::new(swbf2));
+        battle.runtime.core.options.swbf2 = true;
+        battle.runtime.core.difficulty.swbf2 = true;
+        battle.settings.difficulty.borrow_mut().swbf2 = true;
+        battle.combat.shared.enhanced_swbf2 = enhanced;
+        arena
     }
 
     pub(crate) fn build_with_wall(
@@ -645,12 +666,12 @@ impl Arena {
         if let Some(bspec) = building {
             building_mission_name = Some(bspec.name);
             let b_ref = Ref::<Building>::new(0, 1);
-            let obj_ref = Ref::<ObjectiveTarget>::new(0, 1);
-            let member = Member::ObjectiveTarget(obj_ref);
-            if bspec.targetable {
-                w.sim.store.units.list.push(member);
-            }
-            let member = bspec.targetable.then_some(member);
+            let member = if bspec.targetable {
+                let id = w.sim.store.units.add(|id| Member::ObjectiveTarget(Ref::new(id, 1)));
+                Some(Member::ObjectiveTarget(Ref::new(id, 1)))
+            } else {
+                None
+            };
             let lock_key_id = w.sim.strings.intern_str("l0");
             let name_id = w.sim.strings.intern_str(bspec.name);
             let box_pos: Vec<f32> = vec![
@@ -798,13 +819,13 @@ impl Arena {
             },
             settings: AiColdSettings {
                 seed: 42,
-                enhanced: false,
-                tier: 3.0,
-                profile_tier: 3.0,
+                enhanced: ARENA_AI.with(Cell::get).0,
+                tier: ARENA_AI.with(Cell::get).1,
+                profile_tier: ARENA_AI.with(Cell::get).1,
                 player_skill: 4.0,
                 enemy_skill: 16.0,
                 sensor_range: 75.0,
-                hard: Some(true),
+                hard: Some(ARENA_AI.with(Cell::get).1 == 3.0),
                 lod_disabled: true,
                 stream_a: 1,
                 stream_b: 2,
