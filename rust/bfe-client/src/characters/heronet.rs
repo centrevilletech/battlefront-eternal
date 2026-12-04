@@ -15,10 +15,12 @@ use bfe_presentation::network_layout::{net_kind as k, net_record as r};
 use bfe_server::world_worker::NativeWorldHost;
 use bfe_sim::units::infantry::contact::{Cause, Outcome};
 use bfe_sim::wire::melee::MeleePose;
-use bfe_sim::wire::revisions::{self, Checks, Supports, Table, WRITES};
+use bfe_sim::wire::revisions::{self, Checks, Supports, Table, WRITES, WRITES_SPACE};
 use std::collections::{HashMap, VecDeque};
 use std::io::Write;
 use three::Vector3;
+
+mod jedi;
 
 thread_local! { static DEBUG: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
 #[derive(Clone, Copy)]
@@ -288,10 +290,12 @@ struct JoinSpec<'a> {
     hero: bool,
     now: f64,
     trace: Option<String>,
+    /// The player picks his team (the server's team choice is on for him).
+    team_select: bool,
 }
 
 fn join(host: &mut NativeWorldHost, spec: JoinSpec<'_>) -> Client {
-    let JoinSpec { root, entry, ai, id, shape, fps, seed, hero, now, trace } = spec;
+    let JoinSpec { root, entry, ai, id, shape, fps, seed, hero, now, trace, team_select } = spec;
     let query = bfe_server::config::query_for_rotation(entry, ai).unwrap();
     let bare_map = bfe_family::swbf2::Entry::parse_complete(entry).unwrap().map;
     let content_query = bfe_family::swbf2::content_query(&query, &bare_map).unwrap();
@@ -328,12 +332,18 @@ fn join(host: &mut NativeWorldHost, spec: JoinSpec<'_>) -> Client {
     let mut receiver = Box::new(Receiver::with_bounds(descriptor, bounds));
     receiver.clock = crate::online::clock::Clock::online();
     receiver.control_family = GameFamily::Swbf2;
-    let table = Table::of(WRITES);
+    if let Some(space) = &replay.space {
+        let meta = space.meta.clone();
+        receiver.space = Some(crate::local::space::History::new(meta.counts));
+        receiver.space_online = Some(Box::new(crate::online::space_receiver::OnlineSpace::new(meta, bounds)));
+    }
+    // The table the server names for this battle: a battle with starfighters (Utapau) writes their records too.
+    let table = Table::of(if host.has_space() { WRITES_SPACE } else { WRITES });
     let plan = revisions::plan(&table, &Supports::of(bfe_sim::wire::revisions::SUPPORTS)).unwrap();
     receiver.network.borrow_mut().check_records(Box::new(Checks::new(plan.clone(), replay.swbf2_classes.clone())));
     receiver.swbf2_plan = Some(plan.clone());
     receiver.message(true, &serde_json::to_vec(&host.registry_message()).unwrap(), now);
-    let welcome = host.add_player(id, id, false, false, false).unwrap();
+    let welcome = host.add_player(id, id, false, false, team_select).unwrap();
     host.set_plan(id, Some(plan));
     receiver.message(true, &serde_json::to_vec(&host.welcome_message(&serde_json::json!({}), "server", &welcome)).unwrap(), now);
     host.handle_start(id, now);
@@ -669,7 +679,7 @@ fn duel() {
     let mut now = 1000.;
     let mut clients: Vec<Client> = (0..2).map(|i| {
         let id = ["one", "two"][i];
-        join(&mut host, JoinSpec { root: &root, entry: &entry, ai: "off", id, shape: shapes[i], fps: fps[i], seed: seed.wrapping_add(i as u32 * 1000), hero, now, trace: trace_dir.as_ref().map(|d| format!("{d}/{id}.jsonl")) })
+        join(&mut host, JoinSpec { root: &root, entry: &entry, ai: "off", id, shape: shapes[i], fps: fps[i], seed: seed.wrapping_add(i as u32 * 1000), hero, now, trace: trace_dir.as_ref().map(|d| format!("{d}/{id}.jsonl")), team_select: false })
     }).collect();
     let mut to_server: Vec<(f64, String, bool, Vec<u8>)> = Vec::new();
     let mut truth = Truth::default();
