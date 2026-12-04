@@ -451,7 +451,7 @@ fn gifts_in(world_ctx: &mut crate::world::owner::World, r: Ref<Unit>, generation
     let energy = energy.or_nullish(0.0);
     if energy.is_finite() && energy > 0.0 {
         if let Some(infantry) = world_ctx.units.infantry.as_deref_mut() {
-            took |= infantry.give_energy(r.slot, r.gen, generation, energy);
+            took |= infantry.give_energy(&mut world_ctx.movement.swbf2, r.slot, r.gen, generation, energy);
         }
     }
     let buff = |time: crate::ordnance::defs::Field, value: crate::ordnance::defs::Field| {

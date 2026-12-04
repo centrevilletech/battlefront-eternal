@@ -1596,15 +1596,18 @@ impl Infantry {
     }
 
     /// A 2005 power-up's energy for the soldier's present life (its body's `slab` and life `generation`): up to his
-    /// class's capacity, while he has less. Whether he took it.
-    pub(crate) fn give_energy(&mut self, slot: u32, slab: u32, generation: f64, amount: f64) -> bool {
+    /// class's capacity, while he has less, through his class's recovery (which rearms the exhausted latch). The
+    /// movement owner's copy of the life (`mirror`, what the tick's own correction and display carry) takes it in
+    /// the same tick. Whether he took it.
+    pub(crate) fn give_energy(&mut self, mirror: &mut crate::movement::Swbf2Lives, slot: u32, slab: u32, generation: f64, amount: f64) -> bool {
         let Some(life) = self.lives.get_mut(slot as usize).and_then(Option::as_mut)
             .filter(|life| life.slab == slab && life.generation == generation) else { return false };
-        let capacity = self.classes[life.class].tuning.energy_capacity;
-        if !(amount > 0.0 && life.movement.energy < capacity) {
+        let class = &self.classes[life.class];
+        if !(amount > 0.0 && life.movement.energy < class.tuning.energy_capacity) {
             return false;
         }
-        life.movement.energy = v8math::min(life.movement.energy + amount, capacity);
+        life.movement.recover(amount, &class.tuning);
+        mirror.store(slot, generation, class.name, life.movement);
         true
     }
 
@@ -2643,13 +2646,62 @@ mod input_tests {
             .unwrap();
         infantry.lives[0].as_mut().unwrap().movement.energy = 40.;
         // Another life of the slot (an older body, or a later life) takes nothing.
-        assert!(!infantry.give_energy(0, 2, 1., 150.));
-        assert!(!infantry.give_energy(0, 1, 2., 150.));
+        assert!(!infantry.give_energy(&mut movement.swbf2, 0, 2, 1., 150.));
+        assert!(!infantry.give_energy(&mut movement.swbf2, 0, 1, 2., 150.));
         // 150 on 40 stops at the class's 100.
-        assert!(infantry.give_energy(0, 1, 1., 150.));
+        assert!(infantry.give_energy(&mut movement.swbf2, 0, 1, 1., 150.));
         assert_eq!(infantry.lives[0].unwrap().movement.energy, 100.);
         // Full: the power-up is left for someone else.
-        assert!(!infantry.give_energy(0, 1, 1., 150.));
+        assert!(!infantry.give_energy(&mut movement.swbf2, 0, 1, 1., 150.));
+    }
+
+    /// A soldier at full walking speed who has spent his energy (exhausted, his sprint refused), in the jet
+    /// trooper rig with a class that sprints faster than it walks; the movement owner's copy registered.
+    fn exhausted_runner() -> (Infantry, MovementOwner, crate::collision::State, usize, Soldier, StrId) {
+        let (mut infantry, mut movement, mut collision, world, mut body, class_name) = jetpack_rig();
+        infantry.classes[0].tuning.sprint.forward = 1.5;
+        movement.swbf2.set_class(class_name, infantry.classes[0].tuning).unwrap();
+        for sprint in [false; 30].into_iter().chain([true]) {
+            if sprint {
+                infantry.lives[0].as_mut().unwrap().movement.energy = 0.;
+                infantry.lives[0].as_mut().unwrap().movement.exhausted = true;
+            }
+            infantry
+                .advance(&mut movement, &mut collision, 0, 1, class_name, 1., true, true, Controls { sprint, ..Controls::default() },
+                    None, None, &mut body, &MoveInput { forward: 1., ..MoveInput::default() }, 1. / 60., world, -1)
+                .unwrap();
+        }
+        assert!(infantry.lives[0].unwrap().movement.sprint_time.is_none(), "exhausted: no sprint");
+        assert!(infantry.lives[0].unwrap().movement.exhausted);
+        (infantry, movement, collision, world, body, class_name)
+    }
+
+    /// The movement owner's copy of a life is what the tick's own correction and display carry: an energy
+    /// power-up taken after the soldier moved (the world's order) is in it in the same tick, so a predicting client
+    /// steps the next tick from the energy and latch the server steps it from.
+    #[test]
+    fn an_energy_power_up_is_in_the_movement_copy_of_the_tick_it_is_taken() {
+        let (mut infantry, mut movement, _collision, _world, _body, class_name) = exhausted_runner();
+        assert!(infantry.give_energy(&mut movement.swbf2, 0, 1, 1., 150.));
+        let life = infantry.lives[0].unwrap().movement;
+        let (_, copy) = movement.swbf2.state(0, 1., class_name).unwrap();
+        assert_eq!((copy.energy, copy.exhausted), (life.energy, life.exhausted), "this tick's copy carries the pickup");
+    }
+
+    /// An energy power-up taken while exhausted fills him through the class's recovery, so the latch is rearmed
+    /// and he sprints on the next tick.
+    #[test]
+    fn an_energy_power_up_at_exhaustion_frees_the_sprint_next_tick() {
+        let (mut infantry, mut movement, mut collision, world, mut body, class_name) = exhausted_runner();
+        assert!(infantry.give_energy(&mut movement.swbf2, 0, 1, 1., 150.));
+        let life = infantry.lives[0].unwrap().movement;
+        assert_eq!(life.energy, 100.);
+        assert!(!life.exhausted, "a full soldier is no longer exhausted");
+        infantry
+            .advance(&mut movement, &mut collision, 0, 1, class_name, 1., true, true, Controls { sprint: true, ..Controls::default() },
+                None, None, &mut body, &MoveInput { forward: 1., ..MoveInput::default() }, 1. / 60., world, -1)
+            .unwrap();
+        assert!(infantry.lives[0].unwrap().movement.sprint_time.is_some(), "he sprints the tick after the pickup");
     }
 
     #[test]
