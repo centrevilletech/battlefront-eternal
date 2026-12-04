@@ -205,7 +205,7 @@ impl Rig {
 
     /// A soldier's own blasts beside him, as his: his thermal detonator at 1 m and 3 m, his rocket into the floor
     /// 0.5 m away, his mine 3 m away set off by an enemy stood on it. Rows `grenade-own`, `rocket-own`, `mine-own`.
-    fn own_rows(&mut self, v: &Victim, posture: u8, (dx, dz): (f64, f64), victims: &[Victim]) {
+    fn own_rows(&mut self, v: &Victim, posture: u8, (dx, dz): (f64, f64)) {
         let (feet, yaw) = (v.feet, 0.0);
         let carried = |part: &str| v.weapons.iter().find(|w| w.contains(part) && !w.contains("award")).cloned();
         let floor_at = |rig: &Rig, d: f64| {
@@ -228,7 +228,8 @@ impl Rig {
         }
         if let Some(weapon) = carried("mine") {
             let at = floor_at(self, 3.0);
-            let enemy = victims.iter().find(|e| e.alive && e.team != v.team && e.slot != v.slot).map(|e| e.slot);
+            // An enemy alive now (the last mine row's may have died on it).
+            let enemy = self.world(|w| w.probe_victims()).into_iter().find(|e| e.alive && e.team != v.team && e.slot != v.slot).map(|e| e.slot);
             let damage = enemy.and_then(|enemy| self.mine_take(v.slot, feet, posture, enemy, &weapon, at));
             self.row("mine-own", v, posture, 3.0, damage);
         }
@@ -237,9 +238,11 @@ impl Rig {
     /// The damage the soldier in `victim` takes from his own mine put down at `at` and set off by the enemy in
     /// `enemy` stood on it (both held still), within a second.
     fn mine_take(&mut self, victim: u32, feet: [f64; 3], posture: u8, enemy: u32, weapon: &str, at: [f64; 3]) -> Option<f64> {
+        let before: Vec<(u32, u32)> = self.world(|w| w.probe_items()).into_iter().map(|i| (i.0, i.1)).collect();
         if !self.world(|w| w.probe_stand(victim, feet, 0.0, posture, Some(BIG))) || !self.world(|w| w.probe_put_item(victim, weapon, at)) {
             return None;
         }
+        let mine = self.world(|w| w.probe_items()).into_iter().map(|i| (i.0, i.1)).find(|i| !before.contains(i))?;
         for _ in 0..60 {
             self.world(|w| (w.probe_stand(victim, feet, 0.0, posture, None), w.probe_stand(enemy, at, 0.0, 0, None)));
             self.step();
@@ -247,11 +250,14 @@ impl Rig {
             if !alive {
                 return None;
             }
-            if health < BIG {
+            let gone = !self.world(|w| w.probe_items()).iter().any(|i| (i.0, i.1) == mine && !i.3);
+            if gone {
+                // It went off this tick: whatever it did to him is all there is.
                 return Some(BIG - health);
             }
         }
-        Some(0.0)
+        // It never went off: nothing measured.
+        None
     }
 
     /// Every row of the table for every class seen (one victim each, bots and the human); with `own_only`, only
@@ -282,7 +288,7 @@ impl Rig {
             let (feet, yaw) = (v.feet, 0.0);
             let postures: &[u8] = if v.human { &[0, 1, 2] } else { &[0] };
             for &posture in postures {
-                self.own_rows(&v, posture, (dx, dz), &victims);
+                self.own_rows(&v, posture, (dx, dz));
                 if own_only {
                     continue;
                 }
