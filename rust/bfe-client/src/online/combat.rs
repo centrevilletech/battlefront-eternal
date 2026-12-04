@@ -380,6 +380,34 @@ fn wall() -> f64 {
 fn number(v: &bfe_content::Value, key: &str) -> f64 {
     v.get(key).and_then(bfe_content::Value::as_f64).unwrap_or(0.)
 }
+/// The flight of a round the player's own launcher fires, drawn ahead of the
+/// world's copy from the tick his replay fires it (its class and style are the
+/// caller's): a missile or a shell in either game, and in 2004 a bullet with a
+/// model (the jet trooper's rocket). A 2005 missile leaves at MinSpeed when it
+/// has an Acceleration and speeds up to its Velocity, as the 2005 world flies
+/// it; a 2004 round flies at its Velocity from the start, the 2004 world
+/// reading neither key. None for any other round.
+fn launcher_flight(round: &bfe_content::Value, swbf2: bool) -> Option<Launcher> {
+    let base = round.get("base").and_then(bfe_content::Value::as_str)?;
+    let modelled_bullet = !swbf2 && base == "bullet" && round.get("GeometryName").is_some();
+    if !matches!(base, "missile" | "shell") && !modelled_bullet {
+        return None;
+    }
+    let top = number(round, "Velocity");
+    let (accel, min) = (number(round, "Acceleration"), number(round, "MinSpeed"));
+    let start = if swbf2 && base == "missile" && accel > 0. && min > 0. && min < top { min } else { top };
+    let gravity = round.get("Gravity").and_then(bfe_content::Value::as_f64).unwrap_or(1.);
+    Some(Launcher {
+        definition: 0,
+        style: 0,
+        start,
+        accel: if start < top { accel } else { 0. },
+        top,
+        fall: if base == "shell" { 9.8 * gravity } else { 0. },
+        span: number(round, "LifeSpan").max(0.1),
+    })
+    .filter(|l| l.top > 0. && l.top.is_finite())
+}
 /// Pending effects from here up are Enhanced destruction (this plus the
 /// explosion's combat definition), not effect groups.
 const ENHANCED_DEATH: usize = usize::MAX / 2;
@@ -717,10 +745,8 @@ impl Combat {
                     .collect()
             })
             .collect();
-        // The rockets and shells drawn ahead of the world: a 2005 missile
-        // leaves at MinSpeed when it has an Acceleration (up to 9000) and speeds
-        // up to its Velocity, as the world flies it; a shell falls at 9.8 m/s2
-        // times its Gravity.
+        // The rockets and shells drawn ahead of the world (`launcher_flight`),
+        // those the battle draws with a model or a trail.
         let launchers = defs
             .weapons
             .iter()
@@ -731,30 +757,14 @@ impl Combat {
                     .map(|charge| {
                         let field = |key: &str| charge.and_then(|charge| charge.get(key)).or_else(|| weapon.record.get(key));
                         let round = field("ordnance")?;
-                        let base = round.get("base").and_then(bfe_content::Value::as_str)?;
-                        if !swbf2 || !matches!(base, "missile" | "shell") {
-                            return None;
-                        }
+                        let flight = launcher_flight(round, swbf2)?;
                         let definition = defs.combat_id(round)? as usize;
                         let style = definitions.get(definition).copied().flatten()?;
                         let look = &styles[style];
                         if look.model.is_none() && look.trail.is_none() && look.enhanced_trail.is_none() {
                             return None;
                         }
-                        let top = number(round, "Velocity");
-                        let (accel, min) = (number(round, "Acceleration"), number(round, "MinSpeed"));
-                        let start = if base == "missile" && accel > 0. && min > 0. && min < top { min } else { top };
-                        let gravity = round.get("Gravity").and_then(bfe_content::Value::as_f64).unwrap_or(1.);
-                        Some(Launcher {
-                            definition,
-                            style,
-                            start,
-                            accel: if start < top { accel } else { 0. },
-                            top,
-                            fall: if base == "shell" { 9.8 * gravity } else { 0. },
-                            span: number(round, "LifeSpan").max(0.1),
-                        })
-                        .filter(|l| l.top > 0. && l.top.is_finite())
+                        Some(Launcher { definition, style, ..flight })
                     })
                     .collect()
             })
@@ -2570,6 +2580,27 @@ mod tests {
         let flight = first_drawn_flight(334.933, 0.0106, 334.933);
         let elapsed = (334.933 - flight) / 60.;
         assert!(elapsed > 0.0105 && elapsed < 0.0106, "{elapsed}");
+    }
+
+    // Every launcher's rocket of both games leaves the launcher on the player's screen at the tick
+    // his replay fires it, flying as its own world flies it; a rifle's bolt or a 2005 bullet does not
+    // take this path (bolts have their own).
+    #[test]
+    fn every_launchers_own_rocket_is_drawn_ahead_in_both_games() {
+        let parse = |text: &str| bfe_content::json::parse(text).unwrap();
+        let flight = |text: &str, swbf2: bool| launcher_flight(&parse(text), swbf2).map(|l| (l.start, l.accel, l.top, l.fall, l.span));
+        // The 2004 torpedo launchers' missile, the mortar's shell and the jet trooper's rocket.
+        assert_eq!(flight(r#"{"base":"missile","Velocity":55,"LifeSpan":8}"#, false), Some((55., 0., 55., 0., 8.)));
+        assert_eq!(flight(r#"{"base":"shell","Velocity":40,"Gravity":1.75,"LifeSpan":3}"#, false), Some((40., 0., 40., 9.8 * 1.75, 3.)));
+        assert_eq!(flight(r#"{"base":"bullet","Velocity":40,"LifeSpan":8,"GeometryName":"com_weap_missile"}"#, false), Some((40., 0., 40., 0., 8.)));
+        // The 2004 world reads no MinSpeed or Acceleration: such keys change nothing there.
+        assert_eq!(flight(r#"{"base":"missile","Velocity":55,"MinSpeed":20,"Acceleration":80,"LifeSpan":8}"#, false), Some((55., 0., 55., 0., 8.)));
+        // The 2005 rocket launcher's missile: MinSpeed, then Acceleration up to Velocity.
+        assert_eq!(flight(r#"{"base":"missile","Velocity":100,"MinSpeed":20,"Acceleration":80,"LifeSpan":5}"#, true), Some((20., 80., 100., 0., 5.)));
+        // Not drawn ahead here: bolts, a bullet without a model, any 2005 bullet.
+        assert_eq!(flight(r#"{"base":"bolt","Velocity":150}"#, false), None);
+        assert_eq!(flight(r#"{"base":"bullet","Velocity":40}"#, false), None);
+        assert_eq!(flight(r#"{"base":"bullet","Velocity":400,"GeometryName":"x"}"#, true), None);
     }
 
     #[test]
