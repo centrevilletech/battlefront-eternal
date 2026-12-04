@@ -1374,6 +1374,22 @@ impl Infantry {
         }
     }
 
+    /// Test support: every living, unseated melee soldier's combo state name, whether that state
+    /// guards (deflects), his energy and the tick his deflect reaction began, if one plays.
+    pub(crate) fn guard_states(
+        &self,
+        store: &crate::gen::Store,
+        mut visit: impl FnMut(u32, f64, &str, bool, f64, Option<u32>),
+    ) {
+        for slot in 0..self.heroes.len() {
+            let Some(generation) = self.unseated_life(store, slot) else { continue };
+            let (Some(hero), Some(life)) = (self.heroes[slot].as_ref(), self.lives.get(slot).and_then(Option::as_ref)) else { continue };
+            let Some(weapon) = self.weapons.get(hero.class).and_then(Option::as_ref) else { continue };
+            let name = weapon.machine.state_name(hero.state.state);
+            visit(slot as u32, generation, name, life.guard.is_some(), life.movement.energy, hero.reaction.map(|r| r.0));
+        }
+    }
+
     /// Every living, unseated hero that carries a throw: when its throw animation began and,
     /// while the blade is out, what a viewer needs to replay the flight.
     pub(crate) fn throws(
