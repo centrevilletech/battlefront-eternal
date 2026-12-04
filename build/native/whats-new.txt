@@ -4,7 +4,5 @@
 # The game shows them once after it updates (What's new), in the update notice, and in Options,
 # UPDATES under separate NEW and BUG FIXES headings. Lines starting with # are comments and are
 # not shown. Write them for each preview in the change that merges it; no dashes between words.
-New: Battlefront II vehicles, thrown grenades, mines, pickups and deployed turrets take the light of the place they are in, as soldiers do: a room's own colours and lamps.
-Fixed: Battlefront II droidekas are no longer drawn black. They were lit by the 2004 game's light, which Coruscant, Mustafar and other maps leave dark.
-Fixed: On Coruscant, soldiers and droids no longer turn black in a doorway's shadow with Enhanced shadows on.
-Fixed: With the render scale above 100 percent, 4x antialiasing no longer repeats work the larger picture already does, so frames are faster on Macs and integrated graphics
+New: With the render scale above 100 percent, water, bloom and soft focus are worked out at the window's size, so large battles run faster on Macs and integrated graphics with the same picture
+Fixed: Frame rate at high render scales in Enhanced: an Apple M4 at 150 percent scale went from about 34 to about 20 milliseconds a frame in a 32 per team battle
