@@ -960,17 +960,38 @@ impl Arsenal<'_> {
 
     /// Every weapon's tick, as `update`, for a battle of `family`. Returns, for
     /// each channel, whether its weapon spent the trigger's press this tick:
-    /// fired, began a throw or a charge on it. A press none of them spent (the
-    /// weapon reloading or still waiting, the soldier unable to fire) is the
-    /// caller's to keep or let go.
+    /// fired or began a throw on it. A press none of them spent (the weapon
+    /// reloading or still waiting, the soldier unable to fire, a charge, which
+    /// lets go at the release) is the caller's to keep or let go.
     #[allow(clippy::too_many_arguments)]
     pub fn update_for_family(&mut self, defs: &WeaponDefs, family: bfe_family::GameFamily, dt: f64, input: &ArsenalInput, aim: &Aim, blocked: bool, draws: &mut dyn WeaponDraws, out: &mut Vec<Shot>) -> [bool; 2] {
         let primary = self.current(defs, 0);
         let secondary = self.current(defs, 1);
+        let swbf2 = family == bfe_family::GameFamily::Swbf2;
+        // A 2005 weapon in hand whose soldier may not fire stops what it was
+        // doing, as the game's weapon stops when its soldier's state forbids
+        // firing: a charge ends with nothing thrown, and the rounds of a shot
+        // still in its wind-up (or the rest of a salvo) are not fired.
+        if blocked && swbf2 {
+            for i in [primary, secondary].into_iter().flatten() {
+                let thrown = self.weapons[i].thrown(defs);
+                let w = &mut self.weapons[i];
+                if w.charging {
+                    w.charging = false;
+                    w.held = 0.0;
+                    w.base_level();
+                    draws.level_written(i as u32, w.level);
+                }
+                if w.salvos_left > 0.0 && !thrown {
+                    w.salvos_left = 0.0;
+                }
+            }
+        }
         let none = Trigger::default();
         // A 2005 secondary press its weapon cannot take yet (still reloading
-        // or waiting) leaves the gun in hand free: the press only waits.
-        let takes = |w: &Weapon| family != bfe_family::GameFamily::Swbf2 || (!w.reloading() && w.wait <= EPSILON);
+        // or waiting, or charging) leaves the gun in hand free: the press only
+        // waits.
+        let takes = |w: &Weapon| !swbf2 || (!w.reloading() && w.wait <= EPSILON && !w.charging);
         let second_busy = match secondary {
             Some(s) => self.weapons[s].busy() || (input.secondary.pressed && !self.weapons[s].empty() && takes(&self.weapons[s])),
             None => false,
@@ -991,11 +1012,14 @@ impl Arsenal<'_> {
             let reload = Some(i) == primary && input.reload;
             let class = defs.class(self.weapons[i].def);
             let w = &self.weapons[i];
-            let (salvos, throw_time, charging, rounds) = (w.salvos_left, w.throw_time, w.charging, out.len());
+            let (salvos, throw_time, rounds) = (w.salvos_left, w.throw_time, out.len());
             self.weapons[i].update_for_family(i as u32, class, family, dt, selected, &trigger, reload, aim, draws, out);
+            // A charge spends nothing: the game marks a trigger spent only on
+            // a single shot's pull, so the button still down after a charge
+            // was put away is the next weapon's press.
             if let (Some(c), true) = (channel, trigger.pressed) {
                 let w = &self.weapons[i];
-                spent[c] |= out.len() > rounds || (w.salvos_left > 0.0 && salvos <= 0.0) || (w.throw_time >= 0.0 && throw_time < 0.0) || (w.charging && !charging);
+                spent[c] |= out.len() > rounds || (w.salvos_left > 0.0 && salvos <= 0.0) || (w.throw_time >= 0.0 && throw_time < 0.0);
             }
         }
         spent
