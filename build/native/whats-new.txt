@@ -4,5 +4,5 @@
 # The game shows them once after it updates (What's new), in the update notice, and in Options,
 # UPDATES under separate NEW and BUG FIXES headings. Lines starting with # are comments and are
 # not shown. Write them for each preview in the change that merges it; no dashes between words.
-New: Shadows cost less when the camera moves: a shadow map that has to be redrawn is drawn once instead of being copied whole first, which trims the slowest frames in large battles
-Fixed: Moving the camera across a large map no longer causes short slow frames from shadow maps being copied in full
+New: Battlefront II puts your own team's reinforcements or points first at the top of the screen, on the left in blue, with the enemy's on the right in red, as the original game does
+Fixed: Battlefront II no longer swaps the two teams' reinforcement counts when your side is the map's second team (the Republic on Coruscant, for one), so running out no longer looks like a win
