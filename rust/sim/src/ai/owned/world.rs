@@ -360,7 +360,7 @@ impl<C:Changes+?Sized,M:Mounted,S:Services<C,M>> AiWorld for World<'_,'_,C,M,S> 
     fn tickets(&self,team:f64)->Option<f64> {Some(crate::battle::spawning::tickets(row_store!(self.rows),team))}
     fn reinforcements(&self,team:f64)->Option<f64> {counted(row_store!(self.rows),team)}
     fn mine_ground_height(&mut self, point: Vec3) -> f64 { Services::mine_ground_height(self.services,self.rows,self.random,self.combat,self.facts,self.settings,point) }
-    // bots4's redraw of a floorless walk point (a rule of ours) under the tick's ray room: without room the draw
+    // The redraw of a floorless walk point (a rule of ours) under the tick's ray room: without room the draw
     // stands, as the game takes it.
     fn objective_floor(&mut self, point: Vec3) -> bool {
         !super::walk::ray_room(self.rows.w, 1) || super::live::supported_floor(self.rows.w,point,2.,8.).is_some()

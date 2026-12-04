@@ -1474,6 +1474,8 @@ fn swbf2_drops(class: &str, side_classes: Option<&Value>, inherited: &[(String, 
 fn swbf2_item_from_classes(classes: &Value, name: &str) -> Option<Value> {
     let mut obj = swbf2_class_record(classes, "entc", name)?;
     for (k, v) in read_property_pairs(obj.get("properties")) {
+        // Model names are matched in lower case, as the pieces pack lists them (and as weapon models are read).
+        let v = if k.eq_ignore_ascii_case("GeometryName") { v.to_ascii_lowercase() } else { v };
         obj.set(Rc::from(k.as_str()), Value::str(&v));
     }
     Some(coerce_swbf2_item(&Value::Object(Rc::new(obj))))

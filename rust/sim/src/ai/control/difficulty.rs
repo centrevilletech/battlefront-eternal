@@ -374,7 +374,7 @@ pub struct MissionCall {
 }
 
 /// Every team's skill by tier, Enhanced.
-/// What the game's AI auto balance reads at one AI update (00439470, 004393b0, 00439320).
+/// What the game's AI auto balance reads at one AI update.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BalanceInputs {
     /// The mission's SetFlagGameplayType name ("1flag", "2flag", "campaign" matter).
