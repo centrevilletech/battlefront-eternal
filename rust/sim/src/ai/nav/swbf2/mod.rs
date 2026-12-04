@@ -76,6 +76,9 @@ pub(crate) struct WallPress {
     pub anchor_z: f64,
     /// Stable sidestep sign (+1.0 or -1.0) held across a wall press.
     pub side: f64,
+    /// A sidestep has ended: the walk plans its way again from where the soldier stands, rather than cutting back
+    /// to its old line (a rule of ours).
+    pub rejoin: bool,
 }
 
 /// 2005 navigation state attached to `Nav` only for `GameFamily::Swbf2` maps.

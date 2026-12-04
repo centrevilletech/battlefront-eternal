@@ -884,6 +884,35 @@ impl Swbf2Graph {
         best.map(|(_, sh, eh, q)| (sh, eh, q, s_att, e_att))
     }
 
+    /// For a start attached to its nearest arc (`plain`'s start attachment of kind 0, starting at one end of that
+    /// arc): the best route to `to` from the arc's other end instead, if that end may start it (a one-way arc is
+    /// entered only at its start) and reaches one of `to`'s hubs. A rule of ours, for a start whose way to the plain
+    /// choice is not clear.
+    pub fn route_from_other_end(&self, plain: HubRoute, to: Vec3, mask: u32, can_jet: bool) -> Option<HubRoute> {
+        let (s_hub, _, _, s_att, _) = plain;
+        let arc = self.arcs.get(s_att.arc.filter(|_| s_att.kind == 0)?)?;
+        if arc.start != s_hub && arc.end != s_hub {
+            return None;
+        }
+        let other = arc.other_end(s_hub);
+        if arc.one_way() && other != arc.start {
+            return None;
+        }
+        let (e_att, e_cands) = self.attach_endpoints_2d(to, mask, can_jet, false);
+        let mut best: Option<(f64, usize, RouteQuery)> = None;
+        for eh in e_cands.into_iter().flatten() {
+            let q = self.hub_route_distance(other, eh, mask, can_jet);
+            if !q.reachable {
+                continue;
+            }
+            let total = q.distance + v8math::sqrt(h2(to.x, to.z, self.hubs[eh].x, self.hubs[eh].z));
+            if best.is_none_or(|(d, _, _)| total < d) {
+                best = Some((total, eh, q));
+            }
+        }
+        best.map(|(_, eh, q)| (other, eh, q, s_att, e_att))
+    }
+
     /// [`Self::best_hub_route_2d`] for a soldier, with a rule of ours: when `from` lies outside every hub disc the
     /// route's first point is its start hub (the destination itself for a plan with no hop: the same hub at both
     /// ends, or both ends on one arc by nearness), and a first point with a wall between (`walled`) is not taken. The
