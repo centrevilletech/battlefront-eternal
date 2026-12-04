@@ -1595,6 +1595,19 @@ impl Infantry {
         }
     }
 
+    /// A 2005 power-up's energy for the soldier's present life (its body's `slab` and life `generation`): up to his
+    /// class's capacity, while he has less. Whether he took it.
+    pub(crate) fn give_energy(&mut self, slot: u32, slab: u32, generation: f64, amount: f64) -> bool {
+        let Some(life) = self.lives.get_mut(slot as usize).and_then(Option::as_mut)
+            .filter(|life| life.slab == slab && life.generation == generation) else { return false };
+        let capacity = self.classes[life.class].tuning.energy_capacity;
+        if !(amount > 0.0 && life.movement.energy < capacity) {
+            return false;
+        }
+        life.movement.energy = v8math::min(life.movement.energy + amount, capacity);
+        true
+    }
+
     #[cfg(test)]
     pub(crate) fn endurance(&self, slot: u32) -> Option<bool> {
         self.lives.get(slot as usize).and_then(Option::as_ref).map(|life| life.endurance)
@@ -2619,6 +2632,24 @@ mod input_tests {
         assert!(ok);
         assert_eq!(body.fuel, 1.0);
         assert_eq!(movement.mover(body.mover as u32).fuel, 1.0);
+    }
+
+    #[test]
+    fn an_energy_power_up_fills_the_present_life_up_to_its_class_and_only_while_short() {
+        let (mut infantry, mut movement, mut collision, world, mut body, class_name) = jetpack_rig();
+        infantry
+            .advance(&mut movement, &mut collision, 0, 1, class_name, 1., true, true, Controls::default(), None, None,
+                &mut body, &MoveInput::default(), 1. / 60., world, -1)
+            .unwrap();
+        infantry.lives[0].as_mut().unwrap().movement.energy = 40.;
+        // Another life of the slot (an older body, or a later life) takes nothing.
+        assert!(!infantry.give_energy(0, 2, 1., 150.));
+        assert!(!infantry.give_energy(0, 1, 2., 150.));
+        // 150 on 40 stops at the class's 100.
+        assert!(infantry.give_energy(0, 1, 1., 150.));
+        assert_eq!(infantry.lives[0].unwrap().movement.energy, 100.);
+        // Full: the power-up is left for someone else.
+        assert!(!infantry.give_energy(0, 1, 1., 150.));
     }
 
     #[test]

@@ -789,9 +789,27 @@ impl Battle {
                 }
             }
 
+            // The power-ups the side's soldiers drop are the side's items, made from its class tables.
+            let mut side_items = raw_units_obj.get("items").and_then(Value::as_object).cloned().unwrap_or_default();
+            if let Some(classes) = side_classes.as_ref() {
+                for (_, def) in materialized_units.entries() {
+                    for drop in def.get("drops").and_then(Value::as_array).unwrap_or(&[]) {
+                        let Some(name) = drop.get("class").and_then(Value::as_str) else { continue };
+                        if side_items.has(name) {
+                            continue;
+                        }
+                        if let Some(item) = swbf2_item_from_classes(classes, name) {
+                            side_items.set(Rc::from(name), item);
+                        }
+                    }
+                }
+            }
             let mut units_file_obj = raw_units_file.as_object().cloned().unwrap_or_default();
             let units_val = Value::Object(Rc::new(materialized_units));
             units_file_obj.set(Rc::from("units"), units_val.clone());
+            if !side_items.is_empty() {
+                units_file_obj.set(Rc::from("items"), Value::Object(Rc::new(side_items)));
+            }
             let units_file = Value::Object(Rc::new(units_file_obj));
 
             side_anim_banks.push((sname.clone(), s_anim_json, s_anim_bin));
@@ -1377,6 +1395,88 @@ fn lookup_case_insensitive<'a>(table: &'a Object, name: &str) -> Option<&'a Valu
         .entries()
         .find(|(k, _)| k.eq_ignore_ascii_case(name))
         .map(|(_, v)| v)
+}
+
+/// A 2005 class's own entries of each class of its `base` chain, the root's first; none for a name the table lacks.
+fn swbf2_class_levels(table: &Object, name: &str) -> Option<Vec<Vec<(String, String)>>> {
+    let mut levels = Vec::new();
+    let mut visited: Vec<String> = Vec::new();
+    let mut current = name.to_string();
+    for _ in 0..16 {
+        let lower = current.to_ascii_lowercase();
+        if visited.contains(&lower) {
+            break;
+        }
+        visited.push(lower);
+        let Some(entry) = lookup_case_insensitive(table, &current).and_then(Value::as_object) else { break };
+        levels.push(read_property_pairs(entry.get("properties")));
+        match entry.get("base").and_then(Value::as_str) {
+            Some(next) if lookup_case_insensitive(table, next).is_some() => current = next.to_string(),
+            _ => break,
+        }
+    }
+    levels.reverse();
+    (!levels.is_empty()).then_some(levels)
+}
+
+/// The 2005 game's drop slots a class has.
+const DROP_SLOTS: usize = 8;
+
+/// A 2005 soldier class's drop list: `DropItemClass` and `DropItemProbability` fill a slot, `NextDropItem` moves
+/// on to the next of the class's eight. A class starts from its parent's slots and its own entries write over them
+/// from the first slot, so a class that names its own list replaces its parent's entry by entry and keeps the rest.
+/// The class tables give each class's own entries; without them the class's inherited entries count as one list.
+/// None when the class has no slot.
+fn swbf2_drops(class: &str, side_classes: Option<&Value>, inherited: &[(String, String)]) -> Option<Value> {
+    let levels = side_classes
+        .and_then(|classes| classes.get("entc"))
+        .and_then(Value::as_object)
+        .and_then(|table| swbf2_class_levels(table, class))
+        .unwrap_or_else(|| vec![inherited.to_vec()]);
+    let mut slots: Vec<(Option<String>, f64)> = Vec::new();
+    for level in &levels {
+        let mut at = 0;
+        for (key, value) in level {
+            let class_key = key.eq_ignore_ascii_case("DropItemClass");
+            if key.eq_ignore_ascii_case("NextDropItem") {
+                at += 1;
+            } else if (class_key || key.eq_ignore_ascii_case("DropItemProbability")) && at < DROP_SLOTS {
+                if slots.len() <= at {
+                    slots.resize(at + 1, (None, 0.));
+                }
+                if class_key {
+                    slots[at].0 = Some(value.trim().to_string());
+                } else {
+                    slots[at].1 = value.trim().parse::<f64>().unwrap_or(0.);
+                }
+            }
+        }
+    }
+    if slots.is_empty() {
+        return None;
+    }
+    let list = slots
+        .into_iter()
+        .map(|(class, probability)| {
+            let mut entry = Object::new();
+            if let Some(class) = class {
+                entry.set(Rc::from("class"), Value::str(&class));
+            }
+            entry.set(Rc::from("probability"), Value::Number(probability));
+            Value::Object(Rc::new(entry))
+        })
+        .collect();
+    Some(Value::Array(Rc::new(list)))
+}
+
+/// A 2005 item class (`entc`) a drop list names, as a side's item: its inherited properties as fields, read as an
+/// item is (`coerce_swbf2_item`).
+fn swbf2_item_from_classes(classes: &Value, name: &str) -> Option<Value> {
+    let mut obj = swbf2_class_record(classes, "entc", name)?;
+    for (k, v) in read_property_pairs(obj.get("properties")) {
+        obj.set(Rc::from(k.as_str()), Value::str(&v));
+    }
+    Some(coerce_swbf2_item(&Value::Object(Rc::new(obj))))
 }
 
 fn resolve_swbf2_class_entry(table: &Object, name: &str) -> Option<(String, Vec<(String, String)>)> {
@@ -2177,6 +2277,13 @@ fn swbf2_unit_definition_with_classes(
     if matches!(raw.get("base").and_then(Value::as_str), Some("soldier" | "walkerdroid")) && !out.has("chunks") {
         if let Some(chunks) = crate::map::swbf2_chunks(&pairs) {
             out.set(Rc::from("chunks"), chunks);
+        }
+    }
+    // A soldier's or a droideka's drop list: the power-up its death may leave.
+    if matches!(raw.get("base").and_then(Value::as_str), Some("soldier" | "walkerdroid")) && !out.has("drops") {
+        let class = raw.get("class").and_then(Value::as_str).unwrap_or("");
+        if let Some(drops) = swbf2_drops(class, side_classes, &pairs) {
+            out.set(Rc::from("drops"), drops);
         }
     }
     if !out.has("cameras") {
@@ -3398,6 +3505,76 @@ mod swbf2_tests {
         assert_eq!(chunks[1].get("ChunkNodeName").and_then(Value::as_str), Some("bone_l_upperarm"));
         let craft = json::parse(r#"{"class":"x","base":"hover","properties":[["CHUNKSECTION","CHUNK1"],["ChunkGeometryName","hull_chunk1"]]}"#).unwrap();
         assert!(materialize_swbf2_unit(&craft).get("chunks").is_none());
+    }
+
+    /// The class tables of a side whose trooper inherits the common soldier's three drops, and a local whose
+    /// class names two of its own, with the power-ups they name.
+    fn drop_classes() -> Value {
+        json::parse(
+            r#"{"entc":{
+                "com_inf_default":{"name":"com_inf_default","base":"soldier","properties":[
+                    ["DropItemClass","com_item_powerup_ammo"],["DropItemProbability","0.25"],["NextDropItem","-"],
+                    ["DropItemClass","com_item_powerup_health25"],["DropItemProbability","0.15"],["NextDropItem","-"],
+                    ["DropItemClass","com_item_powerup_energy"],["DropItemProbability","0.10"]]},
+                "rep_inf_default":{"name":"rep_inf_default","base":"com_inf_default","properties":[]},
+                "rep_inf_ep3_rifleman":{"name":"rep_inf_ep3_rifleman","base":"rep_inf_default","properties":[["MaxHealth","300"]]},
+                "geo_inf_geonosian":{"name":"geo_inf_geonosian","base":"com_inf_default","properties":[
+                    ["DropItemClass","com_item_powerup_health25"],["DropItemProbability","0.5"],["NextDropItem","-"],
+                    ["DropItemProbability","0.3"]]},
+                "com_item_powerup_ammo":{"name":"com_item_powerup_ammo","base":"powerupitem","properties":[
+                    ["GeometryName","item_powerup_ammo"],["SoldierAmmo","1"],["LifeSpan","30"]]},
+                "com_item_powerup_health25":{"name":"com_item_powerup_health25","base":"powerupitem","properties":[
+                    ["GeometryName","item_powerup_health25"],["SoldierHealth","100"],["LifeSpan","30"]]},
+                "com_item_powerup_energy":{"name":"com_item_powerup_energy","base":"powerupitem","properties":[
+                    ["GeometryName","item_powerup_energy"],["SoldierEnergy","150"],["LifeSpan","30"]]}
+            }}"#,
+        )
+        .unwrap()
+    }
+
+    fn drop_list(unit: &Value) -> Vec<(Option<String>, f64)> {
+        unit.get("drops").and_then(Value::as_array).expect("drops").iter()
+            .map(|d| (d.get("class").and_then(Value::as_str).map(str::to_string), d.get("probability").and_then(Value::as_f64).unwrap()))
+            .collect()
+    }
+
+    #[test]
+    fn a_2005_soldier_drops_its_classes_power_ups_and_a_class_writes_over_its_parents_list_slot_by_slot() {
+        let classes = drop_classes();
+        let s = |name: &str| Some(name.to_string());
+        // The trooper's class names no drop: the common soldier's three, in order, by their chances.
+        let trooper = json::parse(r#"{"class":"rep_inf_ep3_rifleman","base":"soldier","properties":[
+            ["DropItemClass","com_item_powerup_ammo"],["DropItemProbability","0.25"],["NextDropItem","-"],
+            ["DropItemClass","com_item_powerup_health25"],["DropItemProbability","0.15"],["NextDropItem","-"],
+            ["DropItemClass","com_item_powerup_energy"],["DropItemProbability","0.10"],["MaxHealth","300"]]}"#).unwrap();
+        let unit = materialize_swbf2_unit_with_classes(&trooper, Some(&classes));
+        assert_eq!(drop_list(&unit), [(s("com_item_powerup_ammo"), 0.25), (s("com_item_powerup_health25"), 0.15), (s("com_item_powerup_energy"), 0.10)]);
+        // The local's own two slots start again from the first and keep the parent's third; its second slot gives a
+        // chance only and keeps the parent's class there.
+        let local = json::parse(r#"{"class":"geo_inf_geonosian","base":"soldier","properties":[]}"#).unwrap();
+        let unit = materialize_swbf2_unit_with_classes(&local, Some(&classes));
+        assert_eq!(drop_list(&unit), [(s("com_item_powerup_health25"), 0.5), (s("com_item_powerup_health25"), 0.3), (s("com_item_powerup_energy"), 0.10)]);
+        // Without class tables, the class's inherited entries are one list.
+        let unit = materialize_swbf2_unit(&trooper);
+        assert_eq!(drop_list(&unit).len(), 3);
+        // A vehicle has no drop list.
+        let craft = json::parse(r#"{"class":"x","base":"hover","properties":[["DropItemClass","com_item_powerup_ammo"]]}"#).unwrap();
+        assert!(materialize_swbf2_unit_with_classes(&craft, Some(&classes)).get("drops").is_none());
+    }
+
+    #[test]
+    fn a_2005_power_up_a_drop_list_names_is_an_item_with_its_gains() {
+        let classes = drop_classes();
+        let health = swbf2_item_from_classes(&classes, "com_item_powerup_health25").expect("item");
+        assert_eq!(health.get("base").and_then(Value::as_str), Some("powerupitem"));
+        assert_eq!(health.get("GeometryName").and_then(Value::as_str), Some("item_powerup_health25"));
+        assert_eq!(health.get("PersonHealth").and_then(Value::as_f64), Some(100.0));
+        assert_eq!(health.get("LifeSpan").and_then(Value::as_f64), Some(30.0));
+        let ammo = swbf2_item_from_classes(&classes, "com_item_powerup_ammo").expect("item");
+        assert_eq!(ammo.get("PersonAmmo").and_then(Value::as_f64), Some(1.0));
+        let energy = swbf2_item_from_classes(&classes, "com_item_powerup_energy").expect("item");
+        assert_eq!(energy.get("SoldierEnergy").and_then(Value::as_f64), Some(150.0));
+        assert!(swbf2_item_from_classes(&classes, "com_item_missing").is_none());
     }
 
     #[test]

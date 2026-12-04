@@ -13,11 +13,12 @@ use crate::store::{word_u32, DefId, Ref, StrId};
 
 /// An item class's fields the Rust reads, in the order `items_def` takes
 /// them (ITEM_FIELDS).
-const ITEM_FIELDS: [&str; 12] = ["base", "Gravity", "Rebound", "Friction", "LifeSpan", "MaxHealth", "HealthType", "ExplosionDeath", "ExplosionTrigger", "ExplosionExpire", "TriggerRadius", "SuppressRadius"];
+pub(crate) const ITEM_FIELDS: [&str; 17] = ["base", "Gravity", "Rebound", "Friction", "LifeSpan", "MaxHealth", "HealthType", "ExplosionDeath", "ExplosionTrigger", "ExplosionExpire", "TriggerRadius", "SuppressRadius",
+    "SoldierEnergy", "BuffOffenseTimer", "BuffOffenseMult", "BuffDefenseTimer", "BuffDefenseMult"];
 
 pub(crate) fn items_def_in(w: &mut crate::world::owner::World, id: u32) {
     let s = &mut w.sim;
-    let fields: [Field; 12] = call_fields(&s.calls, &s.strings);
+    let fields: [Field; 17] = call_fields(&s.calls, &s.strings);
     let def = ItemDef::read(|name| fields[ITEM_FIELDS.iter().position(|f| *f == name).expect("an item field")].clone());
     let d = defs_in(&mut w.ordnance);
     let i = id as usize;

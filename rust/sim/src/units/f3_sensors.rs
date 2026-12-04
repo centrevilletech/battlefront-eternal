@@ -1241,6 +1241,7 @@ mod shield_bubble {
             explosion_expire: Field::Undefined,
             trigger_radius: Field::Undefined,
             suppress_radius: Field::Undefined,
+            gifts: Default::default(),
         });
         defs.turrets.push(Some(TurretDef::from_row(&[0.0; TurretDef::WORDS])));
         *crate::ordnance::module::defs_in(&mut w.ordnance) = defs;

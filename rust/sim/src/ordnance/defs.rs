@@ -10,8 +10,9 @@ use crate::store::DefId;
 pub use bfe_content::js::string_to_number;
 
 /// A definition's field it.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub enum Field {
+    #[default]
     Undefined,
     Null,
     Bool(bool),
@@ -249,7 +250,13 @@ pub struct ItemDef {
     pub explosion_expire: Field,
     pub trigger_radius: Field,
     pub suppress_radius: Field,
+    /// A 2005 power-up's other gifts, by [`GIFT_FIELDS`]: energy, and the offense and defense buffs.
+    pub gifts: [Field; 5],
 }
+
+/// A 2005 power-up's gifts besides health and ammunition: its energy, its offense buff's seconds and damage
+/// multiplier, its defense buff's seconds and damage-taken multiplier.
+pub const GIFT_FIELDS: [&str; 5] = ["SoldierEnergy", "BuffOffenseTimer", "BuffOffenseMult", "BuffDefenseTimer", "BuffDefenseMult"];
 
 impl ItemDef {
     pub fn read(mut get: impl FnMut(&str) -> Field) -> ItemDef {
@@ -266,6 +273,7 @@ impl ItemDef {
             explosion_expire: get("ExplosionExpire"),
             trigger_radius: get("TriggerRadius"),
             suppress_radius: get("SuppressRadius"),
+            gifts: GIFT_FIELDS.map(&mut get),
         }
     }
 }
