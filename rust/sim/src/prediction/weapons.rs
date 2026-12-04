@@ -612,6 +612,64 @@ mod waiting_press_tests {
         })
     }
 
+    /// One tick of command 2 on the secondary trigger: its press and level, the
+    /// secondary cycle key, and whether the guns are held. The rounds it fires.
+    fn secondary(session: &mut Session, pressed: bool, down: bool, cycle: bool, held: bool) -> Vec<u32> {
+        let b = f64::from;
+        session.input = vec![7., 1., 0., 0., b(pressed), b(down), 0., 0., 0., b(cycle), 0., 0., 0., 0., air_word::GROUND, 0., 0., b(held), 0., 0., 0., 0., 0.];
+        session.run(2).unwrap();
+        session.shots.iter().filter(|s| matches!(s.kind, ShotKind::Round { .. })).map(|s| s.weapon).collect()
+    }
+
+    /// A 2005 engineer's secondaries as the data gives them: the detpack (held to
+    /// charge, 0.25 s after the release) and the power-up dispenser (0.5 s).
+    fn engineer() -> Session {
+        let class = |fields: Vec<(&str, Js)>| Session::class(Rc::new(JsObj { fields: fields.into_iter().map(|(k, v)| (Rc::from(k), v)).collect(), def: None }));
+        let mut session = Session { soldier_abilities: true, ..Session::default() };
+        session.defs.set(DefId(0), class(vec![("base", Js::Str("detonator".into())), ("channel", Js::Num(1.0)), ("TriggerAll", Js::Num(1.0)),
+            ("MaxPressedTime", Js::Num(0.5)), ("InitialSalvoDelay", Js::Num(0.25)), ("ShotDelay", Js::Num(0.5)), ("RoundsPerClip", Js::Num(1.0)),
+            ("ReloadTime", Js::Num(3.0)), ("ammo", Js::Num(3.0))]));
+        session.defs.set(DefId(1), class(vec![("base", Js::Str("dispenser".into())), ("channel", Js::Num(1.0)), ("InitialSalvoDelay", Js::Num(0.5)),
+            ("ShotDelay", Js::Num(1.0)), ("RoundsPerClip", Js::Num(1.0)), ("ReloadTime", Js::Num(1.0)), ("ammo", Js::Num(5.0))]));
+        session.weapons = vec![Weapon::create(DefId(0), &session.defs, true), Weapon::create(DefId(1), &session.defs, true)];
+        session
+    }
+
+    // A 2005 detpack held in hand while the soldier's guns are held (a roll, a hard landing) is put
+    // back with nothing thrown, and a rocket in its wind-up when they are held is not fired, as the
+    // game's weapon stops when its soldier may not fire. Before, the pack was thrown at the charge
+    // reached and the rocket left in the middle of the roll.
+    #[test]
+    fn a_2005_charge_or_wind_up_cut_by_held_guns_throws_and_fires_nothing() {
+        let mut session = engineer();
+        let mut rounds = Vec::new();
+        for tick in 0..90 {
+            // Pressed and held for 15 ticks; the guns held from tick 10 to 20, so the button is let go
+            // while they are.
+            rounds.extend(secondary(&mut session, tick == 0, tick < 15, false, (10..20).contains(&tick)));
+        }
+        assert_eq!(rounds, Vec::<u32>::new(), "no pack after a charge the roll ended");
+        // A press after it throws as before.
+        let rounds: Vec<u32> = (0..60).flat_map(|tick| secondary(&mut session, tick == 0, tick < 6, false, false)).collect();
+        assert_eq!(rounds, vec![0]);
+        // The rocket: pressed free, its wind-up cut by held guns at tick 5.
+        let fired = fired(&mut launcher(true), |tick| (tick == 0, tick < 3, (5..10).contains(&tick)));
+        assert_eq!(fired, None);
+    }
+
+    // A 2005 detpack's charge put away with the secondary cycle (the wheel) while the button is still
+    // down throws nothing, and the next secondary takes the button as its press at once, as the game's
+    // trigger is spent only by a single shot's pull: the power-up dispenser drops its item.
+    #[test]
+    fn a_detpack_charge_cycled_away_drops_no_pack_and_the_next_secondary_takes_the_held_button() {
+        let mut session = engineer();
+        let mut rounds = Vec::new();
+        for tick in 0..100 {
+            rounds.extend(secondary(&mut session, tick == 0, tick < 30, tick == 15, false));
+        }
+        assert_eq!(rounds, vec![1], "the dispenser's item, never a pack");
+    }
+
     // A 2005 soldier presses fire as his roll ends (his guns held for six ticks more) and keeps the
     // button down: his prediction fires as the battle does, the wind-up starting the first tick his
     // guns are free. Let go before then, the press is gone, as in the game. A 2004 soldier's press
