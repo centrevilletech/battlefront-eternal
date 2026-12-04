@@ -42,7 +42,7 @@
     "clippy::neg_cmp_op_on_partial_ord": 3,
     "clippy::not_unsafe_ptr_arg_deref": 1,
     "clippy::option_map_unit_fn": 1,
-    "clippy::possible_missing_else": 4,
+    "clippy::possible_missing_else": 2,
     "clippy::question_mark": 1,
     "clippy::redundant_slicing": 1,
     "clippy::result_large_err": 1,
