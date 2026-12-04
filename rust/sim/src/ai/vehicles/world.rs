@@ -550,6 +550,8 @@ pub trait World: Draws {
     // ---- the battle's clock and settings
     /// Whether the battle is a 2005 mission (its soldiers walk by that game's navigation).
     fn uses_swbf2(&self) -> bool { false }
+    /// Whether the battle runs the Enhanced AI.
+    fn uses_enhanced(&self) -> bool { false }
     /// `world.time ?? 0`.
     fn now(&self) -> f64;
     fn settings(&self) -> &Settings;

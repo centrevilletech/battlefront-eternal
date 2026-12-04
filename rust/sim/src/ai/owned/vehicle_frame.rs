@@ -59,6 +59,7 @@ impl<C:Changes+?Sized,M:Mounted,H:Hooks<C,M>> crate::ai::vehicles::random::Draws
 }
 impl<C:Changes+?Sized,M:Mounted,H:Hooks<C,M>> World for Frame<'_,'_,C,M,H> {
  fn uses_swbf2(&self) -> bool {self.rows.state.navigation.nav.swbf2.is_some()}
+ fn uses_enhanced(&self) -> bool {self.combat.enhanced.is_some()}
  fn object_buffer(&self)->List<Obj> {self.rows.state.buffers.units.take()}
  fn now(&self) -> f64 {self.time}
  fn settings(&self) -> &Settings {self.settings}
