@@ -635,6 +635,9 @@ pub struct Scene {
     terrain_detail: bool,
     post_images: Vec<(u32, u32, u32, usize, f64)>,
     post_mode: usize,
+    // The antialiasing setting's samples as the driver accepts them, before
+    // the scene's scale is applied to them; -1 until first applied.
+    aa_wanted: i32,
     // The upscaler mode the setting asks for, before the scene's scale is
     // applied to it (see `effective_post_mode`).
     upscaler_wanted: usize,
@@ -2257,7 +2260,7 @@ impl Scene {
                 depth_source, depth_color_source, depth_sample, depth_color,
                 render_scale: 1., render_size: size, adaptive_scale:1., resolution_target:0.,resolution_limit:0.,resolution_configured:false,resolution_last_frame:None, resolution:bfe_sim::client::timing::Timing::new(), resolution_fence:None,resolution_queries:None,resolution_query_active:false,resolution_gpu_ms:f64::NAN,resolution_scene_ms:f64::NAN,resolution_cpu_ms:f64::NAN,resolution_cpu_sample:None,resolution_timestamps:None,
                 profile_start: None, profile_rss_after: false, direct: false, stage_backdrop: false,
-                post_images, post_mode: 0, upscaler_wanted: 0, temporal_refused: false, temporal_motion:None, blur_downsize:content.map["post"]["blur"]["downsize"].as_f64().filter(|v|v.is_finite()&&*v>0.).unwrap_or(0.25), bloom_downsize: hdr.map_or(0.25, |h| h.downsize), bloom: false, soft_focus: false, vehicle_blur:false,vehicle_speed:0.,
+                post_images, post_mode: 0, aa_wanted: -1, upscaler_wanted: 0, temporal_refused: false, temporal_motion:None, blur_downsize:content.map["post"]["blur"]["downsize"].as_f64().filter(|v|v.is_finite()&&*v>0.).unwrap_or(0.25), bloom_downsize: hdr.map_or(0.25, |h| h.downsize), bloom: false, soft_focus: false, vehicle_blur:false,vehicle_speed:0.,
                 reduced_far_terrain: false, shadows_enabled: shadow_count>0, shadow_bones:bones, shadow_groups, shadow_size, features, bump_mapping: true, terrain_detail: true,
                 depth_texture,
                 is_swbf2,
@@ -2690,6 +2693,16 @@ impl Scene {
     fn resize_scene_targets(&mut self) -> Result<(), String> {
         let size=render_extent(self.size,self.render_scale,self.adaptive_scale);
         if size == self.render_size { return Ok(()); }
+        // The samples follow the scale across the window's own size (see
+        // set_antialiasing): the targets below are recreated with them.
+        if self.aa_wanted >= 0 {
+            let samples = if effective_scale(self.size, self.render_scale, self.adaptive_scale) > 1.0 { 0 } else { self.aa_wanted };
+            let far_samples = if self.effective_post_mode() == bfe_render::post_chain::layout::mode::TEMPORAL { 0 } else { samples };
+            if let Some(frame) = &mut self.frame {
+                frame.samples = samples;
+                frame.far_samples = far_samples;
+            }
+        }
         self.bridge.r.core.state.reset();
         let far = far_extent(size, self.reduced_far_terrain);
         self.resources.source_desc(self.far_source, &frame_image(far))?;
@@ -2751,7 +2764,19 @@ impl Scene {
         // one some drivers take fewer than on an 8-bit one, and some none.
         let limits = self.resources.limits();
         frame.wide &= limits.half_float;
-        let samples = wanted.min(limits.samples_for(frame.wide));
+        // Above the window's own size every window pixel already holds more
+        // than one scene sample: multisampling there only repeats the
+        // supersampling's edge work at the full target's size (measured on
+        // the office iMac at 3840x2109: antialiasing off alone took the
+        // frame's p95 from 34 to 22 ms). The samples stand down there and
+        // return with the scale.
+        let capped = wanted.min(limits.samples_for(frame.wide));
+        self.aa_wanted = capped;
+        let scale = effective_scale(self.size, self.render_scale, self.adaptive_scale);
+        let samples = if scale > 1.0 { 0 } else { capped };
+        if capped > 0 && samples == 0 {
+            eprintln!("battle graphics: multisampling off above the window's size (scene {scale:.2}x)");
+        }
         // The mode at work, not the one the setting names: above the
         // window's size the temporal upscaler stands down (see
         // effective_post_mode), and the far scene then takes samples like
