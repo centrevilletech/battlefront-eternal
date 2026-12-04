@@ -2480,7 +2480,11 @@ impl Scene {
             }
         }
         let mut wanted=Vec::new();
-        if intermediate{wanted.extend([(pr::QUARTER,self.blur_downsize),(pr::BLOOM,self.bloom_downsize),(pr::SCRATCH,self.bloom_downsize),(pr::POST,1.),(pr::AA,1.)]);}
+        // The blur and bloom targets are low-frequency screen effects: their
+        // share is of the window, not of the (possibly supersampled) scene,
+        // so their texel size on screen is the same at every render scale.
+        // A negative factor is that share of the canvas (see below).
+        if intermediate{wanted.extend([(pr::QUARTER,-self.blur_downsize),(pr::BLOOM,-self.bloom_downsize),(pr::SCRATCH,-self.bloom_downsize),(pr::POST,1.),(pr::AA,1.)]);}
         // FXAA before an upscale writes its own target even with no other effect on (the Performance preset).
         else if fxaa{wanted.push((pr::AA,1.));}
         if temporal{wanted.extend([(pr::HISTORY0,-1.),(pr::HISTORY1,-1.),(pr::MOTION,1.),(pr::VELOCITY,1.)]);}
@@ -2493,7 +2497,7 @@ impl Scene {
         }
         for(slot,factor)in wanted{
             if self.post_images.iter().any(|r|r.3==slot){continue;}
-            let extent=if factor<0.{self.size}else{self.render_size.map(|v|(v as f64*factor).ceil().max(1.) as i32)};
+            let extent=if factor<0.{self.size.map(|v|(v as f64*-factor).ceil().max(1.) as i32)}else{self.render_size.map(|v|(v as f64*factor).ceil().max(1.) as i32)};
             let source=self.resources.source(&post_image(extent,slot))?;
             let sample=self.resources.sample(source,r#"{"wrapS":1001,"wrapT":1001,"wrapR":1001,"min":1006,"mag":1006,"anisotropy":1,"flip":false,"premultiply":false,"alignment":1,"mipmaps":false,"compare":null}"#)?;
             self.resources.upload(sample)?;let texture=self.bridge.r.core.add_texture(self.resources.texture(sample)?);
@@ -2720,7 +2724,7 @@ impl Scene {
         self.bridge.r.replace_sample_texture(self.depth_texture as usize, self.resources.texture(self.depth_sample)?)?;
         for &(source, sample, texture, slot, factor) in &self.post_images {
             use bfe_render::post_chain::layout::{facts as pf, resource as pr};
-            let extent=if factor<0.{self.size}else{size.map(|v|(v as f64*factor).ceil().max(1.)as i32)};
+            let extent=if factor<0.{self.size.map(|v|(v as f64*-factor).ceil().max(1.)as i32)}else{size.map(|v|(v as f64*factor).ceil().max(1.)as i32)};
             self.resources.source_desc(source, &post_image(extent,slot))?;
             self.resources.upload(sample)?;
             self.bridge.r.replace_sample_texture(texture as usize, self.resources.texture(sample)?)?;
