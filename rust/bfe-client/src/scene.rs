@@ -479,6 +479,21 @@ mod upscaler_tests {
         assert_eq!(super::post_mode_at(mode::BILINEAR, 1.5), mode::BILINEAR);
         assert_eq!(super::post_mode_at(mode::SPATIAL, 1.5), mode::SPATIAL);
     }
+    // FXAA over a supersampled scene the spatial present is about to
+    // average only repeats that average's edge work at the full scene
+    // size: it stands down above the window's own size there, and only
+    // there. Under the temporal upscaler it never runs at any scale.
+    #[test]
+    fn fxaa_stands_down_where_the_present_already_antialiases() {
+        use bfe_render::post_chain::layout::aa;
+        assert_eq!(super::aa_at(mode::SPATIAL, 1.5, aa::FXAA), aa::OFF);
+        assert_eq!(super::aa_at(mode::SPATIAL, 1.0, aa::FXAA), aa::FXAA);
+        assert_eq!(super::aa_at(mode::SPATIAL, 0.75, aa::FAST), aa::FAST);
+        assert_eq!(super::aa_at(mode::TEMPORAL, 1.0, aa::FXAA), aa::OFF);
+        assert_eq!(super::aa_at(mode::TEMPORAL, 1.5, aa::FXAA), aa::OFF);
+        assert_eq!(super::aa_at(mode::OFF, 1.5, aa::FXAA), aa::FXAA);
+        assert_eq!(super::aa_at(mode::BILINEAR, 1.5, aa::FXAA), aa::FXAA);
+    }
 }
 #[cfg(test)]
 mod texture_capability_tests {
@@ -789,6 +804,17 @@ fn post_mode_at(wanted: usize, scale: f64) -> usize {
         mode::SPATIAL
     } else {
         wanted
+    }
+}
+/// The FXAA pass at one present mode and scale: none under the temporal
+/// upscaler, and none above the window's own size under the spatial
+/// present, whose supersample average already antialiases the frame.
+fn aa_at(post_mode: usize, scale: f64, setting: usize) -> usize {
+    use bfe_render::post_chain::layout::{aa, mode};
+    if post_mode == mode::TEMPORAL || post_mode == mode::SPATIAL && scale > 1.0 {
+        aa::OFF
+    } else {
+        setting
     }
 }
 fn post_image(size:[i32;2],slot:usize)->String{
@@ -2476,10 +2502,12 @@ impl Scene {
         }
     }
     /// The antialiasing pass over the scene: the setting's, and none under the temporal
-    /// upscaler, whose jittered history antialiases by itself.
+    /// upscaler, whose jittered history antialiases by itself, nor above the
+    /// window's own size under the spatial present, whose average of the
+    /// supersampled scene pixels each window pixel covers already does.
     fn fxaa(&self)->usize{
-        use bfe_render::post_chain::layout::{mode,aa};
-        if self.post_mode==mode::TEMPORAL{aa::OFF}else{self.frame.as_ref().map_or(aa::OFF,|f|f.aa)}
+        use bfe_render::post_chain::layout::aa;
+        aa_at(self.post_mode, effective_scale(self.size, self.render_scale, self.adaptive_scale), self.frame.as_ref().map_or(aa::OFF,|f|f.aa))
     }
     fn configure_post_images(&mut self)->Result<(),String>{
         use bfe_render::post_chain::layout::{facts as pf,program as pp,resource as pr,mode,aa};
