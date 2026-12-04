@@ -499,7 +499,12 @@ impl ClientPrediction {
                 for shot in &self.arsenal.shots {
                     let w = &self.arsenal.weapons[shot.weapon as usize];
                     let channel = w.channel(&self.arsenal.defs) as usize;
-                    if channel > 1 || counts[channel] > 1 { continue; }
+                    if channel > 1 { continue; }
+                    // Collapsed same-channel taps (several presses in the
+                    // commands this tick consumed, as slow frames stamp
+                    // together) have no unique press identity: the round
+                    // still draws ahead as held fire, claimed by its tick,
+                    // instead of not drawing ahead at all.
                     let pressed = counts[channel] == 1 && action(actions, if channel == 0 { Action::FirePrimary } else { Action::FireSecondary });
                     let mut notice = ClientShot { tick, weapon: shot.weapon, level: w.level, button: channel as u32,
                         sequence: if pressed { press_sequences[channel] } else { tick_sequence },
@@ -857,7 +862,12 @@ impl ClientPrediction {
                 for shot in &self.arsenal.shots {
                     let w = &self.arsenal.weapons[shot.weapon as usize];
                     let channel = w.channel(&self.arsenal.defs) as usize;
-                    if channel > 1 || counts[channel] > 1 { continue; }
+                    if channel > 1 { continue; }
+                    // Collapsed same-channel taps (several presses in the
+                    // commands this tick consumed, as slow frames stamp
+                    // together) have no unique press identity: the round
+                    // still draws ahead as held fire, claimed by its tick,
+                    // instead of not drawing ahead at all.
                     let pressed = counts[channel] == 1 && action(actions, if channel == 0 { Action::FirePrimary } else { Action::FireSecondary });
                     let mut notice = ClientShot { tick, weapon: shot.weapon, level: w.level, button: channel as u32,
                         sequence: if pressed { press_sequences[channel] } else { tick_sequence },
