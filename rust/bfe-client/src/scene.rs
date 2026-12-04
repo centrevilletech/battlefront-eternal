@@ -864,6 +864,13 @@ fn far_extent(size: [i32; 2], window: [i32; 2], reduced: bool) -> [i32; 2] {
     let scale = (FAR_MIN_LINES / size[1].max(1) as f64).clamp(0.5, 1.);
     size.map(|v| ((v as f64 * scale).round() as i32).max(1))
 }
+/// Whether the particles' depth is the water scene copy's own depth this
+/// frame: the frame wants the opaque depth for them (`late`), the water
+/// copies the opaque scene at that same point (`surface`), and no temporal
+/// pass reads the depth target afterwards.
+fn share_depth(late: bool, surface: bool, temporal: bool) -> bool {
+    late && surface && !temporal
+}
 // The near scene's colour image: half-float when `wide`.
 fn scene_image(size: [i32; 2], wide: bool) -> String {
     if !wide {
@@ -3567,6 +3574,7 @@ impl Scene {
         if let Some(native)=&self.temporal_motion{let count=native.count;self.publish(r::MOTION,k::MOTION,count,0,0);}
         if self.online.is_some(){self.publish(r::HUD0,k::HUD,0,0,0);}
         self.water_screens(component);
+        self.share_particle_depth();
         self.bridge.r.core.profile.cpu("frame packet publication", packet_timer);
         self.bridge.r.core.profile.cpu("draw list building",build_timer);
         let submit_timer=self.bridge.r.core.profile.clock();
@@ -3617,6 +3625,23 @@ impl Scene {
     }
     // Water.update and Water.reflect for this frame: the host's rows and
     // facts, then the mirrored far scene when the water asks for a new image.
+    /// Soft particles, shield bubbles and haze read the opaque scene's
+    /// depth. On a frame whose water scene copy already holds it (the same
+    /// depth, taken at the same point before the first blend) and with no
+    /// temporal pass reading the depth target, they read that copy's depth
+    /// and the frame no longer copies it a second time into the depth target.
+    fn share_particle_depth(&mut self) {
+        use bfe_render::{effects as fx, frame_plan::layout::facts as f};
+        let Some(surface) = self.water.as_ref().and_then(|water| water.scene_depth_texture()) else { return };
+        let facts = &mut self.bridge.r.frames.plan.facts;
+        let slot = &mut self.bridge.r.effects.input[fx::IN_SOFT + 5];
+        if share_depth(facts[f::DEPTH_LATE] != 0., facts[f::SURFACE_COPY] != 0., self.temporal_motion.is_some()) {
+            facts[f::DEPTH_LATE] = 0.;
+            *slot = f64::from(surface);
+        } else if *slot == f64::from(surface) {
+            *slot = f64::from(self.depth_texture);
+        }
+    }
     fn water_frame(&mut self, view: &mut View) -> Result<(), String> {
         use bfe_render::frame_plan::layout::{binding as b, facts as f, kind as k, meta as m, role as r};
         let Some(host) = self.water.as_mut() else {
@@ -4994,6 +5019,16 @@ mod camera_tests {
         // Under the line, or no split measured: the controller decides as before.
         assert!(resolution_can_help(10.,2.,1.,floor,b));
         assert!(resolution_can_help(20.,f64::NAN,1.,floor,b));
+    }
+    #[test]
+    fn particles_read_the_water_copys_depth_only_where_nothing_else_needs_the_depth_target(){
+        assert!(share_depth(true, true, false));
+        // No water copy this frame: the depth target takes its own copy.
+        assert!(!share_depth(true, false, false));
+        // The temporal upscaler reads the depth target later in the frame.
+        assert!(!share_depth(true, true, true));
+        // No reader asked for the depth at all.
+        assert!(!share_depth(false, true, false));
     }
     #[test]
     fn the_reduced_far_image_is_half_the_scene_and_never_empty(){
