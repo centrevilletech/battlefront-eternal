@@ -4,7 +4,5 @@
 # The game shows them once after it updates (What's new), in the update notice, and in Options,
 # UPDATES under separate NEW and BUG FIXES headings. Lines starting with # are comments and are
 # not shown. Write them for each preview in the change that merges it; no dashes between words.
-New: Battlefront II: a team's reinforcement count flashes each time it loses a reinforcement to bleeding, as in the original game
-Fixed: Battlefront II: the music at the start of a battle is your own team's, even when you change team on the spawn screen
-Fixed: The Steam shortcut keeps the icon made from your game files after a new one is made, instead of losing its icon
-Fixed: In Battlefront (2004), your own rockets, mortar shells and the jet trooper's rocket appear the moment you fire instead of a moment later
+New: Releases are now checked for missing explosions and blaster fire across render scale, upscaler, antialiasing and water settings
+Fixed: Explosions, smoke, steam and blaster fire were invisible on some graphics drivers (AMD and Intel on Linux among them) on maps with Enhanced water, such as Kashyyyk, in recent previews

@@ -1220,6 +1220,11 @@ impl Combat {
     pub fn find_effect_group(&self, name: &str) -> Option<usize> {
         lookup_effect_swbf2(&self.effect_names, name)
     }
+    /// The first weapon of the battle's list whose first charge level fires a
+    /// bolt (the fixed battle's effects check fires one through `predict`).
+    pub fn bolt_weapon(&self) -> Option<usize> {
+        self.barrels.iter().position(|levels| levels.first().copied().flatten().is_some())
+    }
     /// Resolve a named effect group case-insensitively and log once per distinct
     /// missing name so absent effects in a loaded pack never disappear silently.
     pub fn resolve_effect_group(&mut self, source: &str, name: &str) -> Option<usize> {
