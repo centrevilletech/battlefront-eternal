@@ -139,7 +139,36 @@ pub fn current(user_data: &Path) -> Option<PathBuf> {
 }
 
 fn set_current(user_data: &Path, key: &str) -> std::io::Result<()> {
-    fs::write(icon_root(user_data).join(CURRENT), key)
+    fs::write(icon_root(user_data).join(CURRENT), key)?;
+    refresh_shortcut_icons(user_data, &cache_dir(user_data, key));
+    Ok(())
+}
+
+/// The shortcuts' copies of the icon in use, beside the icon folders: 256 pixels as a PNG, and
+/// the Windows icon container. They keep their names when a bake for new content replaces the
+/// folder (which deletes the old one), so a shortcut pointing at them never loses its icon and
+/// shows each later bake.
+pub const SHORTCUT_PNG: &str = "shortcut.png";
+pub const SHORTCUT_ICO: &str = "shortcut.ico";
+
+/// The shortcut copy of the icon in use for a platform (`.ico` on Windows, else the PNG).
+pub fn shortcut_icon(icon_root: &Path, windows: bool) -> PathBuf {
+    icon_root.join(if windows { SHORTCUT_ICO } else { SHORTCUT_PNG })
+}
+
+/// Brings the shortcut copies up to date with the icon folder `dir` (written whole and only
+/// when the bytes differ); true when one changed.
+pub fn refresh_shortcut_icons(user_data: &Path, dir: &Path) -> bool {
+    let root = icon_root(user_data);
+    let mut changed = false;
+    for (from, to) in [(png_name(256), SHORTCUT_PNG), (ICO_NAME.to_string(), SHORTCUT_ICO)] {
+        let Ok(bytes) = fs::read(dir.join(&from)) else { continue };
+        if fs::read(root.join(to)).ok().as_deref() == Some(bytes.as_slice()) {
+            continue;
+        }
+        changed |= crate::settings::write_atomic(&root, to, &bytes, |_| true).is_ok();
+    }
+    changed
 }
 
 /// A Windows icon container holding the given PNG pictures (each at most 256 pixels square).
@@ -367,6 +396,36 @@ mod tests {
         let Outcome::Ready(next) = ensure(&user, &content, fake_bake) else { panic!() };
         assert_ne!(next, dir);
         assert!(!dir.exists());
+        let _ = fs::remove_dir_all(base);
+    }
+
+    /// A bake that leaves every file, each holding `tag` and its name.
+    #[cfg(not(target_os = "macos"))]
+    fn tagged_bake(tag: &str) -> impl FnOnce(&Path) -> Result<Duration, String> + '_ {
+        move |dir: &Path| {
+            for name in expected_files() {
+                fs::write(dir.join(&name), format!("{tag} {name}")).map_err(|e| e.to_string())?;
+            }
+            Ok(Duration::ZERO)
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn the_shortcut_copies_follow_each_bake_and_outlive_its_folder() {
+        let base = root("shortcut");
+        let (content, user) = (base.join("content"), base.join("user"));
+        prepare(&content, true, false);
+        let (png, ico_file) = (icon_root(&user).join("shortcut.png"), icon_root(&user).join("shortcut.ico"));
+        let Outcome::Ready(first) = ensure(&user, &content, tagged_bake("one")) else { panic!() };
+        assert_eq!(fs::read_to_string(&png).unwrap(), "one icon-256.png");
+        assert_eq!(fs::read_to_string(&ico_file).unwrap(), "one icon.ico");
+        // New content: its bake replaces the folder (the old one is deleted); the copies stay and follow.
+        fs::write(content.join(".prepare.json"), "{\"version\":3}").unwrap();
+        let Outcome::Ready(second) = ensure(&user, &content, tagged_bake("two")) else { panic!() };
+        assert!(!first.exists() && second.exists());
+        assert_eq!(fs::read_to_string(&png).unwrap(), "two icon-256.png");
+        assert_eq!(fs::read_to_string(&ico_file).unwrap(), "two icon.ico");
         let _ = fs::remove_dir_all(base);
     }
 

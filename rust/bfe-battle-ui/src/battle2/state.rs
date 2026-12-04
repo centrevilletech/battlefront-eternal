@@ -128,6 +128,10 @@ pub struct Team<'a> {
     pub target: Option<u32>,
     pub reinforcements: Option<i32>,
     pub show_score: bool,
+    /// The team's bleed rate, in reinforcements a second (0 while it is not bleeding): its
+    /// counter pulses once every 1 / rate seconds.
+    #[serde(default)]
+    pub bleed: f32,
 }
 
 impl Team<'_> {

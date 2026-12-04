@@ -56,6 +56,12 @@ impl IconHost {
                     // content had made earlier while the start's refresh still had another
                     // (`current` changes only here). Nothing is written when the files already match.
                     bfe_desktop::linux_integration::integrate_in_background();
+                    // A Steam shortcut of ours whose icon was an earlier bake's (deleted with it) or
+                    // the packaged one now points at the copy that follows each bake.
+                    let fixed = bfe_desktop::steam::shortcut::refresh_shortcut_icon_here(&user_data, &content);
+                    if !fixed.is_empty() {
+                        eprintln!("launcher icon: the Steam shortcut's icon follows it now ({} account(s))", fixed.len());
+                    }
                     if let Ok(mut slot) = ready.lock() {
                         *slot = Some(dir);
                     }
