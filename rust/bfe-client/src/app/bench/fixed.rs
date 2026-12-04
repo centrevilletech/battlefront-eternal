@@ -68,7 +68,12 @@ pub(super) fn capture(
             args.push("--unit".into());
             args.push(name.clone());
         }
-        let options = Options::parse(&args, None)?.ok_or("invalid fixed battle options")?;
+        let mut options = Options::parse(&args, None)?.ok_or("invalid fixed battle options")?;
+        // aiUnits=N on a 2004 battle is Instant Action's own rule: a share
+        // of the map's own count against the game's 16, never more.
+        if let Some(units) = super::value("aiUnits").and_then(|v| v.parse::<u32>().ok()) {
+            options.bots.scale_percent = (units.min(16) * 100 / 16).max(1) as u8;
+        }
         let setup = Prepared::new(&options)?;
         let world = Runtime::new(
             *setup.engine,

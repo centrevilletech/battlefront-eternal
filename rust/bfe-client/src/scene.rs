@@ -466,6 +466,49 @@ mod upscaler_tests {
             assert_eq!((super::upscaler_mode(choice, true), super::upscaler_mode(choice, false)), (wanted, wanted));
         }
     }
+    // Above the window's size the scene is supersampled: the temporal
+    // upscaler stands down to the spatial present, which there draws the
+    // scene straight to the window through the composite, whose read
+    // averages the scene pixels each window pixel covers.
+    #[test]
+    fn above_the_windows_size_temporal_stands_down_to_the_averaging_present() {
+        assert_eq!(super::post_mode_at(mode::TEMPORAL, 1.5), mode::SPATIAL);
+        assert_eq!(super::post_mode_at(mode::TEMPORAL, 1.0), mode::TEMPORAL);
+        assert_eq!(super::post_mode_at(mode::TEMPORAL, 0.75), mode::TEMPORAL);
+        assert_eq!(super::post_mode_at(mode::OFF, 1.5), mode::OFF);
+        assert_eq!(super::post_mode_at(mode::BILINEAR, 1.5), mode::BILINEAR);
+        assert_eq!(super::post_mode_at(mode::SPATIAL, 1.5), mode::SPATIAL);
+    }
+    // FXAA over a supersampled scene the present is about to average
+    // (the composite's read averages what each window pixel covers, in
+    // every present above the window's size) only repeats that average's
+    // edge work at the full scene size: it stands down above the window's
+    // own size, and only there. Under the temporal upscaler it never runs.
+    #[test]
+    fn fxaa_stands_down_where_the_present_already_antialiases() {
+        use bfe_render::post_chain::layout::aa;
+        assert_eq!(super::aa_at(mode::SPATIAL, 1.5, aa::FXAA), aa::OFF);
+        assert_eq!(super::aa_at(mode::SPATIAL, 1.0, aa::FXAA), aa::FXAA);
+        assert_eq!(super::aa_at(mode::SPATIAL, 0.75, aa::FAST), aa::FAST);
+        assert_eq!(super::aa_at(mode::TEMPORAL, 1.0, aa::FXAA), aa::OFF);
+        assert_eq!(super::aa_at(mode::TEMPORAL, 1.5, aa::FXAA), aa::OFF);
+        assert_eq!(super::aa_at(mode::OFF, 1.5, aa::FXAA), aa::OFF);
+        assert_eq!(super::aa_at(mode::BILINEAR, 1.5, aa::FXAA), aa::OFF);
+        assert_eq!(super::aa_at(mode::OFF, 1.0, aa::FXAA), aa::FXAA);
+        assert_eq!(super::aa_at(mode::BILINEAR, 1.0, aa::FAST), aa::FAST);
+    }
+    // Multisampling a target the temporal upscaler resolves repeats its
+    // own antialiasing: the samples stand down under it at every scale,
+    // and above the window's own size under every present.
+    #[test]
+    fn multisamples_stand_down_where_another_present_antialiases() {
+        assert_eq!(super::samples_at(1.0, true, 4), 0);
+        assert_eq!(super::samples_at(0.75, true, 4), 0);
+        assert_eq!(super::samples_at(1.5, false, 4), 0);
+        assert_eq!(super::samples_at(1.0, false, 4), 4);
+        assert_eq!(super::samples_at(0.75, false, 2), 2);
+        assert_eq!(super::samples_at(1.0, false, 0), 0);
+    }
 }
 #[cfg(test)]
 mod texture_capability_tests {
@@ -767,6 +810,37 @@ fn upscaler_mode(upscaler: &str, temporal_images: bool) -> usize {
         _ => mode::SPATIAL,
     }
 }
+/// The post chain's mode at one present scale: above the window's own
+/// size the temporal upscaler stands down to the spatial present, which
+/// averages the supersampled scene pixels each window pixel covers.
+fn post_mode_at(wanted: usize, scale: f64) -> usize {
+    use bfe_render::post_chain::layout::mode;
+    if wanted == mode::TEMPORAL && scale > 1.0 {
+        mode::SPATIAL
+    } else {
+        wanted
+    }
+}
+/// The FXAA pass at one present mode and scale: none under the temporal
+/// upscaler, and none above the window's own size, where the present
+/// averages the supersampled scene pixels each window pixel covers and
+/// so already antialiases the frame.
+fn aa_at(post_mode: usize, scale: f64, setting: usize) -> usize {
+    use bfe_render::post_chain::layout::{aa, mode};
+    if post_mode == mode::TEMPORAL || scale > 1.0 {
+        aa::OFF
+    } else {
+        setting
+    }
+}
+/// The near scene target's multisample count: the setting's, standing
+/// down above the window's own size (supersampling already holds more
+/// than one scene sample a window pixel) and under the temporal
+/// upscaler at any scale (its jittered history antialiases by itself,
+/// as the far scene's samples already stand down there).
+fn samples_at(scale: f64, temporal: bool, wanted: i32) -> i32 {
+    if scale > 1.0 || temporal { 0 } else { wanted }
+}
 fn post_image(size:[i32;2],slot:usize)->String{
     use bfe_render::post_chain::layout::resource as R;
     if matches!(slot,R::HISTORY0|R::HISTORY1|R::MOTION|R::VELOCITY){serde_json::json!({"width":size[0],"height":size[1],"depth":1,"target":glow::TEXTURE_2D,"format":1023,"dataType":1016,"srgb":false,"renderTarget":true}).to_string()}else{frame_image(size)}
@@ -779,12 +853,23 @@ fn post_image(size:[i32;2],slot:usize)->String{
 // The reduced far image never drops below this many lines: smaller, the mountains and forests the far scene
 // draws on open maps (Kashyyyk) blur into one smear.
 const FAR_MIN_LINES: f64 = 540.;
-/// The far image's size: the scene's, or with reduced far terrain down to half of it, but no fewer than
+/// The far image's size: the scene's, never above the window's own size
+/// (it is distant scenery read by screen position, so above the window's
+/// size a supersampled scene already holds a far sample a window pixel),
+/// or with reduced far terrain down to half of that, but no fewer than
 /// FAR_MIN_LINES lines (so a 960x540 scene keeps a full-size far image and a 1920x1080 one gets 960x540).
-fn far_extent(size: [i32; 2], reduced: bool) -> [i32; 2] {
+fn far_extent(size: [i32; 2], window: [i32; 2], reduced: bool) -> [i32; 2] {
+    let size = [size[0].min(window[0]).max(1), size[1].min(window[1]).max(1)];
     if !reduced { return size; }
     let scale = (FAR_MIN_LINES / size[1].max(1) as f64).clamp(0.5, 1.);
     size.map(|v| ((v as f64 * scale).round() as i32).max(1))
+}
+/// Whether the particles' depth is the water scene copy's own depth this
+/// frame: the frame wants the opaque depth for them (`late`), the water
+/// copies the opaque scene at that same point (`surface`), and no temporal
+/// pass reads the depth target afterwards.
+fn share_depth(late: bool, surface: bool, temporal: bool) -> bool {
+    late && surface && !temporal
 }
 // The near scene's colour image: half-float when `wide`.
 fn scene_image(size: [i32; 2], wide: bool) -> String {
@@ -2414,16 +2499,15 @@ impl Scene {
     /// window's own size the scene is supersampled (and multisampled where
     /// chosen), so the temporal upscaler's motion vectors, history images
     /// and resolve only spend fill to reconstruct pixels already drawn.
-    /// It stands down there and the plain present (with FXAA as set) draws.
+    /// It stands down there to the spatial present (with FXAA as set),
+    /// whose shader averages the scene pixels each window pixel covers:
+    /// a plain single fetch there would minify the supersampled scene
+    /// through one bilinear tap and fine detail would shimmer.
     fn effective_post_mode(&self) -> usize {
-        use bfe_render::post_chain::layout::mode;
-        if self.upscaler_wanted == mode::TEMPORAL
-            && effective_scale(self.size, self.render_scale, self.adaptive_scale) > 1.0
-        {
-            mode::OFF
-        } else {
-            self.upscaler_wanted
-        }
+        post_mode_at(
+            self.upscaler_wanted,
+            effective_scale(self.size, self.render_scale, self.adaptive_scale),
+        )
     }
     /// Whether the temporal upscaler has its images here: its history, motion and velocity
     /// are half-float (signed, and finer than 8 bits), so the driver has to draw into those.
@@ -2453,10 +2537,12 @@ impl Scene {
         }
     }
     /// The antialiasing pass over the scene: the setting's, and none under the temporal
-    /// upscaler, whose jittered history antialiases by itself.
+    /// upscaler, whose jittered history antialiases by itself, nor above the
+    /// window's own size under the spatial present, whose average of the
+    /// supersampled scene pixels each window pixel covers already does.
     fn fxaa(&self)->usize{
-        use bfe_render::post_chain::layout::{mode,aa};
-        if self.post_mode==mode::TEMPORAL{aa::OFF}else{self.frame.as_ref().map_or(aa::OFF,|f|f.aa)}
+        use bfe_render::post_chain::layout::aa;
+        aa_at(self.post_mode, effective_scale(self.size, self.render_scale, self.adaptive_scale), self.frame.as_ref().map_or(aa::OFF,|f|f.aa))
     }
     fn configure_post_images(&mut self)->Result<(),String>{
         use bfe_render::post_chain::layout::{facts as pf,program as pp,resource as pr,mode,aa};
@@ -2564,7 +2650,7 @@ impl Scene {
     pub fn set_far_terrain(&mut self, reduced: bool) -> Result<(), String> {
         if self.reduced_far_terrain == reduced { return Ok(()); }
         self.reduced_far_terrain = reduced;
-        let far = far_extent(self.render_size, reduced);
+        let far = far_extent(self.render_size, self.size, reduced);
         self.bridge.r.core.state.reset();
         self.resources.source_desc(self.far_source, &frame_image(far))?;
         self.resources.resize_target(self.far_target, &frame_target(far, self.far_sample, false, self.frame.as_ref().map_or(0, |f| f.far_samples)))?;
@@ -2702,7 +2788,7 @@ impl Scene {
         // The samples follow the scale across the window's own size (see
         // set_antialiasing): the targets below are recreated with them.
         if self.aa_wanted >= 0 {
-            let samples = if effective_scale(self.size, self.render_scale, self.adaptive_scale) > 1.0 { 0 } else { self.aa_wanted };
+            let samples = samples_at(effective_scale(self.size, self.render_scale, self.adaptive_scale), self.effective_post_mode() == bfe_render::post_chain::layout::mode::TEMPORAL, self.aa_wanted);
             let far_samples = if self.effective_post_mode() == bfe_render::post_chain::layout::mode::TEMPORAL { 0 } else { samples };
             if let Some(frame) = &mut self.frame {
                 frame.samples = samples;
@@ -2710,7 +2796,7 @@ impl Scene {
             }
         }
         self.bridge.r.core.state.reset();
-        let far = far_extent(size, self.reduced_far_terrain);
+        let far = far_extent(size, self.size, self.reduced_far_terrain);
         self.resources.source_desc(self.far_source, &frame_image(far))?;
         self.resources.resize_target(self.far_target, &frame_target(far, self.far_sample, false, self.frame.as_ref().map_or(0, |f| f.far_samples)))?;
         if let Some(frame) = &self.frame {
@@ -2779,16 +2865,24 @@ impl Scene {
         let capped = wanted.min(limits.samples_for(frame.wide));
         self.aa_wanted = capped;
         let scale = effective_scale(self.size, self.render_scale, self.adaptive_scale);
-        let samples = if scale > 1.0 { 0 } else { capped };
-        if capped > 0 && samples == 0 {
-            eprintln!("battle graphics: multisampling off above the window's size (scene {scale:.2}x)");
-        }
         // The mode at work, not the one the setting names: above the
         // window's size the temporal upscaler stands down (see
         // effective_post_mode), and the far scene then takes samples like
         // any other choice.
         let temporal = upscaler_mode(upscaler, limits.half_float && !self.temporal_refused) == bfe_render::post_chain::layout::mode::TEMPORAL
-            && effective_scale(self.size, self.render_scale, self.adaptive_scale) <= 1.0;
+            && scale <= 1.0;
+        // Under the temporal upscaler the near scene's samples stand down
+        // too: its jittered history antialiases the frame by itself, so
+        // multisampling the target it resolves only repeats that edge
+        // work (measured on the office iMac at the window's own size:
+        // antialiasing off alone took a frozen kas2 frame from 18.4 to
+        // 13.5 ms, all of it the samples).
+        let samples = samples_at(scale, temporal, capped);
+        if capped > 0 && samples == 0 && scale > 1.0 {
+            eprintln!("battle graphics: multisampling off above the window's size (scene {scale:.2}x)");
+        } else if capped > 0 && samples == 0 && temporal {
+            eprintln!("battle graphics: multisampling off under the temporal upscaler");
+        }
         let far_samples = if temporal { 0 } else { samples };
         // The setting's own pass; `fxaa` leaves it out under the temporal upscaler.
         frame.aa = match choice {
@@ -2803,7 +2897,7 @@ impl Scene {
             frame.samples = self.resources.target_samples(frame.target)?;
         }
         if far_samples != frame.far_samples {
-            self.resources.resize_target(self.far_target, &frame_target(far_extent(self.render_size, self.reduced_far_terrain), self.far_sample, false, far_samples))?;
+            self.resources.resize_target(self.far_target, &frame_target(far_extent(self.render_size, self.size, self.reduced_far_terrain), self.far_sample, false, far_samples))?;
             frame.far_samples = self.resources.target_samples(self.far_target)?;
         }
         self.bridge.r.core.state.reset();
@@ -3149,7 +3243,7 @@ impl Scene {
                 (_, Some(frame)) => frame.target as f64,
             };
             row[b::SAMPLE] = -1.;
-            let size = match role { r::HUD0 => self.size, r::FAR => far_extent(self.render_size, self.reduced_far_terrain), _ => self.render_size };
+            let size = match role { r::HUD0 => self.size, r::FAR => far_extent(self.render_size, self.size, self.reduced_far_terrain), _ => self.render_size };
             row[b::WIDTH] = size[0] as f64;
             row[b::HEIGHT] = size[1] as f64;
             row[b::SCISSOR + 2] = size[0] as f64;
@@ -3480,6 +3574,7 @@ impl Scene {
         if let Some(native)=&self.temporal_motion{let count=native.count;self.publish(r::MOTION,k::MOTION,count,0,0);}
         if self.online.is_some(){self.publish(r::HUD0,k::HUD,0,0,0);}
         self.water_screens(component);
+        self.share_particle_depth();
         self.bridge.r.core.profile.cpu("frame packet publication", packet_timer);
         self.bridge.r.core.profile.cpu("draw list building",build_timer);
         let submit_timer=self.bridge.r.core.profile.clock();
@@ -3530,6 +3625,23 @@ impl Scene {
     }
     // Water.update and Water.reflect for this frame: the host's rows and
     // facts, then the mirrored far scene when the water asks for a new image.
+    /// Soft particles, shield bubbles and haze read the opaque scene's
+    /// depth. On a frame whose water scene copy already holds it (the same
+    /// depth, taken at the same point before the first blend) and with no
+    /// temporal pass reading the depth target, they read that copy's depth
+    /// and the frame no longer copies it a second time into the depth target.
+    fn share_particle_depth(&mut self) {
+        use bfe_render::{effects as fx, frame_plan::layout::facts as f};
+        let Some(surface) = self.water.as_ref().and_then(|water| water.scene_depth_texture()) else { return };
+        let facts = &mut self.bridge.r.frames.plan.facts;
+        let slot = &mut self.bridge.r.effects.input[fx::IN_SOFT + 5];
+        if share_depth(facts[f::DEPTH_LATE] != 0., facts[f::SURFACE_COPY] != 0., self.temporal_motion.is_some()) {
+            facts[f::DEPTH_LATE] = 0.;
+            *slot = f64::from(surface);
+        } else if *slot == f64::from(surface) {
+            *slot = f64::from(self.depth_texture);
+        }
+    }
     fn water_frame(&mut self, view: &mut View) -> Result<(), String> {
         use bfe_render::frame_plan::layout::{binding as b, facts as f, kind as k, meta as m, role as r};
         let Some(host) = self.water.as_mut() else {
@@ -4909,15 +5021,30 @@ mod camera_tests {
         assert!(resolution_can_help(20.,f64::NAN,1.,floor,b));
     }
     #[test]
+    fn particles_read_the_water_copys_depth_only_where_nothing_else_needs_the_depth_target(){
+        assert!(share_depth(true, true, false));
+        // No water copy this frame: the depth target takes its own copy.
+        assert!(!share_depth(true, false, false));
+        // The temporal upscaler reads the depth target later in the frame.
+        assert!(!share_depth(true, true, true));
+        // No reader asked for the depth at all.
+        assert!(!share_depth(false, true, false));
+    }
+    #[test]
     fn the_reduced_far_image_is_half_the_scene_and_never_empty(){
-        assert_eq!(far_extent([1920,1080],true),[960,540]);
-        assert_eq!(far_extent([3840,2160],true),[1920,1080]);
+        assert_eq!(far_extent([1920,1080],[1920,1080],true),[960,540]);
+        assert_eq!(far_extent([3840,2160],[3840,2160],true),[1920,1080]);
         // Never fewer than 540 lines: Minimum's 960x540 scene keeps a full-size far image.
-        assert_eq!(far_extent([1280,720],true),[960,540]);
-        assert_eq!(far_extent([960,540],true),[960,540]);
-        assert_eq!(far_extent([480,270],true),[480,270]);
-        assert_eq!(far_extent([1,1],true),[1,1]);
-        assert_eq!(far_extent([1920,1080],false),[1920,1080]);
+        assert_eq!(far_extent([1280,720],[1280,720],true),[960,540]);
+        assert_eq!(far_extent([960,540],[960,540],true),[960,540]);
+        assert_eq!(far_extent([480,270],[480,270],true),[480,270]);
+        assert_eq!(far_extent([1,1],[1,1],true),[1,1]);
+        assert_eq!(far_extent([1920,1080],[1920,1080],false),[1920,1080]);
+        // Above the window's own size the far image stops at the window's
+        // size, reduced or not; at or below it the scene's size stands.
+        assert_eq!(far_extent([3840,2108],[2560,1405],false),[2560,1405]);
+        assert_eq!(far_extent([3840,2108],[2560,1405],true),[1280,703]);
+        assert_eq!(far_extent([1920,1080],[2560,1405],false),[1920,1080]);
     }
 
     #[test]

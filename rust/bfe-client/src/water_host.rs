@@ -557,6 +557,12 @@ impl WaterHost {
         self.ocean.as_ref()
     }
 
+    /// The scene copy's depth texture (a registered sample), when the water
+    /// copies the opaque scene at all.
+    pub fn scene_depth_texture(&self) -> Option<u32> {
+        self.surface.as_ref().map(|surface| surface.depth_texture)
+    }
+
     /// The window's own size changed: the scene copy's cap follows it at
     /// the next scene resize.
     pub fn set_window(&mut self, window: [i32; 2]) {
