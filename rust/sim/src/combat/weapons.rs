@@ -519,8 +519,12 @@ impl Weapon {
     /// throwStep(shots, aim).
     fn throw_step(&mut self, index: u32, class: &WeaponClass, swbf2: bool, aim: &Aim, draws: &mut dyn WeaponDraws, out: &mut Vec<Shot>) {
         let d = self.level(class);
-        let initial = d.get(K::InitialSalvoDelay).num();
-        let length = Self::throw_length_for_family(swbf2, d);
+        // The throw's clock adds a tick's time each tick: a 2005 throw lets go
+        // on the tick its wind-up is over (a 0.25 s one on the fifteenth), not
+        // one tick later for the rounding of those additions.
+        let rounding = if swbf2 { EPSILON } else { 0.0 };
+        let initial = d.get(K::InitialSalvoDelay).num() - rounding;
+        let length = Self::throw_length_for_family(swbf2, d) - rounding;
         let hide = !matches!(d.get(K::HideOnFire), Js::Num(x) if *x == 0.0);
         if !self.released && self.throw_time >= initial {
             let before = out.len();
@@ -656,7 +660,10 @@ impl Weapon {
 
         if self.reloading() {
             self.reload_left -= dt;
-            if self.reload_left <= 0.0 {
+            // As a throw's clock (`throw_step`): a 2005 reload ends on the tick
+            // its time is up, not a tick later for the rounding of the steps.
+            let reloaded = self.reload_left <= if swbf2 { EPSILON } else { 0.0 };
+            if reloaded {
                 self.reload_left = 0.0;
                 let take = js_min(1.0, self.reserve);
                 self.clip = take;
@@ -669,7 +676,11 @@ impl Weapon {
             if warm_up_time > 0.0 {
                 self.timer = js_max(0.0, self.timer - cool_down_rate * dt);
             }
-            return;
+            // The 2005 game answers a trigger held at the reload's end in that
+            // same frame (a 2004 weapon keeps the released rule).
+            if !(swbf2 && reloaded) {
+                return;
+            }
         }
         if !self.can_shoot() || (reload && self.clip < 1.0 && self.reserve >= self.per_shot) {
             self.start_reload(class);
@@ -933,28 +944,47 @@ impl Arsenal<'_> {
         self.update_for_family(defs, bfe_family::GameFamily::Swbf1, dt, input, aim, blocked, draws, out);
     }
 
+    /// Every weapon's tick, as `update`, for a battle of `family`. Returns, for
+    /// each channel, whether its weapon spent the trigger's press this tick:
+    /// fired, began a throw or a charge on it. A press none of them spent (the
+    /// weapon reloading or still waiting, the soldier unable to fire) is the
+    /// caller's to keep or let go.
     #[allow(clippy::too_many_arguments)]
-    pub fn update_for_family(&mut self, defs: &WeaponDefs, family: bfe_family::GameFamily, dt: f64, input: &ArsenalInput, aim: &Aim, blocked: bool, draws: &mut dyn WeaponDraws, out: &mut Vec<Shot>) {
+    pub fn update_for_family(&mut self, defs: &WeaponDefs, family: bfe_family::GameFamily, dt: f64, input: &ArsenalInput, aim: &Aim, blocked: bool, draws: &mut dyn WeaponDraws, out: &mut Vec<Shot>) -> [bool; 2] {
         let primary = self.current(defs, 0);
         let secondary = self.current(defs, 1);
         let none = Trigger::default();
+        // A 2005 secondary press its weapon cannot take yet (still reloading
+        // or waiting) leaves the gun in hand free: the press only waits.
+        let takes = |w: &Weapon| family != bfe_family::GameFamily::Swbf2 || (!w.reloading() && w.wait <= EPSILON);
         let second_busy = match secondary {
-            Some(s) => self.weapons[s].busy() || (input.secondary.pressed && !self.weapons[s].empty()),
+            Some(s) => self.weapons[s].busy() || (input.secondary.pressed && !self.weapons[s].empty() && takes(&self.weapons[s])),
             None => false,
         };
+        let mut spent = [false; 2];
         for i in 0..self.weapons.len() {
             let mut trigger = none;
+            let mut channel = None;
             if !blocked && Some(i) == secondary {
                 trigger = input.secondary;
+                channel = Some(1);
             }
             if !blocked && Some(i) == primary && !second_busy {
                 trigger = input.primary;
+                channel = Some(0);
             }
             let selected = Some(i) == primary || Some(i) == secondary;
             let reload = Some(i) == primary && input.reload;
             let class = defs.class(self.weapons[i].def);
+            let w = &self.weapons[i];
+            let (salvos, throw_time, charging, rounds) = (w.salvos_left, w.throw_time, w.charging, out.len());
             self.weapons[i].update_for_family(i as u32, class, family, dt, selected, &trigger, reload, aim, draws, out);
+            if let (Some(c), true) = (channel, trigger.pressed) {
+                let w = &self.weapons[i];
+                spent[c] |= out.len() > rounds || (w.salvos_left > 0.0 && salvos <= 0.0) || (w.throw_time >= 0.0 && throw_time < 0.0) || (w.charging && !charging);
+            }
         }
+        spent
     }
 }
 
@@ -1039,6 +1069,84 @@ mod tests {
             assert!(weapon.wait.is_finite() && weapon.salvo_wait.is_finite(), "tick {tick}: wait {} salvo {}", weapon.wait, weapon.salvo_wait);
         }
         assert_eq!(out.len(), 3, "one round for each of three presses");
+    }
+
+    /// The 2005 rocket launcher as its data gives it (one round a clip, a 4 s
+    /// reload, a 0.25 s wind-up) on the primary channel, and a mine dispenser
+    /// on the secondary.
+    fn launcher_and_mines() -> WeaponDefs {
+        let class = |fields: Vec<(&str, Js)>| {
+            let fields = fields.into_iter().map(|(k, v)| (Rc::from(k), v)).collect();
+            WeaponClass::new_for_family(bfe_family::GameFamily::Swbf2, Rc::new(JsObj { fields, def: None }))
+        };
+        let mut defs = WeaponDefs::default();
+        defs.set(DefId(0), class(vec![("base", Js::Str("launcher".into())), ("channel", Js::Num(0.0)), ("TriggerSingle", Js::Num(1.0)),
+            ("InitialSalvoDelay", Js::Num(0.25)), ("ShotDelay", Js::Num(0.0)), ("RoundsPerClip", Js::Num(1.0)), ("ReloadTime", Js::Num(4.0)),
+            ("ammo", Js::Num(8.0))]));
+        defs.set(DefId(1), class(vec![("base", Js::Str("dispenser".into())), ("channel", Js::Num(1.0)), ("InitialSalvoDelay", Js::Num(0.5)),
+            ("ShotDelay", Js::Num(0.0)), ("RoundsPerClip", Js::Num(1.0)), ("ReloadTime", Js::Num(1.25)), ("ammo", Js::Num(4.0))]));
+        defs
+    }
+
+    // The arsenal says which channel's press its weapon spent: the rocket launcher's press when it
+    // starts its wind-up, never one it cannot take yet (reloading, or the soldier's guns held). And a
+    // 2005 trigger held as the reload ends is answered on that same tick, as the game's weapon takes
+    // a held trigger in the frame its reload ends.
+    #[test]
+    fn a_2005_launcher_spends_the_press_it_takes_and_answers_a_trigger_held_at_its_reloads_end() {
+        let defs = launcher_and_mines();
+        let family = bfe_family::GameFamily::Swbf2;
+        let aim = Aim { stick: 0.0, posture: None, zoomed: false, repair_target: false };
+        let mut weapons = vec![Weapon::create(DefId(0), &defs, true), Weapon::create(DefId(1), &defs, true)];
+        let mut selected = [0.0, 0.0];
+        let press = Trigger { held: true, pressed: true, seed: None, late: 0.0 };
+        let input = |primary: Trigger| ArsenalInput { primary, secondary: Trigger::default(), reload: false };
+        let mut out = Vec::new();
+        let mut arsenal = Arsenal { weapons: &mut weapons, selected: &mut selected };
+        // Guns held: nothing spends the press.
+        assert_eq!(arsenal.update_for_family(&defs, family, 1.0 / 60.0, &input(press), &aim, true, &mut Draws, &mut out), [false, false]);
+        // The press starts the wind-up: spent; the round leaves 15 ticks later.
+        assert_eq!(arsenal.update_for_family(&defs, family, 1.0 / 60.0, &input(press), &aim, false, &mut Draws, &mut out), [true, false]);
+        let mut left = None;
+        for tick in 1..40 {
+            arsenal.update_for_family(&defs, family, 1.0 / 60.0, &input(Trigger::default()), &aim, false, &mut Draws, &mut out);
+            if left.is_none() && !out.is_empty() { left = Some(tick); }
+        }
+        assert_eq!(left, Some(15));
+        // Reloading: a press is not spent.
+        assert!(arsenal.weapons[0].reloading());
+        assert_eq!(arsenal.update_for_family(&defs, family, 1.0 / 60.0, &input(press), &aim, false, &mut Draws, &mut out), [false, false]);
+        // The trigger is held through the reload's end: the wind-up starts on the very tick the clip fills.
+        let mut started = None;
+        for tick in 0..300 {
+            let reloading = arsenal.weapons[0].reloading();
+            let spent = arsenal.update_for_family(&defs, family, 1.0 / 60.0, &input(press), &aim, false, &mut Draws, &mut out);
+            if reloading && !arsenal.weapons[0].reloading() {
+                started = Some((tick, spent, arsenal.weapons[0].salvos_left));
+                break;
+            }
+        }
+        let (_, spent, salvos) = started.expect("the reload ends");
+        assert_eq!((spent, salvos), ([true, false], 1.0), "the held trigger is answered as the reload ends");
+    }
+
+    // A 2005 secondary press the secondary weapon cannot take yet (its reload) leaves the gun in hand
+    // free to fire: the press only waits for the secondary.
+    #[test]
+    fn a_waiting_2005_secondary_press_leaves_the_gun_in_hand_free() {
+        let defs = launcher_and_mines();
+        let family = bfe_family::GameFamily::Swbf2;
+        let aim = Aim { stick: 0.0, posture: None, zoomed: false, repair_target: false };
+        let mut weapons = vec![Weapon::create(DefId(0), &defs, true), Weapon::create(DefId(1), &defs, true)];
+        weapons[1].clip = 0.0;
+        weapons[1].reload_left = 1.0;
+        let mut selected = [0.0, 0.0];
+        let press = Trigger { held: true, pressed: true, seed: None, late: 0.0 };
+        let mut out = Vec::new();
+        let mut arsenal = Arsenal { weapons: &mut weapons, selected: &mut selected };
+        let both = ArsenalInput { primary: press, secondary: press, reload: false };
+        assert_eq!(arsenal.update_for_family(&defs, family, 1.0 / 60.0, &both, &aim, false, &mut Draws, &mut out), [true, false]);
+        assert_eq!(arsenal.weapons[0].salvos_left, 1.0, "the launcher took its press");
     }
 
     #[test]

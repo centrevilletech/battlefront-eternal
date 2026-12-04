@@ -242,6 +242,9 @@ struct Life {
     blast_pending: bool,
     offhand_gun_salvo: bool,
     offhand_gun_anim: Option<(u32, u8, u32)>,
+    /// A player's press of each trigger that nothing has spent yet, his
+    /// button still down (`Units::combat_update`).
+    pending_fire: [bool; 2],
 }
 
 pub(crate) struct Infantry {
@@ -1634,6 +1637,21 @@ impl Infantry {
             .is_some_and(|life| life.generation == generation && !life.allow_fire)
     }
 
+    /// The player's presses still waiting to be spent (`Units::combat_update`).
+    pub(super) fn pending_fire(&self, id: u32, generation: f64) -> [bool; 2] {
+        self.lives
+            .get(id as usize)
+            .and_then(Option::as_ref)
+            .filter(|life| life.generation == generation)
+            .map_or([false; 2], |life| life.pending_fire)
+    }
+
+    pub(super) fn set_pending_fire(&mut self, id: u32, generation: f64, pending: [bool; 2]) {
+        if let Some(life) = self.lives.get_mut(id as usize).and_then(Option::as_mut).filter(|life| life.generation == generation) {
+            life.pending_fire = pending;
+        }
+    }
+
     pub(super) fn blocks_reload(&self, id: u32, generation: f64) -> bool {
         self.lives
             .get(id as usize)
@@ -1684,6 +1702,7 @@ impl Infantry {
                 offhand_gun_salvo: false,
                 offhand_gun_anim: None,
                 endurance: false,
+                pending_fire: [false; 2],
             });
             let _ = class;
         } else if let Some(life) = slot.as_mut() {
@@ -1742,6 +1761,7 @@ impl Infantry {
             offhand_gun_salvo: false,
             offhand_gun_anim: None,
             endurance: false,
+            pending_fire: [false; 2],
         });
         if let Some(acceleration) = class.acceleration {
             body.accel = acceleration;
@@ -1885,6 +1905,7 @@ impl Infantry {
                 blast_pending: false,
                 offhand_gun_salvo: false,
                 offhand_gun_anim: None,
+                pending_fire: [false; 2],
             });
             if let Some(acceleration) = class.acceleration {
                 body.accel = acceleration;
@@ -2277,6 +2298,7 @@ mod presentation_tests {
                 blast_pending: false,
                 offhand_gun_salvo: false,
                 offhand_gun_anim: None,
+                pending_fire: [false; 2],
             })],
             bot_inputs: bot_input::BotInputs::new(1),
             mailbox: 0,
@@ -2829,6 +2851,7 @@ mod input_tests {
                 blast_pending: false,
                 offhand_gun_salvo: false,
                 offhand_gun_anim: None,
+                pending_fire: [false; 2],
             })],
             bot_inputs: bot_input::BotInputs::new(1),
             mailbox: 0,
@@ -2887,6 +2910,7 @@ mod input_tests {
                 blast_pending: false,
                 offhand_gun_salvo: false,
                 offhand_gun_anim: None,
+                pending_fire: [false; 2],
             })],
             bot_inputs: bot_input::BotInputs::new(1),
             mailbox: 0,
@@ -2999,6 +3023,7 @@ mod input_tests {
             allow_reload: true,
             offhand_gun_salvo: false,
             offhand_gun_anim: None,
+            pending_fire: [false; 2],
         });
         world.units.infantry = Some(Box::new(Infantry {
             power_kits: vec![None],
@@ -3183,6 +3208,7 @@ mod input_tests {
             allow_reload: true,
             offhand_gun_salvo: false,
             offhand_gun_anim: None,
+            pending_fire: [false; 2],
         });
         let mut heroes: Vec<Option<Hero>> = (0..=slot).map(|_| None).collect();
         heroes[slot] = Some(Hero::new(0, &machine, 1));
