@@ -467,9 +467,9 @@ mod upscaler_tests {
         }
     }
     // Above the window's size the scene is supersampled: the temporal
-    // upscaler stands down to the spatial present, whose shader averages
-    // the scene pixels each window pixel covers. Standing down to OFF
-    // would minify through one bilinear fetch and fine detail shimmers.
+    // upscaler stands down to the spatial present, which there draws the
+    // scene straight to the window through the composite, whose read
+    // averages the scene pixels each window pixel covers.
     #[test]
     fn above_the_windows_size_temporal_stands_down_to_the_averaging_present() {
         assert_eq!(super::post_mode_at(mode::TEMPORAL, 1.5), mode::SPATIAL);
@@ -479,10 +479,11 @@ mod upscaler_tests {
         assert_eq!(super::post_mode_at(mode::BILINEAR, 1.5), mode::BILINEAR);
         assert_eq!(super::post_mode_at(mode::SPATIAL, 1.5), mode::SPATIAL);
     }
-    // FXAA over a supersampled scene the spatial present is about to
-    // average only repeats that average's edge work at the full scene
-    // size: it stands down above the window's own size there, and only
-    // there. Under the temporal upscaler it never runs at any scale.
+    // FXAA over a supersampled scene the present is about to average
+    // (the composite's read averages what each window pixel covers, in
+    // every present above the window's size) only repeats that average's
+    // edge work at the full scene size: it stands down above the window's
+    // own size, and only there. Under the temporal upscaler it never runs.
     #[test]
     fn fxaa_stands_down_where_the_present_already_antialiases() {
         use bfe_render::post_chain::layout::aa;
@@ -491,8 +492,10 @@ mod upscaler_tests {
         assert_eq!(super::aa_at(mode::SPATIAL, 0.75, aa::FAST), aa::FAST);
         assert_eq!(super::aa_at(mode::TEMPORAL, 1.0, aa::FXAA), aa::OFF);
         assert_eq!(super::aa_at(mode::TEMPORAL, 1.5, aa::FXAA), aa::OFF);
-        assert_eq!(super::aa_at(mode::OFF, 1.5, aa::FXAA), aa::FXAA);
-        assert_eq!(super::aa_at(mode::BILINEAR, 1.5, aa::FXAA), aa::FXAA);
+        assert_eq!(super::aa_at(mode::OFF, 1.5, aa::FXAA), aa::OFF);
+        assert_eq!(super::aa_at(mode::BILINEAR, 1.5, aa::FXAA), aa::OFF);
+        assert_eq!(super::aa_at(mode::OFF, 1.0, aa::FXAA), aa::FXAA);
+        assert_eq!(super::aa_at(mode::BILINEAR, 1.0, aa::FAST), aa::FAST);
     }
     // Multisampling a target the temporal upscaler resolves repeats its
     // own antialiasing: the samples stand down under it at every scale,
@@ -819,11 +822,12 @@ fn post_mode_at(wanted: usize, scale: f64) -> usize {
     }
 }
 /// The FXAA pass at one present mode and scale: none under the temporal
-/// upscaler, and none above the window's own size under the spatial
-/// present, whose supersample average already antialiases the frame.
+/// upscaler, and none above the window's own size, where the present
+/// averages the supersampled scene pixels each window pixel covers and
+/// so already antialiases the frame.
 fn aa_at(post_mode: usize, scale: f64, setting: usize) -> usize {
     use bfe_render::post_chain::layout::{aa, mode};
-    if post_mode == mode::TEMPORAL || post_mode == mode::SPATIAL && scale > 1.0 {
+    if post_mode == mode::TEMPORAL || scale > 1.0 {
         aa::OFF
     } else {
         setting

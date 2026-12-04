@@ -61,8 +61,11 @@ impl PostChain {
         let mode = index(f[F::MODE], M::TEMPORAL);
         s[S::TEMPORAL] = (mode == M::TEMPORAL) as u8 as f64;
         // Temporal AA resolves at native size too. Spatial/bilinear need a
-        // separate upscale only when the input and output extents differ.
-        s[S::UPSCALE] = (mode == M::TEMPORAL || mode != M::OFF && (w != ow || h != oh)) as u8 as f64;
+        // separate upscale only when the input is smaller than the output:
+        // a larger (supersampled) input goes straight to the window through
+        // the composite, which averages the input pixels each output pixel
+        // covers, with no input-sized image between.
+        s[S::UPSCALE] = (mode == M::TEMPORAL || mode != M::OFF && (w < ow || h < oh)) as u8 as f64;
         if mode != M::TEMPORAL { s[S::VALID] = 0.; return; }
         let world = Matrix4 { elements: matrix(f, F::WORLD) };
         let eye = Vector3::new(world.elements[12], world.elements[13], world.elements[14]);
@@ -329,6 +332,36 @@ mod tests {
         // Every step the chain can hold has a name (a ninth step once had none).
         for step in 0..post::MAX_STEPS {
             assert_eq!(post::step_name(step), format!("post step {step}"));
+        }
+    }
+    #[test]
+    fn a_supersampled_scene_goes_straight_to_the_window_through_the_averaging_composite() {
+        // Above the window's size no present needs an input-sized image
+        // between the scene and the window: the composite draws the window
+        // itself (its read averages what each window pixel covers). Below
+        // it, spatial and bilinear keep their upscale step.
+        for (mode, input, upscaled) in [
+            (M::SPATIAL, [3840., 2108.], false), (M::BILINEAR, [3840., 2108.], false), (M::OFF, [3840., 2108.], false),
+            (M::SPATIAL, [1920., 1054.], true), (M::BILINEAR, [1920., 1054.], true),
+        ] {
+            let mut chain = PostChain::default();
+            chain.input[F::MODE] = mode as f64;
+            for (key, value) in [(F::INPUT_WIDTH, input[0]), (F::INPUT_HEIGHT, input[1]), (F::OUTPUT_WIDTH, 2560.), (F::OUTPUT_HEIGHT, 1405.)] {
+                chain.input[key] = value;
+            }
+            for program in 0..P::COUNT { chain.input[F::PROGRAMS + program] = 100. + program as f64; }
+            for (slot, size) in [(R::SCENE, input), (R::POST, input), (R::BLOOM, [640., 352.]), (R::SCRATCH, [640., 352.])] {
+                chain.input[F::RESOURCES + slot * R::STRIDE..][..R::STRIDE].copy_from_slice(&[10. + slot as f64, 20. + slot as f64, size[0], size[1]]);
+            }
+            chain.input[F::BLOOM] = 1.;
+            let mut steps = vec![0.; post::MAX_STEPS * post::STEP];
+            chain.begin();
+            let count = chain.plan(&mut steps);
+            let rows: Vec<&[f64]> = steps[..count * post::STEP].as_chunks::<{ post::STEP }>().0.iter().map(|r| r.as_slice()).collect();
+            let composite = rows.iter().find(|r| r[post::STEP_PROGRAM] == 100. + P::COMPOSITE as f64).unwrap();
+            let present = rows.iter().any(|r| r[post::STEP_PROGRAM] == 100. + P::SPATIAL as f64 || r[post::STEP_PROGRAM] == 100. + P::BILINEAR as f64);
+            assert_eq!(present, upscaled, "mode {mode} input {input:?}");
+            assert_eq!(composite[post::STEP_TARGET] == post::TARGET_CANVAS, !upscaled, "mode {mode} input {input:?}");
         }
     }
     #[test]

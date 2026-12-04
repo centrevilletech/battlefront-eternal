@@ -503,7 +503,11 @@ impl<C: HasContext,Md: MultiDraw> Renderer<C,Md> {
                         if let Some(mark)=self.core.scene_end_mark.take(){unsafe{self.core.gl.query_counter(mark,glow::TIMESTAMP);}}
                         use crate::post_chain::layout::{facts as pf,mode,aa,state as ps};
                         let f=&self.post_chain.input;
-                        let plain=f[pf::MODE]<=mode::BILINEAR as f64&&f[pf::AA]==aa::OFF as f64&&f[pf::BLOOM]==0.&&!(f[pf::SOFT_FOCUS]!=0.&&f[pf::BLUR_ENABLED]!=0.)&&!(f[pf::SPEED_ENABLED]!=0.&&f[pf::SPEED_AMOUNT]>0.0001/0.085);
+                        // A scene larger than the window takes the composite,
+                        // whose read averages what each window pixel covers;
+                        // the blit's one filtered read would alias.
+                        let fits=f[pf::INPUT_WIDTH]<=f[pf::CANVAS_WIDTH]&&f[pf::INPUT_HEIGHT]<=f[pf::CANVAS_HEIGHT];
+                        let plain=fits&&f[pf::MODE]<=mode::BILINEAR as f64&&f[pf::AA]==aa::OFF as f64&&f[pf::BLOOM]==0.&&!(f[pf::SOFT_FOCUS]!=0.&&f[pf::BLUR_ENABLED]!=0.)&&!(f[pf::SPEED_ENABLED]!=0.&&f[pf::SPEED_AMOUNT]>0.0001/0.085);
                         let source=self.frames.bindings[R::NEAR*B::LEN+B::TARGET] as i32;
                         if plain&&source>=0{
                             let timer=self.core.profile.begin(&self.core.gl);
