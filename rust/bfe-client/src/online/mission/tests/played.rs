@@ -942,25 +942,32 @@ fn a_2005_press_while_sprinting_ends_the_sprint_and_fires_at_once_on_both_sides(
 
 // A 2005 rocketeer who presses fire during a roll and keeps the button down
 // fires when the roll lets his gun go, on the same tick in his prediction and
-// on the server. A press let go before then is gone on both sides.
+// on the server. A press let go before then is gone on both sides. A rocket
+// clicked just before a roll is in its wind-up when the roll holds the gun: it
+// is not fired, on either side.
 #[test]
 #[ignore = "requires BFE_SWBF2_PREPARED (a folder's prepared swbf2/.content)"]
 fn a_2005_press_held_through_a_roll_fires_when_it_ends_and_a_released_one_is_lost_on_both_sides() {
     let forward = 1 << ClientHeld::Forward as u8;
     let mut pressed_at = None;
-    let (presses, snaps, corrected) = fire_presses("rocketeer", &[90, 2, 90, 2], |_, step, replay| {
+    let (presses, snaps, corrected) = fire_presses("rocketeer", &[90, 2, 90, 2, 2], |trial, step, replay| {
         if step == 0 { pressed_at = None; }
+        // The last trial clicks first and rolls two ticks later.
+        let roll_at = if trial == 4 { 4 } else { 2 };
         let mut command = ClientCommand::default();
-        if step < 12 { command.held |= forward; }
-        if step == 2 { command.actions |= 1 << ClientAction::Roll as u8; }
+        if step < roll_at + 10 { command.held |= forward; }
+        if step == roll_at { command.actions |= 1 << ClientAction::Roll as u8; }
         let rolling = replay.swbf2_state().is_some_and(|s| s.roll.is_some());
-        let press = pressed_at.is_none() && step >= 6 && rolling;
+        let press = pressed_at.is_none() && if trial == 4 { step == 2 } else { step >= 6 && rolling };
         if press { pressed_at = Some(step); }
         let done = pressed_at.is_some_and(|at| step == at + 150) || step == 300;
-        FireStep { command, roll: step == 2, press, done, ..FireStep::default() }
+        FireStep { command, roll: step == roll_at, press, done, ..FireStep::default() }
     });
-    assert_eq!(presses.len(), 4, "{presses:?}");
-    for (n, press) in presses.iter().enumerate() {
+    assert_eq!(presses.len(), 5, "{presses:?}");
+    let cut = &presses[4];
+    assert!(!cut.rolling, "clicked before the roll: {cut:?}");
+    assert_eq!((cut.predicted, cut.server), (None, None), "a wind-up the roll cuts fires nothing: {cut:?}");
+    for (n, press) in presses[..4].iter().enumerate() {
         assert!(press.rolling, "pressed in the roll: {press:?}");
         if n % 2 == 0 {
             let fired = press.predicted.expect("a held press fires");
