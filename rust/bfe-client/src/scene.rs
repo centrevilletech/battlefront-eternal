@@ -494,6 +494,18 @@ mod upscaler_tests {
         assert_eq!(super::aa_at(mode::OFF, 1.5, aa::FXAA), aa::FXAA);
         assert_eq!(super::aa_at(mode::BILINEAR, 1.5, aa::FXAA), aa::FXAA);
     }
+    // Multisampling a target the temporal upscaler resolves repeats its
+    // own antialiasing: the samples stand down under it at every scale,
+    // and above the window's own size under every present.
+    #[test]
+    fn multisamples_stand_down_where_another_present_antialiases() {
+        assert_eq!(super::samples_at(1.0, true, 4), 0);
+        assert_eq!(super::samples_at(0.75, true, 4), 0);
+        assert_eq!(super::samples_at(1.5, false, 4), 0);
+        assert_eq!(super::samples_at(1.0, false, 4), 4);
+        assert_eq!(super::samples_at(0.75, false, 2), 2);
+        assert_eq!(super::samples_at(1.0, false, 0), 0);
+    }
 }
 #[cfg(test)]
 mod texture_capability_tests {
@@ -816,6 +828,14 @@ fn aa_at(post_mode: usize, scale: f64, setting: usize) -> usize {
     } else {
         setting
     }
+}
+/// The near scene target's multisample count: the setting's, standing
+/// down above the window's own size (supersampling already holds more
+/// than one scene sample a window pixel) and under the temporal
+/// upscaler at any scale (its jittered history antialiases by itself,
+/// as the far scene's samples already stand down there).
+fn samples_at(scale: f64, temporal: bool, wanted: i32) -> i32 {
+    if scale > 1.0 || temporal { 0 } else { wanted }
 }
 fn post_image(size:[i32;2],slot:usize)->String{
     use bfe_render::post_chain::layout::resource as R;
@@ -2753,7 +2773,7 @@ impl Scene {
         // The samples follow the scale across the window's own size (see
         // set_antialiasing): the targets below are recreated with them.
         if self.aa_wanted >= 0 {
-            let samples = if effective_scale(self.size, self.render_scale, self.adaptive_scale) > 1.0 { 0 } else { self.aa_wanted };
+            let samples = samples_at(effective_scale(self.size, self.render_scale, self.adaptive_scale), self.effective_post_mode() == bfe_render::post_chain::layout::mode::TEMPORAL, self.aa_wanted);
             let far_samples = if self.effective_post_mode() == bfe_render::post_chain::layout::mode::TEMPORAL { 0 } else { samples };
             if let Some(frame) = &mut self.frame {
                 frame.samples = samples;
@@ -2830,16 +2850,24 @@ impl Scene {
         let capped = wanted.min(limits.samples_for(frame.wide));
         self.aa_wanted = capped;
         let scale = effective_scale(self.size, self.render_scale, self.adaptive_scale);
-        let samples = if scale > 1.0 { 0 } else { capped };
-        if capped > 0 && samples == 0 {
-            eprintln!("battle graphics: multisampling off above the window's size (scene {scale:.2}x)");
-        }
         // The mode at work, not the one the setting names: above the
         // window's size the temporal upscaler stands down (see
         // effective_post_mode), and the far scene then takes samples like
         // any other choice.
         let temporal = upscaler_mode(upscaler, limits.half_float && !self.temporal_refused) == bfe_render::post_chain::layout::mode::TEMPORAL
-            && effective_scale(self.size, self.render_scale, self.adaptive_scale) <= 1.0;
+            && scale <= 1.0;
+        // Under the temporal upscaler the near scene's samples stand down
+        // too: its jittered history antialiases the frame by itself, so
+        // multisampling the target it resolves only repeats that edge
+        // work (measured on the office iMac at the window's own size:
+        // antialiasing off alone took a frozen kas2 frame from 18.4 to
+        // 13.5 ms, all of it the samples).
+        let samples = samples_at(scale, temporal, capped);
+        if capped > 0 && samples == 0 && scale > 1.0 {
+            eprintln!("battle graphics: multisampling off above the window's size (scene {scale:.2}x)");
+        } else if capped > 0 && samples == 0 && temporal {
+            eprintln!("battle graphics: multisampling off under the temporal upscaler");
+        }
         let far_samples = if temporal { 0 } else { samples };
         // The setting's own pass; `fxaa` leaves it out under the temporal upscaler.
         frame.aa = match choice {
