@@ -157,6 +157,9 @@ pub struct Session {
     /// A 2005 soldier's melee, thrown blade and powers answer his triggers
     /// themselves: the arsenal holding them does not.
     pub(crate) soldier_abilities: bool,
+    /// A 2005 soldier's press of each trigger that nothing spent yet, his
+    /// button still down: it is the next tick's press again.
+    pub(crate) pending: [bool; 2],
     barrels: Vec<f64>,
     barrel_writes: Vec<bool>,
     pub(crate) shots: Vec<Shot>,
@@ -248,6 +251,7 @@ impl Session {
                     secondary,
                     reload: r.flag()?,
                 };
+                let down = [input.primary.held, input.secondary.held];
                 let next = r.flag()?;
                 let previous = r.flag()?;
                 let next_secondary = r.flag()?;
@@ -281,6 +285,15 @@ impl Session {
                     }
                 }
                 r.done()?;
+                // A 2005 soldier's press that nothing spent on an earlier tick
+                // waits while he holds the button, as the battle keeps it
+                // (`Units::combat_update`).
+                if self.soldier_abilities {
+                    for (channel, trigger) in [&mut input.primary, &mut input.secondary].into_iter().enumerate() {
+                        trigger.pressed |= self.pending[channel] && down[channel];
+                    }
+                }
+                let pressed = [input.primary.pressed, input.secondary.pressed];
                 let airborne = air >= 0.0 && air != air_word::JET;
                 let blocked = fire_blocked(air, dive, lock, rolled, posture, stick, underwater);
                 let mut arsenal = Arsenal {
@@ -325,8 +338,9 @@ impl Session {
                 {
                     self.zoom = 0.0;
                 }
+                let mut taken = [false; 2];
                 if self.soldier_abilities {
-                    Self::swbf2_filter_triggers(&self.defs, &mut arsenal, &mut input);
+                    taken = Self::swbf2_filter_triggers(&self.defs, &mut arsenal, &mut input, blocked);
                 } else {
                     Self::released_filter_triggers(&self.defs, &arsenal, &mut input);
                 }
@@ -337,7 +351,7 @@ impl Session {
                     zoomed: self.zoom > 0.0,
                     repair_target: false,
                 };
-                arsenal.update_for_family(
+                let spent = arsenal.update_for_family(
                     &self.defs,
                     if self.soldier_abilities { GameFamily::Swbf2 } else { GameFamily::Swbf1 },
                     1.0 / 60.0,
@@ -349,6 +363,9 @@ impl Session {
                 );
                 if middle.faults > 0 {
                     return Err(INVALID);
+                }
+                if self.soldier_abilities {
+                    self.pending = [0, 1].map(|channel| pressed[channel] && down[channel] && !spent[channel] && !taken[channel]);
                 }
                 // A detpack this prediction just threw is deployed from
                 // here on: the next press detonates it, as the battle does,
@@ -456,7 +473,13 @@ impl Session {
         }
     }
 
-    fn swbf2_filter_triggers(defs: &WeaponDefs, arsenal: &mut Arsenal<'_>, input: &mut ArsenalInput) {
+    /// The triggers a 2005 soldier's arsenal does not answer: a flown droid's,
+    /// a deployed detpack's (its press is the detonation), a shield's and an
+    /// ability's. Returns, for each channel, whether one of them took the
+    /// press; while his guns are held (`blocked`) the battle sets off and
+    /// toggles nothing, so such a press waits.
+    fn swbf2_filter_triggers(defs: &WeaponDefs, arsenal: &mut Arsenal<'_>, input: &mut ArsenalInput, blocked: bool) -> [bool; 2] {
+        let mut taken = [false; 2];
         for (channel, trigger) in [&mut input.primary, &mut input.secondary]
             .into_iter()
             .enumerate()
@@ -464,14 +487,15 @@ impl Session {
             if let Some(index) = arsenal.current(defs, channel) {
                 let weapon = &arsenal.weapons[index];
                 let def = weapon.level(defs.class(weapon.def));
+                let droid = weapon.deployed && def.get(K::Droid).truthy();
                 // A deployed detpack's press is its detonation: the pack
                 // is gone from that press on, in prediction as in battle.
-                let detonates = weapon.deployed && detonator_trigger_all(def);
-                if (weapon.deployed && def.get(K::Droid).truthy())
-                    || detonates
-                    || def.get(K::Base).is_str("shield")
-                    || crate::units::infantry::special_action(defs.class(weapon.def))
-                {
+                let detonates = weapon.deployed && detonator_trigger_all(def) && !blocked;
+                let other = def.get(K::Base).is_str("shield") || crate::units::infantry::special_action(defs.class(weapon.def));
+                if droid || detonates || other {
+                    if trigger.pressed && (droid || !blocked) {
+                        taken[channel] = true;
+                    }
                     if detonates && trigger.pressed {
                         arsenal.weapons[index].deployed = false;
                     }
@@ -479,6 +503,7 @@ impl Session {
                 }
             }
         }
+        taken
     }
 
     fn write(&mut self) {
@@ -552,6 +577,54 @@ pub(crate) fn read_definition(words: &[f64]) -> Result<Js, &'static str> {
 }
 
 #[cfg(test)]
+mod waiting_press_tests {
+    use super::*;
+
+    /// One tick of command 2 for a soldier standing on the ground: the primary
+    /// trigger's press and level, and whether his guns are held this tick.
+    fn step(session: &mut Session, pressed: bool, down: bool, held: bool) -> bool {
+        let b = f64::from;
+        session.input = vec![7., 1., b(pressed), b(down), 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., air_word::GROUND, 0., 0., b(held), 0., 0., 0., 0., 0.];
+        session.run(2).unwrap();
+        !session.shots.is_empty()
+    }
+
+    fn launcher(swbf2: bool) -> Session {
+        let fields = [("base", Js::Str("launcher".into())), ("channel", Js::Num(0.0)), ("TriggerSingle", Js::Num(1.0)),
+            ("InitialSalvoDelay", Js::Num(0.25)), ("ShotDelay", Js::Num(0.0)), ("RoundsPerClip", Js::Num(1.0)), ("ReloadTime", Js::Num(4.0)),
+            ("ammo", Js::Num(8.0))].into_iter().map(|(k, v)| (Rc::from(k), v)).collect();
+        let mut session = Session { soldier_abilities: swbf2, ..Session::default() };
+        session.defs.set(DefId(0), Session::class(Rc::new(JsObj { fields, def: None })));
+        session.weapons = vec![Weapon::create(DefId(0), &session.defs, true)];
+        session
+    }
+
+    /// The tick (from the press) the round leaves, if it does within two seconds.
+    fn fired(session: &mut Session, script: impl Fn(usize) -> (bool, bool, bool)) -> Option<usize> {
+        (0..120).find(|&tick| {
+            let (pressed, down, held) = script(tick);
+            step(session, pressed, down, held)
+        })
+    }
+
+    // A 2005 soldier presses fire as his roll ends (his guns held for six ticks more) and keeps the
+    // button down: his prediction fires as the battle does, the wind-up starting the first tick his
+    // guns are free. Let go before then, the press is gone, as in the game. A 2004 soldier's press
+    // keeps the released rule.
+    #[test]
+    fn a_2005_press_held_through_a_roll_fires_when_the_guns_are_free() {
+        let held_down = |tick: usize| (tick == 0, tick < 20, tick < 6);
+        assert_eq!(fired(&mut launcher(true), held_down), Some(6 + 15));
+        let let_go = |tick: usize| (tick == 0, tick < 4, tick < 6);
+        assert_eq!(fired(&mut launcher(true), let_go), None);
+        assert_eq!(fired(&mut launcher(false), held_down), None);
+        // Free at the press: the round leaves after the launcher's own wind-up alone.
+        let free = |tick: usize| (tick == 0, tick < 4, false);
+        assert_eq!(fired(&mut launcher(true), free), Some(15));
+    }
+}
+
+#[cfg(test)]
 mod detonator_filter_tests {
     use super::*;
 
@@ -589,7 +662,7 @@ mod detonator_filter_tests {
             secondary: Trigger { pressed: true, held: true, seed: None, late: 0.0 },
             reload: false,
         };
-        Session::swbf2_filter_triggers(&defs, &mut arsenal, &mut input);
+        assert_eq!(Session::swbf2_filter_triggers(&defs, &mut arsenal, &mut input, false), [false, true]);
         assert_eq!(input.secondary, Trigger::default());
         // The press detonated the pack: it is deployed no longer, and the
         // next press throws again.
@@ -599,8 +672,19 @@ mod detonator_filter_tests {
             secondary: Trigger { pressed: true, held: true, seed: None, late: 0.0 },
             reload: false,
         };
-        Session::swbf2_filter_triggers(&defs, &mut arsenal, &mut input);
+        assert_eq!(Session::swbf2_filter_triggers(&defs, &mut arsenal, &mut input, false), [false, false]);
         assert!(input.secondary.pressed && input.secondary.held);
+
+        // While his guns are held the battle sets nothing off: the press waits for them.
+        let (defs, mut weapons, mut selected) = detonator_arsenal(true);
+        let mut arsenal = Arsenal { weapons: &mut weapons, selected: &mut selected };
+        let mut input = ArsenalInput {
+            primary: Trigger::default(),
+            secondary: Trigger { pressed: true, held: true, seed: None, late: 0.0 },
+            reload: false,
+        };
+        assert_eq!(Session::swbf2_filter_triggers(&defs, &mut arsenal, &mut input, true), [false, false]);
+        assert!(arsenal.weapons[0].deployed);
 
         // With no pack out, the same press is a throw and passes through.
         let (defs, mut weapons, mut selected) = detonator_arsenal(false);
@@ -610,7 +694,7 @@ mod detonator_filter_tests {
             secondary: Trigger { pressed: true, held: true, seed: None, late: 0.0 },
             reload: false,
         };
-        Session::swbf2_filter_triggers(&defs, &mut arsenal, &mut input);
+        assert_eq!(Session::swbf2_filter_triggers(&defs, &mut arsenal, &mut input, false), [false, false]);
         assert!(input.secondary.pressed && input.secondary.held);
     }
 }

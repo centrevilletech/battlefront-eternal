@@ -722,6 +722,7 @@ mod tests {
             blast_pending: false,
             offhand_gun_salvo: false,
             offhand_gun_anim: None,
+            pending_fire: [false; 2],
         });
         let hero = Hero::new(0, &weapon.machine, 0);
         let sample = Sample {

@@ -105,6 +105,12 @@ pub struct Scratch {
     pub shots: Vec<Shot>,
     pub pending: Vec<PendingShot>,
     pub arc: ArcScratch,
+    /// This tick's update: whether it stepped the soldier's weapons, and for
+    /// each channel whether something spent the trigger's press (a weapon
+    /// fired or began a throw or charge on it, a detonation, a shield's
+    /// toggle, a remote droid taken over).
+    pub weapons_stepped: bool,
+    pub presses_spent: [bool; 2],
 }
 #[derive(Clone)]
 struct ArcCandidate { index: usize, origin: Vector3, a: f64 }
@@ -706,6 +712,8 @@ fn weapon_action(c: &Combat, defs: &CombatDefs, action: &str, definition: DefId,
 // The scratch belongs to the phase and is reused by the next unit.
 // Deferred droideka muzzles remain pending until the hidden gun rig is posed.
 pub fn update_buffered(c: &mut Combat, id: u32, u: &mut Unit, defs: &CombatDefs, dt: f64, stick: f64, edges: &Edges, world: &mut dyn CombatWorld, scratch: &mut Scratch) {
+    scratch.weapons_stepped = false;
+    scratch.presses_spent = [false; 2];
     let shots = &mut scratch.shots;
     regenerate(c, defs.facts[u.class_def.0 as usize].add_health, dt);
     let eye_height = match &u.soldier {
@@ -764,6 +772,7 @@ pub fn update_buffered(c: &mut Combat, id: u32, u: &mut Unit, defs: &CombatDefs,
             let trigger = if channel == 0.0 { &mut input.primary } else { &mut input.secondary };
             trigger.pressed = false;
             trigger.held = false;
+            scratch.presses_spent[usize::from(channel != 0.0)] = true;
         } else if input.reload && !matches!(allow_destruct, Js::Num(x) if x == 0.0) {
             world.remote_kill(droid, u, c);
             input.reload = false;
@@ -793,6 +802,7 @@ pub fn update_buffered(c: &mut Combat, id: u32, u: &mut Unit, defs: &CombatDefs,
                     // prediction restored from it throws on the next press.
                     c.weapons[i].deployed = false;
                     *trig = Trigger::default();
+                    scratch.presses_spent[ch] = true;
                 }
             }
         }
@@ -804,6 +814,7 @@ pub fn update_buffered(c: &mut Combat, id: u32, u: &mut Unit, defs: &CombatDefs,
                 if let UnitBody::Droideka(d) = &mut u.soldier {
                     d.toggle_shield();
                 }
+                scratch.presses_spent[1] = true;
             }
             input.secondary = Trigger::default();
         }
@@ -853,7 +864,11 @@ pub fn update_buffered(c: &mut Combat, id: u32, u: &mut Unit, defs: &CombatDefs,
     }
     let aim_in = Aim { stick, posture: Some(b.posture), zoomed: c.zoom_step > 0.0, repair_target: c.repair_target.is_some() };
     shots.clear();
-    arsenal(c).update_for_family(&defs.weapons, family, dt, &input, &aim_in, blocked, world, shots);
+    let spent = arsenal(c).update_for_family(&defs.weapons, family, dt, &input, &aim_in, blocked, world, shots);
+    scratch.weapons_stepped = true;
+    for (channel, spent) in spent.into_iter().enumerate() {
+        scratch.presses_spent[channel] |= spent;
+    }
     // Reloads of the gun in hand and throws play their clips over the upper
     // body for as long as the weapon stays in that state.
     let posture = Some(posture_name(b.posture));

@@ -121,7 +121,15 @@ pub struct ClientPrediction {
     /// The player holds Endurance's bonus (his published tally): his energy comes back as the
     /// authority's does, 1.5 times as fast.
     swbf2_endurance: bool,
+    /// A 2005 soldier's presses waiting to be spent after each tick this replay
+    /// stepped, by tick (`PENDING_TICKS` of them): a correction's tick takes its
+    /// own from here, as the authority keeps them beside the weapons it sends.
+    swbf2_pending: Vec<(f64, [bool; 2])>,
 }
+
+/// How many ticks of a 2005 soldier's waiting presses the replay keeps: more
+/// than any correction is old.
+const PENDING_TICKS: usize = 256;
 
 impl ClientPrediction {
     /// InfantryPrediction / DroidekaPrediction constructors resolved class
@@ -249,6 +257,9 @@ impl ClientPrediction {
         self.flags.reserve(bodies); self.correction.reserve(2200);
         self.notices.reserve(16384); self.barrels.reserve(128); self.crowd.reserve(1024 * ClientCrowd::WORDS);
         self.swbf2_cmd_controls.reserve(128);
+        if self.swbf2_pending.is_empty() {
+            self.swbf2_pending.resize(PENDING_TICKS, (f64::NAN, [false; 2]));
+        }
         self.arsenal.reserve_native(weapons);
     }
 
@@ -648,6 +659,8 @@ impl ClientPrediction {
             self.arsenal.input.clear();
             self.arsenal.input.extend_from_slice(span(words, frame.weapons_at, frame.weapons_words, 1)?);
             self.arsenal.run(WEAPON_RESTORE)?;
+            if !same_life { self.swbf2_pending.clear(); }
+            self.arsenal.pending = self.pending_after(frame.authority_tick);
             self.tick = frame.authority_tick; self.held = frame.held;
             self.sequence = 0.0;
         }
@@ -858,6 +871,7 @@ impl ClientPrediction {
             if !action(actions, Action::FirePrimary) { counts[0] = 0; }
             if !action(actions, Action::FireSecondary) { counts[1] = 0; }
             self.swbf2_step_weapons(frame, actions, forward, right, counts, ids, fire_refused)?;
+            self.note_pending(tick);
             if tick > self.presented {
                 for shot in &self.arsenal.shots {
                     let w = &self.arsenal.weapons[shot.weapon as usize];
@@ -1031,19 +1045,31 @@ impl ClientPrediction {
             b(counts[0] == 1 && ids[0] != 0.0), ids[0], b(counts[1] == 1 && ids[1] != 0.0), ids[1]]);
         self.arsenal.run(WEAPON_STEP)
     }
+    /// The presses this replay had waiting after `tick`, if it stepped it.
+    fn pending_after(&self, tick: f64) -> [bool; 2] {
+        self.swbf2_pending.get(tick.rem_euclid(PENDING_TICKS as f64) as usize).filter(|(at, _)| *at == tick).map_or([false; 2], |(_, pending)| *pending)
+    }
+    fn note_pending(&mut self, tick: f64) {
+        if self.swbf2_pending.is_empty() {
+            self.swbf2_pending.resize(PENDING_TICKS, (f64::NAN, [false; 2]));
+        }
+        let at = tick.rem_euclid(PENDING_TICKS as f64) as usize;
+        if let Some(slot) = self.swbf2_pending.get_mut(at) {
+            *slot = (tick, self.arsenal.pending);
+        }
+    }
     fn swbf2_step_weapons(&mut self, f: &ClientFrame, actions: u32, forward: f64, right: f64, counts: [u32; 2], ids: [f64; 2],
         fire_refused: bool) -> Result<(), &'static str> {
         let (posture, air, dive, lock, rolled) = match &self.actor.unit.soldier {
             UnitBody::Soldier(s) => (s.posture as u8 as f64, swbf2_air_word(s.air), s.dive != 0.0, s.lock, false),
             UnitBody::Droideka(d) => (if d.rolled() { -1.0 } else { 0.0 }, -1.0, false, 0.0, d.rolled()),
         };
-        // A 2005 soldier who may not fire has his triggers let go, as his
-        // authority lets them go.
-        let free = !fire_refused;
-        let primary = free && action(actions, Action::FirePrimary); let secondary = free && action(actions, Action::FireSecondary);
+        // A 2005 soldier who may not fire has his guns held, as his authority
+        // holds them; a press he keeps the button down on waits (`Session`).
+        let primary = action(actions, Action::FirePrimary); let secondary = action(actions, Action::FireSecondary);
         let b = |x| f64::from(x);
         self.arsenal.input.clear();
-        self.arsenal.input.extend([f.identity, f.generation, b(primary), b(free && self.held & PRIMARY != 0), b(secondary), b(free && self.held & SECONDARY != 0),
+        self.arsenal.input.extend([f.identity, f.generation, b(primary), b(self.held & PRIMARY != 0), b(secondary), b(self.held & SECONDARY != 0),
             b(action(actions, Action::Reload)), b(action(actions, Action::NextPrimary)), b(action(actions, Action::PreviousPrimary)),
             b(action(actions, Action::NextSecondary)), b(action(actions, Action::Zoom)), forward, right, posture, air, b(dive), lock, b(rolled || fire_refused), b(f.underwater),
             b(counts[0] == 1 && ids[0] != 0.0), ids[0], b(counts[1] == 1 && ids[1] != 0.0), ids[1]]);
