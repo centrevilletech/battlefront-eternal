@@ -1763,6 +1763,8 @@ impl Controller {
             let dur = bank.clips[self.clip].duration;
             let done = if self.action == SLOT_HANDS_DOWN {
                 self.blend <= 0.0 && self.action_elapsed >= 0.28
+            } else if self.action == SLOT_SHOOT && obs.sprint {
+                true
             } else if self.action == SLOT_CHARGE {
                 !obs.preparing_throw && self.time >= dur
             } else if self.action == SLOT_REPAIR {
@@ -2377,8 +2379,13 @@ impl Views {
             pos: self.local_pos, rot: self.local_rot, lag, roll, flash: self.last_flash });
     }
 
-    pub fn frame(&mut self, receiver: &Receiver, _displayed: Option<&bfe_sim::gen::Soldier>,
-        camera: &[f64; 16], _cue: f64, _dt: f64) {
+    pub fn frame(&mut self, receiver: &Receiver, displayed: Option<&bfe_sim::gen::Soldier>,
+        camera: &[f64; 16], cue: f64, dt: f64) {
+        self.frame_zoomed(receiver, displayed, camera, cue, dt, receiver.own.zoom > 1.0);
+    }
+
+    pub fn frame_zoomed(&mut self, receiver: &Receiver, _displayed: Option<&bfe_sim::gen::Soldier>,
+        camera: &[f64; 16], _cue: f64, _dt: f64, zoomed: bool) {
         self.observe(receiver);
         self.hand_world = None;
         self.drawn_weapon = NONE;
@@ -2387,7 +2394,7 @@ impl Views {
         let Some((left, right, alpha, shown)) = self.poses.bracket(receiver.clock.shown) else { return };
         let state = if alpha >= 1. { right } else { left };
         self.drawn_weapon = state.weapon;
-        self.rendered = state.visible;
+        self.rendered = state.visible && !zoomed;
         if !self.rendered { return; }
         if let Some((id, tick)) = state.flash {
             if self.flash_tick != tick {
@@ -3270,5 +3277,34 @@ mod tests {
         assert!(seen_from_behind_unless_bound(broken(), "native/broken", true, &json!({})).is_err());
         assert!(seen_from_behind_unless_bound(broken(), "native/broken", true, &Value::Null).is_err());
         assert!(seen_from_behind_unless_bound(broken(), "native/broken", false, &Value::Null).unwrap().is_none());
+    }
+
+    #[test]
+    fn first_person_shoot_action_yields_to_sprint_immediately() {
+        let (bank, anims, bones) = synthetic_bank_and_anims();
+        let mut ctrl = Controller::new();
+        let mut pos = [Vector3::default(); MAX_BONES];
+        let mut rot = [Quaternion::default(); MAX_BONES];
+        let mut obs = Observation {
+            life: (1, 1, 1),
+            active: true,
+            weapon: 0,
+            weapon_set: SET_RIFLE,
+            velocity: [0.0, 0.0, 7.0],
+            ..Default::default()
+        };
+        ctrl.step(&obs, 1.0 / 60.0, &bones, Some(0), &bank, &anims, &mut pos, &mut rot);
+        ctrl.apply_event(
+            ActionEvent::Shoot { weapon: 0, set: SET_RIFLE, no_fire_anim: false },
+            &bank,
+        );
+        assert_eq!(ctrl.action, SLOT_SHOOT);
+        assert_eq!(ctrl.slot, SLOT_SHOOT);
+
+        obs.sprint = true;
+        obs.velocity = [0.0, 0.0, 10.0];
+        ctrl.step(&obs, 1.0 / 60.0, &bones, Some(0), &bank, &anims, &mut pos, &mut rot);
+        assert_eq!(ctrl.action, NONE, "sprint must end active 1P shoot action immediately");
+        assert_eq!(ctrl.slot, SLOT_RUN, "1P arms must return to sprint run pose immediately");
     }
 }

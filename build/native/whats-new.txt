@@ -4,5 +4,7 @@
 # The game shows them once after it updates (What's new), in the update notice, and in Options,
 # UPDATES under separate NEW and BUG FIXES headings. Lines starting with # are comments and are
 # not shown. Write them for each preview in the change that merges it; no dashes between words.
-New: Shadows cost less when the camera moves: a shadow map that has to be redrawn is drawn once instead of being copied whole first, which trims the slowest frames in large battles
-Fixed: Moving the camera across a large map no longer causes short slow frames from shadow maps being copied in full
+New: Sprinting soldiers in Battlefront II can now fire right away without releasing sprint first, and resume sprinting as soon as they stop shooting when sprint is held
+Fixed: Rifle zoom no longer stays stuck when sprinting, rolling, reloading, swapping to an award weapon, folding a droideka, or boarding a starfighter or turret terminal
+Fixed: Online zoom view, scope overlay, and mouse sensitivity now respond right away on the player side instead of waiting for a round trip
+Fixed: Returning from a death camera or held camera no longer resets a first person player back to third person

@@ -3874,12 +3874,15 @@ impl BattleController {
                 sender.ease_walker_turn(receiver, dt);
                 if receiver.infantry_view.is_some() {
                     replay.present_local(receiver, sender);
+                    sender.note_replayed_zoom(replay.predicted_zoom());
                 } else {
                     replay.frame(receiver, sender);
                     sender.note_replayed_state(replay.body.as_ref().and_then(|_| replay.swbf2_state()));
                     sender.note_replayed_melee(replay.body.as_ref().and_then(|_| replay.swbf2_melee()).map(|m| m.turn_factor));
+                    sender.note_replayed_zoom(replay.predicted_zoom());
                     replay.present(alpha_interp, dt, &sender.history.loose, &receiver.own);
                 }
+                own.zoom = replay.display_zoom(&receiver.own);
                 crate::app::trace_own_aim(receiver, sender, replay);
                 if let Some(hull) = &replay.fleet.state {
                     let offset = replay.fleet.offset();

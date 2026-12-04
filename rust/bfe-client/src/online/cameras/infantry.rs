@@ -27,7 +27,8 @@ impl Cameras {
             );
         }
         let eligible = class_fov.is_some();
-        let scoped = eligible && receiver.own.zoom > 1. && self.checkpoint_scope(receiver, weapons);
+        let zoom = replay.display_zoom(&receiver.own);
+        let scoped = eligible && drawn.held_camera.is_none() && zoom > 1. && self.checkpoint_scope(receiver, weapons);
         let requested = camera.first_person;
         camera.first_person = eligible && (requested || scoped);
         // A scoped weapon can also select eyes through the ordinary replay input.
@@ -50,9 +51,7 @@ impl Cameras {
                 camera.fit_first_person_lens(nominal, fov, self.lens.widen);
             }
         }
-        if drawn.held_camera.is_none() {
-            camera.first_person = requested;
-        }
+        camera.first_person = requested;
         cue
     }
 
@@ -69,9 +68,6 @@ impl Cameras {
         dt: f64,
     ) -> f64 {
         let lease = receiver.own.mount;
-        if drawn.held_camera.is_some() {
-            camera.first_person = false;
-        }
         camera.set_flight_mode(receiver.uses_flight_controls());
         self.frame_after_flight(
             receiver, replay, hulls, turrets, camera, rider_eye, drawn, dt, lease,

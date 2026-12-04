@@ -701,7 +701,7 @@ impl Animator {
         w.time += dt;
         let duration = clips[w.clip].duration;
         let ending = w.stopping || w.time >= duration;
-        w.weight += (if ending { -dt } else { dt }) / max(if ending { 0.5 } else { w.blend }, 1e-3);
+        w.weight += (if ending { -dt } else { dt }) / max(w.blend, 1e-3);
         w.weight = clamp(w.weight, 0.0, 1.0);
         if ending && w.weight <= 0.0 {
             self.weapon = None;
@@ -1197,5 +1197,62 @@ impl Animator {
                 q.premultiply(&delta);
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rig::skeleton::BoneDesc;
+
+    #[test]
+    fn shoot_overlay_fades_out_at_its_own_short_blend_instead_of_half_a_second() {
+        let id = [
+            1., 0., 0., 0.,
+            0., 1., 0., 0.,
+            0., 0., 1., 0.,
+            0., 0., 0., 1.,
+        ];
+        let skel = Skeleton::actor(&[
+            BoneDesc { name: "DummyRoot".into(), parent: -1, local: id },
+            BoneDesc { name: "bone_pelvis".into(), parent: 0, local: id },
+            BoneDesc { name: "bone_a_spine".into(), parent: 1, local: id },
+        ]);
+        let mut rig = DisplayRig::new(&skel);
+        let mut anim = Animator::new(&rig, 1);
+        let clips = vec![DisplayClip {
+            sample: Clip {
+                frames: 4,
+                fps: 30.0,
+                root_motion: false,
+                tracks: vec![2],
+                data: [0., 0., 0., 1., 0., 0., 0.].repeat(4),
+            },
+            duration: 0.1,
+            speed: 0.,
+            idle: false,
+        }];
+        let dt = 1.0 / 60.0;
+
+        // Shooting action uses w.blend = 0.02 and should clear within ~0.02 s after its clip ends.
+        anim.weapon_action(1, 0, true, false);
+        for _ in 0..6 {
+            anim.overlay_weapon(dt, &mut rig, &clips);
+        }
+        assert!(anim.weapon.is_some());
+        for _ in 0..3 {
+            anim.overlay_weapon(dt, &mut rig, &clips);
+        }
+        assert!(anim.weapon.is_none(), "shooting overlay must fade out at its own 0.02 s blend");
+
+        // Non-shooting action (reload, w.blend = 0.5) keeps its smooth 0.5 s fade-out.
+        anim.weapon_action(2, 0, false, false);
+        for _ in 0..6 {
+            anim.overlay_weapon(dt, &mut rig, &clips);
+        }
+        for _ in 0..3 {
+            anim.overlay_weapon(dt, &mut rig, &clips);
+        }
+        assert!(anim.weapon.is_some(), "reload overlay must keep its 0.5 s fade-out");
     }
 }

@@ -2046,7 +2046,7 @@ impl Hud {
             && if receiver.own.remote.is_some() {
                 receiver.own.remote_zoom_step != 0
             } else {
-                receiver.own.zoom > 1.
+                prediction.display_zoom(&receiver.own) > 1.
             };
         x[H::SCOPE] = if self.scoped && self.zoom_first_person {
             self.scope as f64
