@@ -22,14 +22,8 @@ impl Door {
         let mut doors = Vec::new();
         for skin in SpaceDoorSkin::admit(&space.map_admission)? {
             let placed = placed::admit_look(content, skin.instance, 0)?;
-            let admission = crate::static_scene::props(
-                bridge,
-                content,
-                textures,
-                placed,
-                bridge.shadow_cascades(),
-                false,
-            )?;
+            let cascades = bridge.shadow_cascades();
+            let admission = crate::static_scene::moving_props(bridge, content, textures, placed, cascades)?;
             doors.push(Self {
                 skin,
                 rows: admission.records,

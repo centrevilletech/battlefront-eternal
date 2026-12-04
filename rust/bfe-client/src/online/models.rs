@@ -32,11 +32,17 @@ impl Model {
         if let Some(model) = bridge.models.get(&key) {
             return Ok(model.clone());
         }
-        let model = Self::build(content, bridge, textures, name, cascades)?;
+        let model = Self::build(content, bridge, textures, name, cascades, false)?;
         bridge.models.insert(key, model.clone());
         Ok(model)
     }
-    fn build(content: &BattleContent, bridge: &mut Bridge, textures: &[u32], name: &str, cascades: usize) -> Result<Option<Self>, String> {
+    /// The model on the released drawing whatever the battle's game, for a look only that
+    /// drawing's programs have (the heated twin of a destroyed droid's pieces: `heated`). Built
+    /// each time it is asked for: its one user registers a shape once.
+    pub fn released(content: &BattleContent, bridge: &mut Bridge, textures: &[u32], name: &str, cascades: usize) -> Result<Option<Self>, String> {
+        Self::build(content, bridge, textures, name, cascades, true)
+    }
+    fn build(content: &BattleContent, bridge: &mut Bridge, textures: &[u32], name: &str, cascades: usize, released: bool) -> Result<Option<Self>, String> {
         let parts: Vec<_> = if let Some(parts) = content.content.weapon_models.get(name) { parts
             .iter()
             .map(|p| {
@@ -89,7 +95,11 @@ impl Model {
             });
         }
         let bounds = placed.parts.iter().map(|p| bounds(&p.positions)).collect();
-        let admitted = crate::static_scene::props(bridge, content, textures, placed, cascades, false)?;
+        let admitted = if released {
+            crate::static_scene::props(bridge, content, textures, placed, cascades, false)?
+        } else {
+            crate::static_scene::moving_props(bridge, content, textures, placed, cascades)?
+        };
         Ok(Some(Self { rows: admitted.records, radius, bounds }))
     }
     /// The given parts of a 2005 craft rig as one rigid model, in the space
@@ -148,7 +158,7 @@ impl Model {
             });
         }
         let bounds = placed.parts.iter().map(|p| bounds(&p.positions)).collect();
-        let admitted = crate::static_scene::props(bridge, content, textures, placed, cascades, false)?;
+        let admitted = crate::static_scene::moving_props(bridge, content, textures, placed, cascades)?;
         Ok(Some(Self { rows: admitted.records, radius, bounds }))
     }
     // A one-bone rigid model uses the same attached skin convention as all
@@ -252,7 +262,7 @@ impl Model {
             radius: 2.,
         };
         let bounds = vec![bounds(&part.positions)];
-        let admitted = crate::static_scene::props(bridge, content, textures, Placements { parts: vec![part], deferred: 0 }, 0, false)?;
+        let admitted = crate::static_scene::moving_props(bridge, content, textures, Placements { parts: vec![part], deferred: 0 }, 0)?;
         Ok(Self { rows: admitted.records, radius: 2., bounds })
     }
 }

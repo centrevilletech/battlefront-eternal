@@ -4632,6 +4632,80 @@ fn pack_locals(l2: &mut [f64; shader::LIGHT2_FLOATS], locals: &[StaticLocal], ch
     }
 }
 
+// The plain light's one shade region: a sphere over everything, its own ambient colours the
+// light's, the sun and the second sun scaled away inside it.
+fn plain_region(level: f64) -> LightRegionMeta {
+    const REACH: f64 = 1.0e6;
+    LightRegionMeta {
+        slot: 0,
+        inverse: Matrix4::default().elements,
+        half: [REACH, 0., 0.],
+        is_sphere: true,
+        radius: REACH,
+        dir0_scale: 0.,
+        shadow_dir: None,
+        centre: [0.; 3],
+        bound: 2. * REACH,
+        encoded_half: [REACH, -1., 0., 2.5],
+        amb_top: [level, level, level, 0.],
+        amb_bot: [level, level, level, 0.],
+        region_dir: [0., -1., 0., 0.],
+        region_dir_col: [0., 0., 0., 1.],
+    }
+}
+
+/// The program a battle of a game draws its unit registry's bodies with (the 2004 game's
+/// soldiers and droidekas; the 2005 game's droidekas), at so many shadow cascades: for the unit
+/// light check of the renderer smoke.
+pub fn unit_body_program(swbf2: bool, cascades: usize) -> Result<String, String> {
+    let family = if swbf2 { bfe_family::GameFamily::Swbf2 } else { bfe_family::GameFamily::Swbf1 };
+    crate::online::replicas::unit_program_key(family, cascades)
+}
+
+/// One plain ambient light and nothing else (no sun, no second sun, no static light, no fog),
+/// given the way a game gives a unit its light: `level` 1 is white, 0 no light at all. The unit
+/// light check draws with it: under the white one a unit shows its texture, and a unit that
+/// stays black reads no light its game gives (or has no texture).
+///
+/// The 2004 game's light is the map's one ambient colour: the frame's ambient is `level` and
+/// there is no light block. The 2005 game's is also in its shade regions, and a map may leave
+/// its own ambient at nothing (Coruscant): the frame's ambient is nothing and the block holds
+/// one region over everything whose own colours are `level`.
+pub fn plain_light(swbf2: bool, level: f64) -> ([f64; 3], Option<[f64; shader::LIGHT2_FLOATS]>) {
+    if !swbf2 {
+        return ([level; 3], None);
+    }
+    let mut block = [0.; shader::LIGHT2_FLOATS];
+    pack_regions(&mut block, &mut [plain_region(level)], &[0]);
+    ([0.; 3], Some(block))
+}
+
+impl Scene {
+    /// Replaces the battle's light by `plain_light` for the frames drawn from here on, in the
+    /// view given (a check's own copy of the camera's). The scene keeps packing the regions
+    /// nearest the eye, so its own list becomes the plain region.
+    pub fn light_plain(&mut self, view: &mut View, level: f64) {
+        let (ambient, _) = plain_light(self.is_swbf2, level);
+        for name in ["ambient", "ambientTop", "ambientBottom", "characterAmbient"] {
+            set(view, name, &ambient);
+        }
+        set(view, "sunColor", &[0.; 3]);
+        if let Some(l2) = &mut self.light2_data {
+            self.light_regions = vec![plain_region(level)];
+            self.static_locals.clear();
+            pack_regions(l2, &mut self.light_regions, &[0]);
+            pack_locals(l2, &self.static_locals, &[]);
+            l2[shader::LIGHT2_BACK_DIR + 3] = 0.;
+            l2[shader::LIGHT2_NEAR_FOG_COLOR + 3] = 0.;
+            l2[shader::LIGHT2_META + 2] = 0.;
+            self.region_slots = vec![0];
+            self.local_slots = Some(Vec::new());
+            self.active_shadow_region = None;
+            self.bridge.r.core.set_light2(l2);
+        }
+    }
+}
+
 #[cfg(test)]
 mod online_scene_tests {
     use super::*;

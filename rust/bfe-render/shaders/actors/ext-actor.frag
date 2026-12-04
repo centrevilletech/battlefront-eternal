@@ -447,6 +447,12 @@ void main() {
       // region the cascades would shade the scaled sun a second time and
       // leave the unit near black, so there the region alone shades it.
       if (shadowReg < 0) sunShadowFactor = mix(shadow, 1.0, bfeShadeW);
+      // A map shadow takes the sun from a unit only as far as the map has
+      // ambient light for it to stand in. Coruscant has none outside its
+      // shade regions: in a doorway's shadow a unit there was black, where
+      // the game, which casts no map shadow on a unit, shows it in the sun.
+      float bfeAmbientGiven = max(max(ambientTop.r, max(ambientTop.g, ambientTop.b)), max(ambientBottom.r, max(ambientBottom.g, ambientBottom.b)));
+      sunShadowFactor = mix(1.0, sunShadowFactor, clamp(bfeAmbientGiven * 5.0, 0.0, 1.0));
     #endif
     float sunLit = dot(geoNormal, -sunDirection) > 0.0 ? max(dot(normal, -sunDirection), 0.0) : 0.0;
     vec3 direct = sunLit * sunColor * sunScale * sunShadowFactor * dir0Scale;
