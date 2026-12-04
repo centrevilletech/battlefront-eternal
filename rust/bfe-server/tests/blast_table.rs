@@ -225,6 +225,9 @@ impl Rig {
             let (feet, yaw) = (v.feet, 0.0);
             let postures: &[u8] = if v.human { &[0, 1, 2] } else { &[0] };
             for &posture in postures {
+                // Nothing fired: what the battle's other soldiers do to him while he is held for 20 ticks.
+                let control = self.take(v.slot, feet, yaw, posture, 20, |_| true);
+                self.row("control", &v, posture, 0.0, control);
                 if let Some((owner, weapon)) = &grenade {
                     for d in GRENADE_AT {
                         let at = [feet[0] + d * dx, feet[1], feet[2] + d * dz];
@@ -240,12 +243,12 @@ impl Rig {
                     let from = [chest[0] + ROCKET_RANGE * dx, chest[1], chest[2] + ROCKET_RANGE * dz];
                     let damage = self.take(v.slot, feet, yaw, posture, 40, |w| w.probe_ordnance(*owner, weapon, from, [-dx, 0.0, -dz], None));
                     self.row("rocket-direct", &v, posture, ROCKET_RANGE, damage);
-                    // Into the floor beside him, from 2 m above it.
+                    // Into the floor beside him, from 1 m above it (it meets the floor within a few ticks).
                     for d in ROCKET_FLOOR_AT {
                         let at = [feet[0] + d * dx, feet[1], feet[2] + d * dz];
                         let floor = self.world(|w| w.probe_floor(at)).unwrap_or(feet[1]);
-                        let from = [at[0], floor + 2.0, at[2]];
-                        let damage = self.take(v.slot, feet, yaw, posture, 20, |w| w.probe_ordnance(*owner, weapon, from, [0.0, -1.0, 0.0], None));
+                        let from = [at[0], floor + 1.0, at[2]];
+                        let damage = self.take(v.slot, feet, yaw, posture, 6, |w| w.probe_ordnance(*owner, weapon, from, [0.0, -1.0, 0.0], None));
                         self.row("rocket-floor", &v, posture, d, damage);
                     }
                 }

@@ -4,5 +4,6 @@
 # The game shows them once after it updates (What's new), in the update notice, and in Options,
 # UPDATES under separate NEW and BUG FIXES headings. Lines starting with # are comments and are
 # not shown. Write them for each preview in the change that merges it; no dashes between words.
-New: Shadows cost less when the camera moves: a shadow map that has to be redrawn is drawn once instead of being copied whole first, which trims the slowest frames in large battles
-Fixed: Moving the camera across a large map no longer causes short slow frames from shadow maps being copied in full
+New: In Battlefront II thermal detonators stick only where the original game lets them: on vehicles and on buildings such as breakable windows
+Fixed: In Battlefront II thermal detonators bounce and roll off floors, walls and the ground again instead of sticking wherever they first land
+Fixed: In Battlefront II a thermal detonator that falls into water sinks as fast as in the original game
