@@ -4,5 +4,5 @@
 # The game shows them once after it updates (What's new), in the update notice, and in Options,
 # UPDATES under separate NEW and BUG FIXES headings. Lines starting with # are comments and are
 # not shown. Write them for each preview in the change that merges it; no dashes between words.
-New: A built in check now draws an explosion and a blaster bolt in every mix of render scale, upscaler, antialiasing and water quality, so effects cannot silently go missing again
-Fixed: Explosions, smoke, steam and blaster fire were invisible on some graphics drivers (AMD and Intel on Linux among them) on maps with Enhanced water, such as Kashyyyk, since preview 442
+New: Releases are now checked for missing explosions and blaster fire across render scale, upscaler, antialiasing and water settings
+Fixed: Explosions, smoke, steam and blaster fire were invisible on some graphics drivers (AMD and Intel on Linux among them) on maps with Enhanced water, such as Kashyyyk, in recent previews
