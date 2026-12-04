@@ -288,8 +288,35 @@ pub fn hover_input<W: World + ?Sized>(w: &mut W, unit: &UnitView, request: Optio
         out.forward = if out.forward < 0.0 { min(-0.5, out.forward) } else { max(0.5, out.forward) };
     }
     out.forward *= factor;
-    let ledge = w.uses_swbf2() && w.uses_enhanced() && backs_off_ledge(w, unit);
-    hover_recovery(w, unit, env, out, false, ledge);
+    let enhanced = w.uses_swbf2() && w.uses_enhanced();
+    let valid = req.as_ref().is_some_and(|r| r.valid);
+    let stick_sq = out.forward * out.forward + out.right * out.right;
+    let blocked = enhanced && steer_state(w, unit.obj, |st| hover_blocked(st, unit, env, valid, stick_sq));
+    let ledge = enhanced && backs_off_ledge(w, unit);
+    hover_recovery(w, unit, env, out, blocked, ledge);
+}
+
+/// Enhanced, 2005: whether a hover pressed on (its stick at least 0.35) has not come 0.8 m in 1.75 s: held by a
+/// wall or a rock its route runs into, with its steering target a metre ahead beyond it. Its route's own stuck count
+/// never says so (the route is asked for again every few seconds, which starts the count over), so this counts the
+/// hull's own progress. A tick without a request leaves the count as it is; letting the stick go ends it.
+fn hover_blocked(state: &mut Steer, unit: &UnitView, env: &Env, valid: bool, stick_sq: f64) -> bool {
+    if !valid {
+        return false;
+    }
+    if stick_sq < 0.35 * 0.35 {
+        state.ground_progress = None;
+        return false;
+    }
+    let p = unit.position;
+    let here = super::world::StuckAt { x: p.x, z: p.z };
+    let (start, since) = state.ground_progress.get_or_insert((here, env.now));
+    let (dx, dz) = (p.x - start.x, p.z - start.z);
+    if dx * dx + dz * dz >= 0.8 * 0.8 {
+        *start = here;
+        *since = env.now;
+    }
+    env.now - *since >= 1.75
 }
 
 /// Enhanced, 2005: whether a hover freeing itself would back off a ledge. The
@@ -633,6 +660,29 @@ mod ground_progress_tests {
         env.has_path = true;
         assert!(!ground_blocked(&mut state, &unit, &env, None, &movement, 1.0));
         assert!(state.ground_progress.is_none());
+    }
+
+    /// A hover held against a wall with its target a metre ahead (near its arrival radius, its route asked again
+    /// every few seconds) still counts as blocked; progress or a let-go stick ends the count.
+    #[test]
+    fn a_hover_pressed_without_progress_is_blocked_whatever_its_route_does() {
+        let mut state = Steer::full();
+        let mut unit = UnitView::default();
+        let mut env = Env { now: 10.0, has_path: true, status: 0.0, min_fly_height: 0.0,
+            max_fly_height: 0.0, controller: None, objective: true };
+        assert!(!hover_blocked(&mut state, &unit, &env, true, 1.0));
+        env.now += 1.0;
+        // A tick without a request (the route asked again) leaves the count running.
+        assert!(!hover_blocked(&mut state, &unit, &env, false, 0.0));
+        env.now += 0.8;
+        assert!(hover_blocked(&mut state, &unit, &env, true, 1.0));
+        // Moving on starts it over; so does letting go of the stick.
+        unit.position.x += 1.0;
+        assert!(!hover_blocked(&mut state, &unit, &env, true, 1.0));
+        env.now += 2.0;
+        assert!(!hover_blocked(&mut state, &unit, &env, true, 0.0));
+        env.now += 2.0;
+        assert!(!hover_blocked(&mut state, &unit, &env, true, 1.0));
     }
 }
 
