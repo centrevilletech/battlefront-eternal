@@ -945,6 +945,14 @@ def run_render_smoke(
         "imagesStored": limits["imagesStored"],
         "levelsGivenAlone": limits["levelsGivenAlone"],
     })
+    # A unit body shows its own game's white light (and the 2004 game's program stays black under
+    # the 2005 game's, the mistake that drew the 2005 droidekas black).
+    unit_light = next((e for e in events if e.get("stage") == "unit-light"), None)
+    if unit_light is None:
+        raise RuntimeError("render-smoke did not draw the unit bodies under each game's white light")
+    if not unit_light.get("ok"):
+        raise RuntimeError(f"a unit body does not show its game's white light: {json.dumps(unit_light)}")
+    records.append({"step": "unit-light", "ok": True, "cases": unit_light["cases"]})
     # The compiler and the linker of the software driver have nothing to say about any program:
     # what one driver warns of (a global read before main sets it, say) another refuses.
     said = driver_messages(variant_results)
@@ -990,6 +998,107 @@ def run_render_smoke(
         }
     )
     return {d["family"]: d["digest"] for d in family_draws}
+
+
+def unit_battles(library: Path) -> list[tuple[str, str]]:
+    """Every battle a prepared game library holds, as (battle, side): each 2004 map once for each
+    war its missions field (both teams are in the field whichever side the eye is on), and each
+    Battlefront II mission the library plays."""
+    battles: list[tuple[str, str]] = []
+    for map_json in sorted((library / "maps").glob("*/map.json")):
+        missions = json.loads(map_json.read_text(encoding="utf-8")).get("missions", {})
+        sides = {
+            str(entry[0]).split("_", 1)[0]
+            for mission in missions.values()
+            for team in mission.get("mission", {}).get("teams", {}).values()
+            for entry in team.get("classes", [])
+        }
+        if sides & {"rep", "cis"}:
+            battles.append((map_json.parent.name, "rep"))
+        if sides & {"all", "imp"}:
+            battles.append((map_json.parent.name, "all"))
+    listed = library / "swbf2" / ".content" / "missions.json"
+    if listed.is_file():
+        for mission in json.loads(listed.read_text(encoding="utf-8")).get("missions", []):
+            if mission.get("plays"):
+                battles.append((mission["id"], ""))
+    return battles
+
+
+def run_unit_parade(
+    client_bin: Path,
+    library: Path,
+    battles: list[tuple[str, str]],
+    tick: int,
+    jobs: int,
+    work_dir: Path,
+    kept_dir: Path,
+    env: dict[str, str],
+    records: list[dict],
+) -> None:
+    """No unit of either game draws black under a white light, on a real game library.
+
+    The client opens each battle without a player (`fixed_battle` with `parade` in BFE_BENCH),
+    steps it to `tick`, and draws one living unit of every class in the field (soldiers, walkers,
+    vehicles) twice: under its game's plain white light and under no light. A class whose
+    picture is the same in both is drawn by a program that reads none of its game's light, or
+    without its texture. A shader that will not compile stops a battle at once; a unit that is
+    silently black does not, and nothing else looks for it. A black class fails the smoke with
+    its white frame kept in `kept_dir`."""
+    t0 = time.monotonic()
+    from concurrent.futures import ThreadPoolExecutor
+
+    def one(battle: tuple[str, str]):
+        name, side = battle
+        tag = "".join(c if c.isalnum() else "-" for c in name) + (f"-{side}" if side else "")
+        out = work_dir / "parade" / tag
+        private = {key: out / folder for key, folder in (
+            ("BFE_USER_DATA_DIR", "user"), ("XDG_CACHE_HOME", "cache"), ("XDG_DATA_HOME", "data"),
+            ("XDG_CONFIG_HOME", "config"))}
+        for folder in private.values():
+            folder.mkdir(parents=True, exist_ok=True)
+        query = f"fixed_battle={name}&parade=1&tick={tick}&view={out / 'view.json'}"
+        if side:
+            query += f"&side={side}"
+        try:
+            proc = subprocess.run(
+                [str(client_bin), "--content-dir", str(library), "--no-audio", "--skip-update-check",
+                 "--width", "640", "--height", "360", "--shots-dir", str(out)],
+                env={**env, **{key: str(folder) for key, folder in private.items()}, "BFE_BENCH": query,
+                     "BFE_MASTER_URL": "http://127.0.0.1:9"},
+                text=True, encoding="utf-8", errors="replace", capture_output=True, timeout=1800)
+            code, said = proc.returncode, proc.stderr
+        except subprocess.TimeoutExpired as late:
+            code, said = -1, f"{late.stderr or ''}\nthe client did not finish in 1800 s"
+        report = out / "parade.json"
+        return tag, name, side, code, said, json.loads(report.read_text(encoding="utf-8")) if report.is_file() else None, out
+
+    with ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
+        done = list(pool.map(one, battles))
+    failed, classes = [], {False: set(), True: set()}
+    for tag, name, side, code, said, report, out in done:
+        if report is None:
+            failed.append(f"{name}{' ' + side if side else ''}: no report (exit {code}): {said.strip()[-600:]}")
+            continue
+        seen = [row["class"] for row in report["classes"]]
+        classes[bool(report["swbf2"])].update(seen)
+        records.append({"step": "unit-parade-battle", "ok": not report["black"], "battle": name, "side": side,
+                        "tick": report["tick"], "classes": len(seen), "black": report["black"],
+                        "least": min((row["share"] for row in report["classes"]), default=None)})
+        if report["black"] or code != 0:
+            kept = kept_dir / tag
+            kept.mkdir(parents=True, exist_ok=True)
+            for file in [*out.glob("parade*.png"), out / "parade.json"]:
+                shutil.copyfile(file, kept / file.name)
+            failed.append(f"{name}{' ' + side if side else ''}: " + (
+                f"black under the game's white light: {', '.join(report['black'])}" if report["black"]
+                else f"exit {code}: {said.strip()[-600:]}"))
+    if failed:
+        raise RuntimeError(f"unit parade: {len(failed)} of {len(done)} battles failed (frames kept in {kept_dir}): "
+                           + " | ".join(failed))
+    records.append({"step": "unit-parade", "ok": True, "battles": len(done), "tick": tick,
+                    "classes2004": sorted(classes[False]), "classes2005": sorted(classes[True]),
+                    "elapsedMs": round((time.monotonic() - t0) * 1000.0, 1)})
 
 
 def run_strict_shader_checks(
@@ -1098,6 +1207,18 @@ def main() -> int:
     parser.add_argument("--no-driver-cases", action="store_true",
                         help="Leave out the runs under the developer switch that withholds a driver feature "
                              f"({DRIVER_SWITCH}: {', '.join(DRIVER_CASES)})")
+    parser.add_argument("--unit-library",
+                        help="A prepared game library (the client's --content-dir): also draw one unit of every "
+                             "class in its battles under a white light and under none (no unit draws black)")
+    parser.add_argument("--client-bin", help="Path to the bfe-client executable for --unit-library "
+                                             "(default: beside render-smoke)")
+    parser.add_argument("--unit-battles",
+                        help="Comma list of the battles to walk, each MAP or MAP/SIDE for the 2004 game and "
+                             "swbf2/MAP:ERA:MODE for Battlefront II (default: every battle of the library)")
+    parser.add_argument("--unit-tick", type=int, default=900, help="The tick the units are drawn at (default 900)")
+    parser.add_argument("--unit-jobs", type=int, default=1, help="Battles walked at a time (default 1)")
+    parser.add_argument("--units-only", action="store_true",
+                        help="With --unit-library: walk the battles and nothing else")
     args = parser.parse_args()
 
     repo_root = Path(__file__).resolve().parent.parent
@@ -1143,8 +1264,23 @@ def main() -> int:
             content_dir = tmp_path / "content"
             work_dir = tmp_path / "work"
             work_dir.mkdir(parents=True, exist_ok=True)
-            run_strict_shader_checks(render_smoke_bin, work_dir, records, args.glslang, args.require_glslang)
-            if not args.shaders_only:
+            if not args.units_only:
+                run_strict_shader_checks(render_smoke_bin, work_dir, records, args.glslang, args.require_glslang)
+            if args.unit_library and not args.shaders_only:
+                library = Path(args.unit_library)
+                client_bin = resolve_binary(args.client_bin, [render_smoke_bin.parent / "bfe-client"])
+                if not client_bin:
+                    raise RuntimeError("missing bfe-client binary for --unit-library; name it with --client-bin")
+                battles = unit_battles(library)
+                if args.unit_battles:
+                    battles = [(name, side) for name, _, side in
+                               (entry.partition("/") if not entry.startswith("swbf2/") else (entry, "", "")
+                                for entry in args.unit_battles.split(",") if entry)]
+                if not battles:
+                    raise RuntimeError(f"{library} holds no battle to walk")
+                run_unit_parade(client_bin, library, battles, args.unit_tick, args.unit_jobs, work_dir,
+                                output_path.parent / "unit-parade", env, records)
+            if not args.shaders_only and not args.units_only:
                 write_synthetic_content(content_dir)
                 digests = run_render_smoke(
                     repo_root,

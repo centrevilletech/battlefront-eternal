@@ -895,12 +895,21 @@ fn run() -> Result<(), String> {
     let (limits_ok, limits) = driver_limits(&mut scene)?;
     sink.emit(&limits)?;
 
+    // Phase 4: a unit body under each game's plain white light.
+    let (unit_light_ok, unit_light) = unit_light(&mut scene, solid_core_tex)?;
+    sink.emit(&unit_light)?;
+
     // Build structured assertion results.
     let mut results = Vec::new();
     results.push(AssertionResult {
         name: "The driver's limits gave every target and image a battle asks for".into(),
         ok: limits_ok,
         details: limits,
+    });
+    results.push(AssertionResult {
+        name: "Each game's unit body shows its own game's white light".into(),
+        ok: unit_light_ok,
+        details: unit_light,
     });
     if !args.scene_only {
     results.push(AssertionResult {
@@ -1079,6 +1088,129 @@ fn driver_limits(scene: &mut Scene) -> Result<(bool, Value), String> {
         "levelsGivenAlone": levelled,
         "glError": gl_error
     })))
+}
+
+/// A unit body under each game's plain white light. A white square, skinned to one bone, is
+/// drawn through the instance pass by the program a battle of that game draws its unit bodies
+/// with (`bfe_client::scene::unit_body_program`), under the game's white light and under no
+/// light (`bfe_client::scene::plain_light`). It has to come out white under the white light, black
+/// under none. A body drawn by a program blind to its game's light is black under both:
+/// a 2005 battle's droidekas were, on the 2004 game's program, wherever a map kept its light in
+/// its shade regions. That mistake is drawn too (the 2004 program under the 2005 game's white
+/// light) and has to stay black, or this check would prove nothing.
+fn unit_light(scene: &mut Scene, white: u32) -> Result<(bool, Value), String> {
+    use bfe_content_native::geometry::{Attribute, Geometry, Group, Scalar};
+    use bfe_render::{instances as I, shader};
+    const IDENTITY: [f64; 16] = [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.];
+    let floats = |values: &[f32]| values.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>();
+    // Two metres across, three metres ahead of an eye at the origin that looks down -Z, facing it.
+    let square = Geometry {
+        buffers: vec![
+            floats(&[-1., -1., -3., 1., -1., -3., 1., 1., -3., -1., 1., -3.]),
+            floats(&[0., 0., 1., 0., 0., 1., 0., 0., 1., 0., 0., 1.]),
+            floats(&[0., 0., 1., 0., 1., 1., 0., 1.]),
+            [0u16; 16].iter().flat_map(|v| v.to_le_bytes()).collect(),
+            floats(&[1., 0., 0., 0., 1., 0., 0., 0., 1., 0., 0., 0., 1., 0., 0., 0.]),
+        ],
+        attributes: [
+            ("position", 3, Scalar::Float),
+            ("normal", 3, Scalar::Float),
+            ("uv", 2, Scalar::Float),
+            ("skinIndex", 4, Scalar::U16),
+            ("skinWeight", 4, Scalar::Float),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(buffer, (name, size, scalar))| Attribute { name: name.into(), buffer, size, scalar, normalized: false, stride: 0, offset: 0 })
+        .collect(),
+        indices: vec![0, 1, 2, 0, 2, 3],
+        vertices: 4,
+        groups: vec![Group { first: 0, count: 6, material: 0 }],
+    };
+    // How bright the middle of the frame is (0 black, 1 white) with the square drawn by
+    // `program` under the plain light of a game at a level.
+    let brightness = |scene: &mut Scene, program: u32, geometry: u32, swbf2: bool, level: f64| -> Result<f64, String> {
+        let (ambient, block) = bfe_client::scene::plain_light(swbf2, level);
+        clear_canvas(scene);
+        let size = [scene.size[0] as usize, scene.size[1] as usize];
+        let core = &mut scene.bridge.r.core;
+        core.input[..shader::FRAME_FLOATS].fill(0.);
+        // A 90 degree lens (near 0.1, far 100) and an eye at the origin.
+        core.input[..16].copy_from_slice(&[size[1] as f64 / size[0] as f64, 0., 0., 0., 0., 1., 0., 0., 0., 0., -100.1 / 99.9, -1., 0., 0., -20. / 99.9, 0.]);
+        core.input[16..32].copy_from_slice(&IDENTITY);
+        for (name, values) in [
+            ("ambient", &ambient[..]),
+            ("ambientTop", &ambient[..]),
+            ("ambientBottom", &ambient[..]),
+            ("characterAmbient", &ambient[..]),
+            ("sunDirection", &[0., -1., 0.][..]),
+            ("fade", &[500., 1000.][..]),
+            ("resolution", &[size[0] as f64, size[1] as f64][..]),
+        ] {
+            let member = shader::FRAME_MEMBERS.iter().position(|(n, _)| *n == name).ok_or("unknown frame member")?;
+            let at = shader::FRAME_OFFSETS[member];
+            core.input[at..at + values.len()].copy_from_slice(values);
+        }
+        let row = &mut core.input[I::IN_RECORDS..I::IN_RECORDS + I::REC_STRIDE];
+        row.fill(0.);
+        row[I::REC_KIND] = 1.;
+        row[I::REC_PROGRAM] = program as f64;
+        row[I::REC_GEOMETRY] = geometry as f64;
+        row[I::REC_GROUPS] = 1.;
+        row[I::REC_TEXTURES..I::REC_TEXTURES + 4].fill(-1.);
+        row[I::REC_TEXTURES] = white as f64;
+        for at in [I::REC_WORLD, I::REC_BIND, I::REC_BIND_INVERSE] {
+            row[at..at + 16].copy_from_slice(&IDENTITY);
+        }
+        row[I::REC_BONES] = 1.;
+        row[I::REC_SPHERE + 2] = -3.;
+        row[I::REC_SPHERE + 3] = 2.;
+        row[I::REC_LOOK] = 1.;
+        row[I::REC_LOOK + 3] = 1.;
+        // Depth written, both faces drawn.
+        row[I::REC_FLAGS] = 10.;
+        core.bones[..16].copy_from_slice(&IDENTITY.map(|v| v as f32));
+        if let Some(block) = block {
+            core.set_light2(&block);
+        }
+        core.bind_light2();
+        core.upload_frame(0);
+        core.opaque();
+        let camera = core.camera();
+        scene.bridge.r.instances.draw(&mut scene.bridge.r.core, &camera, 1);
+        // (The read fails on a GL error of the draw.)
+        let pixels = scene.pixels()?;
+        // The middle fifth of the frame each way lies well inside the square.
+        let (mut sum, mut count) = (0f64, 0f64);
+        for y in size[1] * 2 / 5..size[1] * 3 / 5 {
+            for x in size[0] * 2 / 5..size[0] * 3 / 5 {
+                let at = (y * size[0] + x) * 4;
+                sum += pixels[at..at + 3].iter().map(|v| f64::from(*v)).sum::<f64>();
+                count += 3.;
+            }
+        }
+        Ok(sum / (count.max(1.) * 255.))
+    };
+    let mut ok = true;
+    let mut cases = Vec::new();
+    let mut programs = Vec::new();
+    for (game, swbf2) in [("2004", false), ("2005", true)] {
+        let key = bfe_client::scene::unit_body_program(swbf2, 0)?;
+        let program = scene.bridge.add_owned_program(&key)?;
+        let geometry = square.register(&mut scene.bridge.r, &key)?;
+        let lit = brightness(scene, program, geometry, swbf2, 1.)?;
+        let dark = brightness(scene, program, geometry, swbf2, 0.)?;
+        let shows = lit >= 0.9 && dark <= 0.02;
+        ok &= shows;
+        cases.push(json!({"game": game, "program": key, "underWhiteLight": lit, "underNoLight": dark, "ok": shows}));
+        programs.push((program, geometry, key));
+    }
+    // The mistake itself: the 2004 game's program under the 2005 game's white light.
+    let (program, geometry, key) = &programs[0];
+    let blind = brightness(scene, *program, *geometry, true, 1.)?;
+    ok &= blind <= 0.02 && programs[0].2 != programs[1].2;
+    cases.push(json!({"game": "2005 light on the 2004 game's program", "program": key, "underWhiteLight": blind, "ok": blind <= 0.02}));
+    Ok((ok, json!({"stage": "unit-light", "ok": ok, "cases": cases})))
 }
 
 /// Sums the per-pass draw counters recorded in `scene.bridge.r.frames.stats`.

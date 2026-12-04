@@ -871,4 +871,25 @@ mod tests {
             assert!(applied < out.rfind("pc_fragColor = color;").unwrap(), "{kind:?}: before the output is written");
         }
     }
+    #[test]
+    fn a_map_shadow_leaves_an_extended_unit_the_sun_where_the_map_gives_no_ambient() {
+        // Coruscant's light for a unit is all in its shade regions: outside them its ambient is
+        // black, and a unit in a doorway's shadow had nothing left to be seen by. The share of
+        // the sun a map shadow takes is scaled by the ambient the map gives, after the shade
+        // regions have had their say and before the sun's term reads it.
+        let source = include_str!("../shaders/actors/ext-actor.frag");
+        let regions = source.find("if (shadowReg < 0) sunShadowFactor = mix(shadow, 1.0, bfeShadeW);").expect("the shade regions' rule");
+        let given = source.find("float bfeAmbientGiven = max(max(ambientTop.r, max(ambientTop.g, ambientTop.b)), max(ambientBottom.r, max(ambientBottom.g, ambientBottom.b)));")
+            .expect("the ambient the map gives");
+        let scaled = source.find("sunShadowFactor = mix(1.0, sunShadowFactor, clamp(bfeAmbientGiven * 5.0, 0.0, 1.0));").expect("the scaled shadow");
+        let sun = source.find("vec3 direct = sunLit * sunColor * sunScale * sunShadowFactor * dir0Scale;").expect("the sun's term");
+        assert!(regions < given && given < scaled && scaled < sun);
+        // The rule as numbers: no ambient, no map shadow on the unit; a fifth of white or more,
+        // the whole shadow.
+        let kept = |ambient: f64, shadow: f64| 1. + (shadow - 1.) * (ambient * 5.).clamp(0., 1.);
+        assert_eq!(kept(0., 0.), 1.);
+        assert_eq!(kept(0.2, 0.), 0.);
+        assert_eq!(kept(0.6, 0.25), 0.25);
+        assert!((kept(0.1, 0.) - 0.5).abs() < 1e-12);
+    }
 }

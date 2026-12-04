@@ -24,10 +24,15 @@ struct LifeInputs<T> {
     life: Option<crate::units::infantry::contact::LifeId>,
     pending: std::collections::VecDeque<(f64, crate::units::infantry::contact::LifeId, T)>,
     current: T,
+    /// Block and roll presses consumed but not yet read: a press is a toggle
+    /// or a one-tick action, so presses taken together in one tick are read
+    /// one a tick in order, as the action queue reads a network player's.
+    block_presses: u32,
+    roll_presses: u32,
 }
 impl<T: Copy + Default> LifeInputs<T> {
     fn new(capacity: usize) -> Self {
-        Self { life: None, pending: std::collections::VecDeque::with_capacity(capacity), current: T::default() }
+        Self { life: None, pending: std::collections::VecDeque::with_capacity(capacity), current: T::default(), block_presses: 0, roll_presses: 0 }
     }
     /// Beside the newest queued command only, when it is this life's.
     fn queue(&mut self, queue: &[ImEntry], sequence: f64, life: crate::units::infantry::contact::LifeId, input: T) -> bool {
@@ -57,6 +62,34 @@ impl<T: Copy + Default> LifeInputs<T> {
     fn clear(&mut self) {
         self.pending.clear();
         self.current = T::default();
+        self.block_presses = 0;
+        self.roll_presses = 0;
+    }
+}
+impl LifeInputs<crate::units::infantry::Controls> {
+    /// The consumed command's controls become the current ones. Block and
+    /// roll presses are counted, not merged: each is a toggle or a one-tick
+    /// action, so two taken in one tick must read as two, one a tick (see
+    /// [`Mailbox::infantry_controls`]). The other presses keep the presses of
+    /// the commands consumed before it in the same take, as before.
+    fn consume_infantry(&mut self, sequence: f64) {
+        while self.pending.front().is_some_and(|e| e.0 <= sequence) {
+            let Some((seq, life, mut input)) = self.pending.pop_front() else { break };
+            if seq == sequence {
+                if self.life != Some(life) {
+                    self.life = Some(life);
+                    self.current = crate::units::infantry::Controls::default();
+                    self.block_presses = 0;
+                    self.roll_presses = 0;
+                }
+                self.block_presses = self.block_presses.saturating_add(u32::from(input.block_pressed));
+                self.roll_presses = self.roll_presses.saturating_add(u32::from(input.roll));
+                input.offhand_pressed |= self.current.offhand_pressed;
+                input.lock_pressed |= self.current.lock_pressed;
+                input.melee_pressed |= self.current.melee_pressed;
+                self.current = input;
+            }
+        }
     }
 }
 pub struct Mailbox {infantry: Option<LifeInputs<crate::units::infantry::Controls>>,
@@ -129,7 +162,13 @@ impl Mailbox {
     }
     pub(crate) fn infantry_controls(&mut self, life: crate::units::infantry::contact::LifeId) -> crate::units::infantry::Controls {
         let Some(extra) = self.infantry.as_mut().filter(|x| x.life == Some(life)) else { return Default::default() };
-        let sample = extra.current;
+        let mut sample = extra.current;
+        // One counted block press and one roll press a read: surplus presses
+        // taken in the same tick stay for the next ticks, in order.
+        sample.block_pressed = extra.block_presses > 0;
+        extra.block_presses = extra.block_presses.saturating_sub(1);
+        sample.roll = extra.roll_presses > 0;
+        extra.roll_presses = extra.roll_presses.saturating_sub(1);
         extra.current.block_pressed = false;
         extra.current.offhand_pressed = false;
         extra.current.lock_pressed = false;
@@ -139,13 +178,7 @@ impl Mailbox {
     }
     fn consumed(&mut self,entry:&ImEntry) {
         if let Some(extra) = &mut self.infantry {
-            extra.consume(entry.sequence, |input, current| {
-                input.block_pressed |= current.block_pressed;
-                input.offhand_pressed |= current.offhand_pressed;
-                input.lock_pressed |= current.lock_pressed;
-                input.roll |= current.roll;
-                input.melee_pressed |= current.melee_pressed;
-            });
+            extra.consume_infantry(entry.sequence);
         }
         if let Some(extra) = &mut self.pilot { extra.consume(entry.sequence, |input, current| input.carry_edges(*current)); }
         self.down.clear();self.down.extend(entry.codes.iter().copied().take(64));
@@ -334,6 +367,33 @@ mod tests {
         let next = mailbox.infantry_controls(life);
         assert_eq!((next.melee_pressed,next.lock_pressed),(0,false));
         assert!(!mailbox.infantry_controls(LifeId {generation: 6, ..life}).block_pressed);
+    }
+
+    #[test]
+    fn two_block_taps_consumed_in_one_take_toggle_twice_on_later_reads() {
+        use crate::units::infantry::{contact::LifeId, Controls};
+        let mut strings = Strings::default();
+        let mut mailbox = Mailbox::new(2., 4., Vec::new(), &mut strings).unwrap();
+        mailbox.enable_infantry();
+        let life = LifeId {slot: 6, slab: 2, generation: 5};
+        // Two taps (press, already released) and two roll presses arrive in
+        // two commands the same tick takes together, as when slow frames
+        // stamp several commands for ticks the world has already reached.
+        for sequence in [1., 2.] {
+            let entry = ImEntry {sequence, generation: 5., ..Default::default()};
+            mailbox.state.queue.push(entry.clone());
+            mailbox.queue_infantry(sequence, life, Controls {
+                block_pressed: true, roll: true, block: true, ..Default::default()
+            });
+            mailbox.consumed(&entry);
+        }
+        let first = mailbox.infantry_controls(life);
+        assert!(first.block_pressed && first.roll && first.block, "first tap delivered whole");
+        let second = mailbox.infantry_controls(life);
+        assert!(second.block_pressed && second.roll, "second tap kept for the next tick, not merged into the first");
+        let third = mailbox.infantry_controls(life);
+        assert!(!third.block_pressed && !third.roll, "no third tap was sent");
+        assert!(third.block, "the held level of the newest command stands");
     }
 
     #[test]

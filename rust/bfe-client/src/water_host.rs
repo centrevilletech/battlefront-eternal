@@ -268,6 +268,8 @@ pub struct WaterHost {
     mirror_far: Option<Target>,
     surface: Option<Surface>,
     canvas: [i32; 2],
+    /// The window's own size: the scene copy never exceeds it.
+    window: [i32; 2],
     wide: bool,
     reflected: bool,
     // The effect-list rows this host appended last frame: where they began
@@ -381,6 +383,7 @@ impl WaterHost {
             mirror_far: None,
             surface: None,
             canvas: size,
+            window: size,
             wide: false,
             reflected: false,
             appended: None,
@@ -532,8 +535,16 @@ impl WaterHost {
         self.appended.filter(|(_, end)| *end == count).map_or(count, |(start, _)| start)
     }
 
+    /// The scene copy's size: never above the window's own size. Its
+    /// readers sample it through the surface's own distortion (refraction,
+    /// shore depth) by screen position, so at a supersampled scene the
+    /// window's size already holds a sample a window pixel; the copy's
+    /// blit and fill stop growing with the render scale.
+    fn copy_size(&self, size: [i32; 2]) -> [i32; 2] {
+        [size[0].min(self.window[0]).max(1), size[1].min(self.window[1]).max(1)]
+    }
     fn surface_target(&self, resources: &mut Resources, bridge: &mut Bridge) -> Result<Surface, String> {
-        let (colour, depth) = target(resources, bridge, self.canvas, true, self.wide)?;
+        let (colour, depth) = target(resources, bridge, self.copy_size(self.canvas), true, self.wide)?;
         let (depth_source, depth_sample, depth_texture) = depth.ok_or("scene copy without depth")?;
         Ok(Surface { colour, depth_source, depth_sample, depth_texture })
     }
@@ -546,9 +557,16 @@ impl WaterHost {
         self.ocean.as_ref()
     }
 
+    /// The window's own size changed: the scene copy's cap follows it at
+    /// the next scene resize.
+    pub fn set_window(&mut self, window: [i32; 2]) {
+        self.window = window;
+    }
+
     /// The window changed size: the scene copy follows it.
     pub fn resize(&mut self, bridge: &mut Bridge, resources: &mut Resources, size: [i32; 2]) -> Result<(), String> {
         self.canvas = size;
+        let size = self.copy_size(size);
         if let Some(surface) = &mut self.surface {
             resources.source_desc(surface.colour.source, &scene_copy_image(size, self.wide))?;
             resources.source_desc(surface.depth_source, &image(size, 1027, 1020))?;

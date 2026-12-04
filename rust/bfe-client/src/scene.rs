@@ -635,6 +635,12 @@ pub struct Scene {
     terrain_detail: bool,
     post_images: Vec<(u32, u32, u32, usize, f64)>,
     post_mode: usize,
+    // The antialiasing setting's samples as the driver accepts them, before
+    // the scene's scale is applied to them; -1 until first applied.
+    aa_wanted: i32,
+    // The upscaler mode the setting asks for, before the scene's scale is
+    // applied to it (see `effective_post_mode`).
+    upscaler_wanted: usize,
     // The driver completed none of the temporal upscaler's images after all: the spatial one
     // stands in for the rest of the battle.
     temporal_refused: bool,
@@ -2254,7 +2260,7 @@ impl Scene {
                 depth_source, depth_color_source, depth_sample, depth_color,
                 render_scale: 1., render_size: size, adaptive_scale:1., resolution_target:0.,resolution_limit:0.,resolution_configured:false,resolution_last_frame:None, resolution:bfe_sim::client::timing::Timing::new(), resolution_fence:None,resolution_queries:None,resolution_query_active:false,resolution_gpu_ms:f64::NAN,resolution_scene_ms:f64::NAN,resolution_cpu_ms:f64::NAN,resolution_cpu_sample:None,resolution_timestamps:None,
                 profile_start: None, profile_rss_after: false, direct: false, stage_backdrop: false,
-                post_images, post_mode: 0, temporal_refused: false, temporal_motion:None, blur_downsize:content.map["post"]["blur"]["downsize"].as_f64().filter(|v|v.is_finite()&&*v>0.).unwrap_or(0.25), bloom_downsize: hdr.map_or(0.25, |h| h.downsize), bloom: false, soft_focus: false, vehicle_blur:false,vehicle_speed:0.,
+                post_images, post_mode: 0, aa_wanted: -1, upscaler_wanted: 0, temporal_refused: false, temporal_motion:None, blur_downsize:content.map["post"]["blur"]["downsize"].as_f64().filter(|v|v.is_finite()&&*v>0.).unwrap_or(0.25), bloom_downsize: hdr.map_or(0.25, |h| h.downsize), bloom: false, soft_focus: false, vehicle_blur:false,vehicle_speed:0.,
                 reduced_far_terrain: false, shadows_enabled: shadow_count>0, shadow_bones:bones, shadow_groups, shadow_size, features, bump_mapping: true, terrain_detail: true,
                 depth_texture,
                 is_swbf2,
@@ -2397,8 +2403,31 @@ impl Scene {
             eprintln!("battle bloom: {} (Light Bloom {})", if self.bloom { "on" } else { "off" }, if light_bloom { "on" } else { "off" });
         }
         self.soft_focus = soft_focus;
-        self.post_mode = upscaler_mode(upscaler, self.temporal_images());
+        self.upscaler_wanted = upscaler_mode(upscaler, self.temporal_images());
+        self.post_mode = self.effective_post_mode();
+        if self.upscaler_wanted == bfe_render::post_chain::layout::mode::TEMPORAL && self.post_mode != self.upscaler_wanted {
+            eprintln!("battle graphics: temporal upscaler off above the window's size (scene {:.2}x)", effective_scale(self.size, self.render_scale, self.adaptive_scale));
+        }
         self.configure_post()
+    }
+    /// The post chain's mode at the scene's present scale: above the
+    /// window's own size the scene is supersampled (and multisampled where
+    /// chosen), so the temporal upscaler's motion vectors, history images
+    /// and resolve only spend fill to reconstruct pixels already drawn.
+    /// It stands down there and the plain present (with FXAA as set) draws.
+    /// macOS keeps it at every scale: measured on the office iMac (M4,
+    /// kas2 at 3840x2109), standing down was slower there (the far scene
+    /// takes multisamples again and its GL waits inside draws).
+    fn effective_post_mode(&self) -> usize {
+        use bfe_render::post_chain::layout::mode;
+        if self.upscaler_wanted == mode::TEMPORAL
+            && !cfg!(target_os = "macos")
+            && effective_scale(self.size, self.render_scale, self.adaptive_scale) > 1.0
+        {
+            mode::OFF
+        } else {
+            self.upscaler_wanted
+        }
     }
     /// Whether the temporal upscaler has its images here: its history, motion and velocity
     /// are half-float (signed, and finer than 8 bits), so the driver has to draw into those.
@@ -2420,6 +2449,7 @@ impl Scene {
             Err(error) if self.post_mode==mode::TEMPORAL => {
                 eprintln!("battle graphics: the temporal upscaler's images were refused ({error}): the spatial upscaler takes over");
                 self.temporal_refused=true;
+                self.upscaler_wanted=mode::SPATIAL;
                 self.post_mode=mode::SPATIAL;
                 self.configure_post_images()
             }
@@ -2450,7 +2480,11 @@ impl Scene {
             }
         }
         let mut wanted=Vec::new();
-        if intermediate{wanted.extend([(pr::QUARTER,self.blur_downsize),(pr::BLOOM,self.bloom_downsize),(pr::SCRATCH,self.bloom_downsize),(pr::POST,1.),(pr::AA,1.)]);}
+        // The blur and bloom targets are low-frequency screen effects: their
+        // share is of the window, not of the (possibly supersampled) scene,
+        // so their texel size on screen is the same at every render scale.
+        // A negative factor is that share of the canvas (see below).
+        if intermediate{wanted.extend([(pr::QUARTER,-self.blur_downsize),(pr::BLOOM,-self.bloom_downsize),(pr::SCRATCH,-self.bloom_downsize),(pr::POST,1.),(pr::AA,1.)]);}
         // FXAA before an upscale writes its own target even with no other effect on (the Performance preset).
         else if fxaa{wanted.push((pr::AA,1.));}
         if temporal{wanted.extend([(pr::HISTORY0,-1.),(pr::HISTORY1,-1.),(pr::MOTION,1.),(pr::VELOCITY,1.)]);}
@@ -2463,7 +2497,7 @@ impl Scene {
         }
         for(slot,factor)in wanted{
             if self.post_images.iter().any(|r|r.3==slot){continue;}
-            let extent=if factor<0.{self.size}else{self.render_size.map(|v|(v as f64*factor).ceil().max(1.) as i32)};
+            let extent=if factor<0.{self.size.map(|v|(v as f64*-factor).ceil().max(1.) as i32)}else{self.render_size.map(|v|(v as f64*factor).ceil().max(1.) as i32)};
             let source=self.resources.source(&post_image(extent,slot))?;
             let sample=self.resources.sample(source,r#"{"wrapS":1001,"wrapT":1001,"wrapR":1001,"min":1006,"mag":1006,"anisotropy":1,"flip":false,"premultiply":false,"alignment":1,"mipmaps":false,"compare":null}"#)?;
             self.resources.upload(sample)?;let texture=self.bridge.r.core.add_texture(self.resources.texture(sample)?);
@@ -2663,6 +2697,16 @@ impl Scene {
     fn resize_scene_targets(&mut self) -> Result<(), String> {
         let size=render_extent(self.size,self.render_scale,self.adaptive_scale);
         if size == self.render_size { return Ok(()); }
+        // The samples follow the scale across the window's own size (see
+        // set_antialiasing): the targets below are recreated with them.
+        if self.aa_wanted >= 0 {
+            let samples = if effective_scale(self.size, self.render_scale, self.adaptive_scale) > 1.0 { 0 } else { self.aa_wanted };
+            let far_samples = if self.effective_post_mode() == bfe_render::post_chain::layout::mode::TEMPORAL { 0 } else { samples };
+            if let Some(frame) = &mut self.frame {
+                frame.samples = samples;
+                frame.far_samples = far_samples;
+            }
+        }
         self.bridge.r.core.state.reset();
         let far = far_extent(size, self.reduced_far_terrain);
         self.resources.source_desc(self.far_source, &frame_image(far))?;
@@ -2680,7 +2724,7 @@ impl Scene {
         self.bridge.r.replace_sample_texture(self.depth_texture as usize, self.resources.texture(self.depth_sample)?)?;
         for &(source, sample, texture, slot, factor) in &self.post_images {
             use bfe_render::post_chain::layout::{facts as pf, resource as pr};
-            let extent=if factor<0.{self.size}else{size.map(|v|(v as f64*factor).ceil().max(1.)as i32)};
+            let extent=if factor<0.{self.size.map(|v|(v as f64*-factor).ceil().max(1.)as i32)}else{size.map(|v|(v as f64*factor).ceil().max(1.)as i32)};
             self.resources.source_desc(source, &post_image(extent,slot))?;
             self.resources.upload(sample)?;
             self.bridge.r.replace_sample_texture(texture as usize, self.resources.texture(sample)?)?;
@@ -2692,6 +2736,13 @@ impl Scene {
         self.render_size = size;
         self.bridge.r.core.state.reset();
         self.log_resolution();
+        // Crossing the window's own size changes whether the temporal
+        // upscaler stands down; its images follow the mode.
+        let mode = self.effective_post_mode();
+        if mode != self.post_mode {
+            self.post_mode = mode;
+            self.configure_post()?;
+        }
         Ok(())
     }
     /// Graphics.applyAntialiasing for the antialiasing setting: the near
@@ -2717,8 +2768,25 @@ impl Scene {
         // one some drivers take fewer than on an 8-bit one, and some none.
         let limits = self.resources.limits();
         frame.wide &= limits.half_float;
-        let samples = wanted.min(limits.samples_for(frame.wide));
-        let temporal = upscaler_mode(upscaler, limits.half_float && !self.temporal_refused) == bfe_render::post_chain::layout::mode::TEMPORAL;
+        // Above the window's own size every window pixel already holds more
+        // than one scene sample: multisampling there only repeats the
+        // supersampling's edge work at the full target's size (measured on
+        // the office iMac at 3840x2109: antialiasing off alone took the
+        // frame's p95 from 34 to 22 ms). The samples stand down there and
+        // return with the scale.
+        let capped = wanted.min(limits.samples_for(frame.wide));
+        self.aa_wanted = capped;
+        let scale = effective_scale(self.size, self.render_scale, self.adaptive_scale);
+        let samples = if scale > 1.0 { 0 } else { capped };
+        if capped > 0 && samples == 0 {
+            eprintln!("battle graphics: multisampling off above the window's size (scene {scale:.2}x)");
+        }
+        // The mode at work, not the one the setting names: above the
+        // window's size the temporal upscaler stands down (see
+        // effective_post_mode), and the far scene then takes samples like
+        // any other choice.
+        let temporal = upscaler_mode(upscaler, limits.half_float && !self.temporal_refused) == bfe_render::post_chain::layout::mode::TEMPORAL
+            && (cfg!(target_os = "macos") || effective_scale(self.size, self.render_scale, self.adaptive_scale) <= 1.0);
         let far_samples = if temporal { 0 } else { samples };
         // The setting's own pass; `fxaa` leaves it out under the temporal upscaler.
         frame.aa = match choice {
@@ -2765,6 +2833,7 @@ impl Scene {
             return Ok(());
         }
         self.size = new_size;
+        if let Some(host) = &mut self.water { host.set_window(new_size); }
         self.render_size = [0, 0];
         self.bridge.r.core.state.reset();
         self.canvas = Canvas::new(load(), new_size)?;
@@ -3276,6 +3345,8 @@ impl Scene {
         } else {
             0
         };
+        self.bridge.r.core.profile.cpu("static instance selection",cull_timer);
+        let append_timer=self.bridge.r.core.profile.clock();
         if matches!(component, Component::All | Component::Foliage) {
             self.prepare_foliage(view);
         } else {
@@ -3290,8 +3361,8 @@ impl Scene {
             })
             .max()
             .unwrap_or(0);
-        if component==Component::All{let first=records;if let Some(online)=&mut self.online{(records,bones)=online.append(&mut self.bridge,records,bones);}if let Some(c)=&mut self.characters{(records,bones)=c.append(&mut self.bridge,records,bones);}if self.online.is_some(){crate::app::bench::drawn(&self.bridge,&view.values,first,records,self.characters.as_ref());}}
-        self.bridge.r.core.profile.cpu("instance list and culling",cull_timer);
+        if component==Component::All{let first=records;let online_timer=self.bridge.r.core.profile.clock();if let Some(online)=&mut self.online{(records,bones)=online.append(&mut self.bridge,records,bones);}self.bridge.r.core.profile.cpu("replica instance append",online_timer);let characters_timer=self.bridge.r.core.profile.clock();if let Some(c)=&mut self.characters{(records,bones)=c.append(&mut self.bridge,records,bones);}self.bridge.r.core.profile.cpu("character instance append",characters_timer);if self.online.is_some(){crate::app::bench::drawn(&self.bridge,&view.values,first,records,self.characters.as_ref());}}
+        self.bridge.r.core.profile.cpu("actor instance append",append_timer);
         let lamp_timer = self.bridge.r.core.profile.clock();
         let online=&self.online;
         self.lamps.instances(&mut self.bridge.r.core,records,false,&mut |from,to|online.as_ref().is_none_or(|online|online.lamp_visible(from,to)));
@@ -4587,6 +4658,80 @@ fn pack_locals(l2: &mut [f64; shader::LIGHT2_FLOATS], locals: &[StaticLocal], ch
                 l2[color..color + 4].fill(0.0);
                 l2[dir..dir + 4].fill(0.0);
             }
+        }
+    }
+}
+
+// The plain light's one shade region: a sphere over everything, its own ambient colours the
+// light's, the sun and the second sun scaled away inside it.
+fn plain_region(level: f64) -> LightRegionMeta {
+    const REACH: f64 = 1.0e6;
+    LightRegionMeta {
+        slot: 0,
+        inverse: Matrix4::default().elements,
+        half: [REACH, 0., 0.],
+        is_sphere: true,
+        radius: REACH,
+        dir0_scale: 0.,
+        shadow_dir: None,
+        centre: [0.; 3],
+        bound: 2. * REACH,
+        encoded_half: [REACH, -1., 0., 2.5],
+        amb_top: [level, level, level, 0.],
+        amb_bot: [level, level, level, 0.],
+        region_dir: [0., -1., 0., 0.],
+        region_dir_col: [0., 0., 0., 1.],
+    }
+}
+
+/// The program a battle of a game draws its unit registry's bodies with (the 2004 game's
+/// soldiers and droidekas; the 2005 game's droidekas), at so many shadow cascades: for the unit
+/// light check of the renderer smoke.
+pub fn unit_body_program(swbf2: bool, cascades: usize) -> Result<String, String> {
+    let family = if swbf2 { bfe_family::GameFamily::Swbf2 } else { bfe_family::GameFamily::Swbf1 };
+    crate::online::replicas::unit_program_key(family, cascades)
+}
+
+/// One plain ambient light and nothing else (no sun, no second sun, no static light, no fog),
+/// given the way a game gives a unit its light: `level` 1 is white, 0 no light at all. The unit
+/// light check draws with it: under the white one a unit shows its texture, and a unit that
+/// stays black reads no light its game gives (or has no texture).
+///
+/// The 2004 game's light is the map's one ambient colour: the frame's ambient is `level` and
+/// there is no light block. The 2005 game's is also in its shade regions, and a map may leave
+/// its own ambient at nothing (Coruscant): the frame's ambient is nothing and the block holds
+/// one region over everything whose own colours are `level`.
+pub fn plain_light(swbf2: bool, level: f64) -> ([f64; 3], Option<[f64; shader::LIGHT2_FLOATS]>) {
+    if !swbf2 {
+        return ([level; 3], None);
+    }
+    let mut block = [0.; shader::LIGHT2_FLOATS];
+    pack_regions(&mut block, &mut [plain_region(level)], &[0]);
+    ([0.; 3], Some(block))
+}
+
+impl Scene {
+    /// Replaces the battle's light by `plain_light` for the frames drawn from here on, in the
+    /// view given (a check's own copy of the camera's). The scene keeps packing the regions
+    /// nearest the eye, so its own list becomes the plain region.
+    pub fn light_plain(&mut self, view: &mut View, level: f64) {
+        let (ambient, _) = plain_light(self.is_swbf2, level);
+        for name in ["ambient", "ambientTop", "ambientBottom", "characterAmbient"] {
+            set(view, name, &ambient);
+        }
+        set(view, "sunColor", &[0.; 3]);
+        if let Some(l2) = &mut self.light2_data {
+            self.light_regions = vec![plain_region(level)];
+            self.static_locals.clear();
+            pack_regions(l2, &mut self.light_regions, &[0]);
+            pack_locals(l2, &self.static_locals, &[]);
+            l2[shader::LIGHT2_BACK_DIR + 3] = 0.;
+            l2[shader::LIGHT2_NEAR_FOG_COLOR + 3] = 0.;
+            l2[shader::LIGHT2_META + 2] = 0.;
+            self.region_slots = vec![0];
+            self.local_slots = Some(Vec::new());
+            self.active_shadow_region = None;
+            self.bridge.r.core.set_light2(l2);
         }
     }
 }

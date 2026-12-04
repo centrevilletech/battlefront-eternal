@@ -263,6 +263,40 @@ pub struct Replicas {
     pub refused: u64,
     frame: u64,
 }
+/// The program this registry's unit bodies are drawn with. A 2004 battle's are the released
+/// dynamic actor program. A 2005 battle's (its walkers: the droideka) take the 2005 game's own
+/// light as its soldiers do, the extended program: ambient from the map's top and bottom colours
+/// and from each shade region's own, the sun scaled by the region, the second sun, the map's
+/// static lights. The 2004 program knows one ambient for the whole map, and a 2005 map may leave
+/// that at nothing where its regions carry the light (Coruscant: a droideka out of the sun was
+/// drawn black).
+pub(crate) fn unit_program_key(family: bfe_family::GameFamily, cascades: usize) -> Result<String, String> {
+    // Actor geometry and programs are immutable resources. Model variants
+    // share them across every prepared skeleton in the retained pool.
+    let material = Material {
+        extended: None,
+        kind: MaterialKind::Dynamic,
+        blend: Blend::Opaque,
+        cutout: false,
+        double_sided: false,
+        flags: 1,
+        far: false,
+        texture: None,
+        bump: None,
+        record: serde_json::Value::Null,
+    };
+    if family == bfe_family::GameFamily::Swbf2 {
+        crate::static_scene::actor_key_extended(&material, cascades, true, false, false)
+    } else {
+        crate::static_scene::actor_key(&material, cascades, true)
+    }
+}
+/// A registry body's light look ([sun, darken, lighten, brightness]) from the unit light at its
+/// feet. The extended program reads the shade regions itself, a pixel at a time, so a 2005 body
+/// keeps only the map's brightness: a region's sun scale must not be applied twice.
+fn unit_look(family: bfe_family::GameFamily, light: [f64; 4]) -> [f64; 4] {
+    if family == bfe_family::GameFamily::Swbf2 { [1., 0., 0., light[3]] } else { light }
+}
 /// The entity registry a battle's client expects the server to name, from its
 /// own copy of the content.
 pub(crate) fn registry_descriptor(registry: &bfe_content::registry::EntityRegistry, family: bfe_family::GameFamily) -> serde_json::Value {
@@ -315,21 +349,7 @@ impl Replicas {
         let mut units = Box::new(Units::new());
         let mut models = Vec::new();
         let mut names = Vec::new();
-        // Actor geometry and programs are immutable resources. Model variants
-        // share them across every prepared skeleton in the retained pool.
-        let material = Material {
-            extended: None,
-            kind: MaterialKind::Dynamic,
-            blend: Blend::Opaque,
-            cutout: false,
-            double_sided: false,
-            flags: 1,
-            far: false,
-            texture: None,
-            bump: None,
-            record: serde_json::Value::Null,
-        };
-        let key = crate::static_scene::actor_key(&material, shadow_cascades, true)?;
+        let key = unit_program_key(family, shadow_cascades)?;
         let program = bridge.add_owned_program(&key)?;
         let preview_skin = unsafe {
             use glow::HasContext;
@@ -2570,7 +2590,9 @@ impl Replicas {
             if fade >= 1. {
                 continue;
             }
+            let place_timer = bridge.r.core.profile.clock();
             self.units.refresh_actor(slot.actor);
+            bridge.r.core.profile.cpu("actor place", place_timer);
             let output = &self.units.output[slot.actor * o::STRIDE..];
             let count = output[o::SKIN_COUNT] as usize;
             if records == draw::MAX_RECORDS {
@@ -2591,7 +2613,8 @@ impl Replicas {
             if let Some((maps, _)) = self.skins.get(slot.class).and_then(Option::as_ref) {
                 row[draw::REC_TEXTURES..draw::REC_TEXTURES + 4].copy_from_slice(maps);
             }
-            row[draw::REC_LOOK..draw::REC_LOOK + 4].copy_from_slice(&self.light.at([output[o::ROOT_WORLD + 12], output[o::ROOT_WORLD + 13], output[o::ROOT_WORLD + 14]]));
+            let look = unit_look(self.family, self.light.at([output[o::ROOT_WORLD + 12], output[o::ROOT_WORLD + 13], output[o::ROOT_WORLD + 14]]));
+            row[draw::REC_LOOK..draw::REC_LOOK + 4].copy_from_slice(&look);
             row[draw::REC_WORLD..draw::REC_WORLD + 16].copy_from_slice(&output[o::ROOT_WORLD..o::ROOT_WORLD + 16]);
             row[draw::REC_BIND_INVERSE..draw::REC_BIND_INVERSE + 16].copy_from_slice(&output[o::BIND_INVERSE..o::BIND_INVERSE + 16]);
             row[draw::REC_BONES] = count as f64;
@@ -2987,5 +3010,33 @@ mod walker_aim_tests {
         assert!(!human(&characters, &roster, 8, 2));
         assert!(!human(&characters, &roster, 9, 2));
         assert!(!human(&characters, &roster, 10, 2));
+    }
+
+    // A 2005 map's light is also in its shade regions, and its one ambient colour may be
+    // nothing (Coruscant): a 2005 battle's droideka, drawn by the 2004 game's program, was
+    // black wherever the sun did not reach it. A registry body is drawn with its own game's
+    // light, at every shadow setting.
+    #[test]
+    fn a_battle_draws_its_unit_bodies_with_its_own_games_light() {
+        use bfe_family::GameFamily::{Swbf1, Swbf2};
+        let selectors: Vec<bfe_render::actor_resources::Selector> =
+            serde_json::from_str(include_str!("../../../bfe-render/src/actor-selectors.json")).unwrap();
+        let extended = |key: &str| {
+            let selector = selectors.iter().find(|s| s.key == key).unwrap_or_else(|| panic!("{key} is no actor program"));
+            selector.defines.iter().any(|(name, _)| name == "EXTENDED_LIGHT")
+        };
+        // The shadow settings' cascades: off, low, medium, high and ultra.
+        for cascades in [0, 2, 3, 4] {
+            let released = unit_program_key(Swbf1, cascades).unwrap();
+            assert!(!released.contains("-ext-"), "the 2004 game keeps its released program: {released}");
+            let own = unit_program_key(Swbf2, cascades).unwrap();
+            assert!(own.starts_with("actors/skinned-ext-") && extended(&own), "{cascades} cascades: {own}");
+            assert_ne!(released, own);
+        }
+        // The extended program reads the shade regions a pixel at a time: the body's own look
+        // carries the map's brightness only, or a region's sun scale would be applied twice.
+        let shaded = [0.4, 0.5, 0.25, 0.7];
+        assert_eq!(unit_look(Swbf1, shaded), shaded);
+        assert_eq!(unit_look(Swbf2, shaded), [1., 0., 0., 0.7]);
     }
 }

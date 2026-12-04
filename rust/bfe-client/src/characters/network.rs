@@ -182,8 +182,8 @@ pub(super) fn action_event(field: &Field) -> Option<Event> {
     let msg: Message = serde_json::from_slice(&field.bytes[..field.length]).ok()?;
     let action = match (msg.kind, msg.action) {
         ("weaponAction", Some("reload")) => Action::Reload,
-        // A thrown weapon's press is its throw (the held gun's shoot_secondary
-        // clip): the 2005 game starts it at the click and lets the round go
+        // A thrown weapon's press is its throw (the held gun's overhand
+        // shoot_secondary2 clip): the 2005 game starts it at the click and lets the round go
         // about half a second in, whatever bank the thrown weapon names.
         ("weaponAction", Some("shoot" | "shoot2" | "shoot3" | "shoot4" | "shoot5")) => {
             if msg.bank.is_empty() || msg.prepare {

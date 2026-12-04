@@ -391,7 +391,7 @@ impl Hulls {
             if crate::loading_work::checkpoint().await {
                 bridge.r.core.state.reset();
             }
-            let admission = crate::static_scene::props(bridge, content, textures, placements, shadow_cascades, false)?;
+            let admission = crate::static_scene::moving_props(bridge, content, textures, placements, shadow_cascades)?;
             if crate::loading_work::checkpoint().await {
                 bridge.r.core.state.reset();
             }

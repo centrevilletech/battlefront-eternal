@@ -91,7 +91,9 @@ fn register(content: &BattleContent, bridge: &mut Bridge, textures: &[u32], casc
     if names.len() >= dst::SHAPES {
         return Ok(None);
     }
-    let (Some(shape), Some(model)) = (shape_of(content, name), Model::new(content, bridge, textures, name, cascades)?) else { return Ok(None) };
+    // A piece glows where it tore, by the HEATED twin of its program: only the released drawing's
+    // programs have one, so a piece keeps that drawing whatever the battle's game.
+    let (Some(shape), Some(model)) = (shape_of(content, name), Model::released(content, bridge, textures, name, cascades)?) else { return Ok(None) };
     // Drawn heated: glowing where it tore, sooted, crumbling.
     let model = match model.heated(bridge) {
         Some(heated) => heated,

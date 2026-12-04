@@ -62,6 +62,42 @@ A successful run requires:
   Terrain receivers must change pixels when shadow strength changes, both before
   and during that multisampled phase.
 
+- No unit body draws black under a white light. Each game gives a unit its
+  light its own way: the 2004 game through the map's one ambient colour, the
+  2005 game also through its shade regions, and a 2005 map may leave its own
+  ambient at nothing (Coruscant). `render-smoke` draws a white skinned body
+  with the program a battle of each game draws its unit registry with, under
+  that game's plain white light and under no light, and reports the stage
+  `unit-light`: the body is white in the lit frame and black in the unlit one.
+  The 2004 game's program under the 2005 game's light stays black: that was the
+  mistake that drew the 2005 game's droidekas black, and the stage keeps it on
+  record.
+
+### The unit parade on a real game library
+
+A unit that is silently black stops nothing, so nothing else looks for it. With
+a prepared game library the smoke also walks its battles:
+
+```bash
+python3 tools/renderer-smoke-native.py --hardware-gl --units-only \
+  --unit-library <prepared library> --client-bin rust/target/release/bfe-client
+```
+
+For every battle of the library (each 2004 map once for each war it has, every
+Battlefront II mission the library plays; `--unit-battles` names a few) the
+client opens the battle without a player, steps it to `--unit-tick` (900), and
+puts one living unit of every class in the field (soldiers, heroes, walkers,
+creatures, vehicles) in the middle of the frame, from up to six sides, at
+the heights a body of its kind may be at and on up to four units of the class
+(one may stand in a bush). Each is drawn twice: under its game's
+plain white light and under no light. The share of its window that is brighter
+under the white light is what the game's light reaches. A class that answers on
+less than a fifth is drawn by a program that reads none of its game's light, or
+without its texture: the run fails, names the class and keeps its white frame
+beside the report (`unit-parade/`). The report lists the classes seen in each
+game. CI has no game files, so this part runs where a library is; it needs a
+display, and `--unit-jobs` walks several battles at a time.
+
 The catalog check covers every declared Rust-owned source variant, including
 families added later. Generated draws exercise a smaller set of material and
 phase contracts; they do not enumerate every loaded scene, combination of
