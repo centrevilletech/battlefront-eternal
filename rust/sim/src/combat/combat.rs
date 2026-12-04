@@ -735,6 +735,7 @@ pub fn update_buffered(c: &mut Combat, id: u32, u: &mut Unit, defs: &CombatDefs,
     }
     // Flying a remote droid, the soldier does nothing.
     if u.remotes_active == Some(true) {
+        c.zoom_step = 0.0;
         for w in c.weapons.iter_mut() {
             w.clear_lock();
         }
@@ -769,10 +770,11 @@ pub fn update_buffered(c: &mut Combat, id: u32, u: &mut Unit, defs: &CombatDefs,
             input.reload = false;
         }
     }
-    let primary = select_weapons(c, u, defs);
+    let fire_permitted = world.fire_permitted();
+    let primary = select_weapons(c, u, defs, fire_permitted);
     let b = body(u);
     let family = world.battle_family();
-    let blocked = fire_blocked(&b, c.gun_underwater, stick, family == bfe_family::GameFamily::Swbf2) || !world.fire_permitted();
+    let blocked = fire_blocked(&b, c.gun_underwater, stick, family == bfe_family::GameFamily::Swbf2) || !fire_permitted;
     // Battlefront II detonator (`base = "detonator"`, `TriggerAll = 1`): pressing
     // its trigger while a pack is deployed detonates all live packs immediately,
     // even while reloading or out of ammo, without throwing a new pack.
@@ -854,6 +856,9 @@ pub fn update_buffered(c: &mut Combat, id: u32, u: &mut Unit, defs: &CombatDefs,
     let aim_in = Aim { stick, posture: Some(b.posture), zoomed: c.zoom_step > 0.0, repair_target: c.repair_target.is_some() };
     shots.clear();
     arsenal(c).update_for_family(&defs.weapons, family, dt, &input, &aim_in, blocked, world, shots);
+    if primary.is_some_and(|p| c.weapons[p].reloading()) {
+        c.zoom_step = 0.0;
+    }
     // Reloads of the gun in hand and throws play their clips over the upper
     // body for as long as the weapon stays in that state.
     let posture = Some(posture_name(b.posture));
@@ -901,7 +906,7 @@ pub fn update_buffered(c: &mut Combat, id: u32, u: &mut Unit, defs: &CombatDefs,
 // A busy weapon can refuse selection without moving the selected index.
 // Primary selection affects zoom before this tick computes the aim basis.
 // The cached control enum avoids a property-name search for each soldier.
-fn select_weapons(c: &mut Combat, u: &mut Unit, defs: &CombatDefs) -> Option<usize> {
+fn select_weapons(c: &mut Combat, u: &mut Unit, defs: &CombatDefs, fire_permitted: bool) -> Option<usize> {
     if take(u, Control::NextPrimary) && arsenal(c).next(&defs.weapons, 0, 1.0) {
         c.zoom_step = 0.0;
     }
@@ -919,7 +924,12 @@ fn select_weapons(c: &mut Combat, u: &mut Unit, defs: &CombatDefs) -> Option<usi
         }
     }
     let b = body(u);
-    if b.air.is_some_and(|air| air != Air::Jet) || truthy(b.dive) || primary.is_some_and(|p| c.weapons[p].reloading()) {
+    if b.air.is_some_and(|air| air != Air::Jet)
+        || truthy(b.dive)
+        || b.rolled
+        || !fire_permitted
+        || primary.is_some_and(|p| c.weapons[p].reloading())
+    {
         c.zoom_step = 0.0;
     }
     primary
@@ -1841,6 +1851,9 @@ pub(crate) fn rearm_with_scratch(
         }
         c.selected[ch] = if !any { 0.0 } else { kept_pos.or(fresh_pos).unwrap_or(0) as f64 };
     }
+    if selected(&c.weapons, c.selected, 0) != was[0] {
+        c.zoom_step = 0.0;
+    }
     c.seen.resize_with(c.weapons.len(), Seen::default);
     c.seen.fill(Seen::default());
     c.pending_muzzles.clear();
@@ -2750,5 +2763,194 @@ mod rearm_tests {
         let mut out = Vec::new();
         defs.arsenal(DefId(0), 1 << 0, &mut out);
         assert_eq!(out, vec![DefId(0), DefId(1), DefId(2), DefId(3), DefId(8)]);
+    }
+
+    struct ZoomTestWorld {
+        permitted: bool,
+        family: bfe_family::GameFamily,
+    }
+
+    impl super::super::weapons::WeaponDraws for ZoomTestWorld {
+        fn draw(&mut self, _: u32) -> f64 { 0.5 }
+        fn legacy(&mut self, _: u32) -> f64 { 0.5 }
+        fn seeded(&mut self, _: f64, _: f64) {}
+        fn admit(&mut self, _: u32) -> super::super::weapons::Admission { super::super::weapons::Admission::Yes }
+        fn record_weapon_fault(&mut self, detail: &'static str) { panic!("weapon fault: {detail}") }
+    }
+
+    impl CombatWorld for ZoomTestWorld {
+        fn fire_permitted(&self) -> bool { self.permitted }
+        fn cast(&mut self, _: &Vector3, _: &Vector3, _: f64, _: bool) -> Option<super::super::world::CastHit> { None }
+        fn remote_of(&mut self, _: u32) -> Option<super::super::world::Droid> { None }
+        fn remote_enter(&mut self, _: super::super::world::Droid, _: &mut Unit, _: &mut Combat) {}
+        fn remote_kill(&mut self, _: super::super::world::Droid, _: &mut Unit, _: &mut Combat) {}
+        fn remote_launch(&mut self, _: u32, _: &Vector3, _: &Vector3, _: f64, _: f64, _: Option<f64>, _: &mut Unit, _: &mut Combat) -> bool { true }
+        fn lock_on(&mut self, _: &Vector3, _: &Vector3, _: u32, _: &crate::gen::Weapon, _: Option<crate::gen::RepairTarget>, _: bool, _: f64) -> Option<crate::gen::RepairTarget> { None }
+        fn lock_key(&mut self, _: Option<crate::gen::RepairTarget>) -> crate::store::StrId { crate::store::StrId(0) }
+        fn repair(&mut self, _: u32, _: Option<crate::gen::RepairTarget>, _: f64, _: &mut Unit, _: &mut Combat) -> bool { false }
+        fn lock_pick(&mut self, _: u32, _: &crate::gen::Weapon, _: &Vector3, _: &Vector3) -> LockPick { LockPick::None }
+        fn fire_round(&mut self, _: &Vector3, _: &Vector3, _: &Shot, _: bool, _: Option<(f64, f64)>, _: &mut Unit, _: &mut Combat) {}
+        fn dispense(&mut self, _: u32, _: f64, _: &Vector3, _: &Vector3, _: f64, _: f64, _: &mut Unit, _: &mut Combat) -> bool { false }
+        fn melee_strike(&mut self, _: &mut Unit, _: &mut Combat) {}
+        fn arc_targets(&mut self) -> Vec<ArcTarget> { Vec::new() }
+        fn hurt_arc_target(&mut self, _: usize, _: f64, _: &Vector3, _: &mut Unit, _: &mut Combat) {}
+        fn has_lightning(&mut self, _: &str) -> bool { false }
+        fn fired(&mut self, _: &Shot, _: &mut Unit, _: &mut Combat) {}
+        fn damaged(&mut self, _: f64, _: Attacker, _: &DamageInfo, _: Option<Vector3>, _: &mut Unit, _: &mut Combat) {}
+        fn died(&mut self, _: &mut Unit, _: &mut Combat) {}
+        fn blown_apart(&mut self, _: f64, _: &mut Unit, _: &mut Combat) {}
+        fn respawn(&mut self, _: &mut Unit, _: &mut Combat) {}
+        fn presentation(&mut self, _: &Presentation) {}
+        fn next_gun(&mut self, _: &mut Unit, _: &mut Combat) -> Option<Vector3> { None }
+        fn gun_at(&mut self, _: (f64, f64)) -> Option<Vector3> { None }
+        fn shield_hit(&mut self, _: f64, _: f64, _: Option<Vector3>, _: bool) {}
+        fn draw_combat(&mut self, _: bool) -> f64 { 0.5 }
+        fn text(&self, _: crate::store::StrId) -> String { String::new() }
+        fn battle_family(&self) -> bfe_family::GameFamily { self.family }
+    }
+
+    fn zoom_rifle_setup() -> (CombatDefs, Combat, Unit) {
+        let mut defs = CombatDefs::default();
+        defs.weapons.set(
+            DefId(0),
+            weapon_obj(vec![
+                ("base", Js::Str("cannon".into())),
+                ("channel", Js::Num(0.0)),
+                ("ZoomMin", Js::Num(2.5)),
+                ("RoundsPerClip", Js::Num(2.0)),
+                ("ammo", Js::Num(2.0)),
+                ("ReloadTime", Js::Num(2.0)),
+                ("ShotDelay", Js::Num(0.1)),
+            ]),
+        );
+        defs.set_class(DefId(0), class_obj(&[0], &[]));
+        let mut combat = Combat {
+            health: 100.0,
+            max_health: 100.0,
+            player: true,
+            ..Combat::default()
+        };
+        combat.weapons.push(crate::gen::Weapon::create(DefId(0), &defs.weapons, true));
+        combat.seen.push(Seen::default());
+        let mut unit = Unit {
+            alive: true,
+            class_def: DefId(0),
+            soldier: UnitBody::Soldier(crate::gen::Soldier::default()),
+            ..Unit::default()
+        };
+        unit.controls.pressed = vec![false, false];
+        (defs, combat, unit)
+    }
+
+    #[test]
+    fn zoom_clears_when_fire_not_permitted_and_refuses_zoom_while_blocked() {
+        let (defs, mut combat, mut unit) = zoom_rifle_setup();
+        let mut scratch = Scratch::default();
+        let mut world = ZoomTestWorld { permitted: true, family: bfe_family::GameFamily::Swbf2 };
+
+        unit.intent.zoom = true;
+        update_buffered(&mut combat, 0, &mut unit, &defs, 1.0 / 60.0, 0.0, &Edges::default(), &mut world, &mut scratch);
+        assert_eq!(combat.zoom_step, 1.0);
+
+        // Entering sprint, roll, tumble, or a Space seat makes fire_permitted false: zoom must clear.
+        world.permitted = false;
+        update_buffered(&mut combat, 0, &mut unit, &defs, 1.0 / 60.0, 0.0, &Edges::default(), &mut world, &mut scratch);
+        assert_eq!(combat.zoom_step, 0.0, "zoom must clear when fire is not permitted");
+
+        // Pressing zoom while fire is not permitted must stay unzoomed.
+        unit.intent.zoom = true;
+        update_buffered(&mut combat, 0, &mut unit, &defs, 1.0 / 60.0, 0.0, &Edges::default(), &mut world, &mut scratch);
+        assert_eq!(combat.zoom_step, 0.0, "zoom must not engage while fire is not permitted");
+    }
+
+    #[test]
+    fn zoom_clears_when_droideka_folds_or_rolls() {
+        let (defs, mut combat, mut unit) = zoom_rifle_setup();
+        unit.soldier = UnitBody::Droideka(crate::gen::Droideka { mode: 0.0, ..Default::default() });
+        let mut scratch = Scratch::default();
+        let mut world = ZoomTestWorld { permitted: true, family: bfe_family::GameFamily::Swbf1 };
+
+        unit.intent.zoom = true;
+        update_buffered(&mut combat, 0, &mut unit, &defs, 1.0 / 60.0, 0.0, &Edges::default(), &mut world, &mut scratch);
+        assert_eq!(combat.zoom_step, 1.0);
+
+        if let UnitBody::Droideka(d) = &mut unit.soldier {
+            d.mode = 11.0;
+        }
+        update_buffered(&mut combat, 0, &mut unit, &defs, 1.0 / 60.0, 0.0, &Edges::default(), &mut world, &mut scratch);
+        assert_eq!(combat.zoom_step, 0.0, "folding or rolling a droideka must clear zoom");
+
+        unit.intent.zoom = true;
+        update_buffered(&mut combat, 0, &mut unit, &defs, 1.0 / 60.0, 0.0, &Edges::default(), &mut world, &mut scratch);
+        assert_eq!(combat.zoom_step, 0.0, "a rolled droideka must not zoom");
+    }
+
+    #[test]
+    fn zoom_clears_on_the_same_tick_manual_or_auto_reload_starts() {
+        let (defs, mut combat, mut unit) = zoom_rifle_setup();
+        let mut scratch = Scratch::default();
+        let mut world = ZoomTestWorld { permitted: true, family: bfe_family::GameFamily::Swbf2 };
+
+        // Fire one round so clip has 1 of 2 remaining, then zoom in.
+        unit.controls.pressed = vec![true, false];
+        unit.intent.buttons = [1.0, 0.0];
+        update_buffered(&mut combat, 0, &mut unit, &defs, 1.0 / 60.0, 0.0, &Edges::default(), &mut world, &mut scratch);
+        unit.intent.buttons = [0.0, 0.0];
+        unit.intent.zoom = true;
+        update_buffered(&mut combat, 0, &mut unit, &defs, 1.0 / 60.0, 0.0, &Edges::default(), &mut world, &mut scratch);
+        assert_eq!(combat.zoom_step, 1.0);
+
+        // Manual reload must clear zoom on the very tick reload begins.
+        unit.intent.reload = true;
+        update_buffered(&mut combat, 0, &mut unit, &defs, 1.0 / 60.0, 0.0, &Edges::default(), &mut world, &mut scratch);
+        assert!(combat.weapons[0].reloading(), "manual reload should start");
+        assert_eq!(combat.zoom_step, 0.0, "zoom must clear on the same tick manual reload starts");
+
+        // Finish reload, zoom in, and empty the clip so auto-reload starts on the final shot.
+        for _ in 0..130 {
+            update_buffered(&mut combat, 0, &mut unit, &defs, 1.0 / 60.0, 0.0, &Edges::default(), &mut world, &mut scratch);
+        }
+        assert!(!combat.weapons[0].reloading());
+        combat.weapons[0].clip = combat.weapons[0].per_shot;
+        combat.weapons[0].reserve = 2.0;
+        unit.intent.zoom = true;
+        update_buffered(&mut combat, 0, &mut unit, &defs, 1.0 / 60.0, 0.0, &Edges::default(), &mut world, &mut scratch);
+        assert_eq!(combat.zoom_step, 1.0);
+
+        unit.controls.pressed = vec![true, false];
+        unit.intent.buttons = [1.0, 0.0];
+        let mut saw_auto_reload = false;
+        for _ in 0..10 {
+            update_buffered(&mut combat, 0, &mut unit, &defs, 1.0 / 60.0, 0.0, &Edges::default(), &mut world, &mut scratch);
+            unit.intent.buttons = [0.0, 0.0];
+            if combat.weapons[0].reloading() {
+                assert_eq!(combat.zoom_step, 0.0, "zoom must clear on the same tick auto-reload starts");
+                saw_auto_reload = true;
+                break;
+            }
+        }
+        assert!(saw_auto_reload, "emptying the clip should start auto-reload");
+    }
+
+    #[test]
+    fn rearm_clears_zoom_when_active_primary_weapon_changes() {
+        let mut defs = CombatDefs::default();
+        defs.weapons.set(DefId(0), weapon_obj(vec![("channel", Js::Num(0.0)), ("ZoomMin", Js::Num(2.5))]));
+        defs.weapons.set(DefId(1), weapon_obj(vec![("channel", Js::Num(0.0)), ("ZoomMin", Js::Num(2.5))]));
+        defs.weapons.set(DefId(2), weapon_obj(vec![("channel", Js::Num(1.0))]));
+        defs.weapons.set(DefId(3), weapon_obj(vec![("channel", Js::Num(1.0))]));
+
+        let mut combat = Combat { player: true, zoom_step: 1.0, ..Combat::default() };
+        combat.weapons.push(crate::gen::Weapon::create(DefId(0), &defs.weapons, true));
+        combat.weapons.push(crate::gen::Weapon::create(DefId(2), &defs.weapons, true));
+        combat.seen.resize_with(2, Seen::default);
+
+        // Changing only the secondary channel keeps primary zoom intact.
+        assert!(rearm(&mut combat, &[DefId(0), DefId(3)], &defs.weapons));
+        assert_eq!(combat.zoom_step, 1.0, "secondary-only rearm must preserve primary zoom");
+
+        // Replacing the active primary (award weapon swap) clears zoom.
+        assert!(rearm(&mut combat, &[DefId(1), DefId(3)], &defs.weapons));
+        assert_eq!(combat.zoom_step, 0.0, "primary weapon rearm must clear zoom");
     }
 }

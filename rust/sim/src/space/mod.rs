@@ -3447,13 +3447,16 @@ impl World {
             *f.occupant_mut(seat)? = Some(crew);
             (f.seat_world_position(profile, seat), f.velocity, f.forward())
         };
-        if let Some(UnitBody::Soldier(body)) = self.sim.store.unit.get_mut(unit.reference()).map(|u| &mut u.soldier) {
-            place_rider(body, seat_pos, vel);
-            body.previous = seat_pos;
-            body.air = None;
-            body.dive = 0.0;
-            body.aim_yaw = v8math::atan2(fwd[0], fwd[2]);
-            body.aim_pitch = v8math::asin(v8math::min(1.0, v8math::max(-1.0, fwd[1])));
+        if let Some(u) = self.sim.store.unit.get_mut(unit.reference()) {
+            u.combat.zoom_step = 0.0;
+            if let UnitBody::Soldier(body) = &mut u.soldier {
+                place_rider(body, seat_pos, vel);
+                body.previous = seat_pos;
+                body.air = None;
+                body.dive = 0.0;
+                body.aim_yaw = v8math::atan2(fwd[0], fwd[2]);
+                body.aim_pitch = v8math::asin(v8math::min(1.0, v8math::max(-1.0, fwd[1])));
+            }
         }
         self.nav_walk_stop(unit.reference());
         Some(SpaceSeat { fighter, generation, seat, owner })
@@ -3987,6 +3990,9 @@ impl World {
         if self.space()?.buildings.iter().any(|a| a.terminal.as_ref().and_then(|t| t.occupant).is_some_and(|p|p.owner==owner)) { return None; }
         let pilot = SpacePilotId { owner, team, is_human, repair_capable: false };
         let turret = self.space_enter_remote_terminal(chair, pilot)?;
+        if let Some(u) = self.sim.store.unit.get_mut(unit.reference()) {
+            u.combat.zoom_step = 0.0;
+        }
         self.space_seat_chair_operator(chair, pos, unit.reference());
         Some(SpaceTerminalSeat { chair, chair_life: building.owner.life, turret,
             turret_life: f3_props::owner_in(self, turret).life, owner })
@@ -6695,5 +6701,97 @@ pub(crate) mod tests {
         }
         assert!(w.space_step_tick(SPACE_FIXED_DT));
         assert!(protected(&w, human), "bot Space fighter and remote turret fire leave human protected");
+    }
+
+    #[test]
+    fn space_boarding_fighter_and_terminal_clears_soldier_zoom() {
+        let (mut w, world_id) = make_synthetic_f3_world();
+        f3::reserve_native_slots_in(&mut w, 8);
+        let profile = SpaceFlightProfile {
+            contact_bounds_min: [-8.0, -1.0, -2.0],
+            contact_bounds_max: [8.0, 1.0, 2.0],
+            ..Default::default()
+        };
+        let pad = SpaceVehiclePad {
+            name: "apron".into(), team: 1, profile_index: 0, control_zone: String::new(),
+            position: [0.0; 3], yaw: std::f64::consts::FRAC_PI_2, matrix: Matrix4::default().elements,
+            spawn_count: 1, spawn_time: 6.0, expire_time_enemy: 8.0, expire_time_field: 11.0,
+            decay_time: 3.0, respawn_timer: 0.0, floor_y: 0.0,
+        };
+        let fighter = SpaceFighter::spawned_on_pad(0, 3, 0, &pad, 0, &profile, 0.0, None, None);
+        let _b0 = add_synthetic_building(&mut w, 0, 1.0, 200.0, [0.0, 0.0, 20.0], [None; 3], false);
+        let _b1 = add_synthetic_building(&mut w, 1, 1.0, 500.0, [0.0, 0.0, 8.0], [None; 3], false);
+        let mut tur_m = Matrix4::default().elements;
+        tur_m[14] = 20.0;
+        let mut chair_m = Matrix4::default().elements;
+        chair_m[14] = 8.0;
+        let turret_bldg = SpaceBuildingAttachment {
+            building_index: 0, instance: 0, name: "tur".into(), class: "tur".into(),
+            base: "armedbuilding".into(), bodies: [None; 3], animated_index: None,
+            matrix: tur_m, position: [0.0, 0.0, 20.0], center: [0.0, 0.0, 20.0],
+            local_center_offset: [0.0; 3], radius: 2.0, sphere: None, visible: true,
+            lock_on_enabled: false, ai_damage_threshold: 0.0,
+            damage_category: SpaceDamageCategory::Building, death_explosion: None,
+            last_life: None, last_alive: true, terminal: None,
+            turret: Some(SpaceTurretState {
+                pilot_type: SpaceTurretPilotType::Remote,
+                weapon: SpaceWeaponSpec::default(),
+                filter: TurretTargetFilter::default(),
+                yaw: 0.0, pitch: 0.0, prev_yaw: 0.0, prev_pitch: 0.0,
+                yaw_min: -std::f64::consts::PI, yaw_max: std::f64::consts::PI,
+                pitch_min: -1.0, pitch_max: 1.0, turn_rate: 10.0, pitch_rate: 10.0,
+                clock: Default::default(), barrage_remaining: 0, barrage_timer: 0.0,
+                trigger_was_held: false, warm_up: 0.0, heat: 0.0, overheated: false,
+                shots_fired: 0, muzzle_offsets: vec![[0.0, 0.0, 2.0]], muzzle_pivot: [0.0; 3],
+                remote_operator: None, pending_remote_aim: None, pending_remote_fire: false,
+                pending_remote_spread_scale: None, kick: Default::default(),
+            }),
+        };
+        let chair_bldg = SpaceBuildingAttachment {
+            building_index: 1, instance: 1, name: "chair".into(), class: "chair".into(),
+            base: "armedbuilding".into(), bodies: [None; 3], animated_index: None,
+            matrix: chair_m, position: [0.0, 0.0, 8.0], center: [0.0, 0.0, 8.0],
+            local_center_offset: [0.0; 3], radius: 2.0, sphere: None, visible: true,
+            lock_on_enabled: false, ai_damage_threshold: 0.0,
+            damage_category: SpaceDamageCategory::Building, death_explosion: None,
+            last_life: None, last_alive: true, turret: None,
+            terminal: Some(SpaceTerminalState {
+                remote_object_name: String::new(),
+                next_terminal_name: String::new(),
+                prev_terminal_name: String::new(),
+                remote_turret: Some(0),
+                next_terminal: Some(1),
+                prev_terminal: Some(1),
+                occupant: None,
+                seat: None,
+                feet: None,
+            }),
+        };
+        w.space = Some(Box::new(SpaceBattlefield::from_parts(
+            SpaceBounds::from_world_json(&Value::Null), SpaceWorldAnims::default(),
+            vec![profile], vec![pad], vec![fighter], vec![turret_bldg, chair_bldg], vec![], world_id, 0,
+        )));
+        let mut soldier = crate::units::class::soldier_body(&Value::Null, 100.0, 0.0, 0.0);
+        soldier.position = [0.0, 1.0, 8.0];
+        let mut unit = Unit {
+            alive: true, human: true, team: 1.0, soldier: UnitBody::Soldier(soldier),
+            ..Default::default()
+        };
+        unit.combat.health = 100.0;
+        unit.combat.max_health = 100.0;
+        unit.combat.zoom_step = 1.0;
+        let key = f3::with_owner_rows(&mut w, |store, owner| owner.build(store, unit));
+        let uref = key.reference();
+        prepare_synthetic_tail(&mut w);
+
+        // Boarding a Space turret terminal (even without a visible seat) clears zoom.
+        let term = w.space_board_terminal(&key, 1).expect("board terminal");
+        assert_eq!(w.sim.store.unit.get(uref).unwrap().combat.zoom_step, 0.0, "boarding turret terminal must clear zoom");
+        assert!(w.space_leave_terminal(term));
+
+        // Boarding a Space fighter clears zoom.
+        w.sim.store.unit.get_mut(uref).unwrap().combat.zoom_step = 1.0;
+        let _seat = w.space_board_seat(&key, 0, 0).expect("board fighter");
+        assert_eq!(w.sim.store.unit.get(uref).unwrap().combat.zoom_step, 0.0, "boarding fighter must clear zoom");
     }
 }

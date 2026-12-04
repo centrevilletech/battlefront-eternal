@@ -768,6 +768,15 @@ impl TurnPredictor {
             roll: controls.roll,
             ai: false,
         };
+        if model.machine.is_none() {
+            let fire = combo::ComboButton::Fire.bit();
+            if (controls.melee_held & fire != 0)
+                || (controls.melee_pressed & fire != 0)
+                || controls.offhand_pressed
+            {
+                eff_actions.sprint = false;
+            }
+        }
         let mut eff_forward = forward;
         let mut eff_right = right;
         let mut eff_jump = jump;
@@ -1839,6 +1848,7 @@ impl Infantry {
         human: bool,
         alive: bool,
         controls: Controls,
+        fire_suppresses_sprint: bool,
         delivery: Option<bot_input::Delivery>,
         held: Option<crate::combat::powers::Held>,
         body: &mut Soldier,
@@ -1960,7 +1970,7 @@ impl Infantry {
             ai: !human,
         };
         let tuning = class.tuning.with_endurance(life.endurance);
-        let step = Step {
+        let mut step = Step {
             actions,
             tuning: &tuning,
             state,
@@ -2119,6 +2129,14 @@ impl Infantry {
             ));
             allowed
         } else {
+            let fire_bit = combo::ComboButton::Fire.bit();
+            let suppress_sprint = fire_suppresses_sprint
+                || (controls.melee_held & fire_bit != 0)
+                || (controls.melee_pressed & fire_bit != 0)
+                || controls.offhand_pressed;
+            if suppress_sprint {
+                step.actions.sprint = false;
+            }
             super::soldier::tick_soldier_in(
                 movement,
                 collision,
@@ -2623,6 +2641,7 @@ mod input_tests {
                 true,
                 true,
                 Controls::default(),
+                false,
                 None,
                 None,
                 &mut body,
@@ -2641,7 +2660,7 @@ mod input_tests {
     fn an_energy_power_up_fills_the_present_life_up_to_its_class_and_only_while_short() {
         let (mut infantry, mut movement, mut collision, world, mut body, class_name) = jetpack_rig();
         infantry
-            .advance(&mut movement, &mut collision, 0, 1, class_name, 1., true, true, Controls::default(), None, None,
+            .advance(&mut movement, &mut collision, 0, 1, class_name, 1., true, true, Controls::default(), false, None, None,
                 &mut body, &MoveInput::default(), 1. / 60., world, -1)
             .unwrap();
         infantry.lives[0].as_mut().unwrap().movement.energy = 40.;
@@ -2668,7 +2687,7 @@ mod input_tests {
             }
             infantry
                 .advance(&mut movement, &mut collision, 0, 1, class_name, 1., true, true, Controls { sprint, ..Controls::default() },
-                    None, None, &mut body, &MoveInput { forward: 1., ..MoveInput::default() }, 1. / 60., world, -1)
+                    false, None, None, &mut body, &MoveInput { forward: 1., ..MoveInput::default() }, 1. / 60., world, -1)
                 .unwrap();
         }
         assert!(infantry.lives[0].unwrap().movement.sprint_time.is_none(), "exhausted: no sprint");
@@ -2699,7 +2718,7 @@ mod input_tests {
         assert!(!life.exhausted, "a full soldier is no longer exhausted");
         infantry
             .advance(&mut movement, &mut collision, 0, 1, class_name, 1., true, true, Controls { sprint: true, ..Controls::default() },
-                None, None, &mut body, &MoveInput { forward: 1., ..MoveInput::default() }, 1. / 60., world, -1)
+                false, None, None, &mut body, &MoveInput { forward: 1., ..MoveInput::default() }, 1. / 60., world, -1)
             .unwrap();
         assert!(infantry.lives[0].unwrap().movement.sprint_time.is_some(), "he sprints the tick after the pickup");
     }
@@ -2713,7 +2732,7 @@ mod input_tests {
             for _ in 0..90 {
                 let input = MoveInput { jump: true, ..MoveInput::default() };
                 infantry.advance(&mut movement, &mut collision, 0, 1, class_name, 1., true, true, Controls::default(),
-                    None, None, &mut body, &input, 1. / 60., world, -1).unwrap();
+                    false, None, None, &mut body, &input, 1. / 60., world, -1).unwrap();
                 top = top.max(body.position[1]);
                 jetted |= body.air == Some(crate::gen::Air::Jet);
             }
@@ -3522,6 +3541,7 @@ mod input_tests {
                 true,
                 true,
                 Controls::default(),
+                false,
                 None,
                 None,
                 &mut body,
@@ -3599,6 +3619,7 @@ mod input_tests {
                     true,
                     true,
                     *controls,
+                    false,
                     None,
                     None,
                     &mut body,
@@ -4064,5 +4085,86 @@ mod input_tests {
         assert!(pred.lock > 0.0);
         pred.step(&model, 0.0, 0.0, false, false, Controls::default(), 0.0, dt);
         assert_eq!(pred.lock, 0.0);
+    }
+
+    #[test]
+    fn swbf2_firing_while_sprinting_cancels_sprint_immediately_and_resumes_when_released() {
+        let (mut infantry, mut movement, mut collision, world, mut body, class_name) = jetpack_rig();
+        infantry.classes[0].tuning.sprint.forward = 1.5;
+        movement.swbf2.set_class(class_name, infantry.classes[0].tuning).unwrap();
+        let dt = 1.0 / 60.0;
+        let forward = MoveInput { forward: 1.0, ..MoveInput::default() };
+        // Build up to full run speed, then enter sprint.
+        for _ in 0..20 {
+            infantry
+                .advance(&mut movement, &mut collision, 0, 1, class_name, 1., true, true, Controls::default(), false, None, None, &mut body, &forward, dt, world, -1)
+                .unwrap();
+        }
+        for _ in 0..5 {
+            let allow = infantry
+                .advance(&mut movement, &mut collision, 0, 1, class_name, 1., true, true, Controls { sprint: true, ..Controls::default() }, false, None, None, &mut body, &forward, dt, world, -1)
+                .unwrap();
+            assert!(!allow, "sprinting without fire should block firing");
+        }
+        assert!(infantry.lives[0].unwrap().movement.sprint_time.is_some());
+
+        // Pressing fire while holding sprint cancels sprint on the same tick and permits firing.
+        let fire = combo::ComboButton::Fire.bit();
+        let firing = Controls { sprint: true, melee_held: fire, melee_pressed: fire, ..Controls::default() };
+        let allow = infantry
+            .advance(&mut movement, &mut collision, 0, 1, class_name, 1., true, true, firing, false, None, None, &mut body, &forward, dt, world, -1)
+            .unwrap();
+        assert!(allow, "firing while sprinting must permit fire on tick 0");
+        assert!(infantry.lives[0].unwrap().movement.sprint_time.is_none(), "firing must exit sprint immediately");
+
+        // Releasing fire while sprint stays held resumes sprint on the next tick.
+        let _ = infantry
+            .advance(&mut movement, &mut collision, 0, 1, class_name, 1., true, true, Controls { sprint: true, ..Controls::default() }, false, None, None, &mut body, &forward, dt, world, -1)
+            .unwrap();
+        assert!(infantry.lives[0].unwrap().movement.sprint_time.is_some(), "releasing fire with sprint held must resume sprint immediately");
+    }
+
+    #[test]
+    fn turn_predictor_cancels_sprint_turn_scale_on_fire_for_non_combo_soldier() {
+        use crate::gen::Posture;
+        let mut tuning = flat_turn_tuning();
+        tuning.sprint.forward = 1.5;
+        let model = TurnModel { tuning, max_speed: 6.0, machine: None };
+        let mut sample = flat_turn_sample(&tuning);
+        sample.sprint = true;
+        sample.sprint_time = Some(0.2);
+        let mut pred = TurnPredictor::from_sample(Posture::Stand, None, [0.0, 0.0, 8.0], 0.0, &sample);
+        assert_eq!(pred.scale(&model), tuning.sprint.turn);
+        let fire = combo::ComboButton::Fire.bit();
+        let firing = Controls { sprint: true, melee_held: fire, melee_pressed: fire, ..Controls::default() };
+        pred.step(&model, 1.0, 0.0, false, false, firing, 0.0, 1.0 / 60.0);
+        assert!(pred.movement.sprint_time.is_none(), "turn predictor must exit sprint on fire");
+        assert_eq!(pred.scale(&model), tuning.stand.turn, "turn scale must return to standing on fire");
+    }
+
+    #[test]
+    fn swbf2_busy_weapon_suppresses_sprint_until_throw_or_salvo_ends() {
+        let (mut infantry, mut movement, mut collision, world, mut body, class_name) = jetpack_rig();
+        infantry.classes[0].tuning.sprint.forward = 1.5;
+        movement.swbf2.set_class(class_name, infantry.classes[0].tuning).unwrap();
+        let dt = 1.0 / 60.0;
+        let forward = MoveInput { forward: 1.0, ..MoveInput::default() };
+        for _ in 0..20 {
+            infantry
+                .advance(&mut movement, &mut collision, 0, 1, class_name, 1., true, true, Controls::default(), false, None, None, &mut body, &forward, dt, world, -1)
+                .unwrap();
+        }
+        // While a weapon is busy (salvo, throw windup, or charge), holding sprint does not abort it.
+        let allow = infantry
+            .advance(&mut movement, &mut collision, 0, 1, class_name, 1., true, true, Controls { sprint: true, ..Controls::default() }, true, None, None, &mut body, &forward, dt, world, -1)
+            .unwrap();
+        assert!(allow);
+        assert!(infantry.lives[0].unwrap().movement.sprint_time.is_none());
+
+        // Once the weapon finishes, holding sprint immediately enters sprint.
+        let _ = infantry
+            .advance(&mut movement, &mut collision, 0, 1, class_name, 1., true, true, Controls { sprint: true, ..Controls::default() }, false, None, None, &mut body, &forward, dt, world, -1)
+            .unwrap();
+        assert!(infantry.lives[0].unwrap().movement.sprint_time.is_some());
     }
 }
