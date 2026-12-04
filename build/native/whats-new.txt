@@ -6,4 +6,5 @@
 # not shown. Write them for each preview in the change that merges it; no dashes between words.
 New: In Battlefront II thermal detonators stick only where the original game lets them: on vehicles and on buildings such as breakable windows
 Fixed: In Battlefront II thermal detonators bounce and roll off floors, walls and the ground again instead of sticking wherever they first land
+Fixed: In Battlefront II your own thermal detonators, rockets and mines hurt you and the bots as in the original game; only a few hero powers spare the one who uses them
 Fixed: In Battlefront II a thermal detonator that falls into water sinks as fast as in the original game

@@ -237,6 +237,16 @@ impl Rig {
                         self.row("grenade", &v, posture, d, damage);
                     }
                 }
+                // His own thermal detonator beside him (the 2005 game hurts the owner too).
+                if let Some(weapon) = v.weapons.iter().find(|w| w.contains("thermaldetonator") && !w.contains("award")).cloned() {
+                    for d in [1.0, 3.0] {
+                        let at = [feet[0] + d * dx, feet[1], feet[2] + d * dz];
+                        let floor = self.world(|w| w.probe_floor(at)).unwrap_or(feet[1]);
+                        let at = [at[0], floor + 0.1, at[2]];
+                        let damage = self.take(v.slot, feet, yaw, posture, 3, |w| w.probe_ordnance(v.slot, &weapon, at, [0.0; 3], Some(0.0)));
+                        self.row("grenade-own", &v, posture, d, damage);
+                    }
+                }
                 if let Some((owner, weapon)) = &rocket {
                     // Straight into his chest from ROCKET_RANGE m.
                     let chest = [feet[0], feet[1] + if posture == 0 { 1.2 } else if posture == 1 { 0.8 } else { 0.3 }, feet[2]];
