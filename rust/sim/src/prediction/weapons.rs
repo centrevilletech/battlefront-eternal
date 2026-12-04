@@ -627,6 +627,41 @@ mod waiting_press_tests {
         let free = |tick: usize| (tick == 0, tick < 4, false);
         assert_eq!(fired(&mut launcher(true), free), Some(15));
     }
+
+    // The same press made as a hard landing's lock holds him (six ticks more): kept down, the
+    // wind-up starts on the tick the lock is over; let go before then, it is gone.
+    #[test]
+    fn a_2005_press_held_through_a_hard_landing_fires_when_the_lock_ends() {
+        let landed = |session: &mut Session, down: usize| (0..120).find(|&tick| {
+            let b = f64::from;
+            let lock = if tick < 6 { (6 - tick) as f64 / 60.0 } else { 0.0 };
+            session.input = vec![7., 1., b(tick == 0), b(tick < down), 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., air_word::GROUND, 0., lock, 0., 0., 0., 0., 0., 0.];
+            session.run(2).unwrap();
+            !session.shots.is_empty()
+        });
+        assert_eq!(landed(&mut launcher(true), 20), Some(6 + 15));
+        assert_eq!(landed(&mut launcher(true), 4), None);
+    }
+
+    // A press made in the launcher's reload and kept down fires when the reload ends, the
+    // wind-up starting that tick; let go before then, it is gone.
+    #[test]
+    fn a_2005_press_held_through_the_reloads_end_fires_when_it_ends() {
+        // A round leaves after the wind-up; the reload then runs until six ticks are left.
+        let reloading = || {
+            let mut session = launcher(true);
+            assert_eq!(fired(&mut session, |tick| (tick == 0, tick < 2, false)), Some(15));
+            for _ in 0..600 {
+                if session.weapons[0].reloading() && session.weapons[0].reload_left <= 6.0 / 60.0 + 1e-9 { break; }
+                step(&mut session, false, false, false);
+            }
+            assert!(session.weapons[0].reloading());
+            session
+        };
+        // The reload's last tick is tick 5; the trigger held then starts the wind-up that tick.
+        assert_eq!(fired(&mut reloading(), |tick| (tick == 0, tick < 40, false)), Some(5 + 15));
+        assert_eq!(fired(&mut reloading(), |tick| (tick == 0, tick < 4, false)), None);
+    }
 }
 
 #[cfg(test)]

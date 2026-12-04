@@ -739,6 +739,270 @@ fn rolls_with_the_button_held(way: &str, down_ms: f64, up_ms: f64, batch_ms: f64
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// One press of a 2005 soldier's primary fire, as his own prediction and the
+/// server answered it.
+#[derive(Debug, Default)]
+struct FirePress {
+    /// Whether the test measures this press (else it only sets the weapon up).
+    measured: bool,
+    /// The tick of the command that carried the press.
+    tick: f64,
+    /// His prediction on the frame before the press: sprinting, rolling, his
+    /// launcher reloading; and sprinting on the press's own.
+    sprinting: bool,
+    rolling: bool,
+    reloading: bool,
+    sprinting_after: bool,
+    /// The tick his prediction fired the round on, and the tick the server's
+    /// world fired it on (its copy of his weapon spent the round).
+    predicted: Option<f64>,
+    server: Option<f64>,
+}
+
+/// The clip of weapon 0 of `id`'s living body in the server's world.
+fn server_clip(host: &bfe_server::world_worker::NativeWorldHost, id: u32) -> Option<f64> {
+    use bfe_sim::gen::BlockHeader as B;
+    let block = host.context.export(u32::from(bfe_sim::gen::KIND_UNIT), 1).ok()?;
+    let (stride, rows, heap_at) = (block[B::STRIDE] as usize, block[B::ROWS] as usize, block[B::HEAP] as usize);
+    let heap = &block[heap_at..heap_at + block[B::HEAP_WORDS] as usize];
+    (0..rows).find_map(|i| {
+        let row = &block[B::WORDS + i * stride..B::WORDS + (i + 1) * stride];
+        if row[0] as u32 != id { return None; }
+        let mut unit = bfe_sim::gen::Unit::default();
+        unit.take_full(row, heap);
+        unit.alive.then(|| unit.combat.weapons.first().map(|w| w.clip)).flatten()
+    })
+}
+
+/// What a trial's script asks for on one of its commands: the command, the roll
+/// button's level, a measured press (the button then stays down for the trial's
+/// count of commands), a press that only sets the weapon up (one command down),
+/// and whether the trial is over.
+#[derive(Default)]
+struct FireStep {
+    command: ClientCommand,
+    look: ClientLook,
+    roll: bool,
+    press: bool,
+    setup: bool,
+    done: bool,
+}
+
+/// A soldier of the 2005 class whose name holds `class`, on geo1's Conquest with
+/// no bots, joined to the real server 60 ms each way with his own prediction,
+/// plays one trial for each of `downs` whenever his first weapon is ready:
+/// `script(trial, step, replay)` drives it, and its measured press keeps the
+/// button down for `downs[trial]` commands. Each measured press as both sides
+/// answered it, and the prediction's snaps and corrected metres.
+fn fire_presses(class: &str, downs: &[u32], mut script: impl FnMut(usize, u32, &Replay) -> FireStep) -> (Vec<FirePress>, u32, f64) {
+    let prepared = std::path::PathBuf::from(std::env::var("BFE_SWBF2_PREPARED").expect("BFE_SWBF2_PREPARED"));
+    let root = prepared.parent().and_then(|p| p.parent()).expect("BFE_SWBF2_PREPARED should be <root>/swbf2/.content").to_path_buf();
+    let entry = "swbf2/geo1:cw:con";
+    let mut battle = SteppedBattle::start(&root, entry, "off");
+    let ids = battle.host.registry_message()["registry"]["classes"].as_array().unwrap().clone();
+    let id_of = |name: &str| ids.iter().find(|row| row[1].as_str() == Some(name)).and_then(|row| row[0].as_u64()).unwrap() as usize;
+    battle.join(&root, entry, "off", "one", false, true, 60., false);
+    battle.clients[0].up_ms = 60.;
+    battle.clients[0].sender.auto_spawn = false;
+    let mut panel = Plain::default();
+    let (mut requested, mut team, mut born, mut step_no) = (false, 0u8, None::<u32>, 0u32);
+    let (mut trial, mut step, mut in_trial, mut idle, mut down) = (0usize, 0u32, false, 0u32, 0u32);
+    let mut presses: Vec<FirePress> = Vec::new();
+    let (mut server_clip_was, mut last) = (None, String::new());
+    for _ in 0..30_000u32 {
+        if trial == downs.len() && idle > 200 { break; }
+        step_no += 1;
+        let player = &battle.clients[0];
+        let alive = player.receiver.own.alive;
+        let weapons: Vec<_> = player.replay.weapons().collect();
+        let ready = alive && born.is_some_and(|b| step_no > b + 120)
+            && weapons.first().is_some_and(|w| w.clip >= 0.99 && w.reload_left <= 0. && w.wait <= 1e-6)
+            && weapons.iter().all(|w| w.throw_time < 0. && w.salvos_left <= 0. && !w.firing);
+        let state = player.replay.swbf2_state();
+        let before = (state.is_some_and(|s| s.sprint_time.is_some()), state.is_some_and(|s| s.roll.is_some()),
+            weapons.first().is_some_and(|w| w.reload_left > 0.));
+        let (mut command, mut look, mut roll, mut pressed) = (ClientCommand::default(), ClientLook::default(), false, None);
+        if !in_trial && trial < downs.len() && ready {
+            (in_trial, step) = (true, 0);
+        }
+        if in_trial && alive {
+            let s = script(trial, step, &player.replay);
+            (command, look, roll) = (s.command, s.look, s.roll);
+            if s.press || s.setup {
+                down = if s.press { downs[trial] } else { 1 };
+                command.actions |= 1 << ClientAction::FirePrimary as u8;
+                pressed = Some(s.press);
+            }
+            step += 1;
+            if s.done {
+                (in_trial, trial, idle) = (false, trial + 1, 0);
+            }
+        } else {
+            idle += 1;
+        }
+        if down > 0 {
+            command.held |= 1 << ClientHeld::Primary as u8;
+            down -= 1;
+        }
+        battle.clients[0].sender.soldier = crate::input_family::SoldierInput { roll, ..Default::default() };
+        battle.step(|_, _| (command.clone(), ClientLook { x: look.x, y: look.y }));
+        let player = &mut battle.clients[0];
+        panel.read(&player.receiver);
+        player.receiver.observe_mission(&panel, &player.replay);
+        if !player.receiver.own.alive {
+            assert!(born.is_none() || trial == downs.len(), "he lives through the trials");
+            if let Some(view) = player.receiver.mission_view.as_deref() {
+                if let Some((_, t)) = view.local_character { team = t; }
+                if !requested && view.deploy_ready && player.receiver.complete && player.receiver.corrections > 0 && team != 0 {
+                    let classes = &view.admission.teams[usize::from(team - 1)].classes;
+                    let name = classes.iter().find(|c| c.contains(class)).unwrap_or_else(|| panic!("no {class} on team {team}: {classes:?}"));
+                    player.sender.request_spawn(&player.receiver, team, id_of(name), 0);
+                    requested = true;
+                }
+            }
+        } else if born.is_none() {
+            born = Some(step_no);
+        }
+        player.sender.preview(&player.receiver);
+        player.replay.frame(&player.receiver, &player.sender);
+        if let Some(measured) = pressed {
+            let after = player.replay.swbf2_state().is_some_and(|s| s.sprint_time.is_some());
+            let (sprinting, rolling, reloading) = before;
+            presses.push(FirePress { measured, tick: player.replay.predicted_tick(), sprinting, rolling, reloading, sprinting_after: after,
+                ..FirePress::default() });
+        }
+        // The rounds this frame's prediction fired, each to the latest press made before it.
+        for shot in player.replay.shots.iter().filter(|shot| shot.button == 0) {
+            if let Some(press) = presses.iter_mut().rev().find(|p| p.tick <= shot.tick) {
+                press.predicted.get_or_insert(shot.tick);
+            }
+        }
+        player.receiver.publications.clear();
+        // The server's rounds: a tick its world's copy of his weapon spent one.
+        let own = &battle.clients[0].receiver.own;
+        let clip = own.alive.then(|| server_clip(&battle.host, own.id as u32)).flatten();
+        if let (Some(was), Some(now)) = (server_clip_was, clip) {
+            let tick = f64::from(battle.host.tick);
+            if now < was - 1e-6 {
+                if let Some(press) = presses.iter_mut().rev().find(|p| p.tick <= tick) {
+                    press.server.get_or_insert(tick);
+                }
+            }
+        }
+        server_clip_was = clip;
+        let player = &battle.clients[0];
+        last = format!("alive {} born {born:?} server clip {clip:?} weapons {:?}", player.receiver.own.alive,
+            player.replay.weapons().map(|w| (w.clip, w.reload_left, w.wait, w.throw_time, w.salvos_left, w.firing)).collect::<Vec<_>>());
+    }
+    assert_eq!(trial, downs.len(), "every trial was played: {last}");
+    let replay = &battle.clients[0].replay;
+    let (snaps, corrected) = (count(replay.snaps), replay.correction_metres);
+    let measured: Vec<FirePress> = presses.into_iter().filter(|p| p.measured).collect();
+    for press in &measured { println!("{class}: {press:?}"); }
+    println!("{class}: {snaps} snaps, {corrected:.3} m corrected; at the end {last}");
+    (measured, snaps, corrected)
+}
+
+/// The ticks from a press made standing to the launcher's round: its own wind-up (0.25 s).
+const WIND_UP: f64 = 15.;
+
+// A 2005 rocketeer who presses fire while he sprints ends the sprint and fires
+// at once: his round leaves after the launcher's own wind-up, as it does from a
+// stand, on the same tick in his prediction and on the server, whether he taps
+// the button or holds it.
+#[test]
+#[ignore = "requires BFE_SWBF2_PREPARED (a folder's prepared swbf2/.content)"]
+fn a_2005_press_while_sprinting_ends_the_sprint_and_fires_at_once_on_both_sides() {
+    let forward = 1 << ClientHeld::Forward as u8;
+    let sprint = 1 << ClientHeld::Sprint as u8;
+    let mut pressed_at = None;
+    let (presses, snaps, corrected) = fire_presses("rocketeer", &[2, 1, 8, 1, 8], |trial, step, replay| {
+        if step == 0 { pressed_at = None; }
+        if trial == 0 {
+            // Standing: the launcher's own wind-up.
+            return FireStep { press: step == 10, done: step == 60, ..FireStep::default() };
+        }
+        let mut command = ClientCommand { held: forward, ..ClientCommand::default() };
+        if pressed_at.is_none_or(|at| step < at + 40) { command.held |= sprint; }
+        let sprinting = replay.swbf2_state().is_some_and(|s| s.sprint_time.is_some_and(|t| t > 0.3));
+        let press = pressed_at.is_none() && step >= 40 && sprinting;
+        if press { pressed_at = Some(step); }
+        let done = pressed_at.is_some_and(|at| step == at + 60) || step == 400;
+        FireStep { command, press, done, ..FireStep::default() }
+    });
+    assert_eq!(presses.len(), 5, "{presses:?}");
+    assert_eq!((presses[0].predicted, presses[0].server),(Some(presses[0].tick + WIND_UP), Some(presses[0].tick + WIND_UP)), "standing");
+    for press in &presses[1..] {
+        assert!(press.sprinting && !press.sprinting_after, "the press ends the sprint on its own tick: {press:?}");
+        assert_eq!(press.predicted, Some(press.tick + WIND_UP), "the press fires at once: {press:?}");
+        assert_eq!(press.server, press.predicted, "the server fires on the tick his prediction does: {press:?}");
+    }
+    assert!(snaps == 0 && corrected < 0.5, "the server moved him as he was predicted: {snaps} snaps, {corrected} m");
+}
+
+// A 2005 rocketeer who presses fire during a roll and keeps the button down
+// fires when the roll lets his gun go, on the same tick in his prediction and
+// on the server. A press let go before then is gone on both sides.
+#[test]
+#[ignore = "requires BFE_SWBF2_PREPARED (a folder's prepared swbf2/.content)"]
+fn a_2005_press_held_through_a_roll_fires_when_it_ends_and_a_released_one_is_lost_on_both_sides() {
+    let forward = 1 << ClientHeld::Forward as u8;
+    let mut pressed_at = None;
+    let (presses, snaps, corrected) = fire_presses("rocketeer", &[90, 2, 90, 2], |_, step, replay| {
+        if step == 0 { pressed_at = None; }
+        let mut command = ClientCommand::default();
+        if step < 12 { command.held |= forward; }
+        if step == 2 { command.actions |= 1 << ClientAction::Roll as u8; }
+        let rolling = replay.swbf2_state().is_some_and(|s| s.roll.is_some());
+        let press = pressed_at.is_none() && step >= 6 && rolling;
+        if press { pressed_at = Some(step); }
+        let done = pressed_at.is_some_and(|at| step == at + 150) || step == 300;
+        FireStep { command, roll: step == 2, press, done, ..FireStep::default() }
+    });
+    assert_eq!(presses.len(), 4, "{presses:?}");
+    for (n, press) in presses.iter().enumerate() {
+        assert!(press.rolling, "pressed in the roll: {press:?}");
+        if n % 2 == 0 {
+            let fired = press.predicted.expect("a held press fires");
+            assert!(fired > press.tick + WIND_UP, "it waits for the roll's end: {press:?}");
+            assert_eq!(press.server, press.predicted, "the server fires on the tick his prediction does: {press:?}");
+        } else {
+            assert_eq!((press.predicted, press.server), (None, None), "a press let go in the roll is lost: {press:?}");
+        }
+    }
+    assert!(snaps == 0 && corrected < 0.5, "the server moved him as he was predicted: {snaps} snaps, {corrected} m");
+}
+
+// A 2005 rocketeer who presses fire as his launcher's reload runs out and keeps
+// the button down fires when the reload ends, on the same tick in his prediction
+// and on the server. A press let go before then is gone on both sides.
+#[test]
+#[ignore = "requires BFE_SWBF2_PREPARED (a folder's prepared swbf2/.content)"]
+fn a_2005_press_held_through_the_reloads_end_fires_then_and_a_released_one_is_lost_on_both_sides() {
+    let mut pressed_at = None;
+    let (presses, snaps, corrected) = fire_presses("rocketeer", &[60, 2, 60, 2], |_, step, replay| {
+        if step == 0 { pressed_at = None; }
+        // A round to start the reload, then a press in its last fifth of a second.
+        let left = replay.weapons().next().map_or(0., |w| w.reload_left);
+        let press = pressed_at.is_none() && step > 30 && left > 0. && left <= 0.2;
+        if press { pressed_at = Some(step); }
+        let done = pressed_at.is_some_and(|at| step == at + 120) || step == 600;
+        FireStep { setup: step == 2, press, done, ..FireStep::default() }
+    });
+    assert_eq!(presses.len(), 4, "{presses:?}");
+    for (n, press) in presses.iter().enumerate() {
+        assert!(press.reloading, "pressed in the reload: {press:?}");
+        if n % 2 == 0 {
+            let fired = press.predicted.expect("a held press fires");
+            assert!(fired > press.tick + WIND_UP, "it waits for the reload's end: {press:?}");
+            assert_eq!(press.server, press.predicted, "the server fires on the tick his prediction does: {press:?}");
+        } else {
+            assert_eq!((press.predicted, press.server), (None, None), "a press let go in the reload is lost: {press:?}");
+        }
+    }
+    assert!(snaps == 0 && corrected < 0.5, "the server moved him as he was predicted: {snaps} snaps, {corrected} m");
+}
+
 // A player on a rough way deploys when he chooses to, falls, chooses again once
 // his own wait is over, and deploys with the wave his view has counted down to
 // since he fell. His body is predicted in both lives: what still comes in of

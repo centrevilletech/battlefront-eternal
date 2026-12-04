@@ -4193,4 +4193,43 @@ mod input_tests {
             .unwrap();
         assert!(infantry.lives[0].unwrap().movement.sprint_time.is_some());
     }
+
+    // A 2005 soldier who falls 25 m lands hard: the battle lets him fire in the fall, holds his
+    // gun for the landing's lock (half a second) and frees it on the tick the lock is over, with
+    // nothing he presses changing that. A press made in the lock waits on this refusal
+    // (`Units::combat_update`), as his own prediction's press waits on the lock it replays.
+    #[test]
+    fn swbf2_hard_landing_refuses_fire_for_its_lock_then_frees_it() {
+        let (mut infantry, mut movement, mut collision, world, mut body, class_name) = jetpack_rig();
+        let dt = 1.0 / 60.0;
+        let still = MoveInput::default();
+        let mut step = |infantry: &mut Infantry, body: &mut Soldier, controls: Controls| {
+            infantry.advance(&mut movement, &mut collision, 0, 1, class_name, 1., true, true, controls, false, None, None, body, &still, dt, world, -1).unwrap()
+        };
+        for _ in 0..10 {
+            assert!(step(&mut infantry, &mut body, Controls::default()));
+        }
+        // Off a ledge 25 m up: falling from tick 0.
+        body.position[1] = 25.0;
+        body.previous = body.position;
+        body.settled = body.position;
+        body.grounded = false;
+        body.air = Some(crate::gen::Air::Fall);
+        body.state_time = 0.0;
+        let fire = combo::ComboButton::Fire.bit();
+        let mut allowed = Vec::new();
+        for tick in 0..240 {
+            let controls = if tick % 2 == 0 { Controls { melee_held: fire, melee_pressed: fire, ..Controls::default() } } else { Controls::default() };
+            allowed.push((step(&mut infantry, &mut body, controls), body.air.is_some(), body.lock));
+        }
+        let fell = allowed.iter().position(|(_, air, _)| *air).expect("he falls");
+        let landed = fell + allowed[fell..].iter().position(|(_, air, _)| !air).expect("he lands");
+        assert!(landed - fell > 90, "a fall of more than a second and a half: {fell} to {landed}");
+        assert!(allowed[..landed].iter().all(|(fire, ..)| *fire), "he may fire as he falls");
+        let held = allowed[landed..].iter().take_while(|(fire, ..)| !fire).count();
+        assert!(allowed[landed].2 > 0.0, "a hard landing locks him");
+        // The landing tick, then the half second its lock counts down (a tick that starts locked holds).
+        assert_eq!(held, 1 + 30, "the lock holds his gun for half a second");
+        assert!(allowed[landed + held..].iter().all(|(fire, ..)| *fire), "then frees it for good");
+    }
 }
