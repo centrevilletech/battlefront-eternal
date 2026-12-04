@@ -207,6 +207,8 @@ pub struct InstantAdmission {
     pub(super) mode: String,
     pub(super) world: WorldThread,
     pub(super) admitted: crate::local::thread::AdmittedWorldInfo,
+    /// The AI the battle fields, as a bug report names it ([`ai_words`]).
+    pub(super) ai: String,
 }
 pub struct OnlineAdmission {
     launch: MultiplayerLaunch,
@@ -1430,6 +1432,9 @@ pub enum BattleAuthority {
         camera: Box<MapCamera>,
         /// Monotonic elapsed simulation time in milliseconds.
         now_ms: f64,
+        /// The AI the battle fields ([`ai_words`]): Instant Action's Global page may choose
+        /// another than the Options screen's, so a bug report names this one.
+        ai: String,
     },
     /// Online multiplayer battle connected to a remote or LAN `bfeserver`.
     Online {
@@ -1703,6 +1708,7 @@ impl BattleController {
         // The AI chosen on Instant Action's Global page, else the Options screen's.
         let chosen_bots = battle_bots(bots, request.ai.as_ref());
         let bots = &chosen_bots;
+        let ai = ai_words(bots);
         let planned = request.battle_at(playlist_index);
         super::instant::check(planned).map_err(|e| e.to_string())?;
         let (family, mode) = (planned.family, planned.mode.to_string());
@@ -1811,7 +1817,7 @@ impl BattleController {
             }
             let fingerprint = bfe_content_native::fingerprint::hash_for_family(&DirFiles::from_resolved_root(content_dir, family), family, &admitted.query)?;
             eprintln!("Instant Action {family:?}/{map_id}:{era}:{mode} {fingerprint}; world {}", admitted.query);
-            return Ok(InstantAdmission { setup:Some(setup), playback: None, request, playlist_index, family, map_id, era, mode, world, admitted });
+            return Ok(InstantAdmission { setup:Some(setup), playback: None, request, playlist_index, family, map_id, era, mode, world, admitted, ai });
         }
         let files = DirFiles::new(content_dir, bfe_family::GameFamily::Swbf1);
         let bytes = files
@@ -1879,6 +1885,7 @@ impl BattleController {
             mode,
             world,
             admitted,
+            ai,
         })
     }
 
@@ -1913,6 +1920,7 @@ impl BattleController {
             mode,
             mut world,
             admitted,
+            ai,
         } = world.await?;
         // Route the live battle sound mixer into `SharedAudioRouter`.
         let replicas = scene.online.as_mut().ok_or("missing online replicas")?;
@@ -2012,6 +2020,7 @@ impl BattleController {
                 replay,
                 camera: Box::new(camera),
                 now_ms: 0.0,
+                ai,
             },
             scene,
             spawn_port,
@@ -3049,7 +3058,7 @@ impl BattleController {
         let receiver = self.authority.receiver();
         let own = &receiver.own;
         let (map, era, link) = match &self.authority {
-            BattleAuthority::InstantAction { map_id, era, .. } => (map_id.as_str(), era.as_str(), "offline (Instant Action)".to_string()),
+            BattleAuthority::InstantAction { map_id, era, ai, .. } => (map_id.as_str(), era.as_str(), format!("offline (Instant Action), {ai}")),
             BattleAuthority::Online { map_id, era, launch, client, .. } => (
                 map_id.as_str(),
                 era.as_str(),
@@ -5898,6 +5907,31 @@ impl BotSettings {
     }
 }
 
+/// The AI a battle fields, in a bug report's words: its type and difficulty as the battle reads
+/// them ([`bfe_sim::world::admit::Bots::read`]: easy, hard, else medium), or off.
+fn ai_words(bots: &BotSettings) -> String {
+    if bots.mode == "off" {
+        return "AI off".to_string();
+    }
+    let kind = if bots.mode == "enhanced" { "Enhanced" } else { "Classic" };
+    let level = match bots.difficulty.to_ascii_lowercase().as_str() {
+        "easy" => "easy",
+        "hard" => "hard",
+        _ => "medium",
+    };
+    format!("{kind} AI, {level}")
+}
+
+/// [`ai_words`] for a battle known by its world options (a replay of an Instant Action battle).
+pub(super) fn ai_words_of(options: &bfe_sim::world::admit::Options) -> String {
+    if !options.bots.fielded {
+        return "AI off".to_string();
+    }
+    let kind = if options.enhanced { "Enhanced" } else { "Classic" };
+    let level = match options.bots.tier { 1 => "easy", 3 => "hard", _ => "medium" };
+    format!("{kind} AI, {level}")
+}
+
 /// A 2004 battle's bots with Instant Action's AI units per team: a share of the
 /// map's own count (the game's 16 is all of it; a 2004 map fields no more than
 /// its own), else the Options screen's battle size.
@@ -5949,6 +5983,18 @@ mod ai_units_tests {
         let bots = super::battle_bots(&options, Some(&chosen));
         assert_eq!((bots.mode.as_str(), bots.difficulty.as_str(), bots.heroes, bots.size.as_str()), ("off", "hard", true, "full"));
         assert_eq!(super::battle_bots(&options, None).mode, "enhanced");
+    }
+
+    // A bug report names the AI the battle fields: the Global page's choice over the Options
+    // screen's aiMode (a report of an Enhanced battle said aiMode=classic).
+    #[test]
+    fn a_bug_report_names_the_ai_the_battle_fields() {
+        let options = super::BotSettings { mode: "classic".into(), difficulty: "medium".into(), heroes: false, size: "full".into(), friendly_fire: true };
+        let chosen = bfe_shell::launch::BattleAi { mode: "enhanced".into(), difficulty: "hard".into(), units_per_team: None, rules: Default::default() };
+        assert_eq!(super::ai_words(&super::battle_bots(&options, Some(&chosen))), "Enhanced AI, hard");
+        assert_eq!(super::ai_words(&super::battle_bots(&options, None)), "Classic AI, medium");
+        let off = super::BotSettings { mode: "off".into(), ..options };
+        assert_eq!(super::ai_words(&off), "AI off");
     }
 
     #[test]
