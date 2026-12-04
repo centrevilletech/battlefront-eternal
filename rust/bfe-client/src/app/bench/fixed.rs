@@ -44,7 +44,9 @@ pub(super) fn capture(
         let options = bfe_sim::world::admit::Options {
             family, map: selection.map.clone(), mode: selection.mode.clone(), side, seed: 7, ..Default::default()
         };
-        let (mut setup, journal) = Prepared::developer_mission(&root, &options, &selection, MissionPreferences::default())?;
+        // aiUnits=N fields N bots a team; without it the mission's own count.
+        let preferences = MissionPreferences { bots_per_team: super::value("aiUnits").and_then(|v| v.parse().ok()), ..Default::default() };
+        let (mut setup, journal) = Prepared::developer_mission(&root, &options, &selection, preferences)?;
         setup.engine.use_mission_spawn_screen();
         let world = Runtime::new(*setup.engine, *setup.admission, CLOCK_START_MS, CLOCK_UNIX_MS)?;
         let textures = crate::scene::TextureOptions::discover(&load(), true);
@@ -78,6 +80,29 @@ pub(super) fn capture(
         let (scene, camera) = Scene::load_online(root, &query, opts.size, load)?;
         (world, scene, camera)
     };
+    // The bench's own graphics choices (owner=1 is one player's set:
+    // renderScale 1.5, shadows ultra, AA 4x, temporal, view max, water
+    // ultra), so a frozen frame is also a repeatable frame-cost measure.
+    // Any named choice overrides its part.
+    let owner = super::value("owner").is_some();
+    let pick = |key: &str, owner_value: &str| super::value(key).unwrap_or_else(|| if owner { owner_value.into() } else { String::new() });
+    let scale: f64 = pick("renderScale", "1.5").parse().unwrap_or(1.);
+    if scale != 1. || owner { scene.set_resolution(scale, 0., 0.)?; }
+    let shadows = pick("shadows", "ultra");
+    if !shadows.is_empty() { scene.set_shadows(&shadows)?; }
+    let upscaler = pick("upscaler", "temporal");
+    if owner || super::value("bloom").is_some() || super::value("upscaler").is_some() {
+        let on = |key: &str| super::value(key).map_or(owner, |v| v != "0" && v != "false");
+        scene.set_post_effects(on("bloom"), on("bloom"), on("softFocus"), if upscaler.is_empty() { "temporal" } else { &upscaler })?;
+    }
+    let aa = pick("antialiasing", "4x");
+    if !aa.is_empty() { scene.set_antialiasing(&aa, if upscaler.is_empty() { "temporal" } else { &upscaler })?; }
+    let view_distance = pick("viewDistance", "max");
+    if !view_distance.is_empty() { scene.set_view_distance(&view_distance); }
+    let water = pick("waterQuality", "ultra");
+    if !water.is_empty() {
+        scene.set_water_settings(&crate::water_host::Settings { quality: water, ..Default::default() })?;
+    }
     let online = scene.online.as_mut().ok_or("missing battle presentation")?;
     let replay = online
         .replay
@@ -161,7 +186,8 @@ pub(super) fn capture(
         opts.size[1] as u32,
         &scene.pixels()?,
     )?;
-    let mut times = [0.; 48];
+    let draws: usize = super::value("draws").and_then(|v| v.parse().ok()).unwrap_or(48).clamp(8, 960);
+    let mut times = vec![0.; draws];
     for t in &mut times {
         let start = std::time::Instant::now();
         scene.draw(&view)?;
@@ -172,8 +198,8 @@ pub(super) fn capture(
     }
     times.sort_by(f64::total_cmp);
     eprintln!(
-        "fixed battle {map} tick={tick} median_ms={} p95_ms={}",
-        times[24], times[45]
+        "fixed battle {map} tick={tick} draws={draws} median_ms={} p95_ms={}",
+        times[draws / 2], times[draws * 95 / 100]
     );
     Ok(true)
 }
