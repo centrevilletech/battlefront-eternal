@@ -145,6 +145,7 @@ fn lethal_blast_keeps_damage_before_death_and_throw_after_death() {
         push: 10.0,
         push_inner: 10.0,
         push_outer: 20.0,
+        hurt_owner: true,
     };
     combat::explode_prepared(
         &mut c,
@@ -284,7 +285,7 @@ fn shield_scale_spills_only_the_unabsorbed_health_share() {
 }
 
 fn blast(damage: f64, inner: f64, outer: f64, push: f64) -> BlastPacket {
-    BlastPacket { hit: HitPacket { damage, scales: [1.0; 5], shield: 1.0 }, inner, outer, push, push_inner: outer, push_outer: outer }
+    BlastPacket { hit: HitPacket { damage, scales: [1.0; 5], shield: 1.0 }, inner, outer, push, push_inner: outer, push_outer: outer, hurt_owner: true }
 }
 
 fn walker_defs(bounds: bool) -> CombatDefs {
@@ -499,7 +500,7 @@ fn tank_and_walker_blasts_by_distance_from_a_standing_soldier() {
     let print = std::env::var_os("BFE_BLAST_TABLE").is_some();
     let (center, radius) = (1.0, 1.4626);
     for (name, damage, inner, outer, push, push_inner, push_outer) in blasts {
-        let packet = BlastPacket { hit: HitPacket { damage, scales: [1.0; 5], shield: 1.0 }, inner, outer, push, push_inner, push_outer };
+        let packet = BlastPacket { hit: HitPacket { damage, scales: [1.0; 5], shield: 1.0 }, inner, outer, push, push_inner, push_outer, hurt_owner: true };
         let mut row = Vec::new();
         for step in 0..=20 {
             let ground = step as f64 * 0.5;
