@@ -1,0 +1,111 @@
+//! A table rig for blasts and direct hits on soldiers, for tests and tools; nothing in a battle reads or calls it:
+//! the soldiers on foot, one of them stood still where the rig wants him, a real grenade put down or a real round
+//! fired from a weapon a soldier carries (the battle's own ticks then do the rest), and the floor and the blast's
+//! line of sight as the battle measures them.
+use crate::gen::{BeamSource, F3Action, F3Change, F3UnitKey, OrdnanceOwner, Posture, UnitBody};
+use crate::world::owner::World;
+
+/// A soldier on foot as the rig sees him.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Victim {
+    pub slot: u32,
+    pub class: String,
+    pub team: f64,
+    pub human: bool,
+    pub alive: bool,
+    pub health: f64,
+    pub max_health: f64,
+    pub feet: [f64; 3],
+    /// The classes of the weapons he carries.
+    pub weapons: Vec<String>,
+}
+
+impl World {
+    /// Every soldier on foot in the battle (not a droideka, not a rider), living or not.
+    pub fn probe_victims(&mut self) -> Vec<Victim> {
+        let defs = crate::combat::module::defs_in(&mut self.combat);
+        let (store, strings) = (&self.sim.store, &self.sim.strings);
+        store.unit.iter().filter(|(_, u)| !u.removed && u.seat.is_none() && matches!(u.soldier, UnitBody::Soldier(_))).map(|(r, u)| {
+            let p = u.position();
+            Victim {
+                slot: r.slot,
+                class: String::from_utf16_lossy(strings.units(u.class_name)),
+                team: u.team,
+                human: u.human,
+                alive: u.alive && !u.combat.dead,
+                health: u.combat.health,
+                max_health: u.combat.max_health,
+                feet: [p.x, p.y, p.z],
+                weapons: u.combat.weapons.iter().filter(|w| defs.weapons.has(w.def))
+                    .filter_map(|w| defs.weapons.class(w.def).base().field("class").str().map(str::to_string)).collect(),
+            }
+        }).collect()
+    }
+
+    /// Stands the living soldier in `slot` still at `feet` facing `yaw` in `posture` (0 standing, 1 crouched,
+    /// 2 prone), his health set to `health` when given. Whether he is a living soldier on foot.
+    pub fn probe_stand(&mut self, slot: u32, feet: [f64; 3], yaw: f64, posture: u8, health: Option<f64>) -> bool {
+        let Some(r) = self.sim.store.unit.reference(slot) else { return false };
+        let Some(u) = self.sim.store.unit.get_mut(r) else { return false };
+        if u.removed || !u.alive || u.combat.dead || u.seat.is_some() {
+            return false;
+        }
+        let key = F3UnitKey::of(r, u);
+        let UnitBody::Soldier(s) = &mut u.soldier else { return false };
+        (s.position, s.previous, s.settled, s.velocity, s.aim_yaw, s.grounded, s.air) = (feet, feet, feet, [0.0; 3], yaw, true, None);
+        s.posture = match posture { 1 => Posture::Crouch, 2 => Posture::Prone, _ => Posture::Stand };
+        crate::units::f3::invalidate_bounds_in(&mut self.units, slot);
+        if let Some(value) = health {
+            F3Change { key, action: F3Action::Health, value, ..Default::default() }
+                .put(crate::units::f3::command_row_in(&mut self.units), &mut Vec::new());
+            crate::units::f3::f3_command_in(self);
+        }
+        true
+    }
+
+    /// The health of the soldier in `slot` and whether he lives.
+    pub fn probe_health(&self, slot: u32) -> Option<(f64, bool)> {
+        let r = self.sim.store.unit.reference(slot)?;
+        let u = self.sim.store.unit.get(r)?;
+        Some((u.combat.health, u.alive && !u.combat.dead))
+    }
+
+    /// The ordnance of the weapon of class `weapon` the soldier in `owner` carries, as his: with `fuse`, a
+    /// grenade of it put down still at `from` that goes off when the fuse has run; without, a round of it fired
+    /// from `from` along `direction`. Whether he carries such a weapon.
+    pub fn probe_ordnance(&mut self, owner: u32, weapon: &str, from: [f64; 3], direction: [f64; 3], fuse: Option<f64>) -> bool {
+        let Some(r) = self.sim.store.unit.reference(owner) else { return false };
+        let defs = crate::combat::module::defs_in(&mut self.combat);
+        let Some(u) = self.sim.store.unit.get(r) else { return false };
+        let Some((def, level)) = u.combat.weapons.iter()
+            .find(|w| defs.weapons.has(w.def) && defs.weapons.class(w.def).base().field("class").str() == Some(weapon))
+            .map(|w| (w.def, w.level)) else { return false };
+        let service = crate::units::f3::weapon_service_in(&self.units, def, level);
+        let Some(ordnance) = service.ordnance else { return false };
+        let owner = OrdnanceOwner::Unit(r);
+        let mut world = crate::ordnance::module::JsWorld::with_services(self, None);
+        let mut cx = crate::ordnance::Cx::new(&mut world);
+        match fuse {
+            Some(fuse) => cx.probe_put_grenade(ordnance, from, owner, fuse),
+            None => {
+                cx.fire_round(ordnance, from, direction, owner, None, None, BeamSource::Null, service.channel, Some(-1.0), Some(-1.0));
+            }
+        }
+        world.finish();
+        true
+    }
+
+    /// The height of the floor under `at` (the terrain, a building, a prop) within 2 m above and below it.
+    pub fn probe_floor(&mut self, at: [f64; 3]) -> Option<f64> {
+        let world = crate::units::f3::collision_world_in(&self.units);
+        let origin = [at[0], at[1] + 2.0, at[2]];
+        crate::units::native::fixed_cast_in(self, world, origin, [0.0, -1.0, 0.0], 4.0, bfe_content::collision::mask::SOLDIER, false)
+            .map(|distance| origin[1] - distance)
+    }
+
+    /// Whether the battle's blast test finds something fixed between `from` and `to` (what shields a soldier).
+    pub fn probe_blast_blocked(&mut self, from: [f64; 3], to: [f64; 3]) -> bool {
+        let world = crate::units::f3::collision_world_in(&self.units);
+        crate::units::native::blast_sight_blocked_in(self, world, from, to, None)
+    }
+}

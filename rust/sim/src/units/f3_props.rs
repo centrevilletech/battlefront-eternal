@@ -760,6 +760,13 @@ pub(crate) fn blast_in(world_ctx: &mut crate::world::owner::World, packet: Blast
 }
 // Game.onHit visits props before hulls. A body with no building owner is a
 // no-op here; the coordinator's F2 service still receives the same body next.
+/// The state of the building `body` belongs to, if it is a building's.
+pub(crate) fn building_state_in(units: &mut super::owner::Units, body: Ref<Body>) -> Option<props::State> {
+    let props = f3::props_in(units);
+    let index = props.body_slots.get(body.slot as usize).copied().flatten()?;
+    let entry = &props.entries[index];
+    entry.bodies.contains(&Some(body)).then_some(entry.geometry_state)
+}
 pub(crate) fn struck_in(world_ctx: &mut crate::world::owner::World, body: Ref<Body>, packet: HitPacket, owner: OrdnanceOwner, direction: Option<Vector3>, services: WorldServices<'_>) {
     let Some(index) = f3::props_in(&mut world_ctx.units).body_slots.get(body.slot as usize).copied().flatten() else { return };
     if !f3::props_in(&mut world_ctx.units).entries[index].bodies.contains(&Some(body)) { return; }

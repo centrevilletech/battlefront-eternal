@@ -184,7 +184,7 @@ pub(crate) fn call_fields<const N: usize>(calls: &Calls, strings: &Strings) -> [
 
 pub(crate) fn ord_def_in(w: &mut crate::world::owner::World, id: u32) {
     let s = &mut w.sim;
-    let fields: [Field; 16] = call_fields(&s.calls, &s.strings);
+    let fields: [Field; 19] = call_fields(&s.calls, &s.strings);
     let def = OrdnanceDef::read(|name| fields[OrdnanceDef::FIELDS.iter().position(|f| *f == name).expect("an ordnance field")].clone());
     OrdnanceOwnerState::install_ordnance(defs_in(&mut w.ordnance), id, def);
 }
@@ -948,6 +948,11 @@ impl World for JsWorld<'_, '_> {
     fn hull_of(&mut self, body: Ref<Body>) -> Option<Ref<Vehicle>> {
         if !crate::units::f3::active_in(&self.w.units) { return None; }
         crate::units::f3_hulls::hull_of_in(self.w, body)
+    }
+
+    fn building_state(&mut self, body: Ref<Body>) -> Option<crate::battle::props::State> {
+        if !crate::units::f3::active_in(&self.w.units) { return None; }
+        crate::units::f3_props::building_state_in(&mut self.w.units, body)
     }
 
     fn creature(&mut self, hull: Ref<Vehicle>) -> bool {

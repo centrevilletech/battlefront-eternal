@@ -114,10 +114,15 @@ pub struct OrdnanceDef {
     pub stick_building: Field,
     pub explosion_impact: Field,
     pub explosion_expire: Field,
+    /// The 2005 sticky class's other holds: a vehicle, a destroyed building,
+    /// an unbuilt one (the 2004 game reads none of them).
+    pub stick_vehicle: Field,
+    pub stick_building_dead: Field,
+    pub stick_building_unbuilt: Field,
 }
 
 impl OrdnanceDef {
-    pub const FIELDS: [&'static str; 16] = [
+    pub const FIELDS: [&'static str; 19] = [
         "base",
         "Velocity",
         "LifeSpan",
@@ -134,6 +139,9 @@ impl OrdnanceDef {
         "StickBuilding",
         "ExplosionImpact",
         "ExplosionExpire",
+        "StickVehicle",
+        "StickBuildingDead",
+        "StickBuildingUnbuilt",
     ];
 
     /// From its fields by name.
@@ -155,6 +163,9 @@ impl OrdnanceDef {
             stick_building: get("StickBuilding"),
             explosion_impact: get("ExplosionImpact"),
             explosion_expire: get("ExplosionExpire"),
+            stick_vehicle: get("StickVehicle"),
+            stick_building_dead: get("StickBuildingDead"),
+            stick_building_unbuilt: get("StickBuildingUnbuilt"),
         }
     }
 
