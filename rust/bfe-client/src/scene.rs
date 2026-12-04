@@ -635,6 +635,9 @@ pub struct Scene {
     terrain_detail: bool,
     post_images: Vec<(u32, u32, u32, usize, f64)>,
     post_mode: usize,
+    // The upscaler mode the setting asks for, before the scene's scale is
+    // applied to it (see `effective_post_mode`).
+    upscaler_wanted: usize,
     // The driver completed none of the temporal upscaler's images after all: the spatial one
     // stands in for the rest of the battle.
     temporal_refused: bool,
@@ -2254,7 +2257,7 @@ impl Scene {
                 depth_source, depth_color_source, depth_sample, depth_color,
                 render_scale: 1., render_size: size, adaptive_scale:1., resolution_target:0.,resolution_limit:0.,resolution_configured:false,resolution_last_frame:None, resolution:bfe_sim::client::timing::Timing::new(), resolution_fence:None,resolution_queries:None,resolution_query_active:false,resolution_gpu_ms:f64::NAN,resolution_scene_ms:f64::NAN,resolution_cpu_ms:f64::NAN,resolution_cpu_sample:None,resolution_timestamps:None,
                 profile_start: None, profile_rss_after: false, direct: false, stage_backdrop: false,
-                post_images, post_mode: 0, temporal_refused: false, temporal_motion:None, blur_downsize:content.map["post"]["blur"]["downsize"].as_f64().filter(|v|v.is_finite()&&*v>0.).unwrap_or(0.25), bloom_downsize: hdr.map_or(0.25, |h| h.downsize), bloom: false, soft_focus: false, vehicle_blur:false,vehicle_speed:0.,
+                post_images, post_mode: 0, upscaler_wanted: 0, temporal_refused: false, temporal_motion:None, blur_downsize:content.map["post"]["blur"]["downsize"].as_f64().filter(|v|v.is_finite()&&*v>0.).unwrap_or(0.25), bloom_downsize: hdr.map_or(0.25, |h| h.downsize), bloom: false, soft_focus: false, vehicle_blur:false,vehicle_speed:0.,
                 reduced_far_terrain: false, shadows_enabled: shadow_count>0, shadow_bones:bones, shadow_groups, shadow_size, features, bump_mapping: true, terrain_detail: true,
                 depth_texture,
                 is_swbf2,
@@ -2397,8 +2400,27 @@ impl Scene {
             eprintln!("battle bloom: {} (Light Bloom {})", if self.bloom { "on" } else { "off" }, if light_bloom { "on" } else { "off" });
         }
         self.soft_focus = soft_focus;
-        self.post_mode = upscaler_mode(upscaler, self.temporal_images());
+        self.upscaler_wanted = upscaler_mode(upscaler, self.temporal_images());
+        self.post_mode = self.effective_post_mode();
+        if self.upscaler_wanted == bfe_render::post_chain::layout::mode::TEMPORAL && self.post_mode != self.upscaler_wanted {
+            eprintln!("battle graphics: temporal upscaler off above the window's size (scene {:.2}x)", effective_scale(self.size, self.render_scale, self.adaptive_scale));
+        }
         self.configure_post()
+    }
+    /// The post chain's mode at the scene's present scale: above the
+    /// window's own size the scene is supersampled (and multisampled where
+    /// chosen), so the temporal upscaler's motion vectors, history images
+    /// and resolve only spend fill to reconstruct pixels already drawn.
+    /// It stands down there and the plain present (with FXAA as set) draws.
+    fn effective_post_mode(&self) -> usize {
+        use bfe_render::post_chain::layout::mode;
+        if self.upscaler_wanted == mode::TEMPORAL
+            && effective_scale(self.size, self.render_scale, self.adaptive_scale) > 1.0
+        {
+            mode::OFF
+        } else {
+            self.upscaler_wanted
+        }
     }
     /// Whether the temporal upscaler has its images here: its history, motion and velocity
     /// are half-float (signed, and finer than 8 bits), so the driver has to draw into those.
@@ -2420,6 +2442,7 @@ impl Scene {
             Err(error) if self.post_mode==mode::TEMPORAL => {
                 eprintln!("battle graphics: the temporal upscaler's images were refused ({error}): the spatial upscaler takes over");
                 self.temporal_refused=true;
+                self.upscaler_wanted=mode::SPATIAL;
                 self.post_mode=mode::SPATIAL;
                 self.configure_post_images()
             }
@@ -2692,6 +2715,13 @@ impl Scene {
         self.render_size = size;
         self.bridge.r.core.state.reset();
         self.log_resolution();
+        // Crossing the window's own size changes whether the temporal
+        // upscaler stands down; its images follow the mode.
+        let mode = self.effective_post_mode();
+        if mode != self.post_mode {
+            self.post_mode = mode;
+            self.configure_post()?;
+        }
         Ok(())
     }
     /// Graphics.applyAntialiasing for the antialiasing setting: the near
@@ -2718,7 +2748,12 @@ impl Scene {
         let limits = self.resources.limits();
         frame.wide &= limits.half_float;
         let samples = wanted.min(limits.samples_for(frame.wide));
-        let temporal = upscaler_mode(upscaler, limits.half_float && !self.temporal_refused) == bfe_render::post_chain::layout::mode::TEMPORAL;
+        // The mode at work, not the one the setting names: above the
+        // window's size the temporal upscaler stands down (see
+        // effective_post_mode), and the far scene then takes samples like
+        // any other choice.
+        let temporal = upscaler_mode(upscaler, limits.half_float && !self.temporal_refused) == bfe_render::post_chain::layout::mode::TEMPORAL
+            && effective_scale(self.size, self.render_scale, self.adaptive_scale) <= 1.0;
         let far_samples = if temporal { 0 } else { samples };
         // The setting's own pass; `fxaa` leaves it out under the temporal upscaler.
         frame.aa = match choice {
