@@ -662,12 +662,7 @@ pub fn choose_post_with_scratch<W: SpawningWorld + ?Sized>(s: &mut Store, r: Ref
         for (i, p) in list.views.iter().enumerate() {
             if !friendly_spawn(&s.spawning, p, c.team) { continue; }
             if scripted && matches!(list.ids[i], SpawnPost::Post(r) if s.post.get(r).is_some_and(|q| q.neutralize > 0.0)) { continue; }
-            let mut d = v8math::hypot(p.position[0] - goal[0], p.position[2] - goal[2]);
-            // Enhanced 2005: each bot already queued at a post counts as 25 m farther (a post lets one out per
-            // stagger, so a side down to few posts spreads its respawns instead of queueing at one).
-            if scripted {
-                d += 25.0 * s.spawning.queues.get(&list.ids[i]).map_or(0.0, |q| q[0] + q[2]);
-            }
+            let d = v8math::hypot(p.position[0] - goal[0], p.position[2] - goal[2]);
             if d < best_distance { best_distance = d; best = Some(list.ids[i]); }
         }
         if best.is_some() { return best; }
