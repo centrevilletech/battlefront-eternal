@@ -61,11 +61,14 @@ pub struct ShadowPass<C: HasContext> {
     pub copy_rect: Option<[i32; 4]>,
     // Matrices each program holds, by (program, slot) (post.rs set_uniform).
     matrices: HashMap<(usize, usize), [f32; 16]>,
+    // The unit map's pass: a live pass's static commands (a moved cascade's,
+    // drawn straight into its cleared live map) are not its to draw.
+    unit_pass: bool,
 }
 
 impl<C: HasContext> ShadowPass<C> {
     pub fn new<M: MultiDraw>(_core: &mut Core<C, M>) -> ShadowPass<C> {
-        ShadowPass { gl: PhantomData, command_limits: None, input: vec![0.0; INPUT_LEN], static_view: vec![0.;crate::static_layout::SHADOW_LENGTH], statics: crate::static_depth::Bank::default(), copy_rect: None, matrices: HashMap::new() }
+        ShadowPass { gl: PhantomData, command_limits: None, input: vec![0.0; INPUT_LEN], static_view: vec![0.;crate::static_layout::SHADOW_LENGTH], statics: crate::static_depth::Bank::default(), copy_rect: None, matrices: HashMap::new(), unit_pass: false }
     }
 
     // Content-sized native descriptor commands share the existing draw stream;
@@ -80,7 +83,11 @@ impl<C: HasContext> ShadowPass<C> {
     /// largest possible stores during scene or settings admission. Zeroed
     /// storage leaves unused pages untouched until a caster is published.
     pub fn admit_native_commands(&mut self, max_groups: usize) {
-        let counts = [self.statics.records.len(), max_groups.min(crate::instances::MAX_RECORDS * 4)];
+        // A live pass carries its moving casters, and on a frame its cascade
+        // moved the static commands too (drawn ahead of them into the cleared
+        // map in place of copying the freshly drawn cache whole).
+        let statics = self.statics.records.len();
+        let counts = [statics, statics + max_groups.min(crate::instances::MAX_RECORDS * 4)];
         self.command_limits = Some(counts);
         let needed = S_FIRST + counts[0].max(counts[1]) * DRAW;
         if self.input.len() < needed {
@@ -106,7 +113,10 @@ impl<C: HasContext> ShadowPass<C> {
             self.input[S_DRAWS] = draws;
             self.input[S_UNIT] = 0.0;
             self.input[S_SIZE] = (self.input[S_SIZE] / UNIT_MAP_DIVISOR as f64).floor().max(1.0);
-            self.draw_target(core)?;
+            self.unit_pass = true;
+            let drawn = self.draw_target(core);
+            self.unit_pass = false;
+            drawn?;
         }
         Ok(())
     }
@@ -170,6 +180,7 @@ impl<C: HasContext> ShadowPass<C> {
         for d in 0..draws {
             let at = S_FIRST + d * DRAW;
             if self.input[at+D_PROGRAM]<0. {
+                if self.unit_pass { continue; }
                 self.statics.draw(core,&mut self.matrices,self.input[at+D_GEOMETRY] as usize,(self.input[at+D_STATIC_REGION] as usize).checked_sub(1),&self.static_view,&static_frustum);
                 continue;
             }
