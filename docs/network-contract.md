@@ -19,7 +19,7 @@ world. Its readiness state carries the validated contract to the LAN listener,
 master listing, transport hello and game session. Health checks (`/healthz`)
 inspect the advertised contract as well as process liveness.
 
-The current engine requires `bfe-sim-39`, adapter ABI 4, and own-player
+The current engine requires `bfe-sim-40`, adapter ABI 4, and own-player
 correction schema 11. The server sends the verified entity registry followed by
 a `snapshot-delta-v1` welcome and starts the shared snapshot publisher directly.
 Local and remote worlds use the same records and the same snapshot codec
@@ -213,15 +213,20 @@ post's spawn point, the 2005 walker turret seats are split, a blast passes over
 the soldier who set it off, and a 2005 script's bleed rate reaches the battle.
 Placed buildings trigger their class explosion when destroyed. The roll button
 sends its held level alongside the movement keys and its press as one action,
-so a `bfe-sim-37` peer gets the update message. This release keeps protocol 5
-and uses `bfe-sim-39`: Battlefront II bots follow more of the 2005 game's own
+so a `bfe-sim-37` peer gets the update message. The release after it kept protocol 5
+and used `bfe-sim-39`: Battlefront II bots follow more of the 2005 game's own
 rules under Classic (grenades only into an enemy crowd, low walls and drops
 checked before a short walk), Enhanced bots check their shot for a friend in the
 line and go looking for the players in Conquest, a 2005 walker backs off a wall
 it cannot pass, sub-diameter floor seams
 are bridged, a destroyed 2005 turret plays its own destruction, and a killed
 soldier drops his class's power-ups (the armies' power-ups join the combat
-registry). A `bfe-sim-38` peer gets the update message. No record kind is added.
+registry), so a `bfe-sim-38` peer gets the update message. This release keeps
+protocol 5 and uses `bfe-sim-40`: a 2005 hover's wall probes start from the
+floor it hovers over (on the server and in the client's replay of hulls), and
+an Enhanced 2005 hover backs off only onto ground that carries it and frees
+itself when it is held without progress. A `bfe-sim-39` peer gets the update
+message. No record kind is added.
 Update clients and dedicated servers together. A 2004 battle simulates, publishes and exchanges
 exactly what it did under `bfe-sim-29` and protocol 3: the same input tables,
 numeric adapter and decoder, the same snapshot and own-correction bytes, the
