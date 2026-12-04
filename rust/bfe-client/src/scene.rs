@@ -3276,6 +3276,8 @@ impl Scene {
         } else {
             0
         };
+        self.bridge.r.core.profile.cpu("static instance selection",cull_timer);
+        let append_timer=self.bridge.r.core.profile.clock();
         if matches!(component, Component::All | Component::Foliage) {
             self.prepare_foliage(view);
         } else {
@@ -3291,7 +3293,7 @@ impl Scene {
             .max()
             .unwrap_or(0);
         if component==Component::All{let first=records;if let Some(online)=&mut self.online{(records,bones)=online.append(&mut self.bridge,records,bones);}if let Some(c)=&mut self.characters{(records,bones)=c.append(&mut self.bridge,records,bones);}if self.online.is_some(){crate::app::bench::drawn(&self.bridge,&view.values,first,records,self.characters.as_ref());}}
-        self.bridge.r.core.profile.cpu("instance list and culling",cull_timer);
+        self.bridge.r.core.profile.cpu("actor instance append",append_timer);
         let lamp_timer = self.bridge.r.core.profile.clock();
         let online=&self.online;
         self.lamps.instances(&mut self.bridge.r.core,records,false,&mut |from,to|online.as_ref().is_none_or(|online|online.lamp_visible(from,to)));
