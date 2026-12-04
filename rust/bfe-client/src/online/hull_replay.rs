@@ -130,6 +130,7 @@ impl Fleet {
                 template: t,
                 slot: index,
                 slot_matrix: &matrix,
+                swbf2: content.content.battle.family == bfe_family::GameFamily::Swbf2,
             };
             let (mut hull, _) = build(&source, index, Ref::new(index as u32, 0), index as u32);
             let mut strings = Strings::default();

@@ -13,8 +13,15 @@ use super::world::{kind, num, Obj, Orbit, PilotEnv, Request, Steer, Stick, UnitV
 const WALKER_HOLD: f64 = 7.5;
 const WALKER_PRESS: f64 = 3.0;
 const WALKER_STUCK_RADIUS: f64 = 10.0;
+/// Enhanced, 2005: how far behind a hover backing off its footprint is set down,
+/// the deepest drop to a floor there that still carries it, and how far below
+/// it the floor it stands on is looked for.
+const BACK_LOOK: f64 = 4.0;
+const LEDGE_DROP: f64 = 2.0;
+const FLOOR_REACH: f64 = 6.0;
 const REQUEST_LIFE: f64 = 0.5;
 const UP: Vector3 = Vector3::new(0.0, 1.0, 0.0);
+const DOWN: Vector3 = Vector3::new(0.0, -1.0, 0.0);
 
 /// `Math.cos((5 * Math.PI) / 180)`, with V8's cos.
 fn cos5() -> f64 {
@@ -281,7 +288,65 @@ pub fn hover_input<W: World + ?Sized>(w: &mut W, unit: &UnitView, request: Optio
         out.forward = if out.forward < 0.0 { min(-0.5, out.forward) } else { max(0.5, out.forward) };
     }
     out.forward *= factor;
-    hover_recovery(w, unit, env, out, false);
+    let enhanced = w.uses_swbf2() && w.uses_enhanced();
+    let valid = req.as_ref().is_some_and(|r| r.valid);
+    let stick_sq = out.forward * out.forward + out.right * out.right;
+    let blocked = enhanced && steer_state(w, unit.obj, |st| hover_blocked(st, unit, env, valid, stick_sq));
+    let ledge = enhanced && backs_off_ledge(w, unit);
+    hover_recovery(w, unit, env, out, blocked, ledge);
+}
+
+/// Enhanced, 2005: whether a hover pressed on (its stick at least 0.35) has not come 0.8 m in 1.75 s: held by a
+/// wall or a rock its route runs into, with its steering target a metre ahead beyond it. Its route's own stuck count
+/// never says so (the route is asked for again every few seconds, which starts the count over), so this counts the
+/// hull's own progress. A tick without a request leaves the count as it is; letting the stick go ends it.
+fn hover_blocked(state: &mut Steer, unit: &UnitView, env: &Env, valid: bool, stick_sq: f64) -> bool {
+    if !valid {
+        return false;
+    }
+    if stick_sq < 0.35 * 0.35 {
+        state.ground_progress = None;
+        return false;
+    }
+    let p = unit.position;
+    let here = super::world::StuckAt { x: p.x, z: p.z };
+    let (start, since) = state.ground_progress.get_or_insert((here, env.now));
+    let (dx, dz) = (p.x - start.x, p.z - start.z);
+    if dx * dx + dz * dz >= 0.8 * 0.8 {
+        *start = here;
+        *since = env.now;
+    }
+    env.now - *since >= 1.75
+}
+
+/// Enhanced, 2005: whether a hover freeing itself would back off a ledge. The
+/// place it backs to is [`BACK_LOOK`] m behind it; there each corner of its
+/// footprint and its centre must find a floor no more than [`LEDGE_DROP`] m
+/// below the floor under it now, or it would drop (Mygeeto fighter tanks backed
+/// off the collector approach into the level below and circled there). Asked
+/// only while it is backing off.
+fn backs_off_ledge<W: World + ?Sized>(w: &mut W, unit: &UnitView) -> bool {
+    if !steer_state(w, unit.obj, |st| num(st.recovery) == 1.0) {
+        return false;
+    }
+    let Some(h) = unit.vehicle else { return false };
+    let hull = w.hull(h);
+    let mut from = hull.position;
+    from.add(&UP);
+    // No floor under it now: nothing to measure a drop from.
+    let Some(under) = w.cast(&from, &DOWN, 1.0 + FLOOR_REACH, hull.body) else { return false };
+    let top = from.y - under.distance + 1.0;
+    let (fx, fz) = (sin(hull.yaw), cos(hull.yaw));
+    let (lo, hi) = (hull.bounds_min, hull.bounds_max);
+    let middle = ((lo.x + hi.x) / 2.0, (lo.z + hi.z) / 2.0);
+    for (x, z) in [middle, (lo.x, lo.z), (lo.x, hi.z), (hi.x, lo.z), (hi.x, hi.z)] {
+        let z = z - BACK_LOOK;
+        let at = Vector3::new(hull.position.x + fz * x + fx * z, top, hull.position.z - fx * x + fz * z);
+        if w.cast(&at, &DOWN, 1.0 + LEDGE_DROP, hull.body).is_none() {
+            return true;
+        }
+    }
+    false
 }
 
 /// A failed route can release its executor before a 2005 walker's driver sees
@@ -304,7 +369,9 @@ fn ground_blocked(state: &mut Steer, unit: &UnitView, env: &Env, request: Option
 }
 
 /// hoverRecovery(unit, env, st, out).
-fn hover_recovery<W: World + ?Sized>(w: &mut W, unit: &UnitView, env: &Env, out: &mut Stick, blocked: bool) {
+/// `ledge` (Enhanced 2005 hovers): backing off would drop it off a ledge, so it
+/// turns where it stands instead.
+fn hover_recovery<W: World + ?Sized>(w: &mut W, unit: &UnitView, env: &Env, out: &mut Stick, blocked: bool, ledge: bool) {
     let now = env.now;
     steer_state(w, unit.obj, |st| {
     if num(st.recovery) == 0.0 {
@@ -322,7 +389,7 @@ fn hover_recovery<W: World + ?Sized>(w: &mut W, unit: &UnitView, env: &Env, out:
             st.recovery = Some(2.0);
             st.recovery_since = Some(now);
         } else {
-            out.forward = -1.0;
+            out.forward = if ledge { 0.0 } else { -1.0 };
             out.turn = 0.5;
             return;
         }
@@ -388,7 +455,7 @@ pub fn walker_input<W: World + ?Sized>(w: &mut W, unit: &UnitView, request: Opti
         (holding, pressing, recovering, wedged, blocked)
     });
     if !holding && (recovering || pressing || wedged || blocked) {
-        hover_recovery(w, unit, env, out, blocked);
+        hover_recovery(w, unit, env, out, blocked, false);
     }
     let replan_kind = steer_state(w, unit.obj, |st| {
     if recovering && num(st.recovery) == 0.0 {
@@ -593,6 +660,29 @@ mod ground_progress_tests {
         env.has_path = true;
         assert!(!ground_blocked(&mut state, &unit, &env, None, &movement, 1.0));
         assert!(state.ground_progress.is_none());
+    }
+
+    /// A hover held against a wall with its target a metre ahead (near its arrival radius, its route asked again
+    /// every few seconds) still counts as blocked; progress or a let-go stick ends the count.
+    #[test]
+    fn a_hover_pressed_without_progress_is_blocked_whatever_its_route_does() {
+        let mut state = Steer::full();
+        let mut unit = UnitView::default();
+        let mut env = Env { now: 10.0, has_path: true, status: 0.0, min_fly_height: 0.0,
+            max_fly_height: 0.0, controller: None, objective: true };
+        assert!(!hover_blocked(&mut state, &unit, &env, true, 1.0));
+        env.now += 1.0;
+        // A tick without a request (the route asked again) leaves the count running.
+        assert!(!hover_blocked(&mut state, &unit, &env, false, 0.0));
+        env.now += 0.8;
+        assert!(hover_blocked(&mut state, &unit, &env, true, 1.0));
+        // Moving on starts it over; so does letting go of the stick.
+        unit.position.x += 1.0;
+        assert!(!hover_blocked(&mut state, &unit, &env, true, 1.0));
+        env.now += 2.0;
+        assert!(!hover_blocked(&mut state, &unit, &env, true, 0.0));
+        env.now += 2.0;
+        assert!(!hover_blocked(&mut state, &unit, &env, true, 1.0));
     }
 }
 

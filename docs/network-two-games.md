@@ -1,8 +1,8 @@
 # Network contract for both games
 
 The client and dedicated server in this release use application protocol 5
-and simulation revision `bfe-sim-39`. The release before it used protocol 5 and
-`bfe-sim-38`, the one before that protocol 5 and `bfe-sim-37`, the one before that protocol 5 and `bfe-sim-36`, Preview 398 protocol 5 and `bfe-sim-35`, Preview 396 protocol 5 and `bfe-sim-34`, Preview 394 protocol 5 and `bfe-sim-33`, Preview 393 protocol 5 and `bfe-sim-31`; Preview 391 used protocol 4 and `bfe-sim-30`. Both programs must be from a compatible release to play
+and simulation revision `bfe-sim-40`. The release before it (Preview 441) used protocol 5 and
+`bfe-sim-39`, the one before that protocol 5 and `bfe-sim-38`, the one before that protocol 5 and `bfe-sim-37`, the one before that protocol 5 and `bfe-sim-36`, Preview 398 protocol 5 and `bfe-sim-35`, Preview 396 protocol 5 and `bfe-sim-34`, Preview 394 protocol 5 and `bfe-sim-33`, Preview 393 protocol 5 and `bfe-sim-31`; Preview 391 used protocol 4 and `bfe-sim-30`. Both programs must be from a compatible release to play
 online. Both games play online.
 
 Three things are kept apart below: what a 2004 battle exchanges (exactly what
@@ -32,7 +32,7 @@ features will fill in without another protocol change.
 
 ## A 2004 battle
 
-A 2004 battle uses the same messages with protocol 5 and `bfe-sim-39` as
+A 2004 battle uses the same messages with protocol 5 and `bfe-sim-40` as
 it did in Preview 391 with protocol 4 and `bfe-sim-30`. This applies to
 every rotation, including one that also plays 2005 maps.
 
@@ -996,7 +996,11 @@ and the roll button's held level alongside the movement keys; `bfe-sim-39` adds
 more of the 2005 bots' own rules under Classic, the Enhanced 2005 friend check at
 the trigger, Conquest bots that go looking for the players, the walker backing
 off a wall, bridged floor seams, a destroyed
-turret's own destruction and the power-ups a killed soldier drops. Older release
+turret's own destruction and the power-ups a killed soldier drops; `bfe-sim-40`
+adds 2005 hover wall probes from the floor the hover rides over, and the
+Enhanced 2005 hover's footprint test before backing off and its own progress
+count for freeing itself, and a hero offer kept open over a spawn already under
+way. Older release
 pairs can keep playing together. A mixed-version join shows the update
 message before either peer enters a match.
 

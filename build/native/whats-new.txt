@@ -4,7 +4,7 @@
 # The game shows them once after it updates (What's new), in the update notice, and in Options,
 # UPDATES under separate NEW and BUG FIXES headings. Lines starting with # are comments and are
 # not shown. Write them for each preview in the change that merges it; no dashes between words.
-New: Battles with heat haze or water draw faster: Kashyyyk with 32 per team on an Apple M4 at 150 percent scale went from about 15 to under 13 milliseconds on its slowest frames
-New: Mos Eisley draws about a quarter faster on the same Mac, and faster on other graphics cards too
-Fixed: Heat haze effects no longer copy the whole enlarged picture every frame, even when no haze is in view
-Fixed: The smoothing pass at 100 percent render scale no longer does border work on every pixel
+New: In Enhanced Battlefront II, a hover tank or speeder that runs into a wall or a rock backs off and turns to free itself, and never backs off a ledge to do it.
+Fixed: Battlefront II hover tanks no longer sit at full throttle against hidden edges under the floor, such as the Imperial fighter tank on its Utapau landing pad.
+Fixed: Battlefront II hover tanks on Mygeeto no longer drop off the collector approach and stay stuck on the level below.
+Fixed: A Battlefront II hero offer that arrives just as you respawn is no longer lost; it stays yours to take or decline.
