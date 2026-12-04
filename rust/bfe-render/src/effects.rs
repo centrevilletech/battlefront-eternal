@@ -1046,6 +1046,9 @@ impl<C: HasContext> EffectsPass<C> {
     // its smaller mip levels before the refracting jets sample them.
     fn copy_scene<M: MultiDraw>(&mut self, core: &mut Core<C, M>, e: [usize; 5]) {
         let (texture, width, height) = (e[0] as u32, e[1] as i32, e[2] as i32);
+        // A copy smaller than the scene it copies (e[4]: the scene's width *
+        // 65536 + its height) takes the whole scene, filtered down to its size.
+        let source = if e[4] > 0 { ((e[4] / 65536) as i32, (e[4] % 65536) as i32) } else { (width, height) };
         unsafe {
             let external = core.multi.save_framebuffers();
             let draw = if external { None } else { core.gl.get_parameter_framebuffer(glow::DRAW_FRAMEBUFFER_BINDING) };
@@ -1063,7 +1066,8 @@ impl<C: HasContext> EffectsPass<C> {
             };
             core.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(target));
             if external { core.multi.read_saved_draw_framebuffer(); } else { core.gl.bind_framebuffer(glow::READ_FRAMEBUFFER, draw); }
-            core.gl.blit_framebuffer(0, 0, width, height, 0, 0, width, height, if depth { glow::DEPTH_BUFFER_BIT } else { glow::COLOR_BUFFER_BIT }, glow::NEAREST);
+            let filter = if !depth && source != (width, height) { glow::LINEAR } else { glow::NEAREST };
+            core.gl.blit_framebuffer(0, 0, source.0, source.1, 0, 0, width, height, if depth { glow::DEPTH_BUFFER_BIT } else { glow::COLOR_BUFFER_BIT }, filter);
             if !depth { core.state.bind_texture(&core.gl, &mut core.stats, 0, core.textures.get(texture as usize).copied());
             core.gl.generate_mipmap(glow::TEXTURE_2D); }
             if external { core.multi.restore_framebuffers(); } else {

@@ -2107,6 +2107,12 @@ impl Replicas {
     }
     /// Whether the scene's colour image is half-float: the heat haze's, blur
     /// particles' and fountains' copies of the scene are made the same kind.
+    /// The window's own size, for the copies that stop at it.
+    pub fn set_window(&mut self, window: [i32; 2]) {
+        if let Some(material) = &mut self.combat.particles.refraction {
+            material.window = window;
+        }
+    }
     pub fn set_scene_wide(&mut self, wide: bool) {
         self.combat.particles.haze_scene_wide(wide);
         if let Some(fountains) = &mut self.fountains {
@@ -2187,7 +2193,7 @@ impl Replicas {
     }
     pub fn present_weather(&mut self, dt: f64, eye: [f64; 3], camera: &[f64], screen: [i32; 2], gpu: &mut crate::resources::Resources, bridge: &mut Bridge) {
         if let Some(material) = &mut self.combat.particles.refraction {
-            material.frame(screen, gpu, bridge);
+            material.frame(screen, camera, gpu, bridge);
         }
         self.combat.particles.haze_frame(camera, screen, gpu, bridge);
         self.present_weather_shared(dt, eye, camera, screen, gpu, bridge);
