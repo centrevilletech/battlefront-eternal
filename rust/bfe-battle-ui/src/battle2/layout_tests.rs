@@ -781,6 +781,63 @@ fn hud_text_uses_its_own_font_at_the_games_size_and_counters_read_points_over_ta
     assert!((tint[0] - 20. / 255.).abs() < 1e-4 && (tint[2] - 60. / 255.).abs() < 1e-4);
 }
 
+/// The tint of the first `7` drawn on a team counter at `tick`.
+fn counter_tint(screens: &mut Screens, view: &mut BattleView<'static>, tick: u32) -> [f32; 3] {
+    view.tick = tick;
+    let mut surface = OwnedUiSurface::default();
+    let glyph = surface.fonts[3].glyphs.get_mut(&u16::from(b'7')).unwrap();
+    glyph.page = 967;
+    glyph.advance = 7.;
+    screens.draw(&mut surface, view, [1024., 768.], 0.);
+    let d = surface.batch.draws.iter().find(|d| d.texture == 967).unwrap();
+    let quad = d.first / 6;
+    <[f32; 3]>::try_from(&surface.batch.tint[quad * 16..quad * 16 + 3]).unwrap()
+}
+
+#[test]
+fn a_bleeding_teams_counter_turns_white_once_per_bled_reinforcement_and_eases_back() {
+    let mut catalog = Catalog::default();
+    // The 2005 definition's counter: blue, pulsing with the team's bleed rate, no change colour or rate of its own.
+    catalog.layout = Layout::read(
+        br#"{"file":"1playerhud","entries":[{"name":"group","values":["player1teams"],"children":[
+            {"name":"position","values":[0.5,0.1,0,"Viewport"]},
+            {"name":"text","values":["ours"],"children":[{"name":"position","values":[-150,0]},{"name":"TextFont","values":["gamefont_large"]},
+                {"name":"TextAlignment","values":["Center","Top"]},{"name":"color","values":[1,86,213]},
+                {"name":"EventNumber","values":["player1.team1.reinforcements"]},{"name":"EventPulseRate","values":["player1.team1.bleedRate"]}]}
+        ]}]}"#
+        .as_slice(),
+        br#"{"file":"hudtransforms","entries":[]}"#.as_slice(),
+    )
+    .unwrap();
+    let mut screens = Screens::new(catalog);
+    let mut view = super::screens_tests::view();
+    view.aim.visible = false;
+    view.team = view.teams[0].id;
+    view.teams[0].show_score = false;
+    view.teams[0].reinforcements = Some(7);
+    let blue = [1. / 255., 86. / 255., 213. / 255.];
+    let near = |a: [f32; 3], b: [f64; 3]| a.iter().zip(b).all(|(x, y)| (f64::from(*x) - y).abs() < 1e-3);
+    // Not bleeding: its own colour, whenever.
+    for tick in [10, 100, 1000] {
+        assert!(near(counter_tint(&mut screens, &mut view, tick), blue));
+    }
+    // A reinforcement every 4 s from tick 1000 on: the count starts there, a pulse every 240 frames.
+    view.teams[0].bleed = 0.25;
+    assert!(near(counter_tint(&mut screens, &mut view, 1000), blue));
+    assert!(near(counter_tint(&mut screens, &mut view, 1239), blue), "no pulse before 4 s");
+    assert!(near(counter_tint(&mut screens, &mut view, 1240), [1.; 3]), "the pulse turns it white");
+    // Each frame after, 1/60 / 0.3 of the way back: after 18 frames (17/18)^18 of the white is left.
+    let left = (17f64 / 18.).powi(18);
+    let eased = std::array::from_fn(|i| blue[i] + (1. - blue[i]) * left);
+    assert!(near(counter_tint(&mut screens, &mut view, 1258), eased));
+    assert!(near(counter_tint(&mut screens, &mut view, 1480), [1.; 3]), "the next pulse 240 frames later");
+    // The bleeding stops at 2000: no more pulses; the last one (1960) eases out.
+    view.teams[0].bleed = 0.;
+    counter_tint(&mut screens, &mut view, 2000);
+    assert!(near(counter_tint(&mut screens, &mut view, 2400), blue));
+    assert!(near(counter_tint(&mut screens, &mut view, 2401), blue));
+}
+
 #[test]
 fn a_bar_takes_the_ramp_its_own_value_feeds() {
     let mut catalog = Catalog::default();

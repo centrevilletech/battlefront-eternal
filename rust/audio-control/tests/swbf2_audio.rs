@@ -795,6 +795,26 @@ fn asymmetric_team_progress_follows_last_team_wins_stage_rule() {
 }
 
 #[test]
+fn the_opening_music_is_the_players_own_teams_as_soon_as_the_team_changes() {
+    let mut rt = make_synth_swbf2();
+    rt.phase.enable_hero_music(false);
+    // Each team its own opening track, held for 30 s once it plays (as a mission's start track is):
+    // team 2's is track 0, team 1's track 5.
+    rt.phase.director.tracks[0] = audio_control::director::Track::new(22, 30.0, 0.2, 1.0, 0.05, 0.05);
+    rt.phase.director.tracks.push(audio_control::director::Track::new(23, 30.0, 0.2, 1.0, 0.05, 0.05));
+    rt.phase.swbf2_mut().unwrap().director.set_stage_slot(1, 0, 5, 1.0, true);
+    // The battle's first note: the player is on team 2 (Instant Action's side before the spawn screen).
+    rt.phase.frame[frame::TEAM] = 2.0;
+    let t = step_n(&mut rt, 5, 0.0);
+    assert!(rt.phase.director.tracks[0].playing(), "team 2's opening");
+    // The spawn screen picks team 1 a moment later: team 1's opening at once, team 2's stopped.
+    rt.phase.frame[frame::TEAM] = 1.0;
+    step_n(&mut rt, 3, t);
+    assert!(!rt.phase.director.tracks[0].playing(), "the other team's opening keeps playing");
+    assert!(rt.phase.director.tracks[5].playing(), "the player's own team's opening");
+}
+
+#[test]
 fn low_reinforcements_vo_honors_distinct_listener_and_watched_teams() {
     let run_case = |listener: usize, t1: f64, t2: f64| -> Vec<usize> {
         let mut rt = make_synth_swbf2();

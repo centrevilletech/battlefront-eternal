@@ -11,6 +11,7 @@ fn team(id: u8) -> Team<'static> {
         target: Some(24),
         reinforcements: None,
         show_score: true,
+        bleed: 0.,
     }
 }
 
