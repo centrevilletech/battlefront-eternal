@@ -1034,7 +1034,7 @@ impl ClientPrediction {
     fn swbf2_step_weapons(&mut self, f: &ClientFrame, actions: u32, forward: f64, right: f64, counts: [u32; 2], ids: [f64; 2],
         fire_refused: bool) -> Result<(), &'static str> {
         let (posture, air, dive, lock, rolled) = match &self.actor.unit.soldier {
-            UnitBody::Soldier(s) => (s.posture as u8 as f64, s.air.map_or(-1.0, |a| if a == Air::Jet { 3.0 } else { 0.0 }), s.dive != 0.0, s.lock, false),
+            UnitBody::Soldier(s) => (s.posture as u8 as f64, swbf2_air_word(s.air), s.dive != 0.0, s.lock, false),
             UnitBody::Droideka(d) => (if d.rolled() { -1.0 } else { 0.0 }, -1.0, false, 0.0, d.rolled()),
         };
         // A 2005 soldier who may not fire has his triggers let go, as his
@@ -1048,6 +1048,19 @@ impl ClientPrediction {
             b(action(actions, Action::NextSecondary)), b(action(actions, Action::Zoom)), forward, right, posture, air, b(dive), lock, b(rolled || fire_refused), b(f.underwater),
             b(counts[0] == 1 && ids[0] != 0.0), ids[0], b(counts[1] == 1 && ids[1] != 0.0), ids[1]]);
         self.arsenal.run(WEAPON_STEP)
+    }
+}
+
+/// The air word a 2005 soldier's weapon step reads: his guns fire in a jump, a
+/// fall and the jet, as the battle lets them (`combat::fire_blocked`); thrown,
+/// they do not. Every air state takes his zoom away.
+pub(crate) fn swbf2_air_word(air: Option<Air>) -> f64 {
+    use weapons::air_word;
+    match air {
+        None => air_word::GROUND,
+        Some(Air::Jet) => air_word::JET,
+        Some(Air::Jump | Air::Fall) => air_word::FREE,
+        Some(Air::Thrown) => air_word::BLOCKED,
     }
 }
 

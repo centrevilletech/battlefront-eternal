@@ -114,6 +114,28 @@ impl<'a> Reader<'a> {
     }
 }
 
+/// The air word of command 2: where the soldier is as the tick begins. Any
+/// air state takes his zoom away; only the jet, and a 2005 soldier's jump and
+/// fall, leave his guns free (`combat::fire_blocked`).
+pub(crate) mod air_word {
+    /// On the ground.
+    pub const GROUND: f64 = -1.0;
+    /// In an air state his guns do not fire in (thrown, and a 2004 soldier's jump and fall).
+    pub const BLOCKED: f64 = 0.0;
+    /// In the jet.
+    pub const JET: f64 = 3.0;
+    /// In a 2005 soldier's jump or fall, which he fires in.
+    pub const FREE: f64 = 4.0;
+}
+
+/// Whether a soldier's guns are held this tick, as the battle holds them
+/// (`combat::fire_blocked`): an air state they do not fire in, a dive, a lock,
+/// a roll or a refusal of the movement step, crawling prone, or a gun under water.
+pub(crate) fn fire_blocked(air: f64, dive: bool, lock: f64, rolled: bool, posture: Option<Posture>, stick: f64, underwater: bool) -> bool {
+    let air_held = air >= 0.0 && air != air_word::JET && air != air_word::FREE;
+    air_held || dive || lock > 0.0 || rolled || (posture == Some(Posture::Prone) && stick > 0.1) || underwater
+}
+
 /// The scalar protocol used by weapon-prediction-sim.js and native twins.
 /// 0: definition id, recursive Js value (tags 0..7; strings as UTF-16).
 /// 1: weapon count and generated Weapon rows, selections, zoom, barrel count/values.
@@ -259,13 +281,8 @@ impl Session {
                     }
                 }
                 r.done()?;
-                let airborne = air >= 0.0 && air != 3.0;
-                let blocked = airborne
-                    || dive
-                    || lock > 0.0
-                    || rolled
-                    || (posture == Some(Posture::Prone) && stick > 0.1)
-                    || underwater;
+                let airborne = air >= 0.0 && air != air_word::JET;
+                let blocked = fire_blocked(air, dive, lock, rolled, posture, stick, underwater);
                 let mut arsenal = Arsenal {
                     weapons: &mut self.weapons,
                     selected: &mut self.selected,
