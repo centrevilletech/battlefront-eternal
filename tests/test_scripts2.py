@@ -670,6 +670,7 @@ class TwoMapPreparation(unittest.TestCase):
                 self.assertTrue((out / "sides" / side / "units.json").is_file(), "the step reads its side's units")
                 put_file(out, f"pieces/{side}/chunks.bin", b"vertices")
                 put_file(out, f"pieces/{side}/chunks.json", b'{"models": {}}')
+                put_file(out, f"pieces/{side}/pickups.json", b'{"models": []}')
                 return True
             map_id = args[0]
             ran.append(map_id)
@@ -923,6 +924,21 @@ class PiecesStepTests(StopAndResumeTests):
         ran, _ = self.prepare(self.game, self.root)
         self.assertIn("pieces:weave", ran, "a file not at its listed size is built again")
         self.assertEqual((self.root / "pieces/weave/chunks.bin").read_bytes(), b"vertices")
+        self.assertTrue(self.receipt()["complete"])
+
+    def test_a_pack_built_before_it_held_the_dropped_power_ups_is_built_again_and_nothing_else(self):
+        self.prepare(self.game, self.root)
+        # A library whose pieces were built by tools that wrote no pickups.json (its receipt lists chunks.json only).
+        path = self.root / ".prepare-swbf2.json"
+        receipt = self.receipt()
+        receipt["outputs"]["*"] = [row for row in receipt["outputs"]["*"] if row[0] != "pieces/weave/pickups.json"]
+        path.write_text(json.dumps(receipt))
+        (self.root / "pieces/weave/pickups.json").unlink()
+        ran, _ = self.prepare(self.game, self.root)
+        # No map (named alone) and no army runs again: only the army's pieces.
+        self.assertEqual([r for r in ran if ":" not in r or r.startswith(("side:", "pieces:"))], ["pieces:weave"])
+        shared = {row[0]: row[1] for row in self.receipt()["outputs"]["*"]}
+        self.assertEqual(shared.get("pieces/weave/pickups.json"), len(b'{"models": []}'))
         self.assertTrue(self.receipt()["complete"])
 
     def test_a_failing_pieces_step_never_fails_the_preparation(self):

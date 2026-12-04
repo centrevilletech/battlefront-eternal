@@ -65,6 +65,10 @@ def unruled_generations(prepared=None):
 # A map's optional drawing-only packs, each its own step after the map, in <kind>/<map>/ with its
 # marker file written last: (kind, marker, label). Never in the receipt's plan or the content
 # fingerprint, so a tree prepared before a pack existed gains it quietly in the menu's background run.
+# The file an army's pieces pack writes last: pickups.json, the models of the power-ups its soldiers drop, since
+# the pack holds them too. A pack built before (chunks.json alone) is built again in the menu's background run, and
+# only that small step: no generation step, nothing else of the library runs again.
+PIECES_MARKER = "pickups.json"
 OPTIONAL_MAP_PACKS = (("attached", "props.json", "Attached set pieces"), ("haze", "haze.json", "Haze"))
 # The optional steps' key prefixes, one per optional pack's folder (zero_outputs2.OPTIONAL_PACKS): outside the
 # recorded plan, and a failure only leaves the extra out (a later run tries it again).
@@ -380,9 +384,9 @@ def rows_by_path(rows):
 
 def pieces_listed(root, side, recorded):
     """A side's pieces are in place: the receipt's shared rows list its pieces/<side>/ files with
-    chunks.json, and each is on disk at its listed size. Anything else (damaged, cut short, never
-    listed) builds them again."""
-    return optional_listed(root, f"pieces/{side}/", "chunks.json", recorded)
+    PIECES_MARKER, and each is on disk at its listed size. Anything else (damaged, cut short, never
+    listed, or built before the pack held the dropped power-ups' models) builds them again."""
+    return optional_listed(root, f"pieces/{side}/", PIECES_MARKER, recorded)
 
 
 def attached_listed(root, map_id, recorded):
@@ -606,6 +610,9 @@ def prepare_opening(args, *, initializing=False):
                 try:
                     (work / "sides" / s).mkdir(parents=True)
                     shutil.copyfile(PUBLIC / "sides" / s / "units.json", work / "sides" / s / "units.json")
+                    # The class tables name the models of the power-ups the side's soldiers drop.
+                    if (PUBLIC / "sides" / s / "classes.json").is_file():
+                        shutil.copyfile(PUBLIC / "sides" / s / "classes.json", work / "sides" / s / "classes.json")
                     result = run_tool("extract.py", "--only", "pieces", "--side", s,
                                       env=dict(os.environ, BFE_CONTENT_DIR=str(work)))
                     if not result:
@@ -613,13 +620,15 @@ def prepare_opening(args, *, initializing=False):
                     prefix = f"pieces/{s}/"
                     rows = [row for row in products.inventory(work, verify_links=False).get("*", [])
                             if row[0].startswith(prefix)]
-                    marker = prefix + "chunks.json"
+                    marker = prefix + PIECES_MARKER
                     if not any(row[0] == marker for row in rows):
                         return Ran(False, [f"No {marker} was written."])
                     with pieces_lock:
-                        # The record last, then the receipt: a stopped run leaves at worst unlisted pieces.
+                        # The records last (the models', then the marker), then the receipt: a stopped run
+                        # leaves at worst unlisted pieces.
                         wanted = {row[0] for row in rows}
-                        installed = products.publish_shared(PUBLIC, work, sorted(rows, key=lambda r: r[0] == marker))
+                        installed = products.publish_shared(
+                            PUBLIC, work, sorted(rows, key=lambda r: (r[0] == marker, r[0] == prefix + "chunks.json")))
                         for rel in [rel for rel in shared_out if rel.startswith(prefix) and rel not in wanted]:
                             shared_out.pop(rel)
                         # Files an earlier build of the pieces left that this one did not write.
