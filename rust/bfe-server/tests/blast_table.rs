@@ -45,13 +45,18 @@ fn input_2005(generation: u32, tick: u32, edges: &[(u32, u8, Vec<u8>)]) -> Vec<u
     bytes
 }
 
-/// The 2004 input packet with one spawn edge: `class` at post 0.
-fn input_2004(generation: u32, tick: u32, class: u16) -> Vec<u8> {
+/// A heavy class (rockets and mines), by its name in either game.
+fn heavy(name: &str) -> bool {
+    ["rocketeer", "assault", "arc_trooper", "vanguard", "shock"].iter().any(|k| name.contains(k))
+}
+
+/// The 2004 input packet with one spawn edge (`edge` of life `generation`): `class` at post 0.
+fn input_2004(generation: u32, tick: u32, edge: u32, class: u16) -> Vec<u8> {
     let mut spawn = INPUT_MAGIC.to_le_bytes().to_vec();
     spawn.extend_from_slice(&1u32.to_le_bytes());
     spawn.extend_from_slice(&generation.to_le_bytes());
     spawn.extend_from_slice(&[0, 0, 1, 0]);
-    spawn.extend_from_slice(&1u32.to_le_bytes());
+    spawn.extend_from_slice(&edge.to_le_bytes());
     spawn.extend_from_slice(&tick.to_le_bytes());
     spawn.push(3);
     spawn.extend_from_slice(&class.to_le_bytes());
@@ -123,7 +128,6 @@ impl Rig {
     /// The human player joins and spawns as his team's heavy class (rocket and mines; else its first class).
     /// Whether his soldier stands.
     fn deploy(&mut self) -> bool {
-        let heavy = |name: &str| ["rocketeer", "assault", "arc_trooper", "vanguard", "shock"].iter().any(|k| name.contains(k));
         let team_select = self.family == GameFamily::Swbf2;
         let welcome = self.host.add_player(PEER, "Human 0", false, false, team_select).unwrap();
         self.host.handle_start(PEER, self.now);
@@ -143,17 +147,43 @@ impl Rig {
                 // The 2004 player spawns as his welcome class (a 2004 client asks for no other first).
                 self.idle(240);
                 let Some(class) = registry_id(&self.host, "classes", &welcome.class_name) else { return false };
-                input_2004(welcome.generation, self.host.tick, class)
+                input_2004(welcome.generation, self.host.tick, 1, class)
             }
         };
         self.host.handle_input(PEER, &packet, self.now);
         for _ in 0..1800 {
             if self.world(|w| w.probe_victims()).iter().any(|v| v.human && v.alive) {
+                if self.family == GameFamily::Swbf1 {
+                    self.change_2004_to_heavy();
+                }
                 return true;
             }
             self.step();
         }
         false
+    }
+
+    /// The 2004 player at a post of his team changes to its heavy class as a 2004 client asks it (a spawn edge
+    /// while alive).
+    fn change_2004_to_heavy(&mut self) {
+        let Some(place) = self.world(|w| w.probe_human_places().into_iter().find(|&p| w.probe_soldier(p).is_some())) else { return };
+        if self.world(|w| w.probe_pose_at_post(place)).is_none() {
+            return;
+        }
+        self.idle(30);
+        let Some(soldier) = self.world(|w| w.probe_soldier(place)) else { return };
+        let Some(name) = self.world(|w| w.probe_tail_roster(place)).into_iter().find(|n| heavy(n) && *n != soldier.class) else { return };
+        let Some(class) = registry_id(&self.host, "classes", &name) else { return };
+        let packet = input_2004(soldier.generation as u32, self.host.tick, 2, class);
+        self.host.handle_input(PEER, &packet, self.now);
+        for _ in 0..10 {
+            self.step();
+            if self.world(|w| w.probe_soldier(place)).is_some_and(|s| s.class == name) {
+                println!("TABLE {} human changed to {name}", self.label);
+                return;
+            }
+        }
+        println!("TABLE {} human did not change to {name}", self.label);
     }
 
     /// A way from `feet` along which the floor stays level and open for `reach`: the floor's height at each
