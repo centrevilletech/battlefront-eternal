@@ -4,7 +4,7 @@
 # The game shows them once after it updates (What's new), in the update notice, and in Options,
 # UPDATES under separate NEW and BUG FIXES headings. Lines starting with # are comments and are
 # not shown. Write them for each preview in the change that merges it; no dashes between words.
-New: Above 100 percent render scale the picture is averaged down to the window, so fine detail such as tank treads holds steady when the camera moves
-New: Large battles draw faster again on Macs and integrated graphics: Mygeeto with 32 per team on an Apple M4 at 150 percent scale went from about 13 to under 10 milliseconds on its slowest frames
-Fixed: Tank treads and other fine patterns no longer stair step at a render scale above 100 percent
-Fixed: Far scenery and soft particles no longer do work at the enlarged picture's size that the window cannot show
+New: Battles with heat haze or water draw faster: Kashyyyk with 32 per team on an Apple M4 at 150 percent scale went from about 15 to under 13 milliseconds on its slowest frames
+New: Mos Eisley draws about a quarter faster on the same Mac, and faster on other graphics cards too
+Fixed: Heat haze effects no longer copy the whole enlarged picture every frame, even when no haze is in view
+Fixed: The smoothing pass at 100 percent render scale no longer does border work on every pixel

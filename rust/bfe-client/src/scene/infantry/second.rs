@@ -388,6 +388,7 @@ impl Scene {
                 self.depth_texture,
                 &mut self.bridge,
             );
+            resources.set_window(self.size);
             resources.set_scene_wide(self.frame.as_ref().is_some_and(|frame| frame.wide));
             resources.present_weather(
                 dt.min(8. / 60.),

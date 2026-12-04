@@ -46,12 +46,45 @@ pub(in crate::online) struct Refraction {
     batches: Vec<u32>,
     /// Whether the scene's colour image is half-float (a 2005 battle's bloomed scene).
     pub(in crate::online) wide: bool,
+    /// The window's size (the copy's cap; none known: 0).
+    pub(in crate::online) window: [i32; 2],
 }
 
 // The copy of the scene takes the scene's own kind: a multisampled scene
 // resolves only into a copy of the same format on OpenGL ES and stricter
 // desktop drivers (otherwise the copy is never written and every blur
 // particle draws what its memory held), and a bright scene keeps its values.
+/// The blur particles' scene copy: the scene's size, never above the
+/// window's. They read it only at a mip level about 256 pixels wide (see
+/// refraction.frag), so above the window's size a supersampled scene copied
+/// and mipmapped whole buys nothing over its copy at the window's size,
+/// which is what the same settings copy at a render scale of 1.
+fn copy_size(screen: [i32; 2], window: [i32; 2]) -> [i32; 2] {
+    if window[0] <= 0 || window[1] <= 0 { return screen; }
+    [screen[0].min(window[0]), screen[1].min(window[1])]
+}
+
+/// A CPU particle's floats in its batch (particle-cpu: position 3, colour 4,
+/// shape 4 (half size, rotation, streak length, kind), two axes 3 + 3, frame 4).
+const PARTICLE_FLOATS: usize = 21;
+/// Whether any of `count` blur particles from `at` in the effect data can
+/// reach into the view of `camera` (its projection, then its view matrix):
+/// each tested as a sphere of three half sizes (the quad, its corners and
+/// the blur's radial spread) plus its streak and a metre.
+fn any_in_view(data: &[f32], at: usize, count: usize, camera: &[f64]) -> bool {
+    let (Some(projection), Some(view)) = (camera.get(..16), camera.get(16..32)) else { return true };
+    let (mut p, mut v) = ([0.; 16], [0.; 16]);
+    p.copy_from_slice(projection);
+    v.copy_from_slice(view);
+    let frustum = bfe_render::math::Frustum::from_matrix(&bfe_render::math::mul(&p, &v));
+    (0..count).any(|i| {
+        let Some(row) = data.get(at + i * PARTICLE_FLOATS..at + (i + 1) * PARTICLE_FLOATS) else { return true };
+        let centre = [f64::from(row[0]), f64::from(row[1]), f64::from(row[2])];
+        let reach = 3. * f64::from(row[7]).abs() + f64::from(row[9]).abs() + 1.;
+        !centre.iter().all(|c| c.is_finite()) || !reach.is_finite() || frustum.sphere(&centre, reach)
+    })
+}
+
 fn target(size: [i32; 2], half_float: bool) -> String {
     serde_json::json!({"width":size[0],"height":size[1],"depth":1,"target":glow::TEXTURE_2D,
         "format":1023,"dataType":if half_float { 1016 } else { 1009 },"srgb":false,"renderTarget":true})
@@ -155,15 +188,20 @@ impl Refraction {
             size,
             batches,
             wide: false,
+            window: [0, 0],
         })
     }
 
+    /// `screen` is the scene's size, `camera` the frame block (projection,
+    /// then view); the window's size is `window`.
     pub(in crate::online) fn frame(
         &mut self,
         screen: [i32; 2],
+        camera: &[f64],
         gpu: &mut Resources,
         bridge: &mut Bridge,
     ) {
+        let (source, screen) = (screen, copy_size(screen, self.window));
         let count = bridge.r.effects.input[draw::IN_DRAWS] as usize;
         let is_blur = |row: &[f64]| {
             row[0] == draw::KIND_BATCH as f64 && self.batches.contains(&(row[1] as u32))
@@ -173,7 +211,11 @@ impl Refraction {
         if !rows.chunks_exact(draw::DRAW_STRIDE).any(is_blur) {
             return;
         }
-        let mut ready = count < draw::MAX_DRAWS && screen.iter().all(|&n| n > 0);
+        // Blur particles none of which reaches into the view draw nothing:
+        // the frame takes no copy for them (and they stay undrawn).
+        let seen = rows.as_chunks::<{ draw::DRAW_STRIDE }>().0.iter().filter(|r| is_blur(r.as_slice()))
+            .any(|r| any_in_view(&bridge.r.effects.data, r[4] as usize, r[2] as usize, camera));
+        let mut ready = seen && count < draw::MAX_DRAWS && screen.iter().all(|&n| n > 0);
         let wanted = (screen, self.wide);
         if ready && self.size != wanted {
             ready = gpu
@@ -208,6 +250,9 @@ impl Refraction {
             screen[0] as f64,
             screen[1] as f64,
         ]);
+        if source != screen {
+            row[5] = source[0] as f64 * 65536. + source[1] as f64;
+        }
         row[draw::DRAW_KEY + 1] = 10.49;
         row[draw::DRAW_KEY + 5] = self.texture as f64;
         bridge.r.effects.input[draw::IN_DRAWS] = (count + 1) as f64;
@@ -275,6 +320,14 @@ mod tests {
     fn copy_lod(width: f32, height: f32, min_lod: f32) -> f32 {
         let copy = (width.max(height) / 256.0).max(1.0).log2().max(0.0);
         copy.max(min_lod.max(0.0))
+    }
+
+    #[test]
+    fn the_blur_copy_stops_at_the_windows_size() {
+        assert_eq!(copy_size([3840, 2108], [2560, 1405]), [2560, 1405]);
+        assert_eq!(copy_size([2560, 1405], [2560, 1405]), [2560, 1405]);
+        assert_eq!(copy_size([1280, 703], [2560, 1405]), [1280, 703]);
+        assert_eq!(copy_size([1280, 703], [0, 0]), [1280, 703]);
     }
 
     // A multisampled scene resolves only into a copy of its own format on OpenGL ES:
