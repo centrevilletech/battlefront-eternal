@@ -2459,6 +2459,7 @@ mod tests {
                 push: bad,
                 push_inner: 5.0,
                 push_outer: 10.0,
+                hurt_owner: true,
             };
             explode_prepared(&mut c, &mut s, &defs, &blast, HealthScale::Person, &Vector3::default(), Attacker::Null, 1.0, &mut w);
         }

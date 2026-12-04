@@ -563,6 +563,8 @@ fn soldier_blast(
     let packet = crate::combat::impacts::BlastPacket {
         hit: crate::combat::impacts::HitPacket { damage: blast.damage, scales: blast.scales, shield: blast.shield_scale },
         inner: blast.inner_radius, outer: blast.outer_radius, push: 0.0, push_inner: 0.0, push_outer: 0.0,
+        // The explosion class's default: it hurts its owner too.
+        hurt_owner: true,
     };
     let owner = pending.attacker_unit.map_or(crate::gen::OrdnanceOwner::Null, crate::gen::OrdnanceOwner::OwnerSnapshot);
     with_space_strike(world, soldier.unit, weapon, |world| {

@@ -240,11 +240,11 @@ impl super::impacts::BlastWorld for Blast<'_, '_> {
         at: &Vector3,
         owner: Attacker,
     ) {
-        // The 2005 game's blast passes over its own owner unless the
-        // explosion class says HurtOwner, which no class in the game does:
-        // a soldier is neither hurt nor pushed by his own rocket, grenade or
-        // shell, friendly fire or not.
-        if self.w.movement.family() == bfe_family::GameFamily::Swbf2 && owns_in(self.w, self.owner, reference) {
+        // A 2005 blast passes over its own owner only when its explosion
+        // class says HurtOwner 0 (a few hero powers): the class otherwise
+        // hurts and pushes him, so a soldier's own grenade, rocket or mine
+        // can kill him, friendly fire or not.
+        if self.w.movement.family() == bfe_family::GameFamily::Swbf2 && !packet.hurt_owner && owns_in(self.w, self.owner, reference) {
             return;
         }
         let observation = self.w.units.infantry.as_ref().and_then(|_| {
