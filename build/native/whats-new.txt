@@ -4,5 +4,7 @@
 # The game shows them once after it updates (What's new), in the update notice, and in Options,
 # UPDATES under separate NEW and BUG FIXES headings. Lines starting with # are comments and are
 # not shown. Write them for each preview in the change that merges it; no dashes between words.
-New: Shadows cost less when the camera moves: a shadow map that has to be redrawn is drawn once instead of being copied whole first, which trims the slowest frames in large battles
-Fixed: Moving the camera across a large map no longer causes short slow frames from shadow maps being copied in full
+New: In Enhanced Battlefront II, a hover tank or speeder that runs into a wall or a rock backs off and turns to free itself, and never backs off a ledge to do it.
+Fixed: Battlefront II hover tanks no longer sit at full throttle against hidden edges under the floor, such as the Imperial fighter tank on its Utapau landing pad.
+Fixed: Battlefront II hover tanks on Mygeeto no longer drop off the collector approach and stay stuck on the level below.
+Fixed: A Battlefront II hero offer that arrives just as you respawn is no longer lost; it stays yours to take or decline.

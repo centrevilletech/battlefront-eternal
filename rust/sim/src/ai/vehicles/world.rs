@@ -305,6 +305,15 @@ pub struct StuckAt {
     pub z: f64,
 }
 
+/// An Enhanced 2005 hover's count toward freeing itself: where it last came 0.8 m from, the seconds it has been
+/// pressed on with a valid request since, and when its request was last valid.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HoverProgress {
+    pub start: StuckAt,
+    pub pressed: f64,
+    pub valid_at: f64,
+}
+
 /// A control's steering bag (steerState: `unit.steer`), each
 /// field `None` where the bag lacks it: a flyer's pilot input makes the
 /// bag `{}` when it has none (`unit.steer ||= {}`), and
@@ -313,6 +322,8 @@ pub struct StuckAt {
 pub struct Steer {
     /// Position and time at the start of a 2005 walker's requested movement.
     pub ground_progress: Option<(StuckAt, f64)>,
+    /// An Enhanced 2005 hover's pressed time without progress.
+    pub hover_progress: Option<HoverProgress>,
     pub moving_turn_at: Option<f64>,
     pub loop_: Option<bool>,
     pub loop_at: Option<f64>,
@@ -343,6 +354,7 @@ impl Steer {
     pub fn full() -> Steer {
         Steer {
             ground_progress: None,
+            hover_progress: None,
             moving_turn_at: Some(f64::NEG_INFINITY),
             loop_: Some(false),
             loop_at: Some(f64::NEG_INFINITY),
@@ -371,6 +383,7 @@ impl Steer {
     pub fn empty() -> Steer {
         Steer {
             ground_progress: None,
+            hover_progress: None,
             moving_turn_at: None,
             loop_: None,
             loop_at: None,
@@ -550,6 +563,8 @@ pub trait World: Draws {
     // ---- the battle's clock and settings
     /// Whether the battle is a 2005 mission (its soldiers walk by that game's navigation).
     fn uses_swbf2(&self) -> bool { false }
+    /// Whether the battle runs the Enhanced AI.
+    fn uses_enhanced(&self) -> bool { false }
     /// `world.time ?? 0`.
     fn now(&self) -> f64;
     fn settings(&self) -> &Settings;

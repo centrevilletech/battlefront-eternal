@@ -13,8 +13,17 @@ use super::world::{kind, num, Obj, Orbit, PilotEnv, Request, Steer, Stick, UnitV
 const WALKER_HOLD: f64 = 7.5;
 const WALKER_PRESS: f64 = 3.0;
 const WALKER_STUCK_RADIUS: f64 = 10.0;
+/// Enhanced, 2005: how far behind a hover backing off its footprint is set down,
+/// the deepest drop to a floor there that still carries it, how high above its
+/// own floor that floor is looked for from, and how far below it the floor it
+/// stands on is looked for.
+const BACK_LOOK: f64 = 4.0;
+const LEDGE_DROP: f64 = 2.0;
+const LEDGE_RISE: f64 = 2.5;
+const FLOOR_REACH: f64 = 6.0;
 const REQUEST_LIFE: f64 = 0.5;
 const UP: Vector3 = Vector3::new(0.0, 1.0, 0.0);
+const DOWN: Vector3 = Vector3::new(0.0, -1.0, 0.0);
 
 /// `Math.cos((5 * Math.PI) / 180)`, with V8's cos.
 fn cos5() -> f64 {
@@ -240,7 +249,7 @@ fn arrived(m: &Move, env: &Env) -> bool {
 }
 
 /// hoverInput(unit, request, aim, dt, env, out).
-pub fn hover_input<W: World + ?Sized>(w: &mut W, unit: &UnitView, request: Option<&Request>, aim: Option<&Vector3>, _dt: f64, env: &Env, out: &mut Stick) {
+pub fn hover_input<W: World + ?Sized>(w: &mut W, unit: &UnitView, request: Option<&Request>, aim: Option<&Vector3>, dt: f64, env: &Env, out: &mut Stick) {
     let c = unit.class.clone().unwrap_or_default();
     steer_state(w, unit.obj, |_| ());
     let mut factor = 1.0;
@@ -281,7 +290,76 @@ pub fn hover_input<W: World + ?Sized>(w: &mut W, unit: &UnitView, request: Optio
         out.forward = if out.forward < 0.0 { min(-0.5, out.forward) } else { max(0.5, out.forward) };
     }
     out.forward *= factor;
-    hover_recovery(w, unit, env, out, false);
+    let enhanced = w.uses_swbf2() && w.uses_enhanced();
+    let valid = req.as_ref().is_some_and(|r| r.valid);
+    let stick_sq = out.forward * out.forward + out.right * out.right;
+    let blocked = enhanced && steer_state(w, unit.obj, |st| hover_blocked(st, unit, env, valid, stick_sq, dt));
+    hover_recovery(w, unit, env, out, blocked, enhanced);
+}
+
+/// Enhanced, 2005: a hover's pressed count ends after a gap this long without a valid request (a stop, a hold, the
+/// end of a route); a shorter gap (its route asked for again) leaves it.
+const HOVER_GAP: f64 = 0.5;
+/// Enhanced, 2005: the seconds a hover is pressed on without coming 0.8 m before it frees itself.
+const HOVER_PRESSED: f64 = 1.75;
+
+/// Enhanced, 2005: whether a hover pressed on (its stick at least 0.35, its request valid) has not come 0.8 m in
+/// [`HOVER_PRESSED`] s of that: held by a wall or a rock its route runs into, with its steering target a metre ahead
+/// beyond it. Its route's own stuck count never says so (the route is asked for again every few seconds, which starts
+/// the count over), so this counts the hull's own progress, in pressed seconds (`dt` each pressed tick) only: a tick
+/// without a request adds nothing, a gap without one longer than [`HOVER_GAP`] ends the count, and so does letting
+/// the stick go (a stop is never counted as being held).
+fn hover_blocked(state: &mut Steer, unit: &UnitView, env: &Env, valid: bool, stick_sq: f64, dt: f64) -> bool {
+    if !valid {
+        if state.hover_progress.is_some_and(|p| env.now - p.valid_at > HOVER_GAP) {
+            state.hover_progress = None;
+        }
+        return false;
+    }
+    if stick_sq < 0.35 * 0.35 {
+        state.hover_progress = None;
+        return false;
+    }
+    let p = unit.position;
+    let begin = super::world::HoverProgress { start: super::world::StuckAt { x: p.x, z: p.z }, pressed: 0.0, valid_at: env.now };
+    let progress = state.hover_progress.get_or_insert(begin);
+    let (dx, dz) = (p.x - progress.start.x, p.z - progress.start.z);
+    if env.now - progress.valid_at > HOVER_GAP || dx * dx + dz * dz >= 0.8 * 0.8 {
+        *progress = begin;
+        return false;
+    }
+    progress.valid_at = env.now;
+    progress.pressed += dt;
+    progress.pressed >= HOVER_PRESSED
+}
+
+/// Enhanced, 2005: whether a hover freeing itself would back off a ledge. The
+/// place it backs to is [`BACK_LOOK`] m behind it; there each corner of its
+/// footprint and its centre must find a floor no more than [`LEDGE_DROP`] m
+/// below the floor under it now, or it would drop (Mygeeto fighter tanks backed
+/// off the collector approach into the level below and circled there). Each
+/// floor is looked for from [`LEDGE_RISE`] m above the floor under it, so
+/// ground that rises there (a ramp, a step up) is found and is no ledge. Asked
+/// only while it is backing off.
+fn backs_off_ledge<W: World + ?Sized>(w: &mut W, unit: &UnitView) -> bool {
+    let Some(h) = unit.vehicle else { return false };
+    let hull = w.hull(h);
+    let mut from = hull.position;
+    from.add(&UP);
+    // No floor under it now: nothing to measure a drop from.
+    let Some(under) = w.cast(&from, &DOWN, 1.0 + FLOOR_REACH, hull.body) else { return false };
+    let top = from.y - under.distance + LEDGE_RISE;
+    let (fx, fz) = (sin(hull.yaw), cos(hull.yaw));
+    let (lo, hi) = (hull.bounds_min, hull.bounds_max);
+    let middle = ((lo.x + hi.x) / 2.0, (lo.z + hi.z) / 2.0);
+    for (x, z) in [middle, (lo.x, lo.z), (lo.x, hi.z), (hi.x, lo.z), (hi.x, hi.z)] {
+        let z = z - BACK_LOOK;
+        let at = Vector3::new(hull.position.x + fz * x + fx * z, top, hull.position.z - fx * x + fz * z);
+        if w.cast(&at, &DOWN, LEDGE_RISE + LEDGE_DROP, hull.body).is_none() {
+            return true;
+        }
+    }
+    false
 }
 
 /// A failed route can release its executor before a 2005 walker's driver sees
@@ -304,36 +382,56 @@ fn ground_blocked(state: &mut Steer, unit: &UnitView, env: &Env, request: Option
 }
 
 /// hoverRecovery(unit, env, st, out).
-fn hover_recovery<W: World + ?Sized>(w: &mut W, unit: &UnitView, env: &Env, out: &mut Stick, blocked: bool) {
+/// `enhanced` (Enhanced 2005 hovers): while it backs off, from the tick its
+/// recovery starts, a hover that would drop off a ledge turns where it stands
+/// instead, its sideways stick let go too; its pressed count starts over when
+/// a recovery starts and when it ends.
+fn hover_recovery<W: World + ?Sized>(w: &mut W, unit: &UnitView, env: &Env, out: &mut Stick, blocked: bool, enhanced: bool) {
     let now = env.now;
-    steer_state(w, unit.obj, |st| {
-    if num(st.recovery) == 0.0 {
-        if (env.status != 0.0 || blocked) && now > num(st.last_recovery) + 4.0 {
-            st.recovery = Some(1.0);
-            st.saved_forward = Some(body_forward(unit));
-        } else {
-            return;
+    // The recovery's phase this tick: none, backing off, or driving out.
+    let backing = steer_state(w, unit.obj, |st| {
+        if num(st.recovery) == 0.0 {
+            if (env.status != 0.0 || blocked) && now > num(st.last_recovery) + 4.0 {
+                st.recovery = Some(1.0);
+                st.saved_forward = Some(body_forward(unit));
+                st.hover_progress = None;
+            } else {
+                return None;
+            }
         }
-    }
-    if num(st.recovery) == 1.0 {
-        let fwd = body_forward(unit);
-        let saved = st.saved_forward.unwrap_or_default();
-        if saved.dot(&fwd) < 0.0 {
-            st.recovery = Some(2.0);
-            st.recovery_since = Some(now);
-        } else {
-            out.forward = -1.0;
-            out.turn = 0.5;
-            return;
+        if num(st.recovery) == 1.0 {
+            let fwd = body_forward(unit);
+            let saved = st.saved_forward.unwrap_or_default();
+            if saved.dot(&fwd) < 0.0 {
+                st.recovery = Some(2.0);
+                st.recovery_since = Some(now);
+            } else {
+                return Some(true);
+            }
         }
-    }
-    out.forward = 1.0;
-    out.turn = 0.5;
-    if now > num(st.recovery_since) + 3.0 {
-        st.recovery = Some(0.0);
-        st.last_recovery = Some(now);
-    }
+        if now > num(st.recovery_since) + 3.0 {
+            st.recovery = Some(0.0);
+            st.last_recovery = Some(now);
+            st.hover_progress = None;
+        }
+        Some(false)
     });
+    match backing {
+        None => {}
+        Some(true) => {
+            if enhanced && backs_off_ledge(w, unit) {
+                out.forward = 0.0;
+                out.right = 0.0;
+            } else {
+                out.forward = -1.0;
+            }
+            out.turn = 0.5;
+        }
+        Some(false) => {
+            out.forward = 1.0;
+            out.turn = 0.5;
+        }
+    }
 }
 
 /// walkerInput(unit, request, aim, dt, env, out).
@@ -388,7 +486,7 @@ pub fn walker_input<W: World + ?Sized>(w: &mut W, unit: &UnitView, request: Opti
         (holding, pressing, recovering, wedged, blocked)
     });
     if !holding && (recovering || pressing || wedged || blocked) {
-        hover_recovery(w, unit, env, out, blocked);
+        hover_recovery(w, unit, env, out, blocked, false);
     }
     let replan_kind = steer_state(w, unit.obj, |st| {
     if recovering && num(st.recovery) == 0.0 {
@@ -593,6 +691,214 @@ mod ground_progress_tests {
         env.has_path = true;
         assert!(!ground_blocked(&mut state, &unit, &env, None, &movement, 1.0));
         assert!(state.ground_progress.is_none());
+    }
+
+    /// A hover held against a wall with its target a metre ahead (near its arrival radius, its route asked again
+    /// every few seconds) counts its pressed seconds: a short gap without a request leaves them; progress, a let-go
+    /// stick or a stop longer than the gap ends them.
+    #[test]
+    fn a_hover_pressed_without_progress_is_blocked_whatever_its_route_does() {
+        let mut state = Steer::full();
+        let mut unit = UnitView::default();
+        let mut env = Env { now: 10.0, has_path: true, status: 0.0, min_fly_height: 0.0,
+            max_fly_height: 0.0, controller: None, objective: true };
+        assert!(!hover_blocked(&mut state, &unit, &env, true, 1.0, 1.0));
+        env.now += 0.25;
+        // A tick without a request (the route asked again) leaves the count as it is.
+        assert!(!hover_blocked(&mut state, &unit, &env, false, 0.0, 0.25));
+        env.now += 0.25;
+        assert!(!hover_blocked(&mut state, &unit, &env, true, 1.0, 0.5));
+        env.now += 0.25;
+        assert!(hover_blocked(&mut state, &unit, &env, true, 1.0, 0.25), "1.75 s pressed");
+        // Moving on starts it over; so does letting go of the stick, and so does a stop longer than the gap.
+        unit.position.x += 1.0;
+        assert!(!hover_blocked(&mut state, &unit, &env, true, 1.0, 0.25));
+        env.now += 1.0;
+        assert!(!hover_blocked(&mut state, &unit, &env, true, 0.0, 1.0));
+        assert!(state.hover_progress.is_none());
+        assert!(!hover_blocked(&mut state, &unit, &env, true, 1.0, 1.0));
+        env.now += 2.0;
+        assert!(!hover_blocked(&mut state, &unit, &env, false, 0.0, 2.0));
+        assert!(state.hover_progress.is_none(), "a stop longer than the gap ends the count");
+    }
+}
+
+/// `hover_input` and its recovery in an Enhanced or Classic 2005 battle: a hover on a deck that ends 2 m behind it.
+#[cfg(test)]
+mod hover_recovery_tests {
+    use super::*;
+    use crate::ai::owned::scratch::List;
+    use crate::ai::vehicles::service::Decay;
+    use crate::ai::vehicles::world::{
+        Choice, ClassView, ControllerView, ExitOptions, HullView, LeaseView, Origin, PostView, QueryFilter, Ref,
+        SeatIntent, Settings, Sphere, TurretView,
+    };
+    use crate::vehicles::{BodyId, Hit};
+
+    /// The deck: a floor at height 0 for -2 <= z <= 2; behind it (z < -2) and ahead of it (z > 2) a floor at the
+    /// given height, or nothing within reach. The hover's steering bag, its hull and the ground are all that is
+    /// read; every other service is unused.
+    struct Deck {
+        steer: Option<Steer>,
+        enhanced: bool,
+        behind: Option<f64>,
+        ahead: Option<f64>,
+    }
+    impl Deck {
+        fn new(enhanced: bool) -> Deck {
+            Deck { steer: None, enhanced, behind: None, ahead: Some(0.0) }
+        }
+    }
+    impl crate::ai::vehicles::random::Draws for Deck {
+        fn next_a(&mut self) -> u32 { 0 }
+    }
+    impl World for Deck {
+        fn uses_swbf2(&self) -> bool { true }
+        fn uses_enhanced(&self) -> bool { self.enhanced }
+        fn now(&self) -> f64 { unimplemented!() }
+        fn settings(&self) -> &Settings { unimplemented!() }
+        fn unit(&self, _: Obj) -> UnitView { unimplemented!() }
+        fn hull(&self, h: Obj) -> HullView {
+            HullView { obj: h, position: Vector3::new(0.0, 1.0, 0.0), bounds_min: Vector3::new(-2.0, -1.0, -3.0),
+                bounds_max: Vector3::new(2.0, 1.0, 3.0), ..HullView::default() }
+        }
+        fn turret(&self, _: Obj) -> TurretView { unimplemented!() }
+        fn lease(&self, _: Obj) -> LeaseView { unimplemented!() }
+        fn controller(&self, _: Obj) -> ControllerView { unimplemented!() }
+        fn post(&self, _: Obj) -> PostView { unimplemented!() }
+        fn character_unit(&self, _: Obj) -> Option<Obj> { unimplemented!() }
+        fn character_controller(&self, _: Obj) -> Option<Obj> { unimplemented!() }
+        fn hulls(&self) -> List<Obj> { unimplemented!() }
+        fn turrets(&self) -> List<Obj> { unimplemented!() }
+        fn tow_weapon(&self, _: Obj) -> Option<(usize, f64)> { unimplemented!() }
+        fn reinforcements(&self, _: f64) -> Option<f64> { unimplemented!() }
+        fn human_units(&mut self) -> List<Obj> { unimplemented!() }
+        fn has_planner(&self) -> bool { unimplemented!() }
+        fn has_graph(&self) -> bool { unimplemented!() }
+        fn nav(&mut self) -> Option<&mut crate::ai::nav::Nav> { unimplemented!() }
+        fn support_holds(&self, _: Obj) -> Option<f64> { unimplemented!() }
+        fn hint_link(&self, _: Obj) -> Option<Obj> { unimplemented!() }
+        fn edit_steer<R>(&mut self, _: Obj, f: impl FnOnce(&mut Option<Steer>) -> R) -> R { f(&mut self.steer) }
+        fn read_decay(&mut self, _: Obj) -> Option<Decay> { unimplemented!() }
+        fn write_decay(&mut self, _: Obj, _: Decay) { unimplemented!() }
+        fn write_vehicle_intent(&mut self, _: Obj, _: SeatIntent) { unimplemented!() }
+        fn cast(&mut self, origin: &Vector3, direction: &Vector3, far: f64, _: Option<BodyId>) -> Option<Hit> {
+            let floor = if origin.z < -2.0 { self.behind } else if origin.z > 2.0 { self.ahead } else { Some(0.0) };
+            let h = floor.filter(|&h| direction.y < -0.99 && origin.y >= h && origin.y - h <= far)?;
+            Some(Hit { distance: origin.y - h, point: Vector3::new(origin.x, h, origin.z), normal: UP, terrain: true, body: None })
+        }
+        fn query(&mut self, _: &Vector3, _: f64, _: QueryFilter) -> List<Obj> { unimplemented!() }
+        fn relation(&mut self, _: f64, _: f64) -> f64 { unimplemented!() }
+        fn los(&mut self, _: &Vector3, _: &Vector3) -> Option<bool> { unimplemented!() }
+        fn sphere(&mut self, _: Obj) -> Sphere { unimplemented!() }
+        fn origin(&mut self, _: Obj) -> Vector3 { unimplemented!() }
+        fn forward(&mut self, _: Obj) -> Vector3 { unimplemented!() }
+        fn mount_origin(&mut self, _: Origin) -> Option<Vector3> { unimplemented!() }
+        fn hold_yaw(&mut self, _: Obj, _: f64) -> f64 { unimplemented!() }
+        fn eligible_seat(&mut self, _: Obj, _: Obj) -> f64 { unimplemented!() }
+        fn first_free_seat(&mut self, _: Obj) -> f64 { unimplemented!() }
+        fn board(&mut self, _: Obj, _: Obj) -> bool { unimplemented!() }
+        fn man(&mut self, _: Obj, _: Obj) -> bool { unimplemented!() }
+        fn request_exit_vehicle(&mut self, _: Option<Obj>, _: ExitOptions) -> bool { unimplemented!() }
+        fn request_exit_turret(&mut self, _: Option<Obj>, _: ExitOptions) -> bool { unimplemented!() }
+        fn unboard(&mut self, _: Option<Obj>, _: ExitOptions) -> bool { unimplemented!() }
+        fn human_target(&mut self, _: Obj) -> Option<Obj> { unimplemented!() }
+        fn damage(&mut self, _: Obj, _: f64) { unimplemented!() }
+        fn pilot_input(&mut self, _: Obj, _: Option<&Request>, _: Option<&Vector3>, _: f64, _: &PilotEnv) -> Stick { unimplemented!() }
+        fn nav_attach(&mut self, _: Option<Obj>, _: Obj) { unimplemented!() }
+        fn nav_update(&mut self, _: Option<Obj>, _: f64) { unimplemented!() }
+        fn nav_request(&mut self, _: Option<Obj>) -> Option<Request> { unimplemented!() }
+        fn reserve_hint(&mut self, _: Obj, _: Obj, _: f64) { unimplemented!() }
+        fn set_hint_reserved_at(&mut self, _: Obj, _: f64) { unimplemented!() }
+        fn set_intent_analogs(&mut self, _: Obj, _: &Stick) { unimplemented!() }
+        fn request_objective(&mut self, _: Obj, _: bool) { unimplemented!() }
+        fn controller_request_exit(&mut self, _: Obj) { unimplemented!() }
+        fn set_reboard_at(&mut self, _: Obj, _: f64) { unimplemented!() }
+        fn fire_a(&mut self, _: Obj) { unimplemented!() }
+        fn invalidate_request(&mut self, _: Obj) { unimplemented!() }
+        fn add_vehicle_note(&mut self, _: Obj, _: Ref) { unimplemented!() }
+        fn set_objective(&mut self, _: Obj, _: Obj) { unimplemented!() }
+        fn set_support_holds(&mut self, _: Obj, _: f64) { unimplemented!() }
+        fn set_patrol_expires(&mut self, _: Obj, _: f64) { unimplemented!() }
+        fn patrol_request_state(&mut self, _: Obj, _: f64) { unimplemented!() }
+        fn cp_center(&mut self, _: Obj) -> Vector3 { unimplemented!() }
+        fn capture_region(&mut self, _: Obj) -> Option<(f64, f64)> { unimplemented!() }
+        fn helper_traversal(&mut self, _: Obj, _: bool) -> f64 { unimplemented!() }
+        fn memory_point(&mut self, _: Obj) -> Option<Vector3> { unimplemented!() }
+        fn select_weapon(&mut self, _: Obj, _: Obj, _: Obj, _: bool) -> Choice { unimplemented!() }
+        fn switch_weapon(&mut self, _: Obj, _: Obj, _: usize) -> bool { unimplemented!() }
+        fn face(&mut self, _: Obj, _: f64) { unimplemented!() }
+        fn set_delay(&mut self, _: Obj, _: f64, _: f64) { unimplemented!() }
+        fn default_delay(&mut self, _: Obj, _: f64) { unimplemented!() }
+        fn helper_goto(&mut self, _: Obj, _: &Vector3, _: bool) { unimplemented!() }
+        fn helper_stop(&mut self, _: Obj) { unimplemented!() }
+        fn helper_follow_path(&mut self, _: Obj, _: &[[f64; 3]], _: bool, _: bool) { unimplemented!() }
+        fn helper_land(&mut self, _: Obj, _: bool) { unimplemented!() }
+    }
+
+    /// A fighter tank (it strafes) at the deck's middle, facing +z.
+    fn tank() -> UnitView {
+        UnitView {
+            obj: 1, kind: kind::HOVER, alive: true, position: Vector3::new(0.0, 1.0, 0.0), vehicle: Some(7),
+            class: Some(ClassView { forward_speed: Some(9.0), strafe_speed: Some(6.0), ..ClassView::default() }),
+            ..UnitView::default()
+        }
+    }
+
+    fn input(w: &mut Deck, request: &Request, now: f64, status: f64, dt: f64) -> Stick {
+        let env = Env { now, has_path: true, status, min_fly_height: 0.0, max_fly_height: 0.0, controller: None, objective: false };
+        let mut out = Stick::default();
+        hover_input(w, &tank(), Some(request), None, dt, &env, &mut out);
+        out
+    }
+
+    /// Its route reports it stuck with its steering target beside and behind it, and the ground behind it falls
+    /// away: Enhanced, it turns where it stands from the tick the recovery starts, its sideways stick let go too;
+    /// Classic backs off as the original does.
+    #[test]
+    fn a_hover_freeing_itself_on_a_ledge_turns_where_it_stands_from_the_first_tick() {
+        let request = Request { valid: true, steering_target: Vector3::new(6.0, 1.0, -6.0), ..Request::default() };
+        let mut enhanced = Deck::new(true);
+        let out = input(&mut enhanced, &request, 10.0, 1.0, 1.0 / 60.0);
+        assert_eq!((out.forward, out.right, out.turn), (0.0, 0.0, 0.5), "{out:?}");
+        let mut classic = Deck::new(false);
+        let out = input(&mut classic, &request, 10.0, 1.0, 1.0 / 60.0);
+        assert_eq!((out.forward, out.turn), (-1.0, 0.5), "{out:?}");
+        assert!(out.right != 0.0, "Classic keeps its sideways stick: {out:?}");
+    }
+
+    /// Enhanced: ground that rises 1.2 m behind it (a step up, a ramp) is no ledge: it backs off.
+    #[test]
+    fn rising_ground_behind_is_no_ledge() {
+        let request = Request { valid: true, steering_target: Vector3::new(6.0, 1.0, -6.0), ..Request::default() };
+        let mut w = Deck { behind: Some(1.2), ..Deck::new(true) };
+        let out = input(&mut w, &request, 10.0, 1.0, 1.0 / 60.0);
+        assert_eq!((out.forward, out.turn), (-1.0, 0.5), "a step up behind: it backs off: {out:?}");
+    }
+
+    /// Enhanced: a hover that stood for two seconds without a request (a hold at a post) drives on as soon as it
+    /// moves again; only pressing on 1.75 s without coming 0.8 m starts its recovery.
+    #[test]
+    fn a_hover_that_stood_still_does_not_free_itself_on_the_first_tick_it_moves_again() {
+        let go = Request { valid: true, steering_target: Vector3::new(0.0, 1.0, 20.0), ..Request::default() };
+        let stop = Request { valid: false, ..go };
+        let mut w = Deck::new(true);
+        let mut now = 10.0;
+        for _ in 0..4 {
+            input(&mut w, &go, now, 0.0, 0.25);
+            now += 0.25;
+        }
+        for _ in 0..8 {
+            input(&mut w, &stop, now, 0.0, 0.25);
+            now += 0.25;
+        }
+        let out = input(&mut w, &go, now, 0.0, 0.25);
+        assert!(out.forward > 0.0 && w.steer.and_then(|s| s.recovery) == Some(0.0), "{out:?}");
+        for _ in 0..7 {
+            now += 0.25;
+            input(&mut w, &go, now, 0.0, 0.25);
+        }
+        assert_eq!(w.steer.and_then(|s| s.recovery), Some(1.0), "pressed 1.75 s without progress: it frees itself");
     }
 }
 

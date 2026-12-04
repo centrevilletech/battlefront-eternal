@@ -268,6 +268,8 @@ pub struct HullSource<'a> {
     /// Its pad: its place in the battle's list and its matrix.
     pub slot: usize,
     pub slot_matrix: &'a [f64; 16],
+    /// A 2005 battle's hull (its hover probes start from its floor).
+    pub swbf2: bool,
 }
 
 /// The Vehicle constructor: hull `index` of the battle's list, its store
@@ -330,10 +332,16 @@ pub fn build(src: &HullSource, index: usize, id: crate::store::Ref<crate::gen::V
     } else {
         num(s("SetAltitude"), 0.5)
     };
-    let support_probes = if creature { [-1.0, 0.0, 1.0].iter().map(|&x| Vector3::new(x * size.x * 0.3, 0.0, 0.0)).collect() } else { probes.clone() };
     let class = HullClass::new(def, motion.turn_rate);
     let wheeled = src.name.contains("hailfire");
     let repulsor = !walking && !wheeled;
+    let rest = if src.swbf2 && repulsor && !flying { super::hover::rest_height(&class.hover) } else { 0.0 };
+    if let Some(y) = floor_probe_height(src.swbf2, repulsor, flying, bounds_min.y, rest, probe_radius) {
+        for p in &mut probes {
+            p.y = y;
+        }
+    }
+    let support_probes = if creature { [-1.0, 0.0, 1.0].iter().map(|&x| Vector3::new(x * size.x * 0.3, 0.0, 0.0)).collect() } else { probes.clone() };
     let e = src.slot_matrix;
     let hover_phase = (e[12] * 0.13 + e[14] * 0.17) % (PI * 2.0);
     // The wheels: their rims lie in local XZ, local Y their axle; the
@@ -534,6 +542,33 @@ pub fn build(src: &HullSource, index: usize, id: crate::store::Ref<crate::gen::V
     };
     let extras = HullExtras { leg_top, legs, seat_turn_rates };
     (hull, extras)
+}
+
+/// The height of a 2005 hover's wall probes when its shape reaches under the floor its springs hold it over (its
+/// rest height under its origin): they start from that floor, never below it. A shape reaching under that floor put
+/// them under it, where they met walls buried beneath it (the Utapau pad's fighter tank, held at full throttle by a
+/// cliff face 6 cm under the vehicle floor it hovered on). None, the probes as the shape sets them, for every other
+/// hull: a 2004 one, a walker, the wheeled Hailfire, a flyer, and a hover whose shape stays above that floor.
+fn floor_probe_height(swbf2: bool, repulsor: bool, flying: bool, bounds_min_y: f64, rest_height: f64, probe_radius: f64) -> Option<f64> {
+    let floor = -rest_height;
+    (swbf2 && repulsor && !flying && bounds_min_y < floor).then_some(floor + probe_radius + 0.12)
+}
+
+#[cfg(test)]
+mod probe_tests {
+    use super::floor_probe_height;
+
+    #[test]
+    fn only_a_2005_hover_reaching_under_its_floor_has_its_probes_start_from_it() {
+        // The Imperial fighter tank's case: its shape 4.2 m under its origin, resting 0.85 m over the floor.
+        assert_eq!(floor_probe_height(true, true, false, -4.2, 0.85, 2.6), Some(-0.85 + 2.6 + 0.12));
+        // A 2004 hover; a walker or the wheeled Hailfire (not repulsors); a flyer: as the shape sets them.
+        assert_eq!(floor_probe_height(false, true, false, -4.2, 0.85, 2.6), None);
+        assert_eq!(floor_probe_height(true, false, false, -4.2, 0.85, 2.6), None);
+        assert_eq!(floor_probe_height(true, true, true, -4.2, 0.85, 2.6), None);
+        // A 2005 hover whose shape stays above its floor: as before.
+        assert_eq!(floor_probe_height(true, true, false, -0.5, 0.85, 2.6), None);
+    }
 }
 
 #[cfg(test)]

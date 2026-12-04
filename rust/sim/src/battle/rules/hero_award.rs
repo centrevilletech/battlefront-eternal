@@ -61,6 +61,9 @@ impl HeroSettings {
 
 /// How long an offer to a human stays open, in seconds.
 const OFFER_SECONDS: u32 = 30;
+/// How soon after an offer made between lives the human's new body is a spawn already under way (asked before the
+/// offer could be seen, or the server's own spawn for him) rather than an answer to it, in ticks.
+const SPAWN_UNDER_WAY: u32 = TICKS_PER_SECOND;
 /// The respawn wait the game sets for a soldier taken off quietly, in seconds: the spawn manager's own step
 /// still runs when it ends (a human chooses again on his screen).
 const RESPAWN_WAIT: f64 = 0.0001;
@@ -411,7 +414,8 @@ fn step_team(w: &mut World, award: &mut HeroAward, t: usize) {
             .iter()
             .zip(&points)
             .filter(|(r, _)| !declined.contains(r))
-            .filter_map(|(&r, &points)| w.sim.store.character.get(r).map(|c| Candidate { who: r, human: c.human, points }))
+            // A member is on this team (one moved by a path that skipped the roster's own bookkeeping is not).
+            .filter_map(|(&r, &points)| w.sim.store.character.get(r).filter(|c| c.team == t as f64).map(|c| Candidate { who: r, human: c.human, points }))
             .collect()
     };
 
@@ -426,7 +430,17 @@ fn step_team(w: &mut World, award: &mut HeroAward, t: usize) {
         let c = w.sim.store.character.get(human);
         let body = c.and_then(|c| c.unit).filter(|&u| w.sim.store.unit.get(u).is_some_and(|u| u.alive && !u.combat.dead));
         let as_hero = c.is_some_and(|c| c.hero == Some(true));
-        if body.is_some() && body != then {
+        if c.is_none_or(|c| !c.human || c.team != t as f64) {
+            // No longer a human of this team (gone, his place handed to a bot, or moved to another team by a path
+            // that skipped the roster's own withdrawal): the offer is withdrawn, as the holder's is, not declined.
+            state.offer = None;
+            state.fresh = true;
+        } else if body.is_some() && then.is_none() && !as_hero && tick.saturating_sub(since) < SPAWN_UNDER_WAY {
+            // Offered between lives, and his spawn as he had chosen came at once: it was under way before he could
+            // see the offer, so it is no answer. The offer stays open, now to that body (a teammate it would have
+            // passed to is not left without it by a spawn nobody chose).
+            state.offer = Some((human, since, body));
+        } else if body.is_some() && body != then {
             state.offer = None;
             if as_hero {
                 state.holder = Some(human);
@@ -436,7 +450,7 @@ fn step_team(w: &mut World, award: &mut HeroAward, t: usize) {
                 state.declined.push(human);
                 state.fresh = true;
             }
-        } else if c.is_none() || tick.saturating_sub(since) >= OFFER_SECONDS * TICKS_PER_SECOND {
+        } else if tick.saturating_sub(since) >= OFFER_SECONDS * TICKS_PER_SECOND {
             state.offer = None;
             state.declined.push(human);
             state.fresh = true;
@@ -809,6 +823,112 @@ mod tests {
             step(&mut w);
         }
         assert_eq!(offer_place(&w), Some(2), "expired offer passes on even with respawn = None");
+    }
+
+    /// An offer made to a human between lives whose spawn, asked before he could see it, comes a tick later stays
+    /// open on that body; a spawn as another class past the second it takes to see the offer still declines it.
+    #[test]
+    fn a_spawn_already_under_way_is_no_answer_to_an_offer() {
+        use crate::gen::{SpawnClass, SpawnTeam, Unit};
+        let mut w = World::new();
+        let soldier = w.sim.strings.intern_str("inf_rifle");
+        let champion = w.sim.strings.intern_str("inf_champion");
+        let h1 = w.sim.store.character.insert(Character { index: 0., team: 1., human: true, ..Default::default() });
+        let h2 = w.sim.store.character.insert(Character { index: 1., team: 1., human: true, ..Default::default() });
+        w.sim.store.spawning.heroes = true;
+        w.sim.store.spawning.characters = vec![h1, h2];
+        w.sim.store.spawning.teams = vec![
+            SpawnTeam::default(),
+            SpawnTeam {
+                characters: vec![h1, h2],
+                classes: vec![
+                    SpawnClass { name: soldier, hero: false, ..Default::default() },
+                    SpawnClass { name: champion, hero: true, ..Default::default() },
+                ],
+                ..Default::default()
+            },
+        ];
+        let mut award = HeroAward::new(HeroSettings { unlock: HeroUnlock::Seconds(0), assign: HeroAssign::Best, respawn: None }, 1);
+        award.add_points(h1, 10);
+        award.add_points(h2, 5);
+        w.battle.hero_award = Some(award);
+        let step = |w: &mut World| {
+            let mut a = w.battle.hero_award.take().unwrap();
+            a.tick = a.tick.saturating_add(1);
+            step_team(w, &mut a, 1);
+            w.battle.hero_award = Some(a);
+        };
+        let offer = |w: &World| w.battle.hero_award.as_ref().unwrap().teams[1].offer;
+        let spawn = |w: &mut World, who| {
+            let u = w.sim.store.unit.insert(Unit { alive: true, ..Default::default() });
+            w.sim.store.character.get_mut(who).unwrap().unit = Some(u);
+            u
+        };
+
+        step(&mut w);
+        assert_eq!(offer(&w).map(|o| (o.0, o.2)), Some((h1, None)), "offered between lives");
+        // His spawn, already asked, comes on the next tick: the offer stays his, on that body.
+        let u1 = spawn(&mut w, h1);
+        step(&mut w);
+        assert_eq!(offer(&w).map(|o| (o.0, o.2)), Some((h1, Some(u1))));
+        // Back as another class later (a new body): that answers it, and it passes on.
+        spawn(&mut w, h1);
+        step(&mut w);
+        assert_eq!(offer(&w).map(|o| (o.0, o.2)), Some((h2, None)), "a later spawn as another class still declines it");
+        // Offered between lives, and back as another class only after the second: that answers it too.
+        for _ in 0..SPAWN_UNDER_WAY {
+            step(&mut w);
+        }
+        assert_eq!(offer(&w).map(|o| o.0), Some(h2));
+        spawn(&mut w, h2);
+        step(&mut w);
+        assert_eq!(offer(&w), None);
+        assert!(w.battle.hero_award.as_ref().unwrap().teams[1].declined.contains(&h2));
+    }
+
+    /// An open offer whose player is no longer a human of that team (moved by a path that skipped the roster's own
+    /// withdrawal, or his place handed to a bot) is withdrawn, not declined, and goes to the team's next human.
+    #[test]
+    fn an_offer_to_a_player_no_longer_a_human_of_the_team_is_withdrawn_not_declined() {
+        use crate::gen::{SpawnClass, SpawnTeam};
+        for moved in [true, false] {
+            let mut w = World::new();
+            let soldier = w.sim.strings.intern_str("inf_rifle");
+            let champion = w.sim.strings.intern_str("inf_champion");
+            let h1 = w.sim.store.character.insert(Character { index: 0., team: 1., human: true, ..Default::default() });
+            let h2 = w.sim.store.character.insert(Character { index: 1., team: 1., human: true, ..Default::default() });
+            w.sim.store.spawning.heroes = true;
+            w.sim.store.spawning.characters = vec![h1, h2];
+            w.sim.store.spawning.teams = vec![
+                SpawnTeam::default(),
+                SpawnTeam {
+                    characters: vec![h1, h2],
+                    classes: vec![
+                        SpawnClass { name: soldier, hero: false, ..Default::default() },
+                        SpawnClass { name: champion, hero: true, ..Default::default() },
+                    ],
+                    ..Default::default()
+                },
+            ];
+            let mut award = HeroAward::new(HeroSettings { unlock: HeroUnlock::Seconds(0), assign: HeroAssign::Best, respawn: None }, 1);
+            award.add_points(h1, 10);
+            award.add_points(h2, 5);
+            w.battle.hero_award = Some(award);
+            let step = |w: &mut World| {
+                let mut a = w.battle.hero_award.take().unwrap();
+                a.tick = a.tick.saturating_add(1);
+                step_team(w, &mut a, 1);
+                w.battle.hero_award = Some(a);
+            };
+            step(&mut w);
+            assert_eq!(w.battle.hero_award.as_ref().unwrap().teams[1].offer.map(|o| o.0), Some(h1));
+            let c = w.sim.store.character.get_mut(h1).unwrap();
+            if moved { c.team = 2.; } else { c.human = false; }
+            step(&mut w);
+            let team = &w.battle.hero_award.as_ref().unwrap().teams[1];
+            assert!(!team.declined.contains(&h1), "withdrawn, not declined (moved: {moved})");
+            assert_eq!(team.offer.map(|o| o.0), Some(h2), "the team's next human (moved: {moved})");
+        }
     }
 
     #[test]
