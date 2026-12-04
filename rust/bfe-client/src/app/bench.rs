@@ -83,6 +83,36 @@ pub(super) fn reinforcement_percent() -> Option<u32> {
     value("reinf")?.parse().ok().filter(|n| (1..=1000).contains(n))
 }
 
+/// The `bench: teams` line: the player's team and each team's counts by team number, as the
+/// battle itself has them (the world's in Instant Action, the server's as received online),
+/// not as any screen arranges them. A 2005 battle's mission counts, then every battle's
+/// published tickets, end and loser.
+fn teams_line(battle: &BattleController) -> String {
+    use std::fmt::Write as _;
+    let receiver = battle.authority.receiver();
+    let side = |team| battle.spawn_port.team_facts(team).map(|facts| facts.side).unwrap_or_default();
+    let mut line = format!("own={} sides={},{}", receiver.own.team, side(1), side(2));
+    if let Some(view) = receiver.mission_view.as_deref() {
+        let count = |n: Option<i32>| n.map_or_else(|| "-".to_string(), |n| n.to_string());
+        let _ = write!(
+            line,
+            " reinforcements={},{} points={},{} showPoints={},{} outcome={:?}",
+            count(view.reinforcements[0]),
+            count(view.reinforcements[1]),
+            view.score.teams[0],
+            view.score.teams[1],
+            view.show_points[0],
+            view.show_points[1],
+            view.score.outcome,
+        );
+    }
+    if let Some(scene) = battle.scene.online.as_ref() {
+        let hud = &scene.hud;
+        let _ = write!(line, " tickets={},{} over={} loser={}", hud.teams[1][0].ceil(), hud.teams[2][0].ceil(), hud.over, hud.loser);
+    }
+    line
+}
+
 /// A fixed drawn view for map comparisons; simulation and player input stay live.
 /// `view=FILE` in BFE_BENCH reads the reference camera's numeric matrices.
 pub(super) fn apply_view(view: &mut crate::scene::View) -> bool {
@@ -354,9 +384,14 @@ pub struct Bench {
     // `respawn=SECONDS`: the pause menu's RESPAWN that long after the spawn, once (the death and the screen
     // reopening behind the death camera).
     respawn: Option<f64>,
+    // `respawns=N`: the RESPAWN of `respawn` in N lives instead of one, each timed from that life's start
+    // (with `again=1`, a team that spends its reinforcements on the player alone).
+    respawns: u32,
     // `again=1`: spawn again, the same way, whenever the spawn screen opens after a death.
     again: bool,
     alive_since: Option<std::time::Instant>,
+    // The last `bench: teams` line: the battle's own counts by team number, written when they change.
+    teams: String,
     // `cycle=SECONDS`: that long after each spawn, write a `bench: memory` line and leave the battle
     // the way `how` names: `restart` (pause menu RESTART MISSION), `end` (the end screen's DONE, the
     // playlist's next battle) or `menu` (QUIT to the main menu, 5 s there, then the battle again).
@@ -402,8 +437,10 @@ impl Bench {
             spawned: false,
             hold: value("hold").is_some(),
             respawn: value("respawn").and_then(|s| s.parse().ok()),
+            respawns: value("respawns").and_then(|s| s.parse().ok()).unwrap_or(1).max(1),
             again: value("again").is_some(),
             alive_since: None,
+            teams: String::new(),
             cycle: value("cycle").and_then(|s| s.parse().ok()).map(|seconds| {
                 let how = match value("how").as_deref() {
                     Some("end") => "end",
@@ -487,6 +524,11 @@ impl Bench {
             eprintln!("bench: battle {} started map={}", self.seen, battle.map_id());
         }
         self.seen_elapsed = battle.elapsed_s;
+        let teams = teams_line(battle);
+        if teams != self.teams {
+            eprintln!("bench: teams {teams}");
+            self.teams = teams;
+        }
         if self.end.is_some_and(|seconds| self.seen == 1 && battle.elapsed_s >= seconds) {
             battle.force_victory();
         }
@@ -510,11 +552,22 @@ impl Bench {
         }
         if self.spawned && !battle.spawn_ctrl.is_open() {
             if let Some(after) = self.respawn {
-                let since = *self.alive_since.get_or_insert_with(std::time::Instant::now);
-                if since.elapsed().as_secs_f64() >= after {
-                    self.respawn = None;
-                    battle.pause_menu.respawn_triggered += 1;
-                    eprintln!("bench: respawn requested");
+                if self.respawns > 1 && !battle.authority.receiver().own.alive {
+                    // Between lives: the next one is timed from its own start.
+                    self.alive_since = None;
+                } else {
+                    let since = *self.alive_since.get_or_insert_with(std::time::Instant::now);
+                    if since.elapsed().as_secs_f64() >= after {
+                        if self.respawns > 1 {
+                            self.alive_since = None;
+                        }
+                        self.respawns = self.respawns.saturating_sub(1);
+                        if self.respawns == 0 {
+                            self.respawn = None;
+                        }
+                        battle.pause_menu.respawn_triggered += 1;
+                        eprintln!("bench: respawn requested");
+                    }
                 }
             }
         }

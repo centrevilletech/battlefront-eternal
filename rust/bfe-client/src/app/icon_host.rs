@@ -52,10 +52,10 @@ impl IconHost {
                         begun.elapsed().as_secs_f32(),
                         dir.display()
                     );
-                    if baked {
-                        // The desktop entry takes the new icon at once.
-                        bfe_desktop::linux_integration::integrate_in_background();
-                    }
+                    // The launcher takes the icon in use at once: one baked now, or a cached one this
+                    // content had made earlier while the start's refresh still had another
+                    // (`current` changes only here). Nothing is written when the files already match.
+                    bfe_desktop::linux_integration::integrate_in_background();
                     if let Ok(mut slot) = ready.lock() {
                         *slot = Some(dir);
                     }

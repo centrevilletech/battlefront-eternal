@@ -1,7 +1,7 @@
 use super::paint::{point, Painter, Rows, Setting, WHITE};
 use super::{
     Aim, AimRelation, BattleView, Caption, ChatEntry, Event, Gauge, Lock, Message, Mode, Role, Slot,
-    SlotKind, Target, MESSAGE_TICKS,
+    SlotKind, Target, Team, MESSAGE_TICKS,
 };
 use bfe_render::hud_model2::{Widget, PLANE};
 use bfe_render::interface::{rotate_z, translate, Color, UV};
@@ -667,12 +667,15 @@ fn faded_gauge(
 
 /// The team counters at the top: points against the target ("9/180") where the mission
 /// shows points, else the reinforcement count, in the definition's colours and font.
+/// The definition's `player1.team1` is the player's own team (left of centre, in the blue
+/// of a victory) and `player1.team2` the other (right, in red), whichever team number the
+/// mission gives the player's side.
 fn scores(p: &mut Painter<'_>, v: &BattleView<'_>) {
     let signals = [
         ("player1.team1.pointsText", "player1.team1.reinforcements"),
         ("player1.team2.pointsText", "player1.team2.reinforcements"),
     ];
-    for (team, (points, reserve)) in v.teams.iter().zip(signals) {
+    for (team, (points, reserve)) in own_first(v).into_iter().zip(signals) {
         let layout = &p.catalog.layout;
         if team.show_score {
             let Some(w) = layout.binding("text", points) else {
@@ -690,6 +693,17 @@ fn scores(p: &mut Painter<'_>, v: &BattleView<'_>) {
             p.place(w.pin);
             p.game_text(w, w.at, w.color, format_args!("{count}"));
         }
+    }
+}
+
+/// The battle's two teams with the player's own first, as the HUD's `player1.team1` and
+/// `player1.team2` take them; before the player has a team, in team order.
+fn own_first<'v, 'a>(v: &'v BattleView<'a>) -> [&'v Team<'a>; 2] {
+    let [first, second] = &v.teams;
+    if second.id == v.team && first.id != v.team {
+        [second, first]
+    } else {
+        [first, second]
     }
 }
 

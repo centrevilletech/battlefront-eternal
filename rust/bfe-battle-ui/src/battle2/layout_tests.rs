@@ -782,6 +782,55 @@ fn hud_text_uses_its_own_font_at_the_games_size_and_counters_read_points_over_ta
 }
 
 #[test]
+fn the_players_own_reinforcements_count_on_the_left_in_blue_whatever_the_team_number() {
+    let mut catalog = Catalog::default();
+    // The 2005 definition's counters: `player1.team1` left of centre in blue, `player1.team2` right in red.
+    catalog.layout = Layout::read(
+        br#"{"file":"1playerhud","entries":[{"name":"group","values":["player1teams"],"children":[
+            {"name":"position","values":[0.5,0.1,0,"Viewport"]},
+            {"name":"text","values":["ours"],"children":[{"name":"position","values":[-150,0]},{"name":"TextFont","values":["gamefont_large"]},
+                {"name":"TextAlignment","values":["Center","Top"]},{"name":"color","values":[1,86,213]},{"name":"EventNumber","values":["player1.team1.reinforcements"]}]},
+            {"name":"text","values":["theirs"],"children":[{"name":"position","values":[150,0]},{"name":"TextFont","values":["gamefont_large"]},
+                {"name":"TextAlignment","values":["Center","Top"]},{"name":"color","values":[150,30,30]},{"name":"EventNumber","values":["player1.team2.reinforcements"]}]}
+        ]}]}"#
+        .as_slice(),
+        br#"{"file":"hudtransforms","entries":[]}"#.as_slice(),
+    )
+    .unwrap();
+    let mut screens = Screens::new(catalog);
+    let mut view = super::screens_tests::view();
+    view.aim.visible = false;
+    // The mission's first team has 7 left, its second 3.
+    for (team, count) in view.teams.iter_mut().zip([7, 3]) {
+        team.show_score = false;
+        team.reinforcements = Some(count);
+    }
+    let blue = [1. / 255., 86. / 255., 213. / 255.];
+    let red = [150. / 255., 30. / 255., 30. / 255.];
+    for (own, left, right) in [(view.teams[0].id, '7', '3'), (view.teams[1].id, '3', '7')] {
+        view.team = own;
+        let mut surface = OwnedUiSurface::default();
+        for (ch, page) in [(b'3', 963), (b'7', 967)] {
+            let glyph = surface.fonts[3].glyphs.get_mut(&u16::from(ch)).unwrap();
+            glyph.page = page;
+            glyph.advance = 7.;
+        }
+        screens.draw(&mut surface, &view, [1024., 768.], 0.);
+        let drawn = |ch: char| {
+            let page = if ch == '3' { 963 } else { 967 };
+            let d = surface.batch.draws.iter().find(|d| d.texture == page).unwrap();
+            let quad = d.first / 6;
+            (surface.batch.position[quad * 12], <[f32; 3]>::try_from(&surface.batch.tint[quad * 16..quad * 16 + 3]).unwrap())
+        };
+        let ((left_x, left_tint), (right_x, right_tint)) = (drawn(left), drawn(right));
+        assert!(left_x < right_x, "team {own}: its own count {left} shows left of the other's");
+        for (tint, colour) in [(left_tint, blue), (right_tint, red)] {
+            assert!(tint.iter().zip(colour).all(|(a, b)| (a - b).abs() < 1e-4), "team {own}: {tint:?}");
+        }
+    }
+}
+
+#[test]
 fn a_bar_takes_the_ramp_its_own_value_feeds() {
     let mut catalog = Catalog::default();
     catalog.layout = Layout::read(
