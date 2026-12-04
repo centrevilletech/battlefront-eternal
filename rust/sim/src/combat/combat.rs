@@ -1887,6 +1887,18 @@ mod tests {
         assert!(fire_blocked(&body_with_air(None), true, 0.0, true));
     }
 
+    // The player's own prediction of a 2005 soldier holds his guns in exactly the air states the
+    // battle holds them in: a shot fired in a jump or a fall leaves his gun at the click on his
+    // screen, not when the world's copy arrives.
+    #[test]
+    fn a_2005_soldiers_own_prediction_fires_in_the_air_states_the_battle_fires_in() {
+        for air in [None, Some(Air::Jump), Some(Air::Fall), Some(Air::Thrown), Some(Air::Jet)] {
+            let word = crate::client::swbf2_air_word(air);
+            let predicted = crate::prediction::weapons::fire_blocked(word, false, 0.0, false, Some(Posture::Stand), 0.0, false);
+            assert_eq!(predicted, fire_blocked(&body_with_air(air), false, 0.0, true), "{air:?}");
+        }
+    }
+
     #[test]
     fn swbf2_no_chaining_emitter_hits_multiple_cone_targets_and_emits_flame_and_burn() {
         use super::super::defs::{ArcDef, Js, JsObj, WeaponClass};
