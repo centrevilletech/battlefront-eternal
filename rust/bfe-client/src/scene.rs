@@ -2574,6 +2574,12 @@ impl Scene {
 
     pub fn set_shadows(&mut self,choice:&str)->Result<(),String>{
         let(count,size)=crate::shadows::quality(choice);
+        // Above the window's own size a cascade texel is already finer
+        // than a window pixel can show: cap the maps at the window's
+        // longer side there (the preset's size at native scale stands).
+        let size = if effective_scale(self.size, self.render_scale, self.adaptive_scale) > 1.0 {
+            size.min(self.size[0].max(self.size[1]).max(1) as usize)
+        } else { size };
         self.bridge.r.world.depth_prepass(&mut self.bridge.r.core, count > 0)?;
         if self.features[L::FEATURES_SHADOWS] as usize==count&&self.shadow_size==size{return Ok(());}
         if let Some(shadows)=self.shadows.take(){shadows.dispose(&mut self.bridge,&mut self.resources)?;}
