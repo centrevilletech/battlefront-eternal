@@ -518,16 +518,23 @@ pub fn select_objective_swbf2<'a>(
             scratch.list.push(i);
         }
     }
-    if scratch.list.len() > 1 {
-        loop {
-            let pick = draws.a_int(0.0, scratch.list.len() as f64 - 1.0) as usize;
-            let chosen = scratch.list[pick];
-            if !exclude_previous || previous != Some(chosen) {
-                return Some(chosen);
+    // Every active post drawn evenly, drawn again while it is the excluded previous one: at most `REDRAWS` draws,
+    // then the first other post (a 2^-64 chance with two posts or more). The only active post is chosen when allowed.
+    const REDRAWS: usize = 64;
+    let allowed = |i: usize| !exclude_previous || previous != Some(i);
+    match scratch.list.len() {
+        0 => None,
+        1 => Some(scratch.list[0]).filter(|&i| allowed(i)),
+        n => {
+            for _ in 0..REDRAWS {
+                let chosen = scratch.list[draws.a_int(0.0, n as f64 - 1.0) as usize];
+                if allowed(chosen) {
+                    return Some(chosen);
+                }
             }
+            scratch.list.iter().copied().find(|&i| allowed(i))
         }
     }
-    None
 }
 
 /// factionOf: a team name's faction; anything

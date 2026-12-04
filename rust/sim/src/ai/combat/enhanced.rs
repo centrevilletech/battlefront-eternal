@@ -9,7 +9,7 @@ use three::Vector3;
 
 use super::aim::resolve;
 use super::binding::CombatAi;
-use super::weapons_ai::{consume_fire, def_at, selected_weapon, sniper_weapon};
+use super::weapons_ai::{consume_fire_held, def_at, selected_weapon, sniper_weapon};
 use super::world::{uniform, Draws, Gen, Obj, QueryFilter, World};
 
 const DEG: f64 = std::f64::consts::PI / 180.0;
@@ -409,6 +409,8 @@ impl EnhancedCombat {
     /// `consumeFire(controller, unit, step, intent)`: held while
     /// reacting.
     pub fn consume_fire<W: World + ?Sized>(&mut self, w: &mut W, cx: &mut CombatAi, controller: Obj, unit: Obj, step: f64, intent: bool) {
+        // A friend in the line or near the grenade's mark: a charge being built is held, not let go into him.
+        let mut hold_charge = false;
         if self.ensure_aimer(w, controller) {
             let target = resolve(w, w.ctl(controller).target);
             let now = w.time();
@@ -440,8 +442,9 @@ impl EnhancedCombat {
                 c.fire_a = false;
                 c.fire_b = false;
             }
+            hold_charge = blocked || held;
         }
-        consume_fire(w, &mut cx.shared, controller, Some(unit));
+        consume_fire_held(w, &mut cx.shared, controller, Some(unit), hold_charge);
         if !self.hooked && intent {
             let aim = self.update_aim(w, cx, controller, step);
             w.set_intent_aim(unit, aim);
@@ -472,6 +475,10 @@ const LINE_REACH: f64 = 60.0;
 /// the bot's aim (its gun's direction as the aimer left it): up to `TARGET_MARGIN` short of `target` when it has one,
 /// else up to `LINE_REACH`. Reads the registry's pooled query buffer (no allocation). Enhanced 2005 only.
 pub fn friend_in_line_of_fire<W: World + ?Sized>(w: &mut W, controller: Obj, unit: Obj, target: Option<Obj>) -> bool {
+    // A repair tool, a mine layer and the like hurt no friend along a line.
+    if super::weapons_ai::harmless_along_its_line(w, controller, unit) {
+        return false;
+    }
     let from = w.origin(unit);
     let reach = match target {
         Some(t) => {
@@ -497,8 +504,10 @@ pub fn friend_in_line_of_fire<W: World + ?Sized>(w: &mut W, controller: Obj, uni
         if Some(friend) == target {
             continue;
         }
+        // Enclosed vehicle crew (`targetable_false`, the vehicle's own seats among them) cannot be hit, as the
+        // crowd scan counts them.
         let s = w.unit_scalars(friend);
-        if !s.alive || (s.kind != 0.0 && s.kind != 3.0) {
+        if !s.alive || s.targetable_false || (s.kind != 0.0 && s.kind != 3.0) {
             continue;
         }
         let at = w.aim_point(friend);

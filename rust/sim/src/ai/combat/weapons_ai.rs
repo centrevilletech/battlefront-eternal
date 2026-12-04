@@ -1002,12 +1002,21 @@ pub(crate) fn grenade_endangers_friends<W: World + ?Sized>(w: &mut W, unit: Obj,
         if friend == target {
             continue;
         }
+        // Enclosed vehicle crew (`targetable_false`) are out of a grenade's reach, as the crowd scan counts them.
         let s = w.unit_scalars(friend);
-        if s.alive && (s.kind == 0.0 || s.kind == 3.0) {
+        if s.alive && !s.targetable_false && (s.kind == 0.0 || s.kind == 3.0) {
             return true;
         }
     }
     false
+}
+
+/// Whether the unit's selected weapon cannot hurt a friend standing in its line (a repair tool, a dispenser such
+/// as a mine layer, a remote or detonator, a melee weapon): the Enhanced friend-in-line check does not hold it.
+pub(crate) fn harmless_along_its_line<W: World + ?Sized>(w: &W, controller: Obj, unit: Obj) -> bool {
+    selected_weapon(w, unit, Some(controller)).is_some_and(|i| {
+        matches!(def_at(w, unit, i).get("base").str(), Some("repair" | "dispenser" | "remote" | "detonator" | "melee"))
+    })
 }
 
 /// Enhanced 2005: whether a grenade at `target` is known clear of friends: a fresh answer (`GRENADE_REUSE` s) stands;
@@ -1409,6 +1418,12 @@ pub fn trigger_from_counts(previous: f64, current: f64) -> (bool, bool) {
 /// `consumeFire(controller, unit, world)`: writes the
 /// unit's intent buttons and returns the shaped request.
 pub fn consume_fire<W: World + ?Sized>(w: &mut W, cx: &mut Shared, controller: Obj, unit: Option<Obj>) -> bool {
+    consume_fire_held(w, cx, controller, unit, false)
+}
+
+/// [`consume_fire`]. `hold_charge` (Enhanced 2005: a friend in the line of fire or near the grenade's mark): a
+/// charge the bot is building is held rather than let go, since letting go of a charging weapon fires it.
+pub fn consume_fire_held<W: World + ?Sized>(w: &mut W, cx: &mut Shared, controller: Obj, unit: Option<Obj>, hold_charge: bool) -> bool {
     if w.ctl(controller).perception.is_none() {
         return false;
     }
@@ -1430,7 +1445,7 @@ pub fn consume_fire<W: World + ?Sized>(w: &mut W, cx: &mut Shared, controller: O
         let def = def_at(w, unit, index);
         melee_fire_raw = request && def.get("base").is_str("melee");
         if w.weapon_chargeable(unit,index) {
-            request = charge_request(w, controller, unit, index, request, now);
+            request = charge_request(w, controller, unit, index, request, now, hold_charge);
         } else {
             let traits=cx.weapons.traits(&def);
             if traits&TRAIT_TRIGGER_SINGLE!=0 {
@@ -1481,8 +1496,8 @@ pub fn charge_definition(def:&JsObj)->bool {
     is_cannon(Some(def)) || def.get("base").is_str("grenade")
 }
 
-/// `chargeRequest`.
-fn charge_request<W: World + ?Sized>(w: &mut W, controller: Obj, unit: Obj, index: usize, mut request: bool, now: f64) -> bool {
+/// `chargeRequest`. `hold`: a charge being built is not let go this tick.
+fn charge_request<W: World + ?Sized>(w: &mut W, controller: Obj, unit: Obj, index: usize, mut request: bool, now: f64, hold: bool) -> bool {
     let wv = w.weapon(unit,index).expect("arsenal member");
     let kind = w.unit_scalars(unit).kind;
     if request {
@@ -1519,7 +1534,7 @@ fn charge_request<W: World + ?Sized>(w: &mut W, controller: Obj, unit: Obj, inde
     if !fire.charging {
         return false;
     }
-    if wv.charging && fire.hold <= f(wv.held) {
+    if wv.charging && fire.hold <= f(wv.held) && !hold {
         fire.last_release = now;
         fire.charging = false;
         return false;

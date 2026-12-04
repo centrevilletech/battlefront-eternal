@@ -457,6 +457,8 @@ impl GoalController {
         self.seen.try_reserve_exact(added).ok()?;
         self.soldiers.reserve(characters)?;
         self.assignments.try_reserve(characters)?;
+        // The seekers' lists grow with the roster too (their posts' list keeps its admitted size).
+        self.seekers.reserve(0, characters)?;
         pursuits.resize(pairs, Pursuit::default());
         for bot in 0..old {
             pursuits[bot * characters..bot * characters + old].copy_from_slice(&self.pursuits[bot * old..(bot + 1) * old]);

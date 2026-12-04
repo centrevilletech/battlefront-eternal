@@ -313,6 +313,9 @@ impl Owner {
         // The next battle's ticks count from zero again: its ray room starts empty.
         self.rays = 0;
         self.ray_tick = None;
+        // Nor are rays held for a walk that was waiting when it ended.
+        self.drop_held = 0;
+        self.hold_tick = None;
         let Some(battle)=self.battle.take() else{return};
         self.ground_probe = None;
         let Battle {combat,vehicles,..}=*battle;

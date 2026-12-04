@@ -69,8 +69,10 @@ impl Seekers {
             if !c.human || !(c.team == 1.0 || c.team == 2.0) { continue; }
             let Some(u) = c.unit.and_then(|unit| store.unit.get(unit)) else { continue };
             if !u.alive || u.combat.dead { continue; }
-            let p = u.position();
-            self.players.push(Player { team: c.team as usize, position: [p.x, p.y, p.z], seekers: 0 });
+            // A seated player is where his vehicle is (his body stays where he boarded).
+            let seated = u.seat.and_then(|r| store.seat_lease.get(r)).and_then(|l| l.vehicle).and_then(|r| store.vehicle.get(r));
+            let position = seated.map_or_else(|| { let p = u.position(); [p.x, p.y, p.z] }, |v| [v.position[0], v.position[1], v.position[2]]);
+            self.players.push(Player { team: c.team as usize, position, seekers: 0 });
         }
         if !self.players.is_empty() {
             for index in 0..world.rows.state.population.len() {
@@ -102,7 +104,8 @@ impl Seekers {
             bot.seeks_player = false;
         }
         for team in [1, 2] {
-            let quarter = self.soldiers.iter().filter(|s| s.team == team).count().div_ceil(4);
+            // Never more than a quarter: a team with fewer than four free soldiers keeps them on its posts.
+            let quarter = self.soldiers.iter().filter(|s| s.team == team).count() / 4;
             let opponents = self.players.iter().filter(|p| p.team == 3 - team).count();
             for _ in 0..quarter.min(SEEKERS_PER_PLAYER * opponents) {
                 if !self.send(team, bots) { break; }

@@ -454,12 +454,14 @@ fn gifts_in(world_ctx: &mut crate::world::owner::World, r: Ref<Unit>, generation
             took |= infantry.give_energy(&mut world_ctx.movement.swbf2, r.slot, r.gen, generation, energy);
         }
     }
+    // A buff needs a finite, positive time and a finite multiplier of at least 0; and the battle's powers, whose
+    // tick wears buffs off (a battle whose class powers were refused gives none).
     let buff = |time: crate::ordnance::defs::Field, value: crate::ordnance::defs::Field| {
-        let seconds = time.or_nullish(0.0);
-        (seconds.is_finite() && seconds > 0.0).then(|| Buff { seconds, value: value.or_nullish(1.0) })
+        let (seconds, value) = (time.or_nullish(0.0), value.or_nullish(1.0));
+        (seconds.is_finite() && seconds > 0.0 && value.is_finite() && value >= 0.0).then_some(Buff { seconds, value })
     };
     let (offense, defense) = (buff(offense_time, offense), buff(defense_time, defense));
-    if offense.is_some() || defense.is_some() {
+    if world_ctx.combat.powers.is_some() && (offense.is_some() || defense.is_some()) {
         let effects = &mut world_ctx.combat.power_effects;
         effects.reserve(r.slot as usize + 1);
         took |= effects.give(life, offense, defense, None);
