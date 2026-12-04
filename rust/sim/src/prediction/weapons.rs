@@ -300,14 +300,15 @@ impl Session {
                     weapons: &mut self.weapons,
                     selected: &mut self.selected,
                 };
-                if next && arsenal.next(&self.defs, 0, 1.0) {
+                let family = if self.soldier_abilities { GameFamily::Swbf2 } else { GameFamily::Swbf1 };
+                if next && arsenal.next_for_family(&self.defs, family, 0, 1.0) {
                     self.zoom = 0.0;
                 }
-                if previous && arsenal.next(&self.defs, 0, -1.0) {
+                if previous && arsenal.next_for_family(&self.defs, family, 0, -1.0) {
                     self.zoom = 0.0;
                 }
                 if next_secondary {
-                    arsenal.next(&self.defs, 1, 1.0);
+                    arsenal.next_for_family(&self.defs, family, 1, 1.0);
                 }
                 let primary = arsenal.current(&self.defs, 0);
                 if zoom {
@@ -353,7 +354,7 @@ impl Session {
                 };
                 let spent = arsenal.update_for_family(
                     &self.defs,
-                    if self.soldier_abilities { GameFamily::Swbf2 } else { GameFamily::Swbf1 },
+                    family,
                     1.0 / 60.0,
                     &input,
                     &aim,

@@ -257,8 +257,17 @@ impl Weapon {
 
     /// deselect().
     pub fn deselect(&mut self) {
+        self.deselect_for_family(bfe_family::GameFamily::Swbf1);
+    }
+
+    /// deselect() in a battle of `family`. A 2005 weapon put away in the
+    /// middle of its reload keeps what it has done of it, and the reload goes
+    /// on when it is taken out again (a 2004 weapon starts it over).
+    pub fn deselect_for_family(&mut self, family: bfe_family::GameFamily) {
         self.clear_lock();
-        self.reload_left = 0.0;
+        if family != bfe_family::GameFamily::Swbf2 {
+            self.reload_left = 0.0;
+        }
         self.charging = false;
         self.held = 0.0;
         if !self.busy() {
@@ -927,11 +936,16 @@ impl Arsenal<'_> {
 
     /// next(channel, direction).
     pub fn next(&mut self, defs: &WeaponDefs, c: usize, direction: f64) -> bool {
+        self.next_for_family(defs, bfe_family::GameFamily::Swbf1, c, direction)
+    }
+
+    /// next(channel, direction) in a battle of `family` (`Weapon::deselect_for_family`).
+    pub fn next_for_family(&mut self, defs: &WeaponDefs, family: bfe_family::GameFamily, c: usize, direction: f64) -> bool {
         let count = self.weapons.iter().filter(|w| w.in_channel(defs, c as f64)).count();
         if count < 2 { return false; }
         if let Some(old) = self.current(defs, c) {
             if self.weapons[old].busy() { return false; }
-            self.weapons[old].deselect();
+            self.weapons[old].deselect_for_family(family);
         }
         let n = count as f64;
         self.selected[c] = jsrt::conv::js_mod(self.selected[c] + direction + n, n);
@@ -1128,6 +1142,44 @@ mod tests {
         }
         let (_, spent, salvos) = started.expect("the reload ends");
         assert_eq!((spent, salvos), ([true, false], 1.0), "the held trigger is answered as the reload ends");
+    }
+
+    // A 2005 launcher put away half way through its reload and taken out again finishes that reload,
+    // as the game keeps a put away weapon's reload where it was; a 2004 one starts it over.
+    #[test]
+    fn a_2005_reload_put_away_goes_on_where_it_was() {
+        let defs = {
+            let class = |fields: Vec<(&str, Js)>| {
+                let fields = fields.into_iter().map(|(k, v)| (Rc::from(k), v)).collect();
+                WeaponClass::new_for_family(bfe_family::GameFamily::Swbf2, Rc::new(JsObj { fields, def: None }))
+            };
+            let mut defs = WeaponDefs::default();
+            defs.set(DefId(0), class(vec![("base", Js::Str("launcher".into())), ("channel", Js::Num(0.0)), ("TriggerSingle", Js::Num(1.0)),
+                ("RoundsPerClip", Js::Num(1.0)), ("ReloadTime", Js::Num(4.0)), ("ammo", Js::Num(8.0))]));
+            defs.set(DefId(1), class(vec![("base", Js::Str("cannon".into())), ("channel", Js::Num(0.0)), ("TriggerSingle", Js::Num(1.0)),
+                ("RoundsPerClip", Js::Num(10.0)), ("ReloadTime", Js::Num(1.0)), ("ammo", Js::Num(40.0))]));
+            defs
+        };
+        let aim = Aim { stick: 0.0, posture: None, zoomed: false, repair_target: false };
+        let left = |family: bfe_family::GameFamily| {
+            let mut weapons = vec![Weapon::create(DefId(0), &defs, true), Weapon::create(DefId(1), &defs, true)];
+            weapons[0].clip = 0.0;
+            weapons[0].reserve = 7.0;
+            let mut selected = [0.0, 0.0];
+            let mut arsenal = Arsenal { weapons: &mut weapons, selected: &mut selected };
+            let idle = ArsenalInput::default();
+            let mut out = Vec::new();
+            // Two seconds of the reload, the pistol for one, the launcher again.
+            for _ in 0..120 { arsenal.update_for_family(&defs, family, 1.0 / 60.0, &idle, &aim, false, &mut Draws, &mut out); }
+            assert!(arsenal.next_for_family(&defs, family, 0, 1.0));
+            for _ in 0..60 { arsenal.update_for_family(&defs, family, 1.0 / 60.0, &idle, &aim, false, &mut Draws, &mut out); }
+            assert!(arsenal.next_for_family(&defs, family, 0, 1.0));
+            arsenal.update_for_family(&defs, family, 1.0 / 60.0, &idle, &aim, false, &mut Draws, &mut out);
+            arsenal.weapons[0].reload_left
+        };
+        let swbf2 = left(bfe_family::GameFamily::Swbf2);
+        assert!((swbf2 - (4.0 - 120.0 / 60.0)).abs() < 1e-9, "{swbf2}");
+        assert!((left(bfe_family::GameFamily::Swbf1) - 4.0).abs() < 1e-9);
     }
 
     // A 2005 secondary press the secondary weapon cannot take yet (its reload) leaves the gun in hand
