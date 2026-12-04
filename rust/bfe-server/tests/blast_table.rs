@@ -59,6 +59,21 @@ fn input_2004(generation: u32, tick: u32, class: u16) -> Vec<u8> {
     spawn
 }
 
+/// A living soldier of a team other than `team` (not `not`) who carries a weapon whose class names `part` (no
+/// award weapon): his slot and that weapon's class.
+fn shooter(victims: &[Victim], team: f64, not: u32, part: &str) -> Option<(u32, String)> {
+    victims.iter().filter(|s| s.alive && s.team != team && s.slot != not)
+        .find_map(|s| s.weapons.iter().find(|w| w.contains(part) && !w.contains("award")).map(|w| (s.slot, w.clone())))
+}
+
+fn shown(damage: Option<f64>) -> String {
+    damage.map_or("none".to_string(), |x| format!("{x:.1}"))
+}
+
+fn apart(a: [f64; 3], b: [f64; 3]) -> f64 {
+    ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+}
+
 fn registry_id(host: &NativeWorldHost, table: &str, name: &str) -> Option<u16> {
     host.registry_descriptor[table].as_array()?.iter().find(|e| e[1].as_str() == Some(name)).and_then(|e| e[0].as_u64()).map(|id| id as u16)
 }
@@ -173,7 +188,7 @@ impl Rig {
     }
 
     fn row(&self, kind: &str, v: &Victim, posture: u8, d: f64, damage: Option<f64>) {
-        let damage = damage.map_or("none".to_string(), |x| format!("{x:.1}"));
+        let damage = shown(damage);
         let verdict = match damage.parse::<f64>() {
             Ok(x) if x >= v.max_health => "kills",
             Ok(x) if x > 0.0 => "hurts",
@@ -199,11 +214,8 @@ impl Rig {
                 continue;
             }
             // A shooter of another team who carries the weapon.
-            let shooter = |part: &str| victims.iter().find(|s| s.alive && s.team != v.team && s.slot != v.slot
-                && s.weapons.iter().any(|w| w.contains(part) && !w.contains("award")))
-                .and_then(|s| s.weapons.iter().find(|w| w.contains(part) && !w.contains("award")).map(|w| (s.slot, w.clone())));
-            let grenade = shooter("thermaldetonator").or_else(|| shooter("grenade"));
-            let rocket = shooter("rocket_launcher");
+            let grenade = shooter(&victims, v.team, v.slot, "thermaldetonator").or_else(|| shooter(&victims, v.team, v.slot, "grenade"));
+            let rocket = shooter(&victims, v.team, v.slot, "rocket_launcher");
             let Some(v) = self.world(|w| w.probe_victims()).into_iter().find(|x| x.slot == v.slot && x.alive) else { continue };
             let Some((dx, dz)) = self.open_way(v.feet, 7.0) else {
                 println!("TABLE {} skip {} human={} no open floor at {:?}", self.label, v.class, v.human, v.feet);
@@ -243,6 +255,82 @@ impl Rig {
             }
         }
     }
+
+    /// The human stood at a reported spot (on the floor found there): a thermal detonator on the floor about him
+    /// (eight ways, 1 to 5 m, wherever a floor lies within 2 m of his height) and a rocket from eight ways at 8 m
+    /// into his chest. Each row: the damage, and whether the blast test finds something fixed (the terrain or
+    /// not) between the grenade and his eyes, or the rocket's start and his chest.
+    fn spot(&mut self, name: &str, spot: [f64; 3]) {
+        let victims = self.world(|w| w.probe_victims());
+        let Some(human) = victims.iter().find(|v| v.human && v.alive).cloned() else {
+            println!("SPOT {} {name} no living human", self.label);
+            return;
+        };
+        let Some(floor) = self.world(|w| w.probe_floor(spot)) else {
+            println!("SPOT {} {name} no floor at {spot:?}", self.label);
+            return;
+        };
+        let feet = [spot[0], floor, spot[2]];
+        let (eye, chest) = ([feet[0], feet[1] + 1.4, feet[2]], [feet[0], feet[1] + 1.2, feet[2]]);
+        let grenade = shooter(&victims, human.team, human.slot, "thermaldetonator");
+        let rocket = shooter(&victims, human.team, human.slot, "rocket_launcher");
+        println!("SPOT {} {name} feet={feet:?} grenade={grenade:?} rocket={rocket:?}", self.label);
+        for (way, (dx, dz)) in WAYS.into_iter().enumerate() {
+            if let Some((owner, weapon)) = &grenade {
+                for d in [1.0, 2.0, 3.0, 4.0, 5.0] {
+                    let at = [feet[0] + d * dx, feet[1], feet[2] + d * dz];
+                    let Some(y) = self.world(|w| w.probe_floor(at)) else {
+                        println!("SPOT {} {name} grenade way={way} d={d:.1} no floor", self.label);
+                        continue;
+                    };
+                    let g = [at[0], y + 0.1, at[2]];
+                    let (blocked, terrain) = self.world(|w| (w.probe_blast_blocked(g, eye), w.probe_terrain_cuts(g, eye)));
+                    let damage = self.take(human.slot, feet, 0.0, 0, 3, |w| w.probe_ordnance(*owner, weapon, g, [0.0; 3], Some(0.0)));
+                    println!("SPOT {} {name} grenade way={way} d={d:.1} floor={:.2} blocked={blocked} terrain={terrain} damage={}",
+                        self.label, y - feet[1], shown(damage));
+                }
+            }
+            if let Some((owner, weapon)) = &rocket {
+                let from = [chest[0] + 8.0 * dx, chest[1], chest[2] + 8.0 * dz];
+                let blocked = self.world(|w| w.probe_blast_blocked(from, chest));
+                let damage = self.take(human.slot, feet, 0.0, 0, 40, |w| w.probe_ordnance(*owner, weapon, from, [-dx, 0.0, -dz], None));
+                println!("SPOT {} {name} rocket way={way} blocked={blocked} damage={}", self.label, shown(damage));
+            }
+        }
+    }
+
+    /// The bots fight for `seconds`: each grenade a soldier threw, how far it went from where it was first seen,
+    /// whether it came to rest or held where it met something, and the nearest soldier of another team (the
+    /// tick before it went off) from the spot it went off. One `THROW` line each, then a summary.
+    fn throws(&mut self, seconds: u32) {
+        type Key = (u32, u32);
+        let mut live: Vec<(Key, [f64; 3], [f64; 3], f64)> = Vec::new();
+        let mut soldiers = self.world(|w| w.probe_victims());
+        let (mut count, mut near, mut total) = (0u32, 0u32, 0.0);
+        for _ in 0..seconds * 60 {
+            self.step();
+            let now = self.world(|w| w.probe_grenades());
+            for (key, first, last, team) in live.iter().filter(|g| !now.iter().any(|n| (n.0, n.1) == g.0)) {
+                let nearest = soldiers.iter().filter(|s| s.alive && s.team != *team).map(|s| apart(s.feet, *last)).fold(f64::INFINITY, f64::min);
+                if !nearest.is_finite() || team.is_nan() {
+                    continue;
+                }
+                count += 1;
+                total += nearest;
+                if nearest < 5.0 {
+                    near += 1;
+                }
+                println!("THROW {} grenade={key:?} travel={:.1} nearest={nearest:.1}", self.label, apart(*first, *last));
+            }
+            live = now.iter().map(|&(slot, gen, at, _, team)| {
+                let first = live.iter().find(|g| g.0 == (slot, gen)).map_or(at, |g| g.1);
+                ((slot, gen), first, at, team)
+            }).collect();
+            soldiers = self.world(|w| w.probe_victims());
+        }
+        let mean = if count > 0 { total / f64::from(count) } else { f64::NAN };
+        println!("THROWS {} count={count} within5m={near} meanNearest={mean:.2}", self.label);
+    }
 }
 
 fn battle(family: GameFamily, query: &str, label: &str) {
@@ -252,6 +340,27 @@ fn battle(family: GameFamily, query: &str, label: &str) {
     // Bots of most classes are out after half a minute.
     rig.idle(60 * 30);
     rig.table();
+    // Where the players stood when they reported the grenade and the rocket (Coruscant, Clone Wars).
+    if label.starts_with("2005-cor1") {
+        rig.spot("grenade-report", [-23.6, 8.1, -7.9]);
+        rig.spot("rocket-report", [-12.1, 7.0, -10.8]);
+        rig.spot("near-report", [-18.6, 7.0, -12.6]);
+    }
+}
+
+/// Bot battles on Coruscant (Clone Wars), Classic and Enhanced: where the grenades the soldiers throw go off
+/// against the nearest enemy (run on a build before and after a change to what a grenade holds to).
+#[test]
+#[ignore = "requires prepared Battlefront II content (BFE_SWBF2_PREPARED)"]
+fn grenade_throws() {
+    for (query, label) in [
+        ("?map=cor1&era=cw&mode=con&side=rep&seed=3&ai=classic", "2005-cor1-classic"),
+        ("?map=cor1&era=cw&mode=con&side=rep&seed=3&ai=enhanced", "2005-cor1-enhanced"),
+        ("?map=geo1&era=cw&mode=con&side=rep&seed=3&ai=classic", "2005-geo1-classic"),
+    ] {
+        let mut rig = Rig::load(GameFamily::Swbf2, query, label);
+        rig.throws(240);
+    }
 }
 
 /// The table over both games, Classic and Enhanced: the reported battle (Coruscant, Clone Wars), an outdoor 2005
