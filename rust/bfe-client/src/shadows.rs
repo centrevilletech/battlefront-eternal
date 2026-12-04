@@ -189,19 +189,8 @@ impl Shadows {
             input[S::S_FROM] = -1.;
             input[S::S_UNIT] = 0.;
             input[S::S_SIZE] = size as f64;
-            let mut count = 0;
-            for (id, record) in bridge.r.shadow.statics.records.iter().enumerate() {
-                if !record.as_ref().is_some_and(|r| r.visible_in(self.active_region)) {
-                    continue;
-                }
-                let at = S::S_FIRST + count * S::DRAW;
-                input[at..at + S::DRAW].fill(0.);
-                input[at + S::D_PROGRAM] = -1.;
-                input[at + S::D_GEOMETRY] = id as f64;
-                input[at + S::D_STATIC_REGION] = self.active_region.map_or(0., |slot| (slot + 1) as f64);
-                count += 1;
-            }
-            input[S::S_DRAWS] = count as f64;
+            let statics = static_commands(input, &bridge.r.shadow.statics, self.active_region);
+            input[S::S_DRAWS] = statics as f64;
             let role = R::SHADOW_STATIC0 + cascade;
             let row = &mut bridge.r.frames.bindings[role * B::LEN..(role + 1) * B::LEN];
             row.fill(0.);
@@ -236,6 +225,21 @@ impl Shadows {
                 .copy_from_slice(&binding);
             let invalid = bridge.r.frames.plan.facts[F::SHADOW_DIRTY + cascade] != 0.
                 || bridge.r.frames.plan.facts[F::SHADOW_MOVED + cascade] != 0.;
+            if invalid {
+                // A moved cascade's cache is drawn whole this frame: its live
+                // map takes the same static commands, ahead of the moving
+                // casters, into a cleared map instead of a copy of the whole
+                // cache (the same draws into a map of the same size: the same
+                // depths). The next frames copy only the casters' damage again.
+                let shadow = &mut bridge.r.shadow;
+                let moving = shadow.input[S::S_DRAWS] as usize;
+                if S::S_FIRST + (statics + moving) * S::DRAW <= shadow.input.len() {
+                    shadow.input.copy_within(S::S_FIRST..S::S_FIRST + moving * S::DRAW, S::S_FIRST + statics * S::DRAW);
+                    static_commands(&mut shadow.input, &shadow.statics, self.active_region);
+                    shadow.input[S::S_DRAWS] = (statics + moving) as f64;
+                    shadow.input[S::S_FROM] = -1.;
+                }
+            }
             let rect = damage_rect(self.caster_bounds[cascade], bounds, size, invalid);
             self.caster_bounds[cascade] = bounds;
             let live = &mut bridge.r.frames.bindings[live_role * B::LEN..(live_role + 1) * B::LEN];
@@ -252,6 +256,24 @@ impl Shadows {
         view.values[SF::CASCADE_FAR] = bridge.r.cameras.cascades.range[1];
         Ok(())
     }
+}
+
+/// The static commands (the bank's records in the active light region)
+/// from the first command on: how many.
+fn static_commands(input: &mut [f64], bank: &bfe_render::static_depth::Bank, region: Option<usize>) -> usize {
+    let mut count = 0;
+    for (id, record) in bank.records.iter().enumerate() {
+        if !record.as_ref().is_some_and(|r| r.visible_in(region)) {
+            continue;
+        }
+        let at = S::S_FIRST + count * S::DRAW;
+        input[at..at + S::DRAW].fill(0.);
+        input[at + S::D_PROGRAM] = -1.;
+        input[at + S::D_GEOMETRY] = id as f64;
+        input[at + S::D_STATIC_REGION] = region.map_or(0., |slot| (slot + 1) as f64);
+        count += 1;
+    }
+    count
 }
 
 // Apply the camera-distance limit to freshly published props and vehicles.
