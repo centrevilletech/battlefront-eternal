@@ -69,6 +69,9 @@ struct Actor {
     chest: Option<usize>,
     generation: f64,
     pose_clock: f64,
+    /// Seconds until this actor's next LOD pose is due: the LOD cadence is a
+    /// rate in time, so slow frames pose as often per second as fast ones.
+    pose_wait: f64,
     step_offset: f64,
     last_step: f64,
     network: bool,
@@ -259,6 +262,7 @@ impl Units {
             chest,
             generation: -1.0,
             pose_clock: 0.0,
+            pose_wait: (self.actors.len() % 6) as f64 / 60.0,
             step_offset: 0.0,
             last_step: 0.0,
             network: false,
@@ -777,7 +781,15 @@ impl Units {
                 } else {
                     0.0
                 };
-            let posed = every == 1 || (self.input[f::FRAME] + input[i::ID]) % every as f64 == 0.0;
+            // The LOD cadence is a rate in time (every 1/30 or 1/10 of a
+            // second), not a frame count: at slow frame rates a distant
+            // soldier still poses as often per second, and at fast ones no
+            // oftener. Actors keep their own phase within the period.
+            a.pose_wait -= dt;
+            let posed = every == 1 || a.pose_wait <= 0.0;
+            if posed && every > 1 {
+                a.pose_wait = (a.pose_wait + every as f64 / 60.0).max(0.0);
+            }
             if posed {
                 // The animator turns the root from the host's rotation (a
                 // seat or a hold may have left a tilt on it). A frame that
