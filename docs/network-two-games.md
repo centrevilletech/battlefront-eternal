@@ -1,8 +1,8 @@
 # Network contract for both games
 
 The client and dedicated server in this release use application protocol 5
-and simulation revision `bfe-sim-40`. The release before it (Preview 443) used protocol 5 and
-`bfe-sim-39`, the one before that protocol 5 and `bfe-sim-38`, the one before that protocol 5 and `bfe-sim-37`, the one before that protocol 5 and `bfe-sim-36`, Preview 398 protocol 5 and `bfe-sim-35`, Preview 396 protocol 5 and `bfe-sim-34`, Preview 394 protocol 5 and `bfe-sim-33`, Preview 393 protocol 5 and `bfe-sim-31`; Preview 391 used protocol 4 and `bfe-sim-30`. Both programs must be from a compatible release to play
+and simulation revision `bfe-sim-41`. The release before it (Preview 445) used protocol 5 and
+`bfe-sim-40`, the one before that (Preview 443) protocol 5 and `bfe-sim-39`, the one before that protocol 5 and `bfe-sim-38`, the one before that protocol 5 and `bfe-sim-37`, the one before that protocol 5 and `bfe-sim-36`, Preview 398 protocol 5 and `bfe-sim-35`, Preview 396 protocol 5 and `bfe-sim-34`, Preview 394 protocol 5 and `bfe-sim-33`, Preview 393 protocol 5 and `bfe-sim-31`; Preview 391 used protocol 4 and `bfe-sim-30`. Both programs must be from a compatible release to play
 online. Both games play online.
 
 Three things are kept apart below: what a 2004 battle exchanges (exactly what
@@ -32,7 +32,7 @@ features will fill in without another protocol change.
 
 ## A 2004 battle
 
-A 2004 battle uses the same messages with protocol 5 and `bfe-sim-40` as
+A 2004 battle uses the same messages with protocol 5 and `bfe-sim-41` as
 it did in Preview 391 with protocol 4 and `bfe-sim-30`. This applies to
 every rotation, including one that also plays 2005 maps.
 
@@ -1000,7 +1000,12 @@ turret's own destruction and the power-ups a killed soldier drops; `bfe-sim-40`
 adds 2005 hover wall probes from the floor the hover rides over, and the
 Enhanced 2005 hover's footprint test before backing off and its own progress
 count for freeing itself, and a hero offer kept open over a spawn already under
-way. Older release
+way; `bfe-sim-41` adds the 2005 thermal detonator that bounces off the map and
+holds only to vehicles and buildings, a 2005 soldier's own blasts, the 2005
+blast measured to the model's sphere, the single burst of a straight round that
+meets a wall or the ground (both games), the predicted 2005 shot in a jump or a
+fall, the held 2005 trigger answered when the gun can fire, and the 2005 reload
+that goes on after the weapon is put away. Older release
 pairs can keep playing together. A mixed-version join shows the update
 message before either peer enters a match.
 

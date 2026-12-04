@@ -19,7 +19,7 @@ world. Its readiness state carries the validated contract to the LAN listener,
 master listing, transport hello and game session. Health checks (`/healthz`)
 inspect the advertised contract as well as process liveness.
 
-The current engine requires `bfe-sim-40`, adapter ABI 4, and own-player
+The current engine requires `bfe-sim-41`, adapter ABI 4, and own-player
 correction schema 11. The server sends the verified entity registry followed by
 a `snapshot-delta-v1` welcome and starts the shared snapshot publisher directly.
 Local and remote worlds use the same records and the same snapshot codec
@@ -221,15 +221,24 @@ line and go looking for the players in Conquest, a 2005 walker backs off a wall
 it cannot pass, sub-diameter floor seams
 are bridged, a destroyed 2005 turret plays its own destruction, and a killed
 soldier drops his class's power-ups (the armies' power-ups join the combat
-registry), so a `bfe-sim-38` peer gets the update message. This release keeps
-protocol 5 and uses `bfe-sim-40`: a 2005 hover's wall probes start from the
+registry), so a `bfe-sim-38` peer gets the update message. The release after it
+kept protocol 5 and used `bfe-sim-40`: a 2005 hover's wall probes start from the
 floor it hovers over (on the server and in the client's replay of hulls), and
 an Enhanced 2005 hover backs off only onto ground that carries it and frees
 itself when it is held without progress; a 2005 hero offer made to a player
-between lives is not ended by a spawn already under way. A `bfe-sim-39` peer
-gets the update message. No record kind is added.
-Update clients and dedicated servers together. A 2004 battle simulates, publishes and exchanges
-exactly what it did under `bfe-sim-29` and protocol 3: the same input tables,
+between lives is not ended by a spawn already under way, so a `bfe-sim-39` peer
+gets the update message. This release keeps protocol 5 and uses `bfe-sim-41`: a
+2005 thermal detonator bounces off the map's floors and walls and holds only to
+vehicles and buildings, a 2005 soldier's own blasts hurt him unless their
+explosion class says otherwise, a 2005 blast measures a soldier to his model's
+own sphere, a straight round of either game that meets a wall or the ground
+bursts once (a 2004 rocket burst twice, so 2004 battles with rockets now play
+out differently from earlier releases), a 2005 soldier's own shots in a jump
+or a fall are predicted, a held 2005 trigger is answered when the gun can
+fire, and a 2005 reload put away goes on when the weapon is taken out again.
+A `bfe-sim-40` peer gets the update message. No record kind is added.
+Update clients and dedicated servers together. A 2004 battle publishes and exchanges
+what it did under `bfe-sim-29` and protocol 3: the same input tables,
 numeric adapter and decoder, the same snapshot and own-correction bytes, the
 same hellos, announcements and `/info` apart from the two version values, and
 the same admission on any rotation. A 2005 match names itself and its record
