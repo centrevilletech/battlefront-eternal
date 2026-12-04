@@ -1983,7 +1983,11 @@ fn two_same_team_players_pass_a_declined_hero_offer_on() {
     let mut first_offered: Option<(usize, u8, String)> = None;
     let mut passed_to: Option<(usize, u8, String)> = None;
     let mut first_closed_after_decline = false;
-    let mut stray_at: Option<Instant> = None;
+    // The player who held the offer when the stray decline went, and when; when the real decline went, and how
+    // long after it the offer closed and passed on.
+    let mut stray_at: Option<(usize, Instant)> = None;
+    let mut declined_at: Option<Instant> = None;
+    let (mut closed_in, mut passed_in) = (None::<Duration>, None::<Duration>);
     let start = Instant::now();
     let decline_bytes = record_message(HERO_DECLINE, 1, serde_json::json!({})).to_string();
     let players = [&mut p0, &mut p1, &mut p2];
@@ -2001,37 +2005,46 @@ fn two_same_team_players_pass_a_declined_hero_offer_on() {
                 // `i`'s decline, it could arrive after the offer had passed on to `other` and decline that one
                 // (the failure seen whenever player 0 was offered before player 2). A real client sends a decline
                 // only while its own offer is open.
-                let Some(at) = stray_at else {
-                    let _ = players[other].endpoint.send(Lane::Events, true, decline_bytes.as_bytes());
+                let Some((holder, at)) = stray_at else {
+                    let sent = players[other].endpoint.send(Lane::Events, true, decline_bytes.as_bytes()).unwrap();
+                    assert!(sent, "the stray HERO_DECLINE was queued");
                     let _ = players[other].endpoint.flush();
-                    stray_at = Some(Instant::now());
+                    stray_at = Some((i, Instant::now()));
                     continue;
                 };
                 if at.elapsed() < Duration::from_secs(1) {
                     continue;
                 }
+                // The stray decline left the offer with the player who held it.
+                assert_eq!(i, holder, "the stray decline moved the offer from player {holder} to player {i}");
                 // Now decline from the offered player `i`, whose offer the stray decline left open.
                 let sent = players[i].endpoint.send(Lane::Events, true, decline_bytes.as_bytes()).unwrap();
                 assert!(sent, "HERO_DECLINE reliable message queued");
                 let _ = players[i].endpoint.flush();
+                declined_at = Some(Instant::now());
                 first_offered = Some((i, team, hero.clone()));
             } else if let Some((orig, orig_team, _)) = &first_offered {
-                if i == *orig && has_own.is_none() {
+                if i == *orig && has_own.is_none() && !first_closed_after_decline {
                     first_closed_after_decline = true;
+                    closed_in = declined_at.map(|t| t.elapsed());
                 }
-                if i != *orig && team == *orig_team {
+                if i != *orig && team == *orig_team && passed_to.is_none() {
                     if let Some(hero) = has_own {
                         passed_to = Some((i, team, hero));
+                        passed_in = declined_at.map(|t| t.elapsed());
                     }
                 }
             }
         }
     }
-    eprintln!("HERO DECLINE | places={places:?} | first={first_offered:?} | closed={first_closed_after_decline} | passed={passed_to:?} | {:.1}s",
+    eprintln!("HERO DECLINE | places={places:?} | first={first_offered:?} | closed={first_closed_after_decline} in {closed_in:?} | passed={passed_to:?} in {passed_in:?} | {:.1}s",
         start.elapsed().as_secs_f64());
     assert!(first_offered.is_some(), "no same-team human was offered a hero");
     assert!(first_closed_after_decline, "declining human's hero offer did not close");
     assert!(passed_to.is_some(), "declined hero offer did not pass on to same-team teammate");
+    // The decline closed it and passed it on, well inside the offer's 30 s (its expiry would do both too).
+    let soon = |d: Option<Duration>| d.is_some_and(|d| d < Duration::from_secs(10));
+    assert!(soon(closed_in) && soon(passed_in), "the offer closed in {closed_in:?} and passed on in {passed_in:?} after the decline");
     drop(server);
     let _ = std::fs::remove_dir_all(&dir);
 }
