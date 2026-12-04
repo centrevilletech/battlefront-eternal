@@ -335,6 +335,7 @@ impl Session {
                 }
                 if airborne
                     || dive
+                    || rolled
                     || primary.is_some_and(|index| arsenal.weapons[index].reloading())
                 {
                     self.zoom = 0.0;
@@ -367,6 +368,9 @@ impl Session {
                 }
                 if self.soldier_abilities {
                     self.pending = [0, 1].map(|channel| pressed[channel] && down[channel] && !spent[channel] && !taken[channel]);
+                }
+                if primary.is_some_and(|index| arsenal.weapons[index].reloading()) {
+                    self.zoom = 0.0;
                 }
                 // A detpack this prediction just threw is deployed from
                 // here on: the next press detonates it, as the battle does,
@@ -697,5 +701,59 @@ mod detonator_filter_tests {
         };
         assert_eq!(Session::swbf2_filter_triggers(&defs, &mut arsenal, &mut input, false), [false, false]);
         assert!(input.secondary.pressed && input.secondary.held);
+    }
+
+    #[test]
+    fn weapon_prediction_clears_zoom_on_rolled_fire_refused_and_reload_start_tick() {
+        let fields = [
+            ("base", Js::Str("cannon".into())),
+            ("channel", Js::Num(0.0)),
+            ("ZoomMin", Js::Num(2.5)),
+            ("RoundsPerClip", Js::Num(2.0)),
+            ("ammo", Js::Num(2.0)),
+            ("ReloadTime", Js::Num(2.0)),
+        ]
+        .into_iter()
+        .map(|(k, v)| (Rc::from(k), v))
+        .collect();
+        let mut session = Session { soldier_abilities: true, ..Session::default() };
+        session.defs.set(DefId(0), WeaponClass::new(Rc::new(JsObj { fields, def: None })));
+        let mut weapon = Weapon::create(DefId(0), &session.defs, true);
+        weapon.clip = 0.5;
+        session.weapons.push(weapon);
+        let step = |s: &mut Session, zoom: bool, reload: bool, rolled: bool| {
+            s.input.clear();
+            s.input.extend([
+                1.0, 1.0, // id, generation
+                0.0, 0.0, 0.0, 0.0, // primary & secondary triggers
+                f64::from(reload),
+                0.0, 0.0, 0.0, // next/prev/next_secondary
+                f64::from(zoom),
+                0.0, 0.0, // forward, right
+                0.0, -1.0, 0.0, 0.0, // stand, grounded, no dive, no lock
+                f64::from(rolled),
+                0.0, // underwater
+                0.0, 0.0, 0.0, 0.0, // press seeds
+            ]);
+            s.run(2).unwrap();
+        };
+
+        step(&mut session, true, false, false);
+        assert_eq!(session.zoom, 1.0);
+
+        // rolled (also used for 2005 fire_refused on sprint/roll/tumble) must clear zoom.
+        step(&mut session, false, false, true);
+        assert_eq!(session.zoom, 0.0, "rolled or fire_refused must clear predicted zoom");
+
+        // Pressing zoom while rolled/fire_refused must not engage zoom.
+        step(&mut session, true, false, true);
+        assert_eq!(session.zoom, 0.0, "zoom press while rolled or fire_refused must stay unzoomed");
+
+        // Manual reload must clear predicted zoom on the same tick reload begins.
+        step(&mut session, true, false, false);
+        assert_eq!(session.zoom, 1.0);
+        step(&mut session, false, true, false);
+        assert!(session.weapons[0].reloading());
+        assert_eq!(session.zoom, 0.0, "predicted zoom must clear on the reload-start tick");
     }
 }

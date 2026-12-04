@@ -480,7 +480,16 @@ impl WeaponDraws for JsWorld<'_, '_> {
 
 impl CombatWorld for JsWorld<'_, '_> {
     fn fire_permitted(&self) -> bool {
-        self.w.movement.family() == bfe_family::GameFamily::Swbf1 || self.w.movement.swbf2.fire_permitted(self.r.slot)
+        if self.w.movement.family() == bfe_family::GameFamily::Swbf1 {
+            return true;
+        }
+        if !self.w.movement.swbf2.fire_permitted(self.r.slot) {
+            return false;
+        }
+        !self.w.space().is_some_and(|s| {
+            crate::space::carried(self.w, self.r.slot, self.life)
+                || s.terminal_feet(self.r.slot, self.life).is_some()
+        })
     }
 
     fn cast(&mut self, origin: &Vector3, direction: &Vector3, far: f64, static_only: bool) -> Option<CastHit> {
@@ -510,6 +519,7 @@ impl CombatWorld for JsWorld<'_, '_> {
     }
 
     fn remote_enter(&mut self, droid: Droid, unit: &mut Unit, combat: &mut Combat) {
+        combat.zoom_step = 0.0;
         self.changing(unit, combat, |w, authority| {
             let services = authority.unwrap();
             let authority = services.recon;
@@ -554,6 +564,9 @@ impl CombatWorld for JsWorld<'_, '_> {
         // From here the throw is spent whatever happens, as in the original game: no free droid
         // slot, or a launch the authority refuses, still uses it up. Only the two refusals above
         // (a droid that cannot be published) hand the throw back.
+        if immediate {
+            combat.zoom_step = 0.0;
+        }
         self.changing(unit, combat, |w, authority| {
             let mut services = authority.unwrap();
             let authority = services.recon;

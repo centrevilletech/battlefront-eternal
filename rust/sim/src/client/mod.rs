@@ -852,9 +852,16 @@ impl ClientPrediction {
                 melee.record(tick);
                 permission
             } else {
+                let fire_suppresses_sprint = self.swbf2_melee.is_none()
+                    && (action(actions, Action::FirePrimary)
+                        || (self.held & PRIMARY != 0)
+                        || action(actions, Action::FireSecondary)
+                        || (self.held & SECONDARY != 0)
+                        || self.arsenal.weapons.iter().any(|w| w.busy() || w.charging));
+                let sprint = tick_controls.sprint && !fire_suppresses_sprint;
                 let swbf2 = Some(Swbf2Step {
                     // The predicted soldier is the player's own: a player's turn rows, never a bot's.
-                    actions: Swbf2Actions { sprint: tick_controls.sprint, roll: tick_controls.roll, ai: false },
+                    actions: Swbf2Actions { sprint, roll: tick_controls.roll, ai: false },
                     tuning, state, override_: None });
                 let permission = self.actor.step(collision, frame.world as usize, frame.ignored as i64, &self.flags,
                     1.0 / 60.0, (0.0, V3::ZERO, false), frame.movement, frame.shield,

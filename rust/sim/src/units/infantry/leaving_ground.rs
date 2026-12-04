@@ -144,6 +144,7 @@ impl Fixture {
             true,
             alive,
             Controls::default(),
+            false,
             None,
             held,
             &mut self.body,
