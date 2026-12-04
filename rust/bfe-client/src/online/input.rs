@@ -119,6 +119,8 @@ pub struct Sender {
     replayed: Option<ReplayedLook>,
     /// Combo look turn factor from the online replay's predicted 2005 melee state (`1.0` when idle or absent).
     replayed_combo_turn: f64,
+    /// Predicted infantry zoom from the latest replay frame, used to scale mouse look without waiting for RTT.
+    predicted_zoom: Option<f64>,
     // Instant Action's lead: one tick above the local world's next tick,
     // raised a tick when the world takes a command late.
     local: bool,
@@ -342,6 +344,7 @@ impl Sender {
             swbf2_models: Vec::new(),
             replayed: None,
             replayed_combo_turn: 1.0,
+            predicted_zoom: None,
         }
     }
 }
@@ -436,6 +439,20 @@ impl Sender {
     /// The online replay's predicted 2005 melee combo look turn factor (`None` resets to `1.0`).
     pub fn note_replayed_melee(&mut self, turn_factor: Option<f64>) {
         self.replayed_combo_turn = turn_factor.unwrap_or(1.0);
+    }
+    /// The replay's predicted infantry zoom (`None` falls back to `receiver.own.zoom`).
+    pub fn note_replayed_zoom(&mut self, zoom: Option<f64>) {
+        self.predicted_zoom = zoom.filter(|z| z.is_finite() && *z >= 1.);
+    }
+    /// The zoom divisor for mouse look: predicted zoom while alive on foot (non-walker,
+    /// non-mounted, non-remote), otherwise the server's published zoom.
+    pub fn look_zoom(&self, own: &super::receiver::Own) -> f64 {
+        let on_foot = own.alive && own.mount.is_none() && !own.walker && own.remote.is_none();
+        if on_foot {
+            self.predicted_zoom.unwrap_or(own.zoom).max(1.)
+        } else {
+            own.zoom.max(1.)
+        }
     }
     /// The sender of a battle of `inputs`' game (a 2004 battle by default).
     pub fn with_inputs(turns: &[ClassTurn], inputs: WireInputs) -> Self {
@@ -738,7 +755,8 @@ impl Sender {
         let mut fires = [bfe_presentation::network::outbound::Fire::default(); 128];
         let fc = self.owner.fires().len().min(128);
         fires[..fc].copy_from_slice(&self.owner.fires()[..fc]);
-        self.counted += look.x * self.mouse_scale / receiver.own.zoom.max(1.);
+        let zoom = self.look_zoom(&receiver.own);
+        self.counted += look.x * self.mouse_scale / zoom;
         if look.x != 0. || look.y != 0. {
             if self.pointer_count == 128 {
                 // The oldest look leaves the preview: its counts leave the count with it.
@@ -754,7 +772,7 @@ impl Sender {
                 sequence: state.sequence,
                 x: look.x,
                 y: look.y,
-                zoom: receiver.own.zoom.max(1.),
+                zoom,
                 scale: self.mouse_scale,
                 invert: self.invert,
                 turn_scale,
@@ -781,7 +799,7 @@ impl Sender {
                 controls: infantry.unwrap_or_default(),
                 x: look.x,
                 y: look.y,
-                zoom: receiver.own.zoom.max(1.),
+                zoom,
                 scale: self.mouse_scale,
                 invert: self.invert,
                 mouse_yaw: 0.,
@@ -796,7 +814,7 @@ impl Sender {
         const TRIGGERS: u32 = 1 << 6 | 1 << 7;
         let firing = fc > 0 || c.held & TRIGGERS != 0;
         if let (true, Some(scene)) = (firing || self.trace, &self.aim_scene) {
-            let (aim,reach,target)=scene.borrow().sample(&receiver.own,self.yaw,self.pitch,self.first_person);
+            let (aim,reach,target)=scene.borrow().sample(&receiver.own,self.yaw,self.pitch,self.first_person,zoom);
             self.fire_aim=Some([aim.yaw,aim.pitch]);
             if target != self.aim_target && self.trace {
                 eprintln!("[combat-aim] {{\"tick\":{},\"target\":{}}}", receiver.latest, target.map_or(-1, i64::from));
@@ -1092,7 +1110,8 @@ impl Sender {
             melee_pressed,
         };
         self.history.set_swbf2_controls(state.sequence, swbf2_controls);
-        self.counted += look.x * self.mouse_scale / receiver.own.zoom.max(1.);
+        let zoom = self.look_zoom(&receiver.own);
+        self.counted += look.x * self.mouse_scale / zoom;
         if look.x != 0. || look.y != 0. {
             if self.pointer_count == 128 {
                 let dropped = self.pointers[self.pointer_at];
@@ -1103,7 +1122,7 @@ impl Sender {
             }
             let to = (self.pointer_at + self.pointer_count) % 128;
             let turn_scale = self.turn_scale(receiver);
-            self.pointers[to] = Pointer { sequence: state.sequence, x: look.x, y: look.y, zoom: receiver.own.zoom.max(1.), scale: self.mouse_scale, invert: self.invert, turn_scale };
+            self.pointers[to] = Pointer { sequence: state.sequence, x: look.x, y: look.y, zoom, scale: self.mouse_scale, invert: self.invert, turn_scale };
             self.pointer_count += 1;
         }
         self.preview(receiver);
@@ -1111,7 +1130,7 @@ impl Sender {
         const TRIGGERS: u32 = 1 << 6 | 1 << 7;
         let firing = fc > 0 || c.held & TRIGGERS != 0;
         if let (true, Some(scene)) = (firing || self.trace, &self.aim_scene) {
-            let (aim,reach,target)=scene.borrow().sample(&receiver.own,self.yaw,self.pitch,self.first_person);
+            let (aim,reach,target)=scene.borrow().sample(&receiver.own,self.yaw,self.pitch,self.first_person,zoom);
             self.fire_aim=Some([aim.yaw,aim.pitch]);
             if target != self.aim_target && self.trace {
                 eprintln!("[combat-aim] {{\"tick\":{},\"target\":{}}}", receiver.latest, target.map_or(-1, i64::from));
@@ -1242,7 +1261,8 @@ impl Sender {
                 one.look_raw_scaled(1., 0., 1., false, current_scale);
                 self.per_count = one.aim_yaw - body.aim_yaw;
                 let yaw_before = body.aim_yaw;
-                self.history.loose.turn_scaled(&mut body, own.zoom, Some(current_scale));
+                let zoom = self.look_zoom(own);
+                self.history.loose.turn_scaled(&mut body, zoom, Some(current_scale));
                 let loose_yaw = wrap_delta(body.aim_yaw - yaw_before);
                 self.infantry_mouse_yaw = self.infantry_acked_mouse_yaw + pending_mouse_yaw + loose_yaw;
                 self.infantry_predicted_mouse = true;
@@ -1269,7 +1289,8 @@ impl Sender {
         }
         // And the counts no command has taken yet (none while a command is
         // being made: its own look is the newest pointer above).
-        self.history.loose.turn_scaled(&mut body, own.zoom, current_scale);
+        let zoom = self.look_zoom(own);
+        self.history.loose.turn_scaled(&mut body, zoom, current_scale);
         self.yaw = body.aim_yaw;
         self.pitch = body.aim_pitch;
     }
@@ -1283,7 +1304,7 @@ impl Sender {
         }
         let own = &receiver.own;
         let life = [receiver.epoch, own.id, own.generation];
-        let counted = self.counted + self.history.loose.x * self.history.loose.scale / own.zoom.max(1.);
+        let counted = self.counted + self.history.loose.x * self.history.loose.scale / self.look_zoom(own);
         let active = own.walker && own.alive && own.remote.is_none() && own.mount.is_none();
         let w = &mut self.walker;
         if !active || w.life != Some(life) {
@@ -1311,7 +1332,7 @@ impl Sender {
     fn ease_swbf2_infantry_turn(&mut self, receiver: &Receiver, dt: f64) {
         let own = &receiver.own;
         let life = [receiver.epoch, own.id, own.generation];
-        let counted = self.counted + self.history.loose.x * self.history.loose.scale / own.zoom.max(1.);
+        let counted = self.counted + self.history.loose.x * self.history.loose.scale / self.look_zoom(own);
         let mouse_yaw = self.infantry_mouse_yaw;
         let active = own.alive && own.remote.is_none() && own.mount.is_none();
         let w = &mut self.infantry_turn;
@@ -3882,5 +3903,39 @@ mod tests {
         crouch.set_loose(&ClientLook { x: 100., y: 0. }, 1., false, 0.5);
         crouch.preview(&receiver);
         assert!((crouch.yaw - stand_dyaw * 0.85).abs() < 1e-12, "ordinary crouch must keep crouch turn scale");
+    }
+
+    #[test]
+    fn note_replayed_zoom_scales_mouse_look_immediately_on_foot_and_falls_back_off_foot() {
+        let mut receiver = Receiver::new(serde_json::Value::Null);
+        receiver.own.alive = true;
+        receiver.own.class = 0;
+        receiver.own.zoom = 1.0;
+        let turns = [ClassTurn::classic(2.0, [-0.8, 1.1])];
+        let mut sender = Sender::new(&turns);
+
+        sender.set_loose(&ClientLook { x: 100., y: 0. }, 1., false, 0.5);
+        sender.preview(&receiver);
+        let unzoomed_yaw = sender.yaw;
+        assert!(unzoomed_yaw.abs() > 1e-6);
+
+        // Before server own.zoom catches up, predicted zoom scales mouse look at once.
+        sender.note_replayed_zoom(Some(2.5));
+        assert_eq!(sender.look_zoom(&receiver.own), 2.5);
+        sender.preview(&receiver);
+        assert!((sender.yaw - unzoomed_yaw / 2.5).abs() < 1e-12, "predicted zoom must scale mouse look at once");
+
+        // Dead, mounted, walker, or remote must fall back to server own.zoom instead of stale predicted zoom.
+        receiver.own.alive = false;
+        assert_eq!(sender.look_zoom(&receiver.own), 1.0);
+        receiver.own.alive = true;
+        receiver.own.mount = Some((1, 1, 0));
+        assert_eq!(sender.look_zoom(&receiver.own), 1.0);
+        receiver.own.mount = None;
+        receiver.own.walker = true;
+        assert_eq!(sender.look_zoom(&receiver.own), 1.0);
+        receiver.own.walker = false;
+        receiver.own.remote = Some((1, 1, 0));
+        assert_eq!(sender.look_zoom(&receiver.own), 1.0);
     }
 }

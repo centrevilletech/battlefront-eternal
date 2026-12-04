@@ -1431,6 +1431,8 @@ impl Tables {
             // A combo row outranks a hit: the game blends the hit over the swing.
             Action::Hit if combo.is_none() => Some(hit()),
             _ if m == Motion::Roll => None,
+            Action::Fire | Action::FireSecondary | Action::FireSecondary2 | Action::Throw
+                if m == Motion::Sprint && combo.is_none() => None,
             Action::FireSecondary if offhand(0).exists() => Some(offhand(0)),
             Action::FireSecondary2 if offhand(1).exists() => Some(offhand(1)),
             _ if combo.is_some() => {
@@ -2090,5 +2092,73 @@ pub(super) mod blend_tests {
             tables.sample(&character, &sprinting, 0.).motion.base,
             character.named_clip("alder_sabre_stand_runforward")
         );
+    }
+
+    #[test]
+    fn sprinting_suppresses_residual_fire_action_without_blocking_reload() {
+        use super::super::Archive;
+        use bfe_content::{actor::build_actor, json};
+        use serde_json::json as j;
+        let mesh = json::parse(
+            r#"{"bones":[
+                {"name":"DummyRoot","parent":-1,"local":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]},
+                {"name":"torso","parent":0,"local":[1,0,0,0,0,1,0,0,0,0,1,0,0,1,0,1]}
+            ],"parts":[]}"#,
+        )
+        .unwrap();
+        let actor = build_actor(&mesh, &[]).unwrap();
+        let bone = zero_hash::crc_hex("DummyRoot");
+        let mut samples = Vec::new();
+        let mut clips = Vec::new();
+        for (name, dz) in [
+            ("alder_rifle_stand_idle", 0.0f32),
+            ("alder_rifle_stand_runforward", 0.4),
+            ("alder_rifle_stand_sprint", 0.6),
+            ("alder_rifle_stand_shoot", 0.0),
+            ("alder_rifle_stand_reload", 0.0),
+        ] {
+            clips.push(j!({
+                "crc": zero_hash::crc_hex(name),
+                "flags": if dz > 0.0 { 1 } else { 0 },
+                "offset": samples.len(),
+                "frames": 2,
+                "tracks": [bone]
+            }));
+            samples.extend([0f32, 0., 0., 1., 0., 1., 0.]);
+            samples.extend([0f32, 0., 0., 1., 0., 1., dz]);
+        }
+        let meta = json::parse(&j!({"fps": 10, "banks": {"alder": {"clips": clips}}}).to_string()).unwrap();
+        let bytes: Vec<_> = samples.into_iter().flat_map(f32::to_le_bytes).collect();
+        let archive = Archive::new(&meta, &bytes).unwrap();
+        let def = json::parse(&j!({ "MaxSpeed": 7.0, "weapons": [{ "AnimationBank": "rifle" }] }).to_string()).unwrap();
+        let machines = json::parse("{}").unwrap();
+        let character = Character::bind("trooper", &def, &["alder".into()], &actor, &archive, &archive).unwrap();
+        let tables = Tables::new(&character, &def, &bfe_content::Value::Null, &machines).unwrap();
+
+        let running_fire = State {
+            weapon: 0,
+            velocity: [0., 0., 7.],
+            action: Action::Fire,
+            ..Default::default()
+        };
+        assert!(tables.sample(&character, &running_fire, 0.).action.is_some(), "firing while running plays shoot pose");
+
+        let sprinting_fire = State {
+            weapon: 0,
+            sprint: true,
+            velocity: [0., 0., 9.8],
+            action: Action::Fire,
+            ..Default::default()
+        };
+        assert!(tables.sample(&character, &sprinting_fire, 0.).action.is_none(), "sprinting must suppress residual shoot pose");
+
+        let sprinting_reload = State {
+            weapon: 0,
+            sprint: true,
+            velocity: [0., 0., 9.8],
+            action: Action::Reload,
+            ..Default::default()
+        };
+        assert!(tables.sample(&character, &sprinting_reload, 0.).action.is_some(), "sprinting must still allow reload pose");
     }
 }

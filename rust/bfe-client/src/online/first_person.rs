@@ -178,7 +178,7 @@ impl Views {
         let index = self.active.map_or(-1., |i| self.views[i].id as f64);
         units.input[f::FIRST_PERSON] = index;
         units.input[f::FIRST_PERSON_ACTIVE] = (self.enabled && receiver.own.alive && receiver.own.mount.is_none()) as u8 as f64;
-        units.input[f::FIRST_PERSON_ZOOMED] = (receiver.own.zoom > 1.) as u8 as f64;
+        units.input[f::FIRST_PERSON_ZOOMED] = (prediction.display_zoom(&receiver.own) > 1.) as u8 as f64;
         units.input[f::FIRST_PERSON_CAMERA..f::FIRST_PERSON_CAMERA + 16].copy_from_slice(camera);
         units.input[f::FIRST_PERSON_SHOWN] = -1.;
         if cue > 0. {

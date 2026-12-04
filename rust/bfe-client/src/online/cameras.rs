@@ -210,9 +210,6 @@ impl Cameras {
         dt: f64,
     ) -> f64 {
         let lease = receiver.own.mount;
-        if drawn.held_camera.is_some() {
-            camera.first_person = false;
-        }
         camera.set_flight_mode(receiver.uses_flight_controls());
         self.frame_after_flight(receiver, prediction, hulls, turrets, camera, rider_eye, drawn, dt, lease)
     }
@@ -230,9 +227,11 @@ impl Cameras {
         dt: f64,
         lease: Option<(u32, u32, usize)>,
     ) -> f64 {
+        let zoom = prediction.display_zoom(&receiver.own);
         // PlayerCombat.usesEyeView also selects eyes for an authored scoped
         // weapon; zooming must not change the player's saved perspective.
-        let scoped_eye = receiver.own.zoom > 1.
+        let scoped_eye = drawn.held_camera.is_none()
+            && zoom > 1.
             && prediction
                 .weapons()
                 .filter(|weapon| {
@@ -265,7 +264,7 @@ impl Cameras {
             }
             _ => 0,
         };
-        let first_person = camera.effective_first_person();
+        let first_person = drawn.held_camera.is_none() && camera.effective_first_person();
         self.eye_view = receiver.own.alive && receiver.own.remote.is_none() && (first_person || scoped_eye) && !rolled;
         hulls.hidden = None;
         turrets.hidden = None;
@@ -310,7 +309,7 @@ impl Cameras {
         x[f::DT] = dt;
         x[f::FIRST_PERSON] = (first_person && !rolled) as u8 as f64;
         x[f::OWN_EYES] = (self.eye_view && lease.is_none()) as u8 as f64;
-        x[f::ZOOM] = receiver.own.zoom.max(1.);
+        x[f::ZOOM] = zoom;
         x[f::CAMERA_POSITION..f::CAMERA_POSITION + 3].copy_from_slice(&camera.position);
         x[f::CAMERA_QUATERNION..f::CAMERA_QUATERNION + 4].copy_from_slice(&[q.x, q.y, q.z, q.w]);
         x[f::CAMERA_UP + 1] = 1.;
@@ -375,7 +374,7 @@ impl Cameras {
                 2. * ((60_f64.to_radians() * 0.5).tan() * aspect).atan()
             };
             let first = self.first_fovs.get(def_idx).copied().unwrap_or(70_f64.to_radians());
-            let base = if receiver.own.zoom > 1. { first } else { across };
+            let base = if zoom > 1. { first } else { across };
             // deadFov: one world step of 1/60 s toward DEAD_FOV at FOV_RATE.
             self.death_hfov = 0.837758 + (base - 0.837758) * (-25_f64 / 60.).exp();
         }
@@ -430,7 +429,7 @@ impl Cameras {
                 .flatten()
                 .unwrap_or((usize::MAX, [0., 0.5, 0.], 1.));
             let zoom = if receiver.own.remote_zoom_step != 0 { zoom_min } else { 1. };
-            let own_eye = camera.first_person || zoom > 1.;
+            let own_eye = first_person || zoom > 1.;
             let ryaw = camera.aim()[0];
             let rpitch = camera.aim()[1];
             let pos = receiver.own.remote_position;
