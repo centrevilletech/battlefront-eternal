@@ -532,8 +532,15 @@ impl WaterHost {
         self.appended.filter(|(_, end)| *end == count).map_or(count, |(start, _)| start)
     }
 
+    /// The scene copy's size: half the scene's in each dimension. Its
+    /// readers sample it through the surface's own distortion (refraction,
+    /// shore depth), where a half-size source reads the same; the copy's
+    /// blit and the target's fill quarter.
+    fn copy_size(size: [i32; 2]) -> [i32; 2] {
+        [(size[0] / 2).max(1), (size[1] / 2).max(1)]
+    }
     fn surface_target(&self, resources: &mut Resources, bridge: &mut Bridge) -> Result<Surface, String> {
-        let (colour, depth) = target(resources, bridge, self.canvas, true, self.wide)?;
+        let (colour, depth) = target(resources, bridge, Self::copy_size(self.canvas), true, self.wide)?;
         let (depth_source, depth_sample, depth_texture) = depth.ok_or("scene copy without depth")?;
         Ok(Surface { colour, depth_source, depth_sample, depth_texture })
     }
@@ -550,6 +557,7 @@ impl WaterHost {
     pub fn resize(&mut self, bridge: &mut Bridge, resources: &mut Resources, size: [i32; 2]) -> Result<(), String> {
         self.canvas = size;
         if let Some(surface) = &mut self.surface {
+            let size = Self::copy_size(size);
             resources.source_desc(surface.colour.source, &scene_copy_image(size, self.wide))?;
             resources.source_desc(surface.depth_source, &image(size, 1027, 1020))?;
             resources.resize_target(surface.colour.target, &target_desc(size, surface.colour.sample, Some(surface.depth_sample)))?;
