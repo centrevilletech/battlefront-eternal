@@ -778,9 +778,9 @@ pub fn update_buffered(c: &mut Combat, id: u32, u: &mut Unit, defs: &CombatDefs,
             input.reload = false;
         }
     }
-    let primary = select_weapons(c, u, defs);
-    let b = body(u);
     let family = world.battle_family();
+    let primary = select_weapons(c, u, defs, family);
+    let b = body(u);
     let blocked = fire_blocked(&b, c.gun_underwater, stick, family == bfe_family::GameFamily::Swbf2) || !world.fire_permitted();
     // Battlefront II detonator (`base = "detonator"`, `TriggerAll = 1`): pressing
     // its trigger while a pack is deployed detonates all live packs immediately,
@@ -916,15 +916,15 @@ pub fn update_buffered(c: &mut Combat, id: u32, u: &mut Unit, defs: &CombatDefs,
 // A busy weapon can refuse selection without moving the selected index.
 // Primary selection affects zoom before this tick computes the aim basis.
 // The cached control enum avoids a property-name search for each soldier.
-fn select_weapons(c: &mut Combat, u: &mut Unit, defs: &CombatDefs) -> Option<usize> {
-    if take(u, Control::NextPrimary) && arsenal(c).next(&defs.weapons, 0, 1.0) {
+fn select_weapons(c: &mut Combat, u: &mut Unit, defs: &CombatDefs, family: bfe_family::GameFamily) -> Option<usize> {
+    if take(u, Control::NextPrimary) && arsenal(c).next_for_family(&defs.weapons, family, 0, 1.0) {
         c.zoom_step = 0.0;
     }
-    if take(u, Control::PreviousPrimary) && arsenal(c).next(&defs.weapons, 0, -1.0) {
+    if take(u, Control::PreviousPrimary) && arsenal(c).next_for_family(&defs.weapons, family, 0, -1.0) {
         c.zoom_step = 0.0;
     }
     if take(u, Control::NextSecondary) {
-        arsenal(c).next(&defs.weapons, 1, 1.0);
+        arsenal(c).next_for_family(&defs.weapons, family, 1, 1.0);
     }
     let primary = current(c, defs, 0);
     if take(u, Control::Zoom) {
