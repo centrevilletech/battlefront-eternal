@@ -7,3 +7,4 @@
 New: Battlefront II: a team's reinforcement count flashes each time it loses a reinforcement to bleeding, as in the original game
 Fixed: Battlefront II: the music at the start of a battle is your own team's, even when you change team on the spawn screen
 Fixed: The Steam shortcut keeps the icon made from your game files after a new one is made, instead of losing its icon
+Fixed: In Battlefront (2004) online, your own rockets, mortar shells and the jet trooper's rocket appear the moment you fire instead of a moment later
