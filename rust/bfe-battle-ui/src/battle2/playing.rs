@@ -97,7 +97,7 @@ pub(super) fn draw(
             super::space::tooltip(p, prompt);
         }
     }
-    scores(p, v);
+    scores(p, v, f, &mut memory.bleed);
     // Space Assault switches the small map off; its critical systems use that corner.
     if v.mode == super::Mode::SpaceAssault {
         super::space::assault(p, v, f, &mut memory.flashes);
@@ -411,6 +411,8 @@ pub(super) struct Memory {
     pub(super) flashes: super::space::Flashes,
     pub(super) leaving: Leaving,
     pub(super) flag_marks: FlagMarks,
+    /// The two team counters' bleed pulses, by counter.
+    pub(super) bleed: [BleedPulse; 2],
 }
 
 /// The player's own points and kills as last drawn, the last change of each, and the battle
@@ -669,29 +671,32 @@ fn faded_gauge(
 /// shows points, else the reinforcement count, in the definition's colours and font.
 /// The definition's `player1.team1` is the player's own team (left of centre, in the blue
 /// of a victory) and `player1.team2` the other (right, in red), whichever team number the
-/// mission gives the player's side.
-fn scores(p: &mut Painter<'_>, v: &BattleView<'_>) {
+/// mission gives the player's side. A counter whose definition pulses with the team's
+/// bleeding (`EventPulseRate`) does so.
+fn scores(p: &mut Painter<'_>, v: &BattleView<'_>, f: f32, bleed: &mut [BleedPulse; 2]) {
     let signals = [
         ("player1.team1.pointsText", "player1.team1.reinforcements"),
         ("player1.team2.pointsText", "player1.team2.reinforcements"),
     ];
-    for (team, (points, reserve)) in own_first(v).into_iter().zip(signals) {
+    for ((team, (points, reserve)), pulse) in own_first(v).into_iter().zip(signals).zip(bleed.iter_mut()) {
         let layout = &p.catalog.layout;
         if team.show_score {
             let Some(w) = layout.binding("text", points) else {
                 continue;
             };
+            let color = pulse_color(w, pulse, team.bleed, v.tick, f);
             p.place(w.pin);
             match team.target {
-                Some(target) => p.game_text(w, w.at, w.color, format_args!("{}/{target}", team.score)),
-                None => p.game_text(w, w.at, w.color, format_args!("{}", team.score)),
+                Some(target) => p.game_text(w, w.at, color, format_args!("{}/{target}", team.score)),
+                None => p.game_text(w, w.at, color, format_args!("{}", team.score)),
             }
         } else if let Some(count) = team.reinforcements {
             let Some(w) = layout.binding("text", reserve) else {
                 continue;
             };
+            let color = pulse_color(w, pulse, team.bleed, v.tick, f);
             p.place(w.pin);
-            p.game_text(w, w.at, w.color, format_args!("{count}"));
+            p.game_text(w, w.at, color, format_args!("{count}"));
         }
     }
 }
@@ -705,6 +710,80 @@ fn own_first<'v, 'a>(v: &'v BattleView<'a>) -> [&'v Team<'a>; 2] {
     } else {
         [first, second]
     }
+}
+
+/// A HUD element's pulse driven by an event (`EventPulseRate`), as the 2005 game runs it for
+/// the team counters: the event carries the seconds between pulses, which for a team's
+/// `bleedRate` is 1 / its bleed rate (a never-ending wait while it does not bleed), and a new
+/// value starts the count again. The count runs in the game's frames (60 a second here): a
+/// pulse comes on the first frame it reaches zero, turns the element its change colour, and
+/// each frame after takes it 1/60 / `ColorChangeRate` of the way back to its own colour.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct BleedPulse {
+    /// The bleed rate the count runs for, and the tick the count started.
+    rate: f32,
+    since: u32,
+    /// The last pulse before the count started again, still easing.
+    earlier: Option<u32>,
+}
+
+/// A change of the event's value smaller than this keeps the running count.
+const PULSE_CHANGE: f64 = 1e-4;
+
+impl BleedPulse {
+    /// The seconds between pulses for `rate` (the event's value).
+    fn period(rate: f32) -> f64 {
+        if rate > 0. {
+            1. / f64::from(rate)
+        } else {
+            f64::from(f32::MAX)
+        }
+    }
+
+    /// The tick of the latest pulse at `tick`, if any.
+    fn latest(&self, tick: u32) -> Option<u32> {
+        let seconds = Self::period(self.rate);
+        let frames = (seconds * 60. - 1e-6).ceil();
+        if frames >= f64::from(u32::MAX) {
+            return self.earlier;
+        }
+        let frames = (frames as u32).max(1);
+        let elapsed = tick.saturating_sub(self.since);
+        if elapsed < frames {
+            return self.earlier;
+        }
+        Some(self.since + elapsed / frames * frames)
+    }
+
+    /// How far the element is its change colour at `tick` and `f` of the next: 1 on a pulse's
+    /// frame, then easing back to 0.
+    fn mix(&mut self, rate: f32, tick: u32, f: f32, change_rate: f64) -> f64 {
+        let rate = if rate.is_finite() { rate.max(0.) } else { 0. };
+        if (Self::period(rate) - Self::period(self.rate)).abs() > PULSE_CHANGE {
+            self.earlier = self.latest(tick);
+            self.rate = rate;
+            self.since = tick;
+        }
+        let Some(pulse) = self.latest(tick) else { return 0. };
+        let step = if change_rate > 0. { (1. / 60. / change_rate).min(1.) } else { 1. };
+        let frames = f64::from(tick.saturating_sub(pulse)) + if f.is_finite() { f64::from(f.clamp(0., 1.)) } else { 0. };
+        (1. - step).powf(frames)
+    }
+}
+
+/// `w`'s colour with its event pulse at `rate`, when its definition has one.
+fn pulse_color(w: &Widget, pulse: &mut BleedPulse, rate: f32, tick: u32, f: f32) -> Color {
+    if w.pulse_event.is_empty() {
+        return w.color;
+    }
+    let mix = pulse.mix(rate, tick, f, w.change_rate);
+    std::array::from_fn(|i| {
+        if i == 3 {
+            w.color[3]
+        } else {
+            w.color[i] + (w.change_color[i] * w.inherit[i] - w.color[i]) * mix
+        }
+    })
 }
 
 /// The game's weapon boxes: the backdrop model, the weapon's own model where its `MeshInfo`

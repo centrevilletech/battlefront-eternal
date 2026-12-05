@@ -100,6 +100,8 @@ pub struct Swbf2Director {
     bleeding: [bool; 3],
     bleed_timers: [f64; 3],
     over_elapsed: Option<f64>,
+    /// The player's team the music last chose for (0: none yet).
+    music_team: usize,
 }
 
 impl Default for Swbf2Director {
@@ -129,6 +131,7 @@ impl Default for Swbf2Director {
             bleeding: [false; 3],
             bleed_timers: [0.0; 3],
             over_elapsed: None,
+            music_team: 0,
         }
     }
 }
@@ -668,6 +671,20 @@ impl Phase {
 
         // Advance director track clocks using the standard Track fields via helper methods.
         self.director.advance_swbf2_tracks(dt, &wanted);
+
+        // The music is the player's own team's: when the team changes (chosen on the spawn screen
+        // after the battle's first note, or a switch later) the other team's tracks stop at once,
+        // whatever their least play time, and this team's take over below.
+        if self.swbf2().is_some_and(|s| s.director.music_team != team) {
+            for id in 0..n_tracks {
+                if self.director.tracks[id].playing() && !wanted.contains(&id) {
+                    self.force_stop_track(id);
+                }
+            }
+            if let Some(swbf2) = self.swbf2_mut() {
+                swbf2.director.music_team = team;
+            }
+        }
 
         // Stop earlier stage track when a new stage is active and `min_play` allows.
         if stage > 0 {

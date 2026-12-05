@@ -101,6 +101,14 @@ pub struct Widget {
     pub text_box: [f64; 2],
     /// Colour pulse rate in cycles per second when authored (`ColorPulseRate`).
     pub pulse: f64,
+    /// The event whose value is the seconds between this element's colour pulses
+    /// (`EventPulseRate`), or empty.
+    pub pulse_event: String,
+    /// The colour a pulse turns the element (`ColorChange`, white unless authored), before
+    /// it eases back to its own colour.
+    pub change_color: [f64; 3],
+    /// How long the ease back takes, in seconds (`ColorChangeRate`, 0.3 unless authored).
+    pub change_rate: f64,
     /// Fade in, hold and fade out in seconds following the enable event.
     pub fade: [f64; 3],
     /// Additional sustain time (`FadeSustainTime`) in seconds before fade out.
@@ -431,6 +439,9 @@ impl Layout {
                 [w * PLANE[0] * scale[0], h * PLANE[1] * scale[1]]
             },
             pulse: node.numbers("ColorPulseRate", [0.])?[0].max(0.),
+            pulse_event: node.word("EventPulseRate").to_owned(),
+            change_color: node.numbers("ColorChange", [255.; 3])?.map(|c| (c / 255.).clamp(0., 1.)),
+            change_rate: node.numbers("ColorChangeRate", [0.3])?[0].max(0.),
             fade: [
                 node.numbers("FadeInTime", [0.])?[0].max(0.),
                 node.numbers("FadeHoldTime", [0.])?[0].max(0.),

@@ -149,6 +149,9 @@ pub fn resolve_executable_target(opts: &ResolveTargetOptions) -> ShortcutTarget 
     let icon_name = if is_win { "icon.ico" } else { "icon.png" };
     let baked_name = if is_win { crate::icon::ICO_NAME.to_string() } else { crate::icon::png_name(256) };
     let icon_candidates = [
+        // The shortcut copy beside the icon folders keeps its name when a later bake replaces
+        // the folder: the shortcut keeps an icon and shows each bake (crate::icon::SHORTCUT_PNG).
+        opts.baked_icon.as_ref().and_then(|d| d.parent()).map(|root| crate::icon::shortcut_icon(root, is_win)),
         opts.baked_icon.as_ref().map(|d| d.join(&baked_name)),
         opts.resources_path.as_ref().map(|r| r.join(icon_name)),
         opts.exec_path.parent().map(|p| p.join(icon_name)),
@@ -410,6 +413,80 @@ pub fn ensure_steam_shortcut(
     }
 }
 
+/// Points the Battlefront Eternal shortcut's icon, in every Steam account, at the icon this app
+/// gives it now ([`resolve_executable_target`]: the shortcut copy of the icon in use), when the
+/// icon it has is one this app gave it: a file in the player's icon folder (`icon_root`: an
+/// earlier bake's, which a later bake deletes) or the packaged icon. A shortcut whose icon the
+/// player chose, every other field and every other shortcut stay as they are, and a list this
+/// app could not write back byte for byte is not touched. Returns the files changed.
+pub fn refresh_shortcut_icon(
+    opts: &ResolveTargetOptions,
+    home: Option<&Path>,
+    extra_roots: &[PathBuf],
+    icon_root: &Path,
+) -> Vec<PathBuf> {
+    let target = resolve_executable_target(opts);
+    if target.icon.is_empty() {
+        return Vec::new();
+    }
+    let packaged = resolve_executable_target(&ResolveTargetOptions { baked_icon: None, ..opts.clone() }).icon;
+    let mut updated = Vec::new();
+    for config_dir in steam_userdata_dirs(&opts.platform, home, &opts.env, extra_roots) {
+        let vdf_file = config_dir.join("shortcuts.vdf");
+        let Ok(bytes) = fs::read(&vdf_file) else { continue };
+        let Ok(mut shortcuts) = parse_shortcuts_vdf(&bytes) else { continue };
+        // Only a list read whole: what this app writes back is then the same but for the icon.
+        if serialize_shortcuts_vdf(&shortcuts) != bytes {
+            continue;
+        }
+        let mut changed = false;
+        for entry in shortcuts.iter_mut().filter(|e| matches_bfe_shortcut(e, Some(&target.exe))) {
+            let ours = entry.icon == packaged || (!entry.icon.is_empty() && Path::new(&entry.icon).starts_with(icon_root));
+            if ours && entry.icon != target.icon {
+                entry.icon.clone_from(&target.icon);
+                changed = true;
+            }
+        }
+        if changed
+            && crate::settings::write_atomic(&config_dir, "shortcuts.vdf", &serialize_shortcuts_vdf(&shortcuts), |b| {
+                parse_shortcuts_vdf(b).is_ok()
+            })
+            .is_ok()
+        {
+            updated.push(vdf_file);
+        }
+    }
+    updated
+}
+
+/// [`refresh_shortcut_icon`] for this process, the menu's content folder as `project_root` (as
+/// the Steam offer passes it), once the icon in use is known; not while Steam runs (it writes its
+/// own copy of the list when it closes): the next start tries again. Returns the files changed.
+pub fn refresh_shortcut_icon_here(user_data: &Path, project_root: &Path) -> Vec<PathBuf> {
+    let platform = if cfg!(target_os = "windows") {
+        "win32"
+    } else if cfg!(target_os = "macos") {
+        "darwin"
+    } else {
+        "linux"
+    };
+    let env: BTreeMap<String, String> = std::env::vars().collect();
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from);
+    if crate::steam::client::is_steam_client_running(platform, home.as_deref(), &env) {
+        return Vec::new();
+    }
+    let opts = ResolveTargetOptions {
+        platform: platform.into(),
+        env,
+        exec_path: std::env::current_exe().unwrap_or_else(|_| PathBuf::from("bfe-client")),
+        packaged: true,
+        project_root: project_root.to_path_buf(),
+        resources_path: None,
+        baked_icon: crate::icon::current(user_data),
+    };
+    refresh_shortcut_icon(&opts, home.as_deref(), &[], &crate::icon::icon_root(user_data))
+}
+
 /// Read-only inspection status of the Battlefront Eternal non-Steam shortcut.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -464,5 +541,95 @@ pub fn inspect_steam_shortcut(
         game_id,
         exe: target.exe,
         account_count: config_dirs.len(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A user folder whose icon in use is the bake `key`, with its shortcut copies made.
+    fn baked(user: &Path, key: &str) -> PathBuf {
+        let dir = crate::icon::cache_dir(user, key);
+        fs::create_dir_all(&dir).unwrap();
+        for name in crate::icon::expected_files() {
+            fs::write(dir.join(&name), format!("{key} {name}")).unwrap();
+        }
+        fs::write(dir.join("done"), "1 s\n").unwrap();
+        fs::write(crate::icon::icon_root(user).join("current"), key).unwrap();
+        crate::icon::refresh_shortcut_icons(user, &dir);
+        dir
+    }
+
+    fn options(root: &Path, platform: &str, baked_icon: Option<PathBuf>) -> ResolveTargetOptions {
+        let app_image = root.join("Battlefront-Eternal.AppImage");
+        ResolveTargetOptions {
+            platform: platform.into(),
+            env: BTreeMap::from([("APPIMAGE".to_string(), app_image.to_string_lossy().into_owned())]),
+            exec_path: app_image,
+            packaged: true,
+            project_root: root.to_path_buf(),
+            resources_path: None,
+            baked_icon,
+        }
+    }
+
+    #[test]
+    fn the_shortcut_icon_is_the_copy_that_outlives_each_bake() {
+        let root = std::env::temp_dir().join(format!("bfe-shortcut-icon-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let user = root.join("user");
+        let dir = baked(&user, "0a1b");
+        let icons = crate::icon::icon_root(&user);
+        let linux = resolve_executable_target(&options(&root, "linux", Some(dir.clone())));
+        assert_eq!(linux.icon, icons.join("shortcut.png").to_string_lossy());
+        let windows = resolve_executable_target(&options(&root, "win32", Some(dir)));
+        assert_eq!(windows.icon, icons.join("shortcut.ico").to_string_lossy());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn an_icon_this_app_gave_the_shortcut_follows_the_bake_and_a_chosen_one_stays() {
+        let root = std::env::temp_dir().join(format!("bfe-shortcut-refresh-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let user = root.join("user");
+        let steam = root.join("steam");
+        let config = steam.join("userdata/12345678/config");
+        fs::create_dir_all(&config).unwrap();
+        fs::write(root.join("icon.png"), "PNG").unwrap();
+        // Before: the shortcut points at an earlier bake's folder (deleted by the later bake),
+        // another one named the same has the player's own picture, and another game's is there.
+        let packaged = resolve_executable_target(&options(&root, "linux", None));
+        let ours = ShortcutEntry {
+            app_name: SHORTCUT_NAME.into(),
+            exe: quote_exe(&packaged.exe),
+            icon: crate::icon::cache_dir(&user, "9f9f").join("icon-256.png").to_string_lossy().into_owned(),
+            launch_options: STEAM_ARG.into(),
+            tags: vec!["Favorite".into()],
+            ..ShortcutEntry::default()
+        };
+        let chosen = ShortcutEntry { icon: "/home/p/Pictures/my-bfe.png".into(), ..ours.clone() };
+        let other = ShortcutEntry { app_name: "Other Game".into(), exe: "\"/games/other\"".into(), icon: "/games/other.png".into(), ..ShortcutEntry::default() };
+        let before = serialize_shortcuts_vdf(&[ours, chosen, other]);
+        fs::write(config.join("shortcuts.vdf"), &before).unwrap();
+        // As written (the list's own app ids filled in).
+        let [ours, chosen, other]: [ShortcutEntry; 3] = parse_shortcuts_vdf(&before).unwrap().try_into().unwrap();
+
+        let dir = baked(&user, "0a1b");
+        let opts = options(&root, "linux", Some(dir));
+        let icons = crate::icon::icon_root(&user);
+        assert_eq!(refresh_shortcut_icon(&opts, None, std::slice::from_ref(&steam), &icons), vec![config.join("shortcuts.vdf")]);
+        let after = parse_shortcuts_vdf(&fs::read(config.join("shortcuts.vdf")).unwrap()).unwrap();
+        let copy = icons.join("shortcut.png").to_string_lossy().into_owned();
+        assert_eq!(after[0], ShortcutEntry { icon: copy, ..ours });
+        assert_eq!(after[1], chosen, "a picture the player chose stays");
+        assert_eq!(after[2], other);
+        // Nothing left to change.
+        assert!(refresh_shortcut_icon(&opts, None, std::slice::from_ref(&steam), &icons).is_empty());
+        // The packaged icon this app gave a shortcut before any bake follows too.
+        let early = ShortcutEntry { icon: packaged.icon.clone(), ..after[0].clone() };
+        fs::write(config.join("shortcuts.vdf"), serialize_shortcuts_vdf(&[early])).unwrap();
+        assert_eq!(refresh_shortcut_icon(&opts, None, &[steam], &icons).len(), 1);
+        let _ = fs::remove_dir_all(&root);
     }
 }
