@@ -391,6 +391,14 @@ pub fn lock_range(weapon: &Value) -> Result<f64, PowerDefError> {
     reader.nonnegative(reader.number(weapon, "LockOnRange", Some(0.0))?)
 }
 
+/// Whether a secondary weapon of `base` firing ordnance of `ordnance` is a
+/// power: an area effect weapon, or a gun firing an emitter. The one rule the
+/// power kits, the battle's trigger dispatch and the player's own prediction
+/// share (`units::infantry::power_weapon`).
+pub fn is_power(base: &str, ordnance: &str) -> bool {
+    base.eq_ignore_ascii_case("areaeffectweapon") || (base.eq_ignore_ascii_case("cannon") && ordnance.eq_ignore_ascii_case("emitterordnance"))
+}
+
 /// Read one weapon record. `Ok(None)` means the weapon is not a hero power
 /// this module runs (a gun, a blade, a thrown blade, a dispenser, or any
 /// weapon on the primary trigger).
@@ -405,6 +413,9 @@ pub fn from_weapon(weapon: &Value) -> Result<Option<PowerDef>, PowerDefError> {
     let base = weapon.get("base").and_then(Value::as_str).unwrap_or("");
     let ord = weapon.get("ordnance");
     let ord_base = ord.and_then(|o| o.get("base")).and_then(Value::as_str).unwrap_or("");
+    if !is_power(base, ord_base) {
+        return Ok(None);
+    }
     let (effect, on_press) = if base.eq_ignore_ascii_case("areaeffectweapon") {
         (area(&reader, weapon)?, true)
     } else if base.eq_ignore_ascii_case("cannon") && ord_base.eq_ignore_ascii_case("emitterordnance") {

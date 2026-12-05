@@ -240,8 +240,14 @@ weapon whose soldier may not fire stops (a charge ends with nothing thrown, a
 shot in its wind-up is not fired) and a charge spends no press, a 2005
 soldier's fire press ends his sprint and fires on that tick, and a weapon's zoom
 ends when its soldier may not fire, reloads, rolls up as a droideka, takes a
-remote droid, changes his gun in hand on a rearm or boards in Space.
-A `bfe-sim-40` peer gets the update message. No record kind is added.
+remote droid, changes his gun in hand on a rearm or boards in Space. The 2005
+soldier's own body (record kind 2, still revision 1) now sets bits 3 and 4 of
+its `moves` byte for a press of the primary and of the secondary trigger still
+waiting, so his prediction takes them back with each correction; earlier
+builds kept those bits zero, and the combat checkpoint that was to use them
+needs another home. A `bfe-sim-40` peer gets the update message: the hello's
+simulation revision is compared before any snapshot is sent, so no earlier
+build reads these bits. No record kind is added.
 Update clients and dedicated servers together. A 2004 battle publishes and exchanges
 what it did under `bfe-sim-29` and protocol 3: the same input tables,
 numeric adapter and decoder, the same snapshot and own-correction bytes, the

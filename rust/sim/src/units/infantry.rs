@@ -7,7 +7,7 @@ mod throw;
 mod weapon_input;
 pub(super) use weapon_input::{mask_special_actions, offhand_power};
 pub(super) use hero_powers::{input as power_input, kit_slots, pass as powers_pass};
-pub(crate) use weapon_input::special_action;
+pub(crate) use weapon_input::{detonator_trigger_all, press_taker, reload_allowed, takes_press, PressTaker};
 pub mod contact;
 pub mod hero_audio;
 mod hero_powers;
@@ -1647,7 +1647,7 @@ impl Infantry {
     }
 
     /// The player's presses still waiting to be spent (`Units::combat_update`).
-    pub(super) fn pending_fire(&self, id: u32, generation: f64) -> [bool; 2] {
+    pub(crate) fn pending_fire(&self, id: u32, generation: f64) -> [bool; 2] {
         self.lives
             .get(id as usize)
             .and_then(Option::as_ref)
@@ -2151,10 +2151,11 @@ impl Infantry {
             allowed
         } else {
             let fire_bit = combo::ComboButton::Fire.bit();
-            let suppress_sprint = fire_suppresses_sprint
-                || (controls.melee_held & fire_bit != 0)
-                || (controls.melee_pressed & fire_bit != 0)
-                || controls.offhand_pressed;
+            let suppress_sprint = human
+                && (fire_suppresses_sprint
+                    || (controls.melee_held & fire_bit != 0)
+                    || (controls.melee_pressed & fire_bit != 0)
+                    || controls.offhand_pressed);
             if suppress_sprint {
                 step.actions.sprint = false;
             }
@@ -2170,7 +2171,7 @@ impl Infantry {
             )?
         };
         life.allow_fire = allowed;
-        life.allow_reload = !was_locked && body.lock == 0.0;
+        life.allow_reload = reload_allowed(was_locked, body.lock);
         if !allowed {
             life.offhand_pressed = false;
         }
@@ -4192,6 +4193,30 @@ mod input_tests {
             .advance(&mut movement, &mut collision, 0, 1, class_name, 1., true, true, Controls { sprint: true, ..Controls::default() }, false, None, None, &mut body, &forward, dt, world, -1)
             .unwrap();
         assert!(infantry.lives[0].unwrap().movement.sprint_time.is_some());
+    }
+
+    // A bot's fire leaves its sprint alone (`fire_suppresses_sprint` is a player's rule until a 2005
+    // bot's sprint is measured), whatever it presses.
+    #[test]
+    fn swbf2_a_bots_fire_leaves_its_sprint_alone() {
+        let (mut infantry, mut movement, mut collision, world, mut body, class_name) = jetpack_rig();
+        infantry.classes[0].tuning.sprint.forward = 1.5;
+        movement.swbf2.set_class(class_name, infantry.classes[0].tuning).unwrap();
+        let dt = 1.0 / 60.0;
+        let forward = MoveInput { forward: 1.0, ..MoveInput::default() };
+        let mut step = |controls: Controls, fire: bool| {
+            infantry
+                .advance(&mut movement, &mut collision, 0, 1, class_name, 1., false, true, controls, fire, None, None, &mut body, &forward, dt, world, -1)
+                .unwrap();
+            infantry.lives[0].unwrap().movement.sprint_time.is_some()
+        };
+        for _ in 0..20 {
+            step(Controls::default(), false);
+        }
+        let sprinting = (0..5).map(|_| step(Controls { sprint: true, ..Controls::default() }, false)).last();
+        assert_eq!(sprinting, Some(true), "the bot sprints");
+        let fire = combo::ComboButton::Fire.bit();
+        assert!(step(Controls { sprint: true, melee_held: fire, melee_pressed: fire, ..Controls::default() }, true), "the bot sprints on");
     }
 
     // A 2005 soldier who falls 25 m lands hard: the battle lets him fire in the fall, holds his

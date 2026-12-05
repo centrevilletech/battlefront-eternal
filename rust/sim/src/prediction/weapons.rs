@@ -2,12 +2,13 @@
 //! and mirrors; this owner retains weapons, selections and barrel counters.
 //! No gameplay or presentation callback runs inside a command.
 
-use crate::combat::defs::{Js, JsObj, Level, WeaponBase, WeaponClass, WeaponDefs, K};
+use crate::combat::defs::{Js, JsObj, WeaponClass, WeaponDefs, K};
 use crate::combat::weapons::{
     Admission, Aim, Arsenal, ArsenalInput, Shot, ShotKind, Trigger, WeaponDraws,
 };
 use crate::gen::{Posture, Weapon, ClientValueKind, ClientWeapons, ClientArsenalTail, ClientBarrelResult};
 use crate::store::DefId;
+use crate::units::infantry::detonator_trigger_all;
 use jsrt::conv::{js_max, js_mod};
 use bfe_family::GameFamily;
 use std::rc::Rc;
@@ -342,7 +343,10 @@ impl Session {
                 }
                 let mut taken = [false; 2];
                 if self.soldier_abilities {
-                    taken = Self::swbf2_filter_triggers(&self.defs, &mut arsenal, &mut input, blocked);
+                    // A 2005 soldier's `rolled` word is his movement's refusal
+                    // to fire; a droideka's is its roll, and a droideka's one
+                    // taker, its shield, waits on the whole `blocked` anyway.
+                    taken = Self::swbf2_filter_triggers(&self.defs, &mut arsenal, &mut input, rolled, blocked);
                 } else {
                     Self::released_filter_triggers(&self.defs, &arsenal, &mut input);
                 }
@@ -478,35 +482,33 @@ impl Session {
         }
     }
 
-    /// The triggers a 2005 soldier's arsenal does not answer: a flown droid's,
-    /// a deployed detpack's (its press is the detonation), a shield's and an
-    /// ability's. Returns, for each channel, whether one of them took the
-    /// press; while his guns are held (`blocked`) the battle sets off and
-    /// toggles nothing, so such a press waits.
-    fn swbf2_filter_triggers(defs: &WeaponDefs, arsenal: &mut Arsenal<'_>, input: &mut ArsenalInput, blocked: bool) -> [bool; 2] {
+    /// The triggers a 2005 soldier's arsenal does not answer: an ability's, a
+    /// flown droid's, a deployed detpack's (its press is the detonation) and a
+    /// shield's, by the battle's own rule (`press_taker`, `takes_press`).
+    /// Returns, for each channel, whether one of them took the press; one that
+    /// cannot answer yet (`refused`: his movement refuses to fire; `blocked`:
+    /// that or his body cannot fire) leaves the press waiting.
+    fn swbf2_filter_triggers(defs: &WeaponDefs, arsenal: &mut Arsenal<'_>, input: &mut ArsenalInput, refused: bool, blocked: bool) -> [bool; 2] {
+        use crate::units::infantry::{press_taker, takes_press, PressTaker};
         let mut taken = [false; 2];
         for (channel, trigger) in [&mut input.primary, &mut input.secondary]
             .into_iter()
             .enumerate()
         {
-            if let Some(index) = arsenal.current(defs, channel) {
-                let weapon = &arsenal.weapons[index];
-                let def = weapon.level(defs.class(weapon.def));
-                let droid = weapon.deployed && def.get(K::Droid).truthy();
-                // A deployed detpack's press is its detonation: the pack
-                // is gone from that press on, in prediction as in battle.
-                let detonates = weapon.deployed && detonator_trigger_all(def) && !blocked;
-                let other = def.get(K::Base).is_str("shield") || crate::units::infantry::special_action(defs.class(weapon.def));
-                if droid || detonates || other {
-                    if trigger.pressed && (droid || !blocked) {
-                        taken[channel] = true;
-                    }
-                    if detonates && trigger.pressed {
-                        arsenal.weapons[index].deployed = false;
-                    }
-                    *trigger = Trigger::default();
+            let Some(index) = arsenal.current(defs, channel) else { continue };
+            let taker = press_taker(defs, &arsenal.weapons[index], channel);
+            if taker == PressTaker::Arsenal {
+                continue;
+            }
+            if trigger.pressed && takes_press(taker, refused, blocked) {
+                taken[channel] = true;
+                // A deployed detpack's press is its detonation: the pack is
+                // gone from that press on, in prediction as in battle.
+                if taker == PressTaker::Detonation {
+                    arsenal.weapons[index].deployed = false;
                 }
             }
+            *trigger = Trigger::default();
         }
         taken
     }
@@ -561,15 +563,6 @@ impl Session {
             self.output.extend(out);
         }
     }
-}
-
-/// A detpack: the 2005 detonator base with remote triggering. Prediction
-/// sessions configure authored weapons through the legacy class
-/// constructor, which leaves the base as Other, so the authored base
-/// string counts beside the family-aware kind.
-fn detonator_trigger_all(def: &Level) -> bool {
-    (def.kind == WeaponBase::Detonator || def.get(K::Base).is_str("detonator"))
-        && def.get(K::TriggerAll).truthy()
 }
 
 // ClientPrediction shares the existing cold tagged-definition reader with
@@ -760,7 +753,7 @@ mod detonator_filter_tests {
             secondary: Trigger { pressed: true, held: true, seed: None, late: 0.0 },
             reload: false,
         };
-        assert_eq!(Session::swbf2_filter_triggers(&defs, &mut arsenal, &mut input, false), [false, true]);
+        assert_eq!(Session::swbf2_filter_triggers(&defs, &mut arsenal, &mut input, false, false), [false, true]);
         assert_eq!(input.secondary, Trigger::default());
         // The press detonated the pack: it is deployed no longer, and the
         // next press throws again.
@@ -770,7 +763,7 @@ mod detonator_filter_tests {
             secondary: Trigger { pressed: true, held: true, seed: None, late: 0.0 },
             reload: false,
         };
-        assert_eq!(Session::swbf2_filter_triggers(&defs, &mut arsenal, &mut input, false), [false, false]);
+        assert_eq!(Session::swbf2_filter_triggers(&defs, &mut arsenal, &mut input, false, false), [false, false]);
         assert!(input.secondary.pressed && input.secondary.held);
 
         // While his guns are held the battle sets nothing off: the press waits for them.
@@ -781,7 +774,7 @@ mod detonator_filter_tests {
             secondary: Trigger { pressed: true, held: true, seed: None, late: 0.0 },
             reload: false,
         };
-        assert_eq!(Session::swbf2_filter_triggers(&defs, &mut arsenal, &mut input, true), [false, false]);
+        assert_eq!(Session::swbf2_filter_triggers(&defs, &mut arsenal, &mut input, true, true), [false, false]);
         assert!(arsenal.weapons[0].deployed);
 
         // With no pack out, the same press is a throw and passes through.
@@ -792,8 +785,54 @@ mod detonator_filter_tests {
             secondary: Trigger { pressed: true, held: true, seed: None, late: 0.0 },
             reload: false,
         };
-        assert_eq!(Session::swbf2_filter_triggers(&defs, &mut arsenal, &mut input, false), [false, false]);
+        assert_eq!(Session::swbf2_filter_triggers(&defs, &mut arsenal, &mut input, false, false), [false, false]);
         assert!(input.secondary.pressed && input.secondary.held);
+    }
+
+    fn obj(fields: Vec<(&str, Js)>) -> Rc<JsObj> {
+        Rc::new(JsObj { fields: fields.into_iter().map(|(k, v)| (Rc::from(k), v)).collect(), def: None })
+    }
+
+    /// One weapon of `fields`, its droid or packs out or not, as the session reads it.
+    fn one(fields: Vec<(&str, Js)>, deployed: bool) -> (WeaponDefs, Vec<Weapon>, [f64; 2]) {
+        let mut defs = WeaponDefs::default();
+        defs.set(DefId(0), Session::class(obj(fields)));
+        let mut weapon = Weapon::create(DefId(0), &defs, true);
+        weapon.deployed = deployed;
+        (defs, vec![weapon], [0.0, 0.0])
+    }
+
+    fn secondary_press() -> ArsenalInput {
+        ArsenalInput { primary: Trigger::default(), secondary: Trigger { pressed: true, held: true, seed: None, late: 0.0 }, reload: false }
+    }
+
+    // The prediction answers a press its arsenal does not by the battle's own rule
+    // (`press_taker`, `takes_press`): a flown droid's press waits while his movement
+    // refuses to fire (a roll) and flies the droid whatever holds only his body (his
+    // gun under water); an ability takes its press under water too; a power (a gun
+    // firing an emitter on the secondary trigger) is the soldier's, never the arsenal's.
+    #[test]
+    fn the_prediction_answers_a_press_by_the_battles_rule() {
+        let check = |fields: Vec<(&str, Js)>, deployed: bool, refused: bool, blocked: bool| {
+            let (defs, mut weapons, mut selected) = one(fields, deployed);
+            let mut arsenal = Arsenal { weapons: &mut weapons, selected: &mut selected };
+            let mut input = secondary_press();
+            let taken = Session::swbf2_filter_triggers(&defs, &mut arsenal, &mut input, refused, blocked);
+            (taken[1], input.secondary.pressed)
+        };
+        let droid = || vec![("base", Js::Str("remote".into())), ("channel", Js::Num(1.0)),
+            ("ordnance", Js::Obj(obj(vec![("base", Js::Str("droid".into()))])))];
+        assert_eq!(check(droid(), true, true, true), (false, false), "a roll: the press waits");
+        assert_eq!(check(droid(), true, false, true), (true, false), "under water: the droid flies");
+        let melee = || vec![("base", Js::Str("melee".into())), ("channel", Js::Num(1.0))];
+        assert_eq!(check(melee(), false, false, true), (true, false), "under water: the ability takes it");
+        assert_eq!(check(melee(), false, true, true), (false, false), "a roll: the press waits");
+        let power = || vec![("base", Js::Str("cannon".into())), ("channel", Js::Num(1.0)), ("RoundsPerClip", Js::Num(1.0)),
+            ("ordnance", Js::Obj(obj(vec![("base", Js::Str("emitterordnance".into()))])))];
+        assert_eq!(check(power(), false, false, false), (true, false), "a power is the soldier's");
+        // A gun keeps its press for the arsenal.
+        let gun = vec![("base", Js::Str("cannon".into())), ("channel", Js::Num(1.0)), ("RoundsPerClip", Js::Num(1.0))];
+        assert_eq!(check(gun, false, false, false), (false, true));
     }
 
     #[test]

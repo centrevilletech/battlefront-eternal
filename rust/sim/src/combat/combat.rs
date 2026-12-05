@@ -764,54 +764,58 @@ pub fn update_buffered(c: &mut Combat, id: u32, u: &mut Unit, defs: &CombatDefs,
         return;
     }
     let mut input = weapon_input(id, u, edges);
-    // A remote weapon whose droid is out: fire flies it again, reload blows
-    // it up (AllowDestruct).
+    // Whether each remote's droid is out.
     for i in 0..c.weapons.len() {
-        let level = c.weapons[i].level(class_of(c, defs, i));
-        if !level.get(K::Droid).truthy() {
+        if !c.weapons[i].level(class_of(c, defs, i)).get(K::Droid).truthy() {
             continue;
         }
-        let allow_destruct = level.get(K::AllowDestruct).clone();
         c.weapons[i].admit_shot = true;
-        let droid = world.remote_of(i as u32);
-        c.weapons[i].deployed = droid.is_some();
-        let channel = c.weapons[i].channel(&defs.weapons);
-        let Some(droid) = droid else { continue };
-        if current(c, defs, channel as usize) != Some(i) {
-            continue;
-        }
-        let pressed = if channel == 0.0 { input.primary.pressed } else { input.secondary.pressed };
-        if pressed {
-            world.remote_enter(droid, u, c);
-            let trigger = if channel == 0.0 { &mut input.primary } else { &mut input.secondary };
-            trigger.pressed = false;
-            trigger.held = false;
-            scratch.presses_spent[usize::from(channel != 0.0)] = true;
-        } else if input.reload && !matches!(allow_destruct, Js::Num(x) if x == 0.0) {
-            world.remote_kill(droid, u, c);
-            input.reload = false;
-        }
+        c.weapons[i].deployed = world.remote_of(i as u32).is_some();
     }
     let fire_permitted = world.fire_permitted();
     let family = world.battle_family();
     let primary = select_weapons(c, u, defs, family, fire_permitted);
     let b = body(u);
     let blocked = fire_blocked(&b, c.gun_underwater, stick, family == bfe_family::GameFamily::Swbf2) || !fire_permitted;
-    // Battlefront II detonator (`base = "detonator"`, `TriggerAll = 1`): pressing
-    // its trigger while a pack is deployed detonates all live packs immediately,
-    // even while reloading or out of ammo, without throwing a new pack.
-    if family == bfe_family::GameFamily::Swbf2 && !blocked {
-        for ch in 0..2usize {
-            let Some(i) = current(c, defs, ch) else { continue };
-            let level = c.weapons[i].level(class_of(c, defs, i));
-            if level.kind == WeaponBase::Detonator && level.get(K::TriggerAll).truthy() {
-                // The snapshot carries the deployed flag, so the player's
-                // own prediction knows this press detonates and does not
-                // predict another throw that never happens.
+    // Who answers each press, by the weapon in hand once the switch is made
+    // (`press_taker`, the rule the player's own prediction asks too). A press
+    // reaches here only while his movement lets him fire (`Units::combat_update`
+    // lets it go otherwise), so it is `takes_press` with nothing refused.
+    use crate::units::infantry::{press_taker, takes_press, PressTaker};
+    for ch in 0..2usize {
+        let Some(i) = current(c, defs, ch) else { continue };
+        let trig = if ch == 0 { &mut input.primary } else { &mut input.secondary };
+        match press_taker(&defs.weapons, &c.weapons[i], ch) {
+            // A remote whose droid is out: fire flies it again, reload blows
+            // it up (AllowDestruct).
+            PressTaker::Droid => {
+                let Some(droid) = world.remote_of(i as u32) else { continue };
+                let allow_destruct = c.weapons[i].level(class_of(c, defs, i)).get(K::AllowDestruct).clone();
+                if trig.pressed && takes_press(PressTaker::Droid, false, blocked) {
+                    world.remote_enter(droid, u, c);
+                    *trig = Trigger { pressed: false, held: false, ..*trig };
+                    scratch.presses_spent[ch] = true;
+                } else if input.reload && !matches!(allow_destruct, Js::Num(x) if x == 0.0) {
+                    world.remote_kill(droid, u, c);
+                    input.reload = false;
+                }
+            }
+            // Battlefront II detonator (`base = "detonator"`, `TriggerAll = 1`):
+            // pressing its trigger while a pack is deployed detonates all live
+            // packs immediately, even while reloading or out of ammo, without
+            // throwing a new pack. The snapshot carries the deployed flag, so
+            // the player's own prediction knows this press detonates and does
+            // not predict another throw that never happens.
+            _ if family == bfe_family::GameFamily::Swbf2
+                && crate::units::infantry::detonator_trigger_all(c.weapons[i].level(class_of(c, defs, i))) =>
+            {
+                if blocked {
+                    continue;
+                }
                 let deployed = world.detonator_deployed(i as u32, c);
                 c.weapons[i].deployed = deployed;
-                let trig = if ch == 0 { &mut input.primary } else { &mut input.secondary };
-                if trig.pressed && deployed {
+                let taker = press_taker(&defs.weapons, &c.weapons[i], ch);
+                if taker == PressTaker::Detonation && trig.pressed && takes_press(taker, false, blocked) {
                     world.detonator_trigger(i as u32, u, c);
                     // Every pack is gone: this tick's snapshot says so, and a
                     // prediction restored from it throws on the next press.
@@ -820,18 +824,17 @@ pub fn update_buffered(c: &mut Combat, id: u32, u: &mut Unit, defs: &CombatDefs,
                     scratch.presses_spent[ch] = true;
                 }
             }
-        }
-    }
-    // A droideka's shield goes up or down with each press of its trigger.
-    if let Some(g) = current(c, defs, 1) {
-        if c.weapons[g].level(class_of(c, defs, g)).kind==WeaponBase::Shield {
-            if input.secondary.pressed && !blocked {
-                if let UnitBody::Droideka(d) = &mut u.soldier {
-                    d.toggle_shield();
+            // A droideka's shield goes up or down with each press of its trigger.
+            PressTaker::Shield if ch == 1 => {
+                if trig.pressed && takes_press(PressTaker::Shield, false, blocked) {
+                    if let UnitBody::Droideka(d) = &mut u.soldier {
+                        d.toggle_shield();
+                    }
+                    scratch.presses_spent[1] = true;
                 }
-                scratch.presses_spent[1] = true;
+                *trig = Trigger::default();
             }
-            input.secondary = Trigger::default();
+            _ => {}
         }
     }
     aim(c, &b, eye_height);
@@ -2861,6 +2864,15 @@ mod rearm_tests {
     struct ZoomTestWorld {
         permitted: bool,
         family: bfe_family::GameFamily,
+        /// The weapon whose droid is out, and how often a press flew it.
+        droid: Option<u32>,
+        entered: u32,
+    }
+
+    impl ZoomTestWorld {
+        fn new(family: bfe_family::GameFamily) -> Self {
+            Self { permitted: true, family, droid: None, entered: 0 }
+        }
     }
 
     impl super::super::weapons::WeaponDraws for ZoomTestWorld {
@@ -2874,8 +2886,8 @@ mod rearm_tests {
     impl CombatWorld for ZoomTestWorld {
         fn fire_permitted(&self) -> bool { self.permitted }
         fn cast(&mut self, _: &Vector3, _: &Vector3, _: f64, _: bool) -> Option<super::super::world::CastHit> { None }
-        fn remote_of(&mut self, _: u32) -> Option<super::super::world::Droid> { None }
-        fn remote_enter(&mut self, _: super::super::world::Droid, _: &mut Unit, _: &mut Combat) {}
+        fn remote_of(&mut self, i: u32) -> Option<super::super::world::Droid> { (self.droid == Some(i)).then_some(super::super::world::Droid(7)) }
+        fn remote_enter(&mut self, _: super::super::world::Droid, _: &mut Unit, _: &mut Combat) { self.entered += 1; }
         fn remote_kill(&mut self, _: super::super::world::Droid, _: &mut Unit, _: &mut Combat) {}
         fn remote_launch(&mut self, _: u32, _: &Vector3, _: &Vector3, _: f64, _: f64, _: Option<f64>, _: &mut Unit, _: &mut Combat) -> bool { true }
         fn lock_on(&mut self, _: &Vector3, _: &Vector3, _: u32, _: &crate::gen::Weapon, _: Option<crate::gen::RepairTarget>, _: bool, _: f64) -> Option<crate::gen::RepairTarget> { None }
@@ -2900,6 +2912,37 @@ mod rearm_tests {
         fn draw_combat(&mut self, _: bool) -> f64 { 0.5 }
         fn text(&self, _: crate::store::StrId) -> String { String::new() }
         fn battle_family(&self) -> bfe_family::GameFamily { self.family }
+    }
+
+    // A press on the tick the secondary switches away from a remote whose droid
+    // is out goes to the weapon switched to, as the gun controller samples fire,
+    // changes the weapon, then fires (and as the player's own prediction does):
+    // it does not fly the droid. Without the switch it does.
+    #[test]
+    fn a_press_with_a_switch_away_from_a_flown_droid_goes_to_the_weapon_switched_to() {
+        let (mut defs, mut combat, unit) = zoom_rifle_setup();
+        let swbf2 = |fields: Vec<(&str, Js)>| WeaponClass::new_for_family(bfe_family::GameFamily::Swbf2,
+            Rc::new(JsObj { fields: fields.into_iter().map(|(k, v)| (Rc::from(k), v)).collect(), def: None }));
+        defs.weapons.set(DefId(1), swbf2(vec![("base", Js::Str("remote".into())), ("channel", Js::Num(1.0)),
+            ("ordnance", Js::Obj(Rc::new(JsObj { fields: vec![(Rc::from("base"), Js::Str("droid".into()))], def: None })))]));
+        defs.weapons.set(DefId(2), swbf2(vec![("base", Js::Str("cannon".into())), ("channel", Js::Num(1.0)),
+            ("RoundsPerClip", Js::Num(4.0)), ("ammo", Js::Num(4.0))]));
+        for def in [DefId(1), DefId(2)] {
+            combat.weapons.push(crate::gen::Weapon::create(def, &defs.weapons, true));
+            combat.seen.push(Seen::default());
+        }
+        let run = |switch: bool| {
+            let (mut combat, mut unit) = (combat.clone(), unit.clone());
+            let mut world = ZoomTestWorld { droid: Some(1), ..ZoomTestWorld::new(bfe_family::GameFamily::Swbf2) };
+            unit.controls.pressed = vec![false, true];
+            unit.intent.buttons[1] = 1.0;
+            unit.intent.next_secondary = switch;
+            let mut scratch = Scratch::default();
+            update_buffered(&mut combat, 0, &mut unit, &defs, 1.0 / 60.0, 0.0, &Edges::default(), &mut world, &mut scratch);
+            (world.entered, combat.selected[1])
+        };
+        assert_eq!(run(false), (1, 0.0), "the press flies the droid");
+        assert_eq!(run(true), (0, 1.0), "the press goes to the weapon switched to");
     }
 
     fn zoom_rifle_setup() -> (CombatDefs, Combat, Unit) {
@@ -2939,7 +2982,7 @@ mod rearm_tests {
     fn zoom_clears_when_fire_not_permitted_and_refuses_zoom_while_blocked() {
         let (defs, mut combat, mut unit) = zoom_rifle_setup();
         let mut scratch = Scratch::default();
-        let mut world = ZoomTestWorld { permitted: true, family: bfe_family::GameFamily::Swbf2 };
+        let mut world = ZoomTestWorld::new(bfe_family::GameFamily::Swbf2);
 
         unit.intent.zoom = true;
         update_buffered(&mut combat, 0, &mut unit, &defs, 1.0 / 60.0, 0.0, &Edges::default(), &mut world, &mut scratch);
@@ -2961,7 +3004,7 @@ mod rearm_tests {
         let (defs, mut combat, mut unit) = zoom_rifle_setup();
         unit.soldier = UnitBody::Droideka(crate::gen::Droideka { mode: 0.0, ..Default::default() });
         let mut scratch = Scratch::default();
-        let mut world = ZoomTestWorld { permitted: true, family: bfe_family::GameFamily::Swbf1 };
+        let mut world = ZoomTestWorld::new(bfe_family::GameFamily::Swbf1);
 
         unit.intent.zoom = true;
         update_buffered(&mut combat, 0, &mut unit, &defs, 1.0 / 60.0, 0.0, &Edges::default(), &mut world, &mut scratch);
@@ -2982,7 +3025,7 @@ mod rearm_tests {
     fn zoom_clears_on_the_same_tick_manual_or_auto_reload_starts() {
         let (defs, mut combat, mut unit) = zoom_rifle_setup();
         let mut scratch = Scratch::default();
-        let mut world = ZoomTestWorld { permitted: true, family: bfe_family::GameFamily::Swbf2 };
+        let mut world = ZoomTestWorld::new(bfe_family::GameFamily::Swbf2);
 
         // Fire one round so clip has 1 of 2 remaining, then zoom in.
         unit.controls.pressed = vec![true, false];

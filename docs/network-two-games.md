@@ -467,8 +467,14 @@ little-endian values:
 
 - `energy:f64`, signed, within the class's energy floor and capacity;
 - `moves:u8`: bit 0 sprint, bits 1 and 2 the roll (0 none, 1 forward, 2
-  left, 3 right), bits 3 and 4 zero (the combat checkpoint, a later
-  revision), bit 5 exhausted, bit 6 tumbling, bit 7 unsupported;
+  left, 3 right), bit 3 and bit 4 a press of the primary and of the secondary
+  trigger that nothing has spent yet while the button is still down (the held
+  trigger the gun answers when it can fire; the client restores them with his
+  weapons), bit 5 exhausted, bit 6 tumbling, bit 7 unsupported. Bits 3 and 4
+  carry the waiting presses from `bfe-sim-41`; earlier builds wrote them zero
+  and refused them set, and never meet them: a client and a server of
+  different simulation revisions are refused at the hello, before any
+  snapshot;
 - while sprinting, `sprintTime:f64` the sprint's acceleration time, within
   zero and the class's sprint acceleration time;
 - while rolling, `rollElapsed:f64` the roll's elapsed time, within zero and
@@ -719,9 +725,10 @@ Revision 1 of the record is the combat code's measured layout, keeping the
 target life identity and absolute clocks its proof needs, read and checked
 against the matched machine (state, transition, grace and attack-group
 indices, finite clocks, deflect masks, target lives) before either the combo
-or the throw is restored. The soldier body's bits 3 (combo) and 4 (thrown
-saber) then say that a correction has a checkpoint, in the next revision of
-kind 2.
+or the throw is restored. The soldier body's bits 3 and 4, once meant to say
+that a correction has a checkpoint (combo, thrown saber), carry the waiting
+trigger presses from `bfe-sim-41`: the checkpoint's presence needs another
+home (a byte of its own) in the next revision of kind 2.
 
 The authority applies a hero's block and its other durable edges one an
 application tick, in the order they were sent, within the life they were

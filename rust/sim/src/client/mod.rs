@@ -121,15 +121,7 @@ pub struct ClientPrediction {
     /// The player holds Endurance's bonus (his published tally): his energy comes back as the
     /// authority's does, 1.5 times as fast.
     swbf2_endurance: bool,
-    /// A 2005 soldier's presses waiting to be spent after each tick this replay
-    /// stepped, by tick (`PENDING_TICKS` of them): a correction's tick takes its
-    /// own from here, as the authority keeps them beside the weapons it sends.
-    swbf2_pending: Vec<(f64, [bool; 2])>,
 }
-
-/// How many ticks of a 2005 soldier's waiting presses the replay keeps: more
-/// than any correction is old.
-const PENDING_TICKS: usize = 256;
 
 impl ClientPrediction {
     /// InfantryPrediction / DroidekaPrediction constructors resolved class
@@ -257,9 +249,6 @@ impl ClientPrediction {
         self.flags.reserve(bodies); self.correction.reserve(2200);
         self.notices.reserve(16384); self.barrels.reserve(128); self.crowd.reserve(1024 * ClientCrowd::WORDS);
         self.swbf2_cmd_controls.reserve(128);
-        if self.swbf2_pending.is_empty() {
-            self.swbf2_pending.resize(PENDING_TICKS, (f64::NAN, [false; 2]));
-        }
         self.arsenal.reserve_native(weapons);
     }
 
@@ -643,7 +632,7 @@ impl ClientPrediction {
                 }
             }
             let swbf2 = self.swbf2.as_mut().expect("swbf2 prediction state");
-            restore_swbf2(&mut self.actor.unit.soldier, &self.correction, swbf2)?;
+            let waiting = restore_swbf2(&mut self.actor.unit.soldier, &self.correction, swbf2)?;
             self.swbf2_controls_held = self.swbf2_frame_held_controls;
             if let (Some(melee), UnitBody::Soldier(s)) = (self.swbf2_melee.as_deref_mut(), &self.actor.unit.soldier) {
                 melee.reconcile(
@@ -659,8 +648,8 @@ impl ClientPrediction {
             self.arsenal.input.clear();
             self.arsenal.input.extend_from_slice(span(words, frame.weapons_at, frame.weapons_words, 1)?);
             self.arsenal.run(WEAPON_RESTORE)?;
-            if !same_life { self.swbf2_pending.clear(); }
-            self.arsenal.pending = self.pending_after(frame.authority_tick);
+            // The authority's waiting presses at that tick, beside its weapons.
+            self.arsenal.pending = waiting;
             self.tick = frame.authority_tick; self.held = frame.held;
             self.sequence = 0.0;
         }
@@ -874,11 +863,13 @@ impl ClientPrediction {
             // A 2005 soldier's completed movement tick decides whether his
             // firearms may fire in it, as on the authority.
             let fire_refused = !can_fire;
+            // Nor may he start a reload in a landing's lock, as on the authority.
+            let lock_after = match &self.actor.unit.soldier { UnitBody::Soldier(s) => s.lock, UnitBody::Droideka(_) => 0.0 };
+            let reload_refused = !crate::units::infantry::reload_allowed(lock > 0.0, lock_after);
             separate(&mut self.actor.unit.soldier, frame.identity, &mut self.crowd);
             if !action(actions, Action::FirePrimary) { counts[0] = 0; }
             if !action(actions, Action::FireSecondary) { counts[1] = 0; }
-            self.swbf2_step_weapons(frame, actions, forward, right, counts, ids, fire_refused)?;
-            self.note_pending(tick);
+            self.swbf2_step_weapons(frame, actions, forward, right, counts, ids, fire_refused, reload_refused)?;
             if tick > self.presented {
                 for shot in &self.arsenal.shots {
                     let w = &self.arsenal.weapons[shot.weapon as usize];
@@ -938,7 +929,7 @@ impl ClientPrediction {
         result.actor_words = match self.kind { SOLDIER => Soldier::WORDS, _ => Droideka::WORDS } as u32;
         result.before_at = self.output.len() as u32; self.output.extend_from_slice(&self.before);
         let (_, state) = self.swbf2.as_ref().expect("swbf2 prediction state");
-        capture_swbf2(&self.actor.unit.soldier, &mut self.correction, state)?;
+        capture_swbf2(&self.actor.unit.soldier, &mut self.correction, state, self.arsenal.pending)?;
         result.correction_at = self.output.len() as u32; result.correction_bytes = self.correction.len() as u32;
         for bytes in self.correction.chunks(4) {
             let mut packed = [0u8; 4]; packed[..bytes.len()].copy_from_slice(bytes);
@@ -1052,21 +1043,8 @@ impl ClientPrediction {
             b(counts[0] == 1 && ids[0] != 0.0), ids[0], b(counts[1] == 1 && ids[1] != 0.0), ids[1]]);
         self.arsenal.run(WEAPON_STEP)
     }
-    /// The presses this replay had waiting after `tick`, if it stepped it.
-    fn pending_after(&self, tick: f64) -> [bool; 2] {
-        self.swbf2_pending.get(tick.rem_euclid(PENDING_TICKS as f64) as usize).filter(|(at, _)| *at == tick).map_or([false; 2], |(_, pending)| *pending)
-    }
-    fn note_pending(&mut self, tick: f64) {
-        if self.swbf2_pending.is_empty() {
-            self.swbf2_pending.resize(PENDING_TICKS, (f64::NAN, [false; 2]));
-        }
-        let at = tick.rem_euclid(PENDING_TICKS as f64) as usize;
-        if let Some(slot) = self.swbf2_pending.get_mut(at) {
-            *slot = (tick, self.arsenal.pending);
-        }
-    }
     fn swbf2_step_weapons(&mut self, f: &ClientFrame, actions: u32, forward: f64, right: f64, counts: [u32; 2], ids: [f64; 2],
-        fire_refused: bool) -> Result<(), &'static str> {
+        fire_refused: bool, reload_refused: bool) -> Result<(), &'static str> {
         let (posture, air, dive, lock, rolled) = match &self.actor.unit.soldier {
             UnitBody::Soldier(s) => (s.posture as u8 as f64, swbf2_air_word(s.air), s.dive != 0.0, s.lock, false),
             UnitBody::Droideka(d) => (if d.rolled() { -1.0 } else { 0.0 }, -1.0, false, 0.0, d.rolled()),
@@ -1077,7 +1055,7 @@ impl ClientPrediction {
         let b = |x| f64::from(x);
         self.arsenal.input.clear();
         self.arsenal.input.extend([f.identity, f.generation, b(primary), b(self.held & PRIMARY != 0), b(secondary), b(self.held & SECONDARY != 0),
-            b(action(actions, Action::Reload)), b(action(actions, Action::NextPrimary)), b(action(actions, Action::PreviousPrimary)),
+            b(action(actions, Action::Reload) && !reload_refused), b(action(actions, Action::NextPrimary)), b(action(actions, Action::PreviousPrimary)),
             b(action(actions, Action::NextSecondary)), b(action(actions, Action::Zoom)), forward, right, posture, air, b(dive), lock, b(rolled || fire_refused), b(f.underwater),
             b(counts[0] == 1 && ids[0] != 0.0), ids[0], b(counts[1] == 1 && ids[1] != 0.0), ids[1]]);
         self.arsenal.run(WEAPON_STEP)
@@ -1154,8 +1132,9 @@ fn held_controls_only(controls: crate::units::infantry::Controls) -> crate::unit
 // formats. Reset only local history and solver scratch; never import another
 // page's smoothing displacement or enable/disable a shared collision body.
 /// A 2005 soldier's body: its revision, the compact body and his life's
-/// movement state, read together and installed only when all are valid.
-pub(crate) fn restore_swbf2(body: &mut UnitBody, bytes: &[u8], swbf2: &mut (Swbf2Tuning, Swbf2State)) -> Result<(), &'static str> {
+/// movement state, read together and installed only when all are valid. The
+/// presses still waiting on his triggers at that tick, for his weapons.
+pub(crate) fn restore_swbf2(body: &mut UnitBody, bytes: &[u8], swbf2: &mut (Swbf2Tuning, Swbf2State)) -> Result<[bool; 2], &'static str> {
     let UnitBody::Soldier(_) = body else { return Err(INVALID) };
     let bytes = swbf2_body::revision_body(bytes)?;
     let (compact, suffix) = bytes.split_at_checked(swbf2_body::compact_len(bytes).ok_or(INVALID)?).ok_or(INVALID)?;
@@ -1163,9 +1142,10 @@ pub(crate) fn restore_swbf2(body: &mut UnitBody, bytes: &[u8], swbf2: &mut (Swbf
     // His power lock, after the movement state, is the HUD's, not the replay's.
     let (suffix, _lock) = swbf2_body::split_lock(suffix)?;
     let state = swbf2_body::read_suffix(suffix, &swbf2.0, swbf2_body::Body::of(&c))?;
+    let waiting = swbf2_body::waiting(suffix)?;
     restore(body, compact)?;
     swbf2.1 = state;
-    Ok(())
+    Ok(waiting)
 }
 pub(crate) fn restore(body: &mut UnitBody, bytes: &[u8]) -> Result<(), &'static str> {
     match body {
@@ -1199,12 +1179,13 @@ fn number(out: &mut Vec<u8>, x: f64) -> Result<(), &'static str> {
 // The continuation checkpoint is also the authority wire format. Optional
 // fields retain the JS capture functions' exact presence rules; generating a
 // different compact representation here would invalidate reconnect/rollback.
-/// A 2005 soldier's body: its revision, the compact body, then his life's movement state.
-pub(crate) fn capture_swbf2(body: &UnitBody, out: &mut Vec<u8>, state: &Swbf2State) -> Result<(), &'static str> {
+/// A 2005 soldier's body: its revision, the compact body, then his life's
+/// movement state and the presses waiting on his triggers.
+pub(crate) fn capture_swbf2(body: &UnitBody, out: &mut Vec<u8>, state: &Swbf2State, waiting: [bool; 2]) -> Result<(), &'static str> {
     let UnitBody::Soldier(_) = body else { return Err(INVALID) };
     capture(body, out)?;
     out.splice(0..0, swbf2_body::REVISION.to_le_bytes());
-    swbf2_body::write_suffix(state, out)
+    swbf2_body::write_suffix(state, waiting, out)
 }
 pub(crate) fn capture(body: &UnitBody, out: &mut Vec<u8>) -> Result<(), &'static str> {
     out.clear();

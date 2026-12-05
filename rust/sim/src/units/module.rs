@@ -372,17 +372,17 @@ impl<'w, 'a> ModuleWorld<'w, 'a> {
                         bot_frame.map(|delivery| delivery.frame.controls()).unwrap_or_default()
                     };
                     let held = crate::combat::powers::held_in(self.w, crate::combat::powers::LifeKey { slot: id, generation: reference.gen, life: unit.generation });
-                    let fire_bit = crate::combat::combo::ComboButton::Fire.bit();
-                    let fire_suppresses_sprint = unit.intent.buttons[0] > 0.0
+                    // A player's fire ends his sprint (`Infantry::advance`): a
+                    // trigger held or pressed this tick (its fire edge), or a
+                    // weapon still busy with a shot, a throw or a charge. Bots
+                    // keep their own sprint until theirs is measured. The
+                    // latched `controls.pressed` is last tick's here (the
+                    // latch comes after the move), so it is not read.
+                    let fire_suppresses_sprint = unit.human && (unit.intent.buttons[0] > 0.0
                         || unit.intent.buttons[1] > 0.0
-                        || unit.controls.pressed.first().copied().unwrap_or(false)
-                        || unit.controls.pressed.get(1).copied().unwrap_or(false)
-                        || (controls.melee_held & fire_bit != 0)
-                        || (controls.melee_pressed & fire_bit != 0)
-                        || controls.offhand_pressed
                         || self.edges.for_channel(0.0).is_some()
                         || self.edges.for_channel(1.0).is_some()
-                        || unit.combat.weapons.iter().any(|w| w.busy() || w.charging);
+                        || unit.combat.weapons.iter().any(|w| w.busy() || w.charging));
                     let profile = self.w.units.infantry.as_mut().unwrap();
                     profile.advance(&mut self.w.movement, &mut self.w.collision.state, id, reference.gen, unit.class_name,
                         unit.generation, unit.human, unit.alive && !unit.dead, controls, fire_suppresses_sprint, bot_frame, held, s, input, h, self.world, pass_through)

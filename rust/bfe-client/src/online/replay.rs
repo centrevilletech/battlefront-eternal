@@ -1421,7 +1421,7 @@ mod loose_tests {
             };
             let defs = bfe_sim::combat::defs::WeaponDefs::default();
             let mut capture = bfe_sim::wire::store_own::Capture::new(&defs);
-            capture.foot_swbf2(&UnitBody::Soldier(soldier.clone()), &state, None).unwrap();
+            capture.foot_swbf2(&UnitBody::Soldier(soldier.clone()), &state, [false; 2], None).unwrap();
             let bytes = capture.body.value.clone();
             let mut words = vec![0.; ClientFrame::WORDS + Soldier::WORDS];
             soldier.put(&mut words[ClientFrame::WORDS..], &mut Vec::new());

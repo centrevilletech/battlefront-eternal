@@ -412,6 +412,10 @@ impl Source {
             target.unit(&w.sim.store).filter(|u| u.alive && !u.dead && !u.combat.dead && !u.removed)?;
             Some((u16::try_from(target.slot).ok()?, target.life as u32))
         }
+        // His presses still waiting on each trigger: his prediction restores them with his weapons.
+        fn waiting(w: &Read<'_>, reference: crate::store::Ref<Unit>, unit: &Unit) -> [bool; 2] {
+            w.units.infantry.as_ref().map_or([false; 2], |i| i.pending_fire(reference.slot, unit.generation))
+        }
         use crate::gen::*;
         let header = WireWorldFacts::WORDS;
         let (_, words) = facts(&self.input[..header], &self.input[header..]).ok_or("invalid canonical world facts")?;
@@ -471,7 +475,7 @@ impl Source {
             } else if matches!(unit.soldier, UnitBody::Soldier(_)) {
                 let (_, state) = w.movement.swbf2.state(reference.slot, unit.generation, unit.class_name)
                     .ok_or("Battlefront II class tuning prerequisite missing")?;
-                (self.own.foot_swbf2(&unit.soldier, &state, power_lock(w, reference, unit))?, (0., 0.))
+                (self.own.foot_swbf2(&unit.soldier, &state, waiting(w, reference, unit), power_lock(w, reference, unit))?, (0., 0.))
             } else {
                 (self.own.foot(&unit.soldier)?, (0., 0.))
             }
@@ -479,7 +483,7 @@ impl Source {
             // A 2005 soldier's life state: his stepped one, or a new life's.
             let (_, state) = w.movement.swbf2.state(reference.slot, unit.generation, unit.class_name)
                 .ok_or("Battlefront II class tuning prerequisite missing")?;
-            (self.own.foot_swbf2(&unit.soldier, &state, power_lock(w, reference, unit))?, (0., 0.))
+            (self.own.foot_swbf2(&unit.soldier, &state, waiting(w, reference, unit), power_lock(w, reference, unit))?, (0., 0.))
         } else { (self.own.foot(&unit.soldier)?, (0., 0.)) };
         let remote = crate::units::f3::recon_ref(w.units).ok_or("canonical entity services unavailable")?.wire_own(store, &F3UnitKey::of(reference, unit), &mut self.own, foreign.recon_aspect)?;
         if remote.is_some() && !self.own.mounted.value.is_empty() { return Err("conflicting own control modes"); }

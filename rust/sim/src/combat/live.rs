@@ -242,8 +242,9 @@ impl super::impacts::BlastWorld for Blast<'_, '_> {
     ) {
         // A 2005 blast passes over its own owner only when its explosion
         // class says HurtOwner 0 (a few hero powers): the class otherwise
-        // hurts and pushes him, so a soldier's own grenade, rocket or mine
-        // can kill him, friendly fire or not.
+        // reaches him as anyone else. With friendly fire on, a soldier's own
+        // grenade, rocket or mine can kill him; with it off his health is
+        // spared (`team_damage`) and the blast's push still moves him.
         if self.w.movement.family() == bfe_family::GameFamily::Swbf2 && !packet.hurt_owner && owns_in(self.w, self.owner, reference) {
             return;
         }
