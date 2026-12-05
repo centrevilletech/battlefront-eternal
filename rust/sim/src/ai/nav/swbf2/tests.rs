@@ -1076,17 +1076,20 @@ fn a_corner_step_never_leaves_a_bridge_at_any_of_its_lengths() {
     // off the bridge at 0.75, 1.5 and 2.25 m: the step's floor is checked under the step itself and at least every
     // body width on the way there. On a wider bridge the same step is taken.
     let (start, first) = (Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 20.0));
+    let mut off = Vec::new();
     for d in [0.75, 1.5, 2.25] {
         let mut world = corner_at(d);
         world.walk_drops = true;
         world.deck = Some([-d + 0.3, -5.0, 4.0, 45.0]);
         assert_eq!(world.drop_between(start, Vec3::new(-d, 0.0, 0.0), false), DropCheck::Clear, "the walk's check misses it at {d}");
-        let step = super::goto::corner_step(&mut world, &mut |_, _| false, start, first, false, false);
-        assert_eq!(step, None, "no step off the bridge at {d} m");
+        if let Some(step) = super::goto::corner_step(&mut world, &mut |_, _| false, start, first, false, false) {
+            off.push((d, step.x));
+        }
         world.deck = Some([-d - 1.0, -5.0, 4.0, 45.0]);
         let step = super::goto::corner_step(&mut world, &mut |_, _| false, start, first, false, false);
         assert_eq!(step.map(|s| (s.x, s.y, s.z)), Some((-d, 0.0, 0.0)), "the step on a bridge wide enough, at {d} m");
     }
+    assert!(off.is_empty(), "steps off the bridge (edge 0.3 m short of the step at d; d, step x): {off:?}");
 }
 
 #[test]
