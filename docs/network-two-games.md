@@ -1017,9 +1017,8 @@ soldier may not fire and the charge that spends no press, the 2005 fire press th
 sprint and fires on its tick, and a zoom that ends whenever its soldier may not
 fire, reloads, rolls up, takes a remote droid, rearms or boards; `bfe-sim-42`
 adds 2005 soldiers who keep off ledges leaving a post or in a fight's slide,
-the 2004 buried spawn point lifted onto open ground, 2005 Space bot pilots that
-leave a hangar straight and slow and set down on its deck, and the
-hold-to-block guard's minimum. Older release
+the 2004 buried spawn point lifted onto open ground, and 2005 Space bot pilots
+that leave a hangar straight and slow and set down on its deck. Older release
 pairs can keep playing together. A mixed-version join shows the update
 message before either peer enters a match.
 

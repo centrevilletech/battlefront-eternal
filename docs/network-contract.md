@@ -251,11 +251,12 @@ simulation revision is compared before any snapshot is sent, so no earlier
 build reads these bits. This release keeps protocol 5 and uses `bfe-sim-42`:
 2005 soldiers no longer walk off a ledge on their way out of a post or in a
 fight's slide, a 2004 spawn point buried more than half a metre under open
-ground lifts its soldier onto the ground (the Dune Sea), 2005 Space bot pilots
-leave a hangar straight out at the height they rose to and turn at their
-slowest speed, look ahead from their hull's bottom and set down on the deck,
-not on struts, and a block let go with the hold-to-block setting lasts the
-original's minimum. The battle and the player's own prediction now ask one
+ground lifts its soldier onto the ground (six points of the 17 maps: the Dune
+Sea Bluff and a Tusken post on the Dune Sea, two on Naboo Plains, two on Rhen
+Var Harbor), and 2005 Space bot pilots leave a hangar straight out at the height
+they rose to and turn at their slowest speed, look ahead from their hull's
+bottom and set down on the deck, not on struts or beams, however full the
+hangar. The battle and the player's own prediction now ask one
 function each for when guns are held, when fire ends a sprint, when a zoom
 ends, when a press waits and what a weapon switch selects (no behaviour
 change). A `bfe-sim-41` peer gets the update message. No record kind is added.

@@ -4,7 +4,6 @@
 # The game shows them once after it updates (What's new), in the update notice, and in Options,
 # UPDATES under separate NEW and BUG FIXES headings. Lines starting with # are comments and are
 # not shown. Write them for each preview in the change that merges it; no dashes between words.
-New: In Battlefront II a block tapped with the hold-to-block setting now stays up for its short minimum, as in the original game, instead of flickering on and off.
-Fixed: In Battlefront II space battles, AI pilots no longer crash leaving the hangar or coming back to land in it.
+New: In Battlefront II space battles, AI pilots fly out of the hangar straight and slow and land on its deck, so they no longer crash leaving or coming back.
 Fixed: On the Battlefront II Death Star, soldiers no longer walk into the pit on their way out of a command post or in a fight.
-Fixed: On the 2004 Dune Sea, soldiers who spawn at the Bluff no longer fall through the sand.
+Fixed: On the 2004 Dune Sea, soldiers who spawn at the Bluff no longer fall through the sand, and a few spawn points on Naboo and Rhen Var that lay under the ground are on it now.
