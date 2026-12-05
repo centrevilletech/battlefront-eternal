@@ -343,8 +343,13 @@ float sunShadow() { return 1.0; }
 // How far this pixel lies inside one of the map's authored shade regions
 // (set by bfeExtRegions). The game lights only moving objects by those
 // regions; a static world surface keeps the world ambient and light, its
-// shade being in its vertex colours.
+// shade being in its vertex colours. A pixel tries only the regions (and
+// below, the lights) its square of the ground lists (bfeRegionGrid and
+// bfeLocalGrid, shader.rs pack_light_grids), in slot order; with no grid, all.
 float bfeShadeW = 0.0;
+float bfeLocalPick(vec4 v, int k) {
+  return dot(v, vec4(equal(ivec4(k), ivec4(0, 1, 2, 3))));
+}
 vec3 bfeExtRegions(vec3 n, vec3 baseAmb, float shadow, int shadowReg, out float dir0Scale, out float dir1Scale, out vec3 regDirect, out vec3 regSpecDir, out vec3 regSpecCol) {
   dir0Scale = 1.0;
   dir1Scale = 1.0;
@@ -353,8 +358,26 @@ vec3 bfeExtRegions(vec3 n, vec3 baseAmb, float shadow, int shadowReg, out float 
   regSpecCol = vec3(0.0);
   vec3 amb = baseAmb;
   int rCount = int(bfeLightMeta.x + 0.5);
-  for (int r = 0; r < 32; r++) {
-    if (r >= rCount) break;
+  int rFirst = 0;
+  int rSide = int(bfeRegionGrid.w + 0.5);
+  if (rSide > 0) {
+    vec2 at = (vWorld.xz - bfeRegionGrid.xy) * bfeRegionGrid.z;
+    if (any(lessThan(at, vec2(0.0))) || any(greaterThanEqual(at, vec2(float(rSide))))) {
+      rCount = 0;
+    } else {
+      int cell = int(at.y) * rSide + int(at.x);
+      int run = int(bfeLocalPick(bfeRegionCells[cell / 4], cell - 4 * (cell / 4)) + 0.5);
+      rFirst = run / 128;
+      rCount = run - 128 * rFirst;
+    }
+  }
+  for (int k = 0; k < 32; k++) {
+    if (k >= rCount) break;
+    int r = k;
+    if (rSide > 0) {
+      int entry = rFirst + k;
+      r = int(bfeLocalPick(bfeLocalIndex[entry / 4], entry - 4 * (entry / 4)) + 0.5);
+    }
     vec3 toSphere = vWorld - bfeRegionSphere[r].xyz;
     if (dot(toSphere, toSphere) > bfeRegionSphere[r].w * bfeRegionSphere[r].w) continue;
     vec3 local = (bfeRegionInv[r] * vec4(vWorld, 1.0)).xyz;
@@ -390,10 +413,7 @@ vec3 bfeExtRegions(vec3 n, vec3 baseAmb, float shadow, int shadowReg, out float 
 // faded between its outer and inner cone cosines. (The game picks its pair
 // a draw; here the strongest a pixel is the same pair on the lit surface.)
 // A pixel tries only the lights its square of the ground lists (bfeLocalGrid,
-// shader.rs pack_local_grid), in slot order as before; with no grid, all.
-float bfeLocalPick(vec4 v, int k) {
-  return dot(v, vec4(equal(ivec4(k), ivec4(0, 1, 2, 3))));
-}
+// shader.rs pack_light_grids), in slot order as before; with no grid, all.
 vec3 bfeLocalLights(vec3 n) {
   vec3 bestPoint = vec3(0.0);
   vec3 bestSpot = vec3(0.0);

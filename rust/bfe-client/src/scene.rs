@@ -4716,6 +4716,8 @@ fn pack_regions(l2: &mut [f64; shader::LIGHT2_FLOATS], metas: &mut [LightRegionM
         l2[shader::LIGHT2_REGION_SPHERE + slot * 4..shader::LIGHT2_REGION_SPHERE + (slot + 1) * 4]
             .copy_from_slice(&[m.centre[0], m.centre[1], m.centre[2], m.bound]);
     }
+    // Which of them each square of the ground can see.
+    shader::pack_light_grids(l2);
 }
 
 // The regions to carry for an eye: the ones it is inside first (by how
@@ -4768,7 +4770,7 @@ fn pack_locals(l2: &mut [f64; shader::LIGHT2_FLOATS], locals: &[StaticLocal], ch
         }
     }
     // Which of them each square of the ground can see.
-    shader::pack_local_grid(l2);
+    shader::pack_light_grids(l2);
 }
 
 // The plain light's one shade region: a sphere over everything, its own ambient colours the
