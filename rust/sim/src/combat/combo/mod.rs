@@ -1300,9 +1300,6 @@ pub fn step(
                 choice.unconditional,
             )
         } else if hold_released {
-            // The button's level ended the guard: a press of it made while guarding (its exit on a press is
-            // skipped in this mode) and its release never start another guard from the stance.
-            state.button_history.discard_button(ComboButton::FireSecondary);
             (machine.idle_state, 0.0, None, false)
         } else if expired {
             // An unmatched deadline uses the final destination without selecting a paid action.
@@ -1325,6 +1322,13 @@ pub fn step(
             state.button_history.prune_through(t_consume);
         }
         let next = machine.state(target);
+        // With the hold-to-block setting, whatever ends a guard (the button's level, an attack, a jump, crouch or
+        // sprint, the sprint posture, empty energy, reload) ends what the block button was waiting for in it: a
+        // press made while guarding (its exit on a press is skipped in this mode) or that press's release never
+        // raises another guard from the stance.
+        if input.hold_to_block && cur.deflect.is_some() && end_time.is_none() && next.deflect.is_none() {
+            state.button_history.discard_button(ComboButton::FireSecondary);
+        }
         out.entries
             .push(enter_state(machine, state, cur.animation, next, carry_over));
         out.entered_state = Some(target);
