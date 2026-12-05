@@ -62,19 +62,19 @@ pub(super) fn draw(
         );
         if v.vehicle.is_none() && !scoped {
             if let Some(body) = body {
-                weapon_rings(p, &body.slots, v.tick, f, offset);
+                weapon_rings(p, &body.slots, v.tick, f, offset, &mut memory.overheat);
             }
         }
         // A ground hull's seat keeps its weapon's rings on its reticle, where its aim projects.
         if let Some(seat) = v.vehicle.filter(|seat| seat.ground.is_some()) {
-            weapon_rings(p, &seat.slots, v.tick, f, offset);
+            weapon_rings(p, &seat.slots, v.tick, f, offset, &mut memory.overheat);
         }
     }
     if let Some(target) = &v.target {
         target_info(p, target, v.team, f);
     }
     if let Some(vehicle) = v.vehicle.as_ref() {
-        super::space::flight(p, vehicle, v.tick, f);
+        super::space::flight(p, vehicle, v.tick, f, &mut memory.overheat);
     } else if let Some(body) = body {
         let awarded = body.role == Role::AwardedHero;
         let health = if awarded {
@@ -90,6 +90,7 @@ pub(super) fn draw(
             }
         }
         gauge(p, "player1.energyFraction", body.stamina, f, None);
+        jetpack(p, v, f, &mut memory.jet);
         equipment(p, &body.slots, v.tick, f);
         // Boarding a vehicle or turret is a control hint; another boarding text stands alone.
         let hinted = matches!(v.enter_prompt, Some(Caption::Key(super::ENTER_VEHICLE | super::ENTER_TURRET)));
@@ -412,7 +413,11 @@ pub(super) struct Memory {
     pub(super) leaving: Leaving,
     pub(super) flag_marks: FlagMarks,
     /// The two team counters' bleed pulses, by counter.
-    pub(super) bleed: [BleedPulse; 2],
+    pub(super) bleed: [Pulse; 2],
+    /// The weapon's overheat warning's pulse.
+    pub(super) overheat: Pulse,
+    /// The jetpack bar's comings and goings and its strip's pulse.
+    pub(super) jet: JetBar,
 }
 
 /// The player's own points and kills as last drawn, the last change of each, and the battle
@@ -673,7 +678,7 @@ fn faded_gauge(
 /// of a victory) and `player1.team2` the other (right, in red), whichever team number the
 /// mission gives the player's side. A counter whose definition pulses with the team's
 /// bleeding (`EventPulseRate`) does so.
-fn scores(p: &mut Painter<'_>, v: &BattleView<'_>, f: f32, bleed: &mut [BleedPulse; 2]) {
+fn scores(p: &mut Painter<'_>, v: &BattleView<'_>, f: f32, bleed: &mut [Pulse; 2]) {
     let signals = [
         ("player1.team1.pointsText", "player1.team1.reinforcements"),
         ("player1.team2.pointsText", "player1.team2.reinforcements"),
@@ -712,42 +717,47 @@ fn own_first<'v, 'a>(v: &'v BattleView<'a>) -> [&'v Team<'a>; 2] {
     }
 }
 
-/// A HUD element's pulse driven by an event (`EventPulseRate`), as the 2005 game runs it for
-/// the team counters: the event carries the seconds between pulses, which for a team's
-/// `bleedRate` is 1 / its bleed rate (a never-ending wait while it does not bleed), and a new
-/// value starts the count again. The count runs in the game's frames (60 a second here): a
-/// pulse comes on the first frame it reaches zero, turns the element its change colour, and
-/// each frame after takes it 1/60 / `ColorChangeRate` of the way back to its own colour.
+/// A HUD element's colour pulse, as the 2005 game runs it for every element: a count of
+/// seconds between pulses starts at the element's `ColorPulseRate` (none unless authored),
+/// and an `EventPulseRate` value that differs from it by more than 0.0001 replaces it and
+/// starts the count again. The count runs in the game's frames (60 a second here) while the
+/// element shows: a pulse comes on the first frame it reaches zero and turns the element its
+/// change colour, and each frame after takes it 1/60 / `ColorChangeRate` of the way back to
+/// its own colour. A count of 0 pulses every frame. The count and the ease wait while the
+/// element is away and carry on when it shows again.
 #[derive(Clone, Copy, Debug, Default)]
-pub(super) struct BleedPulse {
-    /// The bleed rate the count runs for, and the tick the count started.
-    rate: f32,
+pub(super) struct Pulse {
+    /// The count's seconds and the tick it started, once the element first drew.
+    seconds: f64,
     since: u32,
+    started: bool,
     /// The last pulse before the count started again, still easing.
     earlier: Option<u32>,
+    /// The tick the element went away, while it is away.
+    away: Option<u32>,
 }
 
 /// A change of the event's value smaller than this keeps the running count.
 const PULSE_CHANGE: f64 = 1e-4;
 
-impl BleedPulse {
-    /// The seconds between pulses for `rate` (the event's value).
-    fn period(rate: f32) -> f64 {
-        if rate > 0. {
-            1. / f64::from(rate)
-        } else {
-            f64::from(f32::MAX)
-        }
+/// The seconds between a team counter's pulses for its bleed `rate` (the HUD's `bleedRate`
+/// event carries 1 / the rate, and never while the team does not bleed).
+fn bleed_seconds(rate: f32) -> f64 {
+    if rate.is_finite() && rate > 0. {
+        1. / f64::from(rate)
+    } else {
+        f64::INFINITY
     }
+}
 
+impl Pulse {
     /// The tick of the latest pulse at `tick`, if any.
     fn latest(&self, tick: u32) -> Option<u32> {
-        let seconds = Self::period(self.rate);
-        let frames = (seconds * 60. - 1e-6).ceil();
-        if frames >= f64::from(u32::MAX) {
+        let frames = (self.seconds * 60. - 1e-6).ceil();
+        if frames.is_nan() || frames >= f64::from(u32::MAX) {
             return self.earlier;
         }
-        let frames = (frames as u32).max(1);
+        let frames = frames.max(1.) as u32;
         let elapsed = tick.saturating_sub(self.since);
         if elapsed < frames {
             return self.earlier;
@@ -755,35 +765,163 @@ impl BleedPulse {
         Some(self.since + elapsed / frames * frames)
     }
 
-    /// How far the element is its change colour at `tick` and `f` of the next: 1 on a pulse's
-    /// frame, then easing back to 0.
-    fn mix(&mut self, rate: f32, tick: u32, f: f32, change_rate: f64) -> f64 {
-        let rate = if rate.is_finite() { rate.max(0.) } else { 0. };
-        if (Self::period(rate) - Self::period(self.rate)).abs() > PULSE_CHANGE {
-            self.earlier = self.latest(tick);
-            self.rate = rate;
-            self.since = tick;
+    /// How far the element is its change colour at `tick` and `f` of the next (1 on a pulse's
+    /// frame, then easing back to 0), with `authored` its `ColorPulseRate` and `event` the
+    /// seconds its `EventPulseRate` gives now, if it has one.
+    fn mix(&mut self, authored: f64, event: Option<f64>, tick: u32, f: f32, change_rate: f64) -> f64 {
+        if !self.started {
+            *self = Self { seconds: authored, since: tick, started: true, earlier: None, away: None };
+        }
+        if let Some(from) = self.away.take() {
+            let gap = tick.saturating_sub(from);
+            self.since = self.since.saturating_add(gap);
+            self.earlier = self.earlier.map(|pulse| pulse.saturating_add(gap));
+        }
+        if let Some(seconds) = event.map(|s| if s.is_nan() { f64::INFINITY } else { s.max(0.) }) {
+            if (seconds - self.seconds).abs() > PULSE_CHANGE {
+                self.earlier = self.latest(tick);
+                self.seconds = seconds;
+                self.since = tick;
+            }
         }
         let Some(pulse) = self.latest(tick) else { return 0. };
         let step = if change_rate > 0. { (1. / 60. / change_rate).min(1.) } else { 1. };
         let frames = f64::from(tick.saturating_sub(pulse)) + if f.is_finite() { f64::from(f.clamp(0., 1.)) } else { 0. };
         (1. - step).powf(frames)
     }
+
+    /// The element does not show at `tick`: its count and ease wait until it does.
+    fn hide(&mut self, tick: u32) {
+        if self.started && self.away.is_none() {
+            self.away = Some(tick);
+        }
+    }
 }
 
-/// `w`'s colour with its event pulse at `rate`, when its definition has one.
-fn pulse_color(w: &Widget, pulse: &mut BleedPulse, rate: f32, tick: u32, f: f32) -> Color {
+/// `color` (an element's own colour, or its event colour) on its way to `w`'s change colour by `mix`.
+fn pulsed(w: &Widget, color: Color, mix: f64) -> Color {
+    std::array::from_fn(|i| if i == 3 { color[3] } else { color[i] + (w.change_color[i] * w.inherit[i] - color[i]) * mix })
+}
+
+/// The jetpack bar between frames: the fuel last drawn, the tick it last changed and the tick
+/// the bar came up, and its warning strip's pulse.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct JetBar {
+    fuel: Option<f32>,
+    changed: u32,
+    shown_since: Option<u32>,
+    strip: Pulse,
+}
+
+/// The jetpack (`player1jetpackbar`) of a class that has one, as the 2005 game shows it: an
+/// upright bar at the left edge filling from the bottom with the fuel left. The game sends the
+/// fuel only when it changes, and each change brings the bar up (the group's fade in) and holds
+/// it; it fades out after the group's hold once the fuel stops changing. Behind the fill lies a
+/// red strip as long as the class's least fuel to start (`JetFuelMinBorder`), seen once the fuel
+/// is under it; the fill's colour follows the warning (0 at or above that border, else
+/// 1 - fuel / border: grey to black), and the strip pulses with the warning as its seconds.
+fn jetpack(p: &mut Painter<'_>, v: &BattleView<'_>, f: f32, bar: &mut JetBar) {
+    let Some(jet) = v.jet else {
+        *bar = JetBar::default();
+        return;
+    };
+    let layout = &p.catalog.layout;
+    let (Some(group), Some(fill)) = (
+        layout.named("player1jetpackbar"),
+        layout.value_bindings("BarBitmap", "player1.jetFuelFraction").next(),
+    ) else {
+        return;
+    };
+    let fuel = if jet.fuel.is_finite() { jet.fuel.clamp(0., 1.) } else { 0. };
+    let threshold = if jet.threshold.is_finite() { jet.threshold.clamp(0., 1.) } else { 0. };
+    let now = v.tick;
+    if bar.fuel != Some(fuel) {
+        bar.fuel = Some(fuel);
+        bar.changed = now;
+        if bar.shown_since.is_none() {
+            bar.shown_since = Some(now);
+        }
+    }
+    let frac = if f.is_finite() { f64::from(f.clamp(0., 1.)) } else { 0. };
+    let seconds = |from: u32| (f64::from(now.saturating_sub(from)) + frac) / 60.;
+    let [rise, hold, fall] = group.fade;
+    // The frame the bar comes up is its fade in's first.
+    let up = match bar.shown_since {
+        Some(since) if rise > 0. => ((seconds(since) + 1. / 60.) / rise).min(1.),
+        Some(_) => 1.,
+        None => 0.,
+    };
+    let after = seconds(bar.changed) - hold;
+    let down = if after <= 0. { 1. } else if fall > 0. { (1. - after / fall).max(0.) } else { 0. };
+    let opacity = up.min(down);
+    if opacity <= 0. {
+        bar.shown_since = None;
+        bar.strip.hide(now);
+        return;
+    }
+    let warning = if fuel < threshold && threshold > 0. { 1. - fuel / threshold } else { 0. };
+    let faded = |mut color: Color| {
+        color[3] *= opacity;
+        color
+    };
+    p.place(group.pin);
+    // Back to front: the strip, the bar's field and its border, the fill.
+    if let Some(w) = layout.value_bindings("BarBitmap", "player1.jetFuelThreshold").next() {
+        let mix = bar.strip.mix(w.pulse, Some(f64::from(warning)), now, f, w.change_rate);
+        turned_bar(p, w, f64::from(threshold), faded(pulsed(w, w.color, mix)));
+    }
+    // The bar's field and its border plate share one depth in the definition; the game draws
+    // their meshes in depth, the larger plate behind the field inside it, so the larger goes first.
+    let mut models = [None; 8];
+    for (n, w) in layout.siblings(fill).filter(|w| w.kind == "Model3D").take(models.len()).enumerate() {
+        let area = p.model_rect(&w.mesh, w.at, w.scale).map_or(0., |r| r[2] * r[3]);
+        let mut i = n;
+        while i > 0 && models[i - 1].is_some_and(|(a, _): (f64, &Widget)| a < area) {
+            models[i] = models[i - 1];
+            i -= 1;
+        }
+        models[i] = Some((area, w));
+    }
+    for (_, w) in models.into_iter().flatten() {
+        p.model_posed(&w.mesh, w.at, w.scale, faded(w.color), 1., w.turn);
+    }
+    let own = [fill.color[0], fill.color[1], fill.color[2], 1.];
+    let ramp = if fill.tint.is_empty() { own } else { layout.color(&fill.tint, f64::from(warning), own) };
+    let color = [ramp[0] * fill.inherit[0], ramp[1] * fill.inherit[1], ramp[2] * fill.inherit[2], fill.color[3]];
+    turned_bar(p, fill, f64::from(fuel), faded(color));
+}
+
+/// A bar piece cropped to `amount` of its length, turned with its group about its anchor.
+fn turned_bar(p: &mut Painter<'_>, w: &Widget, amount: f64, color: Color) {
+    if w.turn == 0. {
+        bar_piece(p, w, amount, color);
+        return;
+    }
+    let amount = amount.clamp(0., 1.);
+    let [x, y, width, height] = w.rect;
+    if width * amount <= 0. {
+        return;
+    }
+    let texture = p.art(&w.bitmap);
+    let (texture, uv) = if texture == 0 {
+        (p.surface.solid_texture(), UV)
+    } else {
+        let mut uv = w.uv;
+        uv[2] = uv[0] + (uv[2] - uv[0]) * amount;
+        (texture, uv)
+    };
+    let (dx, dy) = (x - w.at[0], y - w.at[1]);
+    let local = rotate_z(translate(p.matrix, w.at[0], w.at[1], 0.), w.turn);
+    p.projected_image(local, [dx, dy, dx + width * amount, dy + height], texture, uv, color, 0);
+}
+
+/// A team counter's colour with its bleed pulse, when its definition has one.
+fn pulse_color(w: &Widget, pulse: &mut Pulse, rate: f32, tick: u32, f: f32) -> Color {
     if w.pulse_event.is_empty() {
         return w.color;
     }
-    let mix = pulse.mix(rate, tick, f, w.change_rate);
-    std::array::from_fn(|i| {
-        if i == 3 {
-            w.color[3]
-        } else {
-            w.color[i] + (w.change_color[i] * w.inherit[i] - w.color[i]) * mix
-        }
-    })
+    let mix = pulse.mix(w.pulse, Some(bleed_seconds(rate)), tick, f, w.change_rate);
+    pulsed(w, w.color, mix)
 }
 
 /// The game's weapon boxes: the backdrop model, the weapon's own model where its `MeshInfo`
@@ -940,6 +1078,7 @@ pub(super) fn weapon_rings(
     tick: u32,
     f: f32,
     offset: [f64; 2],
+    overheat: &mut Pulse,
 ) {
     let layout = &p.catalog.layout;
     if let Some(primary) = slots[0] {
@@ -972,17 +1111,15 @@ pub(super) fn weapon_rings(
                 }
             }
         }
-        if primary.overheated {
+        if !primary.overheated {
+            // The warning's count waits while it is away and carries on when it next shows.
+            overheat.hide(tick);
+        } else {
             if let Some(w) = layout.binding("text", "player1.weaponsOverheat") {
-                let frac = if f.is_finite() { f.clamp(0., 1.) } else { 0. };
-                let secs = (f64::from(tick) + f64::from(frac)) / 60.;
-                let pulse = if w.pulse > 0. {
-                    0.75 + 0.25 * (secs * w.pulse * std::f64::consts::TAU).sin()
-                } else {
-                    1.
-                };
-                let mut col = w.color;
-                col[3] *= pulse;
+                // Every `ColorPulseRate` seconds the warning turns its change colour (white) and
+                // eases back to its orange.
+                let mix = overheat.mix(w.pulse, None, tick, f, w.change_rate);
+                let col = pulsed(w, w.color, mix);
                 let key = if w.text.is_empty() {
                     "game.weaponOverheat"
                 } else {

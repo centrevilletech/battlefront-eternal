@@ -67,6 +67,7 @@ impl Stage<'_> {
             enter_prompt: None,
             capture: None,
             tooltip: None,
+            jet: None,
         }
     }
 }

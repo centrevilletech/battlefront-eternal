@@ -726,6 +726,14 @@ pub(super) fn observed<R>(
         .then(|| hud.capture_gauge(team, receiver.own.position))
         .flatten()
         .map(|(share, team, contested)| Capture { share: share as f32, team, contested });
+    // The jetpack of his class on foot: its fuel as his own soldier's state last gave it.
+    let class = if hud.own_summary.valid { usize::from(hud.own_summary.class_id) } else { receiver.own.class };
+    let jet = hud
+        .jet_threshold
+        .get(class)
+        .copied()
+        .filter(|threshold| threshold.is_finite() && body.is_some() && vehicle.is_none() && receiver.own.mount.is_none())
+        .map(|threshold| JetFuel { fuel: receiver.own.fuel.clamp(0., 1.) as f32, threshold });
     let view = BattleView {
         tick: observed.tick,
         phase,
@@ -754,6 +762,7 @@ pub(super) fn observed<R>(
         enter_prompt,
         capture,
         tooltip: None,
+        jet,
     };
     let mounted = cockpit.filter(|_| phase == Phase::Playing);
     consume(&mounted.map_or(view, |c| c.view(view)))
