@@ -133,6 +133,10 @@ impl<S:PlayerServices> human_owned::Services for Context<'_,S> {
         let Some(index)=picked else{return};
         let name=self.choices.rows[index].name;
         let Some(point)=self.choices.point_context(s,index,team,self.services,|services,a,b|services.relation(a,b),|services|self.gameplay.uniform_in(services)) else{return};
+        // A 2004 droideka passes over a spawn path point a living hull covers, as a bot's does.
+        let point=if !self.services.avoids_hulls() && self.services.droideka_class(Some(choice.class_name)) {
+            self.choices.clear_of_hulls(s,index,team,point)
+        } else {point};
         let Some(unit)=self.services.spawn_player(s,choice.class_name,Some(name),point) else{return};
         let character=self.character(s);
         if let Some(r)=character {let c=s.character.get_mut(r).unwrap();c.unit=Some(unit);c.class_name=Some(choice.class_name);}

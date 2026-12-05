@@ -121,11 +121,21 @@ pub(super) fn wall_between(world: &mut World, a: Vec3, b: Vec3, within: f64) -> 
 }
 
 fn wall_between_in(world: &mut World, a: Vec3, b: Vec3, within: f64) -> bool {
-    const KNEE: f64 = 0.6;
     if ![a.x, a.y, a.z, b.x, b.y, b.z].into_iter().all(f64::is_finite) {
         return false;
     }
     let floor = support(world, Vec3::new(b.x, a.y, b.z), 0.5, 8.).map_or(a.y, |f| f.y);
+    wall_toward(world, a, Vec3::new(b.x, floor, b.z), within)
+}
+
+/// [`wall_between`] toward `b` standing on its floor already (`b.y`): the one wall ray, counted in the ray room (a
+/// corner step's search, which checks the room first).
+pub(super) fn wall_toward(world: &mut World, a: Vec3, b: Vec3, within: f64) -> bool {
+    const KNEE: f64 = 0.6;
+    if ![a.x, a.y, a.z, b.x, b.y, b.z].into_iter().all(f64::is_finite) {
+        return false;
+    }
+    let floor = b.y;
     let start = Vec3::new(a.x, a.y + KNEE, a.z);
     let delta = [b.x - start.x, floor + KNEE - start.y, b.z - start.z];
     let length = v8math::hypot(v8math::hypot(delta[0], delta[2]), delta[1]);
