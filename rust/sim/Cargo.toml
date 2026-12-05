@@ -10,12 +10,6 @@ publish = false
 [lib]
 name = "bfe_sim"
 
-[features]
-# Readers of the world for tests in other crates (the client's headless probes): `World::probe_guard`,
-# `World::probe_soldier_teams`. Off by default; only `[dev-dependencies]` turn it on, and
-# `build/ci/check-release-gate.sh` refuses a workspace crate that turns it on outside its tests.
-test-support = []
-
 [build-dependencies]
 sim-gen = { path = "../sim-gen" }
 
