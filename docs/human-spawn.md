@@ -245,8 +245,10 @@ maximum speed to the class sprint target over its acceleration time. The
 exact time the body takes to reach that speed is still provisional.
 
 A positive stamina cost can overdraw the remaining balance. Overdraw latches
-exhaustion, even on a class whose floor is zero. Spending the exact balance
-leaves the latch clear. Ordinary recovery runs while standing or crouching
+exhaustion and leaves the balance below zero, down to the class's floor:
+minus its dearest single charge (a jump, a sprinting jump, a roll or a jet
+ignition), as the 2005 game sets it once it has read the class. Spending the
+exact balance leaves the latch clear. Ordinary recovery runs while standing or crouching
 on the ground. It uses the idle rate below horizontal speed 1 and the moving
 rate otherwise. Reaching the class recovery threshold clears exhaustion.
 A soldier still running forward with sprint held resumes automatically.
