@@ -4,5 +4,7 @@
 # The game shows them once after it updates (What's new), in the update notice, and in Options,
 # UPDATES under separate NEW and BUG FIXES headings. Lines starting with # are comments and are
 # not shown. Write them for each preview in the change that merges it; no dashes between words.
-New: Battlefront II maps with many lamps draw much faster: on an Apple M4 at 150 percent scale a frame on Utapau went from about 17 to 12 milliseconds and on Theed from 12 to 7
-Fixed: Utapau, Theed and Mustafar no longer spend time on every pixel testing every lamp on the map; the picture is unchanged
+New: In Battlefront II a block tapped with the hold-to-block setting now stays up for its short minimum, as in the original game, instead of flickering on and off.
+Fixed: In Battlefront II space battles, AI pilots no longer crash leaving the hangar or coming back to land in it.
+Fixed: On the Battlefront II Death Star, soldiers no longer walk into the pit on their way out of a command post or in a fight.
+Fixed: On the 2004 Dune Sea, soldiers who spawn at the Bluff no longer fall through the sand.
