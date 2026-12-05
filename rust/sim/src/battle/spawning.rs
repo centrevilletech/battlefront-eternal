@@ -1029,8 +1029,9 @@ pub fn update_character_with_scratch<W: SpawningWorld + ?Sized>(s: &mut Store, r
 
 /// spawnPoint(post, allied): a random point of the post's
 /// spawn path (its ally path when the post is an ally's), else a random
-/// class spawn point (own posts only), else the post itself.
-fn spawn_point<W: SpawningWorld + ?Sized>(s: &Store, post: SpawnPost, allied: bool, world: &mut W,
+/// class spawn point (own posts only), else the post itself. `class`: the
+/// class to be spawned.
+fn spawn_point<W: SpawningWorld + ?Sized>(s: &Store, post: SpawnPost, allied: bool, class: Option<StrId>, world: &mut W,
     random: &mut dyn ContextDraws<W>, scratch: &mut Scratch) -> [f64; 4] {
     let view = posts::spawn_facts(s, post, world);
     let avoid = world.avoids_hulls();
@@ -1039,8 +1040,8 @@ fn spawn_point<W: SpawningWorld + ?Sized>(s: &Store, post: SpawnPost, allied: bo
         let path = ai.and_then(|a| if allied { a.ally_path.as_ref() } else { a.spawn_path.as_ref() });
         if let Some(path) = path.filter(|p| p.present && !p.points.is_empty()) {
             let first = (random.next_in(world) % path.points.len() as f64) as usize;
-            return if avoid {
-                first_clear_of_hulls(s, &path.points, first, |at| world.settle_spawn(at))
+            return if avoid || world.droideka_class(class) {
+                first_clear_of_hulls(s, &path.points, first, |at| if avoid { world.settle_spawn(at) } else { at })
             } else {
                 path.points[first]
             };
@@ -1060,6 +1061,7 @@ fn spawn_point<W: SpawningWorld + ?Sized>(s: &Store, post: SpawnPost, allied: bo
         if !points.is_empty() {
             let i = random.next_in(world) % view.class_spawn_points;
             let first = i as usize;
+            // A 2004 class spawn point (a transport's, round its own hull) stays as authored.
             return if avoid {
                 let start = if first < points.len() { first } else { 0 };
                 first_clear_of_hulls(s, points, start, |at| world.settle_spawn(at))
@@ -1108,8 +1110,11 @@ fn hull_covers(v: &Vehicle, at: [f64; 3]) -> bool {
 }
 
 /// The point of a spawn path a soldier is set down at when the draw chose `first`: each candidate is settled
-/// onto the floor first, then tested against living hulls so a settled point never lands inside a parked hull.
-/// Every point covered: the settled drawn point.
+/// onto the floor first (a 2005 battle's placement; a 2004 point stays as authored), then tested against living
+/// hulls so a point never lands inside a parked hull. A 2004 battle tests a droideka's points on its posts' spawn
+/// paths only (a Dune Sea path has a point under a parked vehicle, where a droideka spawned and fell through the
+/// world; a soldier put there walks out); every other 2004 point stays as drawn. Every point covered: the
+/// (settled) drawn point. No draw is spent on the search.
 fn first_clear_of_hulls(s: &Store, points: &[[f64; 4]], first: usize, mut settle: impl FnMut([f64; 3]) -> [f64; 3]) -> [f64; 4] {
     let mut drawn = None;
     for k in 0..points.len() {
@@ -1134,7 +1139,7 @@ pub fn spawn_with_scratch<W: SpawningWorld + ?Sized>(s: &mut Store, r: Ref<Chara
     let post = spawn_post(sp(ch(s, r)).post).expect("a post");
     let t = ch(s, r).team;
     let allied = t != owner_of(posts::team_of(s, post).0);
-    let point = spawn_point(s, post, allied, world, random, scratch);
+    let point = spawn_point(s, post, allied, ch(s, r).class_name, world, random, scratch);
     let (xyz, yaw) = ([point[0], point[1], point[2]], Some(point[3]));
     let class_name = ch(s, r).class_name;
     let mut unit = world.spawn_unit(s, r, class_name, post, xyz, yaw);

@@ -35,6 +35,8 @@ pub trait Services: Mounts + Targets {
     /// The 2005 game's spawn placement: a spawn point in the open (nothing overhead within 10 m) is set on the
     /// nearest floor under the place 9.9 m above it; any other point stays as authored.
     fn settle_spawn(&mut self, at: [f64; 3]) -> [f64; 3] { at }
+    /// Whether a class's body is a droideka's.
+    fn droideka_class(&mut self, _class: Option<StrId>) -> bool { false }
     fn effect(&mut self, s: &mut Store, name: &str, at: [f64;3]);
     fn post_event(&mut self, s: &mut Store, event: &PostEvent);
     fn mobile_event(&mut self, s: &mut Store, event: &MobileEvent);
@@ -166,6 +168,7 @@ impl<S: Services> RulesWorld for World<'_, S> {
 impl<S: Services> SpawningWorld for World<'_, S> {
     fn unlimited_reinforcements(&mut self) -> bool { self.services.rule_events().is_some() }
     fn avoids_hulls(&mut self) -> bool { self.services.rule_events().is_some() }
+    fn droideka_class(&mut self, class: Option<StrId>) -> bool { self.services.droideka_class(class) }
     fn settle_spawn(&mut self, at: [f64; 3]) -> [f64; 3] {
         if self.services.rule_events().is_some() { self.services.settle_spawn(at) } else { at }
     }
