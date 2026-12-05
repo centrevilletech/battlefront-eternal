@@ -1105,13 +1105,16 @@ impl World {
         }
     }
     /// Test support for the client's headless Jedi probe: every living hero's combo state name, whether
-    /// it guards, his energy and the tick his deflect reaction began.
+    /// it guards, his energy and the tick his deflect reaction began. Only with the `test-support` feature,
+    /// which only tests turn on.
+    #[cfg(feature = "test-support")]
     pub fn probe_guard(&self, mut visit: impl FnMut(u32, f64, &str, bool, f64, Option<u32>)) {
         if let Some(infantry) = self.units.infantry.as_deref() {
             infantry.guard_states(&self.sim.store, &mut visit);
         }
     }
-    /// Test support: every living soldier's slot, team and feet.
+    /// Test support: every living soldier's slot, team and feet (the `test-support` feature).
+    #[cfg(feature = "test-support")]
     pub fn probe_soldier_teams(&self, mut visit: impl FnMut(u32, f64, [f64; 3])) {
         for (r, u) in self.sim.store.unit.iter() {
             if let (UnitBody::Soldier(b), true) = (&u.soldier, u.alive && !u.dead && !u.removed && !u.combat.dead) {
