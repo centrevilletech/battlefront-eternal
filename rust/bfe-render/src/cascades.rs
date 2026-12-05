@@ -15,12 +15,17 @@ pub struct Cascades {
     windows:[Window;L::CASCADES],vertices:[[V;8];L::CASCADES],breaks:[f64;L::CASCADES],
     matrices:[Matrix4;L::CASCADES],published:[Matrix4;L::CASCADES],planes:[Matrix3;L::CASCADES],
     pub range:[f64;2],slices:[[f64;2];L::CASCADES],lens:[f64;4],configuration:[f64;5],reset:f64,
+    /// Each cascade's receivers: the box around its slice of the view in its
+    /// light camera's own space (x, y and z, each low then high; z grows
+    /// toward the sun), two texels wider across for the filter's taps.
+    pub receivers:[[f64;6];L::CASCADES],
 }
 impl Default for Cascades {
     fn default()->Self {Self{output:vec![0.;L::CASCADES*O::LEN],cameras:[Camera::default();L::CASCADES],count:0,
         windows:[Window::default();L::CASCADES],vertices:[[V::default();8];L::CASCADES],breaks:[0.;L::CASCADES],
         matrices:[Matrix4::default();L::CASCADES],published:[Matrix4::default();L::CASCADES],planes:[Matrix3::default();L::CASCADES],
-        range:[0.5,200.],slices:[[0.;2];L::CASCADES],lens:[f64::NAN;4],configuration:[f64::NAN;5],reset:f64::NAN}}
+        range:[0.5,200.],slices:[[0.;2];L::CASCADES],lens:[f64::NAN;4],configuration:[f64::NAN;5],reset:f64::NAN,
+        receivers:[[f64::NEG_INFINITY,f64::INFINITY,f64::NEG_INFINITY,f64::INFINITY,f64::NEG_INFINITY,f64::INFINITY];L::CASCADES]}}
 }
 impl Cascades {
     // CascadeWindow.invalidate is a cold semantic command. Rebuilding a
@@ -87,6 +92,11 @@ impl Cascades {
             let mut projection_view=Matrix4::default();projection_view.multiply_matrices(&c.projection,&c.inverse);let mut matrix=bias();matrix.multiply(&projection_view);self.matrices[i]=matrix;
             self.output[at+O::CENTER..at+O::CENTER+3].copy_from_slice(&[w.center.x,w.center.y,w.center.z]);self.output[at+O::HALF]=w.half;self.output[at+O::HELD]=w.held as u8 as f64;
             self.output[at+O::DIRTY]=w.dirty as u8 as f64;self.output[at+O::MOVED]=w.moved as u8 as f64;
+            // The light camera stands at the window's centre with the light
+            // frame's own axes: the slice's box less that centre is its box in
+            // the camera's space.
+            let pad=2.*texel;let o=w.center;
+            self.receivers[i]=[bounds.min.x-o.x-pad,bounds.max.x-o.x+pad,bounds.min.y-o.y-pad,bounds.max.y-o.y+pad,bounds.min.z-o.z,bounds.max.z-o.z];
             self.output[at+O::BREAKS]=if i==0{0.}else{self.breaks[i-1]};self.output[at+O::BREAKS+1]=self.breaks[i];
             for(j,v)in self.vertices[i].iter().enumerate(){self.output[at+O::VERTICES+j*3..at+O::VERTICES+j*3+3].copy_from_slice(&[v.x,v.y,v.z]);}
             self.output[at+O::POSITION..at+O::POSITION+3].copy_from_slice(&[position.x,position.y,position.z]);self.output[at+O::TARGET..at+O::TARGET+3].copy_from_slice(&[target.x,target.y,target.z]);

@@ -19,6 +19,7 @@ pub struct Casters {
     capacity: usize,
     excluded: Option<[u32; I::MAX_RECORDS.div_ceil(32)]>,
     serial: u32,
+    receivers: Option<[f64; 6]>,
 }
 impl Casters {
     pub fn new<C: HasContext, M: MultiDraw>(
@@ -76,7 +77,13 @@ impl Casters {
             capacity,
             excluded: None,
             serial: 0,
+            receivers: None,
         })
+    }
+    /// The next published cascade's receivers (`Cascades::receivers`): a
+    /// caster is drawn only where its shadow can fall on them.
+    pub fn set_receivers(&mut self, receivers: Option<[f64; 6]>) {
+        self.receivers = receivers;
     }
     fn assign_skin<C: HasContext, M: MultiDraw>(
         &mut self,
@@ -203,6 +210,9 @@ impl Casters {
             let world = row[I::REC_WORLD..I::REC_WORLD + 16].try_into().unwrap();
             let (center, radius) = crate::math::sphere_to_world(world, row[I::REC_SPHERE..I::REC_SPHERE + 3].try_into().unwrap(), row[I::REC_SPHERE + 3]);
             if !frustum.sphere(&center, radius) { continue; }
+            if let Some(box_) = &self.receivers {
+                if !casts_on(view.try_into().unwrap(), center, radius, box_) { continue; }
+            }
             let rect = projected_sphere(&clip, center, radius);
             bounds = Some(match bounds {
                 None => rect,
@@ -249,6 +259,16 @@ impl Casters {
         input[S::S_DRAWS] = count as f64;
         Ok(bounds)
     }
+}
+
+// Whether a caster's shadow can fall on a cascade's receivers: in the light
+// camera's space the light runs down z, so a sphere shades only what lies
+// across from it in x and y, at or below its top.
+fn casts_on(view: &crate::math::Mat4, center: [f64; 3], radius: f64, receivers: &[f64; 6]) -> bool {
+    let at = |row: usize| view[row] * center[0] + view[4 + row] * center[1] + view[8 + row] * center[2] + view[12 + row];
+    let (x, y, z) = (at(0), at(1), at(2));
+    !(x + radius < receivers[0] || x - radius > receivers[1] || y + radius < receivers[2] || y - radius > receivers[3]
+        || z + radius < receivers[4])
 }
 
 // Cascades are orthographic: each projected sphere extent is the length of
