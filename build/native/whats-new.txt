@@ -4,7 +4,7 @@
 # The game shows them once after it updates (What's new), in the update notice, and in Options,
 # UPDATES under separate NEW and BUG FIXES headings. Lines starting with # are comments and are
 # not shown. Write them for each preview in the change that merges it; no dashes between words.
-New: Battlefront II shows the jetpack bar on the left of the HUD for the jet trooper, dark trooper, Boba Fett, Jango Fett and Geonosians: it rises and falls as you fly and recharge, and flashes red when fuel is too low to take off
+New: Battlefront II shows the jetpack bar on the left of the HUD for jet troopers, dark troopers, the Fetts and Geonosians, with a red flash when fuel is too low to take off
 New: A bug report now names the AI the battle really ran, Classic or Enhanced and its difficulty
 Fixed: A Jedi or other saber hero hit by blaster fire or a saber no longer snaps into a blade up pose that looked like blocking; a hit shows as a short twitch, as in the original
 Fixed: The Battlefront II weapon overheat warning flashes white and fades back like the original
