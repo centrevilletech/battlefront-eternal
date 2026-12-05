@@ -1468,6 +1468,9 @@ tick's flight step consumes them. Nothing else of a craft is written.
   into the deck: Space Kashyyyk's CIS lost about a quarter of their take-offs.)
   Outside it follows the map's launch path: the flyer path whose first node
   lies nearest outside that opening; a node not reached in 12 s is skipped.
+  For 4 s after the path's end a fighter flies level or climbing, below boost
+  (a rule of ours: Mygeeto's CIS paths end a few tens of metres over their own
+  ship, and a first fight turn diving at boost speed struck its hull).
 - **Fighting.** Every half second (staggered by unit slot, also when nothing
   is in view) a pilot picks among enemy craft it can see within 1,500 m and
   the other team's lockable ship systems, self-piloted guns and, while a
