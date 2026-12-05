@@ -69,7 +69,10 @@ pub struct CombatDefs {
 }
 
 #[derive(Clone, Debug, Default)]
-struct ClassFacts { add_health: f64, walkerdroid: bool, loadout:Vec<DefId>, awards:Vec<DefId>, cameras: Option<[Section; 6]>, sphere: Option<ModelSphere> }
+struct ClassFacts { add_health: f64, walkerdroid: bool, loadout:Vec<DefId>, awards:Vec<DefId>, cameras: Option<[Section; 6]>, sphere: Option<ModelSphere>,
+    /// The model's own bounding sphere as its file stores it (centre in the body's frame, radius): what a 2005
+    /// blast measures a soldier to.
+    stored_sphere: Option<ModelSphere> }
 
 /// What a blast and a mine's trigger measure a droideka to: the sphere
 /// around its model box, carried with its body (the centre in the body's
@@ -100,11 +103,26 @@ fn model_sphere(bounds: &Js) -> Option<ModelSphere> {
     Some(ModelSphere { center, radius: 0.5 * (size[0] * size[0] + size[1] * size[1] + size[2] * size[2]).sqrt() })
 }
 
+/// A class model's stored bounding sphere (`sphere`: centre x, y, z and radius, as the model file holds it).
+fn stored_sphere(sphere: &Js) -> Option<ModelSphere> {
+    if sphere.len() != 4 {
+        return None;
+    }
+    let v: [f64; 4] = std::array::from_fn(|i| sphere.at(i).num());
+    (v.iter().all(|x| x.is_finite()) && v[3] > 0.0).then_some(ModelSphere { center: [v[0], v[1], v[2]], radius: v[3] })
+}
+
 #[derive(Default)]
 pub struct Scratch {
     pub shots: Vec<Shot>,
     pub pending: Vec<PendingShot>,
     pub arc: ArcScratch,
+    /// This tick's update: whether it stepped the soldier's weapons, and for
+    /// each channel whether something spent the trigger's press (a weapon
+    /// fired or began a throw or charge on it, a detonation, a shield's
+    /// toggle, a remote droid taken over).
+    pub weapons_stepped: bool,
+    pub presses_spent: [bool; 2],
 }
 #[derive(Clone)]
 struct ArcCandidate { index: usize, origin: Vector3, a: f64 }
@@ -148,8 +166,9 @@ impl CombatDefs {
         }));
         let walkerdroid = obj.get("base").is_str("walkerdroid");
         let sphere = if walkerdroid { model_sphere(obj.get("bounds")) } else { None };
+        let stored_sphere = stored_sphere(obj.get("sphere"));
         self.facts[i] = ClassFacts {
-            add_health:obj.get("AddHealth").num(),walkerdroid,loadout,awards,cameras,sphere,
+            add_health:obj.get("AddHealth").num(),walkerdroid,loadout,awards,cameras,sphere,stored_sphere,
         };
         self.classes[i] = Some(obj);
     }
@@ -706,6 +725,8 @@ fn weapon_action(c: &Combat, defs: &CombatDefs, action: &str, definition: DefId,
 // The scratch belongs to the phase and is reused by the next unit.
 // Deferred droideka muzzles remain pending until the hidden gun rig is posed.
 pub fn update_buffered(c: &mut Combat, id: u32, u: &mut Unit, defs: &CombatDefs, dt: f64, stick: f64, edges: &Edges, world: &mut dyn CombatWorld, scratch: &mut Scratch) {
+    scratch.weapons_stepped = false;
+    scratch.presses_spent = [false; 2];
     let shots = &mut scratch.shots;
     regenerate(c, defs.facts[u.class_def.0 as usize].add_health, dt);
     let eye_height = match &u.soldier {
@@ -735,6 +756,7 @@ pub fn update_buffered(c: &mut Combat, id: u32, u: &mut Unit, defs: &CombatDefs,
     }
     // Flying a remote droid, the soldier does nothing.
     if u.remotes_active == Some(true) {
+        c.zoom_step = 0.0;
         for w in c.weapons.iter_mut() {
             w.clear_lock();
         }
@@ -742,70 +764,77 @@ pub fn update_buffered(c: &mut Combat, id: u32, u: &mut Unit, defs: &CombatDefs,
         return;
     }
     let mut input = weapon_input(id, u, edges);
-    // A remote weapon whose droid is out: fire flies it again, reload blows
-    // it up (AllowDestruct).
+    // Whether each remote's droid is out.
     for i in 0..c.weapons.len() {
-        let level = c.weapons[i].level(class_of(c, defs, i));
-        if !level.get(K::Droid).truthy() {
+        if !c.weapons[i].level(class_of(c, defs, i)).get(K::Droid).truthy() {
             continue;
         }
-        let allow_destruct = level.get(K::AllowDestruct).clone();
         c.weapons[i].admit_shot = true;
-        let droid = world.remote_of(i as u32);
-        c.weapons[i].deployed = droid.is_some();
-        let channel = c.weapons[i].channel(&defs.weapons);
-        let Some(droid) = droid else { continue };
-        if current(c, defs, channel as usize) != Some(i) {
-            continue;
-        }
-        let pressed = if channel == 0.0 { input.primary.pressed } else { input.secondary.pressed };
-        if pressed {
-            world.remote_enter(droid, u, c);
-            let trigger = if channel == 0.0 { &mut input.primary } else { &mut input.secondary };
-            trigger.pressed = false;
-            trigger.held = false;
-        } else if input.reload && !matches!(allow_destruct, Js::Num(x) if x == 0.0) {
-            world.remote_kill(droid, u, c);
-            input.reload = false;
-        }
+        c.weapons[i].deployed = world.remote_of(i as u32).is_some();
     }
-    let primary = select_weapons(c, u, defs);
-    let b = body(u);
+    let fire_permitted = world.fire_permitted();
     let family = world.battle_family();
-    let blocked = fire_blocked(&b, c.gun_underwater, stick, family == bfe_family::GameFamily::Swbf2) || !world.fire_permitted();
-    // Battlefront II detonator (`base = "detonator"`, `TriggerAll = 1`): pressing
-    // its trigger while a pack is deployed detonates all live packs immediately,
-    // even while reloading or out of ammo, without throwing a new pack.
-    if family == bfe_family::GameFamily::Swbf2 && !blocked {
-        for ch in 0..2usize {
-            let Some(i) = current(c, defs, ch) else { continue };
-            let level = c.weapons[i].level(class_of(c, defs, i));
-            if level.kind == WeaponBase::Detonator && level.get(K::TriggerAll).truthy() {
-                // The snapshot carries the deployed flag, so the player's
-                // own prediction knows this press detonates and does not
-                // predict another throw that never happens.
+    let primary = select_weapons(c, u, defs, family, fire_permitted);
+    let b = body(u);
+    let blocked = fire_blocked(&b, c.gun_underwater, stick, family == bfe_family::GameFamily::Swbf2) || !fire_permitted;
+    // Who answers each press, by the weapon in hand once the switch is made
+    // (`press_taker`, the rule the player's own prediction asks too). A press
+    // reaches here only while his movement lets him fire (`Units::combat_update`
+    // lets it go otherwise), so it is `takes_press` with nothing refused.
+    use crate::units::infantry::{press_taker, takes_press, PressTaker};
+    for ch in 0..2usize {
+        let Some(i) = current(c, defs, ch) else { continue };
+        let trig = if ch == 0 { &mut input.primary } else { &mut input.secondary };
+        match press_taker(&defs.weapons, &c.weapons[i], ch) {
+            // A remote whose droid is out: fire flies it again, reload blows
+            // it up (AllowDestruct).
+            PressTaker::Droid => {
+                let Some(droid) = world.remote_of(i as u32) else { continue };
+                let allow_destruct = c.weapons[i].level(class_of(c, defs, i)).get(K::AllowDestruct).clone();
+                if trig.pressed && takes_press(PressTaker::Droid, false, blocked) {
+                    world.remote_enter(droid, u, c);
+                    *trig = Trigger { pressed: false, held: false, ..*trig };
+                    scratch.presses_spent[ch] = true;
+                } else if input.reload && !matches!(allow_destruct, Js::Num(x) if x == 0.0) {
+                    world.remote_kill(droid, u, c);
+                    input.reload = false;
+                }
+            }
+            // Battlefront II detonator (`base = "detonator"`, `TriggerAll = 1`):
+            // pressing its trigger while a pack is deployed detonates all live
+            // packs immediately, even while reloading or out of ammo, without
+            // throwing a new pack. The snapshot carries the deployed flag, so
+            // the player's own prediction knows this press detonates and does
+            // not predict another throw that never happens.
+            _ if family == bfe_family::GameFamily::Swbf2
+                && crate::units::infantry::detonator_trigger_all(c.weapons[i].level(class_of(c, defs, i))) =>
+            {
+                if blocked {
+                    continue;
+                }
                 let deployed = world.detonator_deployed(i as u32, c);
                 c.weapons[i].deployed = deployed;
-                let trig = if ch == 0 { &mut input.primary } else { &mut input.secondary };
-                if trig.pressed && deployed {
+                let taker = press_taker(&defs.weapons, &c.weapons[i], ch);
+                if taker == PressTaker::Detonation && trig.pressed && takes_press(taker, false, blocked) {
                     world.detonator_trigger(i as u32, u, c);
                     // Every pack is gone: this tick's snapshot says so, and a
                     // prediction restored from it throws on the next press.
                     c.weapons[i].deployed = false;
                     *trig = Trigger::default();
+                    scratch.presses_spent[ch] = true;
                 }
             }
-        }
-    }
-    // A droideka's shield goes up or down with each press of its trigger.
-    if let Some(g) = current(c, defs, 1) {
-        if c.weapons[g].level(class_of(c, defs, g)).kind==WeaponBase::Shield {
-            if input.secondary.pressed && !blocked {
-                if let UnitBody::Droideka(d) = &mut u.soldier {
-                    d.toggle_shield();
+            // A droideka's shield goes up or down with each press of its trigger.
+            PressTaker::Shield if ch == 1 => {
+                if trig.pressed && takes_press(PressTaker::Shield, false, blocked) {
+                    if let UnitBody::Droideka(d) = &mut u.soldier {
+                        d.toggle_shield();
+                    }
+                    scratch.presses_spent[1] = true;
                 }
+                *trig = Trigger::default();
             }
-            input.secondary = Trigger::default();
+            _ => {}
         }
     }
     aim(c, &b, eye_height);
@@ -853,7 +882,14 @@ pub fn update_buffered(c: &mut Combat, id: u32, u: &mut Unit, defs: &CombatDefs,
     }
     let aim_in = Aim { stick, posture: Some(b.posture), zoomed: c.zoom_step > 0.0, repair_target: c.repair_target.is_some() };
     shots.clear();
-    arsenal(c).update_for_family(&defs.weapons, family, dt, &input, &aim_in, blocked, world, shots);
+    let spent = arsenal(c).update_for_family(&defs.weapons, family, dt, &input, &aim_in, blocked, world, shots);
+    scratch.weapons_stepped = true;
+    for (channel, spent) in spent.into_iter().enumerate() {
+        scratch.presses_spent[channel] |= spent;
+    }
+    if primary.is_some_and(|p| c.weapons[p].reloading()) {
+        c.zoom_step = 0.0;
+    }
     // Reloads of the gun in hand and throws play their clips over the upper
     // body for as long as the weapon stays in that state.
     let posture = Some(posture_name(b.posture));
@@ -901,15 +937,15 @@ pub fn update_buffered(c: &mut Combat, id: u32, u: &mut Unit, defs: &CombatDefs,
 // A busy weapon can refuse selection without moving the selected index.
 // Primary selection affects zoom before this tick computes the aim basis.
 // The cached control enum avoids a property-name search for each soldier.
-fn select_weapons(c: &mut Combat, u: &mut Unit, defs: &CombatDefs) -> Option<usize> {
-    if take(u, Control::NextPrimary) && arsenal(c).next(&defs.weapons, 0, 1.0) {
+fn select_weapons(c: &mut Combat, u: &mut Unit, defs: &CombatDefs, family: bfe_family::GameFamily, fire_permitted: bool) -> Option<usize> {
+    if take(u, Control::NextPrimary) && arsenal(c).next_for_family(&defs.weapons, family, 0, 1.0) {
         c.zoom_step = 0.0;
     }
-    if take(u, Control::PreviousPrimary) && arsenal(c).next(&defs.weapons, 0, -1.0) {
+    if take(u, Control::PreviousPrimary) && arsenal(c).next_for_family(&defs.weapons, family, 0, -1.0) {
         c.zoom_step = 0.0;
     }
     if take(u, Control::NextSecondary) {
-        arsenal(c).next(&defs.weapons, 1, 1.0);
+        arsenal(c).next_for_family(&defs.weapons, family, 1, 1.0);
     }
     let primary = current(c, defs, 0);
     if take(u, Control::Zoom) {
@@ -919,7 +955,12 @@ fn select_weapons(c: &mut Combat, u: &mut Unit, defs: &CombatDefs) -> Option<usi
         }
     }
     let b = body(u);
-    if b.air.is_some_and(|air| air != Air::Jet) || truthy(b.dive) || primary.is_some_and(|p| c.weapons[p].reloading()) {
+    if b.air.is_some_and(|air| air != Air::Jet)
+        || truthy(b.dive)
+        || b.rolled
+        || !fire_permitted
+        || primary.is_some_and(|p| c.weapons[p].reloading())
+    {
         c.zoom_step = 0.0;
     }
     primary
@@ -1531,9 +1572,20 @@ pub fn explode_prepared<W: ImpactWorld + ?Sized>(c: &mut Combat, u: &mut Unit, d
                 b.posture
             };
             let [middle, radius, sight] = blast_body(stance);
-            let mut center = b.position;
-            center.y += middle;
-            (center, radius, Vector3 { x: b.position.x, y: b.position.y + sight, z: b.position.z })
+            let sight_point = Vector3 { x: b.position.x, y: b.position.y + sight, z: b.position.z };
+            match facts.stored_sphere.filter(|_| world.impact_family() == bfe_family::GameFamily::Swbf2) {
+                // A 2005 soldier is measured to his model's own bounding sphere, carried with his body
+                // whatever his stance (the 2005 game sets it from the model and his frame, not his posture).
+                Some(sphere) => {
+                    let [x, y, z] = sphere.carried([b.position.x, b.position.y, b.position.z], b.aim_yaw);
+                    (Vector3 { x, y, z }, sphere.radius, sight_point)
+                }
+                None => {
+                    let mut center = b.position;
+                    center.y += middle;
+                    (center, radius, sight_point)
+                }
+            }
         }
     };
     let mut away = Vector3::default();
@@ -1841,6 +1893,9 @@ pub(crate) fn rearm_with_scratch(
         }
         c.selected[ch] = if !any { 0.0 } else { kept_pos.or(fresh_pos).unwrap_or(0) as f64 };
     }
+    if selected(&c.weapons, c.selected, 0) != was[0] {
+        c.zoom_step = 0.0;
+    }
     c.seen.resize_with(c.weapons.len(), Seen::default);
     c.seen.fill(Seen::default());
     c.pending_muzzles.clear();
@@ -1885,6 +1940,18 @@ mod tests {
         diving.dive = 1.0;
         assert!(fire_blocked(&diving, false, 0.0, true));
         assert!(fire_blocked(&body_with_air(None), true, 0.0, true));
+    }
+
+    // The player's own prediction of a 2005 soldier holds his guns in exactly the air states the
+    // battle holds them in: a shot fired in a jump or a fall leaves his gun at the click on his
+    // screen, not when the world's copy arrives.
+    #[test]
+    fn a_2005_soldiers_own_prediction_fires_in_the_air_states_the_battle_fires_in() {
+        for air in [None, Some(Air::Jump), Some(Air::Fall), Some(Air::Thrown), Some(Air::Jet)] {
+            let word = crate::client::swbf2_air_word(air);
+            let predicted = crate::prediction::weapons::fire_blocked(word, false, 0.0, false, Some(Posture::Stand), 0.0, false);
+            assert_eq!(predicted, fire_blocked(&body_with_air(air), false, 0.0, true), "{air:?}");
+        }
     }
 
     #[test]
@@ -2358,6 +2425,47 @@ mod tests {
         assert!(combat.kick.rate.is_finite());
     }
 
+    /// A 2005 soldier is measured to his model's stored bounding sphere whatever his stance; a 2004 soldier to his
+    /// stance's sphere. A thermal detonator's blast (450, 4.5 m to 6.5 m) on the floor 5.5 m from his feet.
+    #[test]
+    fn a_2005_blast_measures_a_soldier_to_his_models_own_sphere() {
+        use super::super::impacts::{BlastPacket, HealthScale, HitPacket, ImpactWorld};
+        use super::super::world::CastHit;
+        use crate::combat::defs::{Js, JsObj};
+        use crate::gen::{Attacker, Combat, Posture, Soldier, Unit, UnitBody};
+        use bfe_family::GameFamily;
+        struct Stub(GameFamily);
+        impl ImpactWorld for Stub {
+            fn impact_cast(&mut self, _: &Vector3, _: &Vector3, _: f64, _: bool) -> Option<CastHit> { None }
+            fn impact_draw(&mut self, _: bool) -> f64 { 0.5 }
+            fn impact_shield(&mut self, _: f64, _: f64, _: Option<Vector3>, _: bool) {}
+            fn impact_damaged(&mut self, _: f64, _: Attacker, _: &DamageInfo, _: Option<Vector3>, _: &mut Unit, _: &mut Combat) {}
+            fn impact_died(&mut self, _: &mut Unit, _: &mut Combat) {}
+            fn impact_blown_apart(&mut self, _: f64, _: &mut Unit, _: &mut Combat) {}
+            fn impact_family(&self) -> GameFamily { self.0 }
+        }
+        // The 2005 clone rifleman's model sphere: centre 1.04 m up (1.5 cm behind), radius 1.253 m.
+        let sphere = Js::Arr(std::rc::Rc::new([0.0, 1.04, -0.015, 1.253].map(Js::Num).to_vec()));
+        let mut defs = CombatDefs::default();
+        defs.set_class(crate::store::DefId(0), std::rc::Rc::new(JsObj { fields: vec![(std::rc::Rc::from("sphere"), sphere)], def: None }));
+        let blast = BlastPacket { hit: HitPacket { damage: 450.0, scales: [1.0; 5], shield: 1.0 }, inner: 4.5, outer: 6.5,
+            push: 0.0, push_inner: 0.0, push_outer: 0.0, hurt_owner: true };
+        let taken = |family: GameFamily, posture: Posture| {
+            let mut u = Unit { alive: true, soldier: UnitBody::Soldier(Soldier { posture, ..Default::default() }), ..Default::default() };
+            let mut c = Combat { health: 10_000.0, max_health: 10_000.0, ..Default::default() };
+            explode_prepared(&mut c, &mut u, &defs, &blast, HealthScale::Person, &Vector3::new(5.5, 0.1, 0.0), Attacker::Null, 1.0, &mut Stub(family));
+            10_000.0 - c.health
+        };
+        // 2005: 5.580 m to the centre less half of 1.253 m = 4.953 m: 450 x 0.773 = 348.0, in every stance.
+        for posture in [Posture::Stand, Posture::Crouch, Posture::Prone] {
+            let got = taken(GameFamily::Swbf2, posture);
+            assert!((got - 348.01).abs() < 0.05, "2005 {posture:?}: {got}");
+        }
+        // 2004 standing: 5.573 m to a centre 1 m up less half of 1.4626 m = 4.842 m: 373.1.
+        let got = taken(GameFamily::Swbf1, Posture::Stand);
+        assert!((got - 373.08).abs() < 0.05, "2004 standing: {got}");
+    }
+
     #[test]
     fn soldier_damage_and_blast_entries_never_leave_nan_health() {
         use super::super::impacts::{bubble_hit, hit, BlastPacket, HealthScale, HitPacket, ImpactWorld};
@@ -2459,6 +2567,7 @@ mod tests {
                 push: bad,
                 push_inner: 5.0,
                 push_outer: 10.0,
+                hurt_owner: true,
             };
             explode_prepared(&mut c, &mut s, &defs, &blast, HealthScale::Person, &Vector3::default(), Attacker::Null, 1.0, &mut w);
         }
@@ -2750,5 +2859,234 @@ mod rearm_tests {
         let mut out = Vec::new();
         defs.arsenal(DefId(0), 1 << 0, &mut out);
         assert_eq!(out, vec![DefId(0), DefId(1), DefId(2), DefId(3), DefId(8)]);
+    }
+
+    struct ZoomTestWorld {
+        permitted: bool,
+        family: bfe_family::GameFamily,
+        /// The weapon whose droid is out, and how often a press flew it.
+        droid: Option<u32>,
+        entered: u32,
+    }
+
+    impl ZoomTestWorld {
+        fn new(family: bfe_family::GameFamily) -> Self {
+            Self { permitted: true, family, droid: None, entered: 0 }
+        }
+    }
+
+    impl super::super::weapons::WeaponDraws for ZoomTestWorld {
+        fn draw(&mut self, _: u32) -> f64 { 0.5 }
+        fn legacy(&mut self, _: u32) -> f64 { 0.5 }
+        fn seeded(&mut self, _: f64, _: f64) {}
+        fn admit(&mut self, _: u32) -> super::super::weapons::Admission { super::super::weapons::Admission::Yes }
+        fn record_weapon_fault(&mut self, detail: &'static str) { panic!("weapon fault: {detail}") }
+    }
+
+    impl CombatWorld for ZoomTestWorld {
+        fn fire_permitted(&self) -> bool { self.permitted }
+        fn cast(&mut self, _: &Vector3, _: &Vector3, _: f64, _: bool) -> Option<super::super::world::CastHit> { None }
+        fn remote_of(&mut self, i: u32) -> Option<super::super::world::Droid> { (self.droid == Some(i)).then_some(super::super::world::Droid(7)) }
+        fn remote_enter(&mut self, _: super::super::world::Droid, _: &mut Unit, _: &mut Combat) { self.entered += 1; }
+        fn remote_kill(&mut self, _: super::super::world::Droid, _: &mut Unit, _: &mut Combat) {}
+        fn remote_launch(&mut self, _: u32, _: &Vector3, _: &Vector3, _: f64, _: f64, _: Option<f64>, _: &mut Unit, _: &mut Combat) -> bool { true }
+        fn lock_on(&mut self, _: &Vector3, _: &Vector3, _: u32, _: &crate::gen::Weapon, _: Option<crate::gen::RepairTarget>, _: bool, _: f64) -> Option<crate::gen::RepairTarget> { None }
+        fn lock_key(&mut self, _: Option<crate::gen::RepairTarget>) -> crate::store::StrId { crate::store::StrId(0) }
+        fn repair(&mut self, _: u32, _: Option<crate::gen::RepairTarget>, _: f64, _: &mut Unit, _: &mut Combat) -> bool { false }
+        fn lock_pick(&mut self, _: u32, _: &crate::gen::Weapon, _: &Vector3, _: &Vector3) -> LockPick { LockPick::None }
+        fn fire_round(&mut self, _: &Vector3, _: &Vector3, _: &Shot, _: bool, _: Option<(f64, f64)>, _: &mut Unit, _: &mut Combat) {}
+        fn dispense(&mut self, _: u32, _: f64, _: &Vector3, _: &Vector3, _: f64, _: f64, _: &mut Unit, _: &mut Combat) -> bool { false }
+        fn melee_strike(&mut self, _: &mut Unit, _: &mut Combat) {}
+        fn arc_targets(&mut self) -> Vec<ArcTarget> { Vec::new() }
+        fn hurt_arc_target(&mut self, _: usize, _: f64, _: &Vector3, _: &mut Unit, _: &mut Combat) {}
+        fn has_lightning(&mut self, _: &str) -> bool { false }
+        fn fired(&mut self, _: &Shot, _: &mut Unit, _: &mut Combat) {}
+        fn damaged(&mut self, _: f64, _: Attacker, _: &DamageInfo, _: Option<Vector3>, _: &mut Unit, _: &mut Combat) {}
+        fn died(&mut self, _: &mut Unit, _: &mut Combat) {}
+        fn blown_apart(&mut self, _: f64, _: &mut Unit, _: &mut Combat) {}
+        fn respawn(&mut self, _: &mut Unit, _: &mut Combat) {}
+        fn presentation(&mut self, _: &Presentation) {}
+        fn next_gun(&mut self, _: &mut Unit, _: &mut Combat) -> Option<Vector3> { None }
+        fn gun_at(&mut self, _: (f64, f64)) -> Option<Vector3> { None }
+        fn shield_hit(&mut self, _: f64, _: f64, _: Option<Vector3>, _: bool) {}
+        fn draw_combat(&mut self, _: bool) -> f64 { 0.5 }
+        fn text(&self, _: crate::store::StrId) -> String { String::new() }
+        fn battle_family(&self) -> bfe_family::GameFamily { self.family }
+    }
+
+    // A press on the tick the secondary switches away from a remote whose droid
+    // is out goes to the weapon switched to, as the gun controller samples fire,
+    // changes the weapon, then fires (and as the player's own prediction does):
+    // it does not fly the droid. Without the switch it does.
+    #[test]
+    fn a_press_with_a_switch_away_from_a_flown_droid_goes_to_the_weapon_switched_to() {
+        let (mut defs, mut combat, unit) = zoom_rifle_setup();
+        let swbf2 = |fields: Vec<(&str, Js)>| WeaponClass::new_for_family(bfe_family::GameFamily::Swbf2,
+            Rc::new(JsObj { fields: fields.into_iter().map(|(k, v)| (Rc::from(k), v)).collect(), def: None }));
+        defs.weapons.set(DefId(1), swbf2(vec![("base", Js::Str("remote".into())), ("channel", Js::Num(1.0)),
+            ("ordnance", Js::Obj(Rc::new(JsObj { fields: vec![(Rc::from("base"), Js::Str("droid".into()))], def: None })))]));
+        defs.weapons.set(DefId(2), swbf2(vec![("base", Js::Str("cannon".into())), ("channel", Js::Num(1.0)),
+            ("RoundsPerClip", Js::Num(4.0)), ("ammo", Js::Num(4.0))]));
+        for def in [DefId(1), DefId(2)] {
+            combat.weapons.push(crate::gen::Weapon::create(def, &defs.weapons, true));
+            combat.seen.push(Seen::default());
+        }
+        let run = |switch: bool| {
+            let (mut combat, mut unit) = (combat.clone(), unit.clone());
+            let mut world = ZoomTestWorld { droid: Some(1), ..ZoomTestWorld::new(bfe_family::GameFamily::Swbf2) };
+            unit.controls.pressed = vec![false, true];
+            unit.intent.buttons[1] = 1.0;
+            unit.intent.next_secondary = switch;
+            let mut scratch = Scratch::default();
+            update_buffered(&mut combat, 0, &mut unit, &defs, 1.0 / 60.0, 0.0, &Edges::default(), &mut world, &mut scratch);
+            (world.entered, combat.selected[1])
+        };
+        assert_eq!(run(false), (1, 0.0), "the press flies the droid");
+        assert_eq!(run(true), (0, 1.0), "the press goes to the weapon switched to");
+    }
+
+    fn zoom_rifle_setup() -> (CombatDefs, Combat, Unit) {
+        let mut defs = CombatDefs::default();
+        defs.weapons.set(
+            DefId(0),
+            weapon_obj(vec![
+                ("base", Js::Str("cannon".into())),
+                ("channel", Js::Num(0.0)),
+                ("ZoomMin", Js::Num(2.5)),
+                ("RoundsPerClip", Js::Num(2.0)),
+                ("ammo", Js::Num(2.0)),
+                ("ReloadTime", Js::Num(2.0)),
+                ("ShotDelay", Js::Num(0.1)),
+            ]),
+        );
+        defs.set_class(DefId(0), class_obj(&[0], &[]));
+        let mut combat = Combat {
+            health: 100.0,
+            max_health: 100.0,
+            player: true,
+            ..Combat::default()
+        };
+        combat.weapons.push(crate::gen::Weapon::create(DefId(0), &defs.weapons, true));
+        combat.seen.push(Seen::default());
+        let mut unit = Unit {
+            alive: true,
+            class_def: DefId(0),
+            soldier: UnitBody::Soldier(crate::gen::Soldier::default()),
+            ..Unit::default()
+        };
+        unit.controls.pressed = vec![false, false];
+        (defs, combat, unit)
+    }
+
+    #[test]
+    fn zoom_clears_when_fire_not_permitted_and_refuses_zoom_while_blocked() {
+        let (defs, mut combat, mut unit) = zoom_rifle_setup();
+        let mut scratch = Scratch::default();
+        let mut world = ZoomTestWorld::new(bfe_family::GameFamily::Swbf2);
+
+        unit.intent.zoom = true;
+        update_buffered(&mut combat, 0, &mut unit, &defs, 1.0 / 60.0, 0.0, &Edges::default(), &mut world, &mut scratch);
+        assert_eq!(combat.zoom_step, 1.0);
+
+        // Entering sprint, roll, tumble, or a Space seat makes fire_permitted false: zoom must clear.
+        world.permitted = false;
+        update_buffered(&mut combat, 0, &mut unit, &defs, 1.0 / 60.0, 0.0, &Edges::default(), &mut world, &mut scratch);
+        assert_eq!(combat.zoom_step, 0.0, "zoom must clear when fire is not permitted");
+
+        // Pressing zoom while fire is not permitted must stay unzoomed.
+        unit.intent.zoom = true;
+        update_buffered(&mut combat, 0, &mut unit, &defs, 1.0 / 60.0, 0.0, &Edges::default(), &mut world, &mut scratch);
+        assert_eq!(combat.zoom_step, 0.0, "zoom must not engage while fire is not permitted");
+    }
+
+    #[test]
+    fn zoom_clears_when_droideka_folds_or_rolls() {
+        let (defs, mut combat, mut unit) = zoom_rifle_setup();
+        unit.soldier = UnitBody::Droideka(crate::gen::Droideka { mode: 0.0, ..Default::default() });
+        let mut scratch = Scratch::default();
+        let mut world = ZoomTestWorld::new(bfe_family::GameFamily::Swbf1);
+
+        unit.intent.zoom = true;
+        update_buffered(&mut combat, 0, &mut unit, &defs, 1.0 / 60.0, 0.0, &Edges::default(), &mut world, &mut scratch);
+        assert_eq!(combat.zoom_step, 1.0);
+
+        if let UnitBody::Droideka(d) = &mut unit.soldier {
+            d.mode = 11.0;
+        }
+        update_buffered(&mut combat, 0, &mut unit, &defs, 1.0 / 60.0, 0.0, &Edges::default(), &mut world, &mut scratch);
+        assert_eq!(combat.zoom_step, 0.0, "folding or rolling a droideka must clear zoom");
+
+        unit.intent.zoom = true;
+        update_buffered(&mut combat, 0, &mut unit, &defs, 1.0 / 60.0, 0.0, &Edges::default(), &mut world, &mut scratch);
+        assert_eq!(combat.zoom_step, 0.0, "a rolled droideka must not zoom");
+    }
+
+    #[test]
+    fn zoom_clears_on_the_same_tick_manual_or_auto_reload_starts() {
+        let (defs, mut combat, mut unit) = zoom_rifle_setup();
+        let mut scratch = Scratch::default();
+        let mut world = ZoomTestWorld::new(bfe_family::GameFamily::Swbf2);
+
+        // Fire one round so clip has 1 of 2 remaining, then zoom in.
+        unit.controls.pressed = vec![true, false];
+        unit.intent.buttons = [1.0, 0.0];
+        update_buffered(&mut combat, 0, &mut unit, &defs, 1.0 / 60.0, 0.0, &Edges::default(), &mut world, &mut scratch);
+        unit.intent.buttons = [0.0, 0.0];
+        unit.intent.zoom = true;
+        update_buffered(&mut combat, 0, &mut unit, &defs, 1.0 / 60.0, 0.0, &Edges::default(), &mut world, &mut scratch);
+        assert_eq!(combat.zoom_step, 1.0);
+
+        // Manual reload must clear zoom on the very tick reload begins.
+        unit.intent.reload = true;
+        update_buffered(&mut combat, 0, &mut unit, &defs, 1.0 / 60.0, 0.0, &Edges::default(), &mut world, &mut scratch);
+        assert!(combat.weapons[0].reloading(), "manual reload should start");
+        assert_eq!(combat.zoom_step, 0.0, "zoom must clear on the same tick manual reload starts");
+
+        // Finish reload, zoom in, and empty the clip so auto-reload starts on the final shot.
+        for _ in 0..130 {
+            update_buffered(&mut combat, 0, &mut unit, &defs, 1.0 / 60.0, 0.0, &Edges::default(), &mut world, &mut scratch);
+        }
+        assert!(!combat.weapons[0].reloading());
+        combat.weapons[0].clip = combat.weapons[0].per_shot;
+        combat.weapons[0].reserve = 2.0;
+        unit.intent.zoom = true;
+        update_buffered(&mut combat, 0, &mut unit, &defs, 1.0 / 60.0, 0.0, &Edges::default(), &mut world, &mut scratch);
+        assert_eq!(combat.zoom_step, 1.0);
+
+        unit.controls.pressed = vec![true, false];
+        unit.intent.buttons = [1.0, 0.0];
+        let mut saw_auto_reload = false;
+        for _ in 0..10 {
+            update_buffered(&mut combat, 0, &mut unit, &defs, 1.0 / 60.0, 0.0, &Edges::default(), &mut world, &mut scratch);
+            unit.intent.buttons = [0.0, 0.0];
+            if combat.weapons[0].reloading() {
+                assert_eq!(combat.zoom_step, 0.0, "zoom must clear on the same tick auto-reload starts");
+                saw_auto_reload = true;
+                break;
+            }
+        }
+        assert!(saw_auto_reload, "emptying the clip should start auto-reload");
+    }
+
+    #[test]
+    fn rearm_clears_zoom_when_active_primary_weapon_changes() {
+        let mut defs = CombatDefs::default();
+        defs.weapons.set(DefId(0), weapon_obj(vec![("channel", Js::Num(0.0)), ("ZoomMin", Js::Num(2.5))]));
+        defs.weapons.set(DefId(1), weapon_obj(vec![("channel", Js::Num(0.0)), ("ZoomMin", Js::Num(2.5))]));
+        defs.weapons.set(DefId(2), weapon_obj(vec![("channel", Js::Num(1.0))]));
+        defs.weapons.set(DefId(3), weapon_obj(vec![("channel", Js::Num(1.0))]));
+
+        let mut combat = Combat { player: true, zoom_step: 1.0, ..Combat::default() };
+        combat.weapons.push(crate::gen::Weapon::create(DefId(0), &defs.weapons, true));
+        combat.weapons.push(crate::gen::Weapon::create(DefId(2), &defs.weapons, true));
+        combat.seen.resize_with(2, Seen::default);
+
+        // Changing only the secondary channel keeps primary zoom intact.
+        assert!(rearm(&mut combat, &[DefId(0), DefId(3)], &defs.weapons));
+        assert_eq!(combat.zoom_step, 1.0, "secondary-only rearm must preserve primary zoom");
+
+        // Replacing the active primary (award weapon swap) clears zoom.
+        assert!(rearm(&mut combat, &[DefId(1), DefId(3)], &defs.weapons));
+        assert_eq!(combat.zoom_step, 0.0, "primary weapon rearm must clear zoom");
     }
 }

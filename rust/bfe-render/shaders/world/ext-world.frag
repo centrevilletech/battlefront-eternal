@@ -389,14 +389,34 @@ vec3 bfeExtRegions(vec3 n, vec3 baseAmb, float shadow, int shadowReg, out float 
 // max(dot(N, L), 0) times (1 - d^2 / range^2) times its colour, a spot also
 // faded between its outer and inner cone cosines. (The game picks its pair
 // a draw; here the strongest a pixel is the same pair on the lit surface.)
+// A pixel tries only the lights its square of the ground lists (bfeLocalGrid,
+// shader.rs pack_local_grid), in slot order as before; with no grid, all.
+float bfeLocalPick(vec4 v, int k) {
+  return dot(v, vec4(equal(ivec4(k), ivec4(0, 1, 2, 3))));
+}
 vec3 bfeLocalLights(vec3 n) {
   vec3 bestPoint = vec3(0.0);
   vec3 bestSpot = vec3(0.0);
   float bestPointLum = -1.0;
   float bestSpotLum = -1.0;
   int count = int(bfeLocalMeta.x + 0.5);
-  for (int i = 0; i < 64; i++) {
-    if (i >= count) break;
+  int first = 0;
+  int side = int(bfeLocalGrid.w + 0.5);
+  if (side > 0) {
+    vec2 at = (vWorld.xz - bfeLocalGrid.xy) * bfeLocalGrid.z;
+    if (any(lessThan(at, vec2(0.0))) || any(greaterThanEqual(at, vec2(float(side))))) return vec3(0.0);
+    int cell = int(at.y) * side + int(at.x);
+    int run = int(bfeLocalPick(bfeLocalCells[cell / 4], cell - 4 * (cell / 4)) + 0.5);
+    first = run / 128;
+    count = run - 128 * first;
+  }
+  for (int k = 0; k < 64; k++) {
+    if (k >= count) break;
+    int i = k;
+    if (side > 0) {
+      int entry = first + k;
+      i = int(bfeLocalPick(bfeLocalIndex[entry / 4], entry - 4 * (entry / 4)) + 0.5);
+    }
     vec4 sphere = bfeLocalSphere[i];
     float range = sphere.w;
     if (range <= 0.0) continue;

@@ -467,9 +467,11 @@ impl World for Client {
         self.replay.frame(&self.receiver, &self.sender);
         self.sender.note_replayed_state(self.replay.body.as_ref().and_then(|_| self.replay.swbf2_state()));
         self.sender.note_replayed_melee(self.replay.body.as_ref().and_then(|_| self.replay.swbf2_melee()).map(|m| m.turn_factor));
+        self.sender.note_replayed_zoom(self.replay.predicted_zoom());
         self.replay.present(alpha, self.dt, &self.sender.history.loose, &self.receiver.own);
         crate::app::trace_own_aim(&self.receiver, &self.sender, &self.replay);
         let mut own = self.receiver.own;
+        own.zoom = self.replay.display_zoom(&self.receiver.own);
         if let Some(hull) = &self.replay.fleet.state {
             let offset = self.replay.fleet.offset();
             own.position = std::array::from_fn(|i| hull.position[i] + offset[i]);

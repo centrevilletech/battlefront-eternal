@@ -797,6 +797,21 @@ impl Replay {
     pub(crate) fn predicted_ticks(&self) -> Option<(f64, f64)> {
         self.body.as_ref().map(|_| (self.shown_tick, self.shown_tick - 1. + self.alpha))
     }
+    /// The predicted zoom factor while the own infantry body is replayed, if any.
+    pub fn predicted_zoom(&self) -> Option<f64> {
+        self.predicted_zoom.filter(|zoom| zoom.is_finite())
+    }
+    /// The zoom factor to display and aim with for the own player: the replayed
+    /// prediction while alive on foot (non-walker, non-mounted, non-remote),
+    /// falling back to the server's last published zoom otherwise.
+    pub fn display_zoom(&self, own: &super::receiver::Own) -> f64 {
+        let on_foot = own.alive && own.mount.is_none() && !own.walker && own.remote.is_none();
+        if on_foot {
+            look_zoom(self.predicted_zoom, own.zoom)
+        } else {
+            own.zoom.max(1.)
+        }
+    }
     /// A local 2005 battle's frame: the own body as the world's ticks have
     /// it (`present_local_infantry`), and his shots from his own weapons
     /// replayed over the commands the world has not answered yet, so they
@@ -807,10 +822,12 @@ impl Replay {
         let on_foot = r.own.alive && r.own.vehicle == 0. && !r.own.walker && r.own.remote.is_none() && r.space.is_none();
         let mut shots = Vec::new();
         let replayed = on_foot && self.predict(r, sender).is_ok() && self.body.is_some() && self.fleet.identity.is_none();
+        let predicted_zoom = if replayed { self.predicted_zoom } else { None };
         if replayed {
             shots = std::mem::take(&mut self.shots);
         }
         self.present_local_infantry(r, sender);
+        self.predicted_zoom = predicted_zoom;
         if replayed {
             self.shots = shots;
         }
@@ -819,6 +836,7 @@ impl Replay {
     pub(crate) fn present_local_infantry(&mut self, r: &Receiver, sender: &Sender) {
         self.followed = true;
         self.local_shots = false;
+        self.predicted_zoom = None;
         self.shots.clear();
         self.walker_ahead = false;
         self.weapon_count = 0;
@@ -859,6 +877,7 @@ impl Replay {
         let Err(reason) = self.predict(r, sender) else { return };
         self.body = None;
         self.displayed = None;
+        self.predicted_zoom = None;
         self.shots.clear();
         self.weapon_count = 0;
         self.walker_ahead = false;
@@ -1402,7 +1421,7 @@ mod loose_tests {
             };
             let defs = bfe_sim::combat::defs::WeaponDefs::default();
             let mut capture = bfe_sim::wire::store_own::Capture::new(&defs);
-            capture.foot_swbf2(&UnitBody::Soldier(soldier.clone()), &state, None).unwrap();
+            capture.foot_swbf2(&UnitBody::Soldier(soldier.clone()), &state, [false; 2], None).unwrap();
             let bytes = capture.body.value.clone();
             let mut words = vec![0.; ClientFrame::WORDS + Soldier::WORDS];
             soldier.put(&mut words[ClientFrame::WORDS..], &mut Vec::new());

@@ -125,7 +125,9 @@ fn ordnance_fields_keep_tags_and_register_explosions_before_parent() {
     let row = &rows.calls[2].call.row;
     assert_eq!(row.len(),ORDNANCE_FIELDS.len()*2);
     assert_eq!(bits(&row[..8]),bits(&[5.0,0.0,4.0,-0.0,1.0,0.0,2.0,0.0]));
-    assert_eq!(&row[24..],[3.0,0.0,0.0,0.0,6.0,0.0,6.0,1.0]);
+    assert_eq!(&row[24..32],[3.0,0.0,0.0,0.0,6.0,0.0,6.0,1.0]);
+    // StickVehicle, StickBuildingDead and StickBuildingUnbuilt: left out, undefined.
+    assert_eq!(&row[32..],[0.0;6]);
     rows.definition(&def,&mut strings).unwrap();
     assert_eq!(rows.calls.len(),3);
 }
@@ -216,7 +218,8 @@ fn native_service_binding_interleaves_before_parent_fields_resume() {
     }).unwrap();
     assert_eq!(rounds.calls.iter().map(|c|c.name).collect::<Vec<_>>(),["ord_explosion","cmb_explosion","ord_def"]);
     assert_eq!(strings.list.iter().map(|v|String::from_utf16_lossy(v)).collect::<Vec<_>>(),["bullet","Damage","class","blast","after"]);
-    assert_eq!(&rounds.calls[2].call.row[30..],[5.0,4.0]);
+    assert_eq!(&rounds.calls[2].call.row[30..32],[5.0,4.0]);
+    assert_eq!(&rounds.calls[2].call.row[32..],[0.0;6]);
 }
 
 // Battle::load needs the ordinary asset names, but row marshaling never

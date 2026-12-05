@@ -382,7 +382,7 @@ impl Arena {
         f3::f3_impact_rules_in(&mut w);
 
         // Ordnance DefId(0): fast blaster bolt dealing 35 damage.
-        let mut ord_words = vec![0.0; 32];
+        let mut ord_words = vec![0.0; 2 * crate::ordnance::defs::OrdnanceDef::FIELDS.len()];
         let set_field = |words: &mut [f64], strings: &mut Strings, name: &str, f: Field| {
             let idx = crate::ordnance::defs::OrdnanceDef::FIELDS
                 .iter()

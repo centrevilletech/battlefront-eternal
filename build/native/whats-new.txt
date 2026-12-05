@@ -4,8 +4,5 @@
 # The game shows them once after it updates (What's new), in the update notice, and in Options,
 # UPDATES under separate NEW and BUG FIXES headings. Lines starting with # are comments and are
 # not shown. Write them for each preview in the change that merges it; no dashes between words.
-New: Battlefront II shows the jetpack bar on the left of the HUD for jet troopers, dark troopers, the Fetts and Geonosians, with a red flash when fuel is too low to take off
-New: A bug report now names the AI the battle really ran, Classic or Enhanced and its difficulty
-Fixed: A Jedi or other saber hero hit by blaster fire or a saber no longer snaps into a blade up pose that looked like blocking; a hit shows as a short twitch, as in the original
-Fixed: The Battlefront II weapon overheat warning flashes white and fades back like the original
-Fixed: Utapau's windmill blade shadows no longer vanish when you walk under an awning: a tall object keeps casting while its shadow falls near you
+New: Battlefront II maps with many lamps draw much faster: on an Apple M4 at 150 percent scale a frame on Utapau went from about 17 to 12 milliseconds and on Theed from 12 to 7
+Fixed: Utapau, Theed and Mustafar no longer spend time on every pixel testing every lamp on the map; the picture is unchanged

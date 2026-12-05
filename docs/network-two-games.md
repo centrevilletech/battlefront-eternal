@@ -1,8 +1,8 @@
 # Network contract for both games
 
 The client and dedicated server in this release use application protocol 5
-and simulation revision `bfe-sim-40`. The release before it (Preview 443) used protocol 5 and
-`bfe-sim-39`, the one before that protocol 5 and `bfe-sim-38`, the one before that protocol 5 and `bfe-sim-37`, the one before that protocol 5 and `bfe-sim-36`, Preview 398 protocol 5 and `bfe-sim-35`, Preview 396 protocol 5 and `bfe-sim-34`, Preview 394 protocol 5 and `bfe-sim-33`, Preview 393 protocol 5 and `bfe-sim-31`; Preview 391 used protocol 4 and `bfe-sim-30`. Both programs must be from a compatible release to play
+and simulation revision `bfe-sim-41`. The release before it (Preview 445) used protocol 5 and
+`bfe-sim-40`, the one before that (Preview 443) protocol 5 and `bfe-sim-39`, the one before that protocol 5 and `bfe-sim-38`, the one before that protocol 5 and `bfe-sim-37`, the one before that protocol 5 and `bfe-sim-36`, Preview 398 protocol 5 and `bfe-sim-35`, Preview 396 protocol 5 and `bfe-sim-34`, Preview 394 protocol 5 and `bfe-sim-33`, Preview 393 protocol 5 and `bfe-sim-31`; Preview 391 used protocol 4 and `bfe-sim-30`. Both programs must be from a compatible release to play
 online. Both games play online.
 
 Three things are kept apart below: what a 2004 battle exchanges (exactly what
@@ -32,7 +32,7 @@ features will fill in without another protocol change.
 
 ## A 2004 battle
 
-A 2004 battle uses the same messages with protocol 5 and `bfe-sim-40` as
+A 2004 battle uses the same messages with protocol 5 and `bfe-sim-41` as
 it did in Preview 391 with protocol 4 and `bfe-sim-30`. This applies to
 every rotation, including one that also plays 2005 maps.
 
@@ -467,8 +467,14 @@ little-endian values:
 
 - `energy:f64`, signed, within the class's energy floor and capacity;
 - `moves:u8`: bit 0 sprint, bits 1 and 2 the roll (0 none, 1 forward, 2
-  left, 3 right), bits 3 and 4 zero (the combat checkpoint, a later
-  revision), bit 5 exhausted, bit 6 tumbling, bit 7 unsupported;
+  left, 3 right), bit 3 and bit 4 a press of the primary and of the secondary
+  trigger that nothing has spent yet while the button is still down (the held
+  trigger the gun answers when it can fire; the client restores them with his
+  weapons), bit 5 exhausted, bit 6 tumbling, bit 7 unsupported. Bits 3 and 4
+  carry the waiting presses from `bfe-sim-41`; earlier builds wrote them zero
+  and refused them set, and never meet them: a client and a server of
+  different simulation revisions are refused at the hello, before any
+  snapshot;
 - while sprinting, `sprintTime:f64` the sprint's acceleration time, within
   zero and the class's sprint acceleration time;
 - while rolling, `rollElapsed:f64` the roll's elapsed time, within zero and
@@ -719,9 +725,10 @@ Revision 1 of the record is the combat code's measured layout, keeping the
 target life identity and absolute clocks its proof needs, read and checked
 against the matched machine (state, transition, grace and attack-group
 indices, finite clocks, deflect masks, target lives) before either the combo
-or the throw is restored. The soldier body's bits 3 (combo) and 4 (thrown
-saber) then say that a correction has a checkpoint, in the next revision of
-kind 2.
+or the throw is restored. The soldier body's bits 3 and 4, once meant to say
+that a correction has a checkpoint (combo, thrown saber), carry the waiting
+trigger presses from `bfe-sim-41`: the checkpoint's presence needs another
+home (a byte of its own) in the next revision of kind 2.
 
 The authority applies a hero's block and its other durable edges one an
 application tick, in the order they were sent, within the life they were
@@ -1000,7 +1007,15 @@ turret's own destruction and the power-ups a killed soldier drops; `bfe-sim-40`
 adds 2005 hover wall probes from the floor the hover rides over, and the
 Enhanced 2005 hover's footprint test before backing off and its own progress
 count for freeing itself, and a hero offer kept open over a spawn already under
-way. Older release
+way; `bfe-sim-41` adds the 2005 thermal detonator that bounces off the map and
+holds only to vehicles and buildings, a 2005 soldier's own blasts, the 2005
+blast measured to the model's sphere, the single burst of a straight round that
+meets a wall or the ground (both games), the predicted 2005 shot in a jump or a
+fall, the held 2005 trigger answered when the gun can fire, the 2005 reload
+that goes on after the weapon is put away, the 2005 weapon that stops when its
+soldier may not fire and the charge that spends no press, the 2005 fire press that ends a
+sprint and fires on its tick, and a zoom that ends whenever its soldier may not
+fire, reloads, rolls up, takes a remote droid, rearms or boards. Older release
 pairs can keep playing together. A mixed-version join shows the update
 message before either peer enters a match.
 
