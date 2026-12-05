@@ -331,6 +331,7 @@ fn stock_guard() -> ComboMachine {
                 json!({"key": "Deflect", "children": [{"key": "DeflectAngle", "values": [-110, 110]}]}),
                 json!({"key": "Transition", "values": ["IDLE"], "children": [
                     {"key": "If", "children": [{"key": "Break"}, {"key": "Energy", "values": ["<=", 0.0]}]},
+                    {"key": "Or", "children": [{"key": "Break"}, {"key": "Posture", "values": ["Sprint"]}]},
                     {"key": "Or", "children": [{"key": "Break", "values": [20.0, "Frames"]}, press]},
                 ]}),
             ],
@@ -395,6 +396,46 @@ fn a_held_block_keeps_the_stock_guard_and_a_released_one_ends_after_its_minimum(
         }
     }
     assert!(cases > 4000, "{cases}");
+}
+
+/// With the hold-to-block setting, a guard left by an exit that spends no press (the sprint posture of two stock
+/// combos, empty energy) does not come back when the block button, pressed again while guarding, is let go within
+/// the 0.3 s a release still stands for its press: every exit from the guard drops that waiting press.
+#[test]
+fn a_held_guard_left_without_a_press_does_not_come_back_on_the_release() {
+    let m = stock_guard();
+    let tuning = super::tests::test_move_tuning();
+    let stand = super::tests::stand_body();
+    let sprint = BodyContext { posture: ComboPosture::Sprint, ..stand };
+    for exit in ["sprint posture", "empty energy"] {
+        let mut life = move2::State::new(&tuning);
+        let mut s = ComboState::new(&m);
+        let at = |s: &mut ComboState, life: &mut move2::State, pressed: bool, held: bool, body: &BodyContext| {
+            step(GameFamily::Swbf2, &m, s, &ComboInput::default().with_hold_to_block(pressed, held), body, life, &tuning, false, COMBO_FIXED_DT);
+        };
+        at(&mut s, &mut life, true, true, &stand);
+        assert!(s.is_guarding(&m), "{exit}: raised");
+        at(&mut s, &mut life, false, false, &stand);
+        // Pressed again while guarding (inside the minimum), and held.
+        at(&mut s, &mut life, true, true, &stand);
+        if exit == "empty energy" {
+            life.energy = 0.0;
+            at(&mut s, &mut life, false, true, &stand);
+            // As if he had his energy back by the release (the stock drain usually leaves him exhausted).
+            (life.energy, life.exhausted) = (50.0, false);
+        } else {
+            at(&mut s, &mut life, false, true, &sprint);
+        }
+        assert!(s.is_idle(&m), "{exit}: the exit ends the guard");
+        for _ in 0..4 {
+            at(&mut s, &mut life, false, true, &stand);
+        }
+        // Let go standing, 0.1 s after the press.
+        for tick in 0..30 {
+            at(&mut s, &mut life, false, false, &stand);
+            assert!(!s.is_guarding(&m), "{exit}: raised again {tick} ticks after the release");
+        }
+    }
 }
 
 fn life_tick(
