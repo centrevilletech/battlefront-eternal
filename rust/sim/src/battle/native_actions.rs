@@ -117,6 +117,8 @@ impl<F:Lifecycle,H:HumanDriver> Services for Actions<'_, '_,F,H> {
         with_store_in(self.w,s,|w|crate::units::f3_hulls::mutate_in(w, r,value,None,self.services.reborrow()));
     }
     fn spawn(&mut self,s:&mut Store,r:Ref<Character>,class:Option<StrId>,post:SpawnPost,at:[f64;3],yaw:Option<f64>)->Option<Ref<Unit>> {
+        // A 2005 point was settled when it was chosen; a 2004 point is used as authored unless it lies buried.
+        let at = if self.w.battle.has_rule_events() { at } else { unbury_spawn_in(self.w, at) };
         with_store_in(self.w,s,|w|self.lifecycle.spawn(w,r,class,post,at,yaw,self.services.reborrow()))
     }
     fn request_objective(&mut self,s:&mut Store,r:Ref<Character>) {
@@ -397,6 +399,22 @@ pub(crate) fn settle_spawn(roof: bool, floor: Option<f64>, at: [f64;3]) -> [f64;
     }
 }
 
+/// How far under the floor a 2004 spawn point must lie before [`unbury_spawn_in`] lifts it: more than a soldier's
+/// feet sink into a slope he is put on.
+const BURIED: f64 = 0.5;
+
+/// A rule of ours for the 2004 game, whose spawn points are used as authored: a point more than [`BURIED`] under
+/// the floor in the open (the floor the 2005 placement, [`settle_spawn_in`], finds) comes up onto it, so the soldier
+/// does not start under the terrain and fall through the world. The Dune Sea's first Bluff spawn point lies 2.4 m
+/// under the dunes. Every other point stays as authored.
+pub(crate) fn unbury_spawn_in(w: &mut Root, at: [f64; 3]) -> [f64; 3] {
+    unbury_spawn(at, settle_spawn_in(w, at))
+}
+
+pub(crate) fn unbury_spawn(at: [f64; 3], settled: [f64; 3]) -> [f64; 3] {
+    if settled[1] - at[1] > BURIED { settled } else { at }
+}
+
 #[cfg(test)]
 mod settle_tests {
     use super::settle_spawn;
@@ -408,6 +426,16 @@ mod settle_tests {
         assert!((at[1] - 1.89).abs() < 1e-9, "{at:?}");
         // On the ground in the open: the same height.
         assert!((settle_spawn(false, Some(9.9 + 0.01), [0.0, 3.78, 0.0])[1] - 3.77).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_2004_spawn_point_buried_under_the_floor_comes_up_and_any_other_stays_as_authored() {
+        use super::unbury_spawn;
+        // The Dune Sea's first Bluff point: 2.4 m under the dunes.
+        assert_eq!(unbury_spawn([-257.91, 10.6, -11.23], [-257.91, 13.0, -11.23]), [-257.91, 13.0, -11.23]);
+        // A point a little under a slope, or above the floor, stays where its map put it.
+        assert_eq!(unbury_spawn([0.0, 3.6, 0.0], [0.0, 3.9, 0.0]), [0.0, 3.6, 0.0]);
+        assert_eq!(unbury_spawn([0.0, 4.2, 0.0], [0.0, 3.9, 0.0]), [0.0, 4.2, 0.0]);
     }
 
     #[test]
