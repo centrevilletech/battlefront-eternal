@@ -36,6 +36,8 @@ pub struct Swbf2Cursor {
     /// The start hub was taken instead of one behind a wall (a rule of ours): its point is walked to first, even
     /// when the destination lies in its disc.
     pub(super) detour: bool,
+    /// A step round a wall's corner on the way to the start hub (a rule of ours): walked to before anything else.
+    pub(super) corner: Option<Vec3>,
 }
 
 impl Swbf2Cursor {
@@ -58,6 +60,7 @@ impl Swbf2Cursor {
             finished: true,
             steps: 0,
             detour: false,
+            corner: None,
         }
     }
 
@@ -118,6 +121,7 @@ impl Swbf2Cursor {
             finished: false,
             steps: 0,
             detour,
+            corner: None,
         })
     }
 
@@ -132,6 +136,10 @@ impl Swbf2Cursor {
     ) -> Option<(Vec3, Option<usize>, u8, bool)> {
         if self.finished {
             return None;
+        }
+        if let Some(corner) = self.corner.take() {
+            self.waypoint = corner;
+            return Some((corner, None, 0, false));
         }
         if self.need_entry {
             self.need_entry = false;

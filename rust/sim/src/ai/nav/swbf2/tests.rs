@@ -983,6 +983,56 @@ fn a_soldier_does_not_start_a_route_at_a_hub_behind_a_wall() {
 }
 
 #[test]
+fn a_start_hub_whose_route_runs_back_past_the_soldier_is_passed_over() {
+    // The soldier stands by the arc A-B, his plain start B walled. The nearest other hub, C, reaches the goal only
+    // through A and B: its route runs back past him (Jabba's flag carrier, sent 8 m behind him and turned round by
+    // his next plan). A is passed over as leading back to B; D, with its own way to the goal, is taken.
+    let text = r#"{"schema":2,"plan":{
+        "hubs":[{"position":[0,0,0],"radius":1},{"position":[10,0,0],"radius":1},{"position":[30,0,0],"radius":2},
+                {"position":[5,0,-3],"radius":1},{"position":[5,0,8],"radius":1}],
+        "arcs":[{"start":0,"end":1,"filterFlags":1},{"start":1,"end":2,"filterFlags":1},
+                {"start":3,"end":0,"filterFlags":1},{"start":4,"end":2,"filterFlags":1}]}}"#;
+    let mut nav = MapNavigation::new_swbf2(&json::parse_bytes(text.as_bytes()).unwrap(), None, None, Default::default()).unwrap();
+    let graph = nav.swbf2.as_mut().unwrap().graph.as_mut().unwrap();
+    let (bot, goal) = (Vec3::new(6., 0., 0.3), Vec3::new(30., 0., 0.));
+    let plain = graph.best_hub_route_2d(bot, goal, 1, false).unwrap();
+    assert_eq!((plain.0, plain.3.kind, plain.3.arc), (1, 2, Some(0)), "in the corridor of A-B, starting at B");
+    let walled = |p: Vec3| v8math::hypot(p.x - 10., p.z) < 0.5;
+    let (ours, detour) = graph.best_hub_route_2d_unwalled(bot, goal, 1, false, &mut |p, _| walled(p)).unwrap();
+    assert!(detour);
+    assert_eq!(ours.0, 4, "C (whose route runs back along A-B) and A are passed over for D");
+}
+
+#[test]
+fn a_way_that_clips_a_walls_corner_is_stepped_round_and_the_route_kept() {
+    // The way from the soldier to his start hub H1 meets a short wall's end a metre in front of him. The only other
+    // hub leads straight back to H1. He steps aside, square to the way, to the nearest point whose way on is clear,
+    // and walks on to H1.
+    let data = json::parse_bytes(br#"{"schema":2,"plan":{
+        "hubs":[{"position":[0,0,0],"radius":1},{"position":[0,0,20],"radius":1},{"position":[0,0,40],"radius":1}],
+        "arcs":[{"start":0,"end":1,"filterFlags":1},{"start":1,"end":2,"filterFlags":1}]}}"#).unwrap();
+    let mut nav = MapNavigation::new_swbf2(&data, None, None, Default::default()).unwrap();
+    let mut world = TestWorld::new(81).with_wall(2.5, 2.0, 6.0, 2.0);
+    let start = Vec3::new(3.0, 0.0, 1.0);
+    assert!(world.wall_between(start, Vec3::new(0.0, 0.0, 20.0), super::graph::NEAR_WALL), "the corner is in the way");
+    let mut unit = make_soldier(1, start, false);
+    let mut h = Swbf2GroundGoto::new(nav.new_control());
+    nav.swbf2_ground_goto(&mut h, &mut unit, &mut world, Vec3::new(0.0, 0.0, 40.0), GotoMode::Route);
+    assert!(!h.failed && nav.control_following(h.control));
+    // The walk heads for the step (1.5 m aside: at 0.75 m the way on grazes the wall's end, with no room for his
+    // body): the point it steers by lies on the way from the soldier to it.
+    let wp = nav.controls[h.control].executor.as_ref().unwrap().waypoint;
+    let (dx, dz) = (-3.0 / 19.235, 19.0 / 19.235);
+    let step = Vec3::new(3.0 - dz * 1.5, 0.0, 1.0 + dx * 1.5);
+    let (ax, az, bx, bz) = (wp.x - start.x, wp.z - start.z, step.x - start.x, step.z - start.z);
+    let along = (ax * bx + az * bz) / v8math::hypot(bx, bz);
+    assert!((ax * bz - az * bx).abs() < 0.08 && along > 0.0 && along <= 1.51, "toward the step round the corner: {wp:?}, step {step:?}");
+    assert!(!world.wall_between(step, Vec3::new(0.0, 0.0, 20.0), 4.0), "the way on from the step is clear");
+    let cursor = h.cursor.as_ref().unwrap();
+    assert_eq!(cursor.current, Some(1), "the route still starts at H1");
+}
+
+#[test]
 fn a_walled_direct_walk_on_one_arc_is_refused_like_a_walled_start_hub() {
     // Both ends fall back to the same nearest arc, so the plan is a direct walk with no hop: the route-start rule
     // must still refuse a first point behind the wall the soldier is pressed on.

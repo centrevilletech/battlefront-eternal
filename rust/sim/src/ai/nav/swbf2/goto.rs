@@ -89,6 +89,58 @@ fn sidestep_drop(world: &mut dyn Swbf2GotoWorld, at: Vec3, (dx, dz): (f64, f64))
     world.drop_between(at, Vec3::new(at.x + DETOUR_LOOK * dx, at.y, at.z + DETOUR_LOOK * dz), false)
 }
 
+/// How far a step round a wall's corner may go to either side of the way (tried in quarters of it), how far the way
+/// on from the step must be clear of walls (past the corner), and the room kept to either side of that way for the
+/// soldier's body.
+const CORNER_STEP: f64 = 3.0;
+const CORNER_LOOK: f64 = 4.0;
+const CORNER_ROOM: f64 = 0.4;
+
+/// A rule of ours for soldiers: the way from `start` to a route's first point `first` meets a wall within its first
+/// metres (the corner of a wall the leg clips), and no start hub elsewhere would do. The step round it: the nearest
+/// point square to the way, up to [`CORNER_STEP`] to either side (the left first at each distance), to which the step
+/// is clear of walls, planning barriers (`blocked`, the walk's own) and drops and from which the way on to `first` is
+/// clear of walls for [`CORNER_LOOK`], along its middle and [`CORNER_ROOM`] to either side, and of barriers. The
+/// soldier walks there and keeps his route. (Turning to a start hub elsewhere sent Jabba's flag carrier to a hub 8 m
+/// behind him whose route led back past him, and his next plan turned him round again. A step across a barrier
+/// cannot be walked: on Kamino a soldier planned one every few ticks and never moved.) A drop check that has to wait
+/// (`waits`, or the tick's rays spent) counts as a drop: no step is taken unchecked. At most eight steps, each four
+/// wall rays, two barrier tests and a drop check.
+fn corner_step(
+    world: &mut dyn Swbf2GotoWorld,
+    blocked: &mut dyn FnMut(Vec3, Vec3) -> bool,
+    start: Vec3,
+    first: Vec3,
+    waits: bool,
+    forced: bool,
+) -> Option<Vec3> {
+    let (dx, dz) = (first.x - start.x, first.z - start.z);
+    let length = v8math::hypot(dx, dz);
+    if !length.is_finite() || length <= 0.5 {
+        return None;
+    }
+    let (lx, lz) = (-dz / length, dx / length);
+    let beside = |p: Vec3, by: f64| Vec3::new(p.x + lx * by, p.y, p.z + lz * by);
+    for quarter in 1..=4 {
+        let reach = CORNER_STEP * f64::from(quarter) / 4.0;
+        for side in [1.0, -1.0] {
+            let step = beside(start, reach * side);
+            if blocked(start, step)
+                || blocked(step, first)
+                || world.wall_between(start, step, reach)
+                || [0.0, CORNER_ROOM, -CORNER_ROOM].into_iter().any(|by| world.wall_between(beside(step, by), beside(first, by), CORNER_LOOK))
+            {
+                continue;
+            }
+            let drop = if waits { DropCheck::Wait } else { world.drop_between(start, step, forced) };
+            if matches!(drop, DropCheck::Clear | DropCheck::Unseen) {
+                return Some(step);
+            }
+        }
+    }
+    None
+}
+
 /// The leap branch of a 2005 soldier's controller update: one jump press
 /// carrying the request's vector while no jet sequence runs.
 pub(super) fn leap_swbf2(unit: &NavUnit, intent: &mut Intent, vector: Vec3) -> bool {
@@ -1705,20 +1757,37 @@ impl super::super::route::MapNavigation {
                     }
                 }
             }
-            let mut walled = |p: Vec3, first: bool| {
-                soldier
-                    && world.wall_between(
-                        start,
-                        p,
-                        if first { first_reach } else { f64::INFINITY },
-                    )
+            let mut first_walled = false;
+            let cursor = {
+                let mut walled = |p: Vec3, first: bool| {
+                    let wall = soldier
+                        && world.wall_between(
+                            start,
+                            p,
+                            if first { first_reach } else { f64::INFINITY },
+                        );
+                    first_walled |= first && wall;
+                    wall
+                };
+                self.swbf2
+                    .as_mut()
+                    .and_then(|s| s.graph.as_mut())
+                    .and_then(|g| Swbf2Cursor::init_graph(g, Some(plain), start, dest, mask, can_jet, clearance, rev, &mut walled))
             };
-            let cursor = self
-                .swbf2
-                .as_mut()
-                .and_then(|s| s.graph.as_mut())
-                .and_then(|g| Swbf2Cursor::init_graph(g, Some(plain), start, dest, mask, can_jet, clearance, rev, &mut walled));
-            let Some(cursor) = cursor else {
+            // Another for soldiers: when no start hub elsewhere would do (each led back to the walled one, or back
+            // past him along the arc he stands by), a way to the plain route's first point that clips a wall's corner
+            // within its first metres is walked round the corner and the route kept (`corner_step`).
+            let corner = match cursor.as_ref() {
+                Some(c) if first_walled && !c.detour && soldier && !walled_short => {
+                    let first = self.swbf2.as_ref().and_then(|s| s.graph.as_ref()).and_then(|g| g.first_point(plain, start, dest));
+                    let waits = self.swbf2.as_ref().is_some_and(|s| s.drop_check_waits(h.control));
+                    let barriers = &mut self.common.barriers;
+                    let mut blocked = |a: Vec3, b: Vec3| barriers.segment_blocked(a, b, radius, mask, None);
+                    first.and_then(|first| corner_step(world, &mut blocked, start, first, waits, forced))
+                }
+                _ => None,
+            };
+            let Some(mut cursor) = cursor else {
                 self.swbf2
                     .as_mut()
                     .unwrap()
@@ -1727,6 +1796,11 @@ impl super::super::route::MapNavigation {
                 self.fail_walk(h, unit);
                 return;
             };
+            if corner.is_some() {
+                // The step first, then the route (a direct walk then goes on to the destination).
+                cursor.corner = corner;
+                cursor.finished = false;
+            }
             h.cursor = Some(cursor);
             if !self.install_next_leg(h, unit, world) {
                 self.swbf2
