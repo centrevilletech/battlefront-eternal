@@ -170,6 +170,22 @@ impl Choices {
         mut relation:impl FnMut(f64,f64)->f64,uniform:impl FnMut()->f64)->Option<[f64;4]> {
         self.point_with(s, index, team, world, |_, a, b| relation(a, b), uniform)
     }
+    /// A player's 2004 droideka drawn onto a point of the post's spawn path
+    /// (its ally path when the post is an ally's) that a living hull covers
+    /// moves on to the path's next point no hull covers, as a bot's does
+    /// ([`super::spawning::first_clear_of_hulls`]: a Dune Sea droideka put
+    /// inside a parked vehicle fell through the world). No draw is spent;
+    /// every other point, and every point when all are covered, stays.
+    pub fn clear_of_hulls(&self,s:&Store,index:usize,team:f64,point:[f64;4])->[f64;4] {
+        let Some(p)=self.rows.get(index) else{return point};
+        let Key::Post(SpawnPost::Post(r))=p.key else{return point};
+        let allied=p.facts.owner!=team;
+        let path=s.post.get(r).and_then(|post|post.ai.as_ref()).and_then(|ai|if allied {ai.ally_path.as_ref()} else {ai.spawn_path.as_ref()});
+        match path.filter(|path|path.present).and_then(|path|Some((path,path.points.iter().position(|q|*q==point)?))) {
+            Some((path,i))=>super::spawning::first_clear_of_hulls(s,&path.points,i,|at|at),
+            None=>point,
+        }
+    }
     /// Relation and path reads borrow one owner in sequence. A recursive body
     /// operation never needs to reacquire a facade during post admission.
     pub fn point_with<W:PostsWorld>(&mut self,s:&Store,index:usize,team:f64,world:&mut W,
@@ -213,3 +229,33 @@ impl Choices {
     }
 }
 fn distance(a:[f64;3],b:[f64;3])->f64 {let (x,y,z)=(a[0]-b[0],a[1]-b[1],a[2]-b[2]);(x*x+y*y+z*z) as f32 as f64}
+
+#[cfg(test)]
+mod hull_tests {
+    use super::*;
+    use crate::gen::{PostAi, SpawnPath};
+
+    #[test]
+    fn a_players_2004_droideka_passes_over_a_path_point_a_parked_hull_covers() {
+        let points = vec![[10.0, 0.0, 0.0, 0.0], [1.0, 0.0, 2.0, 0.0], [40.0, 0.0, 0.0, 0.0]];
+        let mut s = Store::default();
+        let post = s.post.insert(Post {
+            name: StrId(1), active: true, team: 1.0,
+            ai: Some(PostAi { spawn_path: Some(SpawnPath { present: true, points: points.clone() }), ..PostAi::default() }),
+            ..Post::default()
+        });
+        // A hull 8 m wide and 9 m long over the origin covers the second point.
+        let mut matrix = [0.0; 16];
+        for i in [0, 5, 10, 15] { matrix[i] = 1.0; }
+        s.vehicle.insert(Vehicle { alive: true, matrix, center: [0.0, 1.0, 0.0], size: [8.0, 3.0, 9.0], ..Default::default() });
+        let mut choices = Choices::new(1, 0, 0);
+        choices.rows.push(Candidate {
+            key: Key::Post(SpawnPost::Post(post)), name: StrId(1),
+            facts: SpawnFacts { active: true, owner: 1.0, spawn_path: true, ..SpawnFacts::default() }, point: None,
+        });
+        assert_eq!(choices.clear_of_hulls(&s, 0, 1.0, points[1]), points[2], "the covered point gives way to the next clear one");
+        assert_eq!(choices.clear_of_hulls(&s, 0, 1.0, points[0]), points[0], "a clear point stays");
+        let off = [1.0, 0.0, 2.5, 0.0];
+        assert_eq!(choices.clear_of_hulls(&s, 0, 1.0, off), off, "a point that is not the path's stays");
+    }
+}

@@ -951,6 +951,8 @@ pub(crate) fn connection_spawn(w: &mut Root, character:crate::store::Ref<Charact
     if !state.human.human.prepared.rosters.get(team as usize).is_some_and(|r|r.contains(&class))
         && super::rules::hero_award::offered_class(w,character).is_none_or(|(_,hero)|hero!=class) {return None;}
     let awaiting_post_load = state.owner.tail.rules.awaiting_post_load();
+    // A 2004 droideka passes over a spawn path point a living hull covers, as a bot's does.
+    let clear_hulls=!w.battle.has_rule_events() && f3::class_body_in(w,class).is_some_and(|b|matches!(b,f3::ClassBody::Droideka{..}));
     let mut lifecycle=Native{local:None,character:None,exact:None};let mut human=super::native_human::NoHuman;
     let mut actions=Actions{w,services:services.reborrow(),lifecycle:&mut lifecycle,human:&mut human,local:None,effects:state.effects};
     let mut world=super::owned_world::World{prepared:&mut state.owner.prepared,services:&mut actions,local:None,classic:state.owner.classic};
@@ -969,6 +971,7 @@ pub(crate) fn connection_spawn(w: &mut Root, character:crate::store::Ref<Charact
     });
     let index=pick_connection_post(choices,&world.services.w.units,awaiting_post_load,team,post,previous)?;
     let point=choices.point_with(&shell,index,team,&mut world,|world,a,b|f3::relation_in(&world.services.w.units,a,b),||(ordinal*0.381966)%1.0)?;
+    let point=if clear_hulls {choices.clear_of_hulls(&shell,index,team,point)} else {point};
     let name=choices.name(index);
     Some((point, name))
     })();

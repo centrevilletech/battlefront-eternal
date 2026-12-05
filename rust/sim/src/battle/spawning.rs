@@ -1114,8 +1114,9 @@ fn hull_covers(v: &Vehicle, at: [f64; 3]) -> bool {
 /// hulls so a point never lands inside a parked hull. A 2004 battle tests a droideka's points on its posts' spawn
 /// paths only (a Dune Sea path has a point under a parked vehicle, where a droideka spawned and fell through the
 /// world; a soldier put there walks out); every other 2004 point stays as drawn. Every point covered: the
-/// (settled) drawn point. No draw is spent on the search.
-fn first_clear_of_hulls(s: &Store, points: &[[f64; 4]], first: usize, mut settle: impl FnMut([f64; 3]) -> [f64; 3]) -> [f64; 4] {
+/// (settled) drawn point. No draw is spent on the search. A player's 2004 droideka takes the same search
+/// ([`super::human_posts::Choices::clear_of_hulls`]).
+pub(super) fn first_clear_of_hulls(s: &Store, points: &[[f64; 4]], first: usize, mut settle: impl FnMut([f64; 3]) -> [f64; 3]) -> [f64; 4] {
     let mut drawn = None;
     for k in 0..points.len() {
         let raw = points[(first + k) % points.len()];
