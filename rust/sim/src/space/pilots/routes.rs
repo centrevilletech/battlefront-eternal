@@ -17,6 +17,8 @@ pub const PROVISIONAL_LAUNCH_PATH_REACH: f64 = 450.0;
 /// Waypoints inside and outside an opening, along its outward direction.
 pub const PROVISIONAL_EXIT_INSIDE: f64 = 32.0;
 pub const PROVISIONAL_EXIT_OUTSIDE: f64 = 70.0;
+/// Room a craft leaving keeps between its hull and the opening's top and bottom.
+pub const PROVISIONAL_EXIT_CLEARANCE: f64 = 1.0;
 
 #[derive(Clone, Debug, Default)]
 pub struct Exit {
@@ -84,6 +86,21 @@ impl Exit {
     /// The point of a track at a depth (negative: outside), at the opening's height.
     pub fn track_point(&self, track: f64, depth: f64) -> [f64; 3] {
         add(add(self.center, scale(self.across, track)), scale(self.outward, -depth))
+    }
+    /// The point of a track at a depth, `level` above the opening's centre.
+    pub fn track_point_at(&self, track: f64, depth: f64, level: f64) -> [f64; 3] {
+        add(self.track_point(track, depth), scale(self.up, level))
+    }
+    /// The height of `p` above the opening's centre, kept inside the opening
+    /// with room for a hull reaching `below` under and `above` over its middle
+    /// plus a clearance; the middle of what is left when the hull is taller.
+    pub fn level_within(&self, p: [f64; 3], below: f64, above: f64) -> f64 {
+        let lo = below + PROVISIONAL_EXIT_CLEARANCE - self.half[1];
+        let hi = self.half[1] - above - PROVISIONAL_EXIT_CLEARANCE;
+        if lo > hi {
+            return 0.5 * (lo + hi);
+        }
+        v8math::min(hi, v8math::max(lo, dot(sub(p, self.center), self.up)))
     }
     /// Whether `p` is near the opening: within its width and height and a
     /// margin, from `reach` outside to anywhere inside.
