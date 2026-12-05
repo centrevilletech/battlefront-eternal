@@ -650,6 +650,38 @@ fn a_landing_spot_over_a_pillar_is_passed_over() {
     assert_eq!(spot, Some([-11.25, 10.0, 40.0]));
 }
 
+// A full hangar: tracks 15 m apart on a floor at y = 0, a block 8 m high under
+// the first track's spots, and craft parked on the spots of the third to the
+// ninth track. Of the spots still free, half stand on the block, but the deck is
+// weighed over every spot the pilot considers, the taken ones looked through to
+// the floor under their craft: the block stays the odd one out and the free
+// floor spot is chosen, not the block's top.
+#[test]
+fn a_full_hangar_still_lands_on_its_floor_and_not_on_a_block() {
+    let floor = ([-100.0, -1.0, -10.0], [100.0, 0.0, 100.0]);
+    let block = ([-63.0, 0.0, 30.0], [-57.0, 8.0, 54.0]);
+    let mut craft = vec![[150.0, 0.0, -5.0]];
+    craft.extend((2..9).map(|k| [(f64::from(k) - 4.0) * 15.0, 0.0, 40.0]));
+    let (mut w, _) = deck(&craft, &[[154.0, 0.0, -5.0]], &[floor, block]);
+    let m = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 5.0, 70.0, 1.0];
+    let region = crate::space::bounds::OrientedRegion::from_matrix(String::from("deck"), 1, m, [90.0, 10.0, 40.0], Some(0.0));
+    w.space_mut().unwrap().bounds.landing_zones.push(region);
+    let exit = super::routes::Exit {
+        team: 1,
+        center: [0.0, 10.0, 0.0],
+        outward: [0.0, 0.0, -1.0],
+        across: [1.0, 0.0, 0.0],
+        up: [0.0, 1.0, 0.0],
+        half: [75.0, 9.0],
+        ..Default::default()
+    };
+    let pilots = std::mem::take(&mut w.space_mut().unwrap().pilots);
+    let pilots = PilotBots { routes: Routes { exits: vec![exit], nodes: Vec::new() }, ..pilots };
+    let view = w.space().unwrap().fighters[0].clone_view();
+    assert!((1..8).all(|c| holds_deck(w.space().unwrap().fighters[c].state)), "the craft stand on the deck");
+    assert_eq!(pilots.landing_spot(&mut w, &view, 0), Some([-45.0, 10.0, 40.0]));
+}
+
 #[test]
 fn a_path_name_with_a_wide_character_at_the_tag_boundary_is_not_a_flyer_path() {
     let bounds = SpaceBounds::from_world_json(&parse("{}").unwrap());
