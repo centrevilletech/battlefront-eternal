@@ -872,24 +872,25 @@ mod tests {
         }
     }
     #[test]
-    fn a_map_shadow_leaves_an_extended_unit_the_sun_where_the_map_gives_no_ambient() {
-        // Coruscant's light for a unit is all in its shade regions: outside them its ambient is
-        // black, and a unit in a doorway's shadow had nothing left to be seen by. The share of
-        // the sun a map shadow takes is scaled by the ambient the map gives, after the shade
-        // regions have had their say and before the sun's term reads it.
+    fn an_extended_actor_takes_no_static_map_shadow_and_sums_four_point_lights() {
+        // 2005 maps light indoor corridors and rooms through the global
+        // directional light modulated only by authored shade regions (and up
+        // to four static point lights plus one spot light). Static world
+        // cascades must not shadow an extended actor's sun, specular, or
+        // regional directional lights, while baked surfaces still keep
+        // moving-caster shadows via bfeUnitShade.
         let source = include_str!("../shaders/actors/ext-actor.frag");
-        let regions = source.find("if (shadowReg < 0) sunShadowFactor = mix(shadow, 1.0, bfeShadeW);").expect("the shade regions' rule");
-        let given = source.find("float bfeAmbientGiven = max(max(ambientTop.r, max(ambientTop.g, ambientTop.b)), max(ambientBottom.r, max(ambientBottom.g, ambientBottom.b)));")
-            .expect("the ambient the map gives");
-        let scaled = source.find("sunShadowFactor = mix(1.0, sunShadowFactor, clamp(bfeAmbientGiven * 5.0, 0.0, 1.0));").expect("the scaled shadow");
-        let sun = source.find("vec3 direct = sunLit * sunColor * sunScale * sunShadowFactor * dir0Scale;").expect("the sun's term");
-        assert!(regions < given && given < scaled && scaled < sun);
-        // The rule as numbers: no ambient, no map shadow on the unit; a fifth of white or more,
-        // the whole shadow.
-        let kept = |ambient: f64, shadow: f64| 1. + (shadow - 1.) * (ambient * 5.).clamp(0., 1.);
-        assert_eq!(kept(0., 0.), 1.);
-        assert_eq!(kept(0.2, 0.), 0.);
-        assert_eq!(kept(0.6, 0.25), 0.25);
-        assert!((kept(0.1, 0.) - 0.5).abs() < 1e-12);
+        assert!(source.contains("#if defined(USE_SHADOWMAP) && !defined(EXTENDED_LIGHT) && NUM_DIR_LIGHT_SHADOWS > 0"));
+        assert!(source.contains("float sunShadowFactor = 1.0;"));
+        assert!(source.contains("float specSunShadow = 1.0;"));
+        assert!(!source.contains("bfeAmbientGiven"));
+        assert!(!source.contains("rShadow"));
+        assert!(source.contains("bfeExtRegions(normal, base, dir0Scale, dir1Scale, regDirect, regSpecDir, regSpecCol);"));
+        assert!(source.contains("light *= bfeUnitShade();"));
+        assert!(source.contains("return p0 + p1 + p2 + p3 + bestSpot;"));
+        let regions = source.find("base = bfeExtRegions(").expect("shade regions run first");
+        let sun_factor = source.find("float sunShadowFactor = 1.0;").expect("no static cascade on sun");
+        let direct = source.find("vec3 direct = sunLit * sunColor * sunScale * sunShadowFactor * dir0Scale;").expect("sun diffuse term");
+        assert!(regions < sun_factor && sun_factor < direct);
     }
 }

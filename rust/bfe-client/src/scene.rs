@@ -4742,7 +4742,8 @@ fn pack_regions(l2: &mut [f64; shader::LIGHT2_FLOATS], metas: &mut [LightRegionM
 }
 
 // The regions to carry for an eye: the ones it is inside first (by how
-// far in), then the nearest centres, at most the block's slots.
+// far in), then the nearest bounding spheres (so a large adjacent room
+// beats smaller regions farther away), at most the block's slots.
 fn nearest_regions(metas: &[LightRegionMeta], eye: [f64; 3]) -> Vec<usize> {
     if metas.len() <= shader::MAX_LIGHT_REGIONS {
         return (0..metas.len()).collect();
@@ -4754,7 +4755,8 @@ fn nearest_regions(metas: &[LightRegionMeta], eye: [f64; 3]) -> Vec<usize> {
             let d = ((m.centre[0] - eye[0]).powi(2)
                 + (m.centre[1] - eye[1]).powi(2)
                 + (m.centre[2] - eye[2]).powi(2))
-            .sqrt();
+            .sqrt()
+                - m.bound;
             (-m.weight(eye), d, i)
         })
         .collect();
@@ -5265,6 +5267,37 @@ mod camera_tests {
         let r = region_bound([3.0, 4.0, 0.0], false, 0.0, 2.0);
         assert!((r - (16.0f64 + 25.0 + 1.0).sqrt()).abs() < 0.02);
         assert!((region_bound([7.0, 0.0, 0.0], true, 7.0, 2.0) - 8.0).abs() < 0.02);
+        // When a map carries more than MAX_LIGHT_REGIONS shade regions, a large
+        // adjacent room whose edge is 4 m from the eye beats smaller boxes
+        // whose centres happen to sit closer than the room's centre.
+        let make_region = |x: f64, radius: f64| {
+            let mut inv = Matrix4::default().elements;
+            inv[12] = -x;
+            LightRegionMeta {
+                slot: usize::MAX,
+                inverse: inv,
+                half: [radius, 0.0, 0.0],
+                is_sphere: true,
+                radius,
+                dir0_scale: 0.5,
+                shadow_dir: None,
+                centre: [x, 0.0, 0.0],
+                bound: radius + 1.25,
+                encoded_half: [radius, -1.0, 0.0, 2.5],
+                amb_top: [0.3, 0.3, 0.3, 0.5],
+                amb_bot: [0.2, 0.2, 0.2, 1.0],
+                region_dir: [0.0, -1.0, 0.0, 0.0],
+                region_dir_col: [0.0, 0.0, 0.0, 1.0],
+            }
+        };
+        let mut regions: Vec<LightRegionMeta> = (0..shader::MAX_LIGHT_REGIONS)
+            .map(|i| make_region(35.0 + i as f64 * 0.1, 2.0))
+            .collect();
+        let hangar = regions.len();
+        regions.push(make_region(56.0, 50.0));
+        let chosen = nearest_regions(&regions, [0.0, 0.0, 0.0]);
+        assert_eq!(chosen.len(), shader::MAX_LIGHT_REGIONS);
+        assert_eq!(chosen[0], hangar);
     }
 
     #[test]
