@@ -4,7 +4,6 @@
 # The game shows them once after it updates (What's new), in the update notice, and in Options,
 # UPDATES under separate NEW and BUG FIXES headings. Lines starting with # are comments and are
 # not shown. Write them for each preview in the change that merges it; no dashes between words.
-New: In Battlefront II Enhanced capture the flag, defenders who see no enemy for 15 seconds join the attack, so the AI scores more often.
+New: In Battlefront II Enhanced capture the flag, defenders who see no enemy for 15 seconds join the attack one at a time, always leaving the flag guarded, so the AI scores more often.
 Fixed: In Battlefront II, AI soldiers no longer spin in place at corners on Jabba's Palace and other corridor maps, and the flag carrier gets moving.
-Fixed: In Battlefront II with the hold to block setting, a tapped or pressed again block holds as it should, and online it ends at the same moment on your screen as on the server.
 Fixed: At the 2004 Dune Sea Bluff, droidekas no longer spawn inside parked vehicles and fall through the world, and a battle started without the spawn screen no longer starts you under the dunes.

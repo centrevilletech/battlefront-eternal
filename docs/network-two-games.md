@@ -1021,10 +1021,8 @@ the 2004 buried spawn point lifted onto open ground, and 2005 Space bot pilots
 that leave a hangar straight and slow and set down on its deck; `bfe-sim-43`
 adds 2005 soldiers who pass over a start hub that leads back past them and step
 round a wall's corner, Enhanced 2005 flag guards who join the attack when no
-enemy comes, the 2004 first life lifted off a buried point and the 2004
-droideka that passes over a covered spawn point, and the hold-to-block guard's
-minimum with a held block that always keeps the guard and a predicted guard on
-the server's clock. Older release
+enemy comes, the 2004 first life lifted off a buried point, and the 2004
+droideka that passes over a covered spawn point. Older release
 pairs can keep playing together. A mixed-version join shows the update
 message before either peer enters a match.
 
