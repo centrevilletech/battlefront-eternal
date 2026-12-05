@@ -320,6 +320,10 @@ struct Bot {
     path_end: u32,
     /// Track across the exit in use, and where a craft coming in sets down.
     track: f64,
+    /// The height above the exit's centre a craft leaving holds: the height it
+    /// rose to on taking off, kept inside the opening. Set on its first tick
+    /// in flight.
+    exit_level: Option<f64>,
     spot: [f64; 3],
     aim: crate::ai::combat::aim::Aimer,
     aiming: bool,
@@ -1628,6 +1632,7 @@ impl PilotBots {
                         bot.since = tick;
                         bot.step = 0;
                         bot.hull_check = 1.0;
+                        bot.exit_level = None;
                         bot.exit = self.routes.nearest_exit(f.team, f.position).unwrap_or(usize::MAX);
                         if let Some(exit) = self.routes.exits.get(bot.exit) {
                             bot.track = exit.track(f.position, pv.reach + PROVISIONAL_TRACK_MARGIN);
@@ -1639,6 +1644,7 @@ impl PilotBots {
                     if bot.phase == PilotPhase::Parked {
                         bot.phase = PilotPhase::Hangar;
                         bot.step = 0;
+                        bot.exit_level = None;
                         bot.exit = self.routes.nearest_exit(f.team, f.position).unwrap_or(usize::MAX);
                         if let Some(exit) = self.routes.exits.get(bot.exit) {
                             bot.track = exit.track(f.position, pv.reach + PROVISIONAL_TRACK_MARGIN);
@@ -1648,12 +1654,20 @@ impl PilotBots {
                         Some(exit) => {
                             // Out along the craft's own track: pads face their opening,
                             // so the track ahead of a pad is clear of the other pads.
+                            // Straight out at the height it rose to, as the 2005 game's
+                            // pilots climb out of a hangar: a point at the opening's
+                            // middle lies well above a craft off a low deck, and climbing
+                            // to it a few metres ahead aims the avoidance at the roof,
+                            // which then turns the craft down into the deck and the
+                            // floor at the mouth. Only an opening too low or too high
+                            // for its hull moves the height, to keep the hull inside it.
                             let depth = exit.depth(f.position);
                             let outside = pv.approach(&self.routes, bot.exit);
+                            let level = *bot.exit_level.get_or_insert_with(|| exit.level_within(f.position, pv.below, pv.above));
                             let waypoints = [
-                                exit.track_point(bot.track, v8math::min(depth, routes::PROVISIONAL_EXIT_INSIDE)),
-                                exit.track_point(bot.track, -2.0),
-                                exit.track_point(bot.track, -outside),
+                                exit.track_point_at(bot.track, v8math::min(depth, routes::PROVISIONAL_EXIT_INSIDE), level),
+                                exit.track_point_at(bot.track, -2.0, level),
+                                exit.track_point_at(bot.track, -outside, level),
                             ];
                             let passed = match bot.step {
                                 0 => depth <= routes::PROVISIONAL_EXIT_INSIDE + 2.0 || dist(waypoints[0], f.position) < 6.0,
@@ -3041,6 +3055,9 @@ struct ProfileView {
     trick_cost: f64,
     transport: bool,
     reach: f64,
+    /// How far the hull reaches under and over the craft's middle.
+    below: f64,
+    above: f64,
     turn_radius: f64,
 }
 
@@ -3062,6 +3079,8 @@ impl ProfileView {
             trick_cost: p.energy_trick_single,
             transport: p.is_command_flyer && p.spawn_point_count > 0,
             reach: hull_reach(p),
+            below: v8math::max(0.0, -p.contact_bounds_min[1]),
+            above: v8math::max(0.0, p.contact_bounds_max[1]),
             turn_radius: p.min_speed / v8math::max(0.05, v8math::min(p.turn_rate, p.pitch_rate)),
         }
     }

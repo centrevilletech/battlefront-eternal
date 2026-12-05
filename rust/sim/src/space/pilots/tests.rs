@@ -505,6 +505,67 @@ fn a_launch_path_node_that_is_never_reached_is_skipped() {
     assert_eq!(p.bots[slot].node, 1);
 }
 
+/// A hangar opening 60 m north of the origin, 18 m tall with its middle at `middle`.
+fn north_opening(middle: f64) -> super::routes::Exit {
+    super::routes::Exit {
+        team: 1,
+        center: [0.0, middle, 60.0],
+        outward: [0.0, 0.0, 1.0],
+        across: [1.0, 0.0, 0.0],
+        up: [0.0, 1.0, 0.0],
+        half: [30.0, 9.0],
+        ..Default::default()
+    }
+}
+
+#[test]
+fn an_opening_keeps_a_leaving_hull_inside_it() {
+    let exit = north_opening(12.0);
+    // Inside the opening with room for the hull: the craft's own height.
+    assert_eq!(exit.level_within([0.0, 6.0, 0.0], 1.0, 1.0), -6.0);
+    // Too low or too high for the hull and its clearance: just inside.
+    assert_eq!(exit.level_within([0.0, 3.5, 0.0], 1.0, 1.0), -7.0);
+    assert_eq!(exit.level_within([0.0, 30.0, 0.0], 1.0, 1.0), 7.0);
+    // A hull taller than the opening: its middle.
+    assert_eq!(exit.level_within([0.0, 6.0, 0.0], 9.0, 9.0), 0.0);
+    assert_eq!(exit.track_point_at(4.0, 10.0, -6.0), [4.0, 6.0, 50.0]);
+}
+
+#[test]
+fn a_craft_leaving_its_hangar_holds_the_height_it_rose_to() {
+    // Risen 5 m off its deck, 6 m under the middle of the opening ahead: as the
+    // 2005 game's pilots climb out, it flies straight out at that height
+    // rather than climbing to the opening's middle a few metres ahead (which
+    // aimed the avoidance at a hangar's roof and turned craft into the deck).
+    let (mut w, bots) = deck(&[[0.0, 0.0, 0.0]], &[[4.0, 0.0, 0.0]], &[]);
+    aloft(&mut w, &bots[0], 0, PilotPhase::Hangar);
+    let slot = bots[0].reference().slot as usize;
+    let space = w.space_mut().unwrap();
+    space.pilots.routes = Routes { exits: vec![north_opening(12.0)], nodes: Vec::new() };
+    space.pilots.bots[slot].exit = 0;
+    let f = &mut space.fighters[0];
+    f.position = [0.0, 6.0, 0.0];
+    f.velocity = [0.0, 0.0, 10.0];
+    f.airspeed = 10.0;
+    let (mut low, mut high) = (f64::INFINITY, f64::NEG_INFINITY);
+    for _ in 0..600 {
+        run(&mut w, 1);
+        assert!(w.space_step_tick(SPACE_FIXED_DT));
+        let f = &w.space().unwrap().fighters[0];
+        if f.position[2] < 60.0 {
+            low = v8math::min(low, f.position[1]);
+            high = v8math::max(high, f.position[1]);
+        }
+        if w.space().unwrap().pilots.bots[slot].phase != PilotPhase::Hangar {
+            break;
+        }
+    }
+    let space = w.space().unwrap();
+    assert_ne!(space.pilots.bots[slot].phase, PilotPhase::Hangar, "out through the opening");
+    assert!(low > 5.0 && high < 7.0, "held its height on the way out: {low:.2}..{high:.2}");
+    assert_eq!(space.fighters[0].contacts, 0);
+}
+
 #[test]
 fn a_path_name_with_a_wide_character_at_the_tag_boundary_is_not_a_flyer_path() {
     let bounds = SpaceBounds::from_world_json(&parse("{}").unwrap());
