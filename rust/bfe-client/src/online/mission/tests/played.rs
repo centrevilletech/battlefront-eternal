@@ -3108,3 +3108,5 @@ fn a_battle_with_scripted_players_for_the_bot_table() {
     println!("MISSION {{\"mission\":{mission:?},\"seed\":{seed},\"ticks\":{ticks},\"outcome\":{outcome:?},\"players\":{players},\"playerTicksAlive\":{alive},\"playerMetres\":{moved:.0}}}");
     println!("BOTSTATES {{\"mission\":{mission:?},\"seed\":{seed},\"ticks\":{ticks},\"account\":{}}}", states.json());
 }
+
+mod herospawn;

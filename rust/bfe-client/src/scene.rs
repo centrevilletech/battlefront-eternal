@@ -865,6 +865,17 @@ fn far_extent(size: [i32; 2], window: [i32; 2], reduced: bool) -> [i32; 2] {
     let scale = (FAR_MIN_LINES / size[1].max(1) as f64).clamp(0.5, 1.);
     size.map(|v| ((v as f64 * scale).round() as i32).max(1))
 }
+/// The particle depth target's size: the scene's, never above the window's
+/// own size. Its readers above the window's size (soft particles, shields,
+/// haze) sample it by screen position, so a sample a window pixel is all
+/// they read, as with the water's scene copy, whose depth it takes when
+/// the water copies the scene: the copy is then one to one instead of
+/// stretched over a supersampled target. The temporal upscaler's readers,
+/// which fetch it pixel by pixel, run only at or below the window's size,
+/// where it keeps the scene's own.
+fn particle_depth_extent(size: [i32; 2], window: [i32; 2]) -> [i32; 2] {
+    [size[0].min(window[0]).max(1), size[1].min(window[1]).max(1)]
+}
 // The near scene's colour image: half-float when `wide`.
 fn scene_image(size: [i32; 2], wide: bool) -> String {
     if !wide {
@@ -2806,10 +2817,11 @@ impl Scene {
             self.resources.source_desc(frame.source, &scene_image(size, frame.wide))?;
             self.resources.resize_target(frame.target, &frame_target(size, frame.sample, true, frame.samples))?;
         }
+        let depth = particle_depth_extent(size, self.size);
         for (source, format, data_type) in [(self.depth_source, 1027, 1020), (self.depth_color_source, 1028, 1009)] {
-            self.resources.source_desc(source, &serde_json::json!({"width":size[0],"height":size[1],"depth":1,"target":glow::TEXTURE_2D,"format":format,"dataType":data_type,"srgb":false,"renderTarget":true}).to_string())?;
+            self.resources.source_desc(source, &serde_json::json!({"width":depth[0],"height":depth[1],"depth":1,"target":glow::TEXTURE_2D,"format":format,"dataType":data_type,"srgb":false,"renderTarget":true}).to_string())?;
         }
-        self.resources.resize_target(self.depth_target, &serde_json::json!({"width":size[0],"height":size[1],"color":self.depth_color,"depth":self.depth_sample,"depthBuffer":true,"stencil":true,"samples":0,"resolveDepth":false,"resolveStencil":false,"cube":false}).to_string())?;
+        self.resources.resize_target(self.depth_target, &serde_json::json!({"width":depth[0],"height":depth[1],"color":self.depth_color,"depth":self.depth_sample,"depthBuffer":true,"stencil":true,"samples":0,"resolveDepth":false,"resolveStencil":false,"cube":false}).to_string())?;
         self.image_step[bfe_render::post::STEP_WIDTH] = size[0] as f64;
         self.image_step[bfe_render::post::STEP_HEIGHT] = size[1] as f64;
         self.bridge.r.replace_sample_texture(self.depth_texture as usize, self.resources.texture(self.depth_sample)?)?;
@@ -3276,8 +3288,9 @@ impl Scene {
             row.fill(0.);
             row[b::TARGET] = self.depth_target as f64;
             row[b::SAMPLE] = -1.;
-            row[b::WIDTH] = self.render_size[0] as f64;
-            row[b::HEIGHT] = self.render_size[1] as f64;
+            let depth = particle_depth_extent(self.render_size, self.size);
+            row[b::WIDTH] = depth[0] as f64;
+            row[b::HEIGHT] = depth[1] as f64;
             self.bridge.r.frames.meta[r::DEPTH * m::LEN + m::BOUND] = 1.;
             self.bridge.r.frames.plan.facts[f::DEPTH_LATE] = 1.;
         }
@@ -5016,6 +5029,14 @@ mod camera_tests {
         // Under the line, or no split measured: the controller decides as before.
         assert!(resolution_can_help(10.,2.,1.,floor,b));
         assert!(resolution_can_help(20.,f64::NAN,1.,floor,b));
+    }
+    #[test]
+    fn the_particle_depth_target_keeps_the_scene_size_up_to_the_window_and_the_window_size_above(){
+        assert_eq!(particle_depth_extent([3840,2108],[2560,1405]),[2560,1405]);
+        assert_eq!(particle_depth_extent([2560,1405],[2560,1405]),[2560,1405]);
+        // At or below the window's size the temporal upscaler fetches it pixel by pixel.
+        assert_eq!(particle_depth_extent([1280,703],[2560,1405]),[1280,703]);
+        assert_eq!(particle_depth_extent([0,0],[2560,1405]),[1,1]);
     }
     #[test]
     fn the_reduced_far_image_is_half_the_scene_and_never_empty(){

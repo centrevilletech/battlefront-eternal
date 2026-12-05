@@ -1456,11 +1456,18 @@ tick's flight step consumes them. Nothing else of a craft is written.
   their team from their hangar's post alone).
 - **Leaving.** Half a second after boarding the pilot presses the action key;
   a transport pilot waits up to 30 s for crew first. Inside the landing region
-  it hovers while it turns, crosses the hangar at a walking pace by short
-  throttle taps and leaves along the track ahead of its pad (pads face their
-  opening). Outside it follows the map's launch path: the flyer path whose
-  first node lies nearest outside that opening; a node not reached in 12 s is
-  skipped.
+  it turns at its slowest speed there (a craft never stops in the air; at rest
+  throttle it would fly at its middle speed, on a turn twice as wide, as a
+  craft coming in to land still does, the pace its approach is laid out for), crosses
+  the hangar by short throttle taps and leaves along the track ahead of its pad
+  (pads face their opening) straight out at the height it rose to, as the 2005
+  game's pilots climb out of a hangar; only an opening too low or too high for
+  its hull moves that height, to keep the hull inside it with 1 m to spare.
+  (Aiming at the opening's middle, a few metres ahead and well above a craft
+  off a low deck, pointed the avoidance at the hangar roof, which turned craft
+  into the deck: Space Kashyyyk's CIS lost about a quarter of their take-offs.)
+  Outside it follows the map's launch path: the flyer path whose first node
+  lies nearest outside that opening; a node not reached in 12 s is skipped.
 - **Fighting.** Every half second (staggered by unit slot, also when nothing
   is in view) a pilot picks among enemy craft it can see within 1,500 m and
   the other team's lockable ship systems, self-piloted guns and, while a
@@ -1503,7 +1510,9 @@ tick's flight step consumes them. Nothing else of a craft is written.
   other) gives it up and leaves it alone for 15 s; an object no side reaches
   is left alone for as long. A sharp hull loss starts a barrel roll.
 - **Avoidance.** One flyer ray a tick alternates between the flight path (from
-  the centre or a hull edge in turn) and the way the pilot wants to turn, and
+  the centre or a hull edge in turn: its widest point either side, and its own
+  top and bottom, which every craft's hull has further over its middle than
+  under it) and the way the pilot wants to turn, and
   reaches 2.6 s of flight plus 1.6 turning radii; a surface there turns the
   craft along it and away from it at its slowest speed, and a traffic turn
   does not overrule that. Below the avoidance speed inside a hangar the craft
@@ -1524,8 +1533,25 @@ tick's flight step consumes them. Nothing else of a craft is written.
   line-up point out on its track, along the opening's axis by following the
   line, round again if off the axis halfway in, through the opening, and the
   action key at landing speed over a spot inside the landing region in the gap
-  across the opening farthest from every pad track and parked craft; the
-  landing state brakes the craft. It leaves again at 90% hull or after 45 s.
+  across the opening farthest from every pad track and parked craft, where
+  its middle comes down on the hangar's deck (the first surface straight
+  down from 4 m over the spot, where the craft stops to land, within 1.5 m
+  of the middle height of what lies under all the spots weighed: a pad, up
+  to 1.3 m proud, passes, a strut's or pillar's top does not; else the next
+  roomiest, then 10 m further in;
+  only the middle, as a gunship's wingtips over a hangar's side steps land
+  well); the
+  landing state brakes the craft. Reaching the spot's depth, or with the
+  spot behind it, a pilot lands where it is beside the spot (within its
+  hull's room plus 5 m), or further off only where nothing stands in the
+  column its hull settles through (straight down from its middle and from
+  each corner of its box, 1 m out, the first surfaces within 1.5 m of each
+  other; another craft is left to the room rule), and the action key
+  always waits until the first surface under the craft is the spot's
+  deck: a craft that set down wherever it was, 17
+  to 22 m to one side of its spot, came down on Space Tatooine's deck
+  struts and against walls, called the landing off and was lost lifting
+  off. It leaves again at 90% hull or after 45 s.
   Transports fly to the enemy hangar and land there; their crew leave and
   fight on foot.
 - **Chairs and gunners.** A free bot with no waiting craft in reach takes a free

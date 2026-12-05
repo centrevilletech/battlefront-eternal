@@ -378,11 +378,11 @@ impl<'w, 'a> ModuleWorld<'w, 'a> {
                     // keep their own sprint until theirs is measured. The
                     // latched `controls.pressed` is last tick's here (the
                     // latch comes after the move), so it is not read.
-                    let fire_suppresses_sprint = unit.human && (unit.intent.buttons[0] > 0.0
-                        || unit.intent.buttons[1] > 0.0
-                        || self.edges.for_channel(0.0).is_some()
-                        || self.edges.for_channel(1.0).is_some()
-                        || unit.combat.weapons.iter().any(|w| w.busy() || w.charging));
+                    use crate::combat::shared_rules::{fire_ends_sprint, weapons_busy};
+                    let fire_suppresses_sprint = unit.human && fire_ends_sprint(
+                        [unit.intent.buttons[0] > 0.0, unit.intent.buttons[1] > 0.0],
+                        [self.edges.for_channel(0.0).is_some(), self.edges.for_channel(1.0).is_some()],
+                        weapons_busy(&unit.combat.weapons));
                     let profile = self.w.units.infantry.as_mut().unwrap();
                     profile.advance(&mut self.w.movement, &mut self.w.collision.state, id, reference.gen, unit.class_name,
                         unit.generation, unit.human, unit.alive && !unit.dead, controls, fire_suppresses_sprint, bot_frame, held, s, input, h, self.world, pass_through)
@@ -637,7 +637,7 @@ impl UnitsWorld for ModuleWorld<'_, '_> {
         // he holds the button (below): it is this tick's press again.
         let waiting = self.w.units.infantry.as_ref().map_or([false; 2], |i| i.pending_fire(id, unit.generation));
         for channel in 0..2 {
-            if unit.human && waiting[channel] && buttons[channel] > 0. {
+            if unit.human && crate::combat::shared_rules::pressed_again(waiting[channel], buttons[channel] > 0.) {
                 if let Some(press) = unit.controls.pressed.get_mut(channel) {
                     *press = true;
                 }
@@ -682,7 +682,7 @@ impl UnitsWorld for ModuleWorld<'_, '_> {
         // the first tick it can, as the 2005 game keeps a trigger down until
         // a shot spends it. A press let go before then is gone, as there.
         let pending = [0, 1].map(|channel| {
-            unit.human && stepped && pressed[channel] && buttons[channel] > 0. && !spent[channel] && !abilities[channel]
+            unit.human && stepped && crate::combat::shared_rules::press_waits(pressed[channel], buttons[channel] > 0., spent[channel], abilities[channel])
         });
         if let Some(i) = self.w.units.infantry.as_mut() {
             i.set_pending_fire(id, unit.generation, pending);

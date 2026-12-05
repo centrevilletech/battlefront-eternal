@@ -137,7 +137,7 @@ impl<F: Lifecycle> PlayerServices for World<'_, Actions<'_, '_, F, NoHuman>> {
         let position = if self.services.w.battle.has_rule_events() {
             super::native_actions::settle_spawn_in(self.services.w, [point[0], point[1], point[2]])
         } else {
-            [point[0], point[1], point[2]]
+            super::native_actions::unbury_spawn_in(self.services.w, [point[0], point[1], point[2]])
         };
         let request = F4PlayerRequest {
             character: self.prepared.local_character,

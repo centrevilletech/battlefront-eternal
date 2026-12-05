@@ -4,5 +4,8 @@
 # The game shows them once after it updates (What's new), in the update notice, and in Options,
 # UPDATES under separate NEW and BUG FIXES headings. Lines starting with # are comments and are
 # not shown. Write them for each preview in the change that merges it; no dashes between words.
-New: Utapau draws faster again: on an Apple M4 at 150 percent scale a frame went from about 12 to 9 milliseconds, and the Death Star gains too
-Fixed: Battlefront II no longer tests every shade region of the map on every pixel, and soldiers test only the lamps near them; the picture is unchanged
+New: The Battlefront II spawn screen tells you why a spawn did not happen (class full, not enough points, your command post was lost, no answer) and asks again by itself
+New: Space battles draw faster, most of all on AMD graphics: ship shadows are drawn only where they can fall in view
+Fixed: Picking a hero who is no longer yours now says so on the spawn screen and deploys you as your last ordinary class instead of doing nothing
+Fixed: Changing class on the spawn screen after picking the hero cancels the hero; it never comes back over the class you picked
+New: With Enhanced shadows in Battlefront II, soldiers and props 33 to 85 metres away now cast shadows too

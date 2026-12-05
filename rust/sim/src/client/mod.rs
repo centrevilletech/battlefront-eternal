@@ -841,12 +841,11 @@ impl ClientPrediction {
                 melee.record(tick);
                 permission
             } else {
+                use crate::combat::shared_rules::{fire_ends_sprint, weapons_busy};
                 let fire_suppresses_sprint = self.swbf2_melee.is_none()
-                    && (action(actions, Action::FirePrimary)
-                        || (self.held & PRIMARY != 0)
-                        || action(actions, Action::FireSecondary)
-                        || (self.held & SECONDARY != 0)
-                        || self.arsenal.weapons.iter().any(|w| w.busy() || w.charging));
+                    && fire_ends_sprint([self.held & PRIMARY != 0, self.held & SECONDARY != 0],
+                        [action(actions, Action::FirePrimary), action(actions, Action::FireSecondary)],
+                        weapons_busy(&self.arsenal.weapons));
                 let sprint = tick_controls.sprint && !fire_suppresses_sprint;
                 let swbf2 = Some(Swbf2Step {
                     // The predicted soldier is the player's own: a player's turn rows, never a bot's.
@@ -1069,9 +1068,10 @@ pub(crate) fn swbf2_air_word(air: Option<Air>) -> f64 {
     use weapons::air_word;
     match air {
         None => air_word::GROUND,
+        // The battle's rule says which air states hold his guns.
+        Some(_) if crate::combat::shared_rules::air_holds_guns(air, true) => air_word::BLOCKED,
         Some(Air::Jet) => air_word::JET,
-        Some(Air::Jump | Air::Fall) => air_word::FREE,
-        Some(Air::Thrown) => air_word::BLOCKED,
+        Some(_) => air_word::FREE,
     }
 }
 

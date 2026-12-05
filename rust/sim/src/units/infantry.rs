@@ -45,6 +45,17 @@ pub struct Controls {
     pub melee_pressed: u8,
 }
 
+/// Whether the fire in a soldier's controls ends his sprint (`shared_rules::fire_ends_sprint`):
+/// the primary trigger held or pressed, or the offhand pressed.
+fn fire_ends_sprint_in(controls: &Controls) -> bool {
+    let fire = combo::ComboButton::Fire.bit();
+    crate::combat::shared_rules::fire_ends_sprint(
+        [controls.melee_held & fire != 0, false],
+        [controls.melee_pressed & fire != 0, controls.offhand_pressed],
+        false,
+    )
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Sample {
     pub id: u32,
@@ -771,14 +782,8 @@ impl TurnPredictor {
             roll: controls.roll,
             ai: false,
         };
-        if model.machine.is_none() {
-            let fire = combo::ComboButton::Fire.bit();
-            if (controls.melee_held & fire != 0)
-                || (controls.melee_pressed & fire != 0)
-                || controls.offhand_pressed
-            {
-                eff_actions.sprint = false;
-            }
+        if model.machine.is_none() && fire_ends_sprint_in(&controls) {
+            eff_actions.sprint = false;
         }
         let mut eff_forward = forward;
         let mut eff_right = right;
@@ -2167,12 +2172,7 @@ impl Infantry {
             ));
             allowed
         } else {
-            let fire_bit = combo::ComboButton::Fire.bit();
-            let suppress_sprint = human
-                && (fire_suppresses_sprint
-                    || (controls.melee_held & fire_bit != 0)
-                    || (controls.melee_pressed & fire_bit != 0)
-                    || controls.offhand_pressed);
+            let suppress_sprint = human && (fire_suppresses_sprint || fire_ends_sprint_in(&controls));
             if suppress_sprint {
                 step.actions.sprint = false;
             }

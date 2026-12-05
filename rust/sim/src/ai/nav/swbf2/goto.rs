@@ -80,6 +80,14 @@ const WALL_PRESS_TRIGGER: f64 = 0.35;
 const WALL_DETOUR_DURATION: f64 = 0.65;
 const WALL_NORMAL_HOLD: f64 = 4.0;
 const WALL_PROGRESS_RADIUS_SQ: f64 = 0.45 * 0.45;
+/// How far along a sidestep the drop check looks: about the ground a running soldier covers in the step's
+/// [`WALL_DETOUR_DURATION`].
+const DETOUR_LOOK: f64 = 4.5;
+
+/// The drop check along a sidestep from `at` in the horizontal direction `(dx, dz)`.
+fn sidestep_drop(world: &mut dyn Swbf2GotoWorld, at: Vec3, (dx, dz): (f64, f64)) -> DropCheck {
+    world.drop_between(at, Vec3::new(at.x + DETOUR_LOOK * dx, at.y, at.z + DETOUR_LOOK * dz), false)
+}
 
 /// The leap branch of a 2005 soldier's controller update: one jump press
 /// carrying the request's vector while no jet sequence runs.
@@ -798,12 +806,16 @@ impl super::super::route::MapNavigation {
     /// keep steering straight at the node (avoiding corridor facing reversals),
     /// while pressing into an opposing wall without progress steps back and around
     /// along the outward wall normal and reports `avoid_side` to recovery.
+    /// Two rules of ours for soldiers and droidekas: a sidestep never walks off a drop (the side over a drop gives way
+    /// to the other, and with drops on both there is no step), and when a sidestep ends the walk plans its way again
+    /// from where the body stands ([`WallPress::rejoin`]), so it does not cut back across a gap to its old line.
     fn update_wall_press(
         &mut self,
         control: usize,
         dt: f64,
         unit: &NavUnit,
         contact: Option<Vec3>,
+        world: &mut dyn Swbf2GotoWorld,
     ) {
         if unit.kind != kind::SOLDIER && unit.kind != kind::DROIDEKA {
             return;
@@ -839,9 +851,13 @@ impl super::super::route::MapNavigation {
                         wp_slot.normal_x = nx;
                         wp_slot.normal_z = nz;
                         wp_slot.normal_age = 0.0;
+                        wp_slot.rejoin = true;
                         return;
                     }
                 }
+            }
+            if wp_slot.detour_left <= 0.0 {
+                wp_slot.rejoin = true;
             }
             let (dx, dz, side) = (wp_slot.detour_x, wp_slot.detour_z, wp_slot.side);
             self.common.controls[control].request.steering_target =
@@ -881,17 +897,34 @@ impl super::super::route::MapNavigation {
             return;
         }
         let (tx, tz) = (nz, -nx);
-        let chosen = if wp_slot.side != 0.0 {
+        let mut chosen = if wp_slot.side != 0.0 {
             wp_slot.side
         } else if tx * ux + tz * uz >= 0.0 {
             1.0
         } else {
             -1.0
         };
-        let rx = 0.55 * nx + 0.85 * chosen * tx;
-        let rz = 0.55 * nz + 0.85 * chosen * tz;
-        let rl = v8math::sqrt(rx * rx + rz * rz);
-        let (dx, dz) = if rl > 1e-6 { (rx / rl, rz / rl) } else { (nx, nz) };
+        let toward = |side: f64| {
+            let rx = 0.55 * nx + 0.85 * side * tx;
+            let rz = 0.55 * nz + 0.85 * side * tz;
+            let rl = v8math::sqrt(rx * rx + rz * rz);
+            if rl > 1e-6 { (rx / rl, rz / rl) } else { (nx, nz) }
+        };
+        // The step is looked along before it is taken; when the tick's rays cannot tell, the body presses on and
+        // looks again on the next tick.
+        match sidestep_drop(world, pos, toward(chosen)) {
+            DropCheck::Wait => return,
+            DropCheck::Drop => match sidestep_drop(world, pos, toward(-chosen)) {
+                DropCheck::Clear | DropCheck::Unseen => chosen = -chosen,
+                DropCheck::Wait => return,
+                DropCheck::Drop => {
+                    wp_slot.pressed = 0.0;
+                    return;
+                }
+            },
+            DropCheck::Clear | DropCheck::Unseen => {}
+        }
+        let (dx, dz) = toward(chosen);
         wp_slot.detour_x = dx;
         wp_slot.detour_z = dz;
         wp_slot.detour_left = WALL_DETOUR_DURATION;
@@ -925,7 +958,7 @@ impl super::super::route::MapNavigation {
             s.avoidance = Some(Vec3::default());
         }
         self.swbf2_control_update(control, dt, unit, world);
-        self.update_wall_press(control, dt, unit, wall_contact);
+        self.update_wall_press(control, dt, unit, wall_contact, world);
         let (request, hold) = {
             let c = &self.controls[control];
             (c.request, c.executor.as_ref().map(|e| e.hold))
@@ -1237,7 +1270,7 @@ impl super::super::route::MapNavigation {
         }
         match h.mode {
             GotoMode::Straight => self.start_straight(h, unit, world, point),
-            GotoMode::Direct => self.start_direct(h, unit, point),
+            GotoMode::Direct => self.start_direct(h, unit, world, point),
             // Every route walk (an order, a follow and its refresh, a replan, a next leg) begins here, under the
             // tick's route starts: past them the walk waits, deferred, and begins on a later tick with its goal.
             GotoMode::Route if self.swbf2.as_mut().is_some_and(|s| !s.take_order_start(h.control)) => {
@@ -1314,7 +1347,7 @@ impl super::super::route::MapNavigation {
 
     /// Direct approach: for vehicles uses local barrier search (with straight
     /// fallback); for soldiers clips against 2D planning barriers.
-    fn start_direct(&mut self, h: &mut Swbf2GroundGoto, unit: &mut NavUnit, target: Vec3) {
+    fn start_direct(&mut self, h: &mut Swbf2GroundGoto, unit: &mut NavUnit, world: &mut dyn Swbf2GotoWorld, target: Vec3) {
         let (radius, mask) = (traversal_radius(unit), traversal_mask(unit));
         let origin = unit.position;
         if mask == 0 {
@@ -1369,6 +1402,13 @@ impl super::super::route::MapNavigation {
             if h2(origin.x, origin.z, end.x, end.z) < 0.04 {
                 end = push_out_of_barriers(&mut self.common.barriers, origin, radius, mask);
             }
+        }
+        // A rule of ours for soldiers and droidekas: a slide that would take the body off a drop is not made (the
+        // fight's move that asked for it picks again). Unlike a route's check it never waits: a slide the tick's
+        // rays cannot look along goes on unchecked, as before.
+        if (unit.kind == kind::SOLDIER || unit.kind == kind::DROIDEKA) && world.drop_between(origin, end, false) == DropCheck::Drop {
+            self.fail_walk(h, unit);
+            return;
         }
         self.install_local_direct(h, unit, origin, end, radius, mask);
     }
@@ -1627,6 +1667,44 @@ impl super::super::route::MapNavigation {
             } else {
                 super::graph::NEAR_WALL
             };
+            // Another, for soldiers and droidekas starting off the graph (attached to its nearest arc, no hub disc or
+            // corridor holding them): the route does not start at a hub the straight walk to which passes over a
+            // drop. The cheaper end of the nearest arc can lie across a gap (the Death Star's CP3 spawn stands on a
+            // narrow bridge, the arc's far end beyond the pit beside it): the route then starts at the arc's other
+            // end, when the way there is clear. A check the tick's rays cannot cover makes the walk wait for its
+            // forced check, as a short walk's does; a way past the check's reach is not checked.
+            let mut plain = plain;
+            if (soldier || unit.kind == kind::DROIDEKA) && plain.3.kind == 0 && q.hops > 0 {
+                let other = self.swbf2.as_ref().and_then(|s| s.graph.as_ref())
+                    .and_then(|g| Some((g.hubs.get(plain.0)?.pos(), g.route_from_other_end(plain, dest, mask, can_jet)?)));
+                if let Some((first, other)) = other.filter(|(first, _)| drop_check_reaches(start, *first)) {
+                    let waits = self.swbf2.as_ref().is_some_and(|s| s.drop_check_waits(h.control));
+                    let mut check = |p: Vec3| if waits { DropCheck::Wait } else { world.drop_between(start, p, forced) };
+                    let found = match check(first) {
+                        DropCheck::Drop => {
+                            let second = self.swbf2.as_ref().and_then(|s| s.graph.as_ref()).and_then(|g| g.hubs.get(other.0)).map(|h| h.pos());
+                            match second.map(|p| if drop_check_reaches(start, p) { check(p) } else { DropCheck::Unseen }) {
+                                Some(DropCheck::Clear | DropCheck::Unseen) => {
+                                    plain = other;
+                                    DropCheck::Clear
+                                }
+                                Some(found) => found,
+                                None => DropCheck::Drop,
+                            }
+                        }
+                        found => found,
+                    };
+                    if found == DropCheck::Wait {
+                        if let Some(s) = self.swbf2.as_mut() {
+                            s.give_back_order_start(h.control);
+                        }
+                        self.stand_while_waiting(h.control, unit);
+                        h.deferred = true;
+                        h.walk_waits = true;
+                        return;
+                    }
+                }
+            }
             let mut walled = |p: Vec3, first: bool| {
                 soldier
                     && world.wall_between(
@@ -1688,7 +1766,7 @@ impl super::super::route::MapNavigation {
         } else if craft(unit) {
             // A large hull on a map without planning arcs for its size still
             // steers as far toward its goal as barriers permit.
-            self.start_direct(h, unit, dest);
+            self.start_direct(h, unit, world, dest);
         } else {
             self.swbf2
                 .as_mut()
@@ -2091,6 +2169,7 @@ impl super::super::route::MapNavigation {
             if let Some(wp) = state.wall_press.get_mut(h.control) {
                 wp.pressed = 0.0;
                 wp.detour_left = 0.0;
+                wp.rejoin = false;
             }
         }
     }
@@ -2109,6 +2188,7 @@ impl super::super::route::MapNavigation {
             if let Some(wp) = state.wall_press.get_mut(control) {
                 wp.pressed = 0.0;
                 wp.detour_left = 0.0;
+                wp.rejoin = false;
             }
         }
     }
@@ -2345,6 +2425,14 @@ impl super::super::route::MapNavigation {
                     }
                 }
             }
+        }
+
+        // A sidestep round a wall has ended: the walk plans its way again from where the body now stands (the route
+        // start's rules, the drop check among them, apply), rather than cutting back to its old line.
+        let rejoin = self.swbf2.as_mut().and_then(|s| s.wall_press.get_mut(h.control)).is_some_and(|wp| std::mem::take(&mut wp.rejoin));
+        if rejoin && h.mode == GotoMode::Route {
+            self.replan_walk(h, unit, world);
+            return;
         }
 
         if self.common.controls[h.control].executor.is_some() {
