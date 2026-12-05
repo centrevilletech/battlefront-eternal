@@ -639,8 +639,11 @@ impl Mission {
             };
             let life = LifeId { slot, slab: 0, generation };
             let before = self.track_pose(life, tick, now);
+            // His own overdraw latch as he predicts it, else as his display record has it.
+            let exhausted = own && !walker && replay.swbf2_state().filter(|_| replay.body.is_some()).map(|s| s.exhausted)
+                .or_else(|| display.map(|d| d.exhausted)).unwrap_or(false);
             out.bodies.push(Body { life, team: row[r::TEAM] as u8, human: own, alive: if own { receiver.own.alive } else { row[r::DEAD] == 0. && row[r::HEALTH] > 0. },
-                awarded: false, before, now, max_health, max_energy: if walker { hud.shield(class) as f32 } else { 1. }, guarding: false });
+                awarded: false, before, now, max_health, max_energy: if walker { hud.shield(class) as f32 } else { 1. }, exhausted, guarding: false });
         }
     }
 

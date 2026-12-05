@@ -51,6 +51,7 @@ impl<'a> Body<'a> {
             yaw: sample(old.yaw, now.yaw),
             slots,
             reticle,
+            exhausted: false,
             blocking: false,
         }
     }

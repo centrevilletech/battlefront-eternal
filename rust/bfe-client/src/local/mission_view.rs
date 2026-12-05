@@ -116,6 +116,8 @@ pub(crate) struct Body {
     pub now: Pose,
     pub max_health: f32,
     pub max_energy: f32,
+    /// The player's own soldier holds the overdraw latch (never another's).
+    pub exhausted: bool,
     pub guarding: bool,
 }
 
@@ -588,6 +590,8 @@ impl History {
         out.bodies.clear();
         let old_slots = out.slots;
         out.slots = [None; 2];
+        // The overdraw latch of the player's own soldier, from the battle's sample of him.
+        let own_latch = world.local_infantry_sample().map(|s| (s.id, s.exhausted));
         world.visit_screen_soldiers(|b| {
             let now = Pose {
                 position: [b.position[0] as f32, b.position[2] as f32],
@@ -614,6 +618,7 @@ impl History {
                 now,
                 max_health: b.max_health as f32,
                 max_energy: b.max_energy as f32,
+                exhausted: b.human && own_latch.is_some_and(|(id, latched)| latched && id == b.life.slot),
                 guarding: b.guarding,
             });
             if b.human {
