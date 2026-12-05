@@ -66,6 +66,10 @@ const GUARD_RING: f64 = 4.0;
 /// A guard farther than this from its spot walks back.
 const GUARD_LEASH: f64 = 6.0;
 const GUARD_CHECK: f64 = 1.5;
+/// The game's defend order (a flag defense) walks to points picked up to this far from its subject on each side.
+const DEFEND_SPREAD: f64 = 10.0;
+/// A flag defense this near its point has arrived and picks the next.
+const DEFEND_ARRIVED: f64 = 2.0;
 /// Enhanced flag defense: seconds a guard of a flag at home goes with no enemy
 /// in its fight before it joins its team's attack (a rule of ours).
 const ENHANCED_GUARD_QUIET: f64 = 15.0;
@@ -143,6 +147,8 @@ enum Plan {
     Roam { dest: Vec3 },
     Patrol { center: Vec3, leg: u8, until: f64 },
     Guard { spot: Vec3, settled: bool },
+    /// A flag defense walking to a point picked near its subject (see [`GoalController::defend_flag`]).
+    Defend { spot: Vec3 },
     Follow,
     Attack,
     Objective,
@@ -228,6 +234,11 @@ struct Bot {
     aims: bool,
     /// Enhanced flag defense: since when the guard has had no enemy in its fight.
     quiet_since: f64,
+    /// A flag defense this life defends the flag itself, wherever it goes; else its home (see
+    /// [`GoalController::defend_flag`]).
+    defends_flag: bool,
+    /// The points a flag defense has picked this life.
+    picks: u32,
 }
 
 impl Default for Bot {
@@ -258,6 +269,8 @@ impl Default for Bot {
             holds: false,
             aims: false,
             quiet_since: 0.0,
+            defends_flag: false,
+            picks: 0,
         }
     }
 }
@@ -299,6 +312,8 @@ pub struct FlagView {
     pub carrier: Option<Ref<Character>>,
     /// The centre of the region that sends it home, when it has one.
     pub home_region: Option<Vec3>,
+    /// Where it lies when it is home.
+    pub home: Vec3,
     /// Neither carried nor dropped: at its home.
     pub at_home: bool,
 }
@@ -383,9 +398,11 @@ impl GoalController {
                     view.position = at(flag.position);
                     view.carrier = flag.carrier;
                     view.home_region = home_region;
+                    view.home = at(flag.home());
                     view.at_home = at_home;
                 }
-                None => self.flags.push(FlagView { name: flag.name.clone(), position: at(flag.position), carrier: flag.carrier, home_region, at_home }),
+                None => self.flags.push(FlagView { name: flag.name.clone(), position: at(flag.position), carrier: flag.carrier, home_region,
+                    home: at(flag.home()), at_home }),
             }
         }
     }
@@ -432,6 +449,7 @@ impl GoalController {
             Plan::Patrol { .. } => "patrol",
             Plan::Guard { settled: false, .. } => "guardWalk",
             Plan::Guard { settled: true, .. } => "guard",
+            Plan::Defend { .. } => "defend",
             Plan::Follow => "follow",
             Plan::Attack => "attack",
             Plan::Objective => "objective",
@@ -614,6 +632,9 @@ impl GoalController {
             self.end_life(character);
             let bot = &mut self.bots[character];
             bot.life = Some((view.unit, view.generation));
+            // The game draws a number from 0 to 100 for each new soldier's controller; a flag defense with an odd
+            // one defends the flag itself. A draw of our own per life (no battle stream is spent).
+            bot.defends_flag = life_draw(character, view.generation, 0) % 101 % 2 == 1;
             // Spread a wave's opening checks over the next half second.
             bot.next_check = now + (character % 30) as f64 / 60.0;
             bot.next_pick = bot.next_check;
@@ -780,12 +801,15 @@ impl GoalController {
                         return self.goal(core, world, character, view, team, attack, now, dt);
                     }
                 }
-                let flag = self.flag_of[usize::from(link.slot)].and_then(|f| self.flags.get(f)).map(|f| f.position);
-                let subject = match flag {
-                    Some(position) => Some(Subject { position, velocity: Vec3::default(), alive: true, entity: None }),
-                    None => subject,
-                };
-                self.guard(core, world, character, view, subject, position, now)
+                // The game's flag defense defends, by a draw at each new soldier, either the flag itself (at home,
+                // lying, or on the run with its carrier) or the flag's home region (its stand).
+                let defends_flag = self.bots[character].defends_flag;
+                let flag = self.flag_of[usize::from(link.slot)].and_then(|f| self.flags.get(f))
+                    .map(|f| if defends_flag { f.position } else { f.home_region.unwrap_or(f.home) });
+                match flag {
+                    Some(at) => self.defend_flag(core, world, character, view, at, position),
+                    None => self.guard(core, world, character, view, subject, position, now),
+                }
             }
             GoalKind::Destroy => match subject {
                 Some(s) if s.entity.is_some() => self.destroy(core, world, character, view, s, position, now),
@@ -1401,6 +1425,34 @@ impl GoalController {
         }
     }
 
+    /// The game's defend order as a flag defense carries it out: walk to a point picked at random up to
+    /// [`DEFEND_SPREAD`] from the subject on each side (across the ground), and on arriving there, or when the way
+    /// there fails, pick the next from where the subject is then. Between picks the bot does not track a subject
+    /// that moves: a defense of a carried flag goes to where the carrier was and picks again. Fights come from what
+    /// the released perception shows it on the way.
+    fn defend_flag<C: Changes + ?Sized, M: Mounted, S: Services<C, M>>(
+        &mut self, core: &mut GoalCore<'_>, world: &mut World<'_, '_, C, M, S>, character: usize, view: BotView,
+        subject: Vec3, position: Vec3,
+    ) {
+        self.set_hunt(character, None);
+        let held = match self.bots[character].plan {
+            Plan::Defend { spot } if horizontal(position, spot) > DEFEND_ARRIVED => Some(spot),
+            _ => None,
+        };
+        let spot = held.unwrap_or_else(|| {
+            let bot = &mut self.bots[character];
+            bot.picks = bot.picks.wrapping_add(1);
+            let generation = bot.life.map_or(0.0, |(_, generation)| generation);
+            let [dx, dz] = [1, 2].map(|k| spread(life_draw(character, generation, bot.picks.wrapping_mul(2).wrapping_add(k))));
+            Vec3::new(subject.x + DEFEND_SPREAD * dx, subject.y, subject.z + DEFEND_SPREAD * dz)
+        });
+        self.bots[character].plan = Plan::Defend { spot };
+        if let Steer::Moving { failed: true, .. } | Steer::Moving { arrived: true, .. } = self.steer(core, world, character, view, Some(spot), None) {
+            // A point it cannot reach, or the end of the way to it: the next pass picks another.
+            self.bots[character].plan = Plan::Defend { spot: position };
+        }
+    }
+
     /// Walk to the object and, within reach, attack it through the released
     /// combat order, as an interrupt that returns to the base order.
     #[allow(clippy::too_many_arguments)]
@@ -1510,6 +1562,24 @@ fn goal_team(team: f64) -> Option<u8> {
 fn horizontal(a: Vec3, b: Vec3) -> f64 {
     let (x, z) = (a.x - b.x, a.z - b.z);
     v8math::sqrt(x * x + z * z)
+}
+
+/// A number of our own for a bot life (its character, its life and a count), spending no battle stream: three
+/// steps of the game's own 32-bit generator (times 1664525, plus 1013904223) from a mix of the three.
+fn life_draw(character: usize, generation: f64, count: u32) -> u32 {
+    let character = u32::try_from(character).unwrap_or(u32::MAX);
+    // A life count is a whole number well inside 32 bits.
+    let life = generation as u32;
+    let mut x = character.wrapping_mul(0x9e37_79b1) ^ life.wrapping_mul(0x85eb_ca6b) ^ count.wrapping_mul(0xc2b2_ae35);
+    for _ in 0..3 {
+        x = x.wrapping_mul(0x0019_660d).wrapping_add(0x3c6e_f35f);
+    }
+    x >> 8
+}
+
+/// A draw's low 16 bits as a share from -1 to 1.
+fn spread(draw: u32) -> f64 {
+    f64::from(draw & 0xffff) / 32_767.5 - 1.0
 }
 
 fn nearest_soldier_hub(graph: &crate::ai::nav::swbf2::Swbf2Graph, position: Vec3) -> Option<usize> {
@@ -1692,6 +1762,22 @@ impl GoalController {
         if let Some(bot) = self.bots.get_mut(character) {
             bot.plan = Plan::Idle;
         }
+    }
+}
+
+#[cfg(test)]
+mod flag_defense {
+    #[test]
+    fn about_half_the_flag_defenses_defend_the_flag_itself_and_their_points_spread_ten_metres_each_way() {
+        // 40 characters x 10 lives: an odd draw from 0 to 100 defends the flag.
+        let flag = (0..40).flat_map(|c| (1..=10).map(move |g| (c, f64::from(g))))
+            .filter(|&(c, g)| super::life_draw(c, g, 0) % 101 % 2 == 1).count();
+        assert!((160..=240).contains(&flag), "{flag} of 400 defend the flag itself");
+        // The same life always draws the same.
+        assert_eq!(super::life_draw(7, 3.0, 5), super::life_draw(7, 3.0, 5));
+        let spreads: Vec<f64> = (0..500).map(|k| super::spread(super::life_draw(3, 2.0, k))).collect();
+        assert!(spreads.iter().all(|s| (-1.0..=1.0).contains(s)));
+        assert!(spreads.iter().any(|s| *s < -0.9) && spreads.iter().any(|s| *s > 0.9), "the whole span is used");
     }
 }
 
