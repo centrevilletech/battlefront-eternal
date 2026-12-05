@@ -267,6 +267,7 @@ pub fn open(
         mode: setup.options.mode.clone(),
         world,
         admitted,
+        ai: super::battle::ai_words_of(&setup.options),
         setup: Some(setup),
         playback: Some(playback),
     })
@@ -348,6 +349,7 @@ fn open_stream(
         era,
         mode,
         admitted,
+        ai: "AI of the recorded battle".to_string(),
     })
 }
 
