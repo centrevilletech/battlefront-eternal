@@ -701,7 +701,7 @@ impl Animator {
         w.time += dt;
         let duration = clips[w.clip].duration;
         let ending = w.stopping || w.time >= duration;
-        w.weight += (if ending { -dt } else { dt }) / max(w.blend, 1e-3);
+        w.weight += (if ending { -dt } else { dt }) / max(if ending { 0.5 } else { w.blend }, 1e-3);
         w.weight = clamp(w.weight, 0.0, 1.0);
         if ending && w.weight <= 0.0 {
             self.weapon = None;
@@ -1205,8 +1205,11 @@ mod tests {
     use super::*;
     use crate::rig::skeleton::BoneDesc;
 
+    // A 2004 soldier's shooting overlay blends in at its own short blend and
+    // fades out over half a second after its clip ends, as every overlay does:
+    // a Classic look not to be changed without the 2004 game to compare with.
     #[test]
-    fn shoot_overlay_fades_out_at_its_own_short_blend_instead_of_half_a_second() {
+    fn shoot_overlay_fades_out_over_half_a_second_like_every_overlay() {
         let id = [
             1., 0., 0., 0.,
             0., 1., 0., 0.,
@@ -1234,16 +1237,16 @@ mod tests {
         }];
         let dt = 1.0 / 60.0;
 
-        // Shooting action uses w.blend = 0.02 and should clear within ~0.02 s after its clip ends.
+        // The shooting action (its blend 0.02) is still fading three ticks after its 0.1 s clip.
         anim.weapon_action(1, 0, true, false);
-        for _ in 0..6 {
+        for _ in 0..9 {
             anim.overlay_weapon(dt, &mut rig, &clips);
         }
-        assert!(anim.weapon.is_some());
-        for _ in 0..3 {
+        assert!(anim.weapon.is_some(), "the shooting overlay fades out over half a second");
+        for _ in 0..40 {
             anim.overlay_weapon(dt, &mut rig, &clips);
         }
-        assert!(anim.weapon.is_none(), "shooting overlay must fade out at its own 0.02 s blend");
+        assert!(anim.weapon.is_none(), "and is gone half a second after its clip");
 
         // Non-shooting action (reload, w.blend = 0.5) keeps its smooth 0.5 s fade-out.
         anim.weapon_action(2, 0, false, false);
