@@ -69,6 +69,8 @@ const GUARD_CHECK: f64 = 1.5;
 /// Enhanced flag defense: seconds a guard of a flag at home goes with no enemy
 /// in its fight before it joins its team's attack (a rule of ours).
 const ENHANCED_GUARD_QUIET: f64 = 15.0;
+/// Enhanced flag defense: seconds between two guards of one flag leaving for the attack (a rule of ours).
+const ENHANCED_GUARD_STAGGER: f64 = 5.0;
 /// Followers stop within this distance of a slow subject.
 const FOLLOW_NEAR: f64 = 5.0;
 /// Seconds of the subject's velocity added to its position.
@@ -332,6 +334,8 @@ pub struct GoalController {
     /// The battle's flags this tick, and the flag each goal slot is about.
     flags: Vec<FlagView>,
     flag_of: [Option<usize>; GOAL_SLOTS],
+    /// Enhanced flag defense: when a guard of each goal slot last left for the attack.
+    guard_left: [f64; GOAL_SLOTS],
 }
 
 impl Default for GoalController {
@@ -363,6 +367,7 @@ impl GoalController {
             core: None,
             flags: Vec::new(),
             flag_of: [None; GOAL_SLOTS],
+            guard_left: [f64::NEG_INFINITY; GOAL_SLOTS],
         }
     }
 
@@ -772,11 +777,20 @@ impl GoalController {
                 // (the vacancy goes to the next free bot), so a quiet home sends its idle guards to the attack in turn.
                 // Naboo's guards held their flag in a ring: Enhanced bots picked up enemy flags a third as often as
                 // Classic ones and captured none.
-                let at_home = self.flag_of[usize::from(link.slot)].and_then(|f| self.flags.get(f)).is_some_and(|f| f.at_home);
-                if !core.swbf2_enhanced() || !at_home || core.combat_target(view.ci).is_some() {
+                // The quiet time counts only at the flag (within GUARD_LEASH of it, not on the walk there), the
+                // guards leave one at a time (ENHANCED_GUARD_STAGGER apart) and never below a floor
+                // (`Assignments::can_spare`): a quiet start sent every guard of a flag away on the same tick.
+                let flag = self.flag_of[usize::from(link.slot)].and_then(|f| self.flags.get(f));
+                let at_home = flag.is_some_and(|f| f.at_home);
+                let at_post = flag.is_some_and(|f| horizontal(position, f.position) <= GUARD_LEASH);
+                if !core.swbf2_enhanced() || !at_home || !at_post || core.combat_target(view.ci).is_some() {
                     self.bots[character].quiet_since = now;
-                } else if now - self.bots[character].quiet_since >= ENHANCED_GUARD_QUIET {
+                } else if now - self.bots[character].quiet_since >= ENHANCED_GUARD_QUIET
+                    && now - self.guard_left[usize::from(link.slot)] >= ENHANCED_GUARD_STAGGER
+                    && self.assignments.can_spare(link.slot, team)
+                {
                     if let Some(attack) = self.assignments.move_to(character, team, GoalKind::CtfOffense) {
+                        self.guard_left[usize::from(link.slot)] = now;
                         return self.goal(core, world, character, view, team, attack, now, dt);
                     }
                 }

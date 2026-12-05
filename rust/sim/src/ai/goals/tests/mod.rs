@@ -147,6 +147,35 @@ fn a_guard_moved_to_the_attack_leaves_its_place_to_the_next_free_bot() {
 }
 
 #[test]
+fn a_flag_keeps_its_share_of_guards_and_never_fewer_than_one() {
+    // Seventy to thirty, ten living bots: three guards, the share the defense's weight gives of ten, so none may
+    // leave. Four attackers die (their links freed): the share of the six living is one, so two guards may leave and
+    // the last one stays.
+    let mut t = GoalSlots::new();
+    t.add(3, b"CTFOffense", 70.0, name("capture"), name("flag1")).unwrap();
+    t.add(3, b"CTFDefense", 30.0, name("flag2"), StoredArg::None).unwrap();
+    let mut a = Assignments::default();
+    a.reserve(10);
+    a.sync(specs(&t));
+    let slots = assign_all(&mut a, 0..10, 3);
+    let guards: Vec<usize> = (0..10).filter(|c| slots[*c] == 1).collect();
+    assert_eq!(guards.len(), 3);
+    assert!(!a.can_spare(1, 3), "three guards of ten living: the share");
+    for attacker in (0..10).filter(|c| slots[*c] == 0).take(4) {
+        a.release(attacker);
+    }
+    for (left, guard) in guards.iter().enumerate() {
+        let spare = a.can_spare(1, 3);
+        assert_eq!(spare, left < 2, "guard {left} of three, six living");
+        if spare {
+            a.move_to(*guard, 3, GoalKind::CtfOffense).unwrap();
+        }
+    }
+    assert_eq!(a.goal(1).map(|g| g.assigned), Some(1), "one guard stays");
+    assert!(!a.can_spare(0, 4), "not a goal of that team");
+}
+
+#[test]
 fn a_reused_free_slot_comes_first_in_a_tie() {
     let mut t = GoalSlots::new();
     let first = t.add(1, b"Deathmatch", 1.0, StoredArg::None, StoredArg::None).unwrap();
