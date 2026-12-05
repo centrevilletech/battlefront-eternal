@@ -6,3 +6,4 @@
 # not shown. Write them for each preview in the change that merges it; no dashes between words.
 New: Battlefront II soldiers take light from up to four nearby lights at once, and first person weapons stay evenly lit indoors
 Fixed: Battlefront II soldiers no longer turn dark indoors under corridor lights, in caves, palace halls and ship hangars, such as on the Death Star and Tantive IV
+Fixed: In Battlefront II a command post's hologram no longer tints nearby soldiers and the floor: white armour turned pale blue next to a friendly post, as on Mustafar
