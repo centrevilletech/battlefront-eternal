@@ -4,5 +4,5 @@
 # The game shows them once after it updates (What's new), in the update notice, and in Options,
 # UPDATES under separate NEW and BUG FIXES headings. Lines starting with # are comments and are
 # not shown. Write them for each preview in the change that merges it; no dashes between words.
-New: Battlefront II maps with many lamps draw much faster: on an Apple M4 at 150 percent scale a frame on Utapau went from about 17 to 12 milliseconds and on Theed from 12 to 7
-Fixed: Utapau, Theed and Mustafar no longer spend time on every pixel testing every lamp on the map; the picture is unchanged
+New: Utapau draws faster again: on an Apple M4 at 150 percent scale a frame went from about 12 to 9 milliseconds, and the Death Star gains too
+Fixed: Battlefront II no longer tests every shade region of the map on every pixel, and soldiers test only the lamps near them; the picture is unchanged
