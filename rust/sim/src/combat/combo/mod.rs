@@ -1269,14 +1269,10 @@ pub fn step(
         if chosen.is_none() && denied_events != 0 {
             state.button_history.discard(denied_events);
         }
-        // A guard held with the hold-to-block setting ends when it is let go, but never before the state's own
-        // exit on a block press opens (the 2005 DEFLECT leaves on a second press only from 20 combo frames on):
-        // a release sooner holds the guard until then, as the game holds a pressed one.
         let hold_released = input.hold_to_block
             && tick_dt > 0.0
             && state.is_guarding(machine)
-            && input.buttons_held & ComboButton::FireSecondary.bit() == 0
-            && state.eval_time + TIME_EPS >= guard_release_time(machine, cur);
+            && input.buttons_held & ComboButton::FireSecondary.bit() == 0;
         let (target, cost, consumed_abs, fallback) = if let Some(choice) = chosen {
             (
                 choice.target,
@@ -1575,27 +1571,6 @@ fn emit_state_tick_work(
             out.first_omitted_attack.get_or_insert(attack.attack_key);
         }
     }
-}
-
-/// The earliest state clock at which `state`'s guard may be let go: when its exit to the stance on a block
-/// press opens (its `Break` delay, or its window's start). None such: at once.
-fn guard_release_time(machine: &ComboMachine, state: &ComboStateDef) -> f64 {
-    state
-        .transitions
-        .iter()
-        .filter(|tr| tr.target == machine.idle_state)
-        .flat_map(|tr| tr.branches.iter())
-        .filter(|br| {
-            br.buttons
-                .iter()
-                .any(|b| b.button == ComboButton::FireSecondary && matches!(b.mode, ButtonMode::Press | ButtonMode::Tap))
-        })
-        .map(|br| {
-            let opens = br.break_rule.map_or(0.0, BreakRule::delay_seconds);
-            v8math::max(opens, br.time_start.map_or(0.0, |t| t.resolve(None)))
-        })
-        .reduce(v8math::min)
-        .unwrap_or(0.0)
 }
 
 fn state_has_post_end_window(state: &ComboStateDef, end_time: f64) -> bool {

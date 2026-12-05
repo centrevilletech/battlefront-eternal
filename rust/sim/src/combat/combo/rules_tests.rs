@@ -228,7 +228,7 @@ fn a_hold_and_its_release_leave_the_original_press_in_history() {
 }
 
 #[test]
-fn dedicated_block_keeps_short_stock_taps_and_a_released_guard_lasts_the_stock_minimum() {
+fn dedicated_block_keeps_short_stock_taps_and_releases_held_guard() {
     let button = attr("Button", json!(["FireSecondary", "Press"]));
     let m = load(vec![
         state(
@@ -265,38 +265,11 @@ fn dedicated_block_keeps_short_stock_taps_and_a_released_guard_lasts_the_stock_m
         );
     }
     assert!(s.is_idle(&m));
-    // With the hold-to-block setting a release lets the guard go, but never before the state's own exit on a
-    // press opens (0.28 s here): a tap guards that long, as the stock press does, and does not flicker.
     tick(
         &m,
         &mut s,
         ComboInput::default().with_hold_to_block(true, false),
     );
-    assert!(s.deflecting);
-    let mut ticks = 0;
-    while s.deflecting && ticks < 60 {
-        tick(
-            &m,
-            &mut s,
-            ComboInput::default().with_hold_to_block(false, false),
-        );
-        ticks += 1;
-    }
-    assert!(s.is_idle(&m));
-    assert!((17..=18).contains(&ticks), "let go at once, the guard lasts 0.28 s ({ticks} ticks)");
-    // Held past that, it ends the tick it is let go.
-    tick(
-        &m,
-        &mut s,
-        ComboInput::default().with_hold_to_block(true, true),
-    );
-    for _ in 0..30 {
-        tick(
-            &m,
-            &mut s,
-            ComboInput::default().with_hold_to_block(false, true),
-        );
-    }
     assert!(s.deflecting);
     tick(
         &m,
