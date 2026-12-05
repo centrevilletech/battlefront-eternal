@@ -713,6 +713,7 @@ pub struct Scene {
     local_slots: Option<Vec<usize>>,
     local_pack_eye: Option<[f64; 3]>,
     active_shadow_region: Option<usize>,
+    floor_shadow: Option<crate::floor_shadow::FloorShadow>,
     near_far_plane: f64,
     far_near: f64,
     far_reach: f64,
@@ -2137,9 +2138,17 @@ impl Scene {
         let mut light2_data = None;
         let mut light_regions = Vec::new();
         let mut static_locals = Vec::new();
+        let mut floor_shadow = None;
         if is_swbf2 {
             let shadow_intensity = swbf2_shadow_intensity(content.visual_effects());
             let (l2, regions) = build_light2(&content.map, &content.content.battle.world, shadow_intensity);
+            let sun_dynamic = l2[shader::LIGHT2_TERRAIN_LIGHT] > 0.5;
+            let sun_casts_shadow = l2[shader::LIGHT2_TERRAIN_LIGHT + 1] > 0.5;
+            floor_shadow = Some(crate::floor_shadow::FloorShadow::from_world(
+                &content.world,
+                sun_dynamic,
+                sun_casts_shadow,
+            ));
             if crate::loading_work::checkpoint().await {
                 bridge.r.core.state.reset();
             }
@@ -2360,6 +2369,7 @@ impl Scene {
                 local_slots: None,
                 local_pack_eye: None,
                 active_shadow_region: None,
+                floor_shadow,
                 near_far_plane: camera.far_plane,
                 far_near,
                 far_reach,
@@ -3466,6 +3476,11 @@ impl Scene {
         let lamp_timer = self.bridge.r.core.profile.clock();
         let online=&self.online;
         self.lamps.instances(&mut self.bridge.r.core,records,false,&mut |from,to|online.as_ref().is_none_or(|online|online.lamp_visible(from,to)));
+        if self.shadows_enabled {
+            if let Some(floor) = &self.floor_shadow {
+                floor.apply_instances(&mut self.bridge.r.core, records);
+            }
+        }
         if !self.lamp_worlds.is_empty(){let values=self.lamps.select((1u64<<49,0,0,0),[0.;3],&mut |from,to|online.as_ref().is_none_or(|online|online.lamp_visible(from,to)));for &id in &self.lamp_worlds{self.bridge.world_lamps(id,&values);}}
         self.bridge.r.core.profile.cpu("lamp selection", lamp_timer);
         let motion_timer = self.bridge.r.core.profile.clock();

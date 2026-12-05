@@ -132,7 +132,7 @@ float bfeUnitShade() {
 }
 #endif
 
-#if defined(USE_SHADOWMAP) && !defined(EXTENDED_LIGHT) && NUM_DIR_LIGHT_SHADOWS > 0
+#if defined(USE_SHADOWMAP) && NUM_DIR_LIGHT_SHADOWS > 0
 float planeShadow(highp sampler2DShadow depthMap, vec2 size, float bias, vec3 coord, vec2 gradient) {
   if (coord.z < 0.0 || coord.z > 1.0 || any(lessThan(coord.xy, vec2(0.0))) || any(greaterThan(coord.xy, vec2(1.0)))) return 1.0;
   vec2 pixel = coord.xy * size - 0.5;
@@ -244,11 +244,14 @@ float sunShadow() { return 1.0; }
 #endif
 
 #ifdef EXTENDED_LIGHT
-// Evaluates the map's authored shade regions for a 2005 actor: hemisphere
-// ambient override, directional light scales, and regional directional lights.
-// The 2005 game shades a moving actor from the buildings around it only through
-// these regions; no static world shadow map falls on its sun or regional lights.
-vec3 bfeExtRegions(vec3 n, vec3 baseAmb, out float dir0Scale, out float dir1Scale, out vec3 regDirect, out vec3 regSpecDir, out vec3 regSpecCol) {
+// How far this pixel lies inside one of the map's authored shade regions
+// (set by bfeExtRegions). Inside a shade region the region's own ambient and
+// sun scale govern the actor, so static cascades do not darken it a second
+// time. Outside shade regions, receiveShadow decides per actor whether the
+// world surface under it takes static cascades (lit/outdoor ground: yes;
+// baked indoor floors and Classic mode with shadows off: no).
+float bfeShadeW = 0.0;
+vec3 bfeExtRegions(vec3 n, vec3 baseAmb, float shadow, int shadowReg, out float dir0Scale, out float dir1Scale, out vec3 regDirect, out vec3 regSpecDir, out vec3 regSpecCol) {
   dir0Scale = 1.0;
   dir1Scale = 1.0;
   regDirect = vec3(0.0);
@@ -276,15 +279,17 @@ vec3 bfeExtRegions(vec3 n, vec3 baseAmb, out float dir0Scale, out float dir1Scal
       vec4 ambBot = bfeRegionAmbBot[r];
       dir0Scale = min(dir0Scale, mix(1.0, ambTop.w, w));
       dir1Scale = min(dir1Scale, mix(1.0, ambBot.w, w));
+      if (bfeRegionDirCol[r].w > 0.5 || ambTop.w < 1.0) bfeShadeW = max(bfeShadeW, w);
       if (bfeRegionDirCol[r].w > 0.5) {
         vec3 rAmb = mix(ambTop.rgb, ambBot.rgb, 0.5 * (1.0 - n.y));
         amb = mix(amb, rAmb, w);
       }
       if (bfeRegionDir[r].w > 0.5) {
         float rl = max(dot(n, -bfeRegionDir[r].xyz), 0.0);
-        regDirect += rl * bfeRegionDirCol[r].rgb * w;
+        float rShadow = (r == shadowReg) ? shadow : 1.0;
+        regDirect += rl * bfeRegionDirCol[r].rgb * w * rShadow;
         regSpecDir = bfeRegionDir[r].xyz;
-        regSpecCol += bfeRegionDirCol[r].rgb * w;
+        regSpecCol += bfeRegionDirCol[r].rgb * w * rShadow;
       }
     }
   }
@@ -389,11 +394,10 @@ void main() {
     }
   #endif
 
-  #ifndef EXTENDED_LIGHT
-    float shadow = sunShadow();
-  #endif
+  float shadow = sunShadow();
   float dir0Scale = 1.0;
   float dir1Scale = 1.0;
+  int shadowReg = -1;
   vec3 regSpecDir = vec3(0.0, -1.0, 0.0);
   vec3 regSpecCol = vec3(0.0);
   vec3 tint = vTint;
@@ -449,11 +453,9 @@ void main() {
     base = mix(mix(base, vec3(0.0), ambientPull.x), vec3(1.0), ambientPull.y);
     vec3 regDirect = vec3(0.0);
     #ifdef EXTENDED_LIGHT
-      base = bfeExtRegions(normal, base, dir0Scale, dir1Scale, regDirect, regSpecDir, regSpecCol);
-      // 2005 maps light indoor corridors and rooms through the global
-      // directional light modulated only by authored shade regions; static
-      // world shadows from ceilings or overhangs never occlude an actor.
-      float sunShadowFactor = 1.0;
+      shadowReg = int(bfeLightMeta.z + 0.5) - 1;
+      base = bfeExtRegions(normal, base, shadow, shadowReg, dir0Scale, dir1Scale, regDirect, regSpecDir, regSpecCol);
+      float sunShadowFactor = (shadowReg < 0) ? mix(shadow, 1.0, bfeShadeW) : 1.0;
     #else
       float sunShadowFactor = shadow;
     #endif
@@ -489,7 +491,7 @@ void main() {
     vec3 specCol = bfeSpecular.yzw;
     vec3 toEye = normalize(cameraPosition - vWorld);
     #ifdef EXTENDED_LIGHT
-      float specSunShadow = 1.0;
+      float specSunShadow = (shadowReg < 0) ? mix(shadow, 1.0, bfeShadeW) : 1.0;
     #else
       float specSunShadow = shadow;
     #endif
