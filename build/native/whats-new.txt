@@ -4,6 +4,6 @@
 # The game shows them once after it updates (What's new), in the update notice, and in Options,
 # UPDATES under separate NEW and BUG FIXES headings. Lines starting with # are comments and are
 # not shown. Write them for each preview in the change that merges it; no dashes between words.
-New: In Battlefront II space battles, AI pilots fly out of the hangar straight and slow and land on its deck, so they no longer crash leaving or coming back.
-Fixed: On the Battlefront II Death Star, soldiers no longer walk into the pit on their way out of a command post or in a fight.
-Fixed: On the 2004 Dune Sea, soldiers who spawn at the Bluff no longer fall through the sand, and a few spawn points on Naboo and Rhen Var that lay under the ground are on it now.
+New: Battles with heat haze or Enhanced water draw a little faster above 100 percent render scale, on Kashyyyk and Dagobah among others
+Fixed: The depth copy that brought explosions and blaster fire back in preview 449 no longer works at the enlarged picture's size
+Fixed: Heat haze no longer copies the whole enlarged picture at full size; Battlefront II shadows of moving units use one texture slot fewer

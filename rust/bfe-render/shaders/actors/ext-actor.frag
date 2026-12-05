@@ -79,7 +79,8 @@ in float vDepth;
 // darkened by a screen quad) fall on its baked surfaces too, at the map's
 // shadow intensity (0.5 without one), and never darken what the baked light
 // already shades: these surfaces read only the moving casters' own maps
-// (unitMaps, the two nearest cascades), drawn while bfeLightMeta.w is set.
+// (the two nearest cascades, each a cell of unitAtlas), drawn while
+// bfeLightMeta.w is set.
 #define BFE_UNIT_SHADOW
 #if !(defined(USE_SHADOWMAP) && NUM_DIR_LIGHT_SHADOWS > 0)
 struct BfeUnitShadowValues {
@@ -96,24 +97,29 @@ layout(std140) uniform BfeShadow {
   vec2 cascades[4];
 };
 #endif
-uniform highp sampler2DShadow unitMaps[2];
-float bfeUnitMap(highp sampler2DShadow depthMap, int cascade) {
+// One texture unit for every cascade's casters: an atlas of square cells,
+// two a row (shadow.rs unit_cell_origin). A tap stays inside its cell, as a
+// map of its own clamps at its edge.
+uniform highp sampler2DShadow unitAtlas;
+float bfeUnitMap(int cascade) {
   vec4 projected = directionalShadowMatrix[cascade] * vec4(vWorld, 1.0);
   vec3 coord = projected.xyz / projected.w;
   if (coord.z < 0.0 || coord.z > 1.0 || any(lessThan(coord.xy, vec2(0.0))) || any(greaterThan(coord.xy, vec2(1.0)))) return 1.0;
-  vec2 size = vec2(textureSize(depthMap, 0));
+  vec2 atlas = vec2(textureSize(unitAtlas, 0));
+  float size = atlas.x * 0.5;
+  vec2 cell = vec2(float(cascade - 2 * (cascade / 2)), float(cascade / 2)) * size;
   vec2 pixel = coord.xy * size - 0.5;
   vec2 base = floor(pixel);
   vec2 f = fract(pixel);
   vec2 wa = 2.0 - f;
   vec2 wb = 1.0 + f;
-  vec2 a = (base - 0.5 + 1.0 / wa) / size;
-  vec2 b = (base + 1.5 + f / wb) / size;
+  vec2 a = (cell + clamp(base - 0.5 + 1.0 / wa, vec2(0.5), vec2(size - 0.5))) / atlas;
+  vec2 b = (cell + clamp(base + 1.5 + f / wb, vec2(0.5), vec2(size - 0.5))) / atlas;
   float reference = coord.z + directionalLightShadows[cascade].shadowBias;
-  float result = wa.x * wa.y * texture(depthMap, vec3(a, reference));
-  result += wb.x * wa.y * texture(depthMap, vec3(b.x, a.y, reference));
-  result += wa.x * wb.y * texture(depthMap, vec3(a.x, b.y, reference));
-  result += wb.x * wb.y * texture(depthMap, vec3(b, reference));
+  float result = wa.x * wa.y * texture(unitAtlas, vec3(a, reference));
+  result += wb.x * wa.y * texture(unitAtlas, vec3(b.x, a.y, reference));
+  result += wa.x * wb.y * texture(unitAtlas, vec3(a.x, b.y, reference));
+  result += wb.x * wb.y * texture(unitAtlas, vec3(b, reference));
   return result / 9.0;
 }
 float bfeUnitShade() {
@@ -125,8 +131,8 @@ float bfeUnitShade() {
   float second = smoothstep(mix(near.x, near.y, 0.9), near.y, linearDepth);
   float fade = 1.0 - smoothstep(mix(far.x, far.y, 0.9), far.y, linearDepth);
   float shadow = 1.0;
-  if (second < 1.0) shadow -= (1.0 - bfeUnitMap(unitMaps[0], 0)) * (1.0 - second);
-  if (second > 0.0 && fade > 0.0) shadow -= (1.0 - bfeUnitMap(unitMaps[1], 1)) * second * fade;
+  if (second < 1.0) shadow -= (1.0 - bfeUnitMap(0)) * (1.0 - second);
+  if (second > 0.0 && fade > 0.0) shadow -= (1.0 - bfeUnitMap(1)) * second * fade;
   float level = bfeTerrainLight.w >= 0.0 ? bfeTerrainLight.w : 0.5;
   return mix(level, 1.0, shadow);
 }
