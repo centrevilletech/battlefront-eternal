@@ -25,14 +25,15 @@ pub const UNIT_DETAIL: u32 = 5;
 pub const UNIT_LAYERS: u32 = 6; // layerMap0..7: 6..13
 // The Enhanced inputs: the shadow cascades' depth maps (cascadeMaps[i] on
 // 16 + i), the lamp table, and the jetpack flame's noise volume (a
-// sampler3D: effects.rs), and the 2005 moving casters' own depth for the two
+// sampler3D: effects.rs), and the 2005 moving casters' own depth for the three
 // nearest cascades, one cell of one atlas each (unitAtlas on 22: shadows.rs in
-// the client; one texture unit holds both).
+// the client; the third carries a prop's or a soldier's shadow out past the
+// casters' 70 m, and one texture unit holds all three).
 pub const UNIT_CASCADES: u32 = 16;
 pub const UNIT_LAMPS: u32 = 20;
 pub const UNIT_FLAME_NOISE: u32 = 21;
 pub const UNIT_UNIT_SHADOWS: u32 = 22;
-pub const UNIT_SHADOW_MAPS: usize = 2;
+pub const UNIT_SHADOW_MAPS: usize = 3;
 pub const UNITS: usize = 23;
 const SAMPLERS: &[(&str, u32)] = &[("map", UNIT_MAP), ("farMap", UNIT_FAR), ("bumpMap", UNIT_BUMP), ("boneTexture", UNIT_BONES), ("bfeInstances", UNIT_INSTANCES),
     ("treeStates", UNIT_TREE_STATES), ("layer1Map", UNIT_LAYER1), ("detailMap", UNIT_DETAIL),

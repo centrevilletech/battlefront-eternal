@@ -4,6 +4,8 @@
 # The game shows them once after it updates (What's new), in the update notice, and in Options,
 # UPDATES under separate NEW and BUG FIXES headings. Lines starting with # are comments and are
 # not shown. Write them for each preview in the change that merges it; no dashes between words.
-New: Battles with heat haze or Enhanced water draw a little faster above 100 percent render scale, on Kashyyyk and Dagobah among others
-Fixed: The depth copy that brought explosions and blaster fire back in preview 449 no longer works at the enlarged picture's size
-Fixed: Heat haze no longer copies the whole enlarged picture at full size; Battlefront II shadows of moving units use one texture slot fewer
+New: The Battlefront II spawn screen tells you why a spawn did not happen (class full, not enough points, your command post was lost, no answer) and asks again by itself
+New: Space battles draw faster, most of all on AMD graphics: ship shadows are drawn only where they can fall in view
+Fixed: Picking a hero who is no longer yours now says so on the spawn screen and deploys you as your last ordinary class instead of doing nothing
+Fixed: Changing class on the spawn screen after picking the hero cancels the hero; it never comes back over the class you picked
+New: With Enhanced shadows in Battlefront II, soldiers and props 33 to 85 metres away now cast shadows too
