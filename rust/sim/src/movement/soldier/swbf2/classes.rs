@@ -187,6 +187,16 @@ pub fn tuning(
         (None, None) => (DEFAULT_ENERGY_BAR, DEFAULT_ENERGY_MIN_SPRINT),
     };
     let speed = |mode: &str| control_speed(record, mode);
+    let energy_cost_jump = or("EnergyCostJump", DEFAULT_ENERGY_COST_JUMP)?;
+    let energy_cost_jump_sprint = or("EnergyCostJumpSprint", DEFAULT_ENERGY_COST_JUMP_SPRINT)?;
+    let energy_cost_roll = or("EnergyCostRoll", DEFAULT_ENERGY_COST_ROLL)?;
+    // Once it has read a class the game lowers the class's energy floor to minus its dearest
+    // single charge: a jump, a sprinting jump, a roll or a jet ignition (`JetEnergyDrain`, read
+    // for every class, nought when absent). An overdraw leaves the balance that far below zero.
+    let jet_drain = number("JetEnergyDrain").filter(|v| v.is_finite() && *v > 0.).unwrap_or(0.);
+    let dearest = [energy_cost_jump, energy_cost_jump_sprint, energy_cost_roll, jet_drain]
+        .into_iter()
+        .fold(0., crate::movement::soldier::js_max);
     let value = Tuning {
         stand: speed("stand"),
         crouch: speed("crouch"),
@@ -198,14 +208,14 @@ pub fn tuning(
         jetpack: jetpack(record)?,
         sprint_accelerate_time: or("SprintAccelerateTime", DEFAULT_SPRINT_ACCELERATE_TIME)?,
         energy_capacity,
-        energy_floor: 0.,
+        energy_floor: if dearest > 0. { -dearest } else { 0. },
         energy_restore: or("EnergyRestore", DEFAULT_ENERGY_RESTORE)?,
         energy_restore_idle: or("EnergyRestoreIdle", DEFAULT_ENERGY_RESTORE_IDLE)?,
         energy_drain_sprint: or("EnergyDrainSprint", DEFAULT_ENERGY_DRAIN_SPRINT)?,
         energy_min_sprint,
-        energy_cost_jump: or("EnergyCostJump", DEFAULT_ENERGY_COST_JUMP)?,
-        energy_cost_jump_sprint: Some(or("EnergyCostJumpSprint", DEFAULT_ENERGY_COST_JUMP_SPRINT)?),
-        energy_cost_roll: or("EnergyCostRoll", DEFAULT_ENERGY_COST_ROLL)?,
+        energy_cost_jump,
+        energy_cost_jump_sprint: Some(energy_cost_jump_sprint),
+        energy_cost_roll,
         jump_height: or("JumpHeight", DEFAULT_JUMP_HEIGHT)?,
         jump_forward_speed_factor: or("JumpForwardSpeedFactor", DEFAULT_JUMP_FORWARD_SPEED_FACTOR)?,
         jump_strafe_speed_factor: or("JumpStrafeSpeedFactor", DEFAULT_JUMP_STRAFE_SPEED_FACTOR)?,
@@ -312,7 +322,7 @@ mod tests {
         rows.push(("controlspeed", "SPRINT 1.8 0.45 0.55"));
         let t = tuning(&record(&rows), 26, 1.2, 1.4).unwrap();
         assert_eq!((t.energy_capacity, t.sprint.forward, t.sprint.turn, t.roll_frames), (75., 1.8, 0.55, 26));
-        assert_eq!((t.stand.strafe, t.energy_cost_jump_sprint, t.energy_floor), (0.8, Some(30.), 0.));
+        assert_eq!((t.stand.strafe, t.energy_cost_jump_sprint, t.energy_floor), (0.8, Some(30.), -30.));
         assert_eq!((t.getup_front_seconds, t.getup_back_seconds, t.recover_from_tumble), (1.2, 1.4, false));
         rows.push(("EnergyCostJumpSprint", "3"));
         assert_eq!(tuning(&record(&rows), 26, 1.2, 1.4).unwrap().energy_cost_jump_sprint, Some(3.));
@@ -323,6 +333,40 @@ mod tests {
         let mut negative = complete();
         negative.push(("JumpHeight", "-1"));
         assert!(tuning(&record(&negative), 26, 1.2, 1.4).is_err());
+    }
+
+    // The game lowers a class's energy floor to minus its dearest single charge once it has read
+    // the class: an overdraw leaves the balance below zero, and the soldier wins the debt back
+    // before the latch clears at EnergyMinSprint.
+    #[test]
+    fn an_overdraw_leaves_the_balance_below_zero_down_to_the_dearest_charge() {
+        use crate::movement::soldier::swbf2::State;
+        // Jump 2, roll 9 and the sprinting jump at the game's default 30.
+        let t = tuning(&record(&complete()), 26, 1.2, 1.4).unwrap();
+        assert_eq!(t.energy_floor, -30.);
+        let mut rows = complete();
+        rows.push(("EnergyCostJumpSprint", "3"));
+        assert_eq!(tuning(&record(&rows), 26, 1.2, 1.4).unwrap().energy_floor, -9.);
+        rows.extend([("JetJump", "6"), ("JetEnergyDrain", "40")]);
+        assert_eq!(tuning(&record(&rows), 26, 1.2, 1.4).unwrap().energy_floor, -40.);
+        // A class that charges nothing keeps its floor at nought.
+        let free = [("EnergyCostJump", "0"), ("EnergyCostJumpSprint", "0"), ("EnergyCostRoll", "0")];
+        assert_eq!(tuning(&record(&free), 0, 1.2, 1.4).unwrap().energy_floor, 0.);
+
+        let mut state = State::new(&t);
+        state.energy = 4.;
+        assert!(state.charge(t.energy_cost_roll, &t));
+        assert_eq!((state.energy, state.exhausted), (-5., true));
+        // Nothing more is charged until the debt and the threshold (12) are won back.
+        assert!(!state.charge(t.energy_cost_jump, &t));
+        state.recover(16., &t);
+        assert_eq!((state.energy, state.exhausted), (11., true));
+        state.recover(1., &t);
+        assert_eq!((state.energy, state.exhausted), (12., false));
+        // The dearest charge from an empty bar reaches the floor itself.
+        state.energy = 0.;
+        assert!(state.charge(30., &t));
+        assert_eq!((state.energy, state.exhausted), (-30., true));
     }
 
     #[test]
