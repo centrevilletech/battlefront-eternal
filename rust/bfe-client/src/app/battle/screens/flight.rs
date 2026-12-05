@@ -39,6 +39,7 @@ impl Cockpit<'_> {
                 leaving: mission.leaving || self.leaving,
                 enter_prompt: None,
                 capture: None,
+                jet: None,
                 ..mission
             },
             None => BattleView {

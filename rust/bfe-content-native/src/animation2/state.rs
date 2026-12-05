@@ -468,12 +468,12 @@ pub struct Sample {
     pub(super) gait_clock: bool,
     pub(super) combo_action: bool,
     pub(super) tumble_turn: Option<f64>,
-    /// A hit taken while a combo row plays: the hit row, its time and its weight,
-    /// blended over the combo pose and never in place of it.
+    /// A hit taken by a melee hero: the hit row, its time and its weight, blended over the combo
+    /// pose or his stance and never in place of it.
     pub overlay: Option<(Row, f64, f64)>,
 }
-/// A hit reaction over a melee combo pose starts at half weight and fades
-/// out at 8 per second, so it is gone after 0.125 s.
+/// A hit reaction on a melee hero starts at half weight and fades out at 8 per
+/// second, so it is gone after 0.125 s.
 const HIT_OVERLAY_WEIGHT: f64 = 0.5;
 const HIT_OVERLAY_FADE: f64 = 8.;
 fn wrapped(angle: f64) -> f64 {
@@ -1419,6 +1419,9 @@ impl Tables {
             }
         };
         let mut combo_action = false;
+        // A soldier who fights with a melee combo (a saber hero) never plays a hit with his whole body: the game
+        // blends it at half weight over what he plays, a swing or, between swings, his stance.
+        let melee = s.combo.is_some();
         let hit = || {
             s.impact
                 .map_or_else(|| get(Motion::NeutralHit), |d| directed(Motion::Hit, d))
@@ -1429,7 +1432,7 @@ impl Tables {
                 |d| directed(Motion::Death, d.opposite()),
             )),
             // A combo row outranks a hit: the game blends the hit over the swing.
-            Action::Hit if combo.is_none() => Some(hit()),
+            Action::Hit if combo.is_none() && !melee => Some(hit()),
             _ if m == Motion::Roll => None,
             Action::Fire | Action::FireSecondary | Action::FireSecondary2 | Action::Throw
                 if m == Motion::Sprint && combo.is_none() => None,
@@ -1448,7 +1451,7 @@ impl Tables {
         }
         .filter(|r| r.exists());
         combo_action &= action.is_some();
-        let overlay = (combo_action && s.action == Action::Hit)
+        let overlay = ((combo_action || melee) && s.action == Action::Hit)
             .then(|| (hit(), s.elapsed, HIT_OVERLAY_WEIGHT * (1. - HIT_OVERLAY_FADE * s.elapsed)))
             .filter(|(row, _, weight)| row.exists() && *weight > 0.);
         let stride = motion.lower.or(motion.base).map(|i| &c.clips[i]);
@@ -1948,11 +1951,18 @@ pub(super) mod blend_tests {
         let hit = character.named_clip("cedar_sabre_stand_hitfront");
         let swing = character.named_clip("cedar_sabre_swing_full");
         assert!(hit.is_some() && swing.is_some());
-        // Outside a combo row a hit plays as before.
+        // Between swings (a combo state with no clip of its own) the hit rides over his stance the same way: a hero
+        // under fire never stands in the whole-body flinch, which holds the blade upright like a block.
         let idle = State { weapon: 0, combo: Some(0), action: Action::Hit, elapsed: 0.05, ..Default::default() };
-        let flinch = tables.sample(&character, &idle, 0.);
-        assert_eq!(flinch.action.unwrap().base, hit);
-        assert!(!flinch.combo_action && flinch.overlay.is_none());
+        let between = tables.sample(&character, &idle, 0.);
+        assert!(between.action.is_none_or(|a| a.base != hit), "no whole-body flinch between swings");
+        let (row, time, weight) = between.overlay.expect("hit overlay over the stance");
+        assert_eq!((row.base, time), (hit, 0.05));
+        assert!((weight - 0.3).abs() < 1e-12);
+        // A soldier with no melee combo plays the hit as before.
+        let rifleman = tables.sample(&character, &State { combo: None, ..idle }, 0.);
+        assert_eq!(rifleman.action.unwrap().base, hit);
+        assert!(!rifleman.combo_action && rifleman.overlay.is_none());
         // In a swing the swing keeps playing and the hit rides over it.
         let struck = State { combo: Some(1), anim_time: 0.1, ..idle };
         let over = tables.sample(&character, &struck, 0.);
