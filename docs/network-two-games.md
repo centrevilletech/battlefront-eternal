@@ -1,8 +1,8 @@
 # Network contract for both games
 
 The client and dedicated server in this release use application protocol 5
-and simulation revision `bfe-sim-41`. The release before it (Preview 445) used protocol 5 and
-`bfe-sim-40`, the one before that (Preview 443) protocol 5 and `bfe-sim-39`, the one before that protocol 5 and `bfe-sim-38`, the one before that protocol 5 and `bfe-sim-37`, the one before that protocol 5 and `bfe-sim-36`, Preview 398 protocol 5 and `bfe-sim-35`, Preview 396 protocol 5 and `bfe-sim-34`, Preview 394 protocol 5 and `bfe-sim-33`, Preview 393 protocol 5 and `bfe-sim-31`; Preview 391 used protocol 4 and `bfe-sim-30`. Both programs must be from a compatible release to play
+and simulation revision `bfe-sim-42`. The release before it (Preview 453) used protocol 5 and
+`bfe-sim-41`, the one before that (Preview 445) protocol 5 and `bfe-sim-40`, the one before that (Preview 443) protocol 5 and `bfe-sim-39`, the one before that protocol 5 and `bfe-sim-38`, the one before that protocol 5 and `bfe-sim-37`, the one before that protocol 5 and `bfe-sim-36`, Preview 398 protocol 5 and `bfe-sim-35`, Preview 396 protocol 5 and `bfe-sim-34`, Preview 394 protocol 5 and `bfe-sim-33`, Preview 393 protocol 5 and `bfe-sim-31`; Preview 391 used protocol 4 and `bfe-sim-30`. Both programs must be from a compatible release to play
 online. Both games play online.
 
 Three things are kept apart below: what a 2004 battle exchanges (exactly what
@@ -32,7 +32,7 @@ features will fill in without another protocol change.
 
 ## A 2004 battle
 
-A 2004 battle uses the same messages with protocol 5 and `bfe-sim-41` as
+A 2004 battle uses the same messages with protocol 5 and `bfe-sim-42` as
 it did in Preview 391 with protocol 4 and `bfe-sim-30`. This applies to
 every rotation, including one that also plays 2005 maps.
 
@@ -1015,7 +1015,11 @@ fall, the held 2005 trigger answered when the gun can fire, the 2005 reload
 that goes on after the weapon is put away, the 2005 weapon that stops when its
 soldier may not fire and the charge that spends no press, the 2005 fire press that ends a
 sprint and fires on its tick, and a zoom that ends whenever its soldier may not
-fire, reloads, rolls up, takes a remote droid, rearms or boards. Older release
+fire, reloads, rolls up, takes a remote droid, rearms or boards; `bfe-sim-42`
+adds 2005 soldiers who keep off ledges leaving a post or in a fight's slide,
+the 2004 buried spawn point lifted onto open ground, 2005 Space bot pilots that
+leave a hangar straight and slow and set down on its deck, and the
+hold-to-block guard's minimum. Older release
 pairs can keep playing together. A mixed-version join shows the update
 message before either peer enters a match.
 
