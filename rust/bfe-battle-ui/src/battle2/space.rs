@@ -12,7 +12,7 @@ pub const ENTER_TURRET: &str = "053d95e9";
 /// Localization key for changing unit at a command post his team holds (the Enter/Use key).
 pub const CHANGE_UNIT: &str = "b946b816";
 
-pub(super) fn flight(p: &mut Painter<'_>, seat: &Vehicle<'_>, tick: u32, f: f32) {
+pub(super) fn flight(p: &mut Painter<'_>, seat: &Vehicle<'_>, tick: u32, f: f32, overheat: &mut super::playing::Pulse) {
     gauge(p, "player1.vehicle.healthFraction", seat.hull, f, None);
     if let Some(energy) = seat.boost {
         gauge(p, "player1.energyFraction", energy, f, None);
@@ -21,7 +21,7 @@ pub(super) fn flight(p: &mut Painter<'_>, seat: &Vehicle<'_>, tick: u32, f: f32)
     // A craft's rings stay at the centre; a ground seat's follow its reticle (see `playing::draw`).
     if seat.ground.is_none() {
         p.place(CENTRE);
-        weapon_rings(p, &seat.slots, tick, f, [0., 0.]);
+        weapon_rings(p, &seat.slots, tick, f, [0., 0.], overheat);
     }
     // Take-off, landing and seat-change texts are control hints (`super::tips`).
     if let Some(ground) = seat.ground {

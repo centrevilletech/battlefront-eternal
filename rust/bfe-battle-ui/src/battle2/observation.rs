@@ -95,6 +95,7 @@ impl<'a> BattleView<'a> {
             enter_prompt: None,
             capture: None,
             tooltip: None,
+            jet: None,
         }
     }
 }
