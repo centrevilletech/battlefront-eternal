@@ -125,6 +125,28 @@ fn seventy_thirty_gives_seven_and_three() {
 }
 
 #[test]
+fn a_guard_moved_to_the_attack_leaves_its_place_to_the_next_free_bot() {
+    // Seventy to thirty: three guards. One moves to the offense; the next free bot takes the defense, so the guard
+    // share holds at the weight.
+    let mut t = GoalSlots::new();
+    t.add(3, b"CTFOffense", 70.0, name("capture"), name("flag1")).unwrap();
+    t.add(3, b"CTFDefense", 30.0, name("flag2"), StoredArg::None).unwrap();
+    let mut a = Assignments::default();
+    a.reserve(11);
+    a.sync(specs(&t));
+    let slots = assign_all(&mut a, 0..10, 3);
+    let guard = slots.iter().position(|s| *s == 1).unwrap();
+    let moved = a.move_to(guard, 3, GoalKind::CtfOffense).expect("the team has a flag offense");
+    assert_eq!(moved.slot, 0);
+    assert_eq!(a.of(guard), Some(moved));
+    assert_eq!(a.goal(0).map(|g| g.assigned), Some(8));
+    assert_eq!(a.goal(1).map(|g| g.assigned), Some(2));
+    assert_eq!(a.assign(10, 3).map(|l| l.slot), Some(1), "the next free bot guards");
+    assert_eq!(a.move_to(guard, 4, GoalKind::CtfOffense), None, "another team has none: the link is kept");
+    assert_eq!(a.of(guard), Some(moved));
+}
+
+#[test]
 fn a_reused_free_slot_comes_first_in_a_tie() {
     let mut t = GoalSlots::new();
     let first = t.add(1, b"Deathmatch", 1.0, StoredArg::None, StoredArg::None).unwrap();

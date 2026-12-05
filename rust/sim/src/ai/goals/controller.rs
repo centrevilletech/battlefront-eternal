@@ -66,6 +66,9 @@ const GUARD_RING: f64 = 4.0;
 /// A guard farther than this from its spot walks back.
 const GUARD_LEASH: f64 = 6.0;
 const GUARD_CHECK: f64 = 1.5;
+/// Enhanced flag defense: seconds a guard of a flag at home goes with no enemy
+/// in its fight before it joins its team's attack (a rule of ours).
+const ENHANCED_GUARD_QUIET: f64 = 15.0;
 /// Followers stop within this distance of a slow subject.
 const FOLLOW_NEAR: f64 = 5.0;
 /// Seconds of the subject's velocity added to its position.
@@ -223,6 +226,8 @@ struct Bot {
     holds: bool,
     /// Aims and fires on the move this pass (a flag offense).
     aims: bool,
+    /// Enhanced flag defense: since when the guard has had no enemy in its fight.
+    quiet_since: f64,
 }
 
 impl Default for Bot {
@@ -252,6 +257,7 @@ impl Default for Bot {
             sample_slot: None,
             holds: false,
             aims: false,
+            quiet_since: 0.0,
         }
     }
 }
@@ -293,6 +299,8 @@ pub struct FlagView {
     pub carrier: Option<Ref<Character>>,
     /// The centre of the region that sends it home, when it has one.
     pub home_region: Option<Vec3>,
+    /// Neither carried nor dropped: at its home.
+    pub at_home: bool,
 }
 
 /// The goal bots of one installed rule set. Its rules' disposal hands its
@@ -369,13 +377,15 @@ impl GoalController {
         self.flags.truncate(ctf.flags.len());
         for (index, flag) in ctf.flags.iter().enumerate() {
             let home_region = flag.home_region.and_then(|r| ctf.regions.get(r as usize)).map(|r| at(r.centre));
+            let at_home = flag.carrier.is_none() && !flag.dropped;
             match self.flags.get_mut(index) {
                 Some(view) => {
                     view.position = at(flag.position);
                     view.carrier = flag.carrier;
                     view.home_region = home_region;
+                    view.at_home = at_home;
                 }
-                None => self.flags.push(FlagView { name: flag.name.clone(), position: at(flag.position), carrier: flag.carrier, home_region }),
+                None => self.flags.push(FlagView { name: flag.name.clone(), position: at(flag.position), carrier: flag.carrier, home_region, at_home }),
             }
         }
     }
@@ -705,6 +715,7 @@ impl GoalController {
         bot.next_pick = now;
         bot.next_check = now;
         bot.destroy_sight = false;
+        bot.quiet_since = now;
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -756,6 +767,19 @@ impl GoalController {
             GoalKind::Defend => self.guard(core, world, character, view, subject, position, now),
             // A flag defense guards its flag where it is now: at home, lying, or on the run with its carrier.
             GoalKind::CtfDefense => {
+                // Enhanced, a rule of ours: a guard of a flag at home that has had no enemy in its fight for
+                // ENHANCED_GUARD_QUIET joins its team's flag offense. The goals' weights still hold the guard share
+                // (the vacancy goes to the next free bot), so a quiet home sends its idle guards to the attack in turn.
+                // Naboo's guards held their flag in a ring: Enhanced bots picked up enemy flags a third as often as
+                // Classic ones and captured none.
+                let at_home = self.flag_of[usize::from(link.slot)].and_then(|f| self.flags.get(f)).is_some_and(|f| f.at_home);
+                if !core.swbf2_enhanced() || !at_home || core.combat_target(view.ci).is_some() {
+                    self.bots[character].quiet_since = now;
+                } else if now - self.bots[character].quiet_since >= ENHANCED_GUARD_QUIET {
+                    if let Some(attack) = self.assignments.move_to(character, team, GoalKind::CtfOffense) {
+                        return self.goal(core, world, character, view, team, attack, now, dt);
+                    }
+                }
                 let flag = self.flag_of[usize::from(link.slot)].and_then(|f| self.flags.get(f)).map(|f| f.position);
                 let subject = match flag {
                     Some(position) => Some(Subject { position, velocity: Vec3::default(), alive: true, entity: None }),

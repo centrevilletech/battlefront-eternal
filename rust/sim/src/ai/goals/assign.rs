@@ -151,6 +151,27 @@ impl Assignments {
         self.fill(character, team)
     }
 
+    /// Move a bot of `team` to the active goal of its team of `kind` with the
+    /// lowest assigned-to-weight ratio (the earlier slot winning a tie),
+    /// freeing its link. `None`, the link kept, when its team has none.
+    pub fn move_to(&mut self, character: usize, team: u8, kind: GoalKind) -> Option<Assigned> {
+        let mut best: Option<&Goal> = None;
+        for goal in self.goals.iter().flatten().filter(|g| g.active && g.team == team && g.kind == kind) {
+            if best.is_none_or(|b| f64::from(goal.assigned) * f64::from(b.weight) < f64::from(b.assigned) * f64::from(goal.weight)) {
+                best = Some(goal);
+            }
+        }
+        let best = *best?;
+        self.release(character);
+        let link = Assigned { slot: best.slot, handle: best.handle };
+        self.goals[usize::from(best.slot)].as_mut()?.assigned += 1;
+        if character >= self.of.len() {
+            self.of.resize(character + 1, None);
+        }
+        self.of[character] = Some(link);
+        Some(link)
+    }
+
     /// A free bot of `team` takes the active goal of its team with the lowest
     /// assigned-to-weight ratio, the earlier slot winning a tie. A linked bot
     /// keeps its link.
