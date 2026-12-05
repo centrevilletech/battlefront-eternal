@@ -19,7 +19,7 @@ world. Its readiness state carries the validated contract to the LAN listener,
 master listing, transport hello and game session. Health checks (`/healthz`)
 inspect the advertised contract as well as process liveness.
 
-The current engine requires `bfe-sim-42`, adapter ABI 4, and own-player
+The current engine requires `bfe-sim-43`, adapter ABI 4, and own-player
 correction schema 11. The server sends the verified entity registry followed by
 a `snapshot-delta-v1` welcome and starts the shared snapshot publisher directly.
 Local and remote worlds use the same records and the same snapshot codec
@@ -248,7 +248,8 @@ waiting, so his prediction takes them back with each correction; earlier
 builds kept those bits zero, and the combat checkpoint that was to use them
 needs another home. A `bfe-sim-40` peer got the update message: the hello's
 simulation revision is compared before any snapshot is sent, so no earlier
-build reads these bits. This release keeps protocol 5 and uses `bfe-sim-42`:
+build reads these bits. The release after it (Preview 455; Preview 457 is the
+newest with it) kept protocol 5 and used `bfe-sim-42`:
 2005 soldiers no longer walk off a ledge on their way out of a post or in a
 fight's slide, a 2004 spawn point buried more than half a metre under open
 ground lifts its soldier onto the ground (six points of the 17 maps: the Dune
@@ -259,7 +260,19 @@ bottom and set down on the deck, not on struts or beams, however full the
 hangar. The battle and the player's own prediction now ask one
 function each for when guns are held, when fire ends a sprint, when a zoom
 ends, when a press waits and what a weapon switch selects (no behaviour
-change). A `bfe-sim-41` peer gets the update message. No record kind is added.
+change). A `bfe-sim-41` peer got the update message. This release keeps
+protocol 5 and uses `bfe-sim-43`: a 2005 soldier passes over a start hub whose
+best route runs back along the corridor he stands in and steps round a wall's
+corner his way clips, an Enhanced 2005 flag guard with no enemy in his fight
+for 15 s joins the attack, a 2004 battle started without the spawn screen lifts
+the player's first life off a buried point as it lifts every later one, and a
+2004 droideka passes over a spawn point a parked vehicle's hull covers. With the
+hold-to-block setting a block let go lasts the original's minimum and a held
+block always keeps the guard, and the player's own prediction compares and
+takes a looping combo state's clock (a saber hero's guard) from each correction
+as it does every other state's, so the guard ends on the server's tick (no wire
+change: the pose's origin was already sent exactly). A `bfe-sim-42` peer gets
+the update message. No record kind is added.
 Update clients and dedicated servers together. A 2004 battle publishes and exchanges
 what it did under `bfe-sim-29` and protocol 3: the same input tables,
 numeric adapter and decoder, the same snapshot and own-correction bytes, the
