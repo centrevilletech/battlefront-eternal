@@ -346,8 +346,18 @@ fn unit_death(w: &Root, unit: Ref<Unit>, victim: Ref<Character>, killer: Option<
 }
 
 fn prepare_blast(w: &mut Root) {
-    let fields = ["Damage", "DamageRadiusInner", "DamageRadiusOuter"].map(|name| w.sim.strings.intern_str(name));
-    w.sim.calls.result(11, |r, _| r.copy_from_slice(&[7., 3., fields[0].0 as f64, 4., 200., fields[1].0 as f64, 4., 4., fields[2].0 as f64, 4., 5.]));
+    prepare_blast_hurting_owner(w, None);
+}
+
+/// A blast of 200 within 4 m (to nothing at 5 m), its class's HurtOwner as given (none: the key left out).
+fn prepare_blast_hurting_owner(w: &mut Root, hurt_owner: Option<f64>) {
+    let fields = ["Damage", "DamageRadiusInner", "DamageRadiusOuter", "HurtOwner"].map(|name| w.sim.strings.intern_str(name));
+    let mut words = vec![7., 3., fields[0].0 as f64, 4., 200., fields[1].0 as f64, 4., 4., fields[2].0 as f64, 4., 5.];
+    if let Some(value) = hurt_owner {
+        words[1] = 4.;
+        words.extend_from_slice(&[fields[3].0 as f64, 4., value]);
+    }
+    w.sim.calls.result(words.len(), |r, _| r.copy_from_slice(&words));
     crate::combat::module::cmb_explosion_in(w, 0);
     w.sim.calls.result(F3BlastBinding::WORDS, |r,h| F3BlastBinding::default().put(r,h));
     f3::f3_blast_binding_in(w);
@@ -477,13 +487,32 @@ fn own_blast_and_world_damage_each_deliver_one_death() {
     ]);
 }
 
+/// The 2005 explosion class hurts the soldier who set it off unless it says HurtOwner 0: his own grenade,
+/// rocket or mine can kill him, as in the original game.
 #[test]
-fn a_2005_blast_passes_over_its_owner_but_not_his_team_mates() {
+fn a_2005_blast_hurts_its_owner_unless_its_class_says_hurt_owner_0() {
+    for hurt_owner in [None, Some(1.0)] {
+        let mut w = world();
+        w.movement.select_family(bfe_family::GameFamily::Swbf2).unwrap();
+        let (source, _) = soldier(&mut w, 1.0);
+        prepare_blast_hurting_owner(&mut w, hurt_owner);
+        w.sim.calls.result(F3ImpactRules::WORDS, |r,h| F3ImpactRules { friendly_fire: true }.put(r,h));
+        f3::f3_impact_rules_in(&mut w);
+        prepare_tail(&mut w);
+        f3::with_services_in(&mut w, |w, services| crate::combat::live::blast_in(w, crate::store::DefId(0), [0.;3], OrdnanceOwner::Unit(source), services));
+        tick(&mut w, 1.0);
+        let owner = w.sim.store.unit.get(source).unwrap();
+        assert!(owner.combat.dead || owner.combat.health < 100.0, "HurtOwner {hurt_owner:?}: the owner is hurt by his own blast");
+    }
+}
+
+#[test]
+fn a_2005_blast_whose_class_says_hurt_owner_0_passes_over_its_owner_but_not_his_team_mates() {
     let mut w = world();
     w.movement.select_family(bfe_family::GameFamily::Swbf2).unwrap();
     let (source, _) = soldier(&mut w, 1.0);
     let (mate, mc) = soldier(&mut w, 1.0);
-    prepare_blast(&mut w);
+    prepare_blast_hurting_owner(&mut w, Some(0.0));
     w.sim.calls.result(F3ImpactRules::WORDS, |r,h| F3ImpactRules { friendly_fire: true }.put(r,h));
     f3::f3_impact_rules_in(&mut w);
     prepare_tail(&mut w);

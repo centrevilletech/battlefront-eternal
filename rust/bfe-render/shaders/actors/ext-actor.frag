@@ -245,8 +245,18 @@ float sunShadow() { return 1.0; }
 
 #ifdef EXTENDED_LIGHT
 // How far this pixel lies inside one of the map's authored shade regions
-// (set by bfeExtRegions): a region with its own ambient or a sun scale below 1.
+// (set by bfeExtRegions). Inside a shade region the region's own ambient and
+// sun scale govern the actor, so static cascades do not darken it a second
+// time. Outside shade regions, receiveShadow decides per actor whether the
+// world surface under it takes static cascades (lit/outdoor ground: yes;
+// baked indoor floors and Classic mode with shadows off: no). A pixel tries
+// only the regions (and below, the lights) its square of the ground lists
+// (bfeRegionGrid and bfeLocalGrid, shader.rs pack_light_grids), in slot
+// order; with no grid, all.
 float bfeShadeW = 0.0;
+float bfeLocalPick(vec4 v, int k) {
+  return dot(v, vec4(equal(ivec4(k), ivec4(0, 1, 2, 3))));
+}
 vec3 bfeExtRegions(vec3 n, vec3 baseAmb, float shadow, int shadowReg, out float dir0Scale, out float dir1Scale, out vec3 regDirect, out vec3 regSpecDir, out vec3 regSpecCol) {
   dir0Scale = 1.0;
   dir1Scale = 1.0;
@@ -255,8 +265,26 @@ vec3 bfeExtRegions(vec3 n, vec3 baseAmb, float shadow, int shadowReg, out float 
   regSpecCol = vec3(0.0);
   vec3 amb = baseAmb;
   int rCount = int(bfeLightMeta.x + 0.5);
-  for (int r = 0; r < 32; r++) {
-    if (r >= rCount) break;
+  int rFirst = 0;
+  int rSide = int(bfeRegionGrid.w + 0.5);
+  if (rSide > 0) {
+    vec2 at = (vWorld.xz - bfeRegionGrid.xy) * bfeRegionGrid.z;
+    if (any(lessThan(at, vec2(0.0))) || any(greaterThanEqual(at, vec2(float(rSide))))) {
+      rCount = 0;
+    } else {
+      int cell = int(at.y) * rSide + int(at.x);
+      int run = int(bfeLocalPick(bfeRegionCells[cell / 4], cell - 4 * (cell / 4)) + 0.5);
+      rFirst = run / 128;
+      rCount = run - 128 * rFirst;
+    }
+  }
+  for (int k = 0; k < 32; k++) {
+    if (k >= rCount) break;
+    int r = k;
+    if (rSide > 0) {
+      int entry = rFirst + k;
+      r = int(bfeLocalPick(bfeLocalIndex[entry / 4], entry - 4 * (entry / 4)) + 0.5);
+    }
     vec3 toSphere = vWorld - bfeRegionSphere[r].xyz;
     if (dot(toSphere, toSphere) > bfeRegionSphere[r].w * bfeRegionSphere[r].w) continue;
     vec3 local = (bfeRegionInv[r] * vec4(vWorld, 1.0)).xyz;
@@ -273,9 +301,9 @@ vec3 bfeExtRegions(vec3 n, vec3 baseAmb, float shadow, int shadowReg, out float 
     if (w > 0.0) {
       vec4 ambTop = bfeRegionAmbTop[r];
       vec4 ambBot = bfeRegionAmbBot[r];
-      if (bfeRegionDirCol[r].w > 0.5 || ambTop.w < 1.0) bfeShadeW = max(bfeShadeW, w);
       dir0Scale = min(dir0Scale, mix(1.0, ambTop.w, w));
       dir1Scale = min(dir1Scale, mix(1.0, ambBot.w, w));
+      if (bfeRegionDirCol[r].w > 0.5 || ambTop.w < 1.0) bfeShadeW = max(bfeShadeW, w);
       if (bfeRegionDirCol[r].w > 0.5) {
         vec3 rAmb = mix(ambTop.rgb, ambBot.rgb, 0.5 * (1.0 - n.y));
         amb = mix(amb, rAmb, w);
@@ -294,19 +322,41 @@ vec3 bfeExtRegions(vec3 n, vec3 baseAmb, float shadow, int shadowReg, out float 
 #endif
 
 #ifdef EXTENDED_LIGHT
-// The map's static local lights, as the game's lit program sums them: the
-// strongest point and the strongest spot that reach this pixel, each
-// max(dot(N, L), 0) times (1 - d^2 / range^2) times its colour, a spot also
-// faded between its outer and inner cone cosines. (The game picks its pair
-// a draw; here the strongest a pixel is the same pair on the lit surface.)
+// The map's static local lights, as the 2005 game sums them on an actor: up to
+// the four strongest reaching point lights plus the strongest reaching spot
+// light, each max(dot(N, L), 0) times (1 - d^2 / range^2) times its colour, a
+// spot also faded between its outer and inner cone cosines. A pixel tries only
+// the lights its square of the ground lists (bfeLocalGrid, shader.rs
+// pack_light_grids), in slot order; with no grid, all.
 vec3 bfeLocalLights(vec3 n) {
-  vec3 bestPoint = vec3(0.0);
+  vec3 p0 = vec3(0.0);
+  vec3 p1 = vec3(0.0);
+  vec3 p2 = vec3(0.0);
+  vec3 p3 = vec3(0.0);
+  float l0 = -1.0;
+  float l1 = -1.0;
+  float l2 = -1.0;
+  float l3 = -1.0;
   vec3 bestSpot = vec3(0.0);
-  float bestPointLum = -1.0;
   float bestSpotLum = -1.0;
   int count = int(bfeLocalMeta.x + 0.5);
-  for (int i = 0; i < 64; i++) {
-    if (i >= count) break;
+  int first = 0;
+  int side = int(bfeLocalGrid.w + 0.5);
+  if (side > 0) {
+    vec2 at = (vWorld.xz - bfeLocalGrid.xy) * bfeLocalGrid.z;
+    if (any(lessThan(at, vec2(0.0))) || any(greaterThanEqual(at, vec2(float(side))))) return vec3(0.0);
+    int cell = int(at.y) * side + int(at.x);
+    int run = int(bfeLocalPick(bfeLocalCells[cell / 4], cell - 4 * (cell / 4)) + 0.5);
+    first = run / 128;
+    count = run - 128 * first;
+  }
+  for (int k = 0; k < 64; k++) {
+    if (k >= count) break;
+    int i = k;
+    if (side > 0) {
+      int entry = first + k;
+      i = int(bfeLocalPick(bfeLocalIndex[entry / 4], entry - 4 * (entry / 4)) + 0.5);
+    }
     vec4 sphere = bfeLocalSphere[i];
     float range = sphere.w;
     if (range <= 0.0) continue;
@@ -321,7 +371,15 @@ vec3 bfeLocalLights(vec3 n) {
     if (col.w < -1.5) {
       vec3 c = ndl * reach * col.rgb;
       float lum = max(c.r, max(c.g, c.b));
-      if (lum > bestPointLum) { bestPointLum = lum; bestPoint = c; }
+      if (lum > l0) {
+        l3 = l2; p3 = p2; l2 = l1; p2 = p1; l1 = l0; p1 = p0; l0 = lum; p0 = c;
+      } else if (lum > l1) {
+        l3 = l2; p3 = p2; l2 = l1; p2 = p1; l1 = lum; p1 = c;
+      } else if (lum > l2) {
+        l3 = l2; p3 = p2; l2 = lum; p2 = c;
+      } else if (lum > l3) {
+        l3 = lum; p3 = c;
+      }
     } else {
       vec4 dirCos = bfeLocalDir[i];
       float cosang = dot(-ldir, dirCos.xyz);
@@ -332,7 +390,7 @@ vec3 bfeLocalLights(vec3 n) {
       if (lum > bestSpotLum) { bestSpotLum = lum; bestSpot = c; }
     }
   }
-  return bestPoint + bestSpot;
+  return p0 + p1 + p2 + p3 + bestSpot;
 }
 #endif
 
@@ -380,6 +438,7 @@ void main() {
   float shadow = sunShadow();
   float dir0Scale = 1.0;
   float dir1Scale = 1.0;
+  int shadowReg = -1;
   vec3 regSpecDir = vec3(0.0, -1.0, 0.0);
   vec3 regSpecCol = vec3(0.0);
   vec3 tint = vTint;
@@ -434,25 +493,12 @@ void main() {
     vec3 base = mix(ambientTop, ambientBottom, 0.5 * (1.0 - normal.y));
     base = mix(mix(base, vec3(0.0), ambientPull.x), vec3(1.0), ambientPull.y);
     vec3 regDirect = vec3(0.0);
-    int shadowReg = -1;
     #ifdef EXTENDED_LIGHT
       shadowReg = int(bfeLightMeta.z + 0.5) - 1;
       base = bfeExtRegions(normal, base, shadow, shadowReg, dir0Scale, dir1Scale, regDirect, regSpecDir, regSpecCol);
-    #endif
-    float sunShadowFactor = (shadowReg < 0) ? shadow : 1.0;
-    #ifdef EXTENDED_LIGHT
-      // The game shades a moving object from the buildings around it only by
-      // the shade region it stands in: the region's ambient and its sun and
-      // bounce scales (applied above); no map shadow falls on it. Inside a
-      // region the cascades would shade the scaled sun a second time and
-      // leave the unit near black, so there the region alone shades it.
-      if (shadowReg < 0) sunShadowFactor = mix(shadow, 1.0, bfeShadeW);
-      // A map shadow takes the sun from a unit only as far as the map has
-      // ambient light for it to stand in. Coruscant has none outside its
-      // shade regions: in a doorway's shadow a unit there was black, where
-      // the game, which casts no map shadow on a unit, shows it in the sun.
-      float bfeAmbientGiven = max(max(ambientTop.r, max(ambientTop.g, ambientTop.b)), max(ambientBottom.r, max(ambientBottom.g, ambientBottom.b)));
-      sunShadowFactor = mix(1.0, sunShadowFactor, clamp(bfeAmbientGiven * 5.0, 0.0, 1.0));
+      float sunShadowFactor = (shadowReg < 0) ? mix(shadow, 1.0, bfeShadeW) : 1.0;
+    #else
+      float sunShadowFactor = shadow;
     #endif
     float sunLit = dot(geoNormal, -sunDirection) > 0.0 ? max(dot(normal, -sunDirection), 0.0) : 0.0;
     vec3 direct = sunLit * sunColor * sunScale * sunShadowFactor * dir0Scale;
@@ -485,9 +531,10 @@ void main() {
     float specExp = max(bfeSpecular.x, 10.0);
     vec3 specCol = bfeSpecular.yzw;
     vec3 toEye = normalize(cameraPosition - vWorld);
-    float specSunShadow = shadow;
     #ifdef EXTENDED_LIGHT
-      if (bfeLightMeta.z > 0.5) specSunShadow = 1.0;
+      float specSunShadow = (shadowReg < 0) ? mix(shadow, 1.0, bfeShadeW) : 1.0;
+    #else
+      float specSunShadow = shadow;
     #endif
     float highlight = pow(max(dot(reflect(sunDirection, normal), toEye), 0.0), specExp);
     color.rgb += highlight * specCol * sunColor * sunScale * specSunShadow * dir0Scale * gloss;

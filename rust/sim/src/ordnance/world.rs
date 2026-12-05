@@ -252,6 +252,9 @@ pub trait World {
     fn item_cast(&mut self, origin: Vec3, direction: Vec3, far: f64) -> Option<Hit>;
     /// The hull a collision body belongs to, for a mine that sticks to it.
     fn hull_of(&mut self, _body: Ref<Body>) -> Option<Ref<Vehicle>> { None }
+    /// The state of the building a collision body belongs to (none: the body
+    /// is no building's), for a 2005 grenade that may hold to it.
+    fn building_state(&mut self, _body: Ref<Body>) -> Option<crate::battle::props::State> { None }
     /// Whether a hull is a ridden animal (met as a living body, not a hull).
     fn creature(&mut self, _hull: Ref<Vehicle>) -> bool { false }
     fn blocked(&mut self, position: Vec3, target: Vec3) -> bool;

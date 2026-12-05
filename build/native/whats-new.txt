@@ -4,5 +4,5 @@
 # The game shows them once after it updates (What's new), in the update notice, and in Options,
 # UPDATES under separate NEW and BUG FIXES headings. Lines starting with # are comments and are
 # not shown. Write them for each preview in the change that merges it; no dashes between words.
-New: Releases are now checked for missing explosions and blaster fire across render scale, upscaler, antialiasing and water settings
-Fixed: Explosions, smoke, steam and blaster fire were invisible on some graphics drivers (AMD and Intel on Linux among them) on maps with Enhanced water, such as Kashyyyk, in recent previews
+New: Utapau draws faster again: on an Apple M4 at 150 percent scale a frame went from about 12 to 9 milliseconds, and the Death Star gains too
+Fixed: Battlefront II no longer tests every shade region of the map on every pixel, and soldiers test only the lamps near them; the picture is unchanged

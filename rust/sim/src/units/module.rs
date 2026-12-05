@@ -372,9 +372,20 @@ impl<'w, 'a> ModuleWorld<'w, 'a> {
                         bot_frame.map(|delivery| delivery.frame.controls()).unwrap_or_default()
                     };
                     let held = crate::combat::powers::held_in(self.w, crate::combat::powers::LifeKey { slot: id, generation: reference.gen, life: unit.generation });
+                    // A player's fire ends his sprint (`Infantry::advance`): a
+                    // trigger held or pressed this tick (its fire edge), or a
+                    // weapon still busy with a shot, a throw or a charge. Bots
+                    // keep their own sprint until theirs is measured. The
+                    // latched `controls.pressed` is last tick's here (the
+                    // latch comes after the move), so it is not read.
+                    let fire_suppresses_sprint = unit.human && (unit.intent.buttons[0] > 0.0
+                        || unit.intent.buttons[1] > 0.0
+                        || self.edges.for_channel(0.0).is_some()
+                        || self.edges.for_channel(1.0).is_some()
+                        || unit.combat.weapons.iter().any(|w| w.busy() || w.charging));
                     let profile = self.w.units.infantry.as_mut().unwrap();
                     profile.advance(&mut self.w.movement, &mut self.w.collision.state, id, reference.gen, unit.class_name,
-                        unit.generation, unit.human, unit.alive && !unit.dead, controls, bot_frame, held, s, input, h, self.world, pass_through)
+                        unit.generation, unit.human, unit.alive && !unit.dead, controls, fire_suppresses_sprint, bot_frame, held, s, input, h, self.world, pass_through)
                 } else {
                     tick_soldier_in(&mut self.w.movement, &mut self.w.collision.state, s, input, h, self.world, pass_through, None)
                 };
@@ -622,6 +633,17 @@ impl UnitsWorld for ModuleWorld<'_, '_> {
             profile.blocks_reload(id, unit.generation)
         });
         let buttons = unit.intent.buttons;
+        // A player's press that nothing spent on an earlier tick waits while
+        // he holds the button (below): it is this tick's press again.
+        let waiting = self.w.units.infantry.as_ref().map_or([false; 2], |i| i.pending_fire(id, unit.generation));
+        for channel in 0..2 {
+            if unit.human && waiting[channel] && buttons[channel] > 0. {
+                if let Some(press) = unit.controls.pressed.get_mut(channel) {
+                    *press = true;
+                }
+            }
+        }
+        let pressed = [0, 1].map(|channel| unit.controls.pressed.get(channel) == Some(&true));
         if blocked {
             unit.intent.buttons.fill(0.);
             unit.controls.pressed.fill(false);
@@ -636,11 +658,13 @@ impl UnitsWorld for ModuleWorld<'_, '_> {
         let mut scratch = std::mem::take(&mut self.scratch);
         let class = self.w.units.infantry.as_ref().and_then(|i| i.class_of(id, unit.generation));
         let powers = class.map(|class| super::infantry::kit_slots(self.w, class)).unwrap_or([None; crate::combat::powers::MAX_POWERS]);
+        let mut abilities = [false; 2];
         self.on_combat(id, unit, |c, u, defs, edges, w| {
             if infantry && !blocked {
                 let (t, p) = super::infantry::mask_special_actions(c, u, &defs.weapons, offhand, &powers);
                 throw = t;
                 power = p;
+                abilities = [0, 1].map(|channel| pressed[channel] && u.controls.pressed.get(channel) != Some(&true));
             }
             let result = cb::update_buffered(c, id, u, defs, h, stick, edges, w, &mut scratch);
             // The selected offhand power, whether or not its trigger is down.
@@ -649,8 +673,20 @@ impl UnitsWorld for ModuleWorld<'_, '_> {
             }
             result
         });
+        let (stepped, spent) = (scratch.weapons_stepped, scratch.presses_spent);
         self.scratch = scratch;
         if infantry { unit.intent.buttons = buttons; }
+        // A player's press that nothing spent this tick (his weapon still
+        // reloading or waiting, or he could not fire: a roll, a sprint, a hard
+        // landing) waits while he holds the button, and his weapon takes it
+        // the first tick it can, as the 2005 game keeps a trigger down until
+        // a shot spends it. A press let go before then is gone, as there.
+        let pending = [0, 1].map(|channel| {
+            unit.human && stepped && pressed[channel] && buttons[channel] > 0. && !spent[channel] && !abilities[channel]
+        });
+        if let Some(i) = self.w.units.infantry.as_mut() {
+            i.set_pending_fire(id, unit.generation, pending);
+        }
         if throw { self.w.units.infantry.as_mut().unwrap().request_throw(id); }
         if let Some(i) = self.w.units.infantry.as_mut() {
             i.set_power_input(id, unit.generation, super::infantry::power_input(offhand && !blocked, buttons[1] > 0. && !blocked, power));

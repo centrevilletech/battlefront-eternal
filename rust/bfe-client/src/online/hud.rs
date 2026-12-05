@@ -376,6 +376,7 @@ pub struct Prepared {
     strings: Value,
     radar: super::radar::Teams,map:Option<[f64;5]>,posts:Vec<Post>,max_health:Vec<f64>,unit_defs:Vec<[f64;U::WORDS]>,
     class_meta: Vec<HudClassMeta>,
+    jet_threshold: Vec<f32>,
     post_meta: Vec<HudPostMeta>,
     record_names: RecordNames,
     feed: super::hud_feed::Tables,
@@ -434,6 +435,9 @@ pub struct Hud {
     /// The latest command post changes (newest last), for a message list that words them itself.
     pub post_changes: Vec<PostChange>,
     pub class_meta: Vec<HudClassMeta>,
+    /// Each class's (by registry id) least jet fuel to start, 0 to 1, for a 2005 class whose jetpack
+    /// the HUD shows; NaN for every other class.
+    pub jet_threshold: Vec<f32>,
     pub post_meta: Vec<HudPostMeta>,
     pub record_names: RecordNames,
     pub own_summary: HudOwnSummary,
@@ -512,6 +516,7 @@ impl Prepared {
             labels: vec![String::new()],
             strings: common["strings"].clone(),radar:super::radar::Teams::new(content),map:None,posts:vec![],max_health:vec![],unit_defs:vec![],
             class_meta: vec![],
+            jet_threshold: vec![],
             post_meta: vec![],
             record_names: RecordNames::default(),
             feed: super::hud_feed::Tables::new(&defs, &bfe_sim::world::admit::rows::props::live_sources(&content.content.battle)),
@@ -604,6 +609,20 @@ impl Prepared {
         }
         result.record_names = RecordNames::new(&content.content, &defs.registry);
         result.max_health=vec![300.;defs.registry.classes.len()+1];result.unit_defs=vec![[0.;U::WORDS];defs.registry.classes.len()+1];
+        // A 2005 class whose jetpack the HUD shows: the least fuel it starts with, as the
+        // simulation reads the class. The game shows the bar for a class whose fuel recharges
+        // and whose `JetShowHud` is not 0 (it is on unless the class turns it off, as every
+        // Jedi's does, Vader's and the Emperor's hover jump among them).
+        result.jet_threshold = vec![f32::NAN; defs.registry.classes.len() + 1];
+        if content.content.battle.family == bfe_family::GameFamily::Swbf2 {
+            for c in &defs.classes {
+                if let (Some(id), Some(threshold)) = (c.registry_id, jet_bar_threshold(&c.record)) {
+                    if let Some(slot) = result.jet_threshold.get_mut(id as usize) {
+                        *slot = threshold;
+                    }
+                }
+            }
+        }
         for c in &defs.classes {
             if let Some(reg_id) = c.registry_id {
                 let class_name = defs.names.text(c.name).to_string();
@@ -1157,6 +1176,7 @@ impl Prepared {
             names,
             strings,
             class_meta: self.class_meta,
+            jet_threshold: self.jet_threshold,
             post_meta: self.post_meta,
             record_names: self.record_names,
             own_summary: HudOwnSummary::default(),
@@ -2046,7 +2066,7 @@ impl Hud {
             && if receiver.own.remote.is_some() {
                 receiver.own.remote_zoom_step != 0
             } else {
-                receiver.own.zoom > 1.
+                prediction.display_zoom(&receiver.own) > 1.
             };
         x[H::SCOPE] = if self.scoped && self.zoom_first_person {
             self.scope as f64
@@ -2495,6 +2515,61 @@ impl SpawnCountdown {
             Some(from) => (f64::from(seconds) - ((tick - from).max(0.) / 60.).floor()).max(0.),
             None => 0.,
         }
+    }
+}
+
+/// The least fuel to start the jetpack (0 to 1) of a 2005 class whose jetpack bar the HUD
+/// shows: one whose fuel recharges and whose `JetShowHud` is not 0. The flag is on unless the
+/// class names it, and the game reads it as a whole number (its leading digits).
+fn jet_bar_threshold(record: &bfe_content::Value) -> Option<f32> {
+    let jet = bfe_sim::movement::soldier::swbf2::classes::jetpack(record).ok().flatten()?;
+    let flag = record.get("properties").and_then(bfe_content::Value::as_array).unwrap_or_default().iter().rev().find_map(|row| {
+        let [key, value] = row.as_array()? else { return None };
+        if key.as_str()?.eq_ignore_ascii_case("JetShowHud") {
+            value.as_str()
+        } else {
+            None
+        }
+    });
+    let shows = flag.is_none_or(|text| {
+        text.trim_start().trim_start_matches(['+', '-']).chars().take_while(|c| c.is_ascii_digit()).any(|c| c != '0')
+    });
+    (jet.physics.recharge > 0. && shows).then(|| jet.physics.min_border.clamp(0., 1.) as f32)
+}
+
+#[cfg(test)]
+mod jet_bar_tests {
+    use super::jet_bar_threshold;
+
+    fn class(properties: &[(&str, &str)]) -> bfe_content::Value {
+        let rows: Vec<String> = properties.iter().map(|(k, v)| format!("[{k:?},{v:?}]")).collect();
+        bfe_content::json::parse(&format!(r#"{{"base":"soldier","properties":[{}]}}"#, rows.join(","))).unwrap()
+    }
+
+    // The 2005 classes as the game ships them: a jet trooper's and a bounty hunter's bar shows,
+    // a dark trooper's jump pack too; Vader's hover jump and a Jedi's Force jump turn the bar
+    // off, and a rifleman has no jetpack.
+    #[test]
+    fn the_jetpack_bar_follows_the_class_s_recharge_and_its_show_flag() {
+        let trooper = [("JetJump", "5.0"), ("JetPush", "8.0"), ("JetType", "hover"), ("JetFuelRechargeRate", "0.12"),
+            ("JetFuelCost", "0.16"), ("JetFuelInitialCost", "0.25"), ("JetFuelMinBorder", "0.24")];
+        assert_eq!(jet_bar_threshold(&class(&trooper)), Some(0.24));
+        let dark = [("JetJump", "21.0"), ("JetPush", "0.0"), ("JetFuelRechargeRate", "0.075"), ("JetFuelCost", "0.0"),
+            ("JetFuelInitialCost", "0.5"), ("JetFuelMinBorder", "0.49")];
+        assert_eq!(jet_bar_threshold(&class(&dark)), Some(0.49));
+        let vader = [("JetJump", "7.0"), ("JetPush", "7.0"), ("JetType", "hover"), ("JetFuelRechargeRate", "0.9"),
+            ("JetFuelCost", "0.3"), ("JetFuelInitialCost", "0.25"), ("JetFuelMinBorder", "1.0"), ("JetShowHud", "0")];
+        assert_eq!(jet_bar_threshold(&class(&vader)), None);
+        let jedi = [("JetJump", "10.0"), ("JetPush", "0.0"), ("JetFuelRechargeRate", "0.0"), ("JetFuelMinBorder", "0.0"), ("JetShowHud", "0")];
+        assert_eq!(jet_bar_threshold(&class(&jedi)), None);
+        assert_eq!(jet_bar_threshold(&class(&[("MaxHealth", "300")])), None);
+        // A later row wins, and the flag reads as a whole number.
+        let mut shown = vader.to_vec();
+        shown.push(("jetshowhud", "1.0"));
+        assert_eq!(jet_bar_threshold(&class(&shown)), Some(1.));
+        let mut off = trooper.to_vec();
+        off.push(("JetShowHud", "0.9"));
+        assert_eq!(jet_bar_threshold(&class(&off)), None);
     }
 }
 
@@ -3038,6 +3113,7 @@ mod heading_tests {
             names: std::collections::HashMap::new(),
             strings: std::collections::HashMap::new(),
             class_meta: Vec::new(),
+            jet_threshold: Vec::new(),
             post_meta: Vec::new(),
             record_names: super::RecordNames::default(),
             own_summary: super::HudOwnSummary::default(),

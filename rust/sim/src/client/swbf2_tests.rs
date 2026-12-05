@@ -79,7 +79,7 @@ struct Step0 { soldier: Soldier, state: State, bytes: Vec<u8> }
 
 fn own_bytes(soldier: &Soldier, state: &State) -> Vec<u8> {
     let mut own = crate::wire::store_own::Capture::new(&crate::combat::defs::WeaponDefs::default());
-    assert_eq!(own.foot_swbf2(&UnitBody::Soldier(soldier.clone()), state, None).unwrap(), body::SCHEMA);
+    assert_eq!(own.foot_swbf2(&UnitBody::Soldier(soldier.clone()), state, [false; 2], None).unwrap(), body::SCHEMA);
     own.body.value.clone()
 }
 
@@ -137,7 +137,7 @@ fn replay_from_any_correction_reaches_the_authority_exactly() {
         let UnitBody::Soldier(s) = &actor.unit.soldier else { unreachable!() };
         assert_eq!(bits(s), bits(&last.soldier), "replay from tick {from}");
         let mut continuation = Vec::new();
-        capture_swbf2(&actor.unit.soldier, &mut continuation, &swbf2.1).unwrap();
+        capture_swbf2(&actor.unit.soldier, &mut continuation, &swbf2.1, [false; 2]).unwrap();
         assert_eq!(continuation, last.bytes, "continuation from tick {from}");
     }
 }
@@ -208,7 +208,7 @@ fn a_roll_off_a_ledge_replays_to_the_authority_exactly() {
         let UnitBody::Soldier(s) = &actor.unit.soldier else { unreachable!() };
         assert_eq!(bits(s), bits(&last.soldier), "replay from tick {from}");
         let mut continuation = Vec::new();
-        capture_swbf2(&actor.unit.soldier, &mut continuation, &swbf2.1).unwrap();
+        capture_swbf2(&actor.unit.soldier, &mut continuation, &swbf2.1, [false; 2]).unwrap();
         assert_eq!(continuation, last.bytes, "continuation from tick {from}");
     }
 }
@@ -365,6 +365,13 @@ mod thrown {
 
     // The client's side of one frame: the correction of tick `from` and the commands after it, each with its look.
     fn replay(prediction: &mut ClientPrediction, collision: &mut collision::State, world: u32, history: &[Tick], from: usize, to: usize, script: Script) {
+        replay_with(prediction, collision, world, history, from, to, script, &[0., 0., 0., 0., 0.]);
+    }
+
+    // `replay`, the correction carrying the arsenal `weapons` (count, rows, selection, zoom, barrels).
+    #[allow(clippy::too_many_arguments)]
+    fn replay_with(prediction: &mut ClientPrediction, collision: &mut collision::State, world: u32, history: &[Tick], from: usize, to: usize,
+        script: Script, weapons: &[f64]) {
         let mut words = vec![0.; ClientFrame::WORDS + Soldier::WORDS];
         let mut soldier = history[from].soldier.clone();
         soldier.put(&mut words[ClientFrame::WORDS..], &mut Vec::new());
@@ -376,7 +383,7 @@ mod thrown {
             words.push(u32::from_le_bytes(padded).into());
         }
         let weapons_at = words.len() as u32;
-        words.extend([0., 0., 0., 0., 0.]);
+        words.extend_from_slice(weapons);
         let looks_at = words.len();
         for _ in from + 1..=to {
             let at = words.len();
@@ -395,7 +402,7 @@ mod thrown {
         let frame = ClientFrame { epoch: 1., identity: 1., generation: 1., source: 1., movement: true, world,
             ignored: -1., authority_tick: from as f64, check_tick: to as f64, held: script(from).0, actor_at: ClientFrame::WORDS as u32,
             actor_words: Soldier::WORDS as u32, correction_at, correction_bytes: bytes.len() as u32,
-            weapons_at, weapons_words: 5, commands_at, commands_count: (to - from) as u32, mouse_scale: 1.,
+            weapons_at, weapons_words: weapons.len() as u32, commands_at, commands_count: (to - from) as u32, mouse_scale: 1.,
             ..Default::default() };
         frame.put(&mut words, &mut Vec::new());
         prediction.predict_session(&words, collision).unwrap();
@@ -454,7 +461,7 @@ mod thrown {
                 let UnitBody::Soldier(s) = &prediction.actor.unit.soldier else { unreachable!() };
                 assert_eq!(bits(s), bits(&history[to].soldier), "tick {to}, {delay} ticks old, phase {:?}", phase(&history[to].state));
                 let mut continuation = Vec::new();
-                capture_swbf2(&prediction.actor.unit.soldier, &mut continuation, prediction.swbf2_state().unwrap()).unwrap();
+                capture_swbf2(&prediction.actor.unit.soldier, &mut continuation, prediction.swbf2_state().unwrap(), [false; 2]).unwrap();
                 assert_eq!(continuation, history[to].bytes, "continuation at tick {to}, {delay} ticks old");
                 // The frames between this tick and the next show the counts the next command will carry
                 // turned by the scale the replay gives them (`Replay::present`): the drawn turns of one
@@ -501,6 +508,122 @@ mod thrown {
     #[test]
     fn a_thrown_soldier_who_recovers_in_the_air_is_replayed_to_the_authority_too() {
         run(true, V3::new(1.5, 14.0, 1.5));
+    }
+
+    /// A prediction of the player's 2005 soldier carrying one gun of `fields`.
+    fn armed(tuning: Tuning, fields: &[(&str, crate::combat::defs::Js)]) -> ClientPrediction {
+        use crate::combat::defs::JsObj;
+        use crate::prediction::weapons::Session;
+        use std::rc::Rc;
+        let mut prediction = ClientPrediction::default();
+        prediction.configure_actor_for_family(&[0.0], GameFamily::Swbf2).unwrap();
+        prediction.configure_swbf2(tuning).unwrap();
+        let def = Rc::new(JsObj { fields: fields.iter().map(|(k, v)| (Rc::from(*k), v.clone())).collect(), def: None });
+        prediction.arsenal.defs.set(crate::store::DefId(0), Session::class(def));
+        prediction
+    }
+
+    /// The arsenal words of a correction: the one gun `weapon`, in hand.
+    fn arsenal_words(weapon: &crate::gen::Weapon) -> Vec<f64> {
+        use crate::gen::{ClientArsenalTail, ClientWeapons, Weapon};
+        let mut words = vec![0.; ClientWeapons::WORDS];
+        ClientWeapons { count: 1 }.put(&mut words, &mut Vec::new());
+        let at = words.len();
+        words.resize(at + Weapon::WORDS, 0.);
+        weapon.put(&mut words[at..], &mut Vec::new());
+        let at = words.len();
+        words.resize(at + ClientArsenalTail::WORDS, 0.);
+        ClientArsenalTail { primary: 0., secondary: 0., zoom_step: 0., barrels_count: 0 }.put(&mut words[at..], &mut Vec::new());
+        words
+    }
+
+    const PRESS: usize = THROW_AT + 2;
+    const CORRECTED: usize = PRESS + 5;
+
+    // The press: fire pressed on its tick and held from then on.
+    fn held_fire(tick: usize) -> (u32, u32) {
+        use crate::client::PRIMARY;
+        let press = if tick == PRESS { 1 << crate::gen::ClientAction::FirePrimary as u8 } else { 0 };
+        (if tick >= PRESS { PRIMARY } else { 0 }, press)
+    }
+
+    // The case the waiting press rides the correction for: the authority throws the
+    // soldier (a blast his prediction has not seen) and his press lands in the
+    // tumble, so it waits there while he holds the button; his prediction, which had
+    // him free, spent it on a round the battle never fires. The first correction it
+    // gets is of a tick after the press, the press acknowledged: the prediction takes
+    // the waiting press from it and fires when the battle does, the first tick the
+    // soldier may fire again plus the launcher's wind-up. Without it the round is lost.
+    #[test]
+    fn a_press_waiting_in_the_authoritys_correction_fires_when_the_battle_fires_it() {
+        use crate::combat::defs::Js;
+        use crate::gen::Weapon;
+        let tuning = tuning();
+        // The authority's movement, and the ticks his guns are free.
+        let history = authority(&tuning, Some(V3::new(9.5, 6.75, 9.5)), idle);
+        let free_from = {
+            let (world, mut collision) = floor();
+            let mut movement = MovementOwner::new();
+            movement.select_family(GameFamily::Swbf2).unwrap();
+            // This owner gives the body a mover of its own.
+            let mut soldier = Soldier { mover: class().mover, ..history[CORRECTED].soldier.clone() };
+            let mut state = history[CORRECTED].state;
+            (CORRECTED + 1..RUN).find(|_| {
+                let (input, actions) = input_of(0, 0);
+                tick_soldier_in(&mut movement, &mut collision, &mut soldier, &input, DT, world as usize, -1,
+                    Some(Step { actions, tuning: &tuning, state: &mut state, override_: None })).unwrap()
+            }).expect("he may fire again")
+        };
+        assert!(history[PRESS].soldier.air == Some(crate::gen::Air::Thrown), "the press lands in the throw");
+        let launcher = [("base", Js::Str("launcher".into())), ("channel", Js::Num(0.0)), ("TriggerSingle", Js::Num(1.0)),
+            ("InitialSalvoDelay", Js::Num(0.25)), ("ShotDelay", Js::Num(0.0)), ("RoundsPerClip", Js::Num(1.0)), ("ReloadTime", Js::Num(4.0)),
+            ("ammo", Js::Num(8.0))];
+        let fired = |to: usize| {
+            let (world, mut collision) = floor();
+            let mut prediction = armed(tuning, &launcher);
+            let gun = Weapon::create(crate::store::DefId(0), &prediction.arsenal.defs, true);
+            let words = arsenal_words(&gun);
+            // His own frame from before the throw: free, he spends the press on a round.
+            replay_with(&mut prediction, &mut collision, world, &history, THROW_AT - 1, CORRECTED + 4, held_fire, &words);
+            assert!(prediction.arsenal.weapons[0].busy() || prediction.arsenal.weapons[0].clip < 1.0, "his prediction spent the press");
+            // The authority's correction of a tick after the press: thrown, the gun
+            // untouched, the press waiting.
+            let mut waiting = history.iter().map(|t| t.bytes.clone()).collect::<Vec<_>>();
+            let mut own = crate::wire::store_own::Capture::new(&crate::combat::defs::WeaponDefs::default());
+            own.foot_swbf2(&UnitBody::Soldier(history[CORRECTED].soldier.clone()), &history[CORRECTED].state, [true, false], None).unwrap();
+            waiting[CORRECTED] = own.body.value.clone();
+            let corrected: Vec<Tick> = history.iter().zip(waiting).map(|(t, bytes)| Tick { soldier: t.soldier.clone(), state: t.state, bytes }).collect();
+            replay_with(&mut prediction, &mut collision, world, &corrected, CORRECTED, to, held_fire, &words);
+            prediction.arsenal.weapons[0].clip < 1.0
+        };
+        assert!(!fired(free_from + 14), "not before the wind-up after he is free");
+        assert!(fired(free_from + 15), "the round leaves when the battle's does");
+    }
+
+    // A 2005 soldier may not start a reload in a lock (`reload_allowed`, the battle's
+    // rule): a reload pressed on a tick his replay begins locked is let go, as the
+    // battle lets it go, and his half-spent rifle stays as it was. Free, it reloads.
+    #[test]
+    fn a_reload_pressed_in_a_lock_is_let_go_in_the_prediction_as_in_the_battle() {
+        use crate::combat::defs::Js;
+        use crate::gen::Weapon;
+        let tuning = tuning();
+        let history = authority(&tuning, Some(V3::new(9.5, 6.75, 9.5)), idle);
+        let rifle = [("base", Js::Str("cannon".into())), ("channel", Js::Num(0.0)), ("RoundsPerClip", Js::Num(10.0)),
+            ("ammo", Js::Num(30.0)), ("ReloadTime", Js::Num(2.0))];
+        let reloads = |from: usize| {
+            let (world, mut collision) = floor();
+            let mut prediction = armed(tuning, &rifle);
+            // Four of its ten rounds left (a clip counts in clips).
+            let mut gun = Weapon::create(crate::store::DefId(0), &prediction.arsenal.defs, true);
+            gun.clip = 0.4;
+            let reload: Script = |_| (0, 1 << crate::gen::ClientAction::Reload as u8);
+            replay_with(&mut prediction, &mut collision, world, &history, from, from + 1, reload, &arsenal_words(&gun));
+            prediction.arsenal.weapons[0].reloading()
+        };
+        let locked = (THROW_AT + 1..RUN - 1).find(|&t| history[t].soldier.lock > 0.0).expect("the soldier gets up in a lock");
+        assert!(!reloads(locked), "a reload pressed in the lock is let go");
+        assert!(reloads(RUN - 2), "free, the same press reloads");
     }
 }
 
@@ -1087,7 +1210,7 @@ fn a_roll_up_stairs_replays_to_the_authority_exactly() {
         let UnitBody::Soldier(s) = &actor.unit.soldier else { unreachable!() };
         assert_eq!(bits(s), bits(&last.soldier), "replay from tick {from}");
         let mut continuation = Vec::new();
-        capture_swbf2(&actor.unit.soldier, &mut continuation, &swbf2.1).unwrap();
+        capture_swbf2(&actor.unit.soldier, &mut continuation, &swbf2.1, [false; 2]).unwrap();
         assert_eq!(continuation, last.bytes, "continuation from tick {from}");
     }
 }

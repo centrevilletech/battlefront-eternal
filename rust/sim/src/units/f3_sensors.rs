@@ -1038,7 +1038,7 @@ mod shield_bubble {
         impacts::bubble_hit(&combat, &mut unit, &rocket, 1.0, point, &mut w);
         // Its ExplosionImpact 0.2 m off the bubble reaches the droideka inside,
         // shield first (rep_weap_inf_rocket_launcher_exp: 300, full to 0.5 m).
-        let blast = BlastPacket { hit: HitPacket { damage: 300.0, scales: [0.5, 0.5, 1.0, 0.0, 0.2], shield: 5.0 }, inner: 0.5, outer: 2.5, push: 0.0, push_inner: 0.0, push_outer: 0.0 };
+        let blast = BlastPacket { hit: HitPacket { damage: 300.0, scales: [0.5, 0.5, 1.0, 0.0, 0.2], shield: 5.0 }, inner: 0.5, outer: 2.5, push: 0.0, push_inner: 0.0, push_outer: 0.0, hurt_owner: true };
         let mut at = point;
         at.add_scaled_vector(&normal, 0.2);
         combat::explode_prepared(&mut combat, &mut unit, &defs, &blast, HealthScale::Droid, &at, Attacker::Null, 1.0, &mut w);
@@ -1201,7 +1201,7 @@ mod shield_bubble {
     fn a_chunked_droid_with_no_bound_stream_dies_and_is_pushed_without_a_draw() {
         let defs = defs();
         // A lethal blast with a push on a chunked droid (ChunkFrequency 0.6) whose combat has no stream.
-        let blast = BlastPacket { hit: HitPacket { damage: 5000.0, scales: [1.0; 5], shield: 1.0 }, inner: 1.0, outer: 5.0, push: 10.0, push_inner: 1.0, push_outer: 5.0 };
+        let blast = BlastPacket { hit: HitPacket { damage: 5000.0, scales: [1.0; 5], shield: 1.0 }, inner: 1.0, outer: 5.0, push: 10.0, push_inner: 1.0, push_outer: 5.0, hurt_owner: true };
         let (mut unit, mut combat) = droideka(false, 0.0);
         combat.chunks = 0.6;
         combat.random = false;

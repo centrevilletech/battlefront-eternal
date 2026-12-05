@@ -1,11 +1,84 @@
 //! Dispatch 2005 abilities separately from ordinary gun triggers.
-use crate::combat::{defs::{WeaponClass, WeaponDefs}, weapons::Arsenal};
-use crate::gen::{Combat, Unit};
+use crate::combat::{defs::{Level, WeaponBase, WeaponClass, WeaponDefs, K}, weapons::Arsenal};
+use crate::gen::{Combat, Unit, Weapon};
 
 /// A weapon that is a soldier's ability: melee, a thrown blade or a power. Its
 /// trigger is the soldier's, never the arsenal's.
 pub(crate) fn special_action(class: &WeaponClass) -> bool {
     matches!(class.base().obj.get("base").str(), Some("melee" | "meleethrow" | "areaeffectweapon"))
+}
+
+/// A weapon on `channel` that the powers pass casts (a hero's Force power, an
+/// officer's aura): the rule the power kits are built by
+/// (`powers::def::is_power`), read from the weapon's class.
+pub(crate) fn power_weapon(class: &WeaponClass, channel: usize) -> bool {
+    let obj = &class.base().obj;
+    channel == 1 && crate::combat::powers::def::is_power(obj.get("base").str().unwrap_or(""), obj.get("ordnance").get("base").str().unwrap_or(""))
+}
+
+/// A 2005 detpack: its press sets off the packs it has out. The player's
+/// prediction configures authored weapons through the legacy class
+/// constructor, which leaves the base kind Other, so the authored base string
+/// counts beside the family-aware kind (here and for the shield).
+pub(crate) fn detonator_trigger_all(level: &Level) -> bool {
+    (level.kind == WeaponBase::Detonator || level.get(K::Base).is_str("detonator")) && level.get(K::TriggerAll).truthy()
+}
+
+/// Whether a 2005 soldier may start a reload this tick: not while a landing's
+/// lock holds him, nor on the tick it runs out (`locked_before`: the lock held
+/// as the tick began; `lock`: what is left after his movement step). The
+/// battle and his own prediction both ask this.
+pub(crate) fn reload_allowed(locked_before: bool, lock: f64) -> bool {
+    !locked_before && lock == 0.0
+}
+
+/// What answers a 2005 soldier's press of a trigger, by the weapon the channel
+/// holds once this tick's switch is made (the gun controller samples fire,
+/// changes the equipped weapon, then fires). The battle and the player's own
+/// prediction both ask this, in that order, and [`takes_press`] whether it
+/// answers now.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum PressTaker {
+    /// Melee, a thrown blade or a power: the soldier's ability, never the arsenal's.
+    Ability,
+    /// A remote whose droid is out: the press flies the droid again.
+    Droid,
+    /// A detpack with packs out: the press sets them off.
+    Detonation,
+    /// A droideka's shield: the press raises or lowers it.
+    Shield,
+    /// The weapon itself.
+    Arsenal,
+}
+
+pub(crate) fn press_taker(defs: &WeaponDefs, weapon: &Weapon, channel: usize) -> PressTaker {
+    let class = defs.class(weapon.def);
+    let level = weapon.level(class);
+    if special_action(class) || power_weapon(class, channel) {
+        PressTaker::Ability
+    } else if weapon.deployed && level.get(K::Droid).truthy() {
+        PressTaker::Droid
+    } else if weapon.deployed && detonator_trigger_all(level) {
+        PressTaker::Detonation
+    } else if level.kind == WeaponBase::Shield || level.get(K::Base).is_str("shield") {
+        PressTaker::Shield
+    } else {
+        PressTaker::Arsenal
+    }
+}
+
+/// Whether `taker` answers a press now. Nothing does while the soldier's
+/// movement refuses to fire (a sprint, a roll, a landing's lock, a tumble) or
+/// he sits in a Space seat: `refused`, where the press waits. An ability or a
+/// flown droid answers whatever else holds his guns; a detonation, a shield
+/// and the arsenal also wait while his body cannot fire (thrown, diving, a
+/// rolled droideka, crawling prone, his gun under water): `blocked`, which
+/// includes `refused`.
+pub(crate) fn takes_press(taker: PressTaker, refused: bool, blocked: bool) -> bool {
+    match taker {
+        PressTaker::Ability | PressTaker::Droid => !refused,
+        PressTaker::Detonation | PressTaker::Shield | PressTaker::Arsenal => !blocked,
+    }
 }
 
 /// The gun controller samples fire, then changes the equipped weapon before
@@ -68,7 +141,11 @@ pub(in crate::units) fn mask_special_actions(
             if kit.is_some() {
                 power = kit;
             }
-            if kit.is_some() || special_action(class) {
+            // This pass runs only while his movement lets him fire, and an
+            // ability answers whatever else holds his guns (`takes_press`). The
+            // class's kit holds exactly its weapons `press_taker` calls powers
+            // (both by `powers::def::is_power`).
+            if kit.is_some() || press_taker(defs, &arsenal.weapons[i], channel) == PressTaker::Ability {
                 unit.intent.buttons[channel] = 0.;
                 unit.controls.pressed[channel] = false;
             }
