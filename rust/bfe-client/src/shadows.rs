@@ -276,19 +276,40 @@ fn static_commands(input: &mut [f64], bank: &bfe_render::static_depth::Bank, reg
     count
 }
 
-// Apply the camera-distance limit to freshly published props and vehicles.
-// Colour visibility and static world casters keep their own rules.
+// Apply the camera-distance limit to freshly published props and vehicles:
+// measured to where a caster's shadow can fall (`shadow_distance`), so a
+// tall prop whose shadow lies at the eye's feet keeps casting it. Colour
+// visibility and static world casters keep their own rules.
 pub(crate) fn limit_distance(input: &mut [f64], first: usize, end: usize, far: f64) {
     use bfe_render::instances as I;
     let eye: [f64; 3] = input[SF::EYE..SF::EYE + 3].try_into().unwrap();
+    let sun: [f64; 3] = input[SF::SUN_DIRECTION..SF::SUN_DIRECTION + 3].try_into().unwrap();
     for row in input[I::IN_RECORDS + first * I::REC_STRIDE..I::IN_RECORDS + end * I::REC_STRIDE]
         .chunks_exact_mut(I::REC_STRIDE)
     {
-        let distance: f64 = (0..3).map(|i| (row[I::REC_WORLD + 12 + i] - eye[i]).powi(2)).sum();
-        if !(distance < far * far) {
+        let at = [row[I::REC_WORLD + 12], row[I::REC_WORLD + 13], row[I::REC_WORLD + 14]];
+        if !(shadow_distance(eye, at, sun, far) < far) {
             row[I::REC_FLAGS] = (row[I::REC_FLAGS] as u32 | I::NO_SHADOW) as f64;
         }
     }
+}
+
+/// How near a caster at `at` throws its shadow to the eye: the distance from
+/// the eye to the nearest point of the line its shadow falls along, from the
+/// caster down the sun's direction (`sun`, the way its light travels) to 20 m
+/// under the eye (a level sun: `far` along it). A propeller 40 m up throws its
+/// shadow 60 m from itself; without a sun it is the caster's own distance.
+pub(crate) fn shadow_distance(eye: [f64; 3], at: [f64; 3], sun: [f64; 3], far: f64) -> f64 {
+    let length = (sun[0] * sun[0] + sun[1] * sun[1] + sun[2] * sun[2]).sqrt();
+    let way = if length > 1e-9 { sun.map(|c| c / length) } else { [0.; 3] };
+    let reach = if length > 1e-9 && far.is_finite() {
+        let drop = at[1] - (eye[1] - 20.);
+        if -way[1] > 0.05 { (drop / -way[1]).max(0.).min(4. * far) } else { far }
+    } else {
+        0.
+    };
+    let along = (0..3).map(|i| (eye[i] - at[i]) * way[i]).sum::<f64>().max(0.).min(reach);
+    (0..3).map(|i| (eye[i] - at[i] - along * way[i]).powi(2)).sum::<f64>().sqrt()
 }
 
 // Restore both the previous and current caster footprints from the static
@@ -333,6 +354,23 @@ mod tests {
             input[at + I::REC_FLAGS] = 14.;
         }
         assert_eq!(input, before);
+    }
+
+    #[test]
+    fn a_tall_casters_shadow_counts_where_it_falls() {
+        use super::shadow_distance;
+        // A propeller 40 m up and 60 m off, the sun straight down: its shadow
+        // falls 60 m off too.
+        let eye = [0., 2., 0.];
+        assert!((shadow_distance(eye, [60., 42., 0.], [0., -1., 0.], 70.) - 60.).abs() < 1e-9);
+        // The sun slanting toward the eye: the shadow falls at the eye's feet.
+        let d = shadow_distance(eye, [60., 62., 0.], [-0.6, -0.6, 0.], 70.);
+        assert!(d < 2.5, "{d}");
+        // Slanting away, it falls farther than the propeller is.
+        let away = shadow_distance(eye, [60., 62., 0.], [0.6, -0.6, 0.], 70.);
+        assert!((away - (60f64 * 60. + 60. * 60.).sqrt()).abs() < 1e-9, "{away}");
+        // A level sun, or none, counts the caster's own place.
+        assert!((shadow_distance(eye, [60., 2., 0.], [0., 0., 0.], 70.) - 60.).abs() < 1e-9);
     }
 
     #[test]

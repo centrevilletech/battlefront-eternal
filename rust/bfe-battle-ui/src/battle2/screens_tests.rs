@@ -43,6 +43,7 @@ pub(super) fn view() -> BattleView<'static> {
         enter_prompt: None,
         capture: None,
         tooltip: None,
+        jet: None,
     }
 }
 fn draws(s: &mut Screens, v: &BattleView<'_>, f: f32) -> (Vec<f32>, Vec<f32>) {
@@ -664,7 +665,7 @@ fn turret_seat_draws_heat_ring_symmetric_cooldown_arcs_and_overheat_notice() {
         }),
         ..base_slot
     });
-    let overheat_alpha = |surface: &OwnedUiSurface| -> f32 {
+    let overheat_tint = |surface: &OwnedUiSurface| -> [f32; 4] {
         let draw = surface
             .batch
             .draws
@@ -673,7 +674,7 @@ fn turret_seat_draws_heat_ring_symmetric_cooldown_arcs_and_overheat_notice() {
             .find(|d| d.texture == 903)
             .unwrap();
         let quad = (draw.first + draw.count) / 6 - 1;
-        surface.batch.tint[quad * 16 + 3]
+        <[f32; 4]>::try_from(&surface.batch.tint[quad * 16..quad * 16 + 4]).unwrap()
     };
     v.tick = 0;
     surface.batch.begin();
@@ -688,12 +689,33 @@ fn turret_seat_draws_heat_ring_symmetric_cooldown_arcs_and_overheat_notice() {
         .sum();
     // Two arcs of 4 segments each.
     assert_eq!(refire_quads, 8);
-    let early = overheat_alpha(&surface);
-    // The notice pulses at its authored rate.
-    v.tick = 20;
+    // The notice shows in its own colour, turns white every 0.6 s (its authored ColorPulseRate,
+    // 36 frames from when it showed) and each frame after moves 1/60 / 0.3 s of the way back.
+    let own = [220. / 255., 90. / 255., 10. / 255., 1.];
+    let near = |a: [f32; 4], b: [f32; 4]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 2e-3);
+    assert!(near(overheat_tint(&surface), own), "{:?}", overheat_tint(&surface));
+    for (tick, white) in [(35, 0.), (36, 1.), (45, (17f32 / 18.).powi(9)), (72, 1.)] {
+        v.tick = tick;
+        surface.batch.begin();
+        screens.draw(&mut surface, &v, [1024., 768.], 0.);
+        let want = std::array::from_fn(|i| if i == 3 { 1. } else { own[i] + (1. - own[i]) * white });
+        assert!(near(overheat_tint(&surface), want), "tick {tick}: {:?}", overheat_tint(&surface));
+    }
+    // Cooled at 80 and hot again at 120: the count and the ease waited while the notice was away,
+    // so it is 8 shown frames after its last turn and turns white again 36 shown frames after it.
+    v.vehicle.as_mut().unwrap().slots[0].as_mut().unwrap().overheated = false;
+    v.tick = 80;
     surface.batch.begin();
     screens.draw(&mut surface, &v, [1024., 768.], 0.);
-    assert!((overheat_alpha(&surface) - early).abs() > 1e-3);
+    assert!(!surface.batch.draws.iter().any(|d| d.texture == 903));
+    v.vehicle.as_mut().unwrap().slots[0].as_mut().unwrap().overheated = true;
+    for (tick, white) in [(120, (17f32 / 18.).powi(8)), (147, (17f32 / 18.).powi(35)), (148, 1.)] {
+        v.tick = tick;
+        surface.batch.begin();
+        screens.draw(&mut surface, &v, [1024., 768.], 0.);
+        let want = std::array::from_fn(|i| if i == 3 { 1. } else { own[i] + (1. - own[i]) * white });
+        assert!(near(overheat_tint(&surface), want), "tick {tick}: {:?}", overheat_tint(&surface));
+    }
 }
 
 #[test]

@@ -99,7 +99,8 @@ pub struct Widget {
     pub text: String,
     /// A text widget's box (`TextBox`) on the plane, or zero.
     pub text_box: [f64; 2],
-    /// Colour pulse rate in cycles per second when authored (`ColorPulseRate`).
+    /// The seconds between colour pulses the element starts with (`ColorPulseRate`): infinite
+    /// unless authored, and 0 pulses every frame.
     pub pulse: f64,
     /// The event whose value is the seconds between this element's colour pulses
     /// (`EventPulseRate`), or empty.
@@ -122,6 +123,9 @@ pub struct Widget {
     pub angles: [f64; 2],
     /// True when the widget is mirrored horizontally (180 degree Y rotation).
     pub mirror_x: bool,
+    /// The turn about the screen's axis, in radians, of the widget and its rect about `at` (its
+    /// own and its groups' `rotation`, plane y down); 0 for all but a turned group's elements.
+    pub turn: f64,
     pub segment: Option<Segment>,
     pub z: f64,
     /// The model widget a `MeshInfo` placement belongs to.
@@ -156,6 +160,19 @@ struct Placement {
     alpha: f64,
     pin: [f64; 2],
     rgb: [f64; 3],
+    /// The turn about the screen's axis, in radians, of this element and what it holds.
+    turn: f64,
+}
+
+/// An element's own turn about the screen's axis (`rotation`'s third value, degrees), in
+/// radians, a turn under half a degree counting as none. A model's placement (`MeshInfo`)
+/// turns its model in three dimensions; its prepared picture already shows that.
+fn own_turn(node: &Node) -> Result<f64, String> {
+    if node.name == "MeshInfo" {
+        return Ok(0.);
+    }
+    let degrees = (node.numbers("rotation", [0.; 3])?[2] + 180.).rem_euclid(360.) - 180.;
+    Ok(if degrees.abs() < 0.5 { 0. } else { degrees.to_radians() })
 }
 
 fn measure(values: &[Value], unit: usize, v: [f64; 2]) -> [f64; 2] {
@@ -237,6 +254,7 @@ impl Layout {
             alpha: 1.,
             pin: [0.5; 2],
             rgb: [1.; 3],
+            turn: 0.,
         };
         for node in &tree(view, "1playerhud")?.entries {
             layout.visit(node, origin, "", 0)?;
@@ -296,6 +314,13 @@ impl Layout {
             node.numbers("position", [0.; 2])?,
         );
         let mut at = std::array::from_fn(|i| parent.at[i] + offset[i] * parent.scale[i]);
+        if parent.turn != 0. {
+            // A turned parent turns where its elements sit (the plane's y runs down).
+            let (s, c) = parent.turn.sin_cos();
+            let [dx, dy] = [offset[0] * parent.scale[0], offset[1] * parent.scale[1]];
+            at = [parent.at[0] + c * dx - s * dy, parent.at[1] + s * dx + c * dy];
+        }
+        let turn = parent.turn + own_turn(node)?;
         let local = node.numbers("Scale", [1.; 2])?;
         let mut scale: [f64; 2] = std::array::from_fn(|i| parent.scale[i] * local[i]);
         if node.name == "MeshInfo" && node.property("position").len() >= 3 {
@@ -323,6 +348,7 @@ impl Layout {
             alpha,
             pin,
             rgb: std::array::from_fn(|i| parent.rgb[i] * rgb[i]),
+            turn,
         };
         let key = if node.property("BitmapRect").is_empty() {
             "Rect"
@@ -438,7 +464,7 @@ impl Layout {
                 let [w, h] = node.numbers("TextBox", [0.; 2])?;
                 [w * PLANE[0] * scale[0], h * PLANE[1] * scale[1]]
             },
-            pulse: node.numbers("ColorPulseRate", [0.])?[0].max(0.),
+            pulse: node.numbers("ColorPulseRate", [f64::INFINITY])?[0].max(0.),
             pulse_event: node.word("EventPulseRate").to_owned(),
             change_color: node.numbers("ColorChange", [255.; 3])?.map(|c| (c / 255.).clamp(0., 1.)),
             change_rate: node.numbers("ColorChangeRate", [0.3])?[0].max(0.),
@@ -463,6 +489,7 @@ impl Layout {
                 node.numbers("AngleEnd", [360.])?[0],
             ],
             mirror_x,
+            turn,
             segment,
             z: node.numbers("ZOrder", [0.])?[0],
             owner: owner.to_owned(),
