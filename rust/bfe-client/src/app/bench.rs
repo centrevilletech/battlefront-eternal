@@ -3,7 +3,8 @@
 //! `BFE_BENCH="map=nab2&era=cw&side=rep&unit=rep_inf_ep3_rifleman&spawn=cp1&seed=7&out=run.jsonl"`
 //! skips the menus, launches the battle, picks the team, class and command
 //! post on the spawn screen and spawns once. Only `map` is required. With
-//! `out`, the client appends one JSON line per simulation tick: the player
+//! `out`, the client appends one JSON line per simulation tick (in Instant
+//! Action, and in an online battle joined with `join`): the player
 //! (with the weapons the client predicts for him) and every soldier,
 //! droideka, vehicle and turret it knows, in the columns of `UNIT_COLUMNS`. The battle itself is the ordinary one: the world
 //! thread, its publications and the spawn screen are untouched.
@@ -660,8 +661,10 @@ impl Bench {
     }
 
     fn log(&mut self, battle: &BattleController, captured: bool) -> std::io::Result<()> {
-        let BattleAuthority::InstantAction { receiver, sender, replay, map_id, camera, .. } = &battle.authority else {
-            return Ok(());
+        // Instant Action and an online battle alike: an online client logs what its own receiver heard.
+        let (receiver, sender, replay, map_id, camera) = match &battle.authority {
+            BattleAuthority::InstantAction { receiver, sender, replay, map_id, camera, .. } => (receiver, sender, replay, map_id, camera),
+            BattleAuthority::Online { client, map_id, .. } => (&client.receiver, &client.sender, &client.replay, map_id, &client.camera),
         };
         let Some(out) = &mut self.out else { return Ok(()) };
         let tick = receiver.latest;
