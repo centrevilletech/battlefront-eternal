@@ -43,6 +43,11 @@ struct TestWorld {
     unseen_drops: bool,
     /// Pits `[x0, z0, x1, z1]`: a checked line across one finds a drop.
     pits: Vec<[f64; 4]>,
+    /// A deck `[x0, z0, x1, z1]` at y = 0: with one, the floor queries find no floor off it or over a pit.
+    deck: Option<[f64; 4]>,
+    /// The drop check samples as the walk's does (no ray on a walk up to 1.5 m, then every 1.5 m short of the
+    /// end), each sample a drop off the deck or over a pit.
+    walk_drops: bool,
 }
 
 impl TestWorld {
@@ -62,7 +67,15 @@ impl TestWorld {
             forced_left: usize::MAX,
             unseen_drops: false,
             pits: Vec::new(),
+            deck: None,
+            walk_drops: false,
         }
+    }
+
+    /// Whether a deck world has floor at (x, z): on the deck and over no pit.
+    fn on_deck(&self, x: f64, z: f64) -> bool {
+        let inside = |&[x0, z0, x1, z1]: &[f64; 4]| x > x0 && x < x1 && z > z0 && z < z1;
+        self.deck.as_ref().is_none_or(inside) && !self.pits.iter().any(inside)
     }
 
     fn over_pit(&self, a: Vec3, b: Vec3) -> bool {
@@ -153,6 +166,14 @@ impl Swbf2GotoWorld for TestWorld {
         }
         if !forced && self.no_drop_rays {
             DropCheck::Wait
+        } else if self.walk_drops {
+            let length = v8math::hypot(to.x - from.x, to.z - from.z);
+            let steps = if length <= 1.5 { 0 } else { v8math::trunc(length / 1.5) as u32 };
+            let drop = (1..=steps).any(|i| {
+                let t = f64::from(i) * 1.5 / length;
+                !self.on_deck(from.x + (to.x - from.x) * t, from.z + (to.z - from.z) * t)
+            });
+            if drop { DropCheck::Drop } else { DropCheck::Clear }
         } else if self.over_pit(from, to) {
             DropCheck::Drop
         } else {
@@ -160,6 +181,9 @@ impl Swbf2GotoWorld for TestWorld {
         }
     }
     fn foot(&mut self, p: Vec3) -> Option<Vec3> {
+        if self.deck.is_some() {
+            return self.on_deck(p.x, p.z).then_some(Vec3::new(p.x, 0., p.z));
+        }
         if self.flat {
             (-0.32..=1.25).contains(&p.y).then_some(Vec3::new(p.x, 0., p.z))
         } else { Some(p) }
@@ -1001,6 +1025,12 @@ fn a_start_hub_whose_route_runs_back_past_the_soldier_is_passed_over() {
     let (ours, detour) = graph.best_hub_route_2d_unwalled(bot, goal, 1, false, &mut |p, _| walled(p)).unwrap();
     assert!(detour);
     assert_eq!(ours.0, 4, "C (whose route runs back along A-B) and A are passed over for D");
+    // With a wall between the soldier and the arc's nearest point, the arc is reached round the wall, not past him:
+    // C, the nearest other hub, is not passed over for running along it.
+    let hidden = |p: Vec3| walled(p) || v8math::hypot(p.x - 6., p.z) < 0.5;
+    let (ours, detour) = graph.best_hub_route_2d_unwalled(bot, goal, 1, false, &mut |p, _| hidden(p)).unwrap();
+    assert!(detour);
+    assert_eq!(ours.0, 3, "the arc out of sight: C is taken");
 }
 
 #[test]
@@ -1030,6 +1060,49 @@ fn a_way_that_clips_a_walls_corner_is_stepped_round_and_the_route_kept() {
     assert!(!world.wall_between(step, Vec3::new(0.0, 0.0, 20.0), 4.0), "the way on from the step is clear");
     let cursor = h.cursor.as_ref().unwrap();
     assert_eq!(cursor.current, Some(1), "the route still starts at H1");
+}
+
+/// A soldier at the origin bound north for his first point 20 m on. A wall's end 1 m ahead clips his way; a wall
+/// beside him to the east closes every step that side; the wall's end reaches far enough west that each step west
+/// nearer than `d` still clips it on the way on, so the first step tried that clears it is `d` to the west.
+fn corner_at(d: f64) -> TestWorld {
+    TestWorld::new(7).with_wall(-0.95 * d + 0.75, 1.0, 0.3, 1.0).with_wall(0.3, -1.0, 0.3, 1.0)
+}
+
+#[test]
+fn a_corner_step_never_leaves_a_bridge_at_any_of_its_lengths() {
+    // The soldier stands on a bridge whose west edge lies 0.3 m short of the step `d` west of him. The walk's own
+    // drop check casts no ray on a walk up to 1.5 m and samples every 1.5 m short of the end, so it passes the step
+    // off the bridge at 0.75, 1.5 and 2.25 m: the step's floor is checked under the step itself and at least every
+    // body width on the way there. On a wider bridge the same step is taken.
+    let (start, first) = (Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 20.0));
+    for d in [0.75, 1.5, 2.25] {
+        let mut world = corner_at(d);
+        world.walk_drops = true;
+        world.deck = Some([-d + 0.3, -5.0, 4.0, 45.0]);
+        assert_eq!(world.drop_between(start, Vec3::new(-d, 0.0, 0.0), false), DropCheck::Clear, "the walk's check misses it at {d}");
+        let step = super::goto::corner_step(&mut world, &mut |_, _| false, start, first, false, false);
+        assert_eq!(step, None, "no step off the bridge at {d} m");
+        world.deck = Some([-d - 1.0, -5.0, 4.0, 45.0]);
+        let step = super::goto::corner_step(&mut world, &mut |_, _| false, start, first, false, false);
+        assert_eq!(step.map(|s| (s.x, s.y, s.z)), Some((-d, 0.0, 0.0)), "the step on a bridge wide enough, at {d} m");
+    }
+}
+
+#[test]
+fn a_corner_step_whose_way_on_crosses_a_gap_is_passed_over() {
+    // The step 1.5 m west lands on the deck, but the way on from it to the first point crosses a gap a metre and a
+    // half ahead, which the straight way from the soldier misses: the step 2.25 m west, whose way on passes the gap's
+    // end, is taken.
+    let (start, first) = (Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 20.0));
+    let mut world = corner_at(1.5);
+    world.walk_drops = true;
+    world.deck = Some([-2.5, -5.0, 4.0, 45.0]);
+    world.pits.push([-1.4, 1.5, -0.2, 2.5]);
+    let step = super::goto::corner_step(&mut world, &mut |_, _| false, start, first, false, false);
+    assert_eq!(step.map(|s| (s.x, s.z)), Some((-2.25, 0.0)));
+    // A check that has to wait counts as a drop: no step.
+    assert_eq!(super::goto::corner_step(&mut world, &mut |_, _| false, start, first, true, false), None);
 }
 
 #[test]

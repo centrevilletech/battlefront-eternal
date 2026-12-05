@@ -95,18 +95,49 @@ fn sidestep_drop(world: &mut dyn Swbf2GotoWorld, at: Vec3, (dx, dz): (f64, f64))
 const CORNER_STEP: f64 = 3.0;
 const CORNER_LOOK: f64 = 4.0;
 const CORNER_ROOM: f64 = 0.4;
+/// The spacing of a corner step's floor samples: no coarser than the soldier's body (twice [`CORNER_ROOM`]).
+const CORNER_SAMPLE: f64 = 2.0 * CORNER_ROOM;
+/// The most rays one corner step candidate casts, all counted in the tick's ray room: one wall ray to the step, the
+/// floor samples to it (at most `CORNER_STEP / CORNER_SAMPLE`, rounded up: 4), three wall rays on the way on and its
+/// floor samples over [`CORNER_LOOK`] (5). A search casts one more first, for the floor under the first point.
+pub(super) const CORNER_CANDIDATE_RAYS: u32 = 13;
+
+/// The floor under the way from `from` (on its floor) toward `to`, sampled every [`CORNER_SAMPLE`] or closer over
+/// its first `upto` metres, the last sample at `upto` (or at `to`, when nearer). `level`: each sample's floor lies
+/// within a step's height of the soldier's own floor (`from`'s); else of the sample before it (a ramp). The floor at
+/// the last sample, or None at a sample with no floor within a step.
+fn floor_run(world: &mut dyn Swbf2GotoWorld, from: Vec3, to: Vec3, upto: f64, level: bool) -> Option<Vec3> {
+    let (dx, dz) = (to.x - from.x, to.z - from.z);
+    let length = v8math::hypot(dx, dz);
+    let span = v8math::min(length, upto);
+    if !span.is_finite() || span <= 0.0 {
+        return Some(from);
+    }
+    let n = v8math::ceil(span / CORNER_SAMPLE) as u32;
+    let mut last = from;
+    for i in 1..=n {
+        let t = span * f64::from(i) / f64::from(n) / length;
+        let y = if level { from.y } else { last.y };
+        last = world.corner_floor(Vec3::new(from.x + dx * t, y, from.z + dz * t))?;
+    }
+    Some(last)
+}
 
 /// A rule of ours for soldiers: the way from `start` to a route's first point `first` meets a wall within its first
 /// metres (the corner of a wall the leg clips), and no start hub elsewhere would do. The step round it: the nearest
 /// point square to the way, up to [`CORNER_STEP`] to either side (the left first at each distance), to which the step
-/// is clear of walls, planning barriers (`blocked`, the walk's own) and drops and from which the way on to `first` is
-/// clear of walls for [`CORNER_LOOK`], along its middle and [`CORNER_ROOM`] to either side, and of barriers. The
-/// soldier walks there and keeps his route. (Turning to a start hub elsewhere sent Jabba's flag carrier to a hub 8 m
-/// behind him whose route led back past him, and his next plan turned him round again. A step across a barrier
-/// cannot be walked: on Kamino a soldier planned one every few ticks and never moved.) A drop check that has to wait
-/// (`waits`, or the tick's rays spent) counts as a drop: no step is taken unchecked. At most eight steps, each four
-/// wall rays, two barrier tests and a drop check.
-fn corner_step(
+/// is clear of walls and planning barriers (`blocked`, the walk's own), with a floor under every sample of the way
+/// there and under the step itself within a step's height of the soldier's own floor, and from which the way on to
+/// `first` is clear of walls for [`CORNER_LOOK`], along its middle and [`CORNER_ROOM`] to either side, of barriers,
+/// and of drops: its floor sampled as the way to the step is over [`CORNER_LOOK`], and past that the walk's own drop
+/// check. The soldier walks there and keeps his route. (Turning to a start hub elsewhere sent Jabba's flag carrier to
+/// a hub 8 m behind him whose route led back past him, and his next plan turned him round again. A step across a
+/// barrier cannot be walked: on Kamino a soldier planned one every few ticks and never moved. A step checked only by
+/// the walk's drop check, which samples every 1.5 m short of the end, could leave a bridge's edge at 0.75, 1.5 or
+/// 2.25 m.) A check that has to wait (`waits`, or the tick's rays spent) counts as a drop: no step is taken
+/// unchecked. Cost: at most eight steps, each two barrier tests and [`CORNER_CANDIDATE_RAYS`] rays, every one counted
+/// in the tick's ray room (a step whose rays do not fit is not tried: the search ends there), and one walk drop check.
+pub(super) fn corner_step(
     world: &mut dyn Swbf2GotoWorld,
     blocked: &mut dyn FnMut(Vec3, Vec3) -> bool,
     start: Vec3,
@@ -116,25 +147,43 @@ fn corner_step(
 ) -> Option<Vec3> {
     let (dx, dz) = (first.x - start.x, first.z - start.z);
     let length = v8math::hypot(dx, dz);
-    if !length.is_finite() || length <= 0.5 {
+    if !length.is_finite() || length <= 0.5 || waits || !world.corner_room(1 + CORNER_CANDIDATE_RAYS) {
         return None;
     }
     let (lx, lz) = (-dz / length, dx / length);
     let beside = |p: Vec3, by: f64| Vec3::new(p.x + lx * by, p.y, p.z + lz * by);
+    // The way on aims at knee height over the floor under the first point, found once at the soldier's level.
+    let first_floor = world.corner_floor_below(Vec3::new(first.x, start.y, first.z)).map_or(start.y, |f| f.y);
     for quarter in 1..=4 {
         let reach = CORNER_STEP * f64::from(quarter) / 4.0;
         for side in [1.0, -1.0] {
             let step = beside(start, reach * side);
-            if blocked(start, step)
-                || blocked(step, first)
-                || world.wall_between(start, step, reach)
-                || [0.0, CORNER_ROOM, -CORNER_ROOM].into_iter().any(|by| world.wall_between(beside(step, by), beside(first, by), CORNER_LOOK))
-            {
+            if blocked(start, step) || blocked(step, first) {
                 continue;
             }
-            let drop = if waits { DropCheck::Wait } else { world.drop_between(start, step, forced) };
-            if matches!(drop, DropCheck::Clear | DropCheck::Unseen) {
-                return Some(step);
+            if !world.corner_room(CORNER_CANDIDATE_RAYS) {
+                return None;
+            }
+            if world.corner_wall(start, step, reach) {
+                continue;
+            }
+            let Some(step) = floor_run(world, start, step, reach, true) else { continue };
+            let on = |p: Vec3, by: f64| {
+                let b = beside(p, by);
+                Vec3::new(b.x, first_floor, b.z)
+            };
+            if [0.0, CORNER_ROOM, -CORNER_ROOM].into_iter().any(|by| world.corner_wall(beside(step, by), on(first, by), CORNER_LOOK)) {
+                continue;
+            }
+            if floor_run(world, step, first, CORNER_LOOK, false).is_none() {
+                continue;
+            }
+            let onward = v8math::hypot(first.x - step.x, first.z - step.z);
+            let drop = if onward > CORNER_LOOK { world.drop_between(step, first, forced) } else { DropCheck::Clear };
+            match drop {
+                DropCheck::Clear | DropCheck::Unseen => return Some(step),
+                DropCheck::Wait => return None,
+                DropCheck::Drop => {}
             }
         }
     }
@@ -216,6 +265,26 @@ pub trait Swbf2GotoWorld: GotoWorld {
     /// it is never checked. A world without collision sees none.
     fn drop_between(&mut self, _from: Vec3, _to: Vec3, _forced: bool) -> DropCheck {
         DropCheck::Clear
+    }
+    /// Whether `rays` more rays fit in the tick's ray room, which counts a corner step's rays ([`corner_step`]). A
+    /// world without collision has room.
+    fn corner_room(&mut self, _rays: u32) -> bool {
+        true
+    }
+    /// The walkable floor within a step's height of `p` (from 0.65 m above it to 0.75 m below, as
+    /// [`Self::step_floor`]), its ray counted in the tick's ray room.
+    fn corner_floor(&mut self, p: Vec3) -> Option<Vec3> {
+        self.step_floor(p)
+    }
+    /// The floor under `p` from 0.5 m above it to 8 m below (where [`Self::wall_between`] aims), its ray counted in
+    /// the tick's ray room.
+    fn corner_floor_below(&mut self, p: Vec3) -> Option<Vec3> {
+        self.foot(p)
+    }
+    /// [`Self::wall_between`] toward `to` standing on its floor already (`to.y`): one ray, counted in the tick's ray
+    /// room.
+    fn corner_wall(&mut self, from: Vec3, to: Vec3, within: f64) -> bool {
+        self.wall_between(from, to, within)
     }
     fn crosses(&mut self, from: Vec3, to: Vec3, unit: &NavUnit, _movement: u8) -> bool {
         self.line_of_walk(from, to, unit)
