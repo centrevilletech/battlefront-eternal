@@ -3,7 +3,7 @@
 //!
 //! Baked world surfaces (`MaterialKind::Baked`) hold their static lighting in
 //! vertex colours and never sample `cascadeMaps` (only moving-caster
-//! `unitMaps`), so actors standing on baked indoor floors must not be darkened
+//! `unitAtlas`), so actors standing on baked indoor floors must not be darkened
 //! by ceiling cascades either. Outdoor lit decks/stairs and shadowing terrain
 //! do take building shadows, so actors standing on them keep `receiveShadow`
 //! enabled and match the ground pixel for pixel.

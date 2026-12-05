@@ -58,9 +58,21 @@ pub(in crate::online) struct Refraction {
 /// window's. They read it only at a mip level about 256 pixels wide (see
 /// refraction.frag), so above the window's size a supersampled scene copied
 /// and mipmapped whole buys nothing over its copy at the window's size,
-/// which is what the same settings copy at a render scale of 1.
+/// which is what the same settings copy at a render scale of 1. A scene
+/// above the window's size (it has no samples there) is copied at half its
+/// size instead, while that keeps at least 512 pixels: one blit then
+/// averages each two by two block, as a mip level does, and the copy and
+/// its levels cost a quarter of the scene's (a blur frame on Kashyyyk at
+/// a render scale of 1.5 took 2.3 ms on an Apple M4 for its copy, half of
+/// it in the mip levels of a 2560 pixel copy nothing reads).
 fn copy_size(screen: [i32; 2], window: [i32; 2]) -> [i32; 2] {
     if window[0] <= 0 || window[1] <= 0 { return screen; }
+    if screen[0] > window[0] || screen[1] > window[1] {
+        let half = screen.map(|v| (v / 2).max(1));
+        if half[0].max(half[1]) >= 512 {
+            return [half[0].min(window[0]), half[1].min(window[1])];
+        }
+    }
     [screen[0].min(window[0]), screen[1].min(window[1])]
 }
 
@@ -324,7 +336,12 @@ mod tests {
 
     #[test]
     fn the_blur_copy_stops_at_the_windows_size() {
-        assert_eq!(copy_size([3840, 2108], [2560, 1405]), [2560, 1405]);
+        // Above the window's size, half the scene (whole two by two blocks).
+        assert_eq!(copy_size([3840, 2108], [2560, 1405]), [1920, 1054]);
+        assert_eq!(copy_size([6400, 3512], [2560, 1405]), [2560, 1405]);
+        assert_eq!(copy_size([1280, 720], [800, 450]), [640, 360]);
+        // A half under 512 pixels would be read below the blur's own level.
+        assert_eq!(copy_size([960, 540], [640, 360]), [640, 360]);
         assert_eq!(copy_size([2560, 1405], [2560, 1405]), [2560, 1405]);
         assert_eq!(copy_size([1280, 703], [2560, 1405]), [1280, 703]);
         assert_eq!(copy_size([1280, 703], [0, 0]), [1280, 703]);
