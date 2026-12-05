@@ -1456,11 +1456,18 @@ tick's flight step consumes them. Nothing else of a craft is written.
   their team from their hangar's post alone).
 - **Leaving.** Half a second after boarding the pilot presses the action key;
   a transport pilot waits up to 30 s for crew first. Inside the landing region
-  it hovers while it turns, crosses the hangar at a walking pace by short
-  throttle taps and leaves along the track ahead of its pad (pads face their
-  opening). Outside it follows the map's launch path: the flyer path whose
-  first node lies nearest outside that opening; a node not reached in 12 s is
-  skipped.
+  it turns at its slowest speed there (a craft never stops in the air; at rest
+  throttle it would fly at its middle speed, on a turn twice as wide, as a
+  craft coming in to land still does, the pace its approach is laid out for), crosses
+  the hangar by short throttle taps and leaves along the track ahead of its pad
+  (pads face their opening) straight out at the height it rose to, as the 2005
+  game's pilots climb out of a hangar; only an opening too low or too high for
+  its hull moves that height, to keep the hull inside it with 1 m to spare.
+  (Aiming at the opening's middle, a few metres ahead and well above a craft
+  off a low deck, pointed the avoidance at the hangar roof, which turned craft
+  into the deck: Space Kashyyyk's CIS lost about a quarter of their take-offs.)
+  Outside it follows the map's launch path: the flyer path whose first node
+  lies nearest outside that opening; a node not reached in 12 s is skipped.
 - **Fighting.** Every half second (staggered by unit slot, also when nothing
   is in view) a pilot picks among enemy craft it can see within 1,500 m and
   the other team's lockable ship systems, self-piloted guns and, while a
@@ -1503,7 +1510,9 @@ tick's flight step consumes them. Nothing else of a craft is written.
   other) gives it up and leaves it alone for 15 s; an object no side reaches
   is left alone for as long. A sharp hull loss starts a barrel roll.
 - **Avoidance.** One flyer ray a tick alternates between the flight path (from
-  the centre or a hull edge in turn) and the way the pilot wants to turn, and
+  the centre or a hull edge in turn: its widest point either side, and its own
+  top and bottom, which every craft's hull has further over its middle than
+  under it) and the way the pilot wants to turn, and
   reaches 2.6 s of flight plus 1.6 turning radii; a surface there turns the
   craft along it and away from it at its slowest speed, and a traffic turn
   does not overrule that. Below the avoidance speed inside a hangar the craft

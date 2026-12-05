@@ -282,12 +282,14 @@ fn inside_a_hangar_a_pilot_turns_before_it_creeps_and_brakes_after_contact() {
     let pv = ProfileView::of(&profile);
     let ahead = view.forward;
     let side = [view.right[0], view.right[1], view.right[2]];
-    assert_eq!(hangar_throttle(&view, &pv, side, true, false), 0.0, "hover while turning");
-    assert!(hangar_throttle(&view, &pv, ahead, true, false) > 0.0, "creep when facing the way");
-    assert_eq!(hangar_throttle(&view, &pv, ahead, true, true), 0.0, "brake after a contact");
-    assert!(hangar_throttle(&view, &pv, ahead, false, false) > 0.0, "outside: up to the slowest speed");
-    let fast = CraftView { airspeed: PROVISIONAL_HANGAR_SPEED + 1.0, ..view };
-    assert_eq!(hangar_throttle(&fast, &pv, ahead, true, false), 0.0, "no throttle above the hangar pace");
+    for turning in [LEAVING_TURN_THROTTLE, LANDING_TURN_THROTTLE] {
+        assert_eq!(hangar_throttle(&view, &pv, side, true, false, turning), turning, "the turning throttle while turning");
+        assert!(hangar_throttle(&view, &pv, ahead, true, false, turning) > 0.0, "creep when facing the way");
+        assert_eq!(hangar_throttle(&view, &pv, ahead, true, true, turning), turning, "the turning throttle after a contact");
+        assert!(hangar_throttle(&view, &pv, ahead, false, false, turning) > 0.0, "outside: up to the slowest speed");
+        let fast = CraftView { airspeed: PROVISIONAL_HANGAR_SPEED + 1.0, ..view };
+        assert_eq!(hangar_throttle(&fast, &pv, ahead, true, false, turning), 0.0, "no throttle above the hangar pace");
+    }
     // Positive yaw stick turns away from local +X, as the flight model does.
     let (sx, sy) = stick_toward(&view, side);
     assert!(sx < 0.0 && sy.abs() < 1e-9, "{sx} {sy}");

@@ -191,6 +191,10 @@ pub const PROVISIONAL_AVOID_MIN_SPEED: f64 = 10.0;
 /// hangar stops to turn first.
 pub const PROVISIONAL_HANGAR_SPEED: f64 = 15.0;
 pub const PROVISIONAL_HANGAR_TURN_CONE: f64 = 0.2;
+/// The throttle a craft holds while it turns inside a hangar (see
+/// `hangar_throttle`): leaving, its slowest speed; coming in to land, at rest.
+const LEAVING_TURN_THROTTLE: f64 = -1.0;
+const LANDING_TURN_THROTTLE: f64 = 0.0;
 /// Clearance kept from an opening's edge beyond the craft's own reach.
 pub const PROVISIONAL_TRACK_MARGIN: f64 = 6.0;
 /// A craft coming in stops this high over its spot, within this distance of
@@ -1697,7 +1701,7 @@ impl PilotBots {
                             } else {
                                 let dir = unit(sub(waypoints[bot.step as usize], f.position));
                                 want = Some(dir);
-                                throttle = hangar_throttle(&f, &pv, dir, in_zone, bot.contact_until.saturating_add(30) > tick);
+                                throttle = hangar_throttle(&f, &pv, dir, in_zone, bot.contact_until.saturating_add(30) > tick, LEAVING_TURN_THROTTLE);
                             }
                         }
                         None => {
@@ -1962,7 +1966,7 @@ impl PilotBots {
                             if stage == 3 && in_zone {
                                 // Inside: at the slowest speed toward the spot, then the
                                 // action key at landing speed; the landing brakes the craft.
-                                throttle = if f.airspeed > pv.min_speed * 0.9 { -1.0 } else { hangar_throttle(&f, &pv, dir, in_zone, bot.contact_until.saturating_add(30) > tick) };
+                                throttle = if f.airspeed > pv.min_speed * 0.9 { -1.0 } else { hangar_throttle(&f, &pv, dir, in_zone, bot.contact_until.saturating_add(30) > tick, LANDING_TURN_THROTTLE) };
                                 let behind = dot(sub(above, f.position), f.forward) < 0.0;
                                 let lead = v8math::max(PROVISIONAL_SPOT_REACH, f.airspeed * PROVISIONAL_LAND_LEAD_S);
                                 // At the spot's depth, land where it is rather than run on
@@ -1977,9 +1981,9 @@ impl PilotBots {
                                     bump(&mut self.census.land_presses, 1);
                                 }
                             } else if stage >= 2 || dist(wp, f.position) < 450.0 {
-                                throttle = if f.airspeed > pv.min_speed * 0.9 { -1.0 } else { hangar_throttle(&f, &pv, dir, in_zone, bot.contact_until.saturating_add(30) > tick) };
+                                throttle = if f.airspeed > pv.min_speed * 0.9 { -1.0 } else { hangar_throttle(&f, &pv, dir, in_zone, bot.contact_until.saturating_add(30) > tick, LANDING_TURN_THROTTLE) };
                             } else if in_zone {
-                                throttle = hangar_throttle(&f, &pv, dir, in_zone, bot.contact_until.saturating_add(30) > tick);
+                                throttle = hangar_throttle(&f, &pv, dir, in_zone, bot.contact_until.saturating_add(30) > tick, LANDING_TURN_THROTTLE);
                             } else {
                                 let far = dist(wp, f.position);
                                 throttle = if far > 700.0 { 1.0 } else { 0.0 };
@@ -3016,17 +3020,24 @@ impl View for SpaceFighter {
     }
 }
 
-/// Throttle inside a hangar: hover while turning to face `dir`, then cross at a
-/// walking pace by short throttle taps (a craft below its slowest speed in a
-/// landing zone slows to a hover at no throttle). After a hull contact the
-/// pilot brakes and turns again. Outside the hangar: the slowest speed.
-fn hangar_throttle(f: &CraftView, pv: &ProfileView, dir: [f64; 3], in_zone: bool, recovering: bool) -> f64 {
+/// Throttle inside a hangar: `turning` while it turns to face `dir` and after
+/// a hull contact, then cross by short throttle taps. Outside the hangar: the
+/// slowest speed. A craft never stops in the air: in a landing region the
+/// throttle at rest flies it at its middle speed there (up to 20 m/s) and the
+/// throttle held back at its slowest (up to 10 m/s; it slows three times
+/// faster than it speeds up). A craft leaving turns at its slowest speed
+/// (-1): at rest a craft that set down facing into the hangar turned round on
+/// a circle twice as wide and met the walls. A craft coming in to land keeps
+/// the throttle at rest (0), the pace its landing approach is laid out for;
+/// at the slowest speed a raiding transport set down on what lay under it
+/// and called its landing off.
+fn hangar_throttle(f: &CraftView, pv: &ProfileView, dir: [f64; 3], in_zone: bool, recovering: bool, turning: f64) -> f64 {
     if !in_zone {
         return if f.airspeed < pv.min_speed * 0.85 { 0.3 } else { -1.0 };
     }
     let off = v8math::acos(clamp(dot(dir, f.forward), -1.0, 1.0));
     if recovering || off > PROVISIONAL_HANGAR_TURN_CONE {
-        return 0.0;
+        return turning;
     }
     if f.airspeed < PROVISIONAL_HANGAR_SPEED { 0.3 } else { 0.0 }
 }
