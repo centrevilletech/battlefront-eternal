@@ -762,8 +762,17 @@ pub fn add_player(world: &mut World, cx: &mut Cx, bindings: &PlayerBindings, at:
     })?;
     let unit = world.sim.store.unit.get(unit_ref).ok_or_else(|| refused("player body"))?;
     let generation = unit.generation; let body_key = F3UnitKey::of(unit_ref, unit);
-    if auto { change(world, cx, &mut calls, &mut mirror, F3Change { key: body_key, action: F3Action::BodySpawn,
-        vector: position, value: yaw, ..Default::default() })?; }
+    // The kept placement is the viewpoint's spawn point as authored. In a 2004
+    // battle a point buried under the floor comes up onto it, as it does for
+    // every later life (unbury_spawn_in): the Dune Sea's first Bluff point lies
+    // 2.4 m under the dunes, and a player put there fell through the world.
+    if auto {
+        let position = if cx.battle.family == bfe_content::GameFamily::Swbf1 {
+            crate::battle::native_actions::unbury_spawn_in(world, position)
+        } else { position };
+        change(world, cx, &mut calls, &mut mirror, F3Change { key: body_key, action: F3Action::BodySpawn,
+            vector: position, value: yaw, ..Default::default() })?;
+    }
     // The body already owns its gameplay reset. The JS presentation.reset
     // clears drawn interpolation only and creates no world owner or packet.
     for (stage, _, _) in &mut calls[first_player..] { *stage = Stage::Player; }

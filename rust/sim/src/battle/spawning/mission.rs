@@ -271,8 +271,8 @@ impl Waves {
             let post = post.unwrap();
             let team = t as f64;
             let allied = team != owner_of(posts::team_of(s, post).0);
-            let point = spawn_point(s, post, allied, world, random, scratch);
             let class = ch(s, r).class_name;
+            let point = spawn_point(s, post, allied, class, world, random, scratch);
             let unit = world.spawn_unit(
                 s,
                 r,
