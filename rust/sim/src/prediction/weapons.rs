@@ -7,6 +7,7 @@ use crate::combat::weapons::{
     Admission, Aim, Arsenal, ArsenalInput, Shot, ShotKind, Trigger, WeaponDraws,
 };
 use crate::gen::{Posture, Weapon, ClientValueKind, ClientWeapons, ClientArsenalTail, ClientBarrelResult};
+use crate::combat::shared_rules;
 use crate::store::DefId;
 use crate::units::infantry::detonator_trigger_all;
 use jsrt::conv::{js_max, js_mod};
@@ -133,8 +134,9 @@ pub(crate) mod air_word {
 /// (`combat::fire_blocked`): an air state they do not fire in, a dive, a lock,
 /// a roll or a refusal of the movement step, crawling prone, or a gun under water.
 pub(crate) fn fire_blocked(air: f64, dive: bool, lock: f64, rolled: bool, posture: Option<Posture>, stick: f64, underwater: bool) -> bool {
+    // The word says whether the air state holds his guns (`shared_rules::air_holds_guns`).
     let air_held = air >= 0.0 && air != air_word::JET && air != air_word::FREE;
-    air_held || dive || lock > 0.0 || rolled || (posture == Some(Posture::Prone) && stick > 0.1) || underwater
+    crate::combat::shared_rules::guns_held(air_held, dive, lock, rolled, posture == Some(Posture::Prone), stick, underwater)
 }
 
 /// The scalar protocol used by weapon-prediction-sim.js and native twins.
@@ -291,7 +293,7 @@ impl Session {
                 // (`Units::combat_update`).
                 if self.soldier_abilities {
                     for (channel, trigger) in [&mut input.primary, &mut input.secondary].into_iter().enumerate() {
-                        trigger.pressed |= self.pending[channel] && down[channel];
+                        trigger.pressed |= shared_rules::pressed_again(self.pending[channel], down[channel]);
                     }
                 }
                 let pressed = [input.primary.pressed, input.secondary.pressed];
@@ -315,30 +317,12 @@ impl Session {
                 if zoom {
                     if let Some(index) = primary {
                         let weapon = &arsenal.weapons[index];
-                        let def = weapon.level(self.defs.class(weapon.def));
-                        let mut last = 1.0;
-                        let mut count = 1.0;
-                        for value in [
-                            def.get(K::ZoomMin).or(1.0),
-                            if def.get(K::ZoomRate).truthy() {
-                                0.0
-                            } else {
-                                def.get(K::ZoomMax).or(1.0)
-                            },
-                        ] {
-                            if value > last {
-                                last = value;
-                                count += 1.0;
-                            }
-                        }
-                        self.zoom = js_mod(self.zoom + 1.0, count);
+                        let count = crate::combat::combat::zoom_count(weapon.level(self.defs.class(weapon.def)));
+                        self.zoom = js_mod(self.zoom + 1.0, count as f64);
                     }
                 }
-                if airborne
-                    || dive
-                    || rolled
-                    || primary.is_some_and(|index| arsenal.weapons[index].reloading())
-                {
+                let reloading = primary.is_some_and(|index| arsenal.weapons[index].reloading());
+                if shared_rules::zoom_ends(airborne, dive, rolled, reloading) {
                     self.zoom = 0.0;
                 }
                 let mut taken = [false; 2];
@@ -371,7 +355,7 @@ impl Session {
                     return Err(INVALID);
                 }
                 if self.soldier_abilities {
-                    self.pending = [0, 1].map(|channel| pressed[channel] && down[channel] && !spent[channel] && !taken[channel]);
+                    self.pending = [0, 1].map(|channel| shared_rules::press_waits(pressed[channel], down[channel], spent[channel], taken[channel]));
                 }
                 if primary.is_some_and(|index| arsenal.weapons[index].reloading()) {
                     self.zoom = 0.0;

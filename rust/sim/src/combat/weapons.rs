@@ -941,15 +941,24 @@ impl Arsenal<'_> {
 
     /// next(channel, direction) in a battle of `family` (`Weapon::deselect_for_family`).
     pub fn next_for_family(&mut self, defs: &WeaponDefs, family: bfe_family::GameFamily, c: usize, direction: f64) -> bool {
-        let count = self.weapons.iter().filter(|w| w.in_channel(defs, c as f64)).count();
-        if count < 2 { return false; }
+        let Some(next) = self.switched(defs, c, direction) else { return false };
         if let Some(old) = self.current(defs, c) {
-            if self.weapons[old].busy() { return false; }
             self.weapons[old].deselect_for_family(family);
         }
-        let n = count as f64;
-        self.selected[c] = jsrt::conv::js_mod(self.selected[c] + direction + n, n);
+        self.selected[c] = next;
         true
+    }
+
+    /// The selection a switch of `direction` on channel `c` would make: none with
+    /// fewer than two weapons on the channel or the one in hand busy. The battle's
+    /// switch, the player's own prediction and the ability dispatch (which settles
+    /// a tick's switch before it is made) all take it from here.
+    pub fn switched(&self, defs: &WeaponDefs, c: usize, direction: f64) -> Option<f64> {
+        let count = self.weapons.iter().filter(|w| w.in_channel(defs, c as f64)).count();
+        if count < 2 { return None; }
+        if self.current(defs, c).is_some_and(|old| self.weapons[old].busy()) { return None; }
+        let n = count as f64;
+        Some(jsrt::conv::js_mod(self.selected[c] + direction + n, n))
     }
 
     /// update(dt, input, aim): every weapon's tick, the

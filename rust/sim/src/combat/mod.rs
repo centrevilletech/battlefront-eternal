@@ -9,6 +9,7 @@ pub mod combat;
 pub mod combo;
 pub mod defs;
 pub mod services;
+pub(crate) mod shared_rules;
 pub mod impacts;
 pub mod history;
 pub mod owners;
