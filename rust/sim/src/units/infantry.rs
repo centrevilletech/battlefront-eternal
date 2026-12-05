@@ -1393,6 +1393,7 @@ impl Infantry {
 
     /// Test support: every living, unseated melee soldier's combo state name, whether that state
     /// guards (deflects), his energy and the tick his deflect reaction began, if one plays.
+    #[cfg(feature = "test-support")]
     pub(crate) fn guard_states(
         &self,
         store: &crate::gen::Store,
