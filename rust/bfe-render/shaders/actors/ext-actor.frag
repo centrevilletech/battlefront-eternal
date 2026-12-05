@@ -249,8 +249,14 @@ float sunShadow() { return 1.0; }
 // sun scale govern the actor, so static cascades do not darken it a second
 // time. Outside shade regions, receiveShadow decides per actor whether the
 // world surface under it takes static cascades (lit/outdoor ground: yes;
-// baked indoor floors and Classic mode with shadows off: no).
+// baked indoor floors and Classic mode with shadows off: no). A pixel tries
+// only the regions (and below, the lights) its square of the ground lists
+// (bfeRegionGrid and bfeLocalGrid, shader.rs pack_light_grids), in slot
+// order; with no grid, all.
 float bfeShadeW = 0.0;
+float bfeLocalPick(vec4 v, int k) {
+  return dot(v, vec4(equal(ivec4(k), ivec4(0, 1, 2, 3))));
+}
 vec3 bfeExtRegions(vec3 n, vec3 baseAmb, float shadow, int shadowReg, out float dir0Scale, out float dir1Scale, out vec3 regDirect, out vec3 regSpecDir, out vec3 regSpecCol) {
   dir0Scale = 1.0;
   dir1Scale = 1.0;
@@ -259,8 +265,26 @@ vec3 bfeExtRegions(vec3 n, vec3 baseAmb, float shadow, int shadowReg, out float 
   regSpecCol = vec3(0.0);
   vec3 amb = baseAmb;
   int rCount = int(bfeLightMeta.x + 0.5);
-  for (int r = 0; r < 32; r++) {
-    if (r >= rCount) break;
+  int rFirst = 0;
+  int rSide = int(bfeRegionGrid.w + 0.5);
+  if (rSide > 0) {
+    vec2 at = (vWorld.xz - bfeRegionGrid.xy) * bfeRegionGrid.z;
+    if (any(lessThan(at, vec2(0.0))) || any(greaterThanEqual(at, vec2(float(rSide))))) {
+      rCount = 0;
+    } else {
+      int cell = int(at.y) * rSide + int(at.x);
+      int run = int(bfeLocalPick(bfeRegionCells[cell / 4], cell - 4 * (cell / 4)) + 0.5);
+      rFirst = run / 128;
+      rCount = run - 128 * rFirst;
+    }
+  }
+  for (int k = 0; k < 32; k++) {
+    if (k >= rCount) break;
+    int r = k;
+    if (rSide > 0) {
+      int entry = rFirst + k;
+      r = int(bfeLocalPick(bfeLocalIndex[entry / 4], entry - 4 * (entry / 4)) + 0.5);
+    }
     vec3 toSphere = vWorld - bfeRegionSphere[r].xyz;
     if (dot(toSphere, toSphere) > bfeRegionSphere[r].w * bfeRegionSphere[r].w) continue;
     vec3 local = (bfeRegionInv[r] * vec4(vWorld, 1.0)).xyz;
@@ -301,7 +325,9 @@ vec3 bfeExtRegions(vec3 n, vec3 baseAmb, float shadow, int shadowReg, out float 
 // The map's static local lights, as the 2005 game sums them on an actor: up to
 // the four strongest reaching point lights plus the strongest reaching spot
 // light, each max(dot(N, L), 0) times (1 - d^2 / range^2) times its colour, a
-// spot also faded between its outer and inner cone cosines.
+// spot also faded between its outer and inner cone cosines. A pixel tries only
+// the lights its square of the ground lists (bfeLocalGrid, shader.rs
+// pack_light_grids), in slot order; with no grid, all.
 vec3 bfeLocalLights(vec3 n) {
   vec3 p0 = vec3(0.0);
   vec3 p1 = vec3(0.0);
@@ -314,8 +340,23 @@ vec3 bfeLocalLights(vec3 n) {
   vec3 bestSpot = vec3(0.0);
   float bestSpotLum = -1.0;
   int count = int(bfeLocalMeta.x + 0.5);
-  for (int i = 0; i < 64; i++) {
-    if (i >= count) break;
+  int first = 0;
+  int side = int(bfeLocalGrid.w + 0.5);
+  if (side > 0) {
+    vec2 at = (vWorld.xz - bfeLocalGrid.xy) * bfeLocalGrid.z;
+    if (any(lessThan(at, vec2(0.0))) || any(greaterThanEqual(at, vec2(float(side))))) return vec3(0.0);
+    int cell = int(at.y) * side + int(at.x);
+    int run = int(bfeLocalPick(bfeLocalCells[cell / 4], cell - 4 * (cell / 4)) + 0.5);
+    first = run / 128;
+    count = run - 128 * first;
+  }
+  for (int k = 0; k < 64; k++) {
+    if (k >= count) break;
+    int i = k;
+    if (side > 0) {
+      int entry = first + k;
+      i = int(bfeLocalPick(bfeLocalIndex[entry / 4], entry - 4 * (entry / 4)) + 0.5);
+    }
     vec4 sphere = bfeLocalSphere[i];
     float range = sphere.w;
     if (range <= 0.0) continue;
