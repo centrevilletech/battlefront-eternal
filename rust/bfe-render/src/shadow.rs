@@ -80,11 +80,15 @@ pub struct ShadowPass<C: HasContext> {
     // The unit map's pass: a live pass's static commands (a moved cascade's,
     // drawn straight into its cleared live map) are not its to draw.
     unit_pass: bool,
+    // The depth textures whose last cleared pass drew nothing: a cache among
+    // them holds only the far plane, so a live pass clears its window
+    // instead of copying it (a Space battle's caches, with no ground).
+    empty: Vec<u32>,
 }
 
 impl<C: HasContext> ShadowPass<C> {
     pub fn new<M: MultiDraw>(_core: &mut Core<C, M>) -> ShadowPass<C> {
-        ShadowPass { gl: PhantomData, command_limits: None, input: vec![0.0; INPUT_LEN], static_view: vec![0.;crate::static_layout::SHADOW_LENGTH], statics: crate::static_depth::Bank::default(), copy_rect: None, matrices: HashMap::new(), unit_pass: false }
+        ShadowPass { gl: PhantomData, command_limits: None, input: vec![0.0; INPUT_LEN], static_view: vec![0.;crate::static_layout::SHADOW_LENGTH], statics: crate::static_depth::Bank::default(), copy_rect: None, matrices: HashMap::new(), unit_pass: false, empty: Vec::new() }
     }
 
     // Content-sized native descriptor commands share the existing draw stream;
@@ -147,7 +151,10 @@ impl<C: HasContext> ShadowPass<C> {
         let fb = core.framebuffer(None, Some(target as u32))?;
         unsafe { core.gl.disable(glow::SCISSOR_TEST); }
         core.stats.gl_calls += 1;
-        if v[S_FROM] >= 0.0 {
+        let cleared = v[S_FROM] < 0.0;
+        let from_empty = !cleared && self.empty.contains(&(v[S_FROM] as u32));
+        let drawn_before = core.stats.pass_draws[PASS_SHADOW];
+        if !cleared && !from_empty {
             // copyDepth: the cache's depth in place of a clear.
             let from = core.framebuffer(None, Some(v[S_FROM] as u32))?;
             let timer = core.profile.begin(&core.gl);
@@ -166,6 +173,12 @@ impl<C: HasContext> ShadowPass<C> {
         // A unit pass draws into its cell of the unit atlas and clears that
         // cell alone: the other cells hold the other cascades' casters.
         let [x, y] = if self.unit_pass { unit_cell_origin(v[S_UNIT_CELL], size) } else { [0, 0] };
+        // The window a clear keeps to (none: the whole map). A live pass over
+        // an empty cache (it holds only the far plane) clears the window the
+        // copy would cover: the same depths.
+        let window = if self.unit_pass { Some([x, y, size, size]) } else if from_empty { self.copy_rect } else { None };
+        let clear = (cleared || from_empty) && window.is_none_or(|[_, _, w, h]| w > 0 && h > 0);
+        let timer = from_empty.then(|| core.profile.begin(&core.gl));
         // Three's shadow state: no blending or scissor, depth tested (less or
         // equal) and written, no colour (the depth materials write none).
         {
@@ -183,19 +196,22 @@ impl<C: HasContext> ShadowPass<C> {
             state.depth_write(gl, stats, true);
             state.color_mask(gl, stats, [false; 4]);
             state.alpha_to_coverage(gl, stats, false);
-            if v[S_FROM] < 0.0 {
+            if clear {
                 // three clears the map before it draws (renderer.clear()).
                 unsafe {
-                    if self.unit_pass {
+                    if let Some([x, y, w, h]) = window {
                         gl.enable(glow::SCISSOR_TEST);
-                        gl.scissor(x, y, size, size);
+                        gl.scissor(x, y, w, h);
                     }
                     gl.clear_depth(1.0);
                     gl.clear(glow::DEPTH_BUFFER_BIT);
                     gl.disable(glow::SCISSOR_TEST);
                 }
-                stats.gl_calls += 3 + 2 * u32::from(self.unit_pass);
+                stats.gl_calls += 3 + 2 * u32::from(window.is_some());
             }
+        }
+        if let Some(timer) = timer {
+            core.profile.end(&core.gl, "shadow depth copy", timer);
         }
         let mut projection=[0.;16];projection.copy_from_slice(&self.static_view[..16]);
         let mut view=[0.;16];view.copy_from_slice(&self.static_view[16..32]);
@@ -238,6 +254,13 @@ impl<C: HasContext> ShadowPass<C> {
             stats.gl_calls += 2;
             stats.pass_draws[PASS_SHADOW] += 1;
             core.profile.draw(count.max(0) as u64,1,1);
+        }
+        if cleared && !self.unit_pass {
+            let target = target as u32;
+            self.empty.retain(|&t| t != target);
+            if core.stats.pass_draws[PASS_SHADOW] == drawn_before {
+                self.empty.push(target);
+            }
         }
         // Colour writes back on for whoever draws next (three resets its own).
         core.state.color_mask(&core.gl, &mut core.stats, [true; 4]);
