@@ -215,6 +215,7 @@ impl Shadows {
             bridge.r.shadow.input[S::S_UNIT] = self.unit_atlas.filter(|_| cascade < self.unit_cells).map_or(0., |map| f64::from(map) + 1.);
             bridge.r.shadow.input[S::S_UNIT_CELL] = cascade as f64;
             let caster_timer=bridge.r.core.profile.clock();
+            self.casters.set_receivers(Some(bridge.r.cameras.cascades.receivers[cascade]));
             let shadow_view = &bridge.r.shadow.static_view;
             let bounds = self.casters.publish(
                 &bridge.r.core,
