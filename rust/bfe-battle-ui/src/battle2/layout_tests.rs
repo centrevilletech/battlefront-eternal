@@ -29,6 +29,7 @@ fn radar() -> (Screens, OwnedUiSurface, BattleView<'static>) {
         role: Role::Trooper,
         health: Gauge::default(),
         stamina: Gauge::default(),
+        exhausted: false,
         blocking: false,
         map: [Sample::steady(0.5); 2],
         yaw: Sample::default(),
@@ -282,6 +283,7 @@ fn projected_reticle_moves_with_aim_colors_by_relation_and_shows_hit_and_scope()
         role: Role::Trooper,
         health: Gauge::default(),
         stamina: Gauge::default(),
+        exhausted: false,
         blocking: false,
         map: [Sample::steady(0.5); 2],
         yaw: Sample::default(),
@@ -433,6 +435,7 @@ fn the_enhanced_reticle_draws_sharp_pictures_at_their_screen_size_and_moves_on_a
         role: Role::Trooper,
         health: Gauge::default(),
         stamina: Gauge::default(),
+        exhausted: false,
         blocking: false,
         map: [Sample::steady(0.5); 2],
         yaw: Sample::default(),
@@ -550,6 +553,7 @@ fn groups_keep_their_size_and_follow_their_screen_edge_at_any_aspect() {
         role: Role::Trooper,
         health: full,
         stamina: full,
+        exhausted: false,
         blocking: false,
         map: [Sample::steady(0.5); 2],
         yaw: Sample::default(),
@@ -837,6 +841,7 @@ fn soldier_view() -> BattleView<'static> {
         role: Role::Trooper,
         health: Gauge::default(),
         stamina: Gauge::default(),
+        exhausted: false,
         blocking: false,
         map: [Sample::steady(0.5); 2],
         yaw: Sample::default(),
@@ -1053,6 +1058,7 @@ fn a_bar_takes_the_ramp_its_own_value_feeds() {
         role: Role::Trooper,
         health: full,
         stamina: full,
+        exhausted: false,
         blocking: false,
         map: [Sample::steady(0.5); 2],
         yaw: Sample::default(),
@@ -1062,6 +1068,55 @@ fn a_bar_takes_the_ramp_its_own_value_feeds() {
     screens.draw(&mut surface, &view, [1024., 768.], 0.);
     assert_eq!(surface.batch.count, 1);
     assert_eq!(&surface.batch.tint[..3], &[0., 1., 0.]);
+}
+
+#[test]
+fn an_overdrawn_energy_bar_takes_the_overburn_ramp_and_shows_the_debt_at_its_length() {
+    let mut catalog = Catalog::default();
+    catalog.layout = Layout::read(
+        br#"{"file":"1playerhud","entries":[{"name":"group","values":["vigour"],"children":[
+            {"name":"BarBitmap","values":["fill"],"children":[{"name":"BitmapRect","values":[50,4]},
+                {"name":"EventValue","values":["player1.energyFraction"]},{"name":"EventColor","values":["player1.energyColor"]}]}]}]}"#
+            .as_slice(),
+        br#"{"file":"hudtransforms","entries":[
+            {"name":"TransformNumberColor","values":["fraction"],"children":[{"name":"EventInput","values":["player1.energyFraction"]},
+                {"name":"EventOutput","values":["player1.energyColor"]},{"name":"NumberColor","values":[0,0,0,255]},{"name":"NumberColor","values":[1,0,0,255]}]},
+            {"name":"TransformNumberColor","values":["overburn"],"children":[{"name":"EventInput","values":["player1.energyOverburn"]},
+                {"name":"EventOutput","values":["player1.energyColor"]},{"name":"NumberColor","values":[0,255,0,0]},
+                {"name":"NumberColor","values":[0.99,128,128,128]},{"name":"NumberColor","values":[1,128,128,128]}]}]}"#
+            .as_slice(),
+    )
+    .unwrap();
+    let mut screens = Screens::new(catalog);
+    let mut view = super::screens_tests::view();
+    view.aim.visible = false;
+    let mut draw = |energy: f32, exhausted: bool| {
+        let mut surface = OwnedUiSurface::default();
+        let full = Gauge { value: Sample::steady(1.), maximum: 1. };
+        view.body = Some(Body {
+            subject: Subject::default(),
+            role: Role::Trooper,
+            health: full,
+            stamina: Gauge { value: Sample::steady(energy), maximum: 100. },
+            exhausted,
+            blocking: false,
+            map: [Sample::steady(0.5); 2],
+            yaw: Sample::default(),
+            slots: [None; 2],
+            reticle: "",
+        });
+        screens.draw(&mut surface, &view, [1024., 768.], 0.);
+        assert_eq!(surface.batch.count, 1);
+        let [x0, _, x1, _] = window_quads(&surface, [1024., 768.])[0];
+        ([surface.batch.tint[0], surface.batch.tint[1], surface.batch.tint[2]], x1 - x0)
+    };
+    let (fraction, whole) = draw(100., false);
+    assert_eq!(fraction, [0., 0., 1.]);
+    // Latched: red from nought until the latch clears, and a debt below nought grey at its own length.
+    assert_eq!(draw(10., true).0, [1., 0., 0.]);
+    let (grey, debt) = draw(-25., true);
+    assert!(grey.iter().all(|c| (f64::from(*c) - 128. / 255.).abs() < 1e-6), "{grey:?}");
+    assert!((debt - whole / 4.).abs() < 1e-3, "{debt} of {whole}");
 }
 
 #[test]
@@ -1392,6 +1447,7 @@ fn leaving_the_battlefield_shows_the_red_warning_at_the_centre_and_pulses_while_
         role: Role::Trooper,
         health: Gauge::default(),
         stamina: Gauge::default(),
+        exhausted: false,
         blocking: false,
         map: [Sample::steady(0.5); 2],
         yaw: Sample::default(),
@@ -1588,6 +1644,7 @@ fn the_flag_marks_show_each_flag_state_for_the_players_team() {
             role: Role::Trooper,
             health: Gauge::default(),
             stamina: Gauge::default(),
+            exhausted: false,
             blocking: false,
             map: [Sample::steady(0.5); 2],
             yaw: Sample::default(),
@@ -1638,6 +1695,7 @@ fn on_screen_flag_marker_draws_over_other_carrier_and_countdown_over_dropped_fla
         role: Role::Trooper,
         health: Gauge::default(),
         stamina: Gauge::default(),
+        exhausted: false,
         blocking: false,
         map: [Sample::steady(0.5); 2],
         yaw: Sample::default(),
@@ -1711,6 +1769,7 @@ fn the_hero_offer_shows_the_games_two_lines_and_its_seconds() {
             role: Role::Trooper,
             health: Gauge::default(),
             stamina: Gauge::default(),
+            exhausted: false,
             blocking: false,
             map: [Sample::steady(0.5); 2],
             yaw: Sample::default(),
@@ -2277,6 +2336,7 @@ fn every_seat_kind_and_on_foot_board_prompt_renders_across_all_three_themes() {
             role: Role::Trooper,
             health: Gauge::default(),
             stamina: Gauge::default(),
+            exhausted: false,
             blocking: false,
             map: [Sample::steady(0.5); 2],
             yaw: Sample::default(),
@@ -2353,6 +2413,7 @@ fn the_scripts_markers_draw_on_the_small_map_in_their_colour() {
             role: Role::Trooper,
             health: Gauge::default(),
             stamina: Gauge::default(),
+            exhausted: false,
             blocking: false,
             map: [Sample::steady(0.5); 2],
             yaw: Sample::default(),
@@ -2381,6 +2442,7 @@ fn the_capture_icon_drains_the_owner_and_flashes_a_contesting_team_at_the_right_
         role: Role::Trooper,
         health: Gauge::default(),
         stamina: Gauge::default(),
+        exhausted: false,
         blocking: false,
         map: [Sample::steady(0.5); 2],
         yaw: Sample::default(),
