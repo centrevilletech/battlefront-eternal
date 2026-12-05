@@ -8,3 +8,4 @@ New: The Battlefront II spawn screen tells you why a spawn did not happen (class
 New: Space battles draw faster, most of all on AMD graphics: ship shadows are drawn only where they can fall in view
 Fixed: Picking a hero who is no longer yours now says so on the spawn screen and deploys you as your last ordinary class instead of doing nothing
 Fixed: Changing class on the spawn screen after picking the hero cancels the hero; it never comes back over the class you picked
+New: With Enhanced shadows in Battlefront II, soldiers and props 33 to 85 metres away now cast shadows too
