@@ -21,17 +21,33 @@ use std::marker::PhantomData;
 // The pass's values (f64): the depth texture drawn into, the one copied from
 // first (below 0: none, the map is cleared), the map's size (square), how many
 // draws, a second depth texture plus one (0: none) that takes the same moving
-// casters again over a cleared map (the 2005 game's unit shadows, which its
-// baked surfaces receive without the world's own baked shade), then the draws.
+// casters again over a cleared cell (the 2005 game's unit shadows, which its
+// baked surfaces receive without the world's own baked shade) and that cell
+// of it (an atlas two cells wide, each cell the map's size divided by
+// UNIT_MAP_DIVISOR, numbered along its rows), then the draws.
 pub const S_TARGET: usize = 0;
 pub const S_FROM: usize = 1;
 pub const S_SIZE: usize = 2;
 pub const S_DRAWS: usize = 3;
 pub const S_UNIT: usize = 4;
-pub const S_FIRST: usize = 5;
+pub const S_UNIT_CELL: usize = 5;
+pub const S_FIRST: usize = 6;
 // A unit map is its cascade map's size divided by this: soldiers and vehicles are all it holds, so half
 // the texels keep their shadows sharp at a quarter of the fill (a Space battle's large ships cost the most).
 pub const UNIT_MAP_DIVISOR: usize = 2;
+
+// The lower left corner of unit atlas cell `cell` (two cells a row) for cells
+// `size` texels square, as the 2005 world and unit programs find it.
+fn unit_cell_origin(cell: f64, size: i32) -> [i32; 2] {
+    let cell = cell.max(0.) as i32;
+    [(cell % 2) * size, (cell / 2) * size]
+}
+
+#[cfg(test)]
+#[test]
+fn unit_atlas_cells_run_two_to_a_row() {
+    assert_eq!([0., 1., 2.].map(|c| unit_cell_origin(c, 1024)), [[0, 0], [1024, 0], [0, 1024]]);
+}
 // A draw: program, geometry, first index, how many (indices, or vertices
 // for a geometry without an index), side (0 front faces, 1 back, 2 both),
 // mirrored (1: its world matrix mirrors: front faces wind clockwise), how
@@ -147,12 +163,15 @@ impl<C: HasContext> ShadowPass<C> {
             core.bind_framebuffer(glow::READ_FRAMEBUFFER, None);
         }
         core.bind_framebuffer(glow::FRAMEBUFFER, Some(fb));
+        // A unit pass draws into its cell of the unit atlas and clears that
+        // cell alone: the other cells hold the other cascades' casters.
+        let [x, y] = if self.unit_pass { unit_cell_origin(v[S_UNIT_CELL], size) } else { [0, 0] };
         // Three's shadow state: no blending or scissor, depth tested (less or
         // equal) and written, no colour (the depth materials write none).
         {
             let (gl, state, stats) = (&core.gl, &mut core.state, &mut core.stats);
             unsafe {
-                gl.viewport(0, 0, size, size);
+                gl.viewport(x, y, size, size);
                 gl.disable(glow::SCISSOR_TEST);
                 gl.disable(glow::POLYGON_OFFSET_FILL);
                 gl.disable(glow::STENCIL_TEST);
@@ -167,10 +186,15 @@ impl<C: HasContext> ShadowPass<C> {
             if v[S_FROM] < 0.0 {
                 // three clears the map before it draws (renderer.clear()).
                 unsafe {
+                    if self.unit_pass {
+                        gl.enable(glow::SCISSOR_TEST);
+                        gl.scissor(x, y, size, size);
+                    }
                     gl.clear_depth(1.0);
                     gl.clear(glow::DEPTH_BUFFER_BIT);
+                    gl.disable(glow::SCISSOR_TEST);
                 }
-                stats.gl_calls += 2;
+                stats.gl_calls += 3 + 2 * u32::from(self.unit_pass);
             }
         }
         let mut projection=[0.;16];projection.copy_from_slice(&self.static_view[..16]);
