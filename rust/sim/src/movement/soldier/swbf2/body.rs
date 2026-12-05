@@ -5,8 +5,9 @@
 //! stepped and replays from them.
 //!
 //! Suffix (revision 1): `energy:f64` (from the class's floor to its capacity),
-//! `moves:u8` (bit 0 sprint, bits 1-2 roll direction, bits 3-4 reserved for
-//! the combat checkpoint, bit 5 exhausted, bit 6 tumbling, bit 7 unsupported),
+//! `moves:u8` (bit 0 sprint, bits 1-2 roll direction, bits 3 and 4 a press of
+//! the primary and of the secondary trigger still waiting to be spent, from
+//! bfe-sim-41, bit 5 exhausted, bit 6 tumbling, bit 7 unsupported),
 //! then `sprintTime:f64` while sprinting, `rollElapsed:f64` while rolling,
 //! `landCooldown:f64`, `jumpCount:u32`, `unsupportedTime:f64` while
 //! unsupported, and while tumbling `phase:u8` (1 thrown, 2 tumble, 3 landed,
@@ -32,9 +33,10 @@ pub fn revision_body(body: &[u8]) -> Result<&[u8], &'static str> {
 }
 const SPRINT: u8 = 1;
 const ROLL: u8 = 0b110;
-/// Reserved for the combo state and a thrown saber; must be zero until the
-/// combat checkpoint is part of the format.
-const COMBAT: u8 = 0b1_1000;
+/// A press of the primary (bit 3) and of the secondary trigger (bit 4) that
+/// nothing has spent yet, the button still down (`Units::combat_update`): the
+/// soldier's own prediction takes them from here, as it takes his weapons.
+const WAITING: [u8; 2] = [0b1000, 0b1_0000];
 const EXHAUSTED: u8 = 0b10_0000;
 const TUMBLING: u8 = 0b100_0000;
 const UNSUPPORTED: u8 = 0b1000_0000;
@@ -122,11 +124,14 @@ fn phase_code(phase: TumblePhase) -> u8 {
     }
 }
 
-/// The suffix for `state` in a fixed buffer, with its length. A state with a
-/// value no step writes (a nonfinite number) fails before anything is
-/// written.
-pub fn suffix(state: &State) -> Result<([u8; MAX_SUFFIX], usize), &'static str> {
+/// The suffix for `state` and the presses `waiting` on each trigger in a
+/// fixed buffer, with its length. A state with a value no step writes (a
+/// nonfinite number) fails before anything is written.
+pub fn suffix(state: &State, waiting: [bool; 2]) -> Result<([u8; MAX_SUFFIX], usize), &'static str> {
     let mut moves = if state.exhausted { EXHAUSTED } else { 0 };
+    for (bit, waits) in WAITING.into_iter().zip(waiting) {
+        if waits { moves |= bit; }
+    }
     if state.sprint_time.is_some() { moves |= SPRINT; }
     if let Some(roll) = state.roll { moves |= (roll.direction as u8) << 1; }
     if state.tumble.is_some() { moves |= TUMBLING; }
@@ -162,10 +167,17 @@ pub fn suffix(state: &State) -> Result<([u8; MAX_SUFFIX], usize), &'static str> 
 }
 
 /// Appends the suffix to a reserved buffer.
-pub fn write_suffix(state: &State, out: &mut Vec<u8>) -> Result<(), &'static str> {
-    let (bytes, length) = suffix(state)?;
+pub fn write_suffix(state: &State, waiting: [bool; 2], out: &mut Vec<u8>) -> Result<(), &'static str> {
+    let (bytes, length) = suffix(state, waiting)?;
     out.extend_from_slice(&bytes[..length]);
     Ok(())
+}
+
+/// The presses waiting on each trigger, from a suffix's moves byte (a suffix
+/// `read_suffix` accepted).
+pub fn waiting(suffix: &[u8]) -> Result<[bool; 2], &'static str> {
+    let moves = *suffix.get(8).ok_or(INVALID)?;
+    Ok(WAITING.map(|bit| moves & bit != 0))
 }
 
 /// What the compact prefix says about the body, for the suffix's checks.
@@ -208,7 +220,7 @@ pub fn read_suffix(bytes: &[u8], tuning: &Tuning, body: Body) -> Result<State, &
     let energy = number(&mut at)?;
     let moves = *bytes.get(at).ok_or(INVALID)?;
     at += 1;
-    if moves & COMBAT != 0 || !(tuning.energy_floor..=tuning.energy_capacity).contains(&energy) {
+    if !(tuning.energy_floor..=tuning.energy_capacity).contains(&energy) {
         return Err(INVALID);
     }
     let direction = match (moves & ROLL) >> 1 {
@@ -368,8 +380,27 @@ mod tests {
             bounce: false, fly_dir: 3, heading_offset: 0.125, cycle_phase: 0.5, dead: true }
     }
     fn bits(state: &State) -> Vec<u8> {
-        let (bytes, length) = suffix(state).unwrap();
+        let (bytes, length) = suffix(state, [false; 2]).unwrap();
         bytes[..length].to_vec()
+    }
+
+    // The presses waiting on each trigger ride in bits 3 and 4 of the moves
+    // byte, with any movement state, and change nothing else.
+    #[test]
+    fn the_waiting_presses_ride_in_the_moves_byte() {
+        let roll = State { roll: Some(Roll { direction: RollDirection::Left, elapsed: 0.2 }), sprint_time: Some(0.1), ..idle(12.0) };
+        for state in [idle(10.0), roll] {
+            for waiting in [[false, false], [true, false], [false, true], [true, true]] {
+                let mut out = Vec::new();
+                write_suffix(&state, waiting, &mut out).unwrap();
+                assert_eq!(out.len(), suffix_len(&state));
+                assert_eq!(out[8] & 0b1_1000, u8::from(waiting[0]) << 3 | u8::from(waiting[1]) << 4);
+                let back = read_suffix(&out, &tuning(), CROUCHED).unwrap();
+                assert_eq!((format!("{back:?}"), waiting), (format!("{state:?}"), super::waiting(&out).unwrap()));
+                let plain = bits(&state);
+                assert_eq!(out.iter().zip(&plain).filter(|(a, b)| a != b).count(), usize::from(waiting != [false; 2]));
+            }
+        }
     }
 
     #[test]
@@ -385,7 +416,7 @@ mod tests {
         {
             assert_eq!(suffix_len(&state), length);
             let mut out = Vec::new();
-            write_suffix(&state, &mut out).unwrap();
+            write_suffix(&state, [false; 2], &mut out).unwrap();
             assert_eq!(out.len(), length);
             let back = read_suffix(&out, &tuning(), body).unwrap();
             assert_eq!(bits(&back), out, "{state:?}");
@@ -395,7 +426,7 @@ mod tests {
         for bad in [idle(f64::NAN), State { land_cooldown: f64::INFINITY, ..idle(1.0) },
             State { tumble: Some(Tumble { angle: f64::NAN, ..thrown() }), ..idle(1.0) }]
         {
-            assert!(suffix(&bad).is_err(), "{bad:?}");
+            assert!(suffix(&bad, [true; 2]).is_err(), "{bad:?}");
         }
     }
 
@@ -409,7 +440,7 @@ mod tests {
         for state in [idle(0.0), roll, State { tumble: Some(thrown()), ..idle(1.0) }, everything] {
             for lock in [None, Some((0, 0)), Some((511, 7)), Some((u16::MAX, u32::MAX))] {
                 let mut out = Vec::new();
-                write_suffix(&state, &mut out).unwrap();
+                write_suffix(&state, [true, false], &mut out).unwrap();
                 assert_eq!(state_len(&out), Some(out.len()));
                 write_lock(lock, &mut out);
                 let (moves, back) = split_lock(&out).unwrap();
@@ -462,7 +493,6 @@ mod tests {
             (bits(&idle(81.0)), STANDING),                          // above capacity
             (bits(&idle(-15.5)), STANDING),                         // below the class's floor
             (number(&idle(1.0), 0, f64::NAN), STANDING),
-            (edit(&idle(10.0), 8, 8), STANDING),                    // combat bit before it exists
             (bits(&State { sprint_time: Some(0.6), ..idle(10.0) }), STANDING), // sprint time beyond its ramp
             (bits(&State { roll: Some(Roll { direction: RollDirection::Left, elapsed: t.roll_seconds() + 1e-9 }), ..idle(10.0) }), CROUCHED),
             (bits(&State { roll: Some(Roll { direction: RollDirection::Left, elapsed: -0.01 }), ..idle(10.0) }), CROUCHED),

@@ -2453,14 +2453,15 @@ impl Replicas {
             Some(body) => (body.position, body.aim_yaw, body.aim_pitch, body.posture as usize, body.air.is_some()),
             None => (receiver.own.position, receiver.own.yaw, receiver.own.pitch, receiver.own.posture, receiver.own.air != 0),
         };
+        let zoom = prediction.display_zoom(&receiver.own);
         let feet = three::Vector3::new(pos[0], pos[1], pos[2]);
         let basis = bfe_presentation::aim::Basis::new::<bfe_presentation::cameras::math::V8>(feet, yaw, pitch, posture, air);
-        let eye = basis.eye(feet, feet, posture, air, receiver.own.zoom);
+        let eye = basis.eye(feet, feet, posture, air, zoom);
         if !self.first_person.enabled {
             let sections = self.shot_aim.borrow().classes.get(receiver.own.class).and_then(|c| c.sections);
             if let Some(sections) = sections {
                 let p = if air { 0 } else { posture.min(2) };
-                let section = &sections[p + if receiver.own.zoom > 1. { 3 } else { 0 }];
+                let section = &sections[p + if zoom > 1. { 3 } else { 0 }];
                 let (origin, dir) = bfe_presentation::aim::camera_line::<bfe_presentation::cameras::math::V8>(feet, yaw, pitch, eye, Some(section));
                 return Some(([origin.x, origin.y, origin.z], [dir.x, dir.y, dir.z]));
             }
@@ -2492,7 +2493,7 @@ impl Replicas {
             Some(body) => (body.position, body.aim_yaw, body.aim_pitch, body.posture as usize, body.air.is_some()),
             None => (receiver.own.position, receiver.own.yaw, receiver.own.pitch, receiver.own.posture, receiver.own.air != 0),
         };
-        Some(fallback_reticle_point(pos, yaw, pitch, posture, air, self.first_person.enabled, receiver.own.zoom))
+        Some(fallback_reticle_point(pos, yaw, pitch, posture, air, self.first_person.enabled, prediction.display_zoom(&receiver.own)))
     }
 
     // Static admission leaves room for every live recipe, including held

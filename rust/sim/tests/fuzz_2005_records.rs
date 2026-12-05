@@ -85,7 +85,7 @@ fn soldier_suffix_reader() {
         let mut bytes = Vec::new();
         let energy = if r.chance(3) { r.number() } else { t.energy_floor + (t.energy_capacity - t.energy_floor) * r.below(1001) as f64 / 1000.0 };
         bytes.extend(energy.to_le_bytes());
-        let moves = if r.chance(4) { r.byte() } else { [0, 1, 2, 4, 6, 0x20, 0x22, 0x21, 0x40, 0x80, 0xc3][r.below(11) as usize] };
+        let moves = if r.chance(4) { r.byte() } else { [0, 1, 2, 4, 6, 0x20, 0x22, 0x21, 0x40, 0x80, 0xc3, 0x08, 0x19][r.below(13) as usize] };
         bytes.push(moves);
         let small = |r: &mut Rng| if r.chance(3) { r.number() } else { r.below(100) as f64 / 100.0 };
         if moves & 1 != 0 { bytes.extend(small(&mut r).to_le_bytes()); }
@@ -111,7 +111,7 @@ fn soldier_suffix_reader() {
         assert!(state.unsupported_time.is_none_or(|time| time.is_finite() && time >= 0.0));
         if let Some(tumble) = state.tumble { assert!(tumble.fly_dir <= 3 && tumble.elapsed >= 0.0 && tumble.air_time >= 0.0 && tumble.angle.is_finite()); }
         // ... and the writer gives back the very bytes.
-        let (out, length) = body::suffix(&state).unwrap();
+        let (out, length) = body::suffix(&state, body::waiting(&bytes).unwrap()).unwrap();
         assert_eq!(&out[..length], &bytes[..], "{bytes:?}");
     }
     println!("suffix: {accepted} of {cases} accepted");

@@ -2912,7 +2912,7 @@ mod tests {
         let body = UnitBody::Soldier(Soldier {
             position: [0., 0., 0.], settled: [0., 0., 0.], normal: [0., 1., 0.], posture: Posture::Stand, grounded: true, ..Default::default()
         });
-        let schema = cap.foot_swbf2(&body, &Swbf2State::new(&tuning), None).unwrap();
+        let schema = cap.foot_swbf2(&body, &Swbf2State::new(&tuning), [false; 2], None).unwrap();
         cap.mount(3, 5., 1., 0., &[0.4, -0.1, 0.2, 0., 0., 0.], 0, &[], &defs).unwrap();
         let mut unit = Unit { class_name: class, team: 1., alive: true, generation: 1., soldier: body, ..Default::default() };
         unit.combat.health = 100.;

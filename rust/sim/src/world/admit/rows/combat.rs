@@ -163,9 +163,15 @@ impl CombatRows {
         let cameras = Value::Array(crate::units::class::camera_def(def).sections.iter()
             .flat_map(|s| s.eye.into_iter().chain(s.center).chain(s.offset).chain([s.tilt]))
             .map(Value::Number).collect::<Vec<_>>().into());
-        let mut row = vec![7.0, if awards.is_some() { 6.0 } else { 5.0 }];
-        for (key, value) in [("AddHealth", def.get("AddHealth")), ("base", def.get("base")), ("weapons", Some(weapons)),
-            ("cameras", Some(&cameras)), ("bounds", def.get("bounds"))] {
+        // `sphere` (the model's own stored bounding sphere) is what a 2005 blast measures a soldier to; a class
+        // without one leaves it out.
+        let mut fields = vec![("AddHealth", def.get("AddHealth")), ("base", def.get("base")), ("weapons", Some(weapons)),
+            ("cameras", Some(&cameras)), ("bounds", def.get("bounds"))];
+        if let Some(sphere) = def.get("sphere").filter(|value| value.as_array().is_some()) {
+            fields.push(("sphere", Some(sphere)));
+        }
+        let mut row = vec![7.0, (fields.len() + usize::from(awards.is_some())) as f64];
+        for (key, value) in fields {
             row.push(strings.intern_str(key).0 as f64);
             row.extend(value_words(value, strings, Some(&self.weapons)));
         }

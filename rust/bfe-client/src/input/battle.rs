@@ -406,7 +406,11 @@ impl Swbf2Input {
             let action_g = self.sprint_gesture.step(action_down, pressed(action_intent));
             let fwd_g = self.forward_gesture.step(fwd_down, pressed(fwd_intent));
             let forward_ok = if pilot { !back_down } else { fwd_down && !back_down };
-            let cancel = (on_foot && (pressed(Jump) || pressed(Roll) || pressed(Crouch))) || !forward_ok;
+            let fire_cancels_sprint = self.context == ControlContext::Infantry
+                && (pressed(Primary) || held(Primary) || pressed(Secondary) || held(Secondary));
+            let cancel = (on_foot && (pressed(Jump) || pressed(Roll) || pressed(Crouch)))
+                || fire_cancels_sprint
+                || !forward_ok;
             if cancel {
                 self.sprint_latched = false;
                 self.sprint_started = false;
@@ -879,5 +883,50 @@ mod sprint_tests {
         ship.key(KeyCode::KeyS, true);
         let (cmds, _) = step(&mut ship, &mut tick);
         assert_eq!(cmds.2.held & (1 << FlightHeld::Boost as u8), 0);
+    }
+
+    #[test]
+    fn firing_cancels_latched_sprint_for_infantry_but_keeps_held_shift_and_jedi_latched_sprint() {
+        // Infantry latched sprint (tap Shift) is cancelled by primary fire.
+        let mut inf = swbf2_input(ControlContext::Infantry);
+        let mut tick = 0;
+        inf.key(KeyCode::KeyW, true);
+        inf.key(KeyCode::ShiftLeft, true);
+        step(&mut inf, &mut tick);
+        inf.key(KeyCode::ShiftLeft, false);
+        assert!(step(&mut inf, &mut tick).1.sprint, "latched sprint active");
+        inf.mouse(MouseButton::Left, true);
+        assert!(!step(&mut inf, &mut tick).1.sprint, "primary fire cancels latched infantry sprint");
+        inf.mouse(MouseButton::Left, false);
+        assert!(!step(&mut inf, &mut tick).1.sprint, "latched sprint stays cleared after release");
+
+        // Secondary fire also cancels latched infantry sprint.
+        inf.key(KeyCode::ShiftLeft, true);
+        step(&mut inf, &mut tick);
+        inf.key(KeyCode::ShiftLeft, false);
+        assert!(step(&mut inf, &mut tick).1.sprint);
+        inf.mouse(MouseButton::Right, true);
+        assert!(!step(&mut inf, &mut tick).1.sprint, "secondary fire cancels latched infantry sprint");
+        inf.mouse(MouseButton::Right, false);
+        assert!(!step(&mut inf, &mut tick).1.sprint);
+
+        // Held Shift still reports sprint after firing so the soldier can resume sprint on release.
+        inf.key(KeyCode::ShiftLeft, true);
+        assert!(step(&mut inf, &mut tick).1.sprint);
+        inf.mouse(MouseButton::Left, true);
+        let _ = step(&mut inf, &mut tick);
+        inf.mouse(MouseButton::Left, false);
+        assert!(step(&mut inf, &mut tick).1.sprint, "held Shift resumes sprint when fire is released");
+        inf.key(KeyCode::ShiftLeft, false);
+
+        // Jedi latched sprint survives primary fire so dash attacks still trigger.
+        let mut jedi = swbf2_input(ControlContext::Jedi);
+        jedi.key(KeyCode::KeyW, true);
+        jedi.key(KeyCode::ShiftLeft, true);
+        step(&mut jedi, &mut tick);
+        jedi.key(KeyCode::ShiftLeft, false);
+        assert!(step(&mut jedi, &mut tick).1.sprint);
+        jedi.mouse(MouseButton::Left, true);
+        assert!(step(&mut jedi, &mut tick).1.sprint, "Jedi latched sprint stays active for dash attack");
     }
 }

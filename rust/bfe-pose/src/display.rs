@@ -1199,3 +1199,63 @@ impl Animator {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rig::skeleton::BoneDesc;
+
+    // A 2004 soldier's shooting overlay blends in at its own short blend and
+    // fades out over half a second after its clip ends, as every overlay does:
+    // a Classic look not to be changed without the 2004 game to compare with.
+    #[test]
+    fn shoot_overlay_fades_out_over_half_a_second_like_every_overlay() {
+        let id = [
+            1., 0., 0., 0.,
+            0., 1., 0., 0.,
+            0., 0., 1., 0.,
+            0., 0., 0., 1.,
+        ];
+        let skel = Skeleton::actor(&[
+            BoneDesc { name: "DummyRoot".into(), parent: -1, local: id },
+            BoneDesc { name: "bone_pelvis".into(), parent: 0, local: id },
+            BoneDesc { name: "bone_a_spine".into(), parent: 1, local: id },
+        ]);
+        let mut rig = DisplayRig::new(&skel);
+        let mut anim = Animator::new(&rig, 1);
+        let clips = vec![DisplayClip {
+            sample: Clip {
+                frames: 4,
+                fps: 30.0,
+                root_motion: false,
+                tracks: vec![2],
+                data: [0., 0., 0., 1., 0., 0., 0.].repeat(4),
+            },
+            duration: 0.1,
+            speed: 0.,
+            idle: false,
+        }];
+        let dt = 1.0 / 60.0;
+
+        // The shooting action (its blend 0.02) is still fading three ticks after its 0.1 s clip.
+        anim.weapon_action(1, 0, true, false);
+        for _ in 0..9 {
+            anim.overlay_weapon(dt, &mut rig, &clips);
+        }
+        assert!(anim.weapon.is_some(), "the shooting overlay fades out over half a second");
+        for _ in 0..40 {
+            anim.overlay_weapon(dt, &mut rig, &clips);
+        }
+        assert!(anim.weapon.is_none(), "and is gone half a second after its clip");
+
+        // Non-shooting action (reload, w.blend = 0.5) keeps its smooth 0.5 s fade-out.
+        anim.weapon_action(2, 0, false, false);
+        for _ in 0..6 {
+            anim.overlay_weapon(dt, &mut rig, &clips);
+        }
+        for _ in 0..3 {
+            anim.overlay_weapon(dt, &mut rig, &clips);
+        }
+        assert!(anim.weapon.is_some(), "reload overlay must keep its 0.5 s fade-out");
+    }
+}

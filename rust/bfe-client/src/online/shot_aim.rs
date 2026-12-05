@@ -48,12 +48,12 @@ impl Scene {
         Rc::new(RefCell::new(Self { collision, world, classes, camera: [0.;3], eye_view: false, view_projection:[0.;32],
             position: [0.;3], targets: Vec::with_capacity(4096) }))
     }
-    pub fn sample(&self, own: &Own, yaw: f64, pitch: f64, first: bool) -> (CommandAim, f64, Option<u32>) {
+    pub fn sample(&self, own: &Own, yaw: f64, pitch: f64, first: bool, zoom: f64) -> (CommandAim, f64, Option<u32>) {
         let class = self.classes.get(own.class).copied().unwrap_or(Class {track: [3.5;3], scale: 1., walker: None, sections: None});
         let position = Vector3::new(self.position[0],self.position[1],self.position[2]);
         let mut aim = View { position, feet: position, yaw, pitch, posture: own.posture,
-            air: own.air != 0, zoom: own.zoom, camera: Some(Vector3::new(self.camera[0],self.camera[1],self.camera[2])),
-            uses_eye: first || (self.eye_view && own.zoom>1.) || own.walker || own.mount.is_some() || own.remote.is_some(),
+            air: own.air != 0, zoom, camera: Some(Vector3::new(self.camera[0],self.camera[1],self.camera[2])),
+            uses_eye: first || (self.eye_view && zoom > 1.) || own.walker || own.mount.is_some() || own.remote.is_some(),
             track_offsets: class.track, sections: class.sections, ..Default::default() }.sample::<V8>();
         if !aim.needs_reach {aim.from=aim.eye;}
         let from = aim.from; let dir = aim.basis.direction;

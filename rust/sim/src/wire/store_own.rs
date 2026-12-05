@@ -111,13 +111,14 @@ fn arsenal(&mut self, weapon: &Weapon, defs: &WeaponDefs) -> Result<()> {
         }
     }
     /// A 2005 soldier's body (`0x82`): its revision, the compact soldier body,
-    /// then his life's energy, sprint and roll as exact doubles, then his power
-    /// lock target (unit slot and life) while one holds.
-    pub fn foot_swbf2(&mut self, body: &UnitBody, state: &crate::movement::soldier::swbf2::State, lock: Option<(u16, u32)>) -> Result<u8> {
+    /// then his life's energy, sprint and roll as exact doubles and the presses
+    /// `waiting` on his triggers, then his power lock target (unit slot and
+    /// life) while one holds.
+    pub fn foot_swbf2(&mut self, body: &UnitBody, state: &crate::movement::soldier::swbf2::State, waiting: [bool; 2], lock: Option<(u16, u32)>) -> Result<u8> {
         use crate::movement::soldier::swbf2::body;
         if !matches!(body, UnitBody::Soldier(_)) { return Err("invalid Battlefront II soldier correction"); }
         self.foot(body)?;
-        let (suffix, length) = body::suffix(state)?;
+        let (suffix, length) = body::suffix(state, waiting)?;
         // The revision goes ahead of the compact body already written, in place.
         self.body.value.splice(0..0, body::REVISION.to_le_bytes());
         self.body.raw(&suffix[..length])?;

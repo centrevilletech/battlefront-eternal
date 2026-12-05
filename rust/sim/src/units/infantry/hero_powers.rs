@@ -453,6 +453,7 @@ mod tests {
             blast_pending: false,
             offhand_gun_salvo: false,
             offhand_gun_anim: None,
+            pending_fire: [false; 2],
         });
         w.units.infantry = Some(Box::new(Infantry {
             power_kits: vec![Some(kit)],
@@ -612,6 +613,7 @@ mod tumble_tests {
             blast_pending: false,
             offhand_gun_salvo: false,
             offhand_gun_anim: None,
+            pending_fire: [false; 2],
         });
         let mut heroes: Vec<Option<super::super::Hero>> = (0..=slot).map(|_| None).collect();
         heroes[slot] = Some(hero);
@@ -850,6 +852,7 @@ mod tumble_tests {
             blast_pending: false,
             offhand_gun_salvo: false,
             offhand_gun_anim: None,
+            pending_fire: [false; 2],
         });
         let heroes: Vec<Option<super::super::Hero>> = (0..=slot).map(|_| None).collect();
         w.units.infantry = Some(Box::new(super::super::Infantry {

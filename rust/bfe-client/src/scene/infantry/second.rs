@@ -76,7 +76,7 @@ impl Second {
         state.arms.look = resources.infantry_view_light(receiver, world);
         state
             .arms
-            .frame(receiver, replay.displayed.as_ref(), world, cue, dt);
+            .frame_zoomed(receiver, replay.displayed.as_ref(), world, cue, dt, replay.display_zoom(&receiver.own) > 1.0);
     }
 
     fn present_ordnance_and_flash<S>(

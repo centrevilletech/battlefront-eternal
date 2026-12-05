@@ -4,8 +4,10 @@
 # The game shows them once after it updates (What's new), in the update notice, and in Options,
 # UPDATES under separate NEW and BUG FIXES headings. Lines starting with # are comments and are
 # not shown. Write them for each preview in the change that merges it; no dashes between words.
-New: Battlefront II shows the jetpack bar on the left of the HUD for jet troopers, dark troopers, the Fetts and Geonosians, with a red flash when fuel is too low to take off
-New: A bug report now names the AI the battle really ran, Classic or Enhanced and its difficulty
-Fixed: A Jedi or other saber hero hit by blaster fire or a saber no longer snaps into a blade up pose that looked like blocking; a hit shows as a short twitch, as in the original
-Fixed: The Battlefront II weapon overheat warning flashes white and fades back like the original
-Fixed: Utapau's windmill blade shadows no longer vanish when you walk under an awning: a tall object keeps casting while its shadow falls near you
+New: In Battlefront II your own thermal detonators, rockets and mines hurt you too, as in the original game, unless friendly fire is off.
+New: In Battlefront II firing while you sprint shoots at once and ends the sprint, as in the original game; keep sprint held and you run on when you stop.
+New: In Battlefront II a rifle's zoom ends when you sprint, roll, reload or board, and online your zoom follows your key at once.
+Fixed: Battlefront II thermal detonators bounce off floors and walls again and stick only to vehicles and buildings.
+Fixed: In Battlefront II a trigger held while the gun could not fire fires as soon as it is ready, and thrown grenades leave your hand on time.
+Fixed: In Battlefront II a reload carries on when you switch back to the weapon, and online your shots during a jump or a fall show at once.
+Fixed: A 2004 rocket that hits the ground or a wall explodes once, not twice.

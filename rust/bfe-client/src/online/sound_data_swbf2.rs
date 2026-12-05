@@ -1524,7 +1524,7 @@ fn capture_inputs(content: &BattleContent) -> Result<SoundInputs, String> {
             shot_delay: bfe_content::odf::num(record.get("ShotDelay"), 0.),
             launcher: (text(record.get("base")) == "launcher") as u8 as f64,
             strike: record.get("strike").is_some_and(Value::truthy) as u8 as f64,
-            zoom_first_person: record.get("ZoomFirstPerson").is_some_and(Value::truthy) as u8 as f64,
+            zoom_first_person: parse_zoom_first_person(record.get("ZoomFirstPerson")) as u8 as f64,
             channel: bfe_content::odf::num(record.get("channel"), 0.) as usize,
         });
     };
@@ -3337,6 +3337,13 @@ pub fn spawn_prepare(
         .map_err(|e| format!("cannot start sound preparation: {e}"))
 }
 
+fn parse_zoom_first_person(value: Option<&Value>) -> bool {
+    match value {
+        Some(Value::Bool(b)) => *b,
+        other => bfe_content::odf::num(other, 0.) != 0.,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3690,5 +3697,17 @@ mod tests {
         assert_eq!(side_for_team(Some(&all)), "All");
         assert_eq!(side_for_team(Some(&imp)), "Imp");
         assert_eq!(side_for_team(None), "");
+    }
+
+    #[test]
+    fn zoom_first_person_parses_numeric_strings_and_booleans() {
+        let parse = |text: &str| bfe_content::json::parse(text).unwrap();
+        assert!(!parse_zoom_first_person(None));
+        assert!(!parse_zoom_first_person(Some(&parse("false"))));
+        assert!(parse_zoom_first_person(Some(&parse("true"))));
+        assert!(!parse_zoom_first_person(Some(&parse(r#""0""#))));
+        assert!(parse_zoom_first_person(Some(&parse(r#""1""#))));
+        assert!(!parse_zoom_first_person(Some(&parse("0"))));
+        assert!(parse_zoom_first_person(Some(&parse("1"))));
     }
 }
