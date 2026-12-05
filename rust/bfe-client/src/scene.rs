@@ -4767,6 +4767,8 @@ fn pack_locals(l2: &mut [f64; shader::LIGHT2_FLOATS], locals: &[StaticLocal], ch
             }
         }
     }
+    // Which of them each square of the ground can see.
+    shader::pack_local_grid(l2);
 }
 
 // The plain light's one shade region: a sphere over everything, its own ambient colours the

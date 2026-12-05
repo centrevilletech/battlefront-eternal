@@ -163,7 +163,17 @@ pub const LIGHT2_LOCAL_META: usize = LIGHT2_TERRAIN_LIGHT + 4;
 pub const LIGHT2_LOCAL_SPHERE: usize = LIGHT2_LOCAL_META + 4;
 pub const LIGHT2_LOCAL_COLOR: usize = LIGHT2_LOCAL_SPHERE + 4 * MAX_LOCAL_LIGHTS;
 pub const LIGHT2_LOCAL_DIR: usize = LIGHT2_LOCAL_COLOR + 4 * MAX_LOCAL_LIGHTS;
-pub const LIGHT2_FLOATS: usize = LIGHT2_LOCAL_DIR + 4 * MAX_LOCAL_LIGHTS;
+// Which of those lights can reach each square of the ground: a grid over the
+// lights' footprints (origin x and z, cells a metre, cells a side, 0 for no
+// grid), each cell's run in the index list (first * 128 + count) and the list
+// itself (light slots, in slot order). A world pixel then tries the few lights
+// of its cell instead of every light of the map (see `pack_local_grid`).
+pub const LOCAL_GRID_SIDE: usize = 16;
+pub const LOCAL_GRID_ENTRIES: usize = 512;
+pub const LIGHT2_LOCAL_GRID: usize = LIGHT2_LOCAL_DIR + 4 * MAX_LOCAL_LIGHTS;
+pub const LIGHT2_LOCAL_CELLS: usize = LIGHT2_LOCAL_GRID + 4;
+pub const LIGHT2_LOCAL_INDEX: usize = LIGHT2_LOCAL_CELLS + LOCAL_GRID_SIDE * LOCAL_GRID_SIDE;
+pub const LIGHT2_FLOATS: usize = LIGHT2_LOCAL_INDEX + LOCAL_GRID_ENTRIES;
 
 const LIGHT2_BLOCK: &str = "layout(std140) uniform BfeLight2 {
   vec4 bfeBackLightDir;
@@ -183,11 +193,71 @@ const LIGHT2_BLOCK: &str = "layout(std140) uniform BfeLight2 {
   vec4 bfeLocalSphere[64];
   vec4 bfeLocalColor[64];
   vec4 bfeLocalDir[64];
+  vec4 bfeLocalGrid;
+  vec4 bfeLocalCells[64];
+  vec4 bfeLocalIndex[128];
 };
 ";
 
 pub fn uses_extended_light(source: &str) -> bool {
     source.lines().any(|l| l.trim() == "#define EXTENDED_LIGHT")
+}
+
+/// Writes the grid of `LIGHT2_LOCAL_GRID` from the static local lights already
+/// in the block (`LIGHT2_LOCAL_META` and their spheres): a square of
+/// `LOCAL_GRID_SIDE` cells a side over the ground every light reaches, each
+/// cell listing, in slot order, the lights whose sphere comes within its
+/// column (a little past its edges, so a pixel on a border rounded into its
+/// neighbour misses none). A pixel lit by a light lies in a cell that lists
+/// it, so trying only its cell's lists sums the same light. With no light,
+/// or more cell entries than the list holds, there is no grid (side 0) and a
+/// pixel tries every light.
+pub fn pack_local_grid(l2: &mut [f64]) {
+    const MARGIN: f64 = 0.05;
+    if l2.len() < LIGHT2_FLOATS {
+        return;
+    }
+    l2[LIGHT2_LOCAL_GRID..LIGHT2_FLOATS].fill(0.);
+    let count = (l2[LIGHT2_LOCAL_META].max(0.) as usize).min(MAX_LOCAL_LIGHTS);
+    // Each light's slot, ground centre and range (the ones that reach anything).
+    let lights: Vec<(usize, [f64; 3])> = (0..count)
+        .map(|i| (i, [l2[LIGHT2_LOCAL_SPHERE + 4 * i], l2[LIGHT2_LOCAL_SPHERE + 4 * i + 2], l2[LIGHT2_LOCAL_SPHERE + 4 * i + 3]]))
+        .filter(|(_, s)| s[2] > 0. && s.iter().all(|v| v.is_finite()))
+        .collect();
+    let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+    for (_, s) in &lights {
+        lo = [lo[0].min(s[0] - s[2]), lo[1].min(s[1] - s[2])];
+        hi = [hi[0].max(s[0] + s[2]), hi[1].max(s[1] + s[2])];
+    }
+    if lights.is_empty() {
+        return;
+    }
+    let side = LOCAL_GRID_SIDE;
+    let cell = ((hi[0] - lo[0]).max(hi[1] - lo[1]) / side as f64).max(0.5);
+    let mut cells = [0.; LOCAL_GRID_SIDE * LOCAL_GRID_SIDE];
+    let mut index = Vec::with_capacity(LOCAL_GRID_ENTRIES);
+    for z in 0..side {
+        for x in 0..side {
+            let (x0, z0) = (lo[0] + x as f64 * cell - MARGIN, lo[1] + z as f64 * cell - MARGIN);
+            let (x1, z1) = (x0 + cell + 2. * MARGIN, z0 + cell + 2. * MARGIN);
+            let first = index.len();
+            for (slot, s) in &lights {
+                // The nearest point of the cell's column to the light's centre.
+                let dx = (x0 - s[0]).max(s[0] - x1).max(0.);
+                let dz = (z0 - s[1]).max(s[1] - z1).max(0.);
+                if dx * dx + dz * dz < s[2] * s[2] {
+                    index.push(*slot as f64);
+                }
+            }
+            cells[z * side + x] = (first * 128 + (index.len() - first)) as f64;
+        }
+    }
+    if index.len() > LOCAL_GRID_ENTRIES {
+        return;
+    }
+    l2[LIGHT2_LOCAL_GRID..LIGHT2_LOCAL_GRID + 4].copy_from_slice(&[lo[0], lo[1], 1. / cell, side as f64]);
+    l2[LIGHT2_LOCAL_CELLS..LIGHT2_LOCAL_INDEX].copy_from_slice(&cells);
+    l2[LIGHT2_LOCAL_INDEX..LIGHT2_LOCAL_INDEX + index.len()].copy_from_slice(&index);
 }
 
 // The shadow receivers' inputs (three's USE_SHADOWMAP programs, the near
@@ -623,6 +693,48 @@ pub fn to_desktop_glsl(source: &str, packing: bool) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_ground_square_lists_every_local_light_that_reaches_it_in_slot_order() {
+        use super::*;
+        let mut l2 = vec![0.; LIGHT2_FLOATS];
+        // Five lights over a 300 m street, one of them out of reach of everything (range 0).
+        let lights = [[-120., 3., 40., 12.], [-118., 6., 44., 5.], [0., 2., 0., 0.], [60., 1., -30., 9.], [150., 4., 90., 15.]];
+        l2[LIGHT2_LOCAL_META] = lights.len() as f64;
+        for (i, s) in lights.iter().enumerate() {
+            l2[LIGHT2_LOCAL_SPHERE + 4 * i..LIGHT2_LOCAL_SPHERE + 4 * i + 4].copy_from_slice(s);
+        }
+        pack_local_grid(&mut l2);
+        let grid = &l2[LIGHT2_LOCAL_GRID..LIGHT2_LOCAL_GRID + 4];
+        assert_eq!(grid[3], LOCAL_GRID_SIDE as f64);
+        // A pixel's cell as the world program finds it, then its run of the list.
+        let listed = |x: f64, z: f64| -> Option<Vec<usize>> {
+            let at = [(x - grid[0]) * grid[2], (z - grid[1]) * grid[2]];
+            if at.iter().any(|&a| a < 0. || a >= grid[3]) {
+                return None;
+            }
+            let run = l2[LIGHT2_LOCAL_CELLS + at[1] as usize * LOCAL_GRID_SIDE + at[0] as usize] as usize;
+            Some((run / 128..run / 128 + run % 128).map(|k| l2[LIGHT2_LOCAL_INDEX + k] as usize).collect())
+        };
+        let mut tried = 0;
+        for step in 0..160_000 {
+            let (x, z) = (-140. + (step % 400) as f64 * 0.8, -50. + (step / 400) as f64 * 0.4);
+            let reach: Vec<usize> = (0..lights.len()).filter(|&i| (x - lights[i][0]).powi(2) + (z - lights[i][2]).powi(2) < lights[i][3].powi(2)).collect();
+            match listed(x, z) {
+                Some(list) => {
+                    assert!(reach.iter().all(|i| list.contains(i)), "({x}, {z}): {reach:?} not all in {list:?}");
+                    assert!(list.windows(2).all(|w| w[0] < w[1]) && !list.contains(&2));
+                    tried += list.len();
+                }
+                None => assert!(reach.is_empty(), "({x}, {z}) is off the grid but lit by {reach:?}"),
+            }
+        }
+        // Far fewer tries than every light for every pixel.
+        assert!(tried < 160_000, "{tried}");
+        // No light: no grid, and a world pixel tries every light (none).
+        l2[LIGHT2_LOCAL_META] = 0.;
+        pack_local_grid(&mut l2);
+        assert_eq!(l2[LIGHT2_LOCAL_GRID + 3], 0.);
+    }
     #[test]
     fn a_desktop_context_without_es3_compatibility_gets_glsl_330() {
         assert!(super::desktop_glsl(false, false) && !super::desktop_glsl(false, true) && !super::desktop_glsl(true, false));
