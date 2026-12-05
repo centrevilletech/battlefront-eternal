@@ -815,7 +815,14 @@ impl GoalController {
                 }
             }
             GoalKind::Destroy => match subject {
-                Some(s) if s.entity.is_some() => self.destroy(core, world, character, view, s, position, now),
+                Some(s) if s.entity.is_some() => {
+                    self.destroy(core, world, character, view, s, position, now);
+                    // The game's destroy order takes no fight on its way to its object (it turns down the fights its
+                    // soldier's senses start, as a flag carrier does) and shoots on the move. Kashyyyk's CIS stopped to
+                    // fight half their way to the sea wall's gate panel and never reached it in ten minutes.
+                    self.bots[character].holds = true;
+                    self.bots[character].aims = true;
+                }
                 // An object the released combat cannot attack: the bots fight
                 // whom they meet on the way instead.
                 _ => self.hunt(core, world, character, view, team, position, now, dt),
