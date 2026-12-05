@@ -202,6 +202,14 @@ pub const PROVISIONAL_TRACK_MARGIN: f64 = 6.0;
 pub const PROVISIONAL_SPOT_HEIGHT: f64 = 4.0;
 pub const PROVISIONAL_SPOT_REACH: f64 = 5.0;
 pub const PROVISIONAL_RETURN_LIMIT_S: f64 = 120.0;
+/// The deck a hull sets down on (`deck_under`): looked for this far down,
+/// with this much room kept round the hull's box, and the first surface
+/// under each corner within this of the one under its middle, over or
+/// under (a hangar's pads stand up to 1.3 m proud of its floor; its
+/// pillars, struts and walls many metres).
+pub const PROVISIONAL_DECK_REACH: f64 = 60.0;
+pub const PROVISIONAL_DECK_MARGIN: f64 = 1.0;
+pub const PROVISIONAL_DECK_RISE: f64 = 1.5;
 /// A slow-turning craft lines up this many turn radii outside an opening.
 pub const PROVISIONAL_APPROACH_TURNS: f64 = 2.5;
 /// Separate hull contacts after which a craft gives up its way into a hangar.
@@ -341,6 +349,73 @@ struct Bot {
 /// or rising from it.
 fn holds_deck(state: SpaceFlightState) -> bool {
     matches!(state, SpaceFlightState::Landed | SpaceFlightState::Landing | SpaceFlightState::TakingOff)
+}
+
+/// A landing spot weighed by the spot search: its room, the spot, and the
+/// height of the first surface under it.
+type SpotChoice = (f64, [f64; 3], Option<f64>);
+
+/// How far a craft's hull box reaches to either side of its middle and
+/// along it (its widest and longest half).
+fn hull_half(p: &super::flight::SpaceFlightProfile) -> [f64; 2] {
+    [
+        v8math::max(-p.contact_bounds_min[0], p.contact_bounds_max[0]),
+        v8math::max(-p.contact_bounds_min[2], p.contact_bounds_max[2]),
+    ]
+}
+
+/// The collision body of craft `craft`, for a ray to pass it (negative: none).
+fn craft_body(space: &super::SpaceBattlefield, craft: usize) -> i32 {
+    space.fighters.get(craft).and_then(|c| c.kernel_body).map_or(-1, |b| b as i32)
+}
+
+/// The deck under a hull reaching `half` to its sides and along it, at `at`
+/// (its middle, at any height over the deck), lined up level with `forward`:
+/// the height of the first surface straight under its middle, when the first
+/// surface straight under each corner of its box (with a margin) lies within
+/// a pad's rise of it, over or under. A pillar or strut top under the middle,
+/// a pillar, strut or wall under a corner, or no surface within reach under
+/// any of the five, gives None; another craft under a corner is left to the
+/// room kept from craft (the spot search, `spot_taken`). Five flyer rays (hangar
+/// shield planes let them pass), every craft's hull shown, `ignore` the
+/// craft's own body.
+fn deck_under(world: &mut World, ignore: i32, at: [f64; 3], forward: [f64; 3], half: [f64; 2]) -> Option<f64> {
+    let along = unit([forward[0], 0.0, forward[2]]);
+    let side = [along[2], 0.0, -along[0]];
+    let (w, l) = (half[0] + PROVISIONAL_DECK_MARGIN, half[1] + PROVISIONAL_DECK_MARGIN);
+    super::hulls_meet(world, HullMeets::Craft, |world| {
+        let middle = world.space_ray(at, [0.0, -1.0, 0.0], PROVISIONAL_DECK_REACH, ignore)?.1;
+        for (a, b) in [(1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)] {
+            let corner = add(at, add(scale(side, a * w), scale(along, b * l)));
+            let (body, d) = world.space_ray(corner, [0.0, -1.0, 0.0], PROVISIONAL_DECK_REACH, ignore)?;
+            // Another craft under a corner is the deck's room rule's to weigh.
+            let craft = world.space().is_some_and(|s| matches!(s.body_owner(body), super::SpaceBodyOwner::Fighter(_)));
+            if !craft && (d - middle).abs() > PROVISIONAL_DECK_RISE {
+                return None;
+            }
+        }
+        Some(at[1] - middle)
+    })
+}
+
+/// The height of the first surface straight under `at`, within reach. One
+/// flyer ray, every craft's hull shown.
+fn deck_height(world: &mut World, ignore: i32, at: [f64; 3]) -> Option<f64> {
+    super::hulls_meet(world, HullMeets::Craft, |world| {
+        world.space_ray(at, [0.0, -1.0, 0.0], PROVISIONAL_DECK_REACH, ignore).map(|(_, d)| at[1] - d)
+    })
+}
+
+/// Whether the first surface straight under `at` is the deck under `spot`
+/// (looked for from where a craft stops over it), within a pad's rise of
+/// the same height. Two flyer rays, every craft's hull shown.
+fn on_spot_deck(world: &mut World, ignore: i32, at: [f64; 3], spot: [f64; 3]) -> bool {
+    super::hulls_meet(world, HullMeets::Craft, |world| {
+        let down = [0.0, -1.0, 0.0];
+        let here = world.space_ray(at, down, PROVISIONAL_DECK_REACH, ignore).map(|(_, d)| at[1] - d);
+        let there = world.space_ray(spot, down, PROVISIONAL_DECK_REACH, ignore).map(|(_, d)| spot[1] - d);
+        here.zip(there).is_some_and(|(here, there)| (here - there).abs() <= PROVISIONAL_DECK_RISE)
+    })
 }
 
 fn bump(count: &mut u32, by: u32) {
@@ -1970,12 +2045,23 @@ impl PilotBots {
                                 let behind = dot(sub(above, f.position), f.forward) < 0.0;
                                 let lead = v8math::max(PROVISIONAL_SPOT_REACH, f.airspeed * PROVISIONAL_LAND_LEAD_S);
                                 // At the spot's depth, land where it is rather than run on
-                                // toward the back of the hangar.
+                                // toward the back of the hangar; the same with the spot
+                                // behind it. Beside the spot, or further off only where
+                                // nothing stands in the column the hull settles through: a
+                                // craft 17 to 22 m to one side of its spot came down onto
+                                // struts and against walls, wedged, called the landing off
+                                // and was lost lifting off.
                                 let deep = depth > exit.depth(bot.spot) - PROVISIONAL_SPOT_REACH;
-                                // Never set down over another craft's hull.
+                                let beside = flat < v8math::max(lead, pv.footprint + PROVISIONAL_SPOT_REACH);
+                                // Never set down over another craft's hull, nor where the
+                                // first surface under the craft is not its spot's deck.
+                                let own = world.space().map_or(-1, |s| craft_body(s, f.id));
+                                let off_spot = (behind || deep) && !beside && flat >= lead;
                                 if (flat < lead || behind || deep) && !bot.action_down
+                                    && (!off_spot || deck_under(world, own, f.position, f.forward, pv.half).is_some())
                                     && !Self::spot_taken(world, &f, f.position)
                                     && matches!(world.space_landing_permission(seat), SpaceLandingPermission::Allowed { .. })
+                                    && on_spot_deck(world, own, f.position, add(bot.spot, [0.0, PROVISIONAL_SPOT_HEIGHT, 0.0]))
                                 {
                                     input.takeoff_or_land = true;
                                     bump(&mut self.census.land_presses, 1);
@@ -2119,43 +2205,90 @@ impl PilotBots {
     /// between its hull and every pad's craft (across the track), every craft
     /// on the deck or setting down, and every spot another bot is flying in to,
     /// so it neither blocks a takeoff, lands where a pad brings its next craft,
-    /// nor sets down on or into another craft. Bounded: nine tracks, each
-    /// searched inward in eight steps for the landing region, against the pads,
-    /// at most the admitted craft slots (the caller counts any more) and the
-    /// bot slots. None when the deck is full: every track's spot lies within
-    /// a hull's room of a craft there or coming (a pad's track only makes a
-    /// spot less wanted, it never refuses one).
-    fn landing_spot(&self, world: &World, f: &CraftView, exit: usize) -> Option<[f64; 3]> {
+    /// nor sets down on or into another craft; and where its middle comes
+    /// down on the hangar's deck, the middle height of what lies under all the
+    /// spots weighed: a spot over a pillar's or a strut's top (or a parked
+    /// craft) is passed over for the next roomiest, then (on a track
+    /// whose spot was clear of craft) for one 10 m further in. Only the middle:
+    /// a gunship's wingtips over a hangar's side steps land as before, and
+    /// testing its corners sent raiders to worse tracks they then failed to
+    /// fly in on. Bounded: nine tracks, each searched inward in eight steps for
+    /// the landing region, against the pads, at most the admitted craft slots
+    /// (the caller counts any more) and the bot slots, and at most eighteen
+    /// deck rays. (The landing region's own floor height, found by one ray at
+    /// its centre, did not match its spots' deck on Kashyyyk and Felucia.)
+    /// None when the deck is full: every track's spot lies within a
+    /// hull's room of a craft there or coming, or over no floor (a pad's track
+    /// only makes a spot less wanted, it never refuses one).
+    fn landing_spot(&self, world: &mut World, f: &CraftView, exit: usize) -> Option<[f64; 3]> {
         let e = &self.routes.exits[exit];
         let fallback = routes::PROVISIONAL_EXIT_INSIDE + 10.0;
         let Some(space) = world.space.as_deref() else { return Some(e.track_point(0.0, fallback)) };
         let me = space.profiles.get(f.profile_index).map_or(0.0, |p| p.footprint_radius());
-        let mut best: Option<(f64, [f64; 3])> = None;
-        for k in 0..9 {
+        let ignore = craft_body(space, f.id);
+        // Per track, the spot just past the landing region's edge with its room
+        // and its region's floor (None: within a hull's room of a craft), and for
+        // a track whose spot is clear of craft, one 10 m further in, should the
+        // first spot stand on something.
+        let mut spots: [[Option<SpotChoice>; 2]; 9] = [[None; 2]; 9];
+        for (k, track_spots) in spots.iter_mut().enumerate() {
             let track = (k as f64 - 4.0) / 4.0 * v8math::max(0.0, e.half[0] - 15.0);
             // The first depth on this track inside the landing region, a little past its edge.
-            let depth = (0..8)
+            let first = (0..8)
                 .map(|i| routes::PROVISIONAL_EXIT_INSIDE + 10.0 * f64::from(i))
                 .find(|d| space.bounds.landing_zone_at(e.track_point(track, *d)).is_some())
                 .map_or(fallback, |d| d + 8.0);
-            let spot = e.track_point(track, depth);
-            let mut clear = f64::INFINITY;
-            for (at, room) in self.deck_holders(space, f.id) {
-                clear = v8math::min(clear, v8math::hypot(at[0] - spot[0], at[2] - spot[2]) - room - me);
-            }
-            if clear < 0.0 {
-                continue;
-            }
-            let mut gap = clear;
+            let mut pad_gap = f64::INFINITY;
             for pad in space.pads.iter().filter(|p| e.depth(p.position) > 0.0 && e.near(p.position, 0.0)) {
                 let half = space.profiles.get(pad.profile_index).map_or(0.0, |p| v8math::max(-p.contact_bounds_min[0], p.contact_bounds_max[0]));
-                gap = v8math::min(gap, (e.track(pad.position, 0.0) - track).abs() - half - me);
+                pad_gap = v8math::min(pad_gap, (e.track(pad.position, 0.0) - track).abs() - half - me);
             }
-            if best.is_none_or(|(g, _)| gap > g) {
-                best = Some((gap, spot));
+            for (slot, depth) in track_spots.iter_mut().zip([first, first + 10.0]) {
+                let spot = e.track_point(track, depth);
+                let mut clear = f64::INFINITY;
+                for (at, room) in self.deck_holders(space, f.id) {
+                    clear = v8math::min(clear, v8math::hypot(at[0] - spot[0], at[2] - spot[2]) - room - me);
+                }
+                if clear < 0.0 {
+                    break;
+                }
+                *slot = Some((v8math::min(clear, pad_gap), spot, None));
             }
         }
-        best.map(|(_, spot)| spot)
+        // The first surface straight under each spot from where the craft stops
+        // over it to land, and the deck: the middle of those heights (most
+        // spots lie on the hangar's floor; a strut's or a pillar's top stands out).
+        let stop = [0.0, PROVISIONAL_SPOT_HEIGHT, 0.0];
+        let mut heights = [0.0; 18];
+        let mut n = 0;
+        for (_, spot, under) in spots.iter_mut().flatten().flatten() {
+            *under = deck_height(world, ignore, add(*spot, stop));
+            if let Some(h) = *under {
+                heights[n] = h;
+                n += 1;
+            }
+        }
+        heights[..n].sort_unstable_by(f64::total_cmp);
+        let deck = (n > 0).then(|| heights[n / 2]);
+        // The roomiest spot (the first on a tie) on that deck; the nearer row first.
+        for row in [0, 1] {
+            loop {
+                let roomiest = spots
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(k, track_spots)| track_spots[row].map(|(gap, _, _)| (k, gap)))
+                    .fold(None, |best: Option<(usize, f64)>, (k, gap)| match best {
+                        Some((_, most)) if most >= gap => best,
+                        _ => Some((k, gap)),
+                    });
+                let Some((k, _)) = roomiest else { break };
+                let Some((_, spot, under)) = spots[k][row].take() else { break };
+                if under.zip(deck).is_some_and(|(under, deck)| (under - deck).abs() <= PROVISIONAL_DECK_RISE) {
+                    return Some(spot);
+                }
+            }
+        }
+        None
     }
 
     /// Deck floor held by others than craft `own`: each craft landed or
@@ -3066,9 +3199,13 @@ struct ProfileView {
     trick_cost: f64,
     transport: bool,
     reach: f64,
-    /// How far the hull reaches under and over the craft's middle.
+    /// How far the hull reaches under and over the craft's middle, and to its
+    /// sides and along it.
     below: f64,
     above: f64,
+    half: [f64; 2],
+    /// The room its hull takes on a deck, seen from above.
+    footprint: f64,
     turn_radius: f64,
 }
 
@@ -3092,6 +3229,8 @@ impl ProfileView {
             reach: hull_reach(p),
             below: v8math::max(0.0, -p.contact_bounds_min[1]),
             above: v8math::max(0.0, p.contact_bounds_max[1]),
+            half: hull_half(p),
+            footprint: p.footprint_radius(),
             turn_radius: p.min_speed / v8math::max(0.05, v8math::min(p.turn_rate, p.pitch_rate)),
         }
     }

@@ -1533,8 +1533,25 @@ tick's flight step consumes them. Nothing else of a craft is written.
   line-up point out on its track, along the opening's axis by following the
   line, round again if off the axis halfway in, through the opening, and the
   action key at landing speed over a spot inside the landing region in the gap
-  across the opening farthest from every pad track and parked craft; the
-  landing state brakes the craft. It leaves again at 90% hull or after 45 s.
+  across the opening farthest from every pad track and parked craft, where
+  its middle comes down on the hangar's deck (the first surface straight
+  down from 4 m over the spot, where the craft stops to land, within 1.5 m
+  of the middle height of what lies under all the spots weighed: a pad, up
+  to 1.3 m proud, passes, a strut's or pillar's top does not; else the next
+  roomiest, then 10 m further in;
+  only the middle, as a gunship's wingtips over a hangar's side steps land
+  well); the
+  landing state brakes the craft. Reaching the spot's depth, or with the
+  spot behind it, a pilot lands where it is beside the spot (within its
+  hull's room plus 5 m), or further off only where nothing stands in the
+  column its hull settles through (straight down from its middle and from
+  each corner of its box, 1 m out, the first surfaces within 1.5 m of each
+  other; another craft is left to the room rule), and the action key
+  always waits until the first surface under the craft is the spot's
+  deck: a craft that set down wherever it was, 17
+  to 22 m to one side of its spot, came down on Space Tatooine's deck
+  struts and against walls, called the landing off and was lost lifting
+  off. It leaves again at 90% hull or after 45 s.
   Transports fly to the enemy hangar and land there; their crew leave and
   fight on foot.
 - **Chairs and gunners.** A free bot with no waiting craft in reach takes a free

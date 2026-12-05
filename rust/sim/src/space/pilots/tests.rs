@@ -594,6 +594,62 @@ fn the_look_ahead_from_the_hulls_bottom_starts_at_its_bottom() {
     assert!((met.distance - 40.0).abs() < 0.5, "{}", met.distance);
 }
 
+/// A hangar deck at y = 0 with a block 8 m tall standing on it at x -17..-13,
+/// z 30..54, a pad 1.3 m tall at x 10..14, and the scene's one craft parked
+/// far off.
+fn pillar_deck() -> Box<World> {
+    let floor = ([-60.0, -1.0, -10.0], [60.0, 0.0, 100.0]);
+    let pillar = ([-17.0, 0.0, 30.0], [-13.0, 8.0, 54.0]);
+    let pad = ([10.0, 0.0, 30.0], [14.0, 1.3, 54.0]);
+    let (w, _) = deck(&[[50.0, 0.0, -5.0]], &[[54.0, 0.0, -5.0]], &[floor, pillar, pad]);
+    w
+}
+
+#[test]
+fn a_hull_comes_down_only_on_one_flat_deck() {
+    let mut w = pillar_deck();
+    let half = [3.0, 4.0];
+    let north = [0.0, 0.0, 1.0];
+    let on_floor = |deck: Option<f64>| deck.is_some_and(|y| y.abs() < 1e-6);
+    assert!(on_floor(deck_under(&mut w, -1, [0.0, 10.0, 42.0], north, half)), "open deck");
+    assert_eq!(deck_under(&mut w, -1, [-15.0, 20.0, 42.0], north, half), None, "over the block");
+    assert_eq!(deck_under(&mut w, -1, [-9.5, 10.0, 42.0], north, half), None, "a wing's corner over the block");
+    assert!(on_floor(deck_under(&mut w, -1, [-8.0, 10.0, 42.0], north, half)), "clear of it by the margin");
+    assert!(on_floor(deck_under(&mut w, -1, [8.0, 10.0, 42.0], north, half)), "a wing over a pad");
+    assert_eq!(deck_under(&mut w, -1, [0.0, 10.0, 200.0], north, half), None, "no deck");
+    // Beside its spot a craft lands only over the spot's own deck.
+    let spot = [0.0, 14.0, 42.0];
+    assert!(on_spot_deck(&mut w, -1, [5.0, 12.0, 40.0], spot), "the same floor");
+    assert!(!on_spot_deck(&mut w, -1, [-15.0, 12.0, 40.0], spot), "the block's top");
+    assert!(!on_spot_deck(&mut w, -1, [5.0, 12.0, 150.0], spot), "no deck");
+}
+
+#[test]
+fn a_landing_spot_over_a_pillar_is_passed_over() {
+    // An opening at the origin into a hangar to the north, its landing region
+    // from 30 m in on a floor at y = 0 (the spots lie 40 m in); every track
+    // equally roomy, so the first is wanted, but the block stands under its
+    // middle. The second's wing reaches over the block: only its middle counts.
+    let mut w = pillar_deck();
+    let m = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 5.0, 70.0, 1.0];
+    let region = crate::space::bounds::OrientedRegion::from_matrix(String::from("deck"), 1, m, [60.0, 10.0, 40.0], Some(0.0));
+    w.space_mut().unwrap().bounds.landing_zones.push(region);
+    let exit = super::routes::Exit {
+        team: 1,
+        center: [0.0, 10.0, 0.0],
+        outward: [0.0, 0.0, -1.0],
+        across: [1.0, 0.0, 0.0],
+        up: [0.0, 1.0, 0.0],
+        half: [30.0, 9.0],
+        ..Default::default()
+    };
+    let pilots = std::mem::take(&mut w.space_mut().unwrap().pilots);
+    let pilots = PilotBots { routes: Routes { exits: vec![exit], nodes: Vec::new() }, ..pilots };
+    let view = w.space().unwrap().fighters[0].clone_view();
+    let spot = pilots.landing_spot(&mut w, &view, 0);
+    assert_eq!(spot, Some([-11.25, 10.0, 40.0]));
+}
+
 #[test]
 fn a_path_name_with_a_wide_character_at_the_tag_boundary_is_not_a_flyer_path() {
     let bounds = SpaceBounds::from_world_json(&parse("{}").unwrap());
@@ -1294,6 +1350,9 @@ fn home_far_south() -> Routes {
     Routes { exits: vec![super::routes::Exit { team: 1, center: [0.0, 300.0, -3000.0], outward: [0.0, 0.0, 1.0], across: [1.0, 0.0, 0.0], up: [0.0, 1.0, 0.0], half: [40.0, 15.0], ..Default::default() }], nodes: vec![] }
 }
 
+/// The deck of that home hangar, level with the bottom of its opening.
+const HOME_DECK: ([f64; 3], [f64; 3]) = ([-100.0, 284.0, -3200.0], [100.0, 285.0, -3005.0]);
+
 /// Our home opening far south, its patrol point out of the gun's reach.
 fn home_far_south_with_outside() -> Routes {
     let mut r = home_far_south();
@@ -1305,7 +1364,7 @@ fn home_far_south_with_outside() -> Routes {
 fn a_damaged_pilot_inside_enemy_guns_reach_flies_clear_before_heading_home() {
     // Our craft under half its hull, 300 m north of an enemy gun and well
     // inside its reach; its pilot's class repairs the craft in flight.
-    let (mut w, bots) = scene(vec![fighter_profile()], &[(0, 1, [0.0, 0.0, 300.0])], &[(1, [4.0, 0.0, 300.0])], &[], |w, _| {
+    let (mut w, bots) = scene(vec![fighter_profile()], &[(0, 1, [0.0, 0.0, 300.0])], &[(1, [4.0, 0.0, 300.0])], &[HOME_DECK], |w, _| {
         crate::space::tests::add_synthetic_building(w, 0, 2.0, 2340.0, [0.0, 300.0, 0.0], [None; 3], false);
         vec![gun(0, [0.0, 300.0, 0.0])]
     });
@@ -1612,7 +1671,7 @@ fn a_fast_slow_turning_craft_sees_a_wall_as_far_off_as_it_needs_to_turn() {
 
 #[test]
 fn a_craft_pinned_on_its_way_in_backs_off_and_lines_up_again() {
-    let (mut w, bots) = scene(vec![fighter_profile()], &[(0, 1, [0.0, 0.0, 0.0])], &[(1, [4.0, 0.0, 0.0])], &[], |_, _| Vec::new());
+    let (mut w, bots) = scene(vec![fighter_profile()], &[(0, 1, [0.0, 0.0, 0.0])], &[(1, [4.0, 0.0, 0.0])], &[HOME_DECK], |_, _| Vec::new());
     aloft(&mut w, &bots[0], 0, PilotPhase::Return);
     w.space_mut().unwrap().pilots.routes = home_far_south();
     let slot = bots[0].reference().slot as usize;
@@ -2740,14 +2799,14 @@ fn a_person_beside_a_large_craft_boards_it_not_a_small_one_whose_middle_is_neare
     assert_eq!(w.space_nearest_boardable([-6.0, 0.0, 0.0], 1), Some(0));
 }
 
-/// A deck south of an opening at z = 0 (team 1's), its craft landed at `xs`
-/// on the row where incoming craft set down, and one more craft (the last
-/// one) in flight far off, choosing a spot.
+/// A deck (a floor at y = 0) south of an opening at z = 0 (team 1's), its
+/// craft landed at `xs` on the row where incoming craft set down, and one
+/// more craft (the last one) in flight far off, choosing a spot.
 fn landing_row(xs: &[f64]) -> (Box<World>, usize) {
     let z = -(PROVISIONAL_EXIT_INSIDE + 10.0);
     let mut craft: Vec<[f64; 3]> = xs.iter().map(|&x| [x, 0.0, z]).collect();
     craft.push([0.0, 0.0, -400.0]);
-    let (mut w, _) = deck(&craft, &[], &[]);
+    let (mut w, _) = deck(&craft, &[], &[([-200.0, -1.0, -200.0], [200.0, 0.0, -1.0])]);
     let space = w.space_mut().unwrap();
     space.bounds.forcefields.push(opening([0.0, 5.0, 0.0]));
     space.pilots = PilotBots::build(&space.bounds, &space.pads, &space.fighters, &space.profiles, &parse("{}").unwrap(), 64, 0);
@@ -2756,19 +2815,25 @@ fn landing_row(xs: &[f64]) -> (Box<World>, usize) {
     (w, me)
 }
 
+/// The spot craft `me` would set down on through exit 0 (the pilots are held
+/// apart from the world while they look, as in a battle).
+fn spot_for(w: &mut World, me: usize) -> Option<[f64; 3]> {
+    let pilots = std::mem::take(&mut w.space_mut().unwrap().pilots);
+    let f = w.space().unwrap().fighters[me].clone_view();
+    let spot = pilots.landing_spot(w, &f, 0);
+    w.space_mut().unwrap().pilots = pilots;
+    spot
+}
+
 #[test]
 fn a_full_deck_offers_no_landing_spot_and_a_free_side_is_taken() {
     // Hulls 5 m round each: five craft across the row leave no room anywhere.
-    let (w, me) = landing_row(&[-15.0, -7.5, 0.0, 7.5, 15.0]);
-    let space = w.space().unwrap();
-    let f = space.fighters[me].clone_view();
-    assert_eq!(space.pilots.routes.exits[0].team, 1);
-    assert_eq!(space.pilots.landing_spot(&w, &f, 0), None, "the deck is full");
+    let (mut w, me) = landing_row(&[-15.0, -7.5, 0.0, 7.5, 15.0]);
+    assert_eq!(w.space().unwrap().pilots.routes.exits[0].team, 1);
+    assert_eq!(spot_for(&mut w, me), None, "the deck is full");
     // Two craft on the west side: the spot is on the east side, clear of both hulls.
-    let (w, me) = landing_row(&[-15.0, -7.5]);
-    let space = w.space().unwrap();
-    let f = space.fighters[me].clone_view();
-    let spot = space.pilots.landing_spot(&w, &f, 0).expect("room on the east side");
+    let (mut w, me) = landing_row(&[-15.0, -7.5]);
+    let spot = spot_for(&mut w, me).expect("room on the east side");
     assert!(spot[0] - (-7.5) >= 10.0, "{spot:?}");
 }
 
@@ -2778,8 +2843,8 @@ fn a_craft_taking_off_still_holds_its_spot() {
     for i in 0..5 {
         w.space_mut().unwrap().fighters[i].state = SpaceFlightState::TakingOff;
     }
+    assert_eq!(spot_for(&mut w, me), None, "rising craft still hold the deck");
     let space = w.space().unwrap();
     let f = space.fighters[me].clone_view();
-    assert_eq!(space.pilots.landing_spot(&w, &f, 0), None, "rising craft still hold the deck");
     assert!(PilotBots::spot_taken(&w, &f, space.fighters[2].position), "no setting down over a rising craft");
 }
