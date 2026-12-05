@@ -25,14 +25,16 @@ pub const UNIT_DETAIL: u32 = 5;
 pub const UNIT_LAYERS: u32 = 6; // layerMap0..7: 6..13
 // The Enhanced inputs: the shadow cascades' depth maps (cascadeMaps[i] on
 // 16 + i), the lamp table, and the jetpack flame's noise volume (a
-// sampler3D: effects.rs), and the 2005 moving casters' own depth for the two
-// nearest cascades (unitMaps[i] on 22 + i: shadows.rs in the client).
+// sampler3D: effects.rs), and the 2005 moving casters' own depth for the three
+// nearest cascades, one cell of one atlas each (unitAtlas on 22: shadows.rs in
+// the client; the third carries a prop's or a soldier's shadow out past the
+// casters' 70 m, and one texture unit holds all three).
 pub const UNIT_CASCADES: u32 = 16;
 pub const UNIT_LAMPS: u32 = 20;
 pub const UNIT_FLAME_NOISE: u32 = 21;
 pub const UNIT_UNIT_SHADOWS: u32 = 22;
-pub const UNIT_SHADOW_MAPS: usize = 2;
-pub const UNITS: usize = 24;
+pub const UNIT_SHADOW_MAPS: usize = 3;
+pub const UNITS: usize = 23;
 const SAMPLERS: &[(&str, u32)] = &[("map", UNIT_MAP), ("farMap", UNIT_FAR), ("bumpMap", UNIT_BUMP), ("boneTexture", UNIT_BONES), ("bfeInstances", UNIT_INSTANCES),
     ("treeStates", UNIT_TREE_STATES), ("layer1Map", UNIT_LAYER1), ("detailMap", UNIT_DETAIL),
     ("layerMap0", UNIT_LAYERS), ("layerMap1", UNIT_LAYERS + 1), ("layerMap2", UNIT_LAYERS + 2), ("layerMap3", UNIT_LAYERS + 3),
@@ -714,11 +716,9 @@ impl<C: HasContext, M: MultiDraw> Core<C, M> {
                         gl.uniform_1_i32(Some(&l), (UNIT_CASCADES + i) as i32);
                     }
                 }
-                // A 2005 baked surface's moving-caster maps.
-                for i in 0..UNIT_SHADOW_MAPS as u32 {
-                    if let Some(l) = gl.get_uniform_location(program, &format!("unitMaps[{i}]")) {
-                        gl.uniform_1_i32(Some(&l), (UNIT_UNIT_SHADOWS + i) as i32);
-                    }
+                // A 2005 baked surface's moving-caster maps, all in one atlas.
+                if let Some(l) = gl.get_uniform_location(program, "unitAtlas") {
+                    gl.uniform_1_i32(Some(&l), UNIT_UNIT_SHADOWS as i32);
                 }
             }
             let mut uniforms: Vec<_> = material_uniforms.iter().map(|n| (n.clone(), gl.get_uniform_location(program, n), None)).collect();
@@ -1023,10 +1023,11 @@ impl<C: HasContext, M: MultiDraw> Core<C, M> {
         self.shadow_maps = ids.iter().filter_map(|&i| self.textures.get(i as usize).copied()).collect();
     }
 
-    // The 2005 moving casters' depth maps (cascades 0 and 1), bound with the
-    // cascades' maps for the baked surfaces that take only their shadows.
+    // The 2005 moving casters' depth atlas (a cell for each of the nearest
+    // UNIT_SHADOW_MAPS cascades), bound with the cascades' maps for the baked
+    // surfaces that take only their shadows.
     pub fn set_unit_maps(&mut self, ids: &[u32]) {
-        self.unit_maps = ids.iter().take(UNIT_SHADOW_MAPS).filter_map(|&i| self.textures.get(i as usize).copied()).collect();
+        self.unit_maps = ids.iter().take(1).filter_map(|&i| self.textures.get(i as usize).copied()).collect();
     }
 
     // Whether the frame has shadows for its receivers.
