@@ -8,7 +8,8 @@
 //!
 //! `block`: `0` never uses the block control, `tap` presses it in and presses it out again, `hold` holds it
 //! with the hold-to-block setting, `spam` presses it every 6 ticks for a second, `holdspam` does so with the
-//! hold-to-block setting. `a`: the link as in HERONET.
+//! hold-to-block setting, `rehold` (hold-to-block) taps it, presses it again inside the guard's minimum and holds
+//! it. `a`: the link as in HERONET.
 use super::*;
 use bfe_sim::wire::revisions::HERO_ACCEPT;
 
@@ -25,6 +26,8 @@ struct JediPilot {
     primary_until: u32,
     secondary_until: u32,
     block_until: u32,
+    /// `rehold`: how long the block button stays down once pressed again.
+    rehold: u32,
     k: f64,
     block: String,
     block_was: bool,
@@ -32,7 +35,7 @@ struct JediPilot {
 
 impl JediPilot {
     fn new(seed: u32, k: f64, block: &str) -> Self {
-        Self { rng: Rng(seed | 1), act: JAct::Approach, until: 0, presses: VecDeque::new(), primary_until: 0, secondary_until: 0, block_until: 0, k, block: block.to_string(), block_was: false }
+        Self { rng: Rng(seed | 1), act: JAct::Approach, until: 0, presses: VecDeque::new(), primary_until: 0, secondary_until: 0, block_until: 0, rehold: 0, k, block: block.to_string(), block_was: false }
     }
 
     /// The command for step `s`, and whether it pressed block.
@@ -65,6 +68,14 @@ impl JediPilot {
                         match self.block.as_str() {
                             "hold" => { self.block_until = s + hold; hold }
                             "spam" | "holdspam" => { for at in (0..60).step_by(6) { self.presses.push_back((s + at, 3)); } 70 }
+                            "rehold" => {
+                                // A tap, then the button pressed again inside the guard's minimum and held.
+                                let again = n(&mut self.rng, 6., 38.);
+                                self.rehold = hold;
+                                self.presses.push_back((s, 3));
+                                self.presses.push_back((s + again, 4));
+                                again + hold + 10
+                            }
                             _ => { self.presses.push_back((s, 3)); self.presses.push_back((s + hold, 3)); hold + 10 }
                         }
                     }
@@ -89,6 +100,7 @@ impl JediPilot {
                 0 => self.primary_until = s + 2,
                 1 => self.secondary_until = s + 2,
                 2 => actions |= 1 << ClientAction::Jump as u8,
+                4 => self.block_until = self.block_until.max(s + self.rehold),
                 _ => self.block_until = self.block_until.max(s + 2),
             }
         }
@@ -96,7 +108,8 @@ impl JediPilot {
         if s < self.secondary_until { held |= bit(ClientHeld::Secondary); }
         if s < self.block_until { held |= bit(ClientHeld::Block); }
         let block = held & bit(ClientHeld::Block) != 0;
-        let soldier = SoldierInput { block_pressed: block && !self.block_was, hold_to_block: self.block.starts_with("hold"), ..SoldierInput::default() };
+        let hold_to_block = self.block.starts_with("hold") || self.block == "rehold";
+        let soldier = SoldierInput { block_pressed: block && !self.block_was, hold_to_block, ..SoldierInput::default() };
         self.block_was = block;
         let cmd = ClientCommand { held, actions, has_mouse_scale: true, mouse_scale: 1., has_aspect: true, aspect: 16. / 9., look_count: u32::from(look != 0.), first_person: Some(false), ..Default::default() };
         (cmd, ClientLook { x: look, y: 0. }, soldier, soldier.block_pressed)
@@ -105,7 +118,14 @@ impl JediPilot {
 
 /// One client frame: what came in, the hero asked for, the pilot's steps, the prediction and the drawn poses, and
 /// what goes out.
-fn jedi_frame(c: &mut Client, pilot: &mut JediPilot, now: f64, target: Option<[f64; 3]>, team: u8, out: &mut Vec<(f64, String, bool, Vec<u8>)>, presses: &mut u32) {
+/// The block button as the pilot worked it: his presses, and whether it was down by the tick of each command.
+#[derive(Default)]
+struct Keys {
+    presses: u32,
+    held: HashMap<u32, bool>,
+}
+
+fn jedi_frame(c: &mut Client, pilot: &mut JediPilot, now: f64, target: Option<[f64; 3]>, team: u8, out: &mut Vec<(f64, String, bool, Vec<u8>)>, keys: &mut Keys) {
     c.inbox.sort_by(|a, b| a.0.total_cmp(&b.0));
     let n = c.inbox.partition_point(|x| x.0 <= now);
     for (at, text, bytes) in c.inbox.drain(..n).collect::<Vec<_>>() {
@@ -143,9 +163,10 @@ fn jedi_frame(c: &mut Client, pilot: &mut JediPilot, now: f64, target: Option<[f
     while c.steps < steps {
         c.steps += 1;
         let (cmd, look, soldier, pressed) = pilot.step(c.steps, own_pos.filter(|_| c.receiver.own.alive && hero), target);
-        *presses += u32::from(pressed);
+        keys.presses += u32::from(pressed);
         c.sender.soldier = soldier;
         c.sender.tick(&cmd, &look, &ClientFlightCommand::default(), &c.receiver, c.rtt, now);
+        keys.held.insert(c.sender.command_tick() as u32, cmd.held & (1 << ClientHeld::Block as u8) != 0);
     }
     let alpha = ((now - c.t0) * 0.06).fract();
     c.sender.set_loose(&ClientLook::default(), 1., false, alpha);
@@ -183,7 +204,7 @@ struct Tally {
     // The server, each tick of fight.
     // Each guard's ticks and the state it left to.
     guard_changes: u32, guard_ticks: u32, deflect_entries: u32, holds: Vec<(u32, String)>, reaction_starts: u32,
-    hits: u32, saber_hits: u32, deflects: u32, empty_ticks: u32, block_presses: u32,
+    hits: u32, saber_hits: u32, deflects: u32, empty_ticks: u32, server_dropped_held: u32,
     // His own client, each frame of fight.
     frames: u32, flinch_starts: u32, flinch_frames: u32, block_clip_starts: u32, block_clip_frames: u32,
     drawn_guard_changes: u32, corrections: u32, snaps: u32,
@@ -219,6 +240,7 @@ fn jedi() {
     let mut pilot = JediPilot::new(seed, c.pilot.k, &block);
     let mut to_server: Vec<(f64, String, bool, Vec<u8>)> = Vec::new();
     let mut t = Tally::default();
+    let mut keys = Keys::default();
     let mut host_tick = 0u32;
     let mut cursor = 0u32;
     let mut names: HashMap<u16, String> = HashMap::new();
@@ -350,6 +372,8 @@ fn jedi() {
                         Some((was, since)) if was != guard => {
                             t.guard_changes += 1;
                             if was { t.holds.push((host_tick - since, name.clone())); }
+                            // Back in the stance with energy left on a tick his block button was held.
+                            if was && name == "IDLE" && energy > 1. && keys.held.get(&host_tick) == Some(&true) { t.server_dropped_held += 1; }
                             if debug { println!("JEDIGUARD tick {host_tick} guard {was} -> {guard} after {} ticks, now {name}, energy {energy:.1}, last state {last_state}", host_tick - since); }
                             if guard && name.starts_with("DEFLECT") { t.deflect_entries += 1; }
                         }
@@ -376,7 +400,7 @@ fn jedi() {
         } else {
             now = c.next;
             c.next = now + 1000. / c.fps;
-            jedi_frame(&mut c, &mut pilot, now, target, team, &mut to_server, &mut t.block_presses);
+            jedi_frame(&mut c, &mut pilot, now, target, team, &mut to_server, &mut keys);
             let own_id = (c.receiver.own.id as u32, c.receiver.own.generation as u32);
             let drawn = (c.receiver.own.alive && c.wants.contains(&c.receiver.own.class)).then(|| own_drawn(&c, own_id)).flatten();
             let metres = c.replay.correction_metres;
@@ -406,6 +430,9 @@ fn jedi() {
         }
     }
     // The drawn guard against the server's at the drawn tick.
+    // Guards drawn ending on a tick his block button was held (for the command of that tick).
+    let drawn_dropped_held = drawn_log.windows(2)
+        .filter(|w| w[0].1 && !w[1].1 && keys.held.get(&(w[1].0.round() as u32)) == Some(&true)).count();
     let judged: Vec<bool> = drawn_log.iter().filter_map(|(clock, guard)| truth_guard.get(&(clock.round() as u32)).map(|truth| truth != guard)).collect();
     let wrong = judged.iter().filter(|w| **w).count();
     let secs = f64::from(t.fight_ticks) / 60.;
@@ -417,9 +444,9 @@ fn jedi() {
     let short_to_idle: Vec<_> = holds.iter().filter(|(ticks, to)| *ticks < 40 && to == "IDLE").map(|h| h.0).collect();
     let mut clips: Vec<_> = t.flinch_clips.iter().collect();
     clips.sort_by(|a, b| b.1.cmp(a.1));
-    println!("JEDI spec={spec} class={class_seen} accepted={accepted} wall={:.0}s fight={secs:.1}s | server: guard changes {:.2}/s guard {:.0}% deflect entries {} holds {} (shortest {:?}, to IDLE under 40 ticks {:?}) reactions {:.2}/s hits {:.2}/s (by a saber {:.2}/s) deflects {:.2}/s empty {} ticks block presses {} | drawn: frames {} flinch starts {:.2}/s flinch {:.0}% of frames block-clip starts {:.2}/s block-clip {:.0}% guard changes {:.2}/s guard off the server's {}/{} frames corrections>0.25m {:.1}/min snaps {} | flinch clips {:?}",
+    println!("JEDI spec={spec} class={class_seen} accepted={accepted} wall={:.0}s fight={secs:.1}s | server: guard changes {:.2}/s guard {:.0}% deflect entries {} holds {} (shortest {:?}, to IDLE under 40 ticks {:?}) reactions {:.2}/s hits {:.2}/s (by a saber {:.2}/s) deflects {:.2}/s empty {} ticks block presses {} dropped while held {} | drawn: dropped while held {} frames {} flinch starts {:.2}/s flinch {:.0}% of frames block-clip starts {:.2}/s block-clip {:.0}% guard changes {:.2}/s guard off the server's {}/{} frames corrections>0.25m {:.1}/min snaps {} | flinch clips {:?}",
         started.elapsed().as_secs_f64(), per(t.guard_changes), 100. * f64::from(t.guard_ticks) / f64::from(t.fight_ticks.max(1)), t.deflect_entries,
-        holds.len(), holds.first(), short_to_idle, per(t.reaction_starts), per(t.hits), per(t.saber_hits), per(t.deflects), t.empty_ticks, t.block_presses,
+        holds.len(), holds.first(), short_to_idle, per(t.reaction_starts), per(t.hits), per(t.saber_hits), per(t.deflects), t.empty_ticks, keys.presses, t.server_dropped_held, drawn_dropped_held,
         t.frames, per(t.flinch_starts), 100. * f64::from(t.flinch_frames) / f64::from(t.frames.max(1)), per(t.block_clip_starts), 100. * f64::from(t.block_clip_frames) / f64::from(t.frames.max(1)),
         per(t.drawn_guard_changes), wrong, judged.len(), per(t.corrections) * 60., t.snaps, clips);
     if let Some(w) = trace.as_mut() { w.flush().unwrap(); }

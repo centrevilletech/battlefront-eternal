@@ -75,6 +75,8 @@ bfe-test-alloc = { path = "../bfe-test-alloc" }
 # The rotation tests run a server, which hosts 2005 battles under the test-only open gate.
 bfe-server = { path = "../bfe-server" }
 bfe-test-gate = { path = "../bfe-test-gate" }
+# The simulation's test-only readers, for the headless probes (characters::heronet::jedi).
+sim = { path = "../sim", features = ["test-support"] }
 
 [target.'cfg(unix)'.dependencies]
 # Free disk space before a preparation starts (statvfs through a safe wrapper).
