@@ -32,6 +32,14 @@ pub const START_TRIES: usize = 4;
 pub const NEAR_WALL: f64 = 2.0;
 /// A planned route: `(start_hub, end_hub, apsp_query, start_attach, end_attach)`.
 pub type HubRoute = (usize, usize, RouteQuery, Swbf2Attach, Swbf2Attach);
+
+/// The point of the segment `a`-`b` nearest `p` on the horizontal plane (its height along the segment).
+fn nearest_on_segment(p: Vec3, a: Vec3, b: Vec3) -> Vec3 {
+    let (dx, dz) = (b.x - a.x, b.z - a.z);
+    let len2 = dx * dx + dz * dz;
+    let t = if len2 > 1e-12 { v8math::min(1.0, v8math::max(0.0, ((p.x - a.x) * dx + (p.z - a.z) * dz) / len2)) } else { 0.0 };
+    Vec3::new(a.x + dx * t, a.y + (b.y - a.y) * t, a.z + dz * t)
+}
 const JUMP_ARC_PENALTY: f64 = 2.5;
 const JET_JUMP_ARC_PENALTY: f64 = 4.0;
 
@@ -920,8 +928,10 @@ impl Swbf2Graph {
     /// [`START_TRIES`] tests; the nearest without a wall starts the route, and the flag says so (a detour: its point is
     /// walked to first even when the destination lies in its disc). A hub whose best route goes straight on to the
     /// walled hub (an arc joins them and the walled hub lies on its best route) is passed over: the soldier would
-    /// only be led back to the same wall. If none passes, the plain choice stands. A walk inside an arc's corridor
-    /// is left alone.
+    /// only be led back to the same wall; so is one whose best route runs along the arc the soldier stands by (it
+    /// would lead him back past where he stands, and the next plan from there turns him round again). If none
+    /// passes, the plain choice stands (and the walk itself then steps round a wall's corner on the way, when there
+    /// is one to step round). A walk inside an arc's corridor is left alone.
     pub fn best_hub_route_2d_unwalled(
         &mut self,
         from: Vec3,
@@ -945,12 +955,22 @@ impl Swbf2Graph {
         can_jet: bool,
         walled: &mut dyn FnMut(Vec3, bool) -> bool,
     ) -> (HubRoute, bool) {
-        let (s_hub, _, q, s_att, e_att) = plain;
-        let inside = s_att.kind == 1 || self.contains_hub_2d(s_hub, from);
-        let first = if q.hops == 0 { to } else { self.hubs[s_hub].pos() };
-        if (inside && q.hops > 0) || (q.hops == 0 && s_att.kind == 2) || !walled(first, true) {
+        let (s_hub, _, _, s_att, e_att) = plain;
+        let Some(first) = self.first_point(plain, from, to) else { return (plain, false) };
+        if !walled(first, true) {
             return (plain, false);
         }
+        // The arc in whose corridor the soldier stands, in sight of him: a start hub whose best route runs along it
+        // would lead him back past where he stands (Jabba's lower hall: the hub 8 m south whose route goes back
+        // through the arc he stood on, toward the hub he turned from). Only its corridor, and only with no wall
+        // between him and the arc's nearest point: an arc behind the wall itself (the nearest arc of a soldier
+        // outside every corridor, or Mos Eisley's passage behind its thin wall, whose corridor reaches past it) is
+        // reached round the wall, not past him. One wall test.
+        let by = s_att
+            .arc
+            .filter(|_| s_att.kind == 2)
+            .map(|a| (self.arcs[a].start, self.arcs[a].end))
+            .filter(|&(a, b)| !walled(nearest_on_segment(from, self.hubs[a].pos(), self.hubs[b].pos()), false));
         let (_, e_cands) = self.attach_endpoints_2d(to, mask, can_jet, false);
         // The other hubs nearest first (by distance from their disc's edge, then index), in the candidate list the
         // graph sized at load: a walled start allocates nothing.
@@ -979,12 +999,40 @@ impl Swbf2Graph {
             if s_hub != e_hub && self.leads_back(hub, s_hub, e_hub, q.distance, mask, can_jet) {
                 continue;
             }
+            if by.is_some_and(|(a, b)| self.runs_along(hub, e_hub, q.distance, a, b, mask, can_jet)) {
+                continue;
+            }
             tests += 1;
             if !walled(self.hubs[hub].pos(), false) {
                 return ((hub, e_hub, q, Swbf2Attach::default(), e_att), true);
             }
         }
         (plain, false)
+    }
+
+    /// The point a soldier starting `plain` from `from` walks to first, when the route's start is tested for a wall
+    /// (see [`Self::best_hub_route_2d_unwalled`]): its start hub, or the destination for a plan with no hop. None
+    /// when it is not tested: a start inside a hub disc with hops to go, or a walk inside an arc's corridor.
+    pub fn first_point(&self, plain: HubRoute, from: Vec3, to: Vec3) -> Option<Vec3> {
+        let (s_hub, _, q, s_att, _) = plain;
+        let inside = s_att.kind == 1 || self.contains_hub_2d(s_hub, from);
+        if (inside && q.hops > 0) || (q.hops == 0 && s_att.kind == 2) {
+            return None;
+        }
+        Some(if q.hops == 0 { to } else { self.hubs[s_hub].pos() })
+    }
+
+    /// Whether `hub`'s best route to `e_hub` (of length `best`) runs along the arc between `a` and `b`, either way:
+    /// through both its ends in turn, as short as the best route.
+    #[allow(clippy::too_many_arguments)]
+    fn runs_along(&self, hub: usize, e_hub: usize, best: f64, a: usize, b: usize, mask: u32, can_jet: bool) -> bool {
+        [(a, b), (b, a)].into_iter().any(|(x, y)| {
+            let to_x = self.hub_route_distance(hub, x, mask, can_jet);
+            let along = self.hub_route_distance(x, y, mask, can_jet);
+            let on = self.hub_route_distance(y, e_hub, mask, can_jet);
+            to_x.reachable && along.reachable && on.reachable
+                && to_x.distance + along.distance + on.distance <= best + best * 1e-6 + 1e-6
+        })
     }
 
     /// Whether `hub`'s best route to `e_hub` (of length `best`) goes straight on to `back`: an arc joins the two and
