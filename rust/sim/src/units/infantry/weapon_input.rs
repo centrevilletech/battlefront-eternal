@@ -111,23 +111,11 @@ pub(in crate::units) fn mask_special_actions(
             unit.intent.next_secondary
         };
         let backward = channel == 0 && unit.intent.previous_primary;
-        if forward || backward {
-            let count = arsenal
-                .weapons
-                .iter()
-                .filter(|w| w.in_channel(defs, channel as f64))
-                .count();
-            if count > 1 {
-                for direction in [i32::from(forward), -i32::from(backward)] {
-                    if direction != 0
-                        && !arsenal
-                            .current(defs, channel)
-                            .is_some_and(|i| arsenal.weapons[i].busy())
-                    {
-                        arsenal.selected[channel] = (arsenal.selected[channel]
-                            + f64::from(direction))
-                        .rem_euclid(count as f64);
-                    }
+        // The switch the battle makes this tick (`Arsenal::switched`), on the copy.
+        for direction in [f64::from(u8::from(forward)), -f64::from(u8::from(backward))] {
+            if direction != 0.0 {
+                if let Some(next) = arsenal.switched(defs, channel, direction) {
+                    arsenal.selected[channel] = next;
                 }
             }
         }

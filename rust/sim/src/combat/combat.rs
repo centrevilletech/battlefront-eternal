@@ -370,7 +370,9 @@ fn roll(c: &Combat, world: &mut dyn CombatWorld) -> f64 {
 }
 
 /// PlayerCombat.zooms(def): how many zoom steps.
-fn zoom_count(d: &super::defs::Level) -> usize {
+/// How many zoom steps a weapon level has (unzoomed, ZoomMin, ZoomMax when it rises), for the
+/// battle and the player's own prediction.
+pub(crate) fn zoom_count(d: &super::defs::Level) -> usize {
     let mut count = 1;
     let mut last = 1.0;
     let min = d.get(K::ZoomMin).or(1.0);
@@ -504,14 +506,8 @@ fn aim(c: &mut Combat, b: &Body, eye_height: f64) {
 // The retained control edges are consumed at their original observation point.
 // Reordering this check can accidentally make a held trigger fire again.
 fn fire_blocked(b: &Body, gun_underwater: bool, stick: f64, allow_jump_fall: bool) -> bool {
-    let air_blocked = b.air.is_some_and(|air| {
-        if allow_jump_fall {
-            !matches!(air, Air::Jet | Air::Jump | Air::Fall)
-        } else {
-            air != Air::Jet
-        }
-    });
-    (air_blocked || truthy(b.dive) || b.lock > 0.0 || b.rolled || (b.posture == Posture::Prone && stick > 0.1)) || gun_underwater
+    use super::shared_rules::{air_holds_guns, guns_held};
+    guns_held(air_holds_guns(b.air, allow_jump_fall), truthy(b.dive), b.lock, b.rolled, b.posture == Posture::Prone, stick, gun_underwater)
 }
 
 /// What update reads of the unit's controls (IntentControls take/held).
@@ -955,12 +951,8 @@ fn select_weapons(c: &mut Combat, u: &mut Unit, defs: &CombatDefs, family: bfe_f
         }
     }
     let b = body(u);
-    if b.air.is_some_and(|air| air != Air::Jet)
-        || truthy(b.dive)
-        || b.rolled
-        || !fire_permitted
-        || primary.is_some_and(|p| c.weapons[p].reloading())
-    {
+    let reloading = primary.is_some_and(|p| c.weapons[p].reloading());
+    if super::shared_rules::zoom_ends(b.air.is_some_and(|air| air != Air::Jet), truthy(b.dive), b.rolled || !fire_permitted, reloading) {
         c.zoom_step = 0.0;
     }
     primary
