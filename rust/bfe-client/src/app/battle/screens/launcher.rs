@@ -34,9 +34,9 @@ pub(in crate::app) enum HeroRow {
     Unchanged,
     /// The row appeared at this index of the player's team: the game shows it picked.
     Offered(usize),
-    /// The row went (the offer was taken, declined or ran out): pick this class if the
-    /// picked one went with it.
-    Gone(usize),
+    /// The row went (the offer was taken, declined or ran out): the page goes back to his last ordinary
+    /// class if the picked one went with it.
+    Gone,
 }
 
 /// The awarded hero on the spawn screen, the game's way (its deployment screen lists the hero
@@ -60,7 +60,7 @@ pub(super) fn hero_row(
             rosters[was].pop();
             ids[was].pop();
         }
-        out = HeroRow::Gone(0);
+        out = HeroRow::Gone;
     }
     if let (Some((entry, id)), Some(kept)) = (row, wanted) {
         if rosters[side].len() < MAX_CLASSES {
@@ -365,7 +365,7 @@ mod tests {
         assert_eq!(hero_row(&mut rosters, &mut ids, &mut shown, 0, hero()), HeroRow::Unchanged);
         assert_eq!(rosters[0].len(), 3);
         // Taken, declined or past its 30 s: the row goes.
-        assert_eq!(hero_row(&mut rosters, &mut ids, &mut shown, 0, None), HeroRow::Gone(0));
+        assert_eq!(hero_row(&mut rosters, &mut ids, &mut shown, 0, None), HeroRow::Gone);
         assert_eq!((rosters[0].len(), ids[0].len(), shown.is_none()), (2, 2, true));
     }
 

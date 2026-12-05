@@ -398,11 +398,23 @@ fn deck_under(world: &mut World, ignore: i32, at: [f64; 3], forward: [f64; 3], h
     })
 }
 
-/// The height of the first surface straight under `at`, within reach. One
-/// flyer ray, every craft's hull shown.
-fn deck_height(world: &mut World, ignore: i32, at: [f64; 3]) -> Option<f64> {
+/// Straight under `at`, within reach: the height of the first surface (a craft
+/// parked there included), and of the first surface that is not a craft's (the
+/// deck under a craft, looked through the one craft met first; None under a
+/// second). At most two flyer rays, every craft's hull shown.
+fn floor_under(world: &mut World, ignore: i32, at: [f64; 3]) -> (Option<f64>, Option<f64>) {
     super::hulls_meet(world, HullMeets::Craft, |world| {
-        world.space_ray(at, [0.0, -1.0, 0.0], PROVISIONAL_DECK_REACH, ignore).map(|(_, d)| at[1] - d)
+        let down = [0.0, -1.0, 0.0];
+        let is_craft = |world: &World, body: i32| world.space().is_some_and(|s| matches!(s.body_owner(body), super::SpaceBodyOwner::Fighter(_)));
+        let Some((body, d)) = world.space_ray(at, down, PROVISIONAL_DECK_REACH, ignore) else { return (None, None) };
+        let first = Some(at[1] - d);
+        if !is_craft(world, body) {
+            return (first, first);
+        }
+        let floor = world.space_ray(at, down, PROVISIONAL_DECK_REACH, body)
+            .filter(|(below, _)| !is_craft(world, *below))
+            .map(|(_, d)| at[1] - d);
+        (first, floor)
     })
 }
 
@@ -2206,15 +2218,17 @@ impl PilotBots {
     /// on the deck or setting down, and every spot another bot is flying in to,
     /// so it neither blocks a takeoff, lands where a pad brings its next craft,
     /// nor sets down on or into another craft; and where its middle comes
-    /// down on the hangar's deck, the middle height of what lies under all the
-    /// spots weighed: a spot over a pillar's or a strut's top (or a parked
-    /// craft) is passed over for the next roomiest, then (on a track
-    /// whose spot was clear of craft) for one 10 m further in. Only the middle:
+    /// down on the hangar's deck, the lower middle height of the floor under all
+    /// eighteen spots, taken or free (so a crowded hangar's few free spots on
+    /// struts or under beams never outvote its floor): a spot over a pillar's,
+    /// a strut's or a beam's top (or a parked craft) is passed over for the
+    /// next roomiest, then (on a track whose spot was clear of craft) for one
+    /// 10 m further in. Only the middle:
     /// a gunship's wingtips over a hangar's side steps land as before, and
     /// testing its corners sent raiders to worse tracks they then failed to
     /// fly in on. Bounded: nine tracks, each searched inward in eight steps for
     /// the landing region, against the pads, at most the admitted craft slots
-    /// (the caller counts any more) and the bot slots, and at most eighteen
+    /// (the caller counts any more) and the bot slots, and at most thirty-six
     /// deck rays. (The landing region's own floor height, found by one ray at
     /// its centre, did not match its spots' deck on Kashyyyk and Felucia.)
     /// None when the deck is full: every track's spot lies within a
@@ -2231,6 +2245,8 @@ impl PilotBots {
         // a track whose spot is clear of craft, one 10 m further in, should the
         // first spot stand on something.
         let mut spots: [[Option<SpotChoice>; 2]; 9] = [[None; 2]; 9];
+        // Every spot weighed, taken or not, for the deck's height.
+        let mut places = [[[0.0; 3]; 2]; 9];
         for (k, track_spots) in spots.iter_mut().enumerate() {
             let track = (k as f64 - 4.0) / 4.0 * v8math::max(0.0, e.half[0] - 15.0);
             // The first depth on this track inside the landing region, a little past its edge.
@@ -2238,13 +2254,13 @@ impl PilotBots {
                 .map(|i| routes::PROVISIONAL_EXIT_INSIDE + 10.0 * f64::from(i))
                 .find(|d| space.bounds.landing_zone_at(e.track_point(track, *d)).is_some())
                 .map_or(fallback, |d| d + 8.0);
+            places[k] = [e.track_point(track, first), e.track_point(track, first + 10.0)];
             let mut pad_gap = f64::INFINITY;
             for pad in space.pads.iter().filter(|p| e.depth(p.position) > 0.0 && e.near(p.position, 0.0)) {
                 let half = space.profiles.get(pad.profile_index).map_or(0.0, |p| v8math::max(-p.contact_bounds_min[0], p.contact_bounds_max[0]));
                 pad_gap = v8math::min(pad_gap, (e.track(pad.position, 0.0) - track).abs() - half - me);
             }
-            for (slot, depth) in track_spots.iter_mut().zip([first, first + 10.0]) {
-                let spot = e.track_point(track, depth);
+            for (slot, spot) in track_spots.iter_mut().zip(places[k]) {
                 let mut clear = f64::INFINITY;
                 for (at, room) in self.deck_holders(space, f.id) {
                     clear = v8math::min(clear, v8math::hypot(at[0] - spot[0], at[2] - spot[2]) - room - me);
@@ -2255,21 +2271,28 @@ impl PilotBots {
                 *slot = Some((v8math::min(clear, pad_gap), spot, None));
             }
         }
-        // The first surface straight under each spot from where the craft stops
-        // over it to land, and the deck: the middle of those heights (most
-        // spots lie on the hangar's floor; a strut's or a pillar's top stands out).
+        // The first surface straight under each free spot from where the craft
+        // stops over it to land, and the deck: the lower middle of the floor's
+        // height under all eighteen spots, the taken ones looked through to the
+        // floor under their craft (most spots lie on the hangar's floor; a strut's,
+        // a pillar's or a beam's top stands out, however many floor spots are taken).
         let stop = [0.0, PROVISIONAL_SPOT_HEIGHT, 0.0];
         let mut heights = [0.0; 18];
         let mut n = 0;
-        for (_, spot, under) in spots.iter_mut().flatten().flatten() {
-            *under = deck_height(world, ignore, add(*spot, stop));
-            if let Some(h) = *under {
-                heights[n] = h;
-                n += 1;
+        for (track_spots, track_places) in spots.iter_mut().zip(places) {
+            for (slot, place) in track_spots.iter_mut().zip(track_places) {
+                let (first, floor) = floor_under(world, ignore, add(place, stop));
+                if let Some((_, _, under)) = slot {
+                    *under = first;
+                }
+                if let Some(h) = floor {
+                    heights[n] = h;
+                    n += 1;
+                }
             }
         }
         heights[..n].sort_unstable_by(f64::total_cmp);
-        let deck = (n > 0).then(|| heights[n / 2]);
+        let deck = (n > 0).then(|| heights[(n - 1) / 2]);
         // The roomiest spot (the first on a tie) on that deck; the nearer row first.
         for row in [0, 1] {
             loop {
