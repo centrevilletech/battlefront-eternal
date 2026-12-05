@@ -40,7 +40,11 @@ pub struct Obstacle {
 
 /// One ray along `dir` reaching `reach_m`, from the hull's edge chosen by
 /// `probe` (centre, then right, left, top and bottom in turn), past hangar
-/// shield planes a craft flies through. A single cast.
+/// shield planes a craft flies through. A single cast. The top and bottom
+/// are the hull's own: every craft's hull reaches further over its middle
+/// than under it, and a bottom taken as deep as the top lay metres under the
+/// hull, meeting a hangar's deck and the craft parked on it that the hull
+/// itself clears.
 #[allow(clippy::too_many_arguments)]
 pub fn look_along(
     f: &SpaceFighter,
@@ -53,12 +57,11 @@ pub fn look_along(
     reach_m: f64,
 ) -> Option<Obstacle> {
     let span = v8math::max(p.contact_bounds_max[0].abs(), p.contact_bounds_min[0].abs());
-    let height = v8math::max(p.contact_bounds_max[1].abs(), p.contact_bounds_min[1].abs());
     let offset = match probe % 5 {
         1 => scale(f.right(), span),
         2 => scale(f.right(), -span),
-        3 => scale(f.up(), height),
-        4 => scale(f.up(), -height),
+        3 => scale(f.up(), v8math::max(0.0, p.contact_bounds_max[1])),
+        4 => scale(f.up(), v8math::min(0.0, p.contact_bounds_min[1])),
         _ => [0.0; 3],
     };
     let origin = add(f.position, offset);

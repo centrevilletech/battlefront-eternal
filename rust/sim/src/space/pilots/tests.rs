@@ -567,6 +567,32 @@ fn a_craft_leaving_its_hangar_holds_the_height_it_rose_to() {
 }
 
 #[test]
+fn the_look_ahead_from_the_hulls_bottom_starts_at_its_bottom() {
+    // A hull reaching 1 m under its middle and 4 m over it, level at 300 m
+    // and heading north over two low blocks: one 2.5 m under the middle (the
+    // hull clears it), one 0.5 m under it (in the hull's way).
+    let over_block = |top: f64| {
+        let tall = SpaceFlightProfile { contact_bounds_min: [-3.0, -1.0, -4.0], contact_bounds_max: [3.0, 4.0, 4.0], ..fighter_profile() };
+        let block = ([-20.0, 280.0, 40.0], [20.0, top, 50.0]);
+        let (mut w, bots) = scene(vec![tall], &[(0, 1, [0.0, 0.0, 0.0])], &[(1, [4.0, 0.0, 0.0])], &[block], |_, _| Vec::new());
+        aloft(&mut w, &bots[0], 0, PilotPhase::Fight);
+        w.space_mut().unwrap().fighters[0].position = [0.0, 300.0, 0.0];
+        w
+    };
+    let look = |w: &mut World, probe: u32| {
+        let s = w.space().unwrap();
+        let (f, p, bounds, cw) = (s.fighters[0].clone(), s.profiles[0].clone(), s.bounds.clone(), s.collision_world);
+        steer::look_along(&f, &p, &bounds, &mut w.collision, cw, probe, [0.0, 0.0, 1.0], 100.0)
+    };
+    let mut w = over_block(297.5);
+    assert!(look(&mut w, 4).is_none(), "the bottom ray passes over a block the hull clears");
+    assert!(look(&mut w, 3).is_none() && look(&mut w, 0).is_none());
+    let mut w = over_block(299.5);
+    let met = look(&mut w, 4).expect("the bottom ray meets a block in the hull's way");
+    assert!((met.distance - 40.0).abs() < 0.5, "{}", met.distance);
+}
+
+#[test]
 fn a_path_name_with_a_wide_character_at_the_tag_boundary_is_not_a_flyer_path() {
     let bounds = SpaceBounds::from_world_json(&parse("{}").unwrap());
     let world = parse(r#"{"paths":[{"name":"type_entitypathéx","nodes":[{"position":[0,0,0]},{"position":[0,0,9]}]}]}"#).unwrap();
