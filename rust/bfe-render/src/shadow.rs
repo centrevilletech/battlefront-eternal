@@ -24,7 +24,8 @@ use std::marker::PhantomData;
 // casters again over a cleared cell (the 2005 game's unit shadows, which its
 // baked surfaces receive without the world's own baked shade) and that cell
 // of it (an atlas two cells wide, each cell the map's size divided by
-// UNIT_MAP_DIVISOR, numbered along its rows), then the draws.
+// UNIT_MAP_DIVISOR, numbered along its rows, the third half that), then the
+// draws.
 pub const S_TARGET: usize = 0;
 pub const S_FROM: usize = 1;
 pub const S_SIZE: usize = 2;
@@ -36,8 +37,13 @@ pub const S_FIRST: usize = 6;
 // the texels keep their shadows sharp at a quarter of the fill (a Space battle's large ships cost the most).
 pub const UNIT_MAP_DIVISOR: usize = 2;
 
-// The lower left corner of unit atlas cell `cell` (two cells a row) for cells
-// `size` texels square, as the 2005 world and unit programs find it.
+// The unit atlas: the first two cells side by side, `size` texels square
+// (the cascade map's size divided by UNIT_MAP_DIVISOR), and the third, for
+// the farthest shadows, half that size in a row of its own below them, as
+// the 2005 world and unit programs find them.
+fn unit_cell_size(cell: f64, size: i32) -> i32 {
+    if cell >= 2. { (size / 2).max(1) } else { size }
+}
 fn unit_cell_origin(cell: f64, size: i32) -> [i32; 2] {
     let cell = cell.max(0.) as i32;
     [(cell % 2) * size, (cell / 2) * size]
@@ -45,8 +51,9 @@ fn unit_cell_origin(cell: f64, size: i32) -> [i32; 2] {
 
 #[cfg(test)]
 #[test]
-fn unit_atlas_cells_run_two_to_a_row() {
+fn unit_atlas_cells_run_two_to_a_row_and_the_third_is_half_size() {
     assert_eq!([0., 1., 2.].map(|c| unit_cell_origin(c, 1024)), [[0, 0], [1024, 0], [0, 1024]]);
+    assert_eq!([0., 1., 2.].map(|c| unit_cell_size(c, 1024)), [1024, 1024, 512]);
 }
 // A draw: program, geometry, first index, how many (indices, or vertices
 // for a geometry without an index), side (0 front faces, 1 back, 2 both),
@@ -173,6 +180,7 @@ impl<C: HasContext> ShadowPass<C> {
         // A unit pass draws into its cell of the unit atlas and clears that
         // cell alone: the other cells hold the other cascades' casters.
         let [x, y] = if self.unit_pass { unit_cell_origin(v[S_UNIT_CELL], size) } else { [0, 0] };
+        let size = if self.unit_pass { unit_cell_size(v[S_UNIT_CELL], size) } else { size };
         // The window a clear keeps to (none: the whole map). A live pass over
         // an empty cache (it holds only the far plane) clears the window the
         // copy would cover: the same depths.

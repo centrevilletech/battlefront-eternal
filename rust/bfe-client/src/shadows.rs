@@ -45,14 +45,17 @@ impl Shadows {
         let mut maps = vec![0; count];
         let mut caches = vec![0; count];
         // The 2005 game's unit shadows fall on its baked surfaces too: the
-        // moving casters alone, for the two nearest cascades, each in a square
-        // cell of one atlas two cells wide, so a program samples them all
-        // through one texture unit.
+        // moving casters alone, for the three nearest cascades (two would end
+        // them about 33 m off, a propeller's shadow at the foot of its tower),
+        // each in a square cell of one atlas two cells wide, so a program
+        // samples them all through one texture unit. The third cell, for the
+        // farthest of them, is half the others' size, in a second row half as
+        // tall (as bfe-render's shadow pass lays the cells out).
         let unit_cells = if swbf2 { count.min(bfe_render::core::UNIT_SHADOW_MAPS) } else { 0 };
         let mut atlas = [0u32; 1];
         let mut samples = Vec::new();
         let unit_size = (size / bfe_render::shadow::UNIT_MAP_DIVISOR).max(1);
-        let atlas_size = [2 * unit_size, unit_cells.div_ceil(2) * unit_size];
+        let atlas_size = [2 * unit_size, unit_size + if unit_cells > 2 { (unit_size / 2).max(1) } else { 0 }];
         let sized = maps.iter_mut().chain(caches.iter_mut()).map(|map| (map, [size, size]))
             .chain(atlas.iter_mut().take(usize::from(unit_cells > 0)).map(|map| (map, atlas_size)));
         for (map, [width, height]) in sized {

@@ -169,7 +169,7 @@ vec4 paintedGround(vec2 ground, float soften) {
 // darkened by a screen quad) fall on its world surfaces at the map's
 // shadow intensity (0.5 without one). A static surface's own shade from
 // buildings is already in its vertex colours, so world surfaces read only
-// the moving casters' own maps (the two nearest cascades, each a cell of
+// the moving casters' own maps (the three nearest cascades, each a cell of
 // unitAtlas) for their sun shadow, drawn while bfeLightMeta.w is set. (Baked
 // surfaces have always read them this way; lit and terrain surfaces do now too.)
 #define BFE_UNIT_SHADOW
@@ -188,7 +188,7 @@ layout(std140) uniform BfeShadow {
   vec2 cascades[4];
 };
 #endif
-// One texture unit for every cascade's casters: an atlas of square cells,
+// One texture unit for all three cascades' casters: an atlas of square cells,
 // two a row (shadow.rs unit_cell_origin). A tap stays inside its cell, as a
 // map of its own clamps at its edge.
 uniform highp sampler2DShadow unitAtlas;
@@ -213,17 +213,37 @@ float bfeUnitMap(int cascade) {
   result += wb.x * wb.y * texture(unitAtlas, vec3(b, reference));
   return result / 9.0;
 }
+// The third cascade's shadows lie past 33 m: their cell is half the others'
+// size, in a row of its own below them, and one comparison tap reads it (the
+// hardware's own two by two filter) in place of the nine-texel filter.
+float bfeUnitFar() {
+  vec4 projected = directionalShadowMatrix[2] * vec4(vWorld, 1.0);
+  vec3 coord = projected.xyz / projected.w;
+  if (coord.z < 0.0 || coord.z > 1.0 || any(lessThan(coord.xy, vec2(0.0))) || any(greaterThan(coord.xy, vec2(1.0)))) return 1.0;
+  vec2 atlas = vec2(textureSize(unitAtlas, 0));
+  float size = atlas.x * 0.25;
+  vec2 at = (vec2(0.0, atlas.x * 0.5) + clamp(coord.xy * size, vec2(0.5), vec2(size - 0.5))) / atlas;
+  return texture(unitAtlas, vec3(at, coord.z + directionalLightShadows[2].shadowBias));
+}
 float bfeUnitRaw() {
   if (bfeLightMeta.w < 0.5) return 1.0;
   float linearDepth = vDepth / cascadeFar;
   if (linearDepth >= 1.0) return 1.0;
+  // Each map hands over to the next over the last tenth of its cascade; the
+  // third fades out at its own end (past the moving casters' 70 m). With two
+  // cascades the second is the last (its end is the shadows' end) and the
+  // third is never read.
   vec2 near = cascades[0];
-  vec2 far = cascades[1];
+  vec2 middle = cascades[1];
+  vec2 far = cascades[2];
   float second = smoothstep(mix(near.x, near.y, 0.9), near.y, linearDepth);
-  float fade = 1.0 - smoothstep(mix(far.x, far.y, 0.9), far.y, linearDepth);
+  float third = middle.y < 1.0 ? smoothstep(mix(middle.x, middle.y, 0.9), middle.y, linearDepth) : 0.0;
+  float fade = middle.y < 1.0 ? 1.0 - smoothstep(mix(far.x, far.y, 0.9), far.y, linearDepth)
+    : 1.0 - smoothstep(mix(middle.x, middle.y, 0.9), middle.y, linearDepth);
   float shadow = 1.0;
   if (second < 1.0) shadow -= (1.0 - bfeUnitMap(0)) * (1.0 - second);
-  if (second > 0.0 && fade > 0.0) shadow -= (1.0 - bfeUnitMap(1)) * second * fade;
+  if (second > 0.0 && third < 1.0) shadow -= (1.0 - bfeUnitMap(1)) * second * (1.0 - third) * (middle.y < 1.0 ? 1.0 : fade);
+  if (third > 0.0 && fade > 0.0) shadow -= (1.0 - bfeUnitFar()) * third * fade;
   return shadow;
 }
 float bfeUnitShade() {
