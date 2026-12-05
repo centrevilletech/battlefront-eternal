@@ -139,8 +139,13 @@ What each kind does:
   them, as Deathmatch.
 - **Flags.** Flag offense bots pick up lying flags, carry them and escort
   friendly carriers (`rust/sim/src/ai/goals/controller.rs`, `FlagView` and
-  `see_flags` fed from `battle::ctf::Ctf`); flag defense guards its subject.
-  Remaining 2-flag CTF bot capture gaps on four map/era pairs are tracked in
+  `see_flags` fed from `battle::ctf::Ctf`). A flag defense defends, as the
+  game's defend order does, either the flag itself wherever it is (at home,
+  lying, or carried) or the flag's home region (its stand): the game draws a
+  number at each new soldier and an odd one defends the flag, so about half
+  do each. It walks to a point picked up to 10 m from its subject on each
+  side and, on arriving, picks the next from where the subject is then; it
+  does not track a carried flag between picks. Remaining 2-flag CTF bot capture gaps on four map/era pairs are tracked in
   the README's known gaps.
 
 The released targeting never starts a fight between two units flagged as
