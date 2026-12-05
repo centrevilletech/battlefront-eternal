@@ -469,5 +469,10 @@ mod settle_tests {
         assert_eq!(roofed, [30.0, 1.0, 0.0], "roofed point must stay as authored");
         // Over void at (100, 1, 0): no floor within 20 m, stays as authored.
         assert_eq!(settle_spawn_in(&mut w, [100.0, 1.0, 0.0]), [100.0, 1.0, 0.0]);
+        // The 2004 rule only lifts, and only in the open: a point above the floor stays where its map put it, and
+        // one under a floor of a mesh (a building's, not the terrain) has that floor over it as a roof and stays too.
+        assert_eq!(super::unbury_spawn_in(&mut w, [0.0, 5.0, 0.0]), [0.0, 5.0, 0.0]);
+        assert_eq!(super::unbury_spawn_in(&mut w, [0.0, 1.0, 0.0]), [0.0, 1.0, 0.0]);
+        assert_eq!(super::unbury_spawn_in(&mut w, [30.0, 1.0, 0.0]), [30.0, 1.0, 0.0]);
     }
 }
