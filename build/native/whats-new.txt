@@ -4,10 +4,5 @@
 # The game shows them once after it updates (What's new), in the update notice, and in Options,
 # UPDATES under separate NEW and BUG FIXES headings. Lines starting with # are comments and are
 # not shown. Write them for each preview in the change that merges it; no dashes between words.
-New: In Battlefront II your own thermal detonators, rockets and mines hurt you too, as in the original game, unless friendly fire is off.
-New: In Battlefront II firing while you sprint shoots at once and ends the sprint, as in the original game; keep sprint held and you run on when you stop.
-New: In Battlefront II a rifle's zoom ends when you sprint, roll, reload or board, and online your zoom follows your key at once.
-Fixed: Battlefront II thermal detonators bounce off floors and walls again and stick only to vehicles and buildings.
-Fixed: In Battlefront II a trigger held while the gun could not fire fires as soon as it is ready, and thrown grenades leave your hand on time.
-Fixed: In Battlefront II a reload carries on when you switch back to the weapon, and online your shots during a jump or a fall show at once.
-Fixed: A 2004 rocket that hits the ground or a wall explodes once, not twice.
+New: Battlefront II soldiers take light from up to four nearby lights at once, and first person weapons stay evenly lit indoors
+Fixed: Battlefront II soldiers no longer turn dark indoors under corridor lights, in caves, palace halls and ship hangars, such as on the Death Star and Tantive IV

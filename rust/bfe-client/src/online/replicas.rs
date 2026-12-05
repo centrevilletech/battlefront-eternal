@@ -297,6 +297,16 @@ pub(crate) fn unit_program_key(family: bfe_family::GameFamily, cascades: usize) 
 fn unit_look(family: bfe_family::GameFamily, light: [f64; 4]) -> [f64; 4] {
     if family == bfe_family::GameFamily::Swbf2 { [1., 0., 0., light[3]] } else { light }
 }
+/// First-person view lighting for a body's sampled unit light. In 2005, the
+/// extended view shader evaluates shade regions per pixel and takes no static
+/// world occlusion on its sun, so it keeps only the map's brightness.
+fn first_person_look(family: bfe_family::GameFamily, light: [f64; 4], sun_seen: f64) -> [f64; 4] {
+    let mut look = unit_look(family, light);
+    if family != bfe_family::GameFamily::Swbf2 {
+        look[0] *= sun_seen;
+    }
+    look
+}
 /// The entity registry a battle's client expects the server to name, from its
 /// own copy of the content.
 pub(crate) fn registry_descriptor(registry: &bfe_content::registry::EntityRegistry, family: bfe_family::GameFamily) -> serde_json::Value {
@@ -1517,12 +1527,12 @@ impl Replicas {
         // whether a 500 m ray from the view toward the sun is clear, eased
         // half the way per 1/30 s.
         if let Some(feet) = self.own_feet {
-            let ray = bfe_sim::collision::Ray { ox: camera[12], oy: camera[13], oz: camera[14], dx: -self.sun[0], dy: -self.sun[1], dz: -self.sun[2] };
-            let blocked = self.collision.borrow_mut().ray_hit(self.world, ray, 500., -1).is_some();
-            self.sun_seen += (if blocked { 0. } else { 1. } - self.sun_seen) * (1. - 0.5f64.powf(self.dt.max(0.) * 30.));
-            let mut look = self.light.at(feet);
-            look[0] *= self.sun_seen;
-            self.first_person.look = look;
+            if self.family != bfe_family::GameFamily::Swbf2 {
+                let ray = bfe_sim::collision::Ray { ox: camera[12], oy: camera[13], oz: camera[14], dx: -self.sun[0], dy: -self.sun[1], dz: -self.sun[2] };
+                let blocked = self.collision.borrow_mut().ray_hit(self.world, ray, 500., -1).is_some();
+                self.sun_seen += (if blocked { 0. } else { 1. } - self.sun_seen) * (1. - 0.5f64.powf(self.dt.max(0.) * 30.));
+            }
+            self.first_person.look = first_person_look(self.family, self.light.at(feet), self.sun_seen);
         }
         if receiver.own.mount_kind != k::VEHICLE {
             self.first_person.frame(&mut self.units, receiver, prediction, &self.guns, camera, cue);
@@ -3045,5 +3055,7 @@ mod walker_aim_tests {
         let shaded = [0.4, 0.5, 0.25, 0.7];
         assert_eq!(unit_look(Swbf1, shaded), shaded);
         assert_eq!(unit_look(Swbf2, shaded), [1., 0., 0., 0.7]);
+        assert_eq!(first_person_look(Swbf1, shaded, 0.25), [0.1, 0.5, 0.25, 0.7]);
+        assert_eq!(first_person_look(Swbf2, shaded, 0.0), [1., 0., 0., 0.7]);
     }
 }

@@ -269,8 +269,17 @@ fn start_check_effect(scene: &mut Scene, look: ([f64; 3], [f64; 3], [f64; 3]), t
     let right = unit([-forward[2], 0., forward[0]]);
     let combat = &mut scene.online.as_mut().ok_or("missing battle presentation")?.combat;
     if bolt {
-        let weapon = combat.bolt_weapon().ok_or("no weapon of the battle fires a bolt")?;
         let origin = std::array::from_fn(|i| aim[i] - forward[i] - 0.5 * right[i]);
+        // A 2005 battle draws its bolts from its mission's round classes, as
+        // a shot another soldier fires; a 2004 one as the player's own round.
+        // A 2005 bolt is short (a rifle round's streak is about a metre): it
+        // starts well inside the left side the check counts.
+        let start: [f64; 3] = std::array::from_fn(|i| origin[i] - 2. * right[i]);
+        if combat.observe_check_bolt(start, right.map(|c| -c)) {
+            eprintln!("effects check: 2005 bolt from {start:.2?}");
+            return Ok(());
+        }
+        let weapon = combat.bolt_weapon().ok_or("no weapon of the battle fires a bolt")?;
         combat.predict(weapon, 0, f64::from(tick), 0, origin, right.map(|c| -c), [0., 0.], &mut |_, _, _| None);
         eprintln!("effects check: bolt of weapon {weapon} from {origin:.2?}");
     } else {
@@ -364,8 +373,8 @@ fn effects_check(
     }
     let most = |pick: fn(&(usize, usize)) -> usize| rows.iter().map(|r| pick(&r.1)).max().unwrap_or(0);
     let (bolts, blasts) = (most(|d| d.0), most(|d| d.1));
-    // A player's predicted bolt shows in a frozen 2004 frame; in a 2005 one
-    // it may not show at all, even without depth reads. Bolts are judged
+    // A battle whose check bolt shows in no reference frame (none of its
+    // weapons fires a bolt) has its blast judged alone. Bolts are judged
     // where a reference draws one (more than a temporal frame's shimmer).
     let judge_bolts = rows.iter().any(|r| (r.2).0 > 1000);
     if !judge_bolts {
