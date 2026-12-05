@@ -18,6 +18,7 @@ pub const MISSION_RECORDER_ARG: &str = "--mission-recorder";
 pub mod audio;
 pub mod canvas;
 mod canopies;
+mod floor_shadow;
 mod lamps;
 pub mod generated_input;
 pub mod host;

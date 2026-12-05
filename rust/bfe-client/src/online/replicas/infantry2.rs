@@ -190,23 +190,23 @@ impl Replicas {
         if self.own_feet.is_some() {
             return self.first_person.look;
         }
-        let ray = bfe_sim::collision::Ray {
-            ox: camera[12],
-            oy: camera[13],
-            oz: camera[14],
-            dx: -self.sun[0],
-            dy: -self.sun[1],
-            dz: -self.sun[2],
-        };
-        let blocked = self
-            .collision
-            .borrow_mut()
-            .ray_hit(self.world, ray, 500., -1)
-            .is_some();
-        self.sun_seen += (if blocked { 0. } else { 1. } - self.sun_seen)
-            * (1. - 0.5f64.powf(self.dt.max(0.) * 30.));
-        let mut look = self.light.at(receiver.own.position);
-        look[0] *= self.sun_seen;
-        look
+        if self.family != bfe_family::GameFamily::Swbf2 {
+            let ray = bfe_sim::collision::Ray {
+                ox: camera[12],
+                oy: camera[13],
+                oz: camera[14],
+                dx: -self.sun[0],
+                dy: -self.sun[1],
+                dz: -self.sun[2],
+            };
+            let blocked = self
+                .collision
+                .borrow_mut()
+                .ray_hit(self.world, ray, 500., -1)
+                .is_some();
+            self.sun_seen += (if blocked { 0. } else { 1. } - self.sun_seen)
+                * (1. - 0.5f64.powf(self.dt.max(0.) * 30.));
+        }
+        super::first_person_look(self.family, self.light.at(receiver.own.position), self.sun_seen)
     }
 }

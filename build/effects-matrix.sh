@@ -28,10 +28,11 @@ for battle in "${battles[@]}"; do
   for path in es desktop; do
     name=$(printf '%s-%s' "$map" "$path" | tr '/:' '__')
     run="$out/$name"
-    mkdir -p "$run/user" "$run/shots"
+    mkdir -p "$run/user" "$run/shots" "$run/home"
     flag=()
     [ $path = desktop ] && flag=(--desktop-gl)
-    BFE_USER_DATA_DIR="$run/user" BFE_NO_DESKTOP_INTEGRATION=1 \
+    # A home of the run's own: nothing written beside the machine owner's settings.
+    HOME="$run/home" BFE_USER_DATA_DIR="$run/user" BFE_NO_DESKTOP_INTEGRATION=1 \
       BFE_BENCH="fixed_battle=$map&owner=1&tick=2400&aiUnits=32&subject=inf&effects=all&view=$run/view.json$extra" \
       "$bin" "${flag[@]}" --content-dir "$content" --skip-update-check --width 2560 --height 1405 \
       --shots-dir "$run/shots" --no-audio > "$run/client.log" 2>&1 || true

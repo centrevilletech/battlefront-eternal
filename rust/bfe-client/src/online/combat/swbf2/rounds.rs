@@ -817,6 +817,24 @@ impl Combat {
         self.observe_mission_shot(shot, false)
     }
 
+    /// The fixed battle's effects check in a 2005 battle: a round of the first
+    /// bolt class (not a beam) the battle's weapons fire, from `position` along
+    /// `direction`, fired half a tick before the coming frame (a rifle round
+    /// flies 3 to 5 m a tick). False when the battle has none.
+    pub fn observe_check_bolt(&mut self, position: [f64; 3], direction: [f64; 3]) -> bool {
+        let Some(round) = self.mission_effects.as_ref().and_then(|mission| {
+            let classes = &mission.rounds.classes;
+            mission.rounds.weapons.values().flatten().flatten().copied()
+                .find(|round| classes.get(round.0).is_some_and(|weapon| weapon.flight.range.is_none()))
+        }) else {
+            return false;
+        };
+        // Asked for between frames: the coming frame is one tick on.
+        let tick = self.tick + 0.5;
+        // A serial no replicated shot carries (every bit set).
+        self.observe_shot(Shot { round, serial: !0, tick, position, direction, contact: None })
+    }
+
     pub(super) fn observe_mission_shot(&mut self, shot: Shot, space: bool) -> bool {
         let Some(mission) = &mut self.mission_effects else {
             return false;

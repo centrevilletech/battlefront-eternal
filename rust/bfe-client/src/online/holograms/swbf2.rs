@@ -63,7 +63,6 @@ pub(super) struct Teams {
 struct Description {
     look: serde_json::Value,
     size: f64,
-    light_radius: f64,
     // neutral, friendly, enemy, locals
     colors: [[f64; 3]; 4],
     turn_on: f64,
@@ -194,7 +193,6 @@ fn describe(posts: &[serde_json::Value], classes: &Value, skeletons: Option<&Val
     Some(Description {
         look,
         size: number(holo, "HoloSize", 1.),
-        light_radius: number(holo, "HoloLightRadius", 8.),
         colors: hologram_colors(holo),
         turn_on: number(post_class, "HoloTurnOnTime", 2.2),
         neutralize_time: number(post_class, "NeutralizeTime", 12.),
@@ -237,15 +235,14 @@ pub(super) fn new(
 ) -> Result<Holograms, String> {
     let described = description(content);
     let listed = content.map["commandPosts"].as_array().cloned().unwrap_or_default();
-    let (look, size, light_radius, colors, times) = match &described {
+    let (look, size, colors, times) = match &described {
         Some(d) => (
             serde_json::from_value::<Look>(d.look.clone()).unwrap_or_default(),
             d.size,
-            d.light_radius,
             d.colors,
             [d.turn_on, d.neutralize_time, d.capture_time],
         ),
-        None => (Look::default(), 1., 0., [[255.; 3]; 4], [2.2, 12., 10.]),
+        None => (Look::default(), 1., [[255.; 3]; 4], [2.2, 12., 10.]),
     };
     let posts = described.as_ref().map_or_else(Vec::new, |d| {
         d.posts.iter().map(|(index, name, anchor)| Post { index: *index, name: name.clone(), anchor: *anchor, landing: false }).collect()
@@ -258,7 +255,13 @@ pub(super) fn new(
         neutralize_time: times[1],
         trace: crate::app::bench::fx().is_some(),
         capture_time: times[2],
-        light_radius,
+        // A 2005 post's hologram lights nothing around it, though its class
+        // names a light (HoloLightRadius): in the 2005 game the floor at the
+        // foot of Mustafar's post 1 stays unlit, and a soldier a metre or two
+        // from a Mos Eisley post's beam shows none of its colour. (A 2004
+        // post's light does tint its floor and pillars.) Lit, it turned a
+        // soldier standing six metres from a friendly post blue-white.
+        light_radius: 0.,
         owner: Posts::new(Descriptor { look, posts: listed }),
         posts,
         pads: Vec::new(),
@@ -424,7 +427,7 @@ mod tests {
         assert_eq!(d.look["imageIntensity"], 0.25);
         assert_eq!(d.look["flickerAlpha"], serde_json::json!([0.1, 0.9]));
         assert_eq!(d.look["visibleDistance"], 200.0);
-        assert_eq!((d.size, d.light_radius), (1.75, 6.5));
+        assert_eq!(d.size, 1.75);
         // An aligned hologram shows the game's team colours, not the class's 2004 keys.
         assert_eq!(d.colors, [[192., 192., 192.], [1., 86., 213.], [223., 32., 32.], [223., 223., 32.]]);
         assert_eq!((d.turn_on, d.neutralize_time, d.capture_time), (1.5, 7., 9.));
