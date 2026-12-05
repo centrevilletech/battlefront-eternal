@@ -461,12 +461,16 @@ impl Holograms {
             let color = [x[f::COLOR], x[f::COLOR + 1], x[f::COLOR + 2]];
             let reach = x[f::REACH] > 0.;
             // Hologram: a point light one metre up the hologram, in its
-            // colour, as bright as the owner's flicker and fade leave it.
-            lights.fixed(
-                [anchor[0], anchor[1] + 1., anchor[2]],
-                [color[0] * x[f::LIGHT], color[1] * x[f::LIGHT], color[2] * x[f::LIGHT]],
-                self.light_radius,
-            );
+            // colour, as bright as the owner's flicker and fade leave it. A
+            // hologram with no reach has none (a light of no range would
+            // reach everything).
+            if self.light_radius > 0. {
+                lights.fixed(
+                    [anchor[0], anchor[1] + 1., anchor[2]],
+                    [color[0] * x[f::LIGHT], color[1] * x[f::LIGHT], color[2] * x[f::LIGHT]],
+                    self.light_radius,
+                );
+            }
             if let Some(model) = if reach { self.beam.take() } else { None } {
                 let mut matrix = Matrix4::default();
                 matrix.make_translation(anchor[0], anchor[1], anchor[2]);
