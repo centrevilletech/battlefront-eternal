@@ -66,8 +66,10 @@ const GUARD_RING: f64 = 4.0;
 /// A guard farther than this from its spot walks back.
 const GUARD_LEASH: f64 = 6.0;
 const GUARD_CHECK: f64 = 1.5;
-/// The game's defend order (a flag defense) walks to points picked up to this far from its subject on each side.
-const DEFEND_SPREAD: f64 = 10.0;
+/// The game's defend order (a flag defense) approaches a point this near and far from its subject.
+const DEFEND_NEAR: (f64, f64) = (2.0, 5.0);
+/// Between approaches it patrols to a point up to this far from where it stands on each side.
+const DEFEND_PATROL: f64 = 15.0;
 /// A flag defense this near its point has arrived and picks the next.
 const DEFEND_ARRIVED: f64 = 2.0;
 /// Enhanced flag defense: seconds a guard of a flag at home goes with no enemy
@@ -147,8 +149,9 @@ enum Plan {
     Roam { dest: Vec3 },
     Patrol { center: Vec3, leg: u8, until: f64 },
     Guard { spot: Vec3, settled: bool },
-    /// A flag defense walking to a point picked near its subject (see [`GoalController::defend_flag`]).
-    Defend { spot: Vec3 },
+    /// A flag defense walking to a point picked near its subject, or on a patrol leg (see
+    /// [`GoalController::defend_flag`]).
+    Defend { spot: Vec3, patrol: bool },
     Follow,
     Attack,
     Objective,
@@ -1425,31 +1428,41 @@ impl GoalController {
         }
     }
 
-    /// The game's defend order as a flag defense carries it out: walk to a point picked at random up to
-    /// [`DEFEND_SPREAD`] from the subject on each side (across the ground), and on arriving there, or when the way
-    /// there fails, pick the next from where the subject is then. Between picks the bot does not track a subject
-    /// that moves: a defense of a carried flag goes to where the carrier was and picks again. Fights come from what
-    /// the released perception shows it on the way.
+    /// The game's defend order as a flag defense carries it out, in turns: an approach to a point a random
+    /// [`DEFEND_NEAR`] from the subject in a random direction (across the ground), then a patrol leg to a point up to
+    /// [`DEFEND_PATROL`] from where the bot stands on each side, then an approach again from where the subject is
+    /// then. A leg ends on arriving or when its way fails. Between approaches the bot does not track a subject that
+    /// moves: a defense of a carried flag goes to near where the carrier was, patrols, and comes back to him. Fights
+    /// come from what the released perception shows it on the way.
     fn defend_flag<C: Changes + ?Sized, M: Mounted, S: Services<C, M>>(
         &mut self, core: &mut GoalCore<'_>, world: &mut World<'_, '_, C, M, S>, character: usize, view: BotView,
         subject: Vec3, position: Vec3,
     ) {
         self.set_hunt(character, None);
-        let held = match self.bots[character].plan {
-            Plan::Defend { spot } if horizontal(position, spot) > DEFEND_ARRIVED => Some(spot),
-            _ => None,
+        let (held, patrol) = match self.bots[character].plan {
+            Plan::Defend { spot, patrol } if horizontal(position, spot) > DEFEND_ARRIVED => (Some(spot), patrol),
+            // The leg ended: the next is the other kind (the first is an approach).
+            Plan::Defend { patrol, .. } => (None, !patrol),
+            _ => (None, false),
         };
         let spot = held.unwrap_or_else(|| {
             let bot = &mut self.bots[character];
             bot.picks = bot.picks.wrapping_add(1);
             let generation = bot.life.map_or(0.0, |(_, generation)| generation);
-            let [dx, dz] = [1, 2].map(|k| spread(life_draw(character, generation, bot.picks.wrapping_mul(2).wrapping_add(k))));
-            Vec3::new(subject.x + DEFEND_SPREAD * dx, subject.y, subject.z + DEFEND_SPREAD * dz)
+            let [a, b] = [1, 2].map(|k| spread(life_draw(character, generation, bot.picks.wrapping_mul(2).wrapping_add(k))));
+            if patrol {
+                Vec3::new(position.x + DEFEND_PATROL * a, position.y, position.z + DEFEND_PATROL * b)
+            } else {
+                let (near, far) = DEFEND_NEAR;
+                let reach = near + (far - near) * (b + 1.0) / 2.0;
+                let turn = a * std::f64::consts::PI;
+                Vec3::new(subject.x + reach * v8math::cos(turn), subject.y, subject.z + reach * v8math::sin(turn))
+            }
         });
-        self.bots[character].plan = Plan::Defend { spot };
+        self.bots[character].plan = Plan::Defend { spot, patrol };
         if let Steer::Moving { failed: true, .. } | Steer::Moving { arrived: true, .. } = self.steer(core, world, character, view, Some(spot), None) {
-            // A point it cannot reach, or the end of the way to it: the next pass picks another.
-            self.bots[character].plan = Plan::Defend { spot: position };
+            // A point it cannot reach, or the end of the way to it: the next pass starts the next leg.
+            self.bots[character].plan = Plan::Defend { spot: position, patrol };
         }
     }
 
@@ -1768,7 +1781,7 @@ impl GoalController {
 #[cfg(test)]
 mod flag_defense {
     #[test]
-    fn about_half_the_flag_defenses_defend_the_flag_itself_and_their_points_spread_ten_metres_each_way() {
+    fn about_half_the_flag_defenses_defend_the_flag_itself_and_their_draws_span_the_whole_range() {
         // 40 characters x 10 lives: an odd draw from 0 to 100 defends the flag.
         let flag = (0..40).flat_map(|c| (1..=10).map(move |g| (c, f64::from(g))))
             .filter(|&(c, g)| super::life_draw(c, g, 0) % 101 % 2 == 1).count();

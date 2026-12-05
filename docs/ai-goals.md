@@ -143,9 +143,10 @@ What each kind does:
   game's defend order does, either the flag itself wherever it is (at home,
   lying, or carried) or the flag's home region (its stand): the game draws a
   number at each new soldier and an odd one defends the flag, so about half
-  do each. It walks to a point picked up to 10 m from its subject on each
-  side and, on arriving, picks the next from where the subject is then; it
-  does not track a carried flag between picks. Remaining 2-flag CTF bot capture gaps on four map/era pairs are tracked in
+  do each. It approaches a point 2 to 5 m from its subject in a random
+  direction, then patrols to a point up to 15 m from where it stands on each
+  side, then approaches again from where the subject is then; it does not
+  track a carried flag between approaches. Remaining 2-flag CTF bot capture gaps on four map/era pairs are tracked in
   the README's known gaps.
 
 The released targeting never starts a fight between two units flagged as
