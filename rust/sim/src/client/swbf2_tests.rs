@@ -725,11 +725,6 @@ mod melee_prediction {
     }
 
     fn run_authority(tuning: &Tuning, m: &ComboMachine) -> Vec<AuthTick> {
-        run_authority_by(tuning, m, RUN, script)
-    }
-
-    /// The authority's soldier and combo for `run` ticks of `script`.
-    fn run_authority_by(tuning: &Tuning, m: &ComboMachine, run: usize, script: fn(usize) -> (u32, Controls)) -> Vec<AuthTick> {
         let (world, mut collision) = floor();
         let mut movement = MovementOwner::new();
         movement.select_family(GameFamily::Swbf2).unwrap();
@@ -737,8 +732,8 @@ mod melee_prediction {
         let mut state = State::new(tuning);
         let mut combo = ComboState::new(m);
         let mut buttons = LifeButtons::default();
-        let mut out = Vec::with_capacity(run);
-        for tick in 0..run {
+        let mut out = Vec::with_capacity(RUN);
+        for tick in 0..RUN {
             let turn = crate::units::infantry::look_turn_scale(
                 tuning.turn_scales(),
                 soldier.posture,
@@ -802,22 +797,6 @@ mod melee_prediction {
         to: usize,
         check_tick: usize,
         authority: Option<Swbf2MeleeAuthority>,
-    ) -> ClientResult {
-        step_client_by(prediction, collision, world, history, from, to, check_tick, authority, script)
-    }
-
-    /// [`step_client`] with the client's own commands from `script`.
-    #[allow(clippy::too_many_arguments)]
-    fn step_client_by(
-        prediction: &mut ClientPrediction,
-        collision: &mut collision::State,
-        world: u32,
-        history: &[AuthTick],
-        from: usize,
-        to: usize,
-        check_tick: usize,
-        authority: Option<Swbf2MeleeAuthority>,
-        script: fn(usize) -> (u32, Controls),
     ) -> ClientResult {
         let mut words = vec![0.; ClientFrame::WORDS + Soldier::WORDS];
         let soldier = history[from].soldier.clone();
@@ -1024,112 +1003,6 @@ mod melee_prediction {
         let next = step_client(&mut pred, &mut collision, world, &history, 13, 13, 13, None);
         assert!(next.check_found);
         assert_eq!(next.check_position, history[13].soldier.position);
-    }
-
-    /// The 2005 guard: IDLE enters DEFLECT on a block press; DEFLECT loops its block clip and leaves on a
-    /// second press from 20 combo frames on, or at empty energy.
-    fn guard_machine() -> ComboMachine {
-        ComboMachine::from_json_value(
-            &json!({
-                "nameHash": "9e1d4c02",
-                "states": [
-                    {
-                        "name": "IDLE",
-                        "children": [
-                            { "key": "Duration", "values": [0.0] },
-                            {
-                                "key": "Transition",
-                                "values": ["DEFLECT"],
-                                "children": [{ "key": "If", "children": [
-                                    { "key": "Break" },
-                                    { "key": "Energy", "values": [">=", 2.5] },
-                                    { "key": "Button", "values": ["FireSecondary", "Press"] }
-                                ] }]
-                            }
-                        ]
-                    },
-                    {
-                        "name": "DEFLECT",
-                        "children": [
-                            { "key": "Animation", "values": ["stand_block_idle"], "children": [{ "key": "Loop" }] },
-                            { "key": "Duration", "values": [0.0] },
-                            { "key": "EnergyRestoreRate", "values": [-10.0] },
-                            { "key": "Deflect", "children": [{ "key": "DeflectAngle", "values": [-110.0, 110.0] }] },
-                            {
-                                "key": "Transition",
-                                "values": ["IDLE"],
-                                "children": [
-                                    { "key": "If", "children": [{ "key": "Break" }, { "key": "Energy", "values": ["<=", 0.0] }] },
-                                    { "key": "Or", "children": [
-                                        { "key": "Break", "values": [20.0, "Frames"] },
-                                        { "key": "Button", "values": ["FireSecondary", "Press"] }
-                                    ] }
-                                ]
-                            }
-                        ]
-                    }
-                ]
-            }),
-            &WeaponMeleeSpec::default(),
-            COMBO_ANIM_FPS,
-            |name| (name == "stand_block_idle").then_some(2.0),
-        )
-        .unwrap()
-    }
-
-    /// A tap of block with the hold-to-block setting: down on tick `at`, up after it.
-    fn tap_at(at: usize, tick: usize) -> (u32, Controls) {
-        let down = tick == at;
-        (0, Controls { block: down, block_pressed: down, hold_to_block: true, ..Controls::default() })
-    }
-
-    fn client_tap(tick: usize) -> (u32, Controls) {
-        tap_at(10, tick)
-    }
-
-    fn server_tap(tick: usize) -> (u32, Controls) {
-        tap_at(12, tick)
-    }
-
-    /// Online, a block tap the server takes two ticks after the client predicted it: the client starts its guard
-    /// two ticks early, and the server's corrections (20 Hz snapshots) bring the guard's clock (a looping state)
-    /// to the server's, so the guard ends on the server's tick, neither early nor dropped and raised again.
-    #[test]
-    fn a_predicted_guard_takes_the_servers_clock_from_a_correction_and_ends_on_its_tick() {
-        const RUN: usize = 120;
-        let tuning = tuning();
-        let m = guard_machine();
-        let history = run_authority_by(&tuning, &m, RUN, server_tap);
-        let deflect = |s: u16| m.states[usize::from(s)].deflect.is_some();
-        let server: Vec<bool> = history.iter().map(|t| deflect(t.pose.state)).collect();
-        assert_eq!(server.iter().position(|&g| g), Some(12));
-        assert_eq!(server.iter().rposition(|&g| g), Some(51), "the minimum, 20 combo frames");
-        let (world, mut collision) = floor();
-        for delay in [4usize, 7] {
-            let mut pred = ClientPrediction::default();
-            pred.configure_actor_for_family(&[0.0], GameFamily::Swbf2).unwrap();
-            pred.configure_swbf2(tuning).unwrap();
-            pred.configure_swbf2_melee(Some(m.clone()));
-            let mut drawn = [false; RUN];
-            for (to, drawn_at) in drawn.iter_mut().enumerate().skip(delay) {
-                let from = to - delay;
-                // 20 Hz BNS1 summaries, at or behind the authority tick.
-                let summary_tick = (from / 3) * 3;
-                let auth = Swbf2MeleeAuthority {
-                    summary_tick: summary_tick as f64,
-                    melee: Some(history[summary_tick].pose),
-                    choked: false,
-                    saber_locked: false,
-                };
-                step_client_by(&mut pred, &mut collision, world, &history, from, to, to, Some(auth), client_tap);
-                *drawn_at = deflect(pred.swbf2_melee().unwrap().state);
-            }
-            assert!(drawn[10], "delay {delay}: the client guards from its own tap");
-            // Once a correction carries the server's guard, the client draws it tick for tick, to its end.
-            for (t, (drawn_at, server_at)) in drawn.iter().zip(&server).enumerate().skip(12 + delay + 3) {
-                assert_eq!(drawn_at, server_at, "delay {delay}, tick {t}: drawn 40..60 {:?}", &drawn[40..60]);
-            }
-        }
     }
 }
 

@@ -7,7 +7,7 @@
 
 use crate::combat::combo::{
     clip_playback_time, ButtonEventHistory, ComboButton, ComboMachine, ComboPosture, ComboState,
-    StateId, ANIMATED_MOVE_BLEND_RATE, NO_STATE,
+    LoopMode, StateId, ANIMATED_MOVE_BLEND_RATE, NO_STATE,
 };
 use crate::gen::{Air, Posture, Soldier};
 use crate::movement::soldier::swbf2::State as Swbf2State;
@@ -260,7 +260,7 @@ impl Swbf2Melee {
 
             if let Some(at_auth) = pred_at_auth.filter(|_| direct_match || boundary_shift) {
                 self.restore_entry(at_auth);
-                if direct_match && self.state.state.0 == pose.state {
+                if direct_match && self.state.state.0 == pose.state && pose.loop_mode != LoopMode::Wrap {
                     let server_eval = v8math::max(0.0, (authority_tick - pose.origin) / 60.0);
                     let delta = server_eval - self.state.eval_time;
                     if v8math::abs(delta) <= SYNC_TOLERANCE_SECS && v8math::abs(delta) > 1e-4 {
@@ -387,12 +387,12 @@ impl Swbf2Melee {
     }
 }
 
-/// Whether the prediction's state at `tick` is the server's: the same state, its clock within
-/// [`SYNC_TOLERANCE_SECS`]. A looping state is compared on its clock too: its time in the state rules
-/// it (a 2005 guard's 20-frame minimum), not only its clip's phase.
 fn pose_matches(snap: &ComboSnap, pose: MeleePose, tick: f64) -> bool {
     if snap.state.0 != pose.state {
         return false;
+    }
+    if pose.loop_mode == LoopMode::Wrap {
+        return true;
     }
     let server_eval = v8math::max(0.0, (tick - pose.origin) / 60.0);
     v8math::abs(snap.eval_time - server_eval) <= SYNC_TOLERANCE_SECS
