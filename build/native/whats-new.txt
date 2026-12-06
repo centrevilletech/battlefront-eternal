@@ -4,5 +4,7 @@
 # The game shows them once after it updates (What's new), in the update notice, and in Options,
 # UPDATES under separate NEW and BUG FIXES headings. Lines starting with # are comments and are
 # not shown. Write them for each preview in the change that merges it; no dashes between words.
-New: The Battlefront II energy bar turns red while you are too tired to sprint, roll or jump, as in the original game
-Fixed: The Battlefront II energy bar no longer stays its normal colour when you are exhausted
+New: In Battlefront II, rolling or jumping with almost no energy left costs the full amount, as in the original game, and the energy bar shows the debt.
+Fixed: In Battlefront II space battles, AI fighters no longer dive into their own ship's hull right after leaving the hangar.
+Fixed: In Battlefront II, AI soldiers sent to destroy an object, like the sea wall gate on Kashyyyk, keep going and shoot on the move instead of stopping for every fight.
+Fixed: Joining a server while it changes map no longer fails: the game waits for the next battle and joins it.

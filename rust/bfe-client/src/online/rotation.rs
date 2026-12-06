@@ -94,12 +94,15 @@ impl Probe {
             });
             return Self { received, cancelled, found: Default::default() };
         }
-        Self::spawn(address, move |s| (s.query == query).then_some(true))
+        // A server loading its next battle answers with the battle before's reply: not yet known.
+        Self::spawn(address, move |s| (!s.loading() && s.query == query).then_some(true))
     }
     // After a join refused for content: true once /info names another battle
     // than the one loaded, false while it still names that one (a real mismatch).
+    // A server loading its next battle (its reply is the battle before's, in the
+    // loading state) is not yet known either way: the probe asks again.
     pub fn changed(address: String, loaded: String) -> Self {
-        Self::spawn(address, move |s| Some(s.query != loaded))
+        Self::spawn(address, move |s| (!s.loading()).then(|| s.query != loaded))
     }
     fn spawn(address: String, decide: impl Fn(&Server) -> Option<bool> + Send + 'static) -> Self {
         let (send, received) = mpsc::channel();
@@ -301,6 +304,55 @@ mod tests {
         assert!(!answer(Probe::changed(address.clone(), now.into())));
         // It plays another battle now: reload into it.
         assert!(answer(Probe::changed(address, "?map=nab2&match=00000000000000000000000000000000".into())));
+        server.join().unwrap();
+    }
+
+    // A join refused while the server changes battle: the server answers with the battle before's
+    // reply in its loading state (the loaded battle, `next` the one loading) until the next battle
+    // runs. The probe keeps asking through the load and then follows the battle that changed; it
+    // never takes the loading reply for the loaded battle still running (a final refusal).
+    #[test]
+    fn a_refused_join_waits_through_a_server_loading_its_next_battle() {
+        use bfe_transport::layout::network_contract as contract;
+        use std::{io::{Read, Write}, net::{Ipv4Addr, TcpListener}, time::Instant};
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        let loaded = "?map=tat1&match=0123456789abcdef0123456789abcdef";
+        let next = "?map=nab2&match=00000000000000000000000000000000";
+        let server = std::thread::spawn(move || {
+            for i in 0..3 {
+                let (mut socket, _) = listener.accept().unwrap();
+                socket.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+                let mut request = Vec::new();
+                let mut chunk = [0; 256];
+                while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                    let n = socket.read(&mut chunk).unwrap();
+                    assert!(n > 0);
+                    request.extend_from_slice(&chunk[..n]);
+                }
+                let mut body = serde_json::json!({"id": "0".repeat(64), "protocol": contract::PROTOCOL, "profile": contract::PROFILE,
+                    "simulation": contract::SIMULATION, "content": "fixture", "query": loaded});
+                if i < 2 {
+                    body["state"] = "loading".into();
+                    body["next"] = serde_json::json!({"query": next, "delayMs": 0});
+                    body["loadingMap"] = "nab2".into();
+                } else {
+                    body["query"] = next.into();
+                }
+                let body = body.to_string();
+                write!(socket, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body).unwrap();
+            }
+        });
+        let probe = Probe::changed(address, loaded.into());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let answer = loop {
+            if let Some(answer) = probe.answer() {
+                break answer;
+            }
+            assert!(Instant::now() < deadline, "no answer");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert!(answer, "the loading reply was taken for the loaded battle still running");
         server.join().unwrap();
     }
 

@@ -172,7 +172,8 @@ pub struct Tuning {
     pub tumble: ControlSpeed,
     pub sprint_accelerate_time: f64,
     pub energy_capacity: f64,
-    /// Lowest balance after a charge, zero for ordinary stock infantry.
+    /// Lowest balance after a charge: minus the class's dearest single charge (a jump, a
+    /// sprinting jump, a roll or a jet ignition), as the game sets it once it has read a class.
     pub energy_floor: f64,
     pub energy_restore: f64,
     pub energy_restore_idle: f64,

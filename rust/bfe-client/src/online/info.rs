@@ -13,6 +13,11 @@ pub struct Server{
     #[serde(default,deserialize_with="Spectators::read")] pub spectators:Spectators,
     /// Set while the battle is over and the next one is announced (the end table).
     #[serde(default)]pub next:Option<NextBattle>,
+    /// `"loading"` while the server loads its next battle (a rotation): the reply is the last
+    /// battle's, `next` names the one loading when known (a released server sends no state).
+    #[serde(default,deserialize_with="optional_text")]pub state:Option<String>,
+    /// The map the server is loading, while it loads one.
+    #[serde(rename="loadingMap",default,deserialize_with="optional_text")]pub loading_map:Option<String>,
     /// The server asks joining players for a password (only JSON `true` locks; a released
     /// server sends no such key).
     #[serde(default,deserialize_with="locked")]pub password:bool,
@@ -32,6 +37,10 @@ fn locked<'de,D:serde::Deserializer<'de>>(deserializer:D)->Result<bool,D::Error>
 fn optional_bool<'de,D:serde::Deserializer<'de>>(deserializer:D)->Result<Option<bool>,D::Error>{
     Ok(serde_json::Value::deserialize(deserializer)?.as_bool())
 }
+/// A text field a reply may leave out or fill with anything else, which is then not there.
+fn optional_text<'de,D:serde::Deserializer<'de>>(deserializer:D)->Result<Option<String>,D::Error>{
+    Ok(serde_json::Value::deserialize(deserializer)?.as_str().map(str::to_owned))
+}
 /// The server's words when a join without a password meets a locked server.
 pub const NEEDS_PASSWORD:&str="This server needs a password.";
 /// A locked server joined without a password: the join ends at its `/info` reply, before any
@@ -40,7 +49,21 @@ pub const NEEDS_PASSWORD:&str="This server needs a password.";
 pub fn asks_first(server:&Server,password:Option<&str>)->Option<&'static str>{
     (server.password&&password.is_none_or(str::is_empty)).then_some(NEEDS_PASSWORD)
 }
+/// The start of a join's error while the server loads its next battle: the join waits for it (as for
+/// a battle announced next) rather than load the battle before, and says so if it waits too long.
+pub const LOADING:&str="The server is loading its next battle";
+/// Whether a join's error is a server loading its next battle ([`LOADING`]).
+pub fn loading(error:&str)->bool{error.starts_with(LOADING)}
+/// The join's error for a server loading its next battle, naming the map it gave: the server's own
+/// text, shown to the player, so printable characters only and at most 32 of them.
+fn loading_error(map:Option<&str>)->String{
+    let map:String=map.unwrap_or_default().chars().filter(|c|!c.is_control()).take(32).collect();
+    let map=if map.trim().is_empty(){String::new()}else{format!(" ({})",map.trim())};
+    format!("{LOADING}{map}. Try again in a moment.")
+}
 impl Server{
+    /// The server is loading its next battle (a rotation): its reply is the battle before's.
+    pub fn loading(&self)->bool{self.state.as_deref()==Some("loading")}
     // Discovery is connection-time HTTP only. Bound the body before parsing
     // so an endpoint cannot make the native admission buffer unbounded.
     pub fn read(address:&str)->Result<Self,String>{
@@ -266,6 +289,7 @@ pub fn identity(path:&Path)->Result<Identity,String>{
         let mut server = super::Server {
             id: String::new(), protocol: 0, profile: String::new(), simulation: String::new(),
             content: "advertised".into(), query: String::new(), name: String::new(), next: None,
+            state: None, loading_map: None,
             spectators: Spectators::Unavailable, password: false, mods: Vec::new(), allow_client_mods: None, statements: Default::default(),
         };
         for query in ["?map=vale&mission=dawn", "?family=swbf2&mission=dawn", "?family=swbf2&map=vale",
@@ -406,6 +430,46 @@ pub fn identity(path:&Path)->Result<Identity,String>{
         let playing:Server=serde_json::from_str(&format!("{{{base}}}")).unwrap();
         assert!(playing.next.is_none());
     }
+    // A server loading its next battle answers with the battle before's reply, its state loading and
+    // the battle it loads as `next`. A join stops at that reply, reading no content and making no
+    // handshake, with an error the join waits on (`app::battle`: as for a battle announced next).
+    #[test]fn a_join_meeting_a_server_loading_its_next_battle_stops_at_the_reply_and_waits(){
+        let body=format!(r#"{{"id":"{}","protocol":{},"profile":"{}","simulation":"{}","content":"c","query":"?map=nab2","next":{{"query":"?map=kas2&match=ab","delayMs":0}},"state":"loading","loadingMap":"kas2"}}"#,
+            "ab".repeat(32),contract::PROTOCOL,contract::PROFILE,contract::SIMULATION);
+        let reply=Server::parse(body.as_bytes()).unwrap();
+        assert!(reply.loading());
+        assert_eq!(reply.loading_map.as_deref(),Some("kas2"));
+        assert_eq!(reply.next.as_ref().map(|n|n.query.as_str()),Some("?map=kas2&match=ab"));
+        let ready=Server::parse(br#"{"id":"x","protocol":3,"profile":"p","simulation":"s","content":"c","query":"?map=nab2"}"#).unwrap();
+        assert!(!ready.loading(),"a ready server's reply has no state");
+        // A state or map of another kind than text is not there, and the rest of the reply reads.
+        let odd=Server::parse(br#"{"id":"x","protocol":3,"profile":"p","simulation":"s","content":"c","query":"?map=nab2","state":1,"loadingMap":{}}"#).unwrap();
+        assert!(!odd.loading() && odd.loading_map.is_none());
+        // The map the server names is shown printable and short.
+        assert_eq!(loading_error(Some("kas2\n\u{1b}[31m")),format!("{LOADING} (kas2[31m). Try again in a moment."));
+        assert_eq!(loading_error(Some(&"x".repeat(100))),format!("{LOADING} ({}). Try again in a moment.","x".repeat(32)));
+        assert_eq!(loading_error(Some(" \n")),format!("{LOADING}. Try again in a moment."));
+        let listener=std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address=listener.local_addr().unwrap().to_string();
+        let served=std::thread::spawn(move||{
+            let (mut stream,_)=listener.accept().unwrap();
+            let (mut request,mut n)=([0u8;1024],0);
+            while !request[..n].windows(4).any(|w|w==b"\r\n\r\n"){n+=std::io::Read::read(&mut stream,&mut request[n..]).unwrap();}
+            let answer=format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len());
+            std::io::Write::write_all(&mut stream,answer.as_bytes()).unwrap();
+        });
+        // No library and no identity at these paths: a join that went past the reply would fail on them.
+        let root=std::env::temp_dir().join("bfe-loading-join-absent");
+        let error=match prepare(&address,&root,&root.join("identity"),"Pilot",None,None,bfe_family::Gate::BUILT){
+            Err(PrepareError::Failed(error))=>error,
+            Err(PrepareError::Refused(error))=>panic!("refused: {error}"),
+            Ok(_)=>panic!("the join went on against a server loading its next battle"),
+        };
+        served.join().unwrap();
+        assert!(loading(&error),"{error}");
+        assert!(error.contains("(kas2)"),"{error}");
+        assert!(!transient(&error),"a loading server answered: the join waits on it by name, not as a silence");
+    }
     #[test]fn a_broken_or_refused_connection_is_worth_another_try(){
         assert!(transient("cannot reach server information endpoint"));
         assert!(transient(&format!("{INTERRUPTED}: Connection reset by peer (os error 104)")));
@@ -461,6 +525,11 @@ pub fn prepare_for_role(address:&str,root:&Path,path:&Path,name:&str,password:Op
     let server=Server::read(address)?;
     if expected.is_some_and(|id|!id.eq_ignore_ascii_case(&server.id)){return Err("The server at the listed address is not the listed server. Refresh the list and try again.".to_string().into());}
     if let Some(words)=asks_first(&server,password){return Err(PrepareError::Refused(words.to_string()));}
+    // A server loading its next battle answers with the battle before: nothing is read or sent for
+    // that one (the caller waits for the next, see `loading`).
+    if server.loading(){
+        return Err(PrepareError::Failed(loading_error(server.loading_map.as_deref())));
+    }
     // The battle's game, and the next one's while it is announced, before any content.
     let mut selection=server.selection().map_err(PrepareError::Refused)?;
     let root=&session_root(root,&server,&selection);
@@ -630,7 +699,7 @@ pub fn listed_server(master:&bfe_online::master::MasterClient,server_id:&str)->R
         stated:battle.family.clone(),mode:Some(battle.mode.clone())
     }).unwrap_or_default();
     let server=Server{id:listing.id.clone(),protocol:listing.protocol.unwrap_or(0) as usize,profile:contract::PROFILE.to_string(),simulation:listing.simulation.clone().unwrap_or_default(),
-        content:listing.content.clone().unwrap_or_default(),query:listing.query.clone().unwrap_or_default(),name:listing.name.clone(),next:None,spectators:listing.spectators,password:listing.password,mods:listing.mods.clone(),allow_client_mods:listing.allow_client_mods,statements};
+        content:listing.content.clone().unwrap_or_default(),query:listing.query.clone().unwrap_or_default(),name:listing.name.clone(),next:None,state:None,loading_map:None,spectators:listing.spectators,password:listing.password,mods:listing.mods.clone(),allow_client_mods:listing.allow_client_mods,statements};
     server.validate()?;Ok((server,listing))
 }
 // The battle a server's answer to our offer names ("battle"), and the next one while it is

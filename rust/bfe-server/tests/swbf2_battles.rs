@@ -184,7 +184,8 @@ fn a_2005_battle_sprints_and_rolls_through_the_server() {
     let tuning = Tuning {
         stand: row(1.0, 0.9, 1.0), crouch: row(0.6, 0.5, 0.9), sprint: row(1.6, 0.45, 0.6),
         jump: row(0.05, 0.05, 0.3), jet: row(0.5, 0.5, 0.5), jetpack: None, roll: row(0.0, 0.0, 0.25),
-        tumble: row(0.0, 0.0, 0.1), sprint_accelerate_time: 0.3, energy_capacity: 50.0, energy_floor: 0.0, energy_restore: 5.0,
+        // The floor is minus the class's dearest single charge, its sprinting jump's 30.
+        tumble: row(0.0, 0.0, 0.1), sprint_accelerate_time: 0.3, energy_capacity: 50.0, energy_floor: -30.0, energy_restore: 5.0,
         energy_restore_idle: 7.5, energy_drain_sprint: 20.0, energy_min_sprint: 10.0, energy_cost_jump: 1.5,
         // A class that names no sprint-jump cost has the 2005 class's own, 30.
         energy_cost_jump_sprint: Some(30.0), energy_cost_roll: 10.0, jump_height: 1.6, jump_forward_speed_factor: 1.2,

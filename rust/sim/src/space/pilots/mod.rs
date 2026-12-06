@@ -131,6 +131,11 @@ pub const PROVISIONAL_HEAVY_FIRE_HULL: f64 = 0.75;
 /// of its hull, and flies clear of their reach first, for at most this long.
 pub const PROVISIONAL_UNDER_GUNS_HULL: f64 = 0.75;
 pub const PROVISIONAL_DISENGAGE_S: f64 = 8.0;
+/// For [`PROVISIONAL_CLEAR_S`] after its launch path a fighter flies no lower than level plus this rise for each unit
+/// of heading, below boost throttle.
+pub const PROVISIONAL_CLEAR_S: f64 = 4.0;
+pub const PROVISIONAL_CLEAR_CLIMB: f64 = 0.1;
+pub const PROVISIONAL_CLEAR_THROTTLE: f64 = 0.85;
 /// A pilot whose class repairs its craft in flight mends a damaged craft (to
 /// the relaunch share) flying away from the enemy's ships instead of flying
 /// home; still under the return share within this distance of its patrol
@@ -309,6 +314,8 @@ struct Bot {
     /// Flying clear of enemy guns before heading home, until this tick.
     disengage_until: u32,
     disengage_dir: [f64; 3],
+    /// Off its launch path: no dive or boost over a hull until this tick.
+    clear_until: u32,
     /// A big hull loss in the latest half second.
     heavy_fire: bool,
     /// The latest hull avoidance (as opposed to a traffic turn) is still on.
@@ -1692,6 +1699,11 @@ impl PilotBots {
             bot.hull_check = share;
         }
 
+        // A fighter just off its launch path neither dives nor boosts for a few seconds: its path can end a few tens of
+        // metres over its own ship, and its first fight turn dived at boost speed toward a target beyond and struck the
+        // ship's hull (Mygeeto's CIS craft, 85 to 105 m/s, 20 m above it). Level, the look-ahead sees a raised part of
+        // the hull in time. A rule of ours.
+        let clearing = bot.phase == PilotPhase::Fight && tick < bot.clear_until && f.state == SpaceFlightState::Flying;
         let mut want: Option<[f64; 3]> = None;
         let mut throttle = 0.0;
         match bot.phase {
@@ -1838,6 +1850,9 @@ impl PilotBots {
                     bot.phase = if pv.transport { PilotPhase::Raid } else { PilotPhase::Fight };
                     bot.step = 0;
                     bot.since = tick;
+                    if !pv.transport {
+                        bot.clear_until = tick.saturating_add((PROVISIONAL_CLEAR_S / super::SPACE_FIXED_DT) as u32);
+                    }
                 } else {
                     let node = self.routes.nodes[bot.node as usize];
                     let to = sub(node, f.position);
@@ -2106,6 +2121,14 @@ impl PilotBots {
                 }
             }
             PilotPhase::Free | PilotPhase::Walk | PilotPhase::Gunner | PilotPhase::ToChair | PilotPhase::Chair => {}
+        }
+
+        if clearing {
+            // Level or climbing, below boost: it still turns toward its fight.
+            if let Some(w) = want {
+                want = Some(unit([w[0], v8math::max(w[1], PROVISIONAL_CLEAR_CLIMB), w[2]]));
+            }
+            throttle = v8math::min(throttle, PROVISIONAL_CLEAR_THROTTLE);
         }
 
         // Inside a hangar a craft below its slowest speed hovers at no throttle;
