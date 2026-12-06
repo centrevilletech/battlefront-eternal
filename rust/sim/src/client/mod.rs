@@ -637,8 +637,8 @@ impl ClientPrediction {
             if let (Some(melee), UnitBody::Soldier(s)) = (self.swbf2_melee.as_deref_mut(), &self.actor.unit.soldier) {
                 // His commands of this life the authority had not taken by its tick: the frame carries every
                 // command not yet acknowledged.
-                let pending = |tick: f64| tick <= frame.authority_tick && commands.chunks_exact(ClientCommand::WORDS)
-                    .any(|row| { let c = ClientCommand::take(row, &[]); c.generation == frame.generation && c.tick == tick });
+                let pending = |tick: f64| tick <= frame.authority_tick && (0..commands.len() / ClientCommand::WORDS)
+                    .any(|i| { let c = ClientCommand::take(&commands[i * ClientCommand::WORDS..], &[]); c.generation == frame.generation && c.tick == tick });
                 melee.reconcile(
                     same_life,
                     frame.authority_tick,
