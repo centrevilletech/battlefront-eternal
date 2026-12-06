@@ -1,6 +1,6 @@
-//! A joined player's own prediction in a 2005 Space battle's hangar, stepped beside the server: the craft parked on
-//! the deck stop his soldier in his prediction as they do on the server (`online::space_hulls`), so walking into one
-//! or jumping against it is not snapped back.
+//! A joined player's own prediction in a 2005 Space battle's hangar, stepped beside the server: the craft on the deck
+//! stop his soldier in his prediction as they do on the server (`online::space_hulls`), so walking into one or jumping
+//! against it is not snapped back.
 use super::*;
 
 fn prepared_root() -> std::path::PathBuf {
@@ -17,30 +17,40 @@ fn script(frame: u32, alive: bool) -> (ClientCommand, ClientLook) {
         command.held = hold(ClientHeld::Forward);
         if frame % 600 < 120 { command.held |= hold(ClientHeld::Sprint); }
         if (200..260).contains(&(frame % 400)) { command.held |= hold(ClientHeld::Right); }
-        if frame.is_multiple_of(15) { command.primary_count = 1; }
+        // A shot as a real click sends it (`press_fire`): the press and the fire action together.
+        if frame.is_multiple_of(15) {
+            command.primary_count = 1;
+            command.actions |= press(ClientAction::FirePrimary);
+        }
         if frame % 240 == 120 { command.actions |= press(ClientAction::Jump); }
         if frame % 900 == 450 || frame % 900 == 500 { command.actions |= press(ClientAction::Crouch); }
     }
     (command, ClientLook { x: if frame.is_multiple_of(3) { 4. } else { 0. }, y: 0. })
 }
 
-/// Space Hoth with two joined players 150 ms from the server each way, playing the join matrix's script for 20 s from
-/// their hangars: player 2 walks along a parked craft and jumps against it. Neither prediction snaps back (a jolt) and
-/// none is corrected by a metre at once. Before the craft were in the soldier's replay, the server stopped player 2 at
-/// the craft his prediction walked through, and he was snapped back 2.6 m.
-#[test]
-#[ignore = "requires BFE_SWBF2_PREPARED"]
-fn a_joined_players_prediction_meets_the_parked_craft_as_the_server_does() {
+/// What one player's prediction did: its snaps, the metres it was corrected by at most at once, the ticks he lived.
+#[derive(Debug)]
+struct Played {
+    snaps: u32,
+    largest: f64,
+    lived: u32,
+}
+
+/// `entry` stepped beside the server with its battle run `before` ticks, then two players joined `delay_ms` from
+/// it each way, playing the join test's script for `ticks` ticks.
+fn play(entry: &str, ai: &str, delay_ms: f64, before: u32, ticks: u32) -> [Played; 2] {
     let root = prepared_root();
-    let entry = "swbf2/spa8:gcw:1flag";
-    let mut battle = SteppedBattle::start(&root, entry, "classic");
+    let mut battle = SteppedBattle::start(&root, entry, ai);
+    for _ in 0..before {
+        battle.step(|_, _| Default::default());
+    }
     for id in ["p1", "p2"] {
-        battle.join(&root, entry, "classic", id, true, true, 150., false);
+        battle.join(&root, entry, ai, id, true, true, delay_ms, false);
     }
     let mut frames = [0u32; 2];
     let mut largest = [0f64; 2];
     let mut corrected = [0f64; 2];
-    for _ in 0..1200 {
+    for _ in 0..ticks {
         let alive: [bool; 2] = std::array::from_fn(|i| battle.clients[i].receiver.own.alive);
         battle.step(|i, r| script(frames[i], r.own.alive));
         for (frame, alive) in frames.iter_mut().zip(alive) {
@@ -55,9 +65,23 @@ fn a_joined_players_prediction_meets_the_parked_craft_as_the_server_does() {
             corrected[i] = client.replay.correction_metres;
         }
     }
-    for (i, client) in battle.clients.iter().enumerate() {
-        assert!(frames[i] > 600, "p{} lived {} of 1200 ticks", i + 1, frames[i]);
-        assert_eq!(client.replay.snaps, 0, "p{}: snapped ({:.2} m corrected, the largest {:.2} m)", i + 1, corrected[i], largest[i]);
-        assert!(largest[i] < 1., "p{}: corrected {:.2} m at once", i + 1, largest[i]);
+    std::array::from_fn(|i| Played {
+        snaps: u32::try_from(battle.clients[i].replay.snaps).unwrap_or(u32::MAX),
+        largest: largest[i],
+        lived: frames[i],
+    })
+}
+
+/// Space Hoth with two joined players 150 ms from the server each way, playing the join test's script for 20 s from
+/// their hangars: player 2 walks along a parked craft and jumps against it. Neither prediction snaps back (a jolt) and
+/// none is corrected by a metre at once. Before the craft were in the soldier's replay, the server stopped player 2 at
+/// the craft his prediction walked through, and he was snapped back 2.6 m.
+#[test]
+#[ignore = "requires BFE_SWBF2_PREPARED"]
+fn a_joined_players_prediction_meets_the_parked_craft_as_the_server_does() {
+    for (i, p) in play("swbf2/spa8:gcw:1flag", "classic", 150., 0, 1200).iter().enumerate() {
+        assert!(p.lived > 600, "p{} lived {} of 1200 ticks", i + 1, p.lived);
+        assert_eq!(p.snaps, 0, "p{}: snapped {p:?}", i + 1);
+        assert!(p.largest < 1., "p{}: corrected {:.2} m at once", i + 1, p.largest);
     }
 }
