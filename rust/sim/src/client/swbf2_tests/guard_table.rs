@@ -1,16 +1,22 @@
 //! The 2005 guard's table, cell by cell: a saber hero's guard on the server and as his own prediction draws it,
 //! for every way into and out of the guard, every block edge around its 20-frame minimum, both block settings,
-//! inputs the server takes on time or late, every relation of the correction's ticks to the shared display's (the
-//! display of the correction's own tick, `Own`, or the 20 Hz display on time, late or lost, `Summary`), with and
-//! without his own combo record (kind 38) in his correction's datagram.
+//! inputs the server takes on time or late, with and without his own combo record (kind 38).
+//!
+//! The way is the real one: the server publishes on every third tick, each publication's own datagram (his
+//! correction, and his combo record when the server writes it) and shared display leave together, and each arrives
+//! after the cell's delay, late, out of order or not at all as the cell's channel says. His prediction reconciles
+//! only when a newer own datagram arrives, and runs on between, as the client's replay does.
 //!
 //! The property, on every cell: the server keeps the table's invariants (I1 to I5 below), and on every predicted
 //! tick the drawn combo state is the server's at that tick, except inside the window a late input opens: from the
-//! input's own tick until the first correction that carries the server's state after it reaches the client.
+//! input's own tick until a reconciled correction tells him the server's state (the correction's own tick with the
+//! record, its display's without) at or after both the tick the server took the input and the tick it first changed
+//! the server's course from the one his prediction runs. A late press can wait, unseen in any state or clock, until a
+//! state's end; the tables count the cells drawn otherwise with the window closing at the input's tick alone too.
 //!
-//! With the record the property holds on every cell; on the 20 Hz display alone (an older server), cells with late
-//! inputs do not (`the_whole_guard_table` counts them). A second table plays swings, the chain to a second swing and
-//! the jump attack the same way (`the_whole_attack_table`).
+//! With the record the property holds on every cell; on the display alone (an older server), cells with late inputs
+//! do not (`the_whole_guard_table` counts them). A second table plays swings, two chains, a carry-over past a swing's
+//! end and the jump attack the same way (`the_whole_attack_table`).
 use super::*;
 use crate::client::{ClientPrediction, Swbf2MeleeAuthority};
 use crate::combat::combo::{step_soldier_combo_and_move_carrying, ComboButton, ComboMachine, ComboState, WeaponMeleeSpec, COMBO_ANIM_FPS};
@@ -105,25 +111,76 @@ struct Cell {
     jumps: bool,
 }
 
+/// The server publishes on every third tick (20 Hz). A publication's own datagram (his correction, with his combo
+/// record when the server writes it) and its shared display leave together.
+const PUBLISH: usize = 3;
+
+/// Which publications a way loses, by publication number (`tick / PUBLISH`).
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Channel {
-    /// The shared display of the correction's own tick.
-    Own,
-    /// The 20 Hz display, `lag` ticks behind the correction, every fourth one lost when `lossy`.
-    Summary { lag: usize, lossy: bool },
+enum Loss {
+    No,
+    /// Every `n`th, from the `phase`th.
+    OneIn(usize, usize),
+    /// Two in a row of every eight.
+    Pair,
+    /// Every one of the ticks from the first to the last.
+    Between(usize, usize),
 }
 
-impl Channel {
-    fn summary_tick(self, authority: usize) -> usize {
+impl Loss {
+    fn loses(self, publication: usize) -> bool {
         match self {
-            Channel::Own => authority,
-            Channel::Summary { lag, lossy } => {
-                let tick = authority.saturating_sub(lag) / 3 * 3;
-                if lossy && (tick / 3) % 4 == 3 { tick.saturating_sub(3) } else { tick }
-            }
+            Loss::No => false,
+            Loss::OneIn(n, phase) => publication % n == phase,
+            Loss::Pair => publication % 8 >= 6,
+            Loss::Between(first, last) => (first..=last).contains(&(publication * PUBLISH)),
         }
     }
 }
+
+/// How his publications reach him: the own datagram `delay` ticks (the cell's) after its tick, 4 ticks later still
+/// for every fifth when `jitter` (so it arrives after the next one, which he takes instead), unless `own` loses it;
+/// the display `lag` ticks after the own datagram unless `display` loses it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Channel {
+    own: Loss,
+    display: Loss,
+    lag: usize,
+    jitter: bool,
+}
+
+impl Channel {
+    const CLEAN: Channel = Channel { own: Loss::No, display: Loss::No, lag: 0, jitter: false };
+
+    fn name(self) -> String {
+        let loss = |l: Loss| match l {
+            Loss::No => "none".to_string(),
+            Loss::OneIn(n, phase) => format!("1 in {n} (from {phase})"),
+            Loss::Pair => "2 in 8".to_string(),
+            Loss::Between(first, last) => format!("ticks {first} to {last}"),
+        };
+        format!("own lost {}, display lost {} {} ticks later{}", loss(self.own), loss(self.display), self.lag,
+            if self.jitter { ", jitter" } else { "" })
+    }
+
+    /// When the publication of tick `p` reaches him, if it does: its own datagram, its display.
+    fn arrivals(self, p: usize, delay: usize) -> (Option<usize>, Option<usize>) {
+        let own = p + delay + if self.jitter && (p / PUBLISH) % 5 == 2 { 4 } else { 0 };
+        ((!self.own.loses(p / PUBLISH)).then_some(own), (!self.display.loses(p / PUBLISH)).then_some(own + self.lag))
+    }
+}
+
+/// The channels the tables play: a clean way, the display a publication late, each datagram lost one in four, the
+/// own datagram lost two in a row, both lost with jitter, and jitter alone.
+const CHANNELS: [Channel; 7] = [
+    Channel::CLEAN,
+    Channel { lag: PUBLISH, ..Channel::CLEAN },
+    Channel { display: Loss::OneIn(4, 3), ..Channel::CLEAN },
+    Channel { own: Loss::OneIn(4, 3), ..Channel::CLEAN },
+    Channel { own: Loss::Pair, ..Channel::CLEAN },
+    Channel { own: Loss::OneIn(4, 1), display: Loss::OneIn(4, 3), lag: 0, jitter: true },
+    Channel { jitter: true, ..Channel::CLEAN },
+];
 
 /// His controls on each tick of the cell's script.
 fn controls(cell: &Cell) -> Vec<Controls> {
@@ -319,6 +376,8 @@ fn frame(
 struct Outcome {
     disagreements: Vec<(usize, u16, u16)>,
     breaches: Vec<String>,
+    /// Ticks drawn otherwise if a late burst's window closed at the burst's end, however late its press acts.
+    strict: usize,
 }
 
 /// The table's server invariants. I1/I5: a guard is raised only on a tick the server took a block press. I2 (hold
@@ -364,32 +423,64 @@ fn breaches(cell: &Cell, m: &ComboMachine, inputs: &[Controls], history: &[Tick]
 
 /// Plays one cell: the server's run, then his prediction frame by frame, the property checked on every tick.
 fn play(cell: &Cell, tuning: Tuning, m: &ComboMachine) -> Outcome {
+    play_traced(cell, tuning, m, false)
+}
+
+/// [`play`], printing every frame when `trace` (a reading aid).
+fn play_traced(cell: &Cell, tuning: Tuning, m: &ComboMachine, trace: bool) -> Outcome {
     let client = controls(cell);
     let inputs = server_inputs(cell, &client);
     let history = authority(&tuning, m, &inputs, cell.energy, cell.jumps);
     let mut outcome = Outcome { breaches: breaches(cell, m, &inputs, &history), ..Outcome::default() };
-    // The windows of the late inputs: from a burst's first command until the first frame whose correction
-    // carries the server's state at or after the burst's end (the record carries the correction's own tick's).
-    let known = |a: usize| if cell.record { a } else { cell.channel.summary_tick(a) };
-    let info = |end: usize| (end..RUN).find(|&a| known(a) >= end).map_or(RUN, |a| a + cell.delay);
-    let windows: Vec<(usize, usize)> = cell.bursts.iter().map(|&(from, to)| (from, info(to))).collect();
+    // Where each late burst first changed the server's course from the one his inputs on time would have taken (what
+    // his prediction runs): a late press can be held, unseen, until a state's end. No correction can tell him of it
+    // before a correction of that tick, nor of the burst before its end.
+    let on_time = authority(&tuning, m, &server_inputs(&Cell { bursts: Vec::new(), ..cell.clone() }, &client), cell.energy, cell.jumps);
+    let changed: Vec<usize> = cell.bursts.iter().map(|&(from, end)| {
+        (from..RUN).find(|&t| history[t].pose.state != on_time[t].pose.state || (history[t].pose.origin - on_time[t].pose.origin).abs() > 1e-6)
+            .map_or(end, |t| t.max(end))
+    }).collect();
     let (world, mut collision) = floor();
     let mut pred = ClientPrediction::default();
     pred.configure_actor_for_family(&[0.0], GameFamily::Swbf2).unwrap();
     pred.configure_swbf2(tuning).unwrap();
     pred.configure_swbf2_melee(Some(m.clone()));
-    for to in cell.delay + 3..RUN {
-        let a = to - cell.delay;
+    // The newest publication whose own datagram (and whose display) has reached him by tick `to`.
+    let newest = |to: usize, display: bool| (0..=to).step_by(PUBLISH)
+        .filter(|&p| { let (own, shown) = cell.channel.arrivals(p, cell.delay); (if display { shown } else { own }).is_some_and(|at| at <= to) })
+        .last();
+    // The newest tick whose server state his reconciled corrections have told him: the correction's own tick with the
+    // record, the display's (no later than the correction) without it. A late input's window lasts until it reaches
+    // the input's server tick.
+    let (mut authority_tick, mut known) = (None, 0);
+    for to in 0..RUN {
+        let Some(a) = newest(to, false) else { continue };
+        let s = newest(to, true);
+        if authority_tick != Some(a) {
+            authority_tick = Some(a);
+            known = known.max(if cell.record { a } else { s.map_or(0, |s| s.min(a)) });
+        }
         let pending: Vec<(usize, Controls)> = (0..=to).filter(|&t| applied_at(cell, t) > a).map(|t| (t, client[t])).collect();
         let held = Controls { block: inputs[a].block, melee_held: inputs[a].melee_held, sprint: inputs[a].sprint, hold_to_block: cell.hold, ..Controls::default() };
-        let s = cell.channel.summary_tick(a);
         let own = cell.record.then(|| (a as f64, OwnMelee::of(history[a].pose.state, history[a].pose.origin).unwrap()));
-        let melee = Swbf2MeleeAuthority { summary_tick: s as f64, melee: Some(history[s].pose), own, choked: false, saber_locked: false };
+        let melee = Swbf2MeleeAuthority { summary_tick: s.map_or(0.0, |s| s as f64), melee: s.map(|s| history[s].pose), own, choked: false, saber_locked: false };
         frame(&mut pred, &mut collision, world, &history[a], a, to, held, &pending, melee, cell.jumps);
         let drawn = pred.swbf2_melee().unwrap().state;
         let server = history[to].pose.state;
-        if drawn != server && !windows.iter().any(|&(from, until)| (from..=until).contains(&to)) {
+        if drawn != server && !cell.bursts.iter().zip(&changed).any(|(&(from, _), &until)| to >= from && known < until) {
             outcome.disagreements.push((to, drawn, server));
+        }
+        if drawn != server && !cell.bursts.iter().any(|&(from, end)| to >= from && known < end) {
+            outcome.strict += 1;
+        }
+        if trace {
+            let mine = pred.swbf2_melee.as_deref().unwrap();
+            let name = |s: u16| m.state_name(crate::combat::combo::StateId(s)).to_string();
+            let events: Vec<(u16, u8, i32)> = mine.state.button_history.events().iter()
+                .map(|e| (e.button as u16, e.flags, jsrt::js_round(to as f64 - (mine.state.button_history.now - e.event_time) * 60.0) as i32)).collect();
+            println!("GUARDTRACE to {to} authority {a} display {s:?} known {known} | drawn {} eval {:.4} grace {} | server {} origin {:.3} | pending {:?} | events {events:?}",
+                name(drawn), mine.state.eval_time * 60.0, mine.state.grace_state, name(server), history[to].pose.origin,
+                pending.iter().map(|p| p.0).collect::<Vec<_>>());
         }
     }
     outcome
@@ -435,6 +526,8 @@ fn cells(delays: &[usize], channels: &[Channel], phases: &[usize], late: &[usize
         let mode = if hold { "hold" } else { "toggle" };
         let mut add = |name: String, script: Vec<(usize, Ev)>, energy: f64| scripts.push((format!("{mode} {name}"), hold, script, energy));
         add("tap".into(), vec![(0, Ev::Down), (1, Ev::Up)], 50.);
+        add("tap in one tick".into(), vec![(0, Ev::Down), (0, Ev::Up)], 50.);
+        add("block and fire in one tick".into(), vec![(0, Ev::Down), (0, Ev::Tap(Fire)), (1, Ev::Up)], 50.);
         for n in [5, 39, 40, 41, 70] {
             add(format!("held {n}"), vec![(0, Ev::Down), (n, Ev::Up)], 50.);
         }
@@ -475,7 +568,9 @@ fn cells(delays: &[usize], channels: &[Channel], phases: &[usize], late: &[usize
 /// A stock-shaped swing chain and jump attack: IDLE swings (ATTACK1, a 0.5 s clip) on a Fire press standing or
 /// crouched, and from the air on a Fire press starts the jump attack's fall (gravity 2.3 times, down to 17.5 m/s,
 /// moving by its clip), which lands into a 0.35 s recovery; ATTACK1 goes on to ATTACK2 (0.6 s) on a Fire press from
-/// its 8th combo frame and otherwise back to IDLE at its end.
+/// its 8th combo frame and otherwise back to IDLE at its end; ATTACK2 goes on to ATTACK3 (0.7 s) on a Fire press
+/// between its 8th and 24th combo frames, which reaches 6 frames past its own 18-frame end: a press in those frames
+/// carries over from the IDLE it ended in, as every stock 2005 combo's chain windows do.
 fn attack_machine() -> ComboMachine {
     let state = |name: &str, children: serde_json::Value| json!({"name": name, "children": children});
     let to = |target: &str, conditions: serde_json::Value| json!({"key": "Transition", "values": [target], "children": [{"key": "If", "children": conditions}]});
@@ -492,7 +587,13 @@ fn attack_machine() -> ComboMachine {
                 to("ATTACK2", json!([{"key": "Break", "values": [8.0, "Frames"]}, fire])),
                 {"key": "Transition", "values": ["IDLE"]}
             ])),
-            state("ATTACK2", json!([{"key": "Animation", "values": ["stand_attack1b"]}, {"key": "Transition", "values": ["IDLE"]}])),
+            state("ATTACK2", json!([
+                {"key": "Animation", "values": ["stand_attack1b"]},
+                {"key": "Duration", "values": [18.0, "Frames"]},
+                to("ATTACK3", json!([{"key": "TimeStart", "values": [8.0, "Frames"]}, {"key": "TimeEnd", "values": [24.0, "Frames"]}, fire])),
+                {"key": "Transition", "values": ["IDLE"]}
+            ])),
+            state("ATTACK3", json!([{"key": "Animation", "values": ["stand_attack1c"]}, {"key": "Transition", "values": ["IDLE"]}])),
             state("JUMPATTACK_FALL", json!([
                 {"key": "Duration", "values": [0.0]},
                 {"key": "Posture", "values": ["Jump"]},
@@ -515,6 +616,7 @@ fn attack_machine() -> ComboMachine {
         |name| match name {
             "stand_attack1a" => Some(0.5),
             "stand_attack1b" => Some(0.6),
+            "stand_attack1c" => Some(0.7),
             _ => None,
         },
     )
@@ -522,14 +624,25 @@ fn attack_machine() -> ComboMachine {
 }
 
 /// Every cell of the swing and jump attack table: one swing, a second press at every frame around the chain's
-/// window and the swing's end, a jump attack at several heights, a jump out of a swing, a swing on landing.
+/// window and the swing's end, a third around the second chain's window, the second swing's end and the carry-over
+/// past it, a jump attack at several heights, a jump out of a swing, a swing on landing, and the presses that come
+/// in one tick (two Fire presses merged, Fire with Jump, Fire with Block).
 fn attack_cells(delays: &[usize], channels: &[Channel], phases: &[usize], late: &[usize], records: &[bool]) -> Vec<Cell> {
     use ComboButton::{Fire, Jump};
     let mut scripts: Vec<Script> = vec![("swing".into(), false, vec![(0, Ev::Tap(Fire))], 50.)];
     for k in [3, 7, 8, 9, 15, 16, 17, 29, 30, 31, 40] {
         scripts.push((format!("swing, again {k}"), false, vec![(0, Ev::Tap(Fire)), (k, Ev::Tap(Fire))], 50.));
     }
-    scripts.push(("swing, again 17, again 40".into(), false, vec![(0, Ev::Tap(Fire)), (17, Ev::Tap(Fire)), (40, Ev::Tap(Fire))], 50.));
+    // ATTACK2 begins on 17: its chain opens on 33, it ends on 53, its window closes on 65.
+    for k in [31, 33, 40, 47, 53, 55, 59, 63, 65, 67] {
+        scripts.push((format!("swing, again 17, again {k}"), false, vec![(0, Ev::Tap(Fire)), (17, Ev::Tap(Fire)), (k, Ev::Tap(Fire))], 50.));
+    }
+    scripts.push(("swing, again 17, again 40, again 59".into(), false,
+        vec![(0, Ev::Tap(Fire)), (17, Ev::Tap(Fire)), (40, Ev::Tap(Fire)), (59, Ev::Tap(Fire))], 50.));
+    // Two edges in one tick.
+    scripts.push(("swing and jump in one tick".into(), false, vec![(0, Ev::Tap(Fire)), (0, Ev::Tap(Jump))], 50.));
+    scripts.push(("swing and block in one tick".into(), false, vec![(0, Ev::Tap(Fire)), (0, Ev::Down), (1, Ev::Up)], 50.));
+    scripts.push(("swing, again 17 with a jump".into(), false, vec![(0, Ev::Tap(Fire)), (17, Ev::Tap(Fire)), (17, Ev::Tap(Jump))], 50.));
     for j in [3, 8, 15, 25, 35] {
         scripts.push((format!("jump, swing {j}"), false, vec![(0, Ev::Tap(Jump)), (j, Ev::Tap(Fire))], 50.));
     }
@@ -563,6 +676,8 @@ fn run(cells: &[Cell], m: &ComboMachine) -> Vec<String> {
     // By the record, the state drawn and the server's: stretches, their ticks, the longest.
     let mut misdrawn: Vec<(String, usize, usize, usize)> = Vec::new();
     let mut broken: Vec<(String, usize)> = Vec::new();
+    // Cells with the record drawn otherwise only while a late press waited unseen (the window closing at its tick).
+    let mut strict: Vec<String> = Vec::new();
     // Cells and failing cells by key: the channel and delay; then also split by on time or late and by the kind
     // of failure (server breach, client drawn otherwise).
     let mut by: Vec<(String, usize, usize)> = Vec::new();
@@ -580,12 +695,13 @@ fn run(cells: &[Cell], m: &ComboMachine) -> Vec<String> {
     for cell in cells {
         let o = play(cell, tuning, m);
         let record = if cell.record { "on" } else { "off" };
-        let key = format!("{:?} delay {} record {record}", cell.channel, cell.delay);
+        let key = format!("{}; delay {} record {record}", cell.channel.name(), cell.delay);
         let timing = if cell.bursts.is_empty() { "on time" } else { "late" };
         let (server, client) = (!o.breaches.is_empty(), !o.disagreements.is_empty());
         tally(key.clone(), server || client);
         tally(format!("{key} | {timing} | server breach"), server);
         tally(format!("{key} | {timing} | drawn otherwise"), client);
+        tally(format!("{key} | {timing} | drawn otherwise with the window closing at the burst's end"), o.strict > 0);
         for ((drawn, shown), n) in stretches(&o.disagreements) {
             let name = |s: u16| m.state_name(crate::combat::combo::StateId(s)).to_string();
             let what = format!("record {record} | {timing} | drawn {} where the server has {}", name(drawn), name(shown));
@@ -607,6 +723,9 @@ fn run(cells: &[Cell], m: &ComboMachine) -> Vec<String> {
                 cell.name, cell.bursts, o.disagreements.len(), o.disagreements.first(), o.breaches.first()
             ));
         }
+        if o.strict > 0 && cell.record && strict.len() < 100 {
+            strict.push(format!("{} | bursts {:?} | {key} | {} ticks", cell.name, cell.bursts, o.strict));
+        }
     }
     for (key, n, bad) in &by {
         println!("GUARDTABLE {key}: {bad} of {n} cells fail");
@@ -617,29 +736,29 @@ fn run(cells: &[Cell], m: &ComboMachine) -> Vec<String> {
     for (what, n) in &broken {
         println!("GUARDBREACH {what}: {n}");
     }
-    // A sample of each kind: on-time cells first.
-    let (on_time, late): (Vec<&String>, Vec<&String>) = failing.iter().partition(|f| f.contains("bursts []"));
+    for line in &strict {
+        println!("GUARDSTRICT {line}");
+    }
+    // A sample of each kind: cells with the record first, then on-time cells.
+    let (with, without): (Vec<&String>, Vec<&String>) = failing.iter().partition(|f| f.contains("record on"));
+    for line in with.iter().take(150) {
+        println!("GUARDFAIL {line}");
+    }
+    let (on_time, late): (Vec<&String>, Vec<&String>) = without.into_iter().partition(|f| f.contains("bursts []"));
     for line in on_time.iter().take(150).chain(late.iter().take(150)) {
         println!("GUARDFAIL {line}");
     }
     failing
 }
 
-const CHANNELS: [Channel; 5] = [
-    Channel::Own,
-    Channel::Summary { lag: 0, lossy: false },
-    Channel::Summary { lag: 2, lossy: false },
-    Channel::Summary { lag: 6, lossy: false },
-    Channel::Summary { lag: 2, lossy: true },
-];
+/// The suite's two channels: the own datagram lost one in four, and both lost with jitter.
+const SUITE: [Channel; 2] = [CHANNELS[3], CHANNELS[5]];
 
-/// The cells the suite plays on every run: both settings, every script, a delay of 4 ticks, the shared display 6
-/// ticks behind and 2 behind with every fourth lost, his own combo record in every correction's datagram, on time
-/// and with a 2- and 5-tick late burst at every edge.
+/// The cells the suite plays on every run: both settings, every script, a delay of 4 ticks, two lossy channels,
+/// his own combo record in every own datagram that arrives, on time and with a 2- and 5-tick late burst at every edge.
 #[test]
 fn the_guard_keeps_its_table_on_the_server_and_in_a_prediction_with_his_own_combo_record() {
-    let channels = [Channel::Summary { lag: 6, lossy: false }, Channel::Summary { lag: 2, lossy: true }];
-    let failing = run(&cells(&[4], &channels, &[30], &[2, 5], &[true]), &machine());
+    let failing = run(&cells(&[4], &SUITE, &[30], &[2, 5], &[true]), &machine());
     assert!(failing.is_empty(), "{} cells fail:\n{}", failing.len(), failing.join("\n"));
 }
 
@@ -647,18 +766,16 @@ fn the_guard_keeps_its_table_on_the_server_and_in_a_prediction_with_his_own_comb
 /// cells otherwise than the server for a while, as clients before the record did; with it, none.
 #[test]
 fn his_own_combo_record_settles_late_inputs_the_shared_display_cannot() {
-    let channels = [Channel::Summary { lag: 2, lossy: false }];
+    let channels = [Channel { lag: PUBLISH, ..Channel::CLEAN }];
     let without = run(&cells(&[4], &channels, &[30], &[5], &[false]), &machine());
     assert!(without.iter().any(|f| f.contains("drawn otherwise on") && !f.contains("drawn otherwise on 0 ")), "a late input misdrawn without the record");
     let with = run(&cells(&[4], &channels, &[30], &[5], &[true]), &machine());
     assert!(with.is_empty(), "{} cells fail with the record:\n{}", with.len(), with.join("\n"));
 }
 
-/// The whole table (a measurement, two minutes in release): both delays, every channel (the display of the
-/// correction's own tick; the 20 Hz display 0, 2 and 6 ticks behind, and 2 behind with every fourth lost), the three
-/// 20 Hz phases, bursts of 1, 2, 3, 5 and 6 ticks at every edge, with and without his own combo record. With the
-/// record no cell fails; without it (an older server) cells with late inputs do on every display channel, which it
-/// counts.
+/// The whole table (a measurement, minutes in release): both delays, every channel, the three phases of the 20 Hz
+/// publications, bursts of 1, 2, 3, 5 and 6 ticks at every edge, with and without his own combo record. With the
+/// record no cell fails; without it (an older server) cells with late inputs do, which it counts.
 #[test]
 #[ignore = "the whole table, a measurement: --ignored --nocapture"]
 fn the_whole_guard_table() {
@@ -667,27 +784,93 @@ fn the_whole_guard_table() {
     assert!(with.is_empty(), "{} cells fail with the record", with.len());
 }
 
-/// The attack table's scripts take the server through every state of its machine: a swing, the chain, the jump
+/// The attack table's scripts take the server through every state of its machine: a swing, both chains, the jump
 /// attack's fall and its landing.
 #[test]
 fn the_attack_table_reaches_every_state_of_its_machine() {
     let m = attack_machine();
     let mut seen = std::collections::BTreeSet::new();
-    for cell in attack_cells(&[4], &[Channel::Own], &[30], &[], &[true]) {
+    for cell in attack_cells(&[4], &[Channel::CLEAN], &[30], &[], &[true]) {
         let inputs = server_inputs(&cell, &controls(&cell));
         seen.extend(authority(&tuning(), &m, &inputs, cell.energy, cell.jumps).iter().map(|t| t.pose.state));
     }
     let names: Vec<&str> = seen.iter().map(|&s| m.state_name(crate::combat::combo::StateId(s))).collect();
-    assert_eq!(names, ["IDLE", "ATTACK1", "ATTACK2", "JUMPATTACK_FALL", "JUMPATTACK_LAND"]);
+    assert_eq!(names, ["IDLE", "ATTACK1", "ATTACK2", "ATTACK3", "JUMPATTACK_FALL", "JUMPATTACK_LAND"]);
 }
 
-/// Swings, the chain to a second swing and the jump attack, played the same way: with his own combo record every
-/// predicted tick outside a late input's window draws the server's state.
+/// Swings, both chains, the carry-over past a swing's end and the jump attack, played the same way: with his own
+/// combo record every predicted tick outside a late input's window draws the server's state.
 #[test]
 fn swings_and_the_jump_attack_are_drawn_as_the_server_has_them_with_his_own_combo_record() {
-    let channels = [Channel::Summary { lag: 6, lossy: false }, Channel::Summary { lag: 2, lossy: true }];
-    let failing = run(&attack_cells(&[4], &channels, &[30], &[2, 5], &[true]), &attack_machine());
+    let failing = run(&attack_cells(&[4], &SUITE, &[30], &[2, 5], &[true]), &attack_machine());
     assert!(failing.is_empty(), "{} cells fail:\n{}", failing.len(), failing.join("\n"));
+}
+
+/// A combo whose first swing's chain window reaches past its end, as every stock 2005 combo's does: ATTACK1 lasts 15
+/// combo frames and goes on to ATTACK2 on a Fire press between its 8th and 20th, so a press in the 5 frames after it
+/// ended carries over from the IDLE it ended in.
+fn carry_over_machine() -> ComboMachine {
+    let state = |name: &str, children: serde_json::Value| json!({"name": name, "children": children});
+    let fire = json!({"key": "Button", "values": ["Fire", "Press"]});
+    ComboMachine::from_json_value(
+        &json!({"nameHash": "5d1e7a22", "states": [
+            state("IDLE", json!([
+                {"key": "Duration", "values": [0.0]},
+                {"key": "Transition", "values": ["ATTACK1"], "children": [{"key": "If", "children": [{"key": "Break"}, fire]}]}
+            ])),
+            state("ATTACK1", json!([
+                {"key": "Animation", "values": ["swing1"]},
+                {"key": "Duration", "values": [15.0, "Frames"]},
+                {"key": "Transition", "values": ["ATTACK2"], "children": [{"key": "If", "children": [
+                    {"key": "TimeStart", "values": [8.0, "Frames"]}, {"key": "TimeEnd", "values": [20.0, "Frames"]}, fire]}]},
+                {"key": "Transition", "values": ["IDLE"]}
+            ])),
+            state("ATTACK2", json!([
+                {"key": "Animation", "values": ["swing2"]},
+                {"key": "Duration", "values": [15.0, "Frames"]},
+                {"key": "Transition", "values": ["IDLE"]}
+            ]))
+        ]}),
+        &WeaponMeleeSpec::default(),
+        COMBO_ANIM_FPS,
+        |_| Some(0.5),
+    )
+    .unwrap()
+}
+
+/// The cells the batch review found drawn otherwise under the real cadence (review c15, blocker 1), each with its own
+/// losses: a late first swing and an on-time second one with the own datagrams of ticks 33 and 36 lost (the second
+/// press must chain) and with that of 33 lost; the carry-over press after a swing that began late, every own datagram
+/// from 33 to 63 lost; the stock guard's second press after a late first one, the same losses; and the merged presses
+/// of the table's own cells ("swing, again 3" late on 30 to 33 and 32 to 35; the toggle "tap, again 5, run at 10, up
+/// 18" late on 30 to 35, 30 to 36 and 31 to 36) on a clean way.
+#[test]
+fn the_reviews_cells_are_drawn_as_the_server_has_them() {
+    use ComboButton::Fire;
+    let cell = |name: &str, hold: bool, script: Vec<(usize, Ev)>, bursts: Vec<(usize, usize)>, own: Loss, jumps: bool| Cell {
+        name: name.into(), hold, script, energy: 50., bursts, delay: 4, channel: Channel { own, ..Channel::CLEAN }, record: true, jumps,
+    };
+    let (attack, guard, carry) = (attack_machine(), machine(), carry_over_machine());
+    let mut cases = vec![
+        (&attack, cell("chain, 33 and 36 lost", true, vec![(30, Ev::Tap(Fire)), (38, Ev::Tap(Fire))], vec![(30, 36)], Loss::Between(33, 36), true)),
+        (&attack, cell("chain, 33 lost", true, vec![(30, Ev::Tap(Fire)), (36, Ev::Tap(Fire))], vec![(30, 36)], Loss::Between(33, 33), true)),
+        (&carry, cell("carry-over, 33 to 63 lost", true, vec![(30, Ev::Tap(Fire)), (70, Ev::Tap(Fire))], vec![(30, 36)], Loss::Between(33, 63), false)),
+        (&guard, cell("toggle second press, 33 to 63 lost", false, vec![(30, Ev::Down), (31, Ev::Up), (64, Ev::Down), (65, Ev::Up)], vec![(30, 36)], Loss::Between(33, 63), false)),
+    ];
+    for (start, burst) in [(30, (30, 33)), (32, (32, 35))] {
+        cases.push((&attack, cell("swing, again 3", false, vec![(start, Ev::Tap(Fire)), (start + 3, Ev::Tap(Fire))], vec![burst], Loss::No, true)));
+    }
+    for burst in [(30, 35), (30, 36), (31, 36)] {
+        let script = vec![(30, Ev::Down), (31, Ev::Up), (35, Ev::Down), (40, Ev::Run(4)), (48, Ev::Up)];
+        cases.push((&guard, cell("toggle tap, again 5, run at 10, up 18", false, script, vec![burst], Loss::No, false)));
+    }
+    for (m, cell) in cases {
+        for delay in [4, 7] {
+            let o = play(&Cell { delay, ..cell.clone() }, tuning(), m);
+            assert!(o.disagreements.is_empty() && o.breaches.is_empty(), "{} bursts {:?} delay {delay}: drawn otherwise {:?}, breaches {:?}",
+                cell.name, cell.bursts, o.disagreements, o.breaches);
+        }
+    }
 }
 
 /// The whole swing and jump attack table, as `the_whole_guard_table` plays the guard's.
@@ -699,6 +882,31 @@ fn the_whole_attack_table() {
     assert!(with.is_empty(), "{} cells fail with the record", with.len());
 }
 
+/// One cell's prediction, frame by frame: GUARDTRACE names the script as the table prints it (with its setting for
+/// the guard's), GUARDMACHINE `attack` or `guard`, GUARDBURST the late burst (`61,63`, or none), GUARDCHANNEL the
+/// channel's place in `CHANNELS`, GUARDDELAY the delay, GUARDPHASE the script's first tick and GUARDRECORD `off` to
+/// play it without the record.
+#[test]
+#[ignore = "a reading aid: GUARDTRACE='swing, again 30' GUARDMACHINE=attack GUARDCHANNEL=5 --ignored --nocapture"]
+fn one_traced_cell() {
+    let var = |name: &str, default: &str| std::env::var(name).unwrap_or_else(|_| default.into());
+    let want = var("GUARDTRACE", "swing, again 30");
+    let attack = var("GUARDMACHINE", "attack") == "attack";
+    let channel = CHANNELS[var("GUARDCHANNEL", "0").parse::<usize>().unwrap()];
+    let delay = var("GUARDDELAY", "4").parse::<usize>().unwrap();
+    let burst: Vec<usize> = var("GUARDBURST", "").split(',').filter_map(|v| v.trim().parse().ok()).collect();
+    let bursts: Vec<(usize, usize)> = burst.chunks_exact(2).map(|b| (b[0], b[1])).collect();
+    let record = var("GUARDRECORD", "on") != "off";
+    let phase = var("GUARDPHASE", "30").parse::<usize>().unwrap();
+    let (m, all) = if attack {
+        (attack_machine(), attack_cells(&[delay], &[channel], &[phase], &[1, 2, 3, 5, 6], &[record]))
+    } else {
+        (machine(), cells(&[delay], &[channel], &[phase], &[1, 2, 3, 5, 6], &[record]))
+    };
+    let cell = all.into_iter().find(|c| c.name == want && c.bursts == bursts).expect("a cell of that name and burst");
+    println!("{:?}", play_traced(&cell, tuning(), &m, true));
+}
+
 /// One cell's server, tick by tick (state, guard, energy, sprinting, the block level and press): for reading a
 /// failing cell. GUARDCELL names the script (as the table prints it, after the setting).
 #[test]
@@ -706,7 +914,7 @@ fn the_whole_attack_table() {
 fn one_guard_cell() {
     let want = std::env::var("GUARDCELL").unwrap_or_else(|_| "hold tap, again 5, run at 10, up 18".into());
     let m = machine();
-    let cell = cells(&[4], &[Channel::Own], &[30], &[], &[true]).into_iter().find(|c| c.name == want).expect("a cell of that name");
+    let cell = cells(&[4], &[Channel::CLEAN], &[30], &[], &[true]).into_iter().find(|c| c.name == want).expect("a cell of that name");
     let client = controls(&cell);
     let inputs = server_inputs(&cell, &client);
     let history = authority(&tuning(), &m, &inputs, cell.energy, cell.jumps);
