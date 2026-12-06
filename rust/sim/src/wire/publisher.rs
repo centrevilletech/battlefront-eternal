@@ -8,6 +8,8 @@ use super::{codec::{self, Result, Writer}, host::Host, own_ring, delivery, Posit
 // journals grow at a publication boundary. Packet bytes and UTF-16 edge
 // statuses share spans, without one f64 word for each byte.
 const CLIENTS: usize = 256;
+/// An own datagram's header and its sections' flags byte (`codec::own_header`, `own_sections`).
+const OWN_HEADER: usize = 21;
 const ARENA: usize = 128 * 1024;
 const OUTPUT_WORDS: usize = 4096;
 
@@ -385,17 +387,28 @@ impl Publisher {
                 // prepareOwn stores exactly the new personal field set, while
                 // a missing correction inherits its chosen baseline's body.
                 // It commits before cosmetic packing, as the prior host did.
-                let prepared = p.ring.write(tick, host.epoch, base, correction.as_ref().map(|c| c.payload), &p.fields.values)?;
-                let (own, previous) = p.ring.prepared(&prepared);
-                // The receiver reads the life from the correction's record and
-                // the team from its payload's header.
-                let mut facts = OwnFacts { client: c.id, epoch: host.epoch, tick, complete: group.is_some(),
-                    correction: correction.as_ref().map(|c| (c.generation, own.payload.as_deref()
-                        .and_then(|b| crate::prediction::corrections::decode_own_player_header(b).ok()).map_or(0, |h| h.team))) };
-                p.correction.0.clear();
-                if let Some(correction) = correction { codec::own_correction_into(&mut p.correction, correction.id, correction.generation, correction.schema,
-                    own.payload.as_deref().unwrap(), previous.and_then(|b| b.payload.as_deref()))?; }
-                codec::world_section_into(&mut p.summaries, &own.summaries, previous.map_or(&[], |b| &b.summaries))?;
+                // The hero combo record is optional: when the datagram would not fit with it, the tick is stored
+                // and sent again without it (his client reconciles that tick from the shared display), and his
+                // correction is never left out for it.
+                let mut facts = loop {
+                    let prepared = p.ring.write(tick, host.epoch, base, correction.as_ref().map(|c| c.payload), &p.fields.values)?;
+                    let (own, previous) = p.ring.prepared(&prepared);
+                    // The receiver reads the life from the correction's record and
+                    // the team from its payload's header.
+                    let facts = OwnFacts { client: c.id, epoch: host.epoch, tick, complete: group.is_some(),
+                        correction: correction.as_ref().map(|c| (c.generation, own.payload.as_deref()
+                            .and_then(|b| crate::prediction::corrections::decode_own_player_header(b).ok()).map_or(0, |h| h.team))) };
+                    p.correction.0.clear();
+                    if let Some(correction) = correction.as_ref() { codec::own_correction_into(&mut p.correction, correction.id, correction.generation, correction.schema,
+                        own.payload.as_deref().unwrap(), previous.and_then(|b| b.payload.as_deref()))?; }
+                    codec::world_section_into(&mut p.summaries, &own.summaries, previous.map_or(&[], |b| &b.summaries))?;
+                    let sections = if p.correction.0.is_empty() { 0 } else { 2 + p.correction.0.len() } + 2 + p.summaries.0.len();
+                    let with_record = p.fields.values.iter().any(|f| f.schema == super::own_melee::SCHEMA);
+                    if !with_record || OWN_HEADER + sections <= codec::MAX_DATAGRAM {
+                        break facts;
+                    }
+                    p.fields.remove_schema(super::own_melee::SCHEMA);
+                };
                 let has_correction = !p.correction.0.is_empty();
                 if !has_correction { facts.correction = None; }
                 // ownDatagramBudget excludes the potential cosmetic length
