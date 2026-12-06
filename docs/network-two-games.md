@@ -797,8 +797,8 @@ codec sends a field only while it differs from the baseline the client
 acknowledged: it is on the wire from a change of his state or clock until he
 acknowledges a datagram that carried it, and costs nothing while a state runs
 (measured in a played fight of two saber heroes, each pressing fire every 25
-ticks and tapping block every 90 over a 60 ms round trip: 158 and 75 bytes a
-second, 9% and 4% of their own datagrams' bytes; none for a trooper). His
+ticks and tapping block every 90 over a 60 ms round trip: 234 and 165 bytes a
+second, 13% and 9% of their own datagrams' bytes; none for a trooper). His
 client takes it with each correction, from that datagram or (when it sent none,
 unchanged) from the datagram it was encoded against, and uses it with that
 correction alone: its tick, his soldier, his life. A keyframe without it, its
