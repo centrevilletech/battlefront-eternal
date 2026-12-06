@@ -1,0 +1,63 @@
+//! A joined player's own prediction in a 2005 Space battle's hangar, stepped beside the server: the craft parked on
+//! the deck stop his soldier in his prediction as they do on the server (`online::space_hulls`), so walking into one
+//! or jumping against it is not snapped back.
+use super::*;
+
+fn prepared_root() -> std::path::PathBuf {
+    let prepared = std::path::PathBuf::from(std::env::var_os("BFE_SWBF2_PREPARED").expect("BFE_SWBF2_PREPARED"));
+    prepared.parent().and_then(std::path::Path::parent).unwrap().to_path_buf()
+}
+
+/// The join matrix's script (`join_matrix_case`) for a player at his `frame`th living turn.
+fn script(frame: u32, alive: bool) -> (ClientCommand, ClientLook) {
+    let press = |action: ClientAction| 1u32 << action as u8;
+    let hold = |held: ClientHeld| 1u32 << held as u8;
+    let mut command = ClientCommand::default();
+    if alive {
+        command.held = hold(ClientHeld::Forward);
+        if frame % 600 < 120 { command.held |= hold(ClientHeld::Sprint); }
+        if (200..260).contains(&(frame % 400)) { command.held |= hold(ClientHeld::Right); }
+        if frame.is_multiple_of(15) { command.primary_count = 1; }
+        if frame % 240 == 120 { command.actions |= press(ClientAction::Jump); }
+        if frame % 900 == 450 || frame % 900 == 500 { command.actions |= press(ClientAction::Crouch); }
+    }
+    (command, ClientLook { x: if frame.is_multiple_of(3) { 4. } else { 0. }, y: 0. })
+}
+
+/// Space Hoth with two joined players 150 ms from the server each way, playing the join matrix's script for 20 s from
+/// their hangars: player 2 walks along a parked craft and jumps against it. Neither prediction snaps back (a jolt) and
+/// none is corrected by a metre at once. Before the craft were in the soldier's replay, the server stopped player 2 at
+/// the craft his prediction walked through, and he was snapped back 2.6 m.
+#[test]
+#[ignore = "requires BFE_SWBF2_PREPARED"]
+fn a_joined_players_prediction_meets_the_parked_craft_as_the_server_does() {
+    let root = prepared_root();
+    let entry = "swbf2/spa8:gcw:1flag";
+    let mut battle = SteppedBattle::start(&root, entry, "classic");
+    for id in ["p1", "p2"] {
+        battle.join(&root, entry, "classic", id, true, true, 150., false);
+    }
+    let mut frames = [0u32; 2];
+    let mut largest = [0f64; 2];
+    let mut corrected = [0f64; 2];
+    for _ in 0..1200 {
+        let alive: [bool; 2] = std::array::from_fn(|i| battle.clients[i].receiver.own.alive);
+        battle.step(|i, r| script(frames[i], r.own.alive));
+        for (frame, alive) in frames.iter_mut().zip(alive) {
+            *frame += u32::from(alive);
+        }
+        for (i, client) in battle.clients.iter_mut().enumerate() {
+            client.sender.preview(&client.receiver);
+            client.replay.frame(&client.receiver, &client.sender);
+            client.replay.present(1., 1. / 60., &client.sender.history.loose, &client.receiver.own);
+            client.receiver.publications.clear();
+            largest[i] = largest[i].max(client.replay.correction_metres - corrected[i]);
+            corrected[i] = client.replay.correction_metres;
+        }
+    }
+    for (i, client) in battle.clients.iter().enumerate() {
+        assert!(frames[i] > 600, "p{} lived {} of 1200 ticks", i + 1, frames[i]);
+        assert_eq!(client.replay.snaps, 0, "p{}: snapped ({:.2} m corrected, the largest {:.2} m)", i + 1, corrected[i], largest[i]);
+        assert!(largest[i] < 1., "p{}: corrected {:.2} m at once", i + 1, largest[i]);
+    }
+}
