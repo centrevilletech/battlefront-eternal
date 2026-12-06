@@ -1625,7 +1625,7 @@ fn block_press_exit(idle: StateId, tr: &TransitionDef, branch: &ConditionGroup) 
             .any(|b| b.button == ComboButton::FireSecondary && matches!(b.mode, ButtonMode::Press | ButtonMode::Tap))
 }
 
-fn state_has_post_end_window(state: &ComboStateDef, end_time: f64) -> bool {
+pub(crate) fn state_has_post_end_window(state: &ComboStateDef, end_time: f64) -> bool {
     state.transitions.iter().any(|tr| {
         !tr.branches.is_empty()
             && tr.branches.iter().any(|br| {
