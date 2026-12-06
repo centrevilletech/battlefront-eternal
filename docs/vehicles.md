@@ -1399,6 +1399,17 @@ underside 0.15 m clear of the deck. Some stock takeoff clips (the X-wing's and
 the Y-wing's) lift the model's root by about the depth of its box on every
 frame; the craft is drawn and its engine fire placed without that lift, as the
 craft already stands that high.
+
+A vehicle spawn keeps up to its SpawnCount craft out and makes the next one
+SpawnTime after it has room, as the game's does. It waits only while a craft it
+made itself still sits in its spawn box (the box of its craft class's collision
+bounds at the spawn, turned by its heading, met by the craft's bounding sphere),
+and while it waits its time holds where it was and counts on once that craft has
+gone. Nothing else holds it: a craft of another spawn parked in the place, or a
+soldier standing there, does not, and the new craft is made round them (a soldier
+is shoved out of the hull). Enhanced adds one wait on top: a craft whose time is
+up waits up to 2 s while a player's soldier stands in its place, and comes the
+tick he steps out; a bot never holds it.
 Inside a landing region MinSpeed falls to a fifth of itself and at most 10,
 MidSpeed to at most 20 and MaxSpeed to at most 60, and the craft slows three
 times faster than it speeds up; with the throttle at rest it flies at MidSpeed

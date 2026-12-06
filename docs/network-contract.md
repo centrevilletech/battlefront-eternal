@@ -19,7 +19,7 @@ world. Its readiness state carries the validated contract to the LAN listener,
 master listing, transport hello and game session. Health checks (`/healthz`)
 inspect the advertised contract as well as process liveness.
 
-The current engine requires `bfe-sim-45`, adapter ABI 4, and own-player
+The current engine requires `bfe-sim-46`, adapter ABI 4, and own-player
 correction schema 11. The server sends the verified entity registry followed by
 a `snapshot-delta-v1` welcome and starts the shared snapshot publisher directly.
 Local and remote worlds use the same records and the same snapshot codec
@@ -282,20 +282,27 @@ shoots on the move. At a rotation the server's `/info` keeps answering through
 the next battle's load, with the battle before's answer in a loading state
 (`"state": "loading"`, `next` and `loadingMap` naming the battle that loads; see
 [native-server.md](native-server.md)); a ready server's answer is unchanged. A
-`bfe-sim-43` peer got the update message; no record kind was added. This
-release keeps protocol 5 and uses `bfe-sim-45`: with the hold-to-block setting
+`bfe-sim-43` peer got the update message; no record kind was added. The
+release after it (Preview 462) kept protocol 5 and used `bfe-sim-45`: with the hold-to-block setting
 a 2005 hero's block let go lasts the original's minimum, a held block always
 keeps the guard, and every way out of a guard drops a block press made in it;
 and the player's own prediction takes a held guard's clock from the server's
-corrections. It adds optional record kind 38, a hero's whole combo state at
+corrections. It added optional record kind 38, a hero's whole combo state at
 the tick of his own correction (its state, its clocks, and the buttons held and
 the presses, taps and holds still waiting in it), carried in his own datagram
 only (24 to 122 bytes, sent while it changes; see
 [network-two-games.md](network-two-games.md), "Hero combo record"). Protocol 5, adapter ABI 4, own-player correction schema 11 and
 the shared combat display (kind 5) are unchanged: a reader that does not know
-kind 38 skips it, and a server that does not name it sends none. A reader of
-this release refuses an own correction for a soldier slot outside the battle.
-A `bfe-sim-44` peer gets the update message.
+kind 38 skips it, and a server that does not name it sends none. A reader
+since that release refuses an own correction for a soldier slot outside the
+battle. A `bfe-sim-44` peer got the update message. This release keeps
+protocol 5 and uses `bfe-sim-46`: a 2005 hangar's vehicle spawn waits only
+while a craft it made itself still sits in its spawn box, and holds its time
+while it waits instead of starting it again; another spawn's craft or a soldier
+in the place no longer holds it; and in Enhanced a craft whose time is up waits
+up to 2 s for a player's soldier standing in its place (see
+[vehicles.md](vehicles.md)). No record kind is added. A `bfe-sim-45` peer gets
+the update message.
 Update clients and dedicated servers together. A 2004 battle publishes and exchanges
 what it did under `bfe-sim-29` and protocol 3: the same input tables,
 numeric adapter and decoder, the same snapshot and own-correction bytes, the
