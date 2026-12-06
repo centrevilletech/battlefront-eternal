@@ -127,6 +127,9 @@ pub struct Work {
     /// The online battle's map once known, for the loading screen to show.
     pub map: Option<(bfe_family::GameFamily, String)>,
     pacing: Pacing,
+    /// Set when the player leaves an online join's loading screen: the admission worker ends its
+    /// waits on the server at once.
+    cancelled: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// How the window spreads display steps over loading frames.
@@ -254,6 +257,7 @@ impl Work {
             let server_target = server_target.clone();
             let snapshot = settings.clone();
             let textures=crate::scene::TextureOptions::discover(&load(),snapshot.interface.get_bool("textureCompression"));
+            let cancelled = Arc::clone(&self.cancelled);
             std::thread::Builder::new()
                 .name("bfe-battle-admission".into())
                 .stack_size(8 << 20)
@@ -300,6 +304,7 @@ impl Work {
                                 server_target,
                                 &snapshot,
                                 textures,
+                                cancelled,
                                 move |family, id| {
                                     let _ = map.send(Message::Map(family, id.to_string()));
                                 },
@@ -403,6 +408,19 @@ impl Work {
     /// The battle is admitted and set up: only the loading screen's clock still runs.
     pub fn ready(&self) -> bool {
         self.ready.is_some()
+    }
+
+    /// Whether the join is still waiting for the server to admit it (the admission worker runs):
+    /// the loading screen can then be left at once (Escape, the controller's back).
+    pub fn awaiting_admission(&self) -> bool {
+        self.started && self.rx.is_some()
+    }
+
+    /// The player left the loading screen: the admission worker ends its waits on the server at
+    /// once and its answer is not taken.
+    pub fn cancel(&mut self) {
+        self.cancelled.store(true, std::sync::atomic::Ordering::Release);
+        self.rx = None;
     }
 
     pub fn handover(

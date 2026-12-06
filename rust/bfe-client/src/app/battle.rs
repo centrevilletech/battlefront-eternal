@@ -245,6 +245,121 @@ impl OnlineAdmission {
     }
 }
 
+/// A join's error when the player leaves the loading screen while it waits on the server
+/// (Escape or the controller's back): the shell is already back at the server list.
+pub(crate) const JOIN_CANCELLED: &str = "The join was cancelled.";
+
+/// Waits `total` in short slices: false as soon as `cancelled` is set.
+fn wait_unless_cancelled(cancelled: &std::sync::atomic::AtomicBool, total: std::time::Duration) -> bool {
+    let until = std::time::Instant::now() + total;
+    loop {
+        if cancelled.load(std::sync::atomic::Ordering::Acquire) {
+            return false;
+        }
+        let left = until.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            return true;
+        }
+        std::thread::sleep(left.min(std::time::Duration::from_millis(50)));
+    }
+}
+
+/// A join's preparation over its direct `targets` (`prepare`: `online::info::prepare_for_role`
+/// for one target), each in turn. A server changing battle or restarting may not answer for a
+/// moment: while every target fails that way, try again for up to ten seconds. The first error
+/// from a server that answered explains more than an unreachable address does. A reply naming a
+/// battle this build will not join ends the join: the server's other addresses name the same
+/// battle. A server whose battle is over (end table) names the next battle (`next_of`, told
+/// once to `announced`), and a server loading its next battle answers with the battle before in
+/// its loading state: in both the join waits until that battle runs and joins it (up to 90 s),
+/// rather than load the finished battle and be turned away. `cancelled` (the player left the
+/// loading screen) is checked before every target and through every wait, in 50 ms slices: the
+/// join ends at once with [`JOIN_CANCELLED`].
+pub(crate) fn join_targets<R>(
+    targets: &[String],
+    cancelled: &std::sync::atomic::AtomicBool,
+    mut prepare: impl FnMut(&str) -> Result<R, crate::online::info::PrepareError>,
+    next_of: impl Fn(&R) -> Option<String>,
+    mut announced: impl FnMut(&str),
+) -> Result<(String, R), String> {
+    use crate::online::info::{loading, transient, unreachable, PrepareError};
+    use std::time::{Duration, Instant};
+    let pause = Duration::from_millis(500);
+    let mut started = Instant::now();
+    let mut between: Option<Instant> = None;
+    let mut failure: Option<(bool, String)> = None;
+    'rounds: loop {
+        let mut retry = true;
+        for target in targets {
+            if cancelled.load(std::sync::atomic::Ordering::Acquire) {
+                return Err(JOIN_CANCELLED.into());
+            }
+            match prepare(target) {
+                Ok(ready) => {
+                    if let Some(next) = next_of(&ready) {
+                        let since = *between.get_or_insert_with(|| {
+                            eprintln!("online join: {target} is between battles; waiting for the next one");
+                            announced(&next);
+                            Instant::now()
+                        });
+                        if since.elapsed() < Duration::from_secs(90) {
+                            started = Instant::now();
+                            if !wait_unless_cancelled(cancelled, pause) {
+                                return Err(JOIN_CANCELLED.into());
+                            }
+                            continue 'rounds;
+                        }
+                    }
+                    eprintln!("online join: {target} answered");
+                    return Ok((target.clone(), ready));
+                }
+                Err(PrepareError::Refused(error)) => {
+                    eprintln!("online join: {target}: {error}");
+                    return Err(error);
+                }
+                // A server loading its next battle answers with the battle before: wait for the
+                // next one as for a battle announced next, and say so if it takes too long.
+                Err(PrepareError::Failed(error)) if loading(&error) => {
+                    let since = *between.get_or_insert_with(|| {
+                        eprintln!("online join: {target} is loading its next battle; waiting for it");
+                        Instant::now()
+                    });
+                    if since.elapsed() < Duration::from_secs(90) {
+                        started = Instant::now();
+                        if !wait_unless_cancelled(cancelled, pause) {
+                            return Err(JOIN_CANCELLED.into());
+                        }
+                        continue 'rounds;
+                    }
+                    eprintln!("online join: {target}: {error}");
+                    retry = false;
+                    failure = Some((true, error));
+                }
+                Err(PrepareError::Failed(error)) => {
+                    eprintln!("online join: {target}: {error}");
+                    retry &= transient(&error);
+                    let answered = !unreachable(&error);
+                    if failure.as_ref().is_none_or(|(had, _)| answered && !had) {
+                        failure = Some((answered, error));
+                    }
+                }
+            }
+        }
+        if !retry || started.elapsed() >= Duration::from_secs(10) {
+            break;
+        }
+        if !wait_unless_cancelled(cancelled, pause) {
+            return Err(JOIN_CANCELLED.into());
+        }
+    }
+    let error = failure.map(|(_, e)| e).unwrap_or_default();
+    Err(if transient(&error) {
+        "The server did not answer: it may be changing battle or restarting. Try again in a moment.".to_string()
+    } else {
+        error
+    })
+}
+
 /// The scene of the battle a join plays: a 2004 battle's from the content
 /// root and its query, as released; a 2005 battle's by the 2005 loader from
 /// the 2005 content folder and its content query, reading the files the
@@ -2054,12 +2169,15 @@ impl BattleController {
 
     /// Reads and verifies server metadata and content on the loading worker.
     /// GL resource construction and connection presentation happen in open_online.
+    /// `cancelled`: set when the player leaves the loading screen (Escape or the controller's back);
+    /// the join's waits on the server end at once with [`JOIN_CANCELLED`].
     pub fn prepare_online(
         content_dir: &Path,
         launch: MultiplayerLaunch,
         server_address: Option<String>,
         settings: &AppSettingsStore,
         textures:crate::scene::TextureOptions,
+        cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
         mut on_map: impl FnMut(GameFamily, &str),
     ) -> Result<OnlineAdmission, String> {
         // A listing that names a game this build cannot play (or two games) is refused before
@@ -2119,22 +2237,11 @@ impl BattleController {
             });
         }
 
-        // Probe `/info` and prepare the authenticated endpoint (`online::info::prepare`), trying
-        // each target in turn. A server changing battle or restarting may not answer for a moment:
-        // while every target fails that way, try again for up to ten seconds. The first error from
-        // a server that answered explains more than an unreachable address does. A reply naming
-        // a battle this build will not join ends the join: the server's other addresses name
-        // the same battle.
-        // A server whose battle is over (end table) names the next battle: wait until it runs
-        // that one and join it, rather than load the finished battle and be turned away.
-        let mut started = std::time::Instant::now();
-        let mut between: Option<std::time::Instant> = None;
-        let mut failure: Option<(bool, String)> = None;
-        let mut admitted = None;
-        'rounds: loop {
-            let mut retry = true;
-            for target in &targets {
-                match crate::online::info::prepare_for_role(
+        let (target, (server_info, mut selection, endpoint)) = join_targets(
+            &targets,
+            &cancelled,
+            |target| {
+                crate::online::info::prepare_for_role(
                     target,
                     content_dir,
                     &id_path,
@@ -2143,73 +2250,16 @@ impl BattleController {
                     launch.listed_identity(),
                     launch.spectate,
                     gate,
-                ) {
-                    Ok(ready) => {
-                        if let Some(next) = &ready.0.next {
-                            let since = *between.get_or_insert_with(|| {
-                                eprintln!("online join: {target} is between battles; waiting for the next one");
-                                if let Ok(next) = crate::online::selection::Selection::announced(&next.query) {
-                                    on_map(next.family, &next.map);
-                                }
-                                std::time::Instant::now()
-                            });
-                            if since.elapsed() < std::time::Duration::from_secs(90) {
-                                started = std::time::Instant::now();
-                                std::thread::sleep(std::time::Duration::from_millis(500));
-                                continue 'rounds;
-                            }
-                        }
-                        eprintln!("online join: {target} answered");
-                        on_map(ready.1.family, &ready.1.map);
-                        admitted = Some((target.clone(), ready));
-                        break 'rounds;
-                    }
-                    Err(crate::online::info::PrepareError::Refused(error)) => {
-                        eprintln!("online join: {target}: {error}");
-                        return Err(error);
-                    }
-                    // A server loading its next battle answers with the battle before: wait for the
-                    // next one as for a battle announced next, and say so if it takes too long.
-                    Err(crate::online::info::PrepareError::Failed(error)) if crate::online::info::loading(&error) => {
-                        let since = *between.get_or_insert_with(|| {
-                            eprintln!("online join: {target} is loading its next battle; waiting for it");
-                            std::time::Instant::now()
-                        });
-                        if since.elapsed() < std::time::Duration::from_secs(90) {
-                            started = std::time::Instant::now();
-                            std::thread::sleep(std::time::Duration::from_millis(500));
-                            continue 'rounds;
-                        }
-                        eprintln!("online join: {target}: {error}");
-                        retry = false;
-                        failure = Some((true, error));
-                    }
-                    Err(crate::online::info::PrepareError::Failed(error)) => {
-                        eprintln!("online join: {target}: {error}");
-                        retry &= crate::online::info::transient(&error);
-                        let answered = !crate::online::info::unreachable(&error);
-                        if failure.as_ref().is_none_or(|(had, _)| answered && !had) {
-                            failure = Some((answered, error));
-                        }
-                    }
+                )
+            },
+            |ready| ready.0.next.as_ref().map(|next| next.query.clone()),
+            |next| {
+                if let Ok(next) = crate::online::selection::Selection::announced(next) {
+                    on_map(next.family, &next.map);
                 }
-            }
-            if !retry || started.elapsed() >= std::time::Duration::from_secs(10) {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(500));
-        }
-        let (target, (server_info, mut selection, endpoint)) = match admitted {
-            Some(ready) => ready,
-            None => {
-                let error = failure.map(|(_, e)| e).unwrap_or_default();
-                return Err(if crate::online::info::transient(&error) {
-                    "The server did not answer: it may be changing battle or restarting. Try again in a moment.".to_string()
-                } else {
-                    error
-                });
-            }
-        };
+            },
+        )?;
+        on_map(selection.family, &selection.map);
 
         // A battle on a server's mod map reads the player's copy of that mod.
         let root = crate::online::info::session_root(content_dir, &server_info, &selection);
@@ -5620,6 +5670,52 @@ fn apply_change_refusal(
 #[cfg(test)]
 mod tests {
     use super::*;
+    // A join waiting on a server that loads its next battle (every reply in the loading state)
+    // ends at once when the player leaves the loading screen (the flag Escape or the controller's
+    // back sets), not at the wait's 90 s bound.
+    #[test]
+    fn a_join_waiting_on_a_server_loading_its_next_battle_ends_at_once_when_left() {
+        use bfe_transport::layout::network_contract as contract;
+        use std::io::{Read, Write};
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        let body = serde_json::json!({"id": "ab".repeat(32), "protocol": contract::PROTOCOL, "profile": contract::PROFILE,
+            "simulation": contract::SIMULATION, "content": "c", "query": "?map=nab2", "state": "loading",
+            "next": {"query": "?map=kas2&match=ab", "delayMs": 0}, "loadingMap": "kas2"}).to_string();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { break };
+                let (mut request, mut n) = ([0u8; 1024], 0);
+                while !request[..n].windows(4).any(|w| w == b"\r\n\r\n") {
+                    match stream.read(&mut request[n..]) {
+                        Ok(0) | Err(_) => break,
+                        Ok(got) => n += got,
+                    }
+                }
+                let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            }
+        });
+        let cancelled = std::sync::Arc::new(AtomicBool::new(false));
+        let leave = std::sync::Arc::clone(&cancelled);
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(600));
+            leave.store(true, Ordering::Release);
+        });
+        // No library and no identity here: a join that went past the loading reply would fail on them.
+        let root = std::env::temp_dir().join("bfe-join-cancel-absent");
+        let started = std::time::Instant::now();
+        let result = join_targets(
+            &[address],
+            &cancelled,
+            |target| crate::online::info::prepare_for_role(target, &root, &root.join("identity"), "Pilot", None, None, false, bfe_family::Gate::BUILT),
+            |ready| ready.0.next.as_ref().map(|next| next.query.clone()),
+            |_| {},
+        );
+        assert_eq!(result.err().as_deref(), Some(JOIN_CANCELLED));
+        assert!(started.elapsed() < std::time::Duration::from_secs(2), "left after {:?}", started.elapsed());
+    }
+
     #[test]
     fn controls_follow_the_owned_class_and_occupied_seat() {
         use bfe_presentation::network_layout::net_kind;
@@ -6305,7 +6401,8 @@ mod family_tests {
             };
             let textures = crate::scene::TextureOptions { compressed: false, max_size: 0, capabilities: 0 };
             let root = std::path::Path::new("/nonexistent/content");
-            let prepared = BattleController::prepare_online(root, launch, None, &settings, textures, |_, _| {});
+            let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let prepared = BattleController::prepare_online(root, launch, None, &settings, textures, cancelled, |_, _| {});
             if sits_out {
                 let admission = prepared.unwrap_or_else(|refused| panic!("{refusing}: {refused}"));
                 assert!(admission.sit_out(None).is_ok(), "{refusing}: sat out, with no scene");
