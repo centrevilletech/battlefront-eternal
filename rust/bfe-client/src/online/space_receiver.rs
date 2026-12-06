@@ -447,6 +447,13 @@ impl OnlineSpace {
         (unit_slot as usize) < self.seated.len() && self.seated[unit_slot as usize]
     }
 
+    /// Each live craft as the latest record has it: its slot, profile, place and rotation.
+    pub(crate) fn live_craft(&self) -> impl Iterator<Item = (usize, usize, [f64; 3], [f64; 4])> + '_ {
+        self.fighters.iter().enumerate().filter_map(|(slot, craft)| {
+            craft.as_ref().map(|c| (slot, c.profile, c.pose.position, c.pose.rotation))
+        })
+    }
+
     /// Processes one validated Space world field (`0x0211`, `0x0213`, `0x0214`, `0x0215`)
     /// with zero heap allocations on steady updates.
     /// Returns `Ok(true)` if door states were updated and should be published into `DoorFrames`.

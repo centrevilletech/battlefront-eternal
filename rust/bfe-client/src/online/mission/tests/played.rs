@@ -2939,3 +2939,4 @@ fn a_battle_with_scripted_players_for_the_bot_table() {
 }
 
 mod herospawn;
+mod spacesnap;

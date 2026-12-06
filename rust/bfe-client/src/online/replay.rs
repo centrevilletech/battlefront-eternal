@@ -463,6 +463,8 @@ pub struct Replay {
     predicted_zoom: Option<f64>,
     life: [f64; 3],
     pub fleet: Box<super::hull_replay::Fleet>,
+    /// A Space battle's craft hulls in the soldier's collision world.
+    craft_hulls: Option<super::space_hulls::CraftHulls>,
     pub space: Option<Box<super::space_receiver::SpacePredictor>>,
     /// An online 2005 battle on the ground: its doors, handed to the receiver when it connects.
     pub(crate) ground_doors: Option<Box<super::ground_doors::GroundDoors>>,
@@ -607,6 +609,16 @@ impl Replay {
         crate::loading_work::checkpoint().await;
         let mut owner = Box::new(ClientPrediction::default());
         owner.configure_actor(&[0.]).map_err(str::to_string)?;
+        // A Space battle's craft hulls join the soldier's world before the fleet sizes its flags and the
+        // replay sizes its collision caches.
+        let space_meta = super::space_receiver::SpaceClientMeta::build(
+            &content.content.battle,
+            Some(&defs),
+            &mut collision.borrow_mut(),
+            installed.world as usize,
+        );
+        let craft_hulls = space_meta.as_ref()
+            .map(|meta| super::space_hulls::CraftHulls::new(&meta.data, &mut collision.borrow_mut(), installed.world));
         let fleet = Box::new(super::hull_replay::Fleet::new(content, &mut collision.borrow_mut(), installed.world)?);
         crate::loading_work::checkpoint().await;
         owner.configure_actor(&[0.]).map_err(str::to_string)?;
@@ -646,12 +658,6 @@ impl Replay {
                 }
             }
         }
-        let space_meta = super::space_receiver::SpaceClientMeta::build(
-            &content.content.battle,
-            Some(&defs),
-            &mut collision.borrow_mut(),
-            installed.world as usize,
-        );
         let space = space_meta.map(|meta| {
             let mut space = Box::new(super::space_receiver::SpacePredictor::new(
                 meta,
@@ -668,6 +674,7 @@ impl Replay {
             ground_doors,
             props,
             fleet,
+            craft_hulls,
             space,
             arsenal,
             mounted,
@@ -914,6 +921,10 @@ impl Replay {
             if r.own.body_schema == bfe_sim::wire::space::OWN_BODY_SCHEMA {
                 return Ok(());
             }
+        }
+        // His soldier walks against the craft as the server's does (`space_hulls`).
+        if let (Some(hulls), Some(space)) = (&self.craft_hulls, r.space_online.as_deref()) {
+            hulls.place(space, &mut collision_mut(&self.collision), &mut self.fleet.bodies.flags);
         }
         if r.own.remote.is_some() {
             return Ok(());
