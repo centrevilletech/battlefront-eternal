@@ -19,7 +19,7 @@ world. Its readiness state carries the validated contract to the LAN listener,
 master listing, transport hello and game session. Health checks (`/healthz`)
 inspect the advertised contract as well as process liveness.
 
-The current engine requires `bfe-sim-43`, adapter ABI 4, and own-player
+The current engine requires `bfe-sim-44`, adapter ABI 4, and own-player
 correction schema 11. The server sends the verified entity registry followed by
 a `snapshot-delta-v1` welcome and starts the shared snapshot publisher directly.
 Local and remote worlds use the same records and the same snapshot codec
@@ -260,8 +260,8 @@ bottom and set down on the deck, not on struts or beams, however full the
 hangar. The battle and the player's own prediction now ask one
 function each for when guns are held, when fire ends a sprint, when a zoom
 ends, when a press waits and what a weapon switch selects (no behaviour
-change). A `bfe-sim-41` peer got the update message. This release keeps
-protocol 5 and uses `bfe-sim-43`: a 2005 soldier passes over a start hub whose
+change). A `bfe-sim-41` peer got the update message. The release after it
+(Preview 458) kept protocol 5 and used `bfe-sim-43`: a 2005 soldier passes over a start hub whose
 best route runs back along the corridor he stands in and steps round a wall's
 corner his way clips (only onto floor within a step of his own, sampled every
 0.8 m, with the way on checked for drops), an Enhanced 2005 flag guard with no
@@ -270,7 +270,19 @@ enemy in his fight for 15 s at the flag joins the attack (one guard at a time,
 2004 battle started without the spawn screen lifts the player's first life off
 a buried point as it lifts every later one, and a 2004 droideka, a bot's or a
 player's, passes over a spawn point a parked vehicle's hull covers. A
-`bfe-sim-42` peer gets the update message. No record kind is added.
+`bfe-sim-42` peer got the update message. This release keeps protocol 5 and
+uses `bfe-sim-44`: a 2005 overdraw leaves a soldier's energy below zero, down to
+minus his class's dearest single charge (the own correction already carries
+energy as a signed value from the class's floor); a space fighter off its
+launch path neither dives nor boosts for 4 s; 2005 flag defenders split between
+the flag and its stand and walk the game's defend order (an approach 2 to 5 m
+from what they defend, patrols of 15 m), and the Enhanced quiet guard's clock
+runs wherever that walk keeps him; and a 2005 destroy order keeps its course and
+shoots on the move. At a rotation the server's `/info` keeps answering through
+the next battle's load, with the battle before's answer in a loading state
+(`"state": "loading"`, `next` and `loadingMap` naming the battle that loads; see
+[native-server.md](native-server.md)); a ready server's answer is unchanged. A
+`bfe-sim-43` peer gets the update message. No record kind is added.
 Update clients and dedicated servers together. A 2004 battle publishes and exchanges
 what it did under `bfe-sim-29` and protocol 3: the same input tables,
 numeric adapter and decoder, the same snapshot and own-correction bytes, the
