@@ -3225,10 +3225,31 @@ mod tests {
         send(&mut uncorrected, 1., 3., 0., vec![], Some(own_pkt(3., 0., vec![guard.clone()], vec![])), 30.);
         send(&mut uncorrected, 1., 6., 3., vec![], Some(pkt(6., 3., None, &corr_bytes, vec![swing.clone()], vec![guard.clone()])), 60.);
         assert_eq!((uncorrected.fault, uncorrected.own.tick, uncorrected.swbf2_own_melee()), (None, 3., Some((3., pose(&guard)))));
-        // A correction of the largest soldier id: no arithmetic on it fails, and the record is not his.
+        // A hostile server (c15, blocker 2). A record of the largest soldier id, one a byte short and one a byte long
+        // are each refused with their datagram, nothing of it taken and nothing broken; a record of a state past any
+        // machine's is a record, his prediction's to ignore.
+        let mut hostile = fresh();
+        send(&mut hostile, 1., 3., 0., vec![], Some(own_pkt(3., 0., vec![guard.clone()], vec![])), 30.);
+        let resized = |by: i32| {
+            let mut field = combo(4, 5., 1.);
+            if by < 0 { field.payload.pop(); } else { field.payload.push(0); }
+            field
+        };
+        for (n, packet) in [
+            own_pkt(6., 3., vec![record(f64::from(u32::MAX), 4, 5., 1.)], vec![guard.clone()]),
+            own_pkt(6., 3., vec![resized(-1)], vec![guard.clone()]),
+            own_pkt(6., 3., vec![resized(1)], vec![guard.clone()]),
+        ].into_iter().enumerate() {
+            hostile.message(false, &packet, 60. + n as f64);
+            assert_eq!((hostile.fault, hostile.own.tick, hostile.swbf2_own_melee()), (None, 3., Some((3., pose(&guard)))), "hostile datagram {n}");
+        }
+        send(&mut hostile, 1., 6., 3., vec![], Some(own_pkt(6., 3., vec![combo(u16::MAX, 5., 1.)], vec![guard.clone()])), 70.);
+        assert_eq!((hostile.fault, hostile.swbf2_own_melee().map(|(tick, c)| (tick, c.state))), (None, Some((6., u16::MAX))));
+        // A correction of the largest soldier id: refused (the match ends with the plain refusal), nothing taken, no
+        // arithmetic on it reached.
         let mut huge = fresh();
         send(&mut huge, 1., 3., 0., vec![], Some(pkt(3., 0., Some((f64::from(u32::MAX), 1., &corr_bytes)), &corr_bytes, vec![guard.clone()], vec![])), 30.);
-        assert_eq!(huge.swbf2_own_melee(), None);
+        assert_eq!((huge.fault, huge.own.tick, huge.swbf2_own_melee()), (Some("a Battlefront II correction for a soldier outside the battle"), 0., None));
 
         // The brief's list. Another hero's record beside his own in his datagram: his own is the one he keeps.
         let mut second = fresh();
