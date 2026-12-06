@@ -1727,6 +1727,18 @@ impl Swbf2GotoWorld for ExternalWorld<'_> {
     fn drop_between(&mut self, from: Vec3, to: Vec3, forced: bool) -> DropCheck {
         if forced { super::walk::drop_between_forced(self.w, from, to) } else { super::walk::drop_between(self.w, from, to) }
     }
+    fn corner_room(&mut self, rays: u32) -> bool {
+        super::walk::ray_room(self.w, rays)
+    }
+    fn corner_floor(&mut self, p: Vec3) -> Option<Vec3> {
+        super::walk::support(self.w, p, 0.65, 0.75)
+    }
+    fn corner_floor_below(&mut self, p: Vec3) -> Option<Vec3> {
+        super::walk::support(self.w, p, 0.5, 8.)
+    }
+    fn corner_wall(&mut self, from: Vec3, to: Vec3, within: f64) -> bool {
+        super::walk::wall_toward(self.w, from, to, within)
+    }
 }
 
 struct World<'a> {
@@ -1868,6 +1880,18 @@ impl Swbf2GotoWorld for World<'_> {
     }
     fn drop_between(&mut self, from: Vec3, to: Vec3, forced: bool) -> DropCheck {
         if forced { super::walk::drop_between_forced(self.w, from, to) } else { super::walk::drop_between(self.w, from, to) }
+    }
+    fn corner_room(&mut self, rays: u32) -> bool {
+        super::walk::ray_room(self.w, rays)
+    }
+    fn corner_floor(&mut self, p: Vec3) -> Option<Vec3> {
+        super::walk::support(self.w, p, 0.65, 0.75)
+    }
+    fn corner_floor_below(&mut self, p: Vec3) -> Option<Vec3> {
+        super::walk::support(self.w, p, 0.5, 8.)
+    }
+    fn corner_wall(&mut self, from: Vec3, to: Vec3, within: f64) -> bool {
+        super::walk::wall_toward(self.w, from, to, within)
     }
 }
 

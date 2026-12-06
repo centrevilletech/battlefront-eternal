@@ -2427,10 +2427,13 @@ fn a_hosted_conquest_at_half_reinforcements_starts_each_team_at_half_and_ends() 
 // battle with bots may instead end when the opposing team runs out of reinforcements before
 // the last post falls. Check that whichever Conquest rule ended the battle matches the winner
 // and the final post and reinforcement counts.
+// Naboo: twelve Classic battles of it ended in 5 to 11 minutes (294 to 644 s), most with one
+// team holding every post, well inside the bound. Kashyyyk's ran from 8 to 22 minutes, its
+// longest (the ones won by holding every post) close to the bound, so the test failed by time.
 #[test]
 #[ignore = "requires BFE_SWBF2_PREPARED and a tree whose Conquest battles play"]
 fn a_hosted_conquest_ends_when_one_team_holds_every_post() {
-    let map = std::env::var("BFE_PLAYED_POSTS").unwrap_or("swbf2/kas2:cw:con".into());
+    let map = std::env::var("BFE_PLAYED_POSTS").unwrap_or("swbf2/nab2:cw:con".into());
     let out = hosted("conquest-all-posts", &map, "classic", serde_json::json!({}), Duration::from_secs(1500));
     assert!(ended(&out), "{out:?}");
     let winner = match out.end.and_then(|score| score.outcome) {

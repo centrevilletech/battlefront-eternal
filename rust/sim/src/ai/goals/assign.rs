@@ -151,6 +151,42 @@ impl Assignments {
         self.fill(character, team)
     }
 
+    /// Enhanced flag defense, a rule of ours: whether one bot of the goal in
+    /// `slot` (of `team`) may leave it. The bots left keep at least one, and at
+    /// least the whole bots its weight gives of the team's living bots (those
+    /// linked to the team's active goals: a dead bot's link is freed).
+    pub fn can_spare(&self, slot: u8, team: u8) -> bool {
+        let Some(goal) = self.goal(slot).filter(|g| g.team == team) else { return false };
+        let (mut living, mut weight) = (0.0, 0.0);
+        for g in self.goals().filter(|g| g.active && g.team == team) {
+            living += f64::from(g.assigned);
+            weight += f64::from(g.weight);
+        }
+        let share = if weight > 0.0 { v8math::floor(living * f64::from(goal.weight) / weight) } else { 0.0 };
+        f64::from(goal.assigned) - 1.0 >= v8math::max(1.0, share)
+    }
+
+    /// Move a bot of `team` to the active goal of its team of `kind` with the
+    /// lowest assigned-to-weight ratio (the earlier slot winning a tie),
+    /// freeing its link. `None`, the link kept, when its team has none.
+    pub fn move_to(&mut self, character: usize, team: u8, kind: GoalKind) -> Option<Assigned> {
+        let mut best: Option<&Goal> = None;
+        for goal in self.goals.iter().flatten().filter(|g| g.active && g.team == team && g.kind == kind) {
+            if best.is_none_or(|b| f64::from(goal.assigned) * f64::from(b.weight) < f64::from(b.assigned) * f64::from(goal.weight)) {
+                best = Some(goal);
+            }
+        }
+        let best = *best?;
+        self.release(character);
+        let link = Assigned { slot: best.slot, handle: best.handle };
+        self.goals[usize::from(best.slot)].as_mut()?.assigned += 1;
+        if character >= self.of.len() {
+            self.of.resize(character + 1, None);
+        }
+        self.of[character] = Some(link);
+        Some(link)
+    }
+
     /// A free bot of `team` takes the active goal of its team with the lowest
     /// assigned-to-weight ratio, the earlier slot winning a tie. A linked bot
     /// keeps its link.

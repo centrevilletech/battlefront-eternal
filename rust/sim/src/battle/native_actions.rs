@@ -130,6 +130,9 @@ impl<F:Lifecycle,H:HumanDriver> Services for Actions<'_, '_,F,H> {
     fn settle_spawn(&mut self,at:[f64;3])->[f64;3] {
         settle_spawn_in(self.w, at)
     }
+    fn droideka_class(&mut self,class:Option<StrId>)->bool {
+        class.and_then(|c|f3::class_body_in(self.w,c)).is_some_and(|b|matches!(b,f3::ClassBody::Droideka{..}))
+    }
     fn cast_spawn(&mut self,from:Vector3,direction:Vector3,span:f64,body:Ref<Body>)->Option<Vector3> {
         crate::units::native::ordnance_cast_in(self.w, f3::collision_world_in(&self.w.units),array(from),array(direction),span,Some(body),true,false)
             .map(|h|Vector3::new(h.point[0],h.point[1],h.point[2]))
