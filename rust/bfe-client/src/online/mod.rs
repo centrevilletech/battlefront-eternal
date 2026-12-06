@@ -21,6 +21,7 @@ pub mod sitout;
 pub mod replay;
 pub mod replicas;
 pub mod space_receiver;
+pub mod space_hulls;
 pub mod unit_light;
 
 pub mod checkpoint;
