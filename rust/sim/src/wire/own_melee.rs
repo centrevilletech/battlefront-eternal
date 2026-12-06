@@ -39,7 +39,7 @@ pub struct OwnMelee {
 impl OwnMelee {
     /// The state and its origin rounded to the record's grid (a non-finite origin is none).
     pub fn of(state: u16, origin: f64) -> Option<Self> {
-        origin.is_finite().then(|| Self { state, origin: (origin * GRID).round() / GRID })
+        origin.is_finite().then(|| Self { state, origin: jsrt::js_round(origin * GRID) / GRID })
     }
 
     /// The record as one field's payload.

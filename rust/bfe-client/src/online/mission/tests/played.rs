@@ -272,7 +272,7 @@ struct SteppedBattle {
     now: f64,
     clients: Vec<SteppedClient>,
     /// The players whose received messages are kept from their join on (`SteppedClient::tape`).
-    taping: Vec<&'static str>,
+    taping: std::collections::HashSet<&'static str>,
 }
 
 impl SteppedBattle {
@@ -287,7 +287,7 @@ impl SteppedBattle {
         let host = bfe_server::world_worker::NativeWorldHost::load_battle(
             root, GameFamily::Swbf2, &query, 1, bfe_test_gate::OPEN,
         ).unwrap();
-        Self { host, now: 1000., clients: Vec::new(), taping: Vec::new() }
+        Self { host, now: 1000., clients: Vec::new(), taping: Default::default() }
     }
 
     fn join(
@@ -333,7 +333,7 @@ impl SteppedBattle {
         receiver.network.borrow_mut().check_records(Box::new(Checks::new(plan.clone(), replay.swbf2_classes.clone())));
         receiver.swbf2_plan = Some(plan.clone());
         let now = self.now;
-        let mut tape = self.taping.iter().any(|t| *t == id).then(Vec::new);
+        let mut tape = self.taping.contains(id).then(Vec::new);
         let registry = serde_json::to_vec(&self.host.registry_message()).unwrap();
         receiver.message(true, &registry, now);
         let welcome = self.host.add_player(id, id, false, auto_spawn, !auto_assign_teams).unwrap();
@@ -3291,7 +3291,7 @@ fn a_battle_with_scripted_players_for_the_bot_table() {
     if tier != "medium" { query.push_str(&format!("&tier={tier}")); }
     let host = bfe_server::world_worker::NativeWorldHost::load_battle(&root, GameFamily::Swbf2, &query, 1, bfe_test_gate::OPEN).unwrap();
     assert!(!host.has_space(), "a ground battle");
-    let mut battle = SteppedBattle { host, now: 1000., clients: Vec::new(), taping: Vec::new() };
+    let mut battle = SteppedBattle { host, now: 1000., clients: Vec::new(), taping: Default::default() };
     let kit = LightKit::load(&root, &entry, &ai);
     for i in 0..players {
         battle.join_light(&kit, &format!("p{i}"), 40. + (i % 4) as f64 * 20.);
