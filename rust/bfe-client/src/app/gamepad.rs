@@ -956,6 +956,7 @@ impl StandaloneWindowApp {
                 ui.set_keyboard_nav(true);
             }
         }
+        let leave_join = down && code == "Escape" && self.join_can_be_left();
         match &mut self.state {
             AppState::Battle(battle) if battle.options_open && down => {
                 if let Some(shell) = &mut self.shell {
@@ -1017,6 +1018,10 @@ impl StandaloneWindowApp {
             {
                 let note = session.mismatch_notice();
                 self.leave_sit_out_to_content(note);
+            }
+            // The controller's back leaves an online join's loading screen, as Escape does.
+            AppState::BattleLoading { .. } if leave_join => {
+                self.leave_join_loading();
             }
             _ => {}
         }

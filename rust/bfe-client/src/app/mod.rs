@@ -2048,6 +2048,32 @@ impl StandaloneWindowApp {
         release_freed_memory();
     }
 
+    /// Whether Escape (or the controller's back) leaves the loading screen now: an online join the
+    /// server has not admitted yet (it may be waiting for the server's next battle).
+    fn join_can_be_left(&self) -> bool {
+        matches!(&self.state, AppState::BattleLoading { target: BattleLoadTarget::Online { .. }, work, .. } if work.awaiting_admission())
+    }
+
+    /// Leaves an online join's loading screen at once, back to the server list: the join's waits on
+    /// the server end and its answer is not taken.
+    fn leave_join_loading(&mut self) {
+        if let AppState::BattleLoading { work, .. } = &mut self.state {
+            work.cancel();
+        }
+        eprintln!("online join: left the loading screen; {}", battle::JOIN_CANCELLED);
+        let content_dir = self
+            .shell
+            .as_ref()
+            .and_then(|s| s.content_dir.clone())
+            .unwrap_or_else(|| self.settings.paths.content_root.clone());
+        self.state = AppState::Shell;
+        self.restore_shell_audio(&content_dir);
+        if let Some(shell) = &mut self.shell {
+            shell.app.push_screen(ScreenId::Multiplayer);
+        }
+        release_freed_memory();
+    }
+
     pub(crate) fn leave_sit_out_to_content(&mut self, notice: String) {
         self.state = AppState::Shell;
         if let Some(shell) = &mut self.shell {
@@ -2700,6 +2726,8 @@ impl ApplicationHandler for StandaloneWindowApp {
                     return;
                 }
 
+                let leave_join = down && !event.repeat
+                    && event.physical_key == PhysicalKey::Code(KeyCode::Escape) && self.join_can_be_left();
                 match &mut self.state {
                     AppState::Shell => {
                         if down && !is_synthetic {
@@ -2793,6 +2821,11 @@ impl ApplicationHandler for StandaloneWindowApp {
                             let note = session.is_content_mismatch().then(|| session.mismatch_notice());
                             self.leave_sit_out(note);
                         }
+                    }
+                    // Escape leaves an online join's loading screen while the server has not admitted
+                    // it (a server loading its next battle can keep a join waiting for up to 90 s).
+                    AppState::BattleLoading { .. } if leave_join => {
+                        self.leave_join_loading();
                     }
                     _ => {}
                 }

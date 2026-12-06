@@ -1,8 +1,8 @@
 # Network contract for both games
 
 The client and dedicated server in this release use application protocol 5
-and simulation revision `bfe-sim-43`. The release before it (Preview 457) used protocol 5 and
-`bfe-sim-42`, the one before that (Preview 453) protocol 5 and `bfe-sim-41`, the one before that (Preview 445) protocol 5 and `bfe-sim-40`, the one before that (Preview 443) protocol 5 and `bfe-sim-39`, the one before that protocol 5 and `bfe-sim-38`, the one before that protocol 5 and `bfe-sim-37`, the one before that protocol 5 and `bfe-sim-36`, Preview 398 protocol 5 and `bfe-sim-35`, Preview 396 protocol 5 and `bfe-sim-34`, Preview 394 protocol 5 and `bfe-sim-33`, Preview 393 protocol 5 and `bfe-sim-31`; Preview 391 used protocol 4 and `bfe-sim-30`. Both programs must be from a compatible release to play
+and simulation revision `bfe-sim-44`. The release before it (Preview 458) used protocol 5 and
+`bfe-sim-43`, the one before that (Preview 457) protocol 5 and `bfe-sim-42`, the one before that (Preview 453) protocol 5 and `bfe-sim-41`, the one before that (Preview 445) protocol 5 and `bfe-sim-40`, the one before that (Preview 443) protocol 5 and `bfe-sim-39`, the one before that protocol 5 and `bfe-sim-38`, the one before that protocol 5 and `bfe-sim-37`, the one before that protocol 5 and `bfe-sim-36`, Preview 398 protocol 5 and `bfe-sim-35`, Preview 396 protocol 5 and `bfe-sim-34`, Preview 394 protocol 5 and `bfe-sim-33`, Preview 393 protocol 5 and `bfe-sim-31`; Preview 391 used protocol 4 and `bfe-sim-30`. Both programs must be from a compatible release to play
 online. Both games play online.
 
 Three things are kept apart below: what a 2004 battle exchanges (exactly what
@@ -32,7 +32,7 @@ features will fill in without another protocol change.
 
 ## A 2004 battle
 
-A 2004 battle uses the same messages with protocol 5 and `bfe-sim-43` as
+A 2004 battle uses the same messages with protocol 5 and `bfe-sim-44` as
 it did in Preview 391 with protocol 4 and `bfe-sim-30`. This applies to
 every rotation, including one that also plays 2005 maps.
 
@@ -1062,7 +1062,11 @@ that leave a hangar straight and slow and set down on its deck; `bfe-sim-43`
 adds 2005 soldiers who pass over a start hub that leads back past them and step
 round a wall's corner, Enhanced 2005 flag guards who join the attack when no
 enemy comes, the 2004 first life lifted off a buried point, and the 2004
-droideka that passes over a covered spawn point. Older release
+droideka that passes over a covered spawn point; `bfe-sim-44` adds the 2005
+energy overdraw below zero, space fighters that neither dive nor boost for 4 s
+off their launch path, 2005 flag defenders who split between the flag and its
+stand and walk the game's defend order, and the 2005 destroy order that keeps
+its course. Older release
 pairs can keep playing together. A mixed-version join shows the update
 message before either peer enters a match.
 

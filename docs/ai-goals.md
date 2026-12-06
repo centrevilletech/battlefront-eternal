@@ -125,7 +125,8 @@ What each kind does:
   guard searches no roster: it fights what the released perception shows
   it and then returns, as the game's defense order does.
 - **Destroy.** For a subject the released combat can attack, the bot walks
-  to it and, within 30 m, attacks it through the released combat order as
+  to it keeping its course (as the game's destroy order does, it takes no
+  fight on the way and shoots on the move) and, within 30 m, attacks it through the released combat order as
   an interrupt that returns to the base order. A queue without room for the
   attack and its saved base order defers it; an attack that ended is started
   again after 2 s; a withdrawn attack leaves the queue at once, and its running combat agent exits on the change tick. The released combat order may
@@ -139,8 +140,14 @@ What each kind does:
   them, as Deathmatch.
 - **Flags.** Flag offense bots pick up lying flags, carry them and escort
   friendly carriers (`rust/sim/src/ai/goals/controller.rs`, `FlagView` and
-  `see_flags` fed from `battle::ctf::Ctf`); flag defense guards its subject.
-  Remaining 2-flag CTF bot capture gaps on four map/era pairs are tracked in
+  `see_flags` fed from `battle::ctf::Ctf`). A flag defense defends, as the
+  game's defend order does, either the flag itself wherever it is (at home,
+  lying, or carried) or the flag's home region (its stand): the game draws a
+  number at each new soldier and an odd one defends the flag, so about half
+  do each. It approaches a point 2 to 5 m from its subject in a random
+  direction, then patrols to a point up to 15 m from where it stands on each
+  side, then approaches again from where the subject is then; it does not
+  track a carried flag between approaches. Remaining 2-flag CTF bot capture gaps on four map/era pairs are tracked in
   the README's known gaps.
 
 The released targeting never starts a fight between two units flagged as
