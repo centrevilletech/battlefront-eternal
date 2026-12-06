@@ -718,11 +718,11 @@ impl Replay {
     /// ticks shows.
     pub fn displayed_tick(&self) -> f64 { if self.before.is_some() { self.shown_tick - 1. + self.alpha } else { self.shown_tick } }
     /// The predicted energy of a 2005 soldier of `class`, as a share of what he
-    /// can hold; none while his body is not predicted.
+    /// can hold (below nought after an overdraw); none while his body is not predicted.
     pub fn swbf2_energy(&self, class: usize) -> Option<f64> {
         let tuning = self.swbf2_classes.get(class)?.as_ref().filter(|tuning| tuning.energy_capacity > 0.)?;
         self.body.as_ref()?;
-        Some((self.swbf2_state()?.energy / tuning.energy_capacity).clamp(0., 1.))
+        Some((self.swbf2_state()?.energy / tuning.energy_capacity).clamp(-1., 1.))
     }
     /// A 2005 soldier's predicted energy, sprint and roll.
     pub fn swbf2_state(&self) -> Option<&bfe_sim::movement::soldier::swbf2::State> { self.owner.swbf2_state() }
