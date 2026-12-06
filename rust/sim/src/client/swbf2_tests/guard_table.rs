@@ -1,20 +1,23 @@
 //! The 2005 guard's table, cell by cell: a saber hero's guard on the server and as his own prediction draws it,
 //! for every way into and out of the guard, every block edge around its 20-frame minimum, both block settings,
-//! inputs the server takes on time or late, and every relation of the correction's ticks: the combo pose at the
-//! correction's own tick (`Own`), or in the 20 Hz summary on time, late or lost (`Summary`).
+//! inputs the server takes on time or late, every relation of the correction's ticks to the shared display's (the
+//! display of the correction's own tick, `Own`, or the 20 Hz display on time, late or lost, `Summary`), with and
+//! without his own combo record (kind 38) in his correction's datagram.
 //!
 //! The property, on every cell: the server keeps the table's invariants (I1 to I5 below), and on every predicted
 //! tick the drawn combo state is the server's at that tick, except inside the window a late input opens: from the
 //! input's own tick until the first correction that carries the server's state after it reaches the client.
 //!
-//! The server half and the client half given the pose at the correction's own tick hold on every cell; on the 20 Hz
-//! summary alone, cells with late inputs do not (`the_whole_guard_table` counts them).
+//! With the record the property holds on every cell; on the 20 Hz display alone (an older server), cells with late
+//! inputs do not (`the_whole_guard_table` counts them). A second table plays swings, the chain to a second swing and
+//! the jump attack the same way (`the_whole_attack_table`).
 use super::*;
 use crate::client::{ClientPrediction, Swbf2MeleeAuthority};
 use crate::combat::combo::{step_soldier_combo_and_move_carrying, ComboButton, ComboMachine, ComboState, WeaponMeleeSpec, COMBO_ANIM_FPS};
 use crate::gen::{ClientCommand, ClientFrame, ClientHeld, ClientLook};
 use crate::units::infantry::{Controls, LifeButtons};
 use crate::wire::melee::MeleePose;
+use crate::wire::own_melee::OwnMelee;
 use serde_json::json;
 
 const RUN: usize = 170;
@@ -86,8 +89,8 @@ enum Ev {
 }
 
 /// One cell: the block setting, the edges by tick, the energy he starts with, the bursts of his commands the
-/// server takes late (each `[from, to)` applied together at `to`), the correction's delay and how the combo pose
-/// reaches him.
+/// server takes late (each `[from, to)` applied together at `to`), the correction's delay, how the shared display
+/// reaches him and whether his correction's datagram carries his own combo record.
 #[derive(Clone, Debug)]
 struct Cell {
     name: String,
@@ -97,13 +100,16 @@ struct Cell {
     bursts: Vec<(usize, usize)>,
     delay: usize,
     channel: Channel,
+    record: bool,
+    /// The combo's Jump press is also his jump (the attack table; the guard table's Jump press only leaves the guard).
+    jumps: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Channel {
-    /// The server's combo pose at the correction's own tick.
+    /// The shared display of the correction's own tick.
     Own,
-    /// The 20 Hz summary, `lag` ticks behind the correction, every fourth one lost when `lossy`.
+    /// The 20 Hz display, `lag` ticks behind the correction, every fourth one lost when `lossy`.
     Summary { lag: usize, lossy: bool },
 }
 
@@ -185,8 +191,9 @@ struct Tick {
     sprinting: bool,
 }
 
-/// The server: the soldier on the floor, his combo stepped tick by tick on `inputs`.
-fn authority(tuning: &Tuning, m: &ComboMachine, inputs: &[Controls], energy: f64) -> Vec<Tick> {
+/// The server: the soldier on the floor, his combo stepped tick by tick on `inputs` (a Jump press his jump too
+/// when he `jumps`).
+fn authority(tuning: &Tuning, m: &ComboMachine, inputs: &[Controls], energy: f64, jumps: bool) -> Vec<Tick> {
     let (world, mut collision) = floor();
     let mut movement = MovementOwner::new();
     movement.select_family(GameFamily::Swbf2).unwrap();
@@ -197,7 +204,8 @@ fn authority(tuning: &Tuning, m: &ComboMachine, inputs: &[Controls], energy: f64
     let mut buttons = LifeButtons::default();
     let mut out = Vec::with_capacity(RUN);
     for (tick, controls) in inputs.iter().enumerate() {
-        let input = MoveInput { forward: if controls.sprint { 1.0 } else { 0.0 }, ..MoveInput::default() };
+        let jump = jumps && controls.melee_pressed & ComboButton::Jump.bit() != 0;
+        let input = MoveInput { forward: if controls.sprint { 1.0 } else { 0.0 }, jump, ..MoveInput::default() };
         let base = crate::units::soldier::profile_input(&input, true);
         let cmd = buttons.input(*controls, base.forward, base.right);
         let body = crate::units::soldier::body_facts(&soldier);
@@ -241,6 +249,7 @@ fn frame(
     held: Controls,
     pending: &[(usize, Controls)],
     melee: Swbf2MeleeAuthority,
+    jumps: bool,
 ) {
     let mut words = vec![0.; ClientFrame::WORDS + Soldier::WORDS];
     tick.soldier.put(&mut words[ClientFrame::WORDS..], &mut Vec::new());
@@ -269,6 +278,7 @@ fn frame(
             generation: 1.,
             sent: true,
             held: running(c),
+            actions: if jumps && c.melee_pressed & ComboButton::Jump.bit() != 0 { 1 << crate::gen::ClientAction::Jump as u8 } else { 0 },
             look_at: (looks_at + n * ClientLook::WORDS) as u32,
             look_count: 1,
             ..Default::default()
@@ -356,11 +366,12 @@ fn breaches(cell: &Cell, m: &ComboMachine, inputs: &[Controls], history: &[Tick]
 fn play(cell: &Cell, tuning: Tuning, m: &ComboMachine) -> Outcome {
     let client = controls(cell);
     let inputs = server_inputs(cell, &client);
-    let history = authority(&tuning, m, &inputs, cell.energy);
+    let history = authority(&tuning, m, &inputs, cell.energy, cell.jumps);
     let mut outcome = Outcome { breaches: breaches(cell, m, &inputs, &history), ..Outcome::default() };
     // The windows of the late inputs: from a burst's first command until the first frame whose correction
-    // carries the server's state at or after the burst's end.
-    let info = |end: usize| (end..RUN).find(|&a| cell.channel.summary_tick(a) >= end).map_or(RUN, |a| a + cell.delay);
+    // carries the server's state at or after the burst's end (the record carries the correction's own tick's).
+    let known = |a: usize| if cell.record { a } else { cell.channel.summary_tick(a) };
+    let info = |end: usize| (end..RUN).find(|&a| known(a) >= end).map_or(RUN, |a| a + cell.delay);
     let windows: Vec<(usize, usize)> = cell.bursts.iter().map(|&(from, to)| (from, info(to))).collect();
     let (world, mut collision) = floor();
     let mut pred = ClientPrediction::default();
@@ -372,8 +383,9 @@ fn play(cell: &Cell, tuning: Tuning, m: &ComboMachine) -> Outcome {
         let pending: Vec<(usize, Controls)> = (0..=to).filter(|&t| applied_at(cell, t) > a).map(|t| (t, client[t])).collect();
         let held = Controls { block: inputs[a].block, melee_held: inputs[a].melee_held, sprint: inputs[a].sprint, hold_to_block: cell.hold, ..Controls::default() };
         let s = cell.channel.summary_tick(a);
-        let melee = Swbf2MeleeAuthority { summary_tick: s as f64, melee: Some(history[s].pose), choked: false, saber_locked: false };
-        frame(&mut pred, &mut collision, world, &history[a], a, to, held, &pending, melee);
+        let own = cell.record.then(|| (a as f64, OwnMelee::of(history[a].pose.state, history[a].pose.origin).unwrap()));
+        let melee = Swbf2MeleeAuthority { summary_tick: s as f64, melee: Some(history[s].pose), own, choked: false, saber_locked: false };
+        frame(&mut pred, &mut collision, world, &history[a], a, to, held, &pending, melee, cell.jumps);
         let drawn = pred.swbf2_melee().unwrap().state;
         let server = history[to].pose.state;
         if drawn != server && !windows.iter().any(|&(from, until)| (from..=until).contains(&to)) {
@@ -383,11 +395,41 @@ fn play(cell: &Cell, tuning: Tuning, m: &ComboMachine) -> Outcome {
     outcome
 }
 
-/// Every cell of the table for `delays`, `channels`, `phases` and the late bursts `late` (ticks) at each edge.
-fn cells(delays: &[usize], channels: &[Channel], phases: &[usize], late: &[usize]) -> Vec<Cell> {
+/// A script: its name, the block setting, its edges and the energy he starts with.
+type Script = (String, bool, Vec<(usize, Ev)>, f64);
+
+/// Every cell of `scripts` for `delays`, `channels`, `phases`, the late bursts `late` (ticks) at each edge, with and
+/// without his own combo record as `records` lists.
+fn expand(scripts: Vec<Script>, delays: &[usize], channels: &[Channel], phases: &[usize], late: &[usize], records: &[bool], jumps: bool) -> Vec<Cell> {
+    let mut out = Vec::new();
+    for (name, hold, script, energy) in scripts {
+        for &start in phases {
+            let script: Vec<(usize, Ev)> = script.iter().map(|&(t, e)| (t + start, e)).collect();
+            // On time; a burst at the first edge; a burst at each later edge.
+            let mut bursts = vec![Vec::new()];
+            for &k in late {
+                for &(t, _) in &script {
+                    bursts.push(vec![(t, t + k)]);
+                }
+            }
+            for b in &bursts {
+                for &delay in delays {
+                    for &channel in channels {
+                        for &record in records {
+                            out.push(Cell { name: name.clone(), hold, script: script.clone(), energy, bursts: b.clone(), delay, channel, record, jumps });
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Every cell of the guard's table for `delays`, `channels`, `phases`, the late bursts `late` (ticks) at each edge,
+/// with and without his own combo record as `records` lists.
+fn cells(delays: &[usize], channels: &[Channel], phases: &[usize], late: &[usize], records: &[bool]) -> Vec<Cell> {
     use ComboButton::{Fire, Jump, Crouch, Reload, Sprint};
-    // (name, hold setting, edges, energy) of each script.
-    type Script = (String, bool, Vec<(usize, Ev)>, f64);
     let mut scripts: Vec<Script> = Vec::new();
     for hold in [true, false] {
         let mode = if hold { "hold" } else { "toggle" };
@@ -427,33 +469,100 @@ fn cells(delays: &[usize], channels: &[Channel], phases: &[usize], late: &[usize
             }
         }
     }
-    let mut out = Vec::new();
-    for (name, hold, script, energy) in scripts {
-        for &start in phases {
-            let script: Vec<(usize, Ev)> = script.iter().map(|&(t, e)| (t + start, e)).collect();
-            // On time; a burst at the raise; a burst at each later edge.
-            let mut bursts = vec![Vec::new()];
-            for &k in late {
-                for &(t, _) in &script {
-                    bursts.push(vec![(t, t + k)]);
-                }
-            }
-            for b in &bursts {
-                for &delay in delays {
-                    for &channel in channels {
-                        out.push(Cell { name: name.clone(), hold, script: script.clone(), energy, bursts: b.clone(), delay, channel });
-                    }
-                }
-            }
+    expand(scripts, delays, channels, phases, late, records, false)
+}
+
+/// A stock-shaped swing chain and jump attack: IDLE swings (ATTACK1, a 0.5 s clip) on a Fire press standing or
+/// crouched, and from the air on a Fire press starts the jump attack's fall (gravity 2.3 times, down to 17.5 m/s,
+/// moving by its clip), which lands into a 0.35 s recovery; ATTACK1 goes on to ATTACK2 (0.6 s) on a Fire press from
+/// its 8th combo frame and otherwise back to IDLE at its end.
+fn attack_machine() -> ComboMachine {
+    let state = |name: &str, children: serde_json::Value| json!({"name": name, "children": children});
+    let to = |target: &str, conditions: serde_json::Value| json!({"key": "Transition", "values": [target], "children": [{"key": "If", "children": conditions}]});
+    let fire = json!({"key": "Button", "values": ["Fire", "Press"]});
+    ComboMachine::from_json_value(
+        &json!({"nameHash": "5d1e7a21", "states": [
+            state("IDLE", json!([
+                {"key": "Duration", "values": [0.0]},
+                to("ATTACK1", json!([{"key": "Break"}, {"key": "Posture", "values": ["Stand", "Crouch"]}, fire])),
+                to("JUMPATTACK_FALL", json!([{"key": "Break"}, {"key": "Posture", "values": ["Jump"]}, fire]))
+            ])),
+            state("ATTACK1", json!([
+                {"key": "Animation", "values": ["stand_attack1a"]},
+                to("ATTACK2", json!([{"key": "Break", "values": [8.0, "Frames"]}, fire])),
+                {"key": "Transition", "values": ["IDLE"]}
+            ])),
+            state("ATTACK2", json!([{"key": "Animation", "values": ["stand_attack1b"]}, {"key": "Transition", "values": ["IDLE"]}])),
+            state("JUMPATTACK_FALL", json!([
+                {"key": "Duration", "values": [0.0]},
+                {"key": "Posture", "values": ["Jump"]},
+                {"key": "Gravity", "values": [2.3]},
+                {"key": "GravityVelocityTarget", "values": [-17.5]},
+                {"key": "AnimatedMove", "children": []},
+                {"key": "InputLock", "values": ["Jump", "Sprint", "Crouch"]},
+                to("JUMPATTACK_LAND", json!([{"key": "Break"}, {"key": "Posture", "values": ["Stand"]}]))
+            ])),
+            state("JUMPATTACK_LAND", json!([
+                {"key": "Posture", "values": ["Stand"]},
+                {"key": "Duration", "values": [0.35]},
+                {"key": "AnimatedMove", "children": []},
+                {"key": "InputLock", "values": ["Jump", "Sprint"]},
+                {"key": "Transition", "values": ["IDLE"]}
+            ]))
+        ]}),
+        &WeaponMeleeSpec::default(),
+        COMBO_ANIM_FPS,
+        |name| match name {
+            "stand_attack1a" => Some(0.5),
+            "stand_attack1b" => Some(0.6),
+            _ => None,
+        },
+    )
+    .unwrap()
+}
+
+/// Every cell of the swing and jump attack table: one swing, a second press at every frame around the chain's
+/// window and the swing's end, a jump attack at several heights, a jump out of a swing, a swing on landing.
+fn attack_cells(delays: &[usize], channels: &[Channel], phases: &[usize], late: &[usize], records: &[bool]) -> Vec<Cell> {
+    use ComboButton::{Fire, Jump};
+    let mut scripts: Vec<Script> = vec![("swing".into(), false, vec![(0, Ev::Tap(Fire))], 50.)];
+    for k in [3, 7, 8, 9, 15, 16, 17, 29, 30, 31, 40] {
+        scripts.push((format!("swing, again {k}"), false, vec![(0, Ev::Tap(Fire)), (k, Ev::Tap(Fire))], 50.));
+    }
+    scripts.push(("swing, again 17, again 40".into(), false, vec![(0, Ev::Tap(Fire)), (17, Ev::Tap(Fire)), (40, Ev::Tap(Fire))], 50.));
+    for j in [3, 8, 15, 25, 35] {
+        scripts.push((format!("jump, swing {j}"), false, vec![(0, Ev::Tap(Jump)), (j, Ev::Tap(Fire))], 50.));
+    }
+    scripts.push(("jump, swing 8, swing 40".into(), false, vec![(0, Ev::Tap(Jump)), (8, Ev::Tap(Fire)), (40, Ev::Tap(Fire))], 50.));
+    for k in [5, 20] {
+        scripts.push((format!("swing, jump {k}"), false, vec![(0, Ev::Tap(Fire)), (k, Ev::Tap(Jump))], 50.));
+    }
+    expand(scripts, delays, channels, phases, late, records, true)
+}
+
+/// The stretches of consecutive ticks a cell drew otherwise than the server, each by the state drawn and the
+/// server's at its first tick, and its length in ticks.
+fn stretches(disagreements: &[(usize, u16, u16)]) -> Vec<((u16, u16), usize)> {
+    let mut out: Vec<((u16, u16), usize)> = Vec::new();
+    let mut last = None;
+    for &(tick, drawn, server) in disagreements {
+        match out.last_mut() {
+            Some((_, n)) if last == Some(tick - 1) => *n += 1,
+            _ => out.push(((drawn, server), 1)),
         }
+        last = Some(tick);
     }
     out
 }
 
-/// Plays `cells`; one line per failing cell, the counts by channel; the failing cells.
-fn run(cells: &[Cell]) -> Vec<String> {
-    let (tuning, m) = (tuning(), machine());
+/// Plays `cells`; one line per failing cell, the counts by channel, what the misdrawn stretches show and how long
+/// they last, and the server's breaches by invariant; the failing cells.
+fn run(cells: &[Cell], m: &ComboMachine) -> Vec<String> {
+    let tuning = tuning();
     let mut failing = Vec::new();
+    // By the record, the state drawn and the server's: stretches, their ticks, the longest.
+    let mut misdrawn: Vec<(String, usize, usize, usize)> = Vec::new();
+    let mut broken: Vec<(String, usize)> = Vec::new();
     // Cells and failing cells by key: the channel and delay; then also split by on time or late and by the kind
     // of failure (server breach, client drawn otherwise).
     let mut by: Vec<(String, usize, usize)> = Vec::new();
@@ -469,22 +578,44 @@ fn run(cells: &[Cell]) -> Vec<String> {
         by[row].2 += usize::from(bad);
     };
     for cell in cells {
-        let o = play(cell, tuning, &m);
-        let key = format!("{:?} delay {}", cell.channel, cell.delay);
+        let o = play(cell, tuning, m);
+        let record = if cell.record { "on" } else { "off" };
+        let key = format!("{:?} delay {} record {record}", cell.channel, cell.delay);
         let timing = if cell.bursts.is_empty() { "on time" } else { "late" };
         let (server, client) = (!o.breaches.is_empty(), !o.disagreements.is_empty());
         tally(key.clone(), server || client);
         tally(format!("{key} | {timing} | server breach"), server);
         tally(format!("{key} | {timing} | drawn otherwise"), client);
+        for ((drawn, shown), n) in stretches(&o.disagreements) {
+            let name = |s: u16| m.state_name(crate::combat::combo::StateId(s)).to_string();
+            let what = format!("record {record} | {timing} | drawn {} where the server has {}", name(drawn), name(shown));
+            match misdrawn.iter_mut().find(|r| r.0 == what) {
+                Some(r) => (r.1, r.2, r.3) = (r.1 + 1, r.2 + n, r.3.max(n)),
+                None => misdrawn.push((what, 1, n, n)),
+            }
+        }
+        for breach in &o.breaches {
+            let what = format!("record {record} | {timing} | {}", breach.split(':').next().unwrap_or(""));
+            match broken.iter_mut().find(|r| r.0 == what) {
+                Some(r) => r.1 += 1,
+                None => broken.push((what, 1)),
+            }
+        }
         if server || client {
             failing.push(format!(
-                "{} | bursts {:?} | {:?} delay {} | drawn otherwise on {} ticks, first {:?} | {:?}",
-                cell.name, cell.bursts, cell.channel, cell.delay, o.disagreements.len(), o.disagreements.first(), o.breaches.first()
+                "{} | bursts {:?} | {key} | drawn otherwise on {} ticks, first {:?} | {:?}",
+                cell.name, cell.bursts, o.disagreements.len(), o.disagreements.first(), o.breaches.first()
             ));
         }
     }
     for (key, n, bad) in &by {
         println!("GUARDTABLE {key}: {bad} of {n} cells fail");
+    }
+    for (what, stretches, ticks, longest) in &misdrawn {
+        println!("GUARDMISDRAW {what}: {stretches} stretches, {ticks} ticks, mean {:.1}, longest {longest}", *ticks as f64 / *stretches as f64);
+    }
+    for (what, n) in &broken {
+        println!("GUARDBREACH {what}: {n}");
     }
     // A sample of each kind: on-time cells first.
     let (on_time, late): (Vec<&String>, Vec<&String>) = failing.iter().partition(|f| f.contains("bursts []"));
@@ -494,33 +625,78 @@ fn run(cells: &[Cell]) -> Vec<String> {
     failing
 }
 
-/// The cells the suite plays on every run: both settings, every script, a delay of 4 ticks, the pose at the
-/// correction's own tick, on time and with a 2- and 5-tick late burst at every edge. The server half is the game's;
-/// the client half is given the server's combo pose at the correction's own tick, which no own correction carries
-/// yet: on the 20 Hz summary alone the prediction misdraws cells with late inputs (`the_whole_guard_table`).
+const CHANNELS: [Channel; 5] = [
+    Channel::Own,
+    Channel::Summary { lag: 0, lossy: false },
+    Channel::Summary { lag: 2, lossy: false },
+    Channel::Summary { lag: 6, lossy: false },
+    Channel::Summary { lag: 2, lossy: true },
+];
+
+/// The cells the suite plays on every run: both settings, every script, a delay of 4 ticks, the shared display 6
+/// ticks behind and 2 behind with every fourth lost, his own combo record in every correction's datagram, on time
+/// and with a 2- and 5-tick late burst at every edge.
 #[test]
-fn the_guard_keeps_its_table_on_the_server_and_in_a_prediction_given_its_own_pose() {
-    let failing = run(&cells(&[4], &[Channel::Own], &[30], &[2, 5]));
+fn the_guard_keeps_its_table_on_the_server_and_in_a_prediction_with_his_own_combo_record() {
+    let channels = [Channel::Summary { lag: 6, lossy: false }, Channel::Summary { lag: 2, lossy: true }];
+    let failing = run(&cells(&[4], &channels, &[30], &[2, 5], &[true]), &machine());
     assert!(failing.is_empty(), "{} cells fail:\n{}", failing.len(), failing.join("\n"));
 }
 
-/// The whole table (a measurement, a minute in release): both delays, every channel (the pose at the correction's
-/// tick; the 20 Hz summary 0, 2 and 6 ticks behind, and 2 behind with every fourth lost), the three 20 Hz phases,
-/// bursts of 1, 2, 3, 5 and 6 ticks at every edge. It fails on the summary channels: the prediction cannot know
-/// the server's state at the correction's tick from a summary of an earlier tick once an input reached the server
-/// late.
+/// The record is what settles a late input: without it (an older server), the prediction draws some of the same
+/// cells otherwise than the server for a while, as clients before the record did; with it, none.
 #[test]
-#[ignore = "the whole table, a measurement that fails on the summary channels: --ignored --nocapture"]
+fn his_own_combo_record_settles_late_inputs_the_shared_display_cannot() {
+    let channels = [Channel::Summary { lag: 2, lossy: false }];
+    let without = run(&cells(&[4], &channels, &[30], &[5], &[false]), &machine());
+    assert!(without.iter().any(|f| f.contains("drawn otherwise on") && !f.contains("drawn otherwise on 0 ")), "a late input misdrawn without the record");
+    let with = run(&cells(&[4], &channels, &[30], &[5], &[true]), &machine());
+    assert!(with.is_empty(), "{} cells fail with the record:\n{}", with.len(), with.join("\n"));
+}
+
+/// The whole table (a measurement, two minutes in release): both delays, every channel (the display of the
+/// correction's own tick; the 20 Hz display 0, 2 and 6 ticks behind, and 2 behind with every fourth lost), the three
+/// 20 Hz phases, bursts of 1, 2, 3, 5 and 6 ticks at every edge, with and without his own combo record. With the
+/// record no cell fails; without it (an older server) cells with late inputs do on every display channel, which it
+/// counts.
+#[test]
+#[ignore = "the whole table, a measurement: --ignored --nocapture"]
 fn the_whole_guard_table() {
-    let channels = [
-        Channel::Own,
-        Channel::Summary { lag: 0, lossy: false },
-        Channel::Summary { lag: 2, lossy: false },
-        Channel::Summary { lag: 6, lossy: false },
-        Channel::Summary { lag: 2, lossy: true },
-    ];
-    let failing = run(&cells(&[4, 7], &channels, &[30, 31, 32], &[1, 2, 3, 5, 6]));
-    assert!(failing.is_empty(), "{} cells fail", failing.len());
+    let failing = run(&cells(&[4, 7], &CHANNELS, &[30, 31, 32], &[1, 2, 3, 5, 6], &[true, false]), &machine());
+    let with: Vec<&String> = failing.iter().filter(|f| f.contains("record on")).collect();
+    assert!(with.is_empty(), "{} cells fail with the record", with.len());
+}
+
+/// The attack table's scripts take the server through every state of its machine: a swing, the chain, the jump
+/// attack's fall and its landing.
+#[test]
+fn the_attack_table_reaches_every_state_of_its_machine() {
+    let m = attack_machine();
+    let mut seen = std::collections::BTreeSet::new();
+    for cell in attack_cells(&[4], &[Channel::Own], &[30], &[], &[true]) {
+        let inputs = server_inputs(&cell, &controls(&cell));
+        seen.extend(authority(&tuning(), &m, &inputs, cell.energy, cell.jumps).iter().map(|t| t.pose.state));
+    }
+    let names: Vec<&str> = seen.iter().map(|&s| m.state_name(crate::combat::combo::StateId(s))).collect();
+    assert_eq!(names, ["IDLE", "ATTACK1", "ATTACK2", "JUMPATTACK_FALL", "JUMPATTACK_LAND"]);
+}
+
+/// Swings, the chain to a second swing and the jump attack, played the same way: with his own combo record every
+/// predicted tick outside a late input's window draws the server's state.
+#[test]
+fn swings_and_the_jump_attack_are_drawn_as_the_server_has_them_with_his_own_combo_record() {
+    let channels = [Channel::Summary { lag: 6, lossy: false }, Channel::Summary { lag: 2, lossy: true }];
+    let failing = run(&attack_cells(&[4], &channels, &[30], &[2, 5], &[true]), &attack_machine());
+    assert!(failing.is_empty(), "{} cells fail:\n{}", failing.len(), failing.join("\n"));
+}
+
+/// The whole swing and jump attack table, as `the_whole_guard_table` plays the guard's.
+#[test]
+#[ignore = "the whole table, a measurement: --ignored --nocapture"]
+fn the_whole_attack_table() {
+    let failing = run(&attack_cells(&[4, 7], &CHANNELS, &[30, 31, 32], &[1, 2, 3, 5, 6], &[true, false]), &attack_machine());
+    let with: Vec<&String> = failing.iter().filter(|f| f.contains("record on")).collect();
+    assert!(with.is_empty(), "{} cells fail with the record", with.len());
 }
 
 /// One cell's server, tick by tick (state, guard, energy, sprinting, the block level and press): for reading a
@@ -530,10 +706,10 @@ fn the_whole_guard_table() {
 fn one_guard_cell() {
     let want = std::env::var("GUARDCELL").unwrap_or_else(|_| "hold tap, again 5, run at 10, up 18".into());
     let m = machine();
-    let cell = cells(&[4], &[Channel::Own], &[30], &[]).into_iter().find(|c| c.name == want).expect("a cell of that name");
+    let cell = cells(&[4], &[Channel::Own], &[30], &[], &[true]).into_iter().find(|c| c.name == want).expect("a cell of that name");
     let client = controls(&cell);
     let inputs = server_inputs(&cell, &client);
-    let history = authority(&tuning(), &m, &inputs, cell.energy);
+    let history = authority(&tuning(), &m, &inputs, cell.energy, cell.jumps);
     for (x, t) in history.iter().enumerate().skip(28).take(60) {
         let c = &inputs[x];
         println!("GUARDCELL {x} {} energy {:.1} sprinting {} block {} pressed {} melee {:#x} sprint {}", m.state_name(crate::combat::combo::StateId(t.pose.state)),
