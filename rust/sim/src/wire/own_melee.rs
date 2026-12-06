@@ -58,15 +58,16 @@ impl OwnMelee {
         Self { press, ..self }
     }
 
-    /// The tick the newest waiting press was taken on, read in a record of tick `at`: the latest
-    /// tick at or before it with the record's remainder. Presses wait far less than 255 ticks.
-    pub fn press_tick(&self, at: f64) -> Option<f64> {
-        if self.press == NO_PRESS || !at.is_finite() || at < 0.0 {
+    /// The tick the server took the newest waiting press on, for a press his prediction has on tick
+    /// `mine`: the first tick at or after it with the record's remainder. A press is taken on its own
+    /// tick or a few ticks later, never 255 ticks later, however long it then waits.
+    pub fn press_after(&self, mine: f64) -> Option<f64> {
+        if self.press == NO_PRESS || !mine.is_finite() || mine < 0.0 {
             return None;
         }
-        let now = jsrt::js_round(at) as u32 % PRESS_WRAP;
-        let back = (now + PRESS_WRAP - u32::from(self.press)) % PRESS_WRAP;
-        Some(jsrt::js_round(at) - f64::from(back))
+        let own = jsrt::js_round(mine) as u32 % PRESS_WRAP;
+        let later = (u32::from(self.press) + PRESS_WRAP - own) % PRESS_WRAP;
+        Some(jsrt::js_round(mine) + f64::from(later))
     }
 
     /// The record as one field's payload.
@@ -111,17 +112,20 @@ mod tests {
         assert_eq!(OwnMelee::of(1, f64::INFINITY), None);
     }
 
-    // The waiting press reads back as its tick from any record tick up to 254 ticks later, across the
-    // wrap of its remainder; none reads as none.
+    // The waiting press reads back as the tick the server took it, for the prediction's own press of that
+    // tick or of up to 254 ticks before, across the wrap of its remainder, however long it has waited; none
+    // reads as none.
     #[test]
-    fn a_waiting_press_reads_back_as_its_tick() {
+    fn a_waiting_press_reads_back_as_the_tick_it_was_taken() {
         for taken in [0., 63., 254., 255., 1000., 4_000_000.] {
             let record = OwnMelee::of(1, 0.).unwrap().pressed(Some(taken));
-            for later in [0., 1., 3., 200., 254.] {
-                assert_eq!(record.press_tick(taken + later), Some(taken), "taken {taken}, read {later} later");
+            for earlier in [0., 1., 6., 200., 254.] {
+                if taken >= earlier {
+                    assert_eq!(record.press_after(taken - earlier), Some(taken), "taken {taken}, his own {earlier} before");
+                }
             }
         }
-        assert_eq!(OwnMelee::of(1, 0.).unwrap().press_tick(90.), None);
+        assert_eq!(OwnMelee::of(1, 0.).unwrap().press_after(90.), None);
         assert_eq!(OwnMelee::of(1, 0.).unwrap().pressed(None).press, NO_PRESS);
     }
 

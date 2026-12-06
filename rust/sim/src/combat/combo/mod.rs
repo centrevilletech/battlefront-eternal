@@ -421,6 +421,11 @@ impl ButtonEventHistory {
         self.double_mask &= !button.bit();
     }
 
+    /// When the newest press still waiting was made, if one waits.
+    pub fn newest_press(&self) -> Option<f64> {
+        self.events().iter().rev().find(|e| e.flags & 0b11 == 0).map(|e| e.event_time)
+    }
+
     /// The newest press still waiting was taken at `at`, later than this history has it (an authority that took it
     /// late): it, and every event after it up to `at`, move to `at`, in order.
     pub fn press_taken_at(&mut self, at: f64) {

@@ -34,9 +34,9 @@ const SAME_CLOCK_SECS: f64 = 1e-4;
 /// The most ticks a clock is summed tick by tick; a longer one (a hostile origin) is read as seconds.
 const MAX_SUMMED_TICKS: f64 = 65_536.;
 
-/// His own combo record read for a correction: the pose, whether its swing turn is the server's, the
-/// tick the server took the newest press still waiting.
-type RecordPose = (MeleePose, bool, Option<f64>);
+/// His own combo record read for a correction: the pose, whether its swing turn is the server's, and
+/// the record (for the tick the server took the newest press still waiting).
+type RecordPose = (MeleePose, bool, OwnMelee);
 
 /// Server-published combat facts (`0x0226`, `0x0205` and `0x0206`), supplied each frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -357,7 +357,7 @@ impl Swbf2Melee {
             reaction: None,
             swing_turn: 0.0,
         });
-        Some((pose, shown.is_some(), own.press_tick(authority_tick)))
+        Some((pose, shown.is_some(), own))
     }
 
     /// Reconciles against his own combo record, the server's state and clock at the correction's own tick
@@ -377,16 +377,19 @@ impl Swbf2Melee {
     fn reconcile_to_record(
         &mut self,
         tick: f64,
-        (pose, turn_known, press): RecordPose,
+        (pose, turn_known, own): RecordPose,
         pending: &dyn Fn(f64) -> bool,
         held_controls: Controls,
         soldier: &Soldier,
         move_state: &Swbf2State,
     ) {
         self.reconcile_state_to_record(tick, pose, turn_known, pending, held_controls, soldier, move_state);
-        if let Some(taken) = press.filter(|&taken| taken <= tick) {
-            let history = &mut self.state.button_history;
-            history.press_taken_at(history.now - (tick - taken) / 60.0);
+        let history = &mut self.state.button_history;
+        if let Some(made) = history.newest_press() {
+            let mine = tick - jsrt::js_round((history.now - made) * 60.0);
+            if let Some(taken) = own.press_after(mine).filter(|&taken| taken > mine && taken <= tick) {
+                history.press_taken_at(history.now - (tick - taken) / 60.0);
+            }
         }
     }
 
@@ -663,13 +666,13 @@ mod tests {
         };
         assert!(melee.record_pose(authority(33., own, None), 36.).is_none(), "a record of another tick than the correction's");
         assert!(melee.record_pose(authority(36., OwnMelee::of(9, 30.).unwrap(), None), 36.).is_none(), "a state his machine has not");
-        let (pose, turn, press) = melee.record_pose(authority(36., own, None), 36.).unwrap();
-        assert_eq!((pose.state, pose.origin, pose.clip_len, turn, press), (1, 30., 0.5, false, None));
+        let (pose, turn, record) = melee.record_pose(authority(36., own, None), 36.).unwrap();
+        assert_eq!((pose.state, pose.origin, pose.clip_len, turn, record), (1, 30., 0.5, false, own));
         let (pose, turn, _) = melee.record_pose(authority(36., own, Some(shown)), 36.).unwrap();
         assert_eq!((pose.swing_turn, turn), (0.25, true));
         let later = MeleePose { origin: 33., ..shown };
         assert_eq!(melee.record_pose(authority(36., own, Some(later)), 36.).map(|(_, turn, _)| turn), Some(false), "another clock's turn is not taken");
-        assert_eq!(melee.record_pose(authority(36., own.pressed(Some(34.)), None), 36.).map(|(_, _, press)| press), Some(Some(34.)));
+        assert_eq!(melee.record_pose(authority(36., own.pressed(Some(34.)), None), 36.).and_then(|(_, _, record)| record.press_after(31.)), Some(34.));
         assert_eq!(ticks_clock(27.), (0..27).fold(0.0, |clock, _| clock + 1.0 / 60.0), "a whole number of ticks adds as the battle adds");
     }
 
@@ -680,7 +683,7 @@ mod tests {
         assert_eq!(ticks_clock(1e15), 1e15 / 60.0);
         assert_eq!(ticks_clock(-1e15), 0.0);
         assert_eq!(ticks_clock(MAX_SUMMED_TICKS + 1.0), (MAX_SUMMED_TICKS + 1.0) / 60.0);
-        assert_eq!(OwnMelee::of(1, -1e300).unwrap().press_tick(36.), None);
-        assert_eq!(OwnMelee { press: 254, ..OwnMelee::of(1, 0.).unwrap() }.press_tick(f64::NAN), None);
+        assert_eq!(OwnMelee::of(1, -1e300).unwrap().press_after(36.), None);
+        assert_eq!(OwnMelee { press: 254, ..OwnMelee::of(1, 0.).unwrap() }.press_after(f64::NAN), None);
     }
 }
