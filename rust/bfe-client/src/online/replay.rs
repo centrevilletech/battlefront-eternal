@@ -11,6 +11,10 @@ use bfe_sim::{
 };
 use std::{cell::RefCell, rc::Rc};
 pub const COMMANDS: usize = 128;
+/// A correction this far (metres, counting the offset still easing) snaps the drawn body to the prediction.
+pub const SNAP: f64 = 2.5;
+/// The same for a soldier shoved out of a craft made on the pad he stood on: the hull's reach, eased as a push.
+pub const PAD_PUSH_SNAP: f64 = 12.;
 pub type Collision = Rc<RefCell<Box<CollisionOwner>>>;
 
 #[inline(never)]
@@ -923,8 +927,8 @@ impl Replay {
             }
         }
         // His soldier walks against the craft as the server's does (`space_hulls`).
-        if let (Some(hulls), Some(space)) = (&self.craft_hulls, r.space_online.as_deref()) {
-            hulls.place(space, &mut collision_mut(&self.collision), &mut self.fleet.bodies.flags);
+        if let (Some(hulls), Some(space)) = (&mut self.craft_hulls, r.space_online.as_deref()) {
+            hulls.place(space, &mut collision_mut(&self.collision), &mut self.fleet.bodies.flags, self.shown_tick);
         }
         if r.own.remote.is_some() {
             return Ok(());
@@ -1132,7 +1136,10 @@ impl Replay {
             if result.actor_words as usize == Soldier::WORDS {
                 let body = Soldier::take(&self.owner.output[result.actor_at as usize..], &[]);
                 if result.check_found {
-                    let note = self.smoother.note(self.shown_position, result.check_position, 2.5);
+                    // A soldier who stood in a pad's place may have been shoved out of a craft made there (the
+                    // game makes it whoever stands there): that correction is drawn as a push, eased, not a snap.
+                    let pushed = self.craft_hulls.as_ref().is_some_and(|hulls| hulls.in_pad_place(self.shown_position, self.shown_tick));
+                    let note = self.smoother.note(self.shown_position, result.check_position, if pushed { PAD_PUSH_SNAP } else { SNAP });
                     self.correction_metres += note.size;
                     if note.size > 0.25 {
                         let d: [f64; 3] = std::array::from_fn(|i| result.check_position[i] - self.shown_position[i]);
