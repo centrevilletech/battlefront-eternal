@@ -919,6 +919,7 @@ mod melee_prediction {
                 let auth = Swbf2MeleeAuthority {
                     summary_tick: summary_tick as f64,
                     melee: Some(history[summary_tick].pose),
+                    own: None,
                     choked: false,
                     saber_locked: false,
                 };
@@ -969,6 +970,7 @@ mod melee_prediction {
             let auth = Swbf2MeleeAuthority {
                 summary_tick: from as f64,
                 melee: Some(history[from].pose),
+                own: None,
                 choked: false,
                 saber_locked: false,
             };
@@ -981,6 +983,7 @@ mod melee_prediction {
         let stale_idle = Swbf2MeleeAuthority {
             summary_tick: 10.0,
             melee: Some(history[9].pose),
+            own: None,
             choked: false,
             saber_locked: false,
         };
@@ -996,6 +999,7 @@ mod melee_prediction {
         let rejected = Swbf2MeleeAuthority {
             summary_tick: 13.0,
             melee: Some(history[9].pose),
+            own: None,
             choked: false,
             saber_locked: false,
         };
@@ -1121,6 +1125,7 @@ mod melee_prediction {
                 let auth = Swbf2MeleeAuthority {
                     summary_tick: summary_tick as f64,
                     melee: Some(history[summary_tick].pose),
+                    own: None,
                     choked: false,
                     saber_locked: false,
                 };
