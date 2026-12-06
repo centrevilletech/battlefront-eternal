@@ -4,5 +4,5 @@
 # The game shows them once after it updates (What's new), in the update notice, and in Options,
 # UPDATES under separate NEW and BUG FIXES headings. Lines starting with # are comments and are
 # not shown. Write them for each preview in the change that merges it; no dashes between words.
-New: Online in Battlefront II, your own hero's swings, chained swings, jump attacks and guards are drawn as the server has them, even when a press reaches it late or an update is lost.
-Fixed: In Battlefront II with the hold to block setting, a quick tap blocks for the original's short minimum, holding block keeps the guard up, and it no longer comes back by itself after a sprint.
+New: In Battlefront II space battles, when a fighter appears on the pad you are standing on you are pushed off it smoothly
+Fixed: Standing on a fighter's pad when it appeared could make your soldier jump across the hangar on your screen

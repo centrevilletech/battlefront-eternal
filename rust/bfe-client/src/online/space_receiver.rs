@@ -447,10 +447,10 @@ impl OnlineSpace {
         (unit_slot as usize) < self.seated.len() && self.seated[unit_slot as usize]
     }
 
-    /// Each live craft as the latest record has it: its slot, profile, place and rotation.
-    pub(crate) fn live_craft(&self) -> impl Iterator<Item = (usize, usize, [f64; 3], [f64; 4])> + '_ {
+    /// Each live craft as the latest record has it: its slot, profile, whether it rests landed, place and rotation.
+    pub(crate) fn live_craft(&self) -> impl Iterator<Item = (usize, usize, bool, [f64; 3], [f64; 4])> + '_ {
         self.fighters.iter().enumerate().filter_map(|(slot, craft)| {
-            craft.as_ref().map(|c| (slot, c.profile, c.pose.position, c.pose.rotation))
+            craft.as_ref().map(|c| (slot, c.profile, c.state == SpaceFlightState::Landed, c.pose.position, c.pose.rotation))
         })
     }
 
