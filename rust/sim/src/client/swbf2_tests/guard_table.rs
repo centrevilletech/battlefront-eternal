@@ -696,8 +696,8 @@ fn run(cells: &[Cell], m: &ComboMachine) -> Vec<String> {
         by[row].1 += 1;
         by[row].2 += usize::from(bad);
     };
-    for cell in cells {
-        let o = play(cell, tuning, m);
+    let threads = std::env::var("HEROTHREADS").ok().and_then(|v| v.parse().ok()).unwrap_or(8);
+    for (cell, o) in cells.iter().zip(play_all(cells, tuning, m, threads)) {
         let record = if cell.record { "on" } else { "off" };
         let key = format!("{}; delay {} record {record}", cell.channel.name(), cell.delay);
         let timing = if cell.bursts.is_empty() { "on time" } else { "late" };
@@ -1034,6 +1034,9 @@ const HERO_RUN: usize = 230;
 /// A hero script: its name, the block setting, its edges, the combo's first input's tick and the pair's.
 type HeroScript = (String, bool, Vec<(usize, Ev)>, usize, usize);
 
+/// Where in a combo a pair comes: its name, the edges before it, the ticks the pair is pressed on.
+type Context = (&'static str, Vec<(usize, Ev)>, Vec<usize>);
+
 /// The clean channels: nothing lost, nothing out of order (the display a publication behind the own datagram is
 /// neither); the others lose or reorder.
 fn clean(channel: Channel) -> bool {
@@ -1053,7 +1056,7 @@ fn hero_cells(channels: &[Channel], delays: &[usize], record: bool) -> Vec<Cell>
     for hold in [true, false] {
         let setting = if hold { "hold" } else { "toggle" };
         let guard = if hold { vec![(30, Ev::Down), (80, Ev::Up)] } else { vec![(30, Ev::Down), (31, Ev::Up)] };
-        let contexts: [(&str, Vec<(usize, Ev)>, Vec<usize>); 6] = [
+        let contexts: [Context; 6] = [
             ("standing", vec![], vec![30]),
             ("in a swing", vec![(30, Ev::Tap(Fire))], vec![36, 42, 48, 54]),
             ("in a second swing", vec![(30, Ev::Tap(Fire)), (47, Ev::Tap(Fire))], vec![53, 57, 63]),

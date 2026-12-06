@@ -1160,9 +1160,10 @@ struct GuardRun {
     server_dropped_held: u32,
     predicted_dropped_held: u32,
     snaps: u32,
-    /// The corrections he took while living as the hero, and those his own combo record (kind 38) did not come with.
+    /// The corrections he took while living as the hero, and those his own combo record (kind 38) did not come with,
+    /// by their tick less the tick of the first correction of his life.
     corrections: u32,
-    without_record: u32,
+    without_record: Vec<f64>,
 }
 
 /// The first and last tick of each run of guarding ticks in `seq` (in the order drawn or stepped).
@@ -1214,7 +1215,7 @@ fn guard_taps(entry: &str, class: &str, delay_ms: f64, batch_ms: f64, rough: boo
     let mut guards: std::collections::HashMap<u16, bool> = Default::default();
     const PERIOD: u32 = 150;
     let mut was_down = false;
-    let (mut corrected, mut corrections, mut without_record) = (0., 0, 0);
+    let (mut corrected, mut corrections, mut without_record, mut first) = (0., 0, Vec::new(), None);
     for step in 0..40_000u32 {
         if born.is_some_and(|b| step > b + 120 + trials * PERIOD + 120) { break; }
         let (tap, down) = born.and_then(|b| step.checked_sub(b + 120)).map_or((false, false), |t| {
@@ -1265,7 +1266,10 @@ fn guard_taps(entry: &str, class: &str, delay_ms: f64, batch_ms: f64, rough: boo
         if born.is_some() && player.receiver.own.alive && player.receiver.own.tick > corrected {
             corrected = player.receiver.own.tick;
             corrections += 1;
-            without_record += u32::from(player.receiver.swbf2_own_melee().is_none());
+            let first = *first.get_or_insert(corrected);
+            if player.receiver.swbf2_own_melee().is_none() {
+                without_record.push(corrected - first);
+            }
         }
         player.sender.preview(&player.receiver);
         player.replay.frame(&player.receiver, &player.sender);
@@ -1302,10 +1306,11 @@ fn guard_taps(entry: &str, class: &str, delay_ms: f64, batch_ms: f64, rough: boo
 
 /// Every guard of a played run ends on the same tick on the server and in his prediction, none is dropped
 /// while the block button is held, and some taps reached the server late (the corrections did the work); his own
-/// combo record came with every correction he took as the hero, so the record did the work, not the shared display.
+/// combo record came with every correction he took as the hero but the first of his life (the server writes neither
+/// his record nor his shared display for the tick his life began), so the record did the work, not the display.
 fn check_guards(run: &GuardRun, trials: usize) {
     println!("{run:?}");
-    assert!(run.corrections > 0 && run.without_record == 0, "his combo record with every correction: {run:?}");
+    assert!(run.corrections > 0 && run.without_record.iter().all(|&after| after == 0.), "his combo record with every correction: {run:?}");
     assert_eq!(run.server.len(), trials, "one guard a trial on the server: {run:?}");
     assert_eq!(run.predicted.len(), run.server.len(), "no guard drawn dropped and raised again: {run:?}");
     for (server, predicted) in run.server.iter().zip(&run.predicted) {
@@ -1431,7 +1436,7 @@ fn combo_bytes(entry: &str, classes: &[&str], seconds: u32, tape: Option<&std::p
                         out[i].removals += 1;
                     } else {
                         out[i].records += 1;
-                        out[i].record_bytes += f.length as usize;
+                        out[i].record_bytes += f.length;
                     }
                 }
             }

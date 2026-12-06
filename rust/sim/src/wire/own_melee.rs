@@ -144,12 +144,12 @@ impl OwnMelee {
         out.extend(self.entered.to_le_bytes());
         out.extend(self.posture_since.to_le_bytes());
         let blend = self.animated_move_blend;
-        let flags = u8::from(self.continued.is_some()) * CONTINUED
-            | u8::from(self.grace.is_some()) * GRACE
-            | u8::from(self.animated_move_stopped) * STOPPED
-            | u8::from(self.gravity_target_latched) * LATCHED
-            | u8::from(blend == 1.0) * BLEND_FULL
-            | u8::from(blend != 0.0 && blend != 1.0) * BLEND_PART;
+        let flags = (u8::from(self.continued.is_some()) * CONTINUED)
+            | (u8::from(self.grace.is_some()) * GRACE)
+            | (u8::from(self.animated_move_stopped) * STOPPED)
+            | (u8::from(self.gravity_target_latched) * LATCHED)
+            | (u8::from(blend == 1.0) * BLEND_FULL)
+            | (u8::from(blend != 0.0 && blend != 1.0) * BLEND_PART);
         out.push(flags);
         out.push(self.posture);
         if let Some((origin, eval)) = self.continued {
