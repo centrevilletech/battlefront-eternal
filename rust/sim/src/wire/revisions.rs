@@ -983,7 +983,7 @@ mod tests {
         let schema = field_schema(OWN_MELEE);
         assert_eq!(f64::from(schema), SCHEMA);
         let mut payload = Vec::new();
-        OwnMelee::of(4, 1200.).unwrap().encode_into(&mut payload);
+        OwnMelee::plain(4, 1000, 200).encode_into(&mut payload);
         for writes in [WRITES, WRITES_SPACE] {
             assert!(writes.contains(&Entry { kind: OWN_MELEE, revision: REVISION, required: false }));
             let older: Vec<Support> = SUPPORTS.iter().copied().filter(|s| s.kind != OWN_MELEE).collect();
@@ -1015,7 +1015,7 @@ mod tests {
         let checks = Checks::new(plan(&Table::of(WRITES), &supports()).unwrap(), Vec::new());
         let schema = field_schema(OWN_MELEE);
         let mut payload = Vec::new();
-        OwnMelee::of(u16::MAX, 1200.).unwrap().encode_into(&mut payload);
+        OwnMelee::plain(u16::MAX, 1000, 200).encode_into(&mut payload);
         assert_eq!(checks.field(schema, 100_007, &payload), Ok(()), "any state value is a record");
         for id in [u32::MAX, 100_000 + super::super::records::SLOT_COUNT as u32, 99_999, 0] {
             assert!(checks.field(schema, id, &payload).is_err(), "soldier id {id}");

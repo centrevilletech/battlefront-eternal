@@ -421,26 +421,6 @@ impl ButtonEventHistory {
         self.double_mask &= !button.bit();
     }
 
-    /// When the newest press still waiting was made, if one waits.
-    pub fn newest_press(&self) -> Option<f64> {
-        self.events().iter().rev().find(|e| e.flags & 0b11 == 0).map(|e| e.event_time)
-    }
-
-    /// The newest press still waiting was taken at `at`, later than this history has it (an authority that took it
-    /// late): it, and every event after it up to `at`, move to `at`, in order.
-    pub fn press_taken_at(&mut self, at: f64) {
-        let len = self.len();
-        let Some(newest) = self.events[..len].iter().rposition(|e| e.flags & 0b11 == 0) else { return };
-        if self.events[newest].event_time + TIME_EPS >= at {
-            return;
-        }
-        for event in &mut self.events[newest..len] {
-            if event.event_time <= at + TIME_EPS {
-                event.event_time = at;
-            }
-        }
-    }
-
     fn discard(&mut self, discarded: u8) {
         let mut write = 0;
         for read in 0..self.len() {
@@ -1645,7 +1625,7 @@ fn block_press_exit(idle: StateId, tr: &TransitionDef, branch: &ConditionGroup) 
             .any(|b| b.button == ComboButton::FireSecondary && matches!(b.mode, ButtonMode::Press | ButtonMode::Tap))
 }
 
-pub(crate) fn state_has_post_end_window(state: &ComboStateDef, end_time: f64) -> bool {
+fn state_has_post_end_window(state: &ComboStateDef, end_time: f64) -> bool {
     state.transitions.iter().any(|tr| {
         !tr.branches.is_empty()
             && tr.branches.iter().any(|br| {

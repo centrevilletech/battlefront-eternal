@@ -97,7 +97,7 @@ impl Fields {
     /// bytes while the state runs, so the codec sends it only until a change is acknowledged.
     pub fn push_hero_combo(&mut self, (id, life, combo): HeroCombo) -> Result<()> {
         let mut field = self.spare.pop().ok_or("own summary capacity exceeded")?;
-        if super::own_melee::LEN > field.payload.capacity() { self.spare.push(field); return Err("summary exceeds bounds"); }
+        if super::own_melee::MAX_LEN > field.payload.capacity() { self.spare.push(field); return Err("summary exceeds bounds"); }
         field.id = id;
         field.schema = super::own_melee::SCHEMA;
         field.generation = life;

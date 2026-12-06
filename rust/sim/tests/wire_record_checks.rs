@@ -621,8 +621,10 @@ fn a_hero_combo_record_travels_only_in_his_own_datagram_while_it_changes() {
         }
         out
     };
-    let guard = OwnMelee::of(4, 1.5).unwrap();
-    let swing = OwnMelee::of(6, 8.25).unwrap();
+    let guard = OwnMelee::plain(4, 0, 1);
+    // A swing with Fire held since the step it began on, its press waiting.
+    let mut swing = OwnMelee { held: 1, event_count: 1, ..OwnMelee::plain(6, 0, 8) };
+    (swing.changed[0], swing.events[0]) = (8, (0, 0, 8));
     // (tick, his combo, whether he acknowledges it, what his datagram carries: a record, nothing, or its removal)
     #[derive(Clone, Copy, PartialEq, Debug)]
     enum Want { Record(OwnMelee), Nothing, Removed }
@@ -675,8 +677,10 @@ fn a_hero_combo_record_travels_only_in_his_own_datagram_while_it_changes() {
                 assert_eq!(got.len(), 1, "a record at tick {tick}");
                 assert_eq!((got[0].0, got[0].1), (100_001, 1));
                 assert_eq!(OwnMelee::decode(&got[0].2), Some(pose));
-                // Its whole cost: the field's id, schema, life, mode and length, then the 12 bytes.
-                assert_eq!(extra, 13 + own_melee::LEN as i32, "tick {tick}");
+                // Its whole cost: the field's id, schema, life, mode and length, then the record's own bytes.
+                let mut bytes = Vec::new();
+                pose.encode_into(&mut bytes);
+                assert_eq!(extra, 13 + bytes.len() as i32, "tick {tick}");
             }
             Want::Nothing => {
                 assert!(got.is_empty(), "nothing at tick {tick}: {got:?}");
@@ -710,7 +714,7 @@ fn a_hero_combo_record_travels_only_in_his_own_datagram_while_it_changes() {
     let mut good = Vec::new();
     guard.encode_into(&mut good);
     let mut bad = good.clone();
-    bad[4..12].copy_from_slice(&f64::NAN.to_le_bytes());
+    bad[16] |= 64;
     let without: Vec<Entry> = WRITES.iter().copied().filter(|e| e.kind != OWN_MELEE).collect();
     for (plan, bytes) in [(plan_of(WRITES), datagram(bad)), (plan_of(&without), datagram(good.clone()))] {
         let mut strict = session(plan);

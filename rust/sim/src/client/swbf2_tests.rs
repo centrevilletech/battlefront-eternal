@@ -21,6 +21,8 @@ const TICKS: usize = 205;
 
 // The 2005 guard's table, cell by cell, on the server and in the prediction.
 mod guard_table;
+// His own datagrams on their way to him through the codec and a session.
+mod record_way;
 
 // Invented class numbers chosen to exercise ramps, drains and rolls quickly.
 fn tuning() -> Tuning {

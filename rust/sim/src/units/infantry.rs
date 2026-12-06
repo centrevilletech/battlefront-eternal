@@ -1391,16 +1391,13 @@ impl Infantry {
         }
     }
 
-    /// The living, unseated saber hero in `slot`: his life and his combo state at the completed tick
-    /// `tick`, for his own datagram (record kind 38). The same state and clock origin his shared
-    /// display carries, on the record's grid, and the tick he took the newest press still waiting in
-    /// his combo.
+    /// The living, unseated hero with a combo machine in `slot`: his life and his whole combo state at
+    /// the completed tick `tick`, for his own datagram (record kind 38).
     pub(crate) fn hero_combo(&self, store: &crate::gen::Store, slot: usize, tick: f64) -> Option<(f64, crate::wire::own_melee::OwnMelee)> {
         let life = self.unseated_life(store, slot)?;
-        let pose = self.melee_pose(slot, tick)?;
-        let history = &self.heroes.get(slot)?.as_ref()?.state.button_history;
-        let press = history.newest_press().map(|at| tick - jsrt::js_round((history.now - at) * 60.));
-        Some((life, crate::wire::own_melee::OwnMelee::of(pose.state, pose.origin)?.pressed(press)))
+        self.melee_pose(slot, tick)?;
+        let hero = self.heroes.get(slot)?.as_ref()?;
+        Some((life, crate::wire::own_melee::OwnMelee::of(&hero.state, tick)?))
     }
 
     /// Test support: every living, unseated melee soldier's combo state name, whether that state

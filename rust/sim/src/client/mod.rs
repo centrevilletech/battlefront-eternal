@@ -635,15 +635,10 @@ impl ClientPrediction {
             let waiting = restore_swbf2(&mut self.actor.unit.soldier, &self.correction, swbf2)?;
             self.swbf2_controls_held = self.swbf2_frame_held_controls;
             if let (Some(melee), UnitBody::Soldier(s)) = (self.swbf2_melee.as_deref_mut(), &self.actor.unit.soldier) {
-                // His commands of this life the authority had not taken by its tick: the frame carries every
-                // command not yet acknowledged.
-                let pending = |tick: f64| tick <= frame.authority_tick && (0..commands.len() / ClientCommand::WORDS)
-                    .any(|i| { let c = ClientCommand::take(&commands[i * ClientCommand::WORDS..], &[]); c.generation == frame.generation && c.tick == tick });
                 melee.reconcile(
                     same_life,
                     frame.authority_tick,
                     self.swbf2_authority,
-                    &pending,
                     self.swbf2_controls_held,
                     s,
                     &swbf2.1,

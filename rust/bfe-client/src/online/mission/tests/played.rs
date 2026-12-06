@@ -1160,6 +1160,9 @@ struct GuardRun {
     server_dropped_held: u32,
     predicted_dropped_held: u32,
     snaps: u32,
+    /// The corrections he took while living as the hero, and those his own combo record (kind 38) did not come with.
+    corrections: u32,
+    without_record: u32,
 }
 
 /// The first and last tick of each run of guarding ticks in `seq` (in the order drawn or stepped).
@@ -1211,6 +1214,7 @@ fn guard_taps(entry: &str, class: &str, delay_ms: f64, batch_ms: f64, rough: boo
     let mut guards: std::collections::HashMap<u16, bool> = Default::default();
     const PERIOD: u32 = 150;
     let mut was_down = false;
+    let (mut corrected, mut corrections, mut without_record) = (0., 0, 0);
     for step in 0..40_000u32 {
         if born.is_some_and(|b| step > b + 120 + trials * PERIOD + 120) { break; }
         let (tap, down) = born.and_then(|b| step.checked_sub(b + 120)).map_or((false, false), |t| {
@@ -1258,6 +1262,11 @@ fn guard_taps(entry: &str, class: &str, delay_ms: f64, batch_ms: f64, rough: boo
         } else if born.is_none() {
             born = Some(step);
         }
+        if born.is_some() && player.receiver.own.alive && player.receiver.own.tick > corrected {
+            corrected = player.receiver.own.tick;
+            corrections += 1;
+            without_record += u32::from(player.receiver.swbf2_own_melee().is_none());
+        }
         player.sender.preview(&player.receiver);
         player.replay.frame(&player.receiver, &player.sender);
         if born.is_some() {
@@ -1286,13 +1295,17 @@ fn guard_taps(entry: &str, class: &str, delay_ms: f64, batch_ms: f64, rough: boo
         server_dropped_held: guard_dropped_held(&server, &held),
         predicted_dropped_held: guard_dropped_held(&drawn, &held),
         snaps: count(battle.clients[0].replay.snaps),
+        corrections,
+        without_record,
     }
 }
 
 /// Every guard of a played run ends on the same tick on the server and in his prediction, none is dropped
-/// while the block button is held, and some taps reached the server late (the corrections did the work).
+/// while the block button is held, and some taps reached the server late (the corrections did the work); his own
+/// combo record came with every correction he took as the hero, so the record did the work, not the shared display.
 fn check_guards(run: &GuardRun, trials: usize) {
     println!("{run:?}");
+    assert!(run.corrections > 0 && run.without_record == 0, "his combo record with every correction: {run:?}");
     assert_eq!(run.server.len(), trials, "one guard a trial on the server: {run:?}");
     assert_eq!(run.predicted.len(), run.server.len(), "no guard drawn dropped and raised again: {run:?}");
     for (server, predicted) in run.server.iter().zip(&run.predicted) {
@@ -1332,6 +1345,8 @@ struct ComboBytes {
     seconds: f64,
     own_bytes: usize,
     records: u32,
+    /// The records' own bytes (each record as long as what it carries).
+    record_bytes: usize,
     removals: u32,
 }
 
@@ -1412,7 +1427,12 @@ fn combo_bytes(entry: &str, classes: &[&str], seconds: u32, tape: Option<&std::p
             client.replay.frame(&client.receiver, &client.sender);
             if from.is_some() {
                 for f in client.receiver.publications.iter().filter(|f| f.row[r::KIND] == f64::from(k::SUMMARY) && f.row[r::SCHEMA] == bfe_sim::wire::own_melee::SCHEMA) {
-                    if f.length == 0 { out[i].removals += 1 } else { out[i].records += 1 }
+                    if f.length == 0 {
+                        out[i].removals += 1;
+                    } else {
+                        out[i].records += 1;
+                        out[i].record_bytes += f.length as usize;
+                    }
                 }
             }
             client.receiver.publications.clear();
@@ -1460,21 +1480,23 @@ fn two_saber_heroes_read_their_own_combo_records_and_a_trooper_none() {
         with.0.len() - without.0.len()
     };
     let mut payload = Vec::new();
-    OwnMelee::of(3, 1200.).unwrap().encode_into(&mut payload);
+    OwnMelee::plain(3, 1000, 200).encode_into(&mut payload);
+    let shortest = payload.len();
     let field = WireField { id: 100_001., schema: SCHEMA, generation: 1., payload };
-    let (record, removal) = (cost(std::slice::from_ref(&field), &[]), cost(&[], std::slice::from_ref(&field)));
+    // A record's field beside its own bytes, and a removal.
+    let (record, removal) = (cost(std::slice::from_ref(&field), &[]) - shortest, cost(&[], std::slice::from_ref(&field)));
     let tape = std::env::var_os("BFE_COMBO_TAPE").map(std::path::PathBuf::from);
     let heroes = combo_bytes("swbf2/tat2:gcw:eli", &["obiwan", "darthvader"], 30, tape.as_deref());
     let trooper = combo_bytes("swbf2/tat2:gcw:con", &["rifleman"], 15, None);
     for row in heroes.iter().chain(&trooper) {
-        let bytes = row.records as usize * record + row.removals as usize * removal;
+        let bytes = row.records as usize * record + row.record_bytes + row.removals as usize * removal;
         println!(
-            "COMBOBYTES {} | {:.1} s | {} records, {} removals | {} B, {:.0} B/s | own datagrams {:.0} B/s ({:.2}%)",
-            row.class, row.seconds, row.records, row.removals, bytes, bytes as f64 / row.seconds,
-            row.own_bytes as f64 / row.seconds, 100. * bytes as f64 / row.own_bytes.max(1) as f64
+            "COMBOBYTES {} | {:.1} s | {} records ({:.1} bytes each on average), {} removals | {} B, {:.0} B/s | own datagrams {:.0} B/s ({:.2}%)",
+            row.class, row.seconds, row.records, row.record_bytes as f64 / f64::from(row.records.max(1)), row.removals, bytes,
+            bytes as f64 / row.seconds, row.own_bytes as f64 / row.seconds, 100. * bytes as f64 / row.own_bytes.max(1) as f64
         );
     }
-    println!("COMBOBYTES a record {record} bytes, a removal {removal}");
+    println!("COMBOBYTES a record's field {record} bytes beside its own, a removal {removal}");
     for row in &heroes {
         assert!(row.records > 0, "{} read his combo records: {row:?}", row.class);
         // Never more than one record a tick: a state that runs costs nothing.

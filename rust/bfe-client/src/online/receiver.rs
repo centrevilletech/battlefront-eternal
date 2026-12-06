@@ -14,24 +14,6 @@ use serde::Deserialize;
 use std::{cell::RefCell, rc::Rc};
 use bfe_sim::wire::PositionBounds;
 
-/// A hero's own combo record as read: his soldier id, his life and the record.
-type HeroCombo = (u32, u32, bfe_sim::wire::own_melee::OwnMelee);
-
-/// His own combo record by own-datagram tick for the newest few ticks (a slot per tick modulo its length).
-#[derive(Clone)]
-struct OwnCombos([(f64, Option<HeroCombo>); 64]);
-impl Default for OwnCombos {
-    fn default() -> Self { Self([(-1., None); 64]) }
-}
-impl OwnCombos {
-    fn slot(tick: f64) -> usize { (tick.max(0.) as u32 % 64) as usize }
-    fn at(&self, tick: f64) -> Option<HeroCombo> {
-        let (known, combo) = self.0[Self::slot(tick)];
-        if known == tick { combo } else { None }
-    }
-    fn set(&mut self, tick: f64, combo: Option<HeroCombo>) { self.0[Self::slot(tick)] = (tick, combo); }
-}
-
 #[derive(Default, Clone, Copy)]
 pub struct Own {
     pub id: f64,
@@ -404,9 +386,6 @@ pub struct Receiver {
     swbf2_throws: std::collections::HashMap<u32, (u32, bfe_sim::wire::thrown::Throw)>,
     /// Newest shared snapshot (`BNS1`) tick processed in this epoch.
     swbf2_summary_tick: f64,
-    /// His own combo record (kind 38) as each of his recent own datagrams with a correction had it, by tick: the
-    /// baselines a later datagram's unchanged record is read from.
-    own_combos: OwnCombos,
     pub roster: super::roster::Roster,
     pub publications: Box<super::publications::Publications>,
     pub network: Shared,
@@ -525,7 +504,6 @@ impl Receiver {
             swbf2_combat_displays: std::collections::HashMap::with_capacity(64),
             swbf2_throws: std::collections::HashMap::with_capacity(64),
             swbf2_summary_tick: 0.,
-            own_combos: OwnCombos::default(),
             roster: Default::default(),
             publications: Box::new(Default::default()),
             network: Rc::new(RefCell::new(session)),
@@ -1008,7 +986,6 @@ impl Receiver {
             self.swbf2_throws.clear();
             self.own.turret_ask = None;
             self.own.hero_combo = None;
-            self.own_combos = OwnCombos::default();
             self.swbf2_summary_tick = 0.;
             if let Some(mission) = &mut self.mission { mission.reset(); }
             if let Some(space) = &mut self.space_online { space.reset(); }
@@ -1043,9 +1020,8 @@ impl Receiver {
         }
         self.complete |= owner.header[h::COMPLETE] != 0.;
         self.ack = self.ack.max(owner.header[h::ACK_INPUT]);
-        // His own combo record as this datagram changed it (a record, or its removal), and whether it carried his
-        // correction.
-        let (mut combo_change, mut corrected) = (None::<Option<HeroCombo>>, false);
+        // Whether this datagram carried his correction.
+        let mut corrected = false;
         for at in 0..(owner.header[h::RECORDS] as usize).min(owner.leases.publications.len()) {
             let lease = owner.leases.publications[at] as usize;
             let Some(row) = lease.checked_mul(r::STRIDE).and_then(|at| owner.leases.records.get(at..))
@@ -1114,19 +1090,11 @@ impl Receiver {
                             self.own.turret_ask = Some((tick, id, ask));
                         }
                     }
-                    // A saber hero's own combo state: only ever in his own datagram, and only the newest
-                    // one's changed fields reach here. An empty field is its removal.
-                    if kind == k::SUMMARY && row[r::SCHEMA] == bfe_sim::wire::own_melee::SCHEMA {
-                        if shared_snapshot {
-                            self.fault = Some("a Battlefront II record this match does not carry");
-                            return;
-                        }
-                        // Only his own soldier's (his correction comes first in the datagram).
-                        if f64::from(id) == bfe_sim::wire::melee::ID_BASE + self.own.id {
-                            combo_change = Some(if bytes.is_empty() { None } else {
-                                bfe_sim::wire::own_melee::OwnMelee::decode(bytes).map(|combo| (id, row[r::GENERATION] as u32, combo))
-                            });
-                        }
+                    // A hero's own combo state travels only in his own datagram: it is read whole from the session
+                    // after this loop, never from the changes that reach here.
+                    if kind == k::SUMMARY && row[r::SCHEMA] == bfe_sim::wire::own_melee::SCHEMA && shared_snapshot {
+                        self.fault = Some("a Battlefront II record this match does not carry");
+                        return;
                     }
                     if kind == k::SUMMARY && super::mission::Mission::carries(row[r::SCHEMA] as u16) {
                         // Only a battle whose registry named a mission has one.
@@ -1495,18 +1463,16 @@ impl Receiver {
                 self.facts[index][r::SEAT_PRESENT..=r::SEAT_INDEX].copy_from_slice(&seat);
             }
         }
-        // His own combo record belongs to the correction this datagram carried and to nothing else: this datagram's
-        // record, or (sent only while it changes) its baseline's, none on a keyframe without one or when the
-        // baseline is not known here. A datagram without his correction leaves it with the correction it belongs to.
+        // His own combo record belongs to the correction this datagram carried and to nothing else: the record as
+        // the session rebuilt this datagram's summaries (its baseline's with this datagram's changes, sent only while
+        // it changes), for his soldier, none when they hold none. A datagram without his correction (a late one
+        // among them) leaves it with the correction it belongs to.
         if corrected && !shared_snapshot {
-            let base = owner.header[h::BASELINE_TICK];
-            let combo = match combo_change {
-                Some(change) => change,
-                None if base > 0. => self.own_combos.at(base),
-                None => None,
-            };
-            self.own_combos.set(tick, combo);
-            self.own.hero_combo = combo.map(|(id, life, record)| (tick, id, life, record));
+            let id = (self.own.id as u32).checked_add(bfe_sim::wire::melee::ID_BASE as u32);
+            self.own.hero_combo = id.and_then(|id| {
+                let (life, bytes) = owner.own_field(bfe_sim::wire::own_melee::SCHEMA as u16, id)?;
+                bfe_sim::wire::own_melee::OwnMelee::decode(bytes).map(|record| (tick, id, life, record))
+            });
         }
         for at in 0..(owner.header[h::SEATS] as usize).min(owner.leases.seats.len()) {
             let lease = owner.leases.seats[at] as usize;
@@ -3127,10 +3093,10 @@ mod tests {
             cap.payload.value.clone()
         };
         let (corr_two, corr_wide) = (envelope(2., 2.), envelope(1., 4_000_000_000.));
-        // Slot 7's record of `life`.
-        let record = |id: f64, state: u16, origin: f64, life: f64| {
+        // A record of `life` for soldier `id`: `state`, begun on step `entered` of a clock based on tick 0.
+        let record = |id: f64, state: u16, entered: f64, life: f64| {
             let mut payload = Vec::new();
-            OwnMelee::of(state, origin).unwrap().encode_into(&mut payload);
+            OwnMelee::plain(state, 0, entered as u32).encode_into(&mut payload);
             WireField { id, schema: SCHEMA, generation: life, payload }
         };
         let combo = |state: u16, origin: f64, life: f64| record(100_007., state, origin, life);
@@ -3208,7 +3174,7 @@ mod tests {
         send(&mut new, 2., 1., 0., vec![], None, 220.);
         assert_eq!((new.fault, new.own.hero_combo), (None, None));
 
-        // The review's cases (c15, blocker 2). A keyframe without the record after one with it: none.
+        // A keyframe without the record after one with it: none.
         let mut keyframe = fresh();
         send(&mut keyframe, 1., 3., 0., vec![], Some(own_pkt(3., 0., vec![guard.clone()], vec![])), 30.);
         send(&mut keyframe, 1., 6., 0., vec![], Some(own_pkt(6., 0., vec![], vec![])), 60.);
@@ -3225,7 +3191,7 @@ mod tests {
         send(&mut uncorrected, 1., 3., 0., vec![], Some(own_pkt(3., 0., vec![guard.clone()], vec![])), 30.);
         send(&mut uncorrected, 1., 6., 3., vec![], Some(pkt(6., 3., None, &corr_bytes, vec![swing.clone()], vec![guard.clone()])), 60.);
         assert_eq!((uncorrected.fault, uncorrected.own.tick, uncorrected.swbf2_own_melee()), (None, 3., Some((3., pose(&guard)))));
-        // A hostile server (c15, blocker 2). A record of the largest soldier id, one a byte short and one a byte long
+        // A hostile server. A record of the largest soldier id, one a byte short and one a byte long
         // are each refused with their datagram, nothing of it taken and nothing broken; a record of a state past any
         // machine's is a record, his prediction's to ignore.
         let mut hostile = fresh();
@@ -3285,6 +3251,46 @@ mod tests {
         assert_eq!((wide.fault, wide.swbf2_own_melee().map(|(tick, c)| (tick, c.state))), (None, Some((3., 4))));
         send(&mut wide, 1., 6., 3., vec![], Some(pkt(6., 3., Some((7., 4_000_000_000., &corr_wide)), &corr_wide, vec![combo(4, 2., 3.)], vec![wide_guard])), 60.);
         assert_eq!(wide.swbf2_own_melee(), None, "a record of another life");
+
+        // A late own datagram (an older one after a newer one, ordinary jitter) is not taken, yet completes its tick
+        // as a baseline: the later datagrams on it that leave the unchanged record out still read it, every one.
+        let mut reordered = fresh();
+        send(&mut reordered, 1., 3., 0., vec![], Some(own_pkt(3., 0., vec![guard.clone()], vec![])), 30.);
+        send(&mut reordered, 1., 6., 3., vec![], None, 60.);
+        reordered.message(false, &own_pkt(9., 3., vec![guard.clone()], vec![guard.clone()]), 90.);
+        assert_eq!(reordered.swbf2_own_melee(), Some((9., pose(&guard))));
+        reordered.message(false, &own_pkt(6., 3., vec![swing.clone()], vec![guard.clone()]), 95.);
+        assert_eq!(reordered.swbf2_own_melee(), Some((9., pose(&guard))), "the late datagram's record is not taken");
+        assert_eq!(reordered.network.borrow().header[h::ACK_TICK], 6., "the late datagram completed its tick");
+        for (tick, base, record) in [(12., 6., &swing), (15., 12., &swing), (18., 15., &swing)] {
+            send(&mut reordered, 1., tick, base, vec![], Some(own_pkt(tick, base, vec![record.clone()], vec![record.clone()])), tick * 10.);
+            assert_eq!((reordered.fault, reordered.swbf2_own_melee()), (None, Some((tick, pose(record)))), "tick {tick} on {base}");
+        }
+        // A baseline as old as the session keeps (127 ticks) at every publication interval, the record unchanged
+        // since it: read at every tick on it.
+        let mut every_encoder = Encoder::new(8);
+        for interval in [1., 2., 3.] {
+            let mut aged = fresh();
+            let own_every = |tick: f64, baseline: f64| own_datagram(&WireOwn {
+                epoch: 1., tick, interval, baseline_tick: baseline, ack_input: tick, own_parts: 1.,
+                correction: Some(WireField { id: 7., generation: 1., schema: 11., payload: corr_bytes.clone() }),
+                baseline_payload: (baseline > 0.).then(|| corr_bytes.clone()),
+                summaries: Some(vec![guard.clone()]),
+                baseline_summaries: (baseline > 0.).then(|| vec![guard.clone()]),
+                ..Default::default()
+            }).unwrap();
+            let mut tick = interval;
+            while tick - interval < 128. {
+                let base = if tick == interval { 0. } else { interval };
+                let (baseline, current) = (WireSnapshot { tick: base, epoch: 1., slots: vec![], world: vec![] }, WireSnapshot { tick, epoch: 1., slots: vec![], world: vec![] });
+                for part in every_encoder.encode(&current, (base > 0.).then_some(&baseline), interval, PositionBounds::LEGACY.width()).unwrap() {
+                    aged.message(false, part, tick * 10.);
+                }
+                aged.message(false, &own_every(tick, base), tick * 10.);
+                assert_eq!((aged.fault, aged.swbf2_own_melee()), (None, Some((tick, pose(&guard)))), "every {interval} ticks, tick {tick} on {base}");
+                tick += interval;
+            }
+        }
 
         // Never in shared BNS1.
         let mut shared = joined(plan(&Table::of(WRITES), &Supports::of(SUPPORTS)).unwrap());
