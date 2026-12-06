@@ -1249,6 +1249,21 @@ fn a_battle_change_keeps_the_game_port_open() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// The loading answer names the battle that loads, not the one the end table announced: an operator's
+/// switch to another map is the battle a joining client waits for.
+#[test]
+fn the_loading_answer_names_the_battle_that_loads_over_the_one_announced() {
+    let announced = json!({"id": "x", "query": "?map=nab2", "next": {"query": "?map=kas2&match=b", "delayMs": 4000}});
+    let loading = bfe_server::local_server::loading_info(announced.clone(), Some("?map=tat2&match=c"));
+    assert_eq!((loading["state"].as_str(), loading["next"]["query"].as_str(), loading["loadingMap"].as_str()),
+        (Some("loading"), Some("?map=tat2&match=c"), Some("tat2")), "{loading}");
+    assert_eq!(loading["query"], "?map=nab2", "the rest is the last answer: {loading}");
+    // Not known yet: the last answer and its own `next`, in the loading state.
+    let unknown = bfe_server::local_server::loading_info(announced, None);
+    assert_eq!((unknown["state"].as_str(), unknown["next"]["query"].as_str()), (Some("loading"), Some("?map=kas2&match=b")));
+    assert!(unknown.get("loadingMap").is_none());
+}
+
 /// `/info` answers throughout a rotation, however slow the next battle's start and load: from the
 /// hand-over until the next battle runs (here it starts 1.5 s after the hand-over, then loads) every
 /// request is answered within a second, with the battle before's answer in its loading state, naming
@@ -1346,7 +1361,9 @@ fn info_answers_through_a_slow_rotation_and_a_join_made_in_it_waits_for_the_next
     assert!(loading.len() >= 20, "answered as loading through the gap: {}", loading.len());
     for answer in &loading {
         assert_eq!(answer["state"], "loading", "{answer}");
-        assert_eq!(answer["next"]["query"], next.as_str(), "{answer}");
+        // The battle announced, then (from the next battle's start) the one it loads: here the same battle.
+        let named = answer["next"]["query"].as_str().unwrap_or_default();
+        assert!(named == next || named == second.query, "{answer}");
         assert_eq!(answer["loadingMap"], "nab2", "{answer}");
         assert_eq!(answer["id"], ready["id"], "{answer}");
     }

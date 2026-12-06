@@ -15,9 +15,9 @@ pub struct Server{
     #[serde(default)]pub next:Option<NextBattle>,
     /// `"loading"` while the server loads its next battle (a rotation): the reply is the last
     /// battle's, `next` names the one loading when known (a released server sends no state).
-    #[serde(default)]pub state:Option<String>,
+    #[serde(default,deserialize_with="optional_text")]pub state:Option<String>,
     /// The map the server is loading, while it loads one.
-    #[serde(rename="loadingMap",default)]pub loading_map:Option<String>,
+    #[serde(rename="loadingMap",default,deserialize_with="optional_text")]pub loading_map:Option<String>,
     /// The server asks joining players for a password (only JSON `true` locks; a released
     /// server sends no such key).
     #[serde(default,deserialize_with="locked")]pub password:bool,
@@ -37,6 +37,10 @@ fn locked<'de,D:serde::Deserializer<'de>>(deserializer:D)->Result<bool,D::Error>
 fn optional_bool<'de,D:serde::Deserializer<'de>>(deserializer:D)->Result<Option<bool>,D::Error>{
     Ok(serde_json::Value::deserialize(deserializer)?.as_bool())
 }
+/// A text field a reply may leave out or fill with anything else, which is then not there.
+fn optional_text<'de,D:serde::Deserializer<'de>>(deserializer:D)->Result<Option<String>,D::Error>{
+    Ok(serde_json::Value::deserialize(deserializer)?.as_str().map(str::to_owned))
+}
 /// The server's words when a join without a password meets a locked server.
 pub const NEEDS_PASSWORD:&str="This server needs a password.";
 /// A locked server joined without a password: the join ends at its `/info` reply, before any
@@ -50,6 +54,13 @@ pub fn asks_first(server:&Server,password:Option<&str>)->Option<&'static str>{
 pub const LOADING:&str="The server is loading its next battle";
 /// Whether a join's error is a server loading its next battle ([`LOADING`]).
 pub fn loading(error:&str)->bool{error.starts_with(LOADING)}
+/// The join's error for a server loading its next battle, naming the map it gave: the server's own
+/// text, shown to the player, so printable characters only and at most 32 of them.
+fn loading_error(map:Option<&str>)->String{
+    let map:String=map.unwrap_or_default().chars().filter(|c|!c.is_control()).take(32).collect();
+    let map=if map.trim().is_empty(){String::new()}else{format!(" ({})",map.trim())};
+    format!("{LOADING}{map}. Try again in a moment.")
+}
 impl Server{
     /// The server is loading its next battle (a rotation): its reply is the battle before's.
     pub fn loading(&self)->bool{self.state.as_deref()==Some("loading")}
@@ -431,6 +442,13 @@ pub fn identity(path:&Path)->Result<Identity,String>{
         assert_eq!(reply.next.as_ref().map(|n|n.query.as_str()),Some("?map=kas2&match=ab"));
         let ready=Server::parse(br#"{"id":"x","protocol":3,"profile":"p","simulation":"s","content":"c","query":"?map=nab2"}"#).unwrap();
         assert!(!ready.loading(),"a ready server's reply has no state");
+        // A state or map of another kind than text is not there, and the rest of the reply reads.
+        let odd=Server::parse(br#"{"id":"x","protocol":3,"profile":"p","simulation":"s","content":"c","query":"?map=nab2","state":1,"loadingMap":{}}"#).unwrap();
+        assert!(!odd.loading() && odd.loading_map.is_none());
+        // The map the server names is shown printable and short.
+        assert_eq!(loading_error(Some("kas2\n\u{1b}[31m")),format!("{LOADING} (kas2[31m). Try again in a moment."));
+        assert_eq!(loading_error(Some(&"x".repeat(100))),format!("{LOADING} ({}). Try again in a moment.","x".repeat(32)));
+        assert_eq!(loading_error(Some(" \n")),format!("{LOADING}. Try again in a moment."));
         let listener=std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address=listener.local_addr().unwrap().to_string();
         let served=std::thread::spawn(move||{
@@ -510,8 +528,7 @@ pub fn prepare_for_role(address:&str,root:&Path,path:&Path,name:&str,password:Op
     // A server loading its next battle answers with the battle before: nothing is read or sent for
     // that one (the caller waits for the next, see `loading`).
     if server.loading(){
-        let map=server.loading_map.as_deref().filter(|m|!m.is_empty()).map(|m|format!(" ({m})")).unwrap_or_default();
-        return Err(PrepareError::Failed(format!("{LOADING}{map}. Try again in a moment.")));
+        return Err(PrepareError::Failed(loading_error(server.loading_map.as_deref())));
     }
     // The battle's game, and the next one's while it is announced, before any content.
     let mut selection=server.selection().map_err(PrepareError::Refused)?;

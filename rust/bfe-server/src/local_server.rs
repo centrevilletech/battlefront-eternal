@@ -206,17 +206,15 @@ impl Drop for InfoRoute {
 }
 
 /// A server's last `/info` answer while its next battle loads: the same fields, and
-/// `"state": "loading"`; with the loading battle's query known, `next` names it (unless the answer
-/// already names the battle announced next, at the end table) and `loadingMap` its map. A client
-/// joining waits while `next` is there, as it does at the end table, and a client of this build also
-/// while the state is loading; a ready server's answer has no `state`.
+/// `"state": "loading"`; with the loading battle's query known, `next` names it (in place of the
+/// battle the end table announced: an operator's switch can load another) and `loadingMap` its map.
+/// A client joining waits while `next` is there, as it does at the end table, and a client of this
+/// build also while the state is loading; a ready server's answer has no `state`.
 pub fn loading_info(mut answer: Value, next: Option<&str>) -> Value {
     if let Some(fields) = answer.as_object_mut() {
         fields.insert("state".to_string(), json!("loading"));
         if let Some(query) = next {
-            if !fields.contains_key("next") {
-                fields.insert("next".to_string(), json!({"query": query, "delayMs": 0}));
-            }
+            fields.insert("next".to_string(), json!({"query": query, "delayMs": 0}));
             let map = bfe_content::mission::Query::parse(query).get("map").to_string();
             if !map.is_empty() {
                 fields.insert("loadingMap".to_string(), json!(map));
