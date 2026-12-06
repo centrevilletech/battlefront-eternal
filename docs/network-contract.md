@@ -19,7 +19,7 @@ world. Its readiness state carries the validated contract to the LAN listener,
 master listing, transport hello and game session. Health checks (`/healthz`)
 inspect the advertised contract as well as process liveness.
 
-The current engine requires `bfe-sim-44`, adapter ABI 4, and own-player
+The current engine requires `bfe-sim-45`, adapter ABI 4, and own-player
 correction schema 11. The server sends the verified entity registry followed by
 a `snapshot-delta-v1` welcome and starts the shared snapshot publisher directly.
 Local and remote worlds use the same records and the same snapshot codec
@@ -270,8 +270,8 @@ enemy in his fight for 15 s at the flag joins the attack (one guard at a time,
 2004 battle started without the spawn screen lifts the player's first life off
 a buried point as it lifts every later one, and a 2004 droideka, a bot's or a
 player's, passes over a spawn point a parked vehicle's hull covers. A
-`bfe-sim-42` peer got the update message. This release keeps protocol 5 and
-uses `bfe-sim-44`: a 2005 overdraw leaves a soldier's energy below zero, down to
+`bfe-sim-42` peer got the update message. The release after it (Preview 460)
+kept protocol 5 and used `bfe-sim-44`: a 2005 overdraw leaves a soldier's energy below zero, down to
 minus his class's dearest single charge (the own correction already carries
 energy as a signed value from the class's floor); a space fighter off its
 launch path neither dives nor boosts for 4 s; 2005 flag defenders split between
@@ -282,14 +282,20 @@ shoots on the move. At a rotation the server's `/info` keeps answering through
 the next battle's load, with the battle before's answer in a loading state
 (`"state": "loading"`, `next` and `loadingMap` naming the battle that loads; see
 [native-server.md](native-server.md)); a ready server's answer is unchanged. A
-`bfe-sim-43` peer gets the update message. No record kind is added.
-The simulation batch after `bfe-sim-44` adds optional record kind 38, a saber
-hero's own combo state and its clock at the tick of his own correction, carried
-in his own datagram only (13 bytes, sent while it changes; see
-[network-two-games.md](network-two-games.md), "Hero combo record"). Protocol 5,
-adapter ABI 4, own-player correction schema 11 and the shared combat display
-(kind 5) are unchanged: a reader that does not know kind 38 skips it, and a
-server that does not name it sends none.
+`bfe-sim-43` peer got the update message; no record kind was added. This
+release keeps protocol 5 and uses `bfe-sim-45`: with the hold-to-block setting
+a 2005 hero's block let go lasts the original's minimum, a held block always
+keeps the guard, and every way out of a guard drops a block press made in it;
+and the player's own prediction takes a held guard's clock from the server's
+corrections. It adds optional record kind 38, a saber hero's own combo state,
+its clock and the tick the server took the press still waiting in his combo, at
+the tick of his own correction, carried in his own datagram only (13 bytes,
+sent while it changes; see [network-two-games.md](network-two-games.md), "Hero
+combo record"). Protocol 5, adapter ABI 4, own-player correction schema 11 and
+the shared combat display (kind 5) are unchanged: a reader that does not know
+kind 38 skips it, and a server that does not name it sends none. A reader of
+this release refuses an own correction for a soldier slot outside the battle.
+A `bfe-sim-44` peer gets the update message.
 Update clients and dedicated servers together. A 2004 battle publishes and exchanges
 what it did under `bfe-sim-29` and protocol 3: the same input tables,
 numeric adapter and decoder, the same snapshot and own-correction bytes, the
