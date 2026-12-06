@@ -3353,9 +3353,35 @@ pub fn pad_is_clear(pad: &SpaceVehiclePad, fighters: &[SpaceFighter], profiles: 
     })
 }
 
+/// Enhanced: the longest a ready craft waits for a player's soldier to step out of its place.
+pub const ENHANCED_PAD_WAIT: f64 = 2.0;
+/// The reach of a soldier's body round his feet, and its height, for [`soldier_in_place`].
+const PLACE_SOLDIER_RADIUS: f64 = 0.6;
+const PLACE_SOLDIER_HEIGHT: f64 = 1.8;
+
+/// Whether a player's soldier stands where the pad's next craft would be made: his body inside the box of
+/// the craft's collision geometry there, turned by the pad's heading.
+fn soldier_in_place(pad: &SpaceVehiclePad, profile: &SpaceFlightProfile, soldiers: &[super::objects::SpaceSoldierTarget]) -> bool {
+    let at = [pad.position[0], pad.position[1] + profile.rest_height(), pad.position[2]];
+    let q = quat_from_yaw(pad.yaw);
+    let back = [-q[0], -q[1], -q[2], q[3]];
+    let (lo, hi, r) = (profile.bounds_min, profile.bounds_max, PLACE_SOLDIER_RADIUS);
+    soldiers.iter().filter(|s| s.is_human).any(|s| {
+        let p = rotate_vec(back, [s.position[0] - at[0], s.position[1] - at[1], s.position[2] - at[2]]);
+        p[0] > lo[0] - r && p[0] < hi[0] + r && p[2] > lo[2] - r && p[2] < hi[2] + r
+            && p[1] < hi[1] && p[1] + PLACE_SOLDIER_HEIGHT > lo[1]
+    })
+}
+
 /// Steps all hangar vehicle spawn pads, respawning replacement fighters into
 /// pre-allocated dormant slots when `spawn_time` elapses and active count is
 /// below `spawn_count`. Allocates nothing.
+///
+/// The game makes the craft whoever stands in its place (its spawn waits only
+/// for its own craft to leave), and the soldier is shoved out of the hull that
+/// appears round him. Classic keeps that. `wait_for_soldiers` (Enhanced): a
+/// ready craft waits up to [`ENHANCED_PAD_WAIT`] for a player's soldier in
+/// `soldiers` to step out of its place, and comes the tick he does.
 #[allow(clippy::too_many_arguments)]
 pub fn step_vehicle_pads(
     dt: f64,
@@ -3366,6 +3392,8 @@ pub fn step_vehicle_pads(
     collision: &mut CollisionOwner,
     collision_world: usize,
     flags: &mut [u8],
+    soldiers: &[super::objects::SpaceSoldierTarget],
+    wait_for_soldiers: bool,
 ) {
     for (pad_idx, pad) in pads.iter_mut().enumerate() {
         let active_for_pad = fighters
@@ -3376,8 +3404,14 @@ pub fn step_vehicle_pads(
             pad.respawn_timer = pad.spawn_time;
             continue;
         }
-        pad.respawn_timer = v8math::max(0.0, pad.respawn_timer - dt);
+        // The timer runs below nought only while a ready craft waits for a soldier (Enhanced).
+        pad.respawn_timer = if wait_for_soldiers { pad.respawn_timer - dt } else { v8math::max(0.0, pad.respawn_timer - dt) };
         if pad.respawn_timer > 0.0 {
+            continue;
+        }
+        if wait_for_soldiers && pad.respawn_timer > -ENHANCED_PAD_WAIT
+            && profiles.get(pad.profile_index).is_some_and(|p| soldier_in_place(pad, p, soldiers))
+        {
             continue;
         }
         // Reuse a pre-allocated dormant slot belonging to this pad.
@@ -4727,7 +4761,7 @@ mod tests {
         fighters[0].velocity = [0.0, 0.0, 50.0];
         for _ in 0..90 {
             fighters[0].step_tick(1.0 / 60.0, &profiles[0], &pads[0], &bounds, &mut coll, world_id, &mut flags);
-            step_vehicle_pads(1.0 / 60.0, &mut pads, &mut fighters, &profiles, &bounds, &mut coll, world_id, &mut flags);
+            step_vehicle_pads(1.0 / 60.0, &mut pads, &mut fighters, &profiles, &bounds, &mut coll, world_id, &mut flags, &[], false);
         }
         assert!(fighters[0].alive);
         assert!((fighters[0].position[1] - (-400.0)).abs() < 1e-9);
@@ -4754,11 +4788,57 @@ mod tests {
         let mut fighters = vec![idle];
         let profiles = vec![profile];
         for _ in 0..60 {
-            step_vehicle_pads(1.0 / 60.0, &mut pads, &mut fighters, &profiles, &bounds, &mut coll, world_id, &mut flags);
+            step_vehicle_pads(1.0 / 60.0, &mut pads, &mut fighters, &profiles, &bounds, &mut coll, world_id, &mut flags, &[], false);
         }
         assert!(fighters[0].alive);
         let rest = -profiles[0].contact_bounds_min[1] + PROVISIONAL_GEAR_CLEARANCE_Y;
         assert!((fighters[0].position[1] - (0.5 + rest)).abs() < 1e-9, "{}", fighters[0].position[1]);
+    }
+
+    /// Ticks until a ready pad (empty, its craft 0.5 s off) makes its craft, with a soldier (a player's or a
+    /// bot's) standing in the craft's place for the first `stay` ticks, Enhanced or Classic.
+    fn ticks_to_craft(stay: u32, human: bool, enhanced: bool) -> u32 {
+        let (mut coll, world_id, bounds, mut flags) = synthetic_world();
+        let profiles = vec![synthetic_fighter_profile()];
+        let mut pads = vec![SpaceVehiclePad {
+            name: "pad_delta".into(), team: 1, profile_index: 0, control_zone: String::new(), position: [0.0, 0.0, 0.0],
+            yaw: 0.7, matrix: Matrix4::default().elements, spawn_count: 1, spawn_time: 0.5, expire_time_enemy: 15.0,
+            expire_time_field: 30.0, decay_time: 8.0, respawn_timer: 0.5, floor_y: 0.0,
+        }];
+        let mut idle = SpaceFighter::spawned_on_pad(0, 1, 0, &pads[0], 0, &profiles[0], 0.0, Some(0), None);
+        idle.alive = false;
+        let mut fighters = vec![idle];
+        let position = [0.4, 0.0, -0.3];
+        let in_place = [super::super::objects::SpaceSoldierTarget {
+            unit: crate::store::Ref::new(1, 1), life: 1.0, center: [position[0], 0.9, position[2]], radius: 0.6, team: 1,
+            is_human: human, aim_miss_radius: 0.0, position, velocity: [0.0; 3],
+        }];
+        for tick in 1..=600 {
+            let soldiers: &[super::super::objects::SpaceSoldierTarget] = if tick <= stay { &in_place } else { &[] };
+            step_vehicle_pads(1.0 / 60.0, &mut pads, &mut fighters, &profiles, &bounds, &mut coll, world_id, &mut flags, soldiers, enhanced);
+            if fighters[0].alive {
+                return tick;
+            }
+        }
+        u32::MAX
+    }
+
+    // The game makes a pad's craft whoever stands in its place (its spawn waits only for its own craft to
+    // leave) and he is shoved out of the hull: Classic keeps that. Enhanced waits up to two seconds for a
+    // player's soldier to step out, and makes the craft the tick he does; a bot never holds a pad up.
+    #[test]
+    fn an_enhanced_pad_waits_a_moment_for_a_player_in_its_place_and_classic_does_not() {
+        // Classic: on time (half a second) whoever stands there, as with nobody.
+        let on_time = ticks_to_craft(0, true, false);
+        assert!((30..=31).contains(&on_time), "{on_time}");
+        assert_eq!(ticks_to_craft(600, true, false), on_time);
+        assert_eq!(ticks_to_craft(0, true, true), on_time);
+        // Enhanced: a player who stays holds it two seconds at most; one who steps off after 70 ticks lets it come at 71.
+        let held = ticks_to_craft(600, true, true);
+        assert!((on_time + 119..=on_time + 121).contains(&held), "{held} after {on_time}");
+        assert_eq!(ticks_to_craft(70, true, true), 71);
+        // A bot in the place holds nothing up.
+        assert_eq!(ticks_to_craft(600, false, true), on_time);
     }
 
     // The class reader's order: GeometryName sets LandedHeight from the model's
