@@ -72,6 +72,9 @@ const DEFEND_NEAR: (f64, f64) = (2.0, 5.0);
 const DEFEND_PATROL: f64 = 15.0;
 /// A flag defense this near its point has arrived and picks the next.
 const DEFEND_ARRIVED: f64 = 2.0;
+/// How far from its subject a flag defense's walk takes it: the far end of an approach and a patrol leg's
+/// diagonal from there. Within it a guard is at his post (the Enhanced quiet rule's clock runs).
+const DEFEND_REACH: f64 = DEFEND_NEAR.1 + DEFEND_PATROL * std::f64::consts::SQRT_2;
 /// Enhanced flag defense: seconds a guard of a flag at home goes with no enemy
 /// in its fight before it joins its team's attack (a rule of ours).
 const ENHANCED_GUARD_QUIET: f64 = 15.0;
@@ -801,12 +804,13 @@ impl GoalController {
                 // (the vacancy goes to the next free bot), so a quiet home sends its idle guards to the attack in turn.
                 // Naboo's guards held their flag in a ring: Enhanced bots picked up enemy flags a third as often as
                 // Classic ones and captured none.
-                // The quiet time counts only at the flag (within GUARD_LEASH of it, not on the walk there), the
-                // guards leave one at a time (ENHANCED_GUARD_STAGGER apart) and never below a floor
-                // (`Assignments::can_spare`): a quiet start sent every guard of a flag away on the same tick.
+                // The quiet time counts only at his post (within DEFEND_REACH of the flag at home, where the defend
+                // walk below keeps him; not on the walk there), the guards leave one at a time
+                // (ENHANCED_GUARD_STAGGER apart) and never below a floor (`Assignments::can_spare`): a quiet start
+                // sent every guard of a flag away on the same tick.
                 let flag = self.flag_of[usize::from(link.slot)].and_then(|f| self.flags.get(f));
                 let at_home = flag.is_some_and(|f| f.at_home);
-                let at_post = flag.is_some_and(|f| horizontal(position, f.position) <= GUARD_LEASH);
+                let at_post = flag.is_some_and(|f| horizontal(position, f.position) <= DEFEND_REACH);
                 if !core.swbf2_enhanced() || !at_home || !at_post || core.combat_target(view.ci).is_some() {
                     self.bots[character].quiet_since = now;
                 } else if now - self.bots[character].quiet_since >= ENHANCED_GUARD_QUIET
