@@ -3300,11 +3300,56 @@ pub fn own_craft_in_spawn_box(pad_idx: usize, pad: &SpaceVehiclePad, fighters: &
         let Some(p) = profiles.get(f.profile_index) else { return false };
         let at = rotate_vec(f.quaternion, middle(p.bounds_min, p.bounds_max));
         let e = half(p.bounds_min, p.bounds_max);
-        let radius = (e[0] * e[0] + e[1] * e[1] + e[2] * e[2]).sqrt();
         // The sphere's centre in the pad's frame, and how far it lies outside the box on each axis.
         let c = rotate_vec(back, std::array::from_fn(|i| f.position[i] + at[i] - pad.position[i]));
         let out: [f64; 3] = std::array::from_fn(|i| v8math::max(0.0, (c[i] - box_middle[i]).abs() - extent[i]));
-        out[0] * out[0] + out[1] * out[1] + out[2] * out[2] <= radius * radius
+        out[0] * out[0] + out[1] * out[1] + out[2] * out[2] <= e[0] * e[0] + e[1] * e[1] + e[2] * e[2]
+    })
+}
+
+/// A craft's box (its collision bounds: every body of its hull) seen from above, turned by its heading: its corners on
+/// the ground plane and its two axes there, and the heights the box spans.
+fn footprint(position: [f64; 3], quaternion: [f64; 4], profile: &SpaceFlightProfile) -> ([[f64; 2]; 4], [[f64; 2]; 2], [f64; 2]) {
+    let flat = |v: [f64; 3]| {
+        let l = v8math::max(v8math::hypot(v[0], v[2]), 1e-9);
+        [v[0] / l, v[2] / l]
+    };
+    let r = flat(rotate_vec(quaternion, [1.0, 0.0, 0.0]));
+    let n = flat(rotate_vec(quaternion, [0.0, 0.0, 1.0]));
+    let (lo, hi) = (profile.bounds_min, profile.bounds_max);
+    let corner = |x: f64, z: f64| [position[0] + r[0] * x + n[0] * z, position[2] + r[1] * x + n[1] * z];
+    (
+        [corner(lo[0], lo[2]), corner(hi[0], lo[2]), corner(hi[0], hi[2]), corner(lo[0], hi[2])],
+        [r, n],
+        [position[1] + lo[1], position[1] + hi[1]],
+    )
+}
+
+/// Whether two craft's boxes overlap, seen from above (separating axes) and in height.
+fn footprints_overlap(a: ([f64; 3], [f64; 4], &SpaceFlightProfile), b: ([f64; 3], [f64; 4], &SpaceFlightProfile)) -> bool {
+    let (ca, axa, ya) = footprint(a.0, a.1, a.2);
+    let (cb, axb, yb) = footprint(b.0, b.1, b.2);
+    if ya[1] < yb[0] || yb[1] < ya[0] {
+        return false;
+    }
+    let span = |c: &[[f64; 2]; 4], ax: [f64; 2]| {
+        c.iter().map(|p| p[0] * ax[0] + p[1] * ax[1]).fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), d| (v8math::min(l, d), v8math::max(h, d)))
+    };
+    axa.iter().chain(axb.iter()).all(|&ax| {
+        let (sa, sb) = (span(&ca, ax), span(&cb, ax));
+        sa.0 < sb.1 && sb.0 < sa.1
+    })
+}
+
+/// Whether a live craft of another pad, crewed or empty, stands where this pad's next craft would be made: its box
+/// overlaps the box of the craft the pad would make there. Ours cannot part two hulls made inside each other (a
+/// take-off from inside another craft is held on the deck, or ground to pieces against it), so a pad whose time has
+/// run out makes its craft the first tick its place is clear; that craft holds neither its time nor starts it again.
+pub fn other_craft_in_place(pad_idx: usize, pad: &SpaceVehiclePad, fighters: &[SpaceFighter], profiles: &[SpaceFlightProfile]) -> bool {
+    let Some(class) = profiles.get(pad.profile_index) else { return false };
+    let made = ([pad.position[0], pad.position[1] + class.rest_height(), pad.position[2]], quat_from_yaw(pad.yaw), class);
+    fighters.iter().filter(|f| f.alive && f.pad_index != pad_idx).any(|f| {
+        profiles.get(f.profile_index).is_some_and(|p| footprints_overlap(made, (f.position, f.quaternion, p)))
     })
 }
 
@@ -3334,9 +3379,12 @@ fn soldier_in_place(pad: &SpaceVehiclePad, profile: &SpaceFlightProfile, soldier
 ///
 /// The game makes the craft whoever stands in its place (its spawn waits only
 /// for its own craft to leave), and the soldier is shoved out of the hull that
-/// appears round him. Classic keeps that. `wait_for_soldiers` (Enhanced): a
-/// ready craft waits up to [`ENHANCED_PAD_WAIT`] for a player's soldier in
-/// `soldiers` to step out of its place, and comes the tick he does.
+/// appears round him. Classic keeps that. A craft of another pad in the place
+/// does not hold the time, but the craft is made only once the place is clear
+/// of it ([`other_craft_in_place`]), in both modes. `wait_for_soldiers`
+/// (Enhanced): a ready craft waits up to [`ENHANCED_PAD_WAIT`] for a player's
+/// soldier in `soldiers` (of either side) to step out of its place, and comes
+/// the tick he does.
 #[allow(clippy::too_many_arguments)]
 pub fn step_vehicle_pads(
     dt: f64,
@@ -3368,6 +3416,13 @@ pub fn step_vehicle_pads(
         // The timer runs below nought only while a ready craft waits for a soldier (Enhanced).
         pad.respawn_timer = if wait_for_soldiers { pad.respawn_timer - dt } else { v8math::max(0.0, pad.respawn_timer - dt) };
         if pad.respawn_timer > 0.0 {
+            continue;
+        }
+        // Its time is up, but another pad's craft stands in the place: the craft comes the first tick the place is
+        // clear. Its time is neither held nor started again (it has run out); Enhanced's wait for a player is kept
+        // whole for when the place clears.
+        if other_craft_in_place(pad_idx, pad, fighters, profiles) {
+            pad.respawn_timer = v8math::min(0.0, pad.respawn_timer + if wait_for_soldiers { dt } else { 0.0 });
             continue;
         }
         if wait_for_soldiers && pad.respawn_timer > -ENHANCED_PAD_WAIT
@@ -4802,10 +4857,23 @@ mod tests {
         assert_eq!(ticks_to_craft(600, false, true), on_time);
     }
 
+    /// How a pad's place is taken in [`ticks_to_pad_craft`].
+    #[derive(Clone, Copy)]
+    struct PlaceTaken {
+        /// The pad that made the craft parked in pad 0's place (0: pad 0 itself, 1: the other pad).
+        owner: usize,
+        /// A pilot sits in the parked craft.
+        crewed: bool,
+        /// Enhanced (a ready craft waits up to 2 s for a player in its place).
+        enhanced: bool,
+        /// A player's soldier stands in pad 0's place up to this tick.
+        player_until: u32,
+    }
+
     /// Pad 0 (room for two craft, one of them made: `room` dead) and pad 1, 40 m off; `parked`, a live craft made by
-    /// pad `owner`, rests in pad 0's place, or 200 m off where `away(tick)` says. Ticks until pad 0 makes its next
-    /// craft, 0.5 s (`time`) to go at first.
-    fn ticks_to_pad_craft(owner: usize, time: f64, away: impl Fn(u32) -> bool) -> u32 {
+    /// pad `taken.owner`, rests in pad 0's place, or 200 m off where `away(tick)` says. Ticks until pad 0 makes its
+    /// next craft, `time` to go at first. Whenever it is made, it overlaps no other craft.
+    fn ticks_to_pad_craft(taken: PlaceTaken, time: f64, away: impl Fn(u32) -> bool) -> u32 {
         let (mut coll, world_id, bounds, mut flags) = synthetic_world();
         let profiles = vec![synthetic_fighter_profile()];
         let pad = |name: &str, position: [f64; 3], spawn_count: u32| SpaceVehiclePad {
@@ -4814,37 +4882,76 @@ mod tests {
             expire_time_field: 30.0, decay_time: 8.0, respawn_timer: time, floor_y: 0.0,
         };
         let mut pads = vec![pad("pad_epsilon", [0.0, 0.0, 0.0], 2), pad("pad_zeta", [40.0, 0.0, 0.0], 1)];
-        let parked = SpaceFighter::spawned_on_pad(0, 1, owner, &pads[0], 0, &profiles[0], 0.0, Some(0), None);
+        let mut parked = SpaceFighter::spawned_on_pad(0, 1, taken.owner, &pads[0], 0, &profiles[0], 0.0, Some(0), None);
+        if taken.crewed {
+            parked.pilot = Some(SpacePilotId { owner: crate::store::Ref::new(7, 1), team: 1, is_human: true, repair_capable: false });
+        }
         let place = parked.position;
         let mut room = SpaceFighter::spawned_on_pad(1, 1, 0, &pads[0], 0, &profiles[0], 0.0, Some(0), None);
         room.alive = false;
         let mut fighters = vec![parked, room];
+        let position = [0.4, 0.0, -0.3];
+        let player = [super::super::objects::SpaceSoldierTarget {
+            unit: crate::store::Ref::new(1, 1), life: 1.0, center: [position[0], 0.9, position[2]], radius: 0.6, team: 2,
+            is_human: true, aim_miss_radius: 0.0, position, velocity: [0.0; 3],
+        }];
         for tick in 1..=600 {
             fighters[0].position = if away(tick) { [place[0], place[1], place[2] + 200.0] } else { place };
-            step_vehicle_pads(1.0 / 60.0, &mut pads, &mut fighters, &profiles, &bounds, &mut coll, world_id, &mut flags, &[], false);
+            let soldiers: &[super::super::objects::SpaceSoldierTarget] = if tick <= taken.player_until { &player } else { &[] };
+            step_vehicle_pads(1.0 / 60.0, &mut pads, &mut fighters, &profiles, &bounds, &mut coll, world_id, &mut flags, soldiers, taken.enhanced);
             if fighters[1].alive {
+                let made = (fighters[1].position, fighters[1].quaternion, &profiles[0]);
+                assert!(!footprints_overlap(made, (fighters[0].position, fighters[0].quaternion, &profiles[0])), "made inside the parked craft at {tick}");
                 return tick;
             }
         }
         u32::MAX
     }
 
-    // The game's spawn waits only for a craft it made itself in its spawn box: another pad's craft parked in the
-    // place holds nothing up (the new craft is made over it); its own holds it for as long as it sits there.
+    const OWN: PlaceTaken = PlaceTaken { owner: 0, crewed: false, enhanced: false, player_until: 0 };
+
+    // The game's spawn holds its time only for a craft it made itself in its spawn box: its own holds it for as long
+    // as it sits there; gone, the craft comes on time.
     #[test]
     fn a_pad_waits_only_for_a_craft_it_made_itself_in_its_spawn_box() {
-        let on_time = ticks_to_pad_craft(1, 0.5, |_| false);
-        assert!((30..=31).contains(&on_time), "another pad's craft in the place: {on_time}");
-        assert_eq!(ticks_to_pad_craft(0, 0.5, |_| false), u32::MAX, "its own craft in the place");
-        assert_eq!(ticks_to_pad_craft(0, 0.5, |_| true), on_time, "its own craft gone");
+        let on_time = ticks_to_pad_craft(OWN, 0.5, |_| true);
+        assert!((30..=31).contains(&on_time), "its own craft gone: {on_time}");
+        assert_eq!(ticks_to_pad_craft(OWN, 0.5, |_| false), u32::MAX, "its own craft in the place");
     }
 
     // While its own craft sits in its spawn box the game's spawn holds its time, and counts on from there once the
     // craft has gone: it does not start again. One second to go: 30 ticks counted, 40 held, 30 more.
     #[test]
     fn a_pad_held_by_its_own_craft_holds_its_time_and_counts_on() {
-        let made = ticks_to_pad_craft(0, 1.0, |tick| !(31..=70).contains(&tick));
+        let made = ticks_to_pad_craft(OWN, 1.0, |tick| !(31..=70).contains(&tick));
         assert!((100..=101).contains(&made), "{made} (starting again would make it at 130)");
+    }
+
+    // A craft of another pad in the place, empty or with its pilot aboard, in either mode, holds neither the pad's time
+    // nor starts it again, but the new craft is made only once the place is clear of it, the first tick it is: our
+    // craft cannot part two hulls made inside each other.
+    #[test]
+    fn another_pads_craft_in_the_place_empty_or_crewed_holds_the_new_craft_until_it_leaves_and_never_the_time() {
+        for crewed in [false, true] {
+            for enhanced in [false, true] {
+                let other = PlaceTaken { owner: 1, crewed, enhanced, player_until: 0 };
+                let case = format!("crewed {crewed}, enhanced {enhanced}");
+                assert_eq!(ticks_to_pad_craft(other, 0.5, |_| false), u32::MAX, "it stays: {case}");
+                // Time up at tick 30 or 31; the craft leaves at 71: made that tick, not 30 ticks after it.
+                assert_eq!(ticks_to_pad_craft(other, 0.5, |tick| tick > 70), 71, "it leaves at 71: {case}");
+                // It leaves before the time is up: made on time, its time neither held nor started again.
+                let on_time = ticks_to_pad_craft(other, 0.5, |tick| tick > 20);
+                assert!((30..=31).contains(&on_time), "it leaves at 21: {on_time}, {case}");
+            }
+        }
+        // A player in the place too (of either side: here the other team's). Classic makes the craft round him the
+        // tick the other craft leaves. Enhanced keeps its two seconds for him whole until the place is clear of the
+        // craft: he steps off at 100, the craft comes at 101; he stays, it comes two seconds after the craft left.
+        let both = |enhanced: bool, player_until: u32| PlaceTaken { owner: 1, crewed: false, enhanced, player_until };
+        assert_eq!(ticks_to_pad_craft(both(false, 600), 0.5, |tick| tick > 70), 71);
+        assert_eq!(ticks_to_pad_craft(both(true, 100), 0.5, |tick| tick > 70), 101);
+        let held = ticks_to_pad_craft(both(true, 600), 0.5, |tick| tick > 70);
+        assert!((190..=192).contains(&held), "{held}");
     }
 
     // The class reader's order: GeometryName sets LandedHeight from the model's
