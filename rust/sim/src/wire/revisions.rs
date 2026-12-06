@@ -246,6 +246,8 @@ pub const SUPPORTS: &[Support] = &[
 ];
 
 const MALFORMED: &str = "invalid Battlefront II record table";
+/// An own correction naming a soldier slot the battle cannot have.
+const OUTSIDE: &str = "a Battlefront II correction for a soldier outside the battle";
 /// A record of a kind this build knows that the match does not name: the
 /// server's table is not the one it writes by.
 const NOT_CARRIED: &str = "a Battlefront II record this match does not carry";
@@ -796,6 +798,8 @@ impl bfe_presentation::network::RecordChecks for Checks {
         // before a respawn) is the server's own and is read, but never
         // replaces it; a new epoch starts afresh.
         if schema != 11 { return Err("invalid Battlefront II correction"); }
+        // His correction names his soldier's slot: one of the battle's, as every record keyed by a soldier's.
+        if id as usize >= super::records::SLOT_COUNT { return Err(OUTSIDE); }
         let class = check_correction(payload, &self.plan, &self.classes)?;
         let accepted = self.accepted.get();
         if let Some(current) = accepted.filter(|a| a.epoch == epoch) {
@@ -997,6 +1001,30 @@ mod tests {
             let joined = plan(&Table::of(&old), &supports()).unwrap();
             assert_eq!(joined.of(OWN_MELEE), Use::Unnamed);
             assert_eq!(Checks::new(joined, Vec::new()).reads(schema), Err(NOT_CARRIED));
+        }
+    }
+
+    // A hostile server's hero combo record is refused whole before anything reads it: a soldier id outside the
+    // battle (the largest there is), a payload one byte short or one long; and an own correction for a soldier
+    // slot outside the battle is refused before its body is read. A state past his machine's is the
+    // prediction's to ignore (`client::melee`).
+    #[test]
+    fn a_hostile_hero_combo_record_or_correction_is_refused() {
+        use bfe_presentation::network::RecordChecks;
+        use super::super::own_melee::OwnMelee;
+        let checks = Checks::new(plan(&Table::of(WRITES), &supports()).unwrap(), Vec::new());
+        let schema = field_schema(OWN_MELEE);
+        let mut payload = Vec::new();
+        OwnMelee::of(u16::MAX, 1200.).unwrap().encode_into(&mut payload);
+        assert_eq!(checks.field(schema, 100_007, &payload), Ok(()), "any state value is a record");
+        for id in [u32::MAX, 100_000 + super::super::records::SLOT_COUNT as u32, 99_999, 0] {
+            assert!(checks.field(schema, id, &payload).is_err(), "soldier id {id}");
+        }
+        assert!(checks.field(schema, 100_007, &payload[..payload.len() - 1]).is_err(), "short");
+        assert!(checks.field(schema, 100_007, &[payload.as_slice(), &[0]].concat()).is_err(), "long");
+        assert!(checks.field(schema, 100_007, &[]).is_err(), "empty");
+        for id in [u32::MAX, super::super::records::SLOT_COUNT as u32] {
+            assert_eq!(checks.correction(1., 3., id, 1, 11, &[]), Err(OUTSIDE), "correction for soldier {id}");
         }
     }
 
