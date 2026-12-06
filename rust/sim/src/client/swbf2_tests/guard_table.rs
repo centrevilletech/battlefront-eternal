@@ -10,9 +10,9 @@
 //! The property, on every cell: the server keeps the table's invariants (I1 to I5 below), and on every predicted
 //! tick the drawn combo state is the server's at that tick, except inside the window a late input opens: from the
 //! input's own tick until a reconciled correction tells him the server's state (the correction's own tick with the
-//! record, its display's without) at or after both the tick the server took the input and the tick it first changed
-//! the server's course from the one his prediction runs. A late press can wait, unseen in any state or clock, until a
-//! state's end; the tables count the cells drawn otherwise with the window closing at the input's tick alone too.
+//! record, its display's without) at or after the tick the server took the input. A late press can wait, unseen in
+//! any state or clock, until a state's end: the record says when the server took the press still waiting, so his
+//! prediction holds the property even then.
 //!
 //! With the record the property holds on every cell; on the display alone (an older server), cells with late inputs
 //! do not (`the_whole_guard_table` counts them). A second table plays swings, two chains, a carry-over past a swing's
@@ -244,6 +244,8 @@ struct Tick {
     soldier: Soldier,
     bytes: Vec<u8>,
     pose: MeleePose,
+    /// The tick he took the newest press still waiting in his combo, as the record carries it.
+    press: Option<f64>,
     energy: f64,
     sprinting: bool,
 }
@@ -288,7 +290,9 @@ fn authority(tuning: &Tuning, m: &ComboMachine, inputs: &[Controls], energy: f64
             swing_turn: res.swing_turn,
             reaction: None,
         };
-        out.push(Tick { bytes: own_bytes(&soldier, &state), soldier: soldier.clone(), pose, energy: state.energy, sprinting: state.sprint_time.is_some() });
+        let history = &combo.button_history;
+        let press = history.events().iter().rev().find(|e| e.flags & 0b11 == 0).map(|e| tick as f64 - jsrt::js_round((history.now - e.event_time) * 60.0));
+        out.push(Tick { bytes: own_bytes(&soldier, &state), soldier: soldier.clone(), pose, press, energy: state.energy, sprinting: state.sprint_time.is_some() });
     }
     out
 }
@@ -376,8 +380,6 @@ fn frame(
 struct Outcome {
     disagreements: Vec<(usize, u16, u16)>,
     breaches: Vec<String>,
-    /// Ticks drawn otherwise if a late burst's window closed at the burst's end, however late its press acts.
-    strict: usize,
 }
 
 /// The table's server invariants. I1/I5: a guard is raised only on a tick the server took a block press. I2 (hold
@@ -432,14 +434,6 @@ fn play_traced(cell: &Cell, tuning: Tuning, m: &ComboMachine, trace: bool) -> Ou
     let inputs = server_inputs(cell, &client);
     let history = authority(&tuning, m, &inputs, cell.energy, cell.jumps);
     let mut outcome = Outcome { breaches: breaches(cell, m, &inputs, &history), ..Outcome::default() };
-    // Where each late burst first changed the server's course from the one his inputs on time would have taken (what
-    // his prediction runs): a late press can be held, unseen, until a state's end. No correction can tell him of it
-    // before a correction of that tick, nor of the burst before its end.
-    let on_time = authority(&tuning, m, &server_inputs(&Cell { bursts: Vec::new(), ..cell.clone() }, &client), cell.energy, cell.jumps);
-    let changed: Vec<usize> = cell.bursts.iter().map(|&(from, end)| {
-        (from..RUN).find(|&t| history[t].pose.state != on_time[t].pose.state || (history[t].pose.origin - on_time[t].pose.origin).abs() > 1e-6)
-            .map_or(end, |t| t.max(end))
-    }).collect();
     let (world, mut collision) = floor();
     let mut pred = ClientPrediction::default();
     pred.configure_actor_for_family(&[0.0], GameFamily::Swbf2).unwrap();
@@ -462,16 +456,13 @@ fn play_traced(cell: &Cell, tuning: Tuning, m: &ComboMachine, trace: bool) -> Ou
         }
         let pending: Vec<(usize, Controls)> = (0..=to).filter(|&t| applied_at(cell, t) > a).map(|t| (t, client[t])).collect();
         let held = Controls { block: inputs[a].block, melee_held: inputs[a].melee_held, sprint: inputs[a].sprint, hold_to_block: cell.hold, ..Controls::default() };
-        let own = cell.record.then(|| (a as f64, OwnMelee::of(history[a].pose.state, history[a].pose.origin).unwrap()));
+        let own = cell.record.then(|| (a as f64, OwnMelee::of(history[a].pose.state, history[a].pose.origin).unwrap().pressed(history[a].press)));
         let melee = Swbf2MeleeAuthority { summary_tick: s.map_or(0.0, |s| s as f64), melee: s.map(|s| history[s].pose), own, choked: false, saber_locked: false };
         frame(&mut pred, &mut collision, world, &history[a], a, to, held, &pending, melee, cell.jumps);
         let drawn = pred.swbf2_melee().unwrap().state;
         let server = history[to].pose.state;
-        if drawn != server && !cell.bursts.iter().zip(&changed).any(|(&(from, _), &until)| to >= from && known < until) {
-            outcome.disagreements.push((to, drawn, server));
-        }
         if drawn != server && !cell.bursts.iter().any(|&(from, end)| to >= from && known < end) {
-            outcome.strict += 1;
+            outcome.disagreements.push((to, drawn, server));
         }
         if trace {
             let mine = pred.swbf2_melee.as_deref().unwrap();
@@ -676,8 +667,6 @@ fn run(cells: &[Cell], m: &ComboMachine) -> Vec<String> {
     // By the record, the state drawn and the server's: stretches, their ticks, the longest.
     let mut misdrawn: Vec<(String, usize, usize, usize)> = Vec::new();
     let mut broken: Vec<(String, usize)> = Vec::new();
-    // Cells with the record drawn otherwise only while a late press waited unseen (the window closing at its tick).
-    let mut strict: Vec<String> = Vec::new();
     // Cells and failing cells by key: the channel and delay; then also split by on time or late and by the kind
     // of failure (server breach, client drawn otherwise).
     let mut by: Vec<(String, usize, usize)> = Vec::new();
@@ -701,7 +690,6 @@ fn run(cells: &[Cell], m: &ComboMachine) -> Vec<String> {
         tally(key.clone(), server || client);
         tally(format!("{key} | {timing} | server breach"), server);
         tally(format!("{key} | {timing} | drawn otherwise"), client);
-        tally(format!("{key} | {timing} | drawn otherwise with the window closing at the burst's end"), o.strict > 0);
         for ((drawn, shown), n) in stretches(&o.disagreements) {
             let name = |s: u16| m.state_name(crate::combat::combo::StateId(s)).to_string();
             let what = format!("record {record} | {timing} | drawn {} where the server has {}", name(drawn), name(shown));
@@ -723,9 +711,6 @@ fn run(cells: &[Cell], m: &ComboMachine) -> Vec<String> {
                 cell.name, cell.bursts, o.disagreements.len(), o.disagreements.first(), o.breaches.first()
             ));
         }
-        if o.strict > 0 && cell.record && strict.len() < 100 {
-            strict.push(format!("{} | bursts {:?} | {key} | {} ticks", cell.name, cell.bursts, o.strict));
-        }
     }
     for (key, n, bad) in &by {
         println!("GUARDTABLE {key}: {bad} of {n} cells fail");
@@ -735,9 +720,6 @@ fn run(cells: &[Cell], m: &ComboMachine) -> Vec<String> {
     }
     for (what, n) in &broken {
         println!("GUARDBREACH {what}: {n}");
-    }
-    for line in &strict {
-        println!("GUARDSTRICT {line}");
     }
     // A sample of each kind: cells with the record first, then on-time cells.
     let (with, without): (Vec<&String>, Vec<&String>) = failing.iter().partition(|f| f.contains("record on"));
@@ -803,6 +785,18 @@ fn the_attack_table_reaches_every_state_of_its_machine() {
 #[test]
 fn swings_and_the_jump_attack_are_drawn_as_the_server_has_them_with_his_own_combo_record() {
     let failing = run(&attack_cells(&[4], &SUITE, &[30], &[2, 5], &[true]), &attack_machine());
+    assert!(failing.is_empty(), "{} cells fail:\n{}", failing.len(), failing.join("\n"));
+}
+
+/// A third press made a tick or two before the second swing's chain window opens, which the server takes late, inside
+/// the window: on time the swing lets it go by, taken late it waits in the window and the server goes on to the third
+/// swing at the second's end, 20 ticks later. Until then the server's state and clock are his prediction's; the
+/// record's waiting press (the tick the server took it) is what tells him, at the first correction after it.
+#[test]
+fn a_late_press_waiting_in_a_chain_window_is_drawn_as_the_server_takes_it() {
+    let cells: Vec<Cell> = attack_cells(&[4, 7], &CHANNELS, &[30, 31, 32], &[1, 2, 3, 5, 6], &[true])
+        .into_iter().filter(|c| c.name == "swing, again 17, again 31").collect();
+    let failing = run(&cells, &attack_machine());
     assert!(failing.is_empty(), "{} cells fail:\n{}", failing.len(), failing.join("\n"));
 }
 

@@ -31,6 +31,12 @@ const SAME_ORIGIN_TICKS: f64 = 1e-3;
 /// Within this many seconds the record's clock origin is the predicted one (the record's rounding,
 /// and float sums of the same ticks, are far smaller; a real difference is ticks).
 const SAME_CLOCK_SECS: f64 = 1e-4;
+/// The most ticks a clock is summed tick by tick; a longer one (a hostile origin) is read as seconds.
+const MAX_SUMMED_TICKS: f64 = 65_536.;
+
+/// His own combo record read for a correction: the pose, whether its swing turn is the server's, the
+/// tick the server took the newest press still waiting.
+type RecordPose = (MeleePose, bool, Option<f64>);
 
 /// Server-published combat facts (`0x0226`, `0x0205` and `0x0206`), supplied each frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -226,7 +232,7 @@ impl Swbf2Melee {
             self.swing_turn = 0.0;
             self.turn_factor = self.machine.active_turn_factor(&self.state);
             self.reconciled_summary_tick = 0.0;
-            if let Some((pose, turn_known)) = record.filter(|_| !tumbling) {
+            if let Some((pose, turn_known, _)) = record.filter(|_| !tumbling) {
                 self.seed_from_pose(authority_tick, pose, turn_known, held_controls, soldier, move_state, false, false);
                 self.reconciled_summary_tick = authority_tick;
             } else if let Some(pose) = (!tumbling).then(|| authority.and_then(|a| a.melee)).flatten() {
@@ -249,8 +255,8 @@ impl Swbf2Melee {
             return;
         }
 
-        if let Some((pose, turn_known)) = record {
-            self.reconcile_to_record(authority_tick, pose, turn_known, pending, held_controls, soldier, move_state);
+        if let Some((pose, turn_known, press)) = record {
+            self.reconcile_to_record(authority_tick, (pose, turn_known, press), pending, held_controls, soldier, move_state);
             self.reconciled_summary_tick = authority_tick;
             self.record(authority_tick);
             return;
@@ -336,8 +342,9 @@ impl Swbf2Melee {
 
     /// His own combo record as a pose, when the authority carries one of the correction's own tick for a state of
     /// his machine: the record's state and clock, the state's own loop, clip and blade mask, and the shared display's
-    /// swing turn when the display shows the same state from the same clock; and whether that turn is the server's.
-    fn record_pose(&self, a: Swbf2MeleeAuthority, authority_tick: f64) -> Option<(MeleePose, bool)> {
+    /// swing turn when the display shows the same state from the same clock; whether that turn is the server's; and
+    /// the tick the server took the newest press still waiting in his combo.
+    fn record_pose(&self, a: Swbf2MeleeAuthority, authority_tick: f64) -> Option<RecordPose> {
         let (_, own) = a.own.filter(|(tick, _)| *tick == authority_tick)?;
         let def = self.machine.states.get(usize::from(own.state))?;
         let shown = a.melee.filter(|p| p.state == own.state && v8math::abs(p.origin - own.origin) <= SAME_ORIGIN_TICKS);
@@ -350,7 +357,7 @@ impl Swbf2Melee {
             reaction: None,
             swing_turn: 0.0,
         });
-        Some((pose, shown.is_some()))
+        Some((pose, shown.is_some(), own.press_tick(authority_tick)))
     }
 
     /// Reconciles against his own combo record, the server's state and clock at the correction's own tick
@@ -362,11 +369,29 @@ impl Swbf2Melee {
     ///   carry-over of a chain window past the state it ended); when the server entered it later, the presses up to
     ///   its entry went into it (a late press taken with the next one) and are forgotten;
     /// - another state is set from the record, keeping the presses made after its entry, and the carry-over it was
-    ///   entered with when it began where a predicted state with a window past its end ended.
+    ///   entered with when it began where a predicted state with a window past its end ended;
+    /// - the newest press waiting takes the tick the record says the server took it, when that is later (a press
+    ///   the server took late and has not used yet).
     ///
     /// The replay then takes the waiting commands after the tick, as the server will.
-    #[allow(clippy::too_many_arguments)]
     fn reconcile_to_record(
+        &mut self,
+        tick: f64,
+        (pose, turn_known, press): RecordPose,
+        pending: &dyn Fn(f64) -> bool,
+        held_controls: Controls,
+        soldier: &Soldier,
+        move_state: &Swbf2State,
+    ) {
+        self.reconcile_state_to_record(tick, pose, turn_known, pending, held_controls, soldier, move_state);
+        if let Some(taken) = press.filter(|&taken| taken <= tick) {
+            let history = &mut self.state.button_history;
+            history.press_taken_at(history.now - (tick - taken) / 60.0);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn reconcile_state_to_record(
         &mut self,
         tick: f64,
         pose: MeleePose,
@@ -558,10 +583,10 @@ impl Swbf2Melee {
 }
 
 /// A combo clock `ticks` after its origin as the battle keeps it, adding a tick's seconds per tick, when the ticks are
-/// whole (the record's rounding aside); else as their seconds.
+/// whole (the record's rounding aside) and no more than [`MAX_SUMMED_TICKS`]; else as their seconds.
 fn ticks_clock(ticks: f64) -> f64 {
     let whole = jsrt::js_round(ticks);
-    if ticks < 0.0 || v8math::abs(ticks - whole) >= 1e-3 {
+    if !(0.0..=MAX_SUMMED_TICKS).contains(&ticks) || v8math::abs(ticks - whole) >= 1e-3 {
         return v8math::max(0.0, ticks / 60.0);
     }
     let (mut clock, mut n) = (0.0, 0.0);
@@ -638,12 +663,24 @@ mod tests {
         };
         assert!(melee.record_pose(authority(33., own, None), 36.).is_none(), "a record of another tick than the correction's");
         assert!(melee.record_pose(authority(36., OwnMelee::of(9, 30.).unwrap(), None), 36.).is_none(), "a state his machine has not");
-        let (pose, turn) = melee.record_pose(authority(36., own, None), 36.).unwrap();
-        assert_eq!((pose.state, pose.origin, pose.clip_len, turn), (1, 30., 0.5, false));
-        let (pose, turn) = melee.record_pose(authority(36., own, Some(shown)), 36.).unwrap();
+        let (pose, turn, press) = melee.record_pose(authority(36., own, None), 36.).unwrap();
+        assert_eq!((pose.state, pose.origin, pose.clip_len, turn, press), (1, 30., 0.5, false, None));
+        let (pose, turn, _) = melee.record_pose(authority(36., own, Some(shown)), 36.).unwrap();
         assert_eq!((pose.swing_turn, turn), (0.25, true));
         let later = MeleePose { origin: 33., ..shown };
-        assert_eq!(melee.record_pose(authority(36., own, Some(later)), 36.).map(|(_, turn)| turn), Some(false), "another clock's turn is not taken");
+        assert_eq!(melee.record_pose(authority(36., own, Some(later)), 36.).map(|(_, turn, _)| turn), Some(false), "another clock's turn is not taken");
+        assert_eq!(melee.record_pose(authority(36., own.pressed(Some(34.)), None), 36.).map(|(_, _, press)| press), Some(Some(34.)));
         assert_eq!(ticks_clock(27.), (0..27).fold(0.0, |clock, _| clock + 1.0 / 60.0), "a whole number of ticks adds as the battle adds");
+    }
+
+    // A hostile record cannot hang or break the prediction: an origin a lifetime away is read as seconds, not summed
+    // tick by tick; one in the future reads as a fresh state; a state past the machine's is not taken (above).
+    #[test]
+    fn a_hostile_combo_record_neither_hangs_nor_breaks_the_prediction() {
+        assert_eq!(ticks_clock(1e15), 1e15 / 60.0);
+        assert_eq!(ticks_clock(-1e15), 0.0);
+        assert_eq!(ticks_clock(MAX_SUMMED_TICKS + 1.0), (MAX_SUMMED_TICKS + 1.0) / 60.0);
+        assert_eq!(OwnMelee::of(1, -1e300).unwrap().press_tick(36.), None);
+        assert_eq!(OwnMelee { press: 254, ..OwnMelee::of(1, 0.).unwrap() }.press_tick(f64::NAN), None);
     }
 }
