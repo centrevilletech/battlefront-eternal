@@ -791,10 +791,17 @@ acknowledges a datagram that carried it, and costs nothing while a state runs
 (measured in a played fight of two saber heroes, each pressing fire every 25
 ticks and tapping block every 90 over a 60 ms round trip: 158 and 75 bytes a
 second, 9% and 4% of their own datagrams' bytes; none for a trooper). His
-client keeps the last one it read; it stands for every later
-correction of that life until replaced or removed (an empty field), and his
-prediction reconciles his combo against it at the correction's own tick
-instead of against the shared display of an earlier tick. A client without
+client takes it with each correction, from that datagram or (when it sent none,
+unchanged) from the datagram it was encoded against, and uses it with that
+correction alone: its tick, his soldier, his life. A keyframe without it, its
+removal, a death and a change of slot or team leave him none. His prediction
+reconciles his combo against it at the correction's own tick instead of against
+the shared display of an earlier tick: from his prediction just before the
+first of his commands the server had not yet taken (it takes them in order), a
+state he predicted is re-timed to the server's clock keeping the presses waiting
+in it and a chain window's carry-over past a state's end, another state is set
+keeping the presses made since its entry, and the commands not yet taken are
+replayed after the tick, as the server will take them. A client without
 kind 38 skips it; a server without it names none and sends none, and its
 clients reconcile against the shared display (kind 5) as before.
 
