@@ -1527,7 +1527,7 @@ fn a_kept_hero_stream_reads_without_fault_with_and_without_kind_38() {
         }
         println!("COMBOTAPE kind 38 {:?} | {messages} messages, {own} own datagrams, {} corrections, own tick {}, records read {combos}",
             plan.of(OWN_MELEE), receiver.corrections, receiver.own.tick);
-        assert_eq!(receiver.corrections, own.try_into().unwrap(), "every own datagram's correction taken");
+        assert_eq!(usize::try_from(receiver.corrections).unwrap(), own, "every own datagram's correction taken");
         assert_eq!(combos > 0, !older, "records read only by a client that knows the kind");
     }
 }
