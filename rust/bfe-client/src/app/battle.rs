@@ -2168,6 +2168,22 @@ impl BattleController {
                         eprintln!("online join: {target}: {error}");
                         return Err(error);
                     }
+                    // A server loading its next battle answers with the battle before: wait for the
+                    // next one as for a battle announced next, and say so if it takes too long.
+                    Err(crate::online::info::PrepareError::Failed(error)) if crate::online::info::loading(&error) => {
+                        let since = *between.get_or_insert_with(|| {
+                            eprintln!("online join: {target} is loading its next battle; waiting for it");
+                            std::time::Instant::now()
+                        });
+                        if since.elapsed() < std::time::Duration::from_secs(90) {
+                            started = std::time::Instant::now();
+                            std::thread::sleep(std::time::Duration::from_millis(500));
+                            continue 'rounds;
+                        }
+                        eprintln!("online join: {target}: {error}");
+                        retry = false;
+                        failure = Some((true, error));
+                    }
                     Err(crate::online::info::PrepareError::Failed(error)) => {
                         eprintln!("online join: {target}: {error}");
                         retry &= crate::online::info::transient(&error);

@@ -1249,6 +1249,114 @@ fn a_battle_change_keeps_the_game_port_open() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// `/info` answers throughout a rotation, however slow the next battle's start and load: from the
+/// hand-over until the next battle runs (here it starts 1.5 s after the hand-over, then loads) every
+/// request is answered within a second, with the battle before's answer in its loading state, naming
+/// the battle that loads and its map; then the running battle answers as a ready server does (no
+/// state). A player who joins in that time waits in the port's queue and is welcomed by the next
+/// battle once it runs.
+#[test]
+fn info_answers_through_a_slow_rotation_and_a_join_made_in_it_waits_for_the_next_battle() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let dir = temp_dir("info-through-load");
+    let content_root = minimal_content_dir(&dir);
+    let cfg = ServerConfig {
+        data: content_root.to_string_lossy().into_owned(),
+        rotation: vec!["swbf1/nab2:rep:conquest".to_string()],
+        game_port: Some(0),
+        discovery: false,
+        ..Default::default()
+    };
+    let srv_id = ServerIdentity::load(&dir).expect("server identity");
+    let token = "0123456789abcdef0123456789abcdef";
+    let first = LocalDedicatedServer::start(&cfg, &srv_id, |_peer| false, |_m, _id, _n, _k, _d, _p| {})
+        .expect("start the battle before");
+    let address = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), first.port);
+    let get = move || -> Result<(Duration, Value), String> {
+        let asked = Instant::now();
+        let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(1)).map_err(|e| e.to_string())?;
+        stream.set_read_timeout(Some(Duration::from_secs(3))).map_err(|e| e.to_string())?;
+        stream.write_all(b"GET /info HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n").map_err(|e| e.to_string())?;
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).map_err(|e| e.to_string())?;
+        let body = answer.split_once("\r\n\r\n").map(|(_, body)| body.to_string()).ok_or("no body")?;
+        Ok((asked.elapsed(), serde_json::from_str(&body).map_err(|e| e.to_string())?))
+    };
+    let (_, ready) = get().expect("the battle before answers");
+    assert!(ready.get("state").is_none(), "a ready server's answer has no state: {ready}");
+    let next = with_match_param(&bfe_server::config::with_friendly_fire(
+        &bfe_server::config::query_for_rotation("swbf1/nab2:rep:conquest", &cfg.ai).unwrap(), cfg.friendly_fire), token);
+    first.match_rotate(&next, 0);
+    let content = first.fingerprint.clone();
+    let handed = first.hand_over();
+
+    let stop = std::sync::Arc::new(AtomicBool::new(false));
+    let polling = {
+        let stop = std::sync::Arc::clone(&stop);
+        std::thread::spawn(move || {
+            let mut answers = Vec::new();
+            while !stop.load(Ordering::SeqCst) {
+                answers.push(get());
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            answers
+        })
+    };
+    // A player joins in the gap, for the battle loading next: his hello waits in the port's queue.
+    let server_id = srv_id.inner.id;
+    let joining = std::thread::spawn(move || -> Result<Vec<String>, String> {
+        let hello = serde_json::to_vec(&json!({
+            "name": "Joiner",
+            "protocol": layout_contract::PROTOCOL,
+            "profile": layout_contract::PROFILE,
+            "simulation": layout_contract::SIMULATION,
+            "content": content,
+        }))
+        .map_err(|e| e.to_string())?;
+        let kind = |text: bool, bytes: &[u8]| -> Option<String> {
+            text.then(|| serde_json::from_slice::<Value>(bytes).ok()).flatten().and_then(|v| v["type"].as_str().map(str::to_owned))
+        };
+        let mut client = Endpoint::connect(&address.to_string(), Identity::generate().unwrap(), server_id, &hello).map_err(|e| e.to_string())?;
+        let mut kinds: Vec<String> = Vec::new();
+        client.establish(Duration::from_secs(20), &mut |_, text, bytes, _| kinds.extend(kind(text, bytes))).map_err(|e| format!("{e:?}"))?;
+        let started = Instant::now();
+        while !kinds.iter().any(|k| k == "welcome") && started.elapsed() < Duration::from_secs(10) {
+            let _ = client.pump(&mut |_, text, bytes, _| kinds.extend(kind(text, bytes)));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        Ok(kinds)
+    });
+    // A slow start: the next battle begins 1.5 s after the hand-over, then loads.
+    std::thread::sleep(Duration::from_millis(1500));
+    let second = LocalDedicatedServer::start_with_match_token(
+        &cfg, &srv_id, |_peer| false, |_m, _id, _n, _k, _d, _p| {}, Some(token), Some(handed),
+    )
+    .expect("start the next battle on the same port");
+    let kinds = joining.join().unwrap().expect("the join made in the gap is answered by the next battle");
+    assert!(kinds.iter().any(|k| k == "welcome"), "{kinds:?}");
+    std::thread::sleep(Duration::from_millis(300));
+    stop.store(true, Ordering::SeqCst);
+    let answers = polling.join().unwrap();
+    assert!(answers.len() >= 20, "{} requests", answers.len());
+    for (i, answer) in answers.iter().enumerate() {
+        let (took, _) = answer.as_ref().unwrap_or_else(|e| panic!("request {i} of {} unanswered: {e}", answers.len()));
+        assert!(*took < Duration::from_secs(1), "request {i} took {took:?}");
+    }
+    let loading: Vec<&Value> = answers.iter().filter_map(|a| a.as_ref().ok()).map(|(_, v)| v).filter(|v| v.get("state").is_some()).collect();
+    assert!(loading.len() >= 20, "answered as loading through the gap: {}", loading.len());
+    for answer in &loading {
+        assert_eq!(answer["state"], "loading", "{answer}");
+        assert_eq!(answer["next"]["query"], next.as_str(), "{answer}");
+        assert_eq!(answer["loadingMap"], "nab2", "{answer}");
+        assert_eq!(answer["id"], ready["id"], "{answer}");
+    }
+    let (_, last) = answers.last().unwrap().as_ref().unwrap();
+    assert!(last.get("state").is_none() && last.get("loadingMap").is_none(), "the running battle answers as a ready server: {last}");
+    assert_eq!(last["query"], second.query.as_str(), "{last}");
+    drop(second);
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// A rotation's next battle starts on the handed-over port while the battle before's
 /// announcement of it is still pending (the service clears it only once the online
 /// registration names the new battle too). A player who joins in that gap joins the

@@ -77,6 +77,15 @@ The game port (default `18451`) runs both the dual-stack `BFE-UDP/1` listener
 (`bfe_transport::server::ServerEndpoint`) and the public HTTP `GET /info`
 listener.
 
+- **Battle changes**: at a rotation the port goes from one battle to the next
+  (`GamePort`): a join arriving in between waits in the UDP queue, and `GET
+  /info` keeps answering through the next battle's load (a map load can take
+  ten seconds or more). Until the next battle runs, the answer is the battle
+  before's last one with `"state": "loading"`, `next` naming the battle that
+  loads (as at the end table) and `loadingMap` its map; a client joining waits
+  for that battle instead of loading the one before. `/healthz` on the admin
+  port says not ready meanwhile. A running battle's answer has no `state`.
+
 - **Admission and sessions**: `ServerEndpoint` validates `INITIATION` and
   `CONFIRM` handshakes, issues stateless HMAC-SHA256 `RETRY` cookies under load,
   enforces per-prefix handshake rate limits and session caps, and hands admitted

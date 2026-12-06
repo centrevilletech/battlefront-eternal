@@ -150,13 +150,80 @@ struct WorldTickCounters {
     errors: AtomicU64,
 }
 
-/// The game port of a running service: its UDP game socket and its `/info` listener. One battle
+/// The game port of a running service: its UDP game socket and its `/info` route. One battle
 /// hands it to the next (`LocalDedicatedServer::hand_over`), so the port stays open across a battle
-/// change: a join or a probe arriving in between waits in the socket queues instead of meeting a
-/// closed port (a reset or "port unreachable" at the client).
+/// change: a join arriving in between waits in the socket queue instead of meeting a closed port (a
+/// reset or "port unreachable" at the client), and `/info` answers throughout (see [`InfoRoute`]).
 pub struct GamePort {
     udp: Arc<Mutex<UdpGameServer>>,
-    info: TcpListener,
+    info: InfoRoute,
+}
+
+/// The `/info` route of a game port: a thread answering with whatever answer it is pointed at. A
+/// running battle points it at its own answer; at a battle change the route goes with the port to the
+/// next battle and answers through that battle's load (a map load took about 11 s on a busy server)
+/// with the last battle's answer in its loading state ([`loading_info`]), until the next battle runs
+/// and points it at its own answer. Dropped, it stops its thread (the listener closes with it).
+pub struct InfoRoute {
+    current: Arc<RwLock<Arc<RwLock<Value>>>>,
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl InfoRoute {
+    fn start(listener: TcpListener, answer: &Arc<RwLock<Value>>) -> Self {
+        let current = Arc::new(RwLock::new(Arc::clone(answer)));
+        let stop = Arc::new(AtomicBool::new(false));
+        let thread = start_info_http_listener(listener, Arc::clone(&current), Arc::clone(&stop));
+        Self { current, stop, thread: Some(thread) }
+    }
+
+    /// Answer with `answer` from now on (a battle's own, which its world loop keeps current).
+    fn serve(&self, answer: &Arc<RwLock<Value>>) {
+        *self.current.write().unwrap_or_else(|e| e.into_inner()) = Arc::clone(answer);
+    }
+
+    /// The answer given now.
+    fn answer(&self) -> Value {
+        let current = Arc::clone(&self.current.read().unwrap_or_else(|e| e.into_inner()));
+        let answer = current.read().unwrap_or_else(|e| e.into_inner()).clone();
+        answer
+    }
+
+    /// Answer with `answer` in its loading state while the battle `next` (a query, when known) loads.
+    fn loading(&self, answer: Value, next: Option<&str>) {
+        self.serve(&Arc::new(RwLock::new(loading_info(answer, next))));
+    }
+}
+
+impl Drop for InfoRoute {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// A server's last `/info` answer while its next battle loads: the same fields, and
+/// `"state": "loading"`; with the loading battle's query known, `next` names it (unless the answer
+/// already names the battle announced next, at the end table) and `loadingMap` its map. A client
+/// joining waits while `next` is there, as it does at the end table, and a client of this build also
+/// while the state is loading; a ready server's answer has no `state`.
+pub fn loading_info(mut answer: Value, next: Option<&str>) -> Value {
+    if let Some(fields) = answer.as_object_mut() {
+        fields.insert("state".to_string(), json!("loading"));
+        if let Some(query) = next {
+            if !fields.contains_key("next") {
+                fields.insert("next".to_string(), json!({"query": query, "delayMs": 0}));
+            }
+            let map = bfe_content::mission::Query::parse(query).get("map").to_string();
+            if !map.is_empty() {
+                fields.insert("loadingMap".to_string(), json!(map));
+            }
+        }
+    }
+    answer
 }
 
 /// Running local dedicated server instance (`export async function startLocalServer`).
@@ -179,10 +246,8 @@ pub struct LocalDedicatedServer {
     info_snapshot: Arc<RwLock<Value>>,
     pub udp: Arc<Mutex<UdpGameServer>>,
     world_tx: Sender<WorldCommand>,
-    info_http_stop: Arc<AtomicBool>,
-    info_http_thread: Option<JoinHandle<()>>,
-    /// A second handle on the `/info` listener, passed on by `hand_over`.
-    info_keep: Option<TcpListener>,
+    /// The `/info` route, passed on by `hand_over` (None after it).
+    info_route: Option<InfoRoute>,
     lan: Option<LanDiscoveryResponder>,
     tick_stop: Arc<AtomicBool>,
     tick_thread: Option<JoinHandle<()>>,
@@ -924,6 +989,10 @@ impl LocalDedicatedServer {
             .map(str::to_owned)
             .unwrap_or_else(random_match_hex);
         let active_query = with_match_param(&battle_query(&checked.first_query, config), &match_token);
+        // On a handed-over port `/info` answers through this battle's load, loading it.
+        if let Some(port) = &port {
+            port.info.loading(port.info.answer(), Some(&active_query));
+        }
 
         // info() includes the active battle, bot and team policy.
         let browser = browser_info(config, &active_query, 0, &map_names_for(&config.data, checked.family), 0);
@@ -957,7 +1026,7 @@ impl LocalDedicatedServer {
                 udp
             })
         };
-        let (udp, info_listener) = if let Some(port) = port {
+        let (udp, info_start) = if let Some(port) = port {
             {
                 let mut u = port.udp.lock().map_err(|_| "previous game port unavailable")?;
                 u.content = content_id.clone();
@@ -969,38 +1038,13 @@ impl LocalDedicatedServer {
                 // A battle started on a handed-over port is the one its predecessor announced.
                 u.announced_running = u.pending_match.is_some();
             }
-            (port.udp, port.info)
-        } else if game_port == 0 {
-            let mut attempt = 0;
-            loop {
-                attempt += 1;
-                let pair = if attempt % 2 == 1 {
-                    let listener = bind_info_tcp(0, config.bind.as_deref())?;
-                    let port = listener
-                        .local_addr()
-                        .map_err(|e| format!("/info listener address: {e}"))?
-                        .port();
-                    bind_udp(port).map(|udp| (udp, listener))
-                } else {
-                    let udp = bind_udp(0)?;
-                    bind_info_tcp(udp.port, config.bind.as_deref()).map(|listener| (udp, listener))
-                };
-                match pair {
-                    Ok((udp, listener)) => break (Arc::new(Mutex::new(udp)), listener),
-                    Err(e) if attempt >= 20 => return Err(e),
-                    Err(_) => {}
-                }
-            }
+            (port.udp, InfoStart::Kept(port.info))
         } else {
-            let udp = bind_udp(game_port)?;
-            let listener = bind_info_tcp(udp.port, config.bind.as_deref())?;
-            (Arc::new(Mutex::new(udp)), listener)
+            let (udp, listener) = bind_game_port(game_port, config.bind.as_deref(), &bind_udp)?;
+            (udp, InfoStart::Bind(listener))
         };
         udp.lock().map_err(|_| "game port unavailable")?.set_match(None);
         let actual_port = udp.lock().map_err(|_| "game port unavailable")?.port;
-        let info_keep = info_listener
-            .try_clone()
-            .map_err(|e| format!("/info listener: {e}"))?;
 
         let initial_info = build_info_json(
             &identity.id,
@@ -1069,12 +1113,7 @@ impl LocalDedicatedServer {
         init_rx
             .recv()
             .map_err(|e| format!("world thread failed to initialize: {e}"))??;
-        let info_http_stop = Arc::new(AtomicBool::new(false));
-        let info_http_thread = start_info_http_listener(
-            info_listener,
-            Arc::clone(&info_snapshot),
-            Arc::clone(&info_http_stop),
-        );
+        let info_route = info_start.serve(&info_snapshot);
 
         let lan = if config.discovery {
             let info_for_lan = Arc::clone(&info_snapshot);
@@ -1100,9 +1139,7 @@ impl LocalDedicatedServer {
             info_snapshot,
             udp,
             world_tx,
-            info_http_stop,
-            info_http_thread: Some(info_http_thread),
-            info_keep: Some(info_keep),
+            info_route: Some(info_route),
             lan,
             tick_stop,
             tick_thread: Some(tick_thread),
@@ -1125,6 +1162,10 @@ impl LocalDedicatedServer {
             .map(str::to_owned)
             .unwrap_or_else(random_match_hex);
         let active_query = with_match_param(&battle_query(&checked.first_query, config), &match_token);
+        // On a handed-over port `/info` answers through this battle's load, loading it.
+        if let Some(port) = &port {
+            port.info.loading(port.info.answer(), Some(&active_query));
+        }
 
         // A 2005 battle starts only after its one verified admission: its world
         // loads first and computes the battle's one content digest, and until
@@ -1194,7 +1235,7 @@ impl LocalDedicatedServer {
                 udp
             })
         };
-        let (udp, info_listener) = if let Some(port) = port {
+        let (udp, info_start) = if let Some(port) = port {
             {
                 let mut u = port.udp.lock().map_err(|_| "previous game port unavailable")?;
                 u.content = content_id.clone();
@@ -1206,39 +1247,14 @@ impl LocalDedicatedServer {
                 // A battle started on a handed-over port is the one its predecessor announced.
                 u.announced_running = u.pending_match.is_some();
             }
-            (port.udp, port.info)
-        } else if game_port == 0 {
-            let mut attempt = 0;
-            loop {
-                attempt += 1;
-                let pair = if attempt % 2 == 1 {
-                    let listener = bind_info_tcp(0, config.bind.as_deref())?;
-                    let port = listener
-                        .local_addr()
-                        .map_err(|e| format!("/info listener address: {e}"))?
-                        .port();
-                    bind_udp(port).map(|udp| (udp, listener))
-                } else {
-                    let udp = bind_udp(0)?;
-                    bind_info_tcp(udp.port, config.bind.as_deref()).map(|listener| (udp, listener))
-                };
-                match pair {
-                    Ok((udp, listener)) => break (Arc::new(Mutex::new(udp)), listener),
-                    Err(e) if attempt >= 20 => return Err(e),
-                    Err(_) => {}
-                }
-            }
+            (port.udp, InfoStart::Kept(port.info))
         } else {
-            let udp = bind_udp(game_port)?;
-            let listener = bind_info_tcp(udp.port, config.bind.as_deref())?;
-            (Arc::new(Mutex::new(udp)), listener)
+            let (udp, listener) = bind_game_port(game_port, config.bind.as_deref(), &bind_udp)?;
+            (udp, InfoStart::Bind(listener))
         };
         // A 2005 battle names its game, mode, map, match and record table in the signed hello.
         udp.lock().map_err(|_| "game port unavailable")?.set_match(match_descriptor_for(&checked, &match_token, has_space));
         let actual_port = udp.lock().map_err(|_| "game port unavailable")?.port;
-        let info_keep = info_listener
-            .try_clone()
-            .map_err(|e| format!("/info listener: {e}"))?;
 
         let initial_info = build_info_json(
             &identity.id,
@@ -1253,13 +1269,7 @@ impl LocalDedicatedServer {
             &browser,
         );
         let info_snapshot = Arc::new(RwLock::new(initial_info));
-
-        let info_http_stop = Arc::new(AtomicBool::new(false));
-        let info_http_thread = start_info_http_listener(
-            info_listener,
-            Arc::clone(&info_snapshot),
-            Arc::clone(&info_http_stop),
-        );
+        let info_route = info_start.serve(&info_snapshot);
 
         let lan = if config.discovery {
             let info_for_lan = Arc::clone(&info_snapshot);
@@ -1315,9 +1325,7 @@ impl LocalDedicatedServer {
             info_snapshot,
             udp,
             world_tx,
-            info_http_stop,
-            info_http_thread: Some(info_http_thread),
-            info_keep: Some(info_keep),
+            info_route: Some(info_route),
             lan,
             tick_stop,
             tick_thread: Some(tick_thread),
@@ -1395,11 +1403,17 @@ impl LocalDedicatedServer {
         let _ = self.world_tx.send(WorldCommand::PushPublication(pub_frame));
     }
 
-    /// Ends this battle and passes its game port to the next one: the world, LAN and `/info`
-    /// threads stop and this battle's sessions are closed as by `close`, but the UDP socket and the
-    /// `/info` listener stay open (see [`GamePort`]).
+    /// Ends this battle and passes its game port to the next one: the world and LAN threads stop and
+    /// this battle's sessions are closed as by `close`, but the UDP socket stays open and the `/info`
+    /// route goes on answering, with this battle's last answer in its loading state (the battle
+    /// announced next, if any, is the one loading) until the next battle points it at its own (see
+    /// [`GamePort`], [`InfoRoute`]).
     pub fn hand_over(mut self) -> GamePort {
-        let info = self.info_keep.take();
+        let info = self.info_route.take();
+        let next = self.udp.lock().ok().and_then(|u| u.pending_match.as_ref().map(|(query, _)| query.clone()));
+        if let Some(route) = &info {
+            route.loading(self.info(), next.as_deref());
+        }
         self.stop_threads();
         // The battle's sessions close (their players follow to the next battle), but relay
         // allocations stay: they belong to the online registration, which carries on.
@@ -1412,7 +1426,7 @@ impl LocalDedicatedServer {
         GamePort {
             udp: Arc::clone(&self.udp),
             // Both constructors store Some, and only this consuming method takes it.
-            info: info.expect("the /info listener is kept until hand_over"),
+            info: info.expect("the /info route is kept until hand_over"),
         }
     }
 
@@ -1427,25 +1441,72 @@ impl LocalDedicatedServer {
         if let Some(mut lan) = self.lan.take() {
             lan.close();
         }
-        self.info_http_stop.store(true, Ordering::SeqCst);
-        let _ = TcpStream::connect_timeout(
-            &SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), self.port),
-            Duration::from_millis(50),
-        );
-        if let Some(handle) = self.info_http_thread.take() {
-            let _ = handle.join();
-        }
     }
 
     /// Stops the 60 Hz tick thread, LAN discovery responder, `/info` HTTP server, and UDP game port
     /// (`async close()`).
     pub fn close(&mut self) {
         self.stop_threads();
-        // After hand_over the socket and its relay allocations belong to the next battle.
-        if self.info_keep.is_some() {
+        // After hand_over the socket, its relay allocations and the `/info` route belong to the next battle.
+        if let Some(route) = self.info_route.take() {
+            drop(route);
             if let Ok(mut udp) = self.udp.lock() {
                 udp.close_all();
             }
+        }
+    }
+}
+
+/// How a battle's `/info` route starts: kept from the battle before (answering through the load), or
+/// on a listener this battle bound.
+enum InfoStart {
+    Kept(InfoRoute),
+    Bind(TcpListener),
+}
+
+impl InfoStart {
+    /// The route answering with `answer`, this battle's own, from now on.
+    fn serve(self, answer: &Arc<RwLock<Value>>) -> InfoRoute {
+        match self {
+            Self::Kept(route) => {
+                route.serve(answer);
+                route
+            }
+            Self::Bind(listener) => InfoRoute::start(listener, answer),
+        }
+    }
+}
+
+/// Binds a fresh game port: the UDP socket and the `/info` listener on one number. Port 0 takes a free
+/// number for both, binding either first in turn, up to 20 tries.
+fn bind_game_port(
+    game_port: u16,
+    bind: Option<&str>,
+    bind_udp: &dyn Fn(u16) -> Result<UdpGameServer, String>,
+) -> Result<(Arc<Mutex<UdpGameServer>>, TcpListener), String> {
+    if game_port != 0 {
+        let udp = bind_udp(game_port)?;
+        let listener = bind_info_tcp(udp.port, bind)?;
+        return Ok((Arc::new(Mutex::new(udp)), listener));
+    }
+    let mut attempt = 0;
+    loop {
+        attempt += 1;
+        let pair = if attempt % 2 == 1 {
+            let listener = bind_info_tcp(0, bind)?;
+            let port = listener
+                .local_addr()
+                .map_err(|e| format!("/info listener address: {e}"))?
+                .port();
+            bind_udp(port).map(|udp| (udp, listener))
+        } else {
+            let udp = bind_udp(0)?;
+            bind_info_tcp(udp.port, bind).map(|listener| (udp, listener))
+        };
+        match pair {
+            Ok((udp, listener)) => return Ok((Arc::new(Mutex::new(udp)), listener)),
+            Err(e) if attempt >= 20 => return Err(e),
+            Err(_) => {}
         }
     }
 }
@@ -1532,7 +1593,7 @@ pub fn match_descriptor_for(
 /// (`http.createServer` in `startLocalServer`).
 fn start_info_http_listener(
     listener: TcpListener,
-    info: Arc<RwLock<Value>>,
+    info: Arc<RwLock<Arc<RwLock<Value>>>>,
     stop: Arc<AtomicBool>,
 ) -> JoinHandle<()> {
     let _ = listener.set_nonblocking(true);
@@ -1574,7 +1635,7 @@ fn bind_info_tcp(port: u16, bind_host: Option<&str>) -> Result<TcpListener, Stri
 
 /// Handles a single HTTP request on the game port (`GET /info` -> 200 JSON with CORS `*`,
 /// anything else -> 404,).
-fn handle_info_request(stream: &mut TcpStream, info: &Arc<RwLock<Value>>) -> std::io::Result<()> {
+fn handle_info_request(stream: &mut TcpStream, route: &Arc<RwLock<Arc<RwLock<Value>>>>) -> std::io::Result<()> {
     let deadline = Instant::now() + Duration::from_secs(2);
     // Read the whole request header before answering: a client may send it in several segments,
     // and closing with request bytes still unread makes the system reset the connection, which
@@ -1597,6 +1658,8 @@ fn handle_info_request(stream: &mut TcpStream, info: &Arc<RwLock<Value>>) -> std
     let method = parts.next().unwrap_or_default();
     let path = parts.next().unwrap_or_default();
     if method == "GET" && path == "/info" {
+        // The answer the route points at when the request is read (a battle's own, or the last one loading).
+        let info = Arc::clone(&route.read().unwrap_or_else(|e| e.into_inner()));
         let body = serde_json::to_vec(&*info.read().unwrap_or_else(|e| e.into_inner())).unwrap_or_else(|_| b"{}".to_vec());
         let header = format!(
             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
