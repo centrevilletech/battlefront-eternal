@@ -176,7 +176,12 @@ pub struct Body<'a> {
     pub subject: Subject,
     pub role: Role,
     pub health: Gauge,
+    /// Energy against the class's capacity: below nought after an overdraw.
     pub stamina: Gauge,
+    /// The overdraw latch: no energy is spent until the bar is back to the class's sprint
+    /// threshold.
+    #[serde(default)]
+    pub exhausted: bool,
     pub blocking: bool,
     pub map: Point,
     pub yaw: Sample,

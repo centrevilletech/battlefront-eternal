@@ -323,6 +323,7 @@ pub(super) fn observed<R>(
                 role,
                 health: gauge(b.before.health, b.now.health, b.max_health),
                 stamina: gauge(b.before.energy, b.now.energy, b.max_energy),
+                exhausted: b.exhausted,
                 blocking: b.guarding,
                 map: point(projection, b.before.position, b.now.position),
                 yaw: sample(b.before.yaw, b.now.yaw),

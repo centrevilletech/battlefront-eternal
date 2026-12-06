@@ -89,7 +89,7 @@ pub(super) fn draw(
                 p.icon(hilt.rect, &hilt.bitmap, WHITE);
             }
         }
-        gauge(p, "player1.energyFraction", body.stamina, f, None);
+        energy(p, body.stamina, body.exhausted, f);
         jetpack(p, v, f, &mut memory.jet);
         equipment(p, &body.slots, v.tick, f);
         // Boarding a vehicle or turret is a control hint; another boarding text stands alone.
@@ -610,6 +610,29 @@ pub(super) fn gauge(
     event: Option<Color>,
 ) {
     faded_gauge(p, signal, observation, f, event, 1.);
+}
+
+/// The game's overburn ramp: the energy bar's colour while the overdraw latch holds.
+const OVERBURN: &str = "player1.energyOverburn";
+
+/// The 2005 energy bar as the game feeds it: its length is the balance against the class's
+/// capacity, a debt below nought shown at its own length, coloured by the fraction's ramp; while
+/// the overdraw latch holds, the overburn ramp colours it instead, at one below nought (grey)
+/// and at nought from there until the latch clears (red).
+fn energy(p: &mut Painter<'_>, stamina: Gauge, exhausted: bool, f: f32) {
+    let share = if stamina.maximum > 0. {
+        (stamina.value.at(f) / stamina.maximum).clamp(-1., 1.)
+    } else {
+        0.
+    };
+    let shown = Gauge {
+        value: super::Sample { previous: share.abs(), current: share.abs() },
+        maximum: 1.,
+    };
+    let layout = &p.catalog.layout;
+    let overburn = (exhausted && layout.has_ramp(OVERBURN))
+        .then(|| layout.color(OVERBURN, if share < 0. { 1. } else { 0. }, WHITE));
+    gauge(p, "player1.energyFraction", shown, f, overburn);
 }
 
 /// `gauge` drawn at `opacity` (1 for the definition's own alpha), for a panel fading out.
