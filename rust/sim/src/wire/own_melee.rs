@@ -1,31 +1,37 @@
 //! A 2005 hero's own combo state as a personal field in his own datagram (`BNO1`, record kind
-//! 38, `OWN_MELEE`): the state his combo machine is in and the tick its clock read zero, as the
-//! battle has them at the tick of his own correction.
+//! 38, `OWN_MELEE`): the state his combo machine is in, the tick its clock read zero and the tick
+//! the server took the newest press still waiting in his combo, as the battle has them at the tick
+//! of his own correction.
 //!
 //! His prediction reconciles his combo against it at the correction's own tick. Without it the
 //! only combo pose he gets is the shared 20 Hz display (`0x0205`), which is of an earlier tick
 //! than the correction whenever the two do not coincide: once an input of his reached the server
 //! late, his prediction cannot tell the state the server took from it until a display of a later
-//! tick arrives, and draws the old state meanwhile.
+//! tick arrives, and draws the old state meanwhile. The waiting press tells it when the server took
+//! a late press it has not used yet (a press made before a chain window and taken inside it acts
+//! only at the state's end, and differs from the state and clock only from then).
 //!
 //! It never travels in the shared world snapshot (`BNS1`), never reaches watchers or other
 //! players, and is written only for a living, unseated saber hero (no combo machine, no field).
 //! Its id is the soldier's own (`melee::ID_BASE` plus the unit slot) and its generation his life,
 //! so a new life is a new field. The clock origin is rounded to 1/65,536 of a tick (well inside the
-//! combo's own time tolerance) so the field stays byte-identical while a state runs, and the
-//! codec drops a field equal to the acknowledged baseline's: it is on the wire only until the
-//! client has acknowledged a change. A client keeps the last one it read; it stands for every
-//! later correction of that life until it changes or is removed. A client built without kind 38
-//! skips it inside `BNO1` with no fault; a server that does not name kind 38 never writes it,
-//! and its clients reconcile from the shared display as before.
+//! combo's own time tolerance) and the waiting press kept as its tick modulo 255, so the field
+//! stays byte-identical while a state runs and a press waits, and the codec drops a field equal to
+//! the acknowledged baseline's: it is on the wire only until the client has acknowledged a change.
+//! A client takes it with each correction, from that datagram or the one it was encoded against.
+//! A client built without kind 38 skips it inside `BNO1` with no fault; a server that does not
+//! name kind 38 never writes it, and its clients reconcile from the shared display as before.
 
 /// Personal field schema: kind 38 (`0x0200 + kind`).
 pub const SCHEMA: f64 = 550.;
 pub const REVISION: u16 = 1;
-/// Encoded length: revision, state, clock origin.
-pub const LEN: usize = 12;
+/// Encoded length: revision, state, clock origin, waiting press.
+pub const LEN: usize = 13;
 /// The clock origin's grid: 1/65,536 of a tick.
 const GRID: f64 = 65_536.;
+/// The waiting press's tick is kept modulo this; the value itself says no press waits.
+const PRESS_WRAP: u32 = 255;
+const NO_PRESS: u8 = 255;
 
 /// The hero's own combo state at his correction's tick.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -34,12 +40,33 @@ pub struct OwnMelee {
     pub state: u16,
     /// Battle tick at which the state's clock read zero.
     pub origin: f64,
+    /// The tick, modulo 255, at which the server took the newest press still waiting in his combo
+    /// (a button press no transition has used or dropped yet); 255 when none waits.
+    pub press: u8,
 }
 
 impl OwnMelee {
-    /// The state and its origin rounded to the record's grid (a non-finite origin is none).
+    /// The state and its origin rounded to the record's grid, no press waiting (a non-finite
+    /// origin is none).
     pub fn of(state: u16, origin: f64) -> Option<Self> {
-        origin.is_finite().then(|| Self { state, origin: jsrt::js_round(origin * GRID) / GRID })
+        origin.is_finite().then(|| Self { state, origin: jsrt::js_round(origin * GRID) / GRID, press: NO_PRESS })
+    }
+
+    /// With the newest waiting press taken on `tick` (none: no press waits).
+    pub fn pressed(self, tick: Option<f64>) -> Self {
+        let press = tick.filter(|t| t.is_finite() && *t >= 0.0).map_or(NO_PRESS, |t| (jsrt::js_round(t) as u32 % PRESS_WRAP) as u8);
+        Self { press, ..self }
+    }
+
+    /// The tick the newest waiting press was taken on, read in a record of tick `at`: the latest
+    /// tick at or before it with the record's remainder. Presses wait far less than 255 ticks.
+    pub fn press_tick(&self, at: f64) -> Option<f64> {
+        if self.press == NO_PRESS || !at.is_finite() || at < 0.0 {
+            return None;
+        }
+        let now = jsrt::js_round(at) as u32 % PRESS_WRAP;
+        let back = (now + PRESS_WRAP - u32::from(self.press)) % PRESS_WRAP;
+        Some(jsrt::js_round(at) - f64::from(back))
     }
 
     /// The record as one field's payload.
@@ -48,6 +75,7 @@ impl OwnMelee {
         out.extend(REVISION.to_le_bytes());
         out.extend(self.state.to_le_bytes());
         out.extend(self.origin.to_le_bytes());
+        out.push(self.press);
     }
 
     /// The record from a whole payload (revision first); none when it is not exactly one
@@ -57,7 +85,7 @@ impl OwnMelee {
             return None;
         }
         let origin = f64::from_le_bytes(bytes[4..12].try_into().unwrap());
-        origin.is_finite().then(|| Self { state: u16::from_le_bytes([bytes[2], bytes[3]]), origin })
+        origin.is_finite().then(|| Self { state: u16::from_le_bytes([bytes[2], bytes[3]]), origin, press: bytes[12] })
     }
 }
 
@@ -68,7 +96,7 @@ mod tests {
     #[test]
     fn a_hero_combo_record_round_trips_and_a_bad_one_is_refused() {
         let mut out = Vec::new();
-        let pose = OwnMelee::of(7, 1234.5).unwrap();
+        let pose = OwnMelee::of(7, 1234.5).unwrap().pressed(Some(1250.));
         pose.encode_into(&mut out);
         assert_eq!(out.len(), LEN);
         assert_eq!(OwnMelee::decode(&out), Some(pose));
@@ -81,6 +109,20 @@ mod tests {
         bad[4..12].copy_from_slice(&f64::NAN.to_le_bytes());
         assert_eq!(OwnMelee::decode(&bad), None);
         assert_eq!(OwnMelee::of(1, f64::INFINITY), None);
+    }
+
+    // The waiting press reads back as its tick from any record tick up to 254 ticks later, across the
+    // wrap of its remainder; none reads as none.
+    #[test]
+    fn a_waiting_press_reads_back_as_its_tick() {
+        for taken in [0., 63., 254., 255., 1000., 4_000_000.] {
+            let record = OwnMelee::of(1, 0.).unwrap().pressed(Some(taken));
+            for later in [0., 1., 3., 200., 254.] {
+                assert_eq!(record.press_tick(taken + later), Some(taken), "taken {taken}, read {later} later");
+            }
+        }
+        assert_eq!(OwnMelee::of(1, 0.).unwrap().press_tick(90.), None);
+        assert_eq!(OwnMelee::of(1, 0.).unwrap().pressed(None).press, NO_PRESS);
     }
 
     // The combo clock adds a sixtieth of a second each tick, so the origin it implies drifts in its

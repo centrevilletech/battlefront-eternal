@@ -775,15 +775,21 @@ revision, the same from the press to the catch, so it is sent once per press
 and once per launch.
 
 **Hero combo record, `0x0226`** (kind 38, revision 1, optional; written by
-servers from the simulation batch after `bfe-sim-43`): a saber hero's own
+servers from the simulation batch after `bfe-sim-44`): a saber hero's own
 combo state at the tick of his own correction, a personal field of his own
 datagram (`BNO1`) only, never in shared `BNS1`, never to other players or
 watchers, and none for bots or soldiers without a combo. Its id is the
 soldier's own (100,000 plus the unit slot), its generation his life; the
-payload is `state:u16` (his combo state's index in his class's machine) and
+payload is `state:u16` (his combo state's index in his class's machine),
 `origin:f64` (the battle tick that state's clock read zero, rounded to
-1/65,536 of a tick so it stays the same while the state runs). 12 bytes with
-the revision, 25 in the datagram with the field's own header. The server
+1/65,536 of a tick so it stays the same while the state runs) and
+`press:u8` (the tick, modulo 255, at which the server took the newest press
+still waiting in his combo, 255 when none waits: a press made just before a
+chain window and taken late, inside it, acts only at the state's end). 13
+bytes with the revision, 26 in the datagram with the field's own header. A
+reader refuses a record of another length, of a soldier id outside the
+battle, or a non-finite origin, and an own correction for a soldier slot
+outside the battle; a state past his machine's is ignored. The server
 writes it with every own correction of a living, unseated saber hero, and the
 codec sends a field only while it differs from the baseline the client
 acknowledged: it is on the wire from a change of his state or clock until he

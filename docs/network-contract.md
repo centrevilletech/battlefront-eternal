@@ -283,9 +283,9 @@ the next battle's load, with the battle before's answer in a loading state
 (`"state": "loading"`, `next` and `loadingMap` naming the battle that loads; see
 [native-server.md](native-server.md)); a ready server's answer is unchanged. A
 `bfe-sim-43` peer gets the update message. No record kind is added.
-The simulation batch after `bfe-sim-43` adds optional record kind 38, a saber
+The simulation batch after `bfe-sim-44` adds optional record kind 38, a saber
 hero's own combo state and its clock at the tick of his own correction, carried
-in his own datagram only (12 bytes, sent while it changes; see
+in his own datagram only (13 bytes, sent while it changes; see
 [network-two-games.md](network-two-games.md), "Hero combo record"). Protocol 5,
 adapter ABI 4, own-player correction schema 11 and the shared combat display
 (kind 5) are unchanged: a reader that does not know kind 38 skips it, and a
