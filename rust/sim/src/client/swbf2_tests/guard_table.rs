@@ -895,7 +895,7 @@ fn one_traced_cell() {
     let channel = CHANNELS[var("GUARDCHANNEL", "0").parse::<usize>().unwrap()];
     let delay = var("GUARDDELAY", "4").parse::<usize>().unwrap();
     let burst: Vec<usize> = var("GUARDBURST", "").split(',').filter_map(|v| v.trim().parse().ok()).collect();
-    let bursts: Vec<(usize, usize)> = burst.chunks_exact(2).map(|b| (b[0], b[1])).collect();
+    let bursts: Vec<(usize, usize)> = burst.iter().step_by(2).zip(burst.iter().skip(1).step_by(2)).map(|(&from, &to)| (from, to)).collect();
     let record = var("GUARDRECORD", "on") != "off";
     let phase = var("GUARDPHASE", "30").parse::<usize>().unwrap();
     let (m, all) = if attack {
