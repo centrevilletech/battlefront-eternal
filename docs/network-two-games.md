@@ -801,8 +801,10 @@ posture, button or event flag out of range, a non-finite clock or a negative
 offset, of a soldier id outside the battle, and an own correction for a
 soldier slot outside the battle; a record whose steps come after its tick, or
 a state past his machine's, is not used. The server writes it with every own
-correction of a living, unseated hero with a combo machine, and the codec
-sends a field only while it differs from the baseline the client
+correction of a living, unseated hero with a combo machine; an own datagram
+that would pass the 1,100-byte budget with it goes without it (his client
+reconciles that tick from the shared display), never without his correction.
+The codec sends a field only while it differs from the baseline the client
 acknowledged: it is on the wire from a change of his combo (a press, a
 release, a new state, a posture change, a blend ramping) until he
 acknowledges a datagram that carried it, and costs nothing while nothing
