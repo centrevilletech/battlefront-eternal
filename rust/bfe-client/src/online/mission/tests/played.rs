@@ -2800,7 +2800,11 @@ fn join_matrix_case(entry: &str, root: &std::path::Path, ticks: u32) {
                     command.held = hold(ClientHeld::Forward);
                     if frame % 600 < 120 { command.held |= hold(ClientHeld::Sprint); }
                     if (200..260).contains(&(frame % 400)) { command.held |= hold(ClientHeld::Right); }
-                    if frame.is_multiple_of(15) { command.primary_count = 1; }
+                    // A shot as a real click sends it (`press_fire`): the press and the fire action together.
+                    if frame.is_multiple_of(15) {
+                        command.primary_count = 1;
+                        command.actions |= press(ClientAction::FirePrimary);
+                    }
                     if frame % 240 == 120 { command.actions |= press(ClientAction::Jump); }
                     if frame % 900 == 450 || frame % 900 == 500 { command.actions |= press(ClientAction::Crouch); }
                 }
