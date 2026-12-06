@@ -885,7 +885,9 @@ fn last_tick_machine() -> ComboMachine {
 /// press after a late first one, the same losses; the merged presses of the table's own cells ("swing, again 3" late
 /// on 30 to 33 and 32 to 35; the toggle "tap, again 5, run at 10, up 18" late on 30 to 35, 30 to 36 and 31 to 36) on a
 /// clean way; the third swing pressed in the carry-over past a second swing that began 5 ticks late, every own
-/// datagram from 51 to 87 lost; and a chain press on a swing's last tick after the swing began 6 ticks late.
+/// datagram from 51 to 87 lost; a chain press on a swing's last tick after the swing began 6 ticks late; and, with the
+/// hold setting, the block held from the tick after his spawn for 70 ticks, his first own datagram lost or not (the
+/// first he takes in his life holds a level his prediction must hold too).
 #[test]
 fn the_reviews_cells_are_drawn_as_the_server_has_them() {
     use ComboButton::Fire;
@@ -901,6 +903,9 @@ fn the_reviews_cells_are_drawn_as_the_server_has_them() {
         (&attack, cell("third swing in the carry-over, 51 to 87 lost", true, vec![(30, Ev::Tap(Fire)), (47, Ev::Tap(Fire)), (94, Ev::Tap(Fire))], vec![(47, 52)],
             Loss::Between(51, 87), true)),
         (&last, cell("chain on the last tick", true, vec![(32, Ev::Tap(Fire)), (74, Ev::Tap(Fire))], vec![(32, 38)], Loss::No, false)),
+        (&guard, cell("block held from the tick after his spawn, the first own datagram lost", true, vec![(1, Ev::Down), (71, Ev::Up)], vec![],
+            Loss::Between(0, 0), false)),
+        (&guard, cell("block held from the tick after his spawn", true, vec![(1, Ev::Down), (71, Ev::Up)], vec![], Loss::No, false)),
     ];
     for (start, burst) in [(30, (30, 33)), (32, (32, 35))] {
         cases.push((&attack, cell("swing, again 3", false, vec![(start, Ev::Tap(Fire)), (start + 3, Ev::Tap(Fire))], vec![burst], Loss::No, true)));

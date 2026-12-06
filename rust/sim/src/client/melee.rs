@@ -37,6 +37,8 @@ const RECENT_STEPS: u32 = 1024;
 const MAX_SUMMED_STEPS: u32 = 1 << 21;
 /// One combo step's seconds: a battle tick.
 const STEP: f64 = 1.0 / 60.0;
+/// The combo's own time tolerance (seconds).
+const CLOCK_EPS: f64 = 1e-6;
 
 /// The battle's combo clock by step count, summed as the battle sums it (a tick's seconds added a step
 /// from zero), so a time read from a count is the battle's to the last bit.
@@ -58,6 +60,12 @@ impl StepClock {
             clock += STEP;
         }
         Self { recent: first.clone(), first, steps: RECENT_STEPS - 1 }
+    }
+
+    /// Back to the first steps, for a clock that begins again (a new life, a tumble), without allocating.
+    fn reset(&mut self) {
+        self.recent.copy_from_slice(&self.first);
+        self.steps = RECENT_STEPS - 1;
     }
 
     /// A clock that began on zero, `n` steps on (a state's or a posture's own).
@@ -252,6 +260,7 @@ impl Swbf2Melee {
 
     pub(crate) fn reset_for_tumble(&mut self) {
         self.state = ComboState::new(&self.machine);
+        self.clock.reset();
         self.swing_turn = 0.0;
         self.turn_factor = 1.0;
     }
@@ -277,6 +286,7 @@ impl Swbf2Melee {
             self.swing_turn = 0.0;
             self.turn_factor = self.machine.active_turn_factor(&self.state);
             self.reconciled_summary_tick = 0.0;
+            self.clock.reset();
             if record.is_some_and(|own| !tumbling && self.restore_record(authority_tick, own, authority)) {
                 self.reconciled_summary_tick = authority_tick;
             } else if let Some(pose) = (!tumbling).then(|| authority.and_then(|a| a.melee)).flatten() {
@@ -394,6 +404,10 @@ impl Swbf2Melee {
     fn restore_record(&mut self, tick: f64, own: OwnMelee, authority: Option<Swbf2MeleeAuthority>) -> bool {
         let Some(def) = self.machine.states.get(usize::from(own.state)) else { return false };
         let (Some(now), Some(posture)) = (own.steps_at(tick), ComboPosture::from_u8(own.posture)) else { return false };
+        // A carry-over from a state his machine has not is refused before the clock is read.
+        if own.grace.is_some_and(|(state, _)| usize::from(state) >= self.machine.states.len()) {
+            return false;
+        }
         let clock = &mut self.clock;
         let Some(history) = own.history(now, |n| clock.at(n)) else { return false };
         let state_time = self.clock.span(now - own.entered);
@@ -401,6 +415,12 @@ impl Swbf2Melee {
             Some(continued) => continued,
             None => (self.clock.at(own.entered), state_time),
         };
+        // No clock a battle runs is earlier than its life's beginning or later than its clock now (within the
+        // tolerance the combo's own restore allows a long life's sums).
+        let tolerance = CLOCK_EPS * (1.0 + history.now / 1000.0);
+        if origin < -tolerance || eval > history.now + tolerance || own.grace.is_some_and(|(_, offset)| offset > history.now + tolerance) {
+            return false;
+        }
         let clip_len = def.animation.and_then(|clip| self.machine.animations.get(clip.0 as usize)).map_or(0.0, |meta| meta.duration_secs);
         let origin_tick = tick - eval * 60.0;
         let turn = authority.and_then(|a| a.melee)
@@ -434,6 +454,10 @@ impl Swbf2Melee {
         if restored.is_err() {
             return false;
         }
+        // Every button his combo holds, or has seen go down or up in this life, the server took a press or a release
+        // of: it is armed, as on the server, so a level held since before his first correction of a life is held here.
+        let timed = own.changed.iter().enumerate().fold(0u8, |mask, (i, &at)| mask | (u8::from(at != 0) << i));
+        self.buttons.armed |= own.held | timed;
         if let Some(turn) = turn {
             self.swing_turn = turn;
         }
@@ -612,6 +636,7 @@ mod tests {
         assert_eq!((got.state, got.state_time, got.eval_time, got.anim_time, got.state_origin_time, got.posture_time, got.last_posture),
             (want.state, want.state_time, want.eval_time, want.anim_time, want.state_origin_time, want.posture_time, want.last_posture));
         assert_eq!(got.button_history, want.button_history);
+        assert_ne!(melee.buttons.armed & ComboButton::Fire.bit(), 0, "the Fire he holds is armed, as on the server");
         assert_eq!(melee.swing_turn, 0.0, "another clock's turn is not taken");
         assert!(melee.restore_record(1000., own, authority(Some(shown))));
         assert_eq!(melee.swing_turn, 0.25);
@@ -637,5 +662,45 @@ mod tests {
         let mut melee = Swbf2Melee::new(machine());
         assert!(melee.restore_record(4_000_000_000., OwnMelee::plain(1, 0, 3_999_999_990), None));
         assert_eq!(melee.state.state, StateId(1));
+        // Clocks no battle runs (before his life began, a carry-over older than it) and a carry-over from a state his
+        // machine has not: not taken.
+        let mut melee = Swbf2Melee::new(machine());
+        let fresh = OwnMelee::plain(1, 1001, 0);
+        for (hostile, what) in [
+            (OwnMelee { continued: Some((-1e308, 1e308)), ..fresh }, "a clock before his life began"),
+            (OwnMelee { grace: Some((0, 1e308)), ..fresh }, "a carry-over older than his life"),
+            (OwnMelee { grace: Some((9, 0.)), ..fresh }, "a carry-over from a state his machine has not"),
+        ] {
+            assert!(!melee.restore_record(1000., hostile, None), "{what}");
+        }
+        assert!(melee.restore_record(1000., fresh, None));
+    }
+
+    /// The server's combo standing in IDLE since his life began, `steps` steps on, Reload tapped on steps 1051 and
+    /// 1052 and never used (IDLE takes no Reload).
+    fn idle_with_a_tap(machine: &ComboMachine, steps: u32) -> ComboState {
+        let mut combo = ComboState::new(machine);
+        let reload = ComboButton::Reload.bit();
+        for step in 1..=steps {
+            let pressed = if step == 1051 { reload } else { 0 };
+            combo.button_history.update(STEP, pressed, pressed);
+            combo.state_time += STEP;
+            combo.eval_time += STEP;
+            combo.posture_time += STEP;
+        }
+        combo
+    }
+
+    // A waiting tap older than the clock's newest sums reads as the same time as its button's last edge whatever the
+    // clock read last (the record's own step is read first): taken on every publication of a clean channel.
+    #[test]
+    fn a_record_with_an_old_waiting_tap_is_restored_on_every_publication() {
+        let machine = machine();
+        let mut melee = Swbf2Melee::new(machine.clone());
+        for tick in [2070u32, 2073, 2076, 2079] {
+            let own = OwnMelee::of(&idle_with_a_tap(&machine, tick + 1), f64::from(tick)).unwrap();
+            assert_eq!(own.event_count, 2);
+            assert!(melee.restore_record(f64::from(tick), own, None), "tick {tick}");
+        }
     }
 }

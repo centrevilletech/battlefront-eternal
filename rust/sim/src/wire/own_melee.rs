@@ -208,8 +208,12 @@ impl OwnMelee {
         }
         let mut changed = [0; ComboButton::COUNT];
         for (i, out) in changed.iter_mut().enumerate() {
-            if timed & 1 << i != 0 {
+            if timed & (1 << i) != 0 {
+                // A button named with a time has one (step zero is no edge, and is never sent).
                 *out = u32_at(take(4)?);
+                if *out == 0 {
+                    return None;
+                }
             }
         }
         let event_count = take(1)?[0];
@@ -224,9 +228,11 @@ impl OwnMelee {
                 return None;
             }
         }
+        // Finite clocks, a carry-over of a state, and a blend sent as a value only when it is between its ends: the one
+        // form the encoder writes.
         let finite = continued.is_none_or(|(origin, eval)| origin.is_finite() && eval.is_finite() && eval >= 0.0)
-            && grace.is_none_or(|(_, offset)| offset.is_finite() && offset >= 0.0)
-            && (0.0..=1.0).contains(&animated_move_blend);
+            && grace.is_none_or(|(state, offset)| state != NO_STATE && offset.is_finite() && offset >= 0.0)
+            && if flags & BLEND_PART != 0 { animated_move_blend > 0.0 && animated_move_blend < 1.0 } else { (0.0..=1.0).contains(&animated_move_blend) };
         (at == bytes.len() && finite).then_some(Self {
             state, base, entered, continued, posture, posture_since, grace,
             animated_move_stopped: flags & STOPPED != 0, gravity_target_latched: flags & LATCHED != 0, animated_move_blend,
@@ -244,13 +250,16 @@ impl OwnMelee {
         counts.max().is_none_or(|latest| latest <= now).then_some(now)
     }
 
-    /// His button history, with each count read as the clock's seconds by `clock`, at the clock's step `now`.
+    /// His button history, with each count read as the clock's seconds by `clock`, at the clock's step `now`. The
+    /// clock is read at `now` first, so a clock that keeps only its newest sums reads every older count of the record
+    /// the same way (an event and its button's last edge are one time, to the bit).
     pub fn history(&self, now: u32, mut clock: impl FnMut(u32) -> f64) -> Option<ButtonEventHistory> {
+        let now = clock(now);
         let mut events = [ButtonEvent { button: ComboButton::Fire, flags: 0, event_time: 0.0 }; MAX_BUTTON_EVENTS];
         for (out, &(button, flags, at)) in events.iter_mut().zip(&self.events[..usize::from(self.event_count)]) {
             *out = ButtonEvent { button: ComboButton::from_index(usize::from(button))?, flags, event_time: clock(at) };
         }
-        let mut history = ButtonEventHistory::from_parts(clock(now), self.held, self.hold_emitted, &events[..usize::from(self.event_count)])?;
+        let mut history = ButtonEventHistory::from_parts(now, self.held, self.hold_emitted, &events[..usize::from(self.event_count)])?;
         history.double_mask = self.double;
         history.tap_mask = self.tap;
         for (out, &at) in history.changed_at.iter_mut().zip(&self.changed) {
@@ -336,6 +345,19 @@ mod tests {
         bad = out.clone();
         bad[count_at + 1] = 6;
         assert_eq!(OwnMelee::decode(&bad), None, "a button past the last");
+        // Only the form the encoder writes: a carry-over names a state, a blend sent as a value is between its ends, a
+        // button named with a time has one (bytes 18 to 28 the carry-over, 28 to 36 the blend, 41 to 45 Fire's time).
+        bad = out.clone();
+        bad[18..20].copy_from_slice(&NO_STATE.to_le_bytes());
+        assert_eq!(OwnMelee::decode(&bad), None, "a carry-over of no state");
+        for blend in [0.0, -0.0, 1.0] {
+            bad = out.clone();
+            bad[28..36].copy_from_slice(&f64::to_le_bytes(blend));
+            assert_eq!(OwnMelee::decode(&bad), None, "a blend of {blend} sent as a value");
+        }
+        bad = out.clone();
+        bad[41..45].copy_from_slice(&0u32.to_le_bytes());
+        assert_eq!(OwnMelee::decode(&bad), None, "a timed button without a time");
         // A record whose counts come after its tick, or whose clock began after it, is not of that tick.
         assert_eq!(record.steps_at(990.), None);
         assert_eq!(record.steps_at(900.), None);
