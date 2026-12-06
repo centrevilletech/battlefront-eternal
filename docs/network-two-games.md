@@ -775,43 +775,53 @@ revision, the same from the press to the catch, so it is sent once per press
 and once per launch.
 
 **Hero combo record, `0x0226`** (kind 38, revision 1, optional; written by
-servers from `bfe-sim-45`): a saber hero's own
-combo state at the tick of his own correction, a personal field of his own
-datagram (`BNO1`) only, never in shared `BNS1`, never to other players or
-watchers, and none for bots or soldiers without a combo. Its id is the
-soldier's own (100,000 plus the unit slot), its generation his life; the
-payload is `state:u16` (his combo state's index in his class's machine),
-`origin:f64` (the battle tick that state's clock read zero, rounded to
-1/65,536 of a tick so it stays the same while the state runs) and
-`press:u8` (the tick, modulo 255, at which the server took the newest press
-still waiting in his combo, 255 when none waits; his client reads it as the
-first tick at or after its own press with that remainder: a press made just
-before a chain window and taken late, inside it, acts only at the state's
-end). 13
-bytes with the revision, 26 in the datagram with the field's own header. A
-reader refuses a record of another length, of a soldier id outside the
-battle, or a non-finite origin, and an own correction for a soldier slot
-outside the battle; a state past his machine's is ignored. The server
-writes it with every own correction of a living, unseated saber hero, and the
-codec sends a field only while it differs from the baseline the client
-acknowledged: it is on the wire from a change of his state or clock until he
-acknowledges a datagram that carried it, and costs nothing while a state runs
-(measured in a played fight of two saber heroes, each pressing fire every 25
-ticks and tapping block every 90 over a 60 ms round trip: 234 and 165 bytes a
-second, 13% and 9% of their own datagrams' bytes; none for a trooper). His
-client takes it with each correction, from that datagram or (when it sent none,
-unchanged) from the datagram it was encoded against, and uses it with that
-correction alone: its tick, his soldier, his life. A keyframe without it, its
-removal, a death and a change of slot or team leave him none. His prediction
-reconciles his combo against it at the correction's own tick instead of against
-the shared display of an earlier tick: from his prediction just before the
-first of his commands the server had not yet taken (it takes them in order), a
-state he predicted is re-timed to the server's clock keeping the presses waiting
-in it and a chain window's carry-over past a state's end, another state is set
-keeping the presses made since its entry, and the commands not yet taken are
-replayed after the tick, as the server will take them. A client without
-kind 38 skips it; a server without it names none and sends none, and its
-clients reconcile against the shared display (kind 5) as before.
+servers from `bfe-sim-45`): a hero's whole combo state at the tick of his own
+correction, a personal field of his own datagram (`BNO1`) only, never in
+shared `BNS1`, never to other players or watchers, and none for bots or
+soldiers without a combo. Its id is the soldier's own (100,000 plus the unit
+slot), its generation his life. Every time in it is a count of combo steps:
+the combo clock adds a tick's seconds each step, so a count gives the battle's
+own sum to the last bit and stays the same number from tick to tick. The
+payload, little-endian: `state:u16` (his combo state's index in his class's
+machine), `base:u32` (the battle tick his combo clock took its first step on),
+`entered:u32` (the step his state began on), `posture_since:u32` (the step
+his posture last changed on), `flags:u8` (bit 0 a state that continued the
+previous one's clip, bit 1 a chain window's carry-over still open, bit 2 the
+animated move stopped, bit 3 the gravity target latched, bit 4 the animated
+move fully blended in, bit 5 partly), `posture:u8`; then for a continued state
+its clock origin and clock as `f64` each, for a carry-over the state it
+carries over from (`u16`) and the offset of its origin (`f64`), for a partial
+blend the blend (`f64`); then the button masks (`u8` each: held, held past a
+hold, in a double press, tapped), a mask of the buttons whose last edge
+follows with its step (`u32` each), and the events still waiting, oldest
+first: their count (`u8`, at most 8) and each as `button | flags << 3` (`u8`)
+and its step (`u32`). 24 to 122 bytes with the revision. A reader refuses a
+record whose length is not the one its flags, masks and count give, with a
+posture, button or event flag out of range, a non-finite clock or a negative
+offset, of a soldier id outside the battle, and an own correction for a
+soldier slot outside the battle; a record whose steps come after its tick, or
+a state past his machine's, is not used. The server writes it with every own
+correction of a living, unseated hero with a combo machine, and the codec
+sends a field only while it differs from the baseline the client
+acknowledged: it is on the wire from a change of his combo (a press, a
+release, a new state, a posture change, a blend ramping) until he
+acknowledges a datagram that carried it, and costs nothing while nothing
+changes (measured in a played fight of two saber heroes, each pressing fire
+every 25 ticks and tapping block every 90 over a 60 ms round trip: 732 and 432
+bytes a second, 32% and 21% of their own datagrams' bytes, a record of 52 and
+45 bytes on average plus the field's own 13; none for a trooper). His client
+takes it with each
+correction, from his session's own rebuilding of that datagram's summaries
+(the datagram's changes on the baseline it was encoded against), and uses it
+with that correction alone: its tick, his soldier, his life. A datagram older
+than one already taken is not used, but still completes its tick as a
+baseline. A keyframe without it, its removal, a death and a change of slot or
+team leave him none. His prediction restores his combo from it at the
+correction's own tick, every clock and every waiting press as the server has
+them, and replays the commands the server has not yet taken after the tick,
+as the server will take them. A client without kind 38 skips it; a server
+without it names none and sends none, and its clients reconcile against the
+shared display (kind 5) as before.
 
 **Roster points, `0x0207`** (kind 7): reserved; no build writes it yet.
 

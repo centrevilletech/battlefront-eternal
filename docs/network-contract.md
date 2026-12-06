@@ -287,11 +287,11 @@ release keeps protocol 5 and uses `bfe-sim-45`: with the hold-to-block setting
 a 2005 hero's block let go lasts the original's minimum, a held block always
 keeps the guard, and every way out of a guard drops a block press made in it;
 and the player's own prediction takes a held guard's clock from the server's
-corrections. It adds optional record kind 38, a saber hero's own combo state,
-its clock and the tick the server took the press still waiting in his combo, at
-the tick of his own correction, carried in his own datagram only (13 bytes,
-sent while it changes; see [network-two-games.md](network-two-games.md), "Hero
-combo record"). Protocol 5, adapter ABI 4, own-player correction schema 11 and
+corrections. It adds optional record kind 38, a hero's whole combo state at
+the tick of his own correction (its state, its clocks, and the buttons held and
+the presses, taps and holds still waiting in it), carried in his own datagram
+only (24 to 122 bytes, sent while it changes; see
+[network-two-games.md](network-two-games.md), "Hero combo record"). Protocol 5, adapter ABI 4, own-player correction schema 11 and
 the shared combat display (kind 5) are unchanged: a reader that does not know
 kind 38 skips it, and a server that does not name it sends none. A reader of
 this release refuses an own correction for a soldier slot outside the battle.
