@@ -784,8 +784,10 @@ payload is `state:u16` (his combo state's index in his class's machine),
 `origin:f64` (the battle tick that state's clock read zero, rounded to
 1/65,536 of a tick so it stays the same while the state runs) and
 `press:u8` (the tick, modulo 255, at which the server took the newest press
-still waiting in his combo, 255 when none waits: a press made just before a
-chain window and taken late, inside it, acts only at the state's end). 13
+still waiting in his combo, 255 when none waits; his client reads it as the
+first tick at or after its own press with that remainder: a press made just
+before a chain window and taken late, inside it, acts only at the state's
+end). 13
 bytes with the revision, 26 in the datagram with the field's own header. A
 reader refuses a record of another length, of a soldier id outside the
 battle, or a non-finite origin, and an own correction for a soldier slot

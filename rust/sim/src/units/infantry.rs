@@ -1399,8 +1399,7 @@ impl Infantry {
         let life = self.unseated_life(store, slot)?;
         let pose = self.melee_pose(slot, tick)?;
         let history = &self.heroes.get(slot)?.as_ref()?.state.button_history;
-        let press = history.events().iter().rev().find(|e| e.flags & 0b11 == 0)
-            .map(|e| tick - jsrt::js_round((history.now - e.event_time) * 60.));
+        let press = history.newest_press().map(|at| tick - jsrt::js_round((history.now - at) * 60.));
         Some((life, crate::wire::own_melee::OwnMelee::of(pose.state, pose.origin)?.pressed(press)))
     }
 

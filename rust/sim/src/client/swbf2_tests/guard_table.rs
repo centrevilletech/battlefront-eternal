@@ -291,7 +291,7 @@ fn authority(tuning: &Tuning, m: &ComboMachine, inputs: &[Controls], energy: f64
             reaction: None,
         };
         let history = &combo.button_history;
-        let press = history.events().iter().rev().find(|e| e.flags & 0b11 == 0).map(|e| tick as f64 - jsrt::js_round((history.now - e.event_time) * 60.0));
+        let press = history.newest_press().map(|at| tick as f64 - jsrt::js_round((history.now - at) * 60.0));
         out.push(Tick { bytes: own_bytes(&soldier, &state), soldier: soldier.clone(), pose, press, energy: state.energy, sprinting: state.sprint_time.is_some() });
     }
     out
