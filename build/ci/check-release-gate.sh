@@ -11,7 +11,10 @@
 #     cannot be read in full: only a completed search that finds no marker
 #     passes;
 #  3. a release binary that does use the test gate lacks its marker: the
-#     check of (2) would then prove nothing.
+#     check of (2) would then prove nothing;
+#  4. any workspace crate turns on the simulation's `test-support` feature
+#     (readers of the world for tests) outside its dev-dependencies, under any
+#     features.
 #
 # Usage: build/ci/check-release-gate.sh [BINARY...]
 set -euo pipefail
@@ -44,6 +47,16 @@ dependents="$(cargo tree --manifest-path "${manifest}" --locked --workspace --al
 echo "${dependents}"
 if [[ "$(printf '%s\n' "${dependents}" | grep -c .)" -ne 1 || "${dependents}" != bfe-test-gate* ]]; then
   echo "error: a crate other than bfe-test-gate itself depends on bfe-test-gate outside its tests" >&2
+  exit 1
+fi
+
+echo "==> No workspace crate turns on the simulation's test-support readers outside tests, under any features"
+# Every other crate's features on, normal and build edges only: the features the simulation gets from them.
+sim_features="$(cargo tree --manifest-path "${manifest}" --locked --workspace --exclude sim --all-features \
+  --target all -e normal,build -i sim --depth 0 --prefix none --format '{f}')"
+echo "sim features: ${sim_features:-none}"
+if grep -qw -- "test-support" <<<"${sim_features}"; then
+  echo "error: a crate turns on the simulation's test-support feature outside its tests" >&2
   exit 1
 fi
 

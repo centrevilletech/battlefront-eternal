@@ -202,7 +202,9 @@ pub struct Session { links:Vec<std::rc::Weak<std::cell::RefCell<crate::network::
     checks: Option<Box<dyn RecordChecks>>,
     /// Whether this receiver serves an admitted 2005 match: only then does a
     /// full field bank retire old baselines instead of failing the part.
-    swbf2: bool, }
+    swbf2: bool,
+    /// The snapshot of the own datagram this receive took as the newest, its summaries rebuilt.
+    own_taken: Option<usize>, }
 impl Default for Session {
     fn default() -> Self { Self::new() } }
 impl Session {
@@ -215,7 +217,20 @@ impl Session {
             seats: Vec::with_capacity(tl::ENTITIES), changed: Vec::with_capacity(l::SLOTS),
             removed: Vec::with_capacity(l::SLOTS), staging: Vec::new(), fields: Vec::with_capacity(l::WORLD_FIELDS),
             epoch: 0., ack: 0., newest_entities: -1., newest_own: -1., current: None, serial: 0, pending: false,
-            excluded: [-1.; 2], lease: 0, missed: 0, hz: 60., extrapolate: 6., maximum: 64, retired: 0, checks: None, swbf2: false, } }
+            excluded: [-1.; 2], lease: 0, missed: 0, hz: 60., extrapolate: 6., maximum: 64, retired: 0, checks: None, swbf2: false,
+            own_taken: None, } }
+    /// A field of the player's own summaries as the own datagram this receive took as the newest has them,
+    /// rebuilt from its baseline and its changes (whether the field changed or not): its generation and payload.
+    /// None when this receive took no newer own datagram, its summaries hold no field of that schema and id, or the
+    /// match does not read that schema (such a field is kept only as the base of its next delta).
+    pub fn own_field(&self, schema: u16, id: u32) -> Option<(u32, &[u8])> {
+        if self.checks.as_ref().is_some_and(|checks| checks.reads(schema) != Ok(true)) {
+            return None;
+        }
+        let snapshot = self.snapshots.get(self.own_taken?)?;
+        snapshot.own.iter().map(|&f| f as usize).find(|&f| self.bank.meta[f].schema == schema && self.bank.meta[f].id == id)
+            .map(|f| (self.bank.meta[f].generation, self.bank.get(f)))
+    }
     /// Makes this a 2005 match's receiver: from the next part on, every 2005
     /// record is checked before anything of its part is stored or acknowledged.
     pub fn check_records(&mut self, checks: Box<dyn RecordChecks>) { self.checks = Some(checks); self.swbf2 = true; }
@@ -351,6 +366,7 @@ impl Session {
         self.receive_with_bounds(bytes, &bounds)
     }
     pub fn receive_with_bounds(&mut self, bytes: &[u8], bounds: &PositionBounds) -> Result<()> { self.commit();self.leases.begin();
+        self.own_taken = None;
         self.header.fill(0.);
         self.header[h::EPOCH] = self.epoch;
         self.header[h::LEASE_SERIAL]=self.leases.serial as f64;self.header[h::REFUSED]=self.leases.refused as f64;
@@ -754,7 +770,8 @@ impl Session {
         if self.assemblies[at].own { self.header[h::RECORDS] = 0.;
             return Ok(()); }
         let snapshot = l::BASELINES + at;
-        if head[2] >= self.newest_own { if let Some((id, generation, schema)) = correction { self.bytes_record(
+        let newest = head[2] >= self.newest_own;
+        if newest { if let Some((id, generation, schema)) = correction { self.bytes_record(
                     k::CORRECTION, id as f64, generation as f64, head[2], schema as f64, &body_bytes[..body_len], )?; }
             self.emit_fields(head[2])?;
             self.newest_own = head[2]; }
@@ -762,6 +779,7 @@ impl Session {
             self.snapshots[snapshot].length = body_len;
             self.snapshots[snapshot].has_payload = true; }
         self.apply_fields(snapshot, true);
+        if newest { self.own_taken = Some(snapshot); }
         let a = &mut self.assemblies[at];
         a.own = true;
         a.own_parts = head[6] as usize;

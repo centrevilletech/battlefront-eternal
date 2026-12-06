@@ -407,6 +407,20 @@ impl ButtonEventHistory {
         self.len -= removed as u8;
     }
 
+    /// Forget every event of `button` (presses, taps, holds and their releases): what a state waited for on that
+    /// button is over when the button's level has decided instead.
+    pub fn discard_button(&mut self, button: ComboButton) {
+        let of_button = self
+            .events()
+            .iter()
+            .enumerate()
+            .filter(|(_, event)| event.button == button)
+            .fold(0u8, |mask, (i, _)| mask | 1 << i);
+        self.discard(of_button);
+        self.tap_mask &= !button.bit();
+        self.double_mask &= !button.bit();
+    }
+
     fn discard(&mut self, discarded: u8) {
         let mut write = 0;
         for read in 0..self.len() {
@@ -1208,6 +1222,7 @@ pub fn step(
             input,
             body,
             history: &state.button_history,
+            idle: machine.idle_state,
         };
 
         let expired = end_time.is_some_and(|e| state.eval_time + TIME_EPS >= e);
@@ -1269,10 +1284,14 @@ pub fn step(
         if chosen.is_none() && denied_events != 0 {
             state.button_history.discard(denied_events);
         }
+        // A guard held with the hold-to-block setting ends when it is let go, but never before the state's own
+        // exit on a block press opens (the 2005 DEFLECT leaves on a second press only from 20 combo frames on):
+        // a release sooner holds the guard until then, as the game holds a pressed one.
         let hold_released = input.hold_to_block
             && tick_dt > 0.0
             && state.is_guarding(machine)
-            && input.buttons_held & ComboButton::FireSecondary.bit() == 0;
+            && input.buttons_held & ComboButton::FireSecondary.bit() == 0
+            && state.eval_time + TIME_EPS >= guard_release_time(machine, cur);
         let (target, cost, consumed_abs, fallback) = if let Some(choice) = chosen {
             (
                 choice.target,
@@ -1303,6 +1322,13 @@ pub fn step(
             state.button_history.prune_through(t_consume);
         }
         let next = machine.state(target);
+        // With the hold-to-block setting, whatever ends a guard (the button's level, an attack, a jump, crouch or
+        // sprint, the sprint posture, empty energy, reload) ends what the block button was waiting for in it: a
+        // press made while guarding (its exit on a press is skipped in this mode) or that press's release never
+        // raises another guard from the stance.
+        if input.hold_to_block && cur.deflect.is_some() && end_time.is_none() && next.deflect.is_none() {
+            state.button_history.discard_button(ComboButton::FireSecondary);
+        }
         out.entries
             .push(enter_state(machine, state, cur.animation, next, carry_over));
         out.entered_state = Some(target);
@@ -1347,6 +1373,7 @@ pub fn step(
             input,
             body,
             history: &state.button_history,
+            idle: machine.idle_state,
         };
         let mut movement = MovementDirective {
             thrust_factor: settled.thrust_factor,
@@ -1571,6 +1598,31 @@ fn emit_state_tick_work(
             out.first_omitted_attack.get_or_insert(attack.attack_key);
         }
     }
+}
+
+/// The earliest state clock at which `state`'s guard may be let go: when its exit to the stance on a block
+/// press opens (its `Break` delay, or its window's start). None such: at once.
+fn guard_release_time(machine: &ComboMachine, state: &ComboStateDef) -> f64 {
+    state
+        .transitions
+        .iter()
+        .flat_map(|tr| tr.branches.iter().filter(move |br| block_press_exit(machine.idle_state, tr, br)))
+        .map(|br| {
+            let opens = br.break_rule.map_or(0.0, BreakRule::delay_seconds);
+            v8math::max(opens, br.time_start.map_or(0.0, |t| t.resolve(None)))
+        })
+        .reduce(v8math::min)
+        .unwrap_or(0.0)
+}
+
+/// Whether `branch` of `tr` is a guard's exit to the stance on a press of the block button (the 2005
+/// DEFLECT's second press). With the hold-to-block setting the button's level ends the guard instead.
+fn block_press_exit(idle: StateId, tr: &TransitionDef, branch: &ConditionGroup) -> bool {
+    tr.target == idle
+        && branch
+            .buttons
+            .iter()
+            .any(|b| b.button == ComboButton::FireSecondary && matches!(b.mode, ButtonMode::Press | ButtonMode::Tap))
 }
 
 fn state_has_post_end_window(state: &ComboStateDef, end_time: f64) -> bool {
@@ -1956,6 +2008,8 @@ struct EvalContext<'a> {
     input: &'a ComboInput,
     body: &'a BodyContext,
     history: &'a ButtonEventHistory,
+    /// The machine's stance, the target of a guard's block-press exit.
+    idle: StateId,
 }
 
 #[derive(Clone, Copy)]
@@ -1983,6 +2037,9 @@ fn choose_transition(
     denied_events: &mut u8,
 ) -> Option<Candidate> {
     let mut best: Option<Candidate> = None;
+    // With the hold-to-block setting a guard ends when the block button is let go (`hold_released`), never on a
+    // press of it: a player who presses and holds it again keeps his guard.
+    let held_guard = ctx.input.hold_to_block && state.deflect.is_some() && end.is_none();
     for tr in &state.transitions {
         let affordable = ctx.life.can_charge(tr.energy_cost);
         let mut consider = |time, consumes, unconditional| {
@@ -2000,6 +2057,9 @@ fn choose_transition(
             consider(origin + reference, false, true);
         }
         for branch in &tr.branches {
+            if held_guard && block_press_exit(ctx.idle, tr, branch) {
+                continue;
+            }
             match scan {
                 Scan::Interrupt(age) => {
                     if end.is_some() && branch.break_rule.is_none() {

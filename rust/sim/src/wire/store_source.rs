@@ -97,7 +97,7 @@ impl Default for Eligibility { fn default() -> Self { Self { valid: false, posts
 // EntityWorldCapture owns immutable protocol maps alongside reusable rows.
 // Foreign facts have fixed capacities independent of the current roster.
 // Only cold admission can replace definition maps or grow weapon defaults.
-pub struct Source { ordnance_ids: Vec<u32>, dynamic_faults: [StrId; 7], projectiles: super::store_projectiles::Capture, own_stagger: super::stagger::Stagger, eligibility: [Eligibility; 8], eligibility_key: Option<(f64, f64, bool)>, own: super::store_own::Capture, own_turret_ask: Option<(f64, [f64; 2])>, flight_names: [StrId; 14], pub capture: store_capture::Capture, states: [StrId; 3], world: super::store_world::Units, summaries: super::store_summaries::Summaries, stage: super::stagger::Stagger, peers: Vec<crate::gen::WireStorePeer>, input: Vec<f64>, fields: super::store_world::WorldFields, melee: super::melee::Fields, names: [StrId; 5], thrown: super::thrown::Fields,
+pub struct Source { ordnance_ids: Vec<u32>, dynamic_faults: [StrId; 7], projectiles: super::store_projectiles::Capture, own_stagger: super::stagger::Stagger, eligibility: [Eligibility; 8], eligibility_key: Option<(f64, f64, bool)>, own: super::store_own::Capture, own_turret_ask: Option<(f64, [f64; 2])>, own_hero_combo: Option<super::publisher::HeroCombo>, flight_names: [StrId; 14], pub capture: store_capture::Capture, states: [StrId; 3], world: super::store_world::Units, summaries: super::store_summaries::Summaries, stage: super::stagger::Stagger, peers: Vec<crate::gen::WireStorePeer>, input: Vec<f64>, fields: super::store_world::WorldFields, melee: super::melee::Fields, names: [StrId; 5], thrown: super::thrown::Fields,
     /// What a scripted network battle's mission says at the publication being
     /// captured; none in every other battle.
     pub(crate) mission: Option<Box<super::mission::Bank>>,
@@ -326,6 +326,7 @@ impl Source {
     // Its unit may differ from the previous publication after spawn or death.
     // Reset mount/recon scratch before choosing this client's current mode.
     fn own(&mut self, w: &Read<'_>, id: u32, epoch: f64) -> super::codec::Result<(f64, f64)> {
+        self.own_hero_combo = None;
         match w.movement.family() {
             bfe_family::GameFamily::Swbf1 => self.released_own(w, id, epoch),
             bfe_family::GameFamily::Swbf2 => self.swbf2_own(w, id, epoch),
@@ -418,7 +419,7 @@ impl Source {
         }
         use crate::gen::*;
         let header = WireWorldFacts::WORDS;
-        let (_, words) = facts(&self.input[..header], &self.input[header..]).ok_or("invalid canonical world facts")?;
+        let (tick, words) = facts(&self.input[..header], &self.input[header..]).ok_or("invalid canonical world facts")?;
         self.link_discarded_actions(w, id, words).ok_or("own input prerequisite missing")?;
         let foreign = self.mailbox(w,id)?.publication.clone();
         let peer = self.peers.iter().find(|p| p.id == id).ok_or("own spectator correction not implemented")?;
@@ -430,6 +431,9 @@ impl Source {
         if self.capture.class_id(unit.class_name) == 0. { return Err("player class prerequisite missing"); }
         let defs = &crate::combat::module::defs_ref(&w.combat).weapons;
         self.own.mounted.value.clear(); self.own.remote.value.clear(); self.own_turret_ask = None;
+        // A living, unseated saber hero's combo state at this publication's tick, for his own datagram.
+        self.own_hero_combo = w.units.infantry.as_ref().and_then(|i| i.hero_combo(store, reference.slot as usize, tick))
+            .map(|(life, combo)| (super::melee::ID_BASE + f64::from(reference.slot), life, combo));
         let mut vehicle = None;
         if let Some(lease) = unit.seat {
             let lease = store.seat_lease.get(lease).filter(|l| !l.released && l.unit == Some(reference) && l.generation == unit.generation)
@@ -525,7 +529,7 @@ pub(crate) fn wire_store_source_create_in(w: &mut crate::world::owner::World) ->
     // Intern those names cold, including the empty message and trick names.
     // No first-seen flight status may allocate during publication.
     let flight_names = ["", "barrel", "loop", "immelmann", "Locking", "Locked", "Takeoff path blocked", "Landing path blocked", "Too fast", "No landing zone", "Press SPACE to land", "Flight ceiling", "Leaving battlefield", ""].map(|n| w.sim.strings.intern_str(n));
-    owner.sources.insert(Source { ordnance_ids, dynamic_faults: ["invalid projectile sample", "invalid projectile integer", "invalid projectile channel", "invalid projectile type/orientation", "combat capture capacity exceeded", "dynamic projectile capture capacity exceeded", "combat definition absent from matched registry"].map(|s| w.sim.strings.intern_str(s)), projectiles: Default::default(), own_stagger: super::stagger::Stagger::own(), eligibility: std::array::from_fn(|_| Eligibility::default()), eligibility_key: None, own, own_turret_ask: None, flight_names, capture, states: [setup.unbuilt, setup.built, setup.destroyed], world: Default::default(), summaries: Default::default(), stage: super::stagger::Stagger::new(), peers: setup.peers, input: vec![0.; crate::gen::WireWorldFacts::WORDS + 256 * crate::gen::WirePublicationLink::WORDS], fields: Default::default(), melee: Default::default(), thrown: Default::default(),
+    owner.sources.insert(Source { ordnance_ids, dynamic_faults: ["invalid projectile sample", "invalid projectile integer", "invalid projectile channel", "invalid projectile type/orientation", "combat capture capacity exceeded", "dynamic projectile capture capacity exceeded", "combat definition absent from matched registry"].map(|s| w.sim.strings.intern_str(s)), projectiles: Default::default(), own_stagger: super::stagger::Stagger::own(), eligibility: std::array::from_fn(|_| Eligibility::default()), eligibility_key: None, own, own_turret_ask: None, own_hero_combo: None, flight_names, capture, states: [setup.unbuilt, setup.built, setup.destroyed], world: Default::default(), summaries: Default::default(), stage: super::stagger::Stagger::new(), peers: setup.peers, input: vec![0.; crate::gen::WireWorldFacts::WORDS + 256 * crate::gen::WirePublicationLink::WORDS], fields: Default::default(), melee: Default::default(), thrown: Default::default(),
         names: [setup.unbuilt, setup.built, setup.destroyed, w.sim.strings.intern_str("waiting"), w.sim.strings.intern_str("active")], mission: None, space: None }).unwrap_or(0)
 
 }
@@ -791,10 +795,11 @@ impl super::publisher::World for PublicationWorld<'_> {
     }
     fn own_with_ask(&mut self, peer: u32, epoch: f64) -> super::codec::Result<super::publisher::OwnCapture<'_>> {
         let (id, generation) = self.source.own(&self.w, peer, epoch)?;
-        let turret_ask = self.source.own_turret_ask;
+        let (turret_ask, hero_combo) = (self.source.own_turret_ask, self.source.own_hero_combo);
         Ok(super::publisher::OwnCapture {
             correction: super::publisher::Correction { id, generation, schema: 11., payload: &self.source.own.payload.value },
             turret_ask,
+            hero_combo,
         })
     }
     // CombatCapture.drain runs only after shared capture succeeds.

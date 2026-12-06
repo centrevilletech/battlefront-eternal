@@ -368,7 +368,7 @@ fn turret_aim_travels_only_in_gunners_own_datagram_and_skips_for_older_clients()
         }
         fn own_with_ask(&mut self, peer: u32, _: f64) -> codec::Result<OwnCapture<'_>> {
             let turret_ask = if peer == self.gunner_peer { self.ask } else { None };
-            Ok(OwnCapture { correction: Correction { id: f64::from(peer), generation: 1., schema: 11., payload: &self.own }, turret_ask })
+            Ok(OwnCapture { correction: Correction { id: f64::from(peer), generation: 1., schema: 11., payload: &self.own }, turret_ask, hero_combo: None })
         }
         fn events(&mut self, events: &mut Events) { events.begin(); }
         fn status(&self, id: StrId) -> &[u16] { self.strings.units(id) }
@@ -527,4 +527,325 @@ fn turret_aim_travels_only_in_gunners_own_datagram_and_skips_for_older_clients()
     unnamed.check_records(checks(plan_of(&without)));
     assert!(unnamed.receive_with_bounds(&bad_own.0, &bounds).is_ok());
     assert_eq!((unnamed.header[h::VALID], unnamed.header[h::RECORDS], unnamed.header[h::ACK_TICK]), (0., 0., 0.));
+}
+
+// Kind 38 (OWN_MELEE) travels only inside the hero's own BNO1 datagram: never in shared BNS1, never
+// in a watcher's stream, nothing for a player who is no hero. It is on the wire while his combo
+// state or clock differs from the baseline he acknowledged, and costs nothing while it does not;
+// his death removes it. An older client skips it with no fault and acknowledges every tick, and a
+// bad or unnamed one is refused before anything of its datagram is stored or acknowledged.
+#[test]
+fn a_hero_combo_record_travels_only_in_his_own_datagram_while_it_changes() {
+    use bfe_presentation::network_layout::{net_kind as k, net_record as r};
+    use bfe_sim::{
+        gen::{BlockHeader, WirePublicationOutput, WireSpan},
+        store::{StrId, Strings},
+        wire::{
+            bounds::Capacity,
+            codec,
+            edges::Host as EdgeHost,
+            host::Host,
+            journal::Events,
+            own_melee::{self, OwnMelee},
+            publisher::{Actor, Correction, Fields, HeroCombo, OwnCapture, Personal, Publisher, World},
+            revisions::{Support, OWN_MELEE},
+            Runtime,
+        },
+    };
+    struct Bench {
+        hero_peer: u32,
+        combo: Option<HeroCombo>,
+        own: Vec<u8>,
+        edges: Vec<EdgeHost>,
+        strings: Strings,
+    }
+    impl World for Bench {
+        fn capture(&mut self, tick: f64, epoch: f64, runtime: &mut Runtime) -> codec::Result<()> {
+            runtime.capture_canonical(tick, epoch, &[], std::iter::empty(), &self.strings)
+        }
+        fn actor(&self, peer: u32) -> Actor {
+            Actor {
+                present: true, spectator: false, unit: Some((f64::from(peer), 1.)),
+                position: Some([0., 0., 0.]), ack: 1., ack_tick: 1., discarded_input: 0., discarded_actions: 0.,
+                spawn_protected: false,
+            }
+        }
+        fn summaries(&mut self, _: u32, _: f64, fields: &mut Fields) -> codec::Result<()> { fields.clear(); Ok(()) }
+        fn own(&mut self, peer: u32, _: f64) -> codec::Result<Correction<'_>> {
+            Ok(Correction { id: f64::from(peer), generation: 1., schema: 11., payload: &self.own })
+        }
+        fn own_with_ask(&mut self, peer: u32, _: f64) -> codec::Result<OwnCapture<'_>> {
+            let hero_combo = if peer == self.hero_peer { self.combo } else { None };
+            Ok(OwnCapture { correction: Correction { id: f64::from(peer), generation: 1., schema: 11., payload: &self.own }, turret_ask: None, hero_combo })
+        }
+        fn events(&mut self, events: &mut Events) { events.begin(); }
+        fn status(&self, id: StrId) -> &[u16] { self.strings.units(id) }
+        fn edges(&self, handle: usize) -> Option<&EdgeHost> { self.edges.get(handle) }
+    }
+    let idle = [&50f64.to_le_bytes()[..], &[0], &0f64.to_le_bytes(), &0u32.to_le_bytes()].concat();
+    let payload = own_payload(1, body::SCHEMA, &record(1, &compact(&idle)));
+    let bounds = PositionBounds::LEGACY;
+    let mut runtime = Runtime::for_battle(bounds, Capacity::LEGACY);
+    runtime.reserve_world(4, Capacity::LEGACY.fields).unwrap();
+    let mut host = Host::new(false, 100_000., 5000., 1.);
+    host.interval = 3.;
+    let mut publisher = Publisher::for_battle(bounds, Capacity::LEGACY);
+    publisher.admit(2);
+    for (id, peer, edge) in [(101u32, 1u32, 0usize), (102, 2, 1)] {
+        host.add(id, 0.);
+        let c = host.client_mut(id);
+        (c.started, c.ready) = (true, true);
+        c.publication = Some(Personal::new(peer, edge).unwrap());
+    }
+    let mut bench = Bench { hero_peer: 1, combo: None, own: payload, edges: vec![EdgeHost::default(), EdgeHost::default()], strings: Strings::default() };
+    let session = |plan: Plan| {
+        let mut s = Session::new();
+        s.reserve_receive();
+        s.admit_swbf2();
+        s.check_records(checks(plan));
+        s
+    };
+    let (mut hero, mut watcher) = (session(plan_of(WRITES)), session(plan_of(WRITES)));
+    let older: Vec<Support> = SUPPORTS.iter().copied().filter(|s| s.kind != OWN_MELEE).collect();
+    let mut old_hero = session(revisions::plan(&Table::of(WRITES), &Supports::of(&older)).unwrap());
+    let read = |session: &Session| -> Vec<(u32, u32, Vec<u8>)> {
+        let mut out = Vec::new();
+        for at in 0..(session.header[h::RECORDS] as usize) {
+            let lease = session.leases.publications[at] as usize;
+            let row = &session.leases.records[lease * r::STRIDE..][..r::STRIDE];
+            if row[r::KIND] as u32 == k::SUMMARY && row[r::SCHEMA] == own_melee::SCHEMA {
+                let off = row[r::PAYLOAD_OFFSET] as usize;
+                let len = row[r::PAYLOAD_LENGTH] as usize;
+                out.push((row[r::ID] as u32, row[r::GENERATION] as u32, session.leases.payloads[off..off + len].to_vec()));
+            }
+        }
+        out
+    };
+    let guard = OwnMelee::plain(4, 0, 1);
+    // A swing with Fire held since the step it began on, its press waiting.
+    let mut swing = OwnMelee { held: 1, event_count: 1, ..OwnMelee::plain(6, 0, 8) };
+    (swing.changed[0], swing.events[0]) = (8, (0, 0, 8));
+    // (tick, his combo, whether he acknowledges it, what his datagram carries: a record, nothing, or its removal)
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum Want { Record(OwnMelee), Nothing, Removed }
+    let steps = [
+        (3., Some(guard), true, Want::Record(guard)),
+        // The guard runs on: the same record as the acknowledged baseline's, so none on the wire.
+        (6., Some(guard), false, Want::Nothing),
+        // A swing: on the wire until he acknowledges a datagram that carried it.
+        (9., Some(swing), false, Want::Record(swing)),
+        (12., Some(swing), true, Want::Record(swing)),
+        (15., Some(swing), true, Want::Nothing),
+        // Dead (or no longer a saber hero): the record is removed.
+        (18., None, true, Want::Removed),
+        (21., None, true, Want::Nothing),
+    ];
+    for (tick, combo, ack, want) in steps {
+        bench.combo = combo.map(|c| (100_001., 1., c));
+        let at = tick * 1000. / 60.;
+        for id in [101u32, 102] { host.client_mut(id).heard_at = at; }
+        publisher.run(&mut host, &mut runtime, &mut bench, tick, at, 1_700_000_000_000. + at, 0.);
+        let words = &publisher.block.words;
+        let heap = words[BlockHeader::HEAP] as usize;
+        let out = WirePublicationOutput::take(&words[BlockHeader::WORDS..], &words[heap..]);
+        let span = |s: &WireSpan| publisher.bytes[s.offset as usize..(s.offset + s.length) as usize].to_vec();
+        let shared_for = |cid: u32| -> Vec<Vec<u8>> { out.shared.iter().filter(|g| g.clients.contains(&cid)).flat_map(|g| g.parts.iter().map(span)).collect() };
+        let own_for = |cid: u32| -> Vec<u8> { out.own.iter().find(|o| o.client == cid).map(|o| span(&o.span)).expect("a BNO1 for each client") };
+        let (hero_bno, watcher_bno) = (own_for(101), own_for(102));
+        for part in shared_for(101) {
+            for s in [&mut hero, &mut old_hero] {
+                assert!(s.receive_with_bounds(&part, &bounds).is_ok());
+                assert!(read(&*s).is_empty(), "BNS1 carried the hero combo record at tick {tick}");
+            }
+        }
+        for part in shared_for(102) {
+            assert!(watcher.receive_with_bounds(&part, &bounds).is_ok());
+            assert!(read(&watcher).is_empty(), "a watcher's BNS1 carried the hero combo record at tick {tick}");
+        }
+        assert!(watcher.receive_with_bounds(&watcher_bno, &bounds).is_ok());
+        assert!(read(&watcher).is_empty(), "a watcher's BNO1 carried the hero combo record at tick {tick}");
+        assert!(old_hero.receive_with_bounds(&hero_bno, &bounds).is_ok(), "an older client faulted at tick {tick}");
+        assert!(read(&old_hero).is_empty(), "an older client skips the record");
+        assert_eq!((old_hero.header[h::VALID], old_hero.header[h::ACK_TICK]), (1., tick));
+        assert!(hero.receive_with_bounds(&hero_bno, &bounds).is_ok());
+        assert_eq!(hero.header[h::VALID], 1.);
+        let got = read(&hero);
+        let extra = hero_bno.len() as i32 - watcher_bno.len() as i32;
+        println!("OWNMELEE tick {tick}: his BNO1 {} bytes, a watcher's {}, {extra} more", hero_bno.len(), watcher_bno.len());
+        match want {
+            Want::Record(pose) => {
+                assert_eq!(got.len(), 1, "a record at tick {tick}");
+                assert_eq!((got[0].0, got[0].1), (100_001, 1));
+                assert_eq!(OwnMelee::decode(&got[0].2), Some(pose));
+                // Its whole cost: the field's id, schema, life, mode and length, then the record's own bytes.
+                let mut bytes = Vec::new();
+                pose.encode_into(&mut bytes);
+                assert_eq!(extra, 13 + bytes.len() as i32, "tick {tick}");
+            }
+            Want::Nothing => {
+                assert!(got.is_empty(), "nothing at tick {tick}: {got:?}");
+                assert_eq!(extra, 0, "tick {tick}");
+            }
+            Want::Removed => {
+                assert_eq!(got.len(), 1, "a removal at tick {tick}");
+                assert!(got[0].2.is_empty());
+            }
+        }
+        // Both acknowledge the same ticks, so both datagrams have the same baseline: they differ by the record alone.
+        if ack {
+            host.accept_ack(101, hero.header[h::ACK_TICK], 1.);
+            host.accept_ack(102, watcher.header[h::ACK_TICK], 1.);
+        }
+    }
+
+    // A bad record, or one a match does not name, is refused with its datagram.
+    let mut corr = Writer::default();
+    codec::own_correction_into(&mut corr, 1., 1., 11., &own_payload(1, body::SCHEMA, &record(1, &compact(&idle))), None).unwrap();
+    let datagram = |payload: Vec<u8>| {
+        let mut summary = Writer::default();
+        codec::world_section_into(&mut summary, &[WireField { id: 100_001., schema: own_melee::SCHEMA, generation: 1., payload }], &[]).unwrap();
+        let mut own = Writer::default();
+        own_datagram_into(&mut own, OwnParts {
+            epoch: 1., tick: 3., interval: 3., baseline: 0., ack: 0., second: false, count: 1.,
+            correction: Some(&corr.0), summaries: Some(&summary.0), cosmetics: None,
+        }).unwrap();
+        own.0
+    };
+    let mut good = Vec::new();
+    guard.encode_into(&mut good);
+    let mut bad = good.clone();
+    bad[16] |= 64;
+    let without: Vec<Entry> = WRITES.iter().copied().filter(|e| e.kind != OWN_MELEE).collect();
+    for (plan, bytes) in [(plan_of(WRITES), datagram(bad)), (plan_of(&without), datagram(good.clone()))] {
+        let mut strict = session(plan);
+        assert!(strict.receive_with_bounds(&bytes, &bounds).is_ok());
+        assert_eq!((strict.header[h::VALID], strict.header[h::RECORDS], strict.header[h::ACK_TICK]), (0., 0., 0.));
+    }
+    let mut taken = session(plan_of(WRITES));
+    assert!(taken.receive_with_bounds(&datagram(good), &bounds).is_ok());
+    assert_eq!((taken.header[h::VALID], read(&taken).len()), (1., 1));
+}
+
+// The hero combo record is the first thing a full own datagram leaves out: with a 500-byte correction section, a
+// 67-byte spawn summary and a personal one that bring his datagram to 967 bytes, a 122-byte record would pass the
+// 1,100-byte budget, so his datagram goes without it (his client reconciles that tick from the shared display), never
+// without his correction, and nobody is faulted; with room again the record is back.
+#[test]
+fn a_full_own_datagram_leaves_the_hero_combo_record_out_never_his_correction() {
+    use bfe_presentation::network_layout::{net_kind as k, net_record as r};
+    use bfe_sim::{
+        gen::{BlockHeader, WirePublicationOutput},
+        store::{StrId, Strings},
+        wire::{
+            bounds::Capacity,
+            codec::{self, own_correction_into, world_section_into, MAX_DATAGRAM},
+            edges::Host as EdgeHost,
+            host::Host,
+            journal::Events,
+            own_melee::{OwnMelee, MAX_LEN, SCHEMA},
+            publisher::{Actor, Correction, Fields, HeroCombo, OwnCapture, Personal, Publisher, World},
+            Runtime,
+        },
+    };
+    struct Bench {
+        combo: Option<HeroCombo>,
+        own: Vec<u8>,
+        summaries: Vec<WireField>,
+        edges: Vec<EdgeHost>,
+        strings: Strings,
+    }
+    impl World for Bench {
+        fn capture(&mut self, tick: f64, epoch: f64, runtime: &mut Runtime) -> codec::Result<()> {
+            runtime.capture_canonical(tick, epoch, &[], std::iter::empty(), &self.strings)
+        }
+        fn actor(&self, peer: u32) -> Actor {
+            Actor {
+                present: true, spectator: false, unit: Some((f64::from(peer), 1.)),
+                position: Some([0., 0., 0.]), ack: 1., ack_tick: 1., discarded_input: 0., discarded_actions: 0.,
+                spawn_protected: false,
+            }
+        }
+        fn summaries(&mut self, _: u32, _: f64, fields: &mut Fields) -> codec::Result<()> {
+            fields.clear();
+            self.summaries.iter().try_for_each(|f| fields.push(f))
+        }
+        fn own(&mut self, peer: u32, _: f64) -> codec::Result<Correction<'_>> {
+            Ok(Correction { id: f64::from(peer), generation: 1., schema: 11., payload: &self.own })
+        }
+        fn own_with_ask(&mut self, peer: u32, _: f64) -> codec::Result<OwnCapture<'_>> {
+            let hero_combo = if peer == 1 { self.combo } else { None };
+            Ok(OwnCapture { correction: Correction { id: f64::from(peer), generation: 1., schema: 11., payload: &self.own }, turret_ask: None, hero_combo })
+        }
+        fn events(&mut self, events: &mut Events) { events.begin(); }
+        fn status(&self, id: StrId) -> &[u16] { self.strings.units(id) }
+        fn edges(&self, handle: usize) -> Option<&EdgeHost> { self.edges.get(handle) }
+    }
+    // The longest record there is: a continued clock, a carry-over, a partial blend, every button timed, eight events.
+    let mut longest = OwnMelee { continued: Some((10., 0.5)), grace: Some((2, 0.25)), animated_move_blend: 0.5, held: 1, tap: 2,
+        event_count: 8, ..OwnMelee::plain(3, 900, 50) };
+    longest.changed = [41, 42, 43, 44, 45, 46];
+    longest.events = std::array::from_fn(|i| (i as u8 % 6, 0, 40 + i as u32));
+    let mut bytes = Vec::new();
+    longest.encode_into(&mut bytes);
+    assert_eq!(bytes.len(), MAX_LEN);
+    // A 500-byte correction section, a 67-byte spawn summary, and a personal summary sized so the datagram is 967 bytes.
+    let own = vec![7u8; 488];
+    let mut w = Writer::default();
+    own_correction_into(&mut w, 1., 1., 11., &own, None).unwrap();
+    let correction = w.0.len();
+    let field = |schema: f64, n: usize| WireField { id: 0., schema, generation: 1., payload: vec![3u8; n] };
+    let size = |personal: usize| {
+        let mut w = Writer::default();
+        world_section_into(&mut w, &[field(515., 67), field(516., personal)], &[]).unwrap();
+        21 + 2 + correction + 2 + w.0.len()
+    };
+    let personal = (0..900).find(|&n| size(n) >= 967).unwrap();
+    println!("OWNBUDGET correction section {correction}, personal {personal}, datagram {} without the record", size(personal));
+    let bounds = PositionBounds::LEGACY;
+    let mut runtime = Runtime::for_battle(bounds, Capacity::LEGACY);
+    runtime.reserve_world(4, Capacity::LEGACY.fields).unwrap();
+    let mut host = Host::new(false, 100_000., 5000., 1.);
+    host.interval = 3.;
+    let mut publisher = Publisher::for_battle(bounds, Capacity::LEGACY);
+    publisher.admit(2);
+    for (id, peer, edge) in [(101u32, 1u32, 0usize), (102, 2, 1)] {
+        host.add(id, 0.);
+        let c = host.client_mut(id);
+        (c.started, c.ready) = (true, true);
+        c.publication = Some(Personal::new(peer, edge).unwrap());
+    }
+    let mut bench = Bench {
+        combo: Some((100_001., 1., longest)), own, summaries: vec![field(515., 67), field(516., personal)],
+        edges: vec![EdgeHost::default(), EdgeHost::default()], strings: Strings::default(),
+    };
+    let mut hero = Session::new();
+    hero.reserve_receive();
+    hero.admit_swbf2();
+    // Tick 9 is the next refresh of his summaries (every six ticks), with the personal one gone.
+    for (tick, room) in [(3., false), (9., true)] {
+        if room {
+            bench.summaries = vec![field(515., 67)];
+        }
+        let at = tick * 1000. / 60.;
+        for id in [101u32, 102] { host.client_mut(id).heard_at = at; }
+        publisher.run(&mut host, &mut runtime, &mut bench, tick, at, 1_700_000_000_000. + at, 0.);
+        let words = &publisher.block.words;
+        let heap = words[BlockHeader::HEAP] as usize;
+        let out = WirePublicationOutput::take(&words[BlockHeader::WORDS..], &words[heap..]);
+        assert!(out.faults.is_empty(), "nobody faulted at tick {tick}");
+        let datagram = |cid: u32| out.own.iter().find(|o| o.client == cid)
+            .map(|o| publisher.bytes[o.span.offset as usize..(o.span.offset + o.span.length) as usize].to_vec()).expect("an own datagram");
+        let (his, other) = (datagram(101), datagram(102));
+        println!("OWNBUDGET tick {tick}: his datagram {} bytes, another player's {}", his.len(), other.len());
+        assert!(his.len() <= MAX_DATAGRAM);
+        if !room {
+            assert!(other.len() + 13 + MAX_LEN > MAX_DATAGRAM, "the record would not have fitted");
+        }
+        assert!(hero.receive_with_bounds(&his, &bounds).is_ok());
+        let corrections = (0..hero.header[h::RECORDS] as usize)
+            .filter(|&at| hero.leases.records[hero.leases.publications[at] as usize * r::STRIDE + r::KIND] as u32 == k::CORRECTION).count();
+        assert_eq!(corrections, 1, "his correction at tick {tick}");
+        let record = hero.own_field(SCHEMA as u16, 100_001).and_then(|(_, bytes)| OwnMelee::decode(bytes));
+        assert_eq!(record, room.then_some(longest), "the record at tick {tick}");
+    }
 }

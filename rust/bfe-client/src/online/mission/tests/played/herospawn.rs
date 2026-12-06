@@ -38,7 +38,7 @@ fn stepped(root: &std::path::Path, entry: &str, hero_seconds: Option<u32>) -> St
         query.push_str(&format!("&heroes=1&heroUnlock=1&heroSeconds={seconds}&heroAssign=0&heroReturn=0"));
     }
     let host = NativeWorldHost::load_battle(root, GameFamily::Swbf2, &query, 1, bfe_test_gate::OPEN).unwrap();
-    SteppedBattle { host, now: 1000., clients: Vec::new() }
+    SteppedBattle { host, now: 1000., clients: Vec::new(), taping: Default::default() }
 }
 
 /// The battle's registry ids by name: its classes and its posts.

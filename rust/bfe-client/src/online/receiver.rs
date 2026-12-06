@@ -13,6 +13,7 @@ use bfe_sim::prediction::{
 use serde::Deserialize;
 use std::{cell::RefCell, rc::Rc};
 use bfe_sim::wire::PositionBounds;
+
 #[derive(Default, Clone, Copy)]
 pub struct Own {
     pub id: f64,
@@ -65,6 +66,11 @@ pub struct Own {
     /// Asked yaw and pitch of the gunner's manned 2005 turret (`(tick, turret_id, [yaw, pitch])`),
     /// tied to the tick of his own `BNO1` correction.
     pub turret_ask: Option<(f64, u32, [f64; 2])>,
+    /// A 2005 saber hero's own combo state (record kind 38) as the own datagram of his newest
+    /// correction had it: `(tick, soldier id, life, record)`, the tick that correction's. Set with
+    /// every correction, from that datagram's record or, when it sent none (unchanged), from its
+    /// baseline's; none on a keyframe without it, on its removal, or when its baseline is unknown.
+    pub hero_combo: Option<(f64, u32, u32, bfe_sim::wire::own_melee::OwnMelee)>,
     pub flight: Option<u8>,
     pub flight_warning: u8,
     pub flight_can_land: bool,
@@ -979,6 +985,7 @@ impl Receiver {
             self.swbf2_combat_displays.clear();
             self.swbf2_throws.clear();
             self.own.turret_ask = None;
+            self.own.hero_combo = None;
             self.swbf2_summary_tick = 0.;
             if let Some(mission) = &mut self.mission { mission.reset(); }
             if let Some(space) = &mut self.space_online { space.reset(); }
@@ -1013,6 +1020,8 @@ impl Receiver {
         }
         self.complete |= owner.header[h::COMPLETE] != 0.;
         self.ack = self.ack.max(owner.header[h::ACK_INPUT]);
+        // Whether this datagram carried his correction.
+        let mut corrected = false;
         for at in 0..(owner.header[h::RECORDS] as usize).min(owner.leases.publications.len()) {
             let lease = owner.leases.publications[at] as usize;
             let Some(row) = lease.checked_mul(r::STRIDE).and_then(|at| owner.leases.records.get(at..))
@@ -1080,6 +1089,12 @@ impl Receiver {
                         } else if let Some(ask) = bfe_sim::wire::turret_aim::decode(bytes) {
                             self.own.turret_ask = Some((tick, id, ask));
                         }
+                    }
+                    // A hero's own combo state travels only in his own datagram: it is read whole from the session
+                    // after this loop, never from the changes that reach here.
+                    if kind == k::SUMMARY && row[r::SCHEMA] == bfe_sim::wire::own_melee::SCHEMA && shared_snapshot {
+                        self.fault = Some("a Battlefront II record this match does not carry");
+                        return;
                     }
                     if kind == k::SUMMARY && super::mission::Mission::carries(row[r::SCHEMA] as u16) {
                         // Only a battle whose registry named a mission has one.
@@ -1245,6 +1260,7 @@ impl Receiver {
                 self.own.removed = head.removed != 0;
                 self.own.alive = head.dead == 0 && head.removed == 0;
                 self.own.tick = tick;
+                corrected = true;
                 self.own.zoom = head.zoom;
                 self.own.zoom_step = head.zoom_step;
                 self.own.shield = None;
@@ -1446,6 +1462,17 @@ impl Receiver {
             if let Some(seat) = seat {
                 self.facts[index][r::SEAT_PRESENT..=r::SEAT_INDEX].copy_from_slice(&seat);
             }
+        }
+        // His own combo record belongs to the correction this datagram carried and to nothing else: the record as
+        // the session rebuilt this datagram's summaries (its baseline's with this datagram's changes, sent only while
+        // it changes), for his soldier, none when they hold none. A datagram without his correction (a late one
+        // among them) leaves it with the correction it belongs to.
+        if corrected && !shared_snapshot {
+            let id = (self.own.id as u32).checked_add(bfe_sim::wire::melee::ID_BASE as u32);
+            self.own.hero_combo = id.and_then(|id| {
+                let (life, bytes) = owner.own_field(bfe_sim::wire::own_melee::SCHEMA as u16, id)?;
+                bfe_sim::wire::own_melee::OwnMelee::decode(bytes).map(|record| (tick, id, life, record))
+            });
         }
         for at in 0..(owner.header[h::SEATS] as usize).min(owner.leases.seats.len()) {
             let lease = owner.leases.seats[at] as usize;
@@ -1894,6 +1921,15 @@ impl Receiver {
     /// Latest `0x0205` hero combat display for `(slot, life)`, if present.
     pub fn swbf2_combat_display(&self, slot: u32, life: u32) -> Option<bfe_sim::wire::melee::Display> {
         self.swbf2_combat_displays.get(&slot).filter(|(known, _)| *known == life).map(|(_, display)| *display)
+    }
+    /// His own combo state (record kind 38) with the tick it stands at, when the own datagram of his newest
+    /// correction carried it (or kept it from its baseline) for the soldier, life and tick of that correction and
+    /// he is alive: none otherwise, so a record never outlives its correction, his life or his slot.
+    pub fn swbf2_own_melee(&self) -> Option<(f64, bfe_sim::wire::own_melee::OwnMelee)> {
+        let (tick, id, life, record) = self.own.hero_combo?;
+        let slot = id.checked_sub(bfe_sim::wire::melee::ID_BASE as u32)?;
+        (self.own.alive && tick == self.own.tick && f64::from(slot) == self.own.id && f64::from(life) == self.own.generation)
+            .then_some((tick, record))
     }
     /// Whether the player's own living body is standing steady, grounded, deployed and free of incapacitations
     /// to change unit at a command post (mirrors `bfe_sim::battle::rules::post_change::steady`).
@@ -3000,5 +3036,276 @@ mod tests {
             shared_check.message(false, part, 150.);
         }
         assert!(shared_check.fault.is_some(), "TURRET_AIM in shared BNS1 must fault");
+    }
+
+    // A saber hero's own combo record (kind 38): an older client skips it inside BNO1 with no fault;
+    // a client of this build reads it with each correction, from that datagram or (unchanged, so
+    // not on the wire) from its baseline, and only for that correction's tick, soldier and life:
+    // none on a keyframe without it, on its removal, on a new epoch, for a datagram without his
+    // correction, after a death, a team or slot change; a late datagram's is not taken; and it is
+    // refused in shared BNS1. On an older server (no kind 38 in its table, none sent) the client
+    // has none and reconciles from the shared display, as before; one arriving there is refused.
+    #[test]
+    fn a_hero_combo_record_is_kept_from_his_own_datagrams_and_skipped_by_older_clients() {
+        use bfe_sim::{
+            gen::{Posture, Soldier, Unit, UnitBody, WireField, WireOwn, WireSnapshot, WireStoreName, WireStoreSetup},
+            movement::soldier::swbf2::{ControlSpeed, State as Swbf2State, Tuning},
+            store::Strings,
+            wire::{
+                buffered::Encoder,
+                codec::own_datagram,
+                own_melee::{OwnMelee, SCHEMA},
+                revisions::{plan, Checks, Entry, Support, Supports, Table, OWN_MELEE, SUPPORTS, WRITES},
+                store_capture::Capture as Maps,
+                store_own::{Capture, Facts},
+            },
+        };
+        let mut strings = Strings::new();
+        let class = strings.intern_str("synthetic_hero");
+        let setup = WireStoreSetup {
+            item_capacity: 1, remote_capacity: 1, entity_capacity: 4, record_capacity: 4, seat_capacity: 1,
+            classes: vec![WireStoreName { name: class, id: 1 }], ..Default::default()
+        };
+        let maps = Maps::new(&setup, &strings).unwrap();
+        let defs = bfe_sim::combat::defs::WeaponDefs::default();
+        let mut cap = Capture::new(&defs);
+        let row = ControlSpeed { forward: 1.0, strafe: 1.0, turn: 1.0 };
+        let tuning = Tuning {
+            stand: row, crouch: row, sprint: row, jump: row, jet: row, jetpack: None, roll: row, tumble: row,
+            sprint_accelerate_time: 0.4, energy_capacity: 70.0, energy_floor: 0.0, energy_restore: 4.0,
+            energy_restore_idle: 6.0, energy_drain_sprint: 9.0, energy_min_sprint: 12.0, energy_cost_jump: 3.0,
+            energy_cost_jump_sprint: None, energy_cost_roll: 11.0, jump_height: 1.2, jump_forward_speed_factor: 1.1,
+            jump_strafe_speed_factor: 0.9, roll_speed_factor: 1.7, roll_frames: 25, recover_from_tumble: false,
+            getup_front_seconds: 1.0, getup_back_seconds: 1.0,
+        };
+        let body = UnitBody::Soldier(Soldier {
+            position: [0., 0., 0.], settled: [0., 0., 0.], normal: [0., 1., 0.], posture: Posture::Stand, grounded: true, ..Default::default()
+        });
+        let schema = cap.foot_swbf2(&body, &Swbf2State::new(&tuning), [false; 2], None).unwrap();
+        let mut unit = Unit { class_name: class, team: 1., alive: true, generation: 1., soldier: body, ..Default::default() };
+        unit.combat.health = 100.;
+        cap.envelope(&unit, schema, (0., 0.), 1., 1., &maps, &defs, &Facts::default(), None).unwrap();
+        let corr_bytes = cap.payload.value.clone();
+        // His correction in another life (and team), as the server writes it.
+        let mut envelope = |team: f64, life: f64| {
+            let soldier = Unit { team, generation: life, ..unit.clone() };
+            cap.envelope(&soldier, schema, (0., 0.), 1., 1., &maps, &defs, &Facts::default(), None).unwrap();
+            cap.payload.value.clone()
+        };
+        let (corr_two, corr_wide) = (envelope(2., 2.), envelope(1., 4_000_000_000.));
+        // A record of `life` for soldier `id`: `state`, begun on step `entered` of a clock based on tick 0.
+        let record = |id: f64, state: u16, entered: f64, life: f64| {
+            let mut payload = Vec::new();
+            OwnMelee::plain(state, 0, entered as u32).encode_into(&mut payload);
+            WireField { id, schema: SCHEMA, generation: life, payload }
+        };
+        let combo = |state: u16, origin: f64, life: f64| record(100_007., state, origin, life);
+        // His own datagram: `correction` (soldier id, life, bytes) or none, on `baseline` with its correction bytes.
+        let pkt = |tick: f64, baseline: f64, correction: Option<(f64, f64, &Vec<u8>)>, base_correction: &Vec<u8>, summaries: Vec<WireField>,
+            base_summaries: Vec<WireField>| {
+            own_datagram(&WireOwn {
+                epoch: 1., tick, interval: 3., baseline_tick: baseline, ack_input: tick, own_parts: 1.,
+                correction: correction.map(|(id, life, bytes)| WireField { id, generation: life, schema: 11., payload: bytes.clone() }),
+                baseline_payload: (baseline > 0.).then(|| base_correction.clone()),
+                summaries: Some(summaries),
+                baseline_summaries: (baseline > 0.).then_some(base_summaries),
+                ..Default::default()
+            })
+            .unwrap()
+        };
+        let own_pkt = |tick: f64, baseline: f64, summaries: Vec<WireField>, base_summaries: Vec<WireField>| {
+            pkt(tick, baseline, Some((7., 1., &corr_bytes)), &corr_bytes, summaries, base_summaries)
+        };
+        let classes = vec![None, Some(tuning)];
+        let mut encoder = Encoder::new(8);
+        let joined = |plan: bfe_sim::wire::revisions::Plan| {
+            let mut client = Receiver::new(serde_json::Value::Null);
+            client.network.borrow_mut().check_records(Box::new(Checks::new(plan.clone(), classes.clone())));
+            (client.registry, client.welcomed, client.swbf2_plan) = (true, true, Some(plan));
+            client
+        };
+        // A tick's shared snapshot on the baseline `base` (0: none), then (when given) his own datagram on the same
+        // baseline: a tick serves as a baseline only once both are complete.
+        let mut send = |client: &mut Receiver, epoch: f64, tick: f64, base: f64, world: Vec<WireField>, own: Option<Vec<u8>>, at: f64| {
+            let baseline = WireSnapshot { tick: base, epoch, slots: vec![], world: vec![] };
+            let current = WireSnapshot { tick, epoch, slots: vec![], world };
+            for part in encoder.encode(&current, (base > 0.).then_some(&baseline), 3., PositionBounds::LEGACY.width()).unwrap() {
+                client.message(false, part, at);
+            }
+            if let Some(own) = own {
+                client.message(false, &own, at);
+            }
+        };
+        let guard = combo(4, 2., 1.);
+        let swing = combo(6, 9., 1.);
+        let pose = |field: &WireField| OwnMelee::decode(&field.payload).unwrap();
+
+        // An older client on this server: skips every one, faults on none, takes every correction.
+        let older: Vec<Support> = SUPPORTS.iter().copied().filter(|s| s.kind != OWN_MELEE).collect();
+        let mut old = joined(plan(&Table::of(WRITES), &Supports::of(&older)).unwrap());
+        for (tick, base, packet) in [(3., 0., own_pkt(3., 0., vec![guard.clone()], vec![])), (6., 3., own_pkt(6., 3., vec![guard.clone()], vec![guard.clone()])),
+            (9., 3., own_pkt(9., 3., vec![swing.clone()], vec![guard.clone()])), (12., 9., own_pkt(12., 9., vec![], vec![swing.clone()]))] {
+            send(&mut old, 1., tick, base, vec![], Some(packet), tick * 10.);
+            assert_eq!((old.fault, old.own.tick, old.own.hero_combo), (None, tick, None));
+        }
+
+        // A client of this build.
+        let fresh = || joined(plan(&Table::of(WRITES), &Supports::of(SUPPORTS)).unwrap());
+        let mut new = fresh();
+        send(&mut new, 1., 3., 0., vec![], Some(own_pkt(3., 0., vec![guard.clone()], vec![])), 30.);
+        assert_eq!((new.fault, new.swbf2_own_melee()), (None, Some((3., pose(&guard)))));
+        // Unchanged since the baseline: not on the wire, his state at the new correction's tick from the baseline's.
+        send(&mut new, 1., 6., 3., vec![], Some(own_pkt(6., 3., vec![guard.clone()], vec![guard.clone()])), 60.);
+        assert_eq!((new.fault, new.swbf2_own_melee()), (None, Some((6., pose(&guard)))));
+        send(&mut new, 1., 12., 3., vec![], Some(own_pkt(12., 3., vec![swing.clone()], vec![guard.clone()])), 120.);
+        assert_eq!((new.fault, new.swbf2_own_melee()), (None, Some((12., pose(&swing)))));
+        // A late datagram's state is not taken over a newer one's.
+        new.message(false, &own_pkt(9., 3., vec![combo(5, 8., 1.)], vec![guard.clone()]), 125.);
+        assert_eq!((new.fault, new.swbf2_own_melee()), (None, Some((12., pose(&swing)))));
+        // Removed (he died): none.
+        send(&mut new, 1., 15., 12., vec![], Some(own_pkt(15., 12., vec![], vec![swing.clone()])), 150.);
+        assert_eq!((new.fault, new.own.tick, new.swbf2_own_melee()), (None, 15., None));
+        // A record of another life than his correction's is not his: none.
+        send(&mut new, 1., 18., 0., vec![], Some(own_pkt(18., 0., vec![combo(0, 17., 2.)], vec![])), 180.);
+        assert_eq!((new.fault, new.own.tick, new.swbf2_own_melee()), (None, 18., None));
+        // A new epoch drops it.
+        send(&mut new, 1., 21., 0., vec![], Some(own_pkt(21., 0., vec![guard.clone()], vec![])), 210.);
+        assert!(new.own.hero_combo.is_some());
+        send(&mut new, 2., 1., 0., vec![], None, 220.);
+        assert_eq!((new.fault, new.own.hero_combo), (None, None));
+
+        // A keyframe without the record after one with it: none.
+        let mut keyframe = fresh();
+        send(&mut keyframe, 1., 3., 0., vec![], Some(own_pkt(3., 0., vec![guard.clone()], vec![])), 30.);
+        send(&mut keyframe, 1., 6., 0., vec![], Some(own_pkt(6., 0., vec![], vec![])), 60.);
+        assert_eq!((keyframe.fault, keyframe.own.tick, keyframe.swbf2_own_melee()), (None, 6., None));
+        // None, then a record he never acknowledged, then none again on the same baseline (nothing on the wire): none.
+        let mut flicker = fresh();
+        send(&mut flicker, 1., 3., 0., vec![], Some(own_pkt(3., 0., vec![], vec![])), 30.);
+        send(&mut flicker, 1., 6., 3., vec![], Some(own_pkt(6., 3., vec![guard.clone()], vec![])), 60.);
+        assert_eq!(flicker.swbf2_own_melee(), Some((6., pose(&guard))));
+        send(&mut flicker, 1., 9., 3., vec![], Some(own_pkt(9., 3., vec![], vec![])), 90.);
+        assert_eq!((flicker.fault, flicker.own.tick, flicker.swbf2_own_melee()), (None, 9., None));
+        // A record without his correction stays out: the record of his newest correction stands, with its tick.
+        let mut uncorrected = fresh();
+        send(&mut uncorrected, 1., 3., 0., vec![], Some(own_pkt(3., 0., vec![guard.clone()], vec![])), 30.);
+        send(&mut uncorrected, 1., 6., 3., vec![], Some(pkt(6., 3., None, &corr_bytes, vec![swing.clone()], vec![guard.clone()])), 60.);
+        assert_eq!((uncorrected.fault, uncorrected.own.tick, uncorrected.swbf2_own_melee()), (None, 3., Some((3., pose(&guard)))));
+        // A hostile server. A record of the largest soldier id, one a byte short and one a byte long
+        // are each refused with their datagram, nothing of it taken and nothing broken; a record of a state past any
+        // machine's is a record, his prediction's to ignore.
+        let mut hostile = fresh();
+        send(&mut hostile, 1., 3., 0., vec![], Some(own_pkt(3., 0., vec![guard.clone()], vec![])), 30.);
+        let resized = |by: i32| {
+            let mut field = combo(4, 5., 1.);
+            if by < 0 { field.payload.pop(); } else { field.payload.push(0); }
+            field
+        };
+        for (n, packet) in [
+            own_pkt(6., 3., vec![record(f64::from(u32::MAX), 4, 5., 1.)], vec![guard.clone()]),
+            own_pkt(6., 3., vec![resized(-1)], vec![guard.clone()]),
+            own_pkt(6., 3., vec![resized(1)], vec![guard.clone()]),
+        ].into_iter().enumerate() {
+            hostile.message(false, &packet, 60. + n as f64);
+            assert_eq!((hostile.fault, hostile.own.tick, hostile.swbf2_own_melee()), (None, 3., Some((3., pose(&guard)))), "hostile datagram {n}");
+        }
+        send(&mut hostile, 1., 6., 3., vec![], Some(own_pkt(6., 3., vec![combo(u16::MAX, 5., 1.)], vec![guard.clone()])), 70.);
+        assert_eq!((hostile.fault, hostile.swbf2_own_melee().map(|(tick, c)| (tick, c.state))), (None, Some((6., u16::MAX))));
+        // A correction of the largest soldier id: refused (the match ends with the plain refusal), nothing taken, no
+        // arithmetic on it reached.
+        let mut huge = fresh();
+        send(&mut huge, 1., 3., 0., vec![], Some(pkt(3., 0., Some((f64::from(u32::MAX), 1., &corr_bytes)), &corr_bytes, vec![guard.clone()], vec![])), 30.);
+        assert_eq!((huge.fault, huge.own.tick, huge.swbf2_own_melee()), (Some("a Battlefront II correction for a soldier outside the battle"), 0., None));
+
+        // The brief's list. Another hero's record beside his own in his datagram: his own is the one he keeps.
+        let mut second = fresh();
+        let other = record(100_008., 6, 3., 1.);
+        send(&mut second, 1., 3., 0., vec![], Some(own_pkt(3., 0., vec![guard.clone(), other.clone()], vec![])), 30.);
+        assert_eq!(second.swbf2_own_melee(), Some((3., pose(&guard))));
+        send(&mut second, 1., 6., 0., vec![], Some(own_pkt(6., 0., vec![other], vec![])), 60.);
+        assert_eq!((second.fault, second.swbf2_own_melee()), (None, None), "another hero's record alone is not his");
+        // Becoming a hero mid-life, or a record first seen mid-life: his from its own correction on, not before.
+        let mut midlife = fresh();
+        send(&mut midlife, 1., 3., 0., vec![], Some(own_pkt(3., 0., vec![], vec![])), 30.);
+        assert_eq!(midlife.swbf2_own_melee(), None);
+        send(&mut midlife, 1., 6., 3., vec![], Some(own_pkt(6., 3., vec![guard.clone()], vec![])), 60.);
+        assert_eq!(midlife.swbf2_own_melee(), Some((6., pose(&guard))));
+        // Death and respawn as no hero, on another team (a new life): the old life's record is not carried over.
+        send(&mut midlife, 1., 9., 6., vec![], Some(pkt(9., 6., Some((7., 2., &corr_two)), &corr_bytes, vec![], vec![guard.clone()])), 90.);
+        assert_eq!((midlife.fault, midlife.own.tick, midlife.own.team, midlife.swbf2_own_melee()), (None, 9., 2, None));
+        // A record in the new life is his from its correction on.
+        send(&mut midlife, 1., 12., 9., vec![], Some(pkt(12., 9., Some((7., 2., &corr_two)), &corr_two, vec![combo(4, 11., 2.)], vec![])), 120.);
+        assert_eq!(midlife.swbf2_own_melee().map(|(tick, c)| (tick, c.state)), Some((12., 4)));
+        // A slot change (another soldier id for his correction): the record of the old slot is not his.
+        send(&mut midlife, 1., 15., 12., vec![], Some(pkt(15., 12., Some((9., 2., &corr_two)), &corr_two, vec![combo(4, 11., 2.)], vec![combo(4, 11., 2.)])), 150.);
+        assert_eq!((midlife.fault, midlife.swbf2_own_melee()), (None, None));
+        // The same record twice in a row (unchanged, so on the wire once): his at both corrections.
+        let mut twice = fresh();
+        send(&mut twice, 1., 3., 0., vec![], Some(own_pkt(3., 0., vec![guard.clone()], vec![])), 30.);
+        send(&mut twice, 1., 6., 0., vec![], Some(own_pkt(6., 0., vec![guard.clone()], vec![])), 60.);
+        assert_eq!(twice.swbf2_own_melee(), Some((6., pose(&guard))));
+        // A life above 2^31: matched by equality, with no order on lives, so nothing wraps.
+        let mut wide = fresh();
+        let wide_guard = combo(4, 2., 4_000_000_000.);
+        send(&mut wide, 1., 3., 0., vec![], Some(pkt(3., 0., Some((7., 4_000_000_000., &corr_wide)), &corr_wide, vec![wide_guard.clone()], vec![])), 30.);
+        assert_eq!((wide.fault, wide.swbf2_own_melee().map(|(tick, c)| (tick, c.state))), (None, Some((3., 4))));
+        send(&mut wide, 1., 6., 3., vec![], Some(pkt(6., 3., Some((7., 4_000_000_000., &corr_wide)), &corr_wide, vec![combo(4, 2., 3.)], vec![wide_guard])), 60.);
+        assert_eq!(wide.swbf2_own_melee(), None, "a record of another life");
+
+        // A late own datagram (an older one after a newer one, ordinary jitter) is not taken, yet completes its tick
+        // as a baseline: the later datagrams on it that leave the unchanged record out still read it, every one.
+        let mut reordered = fresh();
+        send(&mut reordered, 1., 3., 0., vec![], Some(own_pkt(3., 0., vec![guard.clone()], vec![])), 30.);
+        send(&mut reordered, 1., 6., 3., vec![], None, 60.);
+        reordered.message(false, &own_pkt(9., 3., vec![guard.clone()], vec![guard.clone()]), 90.);
+        assert_eq!(reordered.swbf2_own_melee(), Some((9., pose(&guard))));
+        reordered.message(false, &own_pkt(6., 3., vec![swing.clone()], vec![guard.clone()]), 95.);
+        assert_eq!(reordered.swbf2_own_melee(), Some((9., pose(&guard))), "the late datagram's record is not taken");
+        assert_eq!(reordered.network.borrow().header[h::ACK_TICK], 6., "the late datagram completed its tick");
+        for (tick, base, record) in [(12., 6., &swing), (15., 12., &swing), (18., 15., &swing)] {
+            send(&mut reordered, 1., tick, base, vec![], Some(own_pkt(tick, base, vec![record.clone()], vec![record.clone()])), tick * 10.);
+            assert_eq!((reordered.fault, reordered.swbf2_own_melee()), (None, Some((tick, pose(record)))), "tick {tick} on {base}");
+        }
+        // A baseline as old as the session keeps (127 ticks) at every publication interval, the record unchanged
+        // since it: read at every tick on it.
+        let mut every_encoder = Encoder::new(8);
+        for interval in [1., 2., 3.] {
+            let mut aged = fresh();
+            let own_every = |tick: f64, baseline: f64| own_datagram(&WireOwn {
+                epoch: 1., tick, interval, baseline_tick: baseline, ack_input: tick, own_parts: 1.,
+                correction: Some(WireField { id: 7., generation: 1., schema: 11., payload: corr_bytes.clone() }),
+                baseline_payload: (baseline > 0.).then(|| corr_bytes.clone()),
+                summaries: Some(vec![guard.clone()]),
+                baseline_summaries: (baseline > 0.).then(|| vec![guard.clone()]),
+                ..Default::default()
+            }).unwrap();
+            let mut tick = interval;
+            while tick - interval < 128. {
+                let base = if tick == interval { 0. } else { interval };
+                let (baseline, current) = (WireSnapshot { tick: base, epoch: 1., slots: vec![], world: vec![] }, WireSnapshot { tick, epoch: 1., slots: vec![], world: vec![] });
+                for part in every_encoder.encode(&current, (base > 0.).then_some(&baseline), interval, PositionBounds::LEGACY.width()).unwrap() {
+                    aged.message(false, part, tick * 10.);
+                }
+                aged.message(false, &own_every(tick, base), tick * 10.);
+                assert_eq!((aged.fault, aged.swbf2_own_melee()), (None, Some((tick, pose(&guard)))), "every {interval} ticks, tick {tick} on {base}");
+                tick += interval;
+            }
+        }
+
+        // Never in shared BNS1.
+        let mut shared = joined(plan(&Table::of(WRITES), &Supports::of(SUPPORTS)).unwrap());
+        send(&mut shared, 1., 3., 0., vec![guard.clone()], None, 30.);
+        assert!(shared.fault.is_some(), "the hero combo record in shared BNS1 must fault");
+
+        // An older server: its table has no kind 38 and it sends none. This client keeps none (its
+        // prediction reconciles from the shared display); one arriving anyway is refused.
+        let without: Vec<Entry> = WRITES.iter().copied().filter(|e| e.kind != OWN_MELEE).collect();
+        let mut on_old = joined(plan(&Table::of(&without), &Supports::of(SUPPORTS)).unwrap());
+        send(&mut on_old, 1., 3., 0., vec![], Some(own_pkt(3., 0., vec![], vec![])), 30.);
+        send(&mut on_old, 1., 6., 3., vec![], Some(own_pkt(6., 3., vec![], vec![])), 60.);
+        assert_eq!((on_old.fault, on_old.own.tick, on_old.swbf2_own_melee()), (None, 6., None));
+        send(&mut on_old, 1., 9., 6., vec![], Some(own_pkt(9., 6., vec![guard], vec![])), 90.);
+        assert_eq!(on_old.own.hero_combo, None);
+        assert_eq!(on_old.own.tick, 6., "a datagram with a record the match does not name is not taken");
     }
 }

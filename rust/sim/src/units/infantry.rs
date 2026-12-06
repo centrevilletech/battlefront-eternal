@@ -1391,6 +1391,32 @@ impl Infantry {
         }
     }
 
+    /// The living, unseated hero with a combo machine in `slot`: his life and his whole combo state at
+    /// the completed tick `tick`, for his own datagram (record kind 38).
+    pub(crate) fn hero_combo(&self, store: &crate::gen::Store, slot: usize, tick: f64) -> Option<(f64, crate::wire::own_melee::OwnMelee)> {
+        let life = self.unseated_life(store, slot)?;
+        self.melee_pose(slot, tick)?;
+        let hero = self.heroes.get(slot)?.as_ref()?;
+        Some((life, crate::wire::own_melee::OwnMelee::of(&hero.state, tick)?))
+    }
+
+    /// Test support: every living, unseated melee soldier's combo state name, whether that state
+    /// guards (deflects), his energy and the tick his deflect reaction began, if one plays.
+    #[cfg(feature = "test-support")]
+    pub(crate) fn guard_states(
+        &self,
+        store: &crate::gen::Store,
+        mut visit: impl FnMut(u32, f64, &str, bool, f64, Option<u32>),
+    ) {
+        for slot in 0..self.heroes.len() {
+            let Some(generation) = self.unseated_life(store, slot) else { continue };
+            let (Some(hero), Some(life)) = (self.heroes[slot].as_ref(), self.lives.get(slot).and_then(Option::as_ref)) else { continue };
+            let Some(weapon) = self.weapons.get(hero.class).and_then(Option::as_ref) else { continue };
+            let name = weapon.machine.state_name(hero.state.state);
+            visit(slot as u32, generation, name, life.guard.is_some(), life.movement.energy, hero.reaction.map(|r| r.0));
+        }
+    }
+
     /// Every living, unseated hero that carries a throw: when its throw animation began and,
     /// while the blade is out, what a viewer needs to replay the flight.
     pub(crate) fn throws(

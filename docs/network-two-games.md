@@ -1,8 +1,8 @@
 # Network contract for both games
 
 The client and dedicated server in this release use application protocol 5
-and simulation revision `bfe-sim-44`. The release before it (Preview 458) used protocol 5 and
-`bfe-sim-43`, the one before that (Preview 457) protocol 5 and `bfe-sim-42`, the one before that (Preview 453) protocol 5 and `bfe-sim-41`, the one before that (Preview 445) protocol 5 and `bfe-sim-40`, the one before that (Preview 443) protocol 5 and `bfe-sim-39`, the one before that protocol 5 and `bfe-sim-38`, the one before that protocol 5 and `bfe-sim-37`, the one before that protocol 5 and `bfe-sim-36`, Preview 398 protocol 5 and `bfe-sim-35`, Preview 396 protocol 5 and `bfe-sim-34`, Preview 394 protocol 5 and `bfe-sim-33`, Preview 393 protocol 5 and `bfe-sim-31`; Preview 391 used protocol 4 and `bfe-sim-30`. Both programs must be from a compatible release to play
+and simulation revision `bfe-sim-45`. The release before it (Preview 460) used protocol 5 and
+`bfe-sim-44`, the one before that (Preview 458) protocol 5 and `bfe-sim-43`, the one before that (Preview 457) protocol 5 and `bfe-sim-42`, the one before that (Preview 453) protocol 5 and `bfe-sim-41`, the one before that (Preview 445) protocol 5 and `bfe-sim-40`, the one before that (Preview 443) protocol 5 and `bfe-sim-39`, the one before that protocol 5 and `bfe-sim-38`, the one before that protocol 5 and `bfe-sim-37`, the one before that protocol 5 and `bfe-sim-36`, Preview 398 protocol 5 and `bfe-sim-35`, Preview 396 protocol 5 and `bfe-sim-34`, Preview 394 protocol 5 and `bfe-sim-33`, Preview 393 protocol 5 and `bfe-sim-31`; Preview 391 used protocol 4 and `bfe-sim-30`. Both programs must be from a compatible release to play
 online. Both games play online.
 
 Three things are kept apart below: what a 2004 battle exchanges (exactly what
@@ -32,7 +32,7 @@ features will fill in without another protocol change.
 
 ## A 2004 battle
 
-A 2004 battle uses the same messages with protocol 5 and `bfe-sim-44` as
+A 2004 battle uses the same messages with protocol 5 and `bfe-sim-45` as
 it did in Preview 391 with protocol 4 and `bfe-sim-30`. This applies to
 every rotation, including one that also plays 2005 maps.
 
@@ -170,6 +170,7 @@ shared framing changes.
 | Sit-out notice | 26 | server | revision 1 | yes | reliable record |
 | Sit-out score table | 27 | server | revision 1 | no | reliable record |
 | Mission roster | 28 | server | revision 1 | yes | record beside the entity registry |
+| Hero combo record | 38 | server | revision 1 | no | personal field `0x0226` in the hero's own datagram |
 
 ## Joining a 2005 match
 
@@ -773,6 +774,57 @@ replays the flight from with the battle's own throw rule; 72 bytes with the
 revision, the same from the press to the catch, so it is sent once per press
 and once per launch.
 
+**Hero combo record, `0x0226`** (kind 38, revision 1, optional; written by
+servers from `bfe-sim-45`): a hero's whole combo state at the tick of his own
+correction, a personal field of his own datagram (`BNO1`) only, never in
+shared `BNS1`, never to other players or watchers, and none for bots or
+soldiers without a combo. Its id is the soldier's own (100,000 plus the unit
+slot), its generation his life. Every time in it is a count of combo steps:
+the combo clock adds a tick's seconds each step, so a count gives the battle's
+own sum to the last bit and stays the same number from tick to tick. The
+payload, little-endian: `state:u16` (his combo state's index in his class's
+machine), `base:u32` (the battle tick his combo clock took its first step on),
+`entered:u32` (the step his state began on), `posture_since:u32` (the step
+his posture last changed on), `flags:u8` (bit 0 a state that continued the
+previous one's clip, bit 1 a chain window's carry-over still open, bit 2 the
+animated move stopped, bit 3 the gravity target latched, bit 4 the animated
+move fully blended in, bit 5 partly), `posture:u8`; then for a continued state
+its clock origin and clock as `f64` each, for a carry-over the state it
+carries over from (`u16`) and the offset of its origin (`f64`), for a partial
+blend the blend (`f64`); then the button masks (`u8` each: held, held past a
+hold, in a double press, tapped), a mask of the buttons whose last edge
+follows with its step (`u32` each), and the events still waiting, oldest
+first: their count (`u8`, at most 8) and each as `button | flags << 3` (`u8`)
+and its step (`u32`). 24 to 122 bytes with the revision. A reader refuses a
+record whose length is not the one its flags, masks and count give, with a
+posture, button or event flag out of range, a non-finite clock or a negative
+offset, of a soldier id outside the battle, and an own correction for a
+soldier slot outside the battle; a record whose steps come after its tick, or
+a state past his machine's, is not used. The server writes it with every own
+correction of a living, unseated hero with a combo machine; an own datagram
+that would pass the 1,100-byte budget with it goes without it (his client
+reconciles that tick from the shared display), never without his correction.
+The codec sends a field only while it differs from the baseline the client
+acknowledged: it is on the wire from a change of his combo (a press, a
+release, a new state, a posture change, a blend ramping) until he
+acknowledges a datagram that carried it, and costs nothing while nothing
+changes (measured in a played fight of two saber heroes, each pressing fire
+every 25 ticks and tapping block every 90 over a 60 ms round trip: 732 and 432
+bytes a second, 32% and 21% of their own datagrams' bytes, a record of 52 and
+45 bytes on average plus the field's own 13; none for a trooper). His client
+takes it with each
+correction, from his session's own rebuilding of that datagram's summaries
+(the datagram's changes on the baseline it was encoded against), and uses it
+with that correction alone: its tick, his soldier, his life. A datagram older
+than one already taken is not used, but still completes its tick as a
+baseline. A keyframe without it, its removal, a death and a change of slot or
+team leave him none. His prediction restores his combo from it at the
+correction's own tick, every clock and every waiting press as the server has
+them, and replays the commands the server has not yet taken after the tick,
+as the server will take them. A client without kind 38 skips it; a server
+without it names none and sends none, and its clients reconcile against the
+shared display (kind 5) as before.
+
 **Roster points, `0x0207`** (kind 7): reserved; no build writes it yet.
 
 ## Damage feedback in a 2005 battle
@@ -1026,7 +1078,9 @@ droideka that passes over a covered spawn point; `bfe-sim-44` adds the 2005
 energy overdraw below zero, space fighters that neither dive nor boost for 4 s
 off their launch path, 2005 flag defenders who split between the flag and its
 stand and walk the game's defend order, and the 2005 destroy order that keeps
-its course. Older release
+its course; `bfe-sim-45` adds the hold-to-block guard's minimum with a held
+block that keeps the guard and exits that drop a press made in it, a predicted
+guard on the server's clock, and the hero combo record (kind 38). Older release
 pairs can keep playing together. A mixed-version join shows the update
 message before either peer enters a match.
 

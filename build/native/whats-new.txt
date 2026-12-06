@@ -4,5 +4,5 @@
 # The game shows them once after it updates (What's new), in the update notice, and in Options,
 # UPDATES under separate NEW and BUG FIXES headings. Lines starting with # are comments and are
 # not shown. Write them for each preview in the change that merges it; no dashes between words.
-New: In Battlefront II space battles your own soldier is stopped by the fighters parked in your hangar at once, just as the server stops him
-Fixed: In Battlefront II space battles online your soldier no longer jerks back when you walk into or jump against a parked fighter
+New: Online in Battlefront II, your own hero's swings, chained swings, jump attacks and guards are drawn as the server has them, even when a press reaches it late or an update is lost.
+Fixed: In Battlefront II with the hold to block setting, a quick tap blocks for the original's short minimum, holding block keeps the guard up, and it no longer comes back by itself after a sprint.
