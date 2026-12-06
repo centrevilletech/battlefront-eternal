@@ -87,13 +87,13 @@ fn a_joined_players_prediction_meets_the_parked_craft_as_the_server_does() {
     }
 }
 
-/// Space Tatooine, the players joined 11 s into the battle 30 ms from the server: player 2 walks into a pad's place
+/// Space Tatooine, the players joined 11 s into the battle 100 ms from the server: player 2 walks into a pad's place
 /// as its craft comes, and the server (as the game, Classic) makes it round him and shoves him out of the hull, a
-/// correction of 3.5 m his prediction could not see coming. It is drawn as a push: no snap. Before, it snapped.
+/// correction of 4.5 m his prediction could not see coming. It is drawn as a push: no snap. Before, it snapped.
 #[test]
 #[ignore = "requires BFE_SWBF2_PREPARED"]
 fn a_craft_made_round_a_player_on_its_pad_shoves_him_out_as_a_push_not_a_snap() {
-    let [p1, p2] = play("swbf2/spa9:gcw:1flag", "classic", 30., 660, 600);
+    let [p1, p2] = play("swbf2/spa9:gcw:1flag", "classic", 100., 660, 600);
     assert!(p2.largest > crate::online::replay::SNAP, "the craft's shove: {p2:?}");
     for (i, p) in [p1, p2].iter().enumerate() {
         assert_eq!(p.snaps, 0, "p{}: snapped {p:?}", i + 1);
