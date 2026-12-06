@@ -65,11 +65,6 @@ pub struct Own {
     /// Asked yaw and pitch of the gunner's manned 2005 turret (`(tick, turret_id, [yaw, pitch])`),
     /// tied to the tick of his own `BNO1` correction.
     pub turret_ask: Option<(f64, u32, [f64; 2])>,
-    /// A 2005 saber hero's own combo state from his own `BNO1` datagrams (record kind 38):
-    /// `(soldier id, life, record)`. Sent only while it differs from the baseline he
-    /// acknowledged, so the last one read stands for every later correction until it
-    /// changes or is removed.
-    pub hero_combo: Option<(u32, u32, bfe_sim::wire::own_melee::OwnMelee)>,
     pub flight: Option<u8>,
     pub flight_warning: u8,
     pub flight_can_land: bool,
@@ -984,7 +979,6 @@ impl Receiver {
             self.swbf2_combat_displays.clear();
             self.swbf2_throws.clear();
             self.own.turret_ask = None;
-            self.own.hero_combo = None;
             self.swbf2_summary_tick = 0.;
             if let Some(mission) = &mut self.mission { mission.reset(); }
             if let Some(space) = &mut self.space_online { space.reset(); }
@@ -1085,22 +1079,6 @@ impl Receiver {
                             }
                         } else if let Some(ask) = bfe_sim::wire::turret_aim::decode(bytes) {
                             self.own.turret_ask = Some((tick, id, ask));
-                        }
-                    }
-                    // A saber hero's own combo state: only ever in his own datagram, and only the newest
-                    // one's fields reach here. An empty field is its removal.
-                    if kind == k::SUMMARY && row[r::SCHEMA] == bfe_sim::wire::own_melee::SCHEMA {
-                        if shared_snapshot {
-                            self.fault = Some("a Battlefront II record this match does not carry");
-                            return;
-                        }
-                        let life = row[r::GENERATION] as u32;
-                        if bytes.is_empty() {
-                            if self.own.hero_combo.is_some_and(|(known, known_life, _)| known == id && known_life <= life) {
-                                self.own.hero_combo = None;
-                            }
-                        } else if let Some(combo) = bfe_sim::wire::own_melee::OwnMelee::decode(bytes) {
-                            self.own.hero_combo = Some((id, life, combo));
                         }
                     }
                     if kind == k::SUMMARY && super::mission::Mission::carries(row[r::SCHEMA] as u16) {
@@ -1916,12 +1894,6 @@ impl Receiver {
     /// Latest `0x0205` hero combat display for `(slot, life)`, if present.
     pub fn swbf2_combat_display(&self, slot: u32, life: u32) -> Option<bfe_sim::wire::melee::Display> {
         self.swbf2_combat_displays.get(&slot).filter(|(known, _)| *known == life).map(|(_, display)| *display)
-    }
-    /// His own combo state (record kind 38) for `(slot, life)` as of his newest correction, if the
-    /// server writes it and he is a saber hero of that life.
-    pub fn swbf2_own_melee(&self, slot: u32, life: u32) -> Option<bfe_sim::wire::own_melee::OwnMelee> {
-        let id = bfe_sim::wire::melee::ID_BASE as u32 + slot;
-        self.own.hero_combo.filter(|&(known, known_life, _)| known == id && known_life == life).map(|(_, _, combo)| combo)
     }
     /// Whether the player's own living body is standing steady, grounded, deployed and free of incapacitations
     /// to change unit at a command post (mirrors `bfe_sim::battle::rules::post_change::steady`).
@@ -3028,141 +3000,5 @@ mod tests {
             shared_check.message(false, part, 150.);
         }
         assert!(shared_check.fault.is_some(), "TURRET_AIM in shared BNS1 must fault");
-    }
-
-    // A saber hero's own combo record (kind 38): an older client skips it inside BNO1 with no fault;
-    // a client of this build reads it, keeps it over datagrams that do not repeat it (unchanged
-    // since the baseline), drops it on its removal and on a new epoch, ignores a late datagram's,
-    // and refuses it in shared BNS1. On an older server (no kind 38 in its table, none sent) the
-    // client has none and reconciles from the shared display, as before; a record arriving there
-    // anyway is refused.
-    #[test]
-    fn a_hero_combo_record_is_kept_from_his_own_datagrams_and_skipped_by_older_clients() {
-        use bfe_sim::{
-            gen::{Posture, Soldier, Unit, UnitBody, WireField, WireOwn, WireSnapshot, WireStoreName, WireStoreSetup},
-            movement::soldier::swbf2::{ControlSpeed, State as Swbf2State, Tuning},
-            store::Strings,
-            wire::{
-                buffered::Encoder,
-                codec::own_datagram,
-                own_melee::{OwnMelee, SCHEMA},
-                revisions::{plan, Checks, Entry, Support, Supports, Table, OWN_MELEE, SUPPORTS, WRITES},
-                store_capture::Capture as Maps,
-                store_own::{Capture, Facts},
-            },
-        };
-        let mut strings = Strings::new();
-        let class = strings.intern_str("synthetic_hero");
-        let setup = WireStoreSetup {
-            item_capacity: 1, remote_capacity: 1, entity_capacity: 4, record_capacity: 4, seat_capacity: 1,
-            classes: vec![WireStoreName { name: class, id: 1 }], ..Default::default()
-        };
-        let maps = Maps::new(&setup, &strings).unwrap();
-        let defs = bfe_sim::combat::defs::WeaponDefs::default();
-        let mut cap = Capture::new(&defs);
-        let row = ControlSpeed { forward: 1.0, strafe: 1.0, turn: 1.0 };
-        let tuning = Tuning {
-            stand: row, crouch: row, sprint: row, jump: row, jet: row, jetpack: None, roll: row, tumble: row,
-            sprint_accelerate_time: 0.4, energy_capacity: 70.0, energy_floor: 0.0, energy_restore: 4.0,
-            energy_restore_idle: 6.0, energy_drain_sprint: 9.0, energy_min_sprint: 12.0, energy_cost_jump: 3.0,
-            energy_cost_jump_sprint: None, energy_cost_roll: 11.0, jump_height: 1.2, jump_forward_speed_factor: 1.1,
-            jump_strafe_speed_factor: 0.9, roll_speed_factor: 1.7, roll_frames: 25, recover_from_tumble: false,
-            getup_front_seconds: 1.0, getup_back_seconds: 1.0,
-        };
-        let body = UnitBody::Soldier(Soldier {
-            position: [0., 0., 0.], settled: [0., 0., 0.], normal: [0., 1., 0.], posture: Posture::Stand, grounded: true, ..Default::default()
-        });
-        let schema = cap.foot_swbf2(&body, &Swbf2State::new(&tuning), [false; 2], None).unwrap();
-        let mut unit = Unit { class_name: class, team: 1., alive: true, generation: 1., soldier: body, ..Default::default() };
-        unit.combat.health = 100.;
-        cap.envelope(&unit, schema, (0., 0.), 1., 1., &maps, &defs, &Facts::default(), None).unwrap();
-        let corr_bytes = cap.payload.value.clone();
-        // Slot 7, life 1.
-        let combo = |state: u16, origin: f64, life: f64| {
-            let mut payload = Vec::new();
-            OwnMelee::of(state, origin).unwrap().encode_into(&mut payload);
-            WireField { id: 100_007., schema: SCHEMA, generation: life, payload }
-        };
-        let own_pkt = |tick: f64, baseline: f64, summaries: Vec<WireField>, base_summaries: Vec<WireField>| {
-            own_datagram(&WireOwn {
-                epoch: 1., tick, interval: 3., baseline_tick: baseline, ack_input: tick, own_parts: 1.,
-                correction: Some(WireField { id: 7., generation: 1., schema: 11., payload: corr_bytes.clone() }),
-                baseline_payload: (baseline > 0.).then(|| corr_bytes.clone()),
-                summaries: Some(summaries),
-                baseline_summaries: (baseline > 0.).then_some(base_summaries),
-                ..Default::default()
-            })
-            .unwrap()
-        };
-        let classes = vec![None, Some(tuning)];
-        let mut encoder = Encoder::new(8);
-        let joined = |plan: bfe_sim::wire::revisions::Plan| {
-            let mut client = Receiver::new(serde_json::Value::Null);
-            client.network.borrow_mut().check_records(Box::new(Checks::new(plan.clone(), classes.clone())));
-            (client.registry, client.welcomed, client.swbf2_plan) = (true, true, Some(plan));
-            client
-        };
-        // A tick's shared snapshot on the baseline `base` (0: none), then (when given) his own datagram on the same
-        // baseline: a tick serves as a baseline only once both are complete.
-        let mut send = |client: &mut Receiver, epoch: f64, tick: f64, base: f64, world: Vec<WireField>, own: Option<Vec<u8>>, at: f64| {
-            let baseline = WireSnapshot { tick: base, epoch, slots: vec![], world: vec![] };
-            let current = WireSnapshot { tick, epoch, slots: vec![], world };
-            for part in encoder.encode(&current, (base > 0.).then_some(&baseline), 3., PositionBounds::LEGACY.width()).unwrap() {
-                client.message(false, part, at);
-            }
-            if let Some(own) = own {
-                client.message(false, &own, at);
-            }
-        };
-        let guard = combo(4, 2., 1.);
-        let swing = combo(6, 9., 1.);
-        let pose = |field: &WireField| OwnMelee::decode(&field.payload).unwrap();
-
-        // An older client on this server: skips every one, faults on none, takes every correction.
-        let older: Vec<Support> = SUPPORTS.iter().copied().filter(|s| s.kind != OWN_MELEE).collect();
-        let mut old = joined(plan(&Table::of(WRITES), &Supports::of(&older)).unwrap());
-        for (tick, base, packet) in [(3., 0., own_pkt(3., 0., vec![guard.clone()], vec![])), (6., 3., own_pkt(6., 3., vec![guard.clone()], vec![guard.clone()])),
-            (9., 3., own_pkt(9., 3., vec![swing.clone()], vec![guard.clone()])), (12., 9., own_pkt(12., 9., vec![], vec![swing.clone()]))] {
-            send(&mut old, 1., tick, base, vec![], Some(packet), tick * 10.);
-            assert_eq!((old.fault, old.own.tick, old.own.hero_combo), (None, tick, None));
-        }
-
-        // A client of this build.
-        let mut new = joined(plan(&Table::of(WRITES), &Supports::of(SUPPORTS)).unwrap());
-        send(&mut new, 1., 3., 0., vec![], Some(own_pkt(3., 0., vec![guard.clone()], vec![])), 30.);
-        assert_eq!((new.fault, new.swbf2_own_melee(7, 1)), (None, Some(pose(&guard))));
-        assert_eq!((new.swbf2_own_melee(7, 2), new.swbf2_own_melee(8, 1)), (None, None), "another life, another soldier");
-        // Unchanged since the baseline: not on the wire, still his state at the new correction's tick.
-        send(&mut new, 1., 6., 3., vec![], Some(own_pkt(6., 3., vec![guard.clone()], vec![guard.clone()])), 60.);
-        assert_eq!((new.fault, new.own.tick, new.swbf2_own_melee(7, 1)), (None, 6., Some(pose(&guard))));
-        send(&mut new, 1., 12., 3., vec![], Some(own_pkt(12., 3., vec![swing.clone()], vec![guard.clone()])), 120.);
-        assert_eq!((new.fault, new.own.tick, new.swbf2_own_melee(7, 1)), (None, 12., Some(pose(&swing))));
-        // A late datagram's state is not taken over a newer one's.
-        new.message(false, &own_pkt(9., 3., vec![combo(5, 8., 1.)], vec![guard.clone()]), 125.);
-        assert_eq!((new.fault, new.own.tick, new.swbf2_own_melee(7, 1)), (None, 12., Some(pose(&swing))));
-        // Removed (he died): none.
-        send(&mut new, 1., 15., 12., vec![], Some(own_pkt(15., 12., vec![], vec![swing.clone()])), 150.);
-        assert_eq!((new.fault, new.own.tick, new.own.hero_combo), (None, 15., None));
-        // A new life's, then a new epoch drops it.
-        send(&mut new, 1., 18., 0., vec![], Some(own_pkt(18., 0., vec![combo(0, 17., 2.)], vec![])), 180.);
-        assert_eq!(new.swbf2_own_melee(7, 2).map(|c| c.state), Some(0));
-        send(&mut new, 2., 1., 0., vec![], None, 200.);
-        assert_eq!((new.fault, new.own.hero_combo), (None, None));
-
-        // Never in shared BNS1.
-        let mut shared = joined(plan(&Table::of(WRITES), &Supports::of(SUPPORTS)).unwrap());
-        send(&mut shared, 1., 3., 0., vec![guard.clone()], None, 30.);
-        assert!(shared.fault.is_some(), "the hero combo record in shared BNS1 must fault");
-
-        // An older server: its table has no kind 38 and it sends none. This client keeps none (its
-        // prediction reconciles from the shared display); one arriving anyway is refused.
-        let without: Vec<Entry> = WRITES.iter().copied().filter(|e| e.kind != OWN_MELEE).collect();
-        let mut on_old = joined(plan(&Table::of(&without), &Supports::of(SUPPORTS)).unwrap());
-        send(&mut on_old, 1., 3., 0., vec![], Some(own_pkt(3., 0., vec![], vec![])), 30.);
-        send(&mut on_old, 1., 6., 3., vec![], Some(own_pkt(6., 3., vec![], vec![])), 60.);
-        assert_eq!((on_old.fault, on_old.own.tick, on_old.swbf2_own_melee(7, 1)), (None, 6., None));
-        send(&mut on_old, 1., 9., 6., vec![], Some(own_pkt(9., 6., vec![guard], vec![])), 90.);
-        assert_eq!(on_old.own.hero_combo, None);
-        assert_eq!(on_old.own.tick, 6., "a datagram with a record the match does not name is not taken");
     }
 }

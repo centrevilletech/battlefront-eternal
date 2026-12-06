@@ -100,12 +100,6 @@ pub const HERO_ACCEPT: Kind = 36;
 /// correction. Never in shared `BNS1`, never for watchers or bots. A match that
 /// names it turns 2005 turrets by their class speeds.
 pub const TURRET_AIM: Kind = 37;
-/// A saber hero's own combo state and its clock at the tick of his own
-/// correction, carried only in his own datagram (`BNO1` personal fields, schema
-/// `0x0226`, `wire::own_melee`). Never in shared `BNS1`, never for watchers or
-/// bots. A client reconciles its hero's combo against it; without it, against the
-/// shared display (kind 5).
-pub const OWN_MELEE: Kind = 38;
 
 /// Which side writes records of a kind this build knows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -118,7 +112,7 @@ pub fn writer(kind: Kind) -> Option<Writer> {
         INPUT | PILOT | HERO_DECLINE | HERO_ACCEPT | POST_CHANGE => Some(Writer::Client),
         SOLDIER | SOLDIER_DISPLAY | COMBAT | COMBAT_DISPLAY | THROWN | ROSTER_POINTS | FIGHTER | SYSTEM | FRIGATES | ORDNANCE
         | SPACE_PROPS | MATCH_STATE | NOTICE | SIT_OUT | BOARD | REGISTRY | FLAG | HERO_OFFER | SPECIALISTS
-        | PLAYER_STATS | WORLD_ANIM | TURRET_AIM | OWN_MELEE => Some(Writer::Server),
+        | PLAYER_STATS | WORLD_ANIM | TURRET_AIM => Some(Writer::Server),
         _ => None,
     }
 }
@@ -174,7 +168,6 @@ pub const WRITES: &[Entry] = &[
     Entry { kind: WORLD_ANIM, revision: super::world_anim::REVISION, required: false },
     Entry { kind: HERO_ACCEPT, revision: 1, required: false },
     Entry { kind: TURRET_AIM, revision: super::turret_aim::REVISION, required: false },
-    Entry { kind: OWN_MELEE, revision: super::own_melee::REVISION, required: false },
 ];
 
 /// What this build's server uses in a 2005 Space Assault match.
@@ -206,7 +199,6 @@ pub const WRITES_SPACE: &[Entry] = &[
     Entry { kind: WORLD_ANIM, revision: super::world_anim::REVISION, required: false },
     Entry { kind: HERO_ACCEPT, revision: 1, required: false },
     Entry { kind: TURRET_AIM, revision: super::turret_aim::REVISION, required: false },
-    Entry { kind: OWN_MELEE, revision: super::own_melee::REVISION, required: false },
 ];
 
 /// This build's entry for a kind its server writes, in a battle in Space
@@ -242,7 +234,6 @@ pub const SUPPORTS: &[Support] = &[
     Support { kind: WORLD_ANIM, min: super::world_anim::REVISION, max: super::world_anim::REVISION },
     Support { kind: HERO_ACCEPT, min: 1, max: 1 },
     Support { kind: TURRET_AIM, min: super::turret_aim::REVISION, max: super::turret_aim::REVISION },
-    Support { kind: OWN_MELEE, min: super::own_melee::REVISION, max: super::own_melee::REVISION },
 ];
 
 const MALFORMED: &str = "invalid Battlefront II record table";
@@ -777,13 +768,6 @@ impl bfe_presentation::network::RecordChecks for Checks {
                 Ok(())
             }
             (TURRET_AIM, super::turret_aim::REVISION) => super::turret_aim::decode(payload).map(drop).ok_or(RECORD),
-            // A hero's own combo state, keyed like his soldier's display.
-            (OWN_MELEE, super::own_melee::REVISION) => {
-                if !id.checked_sub(100_000).is_some_and(|slot| (slot as usize) < super::records::SLOT_COUNT) {
-                    return Err(RECORD);
-                }
-                super::own_melee::OwnMelee::decode(payload).map(drop).ok_or(RECORD)
-            }
             // A kind this build implements has a reader for each revision it implements.
             _ => Err(RECORD),
         }
@@ -965,38 +949,6 @@ mod tests {
             let old: Vec<Entry> = writes.iter().copied().filter(|e| e.kind != TURRET_AIM).collect();
             let joined = plan(&Table::of(&old), &supports()).unwrap();
             assert_eq!(joined.of(TURRET_AIM), Use::Unnamed);
-        }
-    }
-
-    // The hero combo record is optional both ways, as the turret aim is: a client built before it
-    // skips the personal field inside BNO1, and a client that reads it learns from an older
-    // server's table that no such field comes (it then reconciles from the shared display, and a
-    // field of the kind arriving anyway is refused). Its id is the soldier's own.
-    #[test]
-    fn the_hero_combo_record_is_optional_for_older_clients_and_older_servers() {
-        use bfe_presentation::network::RecordChecks;
-        use super::super::own_melee::{OwnMelee, REVISION, SCHEMA};
-        let schema = field_schema(OWN_MELEE);
-        assert_eq!(f64::from(schema), SCHEMA);
-        let mut payload = Vec::new();
-        OwnMelee::of(4, 1200.).unwrap().encode_into(&mut payload);
-        for writes in [WRITES, WRITES_SPACE] {
-            assert!(writes.contains(&Entry { kind: OWN_MELEE, revision: REVISION, required: false }));
-            let older: Vec<Support> = SUPPORTS.iter().copied().filter(|s| s.kind != OWN_MELEE).collect();
-            let joined = plan(&Table::of(writes), &Supports::of(&older)).unwrap();
-            assert_eq!(joined.of(OWN_MELEE), Use::Skip(REVISION));
-            let checks = Checks::new(joined, Vec::new());
-            assert_eq!(checks.reads(schema), Ok(false));
-            assert_eq!(checks.skipped(schema, &payload), Ok(()));
-            let checks = Checks::new(plan(&Table::of(writes), &supports()).unwrap(), Vec::new());
-            assert_eq!(checks.reads(schema), Ok(true));
-            assert_eq!(checks.field(schema, 100_007, &payload), Ok(()));
-            assert!(checks.field(schema, 7, &payload).is_err(), "not a soldier's id");
-            assert!(checks.field(schema, 100_007, &payload[..10]).is_err());
-            let old: Vec<Entry> = writes.iter().copied().filter(|e| e.kind != OWN_MELEE).collect();
-            let joined = plan(&Table::of(&old), &supports()).unwrap();
-            assert_eq!(joined.of(OWN_MELEE), Use::Unnamed);
-            assert_eq!(Checks::new(joined, Vec::new()).reads(schema), Err(NOT_CARRIED));
         }
     }
 

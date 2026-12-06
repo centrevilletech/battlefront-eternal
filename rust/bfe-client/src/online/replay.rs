@@ -1101,8 +1101,6 @@ impl Replay {
             let authority = bfe_sim::client::Swbf2MeleeAuthority {
                 summary_tick: r.swbf2_summary_tick(),
                 melee: display.and_then(|d| d.melee),
-                // His own combo state as of his newest correction, the one this frame carries.
-                own: r.swbf2_own_melee(slot, life).map(|combo| (r.own.tick, combo)),
                 choked: display.is_some_and(|d| d.choked.is_some()),
                 saber_locked: throw.is_some_and(|t| t.press.is_some() || t.launch.is_some()),
             };

@@ -1,21 +1,18 @@
 //! Client-side 2005 hero melee combo prediction state and reconciliation against
-//! the hero's own combo record (`0x0226`, kind 38, in his own datagram) when the
-//! server writes it, else the shared `0x0205` display (`MeleePose`, `choked`), and
-//! `0x0206` (`Throw`).
+//! already-published `0x0205` (`MeleePose`, `choked`) and `0x0206` (`Throw`) fields.
 //!
 //! Runs the simulation's own [`ComboMachine`] through
-//! [`crate::combat::combo::step_soldier_combo_and_move_carrying`] without
-//! allocating during gameplay frames.
+//! [`crate::combat::combo::step_soldier_combo_and_move_carrying`] without adding
+//! wire fields or allocating during gameplay frames.
 
 use crate::combat::combo::{
     clip_playback_time, ButtonEventHistory, ComboButton, ComboMachine, ComboPosture, ComboState,
-    StateId, ANIMATED_MOVE_BLEND_RATE, NO_STATE,
+    LoopMode, StateId, ANIMATED_MOVE_BLEND_RATE, NO_STATE,
 };
 use crate::gen::{Air, Posture, Soldier};
 use crate::movement::soldier::swbf2::State as Swbf2State;
 use crate::units::infantry::{Controls, LifeButtons};
 use crate::wire::melee::MeleePose;
-use crate::wire::own_melee::OwnMelee;
 
 const RING_LEN: usize = 128;
 const RING_MASK: usize = RING_LEN - 1;
@@ -25,23 +22,15 @@ const RING_MASK: usize = RING_LEN - 1;
 const SYNC_TOLERANCE_SECS: f64 = 0.08;
 /// Maximum age (ticks) of a `BNS1` snapshot behind `authority_tick` to reconcile against.
 const MAX_SUMMARY_LAG_TICKS: f64 = 12.0;
-/// Within this many ticks the shared display's clock origin is the own record's (the record's is
-/// rounded to 1/65,536 of a tick; two entries of a state are whole ticks apart).
-const SAME_ORIGIN_TICKS: f64 = 1e-3;
 
-/// Server-published combat facts (`0x0226`, `0x0205` and `0x0206`), supplied each frame.
+/// Server-published combat facts already on the wire (`0x0205` and `0x0206`),
+/// supplied each frame for zero-wire-change reconciliation.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Swbf2MeleeAuthority {
     /// Newest shared snapshot tick (`BNS1`) received so far.
     pub summary_tick: f64,
     /// Server's published melee pose (`0x0205`), if present for this life.
     pub melee: Option<MeleePose>,
-    /// His own combo state from his own datagram (record kind 38, `wire::own_melee`) and the tick
-    /// it stands at, his correction's. Present when the match names the record and he is a living
-    /// saber hero; then his combo reconciles against it, at the correction's own tick, and the
-    /// shared display serves only for what the record does not carry (the swing's turn). Without
-    /// it, against the shared display alone.
-    pub own: Option<(f64, OwnMelee)>,
     /// Whether the hero is held by a Force choke (`0x0205`).
     pub choked: bool,
     /// Whether the hero's lightsaber is thrown or winding up (`0x0206`).
@@ -212,7 +201,6 @@ impl Swbf2Melee {
         soldier: &Soldier,
         move_state: &Swbf2State,
     ) {
-        let (authority, turn_known) = self.with_own_record(authority, authority_tick);
         let tumbling = move_state.tumble.is_some() || soldier.air == Some(Air::Thrown);
         if !same_life {
             self.ring.fill(None);
@@ -222,7 +210,7 @@ impl Swbf2Melee {
             self.turn_factor = self.machine.active_turn_factor(&self.state);
             self.reconciled_summary_tick = 0.0;
             if let Some(pose) = (!tumbling).then(|| authority.and_then(|a| a.melee)).flatten() {
-                self.seed_from_pose(authority_tick, pose, turn_known, held_controls, soldier, move_state, false);
+                self.seed_from_pose(authority_tick, pose, held_controls, soldier, move_state, false);
                 if let Some(auth) = authority.filter(|a| a.summary_tick <= authority_tick) {
                     self.reconciled_summary_tick = auth.summary_tick;
                 }
@@ -272,7 +260,7 @@ impl Swbf2Melee {
 
             if let Some(at_auth) = pred_at_auth.filter(|_| direct_match || boundary_shift) {
                 self.restore_entry(at_auth);
-                if direct_match && self.state.state.0 == pose.state {
+                if direct_match && self.state.state.0 == pose.state && pose.loop_mode != LoopMode::Wrap {
                     let server_eval = v8math::max(0.0, (authority_tick - pose.origin) / 60.0);
                     let delta = server_eval - self.state.eval_time;
                     if v8math::abs(delta) <= SYNC_TOLERANCE_SECS && v8math::abs(delta) > 1e-4 {
@@ -302,7 +290,6 @@ impl Swbf2Melee {
             self.seed_from_pose(
                 authority_tick,
                 pose,
-                turn_known,
                 held_controls,
                 soldier,
                 move_state,
@@ -318,36 +305,10 @@ impl Swbf2Melee {
         self.record(authority_tick);
     }
 
-    /// The authority to reconcile against: with his own combo record of the correction's tick, the
-    /// server's pose at that tick (the record's state and clock; the state's own loop, clip and
-    /// blade mask; the shared display's swing turn when the display shows the same state from the
-    /// same clock), as if a display of the correction's own tick had come; else as it came. Whether
-    /// the pose's swing turn is the server's.
-    fn with_own_record(&self, authority: Option<Swbf2MeleeAuthority>, authority_tick: f64) -> (Option<Swbf2MeleeAuthority>, bool) {
-        let Some(a) = authority else { return (None, true) };
-        let Some((tick, own)) = a.own.filter(|(tick, _)| *tick == authority_tick) else { return (authority, true) };
-        let Some(def) = self.machine.states.get(usize::from(own.state)) else { return (authority, true) };
-        let shown = a.melee.filter(|p| p.state == own.state && v8math::abs(p.origin - own.origin) <= SAME_ORIGIN_TICKS);
-        let pose = shown.unwrap_or(MeleePose {
-            state: own.state,
-            origin: own.origin,
-            loop_mode: def.loop_mode,
-            clip_len: def.animation.and_then(|clip| self.machine.animations.get(clip.0 as usize)).map_or(0.0, |meta| meta.duration_secs),
-            blades_off: def.turn_off_lightsaber,
-            reaction: None,
-            swing_turn: 0.0,
-        });
-        (Some(Swbf2MeleeAuthority { summary_tick: tick, melee: Some(pose), ..a }), shown.is_some())
-    }
-
-    /// Sets the combo to `pose` at `tick`. Without the server's swing turn (`turn_known` false) the
-    /// swing aligns to his own stick, as his prediction last had it.
-    #[allow(clippy::too_many_arguments)]
     fn seed_from_pose(
         &mut self,
         tick: f64,
         pose: MeleePose,
-        turn_known: bool,
         held_controls: Controls,
         soldier: &Soldier,
         move_state: &Swbf2State,
@@ -399,12 +360,10 @@ impl Swbf2Melee {
         } else {
             0.0
         };
-        let (align_stick, swing_turn) = if !turn_known {
-            (self.state.align_stick, self.swing_turn)
-        } else if v8math::abs(pose.swing_turn) > 1e-6 {
-            ([v8math::cos(pose.swing_turn), -v8math::sin(pose.swing_turn)], pose.swing_turn)
+        let align_stick = if v8math::abs(pose.swing_turn) > 1e-6 {
+            [v8math::cos(pose.swing_turn), -v8math::sin(pose.swing_turn)]
         } else {
-            ([0.0, 0.0], pose.swing_turn)
+            [0.0, 0.0]
         };
 
         self.state.state = state_id;
@@ -423,17 +382,17 @@ impl Swbf2Melee {
         self.state.blades_off_mask = pose.blades_off;
         self.state.last_posture = posture;
         self.state.button_history = history;
-        self.swing_turn = swing_turn;
+        self.swing_turn = pose.swing_turn;
         self.turn_factor = self.machine.active_turn_factor(&self.state);
     }
 }
 
-/// Whether the prediction's state at `tick` is the server's: the same state, its clock within
-/// [`SYNC_TOLERANCE_SECS`]. A looping state is compared on its clock too: its time in the state rules
-/// it (a 2005 guard's 20-frame minimum), not only its clip's phase.
 fn pose_matches(snap: &ComboSnap, pose: MeleePose, tick: f64) -> bool {
     if snap.state.0 != pose.state {
         return false;
+    }
+    if pose.loop_mode == LoopMode::Wrap {
+        return true;
     }
     let server_eval = v8math::max(0.0, (tick - pose.origin) / 60.0);
     v8math::abs(snap.eval_time - server_eval) <= SYNC_TOLERANCE_SECS

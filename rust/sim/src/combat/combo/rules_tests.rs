@@ -30,7 +30,6 @@ fn load(states: Vec<Value>) -> Result<ComboMachine, ComboLoadError> {
             "fold" => Some(11.0 / 30.0),
             "reel" => Some(0.7),
             "unspool" => Some(16.75),
-            "stand_block_idle" => Some(2.0),
             _ => None,
         },
     )
@@ -229,7 +228,7 @@ fn a_hold_and_its_release_leave_the_original_press_in_history() {
 }
 
 #[test]
-fn dedicated_block_keeps_short_stock_taps_and_a_released_guard_lasts_the_stock_minimum() {
+fn dedicated_block_keeps_short_stock_taps_and_releases_held_guard() {
     let button = attr("Button", json!(["FireSecondary", "Press"]));
     let m = load(vec![
         state(
@@ -266,38 +265,11 @@ fn dedicated_block_keeps_short_stock_taps_and_a_released_guard_lasts_the_stock_m
         );
     }
     assert!(s.is_idle(&m));
-    // With the hold-to-block setting a release lets the guard go, but never before the state's own exit on a
-    // press opens (0.28 s here): a tap guards that long, as the stock press does, and does not flicker.
     tick(
         &m,
         &mut s,
         ComboInput::default().with_hold_to_block(true, false),
     );
-    assert!(s.deflecting);
-    let mut ticks = 0;
-    while s.deflecting && ticks < 60 {
-        tick(
-            &m,
-            &mut s,
-            ComboInput::default().with_hold_to_block(false, false),
-        );
-        ticks += 1;
-    }
-    assert!(s.is_idle(&m));
-    assert!((17..=18).contains(&ticks), "let go at once, the guard lasts 0.28 s ({ticks} ticks)");
-    // Held past that, it ends the tick it is let go.
-    tick(
-        &m,
-        &mut s,
-        ComboInput::default().with_hold_to_block(true, true),
-    );
-    for _ in 0..30 {
-        tick(
-            &m,
-            &mut s,
-            ComboInput::default().with_hold_to_block(false, true),
-        );
-    }
     assert!(s.deflecting);
     tick(
         &m,
@@ -305,137 +277,6 @@ fn dedicated_block_keeps_short_stock_taps_and_a_released_guard_lasts_the_stock_m
         ComboInput::default().with_hold_to_block(false, false),
     );
     assert!(s.is_idle(&m));
-}
-
-/// The 2005 saber heroes' own guard: IDLE enters DEFLECT on a block press with 2.5 energy; DEFLECT loops its block
-/// clip, drains energy, and leaves at empty energy or on a second press from 20 combo frames on.
-fn stock_guard() -> ComboMachine {
-    let press = attr("Button", json!(["FireSecondary", "Press"]));
-    load(vec![
-        state(
-            "IDLE",
-            vec![
-                attr("Duration", json!([0])),
-                edge(
-                    "DEFLECT",
-                    vec![json!({"key": "Break"}), attr("Posture", json!(["Stand", "Crouch"])), attr("Energy", json!([">=", 2.5])), press.clone()],
-                ),
-            ],
-        ),
-        state(
-            "DEFLECT",
-            vec![
-                json!({"key": "Animation", "values": ["stand_block_idle"], "children": [{"key": "Loop"}]}),
-                attr("Duration", json!([0])),
-                attr("EnergyRestoreRate", json!([-10.0])),
-                json!({"key": "Deflect", "children": [{"key": "DeflectAngle", "values": [-110, 110]}]}),
-                json!({"key": "Transition", "values": ["IDLE"], "children": [
-                    {"key": "If", "children": [{"key": "Break"}, {"key": "Energy", "values": ["<=", 0.0]}]},
-                    {"key": "Or", "children": [{"key": "Break"}, {"key": "Posture", "values": ["Sprint"]}]},
-                    {"key": "Or", "children": [{"key": "Break", "values": [20.0, "Frames"]}, press]},
-                ]}),
-            ],
-        ),
-    ])
-    .unwrap()
-}
-
-/// With the hold-to-block setting the block button's level decides the stock guard, whatever the timing of its
-/// presses and releases around the 20-frame minimum, one tick apart: while it is held the guard is up (a press
-/// during the minimum or on its last tick never ends it); let go, the guard ends no sooner than its minimum and
-/// no later than the minimum after the release, and does not come back without a press.
-#[test]
-fn a_held_block_keeps_the_stock_guard_and_a_released_one_ends_after_its_minimum() {
-    const MIN: u32 = 40; // 20 combo frames
-    const END: u32 = 170;
-    let m = stock_guard();
-    let deflect = m.states.iter().position(|s| s.deflect.is_some()).unwrap();
-    assert_eq!(m.state(StateId(deflect as u16)).loop_mode, LoopMode::Wrap);
-    let run = |held: &dyn Fn(u32) -> bool| -> Vec<bool> {
-        let mut s = ComboState::new(&m);
-        (0..END)
-            .map(|t| {
-                let down = held(t);
-                let pressed = down && (t == 0 || !held(t - 1));
-                tick(&m, &mut s, ComboInput::default().with_hold_to_block(pressed, down));
-                s.is_guarding(&m)
-            })
-            .collect()
-    };
-    let mut cases = 0;
-    for release in 1..=MIN + 5 {
-        for again in release + 1..=MIN + 10 {
-            for let_go in [None, Some(again + 1), Some(again + 15), Some(again + MIN + 5)] {
-                let held = |t: u32| t < release || (t >= again && let_go.is_none_or(|q| t < q));
-                let guard = run(&held);
-                let case = format!("press 0, release {release}, press again {again}, let go {let_go:?}");
-                cases += 1;
-                for t in (0..END).filter(|&t| held(t)) {
-                    assert!(guard[t as usize], "{case}: guard dropped while held at {t}");
-                }
-                // The first release: the guard that began on tick 0 ends on the later of its minimum and the release,
-                // unless the button is down again by then.
-                let first_end = release.max(MIN);
-                let start = if again > first_end {
-                    assert!(guard[..first_end as usize].iter().all(|&g| g), "{case}: up until {first_end}");
-                    assert!(guard[first_end as usize..again as usize].iter().all(|&g| !g), "{case}: down from {first_end}");
-                    again
-                } else {
-                    0
-                };
-                match let_go {
-                    None => assert!(guard[END as usize - 1], "{case}: held at the end"),
-                    Some(q) => {
-                        let end = q.max(start + MIN);
-                        assert!(end <= q + MIN, "{case}");
-                        assert!(guard[..end as usize].iter().skip(start as usize).all(|&g| g), "{case}: up until {end}");
-                        assert!(guard[end as usize..].iter().all(|&g| !g), "{case}: down from {end} to the end");
-                    }
-                }
-            }
-        }
-    }
-    assert!(cases > 4000, "{cases}");
-}
-
-/// With the hold-to-block setting, a guard left by an exit that spends no press (the sprint posture of two stock
-/// combos, empty energy) does not come back when the block button, pressed again while guarding, is let go within
-/// the 0.3 s a release still stands for its press: every exit from the guard drops that waiting press.
-#[test]
-fn a_held_guard_left_without_a_press_does_not_come_back_on_the_release() {
-    let m = stock_guard();
-    let tuning = super::tests::test_move_tuning();
-    let stand = super::tests::stand_body();
-    let sprint = BodyContext { posture: ComboPosture::Sprint, ..stand };
-    for exit in ["sprint posture", "empty energy"] {
-        let mut life = move2::State::new(&tuning);
-        let mut s = ComboState::new(&m);
-        let at = |s: &mut ComboState, life: &mut move2::State, pressed: bool, held: bool, body: &BodyContext| {
-            step(GameFamily::Swbf2, &m, s, &ComboInput::default().with_hold_to_block(pressed, held), body, life, &tuning, false, COMBO_FIXED_DT);
-        };
-        at(&mut s, &mut life, true, true, &stand);
-        assert!(s.is_guarding(&m), "{exit}: raised");
-        at(&mut s, &mut life, false, false, &stand);
-        // Pressed again while guarding (inside the minimum), and held.
-        at(&mut s, &mut life, true, true, &stand);
-        if exit == "empty energy" {
-            life.energy = 0.0;
-            at(&mut s, &mut life, false, true, &stand);
-            // As if he had his energy back by the release (the stock drain usually leaves him exhausted).
-            (life.energy, life.exhausted) = (50.0, false);
-        } else {
-            at(&mut s, &mut life, false, true, &sprint);
-        }
-        assert!(s.is_idle(&m), "{exit}: the exit ends the guard");
-        for _ in 0..4 {
-            at(&mut s, &mut life, false, true, &stand);
-        }
-        // Let go standing, 0.1 s after the press.
-        for tick in 0..30 {
-            at(&mut s, &mut life, false, false, &stand);
-            assert!(!s.is_guarding(&m), "{exit}: raised again {tick} ticks after the release");
-        }
-    }
 }
 
 fn life_tick(

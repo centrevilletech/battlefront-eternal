@@ -232,12 +232,7 @@ struct SteppedClient {
     up_batch_ms: f64,
     burst: Option<(f64, f64)>,
     states_lost_until: f64,
-    /// When kept: every message his receiver was given, in order.
-    tape: Option<Tape>,
 }
-
-/// Received messages in order: text or not, arrival time, bytes.
-type Tape = Vec<(bool, f64, Vec<u8>)>;
 
 /// What scripted players need of a 2005 battle's content, loaded once for all of them: the content (each builds
 /// its own replay from it, which they never run), the registry their receivers check records against, the
@@ -271,8 +266,6 @@ struct SteppedBattle {
     host: bfe_server::world_worker::NativeWorldHost,
     now: f64,
     clients: Vec<SteppedClient>,
-    /// The players whose received messages are kept from their join on (`SteppedClient::tape`).
-    taping: std::collections::HashSet<&'static str>,
 }
 
 impl SteppedBattle {
@@ -287,7 +280,7 @@ impl SteppedBattle {
         let host = bfe_server::world_worker::NativeWorldHost::load_battle(
             root, GameFamily::Swbf2, &query, 1, bfe_test_gate::OPEN,
         ).unwrap();
-        Self { host, now: 1000., clients: Vec::new(), taping: Default::default() }
+        Self { host, now: 1000., clients: Vec::new() }
     }
 
     fn join(
@@ -333,16 +326,10 @@ impl SteppedBattle {
         receiver.network.borrow_mut().check_records(Box::new(Checks::new(plan.clone(), replay.swbf2_classes.clone())));
         receiver.swbf2_plan = Some(plan.clone());
         let now = self.now;
-        let mut tape = self.taping.contains(id).then(Vec::new);
-        let registry = serde_json::to_vec(&self.host.registry_message()).unwrap();
-        receiver.message(true, &registry, now);
+        receiver.message(true, &serde_json::to_vec(&self.host.registry_message()).unwrap(), now);
         let welcome = self.host.add_player(id, id, false, auto_spawn, !auto_assign_teams).unwrap();
         self.host.set_plan(id, Some(plan));
-        let welcome = serde_json::to_vec(&self.host.welcome_message(&serde_json::json!({}), "server", &welcome)).unwrap();
-        receiver.message(true, &welcome, now);
-        if let Some(tape) = &mut tape {
-            tape.extend([(true, now, registry), (true, now, welcome)]);
-        }
+        receiver.message(true, &serde_json::to_vec(&self.host.welcome_message(&serde_json::json!({}), "server", &welcome)).unwrap(), now);
         self.host.handle_start(id, now);
         assert_eq!(receiver.error(), None);
         let sender = Box::new(Sender::with_inputs(&[], crate::input_family::WireInputs::new(GameFamily::Swbf2)));
@@ -360,7 +347,6 @@ impl SteppedBattle {
             up_batch_ms: 0.,
             burst: None,
             states_lost_until: 0.,
-            tape,
         });
         self.clients.len() - 1
     }
@@ -386,7 +372,6 @@ impl SteppedBattle {
         self.clients.push(SteppedClient {
             id: id.to_owned(), receiver, sender, replay: Replay::new(&kit.content).unwrap(), delay_ms, rough: false, states: 0,
             to_client: VecDeque::new(), to_server: VecDeque::new(), up_ms: 0., up_batch_ms: 0., burst: None, states_lost_until: 0.,
-            tape: None,
         });
     }
 
@@ -473,9 +458,6 @@ impl SteppedBattle {
             while client.to_client.front().is_some_and(|(at, ..)| *at <= now) {
                 let (at, text, bytes) = client.to_client.pop_front().unwrap();
                 client.receiver.message(text, &bytes, at);
-                if let Some(tape) = &mut client.tape {
-                    tape.push((text, at, bytes));
-                }
             }
             assert_eq!(client.receiver.error(), None);
             client.sender.feedback(&mut client.receiver);
@@ -1148,388 +1130,6 @@ fn a_2005_power_pressed_with_the_gun_leaves_the_gun_free_on_both_sides() {
     let fired = press.predicted.expect("the gun fires");
     assert_eq!(press.server, Some(fired), "the server fires on the tick his prediction does: {press:?}");
     assert!(snaps == 0 && corrected < 0.5, "the server moved him as he was predicted: {snaps} snaps, {corrected} m");
-}
-
-/// What a 2005 hero's guard did in a played battle, on the server and in his own prediction.
-#[derive(Debug, Default)]
-struct GuardRun {
-    /// Each guard's first and last tick: on the server, and as his prediction drew it frame by frame.
-    server: Vec<(u32, u32)>,
-    predicted: Vec<(u32, u32)>,
-    /// Guards that ended on a tick his block button was held (by the command of that tick): on the server and drawn.
-    server_dropped_held: u32,
-    predicted_dropped_held: u32,
-    snaps: u32,
-}
-
-/// The first and last tick of each run of guarding ticks in `seq` (in the order drawn or stepped).
-fn guard_intervals(seq: impl Iterator<Item = (u32, bool)>) -> Vec<(u32, u32)> {
-    let (mut out, mut open) = (Vec::new(), None::<(u32, u32)>);
-    for (tick, guard) in seq {
-        match (guard, open) {
-            (true, None) => open = Some((tick, tick)),
-            (true, Some((first, _))) => open = Some((first, tick)),
-            (false, Some(run)) => {
-                out.push(run);
-                open = None;
-            }
-            (false, None) => {}
-        }
-    }
-    out.extend(open);
-    out
-}
-
-/// How many times in `seq` a guard ended on a tick `held` says the block button was held.
-fn guard_dropped_held(seq: &[(u32, bool)], held: &std::collections::HashMap<u32, bool>) -> u32 {
-    count(seq.windows(2).filter(|w| w[0].1 && !w[1].1 && held.get(&w[1].0) == Some(&true)).count())
-}
-
-/// A 2005 saber hero whose class name holds `class`, on `entry` with no bots and the hold-to-block setting on,
-/// joined to the real server `delay_ms` each way, what he sends held back to `batch_ms` bunches, his state
-/// packets rough or not. For each of `trials`, 150 ticks apart, he taps block, and everything he sends and is
-/// sent is lost for the next 5 ticks, so the tap reaches the server after the tick his prediction took it on
-/// and a correction must bring his guard's clock to the server's; on odd trials he presses block again inside
-/// the guard's minimum and holds it 60 ticks. Each guard on both sides.
-fn guard_taps(entry: &str, class: &str, delay_ms: f64, batch_ms: f64, rough: bool, trials: u32) -> GuardRun {
-    let prepared = std::path::PathBuf::from(std::env::var("BFE_SWBF2_PREPARED").expect("BFE_SWBF2_PREPARED"));
-    let root = prepared.parent().and_then(|p| p.parent()).expect("BFE_SWBF2_PREPARED should be <root>/swbf2/.content").to_path_buf();
-    let mut battle = SteppedBattle::start(&root, entry, "off");
-    let ids = battle.host.registry_message()["registry"]["classes"].as_array().unwrap().clone();
-    let id_of = |name: &str| ids.iter().find(|row| row[1].as_str() == Some(name)).and_then(|row| row[0].as_u64()).unwrap() as usize;
-    battle.join(&root, entry, "off", "one", false, true, delay_ms, rough);
-    battle.clients[0].up_ms = delay_ms;
-    battle.clients[0].up_batch_ms = batch_ms;
-    battle.clients[0].sender.auto_spawn = false;
-    let mut panel = Plain::default();
-    let (mut requested, mut team, mut asked_team, mut born) = (false, 0u8, false, None::<u32>);
-    // His block button by the tick of the command that carried it; the server's guard by tick; the drawn tick
-    // and combo state by frame; and whether each state of his combo guards (the server's word).
-    let mut held: std::collections::HashMap<u32, bool> = Default::default();
-    let mut server: Vec<(u32, bool)> = Vec::new();
-    let mut drawn: Vec<(u32, u16)> = Vec::new();
-    let mut guards: std::collections::HashMap<u16, bool> = Default::default();
-    const PERIOD: u32 = 150;
-    let mut was_down = false;
-    for step in 0..40_000u32 {
-        if born.is_some_and(|b| step > b + 120 + trials * PERIOD + 120) { break; }
-        let (tap, down) = born.and_then(|b| step.checked_sub(b + 120)).map_or((false, false), |t| {
-            let (k, at) = (t / PERIOD, t % PERIOD);
-            let tap = k % 5;
-            let again = tap + 12 + (k * 5) % 15;
-            let tapped = k < trials && at == tap;
-            (tapped, tapped || (k < trials && k % 2 == 1 && (again..again + 60).contains(&at)))
-        });
-        if tap {
-            // Lost both ways for 5 ticks: the tap reaches the server two or three ticks after its own tick.
-            battle.clients[0].burst = Some((battle.now, battle.now + 5.5 * 1000. / 60.));
-        }
-        let mut command = ClientCommand::default();
-        if down {
-            command.held |= 1 << ClientHeld::Block as u8;
-        }
-        battle.clients[0].sender.soldier =
-            crate::input_family::SoldierInput { block_pressed: down && !was_down, hold_to_block: true, ..Default::default() };
-        was_down = down;
-        battle.step(|_, _| (command.clone(), ClientLook::default()));
-        let player = &mut battle.clients[0];
-        held.insert(player.sender.command_tick() as u32, down);
-        panel.read(&player.receiver);
-        player.receiver.observe_mission(&panel, &player.replay);
-        if !player.receiver.own.alive {
-            assert!(born.is_none(), "he lives through the trials");
-            if let Some(view) = player.receiver.mission_view.as_deref() {
-                if let Some((_, t)) = view.local_character { team = t; }
-                if !requested && view.deploy_ready && player.receiver.complete && player.receiver.corrections > 0 && team != 0 {
-                    let classes = &view.admission.teams[usize::from(team - 1)].classes;
-                    match classes.iter().find(|c| c.contains(class)) {
-                        Some(name) => {
-                            player.sender.request_spawn(&player.receiver, team, id_of(name), 0);
-                            requested = true;
-                        }
-                        None if !asked_team => {
-                            player.sender.request_team(&player.receiver, 3 - team);
-                            asked_team = true;
-                        }
-                        None => {}
-                    }
-                }
-            }
-        } else if born.is_none() {
-            born = Some(step);
-        }
-        player.sender.preview(&player.receiver);
-        player.replay.frame(&player.receiver, &player.sender);
-        if born.is_some() {
-            if let Some(melee) = player.replay.swbf2_melee() {
-                drawn.push((player.replay.predicted_tick() as u32, melee.state));
-            }
-        }
-        player.receiver.publications.clear();
-        let slot = battle.clients[0].receiver.own.id as u32;
-        let tick = battle.host.tick;
-        let (mut guard, mut state) = (None, None);
-        battle.host.context.owned(|w| {
-            w.probe_guard(|s, _, _, g, _, _| if s == slot { guard = Some(g); });
-            w.probe_melee(f64::from(tick), |s, _, pose| if s == slot { state = Some(pose.state); });
-        }).unwrap();
-        if let (Some(g), Some(s), Some(_)) = (guard, state, born) {
-            guards.insert(s, g);
-            server.push((tick, g));
-        }
-    }
-    assert!(born.is_some(), "he took the hero");
-    let drawn: Vec<(u32, bool)> = drawn.into_iter().map(|(t, s)| (t, guards.get(&s).copied().unwrap_or(false))).collect();
-    GuardRun {
-        server: guard_intervals(server.iter().copied()),
-        predicted: guard_intervals(drawn.iter().copied()),
-        server_dropped_held: guard_dropped_held(&server, &held),
-        predicted_dropped_held: guard_dropped_held(&drawn, &held),
-        snaps: count(battle.clients[0].replay.snaps),
-    }
-}
-
-/// Every guard of a played run ends on the same tick on the server and in his prediction, none is dropped
-/// while the block button is held, and some taps reached the server late (the corrections did the work).
-fn check_guards(run: &GuardRun, trials: usize) {
-    println!("{run:?}");
-    assert_eq!(run.server.len(), trials, "one guard a trial on the server: {run:?}");
-    assert_eq!(run.predicted.len(), run.server.len(), "no guard drawn dropped and raised again: {run:?}");
-    for (server, predicted) in run.server.iter().zip(&run.predicted) {
-        assert_eq!(server.1, predicted.1, "the guard ends on the same tick: server {server:?}, drawn {predicted:?}");
-        assert!(server.1 + 1 - server.0 >= 40, "the minimum: {server:?}");
-    }
-    assert_eq!((run.server_dropped_held, run.predicted_dropped_held), (0, 0), "no guard ended while held");
-    let late = run.server.iter().zip(&run.predicted).filter(|(s, p)| s.0 != p.0).count();
-    println!("guards {} late taps {late} snaps {}", run.server.len(), run.snaps);
-    assert!(late > 0, "some taps reached the server after their tick: {run:?}");
-}
-
-// A 2005 saber hero with the hold-to-block setting taps block (and on every
-// other trial presses it again inside the guard's minimum and holds it) over a
-// 60 ms round trip whose uplink arrives in 50 ms bunches, each tap reaching the
-// server late: his prediction draws each guard ending on the tick the server's
-// ends, never drops one while the button is held, and never drops one early to
-// raise it again.
-#[test]
-#[ignore = "requires BFE_SWBF2_PREPARED (a folder's prepared swbf2/.content)"]
-fn a_2005_guard_ends_on_the_same_tick_in_the_prediction_and_on_the_server_at_60_ms() {
-    check_guards(&guard_taps("swbf2/tat2:gcw:eli", "obiwan", 30., 50., false, 12), 12);
-}
-
-// The same over a 120 ms round trip with a rough downlink (late, reordered and lost state packets).
-#[test]
-#[ignore = "requires BFE_SWBF2_PREPARED (a folder's prepared swbf2/.content)"]
-fn a_2005_guard_ends_on_the_same_tick_in_the_prediction_and_on_the_server_at_120_ms_with_jitter() {
-    check_guards(&guard_taps("swbf2/tat2:gcw:eli", "obiwan", 60., 50., true, 12), 12);
-}
-
-/// One player of a played battle and what reached him over the measured seconds: the bytes of his own datagrams,
-/// and the hero combo records (kind 38) and their removals his receiver read.
-#[derive(Debug, Default)]
-struct ComboBytes {
-    class: String,
-    seconds: f64,
-    own_bytes: usize,
-    records: u32,
-    removals: u32,
-}
-
-/// Plays `entry` with one player for each of `classes` (the first class of his team's list that contains the
-/// name), each on a 30 ms way each direction, each pressing fire every 25 ticks and tapping block every 90 once
-/// born, for `seconds` after the last is born. With `tape`, the first player's received messages are written
-/// there after the server's record table (`BFET`, the table's length and text, then each message: text flag,
-/// arrival time, length, bytes).
-fn combo_bytes(entry: &str, classes: &[&str], seconds: u32, tape: Option<&std::path::Path>) -> Vec<ComboBytes> {
-    const IDS: [&str; 3] = ["one", "two", "three"];
-    let prepared = std::path::PathBuf::from(std::env::var("BFE_SWBF2_PREPARED").expect("BFE_SWBF2_PREPARED"));
-    let root = prepared.parent().and_then(|p| p.parent()).expect("BFE_SWBF2_PREPARED should be <root>/swbf2/.content").to_path_buf();
-    let mut battle = SteppedBattle::start(&root, entry, "off");
-    battle.taping.extend(IDS.iter().take(classes.len()));
-    let ids = battle.host.registry_message()["registry"]["classes"].as_array().unwrap().clone();
-    let id_of = |name: &str| ids.iter().find(|row| row[1].as_str() == Some(name)).and_then(|row| row[0].as_u64()).unwrap() as usize;
-    for id in IDS.iter().take(classes.len()) {
-        let at = battle.join(&root, entry, "off", id, false, true, 30., false);
-        battle.clients[at].up_ms = 30.;
-        battle.clients[at].sender.auto_spawn = false;
-    }
-    let mut panels: Vec<Plain> = classes.iter().map(|_| Plain::default()).collect();
-    /// One player's way in: spawn asked for, his team, the other team asked for, the step he was born on, and his
-    /// block button on the last tick.
-    #[derive(Clone, Copy, Default)]
-    struct Way { requested: bool, team: u8, asked_team: bool, born: Option<u32>, block: bool }
-    let mut players = vec![Way::default(); classes.len()];
-    let mut out: Vec<ComboBytes> = classes.iter().map(|c| ComboBytes { class: (*c).into(), ..ComboBytes::default() }).collect();
-    let (mut from, mut until) = (None::<(u32, f64)>, f64::INFINITY);
-    for step in 0..40_000u32 {
-        if from.is_some_and(|(s, _)| step > s + seconds * 60) {
-            until = battle.now;
-            break;
-        }
-        let presses: Vec<(bool, bool)> = players.iter().map(|p| p.born.map_or((false, false), |b| {
-            let t = step - b;
-            (t % 25 < 2, t % 90 == 45)
-        })).collect();
-        for (client, (&(_, block), player)) in battle.clients.iter_mut().zip(presses.iter().zip(players.iter_mut())) {
-            client.sender.soldier = crate::input_family::SoldierInput { block_pressed: block && !player.block, hold_to_block: true, ..Default::default() };
-            player.block = block;
-        }
-        battle.step(|i, _| {
-            let mut command = ClientCommand::default();
-            if presses[i].0 {
-                command.held |= 1 << ClientHeld::Primary as u8;
-            }
-            if presses[i].1 {
-                command.held |= 1 << ClientHeld::Block as u8;
-            }
-            (command, ClientLook::default())
-        });
-        for (i, ((client, panel), way)) in battle.clients.iter_mut().zip(panels.iter_mut()).zip(players.iter_mut()).enumerate() {
-            panel.read(&client.receiver);
-            client.receiver.observe_mission(&*panel, &client.replay);
-            if !client.receiver.own.alive {
-                if let Some(view) = client.receiver.mission_view.as_deref() {
-                    if let Some((_, t)) = view.local_character { way.team = t; }
-                    if !way.requested && view.deploy_ready && client.receiver.complete && client.receiver.corrections > 0 && way.team != 0 {
-                        let list = &view.admission.teams[usize::from(way.team - 1)].classes;
-                        match list.iter().find(|c| c.contains(classes[i])) {
-                            Some(name) => {
-                                client.sender.request_spawn(&client.receiver, way.team, id_of(name), 0);
-                                way.requested = true;
-                            }
-                            None if !way.asked_team => {
-                                client.sender.request_team(&client.receiver, 3 - way.team);
-                                way.asked_team = true;
-                            }
-                            None => {}
-                        }
-                    }
-                }
-            } else if way.born.is_none() {
-                way.born = Some(step);
-            }
-            client.sender.preview(&client.receiver);
-            client.replay.frame(&client.receiver, &client.sender);
-            if from.is_some() {
-                for f in client.receiver.publications.iter().filter(|f| f.row[r::KIND] == f64::from(k::SUMMARY) && f.row[r::SCHEMA] == bfe_sim::wire::own_melee::SCHEMA) {
-                    if f.length == 0 { out[i].removals += 1 } else { out[i].records += 1 }
-                }
-            }
-            client.receiver.publications.clear();
-        }
-        if from.is_none() && players.iter().all(|p| p.born.is_some()) {
-            from = Some((step, battle.now));
-        }
-    }
-    let (_, start) = from.expect("every player was born");
-    for (client, row) in battle.clients.iter().zip(out.iter_mut()) {
-        row.seconds = (until - start) / 1000.;
-        row.own_bytes = client.tape.as_ref().unwrap().iter()
-            .filter(|(text, at, bytes)| !*text && (start..until).contains(at) && bytes.starts_with(b"BNO1"))
-            .map(|(_, _, bytes)| bytes.len())
-            .sum();
-    }
-    if let Some(path) = tape {
-        let table = bfe_sim::wire::revisions::Table::of(bfe_sim::wire::revisions::WRITES).text();
-        let mut file = Vec::from(&b"BFET"[..]);
-        file.extend((table.len() as u32).to_le_bytes());
-        file.extend(table.as_bytes());
-        for (text, at, bytes) in battle.clients[0].tape.as_ref().unwrap() {
-            file.push(u8::from(*text));
-            file.extend(at.to_le_bytes());
-            file.extend((bytes.len() as u32).to_le_bytes());
-            file.extend(bytes);
-        }
-        std::fs::write(path, file).unwrap();
-    }
-    out
-}
-
-// Two saber heroes fight on (a fire press every 25 ticks, a block tap every 90): each reads his own combo
-// record (kind 38) from his own datagrams, at the cost its encoding has, and a soldier who is no hero reads
-// none. BFE_COMBO_TAPE=<file> also keeps the first hero's received stream for an older build's reader.
-#[test]
-#[ignore = "requires BFE_SWBF2_PREPARED (a folder's prepared swbf2/.content)"]
-fn two_saber_heroes_read_their_own_combo_records_and_a_trooper_none() {
-    use bfe_sim::{gen::WireField, wire::{codec::{world_section_into, Writer}, own_melee::{OwnMelee, SCHEMA}}};
-    // What a record and its removal cost in a datagram's summaries, by the codec itself.
-    let cost = |current: &[WireField], baseline: &[WireField]| {
-        let (mut with, mut without) = (Writer::default(), Writer::default());
-        world_section_into(&mut with, current, baseline).unwrap();
-        world_section_into(&mut without, &[], &[]).unwrap();
-        with.0.len() - without.0.len()
-    };
-    let mut payload = Vec::new();
-    OwnMelee::of(3, 1200.).unwrap().encode_into(&mut payload);
-    let field = WireField { id: 100_001., schema: SCHEMA, generation: 1., payload };
-    let (record, removal) = (cost(std::slice::from_ref(&field), &[]), cost(&[], std::slice::from_ref(&field)));
-    let tape = std::env::var_os("BFE_COMBO_TAPE").map(std::path::PathBuf::from);
-    let heroes = combo_bytes("swbf2/tat2:gcw:eli", &["obiwan", "darthvader"], 30, tape.as_deref());
-    let trooper = combo_bytes("swbf2/tat2:gcw:con", &["rifleman"], 15, None);
-    for row in heroes.iter().chain(&trooper) {
-        let bytes = row.records as usize * record + row.removals as usize * removal;
-        println!(
-            "COMBOBYTES {} | {:.1} s | {} records, {} removals | {} B, {:.0} B/s | own datagrams {:.0} B/s ({:.2}%)",
-            row.class, row.seconds, row.records, row.removals, bytes, bytes as f64 / row.seconds,
-            row.own_bytes as f64 / row.seconds, 100. * bytes as f64 / row.own_bytes.max(1) as f64
-        );
-    }
-    println!("COMBOBYTES a record {record} bytes, a removal {removal}");
-    for row in &heroes {
-        assert!(row.records > 0, "{} read his combo records: {row:?}", row.class);
-        // Never more than one record a tick: a state that runs costs nothing.
-        assert!(f64::from(row.records) < row.seconds * 60. / 2., "{row:?}");
-    }
-    assert_eq!((trooper[0].records, trooper[0].removals), (0, 0), "no hero, no record");
-}
-
-// A stream a server of this build sent a saber hero (kept by the test above, in BFE_COMBO_TAPE when that names one,
-// else kept afresh), read again by a receiver with the plan this build makes of the server's table and with the
-// plan of a client that does not know kind 38 (it skips the record): every message read, every own datagram's
-// correction taken, no fault, and the records read only by the client that knows them.
-#[test]
-#[ignore = "requires BFE_SWBF2_PREPARED (a folder's prepared swbf2/.content)"]
-fn a_kept_hero_stream_reads_without_fault_with_and_without_kind_38() {
-    use bfe_sim::wire::revisions::{self, Supports, Table, OWN_MELEE, SUPPORTS};
-    let prepared = std::path::PathBuf::from(std::env::var("BFE_SWBF2_PREPARED").expect("BFE_SWBF2_PREPARED"));
-    let root = prepared.parent().and_then(|p| p.parent()).expect("BFE_SWBF2_PREPARED should be <root>/swbf2/.content").to_path_buf();
-    let path = std::env::var_os("BFE_COMBO_TAPE").map(std::path::PathBuf::from).unwrap_or_else(|| {
-        let path = std::env::temp_dir().join(format!("bfe-combo-tape-{}", std::process::id()));
-        combo_bytes("swbf2/tat2:gcw:eli", &["obiwan", "darthvader"], 10, Some(&path));
-        path
-    });
-    let file = std::fs::read(&path).unwrap();
-    assert_eq!(&file[..4], b"BFET");
-    let n = u32::from_le_bytes(file[4..8].try_into().unwrap()) as usize;
-    let table = Table::read(std::str::from_utf8(&file[8..8 + n]).unwrap()).unwrap();
-    let kit = LightKit::load(&root, "swbf2/tat2:gcw:eli", "off");
-    for older in [false, true] {
-        let supports: Vec<revisions::Support> = SUPPORTS.iter().copied().filter(|s| !older || s.kind != OWN_MELEE).collect();
-        let plan = revisions::plan(&table, &Supports::of(&supports)).unwrap();
-        let mut receiver = Box::new(Receiver::with_bounds(kit.descriptor.clone(), kit.bounds));
-        receiver.clock = crate::online::clock::Clock::online();
-        receiver.control_family = GameFamily::Swbf2;
-        receiver.network.borrow_mut().check_records(Box::new(Checks::new(plan.clone(), kit.classes.clone())));
-        receiver.swbf2_plan = Some(plan.clone());
-        let (mut at, mut messages, mut own, mut combos) = (8 + n, 0, 0, 0);
-        while at < file.len() {
-            let text = file[at] != 0;
-            let when = f64::from_le_bytes(file[at + 1..at + 9].try_into().unwrap());
-            let len = u32::from_le_bytes(file[at + 9..at + 13].try_into().unwrap()) as usize;
-            let bytes = &file[at + 13..at + 13 + len];
-            receiver.message(text, bytes, when);
-            assert_eq!(receiver.error(), None, "message {messages}");
-            own += usize::from(!text && bytes.starts_with(b"BNO1"));
-            combos += receiver.publications.iter().filter(|f| f.row[r::SCHEMA] == bfe_sim::wire::own_melee::SCHEMA).count();
-            receiver.publications.clear();
-            messages += 1;
-            at += 13 + len;
-        }
-        println!("COMBOTAPE kind 38 {:?} | {messages} messages, {own} own datagrams, {} corrections, own tick {}, records read {combos}",
-            plan.of(OWN_MELEE), receiver.corrections, receiver.own.tick);
-        assert_eq!(usize::try_from(receiver.corrections).unwrap(), own, "every own datagram's correction taken");
-        assert_eq!(combos > 0, !older, "records read only by a client that knows the kind");
-    }
 }
 
 // A player on a rough way deploys when he chooses to, falls, chooses again once
@@ -3291,7 +2891,7 @@ fn a_battle_with_scripted_players_for_the_bot_table() {
     if tier != "medium" { query.push_str(&format!("&tier={tier}")); }
     let host = bfe_server::world_worker::NativeWorldHost::load_battle(&root, GameFamily::Swbf2, &query, 1, bfe_test_gate::OPEN).unwrap();
     assert!(!host.has_space(), "a ground battle");
-    let mut battle = SteppedBattle { host, now: 1000., clients: Vec::new(), taping: Default::default() };
+    let mut battle = SteppedBattle { host, now: 1000., clients: Vec::new() };
     let kit = LightKit::load(&root, &entry, &ai);
     for i in 0..players {
         battle.join_light(&kit, &format!("p{i}"), 40. + (i % 4) as f64 * 20.);
