@@ -2403,7 +2403,9 @@ impl SpaceBattlefield {
             }
         }
 
-        // 7. Step hangar vehicle spawner pads.
+        // 7. Step hangar vehicle spawner pads (Enhanced: a ready craft waits a moment for a player's soldier
+        //    to step out of its place).
+        let enhanced = crate::battle::f4_tail::enhanced(&world.battle);
         step_vehicle_pads(
             dt,
             &mut self.pads,
@@ -2413,6 +2415,8 @@ impl SpaceBattlefield {
             &mut world.collision,
             self.collision_world,
             world.movement.flags_mut(),
+            &self.soldier_cache,
+            enhanced,
         );
 
         // The bots' aim error: every occupied craft's sphere of miss and the
