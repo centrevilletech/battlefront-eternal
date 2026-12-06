@@ -1081,9 +1081,9 @@ stand and walk the game's defend order, and the 2005 destroy order that keeps
 its course; `bfe-sim-45` adds the hold-to-block guard's minimum with a held
 block that keeps the guard and exits that drop a press made in it, a predicted
 guard on the server's clock, and the hero combo record (kind 38); `bfe-sim-46`
-adds the 2005 hangar spawn that waits only for its own craft in its spawn box
-and holds its time while it waits, and Enhanced's short wait for a player
-standing in a craft's place. Older release
+adds the 2005 hangar spawn whose time holds only for its own craft in its spawn
+box and that makes its craft once its place is clear of any other craft, and
+Enhanced's short wait for a player standing in a craft's place. Older release
 pairs can keep playing together. A mixed-version join shows the update
 message before either peer enters a match.
 

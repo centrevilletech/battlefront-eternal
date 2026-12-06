@@ -296,11 +296,12 @@ the shared combat display (kind 5) are unchanged: a reader that does not know
 kind 38 skips it, and a server that does not name it sends none. A reader
 since that release refuses an own correction for a soldier slot outside the
 battle. A `bfe-sim-44` peer got the update message. This release keeps
-protocol 5 and uses `bfe-sim-46`: a 2005 hangar's vehicle spawn waits only
-while a craft it made itself still sits in its spawn box, and holds its time
-while it waits instead of starting it again; another spawn's craft or a soldier
-in the place no longer holds it; and in Enhanced a craft whose time is up waits
-up to 2 s for a player's soldier standing in its place (see
+protocol 5 and uses `bfe-sim-46`: a 2005 hangar's vehicle spawn holds its time
+only while a craft it made itself still sits in its spawn box, and counts on
+from there instead of starting it again; another spawn's craft in the place
+neither holds nor restarts its time, and its new craft is made the first tick
+the place is clear of that craft (never inside it); and in Enhanced a craft
+whose time is up waits up to 2 s for a player's soldier standing in its place (see
 [vehicles.md](vehicles.md)). No record kind is added. A `bfe-sim-45` peer gets
 the update message.
 Update clients and dedicated servers together. A 2004 battle publishes and exchanges
