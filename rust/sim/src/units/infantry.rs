@@ -1391,6 +1391,15 @@ impl Infantry {
         }
     }
 
+    /// The living, unseated saber hero in `slot`: his life and his combo state at the completed tick
+    /// `tick`, for his own datagram (record kind 38). The same state and clock origin his shared
+    /// display carries, on the record's grid.
+    pub(crate) fn hero_combo(&self, store: &crate::gen::Store, slot: usize, tick: f64) -> Option<(f64, crate::wire::own_melee::OwnMelee)> {
+        let life = self.unseated_life(store, slot)?;
+        let pose = self.melee_pose(slot, tick)?;
+        Some((life, crate::wire::own_melee::OwnMelee::of(pose.state, pose.origin)?))
+    }
+
     /// Test support: every living, unseated melee soldier's combo state name, whether that state
     /// guards (deflects), his energy and the tick his deflect reaction began, if one plays.
     #[cfg(feature = "test-support")]

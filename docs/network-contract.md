@@ -260,6 +260,13 @@ hangar. The battle and the player's own prediction now ask one
 function each for when guns are held, when fire ends a sprint, when a zoom
 ends, when a press waits and what a weapon switch selects (no behaviour
 change). A `bfe-sim-41` peer gets the update message. No record kind is added.
+The simulation batch after `bfe-sim-43` adds optional record kind 38, a saber
+hero's own combo state and its clock at the tick of his own correction, carried
+in his own datagram only (12 bytes, sent while it changes; see
+[network-two-games.md](network-two-games.md), "Hero combo record"). Protocol 5,
+adapter ABI 4, own-player correction schema 11 and the shared combat display
+(kind 5) are unchanged: a reader that does not know kind 38 skips it, and a
+server that does not name it sends none.
 Update clients and dedicated servers together. A 2004 battle publishes and exchanges
 what it did under `bfe-sim-29` and protocol 3: the same input tables,
 numeric adapter and decoder, the same snapshot and own-correction bytes, the

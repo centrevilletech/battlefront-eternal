@@ -32,6 +32,7 @@ pub mod store_world;
 pub mod melee;
 pub mod thrown;
 pub mod turret_aim;
+pub mod own_melee;
 pub mod store_summaries;
 pub mod store_own;
 pub mod retained;
