@@ -170,6 +170,7 @@ shared framing changes.
 | Sit-out notice | 26 | server | revision 1 | yes | reliable record |
 | Sit-out score table | 27 | server | revision 1 | no | reliable record |
 | Mission roster | 28 | server | revision 1 | yes | record beside the entity registry |
+| Hero combo record | 38 | server | revision 1 | no | personal field `0x0226` in the hero's own datagram |
 
 ## Joining a 2005 match
 
@@ -772,6 +773,30 @@ pressed, bit 1 launched), the press tick, then the launch block a viewer
 replays the flight from with the battle's own throw rule; 72 bytes with the
 revision, the same from the press to the catch, so it is sent once per press
 and once per launch.
+
+**Hero combo record, `0x0226`** (kind 38, revision 1, optional; written by
+servers from the simulation batch after `bfe-sim-43`): a saber hero's own
+combo state at the tick of his own correction, a personal field of his own
+datagram (`BNO1`) only, never in shared `BNS1`, never to other players or
+watchers, and none for bots or soldiers without a combo. Its id is the
+soldier's own (100,000 plus the unit slot), its generation his life; the
+payload is `state:u16` (his combo state's index in his class's machine) and
+`origin:f64` (the battle tick that state's clock read zero, rounded to
+1/65,536 of a tick so it stays the same while the state runs). 12 bytes with
+the revision, 25 in the datagram with the field's own header. The server
+writes it with every own correction of a living, unseated saber hero, and the
+codec sends a field only while it differs from the baseline the client
+acknowledged: it is on the wire from a change of his state or clock until he
+acknowledges a datagram that carried it, and costs nothing while a state runs
+(measured in a played fight of two saber heroes, each pressing fire every 25
+ticks and tapping block every 90 over a 60 ms round trip: 158 and 75 bytes a
+second, 9% and 4% of their own datagrams' bytes; none for a trooper). His
+client keeps the last one it read; it stands for every later
+correction of that life until replaced or removed (an empty field), and his
+prediction reconciles his combo against it at the correction's own tick
+instead of against the shared display of an earlier tick. A client without
+kind 38 skips it; a server without it names none and sends none, and its
+clients reconcile against the shared display (kind 5) as before.
 
 **Roster points, `0x0207`** (kind 7): reserved; no build writes it yet.
 
