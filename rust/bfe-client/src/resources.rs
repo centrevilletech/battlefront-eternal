@@ -14,9 +14,11 @@ pub struct Ranges {
     saved: (Option<glow::Framebuffer>, Option<glow::Framebuffer>),
 }
 impl Ranges {
-    pub fn install_multi_draw(gl:&glow::Context,address:*const c_void){
-        let function=if (!gl.version().is_embedded||gl.supported_extensions().contains("GL_EXT_multi_draw_arrays"))&&!address.is_null(){Some(unsafe{std::mem::transmute::<*const c_void,MultiElements>(address)})}else{None};
-        MULTI_ELEMENTS.set(function);eprintln!("native multi draw: {}",function.is_some());
+    /// `driver_draws`: `bfe_render::driver::multi_draw_draws` for this driver; when false every
+    /// range goes in a draw call of its own, whatever the driver offers.
+    pub fn install_multi_draw(gl:&glow::Context,address:*const c_void,driver_draws:bool){
+        let function=if driver_draws&&(!gl.version().is_embedded||gl.supported_extensions().contains("GL_EXT_multi_draw_arrays"))&&!address.is_null(){Some(unsafe{std::mem::transmute::<*const c_void,MultiElements>(address)})}else{None};
+        MULTI_ELEMENTS.set(function);eprintln!("native multi draw: {}{}",function.is_some(),if driver_draws{""}else{" (not on this driver: one draw call for each range)"});
     }
     pub fn new(gl: glow::Context) -> Self {
         Self {

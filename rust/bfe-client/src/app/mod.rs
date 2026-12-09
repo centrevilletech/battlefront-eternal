@@ -2329,7 +2329,7 @@ impl ApplicationHandler for StandaloneWindowApp {
             );
             let fill = if self.settings.interface.fresh { gpu_probe::fill_ms_per_mpix(&gl) } else { None };
             self.settings.adopt_gpu_preset(&renderer, &vendor, fill)?;
-            crate::resources::Ranges::install_multi_draw(&gl,display.get_proc_address(std::ffi::CStr::from_bytes_with_nul(if gl.version().is_embedded{b"glMultiDrawElementsEXT\0"}else{b"glMultiDrawElements\0"}).unwrap()));
+            crate::resources::Ranges::install_multi_draw(&gl,display.get_proc_address(std::ffi::CStr::from_bytes_with_nul(if gl.version().is_embedded{b"glMultiDrawElementsEXT\0"}else{b"glMultiDrawElements\0"}).unwrap()),bfe_render::driver::multi_draw_draws(&vendor,limits.without));
             let physical = window.inner_size();
             self.window_size = physical;
             self.opts.size = [physical.width as i32, physical.height as i32];

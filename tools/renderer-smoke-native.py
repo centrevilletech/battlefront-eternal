@@ -694,7 +694,9 @@ def driver_messages(variant_results: list[dict]) -> dict:
 # The developer switch that makes the renderer behave as if the driver had refused a feature
 # (rust/bfe-render/src/driver.rs), and what it can withhold: each alone, and all together.
 DRIVER_SWITCH = "BFE_DEV_DRIVER_WITHOUT"
-DRIVER_NAMES = ["half-float", "half-float-msaa", "texture-storage", "texture-units"]
+# multi-draw: render-smoke draws each range by its own call either way, so its pictures cannot
+# differ; the case holds the switch's name to the client's list.
+DRIVER_NAMES = ["half-float", "half-float-msaa", "texture-storage", "texture-units", "multi-draw"]
 DRIVER_CASES = DRIVER_NAMES + ["all"]
 
 
@@ -726,10 +728,10 @@ def run_driver_cases(
 ) -> None:
     """The scene once more under each developer switch: as if the driver drew into no half-float
     image, took no multisampled half-float buffer, had no texture storage call, took no more than
-    16 textures in a fragment shader, and all four at once. Each run has to make every target a
-    battle asks for (the missing thing is stepped around, never an error) and draw the six
-    families' pictures as the full driver does, pixel for pixel. The catalog is not compiled
-    again: the main run already holds every program to 16 textures."""
+    16 textures in a fragment shader, had no multi-draw call, and all of these at once. Each run
+    has to make every target a battle asks for (the missing thing is stepped around, never an
+    error) and draw the six families' pictures as the full driver does, pixel for pixel. The
+    catalog is not compiled again: the main run already holds every program to 16 textures."""
     t0 = time.monotonic()
     from concurrent.futures import ThreadPoolExecutor
 

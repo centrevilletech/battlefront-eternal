@@ -3,6 +3,22 @@
 // window only, not a console beside it full of log lines.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+// A Windows laptop with two graphics chips runs a program on the built-in one unless the program
+// asks for the other. The NVIDIA (Optimus) and AMD (switchable graphics) drivers look these two
+// values up in the executable's export table as it starts and then give it the discrete GPU;
+// build.rs has the linker export them. The Electron builds asked the same with Chromium's
+// --force_high_performance_gpu.
+#[cfg(windows)]
+#[allow(non_upper_case_globals)]
+#[no_mangle]
+#[used]
+pub static NvOptimusEnablement: u32 = 1;
+#[cfg(windows)]
+#[allow(non_upper_case_globals)]
+#[no_mangle]
+#[used]
+pub static AmdPowerXpressRequestHighPerformance: u32 = 1;
+
 fn main() {
     // Started from a terminal (`bfe-client --version`, a scripted run), print there as before.
     #[cfg(windows)]

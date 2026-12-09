@@ -7,5 +7,10 @@ fn main() {
         .expect("compile the native UI layer");
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
         println!("cargo:rustc-link-arg-bins=/STACK:8388608");
+        // The game's two requests for a laptop's discrete GPU (src/main.rs): an executable
+        // exports nothing unless the linker is told to.
+        for name in ["NvOptimusEnablement", "AmdPowerXpressRequestHighPerformance"] {
+            println!("cargo:rustc-link-arg-bin=bfe-client=/EXPORT:{name},DATA");
+        }
     }
 }

@@ -21,11 +21,13 @@ pub struct Without {
     pub storage: bool,
     /// More textures in one fragment shader than every driver promises.
     pub units: bool,
+    /// The driver's own multi-draw call (see `multi_draw_draws`).
+    pub multi_draw: bool,
 }
 
 impl Without {
-    pub const NAMES: [&'static str; 4] = ["half-float", "half-float-msaa", "texture-storage", "texture-units"];
-    pub const ALL: Self = Self { half_float: true, half_float_samples: true, storage: true, units: true };
+    pub const NAMES: [&'static str; 5] = ["half-float", "half-float-msaa", "texture-storage", "texture-units", "multi-draw"];
+    pub const ALL: Self = Self { half_float: true, half_float_samples: true, storage: true, units: true, multi_draw: true };
 
     /// The switch's text: names joined by commas, or `all`.
     pub fn named(text: &str) -> Result<Self, String> {
@@ -36,6 +38,7 @@ impl Without {
                 "half-float-msaa" => without.half_float_samples = true,
                 "texture-storage" => without.storage = true,
                 "texture-units" => without.units = true,
+                "multi-draw" => without.multi_draw = true,
                 "all" => without = Self::ALL,
                 _ => return Err(format!("{SWITCH}: \"{name}\" is none of {}, all", Self::NAMES.join(", "))),
             }
@@ -56,9 +59,22 @@ impl Without {
     }
 
     pub fn names(self) -> Vec<&'static str> {
-        let on = [self.half_float, self.half_float_samples, self.storage, self.units];
+        let on = [self.half_float, self.half_float_samples, self.storage, self.units, self.multi_draw];
         Self::NAMES.into_iter().zip(on).filter(|(_, on)| *on).map(|(name, _)| name).collect()
     }
+}
+
+/// Whether the ranges of a large mesh cut in cells (the ground, a map's big buckets of buildings,
+/// their shadows and far pictures) go to the driver in one multi-draw call, or each range in a draw
+/// call of its own, as every other mesh is drawn. Not on AMD's own driver (vendor "ATI Technologies
+/// Inc." on Windows, "Advanced Micro Devices" for its Linux PRO driver): a Windows player on a
+/// Radeon 880M saw no ground and none of the big buildings, while everything drawn one call at a
+/// time was there, and the one call is all those meshes share. Mesa's driver for the same chips
+/// (vendor "AMD") draws them in the one call. `without`: the developer switch's `multi-draw`, so
+/// the separate calls are proved on any driver.
+pub fn multi_draw_draws(vendor: &str, without: Without) -> bool {
+    let amd_own = vendor.starts_with("ATI Technologies") || vendor.starts_with("Advanced Micro Devices");
+    !amd_own && !without.multi_draw
 }
 
 /// The next fewer samples to try for a multisampled buffer the driver did not complete: half
@@ -92,7 +108,7 @@ impl Limits {
         half_float_samples: i32::MAX,
         storage: true,
         fragment_units: i32::MAX,
-        without: Without { half_float: false, half_float_samples: false, storage: false, units: false },
+        without: Without { half_float: false, half_float_samples: false, storage: false, units: false, multi_draw: false },
     };
 
     /// As `self`, less what the developer switch withholds.
@@ -290,6 +306,16 @@ mod tests {
     }
 
     #[test]
+    fn amds_own_driver_draws_each_range_of_a_cut_mesh_by_itself() {
+        let none = Without::default();
+        // The vendor strings the reports name: AMD's Windows driver, then Mesa's and NVIDIA's.
+        assert!(!multi_draw_draws("ATI Technologies Inc.", none));
+        assert!(!multi_draw_draws("Advanced Micro Devices, Inc.", none));
+        assert!(multi_draw_draws("AMD", none) && multi_draw_draws("Mesa", none) && multi_draw_draws("NVIDIA Corporation", none));
+        assert!(!multi_draw_draws("NVIDIA Corporation", Without::named("multi-draw").unwrap()));
+    }
+
+    #[test]
     fn a_driver_without_a_feature_is_given_the_next_best_thing() {
         let driver = Limits { half_float: true, samples: 8, half_float_samples: 8, storage: true, fragment_units: 32, without: Without::default() };
         assert_eq!(driver.less(Without::default()), driver);
@@ -305,7 +331,7 @@ mod tests {
         assert_eq!(driver.less(Without::named("texture-units").unwrap()).fragment_units, UNITS_PROMISED);
         // A driver that promises fewer keeps its own number.
         assert_eq!(Limits { fragment_units: 8, ..driver }.less(Without::ALL).fragment_units, 8);
-        assert!(driver.less(Without::ALL).line().ends_with("without half-float, half-float-msaa, texture-storage, texture-units"));
+        assert!(driver.less(Without::ALL).line().ends_with("without half-float, half-float-msaa, texture-storage, texture-units, multi-draw"));
         assert_eq!(driver.line(), "half-float targets yes, samples 8 (half-float 8), texture storage yes, 32 textures in a fragment shader");
     }
 
