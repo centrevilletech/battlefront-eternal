@@ -132,13 +132,13 @@ const PASSING_GRACE: Duration = Duration::from_secs(60);
 
 /// Removes the cached roots in `.overlay/` under `mods_dir`, except those a battle holds
 /// ([`hold_overlay`]) and the folders a composition is being built in or moved away from: a server
-/// playing one goes on reading it while a mod is prepared or removed beside it.
-pub fn prune_overlay_cache(mods_dir: &Path) {
+/// playing one goes on reading it while a mod is prepared or removed beside it. `now` is the
+/// caller's clock: the simulation's crates read none (docs/invariants.md rule 2).
+pub fn prune_overlay_cache(mods_dir: &Path, now: SystemTime) {
     let dir = mods_dir.join(OVERLAY_CACHE_DIR);
     let Ok(entries) = fs::read_dir(&dir) else {
         return;
     };
-    let now = SystemTime::now();
     for entry in entries.flatten() {
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().into_owned();
@@ -312,21 +312,22 @@ pub struct MeasureOverlays {
 
 impl MeasureOverlays {
     /// A new, empty measuring folder in `mods_dir`. One an earlier run left (it stopped before
-    /// dropping it) goes once it is a day old.
+    /// dropping it) goes once it is a day older than this one, made now: the file system's time,
+    /// as the trim's ([`trim_cache`]), since the simulation's crates read no clock.
     pub fn new(mods_dir: &Path) -> Self {
         let parent = mods_dir.join(MEASURE_DIR);
-        if let Ok(entries) = fs::read_dir(&parent) {
-            let now = SystemTime::now();
+        let seq = WORK_SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = parent.join(format!("{}-{seq}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let made = fs::create_dir_all(&dir).and_then(|()| fs::metadata(&dir)).and_then(|m| m.modified());
+        if let (Ok(made), Ok(entries)) = (made, fs::read_dir(&parent)) {
             for entry in entries.flatten() {
-                let age = entry.metadata().and_then(|m| m.modified()).ok().and_then(|t| now.duration_since(t).ok());
+                let age = entry.metadata().and_then(|m| m.modified()).ok().and_then(|t| made.duration_since(t).ok());
                 if age.is_some_and(|age| age > Duration::from_secs(24 * 60 * 60)) {
                     let _ = fs::remove_dir_all(entry.path());
                 }
             }
         }
-        let seq = WORK_SEQ.fetch_add(1, Ordering::Relaxed);
-        let dir = parent.join(format!("{}-{seq}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
         Self { dir }
     }
 
@@ -384,8 +385,7 @@ fn compose_root_checked(
     // found and its hold: a few rounds settle it.
     for _ in 0..4 {
         if let Some((root, hold)) = find_composed(cache_dir, &slug, &key) {
-            // Used again: the newest for the trim, which goes by the marker's time.
-            let _ = fs::File::options().append(true).open(root.join(READY_MARKER)).and_then(|file| file.set_modified(SystemTime::now()));
+            mark_used(cache_dir, &root);
             return Ok(HeldRoot { root, hold: Some(hold) });
         }
         let suffix = unique_suffix();
@@ -2752,6 +2752,32 @@ fn write_twin_lists(work_family: &Path, lists: BTreeMap<String, Option<Value>>, 
     Ok(())
 }
 
+/// How far past the newest use in its folder a root used again is stamped ([`mark_used`]).
+const USED_STEP: Duration = Duration::from_millis(1);
+
+/// A cached root's last use as the trim ([`trim_cache`]) reads it: its ready marker's time (moved
+/// on when it is used again, [`mark_used`]), else `made`, the folder's.
+fn last_used(root: &Path, made: SystemTime) -> SystemTime {
+    fs::metadata(root.join(READY_MARKER)).and_then(|m| m.modified()).unwrap_or(made)
+}
+
+/// Marks the cached root `root` used again: its marker's time goes just past the newest use of
+/// anything in `cache_dir`, so the trim takes it last. The times are the file system's own (each
+/// marker is stamped as it is written), since the simulation's crates read no clock
+/// (docs/invariants.md rule 2).
+fn mark_used(cache_dir: &Path, root: &Path) {
+    let Ok(entries) = fs::read_dir(cache_dir) else {
+        return;
+    };
+    let newest = entries
+        .flatten()
+        .filter_map(|entry| Some(last_used(&entry.path(), entry.metadata().and_then(|m| m.modified()).ok()?)))
+        .max();
+    if let Some(stamp) = newest.and_then(|newest| newest.checked_add(USED_STEP)) {
+        let _ = fs::File::options().append(true).open(root.join(READY_MARKER)).and_then(|file| file.set_modified(stamp));
+    }
+}
+
 fn trim_cache(cache_dir: &Path, keep_slug: &str) {
     let Ok(entries) = fs::read_dir(cache_dir) else {
         return;
@@ -2769,8 +2795,7 @@ fn trim_cache(cache_dir: &Path, keep_slug: &str) {
             .metadata()
             .and_then(|m| m.modified())
             .unwrap_or(UNIX_EPOCH);
-        // A root's last use: its marker's time (touched when reused), else the folder's.
-        let used = fs::metadata(path.join(READY_MARKER)).and_then(|m| m.modified()).unwrap_or(mtime);
+        let used = last_used(&path, mtime);
         if is_passing(&name) {
             if !in_progress(&path, reference) {
                 let _ = fs::remove_dir_all(&path);

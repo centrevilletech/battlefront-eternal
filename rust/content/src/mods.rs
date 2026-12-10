@@ -2117,7 +2117,7 @@ mod tests {
         assert_eq!(fs::read_to_string(lib2.join("sides/aaa/units.json")).unwrap(), r#"{"units":{"trooper":{"hp":100}}}"#);
         assert_eq!(fs::read_to_string(lib2.join("sides/aaa/textures/skin.png")).unwrap(), "BASE_PNG");
 
-        prune_overlay_cache(&mods_dir);
+        prune_overlay_cache(&mods_dir, std::time::SystemTime::now());
         assert!(!mods_dir.join(".overlay").exists());
         let _ = fs::remove_dir_all(&root);
     }
@@ -4145,7 +4145,7 @@ mod tests {
         assert_eq!(battle_content_root(&mods_dir, &library, GameFamily::Swbf2, "qq1", None), again, "and found there again");
         drop(hold);
         // No longer held, the older one goes.
-        prune_overlay_cache(&mods_dir);
+        prune_overlay_cache(&mods_dir, std::time::SystemTime::now());
         assert!(!composed.exists() && !again.exists());
         let third = battle_content_root(&mods_dir, &library, GameFamily::Swbf2, "qq1", None);
         assert_eq!(third, composed, "the composition under its own name");
@@ -4162,11 +4162,11 @@ mod tests {
         // A build another composer has just begun.
         let work = mods_dir.join(".overlay/.work-swbf2-qq1-0000000000000000-1-1");
         fs::create_dir_all(crate::layout::family_dir(&work, GameFamily::Swbf2)).unwrap();
-        prune_overlay_cache(&mods_dir);
+        prune_overlay_cache(&mods_dir, std::time::SystemTime::now());
         assert!(work.is_dir(), "a build in progress is left to finish");
         assert!(plays_the_replacement(&composed), "a held root stays");
         drop(hold);
-        prune_overlay_cache(&mods_dir);
+        prune_overlay_cache(&mods_dir, std::time::SystemTime::now());
         assert!(!composed.exists(), "a root no battle holds goes");
         let _ = fs::remove_dir_all(&root);
     }
@@ -4177,13 +4177,13 @@ mod tests {
         let (library, mods_dir) = one_replacement(&root);
         let held = battle_content_root_held(&mods_dir, &library, GameFamily::Swbf2, "qq1", None);
         assert!(held.hold.is_some(), "{}", held.root.display());
-        prune_overlay_cache(&mods_dir);
+        prune_overlay_cache(&mods_dir, std::time::SystemTime::now());
         assert!(plays_the_replacement(&held.root), "no prune takes it while the battle keeps it");
         let again = battle_content_root_held(&mods_dir, &library, GameFamily::Swbf2, "qq1", None);
         assert_eq!(again.root, held.root, "the same root, held twice");
         let path = held.root.clone();
         drop((held, again));
-        prune_overlay_cache(&mods_dir);
+        prune_overlay_cache(&mods_dir, std::time::SystemTime::now());
         assert!(!path.exists());
         let _ = fs::remove_dir_all(&root);
     }
@@ -4196,7 +4196,7 @@ mod tests {
         let root = temp_dir("compose-race");
         let (library, mods_dir) = one_replacement(&root);
         for round in 0..8 {
-            prune_overlay_cache(&mods_dir);
+            prune_overlay_cache(&mods_dir, std::time::SystemTime::now());
             let barrier = std::sync::Barrier::new(3);
             let done = AtomicU32::new(0);
             let roots: Vec<HeldRoot> = std::thread::scope(|scope| {
@@ -4212,11 +4212,11 @@ mod tests {
                     .collect();
                 barrier.wait();
                 while done.load(Ordering::SeqCst) < 2 {
-                    prune_overlay_cache(&mods_dir);
+                    prune_overlay_cache(&mods_dir, std::time::SystemTime::now());
                 }
                 composers.into_iter().map(|composer| composer.join().unwrap()).collect()
             });
-            prune_overlay_cache(&mods_dir);
+            prune_overlay_cache(&mods_dir, std::time::SystemTime::now());
             for held in &roots {
                 assert_ne!(held.root, library, "round {round}: composed, not the library");
                 assert!(held.hold.is_some(), "round {round}");

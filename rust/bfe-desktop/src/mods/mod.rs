@@ -930,7 +930,7 @@ impl ModContext {
         }
         if let Some(aside) = previous {
             // Battles composed with the earlier files are made again; no other mod's files are touched.
-            prune_overlay_cache(&self.mods_dir);
+            prune_overlay_cache(&self.mods_dir, std::time::SystemTime::now());
             let _ = fs::remove_dir_all(aside);
         }
         if self.toolchain.is_some() && is_preparable(&record) && prepare_now {
@@ -1370,7 +1370,7 @@ impl ModContext {
                 let _ = fs::remove_dir_all(entry.path());
             }
         }
-        prune_overlay_cache(&self.mods_dir);
+        prune_overlay_cache(&self.mods_dir, std::time::SystemTime::now());
         write_mod_record(&mod_dir, &record)?;
         if let Some(check) = self.play_check.filter(|_| !record.replaces.is_empty()) {
             let mut checking = ModInstallProgress::new(mod_id, ModInstallPhase::Finishing, "Checking how it plays online", "");
@@ -1419,7 +1419,7 @@ impl ModContext {
             // With the last mod gone the state file goes too (save_state writes nothing then).
             self.save_state(&state)?;
         }
-        prune_overlay_cache(&self.mods_dir);
+        prune_overlay_cache(&self.mods_dir, std::time::SystemTime::now());
         Ok(())
     }
 
