@@ -50,8 +50,20 @@ pub const TURRET_POOL: f64 = 64.0;
 pub fn owned_list_name(class: &str, turret: bool) -> &str {
     if turret { TURRET_LIST } else { class }
 }
-const SOLDIER_RADIUS: f64 = 0.35; // m, the soldier's body for pickups
-const SOLDIER_HEIGHT: f64 = 1.55; // m
+/// The upright cylinder a power-up touches a hull by, about its origin:
+/// radius, height and the middle's height (World::taker_body).
+pub(crate) const HULL_TAKER: [f64; 3] = [0.35, 1.55, 0.775];
+
+/// Whether a sphere (centre `c`, radius `r`) touches an upright cylinder
+/// standing at `feet` (`body`: its radius, height and middle's height).
+fn touches(c: Vec3, r: f64, feet: Vec3, [radius, height, middle]: [f64; 3]) -> bool {
+    let across = js_hypot(&[c[0] - feet[0], c[2] - feet[2]]);
+    let bottom = feet[1] + middle - height * 0.5;
+    let top = feet[1] + middle + height * 0.5;
+    let out = js_max(across - radius, 0.0);
+    let gap = js_max(js_max(bottom - c[1], c[1] - top), 0.0);
+    out * out + gap * gap <= r * r
+}
 
 /// A deployed 2005 auto turret's head and gun, kept by the world beside its
 /// item (World::turrets): the item's own yaw is the head's heading.
@@ -1017,7 +1029,9 @@ impl<'a, W: World + ?Sized> Cx<'a, W> {
     }
 
     /// offer: a power-up, taken by the first soldier touching it
-    /// that gets something.
+    /// that gets something. Its sphere touches his main body, as in the 2004
+    /// game's collision pass: the body his collision holds off a wall still
+    /// reaches an item lying at that wall.
     fn offer(&mut self, r: Ref<Item>, targets: usize) {
         let (landed, age, center, turn, position, radius, def) = {
             let i = self.item(r);
@@ -1033,11 +1047,8 @@ impl<'a, W: World + ?Sized> Cx<'a, W> {
         let c = add(c, position);
         for index in 0..targets {
             let p = self.w.standing(index);
-            let across = js_hypot(&[c[0] - p[0], c[2] - p[2]]);
-            if across > SOLDIER_RADIUS + radius {
-                continue;
-            }
-            if c[1] < p[1] - radius || c[1] > p[1] + SOLDIER_HEIGHT + radius {
+            let body = self.w.taker_body(index);
+            if !touches(c, radius, p, body) {
                 continue;
             }
             if self.w.give(index, def) {
@@ -1114,6 +1125,12 @@ mod tests {
         blasts: Vec<OrdnanceOwner>,
         sights: usize,
         walled: bool,
+        // A wall standing on the floor, its face at this x and solid beyond
+        // it; the one taker a power-up is offered to (his feet and his
+        // body), and what he took.
+        wall: Option<f64>,
+        taker: Option<(Vec3, [f64; 3])>,
+        taken: Vec<DefId>,
     }
 
     /// What the stand-in's mine watches, measured as F3 measures it.
@@ -1144,6 +1161,13 @@ mod tests {
             if let Some((body, hull)) = self.deck {
                 if self.store.vehicle.get(hull).is_some_and(|v| v.alive && v.matrix[12] == 0.0) {
                     plane(1.0, Some(body), &|p| (3.0..=6.0).contains(&p[0]));
+                }
+            }
+            if let Some(face) = self.wall.filter(|_| direction[0] > 0.0) {
+                let distance = (face - origin[0]) / direction[0];
+                let point = add_scaled(origin, direction, distance);
+                if distance >= 0.0 && distance <= far && point[1] >= 0.0 && best.as_ref().is_none_or(|b| distance < b.distance) {
+                    best = Some(Hit { distance, point, normal: [-1.0, 0.0, 0.0], terrain: false, body: None });
                 }
             }
             best
@@ -1232,9 +1256,10 @@ mod tests {
                 }
             }
         }
-        fn standing(&mut self, _index: usize) -> Vec3 { unimplemented!() }
-        fn give(&mut self, _index: usize, _def: DefId) -> bool { unimplemented!() }
-        fn pickup(&mut self, _def: DefId, _position: Vec3) { unimplemented!() }
+        fn standing(&mut self, _index: usize) -> Vec3 { self.taker.expect("a taker").0 }
+        fn taker_body(&mut self, _index: usize) -> [f64; 3] { self.taker.expect("a taker").1 }
+        fn give(&mut self, _index: usize, _def: DefId) -> bool { true }
+        fn pickup(&mut self, def: DefId, _position: Vec3) { self.taken.push(def); }
     }
 
     fn stand(soldier: bool, deck: bool) -> Stand {
@@ -1259,7 +1284,7 @@ mod tests {
         landmine.explosion_trigger = num(1.0);
         let defs = Defs { item: vec![item("mine", Field::Undefined), item("mine", num(5.0)), item("powerupitem", num(30.0)), landmine], ..Default::default() };
         Stand { store, strings: Strings::default(), defs, soldier, deck, creature: false, target: None, explosions: Vec::new(),
-            turrets: Vec::new(), blasts: Vec::new(), sights: 0, walled: false }
+            turrets: Vec::new(), blasts: Vec::new(), sights: 0, walled: false, wall: None, taker: None, taken: Vec::new() }
     }
 
     /// An item of `def` thrown by `owner` from `from` at `velocity`, flown
@@ -1690,6 +1715,37 @@ mod tests {
         let (mut w, turret) = turret_stand();
         let r = throw_as(&mut w, turret, ItemOwner::Null, [0.0, 0.5, 0.0], [0.0, -1.0, 0.0]);
         assert!(at(&w, r).landed && at(&w, r).up == UP);
+    }
+
+    /// A power-up that drifts into a wall settles against it. A soldier
+    /// walking at it is stopped by his own collision spheres, his feet 0.74 m
+    /// off the wall: his main body still touches the item, as in the 2004
+    /// game; the narrow 0.35 m reach it had before did not.
+    #[test]
+    fn a_soldier_held_off_a_wall_takes_a_power_up_lying_against_it() {
+        use crate::movement::soldier::{standing_parts, STAND_SLACK};
+        use crate::units::separate::MAIN_STAND;
+        let mut w = stand(false, false);
+        w.wall = Some(1.0);
+        let item = throw_as(&mut w, POWERUP, ItemOwner::Null, [0.9, 0.6, 0.0], [0.5, 0.0, 0.0]);
+        let (c, landed) = (at(&w, item).position, at(&w, item).landed);
+        assert!(landed && (c[0] - 1.0).abs() < 1e-9 && c[1] > 0.3 && c[1] < 0.5, "settled against the wall: {c:?}");
+        // Facing the wall (+x), his lower sphere stops at it.
+        let [(lower, r), _] = standing_parts([0.0; 3], std::f64::consts::FRAC_PI_2);
+        let feet = [1.0 - r - STAND_SLACK - lower[0], 0.0, 0.0];
+        assert!((feet[0] - 0.26).abs() < 1e-9, "{feet:?}");
+        assert!(!touches(c, 0.2, feet, HULL_TAKER), "the narrow reach misses it");
+        // A step back from there, he does not reach it either.
+        w.taker = Some(([feet[0] - 0.1, 0.0, 0.0], MAIN_STAND));
+        Cx::new(&mut w).items_update(1.0 / 60.0, 1);
+        assert!(w.taken.is_empty() && at(&w, item).gone != Some(true));
+        w.taker = Some((feet, MAIN_STAND));
+        Cx::new(&mut w).items_update(1.0 / 60.0, 1);
+        assert_eq!(w.taken, [POWERUP]);
+        // Measured as a sphere against the cylinder: over its top edge the
+        // reach rounds off.
+        let top = [0.57 + 0.1, 1.725 + 0.1, 0.0];
+        assert!(touches(top, 0.15, [0.0; 3], MAIN_STAND) && !touches(top, 0.14, [0.0; 3], MAIN_STAND));
     }
 
     #[test]

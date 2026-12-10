@@ -11,10 +11,24 @@ use three::Vector3;
 use crate::store::Slab;
 
 /// main_body by posture: radius, height and the middle's height.
-const MAIN_STAND: [f64; 3] = [0.57, 1.65, 0.9];
+pub(crate) const MAIN_STAND: [f64; 3] = [0.57, 1.65, 0.9];
 const MAIN_CROUCH: [f64; 3] = [0.45, 1.45, 0.65];
 const MAIN_PRONE: [f64; 3] = [0.8, 0.45, 0.25];
 const WALKER_BODY: [f64; 3] = [1.0, 2.0, 1.0];
+
+/// A unit's main_body (a droideka's walker body): radius, height and the
+/// middle's height above its feet. The collision pass bumps a power-up with
+/// it too (items::Cx::offer).
+pub(crate) fn main_body(unit: &Unit) -> [f64; 3] {
+    if unit.walker {
+        return WALKER_BODY;
+    }
+    match unit.hit_posture() {
+        HitPosture::Stand => MAIN_STAND,
+        HitPosture::Crouch => MAIN_CROUCH,
+        HitPosture::Prone => MAIN_PRONE,
+    }
+}
 
 /// Who pushes whom this tick, beyond the units themselves: the battle's
 /// own player (who is left out while he drives, mans a gun or is dead),
@@ -90,16 +104,7 @@ pub fn separate(registry: &Units, units: &mut Slab<Unit>, scope: &Scope, p: &mut
     for i in 0..n {
         let unit = units.get(p.ids[i]).unwrap();
         let pos = unit.position();
-        let body = if unit.walker {
-            WALKER_BODY
-        } else {
-            match unit.hit_posture() {
-                HitPosture::Stand => MAIN_STAND,
-                HitPosture::Crouch => MAIN_CROUCH,
-                HitPosture::Prone => MAIN_PRONE,
-            }
-        };
-        let (r, h, y) = (body[0], body[1], body[2]);
+        let [r, h, y] = main_body(unit);
         p.r[i] = r;
         p.bottom[i] = pos.y + y - h / 2.0;
         p.top[i] = pos.y + y + h / 2.0;

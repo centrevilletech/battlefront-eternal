@@ -395,6 +395,16 @@ pub(crate) fn standing_in(world_ctx: &mut crate::world::owner::World, index: usi
         [p.x,p.y,p.z]
     } else { world_ctx.sim.store.vehicle.get(row.hull.unwrap()).unwrap().position }
 }
+/// The upright cylinder a power-up touches a taker by: a soldier's or a
+/// droideka's main body, the one the 2004 game's collision pass bumps him
+/// with (by posture), so one his collision holds against a wall still
+/// reaches an item lying at it; a hull's narrow one about its origin.
+pub(crate) fn taker_body_in(world_ctx: &mut crate::world::owner::World, index: usize) -> [f64; 3] {
+    match super::f3::items_in(&mut world_ctx.units).targets[index].unit {
+        Some(r) => super::separate::main_body(world_ctx.sim.store.unit.get(r).unwrap()),
+        None => crate::items::HULL_TAKER,
+    }
+}
 // A mine's trigger measures everyone to the sphere a blast measures him to,
 // as the 2004 game's do: a hull's about its model, turned with it.
 pub(crate) fn watch_in(world_ctx: &mut crate::world::owner::World, index: usize, team: f64) -> crate::ordnance::world::Watched {
