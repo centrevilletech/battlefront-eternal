@@ -46,9 +46,14 @@ pub fn valid_field(text: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
 }
 
-/// An era field: `cw`, `gcw` or empty.
+/// An era field: `cw`, `gcw`, a single lowercase custom era code (`a-z`, `0-9`), or empty.
 pub fn valid_era(text: &str) -> bool {
     matches!(text, "" | "cw" | "gcw")
+        || (text.len() == 1
+            && {
+                let b = text.as_bytes()[0];
+                b.is_ascii_lowercase() || b.is_ascii_digit()
+            })
 }
 
 /// Whether a server rotation or host playlist entry is a 2005 entry: the
@@ -166,8 +171,10 @@ impl Entry {
     /// The era a battle of this entry's query reads: its own, or for an entry that
     /// left it empty the era of the side it starts on ([`Entry::side`]), which
     /// [`content_query`] adds to its content query.
-    pub fn played_era(&self) -> &'static str {
-        if self.side() == "all" {
+    pub fn played_era(&self) -> &str {
+        if let Some(era) = self.era.as_deref() {
+            era
+        } else if self.side() == "all" {
             "gcw"
         } else {
             "cw"
@@ -195,7 +202,9 @@ pub fn map_title(map: &str) -> Option<&'static str> {
         "nab2" => "Naboo",
         "pol1" => "Polis Massa",
         "spa1" => "Space Yavin",
+        "spa2" => "Space Coruscant",
         "spa3" => "Space Kashyyyk",
+        "spa4" => "Space Mustafar",
         "spa6" => "Space Mygeeto",
         "spa7" => "Space Felucia",
         "spa8" => "Space Hoth",
@@ -220,6 +229,24 @@ pub fn mode_name(mode: &str) -> Option<&'static str> {
         "eli" | "ass" => "Assault",
         "hunt" => "Hunt",
         "xl" => "XL",
+        "c" => "Campaign",
+        "obj" => "Objective",
+        "siege" | "seige" => "Siege",
+        "uber" => "Uber",
+        "ord66" => "Order 66",
+        "dm" => "Deathmatch",
+        "tdm" => "Team Deathmatch",
+        "bf1" => "Battlefront 1",
+        "holo" => "Holocron",
+        "space" => "Space",
+        "hctf" => "Hero CTF",
+        "lms" => "Last Man Standing",
+        "race" => "Race",
+        "koh" => "King of the Hill",
+        "surv" => "Survival",
+        "rpg" => "RPG",
+        "wav" => "Wave",
+        "ctrl" => "Control",
         _ => return None,
     })
 }
@@ -293,6 +320,19 @@ mod tests {
             assert!(Entry::parse_complete(&bad).is_none(), "{bad}");
             assert!(Entry::parse_short(&bad).is_none(), "{bad}");
         }
+    }
+
+    #[test]
+    fn custom_single_char_eras_and_extended_modes_parse_cleanly() {
+        let custom = Entry::parse_complete("swbf2/val1:k:siege").unwrap();
+        assert_eq!(custom.era.as_deref(), Some("k"));
+        assert_eq!(custom.played_era(), "k");
+        assert_eq!(custom.format(), "swbf2/val1:k:siege");
+        assert_eq!(Entry::parse_short("swbf2/val1:1:c").unwrap().played_era(), "1");
+        assert_eq!(mode_name("c"), Some("Campaign"));
+        assert_eq!(mode_name("siege"), Some("Siege"));
+        assert_eq!(map_title("spa2"), Some("Space Coruscant"));
+        assert_eq!(map_title("spa4"), Some("Space Mustafar"));
     }
 
     #[test]

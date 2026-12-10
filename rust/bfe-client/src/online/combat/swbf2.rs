@@ -89,6 +89,11 @@ pub struct MissionEffects {
     pub(in crate::online) powers: powers::PowerEffects,
     beams: Option<beams::Beams>,
     dust: Option<dust::SpaceDust>,
+    /// Client-only player choice for drawing medal buff aura particle effects
+    /// (`BuffHealthEffect`/`BuffOffenseEffect`/`BuffDefenseEffect`,
+    /// `com_sfx_buffed_{regen,offense,defense}`). Combat buff values stay in simulation.
+    award_effects: bool,
+    award_aura_groups: Vec<usize>,
     pub(super) display_dt: f64,
     pub bursts: u32,
     pub refused: u32,
@@ -115,6 +120,29 @@ fn resolve_group(
     }
     found
 }
+fn binding_in(
+    groups: &Groups,
+    award_effects: bool,
+    award_aura_groups: &[usize],
+    owner: &str,
+    property: &str,
+    variant: usize,
+) -> Option<usize> {
+    if !award_effects && MissionEffects::is_award_aura_field(property) {
+        return None;
+    }
+    let group = groups
+        .get(owner)
+        .and_then(|s| s.get(property))
+        .and_then(|list| list.get(variant))
+        .copied()
+        .flatten()?;
+    if !award_effects && award_aura_groups.contains(&group) {
+        return None;
+    }
+    Some(group)
+}
+
 fn values<'a>(value: &'a Value, key: &str) -> impl Iterator<Item = &'a str> {
     value
         .get(key)
@@ -282,6 +310,11 @@ impl MissionEffects {
         }
         let powers = powers::PowerEffects::new(battle, &combat.effect_names)?;
         let events = events::EventBindings::new(pack, &groups);
+        let award_aura_groups: Vec<usize> = combat
+            .effect_names
+            .iter()
+            .filter_map(|(name, id)| Self::is_award_aura_effect(name).then_some(*id))
+            .collect();
         Ok(Self {
             groups,
             events,
@@ -315,6 +348,8 @@ impl MissionEffects {
             powers,
             beams,
             dust,
+            award_effects: battle.award_effects,
+            award_aura_groups,
             display_dt: 0.,
             bursts: 0,
             refused: 0,
@@ -431,14 +466,30 @@ impl MissionEffects {
         self.pending_launches.clear();
     }
 
+    /// Class properties cleared by `award-effects = off` (`ff_CommandRemoveAwardEffects`).
+    pub fn is_award_aura_field(property: &str) -> bool {
+        property.eq_ignore_ascii_case("BuffHealthEffect")
+            || property.eq_ignore_ascii_case("BuffOffenseEffect")
+            || property.eq_ignore_ascii_case("BuffDefenseEffect")
+    }
+    /// Aura particle effect names cleared by `award-effects = off`.
+    pub fn is_award_aura_effect(name: &str) -> bool {
+        name.eq_ignore_ascii_case("com_sfx_buffed_regen")
+            || name.eq_ignore_ascii_case("com_sfx_buffed_offense")
+            || name.eq_ignore_ascii_case("com_sfx_buffed_defense")
+    }
+    /// Whether this client draws medal buff aura particles.
+    pub fn award_effects_enabled(&self) -> bool {
+        self.award_effects
+    }
+    /// Toggle medal buff aura particle drawing on this client (presentation-only).
+    pub fn set_award_effects(&mut self, enabled: bool) {
+        self.award_effects = enabled;
+    }
+
     /// Resolve once for a contact, deflection or force-power source. Repeated fields retain their order.
     pub fn binding(&self, owner: &str, property: &str, variant: usize) -> Option<usize> {
-        self.groups
-            .get(owner)
-            .and_then(|s| s.get(property))
-            .and_then(|groups| groups.get(variant))
-            .copied()
-            .flatten()
+        binding_in(&self.groups, self.award_effects, &self.award_aura_groups, owner, property, variant)
     }
     /// Submit a contact plane or activation at its observed simulation tick.
     pub fn observe(&mut self, event: Burst) {
@@ -451,6 +502,9 @@ impl MissionEffects {
         }
     }
     fn enqueue(&mut self, event: Burst, release: Option<f64>) -> bool {
+        if !self.award_effects && self.award_aura_groups.contains(&event.group) {
+            return false;
+        }
         if event.group >= self.group_count {
             return false;
         }
@@ -679,5 +733,43 @@ mod tests {
         let mut groups = Groups::new();
         groups.insert("wpnc/lance".to_owned(), fields);
         assert_eq!(flash(&groups, "wpnc/lance"), vec![3, 4]);
+    }
+
+    #[test]
+    fn award_effects_predicate_matches_only_the_three_medal_aura_fields_and_effects() {
+        for field in ["BuffHealthEffect", "BuffOffenseEffect", "BuffDefenseEffect", "buffhealtheffect"] {
+            assert!(MissionEffects::is_award_aura_field(field));
+        }
+        assert!(!MissionEffects::is_award_aura_field("PlayEffectOnOwner"));
+        assert!(!MissionEffects::is_award_aura_field("ImpactEffect"));
+
+        for fx in ["com_sfx_buffed_regen", "com_sfx_buffed_offense", "com_sfx_buffed_defense", "COM_SFX_BUFFED_OFFENSE"] {
+            assert!(MissionEffects::is_award_aura_effect(fx));
+        }
+        // Officer power buff auras are distinct from medal award auras and stay unaffected.
+        assert!(!MissionEffects::is_award_aura_effect("com_sfx_buff_defense"));
+        assert!(!MissionEffects::is_award_aura_effect("com_sfx_buff_poison"));
+
+        let mut fields = BTreeMap::new();
+        fields.insert("BuffOffenseEffect".to_owned(), vec![Some(1)]);
+        fields.insert("BuffDefenseEffect".to_owned(), vec![Some(2)]);
+        fields.insert("BuffHealthEffect".to_owned(), vec![Some(3)]);
+        fields.insert("PlayEffectOnOwner".to_owned(), vec![Some(4)]);
+        fields.insert("ImpactEffect".to_owned(), vec![Some(5)]);
+        let mut groups = Groups::new();
+        groups.insert("entc/trooper".to_owned(), fields);
+        let auras = [1, 2, 3];
+
+        // Award effects off: the three medal aura bindings return None while non-award effects draw.
+        assert_eq!(binding_in(&groups, false, &auras, "entc/trooper", "BuffOffenseEffect", 0), None);
+        assert_eq!(binding_in(&groups, false, &auras, "entc/trooper", "BuffDefenseEffect", 0), None);
+        assert_eq!(binding_in(&groups, false, &auras, "entc/trooper", "BuffHealthEffect", 0), None);
+        assert_eq!(binding_in(&groups, false, &auras, "entc/trooper", "PlayEffectOnOwner", 0), Some(4));
+        assert_eq!(binding_in(&groups, false, &auras, "entc/trooper", "ImpactEffect", 0), Some(5));
+
+        // Award effects on: all three medal aura bindings resolve normally.
+        assert_eq!(binding_in(&groups, true, &auras, "entc/trooper", "BuffOffenseEffect", 0), Some(1));
+        assert_eq!(binding_in(&groups, true, &auras, "entc/trooper", "BuffDefenseEffect", 0), Some(2));
+        assert_eq!(binding_in(&groups, true, &auras, "entc/trooper", "BuffHealthEffect", 0), Some(3));
     }
 }

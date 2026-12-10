@@ -8,7 +8,7 @@ use bfe_content::Value;
 use bfe_content_native::{loader::authored_json, BattleContent};
 use bfe_presentation::{
     ordnance::style,
-    ordnance_layout::{ordnance_limits as limits, ordnance_style as s},
+    ordnance_layout::{ordnance_limits as limits, ordnance_style as s, ordnance_style_flag as sf},
 };
 use std::collections::BTreeMap;
 use three::{Matrix4, Quaternion, Vector3};
@@ -95,6 +95,14 @@ pub(in crate::online::combat) fn prepare_rounds(
             row[s::BEAM_GLOW_WIDTH] = beam_glow_width(def);
         }
         let texture = def.get("LaserTexture").and_then(Value::as_str);
+        // A class whose look an enabled mod changed keeps it (combat.rs BOLT_LOOK).
+        let changes = &battle.mod_changes;
+        if changes.class_look("ordc", name.strip_prefix("ordc/").unwrap_or(name), super::super::BOLT_LOOK)
+            || texture.is_some_and(|t| changes.picture(t))
+        {
+            row[s::STYLE_FLAGS] = f64::from(row[s::STYLE_FLAGS] as u32 | 1 << sf::CLASSIC);
+            crate::online::mod_look("round", name);
+        }
         let batches = [
             texture.and_then(|s| prepared.ordnance(s)),
             prepared.ordnance("lightglow"),
@@ -508,6 +516,7 @@ impl Rounds {
                     enhanced_blast: None,
                     rail: None,
                     fade_out_ticks: 0.,
+                    classic: row[s::STYLE_FLAGS] as u32 & 1 << sf::CLASSIC != 0,
                 });
                 i
             };

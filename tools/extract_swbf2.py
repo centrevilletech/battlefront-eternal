@@ -238,6 +238,8 @@ def _finalize_bounds(bounds):
 
 
 _AUDIO_REGION_PREFIXES = ("soundstream", "soundstatic", "soundspace")
+# The widest battle the wire carries on an axis, its 64 m margins left out (bfe-presentation PositionBounds).
+_BATTLE_SPAN_METRES = 65_536.0 - 2 * 64.0
 
 
 def _update_region_bounds(bounds, reg):
@@ -270,6 +272,11 @@ def _update_region_bounds(bounds, reg):
                   for i in range(3)]
     else:
         extent = [sx * abs(m[i]) + sy * abs(m[i+4]) + sz * abs(m[i+8]) for i in range(3)]
+    if "death" in rname and max(extent) > 2048.0:
+        return
+    # A volume wider on an axis than a battle can be (a kill floor laid 90 km wide under a mod's space battle)
+    # bounds the battle only along its other axes: on that axis it adds its centre.
+    extent = [0.0 if 2 * e > _BATTLE_SPAN_METRES else e for e in extent]
     for sign in (-1, 1):
         _update_bounds(bounds, [m[12+i] + sign * extent[i] for i in range(3)])
 
@@ -373,18 +380,75 @@ def _update_manifest_flight_bounds(bounds, manifest):
             _update_bounds(bounds, (cx, y, cz))
 
 
+def _extra_worlds(map_id, manifests, read, taken=()):
+    """The worlds a mod's missions of `map_id` read beside the map's own (tools/zero_addon.py mod_worlds), as
+    the game loads each world a mission reads: for each, its plan key and spelling, its archive, its own part
+    (the base section) and the layers the missions ask of it that it holds, as [(key, section)] and
+    {asked name: key}. A layer's key is its name, or the world's key and its name where `taken` (the map's
+    own layer keys) or another world has that name. A layer a mission asks of a world that does not hold it
+    loads nothing, as in the game."""
+    planned = zero_addon.mod_world(map_id)
+    if not planned or len(planned["worlds"]) < 2:
+        return []
+    from zero_mission2 import world_reads
+    taken = set(taken)
+    out = []
+    for world in planned["worlds"][1:]:
+        asked = []
+        for manifest in manifests:
+            for spelling, names in world_reads(manifest, planned.get("addOn")):
+                if spelling == world["read"]:
+                    asked.extend(n for n in names if n not in asked)
+        path = Path(world["path"])
+        data = read(path)
+        ws = zero_swbf2.world_sections(data, path.stem.lower(), asked, keep_unnamed=True)
+        if ws["base"] is None:
+            raise ValueError(f"{path}: not a valid ucfb map archive")
+        taken.add(world["key"])
+        layers, keys = [], {}
+        for name in asked:
+            sec = ws["layers"].get(f"{fnv1a(name):08x}")
+            if sec is None or sec["name"] != name:
+                print(f"  {map_id}: {world['read']} holds no layer {name}; its own part loads alone", flush=True)
+                continue
+            key = name if name not in taken else f"{world['key']}.{name}"
+            taken.add(key)
+            layers.append((key, sec))
+            keys[name] = key
+        out.append({"key": world["key"], "read": world["read"], "data": data, "base": ws["base"],
+                    "layers": layers, "keys": keys})
+    return out
+
+
+def _mission_layers(manifest, map_id, extra_worlds):
+    """The layer keys a mission's record activates: those of the map's own world it asks for, then for each
+    other world it reads, that world's own part and the layers it asks of it that the world holds."""
+    from zero_mission2 import world_reads
+    layers = list(mission_assets(manifest, map_id)["layers"])
+    reads = dict(world_reads(manifest, (zero_addon.mod_world(map_id) or {}).get("addOn")))
+    for world in extra_worlds:
+        if world["read"] in reads:
+            layers.append(world["key"])
+            layers.extend(world["keys"][n] for n in reads[world["read"]] if n in world["keys"])
+    return layers
+
+
 def _load_sky_subarchive(map_id, sky_sub=None):
-    """For space maps (spa*), read the planet's sub-archive inside spa/spa_sky.lvl."""
+    """For space maps (spa*), read the planet's sub-archive inside spa/spa_sky.lvl (in a mod's run, the sky
+    archive its missions read, tools/zero_addon.py mod_worlds)."""
     if not sky_sub:
         return None, None, None
-    sky_path = resolve(GAME, zero_family.profile("swbf2").planet_folder(map_id), "spa_sky.lvl")
+    planned = (zero_addon.mod_world(map_id) or {}).get("sky")
+    sky_path = (Path(planned["path"]) if planned else
+                resolve(GAME, zero_family.profile("swbf2").planet_folder(map_id), "spa_sky.lvl"))
     sky_bytes = sky_path.read_bytes()
     # Sky packages use the planet archive directory ids. Some never appear
     # as requests in a stock setup trace, but their folders still exist.
     planet_names = [p.name for p in GAME.iterdir() if p.is_dir()]
     sections = zero_swbf2.world_sections(sky_bytes, sky_path.stem, [sky_sub, *planet_names], keep_unnamed=True)
     selected, = zero_swbf2.requested_layers(sections["layers"], [sky_sub], sky_path.stem)
-    return sky_bytes, selected["range"], f"{sky_path.relative_to(GAME).as_posix()};{selected['name']}"
+    source = planned["read"] if planned else sky_path.relative_to(GAME).as_posix()
+    return sky_bytes, selected["range"], f"{source};{selected['name']}"
 
 
 def _lighting_from_swbf2(sky_info, lights_list, global_lights):
@@ -844,9 +908,14 @@ def extract_map_swbf2(name, shared, sides=(), sky_sub=None, manifest=None, manif
     print(f"map {name} (swbf2, {archive_path.name})...", flush=True)
 
     assets = merged_assets(manifests, name)
-    ws = zero_swbf2.world_sections(data, name, assets["layers"], name_parts=layer_name_parts(mission_archive(name)),
+    # The world's own name names its layers (a mod's add-on map may be fought in a world of another name).
+    world_id = archive_path.stem.lower()
+    ws = zero_swbf2.world_sections(data, world_id, assets["layers"], name_parts=layer_name_parts(mission_archive(name)),
                                    keep_unnamed=True)
     zero_swbf2.requested_layers(ws["layers"], assets["layers"], name)
+    # The other worlds a mod's missions of the map read, loaded beside its own (tools/zero_mod2.py world_plans).
+    own_keys = [sec["name"] or sec["hash"] for sec in ws["layers"].values()]
+    extra_worlds = _extra_worlds(name, manifests, read_archive, own_keys)
     base_sec = ws["base"]
     if base_sec is None:
         raise ValueError(f"{archive_path}: not a valid ucfb map archive")
@@ -858,15 +927,18 @@ def extract_map_swbf2(name, shared, sides=(), sky_sub=None, manifest=None, manif
     # turret package which the opening mission itself does not request.
     animated_names = set()
     placed_types = set()
-    for sec in [base_sec, *ws["layers"].values()]:
-        motion = zero_swbf2.world_animations(data, sec["worlds"])
+    world_sections = [(data, sec) for sec in [base_sec, *ws["layers"].values()]]
+    world_sections += [(x["data"], sec) for x in extra_worlds for sec in [x["base"], *(s for _, s in x["layers"])]]
+    for sec_data, sec in world_sections:
+        motion = zero_swbf2.world_animations(sec_data, sec["worlds"])
         sec["motion"] = motion
         animated_names.update(b["object"].lower() for g in motion["groups"].values() for b in g["bindings"])
         for h in motion["hierarchies"]:
             animated_names.update(n.lower() for n in [h["parent"], *h["children"]])
         for _, wb, we in sec["worlds"]:
-            placed_types.update(r["class"].lower() for r in instance_records(data, wb, we))
+            placed_types.update(r["class"].lower() for r in instance_records(sec_data, wb, we))
     sources = [(data, list(iter_all_archives(data)))]
+    sources.extend((x["data"], list(iter_all_archives(x["data"]))) for x in extra_worlds)
     if sky_bytes and sky_range:
         sources.append((sky_bytes, [sky_range]))
     sources.extend((d, list(iter_all_archives(d))) for d in shared)
@@ -1048,20 +1120,24 @@ def extract_map_swbf2(name, shared, sides=(), sky_sub=None, manifest=None, manif
     layers_dir = out / "layers"
     layer_index = {}
     layer_errors = []
-    for lsec in sorted(ws["layers"].values(), key=lambda sec: sec["name"] or sec["hash"]):
-        lname = lsec["name"] or lsec["hash"]
-        layer_index[lsec["hash"]] = lname
+    layer_jobs = [(data, lsec, lsec["name"] or lsec["hash"], base_sec["paths"])
+                  for lsec in sorted(ws["layers"].values(), key=lambda sec: sec["name"] or sec["hash"])]
+    layer_jobs += [(x["data"], sec, key, {**base_sec["paths"], **x["base"]["paths"]})
+                   for x in extra_worlds for key, sec in [(x["key"], x["base"]), *x["layers"]]]
+    for data_l, lsec, lname, world_paths in layer_jobs:
+        if data_l is data:
+            layer_index[lsec["hash"]] = lname
         if lname in layers_out:
             raise ValueError(f"{name}: layer key {lname!r} collides with an unnamed package")
         if "nameError" in lsec:
             layer_errors.append(lsec["nameError"])
             print(lsec["nameError"]["message"], file=sys.stderr)
-        folder = lname if re.fullmatch(r"[a-z0-9][a-z0-9_.-]*", lname) else lsec["hash"]
+        folder = lname if re.fullmatch(r"[a-z0-9][a-z0-9_.-]*", lname) else lsec.get("hash") or f"{fnv1a(lname):08x}"
         l_records = []
         l_regions = []
         for _, wb, we in lsec["worlds"]:
-            l_records.extend(instance_records(data, wb, we, zero_swbf2.property_name))
-            l_regions.extend(regions(data, wb, we))
+            l_records.extend(instance_records(data_l, wb, we, zero_swbf2.property_name))
+            l_regions.extend(regions(data_l, wb, we))
         all_class_names.update(r["class"].lower() for r in l_records)
         l_lights = []
         for lrec in lsec["lights"]:
@@ -1108,7 +1184,7 @@ def extract_map_swbf2(name, shared, sides=(), sky_sub=None, manifest=None, manif
 
         l_posts, l_placed = _summarize_placed_objects(l_records, classes_by_lower, locl, base_regions + l_regions, animated_names)
         # Resolve spawn paths referenced by layer command posts (against base + layer paths)
-        combined_paths = {**base_sec["paths"], **lsec["paths"]}
+        combined_paths = {**world_paths, **lsec["paths"]}
         path_lookup = {k.lower(): v for k, v in combined_paths.items()}
         l_spawns = {}
         for post in l_posts:
@@ -1117,8 +1193,8 @@ def extract_map_swbf2(name, shared, sides=(), sky_sub=None, manifest=None, manif
                 l_spawns[sp] = path_lookup[sp.lower()]
 
         layers_out[lname] = {
-            "hash": lsec["hash"],
-            "name": lsec["name"],
+            "hash": lsec.get("hash"),
+            "name": lsec.get("name"),
             "worlds": [w[0] for w in lsec["worlds"]],
             "worldAnimations": lsec["motion"],
             "instanceCount": len(l_records),
@@ -1132,7 +1208,7 @@ def extract_map_swbf2(name, shared, sides=(), sky_sub=None, manifest=None, manif
             "spawns": l_spawns,
             "paths": lsec["pathsDetail"],
             "regions": l_regions,
-            **world_navigation_records(data, lsec["worlds"]),
+            **world_navigation_records(data_l, lsec["worlds"]),
             "lights": l_lights,
             "placedObjects": l_placed,
         }
@@ -1162,7 +1238,7 @@ def extract_map_swbf2(name, shared, sides=(), sky_sub=None, manifest=None, manif
     all_placed = base_placed + [p for l in layers_out.values() for p in l["placedObjects"]]
     # An animation group none of whose objects any world places animates nothing in the game.
     placed_names = {(p.get("name") or "").lower() for p in all_placed}
-    for sec in [base_sec, *ws["layers"].values()]:
+    for _, sec in world_sections:
         groups = sec["motion"]["groups"]
         for group_name in [g for g, v in groups.items() if v["bindings"]
                            and not any(b["object"].lower() in placed_names for b in v["bindings"])]:
@@ -1255,7 +1331,7 @@ def extract_map_swbf2(name, shared, sides=(), sky_sub=None, manifest=None, manif
     wanted_tex.add(minimap_texture)
     texture_paths = _write_textures_once(write_textures, textures, wanted_tex, out / "textures")
 
-    _update_motion_bounds(bounds, [sec["motion"] for sec in [base_sec, *ws["layers"].values()]],
+    _update_motion_bounds(bounds, [sec["motion"] for _, sec in world_sections],
                           all_placed, live_models, prop_coll, prop_polys)
     for manifest in manifests:
         _update_manifest_flight_bounds(bounds, manifest)
@@ -1313,12 +1389,13 @@ def extract_map_swbf2(name, shared, sides=(), sky_sub=None, manifest=None, manif
         if not manifest.get("script"):
             continue
         index = index or script_index(mission_archive(name).read_bytes())
-        chain = script_chain(name, manifest, index)
+        chain = script_chain(name, manifest, index, named_for=(zero_addon.mod_world(name) or {}).get("nameOf"))
         chain.write(PUBLIC)
         for record in chain.manifest["scripts"]:
             if "error" in record:
                 print(f"{manifest['script']}: {record['error']}", flush=True)
-        manifest_out["missions"][manifest["script"]] = {**mission_assets(manifest, name), **chain.record()}
+        manifest_out["missions"][manifest["script"]] = {**mission_assets(manifest, name), **chain.record(),
+                                                        "layers": _mission_layers(manifest, name, extra_worlds)}
     if base_sec["portals"] is not None:
         manifest_out["portals"] = base_sec["portals"]
     if plan_data is not None:
@@ -1476,12 +1553,25 @@ def _combo_bindings(weapon, combos, available_banks, fps, animation_name=None):
                         clip = f"{crc(namespace + '_' + variant):08x}"
                         if clip in ids:
                             matches.append({"bank": bank, "crc": clip})
-                binding["clips"][action] = matches
                 usable = [m for m in matches if clips[m["bank"]][m["crc"]]["frames"] > 0]
+                part = None
+                if not usable and stem == action:
+                    # A bank can hold an action only as its upper-body clip (a mod's munge of a
+                    # stock clip): the action plays that clip over the legs' own motion.
+                    for bank, ids in clips.items():
+                        namespace = bank if bank.endswith("_" + suffix) else f"{bank}_{suffix}"
+                        clip = f"{crc(namespace + '_' + action + '_upper'):08x}"
+                        if clip in ids:
+                            matches.append({"bank": bank, "crc": clip})
+                    usable = [m for m in matches if clips[m["bank"]][m["crc"]]["frames"] > 0]
+                    part = "upper" if usable else None
+                binding["clips"][action] = matches
                 timing = None
                 if usable:
                     chosen = min(usable, key=lambda m: rank[m["bank"]])
                     timing = {**chosen, "frames": clips[chosen["bank"]][chosen["crc"]]["frames"], "fps": fps}
+                    if part:
+                        timing["part"] = part
                 binding["clipTiming"][action] = timing
             if state is not None:
                 playback = "once"
@@ -1752,7 +1842,7 @@ def extract_side_swbf2(side, units, shared, manifest=None):
                 if hilts:
                     w["saberHilts"] = hilts
                 edges = bladeless_edges(w, skel, animation_rigs.get(props.get("SkeletonName", "").lower()),
-                                        folded_skeletons)
+                                        folded_skeletons, folded_textures)
                 if edges:
                     w["bladelessEdges"] = edges
                 bindings = _combo_bindings(w, combos, character_banks, animations["fps"], props.get("AnimationName"))
@@ -2356,7 +2446,9 @@ def write_mission_audio(map_id, manifest, sides):
     for path in zero_family.profile("swbf2").shared_archive_paths(GAME):
         if path != ingame_path:
             sources.append((read_archive(path), ()))
+    addon_root = next((a.root for a in zero_addon.mod_add_ons() if a.name == map_id.lower()), None)
     result = write_audio(map_id, manifest["script"], calls, sides, data, armies, ingame,
+                         root=addon_root,
                          class_sections=sources, world_spans=world_spans, mission_reader=zero_sound2.mission_audio,
                          config_reader=zero_sound2.config_objects,
                          class_reader=lambda *read: zero_sound2.class_sounds(*read, memo=CLASSES),

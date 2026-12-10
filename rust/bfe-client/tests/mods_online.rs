@@ -47,7 +47,7 @@ fn a_server_plays_a_mods_map_with_a_player_who_has_it_and_names_it_to_others() {
     assert!(selection.sits_out(), "a player without the mod sits its map out");
     let client = LobbyClient::connect(endpoint, selection.join.clone().unwrap());
     let mut sitting = SitOut::new(client, address.clone(), lacking.query.clone(), Why::NoMap);
-    sitting.needs_mod = bfe_online::mods::mod_for_map(&lacking.mods, &selection.map).map(|m| m.name.clone());
+    sitting.needs = info::needed_mods(&lacking, &selection);
     let started = Instant::now();
     while sitting.client.lobby.notice.is_none() {
         assert!(started.elapsed() < Duration::from_secs(20), "no sit-out notice");

@@ -405,7 +405,13 @@ fn melee_spec(weapon: &Value, binding: &Value) -> Result<WeaponMeleeSpec, String
         let edge = spec.edges.get_mut(blade_count + attached + i).ok_or("too many blade sockets")?;
         for (field, out) in [("length", &mut edge.default_length), ("width", &mut edge.default_width)] {
             if let Some(value) = bladeless.get(field) {
-                *out = value.as_f64().ok_or_else(|| format!("invalid blade {field}"))?;
+                let v = value.as_f64().ok_or_else(|| format!("invalid blade {field}"))?;
+                // A zero LightSaberWidth on a bladeless weapon suppresses the visual beam;
+                // keep the positive default edge width for melee hit detection.
+                if field == "width" && v == 0.0 {
+                    continue;
+                }
+                *out = v;
             }
         }
     }
@@ -439,7 +445,10 @@ pub fn melee_machine(
         .find_map(|weapon| {
             bfe_pose::character::array(weapon, "comboBindings")
                 .iter()
-                .find(|binding| binding.get("mode").and_then(Value::as_str) == Some("melee"))
+                .find(|binding| {
+                    binding.get("mode").and_then(Value::as_str) == Some("melee")
+                        && !matches!(binding.get("missingMachine"), Some(Value::Bool(true)))
+                })
                 .map(|binding| (weapon, binding))
         })
     else {
@@ -456,6 +465,11 @@ pub fn melee_machine(
         combo::COMBO_ANIM_FPS,
         |action| {
             let clip = timing.get(action)?;
+            // Prepared clipTiming writes `null` when a mod's animation bank
+            // lacks a referenced combo clip; use a positive fallback duration.
+            if clip.is_null() {
+                return Some(1.0);
+            }
             let fps = clip.get("fps")?.as_f64()?;
             Some((clip.get("frames")?.as_f64()? - 1.) / fps)
         },
@@ -1019,7 +1033,10 @@ fn melee(
         .find_map(|weapon| {
             bfe_pose::character::array(weapon, "comboBindings")
                 .iter()
-                .find(|binding| binding.get("mode").and_then(Value::as_str) == Some("melee"))
+                .find(|binding| {
+                    binding.get("mode").and_then(Value::as_str) == Some("melee")
+                        && !matches!(binding.get("missingMachine"), Some(Value::Bool(true)))
+                })
                 .map(|binding| (weapon, binding))
         })
     else {
@@ -1038,6 +1055,11 @@ fn melee(
         combo::COMBO_ANIM_FPS,
         |action| {
             let clip = timing.get(action)?;
+            // Prepared clipTiming writes `null` when a mod's animation bank
+            // lacks a referenced combo clip; use a positive fallback duration.
+            if clip.is_null() {
+                return Some(1.0);
+            }
             let fps = clip.get("fps")?.as_f64()?;
             Some((clip.get("frames")?.as_f64()? - 1.) / fps)
         },
@@ -4125,6 +4147,19 @@ mod input_tests {
         let refused = melee_machine(&record("1"), "zed", |_: &str| Some(combos.clone()))
             .expect_err("one edge cannot carry a second-blade attack");
         assert!(refused.contains("invalid attack edge"), "{refused}");
+        // A binding marked missingMachine returns None rather than failing load.
+        let missing = bfe_content::json::parse(
+            r#"{"weapons":[{"comboBindings":[{"mode":"melee","combo":"abcd1234","missingMachine":true}]}]}"#,
+        )
+        .unwrap();
+        assert!(melee_machine(&missing, "zed", |_: &str| None).unwrap().is_none());
+        // A bladeless edge with zero LightSaberWidth keeps the positive default width.
+        let staff = bfe_content::json::parse(
+            r#"{"weapons":[{"properties":[["NumDamageEdges","1"]],"bladelessEdges":[{"length":1.2,"width":0.0}],"comboBindings":[{"mode":"melee","combo":"abcd1234","clipTiming":{}}]}]}"#,
+        )
+        .unwrap();
+        let spec = melee_spec(&staff.get("weapons").unwrap().as_array().unwrap()[0], &staff.get("weapons").unwrap().as_array().unwrap()[0].get("comboBindings").unwrap().as_array().unwrap()[0]).unwrap();
+        assert!(spec.edges[0].default_width > 0.0);
     }
 
     #[test]

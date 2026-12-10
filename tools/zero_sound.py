@@ -53,7 +53,7 @@ import sys
 from pathlib import Path
 
 from ucfb import chunks, cstr_at, iter_archives
-from zero_addon import data_file
+from zero_addon import data_file, normalize_addon_path
 from zero_hash import fnv1a
 from zero_lua import data_path
 
@@ -475,6 +475,12 @@ def low_voice_rule(args):
     return [watched, threshold, voice, len(args) > 4 and bool(args[4]), listener]
 
 
+def _is_sound_request(raw_path):
+    norm, _ = normalize_addon_path(raw_path)
+    stripped = norm[3:] if norm[:3].lower() == "dc:" else norm
+    return stripped.lower().startswith("sound/")
+
+
 def read_mission_audio(calls, *, low_voice=True):
     """The audio calls a mission script makes, as the runtime needs them."""
     mission = {"banks": [], "streams": [], "music": {}, "victory": {}, "defeat": {}, "bleeding": [], "outOfBounds": {},
@@ -482,7 +488,7 @@ def read_mission_audio(calls, *, low_voice=True):
     if low_voice:
         mission["lowReinforcementsVo"] = []
     for name, args in calls:
-        if name == "ReadDataFile" and args and isinstance(args[0], str) and data_path(args[0]).lower().startswith("sound\\"):
+        if name == "ReadDataFile" and args and isinstance(args[0], str) and _is_sound_request(args[0]):
             mission["banks"].append(args[0])
         elif name == "OpenAudioStream" and len(args) >= 2:
             mission["streams"].append([args[0], args[1]])
@@ -754,6 +760,40 @@ def write_streams(stream_calls, out_dir, root=None):
     return written
 
 
+def _companion_tat_music_fix(config_reader):
+    """When a mod's interface add-on (`BFE_INTERFACE_ADDON_DIR`) ships
+    `_LVL_PREMUNGE/TatMusicFix.lvl`, parse its `tat_music_fix` sublevel configs
+    so Tatooine CW ambient music streams resolve cleanly."""
+    from zero_paths import child
+    env = os.environ.get("BFE_INTERFACE_ADDON_DIR", "").strip()
+    if not env:
+        return []
+    addon = Path(env)
+    if not addon.is_dir():
+        return []
+    fix = child(addon, "_LVL_PREMUNGE", "TatMusicFix.lvl")
+    if fix is None or not fix.is_file():
+        return []
+    try:
+        fix_data = read_archive(fix)
+        contents = archive_contents(fix_data)
+        span = contents["sublevels"].get(fnv1a("tat_music_fix"))
+        if span is None:
+            return []
+        level = sublevel_contents(fix_data, span)
+        return config_reader(fix_data, level["configs"])
+    except (OSError, ValueError, struct.error):
+        return []
+
+
+def _merge_config_objects(base_objects, extra_objects):
+    """Append `extra_objects`, replacing earlier entries with the same `Name` hash."""
+    if not extra_objects:
+        return base_objects
+    replaced = {o.get("Name") for o in extra_objects if isinstance(o.get("Name"), str)}
+    return [o for o in base_objects if o.get("Name") not in replaced] + list(extra_objects)
+
+
 def write_audio(map_name, mission_name, mission_calls, sides, map_data, side_archives, common_data, out_root=PUBLIC, root=None,
                 class_sections=None, world_spans=None, *, mission_reader=read_mission_audio,
                 config_reader=config_objects, class_reader=class_sounds, manifest_writer=write_manifest,
@@ -772,14 +812,39 @@ def write_audio(map_name, mission_name, mission_calls, sides, map_data, side_arc
     if not mission["banks"]:
         print("  audio: the mission reads no sound archive", flush=True)
         return None
-    file, _, sub = mission["banks"][0].split("\\")[-1].partition(";")
-    data = read_archive(sound_file(mission["banks"][0], root))
-    contents = archive_contents(data)
-    span = contents["sublevels"].get(fnv1a(sub))
-    if span is None:
+    resolved_levels = []
+    loads_tat = False
+    for bank_req in mission["banks"]:
+        norm_req, _ = normalize_addon_path(bank_req)
+        file_part, _, req_sub = norm_req.replace("\\", "/").split("/")[-1].partition(";")
+        if file_part.lower() == "tat.lvl":
+            loads_tat = True
+        path = sound_file(bank_req, root)
+        if not path or not path.is_file():
+            continue
+        bdata = read_archive(path)
+        contents = archive_contents(bdata)
+        if req_sub:
+            span = contents["sublevels"].get(fnv1a(req_sub))
+            if span is None:
+                continue
+            resolved_levels.append((req_sub, bdata, sublevel_contents(bdata, span), norm_req.lower().startswith("dc:")))
+        elif contents["banks"] or contents["configs"]:
+            resolved_levels.append(("", bdata, contents, norm_req.lower().startswith("dc:")))
+    if not resolved_levels:
+        file, _, sub = mission["banks"][0].split("\\")[-1].partition(";")
         print(f"  audio: no sub-level {sub} in {file}", flush=True)
         return None
-    level = sublevel_contents(data, span)
+    # Pick the primary sub-level name: keep the exact stock sub-level when a single bank
+    # resolves, and qualify multi-bank mod combinations with the map id so separate maps
+    # sharing a stock bank never overwrite each other's merged sound bank.
+    named = [entry for entry in resolved_levels if entry[0]]
+    primary = next((entry for entry in named if not entry[3]), None) or (named[0] if named else resolved_levels[0])
+    primary_sub = primary[0] or f"{map_name}_sound"
+    if len(resolved_levels) > 1 and not primary_sub.lower().startswith(map_name.lower()):
+        sub = f"{map_name}_{primary_sub}"
+    else:
+        sub = primary_sub
 
     # core.lvl's buses, interface sounds, and reverb presets come first; the
     # sub-level's objects follow.
@@ -790,7 +855,11 @@ def write_audio(map_name, mission_name, mission_calls, sides, map_data, side_arc
             if tag in (b"snd_", b"mus_", b"ffx_", b"tsr_"):
                 core_configs.append((tag.decode(), b, e))
     core_banks = archive_contents_flat(core_data)
-    objects = config_reader(core_data, core_configs) + config_reader(data, level["configs"])
+    objects = config_reader(core_data, core_configs)
+    for _, bdata, blevel, _ in resolved_levels:
+        objects = _merge_config_objects(objects, config_reader(bdata, blevel["configs"]))
+    if loads_tat:
+        objects = _merge_config_objects(objects, _companion_tat_music_fix(config_reader))
 
     # Samples: the sub-level bank's ids, read from common.bnk; then core.lvl's.
     bnk_data = read_archive(sound_archive("common.bnk"))
@@ -801,13 +870,14 @@ def write_audio(map_name, mission_name, mission_calls, sides, map_data, side_arc
             by_id[item["id"]] = (bank, item, bnk_data)
     # A sub-level bank with data of its own: an add-on's sounds, which
     # common.bnk can't hold (Jabba's Palace's 18 in each era).
-    for bank in level["banks"]:
-        for item in bank["items"] if bank["data"] else []:
-            by_id[item["id"]] = (bank, item, data)
+    for _, bdata, blevel, _ in resolved_levels:
+        for bank in blevel["banks"]:
+            for item in bank["items"] if bank["data"] else []:
+                by_id[item["id"]] = (bank, item, bdata)
     for bank in core_banks:
         for item in bank["items"]:
             by_id.setdefault(item["id"], (bank, item, core_data))
-    wanted = [item["id"] for bank in level["banks"] for item in bank["items"]]
+    wanted = [item["id"] for _, _, blevel, _ in resolved_levels for bank in blevel["banks"] for item in bank["items"]]
     wanted += [item["id"] for bank in core_banks for item in bank["items"]]
     pcm = bytearray()
     samples = {}

@@ -10,7 +10,8 @@ import struct
 
 from ucfb import chunks as ucfb_chunks, iter_all_archives, node_name
 from zero_hud2 import (ArchiveBudget, ConfigError, archive_nodes, archive_path, atomic_output,
-                       checked_chunks, config_chunks, lvl_pc_dir, read_archive, to_jsonable, write_json)
+                       checked_chunks, companion_hud_archive, config_chunks, hud_files, lvl_pc_dir,
+                       read_archive, to_jsonable, write_json)
 from zero_load2 import _language_data, _locale_table, _picture
 
 # How the language tables were read: 2 keeps a key's first (computer) wording where a table lists it twice
@@ -124,7 +125,8 @@ def write_battle_interface(lvl_pc, out, *, huds=None):
         budget = ArchiveBudget()
         entries = list(archive_nodes(source, budget))
         if stem == "ingame":
-            for tree in (config_chunks(source, b"hud_") if huds is None else huds.values()):
+            hud_trees = list((hud_files(lvl_pc) if huds is None else huds).values())
+            for tree in hud_trees:
                 name = tree["file"]
                 if not SAFE.fullmatch(name):
                     raise ConfigError("invalid HUD tree name")
@@ -135,27 +137,41 @@ def write_battle_interface(lvl_pc, out, *, huds=None):
                 if name == "1playerhud":
                     weapon_meshes = _weapon_mesh_info(jsonable)
             meshes.update(_hud_meshes(source, entries, budget, extra=weapon_meshes))
-        for tag, b, e in entries:
-            if tag != b"tex_":
-                continue
-            name, _ = _resource(source, b, e, budget)
-            if stem == "ingame" and not (name.startswith(("hud_", "flag_", "com_icon", "map_", "player_"))
-                                          or name.endswith("_icon") or name in meshes.values()
-                                          or name in ("statsscreens_bg", "tooltips_borderbox", "whitecircle")):
-                continue
-            if not SAFE.fullmatch(name) and not name.startswith("_localize_"):
-                raise ConfigError("invalid HUD bitmap identifier")
-            if not re.fullmatch(r"[a-z0-9_.-]+", name):
-                raise ConfigError("invalid HUD bitmap path")
-            pic = _picture(source, b, e, budget)
-            remaining -= pic.width * pic.height
-            if remaining < 0 or (name not in art and len(art) >= MAX_TEXTURES):
-                raise ConfigError("HUD art exceeds the admission limit")
-            path = base / (name + ".png")
-            rgba = decode_pixels(pic.fmt, memoryview(source)[pic.start:pic.end], pic.width, pic.height)
-            with atomic_output(out, HUD / path) as dest:
-                write_picture(dest, pic.width, pic.height, rgba)
-            art[name] = path.as_posix()
+            # If an interface mod moved HUD definitions and meshes into a companion HUD archive,
+            # gather its textures and meshes beside ingame.lvl's.
+            companion_path = companion_hud_archive(lvl_pc) if not config_chunks(source, b"hud_") else None
+            companion_sources = []
+            if companion_path is not None:
+                comp_data = read_archive(companion_path)
+                comp_budget = ArchiveBudget()
+                comp_entries = list(archive_nodes(comp_data, comp_budget))
+                comp_base = Path("ingame") / hashlib.sha256(comp_data).hexdigest()
+                meshes.update(_hud_meshes(comp_data, comp_entries, comp_budget, extra=weapon_meshes))
+                companion_sources.append((comp_data, comp_entries, comp_budget, comp_base))
+        else:
+            companion_sources = []
+        for cur_data, cur_entries, cur_budget, cur_base in [(source, entries, budget, base), *companion_sources]:
+            for tag, b, e in cur_entries:
+                if tag != b"tex_":
+                    continue
+                name, _ = _resource(cur_data, b, e, cur_budget)
+                if stem == "ingame" and not (name.startswith(("hud_", "flag_", "com_icon", "map_", "player_"))
+                                              or name.endswith("_icon") or name in meshes.values()
+                                              or name in ("statsscreens_bg", "tooltips_borderbox", "whitecircle")):
+                    continue
+                if not SAFE.fullmatch(name) and not name.startswith("_localize_"):
+                    raise ConfigError("invalid HUD bitmap identifier")
+                if not re.fullmatch(r"[a-z0-9_.-]+", name):
+                    raise ConfigError("invalid HUD bitmap path")
+                pic = _picture(cur_data, b, e, cur_budget)
+                remaining -= pic.width * pic.height
+                if remaining < 0 or (name not in art and len(art) >= MAX_TEXTURES):
+                    raise ConfigError("HUD art exceeds the admission limit")
+                path = cur_base / (name + ".png")
+                rgba = decode_pixels(pic.fmt, memoryview(cur_data)[pic.start:pic.end], pic.width, pic.height)
+                with atomic_output(out, HUD / path) as dest:
+                    write_picture(dest, pic.width, pic.height, rgba)
+                art[name] = path.as_posix()
         if stem == "ingame":
             from ktx2 import decode_png
             cached = {}
@@ -166,30 +182,31 @@ def write_battle_interface(lvl_pc, out, *, huds=None):
                     # These bounded images were written by this preparation step.
                     cached[name] = decode_png((Path(out) / HUD / art[name]).read_bytes())
                 return cached[name]
-            for tag, b, e in entries:
-                if tag != b"modl":
-                    continue
-                name, fields = _resource(source, b, e, budget)
-                if name not in meshes or not SAFE.fullmatch(name):
-                    continue
-                rot = weapon_meshes.get(name)
-                model_parts = zero_hud_icon.parts(source, fields, budget)
-                oriented = not name.startswith("hud_") and _is_rotated_3d(rot)
-                if oriented:
-                    icon = zero_hud_icon.raster_oriented(model_parts, diffuse, rot)
-                else:
-                    icon = zero_hud_icon.raster(model_parts, diffuse)
-                if icon:
-                    icon_name = "mesh." + name
-                    remaining -= icon[0] * icon[1]
-                    if remaining < 0 or (icon_name not in art and len(art) >= MAX_TEXTURES):
-                        raise ConfigError("oversized interface art")
-                    path = base / (icon_name + ".png")
-                    with atomic_output(out, HUD / path) as dest:
-                        write_picture(dest, *icon)
-                    art[icon_name] = path.as_posix()
-                    meshes[name] = icon_name
-                    extents[icon_name] = zero_hud_icon.extent(model_parts, rot if oriented else None)
+            for cur_data, cur_entries, cur_budget, cur_base in [(source, entries, budget, base), *companion_sources]:
+                for tag, b, e in cur_entries:
+                    if tag != b"modl":
+                        continue
+                    name, fields = _resource(cur_data, b, e, cur_budget)
+                    if name not in meshes or not SAFE.fullmatch(name):
+                        continue
+                    rot = weapon_meshes.get(name)
+                    model_parts = zero_hud_icon.parts(cur_data, fields, cur_budget)
+                    oriented = not name.startswith("hud_") and _is_rotated_3d(rot)
+                    if oriented:
+                        icon = zero_hud_icon.raster_oriented(model_parts, diffuse, rot)
+                    else:
+                        icon = zero_hud_icon.raster(model_parts, diffuse)
+                    if icon:
+                        icon_name = "mesh." + name
+                        remaining -= icon[0] * icon[1]
+                        if remaining < 0 or (icon_name not in art and len(art) >= MAX_TEXTURES):
+                            raise ConfigError("oversized interface art")
+                        path = cur_base / (icon_name + ".png")
+                        with atomic_output(out, HUD / path) as dest:
+                            write_picture(dest, *icon)
+                        art[icon_name] = path.as_posix()
+                        meshes[name] = icon_name
+                        extents[icon_name] = zero_hud_icon.extent(model_parts, rot if oriented else None)
     side_dir = archive_path(lvl_pc, "side")
     pending = {name for name in weapon_meshes if name not in meshes and SAFE.fullmatch(name)}
     if pending and side_dir.is_dir():

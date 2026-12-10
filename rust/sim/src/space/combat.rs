@@ -1086,6 +1086,9 @@ pub fn try_fire_fighter_weapon(
     let Some(spec) = profile.weapons.get(weapon_idx) else {
         return (0, fighter.position, fighter.forward());
     };
+    if weapon_idx >= fighter.weapons.len() || weapon_idx >= fighter.weapon_locks.len() {
+        return (0, fighter.position, fighter.forward());
+    }
     let pilot = fighter.occupant(spec.seat);
     if pilot.is_none() {return (0, fighter.position, fighter.forward());}
     let fwd = if spec.seat == 0 { fighter.forward() } else { fighter.seat_input(spec.seat).aim.unwrap_or_else(|| fighter.forward()) };

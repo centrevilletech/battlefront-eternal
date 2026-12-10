@@ -13,6 +13,8 @@ path = "src/main.rs"
 base64 = "0.22"
 bfe-content = { package = "content", path = "../content" }
 bfe-content-native = { path = "../bfe-content-native" }
+# The mods command installs and prepares mods with the desktop mod manager's own code.
+bfe-desktop = { path = "../bfe-desktop" }
 bfe-family = { path = "../bfe-family" }
 bfe-online = { path = "../bfe-online" }
 bfe-script = { path = "../bfe-script" }

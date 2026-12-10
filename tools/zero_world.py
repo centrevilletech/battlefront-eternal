@@ -167,7 +167,21 @@ def triangulate_polygon(positions, poly):
 
     Convex faces keep their original fan order. Project along the dominant
     Newell normal, preserving the source winding and original vertex indices.
+    A face the ear clip cannot take as it stands (a pinched loop with a
+    repeated vertex, a self-intersecting face: mod content) goes to
+    `_triangulate_tolerant`. Every other face keeps exactly the triangles it
+    always had, so the game's own worlds prepare byte for byte as before (their
+    collision is in the online fingerprint).
     """
+    try:
+        return _triangulate_strict(positions, poly)
+    except ValueError:
+        return _triangulate_tolerant(positions, poly)
+
+
+def _triangulate_strict(positions, poly):
+    """The ear clip every face the game ships takes; raises ValueError on a
+    face it cannot triangulate (degenerate or self-intersecting)."""
     if len(poly) <= 3:
         return [tuple(poly)] if len(poly) == 3 else []
     points = [positions[i] for i in poly]
@@ -199,6 +213,77 @@ def triangulate_polygon(positions, poly):
         else:
             raise ValueError("Collision polygon cannot be triangulated (degenerate or self-intersecting)")
     triangles.append(tuple(poly[i] for i in remaining))
+    return triangles
+
+
+def _triangulate_tolerant(positions, poly):
+    """`triangulate_polygon` for a face the strict ear clip refuses: pinched
+    loops (repeated vertices) are split into simple sub-loops first, zero-area
+    pieces are dropped, and a self-intersecting rest is fanned only where it
+    winds the face's way."""
+    clean = []
+    for idx in poly:
+        if not clean or clean[-1] != idx:
+            clean.append(idx)
+    while len(clean) > 1 and clean[0] == clean[-1]:
+        clean.pop()
+    if len(clean) <= 3:
+        return [tuple(clean)] if len(clean) == 3 else []
+    seen = {}
+    for k, idx in enumerate(clean):
+        if idx in seen:
+            i = seen[idx]
+            return (_triangulate_tolerant(positions, clean[i:k])
+                    + _triangulate_tolerant(positions, clean[:i] + clean[k:]))
+        seen[idx] = k
+    points = [positions[i] for i in clean]
+    normal = [sum((a[(d + 1) % 3] - b[(d + 1) % 3]) *
+                  (a[(d + 2) % 3] + b[(d + 2) % 3])
+                  for a, b in zip(points, points[1:] + points[:1])) for d in range(3)]
+    axis = max(range(3), key=lambda d: abs(normal[d]))
+    xy = [tuple(p[d] for d in range(3) if d != axis) for p in points]
+    def cross(a, b, c):
+        return (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+    area = sum(a[0] * b[1] - b[0] * a[1] for a, b in zip(xy, xy[1:] + xy[:1]))
+    if abs(area) <= 1e-12:
+        return []
+    sign = 1 if area >= 0 else -1
+    if all(sign * cross(xy[i - 1], xy[i], xy[(i + 1) % len(xy)]) >= -1e-8 for i in range(len(xy))):
+        return [(clean[0], clean[i], clean[i + 1]) for i in range(1, len(clean) - 1)]
+    remaining = list(range(len(clean)))
+    triangles = []
+    while len(remaining) > 3:
+        for j, b in enumerate(remaining):
+            a, c = remaining[j - 1], remaining[(j + 1) % len(remaining)]
+            if sign * cross(xy[a], xy[b], xy[c]) <= 1e-8:
+                continue
+            if any(all(sign * cross(xy[u], xy[v], xy[p]) >= -1e-8
+                       for u, v in ((a, b), (b, c), (c, a)))
+                   for p in remaining if p not in (a, b, c)):
+                continue
+            triangles.append((clean[a], clean[b], clean[c]))
+            remaining.pop(j)
+            break
+        else:
+            # Drop any collinear vertex (zero-area ear) before giving up on a
+            # self-intersecting authored collision face.
+            collinear = next(
+                (j for j, b in enumerate(remaining)
+                 if abs(cross(xy[remaining[j - 1]], xy[b], xy[remaining[(j + 1) % len(remaining)]])) <= 1e-8),
+                None,
+            )
+            if collinear is not None:
+                remaining.pop(collinear)
+                continue
+            for i in range(1, len(remaining) - 1):
+                a, b, c = remaining[0], remaining[i], remaining[i + 1]
+                if sign * cross(xy[a], xy[b], xy[c]) > 1e-8:
+                    triangles.append((clean[a], clean[b], clean[c]))
+            return triangles
+    if len(remaining) == 3:
+        a, b, c = remaining
+        if sign * cross(xy[a], xy[b], xy[c]) > 1e-12:
+            triangles.append((clean[a], clean[b], clean[c]))
     return triangles
 
 

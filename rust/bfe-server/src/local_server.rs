@@ -249,6 +249,9 @@ pub struct LocalDedicatedServer {
     lan: Option<LanDiscoveryResponder>,
     tick_stop: Arc<AtomicBool>,
     tick_thread: Option<JoinHandle<()>>,
+    /// The battle's hold on the composed root it is played from (none for an unmodded one): kept
+    /// while the battle runs, so no trim or prune takes it away.
+    root_hold: Option<bfe_content::mods::OverlayHold>,
 }
 
 // Leaving the battle thread invalidates readiness, including during unwinding.
@@ -960,15 +963,29 @@ impl LocalDedicatedServer {
         let state_bytes_per_second = check_state_budget(Some(config.state_bytes_per_second))?;
         // Verify prepared content manifest and map rotation (`checkContent`); a battle on an
         // enabled mod's map is played from the mod's prepared root.
-        let checked = config.check()?;
-        match checked.family {
+        // The battle holds its composed root from the moment it is composed: no trim or prune
+        // takes it away.
+        let (checked, root_hold) = config.check_held()?;
+        // What a player lacking one of its mods plays alike is measured now (apart from the
+        // battle cache), not on the first reply.
+        let declared = crate::browser_info::declared_mods(config, &config.rotation_mods());
+        if declared.len() > crate::browser_info::LAN_MODS {
+            eprintln!(
+                "LAN replies name the first {} of this server's {} mods; a player joining reads them all from /info",
+                crate::browser_info::LAN_MODS,
+                declared.len()
+            );
+        }
+        let mut server = match checked.family {
             bfe_family::GameFamily::Swbf1 => {
                 Self::released_start_with_match_token(config, identity, is_banned, match_token, port, state_bytes_per_second, checked)
             }
             bfe_family::GameFamily::Swbf2 => {
                 Self::swbf2_start_with_match_token(config, identity, is_banned, match_token, port, state_bytes_per_second, checked)
             }
-        }
+        }?;
+        server.root_hold = root_hold;
+        Ok(server)
     }
 
     fn released_start_with_match_token<B>(
@@ -1141,6 +1158,7 @@ impl LocalDedicatedServer {
             lan,
             tick_stop,
             tick_thread: Some(tick_thread),
+            root_hold: None,
         })
     }
 
@@ -1327,6 +1345,7 @@ impl LocalDedicatedServer {
             lan,
             tick_stop,
             tick_thread: Some(tick_thread),
+            root_hold: None,
         })
     }
 

@@ -294,6 +294,9 @@ pub struct WaterHost {
     // A 2005 battle's water (set by the scene), and whether the waterline foam is drawn.
     pub(crate) swbf2: bool,
     shore_foam: bool,
+    // An enabled mod changed the map's water (set by the scene): the Enhanced ocean and the 2005
+    // waterline foam step aside for it.
+    pub(crate) own: bool,
     shore_held: [usize; 2],
     gathered: bfe_sim::collision::spheres::Gathered,
     terrain: Vec<u32>,
@@ -396,6 +399,7 @@ impl WaterHost {
             shore_quality: 0.,
             swbf2: false,
             shore_foam: true,
+            own: false,
             shore_held: [0; 2],
             gathered: Default::default(),
             terrain: Vec::new(),
@@ -491,9 +495,11 @@ impl WaterHost {
 
     /// Water.applyQuality: the passes the settings choose.
     pub fn set_settings(&mut self, bridge: &mut Bridge, resources: &mut Resources, settings: &Settings) -> Result<(), String> {
+        // A map whose water an enabled mod changed draws it as the mod has it (the quality stays).
+        let (ocean, environment) = if self.own { ("classic", "classic") } else { (settings.ocean.as_str(), settings.environment.as_str()) };
         self.mode = self.draws.mode(&json!({
             "quality": settings.quality,
-            "oceanEffects": settings.ocean,
+            "oceanEffects": ocean,
             "hasOcean": self.has_ocean,
             "oceanAlways": self.data["look"]["OceanEnable"][0].as_f64().unwrap_or(0.) > 0.,
             "low": self.near[2].is_some(),
@@ -503,8 +509,8 @@ impl WaterHost {
             "high" => 1.,
             _ => 0.,
         };
-        self.shore_foam = !self.swbf2 || settings.environment == "enhanced";
-        let sea = settings.ocean == "enhanced";
+        self.shore_foam = !self.swbf2 || environment == "enhanced";
+        let sea = ocean == "enhanced";
         if let Some(ocean) = &mut self.ocean {
             ocean.set_enhanced(bridge, resources, sea)?;
         }

@@ -23,8 +23,10 @@ pub mod haze;
 pub mod pad;
 
 pub mod fingerprint;
+pub mod mod_play;
 
 pub mod setup;
 
 
 pub mod animation2;
+pub mod looks;

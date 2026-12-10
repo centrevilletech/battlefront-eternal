@@ -8,9 +8,9 @@
 use bfe_desktop::mods::archive_io::CANCELLED_MSG;
 use bfe_desktop::mods::catalogue::{self, validate_url, MAX_DOWNLOAD_BYTES};
 use bfe_desktop::mods::{
-    size_text, CancelToken, Catalogue, CatalogueEntry, CatalogueFetchResult, CatalogueTestStatus,
+    download_arrived, size_text, CancelToken, Catalogue, CatalogueEntry, CatalogueFetchResult, CatalogueTestStatus,
     InstalledMod, ModConflict, ModContext, ModImpact, ModInspection, ModInstallMetadata,
-    ModInstallPhase, ModInstallProgress, ModKind, SessionModPlan,
+    ModInstallPhase, ModInstallProgress, ModKind, ModOptionScope, ModRecord, SessionModPlan,
 };
 use bfe_family::GameFamily;
 use std::collections::BTreeMap;
@@ -69,7 +69,7 @@ struct DownloadWatch {
 
 fn archive_like(path: &Path) -> bool {
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("").to_ascii_lowercase();
-    [".zip", ".7z", ".rar", ".exe"].iter().any(|ext| name.ends_with(ext))
+    [".zip", ".7z", ".rar", ".exe", ".bin"].iter().any(|ext| name.ends_with(ext))
 }
 
 fn file_size(path: &Path) -> Option<f64> {
@@ -92,8 +92,8 @@ impl DownloadWatch {
     }
 
     /// One look at the folder: a new archive whose size held still since the last look.
-    /// Uses `ctx.match_downloads` (or `catalogue::match_downloads` for a local catalogue file)
-    /// to prefer the file the catalogue lists for `entry`.
+    /// Uses the engine's `match_download` (the cached catalogue, else `entry` alone for a
+    /// local catalogue file) to prefer a file that is `entry`'s by what it says or its name.
     fn scan(&mut self, ctx: &ModContext, entry: &CatalogueEntry) -> Option<(PathBuf, bool)> {
         let Ok(entries) = std::fs::read_dir(&self.dir) else { return None };
         let mut ready = Vec::new();
@@ -111,22 +111,41 @@ impl DownloadWatch {
         if ready.is_empty() {
             return None;
         }
-        let mut matches = ctx.match_downloads(&self.dir);
-        if !matches.iter().any(|m| m.entry_id == entry.id) {
-            let single = Catalogue { schema: 1, updated_at: None, mods: vec![entry.clone()] };
-            matches = catalogue::match_downloads(&self.dir, &single);
-        }
-        if let Some(found) = matches.into_iter().find(|m| m.entry_id == entry.id && ready.contains(&m.path)) {
-            return Some((found.path, true));
+        ready.sort();
+        // Only the files that just arrived are read.
+        if let Some(path) = ready.iter().find(|path| entry_matches_in(ctx, path, entry)) {
+            return Some((path.clone(), true));
         }
         ready.into_iter().next().map(|p| (p, false))
     }
 }
 
+/// Whether the file at `path` is `entry`'s page download: by the cached catalogue, else (a
+/// local catalogue file, or an entry the cache lacks) by `entry` alone; a file another
+/// cached entry knows is that one's.
+fn entry_matches_in(ctx: &ModContext, path: &Path, entry: &CatalogueEntry) -> bool {
+    match ctx.match_download(path) {
+        Some(found) => found.entry_id == entry.id,
+        None => entry_matches_file(path, entry),
+    }
+}
+
 fn entry_matches_file(path: &Path, entry: &CatalogueEntry) -> bool {
-    let Some(dir) = path.parent() else { return false };
-    let single = Catalogue { schema: 1, updated_at: None, mods: vec![entry.clone()] };
-    catalogue::match_downloads(dir, &single).iter().any(|m| m.entry_id == entry.id && m.path == path)
+    catalogue::match_download(path, std::slice::from_ref(entry)).is_some_and(|m| m.entry_id == entry.id)
+}
+
+/// The latest download to arrive in `dir` of each installed catalogue mod (by `known`) that is
+/// a new release of it ([`ModContext::is_update`]), by the mod's id. Release numbers are never
+/// compared: they follow no one format.
+fn find_updates(ctx: &ModContext, dir: &Path, known: &Catalogue) -> BTreeMap<String, PathBuf> {
+    let mut best: BTreeMap<String, (catalogue::DownloadMatch, Option<std::time::SystemTime>)> = BTreeMap::new();
+    for found in catalogue::match_downloads(dir, known).into_iter().filter(|m| m.by_name && ctx.is_update(m)) {
+        let arrived = download_arrived(&found.path);
+        if best.get(&found.entry_id).is_none_or(|(_, at)| arrived > *at) {
+            best.insert(found.entry_id.clone(), (found, arrived));
+        }
+    }
+    best.into_iter().map(|(id, (m, _))| (id, m.path)).collect()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -200,6 +219,18 @@ pub(super) struct Fact {
     pub label: String,
     pub value: String,
     pub warn: bool,
+}
+
+/// One projected option row for the selected installed mod's detail pane.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct OptionRowState {
+    pub section: String,
+    pub label: String,
+    pub value: String,
+    pub note: String,
+    pub changed: bool,
+    pub disabled: bool,
+    pub server_choice: bool,
 }
 
 fn fact(label: &str, value: impl Into<String>) -> Fact {
@@ -314,15 +345,22 @@ pub(super) enum Sheet {
         catalogue_entry: Option<Box<CatalogueEntry>>,
         /// Picked up from the Downloads folder: its file name and whether it is the file the catalogue lists.
         found: Option<(String, bool)>,
+        /// Its files do not say which game it is for: the sheet asks first (button 0 the 2005
+        /// game, 1 the 2004 game), then becomes the usual confirm.
+        choose_game: bool,
         button: usize,
     },
     /// A featured mod needs others first: offered in the same flow.
     Requires { entry: Box<CatalogueEntry>, needs: Vec<CatalogueEntry>, button: usize },
     Progress(Progress),
     Message { eyebrow: String, title: String, text: String, error: bool },
-    Remove { id: String, name: String, button: usize },
+    /// Removing a mod: `needed_by` names the enabled mods that need it.
+    Remove { id: String, name: String, needed_by: Vec<String>, button: usize },
     /// A server needs mods the player lacks: named with credits and size, GET AND JOIN or back.
     Join { button: usize },
+    /// A join waits for the one mod it lacks from the mod's page (the waiting banner, over the
+    /// server browser): STOP gives up the join.
+    JoinWait,
 }
 
 enum JobEvent {
@@ -358,6 +396,8 @@ pub(super) struct Waiting {
 enum FeedEvent {
     Catalogue(CatalogueFetchResult),
     Picture(String, Result<PathBuf, String>),
+    /// Newer releases of installed featured mods in the Downloads folder, by mod id.
+    Updates(BTreeMap<String, PathBuf>),
 }
 
 /// What the screen should do for the client after a key or a click.
@@ -389,6 +429,7 @@ pub(super) struct ModsManager {
     /// row away from under the pointer and put another mod under the next click).
     row_order: Vec<String>,
     conflicts: Vec<ModConflict>,
+    option_values: BTreeMap<String, BTreeMap<String, String>>,
     pub(super) classic_only: bool,
     pub(super) catalogue: Vec<CatalogueEntry>,
     pub(super) catalogue_loading: bool,
@@ -410,6 +451,8 @@ pub(super) struct ModsManager {
     pub(super) tick: i32,
     pub(super) error_text: Option<String>,
     pub(super) waiting: Option<Waiting>,
+    /// A newer release of an installed featured mod found in Downloads, by the mod's id.
+    pub(super) updates: BTreeMap<String, PathBuf>,
     /// The featured mod to go on with once the one it needs is installed.
     then: Option<CatalogueEntry>,
     /// Joining a server that needs mods the player lacks (the manager is up over the browser).
@@ -542,6 +585,9 @@ pub(super) fn context_for(settings: &super::settings::AppSettingsStore, content_
     let options = super::first_run::options_for(GameFamily::Swbf2, Path::new(""), &content, settings, false);
     ctx.tool_env = options.env;
     ctx.enhanced_sound = settings.desktop.enhanced_sound.unwrap_or(true);
+    // A prepared mod is measured against the library: where it plays a mission as the game
+    // does, it keeps its looks on servers that do not play it.
+    ctx.play_check = Some(bfe_content_native::mod_play::play_check);
     ctx
 }
 
@@ -565,6 +611,7 @@ impl ModsManager {
             installed: Vec::new(),
             row_order: Vec::new(),
             conflicts: Vec::new(),
+            option_values: BTreeMap::new(),
             classic_only: false,
             catalogue: Vec::new(),
             catalogue_loading: false,
@@ -584,6 +631,7 @@ impl ModsManager {
             tick: 0,
             error_text: None,
             waiting: None,
+            updates: BTreeMap::new(),
             then: None,
             join: None,
             join_ready: None,
@@ -622,10 +670,257 @@ impl ModsManager {
                 self.error_text = Some(e);
             }
         }
-        self.classic_only = self.ctx.classic_only();
+        let loaded_state = self.ctx.load_state().unwrap_or_default();
+        let active_profile = loaded_state.for_profile(self.ctx.profile.as_deref());
+        self.classic_only = active_profile.classic_only;
+        self.option_values = active_profile.options.clone();
         self.conflicts = self.ctx.detect_conflicts(self.game).unwrap_or_default();
         let shown = self.shown_rows().len();
         self.row = self.row.min(shown.saturating_sub(1));
+        self.clamp_installed_detail();
+    }
+
+    pub(super) fn selected_option_rows(&self) -> (Vec<OptionRowState>, bool) {
+        if self.tab != Tab::Installed || self.card_detail {
+            return (Vec::new(), false);
+        }
+        let rows = self.shown_rows();
+        let Some(item) = rows.get(self.row) else {
+            return (Vec::new(), false);
+        };
+        // The options of the files that play (an earlier install's while an update waits).
+        let record = &item.record.clone().as_prepared();
+        if record.options.is_empty() {
+            return (Vec::new(), false);
+        }
+        let saved = self.option_values.get(&record.id);
+        let resolved = record.resolve_options(saved, true);
+        let mut out = Vec::with_capacity(record.options.len());
+        let mut last_section = String::new();
+        let mut any_changed = false;
+        for group in &record.options {
+            let section_upper = group.section.trim().to_ascii_uppercase();
+            let section = if !section_upper.is_empty() && section_upper != last_section {
+                last_section = section_upper.clone();
+                section_upper
+            } else {
+                String::new()
+            };
+            let wanted = resolved.get(&group.id).map(String::as_str);
+            let Some(choice) = group.resolve_choice(wanted) else {
+                continue;
+            };
+            let active = ModRecord::option_group_active(group, &resolved);
+            let disabled = self.classic_only || !active;
+            let changed = choice.id != group.default;
+            if changed {
+                any_changed = true;
+            }
+            let note = if self.classic_only {
+                "Turn Classic only off to change mod options.".to_string()
+            } else if !active {
+                let req_label = group
+                    .requires_option
+                    .as_ref()
+                    .and_then(|(req_id, req_val)| {
+                        let req_group = record.options.iter().find(|g| g.id == *req_id)?;
+                        let req_choice = req_group
+                            .choices
+                            .iter()
+                            .find(|c| c.id == *req_val)
+                            .map_or(req_val.as_str(), |c| c.label.as_str());
+                        Some(format!("Set {} to {} to change {}.", req_group.label, req_choice, group.label))
+                    })
+                    .unwrap_or_else(|| "This option depends on another setting above.".to_string());
+                req_label
+            } else {
+                let mut text = if !choice.description.is_empty() {
+                    choice.description.clone()
+                } else {
+                    group.description.clone()
+                };
+                if group.scope == ModOptionScope::ServerChoice
+                    && !text.to_ascii_lowercase().contains("online")
+                {
+                    if !text.is_empty() {
+                        text.push(' ');
+                    }
+                    text.push_str("Server decides online.");
+                }
+                text
+            };
+            out.push(OptionRowState {
+                section,
+                label: group.label.clone(),
+                value: choice.label.clone(),
+                note,
+                changed,
+                disabled,
+                server_choice: group.scope == ModOptionScope::ServerChoice,
+            });
+        }
+        (out, any_changed && !self.classic_only)
+    }
+
+    pub(super) fn installed_detail_slots(&self) -> (usize, bool, bool) {
+        if self.tab != Tab::Installed || self.card_detail {
+            return (0, false, false);
+        }
+        let rows = self.shown_rows();
+        let Some(item) = rows.get(self.row) else {
+            return (0, false, false);
+        };
+        let opts_len = item.record.clone().as_prepared().options.len();
+        let has_reset = !self.classic_only
+            && self
+                .option_values
+                .get(&item.record.id)
+                .is_some_and(|m| !m.is_empty());
+        let has_page = item
+            .record
+            .page_url
+            .as_deref()
+            .and_then(https_url)
+            .is_some();
+        (opts_len, has_reset, has_page)
+    }
+
+    fn installed_detail_total(&self) -> usize {
+        let (opts, reset, page) = self.installed_detail_slots();
+        opts + usize::from(reset) + usize::from(page)
+    }
+
+    fn clamp_installed_detail(&mut self) {
+        if self.zone == Zone::Detail && !self.card_detail {
+            let total = self.installed_detail_total();
+            if total == 0 {
+                self.zone = Zone::List;
+                self.detail_cursor = 0;
+            } else {
+                self.detail_cursor = self.detail_cursor.min(total - 1);
+            }
+        }
+    }
+
+    pub(super) fn step_mod_option(&mut self, index: usize, delta: i32) {
+        if self.classic_only {
+            self.status = Some(("Turn Classic only off to change mod options.".to_string(), true));
+            return;
+        }
+        let (mod_id, group_id, group_label, scope, next_id, next_label, is_default, inactive_msg) = {
+            let rows = self.shown_rows();
+            let Some(item) = rows.get(self.row) else { return };
+            let record = &item.record.clone().as_prepared();
+            let Some(group) = record.options.get(index) else { return };
+            if group.choices.len() < 2 {
+                return;
+            }
+            let saved = self.option_values.get(&record.id);
+            let resolved = record.resolve_options(saved, true);
+            if !ModRecord::option_group_active(group, &resolved) {
+                let msg = group
+                    .requires_option
+                    .as_ref()
+                    .and_then(|(req_id, req_val)| {
+                        let req_group = record.options.iter().find(|g| g.id == *req_id)?;
+                        let req_choice = req_group
+                            .choices
+                            .iter()
+                            .find(|c| c.id == *req_val)
+                            .map_or(req_val.as_str(), |c| c.label.as_str());
+                        Some(format!("Set {} to {} first.", req_group.label, req_choice))
+                    })
+                    .unwrap_or_else(|| format!("{} is currently disabled.", group.label));
+                (
+                    record.id.clone(),
+                    group.id.clone(),
+                    group.label.clone(),
+                    group.scope,
+                    String::new(),
+                    String::new(),
+                    false,
+                    Some(msg),
+                )
+            } else {
+                let current_id = resolved
+                    .get(&group.id)
+                    .map(String::as_str)
+                    .unwrap_or(group.default.as_str());
+                let cur = group
+                    .choices
+                    .iter()
+                    .position(|c| c.id == current_id)
+                    .unwrap_or(0);
+                let len = group.choices.len();
+                let next_idx = if delta < 0 {
+                    (cur + len - ((-delta) as usize % len)) % len
+                } else {
+                    (cur + (delta as usize % len)) % len
+                };
+                let next = &group.choices[next_idx];
+                (
+                    record.id.clone(),
+                    group.id.clone(),
+                    group.label.clone(),
+                    group.scope,
+                    next.id.clone(),
+                    next.label.clone(),
+                    next.id == group.default,
+                    None,
+                )
+            }
+        };
+        if let Some(msg) = inactive_msg {
+            self.status = Some((msg, true));
+            return;
+        }
+        match self.ctx.set_mod_option(&mod_id, &group_id, &next_id) {
+            Ok(()) => {
+                if is_default {
+                    if let Some(map) = self.option_values.get_mut(&mod_id) {
+                        map.remove(&group_id);
+                        if map.is_empty() {
+                            self.option_values.remove(&mod_id);
+                        }
+                    }
+                } else {
+                    self.option_values
+                        .entry(mod_id)
+                        .or_default()
+                        .insert(group_id, next_id);
+                }
+                let msg = if scope == ModOptionScope::ServerChoice {
+                    format!("{group_label}: {next_label} (server decides online).")
+                } else {
+                    format!("{group_label}: {next_label}.")
+                };
+                self.status = Some((msg, false));
+                self.clamp_installed_detail();
+            }
+            Err(e) => self.status = Some((e, true)),
+        }
+    }
+
+    pub(super) fn reset_selected_options(&mut self) {
+        if self.classic_only {
+            self.status = Some(("Turn Classic only off to change mod options.".to_string(), true));
+            return;
+        }
+        let Some((mod_id, mod_name)) = self
+            .shown_rows()
+            .get(self.row)
+            .map(|m| (m.record.id.clone(), m.record.name.clone()))
+        else {
+            return;
+        };
+        match self.ctx.reset_mod_options(&mod_id) {
+            Ok(()) => {
+                self.option_values.remove(&mod_id);
+                self.status = Some((format!("{mod_name} options reset to defaults."), false));
+                self.clamp_installed_detail();
+            }
+            Err(e) => self.status = Some((e, true)),
+        }
     }
 
     /// The installed mods of the game shown, in the order the rows show while the screen is open
@@ -662,7 +957,7 @@ impl ModsManager {
         entry
             .requires
             .iter()
-            .filter(|id| !self.is_installed(id))
+            .filter(|id| !self.installed.iter().any(|m| m.record.game == entry.game && m.record.meets(id)))
             .filter_map(|id| self.catalogue.iter().find(|m| m.id == **id).cloned())
             .collect()
     }
@@ -797,8 +1092,15 @@ impl ModsManager {
                     },
                 },
             };
+            let known = fetched.catalogue.clone();
             if tx.send(FeedEvent::Catalogue(fetched)).is_err() {
                 return;
+            }
+            // Newer releases of installed mods already downloaded (a few small reads per file).
+            if let Some(dir) = super::folder_dialog::downloads_dir().filter(|d| d.is_dir()) {
+                if tx.send(FeedEvent::Updates(find_updates(&ctx, &dir, &known))).is_err() {
+                    return;
+                }
             }
             while let Ok(url) = pic_rx.recv() {
                 if feed_cancel.is_cancelled() {
@@ -812,6 +1114,8 @@ impl ModsManager {
         });
         self.feed_rx = Some(rx);
         self.feed_tx = Some(pic_tx);
+        // Pictures missed before the feed ran are asked for now.
+        self.pictures.retain(|_, known| known.is_some());
     }
 
     /// A catalogue picture: asked for once, `None` while it comes or when there is none.
@@ -819,11 +1123,27 @@ impl ModsManager {
         if let Some(known) = self.pictures.get(url) {
             return known.clone();
         }
-        if let Some(tx) = &self.feed_tx {
-            self.pictures.insert(url.to_string(), None);
-            let _ = tx.send(url.to_string());
+        // One fetched on an earlier visit shows at once, before the featured list is asked for;
+        // one not fetched yet is asked for once the list's feed runs (a miss before is forgotten then).
+        let saved = self.ctx.saved_picture(url);
+        self.pictures.insert(url.to_string(), saved.clone());
+        if saved.is_none() {
+            if let Some(tx) = &self.feed_tx {
+                let _ = tx.send(url.to_string());
+            }
         }
-        None
+        saved
+    }
+
+    /// The featured card's picture of the mod `id` of `game`, for an installed mod that brings
+    /// none of its own. Until FEATURED asks for the current list, the one saved on an earlier
+    /// visit (or the built-in one) names it.
+    pub(super) fn featured_picture(&mut self, id: &str, game: GameFamily) -> Option<PathBuf> {
+        if self.catalogue.is_empty() && !self.catalogue_asked {
+            self.catalogue = self.ctx.load_cached_catalogue().mods;
+        }
+        let url = self.catalogue.iter().find(|e| e.id == id && e.game == game)?.picture_url.clone()?;
+        self.picture_for(&url)
     }
 
     fn settle_zone(&mut self) {
@@ -865,6 +1185,14 @@ impl ModsManager {
                 self.footer = i;
             }
             (5, Some(i)) if self.card_detail && i < 3 => {
+                self.zone = Zone::Detail;
+                self.detail_cursor = i;
+            }
+            (5, Some(i))
+                if !self.card_detail
+                    && self.tab == Tab::Installed
+                    && i < self.installed_detail_total() =>
+            {
                 self.zone = Zone::Detail;
                 self.detail_cursor = i;
             }
@@ -918,7 +1246,8 @@ impl ModsManager {
         if let Some(w) = &mut self.waiting {
             self.tick = self.tick.wrapping_add(1);
             changed = true;
-            if w.last.elapsed().as_millis() >= 1000 && self.sheet.is_none() && self.job.is_none() {
+            let free = self.sheet.is_none() || matches!(self.sheet, Some(Sheet::JoinWait));
+            if w.last.elapsed().as_millis() >= 1000 && free && self.job.is_none() {
                 w.last = std::time::Instant::now();
                 let entry = w.entry.clone();
                 let found = w.watch.as_mut().and_then(|watch| watch.scan(&self.ctx, &entry));
@@ -965,6 +1294,7 @@ impl ModsManager {
                 FeedEvent::Picture(url, result) => {
                     self.pictures.insert(url, result.ok());
                 }
+                FeedEvent::Updates(updates) => self.updates = updates,
             }
         }
         let mut events = Vec::new();
@@ -1005,6 +1335,7 @@ impl ModsManager {
             }
             JobEvent::Inspected(Err(reason)) => {
                 self.job = None;
+                self.join = None;
                 if reason == CANCELLED_MSG {
                     self.sheet = None;
                     self.status = Some(("Cancelled. Nothing was downloaded or installed.".to_string(), false));
@@ -1018,6 +1349,7 @@ impl ModsManager {
                 match result {
                     Ok(installed) => {
                         let id = installed.record.id.clone();
+                        self.updates.remove(&id);
                         // A new mod is on as it arrives; Classic only still wins while it is set.
                         if !installed.enabled {
                             let _ = self.ctx.set_enabled(&id, true);
@@ -1030,8 +1362,8 @@ impl ModsManager {
                             .iter()
                             .find(|m| m.record.id == id)
                             .map_or_else(|| installed.needs_prepare(), InstalledMod::needs_prepare);
-                        if let Some(gate) = self.join.take() {
-                            // Everything the server needs is in: on to the join.
+                        if let Some(gate) = self.join.take().filter(|_| !needs_prep) {
+                            // Everything the server needs is in and prepared: on to the join.
                             for m in &gate.plan.missing {
                                 let _ = self.ctx.set_enabled(&m.server_mod.id, true);
                             }
@@ -1092,15 +1424,11 @@ impl ModsManager {
 
     fn show_confirm(&mut self, looked: Looked) {
         let Looked { source, inspection, meta, catalogue_entry, found } = looked;
-        if inspection.needs_game_prepared {
-            let game = inspection.game.title();
-            self.discard(&source);
-            self.sheet = Some(Sheet::Message {
-                eyebrow: "PREPARE THE GAME FIRST".to_string(),
-                title: format!("This is a {game} mod"),
-                text: format!("{game} is not prepared on this computer yet. Choose ADD A GAME on the main menu to prepare it, then add this mod again."),
-                error: true,
-            });
+        // A catalogue mod's game is the catalogue's.
+        let choose_game =
+            inspection.game_unknown && catalogue_entry.is_none() && meta.as_ref().and_then(|m| m.game).is_none();
+        if inspection.needs_game_prepared && !choose_game {
+            self.prepare_first(&source, inspection.game);
             return;
         }
         self.sheet = Some(Sheet::Confirm {
@@ -1109,13 +1437,32 @@ impl ModsManager {
             meta: meta.map(Box::new),
             catalogue_entry: catalogue_entry.map(Box::new),
             found,
+            choose_game,
             button: 0,
         });
     }
 
+    fn prepare_first(&mut self, source: &Source, game: GameFamily) {
+        let game = game.title();
+        self.discard(source);
+        // A join waiting for this mod is given up: the game it needs is not prepared.
+        self.join = None;
+        self.sheet = Some(Sheet::Message {
+            eyebrow: "PREPARE THE GAME FIRST".to_string(),
+            title: format!("This is a {game} mod"),
+            text: format!("{game} is not prepared on this computer yet. Choose ADD A GAME on the main menu to prepare it, then add this mod again."),
+            error: true,
+        });
+    }
+
+    /// Whether the sheet asks which game the mod is for.
+    fn choosing_game(&self) -> bool {
+        matches!(self.sheet, Some(Sheet::Confirm { choose_game: true, .. }))
+    }
+
     /// The facts of the "about to install" sheet.
     pub(super) fn confirm_facts(&self) -> (Vec<Fact>, Vec<String>) {
-        let Some(Sheet::Confirm { source, inspection, meta, catalogue_entry, found, .. }) = &self.sheet else {
+        let Some(Sheet::Confirm { source, inspection, meta, catalogue_entry, found, choose_game, .. }) = &self.sheet else {
             return (Vec::new(), Vec::new());
         };
         let mut facts = Vec::new();
@@ -1126,8 +1473,16 @@ impl ModsManager {
                 warnings.push("Its name and size are not the ones the catalogue lists for this mod: check it is the file you meant.".to_string());
             }
         }
+        if let Some(installed) = catalogue_entry.as_ref().and_then(|e| self.installed.iter().find(|m| m.record.id == e.id)) {
+            let line = match (&installed.record.package_version, inspection.release.clone()) {
+                (Some(old), Some(new)) if old != &new => format!("Replaces the installed release ({old}) with release {new}."),
+                _ => "Replaces the copy installed now.".to_string(),
+            };
+            facts.push(fact("UPDATE", format!("{line} Your choices for it are kept.")));
+        }
         let kinds = kinds_label(&inspection.kinds);
-        facts.push(fact("WHAT IT IS", format!("{} for {}", if kinds.is_empty() { "A mod".to_string() } else { kinds }, inspection.game.title())));
+        let game = if *choose_game { "a game its files do not name" } else { inspection.game.title() };
+        facts.push(fact("WHAT IT IS", format!("{} for {game}", if kinds.is_empty() { "A mod".to_string() } else { kinds })));
         if !inspection.addon_dirs.is_empty() {
             let names: Vec<String> = inspection.addon_dirs.iter().map(|d| short_target(d.trim_end_matches('/')).to_uppercase()).collect();
             let n = names.len();
@@ -1229,7 +1584,13 @@ impl ModsManager {
         let ctx = self.ctx.clone();
         let cancel = CancelToken::new();
         let _ = std::thread::Builder::new().name("bfe-mods-inspect".into()).spawn(move || {
-            let result = ctx.inspect_source(&path).map(|inspection| Looked {
+            // A part of a mod published in several files goes into that mod, however it came.
+            let catalogue_entry = catalogue_entry.or_else(|| ctx.catalogue_part_entry(&path));
+            let looked = match &catalogue_entry {
+                Some(entry) => ctx.inspect_catalogue_file(entry, &path),
+                None => ctx.inspect_source(&path),
+            };
+            let result = looked.map(|inspection| Looked {
                 source: Source::Path(path),
                 inspection,
                 meta,
@@ -1411,6 +1772,18 @@ impl ModsManager {
         })
     }
 
+    /// The featured entry of the one mod a join lacks when the featured list knows it, offers
+    /// no one-click download and names its page: the file the player gets from that page is
+    /// recognised in the Downloads folder as that mod.
+    pub(super) fn join_page_download(&self) -> Option<CatalogueEntry> {
+        let gate = self.join.as_ref()?;
+        let [missing] = gate.plan.missing.as_slice() else { return None };
+        missing
+            .catalogue_entry
+            .clone()
+            .filter(|entry| !entry.is_one_click() && entry.page_url.as_deref().and_then(https_url).is_some())
+    }
+
     /// Https pages to open in the browser when one or more missing server mods are not
     /// one-click verified in the catalogue (the player gets them from their page if trusted).
     pub(super) fn join_openable_pages(&self) -> Vec<String> {
@@ -1426,6 +1799,7 @@ impl ModsManager {
                 .catalogue_entry
                 .as_ref()
                 .and_then(|e| e.page_url.as_deref())
+                .or(m.server_mod.page_url.as_deref())
                 .or(m.server_mod.source_url.as_deref())
                 .and_then(https_url);
             if let Some(url) = url {
@@ -1499,9 +1873,29 @@ impl ModsManager {
         }
         let Some((id, on, name)) = self.shown_rows().get(index).map(|m| (m.record.id.clone(), m.enabled, m.record.name.clone())) else { return };
         self.row = index;
+        // Turning off a mod others need says so; turning one on may turn on what it needs.
+        let needed_by = if on { self.needed_by_names(&id) } else { Vec::new() };
+        let was_on: Vec<String> = self.installed.iter().filter(|m| m.enabled).map(|m| m.record.id.clone()).collect();
         match self.ctx.set_enabled(&id, !on) {
+            Ok(()) if !needed_by.is_empty() => {
+                let verb = if needed_by.len() == 1 { "needs" } else { "need" };
+                self.status = Some((format!("{name} is off. {} {verb} it: turn it on again to play them as made.", needed_by.join(", ")), true));
+            }
             Ok(()) => self.status = Some((format!("{name} is {}.", if on { "off" } else { "on" }), false)),
             Err(e) => self.status = Some((e, true)),
+        }
+        if !on {
+            let also: Vec<String> = self
+                .ctx
+                .list_installed()
+                .unwrap_or_default()
+                .iter()
+                .filter(|m| m.enabled && m.record.id != id && !was_on.contains(&m.record.id))
+                .map(|m| m.record.name.clone())
+                .collect();
+            if !also.is_empty() {
+                self.status = Some((format!("{name} is on, with {} it needs.", also.join(", ")), false));
+            }
         }
         self.reload();
         if let Some(pos) = self.shown_rows().iter().position(|m| m.record.id == id) {
@@ -1549,7 +1943,13 @@ impl ModsManager {
     pub(super) fn ask_remove(&mut self, index: usize) {
         let Some((id, name)) = self.shown_rows().get(index).map(|m| (m.record.id.clone(), m.record.name.clone())) else { return };
         self.row = index;
-        self.sheet = Some(Sheet::Remove { id, name, button: 1 });
+        let needed_by = self.needed_by_names(&id);
+        self.sheet = Some(Sheet::Remove { id, name, needed_by, button: 1 });
+    }
+
+    /// The names of the enabled mods that need the mod `id` (none it would leave without what they need).
+    fn needed_by_names(&self, id: &str) -> Vec<String> {
+        self.ctx.needed_by(id).unwrap_or_default().iter().map(|other| self.mod_name(other)).collect()
     }
 
     pub(super) fn toggle_classic(&mut self) {
@@ -1582,10 +1982,18 @@ impl ModsManager {
     }
 
     /// The primary action of a featured mod: install, get it from its page (and wait for the
-    /// file), stop waiting, or show it installed. What it needs comes first, in the same flow.
+    /// file), stop waiting, update it from a newer release in Downloads, or show it installed.
+    /// What it needs comes first, in the same flow.
     pub(super) fn card_primary(&mut self, index: usize) {
         let Some(entry) = self.shown_cards().get(index).map(|e| (*e).clone()) else { return };
         self.card = index;
+        if let Some(path) = self.updates.get(&entry.id).filter(|_| self.is_installed(&entry.id)).cloned() {
+            if self.job.is_none() {
+                let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                self.inspect_with(path, None, Some(entry), Some((name, true)));
+            }
+            return;
+        }
         if self.is_installed(&entry.id) {
             self.card_detail = false;
             self.set_tab(Tab::Installed);
@@ -1611,7 +2019,9 @@ impl ModsManager {
     }
 
     pub(super) fn card_primary_label(&self, entry: &CatalogueEntry) -> &'static str {
-        if self.is_installed(&entry.id) {
+        if self.is_installed(&entry.id) && self.updates.contains_key(&entry.id) {
+            if self.installing_id() == Some(entry.id.as_str()) { "INSTALLING" } else { "UPDATE FROM DOWNLOADS" }
+        } else if self.is_installed(&entry.id) {
             "SHOW IN INSTALLED"
         } else if self.installing_id() == Some(entry.id.as_str()) {
             "INSTALLING"
@@ -1652,11 +2062,35 @@ impl ModsManager {
                     }
                 }
             }
+            Sheet::Confirm { source, mut inspection, meta, catalogue_entry, found, choose_game: true, .. } => {
+                // 0 the 2005 game, 1 the 2004 game, anything else (Escape) cancels.
+                let game = match button {
+                    0 => GameFamily::Swbf2,
+                    1 => GameFamily::Swbf1,
+                    _ => {
+                        self.discard(&source);
+                        self.status = Some(("Nothing was installed.".to_string(), false));
+                        return;
+                    }
+                };
+                if !self.ctx.prepared_games()[usize::from(game == GameFamily::Swbf2)] {
+                    self.prepare_first(&source, game);
+                    return;
+                }
+                inspection.game = game;
+                inspection.game_unknown = false;
+                inspection.needs_game_prepared = false;
+                inspection.warnings.retain(|w| w != bfe_desktop::mods::detect::GAME_UNKNOWN_NOTE);
+                let mut meta = meta.unwrap_or_default();
+                meta.game = Some(game);
+                self.sheet = Some(Sheet::Confirm { source, inspection, meta: Some(meta), catalogue_entry, found, choose_game: false, button: 0 });
+            }
             Sheet::Confirm { source, inspection, meta, catalogue_entry, .. } => {
                 if button == 0 {
                     self.start_install(source, &inspection, meta.map(|m| *m), catalogue_entry.map(|e| *e));
                 } else {
                     self.discard(&source);
+                    self.join = None;
                     self.status = Some(("Nothing was installed.".to_string(), false));
                 }
             }
@@ -1683,9 +2117,18 @@ impl ModsManager {
                 Some(Err(_)) => self.join = None,
             },
             Sheet::Message { .. } => {}
+            Sheet::JoinWait => {
+                self.stop_waiting();
+                self.join = None;
+            }
             Sheet::Join { .. } => {
                 if button == 0 && self.join_gettable() {
                     self.get_and_join();
+                } else if let Some(entry) = self.join_page_download().filter(|_| button == 0) {
+                    // One mod published on its page only: its page opens and its download is
+                    // awaited; once it is in and prepared, the join goes on.
+                    self.wait_for_download(entry);
+                    self.sheet = Some(Sheet::JoinWait);
                 } else if button == 0 {
                     let pages = self.join_openable_pages();
                     self.open_pages.extend(pages);
@@ -1842,6 +2285,10 @@ impl ModsManager {
                 self.zone = Zone::List;
                 return Outcome::Stay;
             }
+            if self.zone == Zone::Detail && self.tab == Tab::Installed {
+                self.zone = Zone::List;
+                return Outcome::Stay;
+            }
             return Outcome::Leave;
         }
         match self.zone {
@@ -1869,19 +2316,25 @@ impl ModsManager {
                     _ => {}
                 }
             }
-            Zone::Detail => match key {
-                "ArrowLeft" | "ArrowUp" => self.detail_cursor = self.detail_cursor.saturating_sub(1),
-                "ArrowRight" | "ArrowDown" => self.detail_cursor = (self.detail_cursor + 1).min(2),
-                "Enter" | " " => match self.detail_cursor {
-                    0 => self.card_primary(self.card),
-                    1 => self.open_detail_page(),
-                    _ => {
-                        self.card_detail = false;
-                        self.zone = Zone::List;
+            Zone::Detail => {
+                if self.card_detail {
+                    match key {
+                        "ArrowLeft" | "ArrowUp" => self.detail_cursor = self.detail_cursor.saturating_sub(1),
+                        "ArrowRight" | "ArrowDown" => self.detail_cursor = (self.detail_cursor + 1).min(2),
+                        "Enter" | " " => match self.detail_cursor {
+                            0 => self.card_primary(self.card),
+                            1 => self.open_detail_page(),
+                            _ => {
+                                self.card_detail = false;
+                                self.zone = Zone::List;
+                            }
+                        },
+                        _ => {}
                     }
-                },
-                _ => {}
-            },
+                } else {
+                    self.installed_detail_key(key);
+                }
+            }
         }
         Outcome::Stay
     }
@@ -1924,7 +2377,14 @@ impl ModsManager {
                 }
             }
             "ArrowLeft" => self.action = self.action.saturating_sub(1),
-            "ArrowRight" => self.action = (self.action + 1).min(3),
+            "ArrowRight" => {
+                if self.action < 3 {
+                    self.action += 1;
+                } else if self.installed_detail_slots().0 > 0 {
+                    self.zone = Zone::Detail;
+                    self.detail_cursor = 0;
+                }
+            }
             "Enter" => match self.action {
                 0 => self.toggle_row(self.row),
                 1 => self.move_row(self.row, -1),
@@ -1932,6 +2392,56 @@ impl ModsManager {
                 _ => self.ask_remove(self.row),
             },
             " " => self.toggle_row(self.row),
+            _ => {}
+        }
+    }
+
+    fn installed_detail_key(&mut self, key: &str) {
+        let (opts_len, has_reset, has_page) = self.installed_detail_slots();
+        let total = opts_len + usize::from(has_reset) + usize::from(has_page);
+        if total == 0 {
+            self.zone = Zone::List;
+            self.detail_cursor = 0;
+            return;
+        }
+        self.detail_cursor = self.detail_cursor.min(total - 1);
+        match key {
+            "ArrowUp" => {
+                if self.detail_cursor == 0 {
+                    self.zone = Zone::Classic;
+                } else {
+                    self.detail_cursor -= 1;
+                }
+            }
+            "ArrowDown" => {
+                if self.detail_cursor + 1 < total {
+                    self.detail_cursor += 1;
+                } else {
+                    self.zone = Zone::Footer;
+                    self.footer = 0;
+                }
+            }
+            "ArrowLeft" => {
+                if self.detail_cursor < opts_len {
+                    self.step_mod_option(self.detail_cursor, -1);
+                } else {
+                    self.zone = Zone::List;
+                }
+            }
+            "ArrowRight" => {
+                if self.detail_cursor < opts_len {
+                    self.step_mod_option(self.detail_cursor, 1);
+                }
+            }
+            "Enter" | " " => {
+                if self.detail_cursor < opts_len {
+                    self.step_mod_option(self.detail_cursor, 1);
+                } else if has_reset && self.detail_cursor == opts_len {
+                    self.reset_selected_options();
+                } else if has_page {
+                    self.open_detail_page();
+                }
+            }
             _ => {}
         }
     }
@@ -2028,8 +2538,9 @@ impl ModsManager {
                 self.sheet_choose(b);
             }
             "Escape" => {
-                // Escape is the cancel button of every sheet (and stops a running job).
-                let cancel = if buttons == 2 { 1 } else { 0 };
+                // Escape is the cancel button of every sheet (and stops a running job); asking
+                // which game, both buttons choose one, so Escape cancels on its own.
+                let cancel = if self.choosing_game() { 2 } else if buttons == 2 { 1 } else { 0 };
                 self.sheet_choose(cancel);
             }
             _ => {}
@@ -2089,11 +2600,19 @@ mod tests {
             replaces: replaces.iter().map(|t| ModReplacement { kind: ModKind::Side, target: t.to_string() }).collect(),
             problems: Vec::new(),
             requires: Vec::new(),
+            provides: Vec::new(),
             prepared_hash: None,
+            content_sha256: None,
             prepared_generation: None,
             prepared_bytes: 0.0,
+            prepared_stale: false,
+            kept_prepared: None,
             local_picture: None,
             installed_at: None,
+            options: Vec::new(),
+            parts: Vec::new(),
+            package_parts: Vec::new(),
+            package_version: None,
         }
     }
 
@@ -2188,6 +2707,36 @@ mod tests {
     }
 
     #[test]
+    fn turning_off_or_removing_a_mod_others_need_names_them() {
+        let dir = temp_profile("needed");
+        let ctx = ModContext::new(&dir, &dir.join("content"));
+        let mut package = record("big-package", "Big Package", GameFamily::Swbf2, &[]);
+        package.provides = vec!["base-patch".into()];
+        install_record(&ctx, &package);
+        let mut era = record("era-pack", "Era Pack", GameFamily::Swbf2, &[]);
+        era.requires = vec!["base-patch".into()];
+        install_record(&ctx, &era);
+        let mut manager = ModsManager::new(ctx.clone(), [true, true]);
+        let row_of = |m: &ModsManager, id: &str| m.shown_rows().iter().position(|r| r.record.id == id).unwrap();
+        // Turning on the mod turns on what carries what it needs, before it.
+        let era_row = row_of(&manager, "era-pack");
+        manager.toggle_row(era_row);
+        assert_eq!(manager.status.as_ref().map(|(text, _)| text.as_str()), Some("Era Pack is on, with Big Package it needs."));
+        let wants = catalogue_entry(r#"{"id":"dune-pack","game":"swbf2","name":"Dune Pack","requires":["base-patch"],"page_url":"https://mods.example.org/dune","file_names":["Dune.7z"]}"#);
+        assert!(manager.missing_requirements(&wants).is_empty(), "an installed mod carrying it meets it");
+        // Removing what it needs asks with its name.
+        manager.ask_remove(row_of(&manager, "big-package"));
+        assert!(matches!(&manager.sheet, Some(Sheet::Remove { needed_by, .. }) if *needed_by == ["Era Pack"]), "{:?}", manager.sheet.is_some());
+        manager.sheet = None;
+        // Turning it off says who needs it.
+        let package_row = row_of(&manager, "big-package");
+        manager.toggle_row(package_row);
+        let (text, warn) = manager.status.clone().unwrap();
+        assert!(warn && text.contains("Era Pack needs it"), "{text}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_toggled_row_stays_under_the_pointer_and_the_pointer_moves_the_highlight() {
         let dir = temp_profile("pointer");
         let ctx = ModContext::new(&dir, &dir.join("content"));
@@ -2260,6 +2809,25 @@ mod tests {
 
     fn catalogue_entry(json: &str) -> CatalogueEntry {
         serde_json::from_str(json).unwrap()
+    }
+
+    // This client reads the built-in entry of Harrisonfog's package as supported (it says "later"
+    // to clients from before catalogue levels); an entry for a later client is coming, needing
+    // the update.
+    #[test]
+    fn an_entry_for_a_later_client_is_coming_and_needs_the_update() {
+        let dir = temp_profile("levels");
+        let manager = ModsManager::new(ModContext::new(&dir, &dir.join("content")), [true, true]);
+        let bundled = manager.ctx.load_cached_catalogue();
+        let package = bundled.mods.iter().find(|e| e.id == "swbf2-bf2-remaster-harrisonfog").unwrap();
+        assert_eq!((entry_coming(package), manager.card_primary_label(package)), (None, "GET IT FROM ITS PAGE"));
+        let later = serde_json::json!({"schema": 1, "mods": [{"id": "swbf2-later", "game": "swbf2", "name": "Later",
+            "support": "later", "support_note": catalogue::UPDATE_NOTE, "supported_from_level": catalogue::CATALOGUE_LEVEL + 1}]});
+        let parsed = catalogue::parse_and_sanitize_catalogue(later.to_string().as_bytes()).unwrap();
+        let entry = &parsed.mods[0];
+        assert_eq!(entry_coming(entry).as_deref(), Some("the latest Battlefront Eternal update"));
+        assert_eq!(manager.card_primary_label(entry), "OPEN ITS PAGE");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2378,7 +2946,7 @@ mod tests {
         std::fs::write(
             cache.join("catalogue.json"),
             format!(
-                r#"{{"schema":1,"mods":[{{"id":"ember-ridge","game":"swbf1","name":"Ember Ridge","authors":["Invented Author"],"download_urls":["https://mods.example.org/ember.zip"],"sha256":"{pin}","size_bytes":4096}}]}}"#
+                r#"{{"schema":1,"updated_at":"2099-01-01T00:00:00Z","mods":[{{"id":"ember-ridge","game":"swbf1","name":"Ember Ridge","authors":["Invented Author"],"download_urls":["https://mods.example.org/ember.zip"],"sha256":"{pin}","size_bytes":4096}}]}}"#
             ),
         )
         .unwrap();
@@ -2391,6 +2959,12 @@ mod tests {
             size_bytes: 4096.0,
             source_url: Some("https://mods.example.org/ember.zip".into()),
             maps: vec!["em1".into()],
+            page_url: None,
+            replaces: false,
+            same_play: Vec::new(),
+            files_hash: None,
+            choices: Default::default(),
+            game: None,
         }];
         let plan = ctx.effective_session_mods(GameFamily::Swbf1, &verified_server, true).unwrap();
         let launch = bfe_shell::screens::MultiplayerLaunch {
@@ -2424,6 +2998,12 @@ mod tests {
             size_bytes: 1024.0,
             source_url: Some("https://mods.example.org/unknown".into()),
             maps: vec!["un1".into()],
+            page_url: None,
+            replaces: false,
+            same_play: Vec::new(),
+            files_hash: None,
+            choices: Default::default(),
+            game: None,
         }];
         let plan = ctx.effective_session_mods(GameFamily::Swbf1, &unverified_server, true).unwrap();
         manager.open_join(JoinGate { launch, server: "Test".into(), plan });
@@ -2432,6 +3012,66 @@ mod tests {
         manager.sheet_choose(0);
         assert_eq!(manager.open_pages, ["https://mods.example.org/unknown"]);
         assert!(manager.join.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_join_waits_for_a_page_only_mods_download_and_stop_gives_it_up() {
+        let dir = temp_profile("join-page");
+        let ctx = ModContext::new(&dir, &dir.join("content"));
+        let pin = "c".repeat(64);
+        let cache = ctx.mods_dir.join("cache");
+        std::fs::create_dir_all(&cache).unwrap();
+        std::fs::write(
+            cache.join("catalogue.json"),
+            format!(
+                r#"{{"schema":1,"updated_at":"2099-01-01T00:00:00Z","mods":[{{"id":"far-reach","game":"swbf1","name":"Far Reach","authors":["Invented Author"],"page_url":"https://mods.example.org/far","file_names":["Far_Reach.7z"],"sha256":"{pin}","size_bytes":4096}}]}}"#
+            ),
+        )
+        .unwrap();
+        let server = vec![bfe_online::ServerModInfo {
+            id: "far-reach".into(),
+            name: "Far Reach".into(),
+            version: "1.0".into(),
+            authors: vec!["Invented Author".into()],
+            content_hash: pin,
+            size_bytes: 4096.0,
+            source_url: None,
+            maps: vec!["fr1".into()],
+            page_url: Some("https://mods.example.org/far".into()),
+            replaces: false,
+            same_play: Vec::new(),
+            files_hash: None,
+            choices: Default::default(),
+            game: None,
+        }];
+        let plan = ctx.effective_session_mods(GameFamily::Swbf1, &server, true).unwrap();
+        let launch = bfe_shell::screens::MultiplayerLaunch {
+            kind: bfe_shell::screens::MultiplayerKind::Lan,
+            server_id: "srv-2".into(),
+            family: GameFamily::Swbf1,
+            map: "fr1".into(),
+            side: "rep".into(),
+            era: "cw".into(),
+            mode: "conquest".into(),
+            address: Some("127.0.0.1".into()),
+            port: Some(18472),
+            relay_always: false,
+            fallbacks: Vec::new(),
+            player_name: "BENCH".into(),
+            refused: None,
+            password: None,
+            spectate: false,
+        };
+        let mut manager = ModsManager::new(ctx, [true, true]);
+        manager.open_join(JoinGate { launch, server: "Test".into(), plan });
+        assert!(!manager.join_gettable() && manager.join_page_download().is_some());
+        manager.sheet_choose(0);
+        assert!(manager.join.is_some() && manager.waiting_for("far-reach"), "the join waits for its download");
+        assert_eq!(manager.open_pages, ["https://mods.example.org/far"]);
+        assert!(matches!(manager.sheet, Some(Sheet::JoinWait)));
+        manager.sheet_choose(0);
+        assert!(manager.join.is_none() && !manager.waiting_for("far-reach"), "STOP gives up the join");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2462,6 +3102,180 @@ mod tests {
         manager.row = row_of(&manager, "ready-sides");
         assert!(!manager.selected_needs_prepare());
         assert_eq!(manager.footer_labels().1, "");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_waiting_update_shows_and_sets_the_options_of_its_kept_files() {
+        use bfe_desktop::mods::{KeptPrepared, ModOptionChoice, ModOptionGroup};
+
+        let dir = temp_profile("kept-options");
+        let ctx = ModContext::new(&dir, &dir.join("content"));
+        let choice = |id: &str| ModOptionChoice {
+            id: id.into(),
+            label: id.into(),
+            description: String::new(),
+            files: Vec::new(),
+            prepared_overlay: None,
+            omit_prepared: Vec::new(),
+            restore_stock_banks: Vec::new(),
+            conditional_overlays: Vec::new(),
+        };
+        let group = |id: &str, label: &str| ModOptionGroup {
+            id: id.into(),
+            label: label.into(),
+            section: "Audio".into(),
+            description: String::new(),
+            scope: ModOptionScope::PlayerChoice,
+            requires_option: None,
+            default: "on".into(),
+            choices: vec![choice("on"), choice("off")],
+        };
+        let mut rec = record("wait-pack", "Wait Pack", GameFamily::Swbf2, &["sound/common.bnk"]);
+        // The update offers a new option; the kept files that play offer theirs.
+        rec.options = vec![group("new-sound", "New sound")];
+        rec.prepared_stale = true;
+        rec.kept_prepared = Some(KeptPrepared {
+            replaces: rec.replaces.clone(),
+            options: vec![group("old-sound", "Old sound")],
+            ..KeptPrepared::default()
+        });
+        install_record(&ctx, &rec);
+        let mut manager = ModsManager::new(ctx.clone(), [true, true]);
+        let (rows, _) = manager.selected_option_rows();
+        assert_eq!(rows.iter().map(|r| r.label.as_str()).collect::<Vec<_>>(), ["Old sound"]);
+        for _ in 0..5 {
+            manager.key("ArrowRight", false);
+        }
+        assert_eq!(ctx.mod_options("wait-pack").unwrap().get("old-sound").map(String::as_str), Some("off"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn detail_options_step_persist_gate_dependencies_reset_and_respect_classic_only() {
+        use bfe_desktop::mods::{ModOptionChoice, ModOptionGroup};
+
+        let dir = temp_profile("detail-options");
+        let ctx = ModContext::new(&dir, &dir.join("content"));
+        let mut rec = record("aurora-pack", "Aurora Pack", GameFamily::Swbf2, &["sound/common.bnk"]);
+        let opt_choice = |id: &str, label: &str| ModOptionChoice {
+            id: id.into(),
+            label: label.into(),
+            description: String::new(),
+            files: Vec::new(),
+            prepared_overlay: None,
+            omit_prepared: Vec::new(),
+            restore_stock_banks: Vec::new(),
+            conditional_overlays: Vec::new(),
+        };
+        rec.options = vec![
+            ModOptionGroup {
+                id: "sound-effects".into(),
+                label: "Sound effects".into(),
+                section: "Audio".into(),
+                description: "Choose mod or original sounds.".into(),
+                scope: ModOptionScope::PlayerChoice,
+                requires_option: None,
+                default: "mod-pack".into(),
+                choices: vec![
+                    opt_choice("mod-pack", "Mod pack"),
+                    opt_choice("original", "Original 2005"),
+                ],
+            },
+            ModOptionGroup {
+                id: "extra-script".into(),
+                label: "Extra script".into(),
+                section: "Scripts".into(),
+                description: "Optional battle script.".into(),
+                scope: ModOptionScope::ServerChoice,
+                requires_option: None,
+                default: "on".into(),
+                choices: vec![opt_choice("on", "On"), opt_choice("off", "Off")],
+            },
+            ModOptionGroup {
+                id: "unit-skin".into(),
+                label: "Trooper skin".into(),
+                section: "Skins".into(),
+                description: "Visual trooper appearance.".into(),
+                scope: ModOptionScope::PlayerChoice,
+                requires_option: Some(("extra-script".into(), "on".into())),
+                default: "auto".into(),
+                choices: vec![
+                    opt_choice("auto", "Auto by map"),
+                    opt_choice("cobalt", "Cobalt"),
+                ],
+            },
+        ];
+        install_record(&ctx, &rec);
+
+        let mut manager = ModsManager::new(ctx.clone(), [true, true]);
+        assert_eq!(manager.zone, Zone::List);
+        let (rows, can_reset) = manager.selected_option_rows();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].section, "AUDIO");
+        assert_eq!(rows[0].value, "Mod pack");
+        assert!(!can_reset);
+
+        // ArrowRight past row action 3 enters Zone::Detail on option 0.
+        for _ in 0..4 {
+            manager.key("ArrowRight", false);
+        }
+        assert_eq!((manager.zone, manager.detail_cursor), (Zone::Detail, 0));
+
+        // Step sound-effects to Original 2005 and verify persistence.
+        manager.key("ArrowRight", false);
+        assert_eq!(
+            ctx.mod_options("aurora-pack").unwrap().get("sound-effects").map(String::as_str),
+            Some("original")
+        );
+        let (rows, can_reset) = manager.selected_option_rows();
+        assert_eq!(rows[0].value, "Original 2005");
+        assert!(rows[0].changed);
+        assert!(can_reset);
+
+        // Turn extra-script off -> dependent unit-skin becomes disabled and refuses stepping.
+        manager.key("ArrowDown", false);
+        assert_eq!(manager.detail_cursor, 1);
+        manager.key("Enter", false);
+        let (rows, _) = manager.selected_option_rows();
+        assert_eq!(rows[1].value, "Off");
+        assert!(rows[2].disabled, "dependent skin dimmed when script is off");
+        manager.key("ArrowDown", false);
+        manager.key("ArrowRight", false);
+        assert_eq!(
+            ctx.mod_options("aurora-pack").unwrap().get("unit-skin").map(String::as_str),
+            Some("auto"),
+            "disabled dependent option does not change"
+        );
+
+        // ArrowDown reaches Reset Defaults (index 3), Enter resets all options!
+        manager.key("ArrowDown", false);
+        assert_eq!(manager.detail_cursor, 3);
+        manager.key("Enter", false);
+        let (rows, can_reset) = manager.selected_option_rows();
+        assert_eq!(rows[0].value, "Mod pack");
+        assert_eq!(rows[1].value, "On");
+        assert!(!rows[2].disabled);
+        assert!(!can_reset);
+
+        // Mouse hover highlights detail option; Escape backs out to List, second Escape leaves.
+        manager.point(5, 2);
+        assert_eq!((manager.zone, manager.detail_cursor), (Zone::Detail, 2));
+        assert_eq!(manager.key("Escape", false), Outcome::Stay);
+        assert_eq!(manager.zone, Zone::List);
+        assert_eq!(manager.key("Escape", false), Outcome::Leave);
+
+        // Classic only disables all option rows and blocks stepping.
+        manager.toggle_classic();
+        let (rows, can_reset) = manager.selected_option_rows();
+        assert!(rows.iter().all(|r| r.disabled));
+        assert!(!can_reset);
+        manager.step_mod_option(0, 1);
+        assert_eq!(
+            ctx.mod_options("aurora-pack").unwrap().get("sound-effects").map(String::as_str),
+            Some("mod-pack")
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

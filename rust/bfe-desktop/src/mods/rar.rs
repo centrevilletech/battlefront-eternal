@@ -66,9 +66,15 @@ fn refusal(error: &RarError) -> String {
     }
 }
 
+/// How far into a WinRAR self-extracting program its archive is looked for (the program with
+/// its pictures and texts stays well under this).
+const SFX_SEARCH: u32 = 32 * 1024 * 1024;
+
 fn open(path: &Path) -> Result<Archive<BufReader<File>>, String> {
     let first = first_volume(path)?;
-    Archive::open_path(&first, Limits::default()).map_err(|e| refusal(&e))
+    let mut limits = Limits::default();
+    limits.sfx_search = SFX_SEARCH;
+    Archive::open_path(&first, limits).map_err(|e| refusal(&e))
 }
 
 /// Checks every member (paths, kinds, sizes) and gives each member's checked path (None for
@@ -111,8 +117,8 @@ pub fn list(path: &Path) -> Result<SourceListing, String> {
 }
 
 /// Writes one member: never more than its header says, with progress, stopping on cancel.
-struct Member<'a> {
-    out: BufWriter<File>,
+struct Member<'a, W: Write> {
+    out: W,
     written: f64,
     expected: f64,
     done: &'a mut f64,
@@ -122,7 +128,7 @@ struct Member<'a> {
     on_progress: &'a mut dyn FnMut(&str, f64, f64),
 }
 
-impl Write for Member<'_> {
+impl<W: Write> Write for Member<'_, W> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         if self.cancel.is_cancelled() {
             return Err(io::Error::other(CANCELLED_MSG));
@@ -210,4 +216,45 @@ pub fn probe(path: &Path, wanted: &BTreeSet<String>, max_bytes: u32) -> Result<B
         }
     }
     Ok(out)
+}
+
+/// Streams the members at `wanted` (as listed) into writers `make` opens; `finish` takes each
+/// back once it is complete and checked (the installer programs inside an archive).
+pub fn copy_entries<W: Write>(
+    path: &Path,
+    wanted: &BTreeSet<String>,
+    cancel: &CancelToken,
+    make: &mut dyn FnMut(&str) -> Result<W, String>,
+    finish: &mut dyn FnMut(&str, W) -> Result<(), String>,
+) -> Result<(), String> {
+    let mut archive = open(path)?;
+    let (rels, _) = validate(&archive)?;
+    for (index, rel) in rels.iter().enumerate() {
+        let Some(rel) = rel.as_ref().filter(|rel| wanted.contains(*rel)) else { continue };
+        if cancel.is_cancelled() {
+            return Err(CANCELLED_MSG.to_string());
+        }
+        let expected = archive.entries()[index].size as f64;
+        let mut sink = make(rel)?;
+        let mut done = 0.0;
+        let mut member = Member { out: &mut sink, written: 0.0, expected, done: &mut done, total: expected, rel, cancel,
+                                  on_progress: &mut |_, _, _| {} };
+        let result = archive.extract(index, &mut member);
+        let written = member.written;
+        let flushed = member.flush();
+        if cancel.is_cancelled() {
+            return Err(CANCELLED_MSG.to_string());
+        }
+        match result {
+            Ok(_) => {}
+            Err(RarError::Output(error)) => return Err(error.to_string()),
+            Err(error) => return Err(format!("{rel}: {}", refusal(&error))),
+        }
+        flushed.map_err(|e| format!("Flush error for {rel}: {e}"))?;
+        if written != expected {
+            return Err(format!("Archive is truncated at {rel}"));
+        }
+        finish(rel, sink)?;
+    }
+    Ok(())
 }

@@ -29,6 +29,7 @@ a "dc:" path with no add-on given is looked for in them, and the armies its
 missions read with "dc:" (BFE_MOD_SIDES) are its own before the game's.
 """
 
+import json
 import os
 import re
 import struct
@@ -59,6 +60,48 @@ MOD_ADDONS = "BFE_MOD_ADDONS"
 MOD_SIDES = "BFE_MOD_SIDES"
 MOD_SIDE_DIR = "BFE_MOD_SIDE_DIR"
 MOD_REPLACES = "BFE_MOD_REPLACES"
+# A JSON file naming, for each of a mod's 2005 maps, the world archives its missions read in the order they
+# read them (the first is the map's own world, the others are loaded beside it), the sky archive and the
+# mission.lvl that holds them: {map: {"worlds": [{"read", "path", "key"}], "sky": {"read", "path"}, "mission"}}.
+MOD_WORLDS = "BFE_MOD_WORLDS"
+_MOD_WORLDS = {}
+
+
+def mod_worlds():
+    """The world plan of a mod's 2005 maps (MOD_WORLDS), {} outside a mod run or without one."""
+    raw = os.environ.get(MOD_WORLDS, "").strip()
+    if not raw:
+        return {}
+    if raw not in _MOD_WORLDS:
+        try:
+            data = json.loads(Path(raw).read_bytes())
+        except (OSError, ValueError):
+            data = {}
+        _MOD_WORLDS[raw] = data if isinstance(data, dict) else {}
+    return _MOD_WORLDS[raw]
+
+
+def mod_world(map_id):
+    """One map's entry of mod_worlds(), or None."""
+    entry = mod_worlds().get(str(map_id).lower())
+    return entry if isinstance(entry, dict) and entry.get("worlds") else None
+
+
+# A path from the game's data folder into an installed add-on's, as some missions spell their own files.
+_REL_ADDON_RE = re.compile(r"^(?:\.\./)+addon/([^/]+)/data/_lvl_pc/(.+)$", re.IGNORECASE)
+
+
+def normalize_addon_path(path):
+    """Normalize a mission ReadDataFile path: turns `../../addon/<name>/data/_lvl_pc/<rest>`
+    into `("dc:" + rest, <name>.lower())` and `dc:<rest>` into `("dc:" + rest, None)`.
+    The one reading of both spellings (zero_mission2.read_spelling compares reads with it)."""
+    raw = str(path).replace("\\", "/")
+    match = _REL_ADDON_RE.match(raw)
+    if match:
+        return "dc:" + match.group(2), match.group(1).lower()
+    if raw[:3].lower() == "dc:":
+        return "dc:" + raw[3:], None
+    return raw, None
 
 
 def is_mod_run():
@@ -108,14 +151,21 @@ def add_ons(game=GAME, everything=False):
 
 
 def data_file(path, root=None, game=GAME):
-    """The file a mission script names: "dc:..." in its add-on's folder
-    (root, the add-on's Data/_LVL_PC), anything else in the game's; a
+    """The file a mission script names: "dc:..." or "../../addon/<name>/data/_lvl_pc/..."
+    in its add-on's folder (root, the add-on's Data/_LVL_PC), anything else in the game's; a
     ";sublevel" dropped. None when it isn't there."""
     path = path.split(";", 1)[0]
+    norm, explicit_addon = normalize_addon_path(path)
     base = game
-    if path[:3].lower() == "dc:":
-        path, base = path[3:], root
-    parts = [part for part in path.replace("\\", "/").split("/") if part]
+    if norm[:3].lower() == "dc:":
+        norm, base = norm[3:], root
+    parts = [part for part in norm.replace("\\", "/").split("/") if part]
+    if explicit_addon and parts:
+        for add_on in add_ons(game):
+            if add_on.name == explicit_addon:
+                found = child(add_on.root, *parts)
+                if found:
+                    return found
     if base is None and parts:
         # A mod's mission names its own files without saying whose: its add-ons'.
         found = (child(add_on.root, *parts) for add_on in mod_add_ons())
@@ -124,12 +174,16 @@ def data_file(path, root=None, game=GAME):
 
 
 def map_archive(name, game=GAME):
-    """A map's world, <PLANET>/<map>.lvl: the game's (bes2 is BES/bes2.lvl),
-    else an add-on's (Jabba's Palace is TAT/tat3.lvl in AddOn/Tat3), else
-    the world the map's own battles read, whatever its name (an add-on
-    listing "georuins" whose battles read GEO\\geo1.lvl). The game's path
-    when none has it, for the message."""
+    """A map's world, <PLANET>/<map>.lvl: in a mod's run the first world its plan names (mod_world), else
+    the game's (bes2 is BES/bes2.lvl), else an add-on's (Jabba's Palace is TAT/tat3.lvl in AddOn/Tat3, or
+    a single world archive under <addon>/<map[:3]>/), else the world the map's own battles read, whatever
+    its name. The game's path when none has it, for the message."""
     prof = zero_family.profile()
+    # In a mod's run, the world its missions read, whatever its name (an add-on map fought in one of the
+    # game's worlds, or in a world of its own named for another map).
+    planned = mod_world(name)
+    if planned:
+        return Path(planned["worlds"][0]["path"])
     stock = Path(game) / prof.planet_folder(name) / f"{name}.lvl"
     if stock.exists():
         return stock
@@ -140,6 +194,14 @@ def map_archive(name, game=GAME):
         found = child(add_on.root, name[:3], f"{name}.lvl")
         if found:
             return found
+    for add_on in add_ons(game):
+        if add_on.name != name.lower():
+            continue
+        folder = child(add_on.root, name[:3])
+        if folder and folder.is_dir():
+            lvls = sorted(p for p in folder.iterdir() if p.is_file() and p.suffix.lower() == ".lvl")
+            if len(lvls) == 1:
+                return lvls[0]
     return battle_world(name, game) or stock
 
 
@@ -179,13 +241,13 @@ def battle_world(name, game=GAME):
 
 
 def side_archive(side, game=GAME):
-    """A side's archive, SIDE/<side>.lvl: the game's, else an add-on's own
-    army (Jabba's Palace's Gamorreans are Side/gam.lvl)."""
+    """A side's archive, SIDE/<side>.lvl: a joined or per-add-on side in BFE_MOD_SIDE_DIR,
+    else the mod add-on's own army, else the game's, else an installed add-on's own army."""
     prof = zero_family.profile()
+    joined = os.environ.get(MOD_SIDE_DIR, "").strip()
+    if joined and (Path(joined) / f"{side.lower()}.lvl").is_file():
+        return Path(joined) / f"{side.lower()}.lvl"
     if side.lower() in mod_sides():
-        joined = os.environ.get(MOD_SIDE_DIR, "").strip()
-        if joined and (Path(joined) / f"{side.lower()}.lvl").is_file():
-            return Path(joined) / f"{side.lower()}.lvl"
         for add_on in mod_add_ons():
             found = child(add_on.root, prof.side_dir, f"{side}.lvl")
             if found:

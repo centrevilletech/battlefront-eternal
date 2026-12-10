@@ -200,6 +200,16 @@ pub(super) fn sync_ia(
     if ia.get_loading_credit_label().as_str() != label {
         ia.set_loading_credit_label(label.into());
     }
+    let sit = shell.sit_out.clone().unwrap_or_default();
+    if ia.get_sit_out_title().as_str() != sit.title {
+        ia.set_sit_out_title(sit.title.as_str().into());
+    }
+    if ia.get_sit_out_text().as_str() != sit.text {
+        ia.set_sit_out_text(sit.text.as_str().into());
+    }
+    if ia.get_sit_out_keys().as_str() != sit.keys {
+        ia.set_sit_out_keys(sit.keys.as_str().into());
+    }
     ia.set_mods_installed(shell.mod_status.0 > 0);
     ia.set_classic_only(shell.mod_status.1);
     ia.set_map_loading(backdrop.is_some());
@@ -227,6 +237,11 @@ pub(super) fn sync_ia(
         if ia.get_loading_word().as_str() != word {
             ia.set_loading_word(word.as_str().into());
         }
+    } else if shell.sit_out.is_some() {
+        // A sat-out battle's loading screen with neither a map's backdrop nor the planet screen
+        // (the card the fallback draws): the overlay shows the panel only.
+        ia.set_loading_visible(!shell_visible);
+        ia.set_loading_vector(false);
     } else {
         ia.set_loading_visible(false);
     }

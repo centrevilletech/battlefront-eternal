@@ -28,7 +28,7 @@ use super::ScriptRules;
 
 /// Ensure a generation/life-aware authoritative `ObjectHandle` has a cached,
 /// GC-rooted userdata handle in the VM.
-fn ensure_object_userdata(
+pub(super) fn ensure_object_userdata(
     ctx: &mut ScriptCallCtx<'_, HostState>,
     handle: ObjectHandle,
 ) -> Result<ScriptValue, ScriptError> {
@@ -305,7 +305,7 @@ fn dispatch_single_event(
             ctx.host_mut().active_object = None;
             result
         }
-        PendingEvent::Post { object, family } => {
+        PendingEvent::Post { object, family } | PendingEvent::NamedPost { object, family } => {
             if query.next(ctx.host(), current.next_listener_id).is_none() { return Ok(true); }
             let post = ensure_object_userdata(ctx, object)?;
             // Capture and neutralize name who holds the post (a table of characters: none known here);
@@ -321,6 +321,93 @@ fn dispatch_single_event(
             let count = if family == ListenerFamily::CommandPostRespawn { 1 } else { 2 };
             let result = dispatch_family(ctx, query, &args[..count], &mut current.next_listener_id, call_out);
             if let Some(kept) = kept { ctx.vm_mut().release_ref(kept); }
+            result
+        }
+        PendingEvent::CharacterDeathTeam {
+            victim_ref,
+            victim_team,
+            victim_human,
+            killer_ref,
+            killer_team,
+            killer_human,
+        } => {
+            if query.next(ctx.host(), current.next_listener_id).is_none() { return Ok(true); }
+            let Some((victim_h, resolved_victim_human)) =
+                ctx.host_mut()
+                    .ensure_character(victim_ref, victim_team, victim_human)
+            else {
+                return Err(ScriptError::ResourceLimit("mission characters"));
+            };
+            let (killer_h, killer_val, resolved_killer_human) = match killer_ref {
+                Some(kr) => {
+                    let kt = killer_team.unwrap_or(0);
+                    match ctx.host_mut().ensure_character(kr, kt, killer_human) {
+                        Some((h, kh)) => (Some(h), ScriptValue::Number(h as f32), kh),
+                        None => (None, ScriptValue::Nil, false),
+                    }
+                }
+                None => {
+                    if let Some(kt) = killer_team {
+                        if kt > 0 {
+                            (
+                                Some(TRANSIENT_ATTRIBUTED_KILLER_HANDLE),
+                                ScriptValue::Number(TRANSIENT_ATTRIBUTED_KILLER_HANDLE as f32),
+                                false,
+                            )
+                        } else {
+                            (None, ScriptValue::Nil, false)
+                        }
+                    } else {
+                        (None, ScriptValue::Nil, false)
+                    }
+                }
+            };
+            ctx.host_mut().active_death = Some(ActiveDeathContext {
+                victim_handle: victim_h,
+                victim_team,
+                victim_human: resolved_victim_human,
+                killer_handle: killer_h,
+                killer_team,
+                killer_human: resolved_killer_human,
+            });
+            let res = dispatch_family(
+                ctx,
+                query,
+                &[ScriptValue::Number(victim_h as f32), killer_val],
+                &mut current.next_listener_id,
+                call_out,
+            );
+            ctx.host_mut().active_death = None;
+            res
+        }
+        PendingEvent::ExtendedObjectKill {
+            object,
+            victim_char,
+            team,
+            credit,
+            ..
+        } => {
+            if query.next(ctx.host(), current.next_listener_id).is_none() { return Ok(true); }
+            let killer = credit.and_then(|c| match c.character {
+                Some(r) => ctx.host_mut().ensure_character(r, c.team, Some(c.human)).map(|(id, _)| id),
+                None => Some(TRANSIENT_ATTRIBUTED_KILLER_HANDLE),
+            });
+            let killer_val = killer.map_or(ScriptValue::Nil, |id| ScriptValue::Number(id as f32));
+            let subject = if let Some(obj) = object.clone() {
+                ensure_object_userdata(ctx, obj)?
+            } else if let Some((vr, vt, vh)) = victim_char {
+                match ctx.host_mut().ensure_character(vr, vt, vh) {
+                    Some((id, _)) => ScriptValue::Number(id as f32),
+                    None => ScriptValue::Nil,
+                }
+            } else {
+                ScriptValue::Nil
+            };
+            if let Some(obj) = object {
+                ctx.host_mut().active_object = Some((obj, team, credit, killer));
+            }
+            let result = dispatch_family(ctx, query, &[subject, killer_val], &mut current.next_listener_id, call_out);
+            ctx.host_mut().active_object = None;
             result
         }
     }
@@ -339,13 +426,16 @@ impl ListenerQuery {
     fn for_event(event: &PendingEvent, host: &HostState) -> Self {
         let (family, object, timer, sequence) = match event {
             PendingEvent::CharacterDeath { .. } => (ListenerFamily::CharacterDeath, None, 0, 0),
+            PendingEvent::CharacterDeathTeam { victim_team, .. } => (ListenerFamily::CharacterDeathTeam, None, (*victim_team).max(0) as u32, 0),
             PendingEvent::TicketsChanged { seq, .. } => (ListenerFamily::TicketCountChange, None, 0, *seq),
             PendingEvent::TeamPointsChanged { seq, .. } => (ListenerFamily::TeamPointsChange, None, 0, *seq),
             PendingEvent::TimerElapsed { timer_id, .. } => (ListenerFamily::TimerElapse, None, *timer_id, 0),
             PendingEvent::NamedObject { family, object, .. } => (*family, Some(key(object)), 0, 0),
+            PendingEvent::ExtendedObjectKill { family, filter_id, .. } => (*family, None, *filter_id, 0),
             PendingEvent::RegionEntered { region, .. } => (ListenerFamily::EnterRegion, None, region.saturating_add(1), 0),
             PendingEvent::FlagChanged { family, .. } => (*family, None, 0, 0),
             PendingEvent::Post { family, .. } => (*family, None, 0, 0),
+            PendingEvent::NamedPost { family, object } => (*family, Some(key(object)), 0, 0),
         };
         let primary = |team| team == host.config.own_team || team == host.config.foe_team;
         let victory_event = match event {
@@ -762,6 +852,7 @@ impl ScriptRules {
             }
         }
         for ev in events.events() {
+            let mut extra: Vec<PendingEvent> = Vec::new();
             let pending = match ev {
                 Event::UnitKilled {
                     victim,
@@ -782,6 +873,47 @@ impl ScriptRules {
                     let v_human = actions.character_is_human(victim_ref).ok();
                     let k_team = killer_team.filter(|t| t.is_finite()).map(|t| t as i32);
                     let k_human = killer.and_then(|kr| actions.character_is_human(kr).ok());
+                    if v_team > 0
+                        && !self.host.listener_bucket(ListenerFamily::CharacterDeathTeam).is_empty()
+                    {
+                        extra.push(PendingEvent::CharacterDeathTeam {
+                            victim_ref,
+                            victim_team: v_team,
+                            victim_human: v_human,
+                            killer_ref: *killer,
+                            killer_team: k_team,
+                            killer_human: k_human,
+                        });
+                    }
+                    if !self.host.listener_bucket(ListenerFamily::ObjectKillClass).is_empty() {
+                        if let Some(class_id) = actions
+                            .character_class(victim_ref)
+                            .ok()
+                            .and_then(|sid| actions.text(sid).ok())
+                            .and_then(super::extended::entity_class_id_utf16)
+                        {
+                            if self
+                                .host
+                                .listener_bucket(ListenerFamily::ObjectKillClass)
+                                .iter()
+                                .any(|s| s.timer_id == class_id)
+                            {
+                                let credit = killer.map(|kr| Credit {
+                                    character: Some(kr),
+                                    team: k_team.unwrap_or(0),
+                                    human: k_human.unwrap_or(false),
+                                });
+                                extra.push(PendingEvent::ExtendedObjectKill {
+                                    family: ListenerFamily::ObjectKillClass,
+                                    filter_id: class_id,
+                                    object: None,
+                                    victim_char: Some((victim_ref, v_team, v_human)),
+                                    team: v_team,
+                                    credit,
+                                });
+                            }
+                        }
+                    }
                     PendingEvent::CharacterDeath {
                         death: None,
                         victim_ref,
@@ -798,6 +930,42 @@ impl ScriptRules {
                 }
                 Event::MissionSoldierKilled { victim, victim_team, human, hero, credit, death } => {
                     self.host.ordinary_award(actions, *credit, *victim_team, Destroyed::Soldier { human: *human, hero: *hero });
+                    if *victim_team > 0
+                        && !self.host.listener_bucket(ListenerFamily::CharacterDeathTeam).is_empty()
+                    {
+                        extra.push(PendingEvent::CharacterDeathTeam {
+                            victim_ref: *victim,
+                            victim_team: *victim_team,
+                            victim_human: Some(*human),
+                            killer_ref: credit.and_then(|c| c.character),
+                            killer_team: credit.map(|c| c.team),
+                            killer_human: credit.map(|c| c.human),
+                        });
+                    }
+                    if !self.host.listener_bucket(ListenerFamily::ObjectKillClass).is_empty() {
+                        if let Some(class_id) = actions
+                            .character_class(*victim)
+                            .ok()
+                            .and_then(|sid| actions.text(sid).ok())
+                            .and_then(super::extended::entity_class_id_utf16)
+                        {
+                            if self
+                                .host
+                                .listener_bucket(ListenerFamily::ObjectKillClass)
+                                .iter()
+                                .any(|s| s.timer_id == class_id)
+                            {
+                                extra.push(PendingEvent::ExtendedObjectKill {
+                                    family: ListenerFamily::ObjectKillClass,
+                                    filter_id: class_id,
+                                    object: None,
+                                    victim_char: Some((*victim, *victim_team, Some(*human))),
+                                    team: *victim_team,
+                                    credit: *credit,
+                                });
+                            }
+                        }
+                    }
                     PendingEvent::CharacterDeath { death: Some(*death), victim_ref: *victim, victim_team: *victim_team, victim_human: Some(*human),
                         killer_ref: credit.and_then(|c| c.character), killer_team: credit.map(|c| c.team), killer_human: credit.map(|c| c.human) }
                 }
@@ -807,6 +975,60 @@ impl ScriptRules {
                         SystemTransition::Respawn => ListenerFamily::ObjectRespawn,
                         SystemTransition::Kill => {
                             self.host.ordinary_award(actions, *credit, *team, *kind);
+                            if !self.host.listener_bucket(ListenerFamily::ObjectKillAny).is_empty() {
+                                extra.push(PendingEvent::ExtendedObjectKill {
+                                    family: ListenerFamily::ObjectKillAny,
+                                    filter_id: 0,
+                                    object: Some(object.clone()),
+                                    victim_char: None,
+                                    team: *team,
+                                    credit: *credit,
+                                });
+                            }
+                            if *team > 0
+                                && !self.host.listener_bucket(ListenerFamily::ObjectKillTeam).is_empty()
+                            {
+                                extra.push(PendingEvent::ExtendedObjectKill {
+                                    family: ListenerFamily::ObjectKillTeam,
+                                    filter_id: *team as u32,
+                                    object: Some(object.clone()),
+                                    victim_char: None,
+                                    team: *team,
+                                    credit: *credit,
+                                });
+                            }
+                            if !self.host.listener_bucket(ListenerFamily::ObjectKillClass).is_empty() {
+                                let class_id = actions
+                                    .object_class(object)
+                                    .ok()
+                                    .map(super::extended::entity_class_id)
+                                    .or_else(|| {
+                                        if let ObjectHandle::Vehicle { vehicle, .. } = object {
+                                            let sid = actions.vehicle_class_name(*vehicle).ok()?;
+                                            let units = actions.text(sid).ok()?;
+                                            super::extended::entity_class_id_utf16(units)
+                                        } else {
+                                            None
+                                        }
+                                    });
+                                if let Some(class_id) = class_id {
+                                    if self
+                                        .host
+                                        .listener_bucket(ListenerFamily::ObjectKillClass)
+                                        .iter()
+                                        .any(|s| s.timer_id == class_id)
+                                    {
+                                        extra.push(PendingEvent::ExtendedObjectKill {
+                                            family: ListenerFamily::ObjectKillClass,
+                                            filter_id: class_id,
+                                            object: Some(object.clone()),
+                                            victim_char: None,
+                                            team: *team,
+                                            credit: *credit,
+                                        });
+                                    }
+                                }
+                            }
                             ListenerFamily::ObjectKill
                         }
                     };
@@ -816,6 +1038,51 @@ impl ScriptRules {
                     let team = actions.object_team(object).unwrap_or(0.0) as i32;
                     let credit = killer.and_then(|r| Some(Credit { character: Some(r),
                         team: actions.character_team(r).ok()? as i32, human: actions.character_is_human(r).ok()? }));
+                    if !self.host.listener_bucket(ListenerFamily::ObjectKillAny).is_empty() {
+                        extra.push(PendingEvent::ExtendedObjectKill {
+                            family: ListenerFamily::ObjectKillAny,
+                            filter_id: 0,
+                            object: Some(object.clone()),
+                            victim_char: None,
+                            team,
+                            credit,
+                        });
+                    }
+                    if team > 0
+                        && !self.host.listener_bucket(ListenerFamily::ObjectKillTeam).is_empty()
+                    {
+                        extra.push(PendingEvent::ExtendedObjectKill {
+                            family: ListenerFamily::ObjectKillTeam,
+                            filter_id: team as u32,
+                            object: Some(object.clone()),
+                            victim_char: None,
+                            team,
+                            credit,
+                        });
+                    }
+                    if !self.host.listener_bucket(ListenerFamily::ObjectKillClass).is_empty() {
+                        let class_id = actions
+                            .object_class(object)
+                            .ok()
+                            .map(super::extended::entity_class_id);
+                        if let Some(class_id) = class_id {
+                            if self
+                                .host
+                                .listener_bucket(ListenerFamily::ObjectKillClass)
+                                .iter()
+                                .any(|s| s.timer_id == class_id)
+                            {
+                                extra.push(PendingEvent::ExtendedObjectKill {
+                                    family: ListenerFamily::ObjectKillClass,
+                                    filter_id: class_id,
+                                    object: Some(object.clone()),
+                                    victim_char: None,
+                                    team,
+                                    credit,
+                                });
+                            }
+                        }
+                    }
                     PendingEvent::NamedObject { object: object.clone(), family: ListenerFamily::ObjectKill, team, credit, absorbed: 0.0 }
                 }
                 Event::TicketsChanged { team, count } => {
@@ -858,8 +1125,22 @@ impl ScriptRules {
                         _ => ListenerFamily::CommandPostKill,
                     };
                     // Only for a mission that listens: one that does not keeps its deliveries as they were.
-                    if self.host.listener_bucket(family).is_empty() { continue; }
-                    PendingEvent::Post { object: ObjectHandle::Post(crate::gen::SpawnPost::Post(*post)), family }
+                    let bucket = self.host.listener_bucket(family);
+                    if bucket.is_empty() { continue; }
+                    let obj = ObjectHandle::Post(crate::gen::SpawnPost::Post(*post));
+                    let obj_key = key(&obj);
+                    let has_unfiltered = bucket.iter().any(|s| s.object.is_none());
+                    let has_named = bucket.iter().any(|s| s.object == Some(obj_key));
+                    if has_unfiltered && has_named {
+                        extra.push(PendingEvent::NamedPost { object: obj.clone(), family });
+                        PendingEvent::Post { object: obj, family }
+                    } else if has_named {
+                        PendingEvent::NamedPost { object: obj, family }
+                    } else if has_unfiltered {
+                        PendingEvent::Post { object: obj, family }
+                    } else {
+                        continue;
+                    }
                 }
                 Event::MobilePostOwner { .. }
                 | Event::MobilePostLost { .. }
@@ -882,6 +1163,11 @@ impl ScriptRules {
 
             if !self.host.queue_delivery(pending) {
                 dropped = dropped.saturating_add(1);
+            }
+            for item in extra {
+                if !self.host.queue_delivery(item) {
+                    dropped = dropped.saturating_add(1);
+                }
             }
         }
         if dropped != 0 {

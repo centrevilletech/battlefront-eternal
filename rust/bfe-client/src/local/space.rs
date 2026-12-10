@@ -128,7 +128,7 @@ impl Pose {
 #[derive(Debug, Default)]
 pub(crate) struct AudioClasses {
     pub fighters: Vec<u32>,
-    pub fighter_weapons: Vec<[u32; 5]>,
+    pub fighter_weapons: Vec<[u32; bfe_sim::space::flight::MAX_FIGHTER_WEAPONS]>,
     pub building_classes: Vec<(u32, u32)>,
     pub turret_weapons: Vec<u32>,
     pub doors: Vec<u32>,
@@ -197,7 +197,7 @@ pub(crate) struct Hull {
     pub velocity: [f64; 3],
     pub state: SpaceFlightState,
     pub weapon_count: u8,
-    pub weapons: [HullWeapon; 5],
+    pub weapons: [HullWeapon; bfe_sim::space::flight::MAX_FIGHTER_WEAPONS],
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -476,7 +476,7 @@ impl Frame {
         self.fighter_lock = pilot.and_then(|f| {
             let lock = space.profiles[f.profile_index].weapons.iter().enumerate()
                 .filter(|(_,w)| w.seat == seat)
-                .map(|(i,_)| f.weapon_locks[i])
+                .filter_map(|(i,_)| f.weapon_locks.get(i).copied())
                 .find(|l| l.kind == bfe_sim::space::flight::SpaceLockTargetKind::Fighter)?;
             if lock.kind != bfe_sim::space::flight::SpaceLockTargetKind::Fighter {
                 return None;
@@ -661,9 +661,12 @@ impl Frame {
         }
         for f in space.fighters.iter().filter(|f| f.alive) {
             let profile = &space.profiles[f.profile_index];
-            let weapon_count = profile.weapons.len().min(5);
+            let weapon_count = profile
+                .weapons
+                .len()
+                .min(bfe_sim::space::flight::MAX_FIGHTER_WEAPONS);
             let w_hashes = audio.fighter_weapons[f.profile_index];
-            let mut weapons = [HullWeapon::default(); 5];
+            let mut weapons = [HullWeapon::default(); bfe_sim::space::flight::MAX_FIGHTER_WEAPONS];
             for (wi, slot) in weapons.iter_mut().enumerate().take(weapon_count) {
                 let spec = &profile.weapons[wi];
                 let rt = &f.weapons[wi];

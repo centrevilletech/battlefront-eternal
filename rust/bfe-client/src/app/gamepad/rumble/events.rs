@@ -701,7 +701,7 @@ impl BattleFeed {
                 for new in history.after(self.space_tick, frame.tick) {
                     if let Some(cockpit) = new.cockpit {
                         if let Some(hull) = new.hulls.iter().find(|h| h.id == cockpit.slot) {
-                            let count = usize::from(hull.weapon_count).min(5);
+                            let count = usize::from(hull.weapon_count).min(hull.weapons.len());
                             for wi in 0..count {
                                 if hull.weapons[wi].fired {
                                     let secondary =

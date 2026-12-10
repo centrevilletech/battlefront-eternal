@@ -1,0 +1,300 @@
+"""Synthetic unit tests for 2005 extended mission lists, addon path handling, and mod preparation helpers."""
+
+import os
+import struct
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import zero_addon
+import zero_hud2
+import zero_mission2
+import zero_mod2
+import zero_mod_replace
+
+
+class ExtendedMissionListTests(unittest.TestCase):
+    def test_list_missions_unwraps_mixed_bfe_tables_and_reads_custom_eras_and_modes(self):
+        tables = {
+            "gMapEras": [
+                {"key": "era_c", "subst": "c", "showstr": "common.era.cw"},
+                {"key": "era_k", "subst": "k", "showstr": "common.era.k"},
+            ],
+            "gMapModes": [
+                {"key": "mode_con", "subst": "con", "showstr": "modename.name.con", "descstr": "modename.description.con"},
+                {"key": "mode_c", "subst": "c", "showstr": "modename.name.c", "descstr": "modename.description.c"},
+                {"key": "mode_siege", "subst": "siege", "showstr": "modename.name.siege", "descstr": "modename.description.siege"},
+            ],
+            "sp_missionselect_listbox_contents": [
+                {
+                    "$bfe": "table",
+                    "entries": [
+                        [1, 1],
+                        ["mapluafile", "qq1%s_%s"],
+                        ["era_c", 1],
+                        ["era_k", 1],
+                        ["mode_con_c", 1],
+                        ["mode_c_c", 1],
+                        ["mode_siege_k", 1],
+                        [
+                            "change",
+                            {
+                                "$bfe": "table",
+                                "entries": [
+                                    ["k", {"name": "custom.era.k"}],
+                                    ["siege", {"name": "custom.mode.siege"}],
+                                ],
+                            },
+                        ],
+                    ],
+                }
+            ],
+            "mp_missionselect_listbox_contents": [
+                {"mapluafile": "qq1%s_%s", "era_k": 1, "mode_siege_k": 1},
+            ],
+        }
+        rows = zero_mission2.list_missions(tables)
+        self.assertEqual([r["script"] for r in rows], ["qq1c_con", "qq1c_c", "qq1k_siege"])
+        self.assertEqual(rows[0]["era"], "cw")
+        self.assertFalse(rows[0]["online"])
+        self.assertEqual(rows[1]["mode"], "c")
+        self.assertEqual(rows[2]["era"], "k")
+        self.assertEqual(rows[2]["eraName"], "custom.era.k")
+        self.assertEqual(rows[2]["modeName"], "custom.mode.siege")
+        self.assertTrue(rows[2]["online"])
+
+    def test_with_extended_tables_adds_v13_modes_and_eras(self):
+        base = {
+            "gMapEras": [{"key": "era_c", "subst": "c", "showstr": "common.era.cw"}],
+            "gMapModes": [{"key": "mode_con", "subst": "con", "showstr": "modename.name.con"}],
+        }
+        ext = zero_mission2.with_extended_tables(base)
+        mode_keys = {m["key"] for m in ext["gMapModes"]}
+        self.assertIn("mode_c", mode_keys)
+        self.assertIn("mode_siege", mode_keys)
+        era_letters = {e["subst"] for e in ext["gMapEras"]}
+        self.assertIn("k", era_letters)
+        self.assertIn("1", era_letters)
+
+
+class AddonPathAndManifestTests(unittest.TestCase):
+    def test_normalize_addon_path_and_mission_assets_with_renamed_world_and_relative_paths(self):
+        norm, addon = zero_addon.normalize_addon_path(r"..\..\addon\QQ2\data\_lvl_pc\SIDE\tur.lvl")
+        self.assertEqual(norm, "dc:SIDE/tur.lvl")
+        self.assertEqual(addon, "qq2")
+        manifest = {
+            "calls": [
+                {"name": "ReadDataFile", "args": [r"SPA\spa_sky.lvl", "sky_orb"]},
+                {"name": "ReadDataFile", "args": [r"..\..\addon\QQ2\data\_lvl_pc\SIDE\tur.lvl", "tur_a"]},
+                {"name": "ReadDataFile", "args": [r"dc:QQ2\base_world.lvl", "qq2_conquest"]},
+                {"name": "ReadDataFile", "args": [r"..\..\addon\QQ2\data\_lvl_pc\sound\qq2.lvl;qq2cw"]},
+            ]
+        }
+        assets = zero_mission2.mission_assets(manifest, "qq2")
+        self.assertEqual(assets["sky"], "sky_orb")
+        self.assertEqual(assets["sides"], {"tur": ["tur_a"]})
+        self.assertEqual(assets["layers"], ["qq2_conquest"])
+        self.assertEqual(assets["sound"], ["qq2cw"])
+
+    def test_sanitize_addon_manifest_scopes_sides_and_drops_missing_optionals(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            stock_lvl = root / "stock"
+            (stock_lvl / "side").mkdir(parents=True)
+            (stock_lvl / "side" / "cis.lvl").write_bytes(b"ucfb\x00\x00\x00\x00")
+            addon_root = root / "addon_qq1" / "data" / "_lvl_pc"
+            (addon_root / "SIDE").mkdir(parents=True)
+            (addon_root / "SIDE" / "rep.lvl").write_bytes(b"ucfb\x00\x00\x00\x00")
+            (addon_root / "QQ1").mkdir(parents=True)
+            (addon_root / "QQ1" / "qq1.lvl").write_bytes(b"ucfb\x00\x00\x00\x00")
+            add_on = zero_addon.AddOn("qq1", addon_root.parents[1], addon_root, addon_root.parents[1] / "addme.script")
+            manifest = {
+                "script": "qq1c_con",
+                "calls": [
+                    {"name": "ReadDataFile", "args": [r"SIDE\rep.lvl", "rep_a"]},
+                    {"name": "ReadDataFile", "args": [r"dc:SIDE\rep.lvl", "rep_b"]},
+                    {"name": "ReadDataFile", "args": [r"dc:SIDE\cis.lvl", "cis_a"]},
+                    {"name": "ReadDataFile", "args": [r"dc:SIDE\missing.lvl", "x"]},
+                    {"name": "ReadDataFile", "args": [r"dc:aux\missing.lvl", "y"]},
+                    {"name": "ReadDataFile", "args": [r"dc:QQ1\qq1.lvl", "layer1"]},
+                ],
+            }
+            problems = []
+            cleaned = zero_mod2._sanitize_addon_manifest(
+                manifest, add_on, stock_lvl, {"rep": "qq1__rep"}, problems
+            )
+            paths = [c["args"][0] for c in cleaned["calls"]]
+            self.assertEqual(
+                paths,
+                [
+                    "dc:SIDE/qq1__rep.lvl",
+                    "dc:SIDE/qq1__rep.lvl",
+                    "SIDE/cis.lvl",
+                    r"dc:QQ1\qq1.lvl",
+                ],
+            )
+            self.assertEqual(len(problems), 2)
+
+
+class InterfaceAddonTests(unittest.TestCase):
+    def test_interface_scripts_config_and_hud_archive_discovery(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            gd = root / "GameData"
+            lvl_pc = gd / "data" / "_lvl_pc"
+            lvl_pc.mkdir(parents=True)
+            ui = gd / "addon" / "CustomUI"
+            (ui / "HUD").mkdir(parents=True)
+            (ui / "_LVL_PREMUNGE").mkdir(parents=True)
+            (ui / "scripts").mkdir(parents=True)
+            empty_ucfb = b"ucfb" + struct.pack("<I", 0)
+            (ui / "HUD" / "hud_16x09.lvl").write_bytes(empty_ucfb)
+            (ui / "HUD" / "hud_04x03.lvl").write_bytes(empty_ucfb)
+            (ui / "_LVL_PREMUNGE" / "NoAwardWeapons.lvl").write_bytes(empty_ucfb)
+            (ui / "_LVL_PREMUNGE" / "TatMusicFix.lvl").write_bytes(empty_ucfb)
+            (ui / "scripts" / "ingame_controller.lvl").write_bytes(empty_ucfb)
+            with mock.patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("BFE_INTERFACE_ADDON_DIR", None)
+                os.environ.pop("BFE_MOD_REPLACES", None)
+                os.environ.pop("BFE_MOD_ADDONS", None)
+                self.assertEqual(zero_hud2.companion_hud_archive(lvl_pc).name, "hud_16x09.lvl")
+            out = root / "out"
+            cfg = zero_mod_replace.write_interface_scripts_config(ui, out)
+            self.assertTrue(cfg["hasNoAwardWeapons"])
+            self.assertTrue(cfg["hasTatMusicFix"])
+            self.assertEqual(cfg["hudVariants"], ["hud_04x03", "hud_16x09"])
+            self.assertEqual(cfg["activeHud"], "hud_16x09")
+            self.assertTrue((out / "common" / "interface_scripts.json").is_file())
+
+    def test_find_interface_addon_stays_inside_mod_source_and_matches_by_content(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            empty_ucfb = b"ucfb" + struct.pack("<I", 0)
+            # Player's game folder has an unrelated interface add-on on disk.
+            game_gd = root / "SteamGame" / "GameData"
+            game_lvl_pc = game_gd / "data" / "_lvl_pc"
+            game_lvl_pc.mkdir(parents=True)
+            (game_lvl_pc / "ingame.lvl").write_bytes(empty_ucfb)
+            game_ui = game_gd / "addon" / "ExternalPack"
+            (game_ui / "HUD").mkdir(parents=True)
+            (game_ui / "HUD" / "hud_16x09.lvl").write_bytes(empty_ucfb)
+
+            # Unrelated mod under mods/blaster-sfx/source must never pick up the game folder's add-on.
+            sfx_file = root / "mods" / "blaster-sfx" / "source" / "data" / "_lvl_pc" / "sound" / "cw.lvl"
+            sfx_file.parent.mkdir(parents=True)
+            sfx_file.write_bytes(empty_ucfb)
+            with mock.patch.dict(os.environ, {"BFE_MOD_REPLACES": "active"}, clear=False):
+                os.environ.pop("BFE_INTERFACE_ADDON_DIR", None)
+                self.assertIsNone(zero_mod_replace.find_interface_addon_dir({"sound/cw.lvl": sfx_file}))
+                self.assertIsNone(zero_hud2.interface_addon_dir(game_lvl_pc))
+
+            # Interface mod using an arbitrary folder name inside its own source/ is found by content.
+            mod_source = root / "mods" / "ui-pack" / "source"
+            mod_ingame = mod_source / "data" / "_lvl_pc" / "ingame.lvl"
+            mod_ingame.parent.mkdir(parents=True)
+            mod_ingame.write_bytes(empty_ucfb)
+            # Map add-on beside it must not be mistaken for an interface add-on.
+            map_addon = mod_source / "addon" / "AAA-map"
+            (map_addon / "data" / "_lvl_pc").mkdir(parents=True)
+            (map_addon / "addme.script").write_bytes(empty_ucfb)
+            # Arbitrary folder name carrying HUD + controller script + localization.
+            custom_ui = mod_source / "addon" / "StarHud"
+            (custom_ui / "HUD").mkdir(parents=True)
+            (custom_ui / "scripts").mkdir(parents=True)
+            (custom_ui / "HUD" / "wide_hud.lvl").write_bytes(empty_ucfb)
+            (custom_ui / "scripts" / "ingame_controller.lvl").write_bytes(empty_ucfb)
+            (custom_ui / "localize_main.lvl").write_bytes(empty_ucfb)
+
+            with mock.patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("BFE_INTERFACE_ADDON_DIR", None)
+                found = zero_mod_replace.find_interface_addon_dir({"ingame.lvl": mod_ingame})
+                self.assertEqual(found, custom_ui.resolve())
+
+            from zero_family import SWBF2, profile
+            virt_root, _ = zero_mod_replace.build_virtual_game(
+                game_lvl_pc, {"ingame.lvl": mod_ingame}, profile(SWBF2), root / "scratch",
+                interface_addon=found,
+            )
+            self.assertTrue((virt_root / "GameData" / "addon" / "StarHud" / "HUD" / "wide_hud.lvl").is_file())
+            extras = zero_mod_replace.extra_string_archives({"ingame.lvl": mod_ingame}, interface_addon=found)
+            self.assertEqual(extras, [("addon/starhud/localize_main.lvl", custom_ui.resolve() / "localize_main.lvl")])
+            with mock.patch.dict(os.environ, {"BFE_INTERFACE_ADDON_DIR": str(found)}, clear=False):
+                self.assertEqual(zero_hud2.companion_hud_archive(game_lvl_pc).name, "wide_hud.lvl")
+
+
+class ModAssetToleranceTests(unittest.TestCase):
+    def test_missing_blade_texture_skips_visible_saber_and_keeps_bladeless_edge(self):
+        from zero_saber import bladeless_edges, saber_hilts
+        from xform import IDENTITY
+        rigs = {"blade_hilt": {"names": ["hp_fire"], "model": [IDENTITY]}}
+        body = {"names": ["hp_weapons"], "parents": [""], "local": [IDENTITY]}
+        weapon = {
+            "class": "sample_vibro_blade",
+            "base": "melee",
+            "properties": [
+                ("GeometryName", "blade_hilt"),
+                ("FirePointName", "hp_fire"),
+                ("LightSaberLength", "1.1"),
+                ("LightSaberWidth", "0.08"),
+                ("LightSaberTexture", "placeholder_absent_tex"),
+            ],
+        }
+        self.assertEqual(saber_hilts(weapon, body, None, rigs, rigs, {}), [])
+        edges = bladeless_edges(weapon, body, None, rigs, {})
+        self.assertEqual(len(edges), 1)
+        self.assertEqual(edges[0]["length"], 1.1)
+        self.assertEqual(edges[0]["width"], 0.08)
+        self.assertNotIn("texture", edges[0])
+
+    def test_pinched_collision_polygon_splits_into_valid_triangles(self):
+        from zero_world import triangulate_polygon
+        pts = [
+            (0.0, 0.0, 0.0),
+            (2.0, 0.0, 0.0),
+            (2.0, 0.0, 2.0),
+            (0.0, 0.0, 2.0),
+            (0.5, 0.0, 0.5),
+            (1.5, 0.0, 0.5),
+        ]
+        # Repeats vertex 0 to join two coplanar loops.
+        pinched = [0, 1, 2, 3, 0, 4, 5]
+        tris = triangulate_polygon(pts, pinched)
+        self.assertEqual(len(tris), 3)
+        for a, b, c in tris:
+            self.assertEqual(len({a, b, c}), 3)
+
+    def test_a_face_the_ear_clip_takes_keeps_the_triangles_it_always_had(self):
+        # The game's own faces, degenerate ones included, keep their triangles
+        # (their collision is in the online fingerprint): only a face the ear
+        # clip refuses is split and cleaned.
+        from zero_world import triangulate_polygon
+        line = [(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (2.0, 0.0, 0.0), (3.0, 0.0, 0.0)]
+        self.assertEqual(triangulate_polygon(line, [0, 1, 2, 3]), [(0, 1, 2), (0, 2, 3)])
+        square = [(0.0, 0.0, 0.0), (2.0, 0.0, 0.0), (2.0, 0.0, 2.0), (0.0, 0.0, 2.0)]
+        self.assertEqual(triangulate_polygon(square, [0, 1, 1, 2, 3]), [(0, 1, 1), (0, 1, 2), (0, 2, 3)])
+
+    def test_oversized_death_region_excluded_from_wire_bounds(self):
+        from extract_swbf2 import _update_region_bounds
+
+        bounds = [[float("inf")] * 3, [float("-inf")] * 3]
+        ident = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]
+        # A normal gameplay region contributes to wire bounds.
+        _update_region_bounds(
+            bounds,
+            {"name": "arena_zone", "type": "box", "matrix": ident, "size": [100.0, 20.0, 100.0]},
+        )
+        # An oversized kill-plane box (> 2048m) is excluded so wireBounds stays valid.
+        _update_region_bounds(
+            bounds,
+            {"name": "death_region", "type": "box", "matrix": ident, "size": [90000.0, 10.0, 90000.0]},
+        )
+        self.assertEqual(bounds[0], [-100.0, -20.0, -100.0])
+        self.assertEqual(bounds[1], [100.0, 20.0, 100.0])
+
+
+if __name__ == "__main__":
+    unittest.main()

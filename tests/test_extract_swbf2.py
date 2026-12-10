@@ -224,6 +224,23 @@ class ExtractSwbf2Tests(unittest.TestCase):
             self.assertIsNone(b["clipTiming"]["unavailable"])
             self.assertEqual(b["unresolvedAnimations"], [{"machine": "example", "state": "AIR", "name": "unavailable"}])
 
+    def test_an_action_a_bank_holds_only_as_its_upper_body_clip_plays_that_clip(self):
+        from extract_swbf2 import _combo_bindings
+        from zero_hash import crc
+        def clip(name, frames):
+            return {"crc": f"{crc(name):08x}", "frames": frames}
+        weapon = {"properties": [("ComboAnimationBank", "human_sabre melee example")]}
+        tree = {"animations": [], "offhandAnimations": [], "throwAnimations": [],
+                "states": [{"name": "HOLD", "children": [{"key": "Animation", "values": ["guard"]},
+                                                          {"key": "Animation", "values": ["swing"]}]}]}
+        banks = {"human_sabre": {"clips": [clip("human_sabre_guard_upper", 2), clip("human_sabre_swing_full", 7),
+                                           clip("human_sabre_swing_upper", 3)]}}
+        b, = _combo_bindings(weapon, {f"{fnv1a('example'):08x}": tree}, banks, 30)
+        self.assertEqual(b["clipTiming"]["guard"], {**clip("human_sabre_guard_upper", 2), "bank": "human_sabre",
+                                                    "fps": 30, "part": "upper"})
+        self.assertEqual(b["clipTiming"]["swing"], {**clip("human_sabre_swing_full", 7), "bank": "human_sabre", "fps": 30})
+        self.assertEqual(b["unresolvedAnimations"], [])
+
     def test_hilts_keep_each_mount_and_socket_with_its_own_visible_blades(self):
         from zero_hash import crc
         from zero_saber import saber_hilts
@@ -240,6 +257,7 @@ class ExtractSwbf2Tests(unittest.TestCase):
             ("GeometryName", "BAR"), ("FirePointName", "A palm"), ("LightSaberTexture", "Mint"),
             ("LightSaberTrailColor", "9 18 32 71"), ("LightSaberLength", "0.23"),
             ("FirePointName", "B"), ("LightSaberTexture", "Mint"), ("LightSaberLength", "0.34"),
+            ("LightSaberTrailColor", "256 0 -1 18"),
             ("OffhandGeometryName", "cup"), ("OffhandFirePointName", "C thumb"), ("LightSaberWidth", "0.031"),
             ("LightSaberTexture", "Mint"), ("AttachedFirePoint", "shin 0 1 0 3 4 5")]}
         a, b = saber_hilts(weapon, hand, animation, rigs, rigs, images)
@@ -248,10 +266,14 @@ class ExtractSwbf2Tests(unittest.TestCase):
         self.assertEqual([e["length"] for e in a["blades"]], [0.23, 0.34])
         self.assertEqual(a["blades"][0]["color"], (9, 52, 14, 252))
         self.assertEqual(a["blades"][0]["trailColor"], [9, 18, 32, 71])
+        self.assertEqual(a["blades"][1]["trailColor"], [255, 0, 0, 18])
         self.assertEqual(b["attachment"], {"name": "thumb", "skeleton": "hand", **joint})
         self.assertEqual([(e["socket"], e["texture"], e["width"]) for e in b["blades"]], [("c", "Mint", 0.031)])
+        # A hilt without the named point (a mod's model) sends its blade from the hilt's own root.
+        _, moved = saber_hilts(weapon, hand, animation, rigs, {**rigs, "cup": rigs["bar"]}, images)
+        self.assertEqual([e["transform"] for e in moved["blades"]], [turn])
         with self.assertRaisesRegex(ValueError, "foil: missing hilt socket cup/c"):
-            saber_hilts(weapon, hand, animation, rigs, {**rigs, "cup": rigs["bar"]}, images)
+            saber_hilts(weapon, hand, animation, rigs, {**rigs, "cup": {"names": [], "model": []}}, images)
 
     def test_fire_points_without_a_blade_texture_are_damage_edges_of_their_own(self):
         from zero_hash import crc
@@ -379,7 +401,9 @@ class ExtractSwbf2Tests(unittest.TestCase):
                 + _make_inst("spa_hull", "hull_1", (1000.0, 20.0, -1500.0))
                 + _make_inst("spa_sys", "engine_1", (-800.0, 50.0, 900.0))
                 + _make_regn("box", "mapbounds", (0.0, 0.0, 0.0), (1200.0, 100.0, 1600.0))
-                + _make_regn("sphere", "soundstream amb_space 1.0", (0.0, 0.0, 0.0), (9000.0, 9000.0, 9000.0)),
+                + _make_regn("sphere", "soundstream amb_space 1.0", (0.0, 0.0, 0.0), (9000.0, 9000.0, 9000.0))
+                # A kill floor wider than any battle: it bounds nothing across.
+                + _make_regn("box", "damageregion damagerate=20", (0.0, 0.0, 0.0), (90000.0, 100.0, 90000.0)),
             )
             layer_wrld = chunk(
                 b"wrld",
@@ -478,6 +502,66 @@ class ExtractSwbf2Tests(unittest.TestCase):
             for key, expected in (("tint", (1, 0, 0, 1)), ("lit", (0, 1, 0, 1)),
                                   ("tangent", (1, 0, 0)), ("binormal", (0, 0, 1))):
                 self.assertEqual(struct.unpack_from(f"<{len(expected)}f", attrs, part["vertexStreams"][key]), expected)
+
+    def test_extract_map_loads_the_other_worlds_a_mods_missions_read_beside_its_own(self):
+        """A mod's "qq12" fought in the game's QQQ\\qq8.lvl, its missions also reading their add-on's
+        QQ9\\extra.lvl, whose layer shares a name with one of qq8's and whose other layer nobody asks for."""
+        with tempfile.TemporaryDirectory() as tmp:
+            game = Path(tmp) / "SWBF2/GameData/data/_lvl_pc"
+            own = Path(tmp) / "mods/pack/QQ9/data/_LVL_PC"
+            out = Path(tmp) / "out"
+            write(game / "core.lvl", locl_archive(english={"entity.all.hero_test": "Test Hero"}))
+            write(game / "common.lvl", ucfb())
+            write(game / "ingame.lvl", ucfb())
+            write(own / "mission.lvl", ucfb())
+            hull = _make_entc("qq_hull", "prop", [("GeometryName", "qq_hull")])
+            post = _make_entc("qq_cp", "commandpost", [("GeometryName", "qq_hull")])
+
+            def world(name, *items):
+                return chunk(b"wrld", chunk(b"NAME", name.encode() + b"\x00") + b"".join(items))
+            write(game / "qqq/qq8.lvl", ucfb(
+                _make_tex("hull_tex"), _make_modl_swbf2("qq_hull", "hull_tex"), hull, post,
+                world("qq8", _make_inst("qq_hull", "near_hull", (10.0, 0.0, 0.0))),
+                lvl("qq8_ass", world("qq8_ass", _make_inst("qq_cp", "cp1", (0.0, 0.0, 5.0)))),
+            ))
+            write(own / "QQ9/extra.lvl", ucfb(
+                world("extra", _make_inst("qq_hull", "far_hull", (400.0, 0.0, 0.0))),
+                lvl("qq8_ass", world("qq8_ass", _make_inst("qq_cp", "cp2", (400.0, 0.0, 5.0)))),
+                lvl("nobody_asks", world("unrelated", _make_inst("qq_hull", "odd_hull", (0.0, 90.0, 0.0)))),
+            ))
+            plan = {"qq12": {"worlds": [{"read": "qqq/qq8.lvl", "path": str(game / "qqq/qq8.lvl"), "key": None},
+                                        {"read": "dc:qq9/extra.lvl", "path": str(own / "QQ9/extra.lvl"),
+                                         "key": "world.qq9.extra"}],
+                             "sky": None, "mission": str(own / "mission.lvl")}}
+            write(Path(tmp) / "worlds.json", json.dumps(plan).encode())
+            manifest = {"script": "qq12g_ass", "calls": [
+                {"name": "ReadDataFile", "args": ["QQQ\\qq8.lvl", "qq8_ass"]},
+                {"name": "ReadDataFile", "args": ["dc:QQ9\\extra.lvl", "qq8_ass", "extra_gone"]},
+            ]}
+
+            import extract_swbf2
+            import extract as extract_mod
+            import zero_addon
+            env = {"BFE_FAMILY": "swbf2", zero_addon.MOD_WORLDS: str(Path(tmp) / "worlds.json")}
+            try:
+                with mock.patch.dict(os.environ, env), \
+                     mock.patch.object(extract_swbf2, "GAME", game), \
+                     mock.patch.object(extract_swbf2, "PUBLIC", out), \
+                     mock.patch.object(extract_mod, "GAME", game), \
+                     mock.patch.object(extract_mod, "PUBLIC", out):
+                    extract_swbf2.extract_map_swbf2("qq12", [], manifests=[manifest])
+            finally:
+                zero_addon._MOD_WORLDS.clear()
+
+            mj = json.loads((out / "maps/qq12/map.json").read_text())
+            layers = mj["layers"]
+            self.assertEqual(sorted(layers), ["qq8_ass", "world.qq9.extra", "world.qq9.extra.qq8_ass"])
+            self.assertEqual([i["name"] for i in layers["world.qq9.extra"]["instances"]], ["far_hull"])
+            self.assertEqual([p["name"] for p in layers["world.qq9.extra.qq8_ass"]["commandPosts"]], ["cp2"])
+            self.assertEqual([p["name"] for p in layers["qq8_ass"]["commandPosts"]], ["cp1"])
+            self.assertEqual(mj["layerIndex"], {f"{fnv1a('qq8_ass'):08x}": "qq8_ass"})
+            self.assertEqual(mj["missions"]["qq12g_ass"]["layers"],
+                             ["qq8_ass", "world.qq9.extra", "world.qq9.extra.qq8_ass"])
 
     def test_extract_side_resolves_2005_inheritance_and_manifest(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -2222,3 +2222,121 @@ fn function_keys_identify_failed_instructions() {
         .is_err());
     assert_eq!(keys.len(), count);
 }
+
+fn synthetic_chunk(source: &[u8], constants: &[&[u8]], code: &[u32]) -> Vec<u8> {
+    let mut chunk = Vec::new();
+    chunk.extend_from_slice(&bfe_script::chunk::LUA_SIGNATURE);
+    chunk.extend_from_slice(&[0x50, 1, 4, 4, 4, 6, 8, 9, 9, 4]);
+    chunk.extend_from_slice(&bfe_script::chunk::TEST_NUMBER.to_le_bytes());
+    chunk.extend_from_slice(&((source.len() + 1) as u32).to_le_bytes());
+    chunk.extend_from_slice(source);
+    chunk.push(0);
+    chunk.extend_from_slice(&0u32.to_le_bytes()); // lineDefined
+    chunk.extend_from_slice(&[0, 0, 0, 4]); // nups, numparams, is_vararg, maxstacksize
+    chunk.extend_from_slice(&0u32.to_le_bytes()); // lineinfo
+    chunk.extend_from_slice(&0u32.to_le_bytes()); // locvars
+    chunk.extend_from_slice(&0u32.to_le_bytes()); // upvalues
+    chunk.extend_from_slice(&(constants.len() as u32).to_le_bytes());
+    for c in constants {
+        chunk.push(4); // LUA_TSTRING
+        chunk.extend_from_slice(&((c.len() + 1) as u32).to_le_bytes());
+        chunk.extend_from_slice(c);
+        chunk.push(0);
+    }
+    chunk.extend_from_slice(&0u32.to_le_bytes()); // protos
+    chunk.extend_from_slice(&(code.len() as u32).to_le_bytes());
+    for &ins in code {
+        chunk.extend_from_slice(&ins.to_le_bytes());
+    }
+    chunk
+}
+
+#[test]
+fn recorder_preload_scripts_and_answered_queries_work_for_globals_and_manifests() {
+    let enc_abx = |op: u32, a: u32, bx: u32| -> u32 { op | (bx << 6) | (a << 24) };
+    let enc_abc = |op: u32, a: u32, b: u32, c: u32| -> u32 {
+        op | (c << 6) | (b << 15) | (a << 24)
+    };
+    // preload: SEED = "from_preload"
+    let preload_chunk = synthetic_chunk(
+        b"@preload.lua",
+        &[b"from_preload", b"SEED"],
+        &[
+            enc_abx(1, 0, 0),    // LOADK R0 = K0 ("from_preload")
+            enc_abx(7, 0, 1),    // SETGLOBAL R0 -> K1 ("SEED")
+            enc_abc(27, 0, 1, 0), // RETURN
+        ],
+    );
+    // entry: RESULT = SEED; CHECK = ProbeFlag()
+    let entry_chunk = synthetic_chunk(
+        b"@entry.lua",
+        &[b"SEED", b"RESULT", b"ProbeFlag", b"CHECK"],
+        &[
+            enc_abx(5, 0, 0),     // GETGLOBAL R0 = SEED
+            enc_abx(7, 0, 1),     // SETGLOBAL R0 -> RESULT
+            enc_abx(5, 0, 2),     // GETGLOBAL R0 = ProbeFlag
+            enc_abc(25, 0, 1, 2), // CALL R0 (0 args, 1 result -> R0)
+            enc_abx(7, 0, 3),     // SETGLOBAL R0 -> CHECK
+            enc_abc(27, 0, 1, 0), // RETURN
+        ],
+    );
+    let lvl = build_synthetic_lvl(&[("preload_mod", &preload_chunk), ("entry_mod", &entry_chunk)]);
+    let archive = ScriptArchive::parse(&lvl).unwrap();
+
+    // Without preload, SEED is nil and ProbeFlag is unanswered (nil).
+    let names = vec!["RESULT".to_string(), "CHECK".to_string()];
+    let plain = bfe_script::record_globals(&archive, "entry_mod", &names, RecorderOptions::default())
+        .unwrap();
+    assert_eq!(plain[0].1, RecordedValue::Nil);
+    assert_eq!(plain[1].1, RecordedValue::Nil);
+
+    // With preload and an answer for ProbeFlag, both globals reflect them.
+    let opts = RecorderOptions {
+        preload_scripts: vec!["preload_mod".to_string()],
+        answers: vec![ProfileAnswer::Call {
+            name: "ProbeFlag".to_string(),
+            value: RecordedValue::Number(0.0),
+        }],
+        ..RecorderOptions::default()
+    };
+    let loaded = bfe_script::record_globals(&archive, "entry_mod", &names, opts.clone()).unwrap();
+    assert_eq!(loaded[0].1, RecordedValue::String("from_preload".to_string()));
+    assert_eq!(loaded[1].1, RecordedValue::Number(0.0));
+
+    // Manifest recording runs the preload phase before chunk and resolves ProbeFlag cleanly.
+    let manifest = record_manifest_with_config(&archive, "entry_mod", opts).unwrap();
+    assert_eq!(manifest.phases, vec!["preload", "chunk"]);
+    assert_eq!(manifest.loaded_scripts, vec!["preload_mod", "entry_mod"]);
+    assert!(manifest.unresolved_queries.is_empty());
+
+    // Missing preload script returns an error.
+    let missing_opts = RecorderOptions {
+        preload_scripts: vec!["nonexistent".to_string()],
+        ..RecorderOptions::default()
+    };
+    assert!(bfe_script::record_globals(&archive, "entry_mod", &names, missing_opts).is_err());
+
+    // CLI tool runner parses --preload and --answer flags on globals and addon.
+    let tmp = std::env::temp_dir().join("bfe_script_preload_test.lvl");
+    std::fs::write(&tmp, &lvl).unwrap();
+    let path_str = tmp.to_string_lossy().to_string();
+    let globals_res = bfe_script::tool::run(&[
+        "globals".to_string(),
+        "--preload".to_string(),
+        "preload_mod".to_string(),
+        "--answer".to_string(),
+        "ProbeFlag=0".to_string(),
+        path_str.clone(),
+        "entry_mod".to_string(),
+        "RESULT".to_string(),
+    ]);
+    let addon_res = bfe_script::tool::run(&[
+        "addon".to_string(),
+        "--answer".to_string(),
+        "ProbeFlag=0".to_string(),
+        path_str,
+    ]);
+    let _ = std::fs::remove_file(&tmp);
+    assert!(globals_res.is_ok(), "{globals_res:?}");
+    assert!(addon_res.is_ok(), "{addon_res:?}");
+}

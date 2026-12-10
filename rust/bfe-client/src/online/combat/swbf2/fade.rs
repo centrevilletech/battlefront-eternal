@@ -147,11 +147,11 @@ pub(in crate::online::combat) fn install(combat: &mut Combat, wire: &[(String, V
         let Some(row) = combat.ordnance.style_row(base) else { continue };
         let first = combat.styles.len();
         let own = &combat.styles[base];
-        let (impact, explosion, trail, rail, fade_out_ticks) = (own.impact, own.explosion, own.trail, own.rail, own.fade_out_ticks);
+        let (impact, explosion, trail, rail, fade_out_ticks, classic) = (own.impact, own.explosion, own.trail, own.rail, own.fade_out_ticks, own.classic);
         for (k, step) in step_rows(&row, def, &fade).into_iter().enumerate() {
             combat.ordnance.style_input[..s::STRIDE].copy_from_slice(&step);
             combat.ordnance.set_style(first + k);
-            combat.styles.push(Style { model: None, impact, explosion, trail, enhanced_trail: None, enhanced_blast: None, rail, fade_out_ticks });
+            combat.styles.push(Style { model: None, impact, explosion, trail, enhanced_trail: None, enhanced_blast: None, rail, fade_out_ticks, classic });
         }
         fades.push(GlowFade { base, first, delay: fade.delay, period: fade.period });
     }

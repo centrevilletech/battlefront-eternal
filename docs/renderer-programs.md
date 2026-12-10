@@ -9,11 +9,20 @@ with the defines of each 2005 world surface kind (baked or lit colour, glow, tin
 bump, scroll, specular, cutout, blending, far scenery, painted ground of one to
 eight layers, no texture), at each shadow setting (none, two, three or four
 cascades; with lamp lighting for dynamically lit ones), for every surface kind
-the 2005 battlefields' prepared worlds name. Each entry declares every uniform the
+the 2005 battlefields' prepared worlds name, and those a supported mod's worlds
+and add-on maps name (they pair tint, glow, blending, bump and highlights in
+ways the original worlds never do, glow on cloth, and paint ground with more
+layers). Each entry declares every uniform the
 source declares under its defines (as the opening battles' entries do), not only
 those one driver keeps active: another driver's compiler may keep more of them.
-A 2005 surface whose kind has no entry stops the battle's display admission
-("unowned extended world variant"). The FXAA source license is retained in `shaders/post-hud/NOTICE`.
+A 2005 surface whose kind has no entry (say, from a later version of a mod) is
+drawn by the nearest entry instead of refusing the battle: the same shadow
+setting and ground or far-scenery layout, no feature the surface does not name
+and no vertex input its geometry lacks, giving features up in a fixed order
+(highlight, bump, scrolling, tint, lamp light, the point-light cut, additive
+output, glow, vertex colour, flat-ground relighting, the light kind, cutout,
+blending). The log names each such kind once per map ("world program
+stand-in"). The FXAA source license is retained in `shaders/post-hud/NOTICE`.
 The `actors` family owns rigid, skinned, depth, and extended-lighting
 (`ext-actor`) actor programs. The `effects` family owns water, particles,
 decals, sky domes (including layered `sky-ext` modes and the provisional

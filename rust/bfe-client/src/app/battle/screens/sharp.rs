@@ -95,7 +95,8 @@ impl Demo {
 }
 
 /// The pack's shapes, by picture name; none without the pack (a library prepared before it, until
-/// the menu's background run writes it) or from a file that cannot be read.
+/// the menu's background run writes it) or from a file that cannot be read. The pack is the
+/// library's: a picture an enabled mod changed has no shape, and the HUD draws the mod's own.
 pub fn read_shapes(root: &Path) -> HashMap<String, Shape> {
     let Ok(path) = bfe_render::hud_model2::catalog::child(root, "reticles/shapes.json") else {
         return HashMap::new();
@@ -105,7 +106,16 @@ pub fn read_shapes(root: &Path) -> HashMap<String, Shape> {
     if read.is_err() || bytes.len() > MOST_BYTES {
         return HashMap::new();
     }
-    parse_shapes(&bytes)
+    let mut shapes = parse_shapes(&bytes);
+    let changes = bfe_content::mods_changes::ModChanges::read(root);
+    shapes.retain(|name, _| {
+        let own = changes.picture(name);
+        if own {
+            crate::online::mod_look("reticle", name);
+        }
+        !own
+    });
+    shapes
 }
 
 fn parse_shapes(bytes: &[u8]) -> HashMap<String, Shape> {

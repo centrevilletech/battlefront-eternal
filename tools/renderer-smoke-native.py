@@ -5,10 +5,10 @@ This script exercises the native Rust renderer, shader catalog, content loader,
 and window host on Linux without prepared retail game files:
 
 1. Cross-checks the shader manifest catalog (`rust/bfe-render/shaders/*/manifest.json`)
-   across all 6 families (`world`: 916, `actors`: 554, `effects`: 153,
-   `interface`: 15, `post-hud`: 14, `utility`: 24; total 1,675).
+   across all 6 families (`world`: 1,169, `actors`: 554, `effects`: 153,
+   `interface`: 15, `post-hud`: 19, `utility`: 24; total 1,934).
 2. Runs `render-smoke` under software GL (`LIBGL_ALWAYS_SOFTWARE=1`) to compile
-   and link all 1,675 shader variants through `bfe-render`'s own program builder
+   and link all 1,934 shader variants through `bfe-render`'s own program builder
    and draw one representative scene for each family with RGBA8 framebuffer
    readback verification, written to a contact sheet PNG.
 
@@ -44,22 +44,22 @@ import zlib
 # Expected shader family order, variant counts, and sub-family breakdown shared
 # with `tools/renderer-smoke-manifests.mjs`.
 EXPECTED_FAMILY_ORDER = ("world", "actors", "effects", "interface", "post-hud", "utility")
-EXPECTED_TOTAL_VARIANTS = 1676
+EXPECTED_TOTAL_VARIANTS = 1934
 # The stages of the programs outside the catalog that `render-smoke --dump-shaders` writes too
 # (`other__*`): the five a Battlefront II battle makes from the particle programs and the depth
 # prepass, in GLSL ES and both desktop forms (6 x 3 x 2), and the six the window and the movie
 # player compile themselves, in GLSL ES and desktop GLSL (6 x 2 x 2).
 EXPECTED_OTHER_STAGES = 60
 EXPECTED_FAMILY_COUNTS = {
-    "world": 916,
+    "world": 1169,
     "actors": 554,
     "effects": 153,
     "interface": 15,
-    "post-hud": 14,
+    "post-hud": 19,
     "utility": 24,
 }
 EXPECTED_SUB_FAMILIES = {
-    "world": {"canopies": 2, "foliage": 4, "static": 844, "terrain": 66},
+    "world": {"canopies": 2, "foliage": 4, "static": 1097, "terrain": 66},
     "actors": {"depth": 6, "rigid": 266, "skinned": 282},
     "effects": {
         "arc": 2,
@@ -115,6 +115,7 @@ EXPECTED_SUB_FAMILIES = {
         "fxaa": 2,
         "hdr": 2,
         "hud": 1,
+        "look": 5,
         "motion": 1,
         "resolve": 1,
         "sharpen": 1,
@@ -784,7 +785,7 @@ def run_render_smoke(
     stream_lines: list[str],
     records: list[dict],
 ) -> dict[str, str]:
-    """Run `render-smoke` to compile/link all 1,675 variants and draw all 6 families. Returns
+    """Run `render-smoke` to compile/link all 1,934 variants and draw all 6 families. Returns
     each family's picture digest, for the runs under the developer switch to be held to."""
     t0 = time.monotonic()
     shader_manifests = load_shader_manifests(repo_root)

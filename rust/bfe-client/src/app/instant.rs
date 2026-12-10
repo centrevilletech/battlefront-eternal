@@ -18,9 +18,10 @@ pub(crate) fn content_root(root: &Path, family: GameFamily) -> Cow<'_, Path> {
 
 /// The family's prepared folder a battle on `map` is played from: the enabled mod's that
 /// offers the map (docs/mods-internals.md), else the library's under `root`. With no mod installed
-/// or "Classic only" on it is [`content_root`] itself.
-pub(crate) fn battle_root(root: &Path, family: GameFamily, map: &str) -> std::path::PathBuf {
+/// or "Classic only" on it is [`content_root`] itself. A root composed for it is held from the
+/// moment it is composed for as long as the battle keeps the hold.
+pub(crate) fn battle_root(root: &Path, family: GameFamily, map: &str) -> bfe_content::mods::HeldRoot {
     let mods = super::settings::current_desktop_paths().user_data.join("mods");
-    let chosen = bfe_content::mods::battle_content_root(&mods, root, family, map, None);
-    content_root(&chosen, family).into_owned()
+    let chosen = bfe_content::mods::battle_content_root_held(&mods, root, family, map, None);
+    bfe_content::mods::HeldRoot { root: content_root(&chosen.root, family).into_owned(), hold: chosen.hold }
 }

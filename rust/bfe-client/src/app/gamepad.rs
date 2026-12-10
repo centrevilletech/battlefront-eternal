@@ -1013,6 +1013,10 @@ impl StandaloneWindowApp {
                 let note = session.is_content_mismatch().then(|| session.mismatch_notice());
                 self.leave_sit_out(note);
             }
+            AppState::SitOut { session, launch } if down && code == "Enter" && session.lacks_mods() => {
+                let launch = launch.clone();
+                self.leave_sit_out_to_mods(launch);
+            }
             AppState::SitOut { session, .. }
                 if down && code == "Enter" && session.is_content_mismatch() =>
             {

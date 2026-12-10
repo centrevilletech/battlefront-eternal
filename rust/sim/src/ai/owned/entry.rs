@@ -57,6 +57,7 @@ pub(crate) fn ai_world_begin_swbf2(w: &mut World, _sectors: Option<&bfe_content:
         }
         let _ = super::live::supported_floor(w, crate::ai::nav::math::Vec3::default(), 1.0, 2.0);
         w.ai.ground_probe = Some(Box::new(super::walk::GroundProbe::new(w)));
+        w.ai.spawn_hubs = state.graph.as_ref().map_or_else(Vec::new, super::walk::spawn_hubs);
     }
     let sizes = &input.settings.capacity;
     let capacity = sizes.registry as usize + sizes.characters as usize + sizes.controls as usize;

@@ -2074,6 +2074,20 @@ impl StandaloneWindowApp {
         release_freed_memory();
     }
 
+    /// Leaves a battle sat out for lacking the server's mods to the server list, with the
+    /// server's mods over it (the Get and join sheet the browser's join shows): get them and
+    /// join, or back. A server whose battle now needs none the player lacks says so instead.
+    pub(crate) fn leave_sit_out_to_mods(&mut self, launch: bfe_shell::screens::MultiplayerLaunch) {
+        self.leave_sit_out(None);
+        if let Some(shell) = &mut self.shell {
+            if !shell.prepare_online_mods(&launch, &self.settings) {
+                shell.app.popup = Some(PopupState::Notice {
+                    message: "This server's battle needs no mod you lack now. Join it again from the server list.".into(),
+                });
+            }
+        }
+    }
+
     pub(crate) fn leave_sit_out_to_content(&mut self, notice: String) {
         self.state = AppState::Shell;
         if let Some(shell) = &mut self.shell {
@@ -2657,6 +2671,14 @@ impl ApplicationHandler for StandaloneWindowApp {
                         }
                         self.sync_pointer_lock();
                     }
+                    AppState::SitOut { session, launch }
+                        if down
+                            && button == MouseButton::Left
+                            && session.lacks_mods() =>
+                    {
+                        let launch = launch.clone();
+                        self.leave_sit_out_to_mods(launch);
+                    }
                     AppState::SitOut { session, .. }
                         if down
                             && button == MouseButton::Left
@@ -2807,6 +2829,13 @@ impl ApplicationHandler for StandaloneWindowApp {
                             self.state = AppState::BattleLoading {
                                 target: BattleLoadTarget::Online { launch }, frames_drawn: 0, work: Box::default(),
                             };
+                        } else if down
+                            && !event.repeat
+                            && session.lacks_mods()
+                            && matches!(event.physical_key, PhysicalKey::Code(KeyCode::KeyM | KeyCode::Enter))
+                        {
+                            let launch = launch.clone();
+                            self.leave_sit_out_to_mods(launch);
                         } else if down
                             && !event.repeat
                             && session.is_content_mismatch()
@@ -3692,6 +3721,12 @@ impl StandaloneWindowApp {
                     }
                 }
             }
+            // The sit-out panel is the sit-out screen's only: gone once that screen is.
+            if !matches!(self.state, AppState::SitOut { .. }) {
+                if let Some(shell) = &mut self.shell {
+                    shell.sit_out = None;
+                }
+            }
             match &mut self.state {
                 AppState::StartupLoader(loader_state) => {
                     // Poll background `PrepareSession` progress and render the loader screen.
@@ -4223,8 +4258,12 @@ impl StandaloneWindowApp {
                     let launch = launch.clone();
                     let step = session.step();
                     let message = session.message();
+                    let panel = session.panel();
                     let frame = if let Some(shell) = &mut self.shell {
                         shell.loading_text = message;
+                        // The panel over whichever loading screen is up: the 2005 screen and the
+                        // fallback card draw no slanted line.
+                        shell.sit_out = panel;
                         shell.draw_battle_loading(dt);
                         if let Some(ui) = &mut self.slint_ui {
                             ui.sync_shell(shell, false);
@@ -4519,7 +4558,23 @@ impl StandaloneWindowApp {
                                 };
                                 eprintln!("online join: this battle uses other game data; sitting it out");
                                 if let Some(shell) = &mut self.shell {
-                                    shell.prepare_map_loading(&launch.map, &self.audio_router);
+                                    // The sat-out battle's own loading screen, as the next battle's: a 2005
+                                    // battle showed the 2004 card under the launch's map (another battle's name).
+                                    // The query names it with its game ("swbf2/tat2"); the screens take the bare map.
+                                    let query = bfe_content::mission::Query::parse(&session.query);
+                                    let raw = query.get("map");
+                                    let bare = raw
+                                        .split_once('/')
+                                        .filter(|(game, _)| bfe_family::GameFamily::parse(game).is_some())
+                                        .map_or(raw, |(_, map)| map);
+                                    let map = Some(bare).filter(|m| !m.is_empty()).unwrap_or(&launch.map).to_string();
+                                    let family = session.client.game();
+                                    let own = family == bfe_family::GameFamily::Swbf2
+                                        && !map.is_empty()
+                                        && shell.prepare_family_loading(family, &map, &self.audio_router).is_ok();
+                                    if !own {
+                                        shell.prepare_map_loading(&map, &self.audio_router);
+                                    }
                                 }
                                 self.state = AppState::SitOut { session: Box::new(session), launch };
                             }

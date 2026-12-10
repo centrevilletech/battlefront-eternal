@@ -39,13 +39,22 @@ pub(super) fn capture(
         let family = bfe_family::GameFamily::Swbf2;
         let side = super::value("side").unwrap_or_else(|| entry.side().into());
         let era = entry.era.clone().unwrap_or_else(|| if side == "all" || side == "imp" { "gcw" } else { "cw" }.into());
-        let root = super::super::instant::battle_root(root, family, &entry.map);
+        // Held while the bench battle reads it.
+        let played = super::super::instant::battle_root(root, family, &entry.map);
+        let root = played.root.clone();
         let selection = MissionSelection { family, map: entry.map.clone(), era, mode: entry.mode.clone(), seed: 7 };
+        // heroes=1 turns the battle's heroes on, a team's unlocked for a bot after a second.
+        use bfe_sim::battle::rules::hero_award::{HeroAssign, HeroSettings, HeroUnlock};
+        let heroes = super::value("heroes").is_some();
         let options = bfe_sim::world::admit::Options {
-            family, map: selection.map.clone(), mode: selection.mode.clone(), side, seed: 7, ..Default::default()
+            family, map: selection.map.clone(), mode: selection.mode.clone(), side, seed: 7, heroes, ..Default::default()
         };
         // aiUnits=N fields N bots a team; without it the mission's own count.
-        let preferences = MissionPreferences { bots_per_team: super::value("aiUnits").and_then(|v| v.parse().ok()), ..Default::default() };
+        let preferences = MissionPreferences {
+            bots_per_team: super::value("aiUnits").and_then(|v| v.parse().ok()),
+            heroes: heroes.then_some(HeroSettings { unlock: HeroUnlock::Seconds(1), assign: HeroAssign::Random, respawn: Some(1) }),
+            ..Default::default()
+        };
         let (mut setup, journal) = Prepared::developer_mission(&root, &options, &selection, preferences)?;
         setup.engine.use_mission_spawn_screen();
         let world = Runtime::new(*setup.engine, *setup.admission, CLOCK_START_MS, CLOCK_UNIX_MS)?;
@@ -104,9 +113,26 @@ pub(super) fn capture(
     if !aa.is_empty() { scene.set_antialiasing(&aa, if upscaler.is_empty() { "temporal" } else { &upscaler })?; }
     let view_distance = pick("viewDistance", "max");
     if !view_distance.is_empty() { scene.set_view_distance(&view_distance); }
+    // `look=classic` or `look=enhanced`: the looks a player's Classic or Enhanced choices set (ocean and
+    // sky, splashes and steam, tree and terrain detail, sabers); without it, the client's defaults.
+    let look = super::value("look");
+    let enhanced = look.as_deref() != Some("classic");
     let water = pick("waterQuality", "ultra");
-    if !water.is_empty() {
-        scene.set_water_settings(&crate::water_host::Settings { quality: water, ..Default::default() })?;
+    if !water.is_empty() || look.is_some() {
+        let mut settings = crate::water_host::Settings::default();
+        if !water.is_empty() {
+            settings.quality = water;
+        }
+        if look.is_some() {
+            let choice = if enhanced { "enhanced" } else { "original" };
+            (settings.ocean, settings.environment) = (choice.into(), choice.into());
+        }
+        scene.set_water_settings(&settings)?;
+    }
+    if look.is_some() {
+        scene.set_material_detail(true, enhanced);
+        scene.set_tree_detail(enhanced)?;
+        scene.saber_enhanced = enhanced;
     }
     let online = scene.online.as_mut().ok_or("missing battle presentation")?;
     let replay = online

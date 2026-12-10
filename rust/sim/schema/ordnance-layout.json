@@ -75,7 +75,8 @@
     ],
     "OrdnanceStyleFlag": [
       "swbf2",
-      "mounted"
+      "mounted",
+      "classic"
     ]
   },
   "records": {

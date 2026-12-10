@@ -477,3 +477,73 @@ fn empty_or_null_score_for_medals_type_never_credits_gunslinger() {
     credit_soldier_medal(&mut w, credit, 2, Some((Some(Weapon::RangedClass(explicit_zero)), false)));
     assert_eq!(tally(&w, pc).map_or(0, |t| t.progress[0]), 1, "explicit string \"0\" must credit Gunslinger");
 }
+
+#[test]
+fn award_buffs_stay_active_when_award_weapons_are_disabled() {
+    let mut w = combat_arena();
+    let (player, pc) = member(&mut w, 1., true);
+    let r = rules(&mut w);
+    r.set_medal_career(MedalCareer::Career([64; MEDALS]));
+    r.set_award_weapons_disabled(true);
+    r.credit_life_points(pc, 0);
+    tick_world(&mut w, 1. / 60.);
+    tick_world(&mut w, 1. / 60.);
+    assert_eq!(tally(&w, pc).unwrap().bonus, 0x1ff);
+    assert_eq!(scales(&w, player), (1.5, 0.5));
+    assert_eq!(w.units.infantry.as_ref().unwrap().endurance(player.slot), Some(true));
+}
+
+#[test]
+fn disabling_award_weapons_keeps_base_arsenal_under_legendary_career() {
+    use crate::battle::rules::awards::{medal_alloc_world, medal_arsenals};
+    use crate::combat::combat::CombatDefs;
+    use crate::combat::defs::{DefTable, Js, JsObj, WeaponClass};
+    use crate::store::DefId;
+    use std::rc::Rc;
+
+    let make_wep = |lock: Option<f64>, unlock: Option<f64>| {
+        let mut fields = vec![
+            ("base".into(), Js::Str("cannon".into())),
+            ("channel".into(), Js::Num(0.0)),
+            ("RoundsPerClip".into(), Js::Num(40.0)),
+            ("ammo".into(), Js::Num(4.0)),
+        ];
+        if let Some(m) = lock {
+            fields.push(("MedalsTypeToLock".into(), Js::Num(m)));
+        }
+        if let Some(m) = unlock {
+            fields.push(("MedalsTypeToUnlock".into(), Js::Num(m)));
+        }
+        WeaponClass::new(Rc::new(JsObj { fields, def: None }))
+    };
+    let wep_ref = |id: u32| Js::Obj(Rc::new(JsObj { fields: Vec::new(), def: Some((DefTable::Weapon, DefId(id))) }));
+
+    let mut defs = CombatDefs::default();
+    defs.weapons.set(DefId(0), make_wep(Some(1.0), None));
+    defs.weapons.set(DefId(1), make_wep(None, Some(1.0)));
+    defs.set_class(
+        DefId(0),
+        Rc::new(JsObj {
+            fields: vec![
+                ("AddHealth".into(), Js::Num(100.0)),
+                ("weapons".into(), Js::Arr(Rc::new(vec![wep_ref(0)]))),
+                ("awardWeapons".into(), Js::Arr(Rc::new(vec![wep_ref(1)]))),
+            ],
+            def: None,
+        }),
+    );
+
+    let (mut w, pc, unit) = medal_alloc_world(defs, &[DefId(0)]);
+    let r = rules(&mut w);
+    r.set_medal_career(MedalCareer::Career([64; MEDALS]));
+    r.set_award_weapons_disabled(true);
+    r.credit_life_points(pc, 0);
+    r.refresh_medal_bonuses();
+    medal_arsenals(&mut w);
+    assert_eq!(w.armed_weapon_defs(unit), vec![DefId(0)]);
+
+    // Turning award weapons back on equips the unlocked award weapon on the next tick.
+    rules(&mut w).set_award_weapons_disabled(false);
+    medal_arsenals(&mut w);
+    assert_eq!(w.armed_weapon_defs(unit), vec![DefId(1)]);
+}

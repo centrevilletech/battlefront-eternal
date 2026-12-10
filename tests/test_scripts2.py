@@ -113,6 +113,10 @@ class ScriptChainTests(unittest.TestCase):
         self.assertEqual(chain.path, "maps/loom/scripts/cw-spin.json")
         self.assertIn("AbsentThread", records[3]["error"])
         self.assertEqual([records[3][key] for key in ("file", "length", "sha256")], [None] * 3)
+        # A mod's map split from "loom" keeps the era and mode its missions are named with.
+        split = script_chain("loomc", recording(), script_index(archive()), named_for="loom")
+        self.assertEqual((split.manifest["map"], split.manifest["era"], split.manifest["mode"]), ("loomc", "cw", "spin"))
+        self.assertEqual(split.path, "maps/loomc/scripts/cw-spin.json")
         expected = {name: body(name) for name in ("loom", "weft", "bobbin")}
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

@@ -497,17 +497,14 @@ fn launch_match(
                 let content_for_listing = content.clone();
                 active_cfg.content = Some(content);
                 let names = map_names(&config.data);
-                let cfg_for_browser = active_cfg.clone();
-                let query_for_browser = query.clone();
+                // What the listing says of this battle is read once, as it starts: a heartbeat
+                // never reads the mods' state again (an operator's change takes effect from the
+                // next battle, as `/info` does) nor measures them on its own thread.
+                let listed = browser_info_for_family(&active_cfg, family, &query, started_at, &names, now_unix_ms());
                 let browser_fn = Arc::new(move || {
-                    browser_info_for_family(
-                        &cfg_for_browser,
-                        family,
-                        &query_for_browser,
-                        started_at,
-                        &names,
-                        now_unix_ms(),
-                    )
+                    let mut info = listed.clone();
+                    info.uptime = Some(now_unix_ms().saturating_sub(started_at) / 1000);
+                    info
                 });
                 let kept = control.online.lock().unwrap_or_else(|e| e.into_inner()).clone();
                 if let Some(online) = kept {
@@ -757,7 +754,29 @@ fn serve(directory: &Path, operator_port: u16, rules: &cli::RuleFlags) -> Result
                 }
             }
         }
-        if let Some(next) = rotation.take_ready(now) {
+        // A mod of the next battle updated and not prepared again yet holds that battle back (the
+        // one ending keeps the game port and shows its end) until it is prepared, rather than
+        // closing the port on a refused start.
+        let ready = match rotation.take_ready(now) {
+            Some(next) => match next.config.unprepared_update() {
+                Some(stale) => {
+                    let wait = format!(
+                        "waiting to start the next battle: mod '{}' was updated and is not prepared yet (bfeserver mods prepare {})",
+                        stale.name, stale.id
+                    );
+                    let mut error = control.error.write().unwrap_or_else(|e| e.into_inner());
+                    if error.as_deref() != Some(wait.as_str()) {
+                        eprintln!("battle rotation {wait}");
+                        *error = Some(wait);
+                    }
+                    rotation.hold(next, now + Duration::from_secs(10));
+                    None
+                }
+                None => Some(next),
+            },
+            None => None,
+        };
+        if let Some(next) = ready {
             *control.status.write().unwrap_or_else(|e| e.into_inner()) = "loading".to_string();
             // No old snapshot baseline or own-player mapping crosses rounds, but the game port
             // outlives the battle (the next battle takes it over), and so do the online
@@ -781,6 +800,10 @@ fn serve(directory: &Path, operator_port: u16, rules: &cli::RuleFlags) -> Result
                 Ok(()) => {
                     active_config = next.config;
                     eprintln!("battle rotation ready: query={}", next.query);
+                    let mut error = control.error.write().unwrap_or_else(|e| e.into_inner());
+                    if error.as_deref().is_some_and(|text| text.starts_with("waiting to start the next battle")) {
+                        *error = None;
+                    }
                 }
                 Err(err) => {
                     *control.status.write().unwrap_or_else(|e| e.into_inner()) = "fault".to_string();
@@ -933,6 +956,19 @@ fn main() {
         }
         Command::Contract => {
             println!("{}", NetworkContract::current().to_json());
+            return;
+        }
+        Command::Mods(arguments) => {
+            let outcome = bfe_server::mods_cli::parse(&arguments).and_then(|args| {
+                bfe_server::mods_cli::run(&cli.dir.clone().unwrap_or_else(state_dir), args, &mut std::io::stdout())
+            });
+            if let Err(error) = outcome {
+                eprintln!("bfeserver: {error}");
+                if error.starts_with("unknown") || error.starts_with("missing") || error.starts_with("name ") {
+                    eprintln!("\n{}", bfe_server::mods_cli::USAGE);
+                }
+                std::process::exit(1);
+            }
             return;
         }
         _ => {}

@@ -256,9 +256,98 @@ impl<'a> Parser<'a> {
     }
 }
 
+/// `JSON.stringify(value)`: the text [`parse`] reads back as the same value, each object's
+/// properties in their order (a merged manifest keeps the order the play reads it in).
+pub(crate) fn write(value: &Value) -> String {
+    let mut out = String::new();
+    write_into(value, &mut out);
+    out
+}
+
+fn write_into(value: &Value, out: &mut String) {
+    use std::fmt::Write as _;
+    match value {
+        Value::Null => out.push_str("null"),
+        Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+        // The shortest digits that read back as the same number.
+        Value::Number(n) if n.is_finite() => {
+            let _ = write!(out, "{n}");
+        }
+        Value::Number(_) => out.push_str("null"),
+        Value::String(s) => write_string(s, out),
+        Value::Array(items) => {
+            out.push('[');
+            for (at, item) in items.iter().enumerate() {
+                if at > 0 {
+                    out.push(',');
+                }
+                write_into(item, out);
+            }
+            out.push(']');
+        }
+        Value::Object(object) => {
+            out.push('{');
+            for (at, (key, item)) in object.entries().enumerate() {
+                if at > 0 {
+                    out.push(',');
+                }
+                write_string(key, out);
+                out.push(':');
+                write_into(item, out);
+            }
+            out.push('}');
+        }
+    }
+}
+
+fn write_string(text: &str, out: &mut String) {
+    use std::fmt::Write as _;
+    out.push('"');
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if u32::from(c) < 0x20 => {
+                let _ = write!(out, "\\u{:04x}", u32::from(c));
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+/// Whether two values are the same JSON: objects with the same properties in the same order.
+pub(crate) fn same(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Null, Value::Null) => true,
+        (Value::Bool(a), Value::Bool(b)) => a == b,
+        (Value::Number(a), Value::Number(b)) => a.to_bits() == b.to_bits(),
+        (Value::String(a), Value::String(b)) => a == b,
+        (Value::Array(a), Value::Array(b)) => Rc::ptr_eq(a, b) || (a.len() == b.len() && a.iter().zip(b.iter()).all(|(a, b)| same(a, b))),
+        (Value::Object(a), Value::Object(b)) => {
+            Rc::ptr_eq(a, b)
+                || (a.len() == b.len() && a.entries().zip(b.entries()).all(|((ka, va), (kb, vb))| ka == kb && same(va, vb)))
+        }
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn writes_what_it_reads_back_in_order() {
+        let text = r#"{"b":1,"a":[2,-0,1.5e-3,0.1,32.0,1e21,"x\"\\\n\u0001é😀"],"10":4,"z":{"y":null,"x":false}}"#;
+        let value = parse(text).unwrap();
+        let written = write(&value);
+        assert_eq!(written, r#"{"10":4,"b":1,"a":[2,-0,0.0015,0.1,32,1000000000000000000000,"x\"\\\n\u0001é😀"],"z":{"y":null,"x":false}}"#);
+        assert!(same(&parse(&written).unwrap(), &value));
+        assert!(!same(&parse(r#"{"a":1,"b":2}"#).unwrap(), &parse(r#"{"b":2,"a":1}"#).unwrap()), "the order counts");
+    }
 
     #[test]
     fn parses_like_v8() {

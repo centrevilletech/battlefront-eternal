@@ -10,18 +10,20 @@ use bfe_family::GameFamily;
 pub const MAX_HOST_PLAYLIST: usize = 64;
 
 /// Era names as the menus write them.
-pub fn era_name(era: &str) -> &'static str {
+pub fn era_name(era: &str) -> std::borrow::Cow<'static, str> {
     match era {
-        "gcw" => "GALACTIC CIVIL WAR",
-        _ => "CLONE WARS",
+        "gcw" => std::borrow::Cow::Borrowed("GALACTIC CIVIL WAR"),
+        "cw" => std::borrow::Cow::Borrowed("CLONE WARS"),
+        other => std::borrow::Cow::Owned(other.to_ascii_uppercase()),
     }
 }
 
 /// The era in a list column.
-pub fn era_short(era: &str) -> &'static str {
+pub fn era_short(era: &str) -> std::borrow::Cow<'static, str> {
     match era {
-        "gcw" => "GCW",
-        _ => "CW",
+        "gcw" => std::borrow::Cow::Borrowed("GCW"),
+        "cw" => std::borrow::Cow::Borrowed("CW"),
+        other => std::borrow::Cow::Owned(other.to_ascii_uppercase()),
     }
 }
 

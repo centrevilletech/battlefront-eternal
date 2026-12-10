@@ -155,6 +155,11 @@ impl Rotation {
             None
         }
     }
+
+    /// Puts a plan taken back, ready again `at` (a battle held back until it can start).
+    pub fn hold(&mut self, next: PendingMatch, at: Instant) {
+        self.next = Some(PendingMatch { at, ..next });
+    }
 }
 
 #[cfg(test)]

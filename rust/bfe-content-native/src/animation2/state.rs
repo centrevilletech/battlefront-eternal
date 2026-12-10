@@ -237,10 +237,24 @@ fn prop<'a>(v: &'a Value, k: &str) -> Option<&'a str> {
             })
     })
 }
+fn active_combo_binding(w: &Value) -> Option<&Value> {
+    let bindings = array(w, "comboBindings");
+    bindings
+        .iter()
+        .find(|b| {
+            b.get("mode").and_then(Value::as_str) == Some("melee")
+                && !matches!(b.get("missingMachine"), Some(Value::Bool(true)))
+        })
+        .or_else(|| {
+            bindings
+                .iter()
+                .find(|b| !matches!(b.get("missingMachine"), Some(Value::Bool(true))))
+        })
+}
 fn weapon_stance(w: &Value) -> Option<&str> {
     prop(w, "AnimationBank")
         .or_else(|| {
-            let bank = field(array(w, "comboBindings").first()?, "bank");
+            let bank = field(active_combo_binding(w)?, "bank");
             bank.rsplit('_').next()
         })
         .filter(|s| !s.is_empty())
@@ -403,6 +417,22 @@ impl Row {
     }
     fn exists(self) -> bool {
         self.base.is_some() || self.lower.is_some() || self.upper.is_some()
+    }
+}
+/// The body part a combo action's clip moves: its own `_upper` or `_lower` suffix, else the part
+/// the preparation resolved it by (a bank that holds the action only as an upper-body clip).
+fn clip_part<'a>(binding: &'a Value, name: &str) -> &'a str {
+    if name.ends_with("_lower") {
+        "lower"
+    } else if name.ends_with("_upper") {
+        "upper"
+    } else {
+        binding
+            .get("clipTiming")
+            .and_then(|t| t.get(name))
+            .and_then(|t| t.get("part"))
+            .and_then(Value::as_str)
+            .unwrap_or("full")
     }
 }
 /// Deployment lights the weapon even when the combat idle turns it off as a whole.
@@ -593,7 +623,7 @@ impl Tables {
             } else {
                 saber_weapon.unwrap_or(w)
             };
-            let binding = array(equipped, "comboBindings").first();
+            let binding = active_combo_binding(equipped);
             let stance = weapon_stance(equipped).unwrap_or("rifle");
             let parent = binding.map(|b| field(b, "mode"));
             let chain = stance_chain(stance, parent);
@@ -773,6 +803,12 @@ impl Tables {
                         .unwrap_or(&[])
                     {
                         let name = field(a, "name");
+                        if matches!(
+                            binding.get("clipTiming").and_then(|v| v.get(name)),
+                            Some(Value::Null)
+                        ) {
+                            continue;
+                        }
                         let id = c
                             .weapon_clip(binding, name)
                             .map_err(|e| format!("combo state {label}: {e}"))?;
@@ -791,12 +827,10 @@ impl Tables {
                         if field(a, "key") != "Animation" {
                             continue;
                         }
-                        if name.ends_with("_lower") {
-                            row.lower = Some(id);
-                        } else if name.ends_with("_upper") {
-                            row.upper = Some(id);
-                        } else {
-                            row.base = Some(id);
+                        match clip_part(binding, name) {
+                            "lower" => row.lower = Some(id),
+                            "upper" => row.upper = Some(id),
+                            _ => row.base = Some(id),
                         }
                         if let Some(block) = array(machine, "animations").iter().find(|r| {
                             array(r, "values").first().and_then(Value::as_str) == Some(name)
@@ -823,12 +857,10 @@ impl Tables {
                         continue;
                     };
                     let mut row = Row::default();
-                    if name.ends_with("_lower") {
-                        row.lower = Some(id);
-                    } else if name.ends_with("_upper") {
-                        row.upper = Some(id);
-                    } else {
-                        row.base = Some(id);
+                    match clip_part(binding, name) {
+                        "lower" => row.lower = Some(id),
+                        "upper" => row.upper = Some(id),
+                        _ => row.base = Some(id),
                     }
                     if let Some(block) = array(machine, "animations").iter().find(|r| {
                         array(r, "values").first().and_then(Value::as_str) == Some(name)
@@ -858,12 +890,10 @@ impl Tables {
                 if let Some(entry) = array(machine, "throwAnimations").first() {
                     if let Some(name) = array(entry, "values").first().and_then(Value::as_str) {
                         if let Ok(id) = c.weapon_clip(binding, name) {
-                            if name.ends_with("_lower") {
-                                throw_anim.lower = Some(id);
-                            } else if name.ends_with("_upper") {
-                                throw_anim.upper = Some(id);
-                            } else {
-                                throw_anim.base = Some(id);
+                            match clip_part(binding, name) {
+                                "lower" => throw_anim.lower = Some(id),
+                                "upper" => throw_anim.upper = Some(id),
+                                _ => throw_anim.base = Some(id),
                             }
                             if let Some(block) = array(machine, "animations").iter().find(|r| {
                                 array(r, "values").first().and_then(Value::as_str) == Some(name)
@@ -2170,5 +2200,106 @@ pub(super) mod blend_tests {
             ..Default::default()
         };
         assert!(tables.sample(&character, &sprinting_reload, 0.).action.is_some(), "sprinting must still allow reload pose");
+    }
+
+    #[test]
+    fn combo_bindings_skip_missing_machines_and_null_clip_timing() {
+        use super::super::Archive;
+        use bfe_content::{actor::build_actor, json};
+        use serde_json::json as j;
+        let mesh = json::parse(
+            r#"{"bones":[
+                {"name":"DummyRoot","parent":-1,"local":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]},
+                {"name":"torso","parent":0,"local":[1,0,0,0,0,1,0,0,0,0,1,0,0,1,0,1]}
+            ],"parts":[]}"#,
+        )
+        .unwrap();
+        let actor = build_actor(&mesh, &[]).unwrap();
+        let bone = zero_hash::crc_hex("DummyRoot");
+        let clip_name = "alder_melee_stand_idle";
+        let clips = vec![j!({
+            "crc": zero_hash::crc_hex(clip_name),
+            "flags": 0,
+            "offset": 0,
+            "frames": 2,
+            "tracks": [bone]
+        })];
+        let samples = [0f32, 0., 0., 1., 0., 1., 0., 0., 0., 0., 1., 0., 1., 0.];
+        let meta = json::parse(&j!({"fps": 10, "banks": {"alder": {"clips": clips}}}).to_string()).unwrap();
+        let bytes: Vec<_> = samples.into_iter().flat_map(f32::to_le_bytes).collect();
+        let archive = Archive::new(&meta, &bytes).unwrap();
+        let def = json::parse(
+            &j!({
+                "MaxSpeed": 6.0,
+                "weapons": [
+                    {
+                        "AnimationBank": "melee",
+                        "comboBindings": [{
+                            "combo": "claw_combo",
+                            "mode": "melee",
+                            "stateAnimations": {
+                                "IDLE": [],
+                                "ATTACK1": [{ "key": "Animation", "name": "stand_grab", "playback": "once" }]
+                            },
+                            "clipTiming": { "stand_grab": null }
+                        }]
+                    },
+                    {
+                        "AnimationBank": "melee",
+                        "comboBindings": [{
+                            "combo": "absent_combo",
+                            "mode": "melee",
+                            "missingMachine": true
+                        }]
+                    },
+                    {
+                        "AnimationBank": "melee",
+                        "comboBindings": [
+                            {
+                                "combo": "absent_combo",
+                                "mode": "melee",
+                                "missingMachine": true
+                            },
+                            {
+                                "combo": "claw_combo",
+                                "mode": "melee",
+                                "stateAnimations": {
+                                    "IDLE": [],
+                                    "ATTACK1": [{ "key": "Animation", "name": "stand_grab", "playback": "once" }]
+                                },
+                                "clipTiming": { "stand_grab": null }
+                            }
+                        ]
+                    }
+                ]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let machines = json::parse(
+            &j!({
+                "claw_combo": {
+                    "states": [
+                        { "values": ["IDLE"], "children": [] },
+                        { "values": ["ATTACK1"], "children": [{ "key": "Attack", "values": ["claw"] }] }
+                    ],
+                    "animations": []
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let character =
+            Character::bind("beast", &def, &["alder".into()], &actor, &archive, &archive).unwrap();
+        let tables = Tables::new(&character, &def, &bfe_content::Value::Null, &machines).unwrap();
+        assert_eq!(tables.weapons.len(), 3);
+        assert_eq!(tables.weapons[0].combo.len(), 2);
+        assert!(tables.weapons[0].combo[1].0.base.is_none());
+        assert!(tables.weapons[1].combo.is_empty());
+        assert_eq!(
+            tables.weapons[2].combo.len(),
+            2,
+            "client selects the first non-missing melee binding, matching simulation"
+        );
     }
 }

@@ -4,6 +4,7 @@ files found in them, its own armies before the game's, the missions its addme
 script offers filtered as the game's shell offers them, and the files the
 library already holds left to it. Nothing retail: folders, listings, manifests
 and text are made here."""
+import json
 import os
 import sys
 import tempfile
@@ -128,28 +129,144 @@ class Missions(unittest.TestCase):
 
     def test_the_missions_offered_are_those_listed_held_and_declared(self):
         entry = {"mapluafile": "GLD%s_%s", "era_c": 1, "era_g": 1, "mode_con_c": 1, "mode_ctf_c": 1, "mode_con_g": 1}
-        stock = {"mapluafile": "BAY%s_%s", "era_c": 1, "mode_con_c": 1}
+        stock = {"mapluafile": "BAY%s_%s", "era_c": 1, "era_g": 1, "mode_con_c": 1, "mode_con_g": 1}
         listing = {"lists": {"sp_missionselect_listbox_contents": [entry, stock],
                              "mp_missionselect_listbox_contents": [entry]},
                    "calls": {"calls": [{"name": "AddDownloadableContent", "args": ["GLD", s, 4]}
-                                       for s in ("GLDc_con", "GLDg_con", "BAYc_con")]}}
+                                       for s in ("GLDc_con", "GLDg_con", "BAYg_con")]}}
         add_on = zero_addon.AddOn("gld", Path("GLD"), Path("."), Path("addme.script"))
-        held = {"gldc_con": b"", "gldc_ctf": b"", "bayc_con": b""}
+        held = {"gldc_con": b"", "gldc_ctf": b"", "bayg_con": b""}
         with mock.patch.object(zero_mod2, "read_addon_listing", return_value=listing), \
                 mock.patch.object(zero_mod2, "child", return_value=None), \
                 mock.patch("zero_scripts2.script_index", return_value=held):
             with mock.patch.object(Path, "read_bytes", return_value=b""):
-                rows, problems = zero_mod2.addon_missions(add_on, self.TABLES, {"bay"})
+                rows, problems = zero_mod2.addon_missions(add_on, self.TABLES, {"bay"}, {"bayc_con"})
         self.assertEqual(rows, [])  # no mission.lvl in the add-on: nothing is held
         with mock.patch.object(zero_mod2, "read_addon_listing", return_value=listing), \
                 mock.patch.object(zero_mod2, "child", return_value=Path("mission.lvl")), \
                 mock.patch.object(Path, "read_bytes", return_value=b""), \
                 mock.patch("zero_scripts2.script_index", return_value=held):
-            rows, problems = zero_mod2.addon_missions(add_on, self.TABLES, {"bay"})
-        self.assertEqual([(r["script"], r["online"], r["addOn"]) for r in rows], [("gldc_con", True, "gld")])
+            rows, problems = zero_mod2.addon_missions(add_on, self.TABLES, {"bay"}, {"bayc_con"})
+        self.assertEqual(
+            [(r["script"], r["online"], r["addOn"]) for r in rows],
+            [("gldc_con", True, "gld"), ("bayg_con", False, "gld")],
+            "add-on missions adding eras/modes to a stock map are kept alongside new maps",
+        )
         self.assertIn("gldg_con: listed by gld but not in its mission.lvl", problems)
-        self.assertTrue(any("bay" in p and "game's own maps" in p for p in problems), problems)
+        self.assertFalse(any("bayc_con" in p for p in problems), "stock scripts omitted from add-on mission.lvl stay quiet")
         self.assertFalse(any("gldc_ctf" in p for p in problems), "listed but not declared: left out quietly")
+
+
+class Worlds(unittest.TestCase):
+    """An add-on's missions fought in worlds that are not named for their map: a pack whose "qq12" is fought in
+    the game's QQQ\\qq8.lvl with its own QQ9\\extra.lvl beside it, and whose "qq0" missions read two
+    different worlds."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        root = Path(self.tmp.name)
+        self.game = root / "game/GameData/data/_lvl_pc"
+        touch(self.game / "qqq/qq8.lvl", b"game world")
+        touch(self.game / "qqq/qq5.lvl", b"other game world")
+        touch(self.game / "qqq/qq6.lvl", b"third game world")
+        touch(self.game / "qqq/spa_sky.lvl", b"game sky")
+        self.addon = root / "mods/pack/source/QQ9"
+        self.own = self.addon / "data/_LVL_PC"
+        touch(self.addon / "addme.script")
+        touch(self.own / "mission.lvl")
+        touch(self.own / "QQ9/extra.lvl", b"own world")
+        touch(self.own / "QQ9/hall.lvl", b"hall world")
+        self.env = mock.patch.dict(os.environ, {zero_addon.MOD_ADDONS: str(self.addon), zero_addon.MOD_SIDES: ""})
+        self.env.start()
+
+    def tearDown(self):
+        self.env.stop()
+        zero_addon._MOD_WORLDS.clear()
+        self.tmp.cleanup()
+
+    @staticmethod
+    def manifest(script, *paths):
+        return {"script": script, "calls": [{"name": "ReadDataFile", "args": list(p)} for p in paths]}
+
+    def entry(self, map_id, script, *paths):
+        return ({"map": map_id, "script": script, "addOn": "qq9"}, self.manifest(script, *paths), self.own,
+                self.own / "mission.lvl")
+
+    def test_a_mission_reads_its_worlds_in_order_and_its_sky_apart(self):
+        manifest = self.manifest("qq12g_ass", ["ingame.lvl"], ["SIDE\\qrk.lvl", "qrk_fly"], ["sound\\qqq.lvl;qq1gcw"],
+                                 ["QQQ\\spa_sky.lvl", "end"], ["qqq\\QQ8.lvl", "qq8_Ass"],
+                                 ["dc:QQ9\\extra.lvl", "qq1_ass"], ["dc:LOAD\\gcw.lvl"], ["qqq\\qq8.lvl", "qq8_more"])
+        self.assertEqual(zero_mission2.world_reads(manifest),
+                         [("qqq/qq8.lvl", ["qq8_ass", "qq8_more"]), ("dc:qq9/extra.lvl", ["qq1_ass"])])
+        self.assertEqual(zero_mission2.sky_read(manifest), ("qqq/spa_sky.lvl", "end"))
+        self.assertIsNone(zero_mission2.sky_read(self.manifest("x", ["qqq\\qq8.lvl"])))
+
+    def test_a_file_spelled_from_the_games_folder_into_an_add_on_is_that_add_ons(self):
+        relative = "..\\..\\addon\\QQ9\\data\\_LVL_PC\\QQ9\\Hall.lvl;sub"
+        self.assertEqual(zero_mission2.read_spelling(relative, "qq9"), "dc:qq9/hall.lvl")
+        self.assertEqual(zero_mission2.read_spelling(relative), "dc:qq9/hall.lvl")
+        self.assertEqual(zero_mission2.read_spelling(relative, "other"), "addon:qq9/qq9/hall.lvl")
+        self.assertEqual(zero_mod2.read_path("addon:qq9/qq9/hall.lvl", None, self.game).read_bytes(), b"hall world")
+        self.assertEqual(zero_mod2.dc_sides(self.manifest("x", ["../../addon/QQ9/data/_LVL_PC/SIDE/qrk.lvl"])), {"qrk"})
+        # Its missions reading one world in both spellings are fought on one map.
+        plans, moved, _ = zero_mod2.world_plans([
+            self.entry("hall", "hallg_con", ["dc:QQ9\\hall.lvl", "hall_conquest"]),
+            self.entry("hall", "hallc_con", [relative, "hall_conquest"]),
+        ], self.game)
+        self.assertEqual(([w["read"] for w in plans["hall"]["worlds"]], moved, plans["hall"]["addOn"]),
+                         (["dc:qq9/hall.lvl"], {}, "qq9"))
+
+    def test_the_worlds_a_maps_missions_read_make_its_plan_whatever_their_names(self):
+        missions = [
+            self.entry("qq12", "qq12g_ass", ["QQQ\\spa_sky.lvl", "end"], ["QQQ\\qq8.lvl", "qq8_ass"],
+                       ["dc:QQ9\\extra.lvl", "qq1_ass"]),
+            self.entry("hall", "hallg_con", ["dc:QQ9\\hall.lvl", "hall_conquest"]),
+            self.entry("hall", "hallc_con", ["dc:QQ9\\hall.lvl", "hall_conquest"]),
+            self.entry("qq0", "qq0g_ass", ["QQQ\\spa_sky.lvl", "spa"], ["QQQ\\qq5.lvl", "qq5_ass"]),
+            self.entry("qq0", "qq0c_ass", ["QQQ\\spa_sky.lvl", "spa"], ["QQQ\\qq6.lvl", "qq6_obj"]),
+            self.entry("gone", "goneg_ass", ["dc:QQ9\\absent.lvl"]),
+        ]
+        plans, moved, problems = zero_mod2.world_plans(missions, self.game)
+        self.assertEqual([w["read"] for w in plans["qq12"]["worlds"]], ["qqq/qq8.lvl", "dc:qq9/extra.lvl"])
+        self.assertEqual([w["key"] for w in plans["qq12"]["worlds"]], [None, "world.qq9.extra"])
+        self.assertEqual(Path(plans["qq12"]["worlds"][1]["path"]).read_bytes(), b"own world")
+        self.assertEqual(Path(plans["qq12"]["sky"]["path"]).read_bytes(), b"game sky")
+        self.assertEqual(Path(plans["qq12"]["mission"]), self.own / "mission.lvl")
+        self.assertEqual([w["read"] for w in plans["hall"]["worlds"]], ["dc:qq9/hall.lvl"])
+        self.assertIsNone(plans["hall"]["sky"])
+        # Two missions of one map that share no world: the second is fought on a map of its own.
+        self.assertEqual([w["read"] for w in plans["qq0"]["worlds"]], ["qqq/qq5.lvl"])
+        self.assertEqual([w["read"] for w in plans["qq0c"]["worlds"]], ["qqq/qq6.lvl"])
+        self.assertEqual(moved, {"qq0c_ass": "qq0c"})
+        self.assertEqual((plans["qq0c"]["nameOf"], "nameOf" in plans["qq0"]), ("qq0", False))
+        # A map whose world is not there keeps its mission.lvl alone.
+        self.assertEqual(plans["gone"], {"worlds": [], "sky": None, "mission": (self.own / "mission.lvl").as_posix()})
+        self.assertEqual(problems, ["gone: dc:qq9/absent.lvl is read by its missions but is not there"])
+
+    def test_a_plan_names_the_maps_world_mission_archive_and_layers(self):
+        missions = [self.entry("qq12", "qq12g_ass", ["QQQ\\spa_sky.lvl", "end"], ["QQQ\\qq8.lvl", "qq8_ass"],
+                               ["dc:QQ9\\extra.lvl", "qq1_ass"])]
+        plans, _, _ = zero_mod2.world_plans(missions, self.game)
+        plan_file = Path(self.tmp.name) / "worlds.json"
+        plan_file.write_text(json.dumps(plans), encoding="utf-8")
+        manifest = missions[0][1]
+        self.assertEqual(zero_mission2.mission_assets(manifest, "qq12")["layers"], [])
+        os.environ[zero_addon.MOD_WORLDS] = str(plan_file)
+        self.assertEqual(zero_addon.map_archive("qq12", self.game).read_bytes(), b"game world")
+        self.assertEqual(zero_mission2.mission_archive("qq12"), self.own / "mission.lvl")
+        self.assertEqual(zero_mission2.own_world("qq12"), "qqq/qq8.lvl")
+        self.assertEqual(zero_mission2.mission_assets(manifest, "qq12")["layers"], ["qq8_ass"])
+        self.assertEqual(zero_mission2.own_world("hall"), "hal/hall.lvl", "a map without a plan keeps the convention")
+        # A map the plan does not name is one of the game's: its missions are in the game's mission.lvl, not
+        # in the mod's first add-on's.
+        touch(self.game / "mission.lvl", b"game missions")
+        with mock.patch.object(zero_mission2, "GAME", self.game):
+            self.assertEqual(zero_mission2.mission_archive("qq3").read_bytes(), b"game missions")
+
+    def test_a_replaced_space_sky_prepares_every_space_battle_of_its_folder(self):
+        maps = ["qq1", "qq3", "spa1", "spa6", "tat2"]
+        self.assertEqual(zero_mod2.sky_replaced_maps({"spa/spa_sky.lvl": Path("x")}, maps), ["spa1", "spa6"])
+        self.assertEqual(zero_mod2.sky_replaced_maps({"spa/spa1.lvl": Path("x")}, maps), [])
 
 
 class Vehicles(unittest.TestCase):
@@ -177,6 +294,31 @@ class Folder(unittest.TestCase):
             left = sorted(p.relative_to(mod).as_posix() for p in mod.rglob("*") if p.is_file())
             self.assertEqual(left, [zero_mod2.RECEIPT, "maps/gld/map.json", "sides/qrk/units.json"])
             self.assertFalse((mod / "audio").exists())
+
+    def test_a_changed_index_keeps_the_unchanged_data_it_names(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            mod, base = Path(tmp) / "mod", Path(tmp) / "base"
+            for folder, index in (("sides/qrk", b'{"data": "banks.bin", "v": 2}'), ("sides/zul", b'{"data": "banks.bin"}')):
+                touch(mod / folder / "banks.json", index)
+                touch(base / folder / "banks.json", b'{"data": "banks.bin"}')
+                touch(mod / folder / "banks.bin", b"clips")
+                touch(base / folder / "banks.bin", b"clips")
+                touch(mod / folder / "other.bin", b"same")
+                touch(base / folder / "other.bin", b"same")
+            zero_mod2.drop_library_copies(mod, base)
+            left = sorted(p.relative_to(mod).as_posix() for p in mod.rglob("*") if p.is_file())
+            self.assertEqual(left, ["sides/qrk/banks.bin", "sides/qrk/banks.json"])
+
+    def test_a_class_the_library_took_from_a_package_is_asked_for_by_its_package(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            touch(base / "sides/qrk/units.json", b'{"requested": ["qrk_pack", "QRK_Lone", "qrk_held"], "units": '
+                                                 b'{"qrk_held": {"package": "qrk_pack"}, "qrk_lone": {}, "qrk_more": {}}}')
+            self.assertEqual(zero_mod2.library_requested_units(base, "qrk"), ["qrk_pack", "qrk_lone", "qrk_more"])
+            self.assertEqual(zero_mod2.library_requested_units(base, "zzz"), [])
+            # An army neither the library nor a recorded mission reads is not prepared.
+            replaced = {"qrk", "zzz", "yyy"}
+            self.assertEqual(zero_mod2.unread_sides(replaced, base, {"yyy": ["yyy_inf"]}, {}), ["zzz"])
 
     def test_names_come_from_the_text_tables(self):
         locl = {fnv1a("mapname.name.gld"): "Glade Ridge", fnv1a("modename.name.con"): "Conquest"}

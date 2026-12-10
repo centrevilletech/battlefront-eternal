@@ -373,7 +373,7 @@ impl Work {
                     };
                     let load = load.take().ok_or("battle display opened twice")?;
                     self.opening = Some(Box::pin(async move {
-                        BattleController::open_online(&root, admitted, size, &settings, record, &audio, load).await
+                        BattleController::open_online(admitted, size, &settings, record, &audio, load).await
                     }));
                     eprintln!("battle loading: server admitted; preparing display resources");
                 }

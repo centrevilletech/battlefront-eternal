@@ -59,6 +59,20 @@ use std::{
 };
 use three::{CoordinateSystem, Matrix4};
 
+/// Active player profile name for mod state lookup (`None` when blank).
+fn active_mod_profile(settings: &AppSettingsStore) -> Option<&str> {
+    let name = settings.player.profile_name.trim();
+    (!name.is_empty()).then_some(name)
+}
+
+/// The roots the shell reads each game's menus from (`bfe_content::mods::shell_content_root`),
+/// the 2004 game's first, with the holds on those composed for them.
+fn shell_roots(mods_dir: &Path, content_dir: &Path, profile: Option<&str>) -> (PathBuf, PathBuf, Vec<bfe_content::mods::OverlayHold>) {
+    let swbf1 = bfe_content::mods::shell_content_root_held(mods_dir, content_dir, bfe_family::GameFamily::Swbf1, profile);
+    let swbf2 = bfe_content::mods::shell_content_root_held(mods_dir, content_dir, bfe_family::GameFamily::Swbf2, profile);
+    (swbf1.root, swbf2.root, swbf1.hold.into_iter().chain(swbf2.hold).collect())
+}
+
 /// Named UI chrome, backdrop, faction icon, and loading screen textures uploaded
 /// from `common/common.json` and `shell/shell.json` into both [`ShellTextures`]
 /// and [`bfe_interface::Surface`].
@@ -672,6 +686,9 @@ pub struct ShellHost {
     pub(super) loading_map: Option<String>,
     /// Said once per server on its loading screen: the player's mods turned off for the session.
     pub(super) session_note: Option<String>,
+    /// The sit-out screen's panel while a battle is sat out (`SitOut::panel`), drawn over the
+    /// loading screen behind it.
+    pub(super) sit_out: Option<crate::online::sitout::Panel>,
     told_mods_off: std::collections::BTreeSet<String>,
     /// The front end's movies for 2004 (`swbf1`), in the player's own game archives.
     pub(super) movie_library: bfe_shell::movies::MovieLibrary,
@@ -781,6 +798,9 @@ pub struct ShellHost {
     // GL textures the loaded content made, deleted when other content replaces it.
     content_textures: Vec<glow::Texture>,
     content_fonts: Vec<glow::Texture>,
+    /// The holds on the composed roots the shell reads its menus, music and pictures from (of each
+    /// game; none for the library), kept while they are the shell's: no trim or prune takes them.
+    shell_roots: Vec<bfe_content::mods::OverlayHold>,
     /// Path to the prepared content directory once loaded.
     pub content_dir: Option<PathBuf>,
     /// Current viewport dimensions `[width, height]` in physical pixels.
@@ -789,6 +809,17 @@ pub struct ShellHost {
     pub layout_size: [i32; 2],
     /// Count of frames rendered by `ShellHost`.
     pub frames: u64,
+}
+
+/// A server being joined, as the browser lists it or its `/info` answers.
+struct JoinServer {
+    key: String,
+    name: String,
+    family: bfe_family::GameFamily,
+    mods: Vec<bfe_online::ServerModInfo>,
+    allow_client_mods: bool,
+    /// Its battle query, when known.
+    battle: Option<String>,
 }
 
 /// Restore the shell context when leaving the paused Options screens.
@@ -891,6 +922,7 @@ impl ShellHost {
             mod_status: (0, false),
             loading_map: None,
             session_note: None,
+            sit_out: None,
             told_mods_off: std::collections::BTreeSet::new(),
             movie_library: Default::default(),
             movie_library_2005: Default::default(),
@@ -955,6 +987,7 @@ impl ShellHost {
             pattern: None,
             content_textures: Vec::new(),
             content_fonts: Vec::new(),
+            shell_roots: Vec::new(),
             content_dir: None,
             size,
             layout_size: size,
@@ -1049,25 +1082,15 @@ impl ShellHost {
         self.loading_art.forget_stock();
         let made = std::cell::RefCell::new(Vec::new());
         let mods_dir = settings.paths.user_data.join("mods");
-        let swbf1_root = bfe_content::mods::shell_content_root(
-            &mods_dir,
-            content_dir,
-            bfe_family::GameFamily::Swbf1,
-            None,
-        );
-        let swbf2_root = bfe_content::mods::shell_content_root(
-            &mods_dir,
-            content_dir,
-            bfe_family::GameFamily::Swbf2,
-            None,
-        );
+        let profile = active_mod_profile(settings);
+        let (swbf1_root, swbf2_root, holds) = shell_roots(&mods_dir, content_dir, profile);
         let family_dir = bfe_content::layout::family_dir(
             &swbf1_root,
             bfe_family::GameFamily::Swbf1,
         );
         let mut data = load_shell_data_from_roots(content_dir, &family_dir, &swbf2_root);
-        // Enabled mods' maps join the 2005 list under their mods' names (docs/mods-internals.md).
-        bfe_shell::data::add_mod_maps(&mut data, &mods_dir);
+        // Enabled mods' maps, eras, and modes join the list under their mods' names (docs/mods-internals.md).
+        bfe_shell::data::add_mod_maps(&mut data, &mods_dir, profile);
         let mut lib = Library::new(&family_dir, false, 4096, 0)?;
 
         // Deduplicate texture uploads by relative asset URL.
@@ -1268,10 +1291,12 @@ impl ShellHost {
         );
         self.movie_clock = std::time::Instant::now();
         self.app = app;
-        self.read_mod_status(&settings.paths.user_data.join("mods"));
+        self.read_mod_status(&settings.paths.user_data.join("mods"), active_mod_profile(settings));
         self.content_dir = Some(content_dir.to_path_buf());
         self.frames = 0;
         self.content_textures = made.into_inner();
+        // The roots just read are the shell's now; those of the content they replace go.
+        self.shell_roots = holds;
         for texture in retired {
             unsafe { self.core.gl.delete_texture(texture) };
         }
@@ -1723,12 +1748,12 @@ impl ShellHost {
             self.textures.loading_stages.clear();
             self.textures.by_name.remove(bfe_shell::render::LOADING_BACKDROP);
             if let Some(root) = &self.content_dir {
-                let family_dir = crate::app::instant::battle_root(
+                let played = crate::app::instant::battle_root(
                     root,
                     bfe_family::GameFamily::Swbf1,
                     map_id,
                 );
-                if let Ok(mut images) = Library::new(&family_dir, false, 4096, 0) {
+                if let Ok(mut images) = Library::new(&played.root, false, 4096, 0) {
                     let made = Self::upload_stages(&mut self.core, &mut images, map.as_ref(), self.app.data.load.backdrop.as_deref(), &mut self.textures);
                     self.stage_map = Some((map_id.to_string(), made));
                 }
@@ -2267,35 +2292,41 @@ impl ShellHost {
         None
     }
 
-    fn resolve_join_server(&self, mp: &MultiplayerLaunch) -> Option<(String, String, bfe_family::GameFamily, Vec<bfe_online::ServerModInfo>, bool)> {
-        if let Some(server) = self.browser.inner.servers().iter().find(|s| s.id == mp.server_id) {
-            let family = bfe_online::browser::current_game(server).unwrap_or(bfe_family::GameFamily::Swbf1);
-            return Some((
-                server.id.clone(),
-                server.name.clone(),
-                family,
-                server.mods.clone(),
-                server.allow_client_mods != Some(false),
-            ));
-        }
-        for target in mp.direct_targets() {
-            if let Ok(info) = crate::online::info::Server::read(&target) {
-                let key = if info.id.is_empty() { target.clone() } else { info.id.clone() };
-                let name = if info.name.is_empty() { target } else { info.name.clone() };
-                let family = info.selection().map(|s| s.family).unwrap_or(bfe_family::GameFamily::Swbf1);
-                return Some((key, name, family, info.mods, info.allow_client_mods != Some(false)));
+    fn resolve_join_server(&self, mp: &MultiplayerLaunch) -> Option<JoinServer> {
+        let listed = self.browser.inner.servers().iter().find(|s| s.id == mp.server_id);
+        // A server listing mods is asked for its own `/info`: a LAN reply names at most four, by
+        // name and hash only, and a listing may leave out what a player composes its copies with
+        // (their files' digest, where the server plays alike without them, its choices).
+        if listed.is_none_or(|server| !server.mods.is_empty()) {
+            for target in mp.direct_targets() {
+                if let Ok(info) = crate::online::info::Server::read(&target) {
+                    let key = if info.id.is_empty() { target.clone() } else { info.id.clone() };
+                    let name = if info.name.is_empty() { target } else { info.name.clone() };
+                    let family = info.selection().map(|s| s.family).unwrap_or(bfe_family::GameFamily::Swbf1);
+                    let allow_client_mods = info.allow_client_mods != Some(false);
+                    return Some(JoinServer { key, name, family, mods: info.mods, allow_client_mods, battle: Some(info.query) });
+                }
             }
         }
-        None
+        let server = listed?;
+        let family = bfe_online::browser::current_game(server).unwrap_or(bfe_family::GameFamily::Swbf1);
+        Some(JoinServer {
+            key: server.id.clone(),
+            name: server.name.clone(),
+            family,
+            mods: server.mods.clone(),
+            allow_client_mods: server.allow_client_mods != Some(false),
+            battle: server.query.clone(),
+        })
     }
 
     /// Joining `mp`'s server: runs the engine's `effective_session_mods`. When the server runs
     /// mods this player lacks or holds in another version, the manager comes up over the browser
     /// with the Get and join sheet (returns `true`); otherwise records the once-per-server
     /// notice for any of the player's mods turned off for the session.
-    fn prepare_online_mods(&mut self, mp: &MultiplayerLaunch, settings: &AppSettingsStore) -> bool {
+    pub(super) fn prepare_online_mods(&mut self, mp: &MultiplayerLaunch, settings: &AppSettingsStore) -> bool {
         self.session_note = None;
-        let Some((key, name, family, server_mods, allow_client_mods)) = self.resolve_join_server(mp) else {
+        let Some(JoinServer { key, name, family, mods: server_mods, allow_client_mods, battle }) = self.resolve_join_server(mp) else {
             return false;
         };
         if server_mods.is_empty() && (self.mod_status.0 == 0 || self.mod_status.1) {
@@ -2318,7 +2349,7 @@ impl ShellHost {
                 }
             }
         }
-        let Ok(plan) = ctx.effective_session_mods(family, &server_mods, allow_client_mods) else {
+        let Ok(plan) = ctx.session_mods_for_battle(family, &server_mods, allow_client_mods, battle.as_deref()) else {
             return false;
         };
         if !plan.missing.is_empty() {
@@ -2328,17 +2359,55 @@ impl ShellHost {
             return true;
         }
         self.record_mods_off_note(&key, server_mods.is_empty(), allow_client_mods, &plan.auto_disabled_names);
+        // A server's mod the player holds but has switched off plays here, as the server plays it: told once.
+        if self.session_note.is_none() {
+            if let Some(first) = plan.switched_on.first().filter(|_| self.told_mods_off.insert(format!("{key} on"))) {
+                let (names, verb, it) = match plan.switched_on.len() {
+                    1 => (first.clone(), "is", "it"),
+                    n => (format!("{first} and {} more", n - 1), "are", "them"),
+                };
+                self.session_note = Some(format!(
+                    "{names} {verb} switched off in your mods. This server plays {it}, so you play with {it} here. Back when you leave."
+                ));
+            }
+        }
+        // The player's own mod that changes this battle's play keeps its sound and looks: told once.
+        if self.session_note.is_none() {
+            if let Some(first) = plan.presentation_only_names.first().filter(|_| self.told_mods_off.insert(format!("{key} presentation"))) {
+                self.session_note = Some(format!(
+                    "{first} changes how this battle plays, so you play it as the game does, with the mod's sound and looks. Back when you leave."
+                ));
+            }
+        }
+        // A server's mod this battle does not need (it changes only its looks): told once.
+        if self.session_note.is_none() {
+            if let Some(first) = plan.looks_only.first().filter(|_| self.told_mods_off.insert(format!("{key} looks"))) {
+                self.session_note = Some(format!(
+                    "{} changes only the looks of this battle, so you play it with the game's own. Get it from the server's Mods to see them.",
+                    first.name
+                ));
+            }
+        }
+        // A server's mod that adds maps this battle does not play from it: told once.
+        if self.session_note.is_none() {
+            if let Some(first) = plan.other_maps.first().filter(|_| self.told_mods_off.insert(format!("{key} maps"))) {
+                self.session_note = Some(format!(
+                    "{} adds maps this server plays. This battle does not use it, so you join without it. Get it from the server's Mods before its battles.",
+                    first.name
+                ));
+            }
+        }
         false
     }
 
     /// Records the once-per-server mods-off notice after a Get and join finishes.
     pub(super) fn note_mods_off(&mut self, mp: &MultiplayerLaunch, settings: &AppSettingsStore) {
         self.session_note = None;
-        let Some((key, _, family, server_mods, allow_client_mods)) = self.resolve_join_server(mp) else {
+        let Some(JoinServer { key, family, mods: server_mods, allow_client_mods, battle, .. }) = self.resolve_join_server(mp) else {
             return;
         };
         let ctx = super::mods_manager::context_for(settings, self.content_dir.as_deref(), [true, true]);
-        if let Ok(plan) = ctx.effective_session_mods(family, &server_mods, allow_client_mods) {
+        if let Ok(plan) = ctx.session_mods_for_battle(family, &server_mods, allow_client_mods, battle.as_deref()) {
             self.record_mods_off_note(&key, server_mods.is_empty(), allow_client_mods, &plan.auto_disabled_names);
         }
     }
@@ -2410,20 +2479,36 @@ impl ShellHost {
         self.app.sound_queue.push("shell_menu_accept");
     }
 
-    /// The enabled mods' maps in the shell's lists again (none with Classic only on).
+    /// The enabled mods' maps, eras, and modes in the shell's lists again (none with Classic only on).
     pub(super) fn refresh_mod_maps(&mut self, settings: &AppSettingsStore) {
         let mods_dir = settings.paths.user_data.join("mods");
-        self.app.data.maps.retain(|m| m.mod_id.is_none());
-        bfe_shell::data::add_mod_maps(&mut self.app.data, &mods_dir);
+        let profile = active_mod_profile(settings);
+        if let Some(content_dir) = self.content_dir.as_deref() {
+            // Held while the lists are read from them (the shell's own stay as they are).
+            let (swbf1_root, swbf2_root, _reading) = shell_roots(&mods_dir, content_dir, profile);
+            let family_dir = bfe_content::layout::family_dir(
+                &swbf1_root,
+                bfe_family::GameFamily::Swbf1,
+            );
+            let fresh = load_shell_data_from_roots(content_dir, &family_dir, &swbf2_root);
+            self.app.data.maps = fresh.maps;
+            self.app.data.later_texts = fresh.later_texts;
+            self.app.data.later_playable = fresh.later_playable;
+            self.app.data.swbf2_pictures = fresh.swbf2_pictures;
+            self.app.data.map_pictures = fresh.map_pictures;
+        } else {
+            self.app.data.maps.retain(|m| m.mod_id.is_none());
+        }
+        bfe_shell::data::add_mod_maps(&mut self.app.data, &mods_dir, profile);
         self.app.ia_setup_settle();
-        self.read_mod_status(&mods_dir);
+        self.read_mod_status(&mods_dir, profile);
     }
 
     /// How many mods are installed, whether Classic only is on, and the credits line of each.
-    pub(super) fn read_mod_status(&mut self, mods_dir: &Path) {
+    pub(super) fn read_mod_status(&mut self, mods_dir: &Path, profile: Option<&str>) {
         let records = bfe_desktop::mods::scan_installed_records(mods_dir).unwrap_or_default();
         let classic = !records.is_empty()
-            && bfe_desktop::mods::read_mod_state(mods_dir).is_ok_and(|s| s.for_profile(None).classic_only);
+            && bfe_desktop::mods::read_mod_state(mods_dir).is_ok_and(|s| s.for_profile(profile).classic_only);
         self.mod_status = (records.len(), classic);
         self.app.mod_credits = records
             .iter()

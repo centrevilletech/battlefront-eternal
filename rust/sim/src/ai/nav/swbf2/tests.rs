@@ -180,6 +180,9 @@ impl Swbf2GotoWorld for TestWorld {
             DropCheck::Clear
         }
     }
+    fn edge_between(&mut self, from: Vec3, to: Vec3) -> bool {
+        self.over_pit(from, to) || (self.deck.is_some() && !self.on_deck(to.x, to.z))
+    }
     fn foot(&mut self, p: Vec3) -> Option<Vec3> {
         if self.deck.is_some() {
             return self.on_deck(p.x, p.z).then_some(Vec3::new(p.x, 0., p.z));
@@ -3903,6 +3906,27 @@ fn a_direct_slide_over_a_drop_is_not_made() {
     };
     assert!(!slide(Vec::new()), "floor all the way: the slide is made");
     assert!(slide(vec![[2.0, -1.0, 4.0, 4.0]]), "a pit on the way: no slide");
+}
+
+/// A rule of ours: a straight walk with no route (a recovery's) that would take a soldier off a floor's edge is not
+/// made, and the move that asked for it picks again. On a ledge a mod's spawn point stood on, recovery walks toward
+/// random points took soldiers off its edge.
+#[test]
+fn a_straight_walk_off_a_floor_edge_is_not_made() {
+    let walk = |deck: [f64; 4], to: Vec3| {
+        let data = json::parse_bytes(br#"{"schema":2}"#).unwrap();
+        let mut nav = MapNavigation::new_swbf2(&data, None, None, Default::default()).unwrap();
+        let mut world = TestWorld::new(9);
+        world.deck = Some(deck);
+        let mut unit = make_soldier(1, Vec3::new(0.0, 0.0, 0.0), false);
+        let mut h = Swbf2GroundGoto::new(nav.new_control());
+        nav.swbf2_ground_goto(&mut h, &mut unit, &mut world, to, GotoMode::Straight);
+        h.failed
+    };
+    let ledge = [-3.0, -20.0, 3.0, 20.0];
+    assert!(!walk(ledge, Vec3::new(0.0, 0.0, 10.0)), "along the ledge: the walk is made");
+    assert!(walk(ledge, Vec3::new(8.0, 0.0, 6.0)), "off the ledge's side: no walk");
+    assert!(!walk([-20.0, -20.0, 20.0, 20.0], Vec3::new(8.0, 0.0, 6.0)), "a wide deck: the same walk is made");
 }
 
 /// A rule of ours: a soldier off the graph whose cheaper end of the nearest arc lies across a pit starts his route

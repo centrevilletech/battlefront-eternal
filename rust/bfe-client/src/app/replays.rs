@@ -270,6 +270,7 @@ pub fn open(
         ai: super::battle::ai_words_of(&setup.options),
         setup: Some(setup),
         playback: Some(playback),
+        played: None,
     })
 }
 
@@ -350,6 +351,7 @@ fn open_stream(
         mode,
         admitted,
         ai: "AI of the recorded battle".to_string(),
+        played: None,
     })
 }
 

@@ -520,6 +520,10 @@ def parse_plnp(data, b, e):
     packed = bytearray()
     while at < e:
         if at + 8 > e:
+            # A chunk whose recorded size takes in its alignment padding (a later munge of a mod's
+            # world) ends in fewer zero bytes than a block's header: no block is there.
+            if e - at < 4 and not any(data[at:e]):
+                break
             raise ValueError("Truncated planning block")
         unpacked, size = struct.unpack_from("<II", data, at)
         at += 8

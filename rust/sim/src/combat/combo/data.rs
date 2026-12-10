@@ -1834,11 +1834,15 @@ fn parse_state_child(
                 )));
             }
             let tok = req_str(vals, 0, "State Posture")?;
-            st.posture = Some(ComboPosture::parse(tok).ok_or_else(|| {
-                ComboLoadError::new(format!(
-                    "state '{state_name}' unknown Posture token '{tok}'"
-                ))
-            })?);
+            if tok.eq_ignore_ascii_case("all") {
+                st.posture = None;
+            } else {
+                st.posture = Some(ComboPosture::parse(tok).ok_or_else(|| {
+                    ComboLoadError::new(format!(
+                        "state '{state_name}' unknown Posture token '{tok}'"
+                    ))
+                })?);
+            }
         }
         "Duration" => {
             if vals.is_empty() || vals.len() > 2 {
@@ -2228,15 +2232,16 @@ fn parse_state_child(
             });
         }
         "Attack" => {
-            let atk = parse_attack(
+            if let Some(atk) = parse_attack(
                 st.id,
                 st.attacks.len(),
                 kids,
                 weapon,
                 attack_groups,
                 attack_group_shared_ids,
-            )?;
-            st.attacks.push(atk);
+            )? {
+                st.attacks.push(atk);
+            }
         }
         "Transition" => {
             // Only slot 0 is the target state name; ignore any trailing comment-hash slots.
@@ -2422,7 +2427,7 @@ fn parse_attack(
     weapon: &WeaponMeleeSpec,
     attack_groups: &mut Vec<Box<str>>,
     attack_group_shared_ids: &mut Vec<u32>,
-) -> Result<AttackDef, ComboLoadError> {
+) -> Result<Option<AttackDef>, ComboLoadError> {
     let mut explicit_id: Option<&str> = None;
     let mut edge: u8 = 0;
     let mut window: Option<DamageWindow> = None;
@@ -2450,7 +2455,16 @@ fn parse_attack(
                 }
                 let v = req_f64(vals, 0, "Edge")?;
                 let e = v as i32;
-                if v.fract() != 0.0 || !(0..weapon.num_edges as i32).contains(&e) {
+                if v.fract() != 0.0 || e < 0 || (e as usize) >= MAX_BLADE_EDGES {
+                    return Err(ComboLoadError::new(format!(
+                        "invalid attack edge {v} for weapon with {} edges",
+                        weapon.num_edges
+                    )));
+                }
+                if e >= weapon.num_edges as i32 {
+                    if attack_index > 0 {
+                        return Ok(None);
+                    }
                     return Err(ComboLoadError::new(format!(
                         "invalid attack edge {v} for weapon with {} edges",
                         weapon.num_edges
@@ -2582,7 +2596,7 @@ fn parse_attack(
         AttackGroupId(pos)
     };
 
-    Ok(AttackDef {
+    Ok(Some(AttackDef {
         attack_group: group_id,
         attack_key,
         shared_id,
@@ -2592,7 +2606,7 @@ fn parse_attack(
         damage_width,
         damage,
         push,
-    })
+    }))
 }
 
 fn parse_time_point(vals: &[Value], key: &str) -> Result<TimePoint, ComboLoadError> {

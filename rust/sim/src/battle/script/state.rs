@@ -681,6 +681,9 @@ pub struct ScriptDiagnostics {
     pub errors: Vec<ScriptDiagnostic>,
     pub unbound_calls: BTreeMap<String, u32>,
     pub unbound_total: u32,
+    pub not_implemented_calls: BTreeMap<String, u32>,
+    pub not_implemented_total: u32,
+    pub notes: Vec<String>,
     pub missing_objects: u32,
     pub ambiguous_objects: u32,
     pub not_available_ops: u32,
@@ -760,6 +763,22 @@ impl ScriptDiagnostics {
             self.unbound_calls.insert(name.to_string(), 1);
         }
     }
+
+    pub fn record_not_implemented(&mut self, name: &str) {
+        self.not_implemented_total = self.not_implemented_total.saturating_add(1);
+        if let Some(count) = self.not_implemented_calls.get_mut(name) {
+            *count = count.saturating_add(1);
+        } else if self.not_implemented_calls.len() < MAX_UNBOUND_NAMES {
+            self.not_implemented_calls.insert(name.to_string(), 1);
+            self.record_note(format!("accepted, not implemented: {name}"));
+        }
+    }
+
+    pub fn record_note(&mut self, note: String) {
+        if self.notes.len() < MAX_DIAGNOSTICS && !self.notes.iter().any(|existing| existing == &note) {
+            self.notes.push(note);
+        }
+    }
 }
 
 /// Event listener family validated by `Release*` host calls.
@@ -782,12 +801,39 @@ pub enum ListenerFamily {
     FinishNeutralize,
     CommandPostKill,
     CommandPostRespawn,
+    /// Extended 2005 listeners served on call (absent from digests while empty).
+    CharacterDeathTeam,
+    ObjectKillAny,
+    ObjectKillClass,
+    ObjectKillTeam,
+    ObjectInit,
+    ObjectRepair,
+    CharacterSpawn,
+    CharacterChangeClass,
+    CharacterEnterVehicle,
+    CharacterLandedFlyer,
+    LeaveRegion,
 }
 
 impl ListenerFamily {
     /// The command post families, after the others in every digest.
     pub(crate) const POSTS: [ListenerFamily; 4] =
         [Self::FinishCapture, Self::FinishNeutralize, Self::CommandPostKill, Self::CommandPostRespawn];
+
+    /// Extended listener families hashed only when non-empty.
+    pub(crate) const EXTENDED: [ListenerFamily; 11] = [
+        Self::CharacterDeathTeam,
+        Self::ObjectKillAny,
+        Self::ObjectKillClass,
+        Self::ObjectKillTeam,
+        Self::ObjectInit,
+        Self::ObjectRepair,
+        Self::CharacterSpawn,
+        Self::CharacterChangeClass,
+        Self::CharacterEnterVehicle,
+        Self::CharacterLandedFlyer,
+        Self::LeaveRegion,
+    ];
 }
 
 #[derive(Clone, Debug)]
@@ -867,6 +913,29 @@ pub(crate) enum PendingEvent {
     Post {
         object: ObjectHandle,
         family: ListenerFamily,
+    },
+    /// A specific named command post captured or neutralized (`OnFinishCaptureName` / `OnFinishNeutralizeName`).
+    NamedPost {
+        object: ObjectHandle,
+        family: ListenerFamily,
+    },
+    /// Extended character death filtered by team (`OnCharacterDeathTeam`).
+    CharacterDeathTeam {
+        victim_ref: Ref<Character>,
+        victim_team: i32,
+        victim_human: Option<bool>,
+        killer_ref: Option<Ref<Character>>,
+        killer_team: Option<i32>,
+        killer_human: Option<bool>,
+    },
+    /// Extended object kill dispatched to `OnObjectKill`, `OnObjectKillClass`, or `OnObjectKillTeam`.
+    ExtendedObjectKill {
+        family: ListenerFamily,
+        filter_id: u32,
+        object: Option<ObjectHandle>,
+        victim_char: Option<(Ref<Character>, i32, Option<bool>)>,
+        team: i32,
+        credit: Option<super::super::rules::awards::Credit>,
     },
 }
 
@@ -1056,6 +1125,7 @@ pub struct HostState {
     /// Small-map markers the mission script set (`MapAdd*Marker`), at most one per entity or region.
     pub map_markers: Vec<MapMarker>,
     pub(crate) listeners_posts: [Vec<ListenerSlot>; 4],
+    pub(crate) listeners_extended: [Vec<ListenerSlot>; 11],
     pub(crate) listener_families: BTreeMap<u32, ListenerFamily>,
     /// Command post state of the mission's Conquest.
     pub post_rules: super::conquest::PostRules,
@@ -1176,6 +1246,7 @@ impl HostState {
             listeners_flag_reset: Vec::new(),
             map_markers: Vec::new(),
             listeners_posts: Default::default(),
+            listeners_extended: Default::default(),
             listener_families: BTreeMap::new(),
             post_rules: Default::default(),
             hero_settings: None,
@@ -1618,6 +1689,17 @@ impl HostState {
             ListenerFamily::FinishNeutralize => &self.listeners_posts[1],
             ListenerFamily::CommandPostKill => &self.listeners_posts[2],
             ListenerFamily::CommandPostRespawn => &self.listeners_posts[3],
+            ListenerFamily::CharacterDeathTeam => &self.listeners_extended[0],
+            ListenerFamily::ObjectKillAny => &self.listeners_extended[1],
+            ListenerFamily::ObjectKillClass => &self.listeners_extended[2],
+            ListenerFamily::ObjectKillTeam => &self.listeners_extended[3],
+            ListenerFamily::ObjectInit => &self.listeners_extended[4],
+            ListenerFamily::ObjectRepair => &self.listeners_extended[5],
+            ListenerFamily::CharacterSpawn => &self.listeners_extended[6],
+            ListenerFamily::CharacterChangeClass => &self.listeners_extended[7],
+            ListenerFamily::CharacterEnterVehicle => &self.listeners_extended[8],
+            ListenerFamily::CharacterLandedFlyer => &self.listeners_extended[9],
+            ListenerFamily::LeaveRegion => &self.listeners_extended[10],
         }
     }
 
@@ -1638,6 +1720,17 @@ impl HostState {
             ListenerFamily::FinishNeutralize => &mut self.listeners_posts[1],
             ListenerFamily::CommandPostKill => &mut self.listeners_posts[2],
             ListenerFamily::CommandPostRespawn => &mut self.listeners_posts[3],
+            ListenerFamily::CharacterDeathTeam => &mut self.listeners_extended[0],
+            ListenerFamily::ObjectKillAny => &mut self.listeners_extended[1],
+            ListenerFamily::ObjectKillClass => &mut self.listeners_extended[2],
+            ListenerFamily::ObjectKillTeam => &mut self.listeners_extended[3],
+            ListenerFamily::ObjectInit => &mut self.listeners_extended[4],
+            ListenerFamily::ObjectRepair => &mut self.listeners_extended[5],
+            ListenerFamily::CharacterSpawn => &mut self.listeners_extended[6],
+            ListenerFamily::CharacterChangeClass => &mut self.listeners_extended[7],
+            ListenerFamily::CharacterEnterVehicle => &mut self.listeners_extended[8],
+            ListenerFamily::CharacterLandedFlyer => &mut self.listeners_extended[9],
+            ListenerFamily::LeaveRegion => &mut self.listeners_extended[10],
         }
     }
 
@@ -1689,6 +1782,11 @@ impl HostState {
         for bucket in self.listeners_posts.iter().filter(|b| !b.is_empty()) {
             h.field(&bucket.len());
             for s in bucket { h.field(&(s.id,s.callback.local_key(),s.min_seq,s.timer_id,s.budget_streak,s.peak_work,s.peak_native,s.needs_fresh_tick)); }
+        }
+        for (family, bucket) in ListenerFamily::EXTENDED.into_iter().zip(&self.listeners_extended) {
+            if bucket.is_empty() { continue; }
+            h.field(&(family as u8, bucket.len()));
+            for s in bucket { h.field(&(s.id,s.callback.local_key(),s.min_seq,s.object,s.timer_id,s.budget_streak,s.peak_work,s.peak_native,s.needs_fresh_tick)); }
         }
         self.post_rules.digest_into(&mut h);
         // Likewise the script's map markers.
@@ -1809,6 +1907,16 @@ impl HostState {
             for slot in bucket {
                 mix_u32(&mut h, slot.id);
                 mix_count(&mut h, slot.min_seq);
+            }
+        }
+        for family in ListenerFamily::EXTENDED {
+            let bucket = self.listener_bucket(family);
+            if bucket.is_empty() { continue; }
+            mix(&mut h, &[family as u8]);
+            mix_len(&mut h, bucket.len());
+            for slot in bucket {
+                mix_u32(&mut h, slot.id);
+                mix_u32(&mut h, slot.timer_id);
             }
         }
 
@@ -1953,6 +2061,17 @@ impl HostState {
         for (name, &count) in &self.diagnostics.unbound_calls {
             mix_bytes(&mut h, name.as_bytes());
             mix_u32(&mut h, count);
+        }
+        if self.diagnostics.not_implemented_total != 0 || !self.diagnostics.notes.is_empty() {
+            mix_count(&mut h, self.diagnostics.not_implemented_total);
+            for (name, &count) in &self.diagnostics.not_implemented_calls {
+                mix_bytes(&mut h, name.as_bytes());
+                mix_u32(&mut h, count);
+            }
+            mix_len(&mut h, self.diagnostics.notes.len());
+            for note in &self.diagnostics.notes {
+                mix_bytes(&mut h, note.as_bytes());
+            }
         }
 
         // RNG & VO clock.

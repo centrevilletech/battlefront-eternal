@@ -182,8 +182,16 @@ pub trait RuleActions {
     fn character_team(&self, _character: Ref<Character>) -> RuleResult<f64> { Err(RuleError::NotAvailable) }
     /// The team's characters with a living body, heroes among them.
     fn team_alive(&self, _team: f64) -> RuleResult<u32> { Err(RuleError::NotAvailable) }
+    /// Total characters registered on `team` (alive or awaiting spawn).
+    fn team_size(&self, _team: f64) -> RuleResult<u32> { Err(RuleError::NotAvailable) }
+    /// Zero-based `index`-th character on `team`.
+    fn team_member(&self, _team: f64, _index: u32) -> RuleResult<Ref<Character>> { Err(RuleError::NotAvailable) }
     fn character_class(&self, _character: Ref<Character>) -> RuleResult<StrId> { Err(RuleError::NotAvailable) }
     fn character_is_human(&self, _character: Ref<Character>) -> RuleResult<bool> { Err(RuleError::NotAvailable) }
+    /// The vehicle `character` currently occupies, or `Ok(None)` when on foot.
+    fn character_vehicle(&self, _character: Ref<Character>) -> RuleResult<Option<ObjectHandle>> { Err(RuleError::NotAvailable) }
+    /// The class name string id of a vehicle hull.
+    fn vehicle_class_name(&self, _vehicle: Ref<Vehicle>) -> RuleResult<StrId> { Err(RuleError::NotAvailable) }
     fn text(&mut self, _id: StrId) -> RuleResult<&[u16]> { Err(RuleError::NotAvailable) }
     fn find_object(&mut self, _name: &str) -> RuleResult<ObjectHandle> { Err(RuleError::NotAvailable) }
     fn object_name(&self, _object: &ObjectHandle) -> RuleResult<&str> { Err(RuleError::NotAvailable) }
@@ -298,6 +306,7 @@ pub struct EventDriven {
     pub(crate) medal_applied: Vec<Option<MedalApplied>>,
     /// How medals give their bonus in this battle, and the rules ticks run (medal times).
     career: MedalCareer,
+    pub(crate) disable_award_weapons: bool,
     ticks: u32,
     pub(crate) waves: Option<crate::battle::spawning::mission::Waves>,
     timers: Vec<Timer>,
@@ -342,6 +351,7 @@ impl EventDriven {
             medal_kept: Vec::new(),
             medal_applied: Vec::new(),
             career: MedalCareer::Network,
+            disable_award_weapons: false,
             ticks: 0,
             waves: None,
             timers: Vec::new(),
@@ -416,6 +426,11 @@ impl EventDriven {
     /// player's career).
     pub fn medal_career(&self) -> MedalCareer { self.career }
     pub fn set_medal_career(&mut self, career: MedalCareer) { self.career = career; }
+    /// Configure whether medal award weapons are suppressed in this battle.
+    pub fn set_award_weapons_disabled(&mut self, disable_weapons: bool) {
+        self.disable_award_weapons = disable_weapons;
+    }
+    pub fn award_weapons_disabled(&self) -> bool { self.disable_award_weapons }
 
     /// Recompute every tally row's held-bonus bitmask from its current progress and career.
     pub fn refresh_medal_bonuses(&mut self) {
@@ -843,12 +858,42 @@ impl<W: RulesWorld + ?Sized> RuleActions for Actions<'_, W> {
             .filter(|c| c.team == team && c.unit.and_then(|u| s.unit.get(u)).is_some_and(|u| u.alive && !u.combat.dead))
             .count() as u32)
     }
+    fn team_size(&self, team: f64) -> RuleResult<u32> {
+        score_slot(team).ok_or(RuleError::InvalidValue)?;
+        let s = &*self.s;
+        Ok(s.battle.characters.iter().filter_map(|r| s.character.get(*r))
+            .filter(|c| c.team == team)
+            .count() as u32)
+    }
+    fn team_member(&self, team: f64, index: u32) -> RuleResult<Ref<Character>> {
+        score_slot(team).ok_or(RuleError::InvalidValue)?;
+        let s = &*self.s;
+        s.battle.characters.iter().copied()
+            .filter(|r| s.character.get(*r).is_some_and(|c| c.team == team))
+            .nth(index as usize)
+            .ok_or(RuleError::UnknownName)
+    }
     fn character_class(&self, character: Ref<Character>) -> RuleResult<StrId> {
         let c = self.s.character.get(character).ok_or(RuleError::StaleHandle)?;
         c.class_name.or_else(|| self.s.unit.get(c.unit?).map(|u| u.class_name)).ok_or(RuleError::NotAvailable)
     }
     fn character_is_human(&self, character: Ref<Character>) -> RuleResult<bool> {
         Ok(self.s.character.get(character).ok_or(RuleError::StaleHandle)?.human)
+    }
+    fn character_vehicle(&self, character: Ref<Character>) -> RuleResult<Option<ObjectHandle>> {
+        let c = self.s.character.get(character).ok_or(RuleError::StaleHandle)?;
+        let Some(unit_ref) = c.unit else { return Ok(None) };
+        let Some(vehicle) = self.s.unit.get(unit_ref)
+            .filter(|u| u.alive && !u.combat.dead)
+            .and_then(|u| u.seat)
+            .and_then(|r| self.s.seat_lease.get(r))
+            .filter(|l| !l.released)
+            .and_then(|l| l.vehicle) else { return Ok(None) };
+        let Some(v) = self.s.vehicle.get(vehicle) else { return Ok(None) };
+        Ok(Some(ObjectHandle::Vehicle { vehicle, life: v.target_generation }))
+    }
+    fn vehicle_class_name(&self, vehicle: Ref<Vehicle>) -> RuleResult<StrId> {
+        Ok(self.s.vehicle.get(vehicle).ok_or(RuleError::StaleHandle)?.name)
     }
     fn text(&mut self, id: StrId) -> RuleResult<&[u16]> {
         self.world.rule_objects().ok_or(RuleError::NotAvailable)?.text(id)

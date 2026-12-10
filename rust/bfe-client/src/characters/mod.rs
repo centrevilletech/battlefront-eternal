@@ -450,7 +450,7 @@ fn material_row(
     material: bfe_content_native::loader::Material,
     skin: bool,
 ) -> Result<(Row, String), String> {
-    let key = crate::static_scene::actor_key_extended(
+    let key = crate::static_scene::prop_key_extended(
         &material,
         bridge.shadow_cascades(),
         skin,
@@ -868,7 +868,7 @@ impl Characters {
                             records += mount.parts.len();
                             for edge in &mount.edges {
                                 if let Some(h) = s.edges.get(index) {
-                                    let (blade, trail) = h.budget(edge, shown, self.ribbons.trail_lifetime());
+                                    let (blade, trail) = h.budget(edge, shown, self.ribbons.trail_lifetime_for(edge));
                                     records += blade;
                                     ribbons += trail;
                                 }
@@ -1909,7 +1909,7 @@ impl Characters {
             let turn = [turn.x, turn.y, turn.z, turn.w];
             let class = model.registry;
             jets.update(id, class, active, position, turn, state.velocity, dt);
-            if active && !jets.enhanced {
+            if active && !jets.enhanced_for(class) {
                 if let Some(group) = jets.classic(class) {
                     combat.flame(id, group, position, state.velocity, turn);
                 }

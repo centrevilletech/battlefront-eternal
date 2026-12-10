@@ -105,3 +105,9 @@ pub(crate) mod ground_doors;
 mod swbf2_guns_census;
 #[cfg(test)]
 mod swbf2_ordnance_census;
+
+/// One Enhanced look left to an enabled mod's own (bfe_content::mods_changes), said once as the
+/// battle is made so a player's log shows what the mod drew in its place.
+pub(crate) fn mod_look(what: &str, name: &str) {
+    eprintln!("Enhanced leaves the mod's own {what}: {name}");
+}

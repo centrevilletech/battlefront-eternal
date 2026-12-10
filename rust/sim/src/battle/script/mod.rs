@@ -8,6 +8,7 @@
 pub mod adapter;
 pub mod conquest;
 mod events;
+mod extended;
 mod host_api;
 pub mod rng;
 pub mod state;

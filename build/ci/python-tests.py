@@ -38,6 +38,8 @@ POSIX_ONLY = {
     "test_outputs2.InventoryTests.test_an_owned_tree_with_an_unreadable_product_reports_a_competing_writer":
         "it makes a file unreadable with POSIX permission bits",
     "test_extract_swbf2.ExtractSwbf2Tests.test_extract_map_base_layers_lights_paths_portals_bounds": MAPPED_INPUT,
+    "test_extract_swbf2.ExtractSwbf2Tests.test_extract_map_loads_the_other_worlds_a_mods_missions_read_beside_its_own":
+        MAPPED_INPUT,
     "test_extract_swbf2.ExtractSwbf2Tests.test_extract_side_resolves_2005_inheritance_and_manifest": MAPPED_INPUT,
     "test_extract_swbf2.ExtractSwbf2Tests.test_navigation_records_keep_their_world_layer_and_source_order": MAPPED_INPUT,
     "test_outputs2.InventoryTests.test_a_reused_stream_is_read_from_its_2005_archive": MAPPED_INPUT,

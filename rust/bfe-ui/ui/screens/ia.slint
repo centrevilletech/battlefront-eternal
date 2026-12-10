@@ -80,6 +80,10 @@ export global IaModel {
     // A mod's map loading: its name and authors, credited on the loading screen.
     in property <string> loading-credit: "";
     in property <string> loading-credit-label: "A MOD";
+    // A battle sat out: why, what the player can do, and the keys (empty title: none).
+    in property <string> sit-out-title: "";
+    in property <string> sit-out-text: "";
+    in property <string> sit-out-keys: "";
     in-out property <BackdropPlacement> map-placement;
 
     // Callbacks to Rust host
@@ -238,6 +242,52 @@ export component LoadingPageOverlay inherits Rectangle {
         unit: root.disk-unit;
         room: 220 * root.disk-unit;
         label: root.loading-label;
+    }
+
+    // A battle sat out: one panel in the middle, over whichever loading screen is behind it.
+    if IaModel.sit-out-title != "": Rectangle {
+        width: min(640px, root.width - 2 * max(16px, 3 * Theme.vw));
+        height: sit-col.preferred-height;
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        background: Theme.bfe-dialog-bg;
+        border-color: Theme.bfe-dialog-button-border;
+        border-width: 1px;
+        sit-col := VerticalLayout {
+            padding: 20px;
+            spacing: 10px;
+            Text {
+                text: "SITTING OUT THIS BATTLE";
+                font-family: Theme.font-family;
+                font-size: Theme.note-font-size * 0.85;
+                font-weight: 800;
+                letter-spacing: 0.2 * self.font-size;
+                color: Theme.bfe-accent;
+            }
+            Text {
+                text: IaModel.sit-out-title;
+                font-family: Theme.font-family;
+                font-size: Theme.heading-font-size;
+                font-weight: 700;
+                color: Theme.bfe-text;
+                wrap: word-wrap;
+            }
+            Text {
+                text: IaModel.sit-out-text;
+                font-family: Theme.font-family;
+                font-size: Theme.note-font-size;
+                color: Theme.bfe-text;
+                wrap: word-wrap;
+            }
+            Text {
+                text: IaModel.sit-out-keys;
+                font-family: Theme.font-family;
+                font-size: Theme.note-font-size * 0.9;
+                font-weight: 800;
+                letter-spacing: 0.1 * self.font-size;
+                color: Theme.bfe-accent;
+            }
+        }
     }
 
     // A mod's map or session mods-off notice: top-right, clear of the top-left title,

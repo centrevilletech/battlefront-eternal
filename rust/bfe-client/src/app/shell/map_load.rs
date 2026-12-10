@@ -52,7 +52,8 @@ impl ShellHost {
             .content_dir
             .as_deref()
             .ok_or("missing prepared content directory")?;
-        let root = crate::app::instant::battle_root(root, family, map);
+        let played = crate::app::instant::battle_root(root, family, map);
+        let root = played.root.clone();
         let lib = Library::new(&root, false, 2048, 0)?;
         let path = lib.path("common/shell/load2.json")?;
         let data = PreparedBackdrop::read(

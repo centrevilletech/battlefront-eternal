@@ -9,6 +9,9 @@ use bfe_content_native::{
 use serde_json::Value;
 use three::Matrix4;
 
+/// What the Enhanced saber glow and trail are drawn from (bfe_content::mods_changes).
+const SABER_LOOK: &[&str] = &["base", "LightSaberTexture", "LightSaberTrailColor", "LightSaberLength", "LightSaberWidth"];
+
 pub struct Part {
     pub geometry: Geometry,
     pub material: Material,
@@ -19,6 +22,8 @@ pub struct Edge {
     pub trail: Option<[u8; 4]>,
     pub turn_on_time: f64,
     pub texture: Option<usize>,
+    /// An enabled mod changed the blade's look: the Enhanced glow and trail step aside for it.
+    pub own: bool,
 }
 pub struct Mount {
     pub joint: usize,
@@ -86,10 +91,12 @@ fn blade_color(blade: &Value, key: &str) -> Result<[u8; 4], String> {
         .ok_or_else(|| format!("invalid {key}"))?;
     let mut result = [0; 4];
     for (dst, channel) in result.iter_mut().zip(channels) {
+        // A mod's 256 (one past a byte, meant as full) is read as full; anything else out of
+        // range or not whole is refused.
         let value = channel.as_f64()
-            .filter(|n| (0.0..=255.0).contains(n) && n.fract() == 0.)
+            .filter(|n| (0.0..=256.0).contains(n) && n.fract() == 0.)
             .ok_or_else(|| format!("invalid {key} channel"))?;
-        *dst = value as u8;
+        *dst = value.min(255.) as u8;
     }
     Ok(result)
 }
@@ -438,19 +445,22 @@ pub fn prepare(c: &mut BattleContent) -> Result<Option<Prepared>, String> {
             .units
             .get(&class.name)
             .ok_or("missing soldier definition")?;
+        // A mod's look: its definition (pictures, no cloth of another body) and body's folder.
+        let look = c.looks.class(&class.side, &class.name);
+        let source = look.map_or(source, |l| &l.def);
         let registry = defs
             .registry
             .classes
             .iter()
             .position(|n| n.eq_ignore_ascii_case(&class.name))
             .map_or(0, |n| n + 1);
-        let (_, body) = c
-            .content
-            .battle
-            .bodies
-            .iter()
-            .find(|(n, _)| n == &class.model)
-            .ok_or("missing soldier mesh")?;
+        let (body, actors_dir) = match c.content.battle.bodies.iter().find(|(n, _)| n == &class.model) {
+            Some((_, body)) => (body, format!("sides/{}/actors", side.name)),
+            None => {
+                let body = c.looks.body(&class.model).ok_or("missing soldier mesh")?;
+                (&body.files, format!("{}/actors", body.dir))
+            }
+        };
         let mesh = c
             .actors
             .iter()
@@ -460,7 +470,7 @@ pub fn prepare(c: &mut BattleContent) -> Result<Option<Prepared>, String> {
         if let Some(file) = body.def.get("attributesFile").and_then(Source::as_str) {
             let bytes = c
                 .textures
-                .read(&format!("sides/{}/actors/{file}", side.name))?;
+                .read(&format!("{actors_dir}/{file}"))?;
             attributed(
                 &mut geometry,
                 &body.def,
@@ -484,7 +494,11 @@ pub fn prepare(c: &mut BattleContent) -> Result<Option<Prepared>, String> {
         {
             let rec = authored_json(rec);
             let diffuse = skin.get(group.material).copied().flatten();
-            let bump = image(side, rec["bump"].as_str().unwrap_or(""), &mut c.textures)?;
+            let bump_name = rec["bump"].as_str().unwrap_or("");
+            let bump = match look.and_then(|l| c.looks.texture(&l.dir, bump_name)) {
+                Some(path) => Some(c.textures.load(path)?),
+                None => image(side, bump_name, &mut c.textures)?,
+            };
             materials.push((*group, material(rec, diffuse, bump)));
         }
         let mut parts = Vec::new();
@@ -546,7 +560,15 @@ pub fn prepare(c: &mut BattleContent) -> Result<Option<Prepared>, String> {
                     )?;
                     let mut edges = Vec::new();
                     for b in h["blades"].as_array().ok_or("missing hilt edges")? {
+                        // The Enhanced glow and trail are drawn from the blade's look: a blade an enabled mod
+                        // changed (its class's saber properties or its picture) keeps the mod's.
+                        let own = raw["class"].as_str().is_some_and(|weapon| c.mod_changes.class_look("wpnc", weapon, SABER_LOOK))
+                            || c.mod_changes.picture(b["texture"].as_str().unwrap_or(""));
+                        if own {
+                            crate::online::mod_look("lightsaber", raw["class"].as_str().unwrap_or(""));
+                        }
                         edges.push(Edge {
+                            own,
                             color: blade_color(b, "color")?,
                             trail: trail_color(
                                 b,

@@ -110,6 +110,15 @@ impl crate::world::owner::World {
         }
     }
 
+    /// Suppress medal award weapons on the scripted battle, prepared or installed.
+    pub(crate) fn set_award_weapons_disabled(&mut self, disable_weapons: bool) {
+        if let Some(rules) = super::f4_tail::event_rules_mut_in(&mut self.battle) {
+            rules.set_award_weapons_disabled(disable_weapons);
+        } else if let Some(RuleSet::EventDriven(rules)) = self.battle.prepared_mission.as_deref_mut() {
+            rules.set_award_weapons_disabled(disable_weapons);
+        }
+    }
+
     /// Supply a fresh battle-local handler for a supported family and mode.
     /// A replay supplies its recorded parameters to this same factory.
     pub fn register_rule_factory(&mut self, factory: impl Fn(GameFamily, &str, &ModeParameters) -> RuleResult<Box<dyn EventRules>> + 'static) {

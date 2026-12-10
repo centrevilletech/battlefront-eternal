@@ -4,7 +4,9 @@
 # The game shows them once after it updates (What's new), in the update notice, and in Options,
 # UPDATES under separate NEW and BUG FIXES headings. Lines starting with # are comments and are
 # not shown. Write them for each preview in the change that merges it; no dashes between words.
-New: On a laptop with two graphics chips, the game now starts on the faster one (NVIDIA GeForce or AMD Radeon) instead of the one built into the processor.
-Fixed: On AMD Radeon graphics under Windows, the ground and the large buildings of a map no longer go missing in battle.
-Fixed: In Battlefront II, the AT-TE's main cannon sits on its turret and fires from there, and the AT-AT's head and chin guns face forward.
-Fixed: A health or ammo pick-up that comes to rest against a wall can now be picked up.
+New: Harrisonfog's STAR WARS Battlefront 2 Remaster mod installs in one step from the file you download from its page, with its maps, sides, space battles and sound. Its installer is never run.
+New: Mods can now have options in the mods screen (that mod's unit skins, HUD layout, sound packs and Shader Patch look), and mission packs play alongside a mod that replaces the maps.
+New: Online, a server can run that mod: players who have it join with it, and a player without it is told which mod the server needs and where to get it.
+New: In Enhanced, a mod keeps its own water, sky and ground look, and its sounds still get Enhanced sound.
+Fixed: When you sit out an online Battlefront II battle, the game now shows that battle's own loading screen and tells you why, instead of a plain card.
+Fixed: In the mods screen, a working mod no longer shows a red PROBLEM over notes on how it was read, a mod's details scroll to the end, and installed mods show their picture.

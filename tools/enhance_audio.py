@@ -156,6 +156,22 @@ UPMIX_SECOND_MB = 2.5
 # processes it started: reported with its result (made()) for the battle's line in the log.
 ITEM = {"lock": 0., "processes": 0}
 
+# A mod's own sound (BFE_ENHANCE_MOD_SOUND=1, set by tools/zero_mod2.py for a replacement mod's
+# Enhanced sound): each item's band is measured first. One already at or above what this chain
+# makes plays as the mod made it (no Enhanced file: its record says "as-made"); one at 40 kHz or
+# more whose content stops short of that (a 22 kHz sound saved at 44.1 kHz) has its band extended
+# from where it stops. The game's own sound never takes this path: a library's Enhanced sound is
+# made exactly as before.
+MOD_SOUND = os.environ.get("BFE_ENHANCE_MOD_SOUND", "0").strip() == "1"
+# The top extend_bandwidth fills (19.5 kHz), less a tenth: a source whose content reaches it has
+# nothing to gain from the chain.
+AS_MADE_HZ = 0.9 * 19500
+# Where a source's content stops: its average spectrum's last band within this many dB of its
+# loudest band between 100 Hz and 4 kHz.
+BAND_FLOOR_DB = 60.0
+# The lowest stop taken for a band limit (a source made at 16 kHz or more and saved at a high rate).
+NARROW_LEAST_HZ = 7000.0
+
 
 def item_bytes(seconds, channels, music=False):
     """The memory an item of `seconds` and `channels` is planned to need while it is made."""
@@ -697,8 +713,49 @@ class Int16Channels:
             yield np.asarray(channel, dtype=np.float64) / 32768
 
 
-def enhance(x, rate, kind, loop, *, extension=True):
-    """One mono or multichannel signal (channels first) through the chain."""
+def source_band(x, rate):
+    """Where a source's content stops (Hz): the last frequency at which its average spectrum (Welch,
+    every channel's power summed, smoothed over about 250 Hz) stands within BAND_FLOOR_DB of its
+    loudest point between 100 Hz and 4 kHz. None when it is too short to tell (under 1024 frames)
+    or silent."""
+    rows = x if isinstance(x, Int16Channels) else np.atleast_2d(np.asarray(x, dtype=np.float64))
+    total, freqs = None, None
+    for ch in rows:
+        if len(ch) < 1024:
+            return None
+        m = min(4096, 1 << int(math.log2(len(ch))))
+        freqs, power = signal.welch(ch, rate, nperseg=m)
+        total = power if total is None else total + power
+    if total is None:
+        return None
+    width = max(1, int(round(250 / (freqs[1] - freqs[0]))))
+    smooth = np.convolve(total, np.ones(width) / width, mode="same")
+    near = (freqs >= 100) & (freqs <= 4000)
+    if not near.any():
+        return None
+    loudest = float(smooth[near].max())
+    if loudest <= 0:
+        return None
+    above = np.nonzero(smooth >= loudest * 10 ** (-BAND_FLOOR_DB / 10))[0]
+    return float(freqs[above[-1]]) if above.size else None
+
+
+def as_made(rate, band):
+    """A mod's source already at or above what the chain makes: 40 kHz or more (the chain adds no
+    band to it) with content up to AS_MADE_HZ."""
+    return band is not None and rate >= 40000 and band >= AS_MADE_HZ
+
+
+def as_made_report(kind, loop, rate, band):
+    """The record of a mod's item that plays as the mod made it: no Enhanced file, so the game plays
+    the original (fallback), with what was measured."""
+    return {"rate": RATE, "frames": 0, "source_rate": rate, "kind": kind, "loop": loop, "fallback": True,
+            "reason": "as-made", "source_band_hz": round(band)}
+
+
+def enhance(x, rate, kind, loop, *, extension=True, band=None):
+    """One mono or multichannel signal (channels first) through the chain. band: a mod's source's
+    measured band (source_band, MOD_SOUND only); at 40 kHz or more its extension starts there."""
     if not isinstance(x, Int16Channels):
         x = np.atleast_2d(np.asarray(x, dtype=np.float64))
     spec = KINDS.get(kind, KINDS["effects"])
@@ -710,6 +767,13 @@ def enhance(x, rate, kind, loop, *, extension=True):
     chans = None
     e0 = 0.0
     edge = 0.48 * rate
+    # A mod's high-rate source whose content stops short is extended from where it stops; one that
+    # stops under NARROW_LEAST_HZ is taken for a sound that simply has little treble, as the chain
+    # takes any source at 40 kHz or more.
+    narrow = band is not None and rate >= 40000 and NARROW_LEAST_HZ <= band < AS_MADE_HZ
+    if narrow:
+        edge = band
+        notes["source_band_hz"] = round(band)
     for row, ch in enumerate(x):
         ref48 = resample(ch, rate, RATE, loop)
         e0 += k_energy(ref48, RATE)
@@ -733,7 +797,7 @@ def enhance(x, rate, kind, loop, *, extension=True):
         if wrap48:
             y = np.concatenate([y[n48 - wrap48:], y, y[:wrap48]])
         # Too short to see a spectrum (under ~90 ms): left as it is.
-        if extension and rate < 40000 and len(y) >= 4096:
+        if extension and (rate < 40000 or narrow) and len(y) >= 4096:
             y, added = extend_bandwidth(y, RATE, edge, spec["extend"])
             notes["extended_db"] = round(added, 1)
         y = equalize(y, kind, RATE)
@@ -990,17 +1054,23 @@ def sample_job(args, wait=True):
         if cached is not None:
             return sid, cached
         x = np.frombuffer(pcm_bytes, dtype="<i2").astype(np.float64) / 32768
-        y, report = enhance(x, rate, kind, loop)
-        file = None if variant and report["fallback"] else f"samples/{stem}.flac"
-        if file:
-            write_flac(path, y)
-        else:
+        band = source_band(x, rate) if MOD_SOUND else None
+        if as_made(rate, band):
             path.parent.mkdir(parents=True, exist_ok=True)
-        report = {"file": file, "rate": RATE, "frames": int(y.shape[-1]), "source_rate": rate, **report}
+            report = {"file": None, **as_made_report(kind, loop, rate, band)}
+        else:
+            y, report = enhance(x, rate, kind, loop, band=band)
+            file = None if variant and report["fallback"] else f"samples/{stem}.flac"
+            if file:
+                write_flac(path, y)
+            else:
+                path.parent.mkdir(parents=True, exist_ok=True)
+            report = {"file": file, "rate": RATE, "frames": int(y.shape[-1]), "source_rate": rate, **report}
+        file = report["file"]
         if is_swbf2():
             record_span(report, x.size)
         proof = {"sourceSha256": source, "flacBytes": path.stat().st_size if file else 0} if source else {}
-        if is_swbf2():
+        if is_swbf2() and file:
             proof["flacSha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
         write_record(path.with_suffix(".json"), kind, loop, report, **proof)
         return sid, report
@@ -1067,6 +1137,9 @@ def cached_report(path, kind, loop, root=None, source=None):
             return report
     if source and report.get("fallback") is True and report.get("file") is None:
         return report if entry.get("sourceSha256") == source else None
+    # A mod's stream segment that plays as the mod made it has no file (MOD_SOUND).
+    if report.get("reason") == "as-made" and report.get("fallback") is True and not report.get("files"):
+        return report
     files = report_files(report, OUT if root is None else root)
     if not files or not all(file.exists() for file in files):
         return None
@@ -1289,8 +1362,17 @@ def encode_segment(args, layouts=None):
         if frames < span[0]:
             raise ValueError(f"{stream}/{key}: decoded {frames} source frames, expected {span[0]}")
         frames = span[0]
-    y, report = enhance(Int16Channels([np.frombuffer(c, dtype=np.int16)[:frames] for c in decoded]), rate, kind, loop)
-    del decoded
+    source = Int16Channels([np.frombuffer(c, dtype=np.int16)[:frames] for c in decoded])
+    band = source_band(source, rate) if MOD_SOUND else None
+    if as_made(rate, band):
+        base.mkdir(parents=True, exist_ok=True)
+        report = {"files": {}, "channels": channels * substreams, **as_made_report(kind, loop, rate, band)}
+        if span:
+            record_span(report, frames)
+        write_record(base / f"{key}.json", kind, loop, report)
+        return stream, key, report
+    y, report = enhance(source, rate, kind, loop, band=band)
+    del decoded, source
     native = "stereo" if y.shape[0] == 2 else f"{y.shape[0]}ch"
     files = {native: f"streams/{stream}/{key}.opus"}
     # The encoders run beside the work: the stereo file while the surround is worked out, the two

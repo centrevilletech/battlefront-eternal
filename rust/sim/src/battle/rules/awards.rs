@@ -338,6 +338,9 @@ pub fn medal_endurance(w: &mut World) {
 pub fn medal_arsenals(w: &mut World) {
     let rearmed_count = {
         let Some(rules) = crate::battle::f4_tail::event_rules_mut_in(&mut w.battle) else { return };
+        if rules.disable_award_weapons {
+            return;
+        }
         let defs = crate::combat::module::defs_ref(&w.combat);
         let store = &mut w.sim.store;
         if rules.medal_applied.len() < rules.tallies.len() {

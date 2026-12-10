@@ -217,6 +217,54 @@ fn every_2005_world_surface_kind_of_the_battlefields_has_its_program_at_every_sh
             }
             assert_eq!(spec.fragment_prefix.contains(&format!("NUM_DIR_LIGHT_SHADOWS {}\n", features[0])), features[0] > 0, "{label}");
             assert_eq!(spec.lamps, label == "dynamic" && features[3] != 0, "{label}");
+            assert!(material.stand_in.is_none(), "{label} at {features:?} drawn by a stand-in: {:?}", material.stand_in);
         }
+    }
+}
+
+// A surface kind no program owns (a future version of a mod pairing every feature at once) is
+// drawn by the nearest owned program at every shadow setting: one that names no feature the
+// surface lacks, keeps its cutout, binds no bump texture its program does not read, and says
+// what it gives up in the order it gives them up.
+#[test]
+fn a_2005_surface_kind_no_program_owns_is_drawn_by_the_nearest_one() {
+    let record = r#"{
+        "texture":"made_up_hull","flags":35,"vertexCount":3,"stride":18,"dynamic":true,"colorKind":"tint",
+        "scroll":[0.5,0.0],"specular":[40.0,1.0,1.0,1.0],
+        "attributes":["position","normal","uv","color","tangent","binormal"]
+    }"#;
+    let ext: ExtendedRecord = serde_json::from_str(record).unwrap();
+    let surface = ExtendedSurface::resolve(&ext).unwrap();
+    assert!(surface.cutout);
+    let vertices: Vec<f32> = (0..3 * 18).map(|i| (i % 7) as f32 * 0.25).collect();
+    let geometry = Geometry::new(&ext.base, &vertices, &[0, 1, 2]).unwrap();
+    let mut samplers = vec![-1; bfe_render::static_layout::SAMPLERS_LENGTH];
+    samplers[0] = 3;
+    samplers[1] = 4;
+    for features in [[0, 8, 0, 0], [2, 8, 1, 0], [3, 8, 1, 0], [4, 8, 1, 0], [0, 8, 0, 1], [4, 8, 1, 1]] {
+        let material = Material::new_swbf2(&ext.base, &surface, &geometry, &[], &samplers, &features)
+            .unwrap_or_else(|e| panic!("refused at {features:?}: {e}"));
+        let stand_in = material.stand_in.as_ref().unwrap_or_else(|| panic!("owned at {features:?}: {}", material.key));
+        assert_eq!(stand_in.program, material.key);
+        let spec = bfe_render::programs::spec(&material.key).unwrap();
+        let named = ["ALPHA_TEST", "BUMP", "DYNAMIC", "HAS_COLOR", "SCROLL", "SPECULAR", "TINT"];
+        for line in spec.fragment_prefix.lines() {
+            let Some(name) = line.strip_prefix("#define ").and_then(|d| d.split(' ').next()) else { continue };
+            let shared = ["EXTENDED_LIGHT", "WORLD_SPACE", "ZERO_LIGHTS", "USE_MAP", "USE_SHADOWMAP", "SHADOWMAP_TYPE_PCF_SOFT", "NUM_DIR_LIGHT_SHADOWS", "DOUBLE_SIDED"];
+            assert!(named.contains(&name) || shared.contains(&name), "{} names {name}, which the surface does not", material.key);
+        }
+        // Cutout is given up only after the light kind, and is owned at every shadow setting.
+        assert!(spec.fragment_prefix.contains("#define ALPHA_TEST\n"), "cutout given up at {features:?}: {stand_in:?}");
+        // Named in the order given up: highlight first, the light kind late.
+        let order = ["SPECULAR", "BUMP", "SCROLL", "TINT", "lamps", "HAS_COLOR", "DYNAMIC"];
+        let at = |gone: &String| order.iter().position(|o| o == gone).unwrap_or_else(|| panic!("{gone} given up: {stand_in:?}"));
+        assert!(!stand_in.given_up.is_empty(), "{stand_in:?}");
+        assert!(stand_in.given_up.windows(2).all(|w| at(&w[0]) < at(&w[1])), "{stand_in:?}");
+        for gone in &stand_in.given_up {
+            assert!(!spec.fragment_prefix.contains(&format!("#define {gone}\n")), "{gone} both kept and given up");
+        }
+        let bump = spec.fragment_prefix.contains("#define BUMP\n");
+        assert_eq!(material.samplers.iter().any(|(n, _, _)| *n == "bumpMap"), bump, "{}", material.key);
+        assert_eq!(spec.fragment_prefix.contains(&format!("NUM_DIR_LIGHT_SHADOWS {}\n", features[0])), features[0] > 0);
     }
 }

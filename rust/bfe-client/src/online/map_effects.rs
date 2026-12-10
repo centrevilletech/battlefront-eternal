@@ -102,7 +102,13 @@ impl MapEffects {
             let (mut position, mut turn, mut scale) = (three::Vector3::default(), three::Quaternion::default(), three::Vector3::default());
             matrix.decompose(&mut position, &mut turn, &mut scale);
             let position = [position.x, position.y, position.z];
-            let volume = super::steam::is_steam(&item.effect).then(|| {
+            // The Enhanced steam and fountains draw in place of these effects: an effect an enabled mod
+            // changed plays as the mod has it.
+            let own = content.mod_changes.effect(item.effect.rsplit('/').next().unwrap_or(&item.effect));
+            if own && (super::steam::is_steam(&item.effect) || item.effect.ends_with("/waterfountain")) {
+                super::mod_look("steam or fountain", &item.effect);
+            }
+            let volume = (super::steam::is_steam(&item.effect) && !own).then(|| {
                 let pipe = item.effect.ends_with("/prop_steampipe");
                 let mut direction = if pipe { three::Vector3::new(0., 0., 1.) } else { three::Vector3::new(0., 1., 0.) };
                 direction.apply_quaternion(&turn);
@@ -114,7 +120,7 @@ impl MapEffects {
                     kind: pipe as u8 as f64,
                 }
             });
-            let fountain = item.effect.ends_with("/waterfountain").then(|| {
+            let fountain = (item.effect.ends_with("/waterfountain") && !own).then(|| {
                 let slot = content.environment_instances.iter().take_while(|other| !std::ptr::eq(*other, item)).filter(|other| other.effect.ends_with("/waterfountain")).count();
                 let (level, low) = super::fountains::levels(content, position);
                 super::fountains::Fountain { slot, position, level, low }

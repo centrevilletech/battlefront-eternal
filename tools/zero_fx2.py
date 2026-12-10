@@ -200,18 +200,43 @@ def archive(path):
     return ARCHIVES[path]
 
 
-def sources(game, map_id, assets):
+def extra_worlds(map_id, manifest):
+    """The other worlds a mod's mission reads beside its map's own (tools/zero_addon.py mod_worlds), in the
+    plan's order: [(source key, archive, layer names asked)]."""
+    import zero_addon
+    from zero_mission2 import world_reads
+    planned = zero_addon.mod_world(map_id)
+    if not planned or not manifest:
+        return []
+    reads = dict(world_reads(manifest, planned.get("addOn")))
+    return [(f"+{world['read']}", Path(world["path"]), reads[world["read"]])
+            for world in planned["worlds"][1:] if world["read"] in reads]
+
+
+def sources(game, map_id, assets, manifest=None):
+    """The archives a mission's effects come from: the map's world first, then the other worlds a mod's mission
+    reads beside it (extra_worlds), its armies, its space sky and the shared archives."""
     import zero_addon
     family = profile(SWBF2)
     paths = [(family.map_relpath(map_id), assets["layers"])]
+    planned = zero_addon.mod_world(map_id)
+    extra = {}
+    for rel, path, names in extra_worlds(map_id, manifest):
+        extra[rel] = path
+        paths.append((rel, names))
     paths.extend((family.side_relpath(identifier(side)), names) for side, names in assets["sides"].items())
     # A mod's preparation reads its map and its own armies from its add-ons (tools/zero_addon.py).
     found = {}
     if zero_addon.mod_add_ons():
         found[paths[0][0]] = zero_addon.map_archive(map_id, game)
         found.update((family.side_relpath(side), zero_addon.side_archive(side, game)) for side in assets["sides"])
+    found.update(extra)
     if assets["sky"]:
-        paths.append((f"{family.planet_folder(map_id)}/spa_sky.lvl", [assets["sky"]]))
+        sky_rel = f"{family.planet_folder(map_id)}/spa_sky.lvl"
+        if planned and planned.get("sky"):
+            sky_rel = f"+{planned['sky']['read']}"
+            found[sky_rel] = Path(planned["sky"]["path"])
+        paths.append((sky_rel, [assets["sky"]]))
     result = []
     for rel, names in paths:
         path = found.get(rel) if found.get(rel) and found[rel].is_file() else game_path(game, *Path(rel).parts)
@@ -221,7 +246,7 @@ def sources(game, map_id, assets):
         # A map without a requested layer uses its root alone. A side without
         # individual package names is loaded whole.
         sections = package_sections(data, names)
-        if rel == paths[0][0] and not names:
+        if (rel == paths[0][0] or rel in extra) and not names:
             sections = sections[:1]
         result.append((data, sections))
     for path in family.shared_archive_paths(game):
@@ -599,12 +624,18 @@ def write_pack(game, root, map_id, manifest):
 
     mission = identifier(manifest["script"])
     assets = mission_assets(manifest, identifier(map_id))
-    archives = sources(game, map_id, assets)
+    archives = sources(game, map_id, assets, manifest)
+    worlds = 1 + len(extra_worlds(map_id, manifest))
     definitions, model_nodes, rigs, texture_nodes = resources(archives)
     catalog = class_catalog(archives, CLASSES)
     world, spans = archives[0]
-    instances = [obj for start, end in spans for tag, b, e in chunks(world, start, end) if tag == b"wrld"
-                 for obj in instance_records(world, b, e, property_name)]
+    instances = [obj for data, data_spans in archives[:worlds] for start, end in data_spans
+                 for tag, b, e in chunks(data, start, end) if tag == b"wrld"
+                 for obj in instance_records(data, b, e, property_name)]
+    # A mod's map may be fought in a world of another name (tools/zero_addon.py mod_worlds): its effects
+    # configs are named after the world.
+    import zero_addon
+    world_name = zero_addon.map_archive(map_id, game).stem.lower() if zero_addon.mod_world(map_id) else map_id
     seeds = {("entc", name) for packages in assets["sides"].values() for name in packages}
     seeds.update(("entc", obj["class"]) for obj in instances)
     # Spawn-pad overrides can refer to classes not mentioned in their ODF.
@@ -613,15 +644,15 @@ def write_pack(game, root, map_id, manifest):
     skipped = []
     bound, classes, textures = bindings(catalog, sorted(seeds), definitions, links, rounds, flashes, skipped)
     textures |= glow_textures(rounds)
-    world_effects = definitions.get(fnv1a(map_id))
+    world_effects = definitions.get(fnv1a(world_name))
     dust = hdr = shadow = None
     if world_effects:
         with resource(skipped, f"{map_id}/space dust"):
             dust = space_dust(read_config(*world_effects))
     with resource(skipped, f"{map_id}/bloom"):
-        hdr = world_bloom(definitions, world, map_id)
+        hdr = world_bloom(definitions, world, world_name)
     with resource(skipped, f"{map_id}/shadow"):
-        shadow = world_shadow(definitions, world, map_id)
+        shadow = world_shadow(definitions, world, world_name)
     if dust:
         textures.add(dust["Texture"])
     mounts, missing_mounts = mounting_points(classes, rigs, skipped)

@@ -347,6 +347,10 @@ pub fn manifest_for_family(
     let common_meta = files.read("/common/anim_banks.json").as_deref().map(parsed).transpose()?;
     let common_banks: Vec<_> = order::keys(common_meta.as_ref().and_then(|v| v.get("banks")))
         .into_iter().filter(|k| k.starts_with("human_")).map(str::to_string).collect();
+    // The play rules of the mods composed as the server's (none without a mod's rules), named
+    // for each loaded class they change.
+    let play_rules = mission_name.as_deref().map(|name| bfe_content::mod_rules::PlayRules::read(files, name)).unwrap_or_default();
+    let mut play = std::collections::BTreeMap::new();
     for (side, pkgs) in &sides {
         for name in [
             "units.json",
@@ -387,6 +391,7 @@ pub fn manifest_for_family(
                     }
                     units.push((name.clone(), def));
                 }
+                play.extend(bfe_content::mod_rules::play_entries(&play_rules, units.iter().map(|(name, def)| (name.as_str(), def))));
                 let bank_path = format!("/sides/{side}/anim_banks.json");
                 let banks = files.read(&bank_path).as_deref().map(parsed).transpose()?.unwrap_or(Value::Null);
                 selections.insert(units_path, order::units(side, uval.get("items"), &units, &common_banks, &banks)?);
@@ -439,8 +444,42 @@ pub fn manifest_for_family(
         };
         result.push((path, Some(hash)));
     }
+    // The options a server chooses for the mods its battle is composed with (each mod's
+    // `server` choices in `mod-options.json`): absent from any other root, whose manifest is
+    // the one it always was.
+    if let Some(chosen) = server_options(files)? {
+        result.push(("/mod-options.json".into(), Some(chosen)));
+    }
+    for (name, value) in play {
+        result.push((name, Some(value)));
+    }
     result.sort_by(|a, b| utf16_cmp(&a.0, &b.0));
     Ok(result)
+}
+
+/// The digest of the server-chosen options of a composed root's mods (`mod-options.json`, each
+/// mod's `server` object), none when no mod has one.
+fn server_options(files: &dyn Files) -> Result<Option<String>, String> {
+    let Some(bytes) = files.read("/mod-options.json") else { return Ok(None) };
+    let value = parsed(&bytes)?;
+    let mut chosen: Vec<(String, String)> = Vec::new();
+    if let Some(mods) = value.get("mods").and_then(Value::as_object) {
+        for (id, entry) in mods.entries() {
+            let Some(server) = entry.get("server").filter(|s| s.as_object().is_some_and(|o| o.entries().next().is_some())) else { continue };
+            let mut text = String::new();
+            canonical(server, &mut text, 0)?;
+            // Under the id the server declares the mod by: a player's copy may be installed
+            // under another.
+            let id = entry.get("serverId").and_then(Value::as_str).unwrap_or(id);
+            chosen.push((id.to_string(), text));
+        }
+    }
+    chosen.sort();
+    if chosen.is_empty() {
+        return Ok(None);
+    }
+    let joined: String = chosen.iter().map(|(id, text)| format!("{id}\0{text}\n")).collect();
+    Ok(Some(digest(joined.as_bytes())))
 }
 
 /// Family-aware gameplay content fingerprint.
@@ -455,8 +494,13 @@ pub fn hash_for_family(
         return hash(files, query);
     }
     FAMILY_DIGESTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let manifest = manifest_for_family(files, family, query)?;
-    let bytes = serde_json::to_vec(&manifest).map_err(|e| e.to_string())?;
+    manifest_hash(&manifest_for_family(files, family, query)?)
+}
+
+/// The fingerprint of a Battlefront II manifest ([`manifest_for_family`]): what
+/// [`hash_for_family`] returns for it.
+pub fn manifest_hash(manifest: &[(String, Option<String>)]) -> Result<String, String> {
+    let bytes = serde_json::to_vec(manifest).map_err(|e| e.to_string())?;
     Ok(format!("bfe-content-sha256-{}", digest(&bytes)))
 }
 

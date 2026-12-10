@@ -11,9 +11,16 @@
 //!
 //! Which game a mod is for comes first from its compiled scripts (the 2004
 //! game's are Lua 4.0, the 2005 game's Lua 5.0), then from file names only one
-//! game uses, then from the archive's own name. Mods are data: an injected
-//! library or a replacement of the game's program is refused, any other
-//! program is left out and never installed.
+//! game uses, then from the archive's own name; when nothing says, the player
+//! chooses. Mods are data: an injected library or a replacement of the game's
+//! program is refused, any other program is left out and never installed. The
+//! Shader Patch bundled with a mod (or on its own) keeps its settings and data
+//! for the look it gives, and its programs are left out.
+//!
+//! An archive may hold several folders laid out like `data/_lvl_pc` that give
+//! the same files: a main set beside optional, alternative or backup copies.
+//! One set is used, never a mix: the main one (see [`choose_roots`]); the
+//! others are named in a note.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -24,7 +31,7 @@ use bfe_family::GameFamily;
 use crate::mods::archive_io::{
     list_source_files, read_probe_files, SourceFileEntry, SourceListing, MAX_PROBE_BYTES,
 };
-use crate::mods::{ModInspection, SourceFormat};
+use crate::mods::{package, ModInspection, SourceFormat};
 
 /// Header of a compiled Lua 4.0 chunk (the 2004 game's scripts).
 const LUA40_MAGIC: &[u8] = b"\x1bLua\x40";
@@ -38,8 +45,17 @@ const PROGRAM_EXTENSIONS: &[&str] = &[
     "jar", "appimage", "reg", "lnk",
 ];
 
-/// Libraries that only work loaded into the game's own program.
-const INJECTED_EXTENSIONS: &[&str] = &["dll", "asi", "so", "dylib"];
+/// Libraries: a separate tool's own are left out with it; one where the game's program would
+/// load it is refused.
+const LIBRARY_EXTENSIONS: &[&str] = &["dll", "so", "dylib"];
+
+/// Libraries the games' programs (or Windows, for them) load by name from the game's own
+/// folder, including the games' own: shipping one anywhere is a way into the game's program.
+const PROXY_LIBRARIES: &[&str] = &[
+    "d3d8.dll", "d3d9.dll", "d3d10.dll", "d3d11.dll", "dxgi.dll", "ddraw.dll", "dinput.dll", "dinput8.dll",
+    "dsound.dll", "winmm.dll", "version.dll", "xinput1_3.dll", "msacm32.dll", "wininet.dll", "opengl32.dll",
+    "binkw32.dll", "eax.dll", "unicows.dll", "steam_api.dll", "galaxy.dll", "galaxypeer.dll", "mss32.dll",
+];
 
 /// The games' own programs: a mod replacing one needs a patched game.
 const GAME_PROGRAMS: &[&str] = &["battlefront.exe", "battlefrontii.exe"];
@@ -75,6 +91,27 @@ const STOCK_MAP_STEMS: &[&str] = &[
 /// Stock sound archive stems (lowercase) recognised when shipped loose outside `sound/`.
 const STOCK_SOUND_STEMS: &[&str] = &["cw", "gcw", "global"];
 
+/// Words in a folder's name that mark a set of files not meant to be installed with the main
+/// one: an optional, alternative or backup copy.
+const VARIANT_WORDS: &[&str] = &[
+    "optional", "option", "options", "alt", "alternate", "alternative", "alternatives", "variant", "variants",
+    "backup", "backups", "original", "originals", "orig", "old", "vanilla", "uninstall", "unused", "extra", "extras",
+];
+
+/// The Shader Patch's settings file: the folder holding it is where the Shader Patch was put
+/// (the game's folder), its library and its `data/shaderpatch/` folder beside it.
+pub const SHADER_PATCH_SETTINGS: &str = "shader patch.yml";
+
+/// What the player is told of a Shader Patch kept with a mod.
+pub const SHADER_PATCH_NOTE: &str = "Kept the Shader Patch's settings and data, for the look it gives (Battlefront \
+     Eternal draws it itself); its programs are left out.";
+
+/// What the player is told of a mod that only brings Shader Patch effects presets.
+const PRESETS_NOTE: &str = "Kept its Shader Patch effects presets, for the look they give.";
+
+/// What the player is told when nothing in a mod says which game it is for.
+pub const GAME_UNKNOWN_NOTE: &str = "Its files do not say which game it is for: choose it before installing.";
+
 fn extension(name: &str) -> &str {
     name.rsplit_once('.').map_or("", |(_, ext)| ext)
 }
@@ -85,6 +122,18 @@ fn file_name(rel: &str) -> &str {
 
 fn parent_dir(rel: &str) -> &str {
     rel.rfind('/').map_or("", |idx| &rel[..idx])
+}
+
+/// Whether a file is a program, a library or a script for a command shell (never installed).
+pub(crate) fn is_program(rel: &str) -> bool {
+    let lower = rel.to_ascii_lowercase();
+    PROGRAM_EXTENSIONS.contains(&extension(file_name(&lower)))
+}
+
+/// Whether a path lies in the Shader Patch's data folder (lowercase input): data for the look
+/// it gives, never a game file or a replacement.
+fn in_shader_patch_data(lower: &str) -> bool {
+    lower.starts_with("data/shaderpatch/") || lower.contains("/data/shaderpatch/")
 }
 
 /// Whether a path is documentation or a system leftover (lowercase input).
@@ -101,9 +150,57 @@ fn is_document(lower: &str) -> bool {
     DOCUMENT_EXTENSIONS.contains(&extension(name))
 }
 
-/// Refuses a mod that needs the game's program changed or a library loaded into
-/// it, and returns the other program files, which are left out of the install.
+/// The folders where the game's own program would be (lowercase): the top of the source, a
+/// `GameData` folder, and the folder holding a `data/_lvl_pc` tree or an `addon` folder that
+/// is not itself an add-on.
+fn game_folders(files: &[SourceFileEntry]) -> BTreeSet<String> {
+    let lower: Vec<String> = files.iter().map(|f| f.rel_path.to_ascii_lowercase()).collect();
+    let addons: BTreeSet<&str> = lower.iter().filter(|p| file_name(p) == "addme.script").map(|p| parent_dir(p)).collect();
+    let mut out = BTreeSet::from([String::new()]);
+    for path in &lower {
+        let parts: Vec<&str> = path.split('/').collect();
+        for (index, segment) in parts.iter().enumerate().take(parts.len().saturating_sub(1)) {
+            let above = parts[..index].join("/");
+            let below_is = |name: &str| parts.get(index + 1) == Some(&name);
+            if *segment == "gamedata" {
+                out.insert(parts[..=index].join("/"));
+            } else if ((*segment == "data" && below_is("_lvl_pc")) || *segment == "addon")
+                && !addons.contains(above.as_str())
+            {
+                out.insert(above);
+            }
+        }
+    }
+    out
+}
+
+/// The folders (lowercase, "" for the top) where the Shader Patch was put: those holding its
+/// settings file.
+pub fn shader_patch_roots(files: &[SourceFileEntry]) -> BTreeSet<String> {
+    files
+        .iter()
+        .map(|f| f.rel_path.to_ascii_lowercase())
+        .filter(|p| file_name(p) == SHADER_PATCH_SETTINGS)
+        .map(|p| parent_dir(&p).to_string())
+        .collect()
+}
+
+/// Whether a file (lowercase path) belongs to a Shader Patch put in one of `roots`: it lies in
+/// that folder itself or in its `data/shaderpatch/` folder.
+fn in_shader_patch(lower: &str, roots: &BTreeSet<String>) -> bool {
+    let dir = parent_dir(lower);
+    roots.iter().any(|root| dir == root || below(lower, root).is_some_and(|rel| rel.starts_with("data/shaderpatch/")))
+}
+
+/// Refuses a mod that needs the game's program changed or a library loaded into it (a
+/// library where the game's program would load it, a known library name it loads anywhere,
+/// an `.asi` plug-in), and returns the other program files, which are left out of the
+/// install: a separate tool's own folder with its program and libraries, for example. The
+/// Shader Patch's own library and programs are left out too: Battlefront Eternal draws the
+/// look it gives itself and never loads its library.
 fn program_files(files: &[SourceFileEntry]) -> Result<Vec<String>, String> {
+    let game_folders = game_folders(files);
+    let shader_patch = shader_patch_roots(files);
     let mut left_out = Vec::new();
     for entry in files {
         let lower = entry.rel_path.to_ascii_lowercase();
@@ -119,7 +216,10 @@ fn program_files(files: &[SourceFileEntry]) -> Result<Vec<String>, String> {
                 file_name(&entry.rel_path)
             ));
         }
-        if INJECTED_EXTENSIONS.contains(&ext) {
+        let injected = ext == "asi"
+            || PROXY_LIBRARIES.contains(&name)
+            || (LIBRARY_EXTENSIONS.contains(&ext) && game_folders.contains(parent_dir(&lower)));
+        if injected && !(ext != "asi" && in_shader_patch(&lower, &shader_patch)) {
             return Err(format!(
                 "This mod works by loading a library into the game's own program ({}). Battlefront \
                  Eternal never loads libraries from mods.",
@@ -142,11 +242,32 @@ fn lua_family(bytes: &[u8]) -> Option<GameFamily> {
     }
 }
 
+/// Returns the numeric slot (`"1"`, `"9"`, `"10"`, ...) when `rel` names a 2005
+/// root user script archive (`user_script_<N>.lvl`), else `None`.
+pub fn user_script_slot(rel: &str) -> Option<&str> {
+    let name = rel.rsplit('/').next().unwrap_or(rel);
+    let rest = name
+        .strip_prefix("user_script_")
+        .or_else(|| {
+            (name.len() > "user_script_.lvl".len()
+                && name[.."user_script_".len()].eq_ignore_ascii_case("user_script_"))
+            .then(|| &name["user_script_".len()..])
+        })?;
+    let slot = rest
+        .strip_suffix(".lvl")
+        .or_else(|| {
+            (rest.len() > 4 && rest[rest.len() - 4..].eq_ignore_ascii_case(".lvl"))
+                .then(|| &rest[..rest.len() - 4])
+        })?;
+    (!slot.is_empty() && slot.bytes().all(|b| b.is_ascii_digit())).then_some(slot)
+}
+
 /// File names only the 2005 game's `data/_lvl_pc` holds (lowercase, relative to a root).
 fn swbf2_only(rel_under_root: &str) -> bool {
     matches!(rel_under_root, "ingame.lvl" | "inshell.lvl" | "global.lvl")
         || rel_under_root.starts_with("fpm/")
         || rel_under_root == "sound/global.lvl"
+        || (!rel_under_root.contains('/') && user_script_slot(rel_under_root).is_some())
 }
 
 /// File names only the 2004 game's `Data/_LVL_PC` holds: its language folders.
@@ -160,11 +281,128 @@ fn swbf1_only(rel_under_root: &str) -> bool {
     }) || rel_under_root == "load/load.lvl"
 }
 
+/// The stock planet a loose world archive belongs to (`spa` for `spa_sky.lvl`, `tat` for
+/// `tat2_prop.lvl`): three letters a stock map's name starts with, then a digit or `_`.
+fn stock_planet_of(stem: &str) -> Option<&str> {
+    let planet = stem.get(..3)?;
+    let next = stem[3..].chars().next()?;
+    let known = STOCK_MAP_STEMS.iter().any(|map| map.starts_with(planet));
+    (known && (next.is_ascii_digit() || next == '_')).then_some(planet)
+}
+
+/// Whether `folder` is a map's own folder for the file `name` (`tat` for `tat2.lvl`, `spa`
+/// for `spa_sky.lvl`): three letters the file's name starts with, then a digit or `_`.
+fn planet_folder(folder: &str, name: &str) -> bool {
+    let (folder, name) = (folder.to_ascii_lowercase(), name.to_ascii_lowercase());
+    folder.len() == 3
+        && folder.bytes().all(|b| b.is_ascii_alphabetic())
+        && name.ends_with(".lvl")
+        && name
+            .strip_prefix(folder.as_str())
+            .and_then(|rest| rest.chars().next())
+            .is_some_and(|next| next.is_ascii_digit() || next == '_')
+}
+
+/// Whether a folder's name marks an optional, alternative or backup set of files.
+fn is_variant_folder(root: &str) -> bool {
+    root.split('/').any(|segment| {
+        segment
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|word| VARIANT_WORDS.contains(&word.to_ascii_lowercase().as_str()))
+    })
+}
+
+/// Every folder named `_lvl_pc` with files below it, as spelled in the source.
+fn lvl_pc_roots_of(files: &[SourceFileEntry]) -> BTreeSet<String> {
+    let mut roots = BTreeSet::new();
+    for entry in files {
+        let parts: Vec<&str> = entry.rel_path.split('/').collect();
+        if let Some(idx) = parts.iter().position(|p| p.eq_ignore_ascii_case("_lvl_pc")) {
+            if idx + 1 < parts.len() {
+                roots.insert(parts[..=idx].join("/"));
+            }
+        }
+    }
+    roots
+}
+
+/// Where a file outside the add-ons sits for the games: the folder laid out like the game's
+/// `data/_lvl_pc` that holds it (as spelled in the source, "" for the top), its path below
+/// that folder (lowercase), and whether that folder is a `_lvl_pc` folder itself. A file in a
+/// bare tree (`side/`, `sound/`, a map's own folder such as `tat/`) sits in the folder above
+/// the tree; a loose file sits in its own folder.
+fn replacement_place(rel_path: &str, lvl_pc_roots: &BTreeSet<String>) -> (String, String, bool) {
+    let lower = rel_path.to_ascii_lowercase();
+    if let Some((root, rel)) = lvl_pc_roots.iter().find_map(|root| below(&lower, &root.to_ascii_lowercase()).map(|rel| (root, rel))) {
+        return (root.clone(), rel.to_string(), true);
+    }
+    let parts: Vec<&str> = rel_path.split('/').collect();
+    let folders = &parts[..parts.len().saturating_sub(1)];
+    let name = parts.last().copied().unwrap_or("");
+    let tree = folders
+        .iter()
+        .position(|p| REPLACEMENT_TREES.contains(&p.to_ascii_lowercase().as_str()))
+        .or_else(|| folders.last().filter(|folder| planet_folder(folder, name)).map(|_| folders.len() - 1));
+    match tree {
+        Some(idx) => (parts[..idx].join("/"), parts[idx..].join("/").to_ascii_lowercase(), false),
+        None => (parent_dir(rel_path).to_string(), file_name(&lower).to_string(), false),
+    }
+}
+
+/// The replacement files found in one folder laid out like `data/_lvl_pc`.
+struct RootFiles {
+    /// Whether the folder is a `_lvl_pc` folder itself (not a bare tree or loose files).
+    lvl_pc: bool,
+    /// What its files replace, by target.
+    targets: BTreeMap<String, ModReplacement>,
+    files: usize,
+}
+
+/// The folders whose files are used, in the order they take precedence, and the ones left
+/// aside. A folder named as an optional, alternative or backup set is left aside when a main
+/// one is there; a folder giving files a kept folder already gives is another copy of them and
+/// is left aside too (the main set is used, never a mix), unless both are numbered parts of
+/// one package (`Part 2` lays over `Part 1`). The main set comes first: a `_lvl_pc` folder,
+/// then the shallowest, then the one with the most files, then by name.
+fn choose_roots(groups: &BTreeMap<String, RootFiles>) -> (Vec<String>, Vec<String>) {
+    let depth = |root: &str| if root.is_empty() { 0 } else { root.matches('/').count() + 1 };
+    let mut order: Vec<&String> = groups.keys().collect();
+    order.sort_by_key(|root| {
+        let group = &groups[*root];
+        (is_variant_folder(root), !group.lvl_pc, depth(root), std::cmp::Reverse(group.files), (*root).clone())
+    });
+    let any_main = order.iter().any(|root| !is_variant_folder(root));
+    let (mut kept, mut aside) = (Vec::new(), Vec::new());
+    let mut given: BTreeMap<&str, &str> = BTreeMap::new();
+    for root in order {
+        let group = &groups[root];
+        let numbered = |r: &str| crate::mods::installer::part_number(r).is_some();
+        let competes = group.targets.keys().any(|t| given.get(t.as_str()).is_some_and(|by| !(numbered(by) && numbered(root))));
+        if (any_main && is_variant_folder(root)) || competes {
+            aside.push(root.clone());
+        } else {
+            for target in group.targets.keys() {
+                given.entry(target.as_str()).or_insert(root.as_str());
+            }
+            kept.push(root.clone());
+        }
+    }
+    (kept, aside)
+}
+
+/// A folder laid out like `data/_lvl_pc` as the player knows it: the folder above `data`.
+fn shown_root(root: &str) -> String {
+    let lower = root.to_ascii_lowercase();
+    let cut = ["/data/_lvl_pc", "data/_lvl_pc", "/_lvl_pc", "_lvl_pc"].iter().find_map(|end| lower.strip_suffix(end).map(str::len));
+    let shown = &root[..cut.unwrap_or(root.len())];
+    if shown.is_empty() { "the archive's top folder".to_string() } else { format!("\"{shown}\"") }
+}
+
 /// What a file below a `_lvl_pc` root replaces, from its place in the tree
 /// (`rel` lowercase, relative to the root). None for files the games do not read.
 fn classify_replacement(rel: &str) -> Option<ModReplacement> {
     let rel = rel.trim_start_matches('/');
-    if rel.is_empty() || is_document(rel) {
+    if rel.is_empty() || is_document(rel) || crate::mods::options::is_idle_option_backup(rel) {
         return None;
     }
     let ext = extension(file_name(rel));
@@ -190,6 +428,9 @@ fn classify_replacement(rel: &str) -> Option<ModReplacement> {
                     (ModKind::Map, format!("{}/{rel}", &stem[..3]))
                 } else if STOCK_SOUND_STEMS.contains(&stem) {
                     (ModKind::Sound, format!("sound/{rel}"))
+                } else if let Some(planet) = stock_planet_of(stem) {
+                    // Another world archive of a stock planet (its sky, its props).
+                    (ModKind::Map, format!("{planet}/{rel}"))
                 } else {
                     (ModKind::Other, rel.to_string())
                 }
@@ -215,7 +456,7 @@ pub fn has_preparable_replacements(replaces: &[ModReplacement], family: GameFami
         let t = rep.target.as_str();
         match family {
             GameFamily::Swbf2 => {
-                !matches!(t, "shell.lvl" | "inshell.lvl" | "custom_gc_10.lvl" | "user_script_10.lvl")
+                !matches!(t, "shell.lvl" | "inshell.lvl" | "custom_gc_10.lvl")
                     && !t.starts_with("movies/")
             }
             GameFamily::Swbf1 => t != "inshell.lvl",
@@ -223,60 +464,81 @@ pub fn has_preparable_replacements(replaces: &[ModReplacement], family: GameFami
     })
 }
 
+/// What the player is told of a mod whose add-ons only add missions to the game's own maps.
+pub const SCRIPT_ONLY_NOT_YET: &str = "This mod's add-ons only add missions to the game's own maps (no game files \
+     of their own): Battlefront Eternal cannot prepare those yet. They are kept with the mod.";
+
+/// Whether an installed add-on folder (`addon_dir` below `source_dir`, "." for its top) has
+/// game files of its own beside its script: a `data/_lvl_pc` (or bare `_lvl_pc`) folder.
+pub fn addon_has_game_files(source_dir: &Path, addon_dir: &str) -> bool {
+    let dir = if addon_dir == "." { source_dir.to_path_buf() } else { source_dir.join(addon_dir) };
+    let child = |parent: &Path, name: &str| {
+        std::fs::read_dir(parent).ok()?.flatten().map(|e| e.path()).find(|p| {
+            p.is_dir() && p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.eq_ignore_ascii_case(name))
+        })
+    };
+    child(&dir, "_lvl_pc").is_some() || child(&dir, "data").and_then(|data| child(&data, "_lvl_pc")).is_some()
+}
+
+/// Whether `root` (a `_lvl_pc` folder) is the game files of the add-on whose folder is
+/// `prefix` (lowercase, with a trailing `/`, or "" for the top).
+fn addon_root_of(prefix: &str, root: &str) -> bool {
+    let lower = root.to_ascii_lowercase();
+    lower == format!("{prefix}data/_lvl_pc") || lower == format!("{prefix}_lvl_pc")
+}
+
 /// Maps each normalized replacement target (e.g. `"side/cis.lvl"`, `"tat/tat2.lvl"`,
 /// `"ingame.lvl"`) to its extracted file under `source_dir`, skipping files inside
-/// `addon_dirs`, program files and documents. Files under `_lvl_pc` take precedence
-/// over loose copies with the same normalized target.
+/// add-ons with game files of their own, program files and documents. Only the folders
+/// in `data_roots` are read (the ones the inspection kept; all when it is empty), and
+/// the same main set wins as at inspection (see [`choose_roots`]).
 pub fn resolve_replacement_sources(
     source_dir: &Path,
     addon_dirs: &[String],
+    data_roots: &[String],
 ) -> Result<BTreeMap<String, std::path::PathBuf>, String> {
     let listing = list_source_files(source_dir)?;
-    let mut lvl_pc_roots: BTreeSet<String> = BTreeSet::new();
+    let lvl_pc_roots = lvl_pc_roots_of(&listing.files);
+    let data_addons: Vec<&String> = addon_dirs
+        .iter()
+        .filter(|dir| {
+            let prefix = if *dir == "." { String::new() } else { format!("{}/", dir.to_ascii_lowercase()) };
+            lvl_pc_roots.iter().any(|root| addon_root_of(&prefix, root))
+        })
+        .collect();
+    let in_addon = |lower: &str| {
+        data_addons.iter().any(|dir| *dir == "." || below(lower, &dir.to_ascii_lowercase()).is_some())
+    };
+    let named = |folder: &str| {
+        let folder = if folder.is_empty() { "." } else { folder };
+        data_roots.iter().any(|root| root.eq_ignore_ascii_case(folder))
+    };
+    let mut groups: BTreeMap<String, RootFiles> = BTreeMap::new();
+    let mut paths: BTreeMap<(String, String), std::path::PathBuf> = BTreeMap::new();
     for entry in &listing.files {
-        let parts: Vec<&str> = entry.rel_path.split('/').collect();
-        if let Some(idx) = parts.iter().position(|p| p.eq_ignore_ascii_case("_lvl_pc")) {
-            if idx + 1 < parts.len() {
-                lvl_pc_roots.insert(parts[..=idx].join("/"));
-            }
+        let lower = entry.rel_path.to_ascii_lowercase();
+        let ext = extension(file_name(&lower));
+        if PROGRAM_EXTENSIONS.contains(&ext) || is_document(&lower) || in_addon(&lower) || in_shader_patch_data(&lower) {
+            continue;
+        }
+        let (root, rel, under_lvl_pc) = replacement_place(&entry.rel_path, &lvl_pc_roots);
+        // A record written before map folders counted as trees names a loose file's own folder.
+        if !data_roots.is_empty() && !named(&root) && !named(parent_dir(&entry.rel_path)) {
+            continue;
+        }
+        if let Some(rep) = classify_replacement(&rel) {
+            paths.entry((root.clone(), rep.target.clone())).or_insert_with(|| source_dir.join(&entry.rel_path));
+            let group = groups.entry(root).or_insert_with(|| RootFiles { lvl_pc: under_lvl_pc, targets: BTreeMap::new(), files: 0 });
+            group.files += 1;
+            group.targets.entry(rep.target.clone()).or_insert(rep);
         }
     }
-    let in_addon = |lower: &str| {
-        addon_dirs.iter().any(|dir| dir == "." || below(lower, &dir.to_ascii_lowercase()).is_some())
-    };
+    let (kept, _) = choose_roots(&groups);
     let mut out: BTreeMap<String, std::path::PathBuf> = BTreeMap::new();
-    // Pass 1: explicit `_lvl_pc` roots first; Pass 2: bare trees and loose archives.
-    for under_lvl_pc in [true, false] {
-        for entry in &listing.files {
-            let lower = entry.rel_path.to_ascii_lowercase();
-            let ext = extension(file_name(&lower));
-            if PROGRAM_EXTENSIONS.contains(&ext) || is_document(&lower) || in_addon(&lower) {
-                continue;
-            }
-            let root_of = lvl_pc_roots
-                .iter()
-                .find_map(|root| below(&lower, &root.to_ascii_lowercase()));
-            if under_lvl_pc {
-                if let Some(rel) = root_of {
-                    if let Some(rep) = classify_replacement(rel) {
-                        out.entry(rep.target).or_insert_with(|| source_dir.join(&entry.rel_path));
-                    }
-                }
-                continue;
-            }
-            if root_of.is_some() {
-                continue;
-            }
-            let parts: Vec<&str> = entry.rel_path.split('/').collect();
-            let tree = parts[..parts.len().saturating_sub(1)]
-                .iter()
-                .position(|p| REPLACEMENT_TREES.contains(&p.to_ascii_lowercase().as_str()));
-            let rel = match tree {
-                Some(idx) => parts[idx..].join("/").to_ascii_lowercase(),
-                None => file_name(&lower).to_string(),
-            };
-            if let Some(rep) = classify_replacement(&rel) {
-                out.entry(rep.target).or_insert_with(|| source_dir.join(&entry.rel_path));
+    for root in kept {
+        for target in groups[&root].targets.keys() {
+            if let Some(path) = paths.get(&(root.clone(), target.clone())) {
+                out.entry(target.clone()).or_insert_with(|| path.clone());
             }
         }
     }
@@ -304,12 +566,19 @@ fn below<'a>(lower: &'a str, root_lower: &str) -> Option<&'a str> {
     lower.strip_prefix(root_lower)?.strip_prefix('/')
 }
 
-/// The archive's or folder's own name: the lowest-priority hint of its game.
+/// The archive's or folder's own name: the lowest-priority hint of its game. A year says it
+/// first ("Battlefront 2004" is not "Battlefront 2").
 fn name_hint(path: &Path) -> Option<GameFamily> {
     let text = path.file_name().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
-    if text.contains("swbf2") || text.contains("bf2") || text.contains("2005") {
+    let squashed: String = text.chars().filter(char::is_ascii_alphanumeric).collect();
+    let says = |words: &[&str]| words.iter().any(|word| squashed.contains(word));
+    if says(&["2005"]) {
         Some(GameFamily::Swbf2)
-    } else if text.contains("swbf1") || text.contains("bf1") || text.contains("2004") {
+    } else if says(&["2004"]) {
+        Some(GameFamily::Swbf1)
+    } else if says(&["swbf2", "bf2", "battlefrontii", "battlefront2"]) {
+        Some(GameFamily::Swbf2)
+    } else if says(&["swbf1", "bf1", "battlefront1"]) {
         Some(GameFamily::Swbf1)
     } else {
         None
@@ -334,13 +603,89 @@ fn display_name(source_path: &Path, addon_dirs: &[String]) -> String {
     }
 }
 
-/// Inspects a mod archive (`.zip` or `.7z`) or folder without writing anything.
-/// `prepared_games` is `[2004 prepared, 2005 prepared]`.
+/// Inspects a mod archive (`.zip`, `.7z`, `.rar`), folder or installer program without
+/// writing anything. `prepared_games` is `[2004 prepared, 2005 prepared]`.
 pub fn inspect_mod_source(
     source_path: &Path,
     prepared_games: [bool; 2],
 ) -> Result<(ModInspection, SourceListing), String> {
+    if let Some(layers) = package::open_layers(source_path, 1)? {
+        return inspect_layers(source_path, &layers, prepared_games);
+    }
     let listing = list_source_files(source_path)?;
+    let format = listing.format;
+    let mut probe = |paths: &[String]| read_probe_files(source_path, format, paths, MAX_PROBE_BYTES);
+    inspect_listing(source_path, listing, &mut probe, None, prepared_games)
+}
+
+/// Inspects the files a package's layers leave (installers, or the parts of a package
+/// published as several downloads) laid over each other in order. Their scripts are read
+/// once they are unpacked, so the game comes from their layout and names here.
+pub fn inspect_layers(
+    source_path: &Path,
+    layers: &[package::Layer],
+    prepared_games: [bool; 2],
+) -> Result<(ModInspection, SourceListing), String> {
+    let format = if layers.iter().all(package::Layer::is_installer) {
+        SourceFormat::Installer
+    } else {
+        layers.first().map_or(SourceFormat::Directory, |l| l.listing.format)
+    };
+    let listing = package::merged_listing(layers, format);
+    // Checked before anything is unpacked (each layer was checked on its own when listed).
+    if listing.total_bytes > crate::mods::archive_io::MAX_MOD_BYTES {
+        return Err(crate::mods::archive_io::TOO_LARGE_MSG.to_string());
+    }
+    // A lone installer program names the mod by its own title; an archive by its own name.
+    let title = match layers {
+        [only] if matches!(only.source, package::LayerSource::Installer(_)) => Some(only.part.title.clone()),
+        _ => None,
+    };
+    let mut no_probe = |_: &[String]| Ok(BTreeMap::new());
+    let (mut inspection, listing) = inspect_listing(source_path, listing, &mut no_probe, title.as_deref(), prepared_games)?;
+    let installers: Vec<&package::Layer> = layers.iter().filter(|l| l.is_installer()).collect();
+    let mut notes = Vec::new();
+    if let Some(first) = installers.first() {
+        let kind = crate::mods::installer::InstallerKind::label_of(&first.part.kind);
+        notes.push(if installers.len() == 1 {
+            format!("Read from its installer program, a {kind} (\"{}\"), as data: the installer is never run.", first.part.title)
+        } else {
+            let titles: Vec<String> = installers.iter().map(|l| format!("\"{}\"", l.part.title)).collect();
+            format!(
+                "Read from its {} installer programs ({}), in this order, as data: no installer is ever run.",
+                installers.len(),
+                titles.join(", ")
+            )
+        });
+        notes.push(package::NO_SHORTCUTS_NOTE.to_string());
+    }
+    for note in layers.iter().flat_map(|l| &l.notes) {
+        if !notes.contains(note) {
+            notes.push(note.clone());
+        }
+    }
+    notes.append(&mut inspection.warnings);
+    inspection.warnings = notes;
+    inspection.parts = layers.iter().map(|l| l.part.clone()).collect();
+    // The release: the first one a given layer says, else one an installed layer kept says.
+    let installed = |l: &&package::Layer| matches!(l.source, package::LayerSource::Installed(_));
+    let (kept, given): (Vec<&package::Layer>, Vec<&package::Layer>) = layers.iter().partition(installed);
+    inspection.release = given.iter().chain(&kept).find_map(|l| l.part.version.clone());
+    Ok((inspection, listing))
+}
+
+/// Reads the given files' first bytes, by path.
+type Probe<'a> = dyn FnMut(&[String]) -> Result<BTreeMap<String, Vec<u8>>, String> + 'a;
+
+/// Works out what the files of `listing` are. `probe` reads the given files' first bytes
+/// (scripts, to tell the games apart); `title` names the mod when its source's name does not.
+fn inspect_listing(
+    source_path: &Path,
+    listing: SourceListing,
+    probe: &mut Probe<'_>,
+    title: Option<&str>,
+    prepared_games: [bool; 2],
+) -> Result<(ModInspection, SourceListing), String> {
     if listing.files.is_empty() {
         return Err("This archive or folder is empty.".to_string());
     }
@@ -356,7 +701,7 @@ pub fn inspect_mod_source(
 
     // Folders below which the games read files: every `_lvl_pc` directory, by its
     // path as spelled in the source.
-    let mut lvl_pc_roots: BTreeSet<String> = BTreeSet::new();
+    let lvl_pc_roots = lvl_pc_roots_of(&listing.files);
     let mut addme_scripts = Vec::new();
     let mut nested = Vec::new();
     for entry in &listing.files {
@@ -367,90 +712,103 @@ pub fn inspect_mod_source(
         if NESTED_ARCHIVES.contains(&extension(file_name(&lower))) {
             nested.push(file_name(&entry.rel_path).to_string());
         }
-        let parts: Vec<&str> = entry.rel_path.split('/').collect();
-        if let Some(idx) = parts.iter().position(|p| p.eq_ignore_ascii_case("_lvl_pc")) {
-            if idx + 1 < parts.len() {
-                lvl_pc_roots.insert(parts[..=idx].join("/"));
-            }
-        }
     }
 
-    // An add-on: addme.script with a `data/_lvl_pc` (or a bare `_lvl_pc`) beside it.
+    // An add-on: addme.script with a `data/_lvl_pc` (or a bare `_lvl_pc`) beside it. One
+    // without game files of its own only adds missions to the game's own maps (new eras or
+    // modes): it is an add-on too, and the files around it stay what they are.
     let mut addon_dirs: Vec<String> = Vec::new();
+    let mut data_addons: Vec<String> = Vec::new();
     let mut addon_roots: BTreeSet<String> = BTreeSet::new();
     for script in &addme_scripts {
         let dir = parent_dir(script);
+        let shown = if dir.is_empty() { ".".to_string() } else { dir.to_string() };
         let prefix = if dir.is_empty() { String::new() } else { format!("{}/", dir.to_ascii_lowercase()) };
-        let root = lvl_pc_roots.iter().find(|root| {
-            let lower = root.to_ascii_lowercase();
-            lower == format!("{prefix}data/_lvl_pc") || lower == format!("{prefix}_lvl_pc")
-        });
-        match root {
-            Some(root) => {
-                addon_dirs.push(if dir.is_empty() { ".".to_string() } else { dir.to_string() });
-                addon_roots.insert(root.clone());
-            }
-            None => warnings.push(format!(
-                "Ignored an add-on script without game files beside it ({script})."
-            )),
+        if let Some(root) = lvl_pc_roots.iter().find(|root| addon_root_of(&prefix, root)) {
+            data_addons.push(shown.clone());
+            addon_roots.insert(root.clone());
+        } else {
+            warnings.push(format!(
+                "Its add-on script ({script}) brings no game files of its own: it only adds missions to the game's \
+                 own maps, which Battlefront Eternal cannot prepare yet. It is kept with the mod."
+            ));
         }
+        addon_dirs.push(shown);
     }
     addon_dirs.sort();
     let in_addon = |lower: &str| {
-        addon_dirs.iter().any(|dir| dir == "." || below(lower, &dir.to_ascii_lowercase()).is_some())
+        data_addons.iter().any(|dir| dir == "." || below(lower, &dir.to_ascii_lowercase()).is_some())
     };
 
-    // Replacements: files below a `_lvl_pc` root outside the add-ons, a bare
-    // replacement tree, or a loose archive the games read.
-    let mut data_roots: BTreeSet<String> = lvl_pc_roots.difference(&addon_roots).cloned().collect();
-    let mut replaces: BTreeMap<String, ModReplacement> = BTreeMap::new();
+    // Replacements: files below a `_lvl_pc` root outside the add-ons, a bare replacement tree
+    // (or a map's own folder), or a loose archive the games read; by the folder they sit in.
+    let shader_patch = shader_patch_roots(&listing.files);
+    let mut groups: BTreeMap<String, RootFiles> = BTreeMap::new();
     let mut notes: BTreeSet<String> = BTreeSet::new();
     let (mut swbf1_marks, mut swbf2_marks) = (0u32, 0u32);
     let mut probes: Vec<String> = addme_scripts.clone();
+    let mut looks = false;
     for entry in &listing.files {
         let lower = entry.rel_path.to_ascii_lowercase();
-        if left_out_set.contains(entry.rel_path.as_str()) || is_document(&lower) {
+        if file_name(&lower) == SHADER_PATCH_SETTINGS || extension(file_name(&lower)) == "spfx" {
+            looks = true;
+        }
+        if left_out_set.contains(entry.rel_path.as_str()) || is_document(&lower) || in_shader_patch_data(&lower) {
             continue;
         }
-        let root_of = lvl_pc_roots
-            .iter()
-            .find_map(|root| below(&lower, &root.to_ascii_lowercase()).map(|rel| (root, rel)));
-        if let Some((_, rel)) = root_of {
-            swbf2_marks += u32::from(swbf2_only(rel));
-            swbf1_marks += u32::from(swbf1_only(rel));
+        let (root, rel, under_lvl_pc) = replacement_place(&entry.rel_path, &lvl_pc_roots);
+        if under_lvl_pc {
+            swbf2_marks += u32::from(swbf2_only(&rel));
+            swbf1_marks += u32::from(swbf1_only(&rel));
         }
-        if file_name(&lower) == "mission.lvl" && probes.len() < 32 {
+        let leaf = file_name(&lower);
+        if (leaf == "mission.lvl" || user_script_slot(leaf).is_some()) && probes.len() < 32 {
             probes.push(entry.rel_path.clone());
         }
         if in_addon(&lower) {
             continue;
         }
-        if let Some((_, rel)) = root_of {
-            if let Some(rep) = classify_replacement(rel) {
-                replaces.entry(rep.target.clone()).or_insert(rep);
-            }
-            continue;
-        }
-        let parts: Vec<&str> = entry.rel_path.split('/').collect();
-        let tree = parts[..parts.len().saturating_sub(1)]
-            .iter()
-            .position(|p| REPLACEMENT_TREES.contains(&p.to_ascii_lowercase().as_str()));
-        let (root, rel) = match tree {
-            Some(idx) => (parts[..idx].join("/"), parts[idx..].join("/").to_ascii_lowercase()),
-            None => (parent_dir(&entry.rel_path).to_string(), file_name(&lower).to_string()),
-        };
         if let Some(rep) = classify_replacement(&rel) {
-            data_roots.insert(if root.is_empty() { ".".to_string() } else { root });
-            replaces.entry(rep.target.clone()).or_insert(rep);
+            let group = groups.entry(root).or_insert_with(|| RootFiles { lvl_pc: under_lvl_pc, targets: BTreeMap::new(), files: 0 });
+            group.files += 1;
+            group.targets.entry(rep.target.clone()).or_insert(rep);
         }
     }
+    // One set of the files is used, never a mix of copies.
+    let (kept, aside) = choose_roots(&groups);
+    let mut replaces: BTreeMap<String, ModReplacement> = BTreeMap::new();
+    for root in &kept {
+        for (target, rep) in &groups[root].targets {
+            replaces.entry(target.clone()).or_insert_with(|| rep.clone());
+        }
+    }
+    if !aside.is_empty() {
+        let names: Vec<String> = aside.iter().map(|root| shown_root(root)).collect();
+        let main = kept.first().map_or_else(|| "one set".to_string(), |root| shown_root(root));
+        warnings.push(format!(
+            "Used the files in {main}. Not used: {}, another copy of the same files (an optional, alternative or backup \
+             set). To use one of those instead, unpack the archive and add that folder on its own.",
+            names.join(", ")
+        ));
+    }
+    let aside_set: BTreeSet<&String> = aside.iter().collect();
+    let mut data_roots: BTreeSet<String> =
+        lvl_pc_roots.difference(&addon_roots).filter(|root| !aside_set.contains(root)).cloned().collect();
+    data_roots.extend(kept.iter().map(|root| if root.is_empty() { ".".to_string() } else { root.clone() }));
     for target in replaces.keys() {
         if let Some(note) = replacement_note(target) {
             notes.insert(note);
         }
     }
-
-    if addon_dirs.is_empty() && replaces.is_empty() {
+    // A look of its own (the Shader Patch, or its presets) is a mod too: kept for the look
+    // it gives, with nothing to prepare.
+    let look_only = addon_dirs.is_empty() && replaces.is_empty() && looks;
+    if !shader_patch.is_empty() {
+        notes.insert(SHADER_PATCH_NOTE.to_string());
+    } else if look_only {
+        notes.insert(PRESETS_NOTE.to_string());
+    }
+    if addon_dirs.is_empty() && replaces.is_empty() && !looks {
         let mut message = "No Battlefront or Battlefront II mod files were found in this archive or folder.".to_string();
         if let Some(inner) = nested.first() {
             message.push_str(&format!(" It holds another archive ({inner}): unpack that first, then add the unpacked folder."));
@@ -465,10 +823,32 @@ pub fn inspect_mod_source(
             kinds.insert(ModKind::TotalConversion);
         }
     }
+    if look_only {
+        kinds.insert(ModKind::Interface);
+    }
+    // The Shader Patch is made for the 2005 game.
+    swbf2_marks += u32::from(looks);
 
     // Which game: the compiled scripts decide (PROVEN on both games' files: the
     // 2004 game's chunks start `ESC Lua 0x40`, the 2005 game's `ESC Lua 0x50`).
-    let probed = read_probe_files(source_path, listing.format, &probes, MAX_PROBE_BYTES)?;
+    if swbf1_marks == swbf2_marks && addme_scripts.is_empty() {
+        // Its layout does not say: its smallest game archives may hold compiled scripts too
+        // (read in the same pass as the others).
+        let mut small: Vec<&SourceFileEntry> = listing
+            .files
+            .iter()
+            .filter(|f| {
+                let lower = f.rel_path.to_ascii_lowercase();
+                extension(file_name(&lower)) == "lvl"
+                    && f.size_bytes <= f64::from(MAX_PROBE_BYTES)
+                    && !left_out_set.contains(f.rel_path.as_str())
+                    && !probes.contains(&f.rel_path)
+            })
+            .collect();
+        small.sort_by(|a, b| a.size_bytes.total_cmp(&b.size_bytes));
+        probes.extend(small.iter().take(16).map(|f| f.rel_path.clone()));
+    }
+    let probed = probe(&probes)?;
     let (mut lua1, mut lua2) = (0u32, 0u32);
     for bytes in probed.values() {
         match lua_family(bytes) {
@@ -477,6 +857,7 @@ pub fn inspect_mod_source(
             None => {}
         }
     }
+    let mut game_unknown = false;
     let game = if lua2 > 0 && lua1 == 0 {
         GameFamily::Swbf2
     } else if lua1 > 0 && lua2 == 0 {
@@ -485,20 +866,26 @@ pub fn inspect_mod_source(
         GameFamily::Swbf2
     } else if swbf1_marks > swbf2_marks {
         GameFamily::Swbf1
-    } else if let Some(hint) = name_hint(source_path) {
+    } else if let Some(hint) = name_hint(source_path).or_else(|| title.and_then(|t| name_hint(Path::new(t)))) {
         hint
     } else {
-        warnings.push(
-            "Its files do not say which game it is for: it is treated as a Battlefront II (2005) mod."
-                .to_string(),
-        );
-        GameFamily::Swbf2
+        // The player says which game it is for; until then, the game that is prepared.
+        game_unknown = true;
+        warnings.push(GAME_UNKNOWN_NOTE.to_string());
+        if prepared_games == [true, false] {
+            GameFamily::Swbf1
+        } else {
+            GameFamily::Swbf2
+        }
     };
 
     let replaces: Vec<ModReplacement> = replaces.into_values().collect();
     let kinds: Vec<ModKind> = kinds.into_iter().collect();
     let impact = classify_impact(&kinds, &replaces, !addon_dirs.is_empty());
-    let suggested_name = display_name(source_path, &addon_dirs);
+    let suggested_name = match title {
+        Some(title) if !title.trim().is_empty() => title.trim().chars().take(80).collect(),
+        _ => display_name(source_path, &addon_dirs),
+    };
     let game_ready = match game {
         GameFamily::Swbf1 => prepared_games[0],
         GameFamily::Swbf2 => prepared_games[1],
@@ -524,7 +911,10 @@ pub fn inspect_mod_source(
         replaces,
         warnings,
         needs_game_prepared: !game_ready,
+        game_unknown,
         left_out,
+        parts: Vec::new(),
+        release: None,
     };
     Ok((inspection, listing))
 }
@@ -536,6 +926,7 @@ pub fn format_label(format: SourceFormat) -> &'static str {
         SourceFormat::Zip => "ZIP archive",
         SourceFormat::SevenZip => "7z archive",
         SourceFormat::Rar => "RAR archive",
+        SourceFormat::Installer => "installer program",
     }
 }
 

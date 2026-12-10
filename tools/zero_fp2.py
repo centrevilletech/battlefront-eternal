@@ -51,7 +51,12 @@ MAX_FRAMES = 4096
 MAX_FLOATS = 8 << 20
 
 
-def read_resource(path, limit=512 << 20):
+# The largest archive the format can describe (a 32-bit body size after the 8-byte header): an
+# army archive of a mod reaches past a gigabyte, and the file is mapped, never read whole.
+ARCHIVE_LIMIT = (1 << 32) + 7
+
+
+def read_resource(path, limit=ARCHIVE_LIMIT):
     if not stat.S_ISREG(path.stat().st_mode):
         raise ValueError(f"{path.name}: expected a regular file")
     flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
@@ -820,6 +825,8 @@ def _collect_classes_from_archives(game_dir, sides_units):
                               if tag == b"modl" and (name := child(sdata, start, stop, b"NAME"))}
                 # A requested package can hold no class of its own name (or nothing at all).
                 if uname not in models and fnv1a(uname) not in packages:
+                    if mod:
+                        continue
                     raise ValueError(f"{side_l}/{uname}: requested class or model missing from side archive")
                 continue
             resolved = zero_swbf2.resolve_class("entc", uname, catalog)
@@ -944,7 +951,8 @@ def write_first_person_files(game_dir, public_dir, sides_units=None):
         if side_name in loaded_fallback_sides:
             return
         loaded_fallback_sides.add(side_name)
-        sp = _find_case_insensitive(game_dir, ["side", f"{side_name}.lvl"])
+        import zero_addon
+        sp = zero_addon.side_archive(side_name, game_dir) if zero_addon.is_mod_run() else _find_case_insensitive(game_dir, ["side", f"{side_name}.lvl"])
         if sp and sp.is_file():
             collect_textures(read_resource(sp), fallback_textures, decodable=SWBF2_DECODABLE)
         if common_bytes and "common" not in loaded_fallback_sides:

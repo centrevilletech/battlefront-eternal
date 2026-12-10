@@ -210,6 +210,13 @@ fn one() -> f64 {
     1.
 }
 
+/// What the Enhanced exhaust is made from: a craft class whose any of these an enabled mod changed
+/// keeps its own exhaust alone (bfe_content::mods_changes).
+const EXHAUST_LOOK: &[&str] = &[
+    "base", "ThrustEffect", "ThrustAttachPoint", "ThrustAttachOffset", "ThrustEffectMinScale", "ThrustEffectMaxScale",
+    "ThrustEffectScaleStart", "ContrailEffect", "ContrailAttachPoint", "ContrailAttachOffset",
+];
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Class {
@@ -219,6 +226,9 @@ struct Class {
     #[serde(default)]
     boost_speed: f64,
     max_health: f64,
+    /// An enabled mod changed the craft's own exhaust: the Enhanced kinds, made from it, step aside.
+    #[serde(skip)]
+    classic: bool,
 }
 impl Class {
     /// A damage effect burns while the health fraction is below its start and,
@@ -324,7 +334,7 @@ impl RemoteEngine {
 
     /// The flame's and the contrail's scale at `speed`; None where the rule shows none.
     pub(in crate::online) fn scales(&self, speed: f64) -> (Option<f64>, Option<f64>) {
-        let class = Class { mounts: Vec::new(), min_speed: self.min_speed, max_speed: self.max_speed, boost_speed: self.boost_speed, max_health: 1. };
+        let class = Class { mounts: Vec::new(), min_speed: self.min_speed, max_speed: self.max_speed, boost_speed: self.boost_speed, max_health: 1., classic: false };
         let mount = |kind, [min, max, start, min_speed]: [f64; 4]| Mount {
             kind,
             effect: String::new(),
@@ -595,6 +605,12 @@ impl Mounts {
                                         && k.reach.is_none() && k.accelerate.is_none())
                             });
                     }
+                }
+                let changes = &battle.mod_changes;
+                class.classic = changes.class_look("entc", name, EXHAUST_LOOK)
+                    || class.mounts.iter().any(|m| matches!(m.kind, Kind::Thrust | Kind::Contrail) && changes.effect(&m.effect));
+                if class.classic {
+                    crate::online::mod_look("craft exhaust", name);
                 }
                 classes.push((name.to_string(), class));
             }
@@ -929,7 +945,7 @@ impl Mounts {
             for m in &class.mounts {
                 if (!m.needs_motion || moving) && m.for_source(body.source) && m.group.is_some()
                     && (damaged || !matches!(m.kind, Kind::Damage) || m.lasts)
-                    && m.kind.enabled(self.enhanced)
+                    && m.kind.enabled(self.enhanced && !class.classic)
                     && class.scale(m, health, speed, thrusting, surface).is_some() {
                     row.demand += m.demand.0;
                     row.sockets += 1;
@@ -964,7 +980,7 @@ impl Mounts {
                 if sockets == 0 { break; }
                 if (m.needs_motion && !moving) || !m.for_source(body.source) { continue; }
                 if !damaged && matches!(m.kind, Kind::Damage) && !m.lasts { continue; }
-                if !m.kind.enabled(self.enhanced) { continue; }
+                if !m.kind.enabled(self.enhanced && !class.classic) { continue; }
                 let Some(group) = m.group else { continue };
                 let Some(scale) = class.scale(m, health, speed, thrusting, surface) else { continue };
                 sockets -= 1;

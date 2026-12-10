@@ -75,6 +75,9 @@ pub struct Client {
     /// role: nothing more is read here, and the map-free session takes the
     /// connection (`hand_over`).
     sat_out: bool,
+    /// The server's mods this battle needs, each as the player holds it (`info::needed_mods`):
+    /// a sit-out the server gives names those the player lacks.
+    pub needs: Vec<super::sitout::NeededMod>,
 }
 struct Swbf2Join {
     expected: super::match2005::Expected,
@@ -151,6 +154,7 @@ impl Client {
             swbf2: None,
             ceiling_applied: false,
             sat_out: false,
+            needs: Vec::new(),
         })
     }
     /// Makes this join a 2005 match's: nothing the server sends is read
@@ -174,7 +178,9 @@ impl Client {
         let join = self.swbf2.take()?;
         let endpoint = std::mem::replace(&mut self.endpoint, Box::new(Endpoint::detached()));
         let client = super::lobby_client::LobbyClient::resume(endpoint, join.expected, join.held);
-        Some(super::sitout::SitOut::new(client, self.target.clone(), self.query.clone(), super::sitout::Why::OtherData))
+        let mut session = super::sitout::SitOut::new(client, self.target.clone(), self.query.clone(), super::sitout::Why::OtherData);
+        session.needs = self.needs.clone();
+        Some(session)
     }
     /// Checks a 2005 join's signed answer once the handshake has it (the
     /// server's hello, which the handshake authenticated, is in), before or
