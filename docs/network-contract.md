@@ -19,7 +19,7 @@ world. Its readiness state carries the validated contract to the LAN listener,
 master listing, transport hello and game session. Health checks (`/healthz`)
 inspect the advertised contract as well as process liveness.
 
-The current engine requires `bfe-sim-46`, adapter ABI 4, and own-player
+The current engine requires `bfe-sim-47`, adapter ABI 4, and own-player
 correction schema 11. The server sends the verified entity registry followed by
 a `snapshot-delta-v1` welcome and starts the shared snapshot publisher directly.
 Local and remote worlds use the same records and the same snapshot codec
@@ -295,15 +295,23 @@ only (24 to 122 bytes, sent while it changes; see
 the shared combat display (kind 5) are unchanged: a reader that does not know
 kind 38 skips it, and a server that does not name it sends none. A reader
 since that release refuses an own correction for a soldier slot outside the
-battle. A `bfe-sim-44` peer got the update message. This release keeps
-protocol 5 and uses `bfe-sim-46`: a 2005 hangar's vehicle spawn holds its time
+battle. A `bfe-sim-44` peer got the update message. The release after it
+(Preview 464) kept protocol 5 and used `bfe-sim-46`: a 2005 hangar's vehicle spawn holds its time
 only while a craft it made itself still sits in its spawn box, and counts on
 from there instead of starting it again; another spawn's craft in the place
 neither holds nor restarts its time, and its new craft is made the first tick
 the place is clear of that craft (never inside it); and in Enhanced a craft
 whose time is up waits up to 2 s for a player's soldier standing in its place (see
-[vehicles.md](vehicles.md)). No record kind is added. A `bfe-sim-45` peer gets
-the update message.
+[vehicles.md](vehicles.md)). No record kind was added. A `bfe-sim-45` peer got
+the update message. This release keeps protocol 5 and uses `bfe-sim-47`: a
+2005 walker's walk clips no longer move the nodes its guns turn and slide (each
+section's turret, aimer and barrel node), which start from the model's own rest
+pose and move only with the aim and the recoil, so the AT-TE's main cannon sits
+on its turret and fires from there, and the AT-AT's head and chin guns face
+forward; and a power-up is taken when it touches the taker's own collision body
+(a soldier's or droideka's by posture), not the narrower body that rounds hit,
+so one resting against a wall can be picked up. No record kind is added. A
+`bfe-sim-46` peer gets the update message.
 Update clients and dedicated servers together. A 2004 battle publishes and exchanges
 what it did under `bfe-sim-29` and protocol 3: the same input tables,
 numeric adapter and decoder, the same snapshot and own-correction bytes, the

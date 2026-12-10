@@ -6,3 +6,5 @@
 # not shown. Write them for each preview in the change that merges it; no dashes between words.
 New: On a laptop with two graphics chips, the game now starts on the faster one (NVIDIA GeForce or AMD Radeon) instead of the one built into the processor.
 Fixed: On AMD Radeon graphics under Windows, the ground and the large buildings of a map no longer go missing in battle.
+Fixed: In Battlefront II, the AT-TE's main cannon sits on its turret and fires from there, and the AT-AT's head and chin guns face forward.
+Fixed: A health or ammo pick-up that comes to rest against a wall can now be picked up.

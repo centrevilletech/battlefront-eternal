@@ -1,8 +1,8 @@
 # Network contract for both games
 
 The client and dedicated server in this release use application protocol 5
-and simulation revision `bfe-sim-46`. The release before it (Preview 462) used protocol 5 and
-`bfe-sim-45`, the one before that (Preview 460) protocol 5 and `bfe-sim-44`, the one before that (Preview 458) protocol 5 and `bfe-sim-43`, the one before that (Preview 457) protocol 5 and `bfe-sim-42`, the one before that (Preview 453) protocol 5 and `bfe-sim-41`, the one before that (Preview 445) protocol 5 and `bfe-sim-40`, the one before that (Preview 443) protocol 5 and `bfe-sim-39`, the one before that protocol 5 and `bfe-sim-38`, the one before that protocol 5 and `bfe-sim-37`, the one before that protocol 5 and `bfe-sim-36`, Preview 398 protocol 5 and `bfe-sim-35`, Preview 396 protocol 5 and `bfe-sim-34`, Preview 394 protocol 5 and `bfe-sim-33`, Preview 393 protocol 5 and `bfe-sim-31`; Preview 391 used protocol 4 and `bfe-sim-30`. Both programs must be from a compatible release to play
+and simulation revision `bfe-sim-47`. The release before it (Preview 464) used protocol 5 and
+`bfe-sim-46`, the one before that (Preview 462) protocol 5 and `bfe-sim-45`, the one before that (Preview 460) protocol 5 and `bfe-sim-44`, the one before that (Preview 458) protocol 5 and `bfe-sim-43`, the one before that (Preview 457) protocol 5 and `bfe-sim-42`, the one before that (Preview 453) protocol 5 and `bfe-sim-41`, the one before that (Preview 445) protocol 5 and `bfe-sim-40`, the one before that (Preview 443) protocol 5 and `bfe-sim-39`, the one before that protocol 5 and `bfe-sim-38`, the one before that protocol 5 and `bfe-sim-37`, the one before that protocol 5 and `bfe-sim-36`, Preview 398 protocol 5 and `bfe-sim-35`, Preview 396 protocol 5 and `bfe-sim-34`, Preview 394 protocol 5 and `bfe-sim-33`, Preview 393 protocol 5 and `bfe-sim-31`; Preview 391 used protocol 4 and `bfe-sim-30`. Both programs must be from a compatible release to play
 online. Both games play online.
 
 Three things are kept apart below: what a 2004 battle exchanges (exactly what
@@ -32,7 +32,7 @@ features will fill in without another protocol change.
 
 ## A 2004 battle
 
-A 2004 battle uses the same messages with protocol 5 and `bfe-sim-46` as
+A 2004 battle uses the same messages with protocol 5 and `bfe-sim-47` as
 it did in Preview 391 with protocol 4 and `bfe-sim-30`. This applies to
 every rotation, including one that also plays 2005 maps.
 
@@ -1083,7 +1083,10 @@ block that keeps the guard and exits that drop a press made in it, a predicted
 guard on the server's clock, and the hero combo record (kind 38); `bfe-sim-46`
 adds the 2005 hangar spawn whose time holds only for its own craft in its spawn
 box and that makes its craft once its place is clear of any other craft, and
-Enhanced's short wait for a player standing in a craft's place. Older release
+Enhanced's short wait for a player standing in a craft's place; `bfe-sim-47`
+adds 2005 walker guns that start from the model's rest pose (the AT-TE's main
+cannon fires from its turret) and power-ups taken by the taker's own collision
+body. Older release
 pairs can keep playing together. A mixed-version join shows the update
 message before either peer enters a match.
 
