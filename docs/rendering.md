@@ -246,6 +246,8 @@ sharing a skin pose refer to the same previous bone range.
   four diagonal taps `i + 0.5` texels away weighted `0.25 + (MaxTotalWeight - 1) * i
   / NumBloomPasses`, and the result is added to the finished frame times
   `GlowFactor`. The 2004 bloom is a 2004 look.
+  A mod's Shader Patch look (see [mods-internals.md](mods-internals.md)) takes
+  the place of this bloom and of the soft focus where its settings say so.
 - **Placed prop materials and animation**: Rigid placed props support
   derivative cotangent-frame bump mapping, specular highlights modulated by
   diffuse alpha gloss when present, emissive glow, UV scrolling, and two-pass

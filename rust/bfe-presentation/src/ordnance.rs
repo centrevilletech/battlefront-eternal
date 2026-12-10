@@ -118,6 +118,12 @@ impl Style {
     fn is_mounted(&self) -> bool {
         self.style_flags & (1 << sf::MOUNTED) != 0
     }
+    /// A class whose look is an enabled mod's own: the Enhanced bolt, beam and sniper looks leave
+    /// it as the game draws it.
+    #[inline]
+    fn is_classic(&self) -> bool {
+        self.style_flags & (1 << sf::CLASSIC) != 0
+    }
 }
 
 /// What the kernel keeps of a bolt between frames: ordnance.js' `presented`
@@ -814,6 +820,7 @@ impl Ordnance {
         let Some(style) = self.style(r[rc::STYLE]) else {
             return;
         };
+        let (enhanced, sniper) = if style.is_classic() { (false, false) } else { (enhanced, sniper) };
         let k = r[rc::KIND] as u32;
         // The kinds map to the client's four lists: Ordnance.present drew
         // `beams`, `bolts`, `rounds` and `grenades` in that order, and the
@@ -1338,6 +1345,7 @@ impl Ordnance {
             self.skipped_net += 1;
             return;
         };
+        let enhanced = enhanced && !style.is_classic();
         let last = n.samples[n.len - 1];
         // Rockets and fat rays fly dead straight past their last sample for
         // the life it carried, shells fall; everything else coasts briefly.

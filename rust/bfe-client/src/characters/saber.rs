@@ -60,6 +60,8 @@ pub(super) struct Edge {
     glow_tinted: Row,
     trail_row: Row,
     trail: Option<u32>,
+    // An enabled mod changed the blade's look: drawn as the game draws it.
+    own: bool,
 }
 fn mesh(vertices: &[f32], indices: &[u32]) -> Result<Geometry, String> {
     let mut g = Geometry::model(
@@ -256,6 +258,7 @@ impl Edge {
             glow_tinted,
             trail_row,
             trail,
+            own: data.own,
         })
     }
     pub fn socket(&self) -> &Matrix4 {
@@ -534,14 +537,14 @@ impl History {
                 .glow_strip([base, tip], eye, s)
                 .filter(|_| *count < draw::MAX_RECORDS)
             {
-                let glow = if pool.enhanced { &edge.glow_tinted } else { &edge.glow };
+                let glow = if pool.enhanced && !edge.own { &edge.glow_tinted } else { &edge.glow };
                 emit(bridge, count, glow, &glow_matrix, None, id, part + 1);
             }
             true
         } else {
             false
         };
-        let lifetime = pool.trail_lifetime();
+        let lifetime = pool.trail_lifetime_for(edge);
         if let Some(texture) = edge
             .trail
             .filter(|_| pool.jobs.len() < MAX_RIBBONS && self.recent_attack(tick, lifetime))
@@ -722,6 +725,10 @@ pub(super) struct Pool {
     pub(super) enhanced: bool,
 }
 impl Pool {
+    /// How long a swing trail of `edge` lasts: Classic's for a blade an enabled mod changed.
+    pub(super) fn trail_lifetime_for(&self, edge: &Edge) -> f64 {
+        if edge.own { CLASSIC_TRAIL_LIFETIME } else { self.trail_lifetime() }
+    }
     /// How long a swing trail lasts, in 60 Hz ticks.
     pub(super) fn trail_lifetime(&self) -> f64 {
         if self.enhanced { ENHANCED_TRAIL_LIFETIME } else { CLASSIC_TRAIL_LIFETIME }
@@ -909,6 +916,7 @@ mod tests {
             glow_tinted: [0.; draw::REC_STRIDE],
             trail_row: [0.; draw::REC_STRIDE],
             trail: None,
+            own: false,
         }
     }
 

@@ -73,6 +73,27 @@ struct Class {
 
 /// The explosion a class dies in, by its class name (the definitions
 /// resolve ExplosionName into the class's explosion record).
+/// What an Enhanced droid's death is drawn from: its explosion and its pieces.
+const DROID_DEATH: &[&str] = &[
+    "base", "ExplosionName", "NumChunks", "ChunkGeometryName", "ChunkNodeName", "ChunkSpeed", "ChunkTrailEffect",
+    "ChunkSmokeEffect", "ChunkTerrainEffect",
+];
+
+/// Whether an enabled mod changed what the Enhanced death of `class` is drawn from (its pieces, its
+/// explosion or that explosion's effect): the class then dies as the mod has it.
+pub fn mod_death(content: &BattleContent, defs: &bfe_content::defs::Defs, class: &bfe_content::defs::ClassDef) -> bool {
+    let changes = &content.mod_changes;
+    if changes.is_empty() {
+        return false;
+    }
+    changes.class_look("entc", defs.names.text(class.name), DROID_DEATH)
+        || explosion_of(&class.record).is_some_and(|name| {
+            explosion_ids(defs, name).any(|id| {
+                defs.registry.combat.get(id - 1).is_some_and(|(_, def)| super::combat::mod_explosion(changes, name, def))
+            })
+        })
+}
+
 pub fn explosion_of(record: &Value) -> Option<&str> {
     record.get("explosion").and_then(|e| e.get("class")).and_then(Value::as_str).or_else(|| record.get("ExplosionName").and_then(Value::as_str))
 }
@@ -235,6 +256,10 @@ impl Destructions {
             }
             let Some(id) = class.registry_id else { continue };
             let Some(list) = class.record.get("chunks").and_then(Value::as_array).filter(|l| !l.is_empty()) else { continue };
+            if mod_death(content, &defs, class) {
+                super::mod_look("droid death", defs.names.text(class.name));
+                continue;
+            }
             let mut chunks = Vec::new();
             for c in list {
                 let Some(name) = c.get("ChunkGeometryName").and_then(Value::as_str) else { continue };

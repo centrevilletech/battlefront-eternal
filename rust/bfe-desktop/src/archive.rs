@@ -205,15 +205,16 @@ pub fn safe_path(name: &str, content_only: bool) -> Result<Vec<String>, String> 
     Ok(parts.into_iter().map(|s| s.to_string()).collect())
 }
 
-/// Computes the size and lowercase hex SHA-256 digest of a file on disk.
+/// Computes the size in bytes (a whole number, as the mods code keeps sizes) and lowercase
+/// hex SHA-256 digest of a file on disk.
 ///
 /// Mirrors `hashFile` in the desktop host.
-pub fn hash_file(file_path: &Path) -> Result<(u64, String), String> {
+pub fn hash_file(file_path: &Path) -> Result<(f64, String), String> {
     // Stream the file in 64 KiB chunks to bound peak memory usage on large audio or map files.
     let mut file = File::open(file_path)
         .map_err(|e| format!("Failed to open {} for hashing: {}", file_path.display(), e))?;
     let mut hasher = Sha256::new();
-    let mut total = 0u64;
+    let mut total = 0.0;
     let mut buf = [0u8; 65536];
     loop {
         let n = file
@@ -222,7 +223,7 @@ pub fn hash_file(file_path: &Path) -> Result<(u64, String), String> {
         if n == 0 {
             break;
         }
-        total += n as u64;
+        total += n as f64;
         hasher.update(&buf[..n]);
     }
     Ok((total, hex_encode(&hasher.finalize())))
@@ -454,7 +455,8 @@ fn walk_lvl_files(
             walk_lvl_files(&full, &rel, files)?;
         } else if ft.is_file() && name.to_ascii_lowercase().ends_with(".lvl") {
             safe_path(&rel, false)?;
-            let (size, sha256) = hash_file(&full)?;
+            let (_, sha256) = hash_file(&full)?;
+            let size = entry.metadata().map_err(|e| format!("Failed to read {}: {e}", full.display()))?.len();
             files.push(ManifestFileEntry {
                 path: rel,
                 size,
@@ -797,11 +799,10 @@ pub(crate) fn read_u64(buf: &[u8], offset: usize, err: &str) -> Result<u64, Stri
 /// Verifies that `offset + len` does not exceed the file's total length before
 /// seeking or allocating `buf`, so hostile offsets in untrusted archives fail
 /// cleanly without panicking or allocating oversized buffers.
-fn read_exact_at(file: &mut File, offset: u64, len: usize) -> Result<Vec<u8>, String> {
+fn read_exact_at<R: Read + Seek>(file: &mut R, offset: u64, len: usize) -> Result<Vec<u8>, String> {
     let file_len = file
-        .metadata()
-        .map_err(|e| format!("Failed to stat archive: {}", e))?
-        .len();
+        .seek(SeekFrom::End(0))
+        .map_err(|e| format!("Failed to stat archive: {}", e))?;
     let end = offset
         .checked_add(len as u64)
         .ok_or_else(|| "Archive is truncated.".to_string())?;
@@ -824,14 +825,18 @@ pub fn read_zip_entries(file: &mut File) -> Result<BTreeMap<String, ZipEntryInfo
 
 /// Parses the ZIP / ZIP64 central directory of `file`, refusing one of more than `max_entries`
 /// entries before reading it.
-pub(crate) fn read_zip_entries_up_to(
-    file: &mut File,
+///
+/// An archive appended to a program (a self-extracting archive) is read too: most such
+/// programs move the archive's offsets past the program, and when one did not, the central
+/// directory is found where it ends, just before the end record, and every offset is moved by
+/// the program's length (as Info-ZIP's unzip does).
+pub(crate) fn read_zip_entries_up_to<R: Read + Seek>(
+    file: &mut R,
     max_entries: usize,
 ) -> Result<BTreeMap<String, ZipEntryInfo>, String> {
     let total_size = file
-        .metadata()
-        .map_err(|e| format!("Failed to stat archive: {}", e))?
-        .len();
+        .seek(SeekFrom::End(0))
+        .map_err(|e| format!("Failed to stat archive: {}", e))?;
     // Every valid ZIP file has at least a 22-byte End of Central Directory (EOCD) record.
     if total_size < 22 {
         return Err(EOCD_NOT_FOUND.to_string());
@@ -877,9 +882,11 @@ pub(crate) fn read_zip_entries_up_to(
     )? as u64;
 
     // Check for a preceding 20-byte ZIP64 EOCD Locator when the archive exceeds 32-bit limits.
+    let mut zip64 = false;
     if let Some(loc_pos) = eocd.checked_sub(20) {
         let loc_sig = read_u32(&tail, loc_pos, "Archive ZIP64 directory is damaged.")?;
         if loc_sig == ZIP64_LOCATOR_SIG {
+            zip64 = true;
             let eocd64_offset =
                 read_u64(&tail, loc_pos + 8, "Archive ZIP64 directory is damaged.")?;
             let eocd64 = read_exact_at(file, eocd64_offset, 56)?;
@@ -893,6 +900,22 @@ pub(crate) fn read_zip_entries_up_to(
         }
     }
 
+    // An archive appended to a program without its offsets moved: its central directory ends
+    // where the end record starts, further in than the record says it starts.
+    let mut shift = 0;
+    let central_at = |file: &mut R, at| {
+        read_exact_at(file, at, 4).ok().and_then(|sig| read_u32(&sig, 0, "").ok()) == Some(ZIP_CENTRAL_SIG)
+    };
+    if !zip64 && count > 0 {
+        let ends = eocd.try_into().ok().and_then(|at| tail_offset.checked_add(at)).and_then(|at| at.checked_sub(central_size));
+        if let Some(actual) = ends.filter(|actual| *actual > central_offset) {
+            if !central_at(&mut *file, central_offset) && central_at(&mut *file, actual) {
+                shift = actual - central_offset;
+                central_offset = actual;
+            }
+        }
+    }
+
     // Reject archives whose entry count exceeds MAX_FILES or whose central directory
     // points past the end of the file.
     let central_end = central_offset
@@ -900,7 +923,7 @@ pub(crate) fn read_zip_entries_up_to(
         .ok_or_else(|| "Archive directory is out of bounds.".to_string())?;
     let central_len = usize::try_from(central_size)
         .map_err(|_| "Archive directory is out of bounds.".to_string())?;
-    if count > max_entries as u64 || central_end > total_size {
+    if !usize::try_from(count).is_ok_and(|n| n <= max_entries) || central_end > total_size {
         return Err("Archive directory is out of bounds.".to_string());
     }
 
@@ -994,6 +1017,7 @@ pub(crate) fn read_zip_entries_up_to(
                 ep = block_start.saturating_add(len);
             }
         }
+        let offset = offset.checked_add(shift).ok_or_else(|| "Archive directory is out of bounds.".to_string())?;
         // Reject archives with duplicate central directory entry names to prevent ambiguous extraction.
         if entries.contains_key(&name) {
             return Err(format!("Archive contains duplicate entry: {}", name));
@@ -1025,13 +1049,13 @@ fn entry_data_offset(file: &mut File, entry: &ZipEntryInfo) -> Result<u64, Strin
     if read_u32(&header, 0, &err)? != ZIP_LOCAL_SIG {
         return Err(err);
     }
-    let name_len = read_u16(&header, 26, &err)? as u64;
-    let extra_len = read_u16(&header, 28, &err)? as u64;
+    let name_len = read_u16(&header, 26, &err)?;
+    let extra_len = read_u16(&header, 28, &err)?;
     entry
         .offset
         .checked_add(30)
-        .and_then(|n| n.checked_add(name_len))
-        .and_then(|n| n.checked_add(extra_len))
+        .and_then(|n| n.checked_add(name_len.into()))
+        .and_then(|n| n.checked_add(extra_len.into()))
         .ok_or(err)
 }
 

@@ -1040,8 +1040,10 @@ fn spawn_point<W: SpawningWorld + ?Sized>(s: &Store, post: SpawnPost, allied: bo
         let path = ai.and_then(|a| if allied { a.ally_path.as_ref() } else { a.spawn_path.as_ref() });
         if let Some(path) = path.filter(|p| p.present && !p.points.is_empty()) {
             let first = (random.next_in(world) % path.points.len() as f64) as usize;
-            return if avoid || world.droideka_class(class) {
-                first_clear_of_hulls(s, &path.points, first, |at| if avoid { world.settle_spawn(at) } else { at })
+            return if avoid {
+                first_open_point(s, &path.points, first, world)
+            } else if world.droideka_class(class) {
+                first_clear_of_hulls(s, &path.points, first, |at| at)
             } else {
                 path.points[first]
             };
@@ -1064,7 +1066,7 @@ fn spawn_point<W: SpawningWorld + ?Sized>(s: &Store, post: SpawnPost, allied: bo
             // A 2004 class spawn point (a transport's, round its own hull) stays as authored.
             return if avoid {
                 let start = if first < points.len() { first } else { 0 };
-                first_clear_of_hulls(s, points, start, |at| world.settle_spawn(at))
+                first_open_point(s, points, start, world)
             } else {
                 points.get(first).copied().unwrap_or(points[0])
             };
@@ -1107,6 +1109,36 @@ fn hull_covers(v: &Vehicle, at: [f64; 3]) -> bool {
     let local = [d[0] * m[0] + d[1] * m[1] + d[2] * m[2], d[0] * m[4] + d[1] * m[5] + d[2] * m[6], d[0] * m[8] + d[1] * m[9] + d[2] * m[10]];
     let reach = [0.6, 1.0, 0.6];
     (0..3).all(|i| (local[i] - v.center[i]).abs() <= v.size[i] * 0.5 + reach[i])
+}
+
+/// The point of a 2005 spawn path (or of its post's class spawn points) a soldier is set down at when the draw chose
+/// `first`, as [`first_clear_of_hulls`] finds it with each point settled, and with one more test, a rule of ours: a
+/// point no hull covers but where the soldier would be shut in, with no walk from it to the planning graph
+/// ([`SpawningWorld::shut_in`]: a mod moved it onto a ledge outside a wall), is passed over too. A soldier set
+/// down there would stand there all battle, or walk off its edge. Every point passed over: the first no hull covers,
+/// else the drawn one. No draw is spent on the search.
+fn first_open_point<W: SpawningWorld + ?Sized>(s: &Store, points: &[[f64; 4]], first: usize, world: &mut W) -> [f64; 4] {
+    open_point(s, points, first, world, |w, at| w.settle_spawn(at), |w, at| w.shut_in(at))
+}
+
+fn open_point<C: ?Sized>(s: &Store, points: &[[f64; 4]], first: usize, cx: &mut C,
+    settle: fn(&mut C, [f64; 3]) -> [f64; 3], shut_in: fn(&mut C, [f64; 3]) -> bool) -> [f64; 4] {
+    let mut drawn = None;
+    let mut uncovered = None;
+    for k in 0..points.len() {
+        let raw = points[(first + k) % points.len()];
+        let at = settle(cx, [raw[0], raw[1], raw[2]]);
+        let settled = [at[0], at[1], at[2], raw[3]];
+        if k == 0 { drawn = Some(settled); }
+        if s.vehicle.iter().any(|(_, v)| v.alive && hull_covers(v, at)) {
+            continue;
+        }
+        if !shut_in(cx, at) {
+            return settled;
+        }
+        uncovered.get_or_insert(settled);
+    }
+    uncovered.or(drawn).unwrap_or(points[first])
 }
 
 /// The point of a spawn path a soldier is set down at when the draw chose `first`: each candidate is settled
@@ -1334,5 +1366,37 @@ mod hull_tests {
         let mut walled = Store::default();
         for x in [10.0, 1.0, 40.0] { walled.vehicle.insert(hull_at(x, true)); }
         assert_eq!(first_clear_of_hulls(&walled, &points, 1, |p| p), points[1]);
+    }
+
+    /// Invented spawn points: which of them a soldier would be shut in at (by x), and how often each was asked.
+    struct Ledges { shut: Vec<f64>, asked: Vec<f64> }
+
+    fn open_in(s: &Store, points: &[[f64; 4]], first: usize, ledges: &mut Ledges) -> [f64; 4] {
+        open_point(s, points, first, ledges, |_, at| at, |l, at| { l.asked.push(at[0]); l.shut.contains(&at[0]) })
+    }
+
+    #[test]
+    fn a_spawn_point_a_soldier_would_be_shut_in_at_is_passed_over_like_a_covered_one() {
+        let points = [[10.0, 0.0, 0.0, 0.0], [1.0, 0.0, 2.0, 0.0], [40.0, 0.0, 0.0, 0.0]];
+        let open = Store::default();
+        // No point shut in: the drawn one, as the hull rule alone gives it.
+        let mut none = Ledges { shut: vec![], asked: vec![] };
+        assert_eq!(open_in(&open, &points, 1, &mut none), points[1]);
+        // A shut-in point gives way to the next open one, round the path's end, no draw spent.
+        let mut ledge = Ledges { shut: vec![1.0, 40.0], asked: vec![] };
+        assert_eq!(open_in(&open, &points, 1, &mut ledge), points[0]);
+        assert_eq!(ledge.asked, [1.0, 40.0, 10.0]);
+        // A covered point is passed over before it is searched.
+        let mut covered = Store::default();
+        covered.vehicle.insert(hull_at(10.0, true));
+        let mut ledge = Ledges { shut: vec![1.0], asked: vec![] };
+        assert_eq!(open_in(&covered, &points, 0, &mut ledge), points[2]);
+        assert_eq!(ledge.asked, [1.0, 40.0]);
+        // Every point shut in or covered: the first no hull covers, else the drawn one.
+        let mut all = Ledges { shut: vec![1.0, 40.0], asked: vec![] };
+        assert_eq!(open_in(&covered, &points, 0, &mut all), points[1]);
+        let mut walled = Store::default();
+        for x in [10.0, 1.0, 40.0] { walled.vehicle.insert(hull_at(x, true)); }
+        assert_eq!(open_in(&walled, &points, 2, &mut Ledges { shut: vec![], asked: vec![] }), points[2]);
     }
 }

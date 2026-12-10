@@ -108,6 +108,46 @@
     [
       "hdrWeight",
       1
+    ],
+    [
+      "look",
+      1
+    ],
+    [
+      "lookBloom",
+      1
+    ],
+    [
+      "lookThreshold",
+      1
+    ],
+    [
+      "lookBlend",
+      1
+    ],
+    [
+      "lookScale",
+      3
+    ],
+    [
+      "lookLevels",
+      12
+    ],
+    [
+      "lookExposure",
+      1
+    ],
+    [
+      "lookTable",
+      1
+    ],
+    [
+      "lookVignette",
+      2
+    ],
+    [
+      "lookSharpen",
+      1
     ]
   ],
   "state": [
@@ -199,7 +239,17 @@
     "history1",
     "velocity",
     "motion",
-    "depth"
+    "depth",
+    "lookA",
+    "lookB",
+    "lookC",
+    "lookD",
+    "lookE",
+    "lookA2",
+    "lookB2",
+    "lookC2",
+    "lookD2",
+    "lookGraded"
   ],
   "resourceFields": [
     "texture",
@@ -220,7 +270,12 @@
     "resolve": "post-hud/resolve",
     "sharpen": "post-hud/sharpen",
     "hdrExtract": "post-hud/hdr-extract",
-    "hdrBlur": "post-hud/hdr-blur"
+    "hdrBlur": "post-hud/hdr-blur",
+    "lookDown0": "post-hud/look-down0",
+    "lookDown": "post-hud/look-down",
+    "lookUp": "post-hud/look-up",
+    "lookCombine": "post-hud/look-combine",
+    "lookFinish": "post-hud/look-finish"
   },
   "modes": {
     "off": 0,

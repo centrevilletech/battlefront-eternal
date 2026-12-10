@@ -26,6 +26,7 @@ pub mod identity;
 pub mod inbound;
 pub mod lan;
 pub mod lobby;
+pub mod mods_cli;
 pub mod local_server;
 mod replay;
 pub mod master_client;

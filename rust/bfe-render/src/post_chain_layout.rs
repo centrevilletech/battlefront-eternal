@@ -27,9 +27,19 @@ pub mod facts {
     pub const HDR_FACTOR: usize = 69;
     pub const HDR_PASSES: usize = 70;
     pub const HDR_WEIGHT: usize = 71;
-    pub const LEN: usize = 129;
-    pub const RESOURCES: usize = 72;
-    pub const PROGRAMS: usize = 116;
+    pub const LOOK: usize = 72;
+    pub const LOOK_BLOOM: usize = 73;
+    pub const LOOK_THRESHOLD: usize = 74;
+    pub const LOOK_BLEND: usize = 75;
+    pub const LOOK_SCALE: usize = 76;
+    pub const LOOK_LEVELS: usize = 79;
+    pub const LOOK_EXPOSURE: usize = 91;
+    pub const LOOK_TABLE: usize = 92;
+    pub const LOOK_VIGNETTE: usize = 93;
+    pub const LOOK_SHARPEN: usize = 95;
+    pub const LEN: usize = 198;
+    pub const RESOURCES: usize = 96;
+    pub const PROGRAMS: usize = 180;
 }
 pub mod state {
     pub const READ: usize = 0;
@@ -65,12 +75,22 @@ pub mod resource {
     pub const VELOCITY: usize = 8;
     pub const MOTION: usize = 9;
     pub const DEPTH: usize = 10;
+    pub const LOOK_A: usize = 11;
+    pub const LOOK_B: usize = 12;
+    pub const LOOK_C: usize = 13;
+    pub const LOOK_D: usize = 14;
+    pub const LOOK_E: usize = 15;
+    pub const LOOK_A2: usize = 16;
+    pub const LOOK_B2: usize = 17;
+    pub const LOOK_C2: usize = 18;
+    pub const LOOK_D2: usize = 19;
+    pub const LOOK_GRADED: usize = 20;
     pub const TEXTURE: usize = 0;
     pub const TARGET: usize = 1;
     pub const WIDTH: usize = 2;
     pub const HEIGHT: usize = 3;
     pub const STRIDE: usize = 4;
-    pub const COUNT: usize = 11;
+    pub const COUNT: usize = 21;
 }
 pub mod program {
     pub const COPY: usize = 0;
@@ -86,7 +106,12 @@ pub mod program {
     pub const SHARPEN: usize = 10;
     pub const HDR_EXTRACT: usize = 11;
     pub const HDR_BLUR: usize = 12;
-    pub const COUNT: usize = 13;
+    pub const LOOK_DOWN0: usize = 13;
+    pub const LOOK_DOWN: usize = 14;
+    pub const LOOK_UP: usize = 15;
+    pub const LOOK_COMBINE: usize = 16;
+    pub const LOOK_FINISH: usize = 17;
+    pub const COUNT: usize = 18;
 }
 pub mod mode {
     pub const OFF: usize = 0;
@@ -99,7 +124,7 @@ pub mod aa {
     pub const FXAA: usize = 1;
     pub const FAST: usize = 2;
 }
-pub const TYPES: [&[u32]; 13] = [&[32], &[32, 2], &[32, 2], &[32, 32, 32, 1, 1, 1, 1, 1], &[16, 16, 32, 2], &[16, 16, 32, 2], &[32], &[32, 2, 2], &[32, 32, 16, 16, 1], &[32, 32, 32, 2, 1, 9, 9, 32, 32, 16, 16, 1], &[32, 1], &[32, 1], &[32, 2, 1]];
+pub const TYPES: [&[u32]; 18] = [&[32], &[32, 2], &[32, 2], &[32, 32, 32, 1, 1, 1, 1, 1], &[16, 16, 32, 2], &[16, 16, 32, 2], &[32], &[32, 2, 2], &[32, 32, 16, 16, 1], &[32, 32, 32, 2, 1, 9, 9, 32, 32, 16, 16, 1], &[32, 1], &[32, 1], &[32, 2, 1], &[32, 1, 2], &[32], &[32, 32, 3], &[32, 32, 32, 33, 1, 1, 1, 1, 1, 3, 1], &[32, 1, 1, 2, 1]];
 pub mod uniform {
 pub mod copy {
     pub const MAP: usize = 0;
@@ -175,5 +200,38 @@ pub mod hdr_blur {
     pub const MAP: usize = 0;
     pub const OFFSET: usize = 1;
     pub const WEIGHT: usize = 2;
+}
+pub mod look_down0 {
+    pub const MAP: usize = 0;
+    pub const THRESHOLD: usize = 1;
+    pub const GRID: usize = 2;
+}
+pub mod look_down {
+    pub const MAP: usize = 0;
+}
+pub mod look_up {
+    pub const MAP: usize = 0;
+    pub const BASE: usize = 1;
+    pub const SCALE: usize = 2;
+}
+pub mod look_combine {
+    pub const MAP: usize = 0;
+    pub const BLURRED: usize = 1;
+    pub const BLOOM: usize = 2;
+    pub const TABLE: usize = 3;
+    pub const BLEND: usize = 4;
+    pub const SPEED_BLUR: usize = 5;
+    pub const SPEED_TURN: usize = 6;
+    pub const BLOOM_MODE: usize = 7;
+    pub const BLOOM_BLEND: usize = 8;
+    pub const BLOOM_SCALE: usize = 9;
+    pub const EXPOSURE: usize = 10;
+}
+pub mod look_finish {
+    pub const MAP: usize = 0;
+    pub const CAS_PEAK: usize = 1;
+    pub const UPSCALER_SHARPNESS: usize = 2;
+    pub const VIGNETTE: usize = 3;
+    pub const VIGNETTE_ON: usize = 4;
 }
 }

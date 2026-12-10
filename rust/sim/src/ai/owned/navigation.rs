@@ -1727,6 +1727,9 @@ impl Swbf2GotoWorld for ExternalWorld<'_> {
     fn drop_between(&mut self, from: Vec3, to: Vec3, forced: bool) -> DropCheck {
         if forced { super::walk::drop_between_forced(self.w, from, to) } else { super::walk::drop_between(self.w, from, to) }
     }
+    fn edge_between(&mut self, from: Vec3, to: Vec3) -> bool {
+        super::walk::edge_between(self.w, from, to)
+    }
     fn corner_room(&mut self, rays: u32) -> bool {
         super::walk::ray_room(self.w, rays)
     }
@@ -1880,6 +1883,9 @@ impl Swbf2GotoWorld for World<'_> {
     }
     fn drop_between(&mut self, from: Vec3, to: Vec3, forced: bool) -> DropCheck {
         if forced { super::walk::drop_between_forced(self.w, from, to) } else { super::walk::drop_between(self.w, from, to) }
+    }
+    fn edge_between(&mut self, from: Vec3, to: Vec3) -> bool {
+        super::walk::edge_between(self.w, from, to)
     }
     fn corner_room(&mut self, rays: u32) -> bool {
         super::walk::ray_room(self.w, rays)

@@ -130,6 +130,9 @@ impl<F:Lifecycle,H:HumanDriver> Services for Actions<'_, '_,F,H> {
     fn settle_spawn(&mut self,at:[f64;3])->[f64;3] {
         settle_spawn_in(self.w, at)
     }
+    fn spawn_shut_in(&mut self,at:[f64;3])->bool {
+        crate::ai::owned::walk::spawn_shut_in(self.w, at)
+    }
     fn droideka_class(&mut self,class:Option<StrId>)->bool {
         class.and_then(|c|f3::class_body_in(self.w,c)).is_some_and(|b|matches!(b,f3::ClassBody::Droideka{..}))
     }

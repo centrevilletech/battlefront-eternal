@@ -3,10 +3,11 @@
 use crate::config::ServerConfig;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 #[cfg(test)]
 use std::fs;
 use std::path::Path;
+use std::sync::{Mutex, OnceLock};
 
 /// Sanitized operator sponsor block (`sponsorOf(value)`).
 ///
@@ -268,11 +269,12 @@ pub fn browser_info_for_family(
     // The title the prepared game data gives the map, else the 2005 game's own title of
     // it (its prepared data names none), else its id: every listed battle has a title a
     // released client can show.
-    // A mod's map is titled as its mod names it.
+    // A mod's map is titled as its mod names it: the last in load order that offers it, the one
+    // its battles are played from.
     let mods = config.rotation_mods();
     let mod_title = |m: &str| {
         let bare = bfe_family::swbf2::bare_map(m).unwrap_or(m);
-        mods.iter().flat_map(|r| &r.missions).find(|x| x.map == bare && !x.map_name.trim().is_empty()).map(|x| x.map_name.as_str())
+        mods.iter().rev().flat_map(|r| &r.missions).find(|x| x.map == bare && !x.map_name.trim().is_empty()).map(|x| x.map_name.as_str())
     };
     let map_name = map.as_deref().and_then(|m| {
         names
@@ -307,9 +309,69 @@ pub fn browser_info_for_family(
         password: config.password.as_ref().map(|_| true),
         show_names: (!config.show_names).then_some(false),
         spectators: Some(if config.world_spectators { "world" } else { "scores" }.into()),
-        mods: mods.iter().filter_map(bfe_online::mods::server_mod_info).collect(),
+        mods: declared_mods(config, &mods),
         allow_client_mods: (!config.allow_client_mods).then_some(false),
     }
+}
+
+/// The mods a server declares (`mods` of `/info` and its listing), in its load order: each with
+/// the server's choices of its server-chosen options, and the missions of its rotation the
+/// server plays alike without it (measured over the server's whole composition), where a
+/// player lacking it joins with the rest.
+pub fn declared_mods(config: &ServerConfig, mods: &[bfe_content::mods::ModRecord]) -> Vec<bfe_online::mods::ServerModInfo> {
+    if mods.is_empty() {
+        return Vec::new();
+    }
+    let rotation: Vec<String> = config
+        .rotation
+        .iter()
+        .filter_map(|entry| crate::config::query_for_rotation(&crate::config::played_entry(&config.data, entry), &config.ai).ok())
+        .filter_map(|query| bfe_content::mods::query_mission_id(&query))
+        .collect();
+    let dir = config.mods_path();
+    let options = bfe_content::mods::chosen_options(&dir, None);
+    let same_play = rotation_same_play(config, &dir, mods, &options, &rotation);
+    mods.iter()
+        .filter_map(|record| {
+            let choices = record.server_choices(options.get(&record.id));
+            let same = same_play.get(&record.id).map_or(&[][..], Vec::as_slice);
+            bfe_online::mods::server_mod_info_for(record, same, &rotation, &choices)
+        })
+        .collect()
+}
+
+/// For each of a server's mods, by id, the missions of its rotation it plays alike without it.
+type SamePlay = BTreeMap<String, Vec<String>>;
+
+/// [`bfe_content_native::mod_play::server_same_play`] for a server's 2005 mods, measured once
+/// for each library, set of prepared mods, choices and rotation, and kept: the first reply
+/// (made as the server starts) measures, later ones read it.
+fn rotation_same_play(
+    config: &ServerConfig,
+    dir: &Path,
+    mods: &[bfe_content::mods::ModRecord],
+    options: &BTreeMap<String, BTreeMap<String, String>>,
+    rotation: &[String],
+) -> SamePlay {
+    static MEASURED: OnceLock<Mutex<BTreeMap<String, SamePlay>>> = OnceLock::new();
+    let Ok((library, ..)) = crate::config::library_of(&config.data, GameFamily::Swbf2) else {
+        return BTreeMap::new();
+    };
+    let layers: Vec<String> = mods
+        .iter()
+        .map(|record| format!("{}@{}:{:?}", record.id, record.prepared_hash.as_deref().unwrap_or(""), options.get(&record.id)))
+        .collect();
+    let key = format!("{}|{}|{}|{}", library.display(), dir.display(), layers.join(","), rotation.join(","));
+    let mut measured = MEASURED.get_or_init(Default::default).lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(known) = measured.get(&key) {
+        return known.clone();
+    }
+    let play = bfe_content_native::mod_play::server_same_play(dir, &library, mods, options, rotation).unwrap_or_default();
+    if measured.len() >= 8 {
+        measured.clear();
+    }
+    measured.insert(key, play.clone());
+    play
 }
 
 /// Sanitizes operator-provided `description`, `sponsor`, and `location` fields from `config.json`.
@@ -347,10 +409,13 @@ impl BrowserInfo {
         if let Some(view) = &self.spectators { map.insert("spectators".into(), Value::String(view.clone())); }
         map.remove("description");
         map.remove("sponsor");
-        // A LAN reply is one datagram: each mod goes with what a player compares and is told
-        // (its id, name, version, hash and size); its authors and source come from /info.
+        // A LAN reply is one datagram (2048 bytes at most): it lists the first four mods by what
+        // the browser shows of them (id, name, version, hash and size). A player joining a server
+        // that lists mods reads its /info, which declares them all with their maps, what they
+        // replace, where the server plays alike without them, their files' digest and the
+        // server's choices.
         if !self.mods.is_empty() {
-            let mods: Vec<Value> = self.mods.iter().take(4).map(|m| serde_json::json!({
+            let mods: Vec<Value> = self.mods.iter().take(LAN_MODS).map(|m| serde_json::json!({
                 "id": m.id, "name": m.name, "version": m.version, "contentHash": m.content_hash, "sizeBytes": m.size_bytes,
             })).collect();
             map.insert("mods".to_string(), Value::Array(mods));
@@ -360,6 +425,10 @@ impl BrowserInfo {
         }
     }
 }
+
+/// The mods a LAN reply names ([`BrowserInfo::insert_lan_into`]): the first of a server's, all
+/// that fit its one datagram.
+pub const LAN_MODS: usize = 4;
 
 /// Extracts a single query parameter value from a `?k=v&...` battle query string.
 fn query_param(query: &str, key: &str) -> Option<String> {

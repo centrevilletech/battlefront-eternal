@@ -16,13 +16,14 @@ import os
 import shutil
 from pathlib import Path
 
+import ucfb
 import zero_addon
 import zero_language
 from zero_family import SWBF1, SWBF2
 from zero_hash import fnv1a
 from zero_locl import languages as locl_languages
 from zero_locl import localization as locl_table
-from zero_paths import child, install_dir, write_text_lf
+from zero_paths import child, write_text_lf
 from zero_retry import replace
 
 STOCK_ROOT_ARCHIVES = frozenset({
@@ -33,14 +34,11 @@ STOCK_ROOT_ARCHIVES = frozenset({
     "inshell.lvl",
     "mission.lvl",
     "custom_gc_10.lvl",
-    "user_script_10.lvl",
 })
 
 SWBF2_NO_EFFECT_TARGETS = frozenset({
-    "shell.lvl",
     "inshell.lvl",
     "custom_gc_10.lvl",
-    "user_script_10.lvl",
 })
 
 SWBF1_NO_EFFECT_TARGETS = frozenset({
@@ -137,7 +135,189 @@ def _target_parts(target, game_lvl_pc, prof):
     return parts
 
 
-def build_virtual_game(game_lvl_pc, replaces, prof, scratch):
+def is_interface_addon_dir(folder):
+    """True when `folder` contains companion interface add-on content (controller
+    scripts, aspect-ratio HUD archives, or companion battle fix archives),
+    regardless of what the folder is named."""
+    folder = Path(folder)
+    if not folder.is_dir():
+        return False
+    scripts_dir = child(folder, "scripts")
+    if scripts_dir is not None and scripts_dir.is_dir():
+        if (child(scripts_dir, "ingame_controller.lvl") is not None
+                or child(scripts_dir, "interface_controller.lvl") is not None):
+            return True
+    hud_dir = child(folder, "HUD")
+    if hud_dir is not None and hud_dir.is_dir():
+        try:
+            if any(p.is_file() and p.suffix.lower() == ".lvl" for p in hud_dir.iterdir()):
+                return True
+        except OSError:
+            pass
+    prem = child(folder, "_LVL_PREMUNGE")
+    if prem is not None and prem.is_dir():
+        if (child(prem, "NoAwardWeapons.lvl") is not None
+                or child(prem, "TatMusicFix.lvl") is not None):
+            return True
+    return False
+
+
+def _scan_dir_for_interface_addon(root):
+    """Search `root/addon/*` and direct subdirectories of `root` for an interface add-on."""
+    addon_dir = child(root, "addon")
+    if addon_dir is not None and addon_dir.is_dir():
+        try:
+            entries = sorted(addon_dir.iterdir(), key=lambda p: p.name.lower())
+        except OSError:
+            entries = []
+        for entry in entries:
+            if entry.is_dir() and is_interface_addon_dir(entry):
+                return entry
+    if is_interface_addon_dir(root):
+        return root
+    return None
+
+
+def _mod_source_boundary(path):
+    """Return the enclosing mod `source/` directory for `path`, or the mod's own
+    data root above `_lvl_pc` when invoked outside an installed `source/` layout."""
+    resolved = Path(path).resolve()
+    cur = resolved if resolved.is_dir() else resolved.parent
+    ancestors = [cur, *cur.parents]
+    for anc in ancestors:
+        if anc.name == "source":
+            return anc
+    for anc in ancestors:
+        if anc.name.lower() == "_lvl_pc":
+            parent = anc.parent
+            if parent.name.lower() == "data" and parent.parent != parent:
+                return parent.parent
+            return parent
+    return cur.parent if cur.parent != cur else cur
+
+
+def find_interface_addon_dir(replaces, extra_paths=()):
+    """Locate a companion interface add-on folder strictly inside the mod's own
+    `source/` tree (or from explicit `BFE_INTERFACE_ADDON_DIR`), matching by its
+    scripts and HUD files regardless of folder name. Never reads the game's
+    install folder."""
+    env = os.environ.get("BFE_INTERFACE_ADDON_DIR", "").strip()
+    if env:
+        candidate = Path(env)
+        if candidate.is_dir():
+            return candidate
+    seen_roots = set()
+    source_roots = []
+    all_paths = list(replaces.values()) + list(extra_paths)
+    for src in all_paths:
+        resolved = Path(src).resolve()
+        cur = resolved if resolved.is_dir() else resolved.parent
+        boundary = _mod_source_boundary(resolved)
+        if boundary not in source_roots:
+            source_roots.append(boundary)
+        while True:
+            if cur not in seen_roots:
+                seen_roots.add(cur)
+                found = _scan_dir_for_interface_addon(cur)
+                if found is not None:
+                    return found
+            if cur == boundary or cur.parent == cur:
+                break
+            cur = cur.parent
+    # Also check direct child folders inside each mod `source/` boundary (for multi-part
+    # layouts where the interface add-on sits in a sibling subfolder under `source/`).
+    for boundary in source_roots:
+        if not boundary.is_dir():
+            continue
+        try:
+            children = sorted(boundary.iterdir(), key=lambda p: p.name.lower())
+        except OSError:
+            continue
+        for entry in children:
+            if not entry.is_dir() or entry in seen_roots:
+                continue
+            seen_roots.add(entry)
+            found = _scan_dir_for_interface_addon(entry)
+            if found is not None:
+                return found
+    return None
+
+
+def is_user_script_target(target):
+    """True for a 2005 root user script slot archive (`user_script_<N>.lvl`)."""
+    norm = target.strip().lower().replace("\\", "/").lstrip("/")
+    if "/" in norm or not (norm.startswith("user_script_") and norm.endswith(".lvl")):
+        return False
+    slot = norm[len("user_script_"):-len(".lvl")]
+    return slot.isdigit()
+
+
+def user_script_chunk_names(path):
+    """Names of non-empty compiled Lua script (`scr_`) chunks inside a
+    `user_script_<N>.lvl` archive."""
+    try:
+        data = Path(path).read_bytes()
+    except OSError:
+        return []
+    if len(data) < 8 or data[:4] != b"ucfb":
+        return []
+    names = []
+    for body, end in ucfb.iter_archives(data):
+        for tag, b, e in ucfb.chunks(data, body, end):
+            if tag != b"scr_":
+                continue
+            body_span = ucfb.child(data, b, e, b"BODY")
+            if body_span is None or b"\x1bLua" not in data[body_span[0]:body_span[1]]:
+                continue
+            name_span = ucfb.child(data, b, e, b"NAME")
+            name = ucfb.cstr_at(data, name_span[0], name_span[1]) if name_span else ""
+            names.append(name or "script")
+    return names
+
+
+def user_script_has_effect(path):
+    """True when a `user_script_<N>.lvl` archive carries at least one non-empty
+    compiled Lua script chunk (or localization table) rather than an empty stub."""
+    if user_script_chunk_names(path):
+        return True
+    try:
+        data = Path(path).read_bytes()
+    except OSError:
+        return False
+    return len(data) >= 8 and data[:4] == b"ucfb" and bool(locl_languages(data))
+
+
+def write_user_scripts(replaces, public_dir):
+    """Preserve effective `user_script_<N>.lvl` archives (including slot 10 when
+    its script has an effect) under `common/user_scripts/` with a manifest."""
+    entries = []
+    out_dir = Path(public_dir) / "common" / "user_scripts"
+    for target, src in sorted(replaces.items()):
+        if not is_user_script_target(target):
+            continue
+        src_path = Path(src)
+        if not user_script_has_effect(src_path):
+            continue
+        out_dir.mkdir(parents=True, exist_ok=True)
+        dest = out_dir / target
+        tmp = dest.with_name(dest.name + ".tmp")
+        shutil.copy2(src_path, tmp)
+        replace(tmp, dest)
+        slot = int(target[len("user_script_"):-len(".lvl")])
+        entries.append({
+            "slot": slot,
+            "file": target,
+            "scripts": user_script_chunk_names(src_path),
+        })
+    if not entries:
+        return None
+    entries.sort(key=lambda e: e["slot"])
+    doc = {"version": 1, "scripts": entries}
+    _write_json(out_dir / "manifest.json", doc)
+    return doc
+
+
+def build_virtual_game(game_lvl_pc, replaces, prof, scratch, *, interface_addon=None):
     """Build a temporary `GameData` tree overlaying `replaces` onto `game_lvl_pc`.
     Returns `(virt_root, virt_lvl_pc)` where `BFE_GAME_DIR` can point to `virt_root`."""
     virt_root = Path(scratch) / "virtual-game"
@@ -149,9 +329,15 @@ def build_virtual_game(game_lvl_pc, replaces, prof, scratch):
     if exe and exe.is_file():
         _link_or_copy(exe, virt_game_data / exe.name)
 
+    if interface_addon is not None and Path(interface_addon).is_dir():
+        addon_path = Path(interface_addon)
+        _mirror_tree(addon_path, virt_game_data / "addon" / addon_path.name)
+
     ignored = SWBF2_NO_EFFECT_TARGETS if prof.id == SWBF2 else SWBF1_NO_EFFECT_TARGETS
     for target, src in sorted(replaces.items()):
         if target in ignored or (prof.id == SWBF2 and target.startswith("movies/")):
+            continue
+        if prof.id == SWBF2 and is_user_script_target(target) and not user_script_has_effect(src):
             continue
         parts = _target_parts(target, Path(game_lvl_pc), prof)
         if not parts:
@@ -162,14 +348,69 @@ def build_virtual_game(game_lvl_pc, replaces, prof, scratch):
     return virt_root, virt_lvl_pc
 
 
-def extra_string_archives(replaces):
+def extra_string_archives(replaces, interface_addon=None):
     """Top-level replacement `.lvl` files outside the stock root archives
-    (such as patch localization archives)."""
+    (such as patch localization archives) plus any companion interface localization archive."""
     found = []
     for target, path in sorted(replaces.items()):
-        if "/" not in target and target.endswith(".lvl") and target not in STOCK_ROOT_ARCHIVES:
+        if (
+            "/" not in target
+            and target.endswith(".lvl")
+            and target not in STOCK_ROOT_ARCHIVES
+            and not is_user_script_target(target)
+        ):
             found.append((target, path))
+    if interface_addon is not None:
+        addon_path = Path(interface_addon)
+        loc = child(addon_path, "localize_main.lvl")
+        if loc is not None and loc.is_file():
+            found.append((f"addon/{addon_path.name.lower()}/localize_main.lvl", loc))
     return found
+
+
+def write_interface_scripts_config(interface_addon, public_dir):
+    """Record battle-relevant defaults and companion assets from an interface add-on
+    into `common/interface_scripts.json` so battles honor them without running menu scripts."""
+    if interface_addon is None:
+        return None
+    addon = Path(interface_addon)
+    hud_dir = child(addon, "HUD")
+    hud_variants = sorted(
+        p.stem.lower()
+        for p in (hud_dir.iterdir() if hud_dir and hud_dir.is_dir() else ())
+        if p.is_file() and p.suffix.lower() == ".lvl"
+    )
+    prem = child(addon, "_LVL_PREMUNGE")
+    has_no_award_weapons = bool(prem and child(prem, "NoAwardWeapons.lvl"))
+    has_tat_music_fix = bool(prem and child(prem, "TatMusicFix.lvl"))
+    scripts_dir = child(addon, "scripts")
+    has_ingame_controller = bool(scripts_dir and child(scripts_dir, "ingame_controller.lvl"))
+    if not (hud_variants or has_no_award_weapons or has_tat_music_fix or has_ingame_controller):
+        return None
+    wanted_hud = os.environ.get("BFE_INTERFACE_HUD", "").strip().lower().removesuffix(".lvl")
+    active_hud = (
+        wanted_hud if wanted_hud and wanted_hud in hud_variants
+        else next((h for h in ("hud_16x09", "hud_16x10", "hud_04x03") if h in hud_variants),
+                  hud_variants[0] if hud_variants else None)
+    )
+    # Default battle settings for the companion interface script pack:
+    # AI heroes on, hero voice-overs on, award effects off, award weapons on.
+    doc = {
+        "version": 1,
+        "defaults": {
+            "aiHero": True,
+            "heroVo": True,
+            "awardEffects": False,
+            "awardWeapons": True,
+        },
+        "hasIngameController": has_ingame_controller,
+        "hasNoAwardWeapons": has_no_award_weapons,
+        "hasTatMusicFix": has_tat_music_fix,
+        "hudVariants": hud_variants,
+        "activeHud": active_hud,
+    }
+    _write_json(Path(public_dir) / "common/interface_scripts.json", doc)
+    return doc
 
 
 def _read_json(path):
@@ -187,14 +428,16 @@ def _write_json(path, data):
     replace(temp, path)
 
 
-def merge_extra_strings(replaces, public_dir, base_dir, family):
-    """Merge `Locl` string tables from extra top-level `.lvl` archives into
-    `common/common.json` and (for 2005) `common/hud/presentation.json` language
-    tables. Returns the list of target names that contributed strings."""
+def merge_extra_strings(replaces, public_dir, base_dir, family, *, interface_addon=None, extra_archives=(), full_merge=False):
+    """Merge `Locl` string tables from extra top-level `.lvl` archives (and optional
+    add-on or companion localization archives) into `common/common.json` and (for 2005)
+    `common/hud/presentation.json` language tables. When `full_merge` is True (add-on
+    roots that are not merged by overlay), start from `base_dir/common/common.json`."""
     first = family == SWBF2
     by_lang = {}
     used = []
-    for target, path in extra_string_archives(replaces):
+    sources = list(extra_string_archives(replaces, interface_addon=interface_addon)) + list(extra_archives)
+    for target, path in sources:
         try:
             data = path.read_bytes()
         except OSError:
@@ -229,6 +472,12 @@ def merge_extra_strings(replaces, public_dir, base_dir, family):
             strings.update(active_extra)
             pub_common["strings"] = strings
             _write_json(pub_common_path, pub_common)
+        elif full_merge and base_common:
+            merged_common = dict(base_common)
+            strings = dict(merged_common.get("strings") or {})
+            strings.update(active_extra)
+            merged_common["strings"] = strings
+            _write_json(pub_common_path, merged_common)
         else:
             _write_json(pub_common_path, {"strings": dict(active_extra)})
 
@@ -266,6 +515,12 @@ def merge_extra_strings(replaces, public_dir, base_dir, family):
                     langs_map.update(updated_langs)
                     pub_pres["languages"] = langs_map
                     _write_json(pub_pres_path, pub_pres)
+                elif full_merge and base_pres:
+                    merged_pres = dict(base_pres)
+                    langs_map = dict(merged_pres.get("languages") or {})
+                    langs_map.update(updated_langs)
+                    merged_pres["languages"] = langs_map
+                    _write_json(pub_pres_path, merged_pres)
                 else:
                     _write_json(pub_pres_path, {"languages": updated_langs})
 
@@ -705,7 +960,7 @@ def overlay_inventory(public_dir):
     for path in sorted(p for p in public_dir.rglob("*") if p.is_file()):
         rel = path.relative_to(public_dir).as_posix()
         top = rel.split("/", 1)[0]
-        if rel in RECEIPT_FILES or top == ".locks":
+        if rel in RECEIPT_FILES or rel == ".prepare-mod-options.json" or top in (".locks", ".options"):
             continue
         files.append(rel)
         parts = rel.split("/")
@@ -714,17 +969,22 @@ def overlay_inventory(public_dir):
     return files, sorted(banks)
 
 
-def no_effect_notes(replaces, family, contributed_strings=()):
+def no_effect_notes(replaces, family, contributed_strings=(), handled_targets=()):
     """Human-readable notes for replacement targets that do not take effect here
     (excluding `shell.lvl`/`inshell.lvl`, which detection already notes)."""
     notes = []
     ignored = SWBF2_NO_EFFECT_TARGETS if family == SWBF2 else SWBF1_NO_EFFECT_TARGETS
     contributed = set(contributed_strings)
-    for target in sorted(replaces):
-        if target in ("shell.lvl", "inshell.lvl"):
+    handled = set(handled_targets)
+    for target, path in sorted(replaces.items()):
+        if target in ("shell.lvl", "inshell.lvl") or target in handled:
             continue
         if target in ignored:
             notes.append(f"{target}: not used by Battlefront Eternal.")
+        elif family == SWBF2 and is_user_script_target(target):
+            src = Path(path)
+            if src.is_file() and not user_script_has_effect(src):
+                notes.append(f"{target}: empty script slot (no effect).")
         elif family == SWBF2 and target.startswith("movies/"):
             notes.append(f"{target}: menu movies are not played for Battlefront II.")
         elif "/" not in target and target.endswith(".lvl") and target not in STOCK_ROOT_ARCHIVES and target not in contributed:

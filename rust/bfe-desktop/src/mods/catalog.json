@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "updated_at": "2026-11-30T03:45:00Z",
+  "updated_at": "2026-12-10T00:00:00Z",
   "mods": [
     {
       "id": "swbf2-bf2-remaster-harrisonfog",
@@ -20,16 +20,98 @@
       "download_urls": [],
       "sha256": null,
       "size_bytes": 0,
-      "listed_size_bytes": 3693671875,
+      "listed_size_bytes": 3693715336,
       "file_names": [
         "BF2_Remaster_Installer_November_Update.zip"
       ],
+      "identify": {
+        "titles": [
+          "Battlefront 2 Remaster",
+          "Battlefront II Remaster",
+          "BF2 Remaster"
+        ],
+        "archives": [
+          "maps.7z",
+          "sides.7z",
+          "spacemaps.7z"
+        ],
+        "products": [
+          "Battlefront 2 Remaster",
+          "Battlefront II Remaster",
+          "BF2 Remaster"
+        ],
+        "file_names": [
+          "BF2_Remaster_*",
+          "BF2 Remaster *",
+          "Battlefront 2 Remaster *",
+          "Battlefront_2_Remaster_*",
+          "Battlefront II Remaster *"
+        ]
+      },
+      "parts": [
+        {
+          "name": "Part 1: maps and menu",
+          "file_names": [
+            "BF2 Remaster Installer Part 1 - Maps and Menu May Update.exe",
+            "Battlefront 2 Remaster Installer Part 1 - Maps and Menu May Update.bin"
+          ],
+          "identify": {
+            "archives": [
+              "maps.7z"
+            ]
+          }
+        },
+        {
+          "name": "Part 2: sides",
+          "file_names": [
+            "BF2 Remaster Installer Part 2 - Sides May Update.exe",
+            "Battlefront 2 Remaster Installer Part 2 - Sides May Update.bin"
+          ],
+          "identify": {
+            "archives": [
+              "sides.7z"
+            ]
+          }
+        },
+        {
+          "name": "Part 3: space",
+          "file_names": [
+            "BF2 Remaster Installer Part 3 - Space December Update .exe",
+            "BF2 Remaster Installer Part 3 - Space December Update.exe",
+            "Battlefront 2 Remaster Installer Part 3 - Space December Update.bin"
+          ],
+          "identify": {
+            "archives": [
+              "spacemaps.7z"
+            ]
+          }
+        },
+        {
+          "name": "Umbara DLC",
+          "file_names": [
+            "BF2_Remaster_DLC_Installer_Umbara_Update.zip",
+            "BF2 Remaster DLC Installer - Umbara Update.exe"
+          ],
+          "identify": {
+            "titles": [
+              "DLC"
+            ],
+            "file_names": [
+              "*Remaster*DLC*"
+            ]
+          }
+        }
+      ],
       "archive_format": "zip",
+      "provides": [
+        "swbf2-unofficial-v13-patch"
+      ],
       "support": "later",
-      "support_note": "the folder its installer makes",
+      "support_note": "the latest Battlefront Eternal update",
+      "supported_from_level": 2,
       "licence": "Terms are silent on the mod's page (ModDB copy of 4 Nov 2026).",
       "picture_url": "https://media.moddb.com/images/mods/1/33/32011/Star_Wars_Battlefront_II_2005.14.png",
-      "description": "Harrisonfog's high detail overhaul of the stock ground and space maps, with Improved Sides Mod 3.0 and a sound pack. Published as a 3.44 GB zip that holds a Windows installer.",
+      "description": "Harrisonfog's high detail overhaul of the stock ground and space maps, with Improved Sides Mod 3.0 and a sound pack. Published as a 3.44 GB zip holding a Windows installer and its three parts; the Umbara DLC is a separate download.",
       "adds": [
         "Replaces every stock ground map with a high detail version",
         "Replaces the Clone Wars and Galactic Civil War space maps",
@@ -37,13 +119,17 @@
         "BF2 Sound Remaster sound pack",
         "Bundles [GT]Anakin's interface mod and the Unofficial v1.3 Patch"
       ],
-      "tested_with": null,
-      "test_status": "not-yet",
+      "tested_with": "Dec 2026 preview",
+      "test_status": "works-with-gaps",
       "gaps": [
-        "Get it from its page: ModDB serves files only through a mirror page with a short lived token behind a browser check",
-        "The zip holds an installer program, which this game never runs; it can be added once the player gives the installed files as a folder",
-        "Replaces stock map files, so it is a replacement pack and must stay off for Classic and for unmodded servers",
-        "Harrisonfog's optional Shader Patch preset is a separate download and cannot be supported (injected library)"
+        "Get it from its page: ModDB serves files only through a mirror page with a short lived token behind a browser check; once downloaded it is found in Downloads and installs in one click",
+        "The Umbara DLC comes from its own page; added the same way it joins this mod, as do the May 2026 installers (Parts 1 to 3) for players who have those",
+        "Its installer programs are never run: the parts are read as data, so its shortcuts and screen size setting are not made (none are needed here)",
+        "Battlefront Eternal draws its own menus, so the mod's menu screens, its menu movie and the installer's switch to the live action menu movie are not used",
+        "The Shader Patch program is never loaded: the look from its settings and Harrisonfog's preset is drawn by this engine's own renderer, on by default and switchable in the mod's options",
+        "On a server without the mod a player plays the game's own battles, keeping the mod's sound, interface and look where the server allows players' mods, never its maps or sides",
+        "A player without the mod sits out the battles of a server that runs it",
+        "The extra modes the bundled Unofficial v1.3 Patch adds to the game's own maps are not offered yet"
       ]
     },
     {
@@ -65,7 +151,8 @@
       "size_bytes": 0,
       "listed_size_bytes": 791414474,
       "file_names": [
-        "ConvoPackInstaller.exe"
+        "ConvoPackInstaller.exe",
+        "ConPack2.2Patch.exe"
       ],
       "archive_format": "exe",
       "requires": [
@@ -263,7 +350,7 @@
       "tested_with": null,
       "test_status": "not-yet",
       "gaps": [
-        "Get it from its page: ModDB mirror page with a short lived token (the author's MediaFire links are also click-through pages)",
+        "Get it from its page: ModDB serves files only through a mirror page with a short lived token behind a browser check",
         "Single player only, per the author",
         "Players report a crash on Geonosis after loading and missing effects"
       ]
@@ -345,7 +432,7 @@
       "tested_with": null,
       "test_status": "not-yet",
       "gaps": [
-        "Get it from its page: ModDB mirror page with a short lived token",
+        "Get it from its page: ModDB mirror page with a short lived token (alternate ModDB download page: https://www.moddb.com/games/star-wars-battlefront-ii/downloads/xbox-dlc-and-title-update-content-for-pc)",
         "The author warns of likely conflicts with other 2004 map conversions and mods that add Hero Assault"
       ]
     },
@@ -464,40 +551,6 @@
       ]
     },
     {
-      "id": "swbf1-red04-conversion-map-pack",
-      "game": "swbf1",
-      "name": "Red04's Conversion Map Pack",
-      "version": "1.2 (19 Apr 2019)",
-      "authors": [
-        "Red04SWBF"
-      ],
-      "kinds": [
-        "map"
-      ],
-      "page_url": "https://www.swbfgamers.com/index.php?topic=12851.0",
-      "download_urls": [],
-      "sha256": null,
-      "size_bytes": 0,
-      "archive_format": "exe",
-      "support": "later",
-      "support_note": "the folder its self-extracting archive makes",
-      "licence": "Terms are silent in the author's release topic (read 29 Nov 2026); it carries only a credits list.",
-      "picture_url": "https://i.ibb.co/jzJ4NCT/battlefront-2019-04-19-17-37-39-833.png",
-      "description": "Ten Battlefront II maps converted to the 2004 game for both eras on the stock sides, with multiplayer map info. From 1.1 on it ships as a self-extracting program on MEGA and SWBFGamers.",
-      "adds": [
-        "Coruscant, Dagobah, Death Star, Felucia, Kamino, Mustafar, Mygeeto, Polis Massa, Tantive IV, Utapau",
-        "Conquest for Clone Wars and Galactic Civil War",
-        "Multiplayer map info included"
-      ],
-      "tested_with": null,
-      "test_status": "not-yet",
-      "gaps": [
-        "Get it from its page: MEGA needs its own web page to download and SWBFGamers downloads need an account",
-        "Self-extracting program (.exe): this game never runs it; can be added once the player gives the extracted folders",
-        "The author lists collision holes and missing effects on some maps"
-      ]
-    },
-    {
       "id": "swbf1-scarif-beach",
       "game": "swbf1",
       "name": "Scarif: Beach",
@@ -604,8 +657,11 @@
       "tested_with": null,
       "test_status": "not-yet",
       "gaps": [
-        "Get it from its page: ModDB mirror page with a short lived token (SWBFGamers copy needs an account)",
+        "Get it from its page: ModDB mirror page with a short lived token",
         "Author's known issues: random muzzle flashes, missing sounds when sound memory overflows on the stock game, AI pilots rarely leave fighters"
+      ],
+      "file_names": [
+        "Serejas_Umbara_Shadow_Forest.rar"
       ]
     },
     {
@@ -677,6 +733,9 @@
       "gaps": [
         "Get it from its page: ModDB mirror page with a short lived token",
         "Install folder and known issues are not stated on the page"
+      ],
+      "file_names": [
+        "Serejas_Naboo_City_of_Theed.rar"
       ]
     },
     {
@@ -712,7 +771,7 @@
       "tested_with": null,
       "test_status": "not-yet",
       "gaps": [
-        "Get it from its page: ModDB mirror page with a short lived token",
+        "Get it from its page: ModDB mirror page with a short lived token (direct ModDB download page: https://www.moddb.com/mods/visually-improved-sides-mod/downloads/visually-improved-sides-mod-version-10)",
         "Replacement pack: must stay off for Classic; online use only where it changes nothing the battle reads (side files usually do)",
         "Author's known issues: weapons may misfire with too many weapon effects; low detail models switch in more often"
       ]
@@ -729,19 +788,19 @@
         "map",
         "side"
       ],
-      "page_url": "https://www.nexusmods.com/starwarsbattlefront/mods/400",
+      "page_url": "https://www.moddb.com/mods/swbf1-and-2-mod",
       "download_urls": [],
       "sha256": null,
       "size_bytes": 0,
       "listed_size_bytes": 669288517,
       "file_names": [
-        "SWBF 1 and 2 Mixed-400-1-2-1640237656.zip",
-        "SWBF1_and_2_MOD.2.zip"
+        "SWBF1_and_2_MOD.2.zip",
+        "SWBF 1 and 2 Mixed-400-1-2-1640237656.zip"
       ],
       "archive_format": "zip",
       "support": "now",
       "support_note": null,
-      "licence": "Nexus permissions set by the author: \"You are not allowed to upload this file to other sites under any circumstances\"; permission needed to modify it or use its assets. The author also publishes it on ModDB.",
+      "licence": "Nexus permissions set by the author: \"You are not allowed to upload this file to other sites under any circumstances\"; permission needed to modify it or use its assets. Published by the author on ModDB and Nexus Mods.",
       "picture_url": "https://staticdelivery.nexusmods.com/mods/1494/images/400/400-1636325107-1618274427.png",
       "description": "All the Battlefront II ground maps in the 2004 game, 40 units a side, 350 reinforcements and harder AI. A 669 MB zip with addon folders plus replacement mission, core and side files.",
       "adds": [
@@ -752,7 +811,7 @@
       "tested_with": null,
       "test_status": "not-yet",
       "gaps": [
-        "Get it from its page: Nexus needs a signed in account and its own download flow; the ModDB copy uses a mirror token",
+        "Get it from its page: ModDB mirror page with a short lived token (official Nexus Mods mirror at https://www.nexusmods.com/starwarsbattlefront/mods/400 requires a signed-in Nexus account)",
         "Replacement pack: must stay off for Classic and for unmodded servers",
         "40 against 40 battles were tuned for the stock game's limits"
       ]

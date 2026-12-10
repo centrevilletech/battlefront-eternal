@@ -2942,3 +2942,102 @@ fn a_craft_taking_off_still_holds_its_spot() {
     let f = space.fighters[me].clone_view();
     assert!(PilotBots::spot_taken(&w, &f, space.fighters[2].position), "no setting down over a rising craft");
 }
+
+#[test]
+fn a_bot_flies_and_fires_a_six_weapon_fighter_without_panicking() {
+    use crate::space::flight::{SpacePilotId, SpacePilotInput};
+
+    let blaster = |seat: u8, channel: u8| SpaceWeaponSpec {
+        name: format!("test_blaster_{seat}_{channel}"),
+        seat,
+        channel,
+        ai_targets_vehicle: true,
+        max_range: 900.0,
+        velocity: 900.0,
+        shot_delay: 0.12,
+        rounds_per_clip: 20,
+        max_damage: 1.0,
+        ..Default::default()
+    };
+    let sixth_missile = SpaceWeaponSpec {
+        name: String::from("test_sixth_lock_missile"),
+        seat: 0,
+        channel: 1,
+        ai_targets_vehicle: true,
+        max_range: 600.0,
+        velocity: 450.0,
+        shot_delay: 0.2,
+        rounds_per_clip: 6,
+        lock_on_range: 600.0,
+        target_lock_max_distance: 650.0,
+        lock_time: 0.15,
+        lock_on_angle_deg: 35.0,
+        max_damage: 1.0,
+        ..Default::default()
+    };
+    let profile = SpaceFlightProfile {
+        class_name: String::from("test_six_weapon_flyer"),
+        seat_count: 3,
+        weapons: vec![
+            blaster(0, 0),
+            blaster(1, 2),
+            blaster(1, 3),
+            blaster(2, 4),
+            blaster(2, 5),
+            sixth_missile,
+        ],
+        ..fighter_profile()
+    };
+    assert_eq!(profile.weapons.len(), 6);
+
+    let craft = [(0, 1, [0.0, 0.0, 0.0]), (0, 2, [0.0, 0.0, 220.0])];
+    let (mut w, bots) = scene(
+        vec![profile],
+        &craft,
+        &[(1, [4.0, 0.0, 0.0]), (2, [4.0, 0.0, 220.0])],
+        &[],
+        |_, _| Vec::new(),
+    );
+    let receipt = w.space_board_seat(&bots[0], 0, 0).expect("bot boards pilot seat");
+    let life = w.sim.store.unit.get(bots[0].reference()).unwrap().generation;
+    let slot = bots[0].reference().slot as usize;
+    w.space_mut().unwrap().pilots.bots[slot] = Bot {
+        phase: PilotPhase::Fight,
+        receipt: Some(receipt),
+        craft: 0,
+        seat: 0,
+        ..Bot::fresh(life, 0)
+    };
+    let enemy_owner = w.space_launch_owner(&bots[1]).unwrap();
+    w.space_mut().unwrap().fighters[1].pilot = Some(SpacePilotId {
+        owner: enemy_owner,
+        team: 2,
+        is_human: false,
+        repair_capable: false,
+    });
+    fly(&mut w, 0, [0.0, 0.0, 0.0]);
+    fly(&mut w, 1, [0.0, 0.0, 220.0]);
+
+    for _ in 0..90 {
+        assert!(w.space_step_tick(SPACE_FIXED_DT));
+        after_ai_in(&mut w, SPACE_FIXED_DT);
+    }
+    let space = w.space().unwrap();
+    assert!(space.fighters[0].alive, "six-weapon fighter stays alive under bot control");
+    assert_eq!(space.profiles[0].weapons.len(), 6);
+
+    // Explicitly exercise weapon slot index 5 through the combat firing path.
+    w.space_mut().unwrap().fighters[0].pending_input = SpacePilotInput {
+        weapon_index: Some(5),
+        fire_primary: true,
+        lock_target: true,
+        ..Default::default()
+    };
+    for _ in 0..10 {
+        assert!(w.space_step_tick(SPACE_FIXED_DT));
+    }
+    assert!(
+        w.space().unwrap().fighters[0].weapons[5].shots_fired > 0,
+        "sixth weapon slot fires cleanly without panicking"
+    );
+}

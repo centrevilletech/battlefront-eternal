@@ -79,6 +79,9 @@ pub struct BattleContent {
     pub effects: Vec<(String, crate::effects::Effects)>,
     /// The mission's visual resources are held outside the content used for network definitions.
     mission_effects: Option<Authored>,
+    /// Client-only presentation choice for medal buff aura particles (`award-effects`).
+    /// Never read by simulation or included in admission digests.
+    pub award_effects: bool,
     /// The map's placed effects: each plays its (prefixed) effect group.
     pub environment_instances: Vec<EnvironmentInstance>,
     /// The fountains' basins: centre and radius.
@@ -99,6 +102,15 @@ pub struct BattleContent {
     /// Optional 2005 drawing-only props attached to placed objects (`attached/<map>/`).
     /// Never read by simulation or included in the content fingerprint.
     pub attached_props: Option<AttachedProps>,
+    /// A 2005 mod's post effects (`common/post-effects.json`, tools/zero_post_effects.py), drawn
+    /// in place of the game's own bloom and soft focus. None (no such file, or one that cannot be
+    /// read) draws the battle as the game does. Drawing only, outside the content fingerprint.
+    pub post_effects: Option<Value>,
+    /// What the enabled mods changed in this battle's content root (none for the library): the
+    /// Enhanced looks step aside wherever a mod replaced what they would change.
+    pub mod_changes: bfe_content::mods_changes::ModChanges,
+    /// A mod's class looks from its user scripts (drawing only; none for the library).
+    pub looks: crate::looks::Looks,
 }
 
 /// Optional 2005 drawing-only props attached to placed objects (`attached/<map>/`).
@@ -553,7 +565,7 @@ impl Loader {
         }
         // a class's textures come from its own side first
         // (`side.texture(name) || anyTexture(name)`).
-        let (actors, skins) = load_actors_and_skins(&content, &resolve, &mut textures, true)?;
+        let (actors, skins) = load_actors_and_skins(&content, &Default::default(), &resolve, &mut textures, true)?;
         let mut units: Vec<(String, bfe_presentation::unit_content::Input)> = content
             .actors
             .iter()
@@ -663,6 +675,7 @@ impl Loader {
             first_person,
             effects,
             mission_effects: None,
+            award_effects: true,
             environment_instances,
             environment_basins,
             buildings_bvh,
@@ -671,6 +684,9 @@ impl Loader {
             craft_rigs: Vec::new(),
             energy: Vec::new(),
             attached_props: None,
+            post_effects: None,
+            mod_changes: bfe_content::mods_changes::ModChanges::read(&self.root),
+            looks: Default::default(),
         })
     }
     /// Load display resources with the team, class and spawn policy resolved by the mission authority.
@@ -727,6 +743,11 @@ impl Loader {
             .map_admission;
         let map_path = format!("maps/{map}");
         let mission = admission.mission_name.as_deref().ok_or("missing effect mission id")?;
+        let mut looks = crate::looks::Looks::read(&source, &content.battle, mission);
+        if !looks.classes.is_empty() {
+            let unbound = crate::animation2::unbound_looks(&content, &|path| textures.read(path), &looks)?;
+            looks.step_aside(&unbound);
+        }
         if !mission.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')) {
             return Err("invalid effect mission id".into());
         }
@@ -885,7 +906,7 @@ impl Loader {
             effect_textures.get(&name.to_lowercase()).cloned()
         }, &mut textures)?;
 
-        let (actors, skins) = load_actors_and_skins(&content, &resolve, &mut textures, false)?;
+        let (actors, skins) = load_actors_and_skins(&content, &looks, &resolve, &mut textures, false)?;
 
         let swbf2_battle = content
             .battle
@@ -969,8 +990,13 @@ impl Loader {
         let energy = textures.read(&format!("energy/{map}.json")).ok()
             .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
             .map(|json| energy_materials(&json)).unwrap_or_default();
+        // A mod's post effects, when its settings were prepared (none for the game itself).
+        let post_effects = textures.read("common/post-effects.json").ok()
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+            .filter(|json| json["version"].as_f64() == Some(1.0));
         let prop_attributes = swbf2_battle.map_admission.props_attributes_buf.as_deref()
             .map(<[u8]>::to_vec).unwrap_or_default();
+        let award_effects = read_award_effects_enabled(&self.root);
         Ok(BattleContent {
             prop_attributes,
             family: GameFamily::Swbf2,
@@ -990,6 +1016,7 @@ impl Loader {
             first_person: None,
             effects,
             mission_effects,
+            award_effects,
             environment_instances,
             environment_basins: Vec::new(),
             buildings_bvh,
@@ -998,9 +1025,103 @@ impl Loader {
             craft_rigs,
             energy,
             attached_props,
+            post_effects,
+            mod_changes: bfe_content::mods_changes::ModChanges::read(&self.root),
+            looks,
         })
     }
 }
+fn parse_on_off(v: &Value) -> Option<bool> {
+    if let Some(s) = v.as_str() {
+        if s.eq_ignore_ascii_case("on") || s.eq_ignore_ascii_case("true") {
+            return Some(true);
+        } else if s.eq_ignore_ascii_case("off") || s.eq_ignore_ascii_case("false") {
+            return Some(false);
+        }
+    } else if let Some(b) = v.as_bool() {
+        return Some(b);
+    }
+    None
+}
+
+/// Resolve client-only medal buff aura visibility from `mod-options.json` (player choice,
+/// enabled mods only) falling back to `common/interface_scripts.json` (`defaults.awardEffects`),
+/// defaulting to on.
+pub fn award_effects_from_json(mod_options: Option<&[u8]>, interface_scripts: Option<&[u8]>) -> bool {
+    if let Some(raw) = mod_options {
+        if let Ok(doc) = serde_json::from_slice::<Value>(raw) {
+            if doc.get("enabled").and_then(Value::as_bool) != Some(false) {
+                if let Some(v) = doc
+                    .get("choices")
+                    .and_then(|c| c.get("award-effects"))
+                    .and_then(parse_on_off)
+                {
+                    return v;
+                }
+            }
+            if let Some(mods) = doc.get("mods").and_then(Value::as_object) {
+                let enabled_ids: Option<Vec<&str>> = doc
+                    .get("enabled")
+                    .and_then(Value::as_array)
+                    .map(|arr| arr.iter().filter_map(Value::as_str).collect());
+                // The mods in load order (the file's "order"; the map itself is sorted by id),
+                // so the last mod that sets the choice wins, as everywhere else in a composition.
+                let order: Vec<&str> = doc
+                    .get("order")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .filter(|id| mods.contains_key(*id))
+                    .collect();
+                let rest = mods.keys().map(String::as_str).filter(|id| !order.contains(id));
+                let mut chosen = None;
+                for id in order.iter().copied().chain(rest) {
+                    let Some(entry) = mods.get(id) else { continue };
+                    if let Some(allowed) = &enabled_ids {
+                        if !allowed.contains(&id) {
+                            continue;
+                        }
+                    }
+                    if entry.get("enabled").and_then(Value::as_bool) == Some(false) {
+                        continue;
+                    }
+                    if let Some(v) = entry
+                        .get("choices")
+                        .and_then(|c| c.get("award-effects"))
+                        .and_then(parse_on_off)
+                    {
+                        chosen = Some(v);
+                    }
+                }
+                if let Some(v) = chosen {
+                    return v;
+                }
+            }
+        }
+    }
+    if let Some(raw) = interface_scripts {
+        if let Ok(doc) = serde_json::from_slice::<Value>(raw) {
+            if let Some(v) = doc
+                .get("defaults")
+                .and_then(|d| d.get("awardEffects"))
+                .and_then(Value::as_bool)
+            {
+                return v;
+            }
+        }
+    }
+    true
+}
+
+/// Read client-only `award-effects` presentation choice from a prepared family content root.
+pub fn read_award_effects_enabled(root: &Path) -> bool {
+    let dir = family_dir(root, GameFamily::Swbf2);
+    let mod_options = std::fs::read(dir.join("mod-options.json")).ok();
+    let interface_scripts = std::fs::read(dir.join("common/interface_scripts.json")).ok();
+    award_effects_from_json(mod_options.as_deref(), interface_scripts.as_deref())
+}
+
 type SkinOverrides = Vec<(String, Vec<Option<usize>>)>;
 
 /// Both games pose a walker with its own mode clips and aim its blasters at the target.
@@ -1057,6 +1178,7 @@ fn add_walkers(content: &Content, units: &mut Vec<(String, bfe_presentation::uni
 
 fn load_actors_and_skins(
     content: &Content,
+    looks: &crate::looks::Looks,
     resolve: &impl Fn(&str) -> Option<String>,
     textures: &mut Library,
     warn_missing_skin: bool,
@@ -1084,9 +1206,23 @@ fn load_actors_and_skins(
             textures,
         )?);
     }
+    // A mod's look bodies, their pictures that mod's own first (the game reads its look archives
+    // before the armies).
+    let look_resolve = |dir: &str, side: &str, name: &str| looks.texture(dir, name).cloned().or_else(|| side_resolve(side, name));
+    for body in &looks.bodies {
+        let side = looks
+            .classes
+            .iter()
+            .find(|c| c.body.as_deref() == Some(body.key.as_str()))
+            .and_then(|c| c.unit.split_once('/'))
+            .map_or("", |(side, _)| side);
+        actors.push(actor_mesh(&body.key, &body.files, &|t: &str| look_resolve(&body.dir, side, t), textures)?);
+    }
     let mut skins = Vec::new();
     for side in &content.battle.sides {
         for (class, def) in side.units.as_object().into_iter().flat_map(|u| u.entries()) {
+            let look = looks.class(&side.name, class);
+            let def = look.map_or(def, |l| &l.def);
             let wanted = ["OverrideTexture", "OverrideTexture2"].map(|key| {
                 def.get(key)
                     .and_then(Authored::as_str)
@@ -1096,16 +1232,24 @@ fn load_actors_and_skins(
                 continue;
             }
             let model = def.get("model").and_then(Authored::as_str).unwrap_or("");
-            let key = format!("{}/{model}", side.name);
-            let (Some((_, body)), Some(mesh)) = (
-                content.battle.bodies.iter().find(|(n, _)| *n == key),
-                actors.iter().find(|a| a.name == key),
-            ) else {
+            let key = look.and_then(|l| l.body.clone()).unwrap_or_else(|| format!("{}/{model}", side.name));
+            let body = content
+                .battle
+                .bodies
+                .iter()
+                .find(|(n, _)| *n == key)
+                .map(|(_, body)| body)
+                .or_else(|| looks.body(&key).map(|b| &b.files));
+            let (Some(body), Some(mesh)) = (body, actors.iter().find(|a| a.name == key)) else {
                 continue;
             };
             let mut skin = mesh.textures.clone();
             for (slot, name) in override_slots(&body.def, wanted) {
-                match side_resolve(&side.name, name) {
+                let found = match look {
+                    Some(look) => look_resolve(&look.dir, &side.name, name),
+                    None => side_resolve(&side.name, name),
+                };
+                match found {
                     Some(path) => skin[slot] = Some(textures.load(&path)?),
                     None if warn_missing_skin => eprintln!(
                         "native unit admission: class {}/{class} skin {name} has no texture; it keeps its body's",
@@ -2278,5 +2422,29 @@ mod energy_tests {
         let file = |count: usize| serde_json::json!({"version": 1, "materials": vec![row.clone(); count]});
         assert_eq!(energy_materials(&file(MAX_ENERGY_MATERIALS)).len(), MAX_ENERGY_MATERIALS);
         assert!(energy_materials(&file(MAX_ENERGY_MATERIALS + 1)).is_empty());
+    }
+
+    #[test]
+    fn award_effects_reads_mod_options_over_interface_defaults() {
+        assert!(award_effects_from_json(None, None));
+        let iface_off = br#"{"version":1,"defaults":{"awardEffects":false,"awardWeapons":true}}"#;
+        assert!(!award_effects_from_json(None, Some(iface_off)));
+        let mod_on = br#"{"mods":{"pack-a":{"enabled":true,"choices":{"award-effects":"on"}}}}"#;
+        assert!(award_effects_from_json(Some(mod_on), Some(iface_off)));
+        let mod_off = br#"{"mods":{"pack-a":{"enabled":true,"choices":{"award-effects":"off"}}}}"#;
+        assert!(!award_effects_from_json(Some(mod_off), None));
+        let flat_off = br#"{"choices":{"award-effects":"off"},"flagFiles":[]}"#;
+        assert!(!award_effects_from_json(Some(flat_off), None));
+        let disabled_ignored = br#"{"mods":{"pack-a":{"enabled":false,"choices":{"award-effects":"off"}}}}"#;
+        assert!(award_effects_from_json(Some(disabled_ignored), None));
+        let mixed_enabled = br#"{"mods":{"pack-a":{"enabled":true,"choices":{"award-effects":"on"}},"pack-b":{"enabled":false,"choices":{"award-effects":"off"}}}}"#;
+        assert!(award_effects_from_json(Some(mixed_enabled), Some(iface_off)));
+        let enabled_list = br#"{"enabled":["pack-b"],"mods":{"pack-a":{"choices":{"award-effects":"off"}},"pack-b":{"choices":{"award-effects":"on"}}}}"#;
+        assert!(award_effects_from_json(Some(enabled_list), Some(iface_off)));
+        // Two mods set it: the one that loads last wins, whatever the alphabet says.
+        let b_last = br#"{"order":["pack-a","pack-b"],"mods":{"pack-a":{"choices":{"award-effects":"off"}},"pack-b":{"choices":{"award-effects":"on"}}}}"#;
+        assert!(award_effects_from_json(Some(b_last), None));
+        let a_last = br#"{"order":["pack-b","pack-a"],"mods":{"pack-a":{"choices":{"award-effects":"off"}},"pack-b":{"choices":{"award-effects":"on"}}}}"#;
+        assert!(!award_effects_from_json(Some(a_last), None));
     }
 }

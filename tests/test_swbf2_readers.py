@@ -304,6 +304,11 @@ class Swbf2ReaderTests(unittest.TestCase):
         self.assertEqual(zlib.decompress(data), b"routes")
         with self.assertRaises(ValueError):
             zero_swbf2.parse_plnp(body, 0, len(body) - 1)
+        # Alignment padding counted in the chunk's size is no block; other trailing bytes are.
+        padded = body + b"\0\0"
+        self.assertEqual(zero_swbf2.parse_plnp(padded, 0, len(padded)), (index, data))
+        with self.assertRaises(ValueError):
+            zero_swbf2.parse_plnp(body + b"\0\0\1", 0, len(body) + 3)
 
     def test_animation_group_keeps_every_binding_and_key(self):
         head = chunk(b"INFO", b"motion\0" + struct.pack("<fBB", 4., 1, 1))

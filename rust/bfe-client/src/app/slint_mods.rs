@@ -8,8 +8,8 @@ use super::mods_manager::{
     initials, kinds_label, Fact, ModsManager, Outcome, Sheet, Tab, GAMES,
 };
 use super::slint_models::sync_rows;
-use super::slint_ui::{GameUi, ModCardItem, ModFact, ModRowItem, ModStep, ModsModel, Theme};
-use bfe_desktop::mods::{size_text, CatalogueEntry, CatalogueTestStatus};
+use super::slint_ui::{GameUi, ModCardItem, ModFact, ModOptionItem, ModRowItem, ModStep, ModsModel, Theme};
+use bfe_desktop::mods::{is_failure, size_text, CatalogueEntry, CatalogueTestStatus, ModConflictOver, ModRequireWhy};
 use bfe_family::GameFamily;
 use slint::{ComponentHandle, Image, SharedString, VecModel};
 use std::cell::RefCell;
@@ -30,6 +30,8 @@ pub(super) enum ModsAction {
     DetailPrimary,
     DetailPage,
     DetailClosed,
+    OptionStepped(usize, i32),
+    OptionsReset,
     PickArchive,
     PickFolder,
     LinkEdited(String),
@@ -45,6 +47,7 @@ pub(super) struct ModsUi {
     actions: Rc<RefCell<Vec<ModsAction>>>,
     rows: Rc<VecModel<ModRowItem>>,
     cards: Rc<VecModel<ModCardItem>>,
+    detail_options: Rc<VecModel<ModOptionItem>>,
     detail_facts: Rc<VecModel<ModFact>>,
     sheet_facts: Rc<VecModel<ModFact>>,
     sheet_warnings: Rc<VecModel<SharedString>>,
@@ -60,6 +63,7 @@ pub(super) fn register(root: &GameUi) -> ModsUi {
         actions: Rc::new(RefCell::new(Vec::new())),
         rows: Rc::new(VecModel::default()),
         cards: Rc::new(VecModel::default()),
+        detail_options: Rc::new(VecModel::default()),
         detail_facts: Rc::new(VecModel::default()),
         sheet_facts: Rc::new(VecModel::default()),
         sheet_warnings: Rc::new(VecModel::default()),
@@ -69,6 +73,7 @@ pub(super) fn register(root: &GameUi) -> ModsUi {
     };
     model.set_rows(ui.rows.clone().into());
     model.set_cards(ui.cards.clone().into());
+    model.set_detail_options(ui.detail_options.clone().into());
     model.set_detail_facts(ui.detail_facts.clone().into());
     model.set_sheet_facts(ui.sheet_facts.clone().into());
     model.set_sheet_warnings(ui.sheet_warnings.clone().into());
@@ -111,6 +116,11 @@ pub(super) fn register(root: &GameUi) -> ModsUi {
     on!(on_detail_primary_activated, ModsAction::DetailPrimary);
     on!(on_detail_page_opened, ModsAction::DetailPage);
     on!(on_detail_closed, ModsAction::DetailClosed);
+    {
+        let q = ui.actions.clone();
+        model.on_option_stepped(move |i, d| q.borrow_mut().push(ModsAction::OptionStepped(index(i), d)));
+    }
+    on!(on_options_reset, ModsAction::OptionsReset);
     on!(on_pick_archive, ModsAction::PickArchive);
     on!(on_pick_folder, ModsAction::PickFolder);
     on!(on_link_edited, |s| ModsAction::LinkEdited(s.to_string()));
@@ -182,6 +192,14 @@ pub(super) fn drain(ui: &ModsUi, mgr: &mut ModsManager, keys_pressed: bool) -> O
             ModsAction::DetailClosed => {
                 mgr.card_detail = false;
                 mgr.zone = super::mods_manager::Zone::List;
+            }
+            ModsAction::OptionStepped(i, d) => {
+                mgr.zone = super::mods_manager::Zone::Detail;
+                mgr.detail_cursor = i;
+                mgr.step_mod_option(i, d);
+            }
+            ModsAction::OptionsReset => {
+                mgr.reset_selected_options();
             }
             ModsAction::PickArchive => mgr.pick(false),
             ModsAction::PickFolder => mgr.pick(true),
@@ -303,8 +321,8 @@ pub(super) fn sync(root: &GameUi, ui: &mut ModsUi, mgr: &mut ModsManager) {
     let enabled_of_game: Vec<u32> = mgr.shown_rows().iter().filter_map(|m| m.order).collect();
     let first_order = enabled_of_game.iter().min().copied();
     let last_order = enabled_of_game.iter().max().copied();
-    // Each row as it shows, with the picture file it still needs decoded.
-    let rows_src: Vec<(ModRowItem, Option<PathBuf>)> = mgr
+    // Each row as it shows, with the picture file it still needs decoded and its mod (id, game).
+    let rows_src: Vec<(ModRowItem, Option<PathBuf>, String, GameFamily)> = mgr
         .shown_rows()
         .iter()
         .map(|m| {
@@ -313,7 +331,7 @@ pub(super) fn sync(root: &GameUi, ui: &mut ModsUi, mgr: &mut ModsManager) {
             let game_ready = mgr.prepared[usize::from(r.game == GameFamily::Swbf2)];
             let (status, warn) = if !game_ready {
                 ("GAME NOT PREPARED", true)
-            } else if !r.problems.is_empty() {
+            } else if r.problems.iter().any(|p| is_failure(p)) {
                 ("PROBLEM", true)
             } else if needs_prep {
                 ("NOT PREPARED", true)
@@ -342,11 +360,13 @@ pub(super) fn sync(root: &GameUi, ui: &mut ModsUi, mgr: &mut ModsManager) {
                 can_move_down: m.enabled && m.order.is_some() && m.order != last_order,
                 conflict: !mgr.conflicts_of(&r.id).is_empty(),
             };
-            (item, m.picture_path.clone())
+            (item, m.picture_path.clone(), r.id.clone(), r.game)
         })
         .collect();
     let mut rows = Vec::with_capacity(rows_src.len());
-    for (mut item, picture) in rows_src {
+    for (mut item, picture, id, game) in rows_src {
+        // A mod bringing no picture of its own shows its featured card's.
+        let picture = picture.or_else(|| mgr.featured_picture(&id, game));
         if let Some(image) = ui.image(picture.as_deref(), &mut budget) {
             item.has_picture = true;
             item.picture = image;
@@ -635,21 +655,49 @@ fn sync_detail(
                 .collect();
             list.push(warn("NEEDS", format!("Not installed yet: {}.", names.join(", "))));
         }
-        for c in mgr.conflicts_of(&r.id) {
-            let others: Vec<String> = c.mod_ids.iter().filter(|i| **i != r.id).map(|i| mgr.mod_name(i)).collect();
-            let wins = c.winner_id == r.id;
+        for wait in &m.waiting_requires {
+            let name = mgr.mod_name(&wait.provider);
             list.push(warn(
-                "CONFLICT",
-                format!(
-                    "{} also replaces {} ({}). {} wins because it is later in the load order.",
-                    others.join(", "),
-                    c.target.rsplit('/').next().unwrap_or(&c.target).trim_end_matches(".lvl"),
-                    kinds_label(&[c.kind]).to_lowercase(),
-                    if wins { r.name.clone() } else { mgr.mod_name(&c.winner_id) }
-                ),
+                "NEEDS",
+                match wait.why {
+                    ModRequireWhy::Off => format!("{name} has what it needs: turn {name} on."),
+                    ModRequireWhy::NotPrepared => format!("{name} has what it needs: prepare {name} first."),
+                    ModRequireWhy::LoadsAfter => {
+                        format!("{name} has what it needs: move {name} earlier in the load order than {}.", r.name)
+                    }
+                    ModRequireWhy::Cycle => format!(
+                        "{name} has what it needs, but {name} needs {} in turn: no load order puts each before the other.",
+                        r.name
+                    ),
+                },
             ));
         }
-        for p in &r.problems {
+        for c in mgr.conflicts_of(&r.id) {
+            let others_list: Vec<String> = c.mod_ids.iter().filter(|i| **i != r.id).map(|i| mgr.mod_name(i)).collect();
+            let others = others_list.join(", ");
+            let winner = if c.winner_id == r.id { r.name.clone() } else { mgr.mod_name(&c.winner_id) };
+            let text = match c.over {
+                ModConflictOver::File => format_conflict_detail(c, &others_list, &winner),
+                ModConflictOver::AddOnFolder => format!(
+                    "{others} also carries the add-on folder {}. Where both change the same files, {winner} wins because it is later in the load order.",
+                    c.target
+                ),
+                ModConflictOver::Map => format!(
+                    "{others} also adds a map named {}. The map of {winner} plays because it is later in the load order.",
+                    c.target
+                ),
+                ModConflictOver::Mission => {
+                    let mission = r.missions.iter().find(|m| m.id == c.target).map_or_else(
+                        || c.target.clone(),
+                        |m| super::mods_manager::missions_line(std::slice::from_ref(m)),
+                    );
+                    format!("{others} also adds the mission {mission}. The one of {winner} plays because it is later in the load order.")
+                }
+            };
+            list.push(warn("CONFLICT", text));
+        }
+        let (failures, notes): (Vec<&String>, Vec<&String>) = r.problems.iter().partition(|p| is_failure(p));
+        for p in failures {
             list.push(warn("PROBLEM", p.clone()));
         }
         if m.needs_prepare() {
@@ -676,14 +724,21 @@ fn sync_detail(
         if let Some(l) = &r.licence {
             list.push(fact("LICENCE OR PERMISSION", l.clone()));
         }
+        if !notes.is_empty() {
+            list.push(fact("NOTES", notes.iter().map(|n| format!("\u{2022} {n}")).collect::<Vec<_>>().join("\n")));
+        }
         let (badge, kind) = if m.enabled && !mgr.classic_only { ("ON", 1) } else if mgr.classic_only { ("CLASSIC ONLY", 0) } else { ("OFF", 0) };
+        // A mod bringing no picture of its own shows its featured card's.
+        let picture = m.picture_path.clone().or_else(|| {
+            cards.iter().find(|(e, _)| e.id == r.id && e.game == r.game).and_then(|(_, pic)| pic.clone())
+        });
         (
             r.name.clone(),
             byline(&r.authors),
             badge,
             kind,
             r.description.clone(),
-            m.picture_path.clone(),
+            picture,
             initials(&r.name),
             game_tag(r.game),
             r.page_url.clone().unwrap_or_default(),
@@ -696,6 +751,36 @@ fn sync_detail(
     set_text(model.get_detail_badge(), badge, |s| model.set_detail_badge(s));
     model.set_detail_badge_kind(badge_kind);
     set_text(model.get_detail_text(), &text, |s| model.set_detail_text(s));
+    let (option_rows, can_reset) = mgr.selected_option_rows();
+    let option_note = if option_rows.is_empty() {
+        String::new()
+    } else if mgr.zone == super::mods_manager::Zone::Detail && mgr.detail_cursor < option_rows.len() {
+        option_rows[mgr.detail_cursor].note.clone()
+    } else {
+        option_rows[0].note.clone()
+    };
+    let mut section_count = 0i32;
+    let slint_opts: Vec<ModOptionItem> = option_rows
+        .into_iter()
+        .map(|o| {
+            if !o.section.is_empty() {
+                section_count += 1;
+            }
+            ModOptionItem {
+                section: o.section.into(),
+                label: o.label.into(),
+                value: o.value.into(),
+                note: o.note.into(),
+                changed: o.changed,
+                disabled: o.disabled,
+                server_choice: o.server_choice,
+                sections_before: section_count,
+            }
+        })
+        .collect();
+    sync_rows(&ui.detail_options, &slint_opts);
+    set_text(model.get_detail_option_note(), &option_note, |s| model.set_detail_option_note(s));
+    model.set_detail_options_can_reset(can_reset);
     sync_rows(&ui.detail_facts, &facts(&list));
     model.set_detail_has_picture(image.is_some());
     if let Some(image) = image {
@@ -745,7 +830,7 @@ fn sync_sheet(model: &ModsModel, ui: &mut ModsUi, mgr: &ModsManager) {
                 String::new(),
             )
         }
-        Some(Sheet::Confirm { inspection, meta, catalogue_entry, found, .. }) => {
+        Some(Sheet::Confirm { inspection, meta, catalogue_entry, found, choose_game, .. }) => {
             let (f, w) = mgr.confirm_facts();
             facts_list = f;
             warnings = w;
@@ -754,13 +839,25 @@ fn sync_sheet(model: &ModsModel, ui: &mut ModsUi, mgr: &ModsManager) {
                 .map(entry_display_name)
                 .or_else(|| meta.as_deref().and_then(|m| m.name.clone()))
                 .unwrap_or_else(|| inspection.suggested_name.clone());
+            let (eyebrow, text, accept, cancel) = if *choose_game {
+                (
+                    "WHICH GAME IS IT FOR?".to_string(),
+                    "Its files do not say which game it was made for. Choose its game (Escape cancels).".to_string(),
+                    "BATTLEFRONT II (2005)",
+                    "BATTLEFRONT (2004)",
+                )
+            } else if found.is_some() {
+                ("FOUND IN YOUR DOWNLOADS: INSTALL THIS?".to_string(), String::new(), "INSTALL", "CANCEL")
+            } else {
+                ("ABOUT TO INSTALL".to_string(), String::new(), "INSTALL", "CANCEL")
+            };
             (
                 "confirm",
-                if found.is_some() { "FOUND IN YOUR DOWNLOADS: INSTALL THIS?".to_string() } else { "ABOUT TO INSTALL".to_string() },
+                eyebrow,
                 name.clone(),
-                String::new(),
-                "INSTALL",
-                "CANCEL",
+                text,
+                accept,
+                cancel,
                 false,
                 initials(&name),
                 0.0,
@@ -798,6 +895,23 @@ fn sync_sheet(model: &ModsModel, ui: &mut ModsUi, mgr: &ModsManager) {
                 p.indeterminate && p.outcome.is_none(),
                 if p.outcome.is_none() { p.detail.clone() } else { String::new() },
                 if p.outcome.is_none() { p.eta_text() } else { String::new() },
+            )
+        }
+        Some(Sheet::JoinWait) => {
+            let (title, text) = mgr.waiting_text().unwrap_or_default();
+            (
+                "message",
+                "GET AND JOIN".to_string(),
+                title,
+                format!("{text} Once it is in and prepared, you join the server."),
+                "",
+                "STOP",
+                false,
+                String::new(),
+                0.0,
+                false,
+                String::new(),
+                String::new(),
             )
         }
         Some(Sheet::Message { eyebrow, title, text, error }) => (
@@ -838,6 +952,7 @@ fn sync_sheet(model: &ModsModel, ui: &mut ModsUi, mgr: &ModsManager) {
                 }
                 let one_click = m.verified_in_catalogue
                     && m.catalogue_entry.as_ref().is_some_and(CatalogueEntry::is_one_click);
+                let listed = m.in_featured_list();
                 let host = m
                     .catalogue_entry
                     .as_ref()
@@ -851,7 +966,7 @@ fn sync_sheet(model: &ModsModel, ui: &mut ModsUi, mgr: &ModsManager) {
                     } else {
                         line.push("verified in the featured list".to_string());
                     }
-                } else if m.verified_in_catalogue {
+                } else if listed {
                     line.push("in the featured list (download from its page)".to_string());
                 } else {
                     line.push("not in the featured list".to_string());
@@ -862,10 +977,15 @@ fn sync_sheet(model: &ModsModel, ui: &mut ModsUi, mgr: &ModsManager) {
                 } else {
                     info.name.to_uppercase()
                 };
-                facts_list.push(Fact { label, value, warn: !m.verified_in_catalogue });
-                if !m.verified_in_catalogue {
+                facts_list.push(Fact { label, value, warn: !listed });
+                if !listed {
                     warnings.push(format!(
                         "{} is not in the featured list (or its version differs). Battlefront Eternal only downloads mods verified in the featured list automatically; open its page if you trust this server, add it in MODS, then join again.",
+                        info.name
+                    ));
+                } else if !one_click && mgr.join_page_download().is_some() {
+                    warnings.push(format!(
+                        "{} must be downloaded from its own page: OPEN ITS PAGE opens it, and the file is picked up from your Downloads folder, installed and prepared, then you join.",
                         info.name
                     ));
                 } else if !one_click {
@@ -891,6 +1011,8 @@ fn sync_sheet(model: &ModsModel, ui: &mut ModsUi, mgr: &ModsManager) {
                     if missing.len() == 1 { "" } else { "s" },
                     if total > 0.0 { format!(" ({} in all)", size_text(total)) } else { String::new() }
                 )
+            } else if mgr.join_page_download().is_some() {
+                "This server plays a mod you do not have in its version. Get it from its page: it is installed and prepared when it lands in your Downloads folder, then you join.".to_string()
             } else {
                 format!(
                     "This server plays {} mod{} you do not have in its version. Add {} in MODS first, then join again.",
@@ -914,11 +1036,19 @@ fn sync_sheet(model: &ModsModel, ui: &mut ModsUi, mgr: &ModsManager) {
                 String::new(),
             )
         }
-        Some(Sheet::Remove { name, .. }) => (
+        Some(Sheet::Remove { name, needed_by, .. }) => (
             "remove",
             "REMOVE A MOD".to_string(),
             format!("Remove {name}?"),
-            "Its files are deleted from this computer. Your games and your other mods are not touched.".to_string(),
+            if needed_by.is_empty() {
+                "Its files are deleted from this computer. Your games and your other mods are not touched.".to_string()
+            } else {
+                format!(
+                    "{} {} it: without it they do not play as their authors made them. Its files are deleted from this computer. Your games and your other mods are not touched.",
+                    needed_by.join(", "),
+                    if needed_by.len() == 1 { "needs" } else { "need" }
+                )
+            },
             "REMOVE",
             "KEEP IT",
             false,
@@ -956,6 +1086,30 @@ fn sync_sheet(model: &ModsModel, ui: &mut ModsUi, mgr: &ModsManager) {
     sync_rows(&ui.sheet_steps, &steps);
 }
 
+/// Human-readable conflict line for the MODS detail pane. User script slot clashes
+/// (`user_script_<N>.lvl`) name the colliding slot so the player sees that only the
+/// later mod's script is kept.
+fn format_conflict_detail(
+    conflict: &bfe_desktop::mods::ModConflict,
+    others: &[String],
+    winner_name: &str,
+) -> String {
+    let leaf = conflict.target.rsplit('/').next().unwrap_or(&conflict.target);
+    if let Some(slot) = bfe_desktop::mods::detect::user_script_slot(leaf) {
+        format!(
+            "{} also uses user script slot {slot} ({leaf}). Only {winner_name}'s script is kept because it is later in the load order.",
+            others.join(", "),
+        )
+    } else {
+        format!(
+            "{} also replaces {} ({}). {winner_name} wins because it is later in the load order.",
+            others.join(", "),
+            leaf.trim_end_matches(".lvl"),
+            kinds_label(&[conflict.kind]).to_lowercase(),
+        )
+    }
+}
+
 /// The screen is not shown: its model goes quiet (no sheet, nothing focused).
 pub(super) fn hide(root: &GameUi) {
     let model = root.global::<ModsModel>();
@@ -968,7 +1122,8 @@ pub(super) fn hide(root: &GameUi) {
 
 #[cfg(test)]
 mod tests {
-    use super::{applicable, ModsAction};
+    use super::{applicable, format_conflict_detail, ModsAction};
+    use bfe_desktop::mods::{ModConflict, ModConflictOver, ModKind};
 
     #[test]
     fn a_key_press_drops_the_pointer_moves_queued_before_it_but_never_a_click() {
@@ -987,5 +1142,20 @@ mod tests {
         assert!(matches!(kept[1], ModsAction::RowToggled(0)));
         // With no key pressed since the last drain the pointer's moves apply.
         assert_eq!(applicable(queued(), false).len(), 5);
+    }
+
+    #[test]
+    fn user_script_slot_conflict_line_names_the_slot_and_winning_mod() {
+        let conflict = ModConflict {
+            target: "user_script_10.lvl".into(),
+            kind: ModKind::Other,
+            mod_ids: vec!["script-a".into(), "script-b".into()],
+            winner_id: "script-b".into(),
+            over: ModConflictOver::File,
+        };
+        let line = format_conflict_detail(&conflict, &["Script B".into()], "Script B");
+        assert!(line.contains("user script slot 10"), "{line}");
+        assert!(line.contains("user_script_10.lvl"), "{line}");
+        assert!(line.contains("Script B"), "{line}");
     }
 }

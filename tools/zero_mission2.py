@@ -112,17 +112,121 @@ MISSION_LIST = ("missionlist", "shell.lvl")
 LIST_GLOBALS = ("sp_missionselect_listbox_contents", "mp_missionselect_listbox_contents", "gMapModes", "gMapEras")
 
 
+# Standard v1.3 era/mode definitions used as fallback when an add-on declares v1.3 modes
+# (such as Campaign `mode_c` or Siege `mode_siege`) against a stock shell.lvl.
+V13_FALLBACK_MODES = (
+    {"key": "mode_c", "subst": "c", "showstr": "modename.name.c", "descstr": "modename.description.c"},
+    {"key": "mode_obj", "subst": "obj", "showstr": "modename.name.obj", "descstr": "modename.description.obj"},
+    {"key": "mode_siege", "subst": "siege", "showstr": "modename.name.siege", "descstr": "modename.description.siege"},
+    {"key": "mode_seige", "subst": "seige", "showstr": "modename.name.siege", "descstr": "modename.description.siege"},
+    {"key": "mode_uber", "subst": "uber", "showstr": "modename.name.uber", "descstr": "modename.description.uber"},
+    {"key": "mode_bf1", "subst": "bf1", "showstr": "modename.name.bf1", "descstr": "modename.description.bf1"},
+    {"key": "mode_holo", "subst": "holo", "showstr": "modename.name.holo", "descstr": "modename.description.holo"},
+    {"key": "mode_ord66", "subst": "ord66", "showstr": "modename.name.ord66", "descstr": "modename.description.ord66"},
+    {"key": "mode_dm", "subst": "dm", "showstr": "modename.name.dm", "descstr": "modename.description.dm"},
+    {"key": "mode_tdm", "subst": "tdm", "showstr": "modename.name.tdm", "descstr": "modename.description.tdm"},
+    {"key": "mode_space", "subst": "space", "showstr": "modename.name.space", "descstr": "modename.description.space"},
+    {"key": "mode_c1", "subst": "c1", "showstr": "modename.name.c1", "descstr": "modename.description.c1"},
+    {"key": "mode_c2", "subst": "c2", "showstr": "modename.name.c2", "descstr": "modename.description.c2"},
+    {"key": "mode_c3", "subst": "c3", "showstr": "modename.name.c3", "descstr": "modename.description.c3"},
+    {"key": "mode_c4", "subst": "c4", "showstr": "modename.name.c4", "descstr": "modename.description.c4"},
+    {"key": "mode_hctf", "subst": "hctf", "showstr": "modename.name.hctf", "descstr": "modename.description.hctf"},
+    {"key": "mode_vhcon", "subst": "vhcon", "showstr": "modename.name.vhcon", "descstr": "modename.description.vhcon"},
+    {"key": "mode_vhtdm", "subst": "vhtdm", "showstr": "modename.name.vhtdm", "descstr": "modename.description.vhtdm"},
+    {"key": "mode_vhctf", "subst": "vhctf", "showstr": "modename.name.vhctf", "descstr": "modename.description.vhctf"},
+    {"key": "mode_avh", "subst": "avh", "showstr": "modename.name.avh", "descstr": "modename.description.avh"},
+    {"key": "mode_lms", "subst": "lms", "showstr": "modename.name.lms", "descstr": "modename.description.lms"},
+    {"key": "mode_vh", "subst": "vh", "showstr": "modename.name.vh", "descstr": "modename.description.vh"},
+    {"key": "mode_race", "subst": "race", "showstr": "modename.name.race", "descstr": "modename.description.race"},
+    {"key": "mode_koh", "subst": "koh", "showstr": "modename.name.koh", "descstr": "modename.description.koh"},
+    {"key": "mode_tdf", "subst": "tdf", "showstr": "modename.name.tdf", "descstr": "modename.description.tdf"},
+    {"key": "mode_surv", "subst": "surv", "showstr": "modename.name.surv", "descstr": "modename.description.surv"},
+    {"key": "mode_rpg", "subst": "rpg", "showstr": "modename.name.rpg", "descstr": "modename.description.rpg"},
+    {"key": "mode_wav", "subst": "wav", "showstr": "modename.name.wav", "descstr": "modename.description.wav"},
+    {"key": "mode_ctrl", "subst": "ctrl", "showstr": "modename.name.ctrl", "descstr": "modename.description.ctrl"},
+    {"key": "mode_jhu", "subst": "jhu", "showstr": "modename.name.jhu", "descstr": "modename.description.jhu"},
+    {"key": "mode_wea", "subst": "wea", "showstr": "modename.name.wea", "descstr": "modename.description.wea"},
+    {"key": "mode_ins", "subst": "ins", "showstr": "modename.name.ins", "descstr": "modename.description.ins"},
+)
+
+
+def era_code(letter):
+    """Map a 2005 era letter (`c`, `g`, or any v1.3 single-character era code) to its canonical era id."""
+    if not isinstance(letter, str) or len(letter) != 1:
+        return None
+    low = letter.lower()
+    if not (low.isascii() and low.isalnum()):
+        return None
+    return profile(SWBF2).mission_eras.get(low, low)
+
+
+def _normalize_lua_table(value):
+    """Unwrap lossless `{"$bfe": "table", "entries": [[k, v], ...]}` dicts to string-keyed dicts."""
+    if isinstance(value, dict):
+        if value.get("$bfe") == "table" and isinstance(value.get("entries"), list):
+            out = {}
+            for pair in value["entries"]:
+                if isinstance(pair, list) and len(pair) == 2 and isinstance(pair[0], str):
+                    out[pair[0]] = _normalize_lua_table(pair[1])
+            return out
+        return {k: _normalize_lua_table(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_normalize_lua_table(item) for item in value]
+    return value
+
+
+def with_extended_tables(tables):
+    """Return `tables` augmented with v1.3 fallback modes and eras that are absent from `tables`."""
+    modes = [_normalize_lua_table(m) for m in (tables.get("gMapModes") or []) if isinstance(_normalize_lua_table(m), dict)]
+    have_mode_keys = {m.get("key") for m in modes if isinstance(m.get("key"), str)}
+    for extra in V13_FALLBACK_MODES:
+        if extra["key"] not in have_mode_keys:
+            modes.append(dict(extra))
+            have_mode_keys.add(extra["key"])
+    eras = [_normalize_lua_table(e) for e in (tables.get("gMapEras") or []) if isinstance(_normalize_lua_table(e), dict)]
+    have_era_letters = {e.get("subst", "").lower() for e in eras if isinstance(e.get("subst"), str)}
+    for ch in "abcdefghijklmnopqrstuvwxyz12":
+        if ch not in have_era_letters:
+            eras.append({"key": f"era_{ch}", "subst": ch, "showstr": f"common.era.{era_code(ch)}"})
+            have_era_letters.add(ch)
+    return {**tables, "gMapModes": modes, "gMapEras": eras}
+
+
+def read_mission_list_tables(shell_path):
+    """Read `LIST_GLOBALS` from `shell.lvl`, preloading `ifs_era_handler` when the archive ships it."""
+    from zero_scripts2 import script_index
+    shell_path = Path(shell_path)
+    preload = ()
+    if shell_path.is_file():
+        try:
+            scripts = script_index(shell_path.read_bytes())
+        except (OSError, ValueError):
+            scripts = {}
+        if "ifs_era_handler" in scripts:
+            preload = ("ifs_era_handler",)
+    script, _ = MISSION_LIST
+    return read_script_globals(shell_path, script, LIST_GLOBALS, preload=preload)
+
+
 def mission_archive(map_id=None):
-    """The mission.lvl holding a map's missions: in a mod's preparation the mod's add-on whose folder holds
-    the map's world (its first add-on otherwise), else the game's."""
-    from zero_addon import mod_add_ons
+    """The mission.lvl holding a map's missions: in a mod's preparation the one its world plan names
+    (zero_addon.mod_worlds; a map the plan does not name is the game's, as the plan names every add-on map),
+    else the mod's add-on whose folder holds the map's world or matches its id (its first add-on otherwise),
+    else the game's."""
+    from zero_addon import mod_add_ons, mod_worlds
     from zero_paths import child
+    plan = mod_worlds()
+    if map_id and plan:
+        planned = plan.get(map_id.lower())
+        if isinstance(planned, dict) and planned.get("mission"):
+            return Path(planned["mission"])
+        return resolve(GAME, "mission.lvl")
     archives = [(add_on, child(add_on.root, "mission.lvl")) for add_on in mod_add_ons()]
     archives = [(add_on, path) for add_on, path in archives if path]
     if not archives:
         return resolve(GAME, "mission.lvl")
     for add_on, path in archives:
-        if map_id and child(add_on.root, map_id[:3], f"{map_id}.lvl"):
+        if map_id and (child(add_on.root, map_id[:3], f"{map_id}.lvl") or add_on.name == map_id.lower()):
             return path
     return archives[0][1]
 
@@ -132,32 +236,47 @@ def opening_manifest(map_id, script=None):
 
 
 def list_missions(tables):
-    """The missions a mission list offers, in its order: dicts with map, era (cw, gcw), mode (the script's
-    suffix), script, and whether the multiplayer list offers it too. `tables` holds LIST_GLOBALS."""
-    eras = profile(SWBF2).mission_eras
-    modes = [(m["key"], m["subst"], m) for m in tables.get("gMapModes") or []
-             if isinstance(m, dict) and isinstance(m.get("key"), str) and isinstance(m.get("subst"), str)]
-    letters = [(e["subst"], e) for e in tables.get("gMapEras") or []
-               if isinstance(e, dict) and isinstance(e.get("subst"), str) and e["subst"] in eras]
-    text = lambda table, key: table[key] if isinstance(table.get(key), str) else None
-    online = {entry["mapluafile"]: entry for entry in tables.get("mp_missionselect_listbox_contents") or []
-              if isinstance(entry, dict) and isinstance(entry.get("mapluafile"), str)}
+    """The missions a mission list offers, in its order: dicts with map, era (cw, gcw, or custom era letter),
+    mode (the script's suffix), script, and whether the multiplayer list offers it too. `tables` holds LIST_GLOBALS."""
+    modes = []
+    for raw in tables.get("gMapModes") or []:
+        m = _normalize_lua_table(raw)
+        if isinstance(m, dict) and isinstance(m.get("key"), str) and isinstance(m.get("subst"), str):
+            modes.append((m["key"], m["subst"], m))
+    letters = []
+    for raw in tables.get("gMapEras") or []:
+        e = _normalize_lua_table(raw)
+        if isinstance(e, dict) and isinstance(e.get("subst"), str) and era_code(e["subst"]):
+            letters.append((e["subst"].lower(), e))
+    text = lambda table, key: table[key] if isinstance(table, dict) and isinstance(table.get(key), str) else None
+    online = {}
+    for raw in tables.get("mp_missionselect_listbox_contents") or []:
+        entry = _normalize_lua_table(raw)
+        if isinstance(entry, dict) and isinstance(entry.get("mapluafile"), str):
+            online[entry["mapluafile"]] = entry
     found = []
-    for entry in tables.get("sp_missionselect_listbox_contents") or []:
+    for raw in tables.get("sp_missionselect_listbox_contents") or []:
+        entry = _normalize_lua_table(raw)
         pattern = entry.get("mapluafile") if isinstance(entry, dict) else None
         if not isinstance(pattern, str) or pattern.count("%s") != 2:
             continue
         map_id = pattern.split("%", 1)[0].lower()
+        changes = entry.get("change") if isinstance(entry.get("change"), dict) else {}
         for letter, era in letters:
             if not entry.get(f"era_{letter}"):
                 continue
+            era_override = changes.get(letter) if isinstance(changes.get(letter), dict) else {}
+            era_name = text(era_override, "name") or text(era, "showstr")
             for key, subst, mode in modes:
                 if entry.get(f"{key}_{letter}"):
-                    found.append({"map": map_id, "era": eras[letter], "mode": subst,
+                    mode_override = changes.get(subst) if isinstance(changes.get(subst), dict) else {}
+                    mode_name = text(mode_override, "name") or text(mode, "showstr")
+                    mode_desc = text(mode_override, "desc") or text(mode, "descstr")
+                    found.append({"map": map_id, "era": era_code(letter), "mode": subst,
                                   "script": (pattern % (letter, subst)).lower(),
                                   "online": bool(online.get(pattern, {}).get(f"{key}_{letter}")),
-                                  "modeName": text(mode, "showstr"), "modeDescription": text(mode, "descstr"),
-                                  "eraName": text(era, "showstr")})
+                                  "modeName": mode_name, "modeDescription": mode_desc,
+                                  "eraName": era_name})
     return found
 
 
@@ -166,8 +285,8 @@ def listed_missions(game=None):
     rows, read by running the shell's mission list with the recording host."""
     from zero_scripts2 import script_index
     game = GAME if game is None else Path(game)
-    script, archive = MISSION_LIST
-    tables = read_script_globals(resolve(game, archive), script, LIST_GLOBALS)
+    _, archive = MISSION_LIST
+    tables = read_mission_list_tables(resolve(game, archive))
     present = script_index(resolve(game, "mission.lvl").read_bytes())
     return [row for row in list_missions(tables) if row["script"] in present]
 
@@ -241,30 +360,105 @@ def layer_name_parts(mission_archive):
 
 def data_files(manifest):
     """Ordered (archive path, named subarchives) requests."""
+    from zero_addon import normalize_addon_path
     for call in (manifest or {}).get("calls", []):
         if call.get("name", call.get("function")) != "ReadDataFile":
             continue
         args = call["args"]
         path, _, suffix = args[0].replace("\\", "/").lower().partition(";")
-        # An add-on's mission names its own files "dc:...": the same places in its folder.
-        path = path[3:] if path.startswith("dc:") else path
+        # An add-on's mission names its own files "dc:..." or "../../addon/<id>/data/_lvl_pc/..."
+        # (zero_addon.normalize_addon_path): the same places in its folder.
+        norm, _ = normalize_addon_path(path)
+        path = norm[3:] if norm.startswith("dc:") else norm
         names = ([suffix] if suffix else []) + [s.lower() for s in args[1:] if isinstance(s, str)]
         yield path, names
+
+
+# The folders of a game's tree that hold no world: a ReadDataFile of "<folder>\\<file>.lvl" outside them
+# reads a world (or, for spa_sky.lvl, the sky of a space battle).
+NOT_WORLD_FOLDERS = frozenset({"side", "sound", "load", "fpm", "movies", "shell", "common"})
+SKY_ARCHIVE = "spa_sky.lvl"
+
+
+def read_spelling(raw, own=None):
+    """A ReadDataFile path as one spelling for comparing: lower case, forward slashes, the ";sublevel"
+    dropped, "dc:" (the mission's own add-on) kept. "../../addon/<id>/data/_lvl_pc/<file>" is the same file
+    as "dc:<file>" (zero_addon.normalize_addon_path) when <id> is the mission's own add-on (`own`; taken to
+    be when not known) and "addon:<id>/<file>" (that add-on's) otherwise."""
+    from zero_addon import normalize_addon_path
+    path, add_on = normalize_addon_path(raw.replace("\\", "/").lower().split(";", 1)[0])
+    if add_on is not None and own is not None and add_on != str(own).lower():
+        path = f"addon:{add_on}/{path[3:]}"
+    prefix = next((p for p in ("dc:", "addon:") if path.startswith(p)), "")
+    return prefix + "/".join(part for part in path[len(prefix):].split("/") if part)
+
+
+def plain_spelling(spelling):
+    """A read spelling's file within the data folder that holds it: "dc:" and "addon:<id>/" left out."""
+    if spelling.startswith("dc:"):
+        return spelling[3:]
+    if spelling.startswith("addon:"):
+        return spelling[6:].partition("/")[2]
+    return spelling
+
+
+def world_reads(manifest, own=None):
+    """The world archives a mission reads, in its order: [(spelling, layer names)] for each ReadDataFile of
+    "<folder>\\<world>.lvl" outside NOT_WORLD_FOLDERS and the space sky (read_spelling, `own` the mission's
+    add-on; names lower case). A world read twice keeps its first place and gathers the names of both reads."""
+    found = {}
+    for call in (manifest or {}).get("calls", []):
+        if call.get("name", call.get("function")) != "ReadDataFile":
+            continue
+        args = call.get("args") or []
+        if not args or not isinstance(args[0], str):
+            continue
+        spelling = read_spelling(args[0], own)
+        parts = plain_spelling(spelling).split("/")
+        if len(parts) != 2 or parts[0] in NOT_WORLD_FOLDERS or not parts[1].endswith(".lvl") or parts[1] == SKY_ARCHIVE:
+            continue
+        names = found.setdefault(spelling, [])
+        names.extend(n for n in (s.lower() for s in args[1:] if isinstance(s, str)) if n not in names)
+    return list(found.items())
+
+
+def sky_read(manifest, own=None):
+    """The space sky a mission reads: (spelling, sub-archive name) of its ReadDataFile of spa_sky.lvl, or None."""
+    for call in (manifest or {}).get("calls", []):
+        args = (call.get("args") or []) if call.get("name", call.get("function")) == "ReadDataFile" else []
+        if args and isinstance(args[0], str):
+            spelling = read_spelling(args[0], own)
+            if spelling.rsplit("/", 1)[-1] == SKY_ARCHIVE:
+                names = [s.lower() for s in args[1:] if isinstance(s, str)]
+                return spelling, names[0] if names else None
+    return None
+
+
+def own_world(map_id):
+    """The world a map's missions are fought in, as data_files spells it ("spa/spa8.lvl"): a mod's plan's
+    first world (zero_addon.mod_worlds), else the game's convention, <planet>/<map>.lvl."""
+    from zero_addon import mod_world
+    planned = mod_world(map_id)
+    if planned:
+        return plain_spelling(planned["worlds"][0]["read"])
+    return f"{map_id[:3]}/{map_id}.lvl"
 
 
 def mission_assets(manifest, map_id):
     layers, sides, sounds = [], {}, []
     sky = None
+    world = PurePosixPath(own_world(map_id))
     for path, names in data_files(manifest):
         archive = PurePosixPath(path)
-        if archive.stem == map_id and archive.parent.name == map_id[:3]:
-            layers.extend(names)
-        elif archive.parent.name == "side":
-            sides.setdefault(archive.stem, []).extend(names)
-        elif archive.parent.name == "sound":
-            sounds.extend(names)
-        elif archive.name == "spa_sky.lvl" and names:
+        parent = archive.parent.name
+        if archive.name == SKY_ARCHIVE and names:
             sky = names[0]
+        elif archive.name == world.name and parent == world.parent.name:
+            layers.extend(names)
+        elif parent == "side":
+            sides.setdefault(archive.stem, []).extend(names)
+        elif parent == "sound":
+            sounds.extend(names)
     return {"layers": layers, "sides": sides, "sky": sky, "sound": sounds}
 
 

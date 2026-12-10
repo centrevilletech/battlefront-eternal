@@ -762,6 +762,9 @@ pub struct SpaceVehiclePad {
     pub floor_y: f64,
 }
 
+/// Maximum weapons a fighter hull carries (aligned with vehicle pack validation).
+pub const MAX_FIGHTER_WEAPONS: usize = bfe_content::vehicle_pack::MAX_WEAPONS;
+
 /// One live (or dormant/destroyed) starfighter hull in a 2005 space battle.
 #[derive(Clone, Debug)]
 pub struct SpaceFighter {
@@ -814,9 +817,9 @@ pub struct SpaceFighter {
     pub kernel_body: Option<u32>,
     pub matrix: [f64; 16],
     pub inverse: [f64; 16],
-    pub weapons: [SpaceWeaponRuntime; 5],
+    pub weapons: [SpaceWeaponRuntime; MAX_FIGHTER_WEAPONS],
     pub lock: SpaceLockState,
-    pub weapon_locks: [SpaceLockState; 5],
+    pub weapon_locks: [SpaceLockState; MAX_FIGHTER_WEAPONS],
     pub pending_input: SpacePilotInput,
     /// Hull contacts with solid collision over this craft's life, the
     /// surface normal of the latest one and the collision body it struck
@@ -2284,8 +2287,8 @@ impl SpaceFighter {
         let settled_y = floor_y + profile.rest_height();
         let position = [pad.position[0], settled_y, pad.position[2]];
         let quaternion = quat_from_yaw(pad.yaw);
-        let mut weapons = [SpaceWeaponRuntime::default(); 5];
-        for (i, w) in profile.weapons.iter().take(5).enumerate() {
+        let mut weapons = [SpaceWeaponRuntime::default(); MAX_FIGHTER_WEAPONS];
+        for (i, w) in profile.weapons.iter().take(MAX_FIGHTER_WEAPONS).enumerate() {
             weapons[i].ammo_in_clip = w.rounds_per_clip;
         }
         let mut f = Self {
@@ -2338,7 +2341,7 @@ impl SpaceFighter {
             inverse: Matrix4::default().elements,
             weapons,
             lock: SpaceLockState::default(),
-            weapon_locks: [SpaceLockState::default(); 5],
+            weapon_locks: [SpaceLockState::default(); MAX_FIGHTER_WEAPONS],
             pending_input: SpacePilotInput::default(),
             contacts: 0,
             contact_normal: [0.0; 3],

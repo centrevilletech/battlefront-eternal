@@ -32,6 +32,8 @@ pub const FLOATS: usize = PACKS * PACK;
 struct Class {
     definitions: String,
     classic: Option<usize>,
+    // An enabled mod changed the class's jet: the Enhanced nozzles step aside for it.
+    own: bool,
 }
 struct Pack {
     owner: Jetpack,
@@ -98,7 +100,7 @@ fn resolve_swbf1_class(
         .or_else(|| shared_fx.get("effects").and_then(|e| e.get(name)))
         .map_or_else(|| "[]".to_string(), |d| authored_json(d).to_string());
     let classic = effects.iter().find(|(known, _)| known == name).map(|(_, group)| *group);
-    Some(Class { definitions, classic })
+    Some(Class { definitions, classic, own: false })
 }
 
 fn resolve_swbf2_class(
@@ -117,7 +119,7 @@ fn resolve_swbf2_class(
         .find(|(known, _)| known == name)
         .or_else(|| effects.iter().find(|(known, _)| known.eq_ignore_ascii_case(name)))
         .map(|(_, group)| *group);
-    Some(Class { definitions, classic })
+    Some(Class { definitions, classic, own: false })
 }
 
 fn resolve_class(
@@ -150,7 +152,13 @@ impl Jetpacks {
             };
             let side = defs.names.text(class.side);
             let side_fx = battle.sides.iter().find(|s| s.name == side).and_then(|s| s.fx.as_ref());
-            if let Some(entry) = resolve_class(family, &class.record, side_fx, content.visual_effects(), effects) {
+            if let Some(mut entry) = resolve_class(family, &class.record, side_fx, content.visual_effects(), effects) {
+                let changes = &content.mod_changes;
+                entry.own = changes.class_look("entc", defs.names.text(class.name), &["base", "JetEffect"])
+                    || swbf2_jet_effect(&class.record).is_some_and(|effect| changes.effect(effect));
+                if entry.own {
+                    super::mod_look("jetpack", defs.names.text(class.name));
+                }
                 classes[id as usize] = Some(entry);
             }
         }
@@ -187,6 +195,10 @@ impl Jetpacks {
     pub fn classic(&self, class: usize) -> Option<usize> {
         self.classes.get(class)?.as_ref()?.classic
     }
+    /// Whether `class` jets with the Enhanced nozzles: the setting, unless an enabled mod changed its jet.
+    pub fn enhanced_for(&self, class: usize) -> bool {
+        self.enhanced && !self.classes.get(class).and_then(Option::as_ref).is_some_and(|known| known.own)
+    }
     /// Whether this unit currently holds an active or decaying jetpack slot.
     pub fn tracks(&self, unit: (u32, u32)) -> bool {
         self.packs.iter().any(|pack| pack.unit == Some(unit))
@@ -208,7 +220,7 @@ impl Jetpacks {
         let held = self.packs.iter().position(|pack| pack.unit == Some(unit));
         let at = match held {
             Some(at) => at,
-            None if active && self.enhanced => {
+            None if active && self.enhanced && !known.own => {
                 let Some(at) = self.packs.iter().position(|pack| pack.unit.is_none()) else {
                     return;
                 };

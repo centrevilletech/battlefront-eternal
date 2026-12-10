@@ -26,6 +26,8 @@ use crate::opcode::{OpCode, MAXSTACK};
 use crate::value::{TableId, Value};
 use crate::vm::{CallCtx, OutputSink, Vm, VmLimits};
 
+pub mod user_scripts;
+
 /// JSON schema version emitted by [`Manifest::to_json_pretty`]. Version 3 added
 /// `probed_globals` and the `up` field of cycle markers; version 4 adds
 /// `skipped_scripts`.
@@ -103,6 +105,8 @@ pub struct RecorderOptions {
     /// Values the preparation step supplies: globals set before the chunk runs and
     /// host calls answered with a value (recorded, not listed as unresolved).
     pub answers: Vec<ProfileAnswer>,
+    /// Scripts from the same archive to execute in order before the entry script.
+    pub preload_scripts: Vec<String>,
     /// A scan of the archive made once with [`scan_archive`] and reused for every
     /// entry recorded from it; `None` scans the archive for this recording.
     pub scan: Option<std::rc::Rc<ArchiveScan>>,
@@ -116,6 +120,7 @@ impl Default for RecorderOptions {
             recorder_limits: RecorderLimits::default(),
             extra_host_functions: Vec::new(),
             answers: Vec::new(),
+            preload_scripts: Vec::new(),
             scan: None,
         }
     }
@@ -420,7 +425,7 @@ pub fn record_manifest_with_config(
         archive,
         profile: options.profile,
         current_phase: "chunk".to_string(),
-        loaded_scripts: vec![canonical_name.clone()],
+        loaded_scripts: Vec::new(),
         calls: Vec::new(),
         unresolved_queries: Vec::new(),
         limits: options.recorder_limits,
@@ -444,9 +449,25 @@ pub fn record_manifest_with_config(
         &options.extra_host_functions,
     )?;
 
-    let mut phases = vec!["chunk".to_string()];
+    let mut phases = Vec::new();
     let mut results = Vec::new();
 
+    if !options.preload_scripts.is_empty() {
+        host.current_phase = "preload".to_string();
+        phases.push("preload".to_string());
+        for preload in &options.preload_scripts {
+            let pre_entry = archive.get(preload).ok_or_else(|| {
+                ScriptError::runtime(format!("preload script '{preload}' not found in archive"))
+            })?;
+            host.loaded_scripts.push(pre_entry.name.clone());
+            let pre_cl = vm.load_chunk_bytes(pre_entry.body)?;
+            vm.call_into(&mut host, Value::Closure(pre_cl), &[], &mut results)?;
+        }
+        host.current_phase = "chunk".to_string();
+    }
+
+    phases.push("chunk".to_string());
+    host.loaded_scripts.push(canonical_name.clone());
     let chunk_cl = vm.load_chunk_bytes(entry_body)?;
     vm.call_into(&mut host, Value::Closure(chunk_cl), &[], &mut results)?;
 
@@ -525,8 +546,15 @@ pub fn record_globals(
         &scan.host_functions,
         &options.extra_host_functions,
     )?;
-    let chunk_cl = vm.load_chunk_bytes(entry.body)?;
     let mut results = Vec::new();
+    for preload in &options.preload_scripts {
+        let pre_entry = archive.get(preload).ok_or_else(|| {
+            ScriptError::runtime(format!("preload script '{preload}' not found in archive"))
+        })?;
+        let pre_cl = vm.load_chunk_bytes(pre_entry.body)?;
+        vm.call_into(&mut host, Value::Closure(pre_cl), &[], &mut results)?;
+    }
+    let chunk_cl = vm.load_chunk_bytes(entry.body)?;
     vm.call_into(&mut host, Value::Closure(chunk_cl), &[], &mut results)?;
     let (mut nodes, mut bytes) = (0usize, 0usize);
     let mut out = Vec::with_capacity(names.len());

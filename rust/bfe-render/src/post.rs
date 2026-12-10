@@ -40,11 +40,13 @@ pub const STEP_FIRST: usize = 5;
 pub const UNIFORM: usize = 18;
 pub const MAX_UNIFORMS: usize = 12;
 pub const STEP: usize = STEP_FIRST + MAX_UNIFORMS * UNIFORM;
-pub const MAX_STEPS: usize = 12;
+// A 2005 mod's look (post_chain.rs look_steps) takes up to 14.
+pub const MAX_STEPS: usize = 16;
 // The profile's name for each step, one per step the chain can hold.
 const POST_STEP_NAMES: [&str; MAX_STEPS] = [
     "post step 0", "post step 1", "post step 2", "post step 3", "post step 4", "post step 5",
     "post step 6", "post step 7", "post step 8", "post step 9", "post step 10", "post step 11",
+    "post step 12", "post step 13", "post step 14", "post step 15",
 ];
 /// The profile's name for step `s` of the chain.
 pub fn step_name(s: usize) -> &'static str {

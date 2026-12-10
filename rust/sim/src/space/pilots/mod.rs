@@ -2563,11 +2563,12 @@ impl PilotBots {
             if let (Some(w), Some(index)) = (secondary, loadout.secondary) {
                 if w.lock_on_range > 0.0 {
                     let in_lock_range = range <= v8math::min(w.lock_on_range, w.target_lock_max_distance);
-                    let held = &space.fighters[f.id].weapon_locks[index];
-                    let ours = held.kind == lock_kind && held.target_index == lock_index && held.target_generation == lock_gen;
-                    lock = in_lock_range && dot(desired, f.forward) > v8math::cos(w.lock_on_angle_deg.to_radians());
-                    if ours && held.locked && !bot.salvo_down {
-                        want_secondary = true;
+                    if let Some(held) = space.fighters[f.id].weapon_locks.get(index) {
+                        let ours = held.kind == lock_kind && held.target_index == lock_index && held.target_generation == lock_gen;
+                        lock = in_lock_range && dot(desired, f.forward) > v8math::cos(w.lock_on_angle_deg.to_radians());
+                        if ours && held.locked && !bot.salvo_down {
+                            want_secondary = true;
+                        }
                     }
                 } else if building {
                     // Unguided ordnance on a ship object goes anywhere in its range.

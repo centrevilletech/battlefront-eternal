@@ -600,6 +600,9 @@ impl Battle {
             .and_then(|m| m.get(&mission_name))
             .cloned()
             .ok_or_else(|| format!("map {map}: missing mission {mission_name}"))?;
+        // The play rules of the mods composed as the server's, for the server's choices (none
+        // without a mod's rules): what the fingerprint names (crate::mod_rules::PlayRules).
+        let play_rules = crate::mod_rules::PlayRules::read(loader.files, &mission_name);
 
         let common = f.json("/common/common.json")?;
         if common.as_object().is_none() {
@@ -753,6 +756,14 @@ impl Battle {
                     validate_swbf2_unit_strict(raw_def, &format!("{units_path}: unit '{cname}'"))?;
                     let infantry = matches!(raw_def.get("base").and_then(Value::as_str), Some("soldier" | "walkerdroid"));
                     let def = swbf2_unit_definition_with_classes(raw_def, infantry, side_classes.as_ref());
+                    // Each side prints the play rules it applies, so a
+                    // server's and a client's logs show the same change.
+                    if !play_rules.is_empty() {
+                        for (key, value) in play_rules.changes(&cname, &def) {
+                            eprintln!("mod play: {sname}/{cname} {key} {}", crate::mod_rules::number_text(value));
+                        }
+                    }
+                    let def = crate::mod_rules::with_play(&play_rules, &cname, def);
                     let base = def
                         .get("base")
                         .and_then(Value::as_str)
@@ -2125,6 +2136,15 @@ pub fn swbf2_class_names(units: &Object, packages: &[String], mut missing: impl 
                 if !classes.iter().any(|s| s == name) { classes.push(name.to_string()); }
             }
         }
+        // Modded side archives sometimes repack a misspelled stock sub-archive
+        // (`gen_*`) directly under the unit's own prefix (`geo_*`).
+        if !found && pkg.len() > 4 && pkg[..4].eq_ignore_ascii_case("gen_") {
+            let alias = format!("geo_{}", &pkg[4..]);
+            if let Some(name) = units.keys().find(|k| k.eq_ignore_ascii_case(&alias)) {
+                found = true;
+                if !classes.iter().any(|s| s == name) { classes.push(name.to_string()); }
+            }
+        }
         if !found {
             missing(pkg);
         }
@@ -2375,6 +2395,21 @@ fn award_weapon(weapon: &Value) -> bool {
         && unlock.is_some_and(|medal| (0.0..9.0).contains(&medal) && medal.fract() == 0.0)
 }
 
+/// A 2005 body's files at `<base>.json`, `.bin` and `_index.bin` (a mod's look names it), checked
+/// and with its root spelled as the battle's own bodies are.
+pub fn swbf2_body(files: &dyn Files, base: &str) -> Result<BodyFiles, String> {
+    let read = |path: String| files.read(&path).ok_or_else(|| format!("{path}: missing"));
+    let json_path = format!("{base}.json");
+    let raw = crate::json::parse_bytes(&read(json_path.clone())?).map_err(|e| format!("{json_path}: {e}"))?;
+    let bones = raw.get("bones").ok_or_else(|| format!("{json_path}: missing bones array"))?;
+    crate::map::validate_skeleton_strict(bones, &format!("{json_path}.bones"))?;
+    Ok(BodyFiles {
+        def: canonicalize_swbf2_actor_bones(&raw),
+        buf: read(format!("{base}.bin"))?,
+        index_buf: read(format!("{base}_index.bin"))?,
+    })
+}
+
 fn canonicalize_swbf2_actor_bones(actor_def: &Value) -> Value {
     let Some(obj) = actor_def.as_object() else {
         return actor_def.clone();
@@ -2483,7 +2518,13 @@ pub fn swbf2_side_banks(
             .find(|k| k.eq_ignore_ascii_case(name))
             .map(String::as_str)
     };
-    let low_res_skel = def.get("SkeletonLowRes").and_then(Value::as_str);
+    // A class naming its own skeleton or animation bank as the low-resolution one (one rig at
+    // every distance) has no separate low-resolution bank: its own bank is never dropped as one.
+    let low_res_skel = def.get("SkeletonLowRes").and_then(Value::as_str).filter(|lz| {
+        ["SkeletonName", "AnimationName"]
+            .iter()
+            .all(|key| !def.get(key).and_then(Value::as_str).is_some_and(|own| own.eq_ignore_ascii_case(lz)))
+    });
 
     // Collect banks in priority tiers: explicit AnimationName / CustomAnimationBank
     // highest, then package banks in archive order, then weapon combo common banks.
@@ -2702,7 +2743,8 @@ fn enrich_placed_turret_weapons(props: Option<&Value>, sides: &[SideFiles]) -> O
 }
 
 fn team_for_swbf2_side(side: &str) -> u32 {
-    match side.to_ascii_lowercase().as_str() {
+    let base = side.rsplit_once("__").map_or(side, |(_, s)| s);
+    match base.to_ascii_lowercase().as_str() {
         "rep" | "all" => 1,
         "cis" | "imp" => 2,
         _ => 3,
@@ -2830,6 +2872,28 @@ mod swbf2_tests {
             |pkg| missing.push(pkg.to_string()));
         assert_eq!(names, ["moss_scout", "moss_guard", "reed_runner"]);
         assert_eq!(missing, ["nothing_here"]);
+    }
+
+    #[test]
+    fn a_class_whose_low_res_skeleton_is_its_own_keeps_its_own_bank() {
+        // One rig at every distance: SkeletonLowRes names the class's own skeleton and bank.
+        let def = crate::json::parse(r#"{"base":"soldier","SkeletonName":"ogre","SkeletonLowRes":"ogre",
+            "AnimationName":"ogre","weapons":[{"comboBindings":[{"bank":"human_club",
+            "clipTiming":{"grab":{"bank":"ogre","crc":"0badf00d"}}}]}]}"#).unwrap();
+        let side = crate::json::parse(r#"{"banks":{"ogre":{},"human_club":{}}}"#).unwrap();
+        let keys = ["ogre".to_string(), "human_club".to_string()];
+        let (banks, _) = swbf2_side_banks("moor", "moor_ogre", &def, "soldier", &[], &side, &keys).unwrap();
+        assert_eq!(banks, ["human_club", "ogre"]);
+        // A separate low-resolution skeleton's bank still steps aside for the full one.
+        let def = crate::json::parse(r#"{"base":"soldier","SkeletonName":"ogre","SkeletonLowRes":"ogre_far",
+            "AnimationName":"ogre"}"#).unwrap();
+        let keys = ["ogre".to_string(), "ogre_far".to_string()];
+        let package = zero_hash::fnv1a_hex("moor_ogre");
+        let side = crate::json::parse(&format!(
+            r#"{{"banks":{{"ogre":{{}},"ogre_far":{{}}}},"packages":{{"{package}":{{"banks":["ogre","ogre_far"]}}}}}}"#
+        )).unwrap();
+        let (banks, _) = swbf2_side_banks("moor", "moor_ogre", &def, "soldier", &[], &side, &keys).unwrap();
+        assert_eq!(banks, ["ogre"]);
     }
 
     #[test]
@@ -4041,5 +4105,21 @@ mod swbf2_tests {
         .unwrap();
         let soldier = swbf2_unit_definition(&soldier, false);
         assert!(soldier.get("weapons").unwrap().as_array().unwrap()[0].get("aimers").is_none());
+    }
+
+    #[test]
+    fn swbf2_class_names_resolves_flat_repacked_gen_prefix_alias() {
+        let units = crate::json::parse(
+            r#"{"geo_inf_scout": {"base": "soldier"}}"#,
+        )
+        .unwrap();
+        let mut missing = Vec::new();
+        let names = swbf2_class_names(
+            units.as_object().unwrap(),
+            &["gen_inf_scout".to_string()],
+            |p| missing.push(p.to_string()),
+        );
+        assert_eq!(names, vec!["geo_inf_scout".to_string()]);
+        assert!(missing.is_empty());
     }
 }

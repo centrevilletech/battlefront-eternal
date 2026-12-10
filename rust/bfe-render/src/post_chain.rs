@@ -112,6 +112,10 @@ impl PostChain {
     // identities were bound at loading/resize; no strings or shells are read.
     pub fn plan(&mut self, out: &mut [f64]) -> usize {
         out.fill(0.);
+        if self.input[F::LOOK] != 0. {
+            let (count, complete) = look_steps(&self.input, &self.state, out);
+            return self.planned(count, complete);
+        }
         let f = &self.input; let s = &self.state;
         let mut p = Planner { f, out, count: 0, at: 0, program: 0, complete: true };
         let temporal = s[S::TEMPORAL] != 0.; let upscale = s[S::UPSCALE] != 0.;
@@ -157,37 +161,19 @@ impl PostChain {
         if upscale && !direct {
             let image = if fxaa {R::AA} else {R::POST};
             if temporal {
-                // The read bank stays immutable until the final sharpen has
-                // succeeded. Resolve writes the other bank, never in place.
-                let read = R::HISTORY0 + index(s[S::READ],1); let write = R::HISTORY0 + 1 - index(s[S::READ],1);
-                let (current, previous, still) = reprojection(&matrix(s,S::CURRENT), &matrix(s,S::PREVIOUS), &matrix(s,S::INVERSE_JITTERED));
-                // Avoid the intermediate write/read when each input pixel is
-                // reconstructed at most once. Upscaling keeps the cheaper
-                // shared motion image instead of repeating work per output.
-                let reconstruct = w >= dimension(f[F::OUTPUT_WIDTH]) && h >= dimension(f[F::OUTPUT_HEIGHT]);
-                if !reconstruct {
-                    p.step(P::MOTION,Some(R::MOTION)); p.sampler(U::motion::DEPTH_MAP,R::DEPTH); p.sampler(U::motion::VELOCITY_MAP,R::VELOCITY);
-                    p.value(U::motion::CURRENT_FROM_JITTERED,&current);
-                    p.value(U::motion::PREVIOUS_FROM_JITTERED,&previous);
-                    p.value(U::motion::CAMERA_STILL,&[still as u8 as f64]);
-                }
-                p.step(P::RESOLVE,Some(write)); p.sampler(U::resolve::COLOR_MAP,image); p.sampler(U::resolve::MOTION_MAP,if reconstruct {R::VELOCITY} else {R::MOTION}); p.sampler(U::resolve::HISTORY_MAP,read);
-                p.sampler(U::resolve::DEPTH_MAP,R::DEPTH); p.sampler(U::resolve::VELOCITY_MAP,R::VELOCITY);
-                p.value(U::resolve::CURRENT_FROM_JITTERED,&current); p.value(U::resolve::PREVIOUS_FROM_JITTERED,&previous);
-                p.value(U::resolve::CAMERA_STILL,&[still as u8 as f64]);
-                p.value(U::resolve::JITTER,&s[S::JITTER..S::JITTER+2]); p.value(U::resolve::RESET,&[if s[S::VALID] != 0. {0.} else {1.}]);
-                let jitter = [s[S::JITTER], s[S::JITTER + 1]];
-                p.value(U::resolve::NARROW_WEIGHTS, &temporal_weights(jitter, 2.29));
-                p.value(U::resolve::WIDE_WEIGHTS, &temporal_weights(jitter, 1.2));
+                let write = resolve_steps(&mut p, f, s, image);
                 p.step(P::SHARPEN,None); p.sampler(U::sharpen::MAP,write); p.value(U::sharpen::SHARPNESS,&[f[F::SHARPNESS]]);
             } else {
                 p.step(if mode == M::BILINEAR {P::BILINEAR} else {P::SPATIAL},None); p.sampler(U::spatial::MAP,image);
                 if mode != M::BILINEAR { p.value(U::spatial::INPUT_SIZE,&[w,h]); p.value(U::spatial::OUTPUT_SIZE,&[dimension(f[F::OUTPUT_WIDTH]),dimension(f[F::OUTPUT_HEIGHT])]); }
             }
         }
-        let count = p.count; let complete = p.complete;
+        let (count, complete) = (p.count, p.complete);
+        self.planned(count, complete)
+    }
+    fn planned(&mut self, count: usize, complete: bool) -> usize {
         self.state[S::STEPS] = count as f64;
-        self.state[S::PENDING] = (complete && temporal) as u8 as f64;
+        self.state[S::PENDING] = (complete && self.state[S::TEMPORAL] != 0.) as u8 as f64;
         count
     }
 
@@ -219,8 +205,121 @@ impl PostChain {
 }
 
 /// Bloom passes a 2005 map may ask for: the steps left beside the extract,
-/// composite, FXAA and a temporal upscale.
-pub const HDR_PASSES: usize = post::MAX_STEPS - 6;
+/// composite, FXAA and a temporal upscale in a chain of 12.
+pub const HDR_PASSES: usize = 6;
+
+// Upscaler.steps' motion and resolve: the frame's `image` into the history
+// bank the read bank is not. The read bank stays immutable until the final
+// sharpen has succeeded: resolve writes the other bank, never in place.
+// Returns the bank it writes.
+fn resolve_steps(p: &mut Planner, f: &[f64], s: &[f64], image: usize) -> usize {
+    let (w,h) = (dimension(f[F::INPUT_WIDTH]),dimension(f[F::INPUT_HEIGHT]));
+    let read = R::HISTORY0 + index(s[S::READ],1); let write = R::HISTORY0 + 1 - index(s[S::READ],1);
+    let (current, previous, still) = reprojection(&matrix(s,S::CURRENT), &matrix(s,S::PREVIOUS), &matrix(s,S::INVERSE_JITTERED));
+    // Avoid the intermediate write/read when each input pixel is
+    // reconstructed at most once. Upscaling keeps the cheaper
+    // shared motion image instead of repeating work per output.
+    let reconstruct = w >= dimension(f[F::OUTPUT_WIDTH]) && h >= dimension(f[F::OUTPUT_HEIGHT]);
+    if !reconstruct {
+        p.step(P::MOTION,Some(R::MOTION)); p.sampler(U::motion::DEPTH_MAP,R::DEPTH); p.sampler(U::motion::VELOCITY_MAP,R::VELOCITY);
+        p.value(U::motion::CURRENT_FROM_JITTERED,&current);
+        p.value(U::motion::PREVIOUS_FROM_JITTERED,&previous);
+        p.value(U::motion::CAMERA_STILL,&[still as u8 as f64]);
+    }
+    p.step(P::RESOLVE,Some(write)); p.sampler(U::resolve::COLOR_MAP,image); p.sampler(U::resolve::MOTION_MAP,if reconstruct {R::VELOCITY} else {R::MOTION}); p.sampler(U::resolve::HISTORY_MAP,read);
+    p.sampler(U::resolve::DEPTH_MAP,R::DEPTH); p.sampler(U::resolve::VELOCITY_MAP,R::VELOCITY);
+    p.value(U::resolve::CURRENT_FROM_JITTERED,&current); p.value(U::resolve::PREVIOUS_FROM_JITTERED,&previous);
+    p.value(U::resolve::CAMERA_STILL,&[still as u8 as f64]);
+    p.value(U::resolve::JITTER,&s[S::JITTER..S::JITTER+2]); p.value(U::resolve::RESET,&[if s[S::VALID] != 0. {0.} else {1.}]);
+    let jitter = [s[S::JITTER], s[S::JITTER + 1]];
+    p.value(U::resolve::NARROW_WEIGHTS, &temporal_weights(jitter, 2.29));
+    p.value(U::resolve::WIDE_WEIGHTS, &temporal_weights(jitter, 1.2));
+    write
+}
+
+// A 2005 mod's look: the post effects of the Shader Patch settings it ships
+// (shaders/post-hud/look-*.frag), in place of the game's bloom and the
+// composite. The soft focus copy as the game's chain makes it; the look's
+// bloom (the scene's first level, four smaller ones, then back up through
+// four, each adding the one below it); the combine (soft focus, speed blur,
+// bloom, exposure, grading) into an image of the scene's size; then the last
+// pass (sharpening, vignette, dither) and the chain's own anti-aliasing and
+// present. Under the temporal upscaler the combine is what it resolves, and
+// the last pass reads its history in place of its sharpening.
+fn look_steps(f: &[f64], s: &[f64], out: &mut [f64]) -> (usize, bool) {
+    let mut p = Planner { f, out, count: 0, at: 0, program: 0, complete: true };
+    let temporal = s[S::TEMPORAL] != 0.; let upscale = s[S::UPSCALE] != 0.;
+    let blur = f[F::SOFT_FOCUS] != 0. && f[F::BLUR_ENABLED] != 0.;
+    let mode = index(f[F::MODE], M::TEMPORAL);
+    let aa = index(f[F::AA], A::FAST); let fxaa = !temporal && aa != A::OFF;
+    let speed = if f[F::SPEED_ENABLED] != 0. { f[F::SPEED_AMOUNT].clamp(0., 1.) * 0.085 } else { 0. };
+    let turn = f[F::SPEED_TURN].clamp(-2., 2.);
+    let (w,h) = (dimension(f[F::INPUT_WIDTH]),dimension(f[F::INPUT_HEIGHT]));
+    let (ow,oh) = (dimension(f[F::OUTPUT_WIDTH]),dimension(f[F::OUTPUT_HEIGHT]));
+    if blur { p.step(P::COPY, Some(R::QUARTER)); p.sampler(U::copy::MAP,R::SCENE); }
+    let bloom = f[F::LOOK_BLOOM] != 0.;
+    // A threshold (0 or more) is the thresholded bloom, added; none, the blended one.
+    let threshold = f[F::LOOK_THRESHOLD];
+    let added = threshold >= 0.;
+    if bloom {
+        const LEVELS: [usize; 5] = [R::LOOK_A, R::LOOK_B, R::LOOK_C, R::LOOK_D, R::LOOK_E];
+        const UP: [usize; 4] = [R::LOOK_A2, R::LOOK_B2, R::LOOK_C2, R::LOOK_D2];
+        p.step(P::LOOK_DOWN0,Some(R::LOOK_A)); p.sampler(U::look_down0::MAP,R::SCENE);
+        p.value(U::look_down0::THRESHOLD,&[if added { threshold } else { -1. }]);
+        // The levels halve the window, as the look sizes them at the window's size.
+        p.value(U::look_down0::GRID,&[ow,oh]);
+        for k in 1..LEVELS.len() { p.step(P::LOOK_DOWN,Some(LEVELS[k])); p.sampler(U::look_down::MAP,LEVELS[k - 1]); }
+        // Level k + 1 (scale k of lookLevels) brought up onto level k.
+        let mut below = R::LOOK_E;
+        for k in (0..UP.len()).rev() {
+            p.step(P::LOOK_UP,Some(UP[k])); p.sampler(U::look_up::MAP,below); p.sampler(U::look_up::BASE,LEVELS[k]);
+            p.value(U::look_up::SCALE,&f[F::LOOK_LEVELS + 3 * k..][..3]);
+            below = UP[k];
+        }
+    }
+    let graded = if temporal { R::POST } else { R::LOOK_GRADED };
+    p.step(P::LOOK_COMBINE,Some(graded));
+    p.sampler(U::look_combine::MAP,R::SCENE); p.sampler(U::look_combine::BLURRED,R::QUARTER); p.sampler(U::look_combine::BLOOM,R::LOOK_A2);
+    p.value(U::look_combine::TABLE,&[f[F::LOOK_TABLE]]);
+    p.value(U::look_combine::BLEND,&[if blur { f[F::BLUR_BLEND] } else { 0. }]);
+    p.value(U::look_combine::SPEED_BLUR,&[speed]); p.value(U::look_combine::SPEED_TURN,&[turn]);
+    p.value(U::look_combine::BLOOM_MODE,&[if !bloom { 0. } else if added { 2. } else { 1. }]);
+    p.value(U::look_combine::BLOOM_BLEND,&[f[F::LOOK_BLEND]]);
+    p.value(U::look_combine::BLOOM_SCALE,&f[F::LOOK_SCALE..][..3]);
+    p.value(U::look_combine::EXPOSURE,&[f[F::LOOK_EXPOSURE]]);
+    // The look's sharpening peak (below 0; 0: none).
+    let sharpen = f[F::LOOK_SHARPEN];
+    let peak = if sharpen >= 0. { -1. / (8. - 3. * sharpen.clamp(0., 1.)) } else { 0. };
+    let vignette = [f[F::LOOK_VIGNETTE], f[F::LOOK_VIGNETTE + 1]];
+    let vignette_on = vignette.iter().all(|v| v.is_finite()) && vignette[0] != vignette[1];
+    // The last pass reads its image texel for texel: straight to the window
+    // only when that is the window's size (the temporal history is).
+    let canvas = !fxaa && !upscale && w == ow && h == oh;
+    let (map, target, upscaler) = if temporal {
+        (resolve_steps(&mut p, f, s, R::POST), None, f[F::SHARPNESS])
+    } else {
+        (R::LOOK_GRADED, if canvas { None } else { Some(R::POST) }, -1.)
+    };
+    p.step(P::LOOK_FINISH,target); p.sampler(U::look_finish::MAP,map);
+    p.value(U::look_finish::CAS_PEAK,&[peak]); p.value(U::look_finish::UPSCALER_SHARPNESS,&[upscaler]);
+    p.value(U::look_finish::VIGNETTE,&vignette); p.value(U::look_finish::VIGNETTE_ON,&[vignette_on as u8 as f64]);
+    if !temporal {
+        if fxaa {
+            p.step(if aa == A::FAST {P::FXAA_FAST} else {P::FXAA}, if upscale {Some(R::AA)} else {None});
+            p.value(U::fxaa::PROJECTION_MATRIX,&PROJECTION); p.value(U::fxaa::MODEL_VIEW_MATRIX,&IDENTITY);
+            p.sampler(U::fxaa::T_DIFFUSE,R::POST); p.value(U::fxaa::RESOLUTION,&[1./w,1./h]);
+        }
+        // The present: the chain's upscale, or, for a scene larger than the
+        // window, the spatial present's averaging (smaller, without an
+        // upscale: stretched as the composite would).
+        let present = if upscale { Some(mode == M::BILINEAR) } else if !fxaa && !canvas { Some(w <= ow && h <= oh) } else { None };
+        if let Some(bilinear) = present {
+            p.step(if bilinear {P::BILINEAR} else {P::SPATIAL},None); p.sampler(U::spatial::MAP,if fxaa {R::AA} else {R::POST});
+            if !bilinear { p.value(U::spatial::INPUT_SIZE,&[w,h]); p.value(U::spatial::OUTPUT_SIZE,&[ow,oh]); }
+        }
+    }
+    (p.count, p.complete)
+}
 
 // The 2005 game's bloom: the scene's bright texels into the bloom target,
 // then passes back and forth between it and the scratch target, each four
@@ -416,6 +515,134 @@ mod tests {
         let last = &steps[3 * post::STEP..4 * post::STEP];
         assert_eq!(uniform(last, U::composite::BLOOM_STRENGTH)[0], 0.65);
         assert_eq!(uniform(last, U::composite::GLOW_ADD)[0], 0.);
+    }
+    // A chain with a mod's look: programs 100 + their index, resources'
+    // textures 10 + slot and targets 20 + slot, all of the input's size.
+    fn look_chain(mode: usize, input: [f64; 2], output: [f64; 2]) -> PostChain {
+        let mut chain = PostChain::default();
+        chain.input[F::MODE] = mode as f64;
+        for (key, value) in [(F::INPUT_WIDTH, input[0]), (F::INPUT_HEIGHT, input[1]), (F::OUTPUT_WIDTH, output[0]), (F::OUTPUT_HEIGHT, output[1]), (F::CANVAS_WIDTH, output[0]), (F::CANVAS_HEIGHT, output[1])] {
+            chain.input[key] = value;
+        }
+        for program in 0..P::COUNT { chain.input[F::PROGRAMS + program] = 100. + program as f64; }
+        for slot in 0..R::COUNT {
+            chain.input[F::RESOURCES + slot * R::STRIDE..][..R::STRIDE].copy_from_slice(&[10. + slot as f64, 20. + slot as f64, input[0], input[1]]);
+        }
+        // The game's own bloom is asked for too: the look takes its place.
+        chain.input[F::BLOOM] = 1.; chain.input[F::HDR] = 1.; chain.input[F::HDR_PASSES] = 5.;
+        chain.input[F::LOOK] = 1.; chain.input[F::LOOK_BLOOM] = 1.; chain.input[F::LOOK_THRESHOLD] = -1.;
+        chain.input[F::LOOK_BLEND] = 0.05;
+        chain.input[F::LOOK_SCALE..F::LOOK_SCALE + 3].copy_from_slice(&[0.5, 0.6, 0.7]);
+        for (i, v) in chain.input[F::LOOK_LEVELS..F::LOOK_LEVELS + 12].iter_mut().enumerate() { *v = 1. + i as f64; }
+        chain.input[F::LOOK_EXPOSURE] = 1.25; chain.input[F::LOOK_TABLE] = 77.;
+        chain.input[F::LOOK_VIGNETTE..F::LOOK_VIGNETTE + 2].copy_from_slice(&[0.3, 0.9]);
+        chain.input[F::LOOK_SHARPEN] = -1.;
+        chain
+    }
+    fn planned(chain: &mut PostChain) -> Vec<Vec<f64>> {
+        let mut steps = vec![0.; post::MAX_STEPS * post::STEP];
+        chain.begin();
+        let count = chain.plan(&mut steps);
+        steps[..count * post::STEP].as_chunks::<{ post::STEP }>().0.iter().map(|r| r.to_vec()).collect()
+    }
+    fn uniform(row: &[f64], slot: usize, n: usize) -> Vec<f64> { row[post::STEP_FIRST + slot * post::UNIFORM + 2..][..n].to_vec() }
+    fn programs(rows: &[Vec<f64>]) -> Vec<usize> { rows.iter().map(|r| (r[post::STEP_PROGRAM] - 100.) as usize).collect() }
+    #[test]
+    fn a_mods_look_plans_its_bloom_combine_and_last_pass_in_place_of_the_games() {
+        let mut chain = look_chain(M::OFF, [800., 400.], [800., 400.]);
+        let rows = planned(&mut chain);
+        let (down, up) = (P::LOOK_DOWN, P::LOOK_UP);
+        assert_eq!(programs(&rows), vec![P::LOOK_DOWN0, down, down, down, down, up, up, up, up, P::LOOK_COMBINE, P::LOOK_FINISH]);
+        let targets: Vec<f64> = rows.iter().map(|r| r[post::STEP_TARGET] - 20.).collect();
+        let expected = [R::LOOK_A, R::LOOK_B, R::LOOK_C, R::LOOK_D, R::LOOK_E, R::LOOK_D2, R::LOOK_C2, R::LOOK_B2, R::LOOK_A2, R::LOOK_GRADED];
+        assert_eq!(targets[..10].to_vec(), expected.map(|r| r as f64).to_vec());
+        assert_eq!(rows[10][post::STEP_TARGET], post::TARGET_CANVAS);
+        // Each level reads the one above it; on the way up, the level below at its scale.
+        assert_eq!(uniform(&rows[0], U::look_down0::MAP, 1)[0] - 10., R::SCENE as f64);
+        assert_eq!(uniform(&rows[0], U::look_down0::THRESHOLD, 1), [-1.]);
+        assert_eq!(uniform(&rows[0], U::look_down0::GRID, 2), [800., 400.]);
+        assert_eq!(uniform(&rows[4], U::look_down::MAP, 1)[0] - 10., R::LOOK_D as f64);
+        assert_eq!((uniform(&rows[5], U::look_up::MAP, 1)[0] - 10., uniform(&rows[5], U::look_up::BASE, 1)[0] - 10.), (R::LOOK_E as f64, R::LOOK_D as f64));
+        assert_eq!(uniform(&rows[5], U::look_up::SCALE, 3), [10., 11., 12.]);
+        assert_eq!((uniform(&rows[8], U::look_up::MAP, 1)[0] - 10., uniform(&rows[8], U::look_up::BASE, 1)[0] - 10.), (R::LOOK_B2 as f64, R::LOOK_A as f64));
+        assert_eq!(uniform(&rows[8], U::look_up::SCALE, 3), [1., 2., 3.]);
+        let combine = &rows[9];
+        assert_eq!(uniform(combine, U::look_combine::BLOOM, 1)[0] - 10., R::LOOK_A2 as f64);
+        assert_eq!(uniform(combine, U::look_combine::TABLE, 1), [77.]);
+        assert_eq!(uniform(combine, U::look_combine::BLOOM_MODE, 1), [1.]);
+        assert_eq!(uniform(combine, U::look_combine::BLOOM_BLEND, 1), [0.05]);
+        assert_eq!(uniform(combine, U::look_combine::BLOOM_SCALE, 3), [0.5, 0.6, 0.7]);
+        assert_eq!(uniform(combine, U::look_combine::EXPOSURE, 1), [1.25]);
+        let finish = &rows[10];
+        assert_eq!(uniform(finish, U::look_finish::MAP, 1)[0] - 10., R::LOOK_GRADED as f64);
+        assert_eq!(uniform(finish, U::look_finish::CAS_PEAK, 1), [0.]);
+        assert_eq!(uniform(finish, U::look_finish::UPSCALER_SHARPNESS, 1), [-1.]);
+        assert_eq!(uniform(finish, U::look_finish::VIGNETTE, 2), [0.3, 0.9]);
+        assert_eq!(uniform(finish, U::look_finish::VIGNETTE_ON, 1), [1.]);
+        // The thresholded bloom, added; the look's sharpening; no vignette.
+        chain.input[F::LOOK_THRESHOLD] = 0.8; chain.input[F::LOOK_SHARPEN] = 0.5;
+        chain.input[F::LOOK_VIGNETTE..F::LOOK_VIGNETTE + 2].copy_from_slice(&[0., 0.]);
+        let rows = planned(&mut chain);
+        assert_eq!(uniform(&rows[0], U::look_down0::THRESHOLD, 1), [0.8]);
+        assert_eq!(uniform(&rows[9], U::look_combine::BLOOM_MODE, 1), [2.]);
+        assert_eq!(uniform(&rows[10], U::look_finish::CAS_PEAK, 1), [-1. / 6.5]);
+        assert_eq!(uniform(&rows[10], U::look_finish::VIGNETTE_ON, 1), [0.]);
+        // Without its bloom: the combine and the last pass.
+        chain.input[F::LOOK_BLOOM] = 0.;
+        let rows = planned(&mut chain);
+        assert_eq!(programs(&rows), vec![P::LOOK_COMBINE, P::LOOK_FINISH]);
+        assert_eq!(uniform(&rows[0], U::look_combine::BLOOM_MODE, 1), [0.]);
+    }
+    #[test]
+    fn a_mods_look_keeps_the_chains_anti_aliasing_and_present() {
+        // The longest: soft focus, the bloom, FXAA and a spatial upscale.
+        let mut chain = look_chain(M::SPATIAL, [640., 360.], [1280., 720.]);
+        chain.input[F::SOFT_FOCUS] = 1.; chain.input[F::BLUR_ENABLED] = 1.; chain.input[F::BLUR_BLEND] = 0.4;
+        chain.input[F::AA] = A::FXAA as f64;
+        let rows = planned(&mut chain);
+        assert!(rows.len() <= post::MAX_STEPS);
+        let tail: Vec<usize> = programs(&rows)[rows.len() - 4..].to_vec();
+        assert_eq!(programs(&rows)[0], P::COPY);
+        assert_eq!(tail, vec![P::LOOK_COMBINE, P::LOOK_FINISH, P::FXAA, P::SPATIAL]);
+        assert_eq!(uniform(&rows[rows.len() - 4], U::look_combine::BLEND, 1), [0.4]);
+        let finish = &rows[rows.len() - 3];
+        assert_eq!(finish[post::STEP_TARGET] - 20., R::POST as f64);
+        assert_eq!(uniform(&rows[rows.len() - 2], U::fxaa::T_DIFFUSE, 1)[0] - 10., R::POST as f64);
+        assert_eq!(rows[rows.len() - 2][post::STEP_TARGET] - 20., R::AA as f64);
+        assert_eq!(uniform(&rows[rows.len() - 1], U::spatial::MAP, 1)[0] - 10., R::AA as f64);
+        // A scene larger than the window: the spatial present averages it.
+        let mut chain = look_chain(M::SPATIAL, [1600., 800.], [800., 400.]);
+        let rows = planned(&mut chain);
+        let tail: Vec<usize> = programs(&rows)[rows.len() - 2..].to_vec();
+        assert_eq!(tail, vec![P::LOOK_FINISH, P::SPATIAL]);
+        assert_eq!(uniform(&rows[rows.len() - 1], U::spatial::INPUT_SIZE, 2), [1600., 800.]);
+        // Its bloom reads it as the window's size.
+        assert_eq!((programs(&rows)[0], uniform(&rows[0], U::look_down0::GRID, 2)), (P::LOOK_DOWN0, vec![800., 400.]));
+        // Smaller without an upscale: stretched.
+        let mut chain = look_chain(M::OFF, [400., 200.], [800., 400.]);
+        let rows = planned(&mut chain);
+        assert_eq!(*programs(&rows).last().unwrap(), P::BILINEAR);
+        assert_eq!(uniform(&rows[rows.len() - 1], U::spatial::MAP, 1)[0] - 10., R::POST as f64);
+    }
+    #[test]
+    fn under_the_temporal_upscaler_a_mods_look_is_resolved_then_finished_from_the_history() {
+        let mut chain = look_chain(M::TEMPORAL, [640., 360.], [1280., 720.]);
+        chain.input[F::SHARPNESS] = 0.3;
+        let bank = chain.state[S::READ];
+        let rows = planned(&mut chain);
+        assert!(rows.len() <= post::MAX_STEPS);
+        let tail: Vec<usize> = programs(&rows)[rows.len() - 4..].to_vec();
+        assert_eq!(tail, vec![P::LOOK_COMBINE, P::MOTION, P::RESOLVE, P::LOOK_FINISH]);
+        assert_eq!(rows[rows.len() - 4][post::STEP_TARGET] - 20., R::POST as f64);
+        assert_eq!(uniform(&rows[rows.len() - 2], U::resolve::COLOR_MAP, 1)[0] - 10., R::POST as f64);
+        let finish = &rows[rows.len() - 1];
+        let write = R::HISTORY0 + 1 - bank as usize;
+        assert_eq!(uniform(finish, U::look_finish::MAP, 1)[0] - 10., write as f64);
+        assert_eq!(finish[post::STEP_TARGET], post::TARGET_CANVAS);
+        // No sharpening of its own: the upscaler's.
+        assert_eq!(uniform(finish, U::look_finish::UPSCALER_SHARPNESS, 1), [0.3]);
+        chain.complete(rows.len(), false);
+        assert_ne!(chain.state[S::READ], bank);
     }
     #[test]
     fn temporal_kernel_uses_the_shader_column_order_and_jitter() {

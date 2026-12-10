@@ -236,10 +236,10 @@ pub(crate) fn actor_key_extended(
         .map(|s| s.key.clone())
         .ok_or_else(|| format!("unowned extended prop material {defines:?} skin={skinned} cascades={cascades}"))
 }
-/// The 2005 drawing's program for a placed or moving part. The catalog has no program for a
-/// blended, cut out or scrolled surface that also has a highlight (a blade, a canopy's glass):
-/// such a part takes its surface's program without the highlight, as the flags and the view
-/// models do. `Err` when the catalog has neither.
+/// The 2005 drawing's program for a placed or moving part or a soldier's. The catalog has no
+/// program for a blended, cut out or scrolled surface that also has a highlight (a blade, a
+/// canopy's glass, a mod's pilot visor): such a part takes its surface's program without the
+/// highlight, as the flags and the view models do. `Err` when the catalog has neither.
 pub(crate) fn prop_key_extended(
     material: &bfe_content_native::loader::Material,
     cascades: usize,
@@ -817,7 +817,9 @@ pub fn sky(
         glow::LEQUAL,
         &blend,
         &[0., -100000. + layer, layer, layer],
-        &[0.; 4],
+        // How far the layer reaches from the eye, for the far pass's projection
+        // (a sky larger than the far scene is kept whole); skies are never culled.
+        &[0., 0., 0., farthest_vertex(&mesh.geometry)],
         slot as u32,
     );
     // FarPass forms object matrices from the retained placement. Non-camera
@@ -946,7 +948,9 @@ pub(crate) fn sky_swbf2(
         glow::LEQUAL,
         &blend,
         &[0., -100000. + layer, layer, layer],
-        &[0.; 4],
+        // How far the layer reaches from the eye, for the far pass's projection
+        // (a sky larger than the far scene is kept whole); skies are never culled.
+        &[0., 0., 0., farthest_vertex(&mesh.geometry)],
         slot as u32,
     );
     // FarPass forms object matrices from the retained placement. Non-camera
@@ -1019,6 +1023,10 @@ pub fn join_sky_seams(a: &Admission, bridge: &mut Bridge, joined: bool) {
         bridge.r.far.input[at] = f64::from(if joined { mirror } else { plain });
     }
 }
+/// Whether the battle has a seamed dome the Enhanced sky would join.
+pub fn sky_seams(a: &Admission) -> bool {
+    a.skies.iter().any(|s| s.map.is_some())
+}
 fn gl_type(t: u32) -> u32 {
     match t {
         1 => glow::FLOAT,
@@ -1035,6 +1043,23 @@ fn gl_type(t: u32) -> u32 {
 // Where each sky layer stands for a view: on the eye, or (the sky-follow
 // rule) partly following its height. A water mirror stands every layer at
 // its reflected eye instead (`follow` false), the way the client's mirror did.
+/// How far a mesh's farthest vertex lies from its origin (0 without float positions).
+fn farthest_vertex(geometry: &Geometry) -> f64 {
+    let Some(p) = geometry.attributes.iter().find(|a| a.name == "position") else { return 0. };
+    let Some(data) = geometry.buffers.get(p.buffer) else { return 0. };
+    if p.scalar != Scalar::Float || p.size < 3 {
+        return 0.;
+    }
+    let stride = if p.stride == 0 { 12 } else { p.stride };
+    let mut farthest = 0f64;
+    for at in (p.offset..data.len()).step_by(stride) {
+        let Some(b) = data.get(at..at + 12) else { break };
+        let v = |i: usize| f64::from(f32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]));
+        farthest = farthest.max((v(0) * v(0) + v(4) * v(4) + v(8) * v(8)).sqrt());
+    }
+    farthest
+}
+
 pub fn place_skies(a: &Admission, bridge: &mut Bridge, view: &[f64], follow: bool) {
     let eye = a.eye;
     for s in &a.skies {
@@ -1357,6 +1382,16 @@ mod tests {
         }
     }
     use super::*;
+    #[test]
+    fn a_sky_layer_reaches_its_farthest_vertex() {
+        let mut bytes = Vec::new();
+        for v in [[1f32, 2., 2., 0.5], [0., -6., 8., 0.5], [3., 0., 4., 0.5]] {
+            bytes.extend(v.iter().flat_map(|f| f.to_le_bytes()));
+        }
+        let position = Attribute { name: "position".into(), buffer: 0, size: 3, scalar: Scalar::Float, normalized: false, stride: 16, offset: 0 };
+        let geometry = Geometry { buffers: vec![bytes], attributes: vec![position], indices: vec![0, 1, 2], vertices: 3, groups: vec![] };
+        assert_eq!(farthest_vertex(&geometry), 10.);
+    }
     #[test]
     fn water_depth_uses_the_drawn_camera_clipping_planes() {
         for (near, far) in [(0.3, 20000.), (0.3, 200.), (0.5, 200.), (0.5, 220.)] {

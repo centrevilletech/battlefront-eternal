@@ -97,12 +97,14 @@ class ScriptChain:
             return False
 
 
-def script_chain(map_id, manifest, index, archive="mission.lvl"):
-    """Resolve requests against the archive supplied to the recorder."""
+def script_chain(map_id, manifest, index, archive="mission.lvl", named_for=None):
+    """Resolve requests against the archive supplied to the recorder. A mission keeps the name of the map it
+    was written for (`named_for`, a mod's map split from it: tools/zero_mod2.py world_plans)."""
+    from zero_mission2 import era_code
     requests, loaded = _requests(manifest)
     entry = requests[0].translate(_ASCII_CASE)
-    match = re.fullmatch(re.escape(map_id) + r"([a-z])_([a-z0-9_]+)", entry)
-    era = profile(SWBF2).mission_eras.get(match[1]) if match else None
+    match = re.fullmatch(re.escape(named_for or map_id) + r"([a-z0-9])_([a-z0-9_]+)", entry)
+    era = era_code(match[1]) if match else None
     mode = match[2] if era else None
     # Explicit manifests can also use entry points outside the map naming convention.
     stem = f"{era}-{mode}" if era else "entry-" + hashlib.sha256(entry.encode()).hexdigest()

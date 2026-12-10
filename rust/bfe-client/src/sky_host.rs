@@ -21,7 +21,7 @@ fn member(name: &str) -> usize {
 }
 impl SkyHost {
     pub fn new(bridge: &mut Bridge, resources: &mut Resources, content: &BattleContent,
-        textures: &[u32], slot: &mut usize) -> Result<Option<Self>, String> {
+        textures: &[u32], slot: &mut usize, enhanced: bool) -> Result<Option<Self>, String> {
         let Some(data) = &content.sky_flyers else { return Ok(None); };
         let mut parts: BTreeMap<String, Vec<Part>> = BTreeMap::new();
         let mut bounds = serde_json::Map::new();
@@ -41,7 +41,7 @@ impl SkyHost {
         let mission = content.content.battle.mission().and_then(|v| v.get("name")).and_then(bfe_content::Value::as_str).unwrap_or("");
         let seed = content.content.battle.query.get("seed").parse::<u32>().unwrap_or(1);
         let (phase, admitted) = bfe_environment::admission::sky(&json!({
-            "data":data,"mission":mission,"models":bounds,"seed":seed,"enhanced":true}));
+            "data":data,"mission":mission,"models":bounds,"seed":seed,"enhanced":enhanced}));
         let mut draws = Vec::new();
         for (class, record) in admitted["classes"].as_array().into_iter().flatten().enumerate() {
             let index = record["index"].as_u64().unwrap() as usize;

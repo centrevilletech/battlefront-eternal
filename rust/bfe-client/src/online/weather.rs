@@ -31,6 +31,8 @@ struct Data {
 
 pub struct Rain {
     pub enhanced: bool,
+    /// An enabled mod changed the map's rain: the Enhanced rain steps aside for it.
+    pub own: bool,
     data: Data,
     state: Weather,
     seeds: Vec<f32>,
@@ -116,8 +118,15 @@ impl Rain {
         let mist = bridge.effect_batch(layout::RAIN as u32, 0, shadows, -1, MIST as u32, -1, &[cover])?;
         let impacts = bridge.effect_batch(layout::IMPACTS as u32, 0, shadows, -1, IMPACTS as u32, -1, &[])?;
         let sheets = bridge.effect_batch(layout::RAIN_SHEETS as u32, 0, shadows, -1, 1, -1, &[streak_texture as i32, cover])?;
+        let map = content.map["name"].as_str().unwrap_or("");
+        let own = !map.is_empty() && content.mod_changes.map_entry(map, "weather", "precipitation");
+        if own {
+            super::mod_look("rain", map);
+        }
         let rain = Self {
-            enhanced: true,
+            // The mod's own rain from the start; the first frame sets the mode it draws in.
+            enhanced: !own,
+            own,
             state: Weather::new(true, (range * 3.2).min(40.), 32),
             data,
             seeds,

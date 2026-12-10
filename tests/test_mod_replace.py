@@ -87,7 +87,7 @@ class VirtualGameOverlay(unittest.TestCase):
                              "matched existing SIDE folder without duplicating")
             self.assertEqual((virt_lvl / "ingame.lvl").read_bytes(), b"mod-ingame")
             self.assertEqual((virt_lvl / "load/bay1.lvl").read_bytes(), b"stock-load")
-            self.assertEqual((virt_lvl / "shell.lvl").read_bytes(), b"stock-shell", "2005 shell.lvl is left untouched")
+            self.assertEqual((virt_lvl / "shell.lvl").read_bytes(), b"mod-shell", "2005 shell.lvl is overlaid for extended mission lists")
             self.assertFalse((virt_lvl / "movies/pre-movie.mvs").exists())
             self.assertTrue((virt_root / "GameData/BattlefrontII.exe").exists())
             # Retail game stays completely untouched.
@@ -337,6 +337,58 @@ class ClassificationAndInventory(unittest.TestCase):
             files, banks = zero_mod_replace.overlay_inventory(pub)
             self.assertEqual(files, ["audio/bay1cw/sound.json", "audio/streams/cw_music.bin", "sides/qrk/units.json"])
             self.assertEqual(banks, ["bay1cw"])
+
+
+def make_script_archive(script_name, bytecode=b"\x1bLua\x50\x00dummy"):
+    """Build a minimal ucfb archive holding one `scr_` chunk with Lua 5.0 bytecode."""
+    scr = chunk(
+        b"scr_",
+        chunk(b"NAME", script_name.encode("ascii") + b"\0")
+        + chunk(b"INFO", b"\x00\x00\x00\x00")
+        + chunk(b"BODY", bytecode),
+    )
+    return chunk(b"ucfb", scr)
+
+
+class UserScriptSlots(unittest.TestCase):
+    def test_effective_user_script_slot_10_is_kept_while_empty_stub_is_skipped(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            game = root / "game/GameData/data/_lvl_pc"
+            touch(game / "common.lvl", b"stock-common")
+
+            active_10 = touch(root / "mod/user_script_10.lvl", make_script_archive("user_script_10"))
+            empty_7 = touch(root / "mod/user_script_7.lvl", b"")
+            empty_10 = touch(root / "mod_empty/user_script_10.lvl", chunk(b"ucfb", b""))
+
+            self.assertTrue(zero_mod_replace.is_user_script_target("user_script_10.lvl"))
+            self.assertTrue(zero_mod_replace.user_script_has_effect(active_10))
+            self.assertFalse(zero_mod_replace.user_script_has_effect(empty_7))
+            self.assertFalse(zero_mod_replace.user_script_has_effect(empty_10))
+
+            replaces = {
+                "user_script_10.lvl": active_10,
+                "user_script_7.lvl": empty_7,
+            }
+            prof = zero_family.profile(zero_family.SWBF2)
+            _, virt_lvl = zero_mod_replace.build_virtual_game(game, replaces, prof, root / "scratch")
+            self.assertTrue((virt_lvl / "user_script_10.lvl").is_file())
+            self.assertFalse((virt_lvl / "user_script_7.lvl").exists())
+
+            plan = zero_mod2.classify_replaces(replaces)
+            self.assertEqual(plan["user_scripts"], ["user_script_10.lvl"])
+            self.assertEqual(plan["extra_strings"], [])
+
+            pub = root / "pub"
+            manifest = zero_mod_replace.write_user_scripts(replaces, pub)
+            self.assertEqual(
+                manifest,
+                {"version": 1, "scripts": [{"file": "user_script_10.lvl", "scripts": ["user_script_10"], "slot": 10}]},
+            )
+            self.assertEqual((pub / "common/user_scripts/user_script_10.lvl").read_bytes(), active_10.read_bytes())
+
+            notes = zero_mod_replace.no_effect_notes(replaces, zero_family.SWBF2)
+            self.assertEqual(notes, ["user_script_7.lvl: empty script slot (no effect)."])
 
 
 if __name__ == "__main__":

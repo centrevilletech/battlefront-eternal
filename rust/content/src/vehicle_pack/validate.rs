@@ -6,7 +6,7 @@ const MAX_VERTICES: usize = 1_000_000;
 const MAX_INDICES: usize = 3_000_000;
 pub const MAX_FILE_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_SEATS: usize = 6;
-pub const MAX_WEAPONS: usize = 5;
+pub const MAX_WEAPONS: usize = 8;
 pub const MAX_SALVO: usize = 128;
 
 fn object<'a>(value: &'a Value, field: &str) -> Result<&'a Object, String> {

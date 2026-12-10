@@ -22,6 +22,41 @@ pub enum Why {
     OtherData,
 }
 
+/// A mod of the server's that the battle needs, and how the player holds it
+/// (`info::needed_mods`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NeededMod {
+    /// The server's id for it, as the featured list names it.
+    pub id: String,
+    pub name: String,
+    pub held: Held,
+    /// What the game waits on before it can load the mod, when the featured list holds it for
+    /// a later client (`mods_manager::entry_coming`); the app fills it in.
+    pub coming: Option<String>,
+}
+
+/// How the player holds a mod the battle needs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Held {
+    /// Not installed.
+    No,
+    /// Installed, in another version than the server's.
+    OtherVersion,
+    /// The server's version is installed but not prepared yet.
+    NotPrepared,
+    /// The server's version, prepared: the join composes it, switched on or not.
+    Ready,
+}
+
+/// What the sit-out screen's panel says: why this battle is sat out, what the player can do
+/// about it, and the keys that do it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Panel {
+    pub title: String,
+    pub text: String,
+    pub keys: String,
+}
+
 /// Where a sitting-out client goes next.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Next {
@@ -39,9 +74,9 @@ pub struct SitOut {
     /// The battle query this connection joined.
     pub query: String,
     pub why: Why,
-    /// The server's mod that adds the battle's map, when that is what the player lacks
-    /// (docs/mods-internals.md "Online"): the screen names it.
-    pub needs_mod: Option<String>,
+    /// The server's mods the battle needs, each as the player holds it (docs/mods-internals.md
+    /// "Online"): the screen names those the player lacks.
+    pub needs: Vec<NeededMod>,
     probe: Option<Probe>,
     // When the join turned out to be for a match the server no longer runs.
     changed_at: Option<f64>,
@@ -49,7 +84,27 @@ pub struct SitOut {
 
 impl SitOut {
     pub fn new(client: LobbyClient, target: String, query: String, why: Why) -> Self {
-        Self { recording:None,client, target, query, why, needs_mod: None, probe: None, changed_at: None }
+        Self { recording:None,client, target, query, why, needs: Vec::new(), probe: None, changed_at: None }
+    }
+
+    /// Whether the battle needs a mod of the server's the player does not hold ready: the
+    /// screen offers the server's mods (`Enter`).
+    pub fn lacks_mods(&self) -> bool {
+        lacking(&self.needs).next().is_some()
+    }
+
+    /// The panel the sit-out screen shows (either game, any loading screen behind it); none
+    /// while spectating, which shows the scores.
+    pub fn panel(&self) -> Option<Panel> {
+        (self.why != Why::Spectator).then(|| {
+            panel_for(
+                self.client.game(),
+                self.why,
+                self.client.lobby.notice.as_ref().map(|n| n.reason),
+                self.client.lobby.next.is_some(),
+                &self.needs,
+            )
+        })
     }
 
     /// Pumps the connection and follows the server. `Ok(Some(next))` once the
@@ -121,8 +176,8 @@ impl SitOut {
             self.client.lobby.notice.as_ref().map(|n| n.reason),
             self.client.lobby.next.is_some(),
         );
-        match (&self.needs_mod, self.why) {
-            (Some(name), Why::NoMap | Why::OtherData) => mod_message(name, self.client.lobby.next.is_some()),
+        match (lacking(&self.needs).next(), self.why) {
+            (Some(needed), Why::NoMap | Why::OtherData) => mod_message(&needed.name, self.client.lobby.next.is_some()),
             _ => line,
         }
     }
@@ -130,7 +185,7 @@ impl SitOut {
     /// True when this sit-out is due to a stock game content fingerprint mismatch
     /// rather than a missing map, a missing mod, or intentional spectating.
     pub fn is_content_mismatch(&self) -> bool {
-        self.needs_mod.is_none()
+        !self.lacks_mods()
             && (matches!(self.why, Why::OtherData)
                 || matches!(
                     self.client.lobby.notice.as_ref().map(|n| n.reason),
@@ -162,6 +217,70 @@ fn mod_message(name: &str, announced: bool) -> String {
     };
     let next = if announced { "Next soon." } else { "Joining next." };
     format!("SITTING OUT: needs mod {shown}. {next}")
+}
+
+/// The needed mods the player does not hold ready.
+fn lacking(needs: &[NeededMod]) -> impl Iterator<Item = &NeededMod> {
+    needs.iter().filter(|needed| needed.held != Held::Ready)
+}
+
+const LEAVE: &str = "ESC  Back to servers";
+
+/// The sit-out panel: the mods the battle needs and how the player holds each, with the
+/// server's mods a key away; else the game data that differs, with the content check a key
+/// away; else why the battle cannot be played here. Each says when the player joins again.
+fn panel_for(game: GameFamily, why: Why, reason: Option<Reason>, announced: bool, needs: &[NeededMod]) -> Panel {
+    let data = match game { GameFamily::Swbf1 => game.title(), GameFamily::Swbf2 => "Battlefront II" };
+    let lacking: Vec<&NeededMod> = lacking(needs).collect();
+    if matches!(why, Why::NoMap | Why::OtherData) && !lacking.is_empty() {
+        let title = match lacking.as_slice() {
+            [one] => format!("This battle needs the mod {}", one.name),
+            _ => format!("This battle needs {} mods you do not have ready", lacking.len()),
+        };
+        let rows: Vec<String> = needs
+            .iter()
+            .map(|needed| {
+                let held = match needed.held {
+                    Held::No => "not installed",
+                    Held::OtherVersion => "you have another version",
+                    Held::NotPrepared => "installed, not prepared yet",
+                    Held::Ready => "ready",
+                };
+                match needed.coming.as_deref().filter(|_| needed.held != Held::Ready) {
+                    Some(reason) => format!("{}: {held}. Coming: needs {reason}", needed.name),
+                    None => format!("{}: {held}", needed.name),
+                }
+            })
+            .collect();
+        let it = if lacking.len() == 1 { "it" } else { "them" };
+        let wait = if announced {
+            format!("The server's next battle starts soon: you join it if it does not need {it}.")
+        } else {
+            format!("Or wait here: you join the server's next battle that does not need {it}.")
+        };
+        // Every lacking mod waits on a later client: nothing the player gets now plays it.
+        let (action, key) = if lacking.iter().all(|needed| needed.coming.is_some()) {
+            (format!("Battlefront Eternal cannot load {it} yet. Press Enter for this server's mods."), "ENTER  Server's mods")
+        } else {
+            (format!("Press Enter for this server's mods: how to get {it}, then join."), "ENTER  Get mods")
+        };
+        return Panel { title, text: format!("{}\n\n{action}\n{wait}", rows.join("\n")), keys: format!("{key}      {LEAVE}") };
+    }
+    let mismatch = matches!(why, Why::OtherData)
+        || matches!((why, reason), (Why::NoMap, Some(Reason::ContentMismatch)));
+    if mismatch {
+        return Panel {
+            title: format!("Your {data} game data is not this server's"),
+            text: "Your copy was prepared differently from this server's. Check or repair it, prepare it again from your game copy, or import a matching content pack.".into(),
+            keys: format!("ENTER  Fix content      {LEAVE}"),
+        };
+    }
+    let next = if announced { "The server's next battle starts soon." } else { "You join the server's next battle." };
+    let (title, text) = match why {
+        Why::Unavailable => (format!("This version does not play {data}"), "You join the server's next battle of a game this version plays.".into()),
+        _ => (format!("You do not have this battle's {data} map"), format!("Prepare it from your game copy to play it. {next}")),
+    };
+    Panel { title, text, keys: LEAVE.into() }
 }
 
 fn format_message(
@@ -221,6 +340,56 @@ mod tests {
             let line = mod_message("Ultimate Battlefront: The Clone Wars Edition", announced);
             assert!(line.starts_with("SITTING OUT: needs mod Ultimate Battlefr..."), "{line}");
             assert!(line.chars().count() <= 58, "too long ({}): {line}", line.chars().count());
+        }
+    }
+
+    // A player who never installed the server's mod is told, on the sit-out screen, which mods
+    // the battle needs, which of them they hold, and that Enter gets them (Escape leaves).
+    #[test]
+    fn a_sit_out_for_lacking_mods_names_each_with_how_it_is_held_and_offers_them() {
+        let needed = |name: &str, held| NeededMod { id: name.to_lowercase(), name: name.into(), held, coming: None };
+        let one = [needed("Invented Pack", Held::No)];
+        let panel = panel_for(GameFamily::Swbf2, Why::OtherData, None, false, &one);
+        assert_eq!(panel.title, "This battle needs the mod Invented Pack");
+        assert!(panel.text.starts_with("Invented Pack: not installed\n"), "{}", panel.text);
+        assert!(panel.text.contains("how to get it, then join"), "{}", panel.text);
+        assert!(panel.keys.contains("ENTER  Get mods") && panel.keys.contains("ESC  Back to servers"));
+
+        let several = [needed("Pack A", Held::Ready), needed("Pack B", Held::OtherVersion), needed("Pack C", Held::NotPrepared)];
+        let panel = panel_for(GameFamily::Swbf2, Why::NoMap, None, true, &several);
+        assert_eq!(panel.title, "This battle needs 2 mods you do not have ready");
+        let rows: Vec<&str> = panel.text.lines().take(3).collect();
+        assert_eq!(rows, ["Pack A: ready", "Pack B: you have another version", "Pack C: installed, not prepared yet"]);
+        assert!(panel.text.contains("next battle starts soon"), "{}", panel.text);
+
+        // A mod the featured list holds for a later client says what it waits on; when every
+        // lacking mod waits, Enter only shows the server's mods.
+        let coming = NeededMod { coming: Some("the latest Battlefront Eternal update".into()), ..needed("Invented Pack", Held::No) };
+        let panel = panel_for(GameFamily::Swbf2, Why::OtherData, None, false, std::slice::from_ref(&coming));
+        assert!(panel.text.starts_with("Invented Pack: not installed. Coming: needs the latest Battlefront Eternal update\n"), "{}", panel.text);
+        assert!(panel.text.contains("Battlefront Eternal cannot load it yet") && !panel.text.contains("how to get"), "{}", panel.text);
+        assert!(panel.keys.starts_with("ENTER  Server's mods"), "{}", panel.keys);
+        let panel = panel_for(GameFamily::Swbf2, Why::OtherData, None, false, &[coming, needed("Pack B", Held::No)]);
+        assert!(panel.text.contains("how to get them, then join") && panel.keys.starts_with("ENTER  Get mods"), "{}", panel.text);
+
+        // Every mod held ready: the data differs otherwise, and the panel says so.
+        let held = [needed("Pack A", Held::Ready)];
+        let panel = panel_for(GameFamily::Swbf2, Why::OtherData, None, false, &held);
+        assert_eq!(panel.title, "Your Battlefront II game data is not this server's");
+        assert!(panel.keys.starts_with("ENTER  Fix content"), "{}", panel.keys);
+    }
+
+    // A plain content mismatch without mods, a missing map and a game this version does not
+    // play each say why in words, with the way back.
+    #[test]
+    fn every_stock_sit_out_says_why_in_words() {
+        for game in [GameFamily::Swbf1, GameFamily::Swbf2] {
+            for (why, reason) in [(Why::OtherData, None), (Why::NoMap, Some(Reason::ContentMismatch)), (Why::NoMap, None), (Why::Unavailable, None)] {
+                let panel = panel_for(game, why, reason, false, &[]);
+                assert!(!panel.title.is_empty() && !panel.text.is_empty(), "{why:?}");
+                assert!(panel.keys.ends_with("ESC  Back to servers"), "{why:?}: {}", panel.keys);
+                assert_eq!(panel.keys.starts_with("ENTER  Fix content"), why == Why::OtherData || reason.is_some(), "{why:?}");
+            }
         }
     }
 }

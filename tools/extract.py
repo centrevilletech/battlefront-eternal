@@ -1686,7 +1686,11 @@ def extract_map(name, shared, sides):
 def write_actor(models, skeletons, model_name, out, swbf2=False):
     """A unit's skinned model (hard skinned, one bone per vertex), packed as
     position, normal, uv, bone (9 floats), as <model>.json, .bin, and
-    _index.bin in `out`. Weapons go to the hand's hp_weapons."""
+    _index.bin in `out`. Weapons go to the hand's hp_weapons. A model name that is not a plain
+    file name (a folder, a drive, `..`) is never written: its files would leave `out`."""
+    if not model_name or model_name in (".", "..") or Path(model_name).name != model_name:
+        print(f"  {model_name!r}: not a plain file name, not written", flush=True)
+        return None
     skeleton = skeletons.get(model_name)
     body = models.get(model_name) or []
     if skeleton is None or not body:

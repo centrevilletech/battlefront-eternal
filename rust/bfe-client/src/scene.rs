@@ -466,6 +466,19 @@ mod upscaler_tests {
             assert_eq!((super::upscaler_mode(choice, true), super::upscaler_mode(choice, false)), (wanted, wanted));
         }
     }
+    #[test]
+    fn a_looks_bloom_levels_halve_the_window_rounding_down_and_the_other_images_keep_their_shares() {
+        use bfe_render::post_chain::layout::resource as R;
+        let (window, scene) = ([1921, 1080], [1366, 767]);
+        assert_eq!(super::post_extent(R::LOOK_A, 1., window, scene), [960, 540]);
+        assert_eq!(super::post_extent(R::LOOK_D2, 1., window, scene), [120, 67]);
+        assert_eq!(super::post_extent(R::LOOK_E, 1., window, scene), [60, 33]);
+        assert_eq!(super::post_extent(R::QUARTER, -0.25, window, scene), [481, 270]);
+        assert_eq!(super::post_extent(R::POST, 1., window, scene), scene);
+        assert!(super::post_image([8, 8], R::LOOK_B, true).contains("\"dataType\":1016"));
+        assert!(super::post_image([8, 8], R::LOOK_B, false).contains("\"dataType\":1009"));
+        assert!(super::post_image([8, 8], R::LOOK_GRADED, true).contains("\"dataType\":1009"));
+    }
     // Above the window's size the scene is supersampled: the temporal
     // upscaler stands down to the spatial present, which there draws the
     // scene straight to the window through the composite, whose read
@@ -676,6 +689,8 @@ pub struct Scene {
     features: [u32; L::FEATURES_LENGTH],
     bump_mapping: bool,
     terrain_detail: bool,
+    /// What the battle's mods bring of their own, where the Enhanced change of it steps aside.
+    mod_own: ModOwn,
     post_images: Vec<(u32, u32, u32, usize, f64)>,
     post_mode: usize,
     // The antialiasing setting's samples as the driver accepts them, before
@@ -700,7 +715,11 @@ pub struct Scene {
     pub stage_backdrop: bool,
     profile_rss_after: bool,
     bloom: bool,
+    // A 2005 mod's look (its Shader Patch effects; its table already a texture).
+    look: Option<crate::look::Look>,
     soft_focus: bool,
+    /// The post effects an enabled mod brings its own of in this battle (`set_mod_post`).
+    mod_post: ModPost,
     vehicle_blur: bool,
     vehicle_speed: f64,
     depth_texture: u32,
@@ -842,9 +861,39 @@ fn aa_at(post_mode: usize, scale: f64, setting: usize) -> usize {
 fn samples_at(scale: f64, temporal: bool, wanted: i32) -> i32 {
     if scale > 1.0 || temporal { 0 } else { wanted }
 }
-fn post_image(size:[i32;2],slot:usize)->String{
+// A post image: the temporal upscaler's are half-float, as are a mod's look's
+// bloom levels where the driver draws into half-float (`half`).
+fn post_image(size:[i32;2],slot:usize,half:bool)->String{
     use bfe_render::post_chain::layout::resource as R;
-    if matches!(slot,R::HISTORY0|R::HISTORY1|R::MOTION|R::VELOCITY){serde_json::json!({"width":size[0],"height":size[1],"depth":1,"target":glow::TEXTURE_2D,"format":1023,"dataType":1016,"srgb":false,"renderTarget":true}).to_string()}else{frame_image(size)}
+    if matches!(slot,R::HISTORY0|R::HISTORY1|R::MOTION|R::VELOCITY)||half&&look_level(slot).is_some(){serde_json::json!({"width":size[0],"height":size[1],"depth":1,"target":glow::TEXTURE_2D,"format":1023,"dataType":1016,"srgb":false,"renderTarget":true}).to_string()}else{frame_image(size)}
+}
+// A mod's look's bloom levels (the first level, then each smaller one, then
+// the four the way back up writes).
+const LOOK_LEVELS: [usize; 9] = {
+    use bfe_render::post_chain::layout::resource as R;
+    [R::LOOK_A, R::LOOK_B, R::LOOK_C, R::LOOK_D, R::LOOK_E, R::LOOK_A2, R::LOOK_B2, R::LOOK_C2, R::LOOK_D2]
+};
+// How many times a look's bloom level halves the window (as the look sizes them at the window's size,
+// rounding down; a larger or smaller scene is read as one of that size).
+fn look_level(slot: usize) -> Option<u32> {
+    use bfe_render::post_chain::layout::resource as R;
+    match slot {
+        R::LOOK_A | R::LOOK_A2 => Some(1),
+        R::LOOK_B | R::LOOK_B2 => Some(2),
+        R::LOOK_C | R::LOOK_C2 => Some(3),
+        R::LOOK_D | R::LOOK_D2 => Some(4),
+        R::LOOK_E => Some(5),
+        _ => None,
+    }
+}
+// A post image's size: a look's bloom level halves the canvas (`window`); otherwise a
+// negative factor is that share of the canvas (`window`), a positive one of
+// the scene, rounded up.
+fn post_extent(slot: usize, factor: f64, window: [i32; 2], scene: [i32; 2]) -> [i32; 2] {
+    if let Some(k) = look_level(slot) {
+        return window.map(|v| (v >> k).max(1));
+    }
+    if factor < 0. { window.map(|v| (v as f64 * -factor).ceil().max(1.) as i32) } else { scene.map(|v| (v as f64 * factor).ceil().max(1.) as i32) }
 }
 // A frame-sized colour image a target draws into.
 // The far scene's image (sky, horizon and far terrain) at the reduced far terrain setting is drawn at half
@@ -882,6 +931,47 @@ fn scene_image(size: [i32; 2], wide: bool) -> String {
         return frame_image(size);
     }
     serde_json::json!({"width":size[0],"height":size[1],"depth":1,"target":glow::TEXTURE_2D,"format":1023,"dataType":1016,"srgb":false,"renderTarget":true}).to_string()
+}
+/// The post effects an enabled mod brings its own of in a battle (`Scene::set_mod_post`; a 2005
+/// mod's Shader Patch look sets it as the battle loads). Only the kinds the game draws its own of
+/// are here: the game has no colour grading, vignette or sharpening of its own, so a mod's of
+/// those has nothing to step aside for. Soft focus is the map's own blur (its effects file): a
+/// mod's look turns it off where the Shader Patch would.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ModPost {
+    /// A mod's look leaves the game's bloom out in this battle, as the Shader Patch does: the
+    /// 2004 bloom and glow and the 2005 Light Bloom step aside. A world a mod drew without such
+    /// a look keeps the Light Bloom setting, as the 2005 game draws it: a mod made without the
+    /// patch was made under that bloom.
+    pub bloom: bool,
+}
+
+/// What an enabled mod brings of its own to a battle's map (its content's record of changes,
+/// `.mod-changes.json`): the Enhanced change of each such thing steps aside, and it draws as
+/// the mod has it, as Classic draws it. The ground the mod painted keeps its layers sharp in
+/// the distance and its baked light (no Enhanced terrain shade); its sky keeps the dome's own
+/// seams (the Enhanced storm sky reads the same entry); its sun keeps the disc where its flare
+/// settings put it; its sky traffic keeps the game's own flights. Empty with every mod off.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ModOwn {
+    pub ground: bool,
+    pub sky: bool,
+    pub sun: bool,
+    pub flyers: bool,
+}
+impl ModOwn {
+    pub fn read(changes: &bfe_content::mods_changes::ModChanges, map: &str) -> Self {
+        let map = map.to_ascii_lowercase();
+        if changes.is_empty() || map.is_empty() {
+            return Self::default();
+        }
+        Self {
+            ground: changes.file(&format!("maps/{map}/terrain_weights.bin")),
+            sky: changes.map_key(&map, "sky"),
+            sun: changes.entry(crate::sun_host::FILE, "maps", &map),
+            flyers: changes.under(&format!("maps/{map}/sky")),
+        }
+    }
 }
 /// A 2005 map's bloom (its HDR effect). The 2005 game makes the bloom for
 /// every map; a map's own HDR effect (kept in the mission's effect pack)
@@ -2063,6 +2153,28 @@ impl Scene {
         } else {
             None
         };
+        // A 2005 mod's look, when its settings were prepared: its grading table a texture.
+        let mut look = content.post_effects.as_ref().filter(|_| frame.is_some()).and_then(crate::look::Look::read);
+        if let Some(look) = &mut look {
+            let table = std::mem::take(&mut look.table);
+            let side = crate::look::TABLE_SIDE;
+            let source = resources.source(&serde_json::json!({"width":side,"height":side,"depth":side,"target":glow::TEXTURE_3D,"format":1023,"dataType":1009,"srgb":true}).to_string())?;
+            resources.source_pixels(source, &table)?;
+            let sample = resources.sample(source, r#"{"wrapS":1001,"wrapT":1001,"wrapR":1001,"min":1006,"mag":1006,"anisotropy":1,"mipmaps":false,"flip":false,"premultiply":false,"alignment":1,"compare":null}"#)?;
+            resources.upload(sample)?;
+            let texture = bridge.r.core.add_texture(resources.texture(sample)?);
+            look.facts(&mut bridge.r.post_chain.input, texture);
+            if !look.scene_blur {
+                bridge.r.post_chain.input[pf::BLUR_ENABLED] = 0.;
+            }
+            eprintln!("battle look: {:?} from {:?}, bloom {}, vignette {}, sharpening {}, soft focus {}; not drawn: {:?}", look.mod_name, look.from,
+                look.bloom.as_ref().map_or("off", |b| if b.threshold.is_some() { "thresholded" } else { "blended" }),
+                look.vignette.is_some(), look.sharpen.is_some(), look.scene_blur, look.not_drawn);
+        }
+        if look.as_ref().is_some_and(|l| !l.game_bloom) {
+            eprintln!("battle bloom: the mod's Shader Patch look leaves the game's Light Bloom out ({})",
+                if look.as_ref().is_some_and(|l| l.bloom.is_some()) { "its own bloom draws" } else { "no bloom" });
+        }
         // WorldPass.prepareNative seals the opaque draw order after admission.
         // Adding descriptors alone leaves the retained submission list empty.
         bridge.r.world.sort(false);
@@ -2090,6 +2202,10 @@ impl Scene {
                 (ocean_mask, stormy),
             )?;
             host.swbf2 = is_swbf2;
+            host.own = content.map["name"].as_str().is_some_and(|map| content.mod_changes.map_key(map, "water"));
+            if host.own {
+                crate::online::mod_look("water", content.map["name"].as_str().unwrap_or(""));
+            }
             host.set_scene_wide(&mut bridge, &mut resources, frame.as_ref().is_some_and(|f| f.wide))?;
             host.set_settings(&mut bridge, &mut resources, &crate::water_host::Settings::default())?;
             Some(host)
@@ -2097,17 +2213,38 @@ impl Scene {
             None
         };
         let rain = &content.map["weather"]["precipitation"];
-        let storm = if sea_water && rain.is_object() && !rain["Type"][0].as_str().unwrap_or("").eq_ignore_ascii_case("quads") {
+        let map_name = content.map["name"].as_str().unwrap_or("").to_owned();
+        let mod_own = ModOwn::read(&content.mod_changes, &map_name);
+        // The Enhanced storm takes the sky over a stormy sea: a sky an enabled mod changed stays its own.
+        let own_sky = mod_own.sky;
+        let stormy = sea_water && rain.is_object() && !rain["Type"][0].as_str().unwrap_or("").eq_ignore_ascii_case("quads");
+        if stormy && own_sky {
+            crate::online::mod_look("storm sky", &map_name);
+        }
+        let storm = if stormy && !own_sky {
             Some(crate::storm_host::StormHost::new(&mut bridge, &mut resources, &content.world, &textures, water_data, &mut far_slot)?)
         } else { None };
         crate::loading_work::frame().await;
         bridge.r.core.state.reset();
-        let flyers = crate::sky_host::SkyHost::new(&mut bridge, &mut resources, &content, &textures, &mut far_slot)?;
+        let flyers = crate::sky_host::SkyHost::new(&mut bridge, &mut resources, &content, &textures, &mut far_slot, !mod_own.flyers)?;
         // The sun is only drawn: a sun that cannot be made is left out, the battle goes on.
-        let sun = crate::sun_host::SunHost::new(&mut bridge, &content, &mut far_slot).unwrap_or_else(|error| {
+        let mut sun = crate::sun_host::SunHost::new(&mut bridge, &content, &mut far_slot).unwrap_or_else(|error| {
             eprintln!("map sun: left out ({error})");
             None
         });
+        if let Some(sun) = &mut sun {
+            sun.enhanced = !mod_own.sun;
+        }
+        for (what, own) in [
+            ("ground", mod_own.ground),
+            ("sky seams", mod_own.sky && crate::static_scene::sky_seams(&static_content)),
+            ("sun", mod_own.sun && sun.is_some()),
+            ("sky flyers", mod_own.flyers && flyers.is_some()),
+        ] {
+            if own {
+                crate::online::mod_look(what, &map_name);
+            }
+        }
         bridge.r.far.prepare_frame_capacity();
         crate::loading_work::frame().await;
         bridge.r.core.state.reset();
@@ -2135,7 +2272,7 @@ impl Scene {
                 quaternion: [sin, 0., 0., cos],
             });
         }
-        environment(&mut camera.view, &content.map);
+        environment(&mut camera.view, &content.map, is_swbf2);
         let mut light2_data = None;
         let mut light_regions = Vec::new();
         let mut static_locals = Vec::new();
@@ -2358,8 +2495,8 @@ impl Scene {
                 depth_source, depth_color_source, depth_sample, depth_color,
                 render_scale: 1., render_size: size, adaptive_scale:1., resolution_target:0.,resolution_limit:0.,resolution_configured:false,resolution_last_frame:None, resolution:bfe_sim::client::timing::Timing::new(), resolution_fence:None,resolution_queries:None,resolution_query_active:false,resolution_gpu_ms:f64::NAN,resolution_scene_ms:f64::NAN,resolution_cpu_ms:f64::NAN,resolution_cpu_sample:None,resolution_timestamps:None,
                 profile_start: None, profile_rss_after: false, direct: false, stage_backdrop: false,
-                post_images, post_mode: 0, aa_wanted: -1, upscaler_wanted: 0, temporal_refused: false, temporal_motion:None, blur_downsize:content.map["post"]["blur"]["downsize"].as_f64().filter(|v|v.is_finite()&&*v>0.).unwrap_or(0.25), bloom_downsize: hdr.map_or(0.25, |h| h.downsize), bloom: false, soft_focus: false, vehicle_blur:false,vehicle_speed:0.,
-                reduced_far_terrain: false, shadows_enabled: shadow_count>0, shadow_bones:bones, shadow_groups, shadow_size, features, bump_mapping: true, terrain_detail: true,
+                post_images, post_mode: 0, aa_wanted: -1, upscaler_wanted: 0, temporal_refused: false, temporal_motion:None, blur_downsize:content.map["post"]["blur"]["downsize"].as_f64().filter(|v|v.is_finite()&&*v>0.).unwrap_or(0.25), bloom_downsize: hdr.map_or(0.25, |h| h.downsize), bloom: false, mod_post: ModPost { bloom: look.as_ref().is_some_and(|l| !l.game_bloom) }, look, soft_focus: false, vehicle_blur:false,vehicle_speed:0.,
+                reduced_far_terrain: false, shadows_enabled: shadow_count>0, shadow_bones:bones, shadow_groups, shadow_size, features, bump_mapping: true, terrain_detail: true, mod_own,
                 depth_texture,
                 is_swbf2,
                 is_space,
@@ -2403,8 +2540,8 @@ impl Scene {
         };
         release_content(content).await;
         scene.bridge.r.core.state.reset();
-        if is_swbf2 && !live {
-            scene.bloom = true;
+        if let Some(bloom) = post_at_load(is_swbf2, live, scene.look.is_some()) {
+            scene.bloom = bloom;
             scene.post_mode = bfe_render::post_chain::layout::mode::OFF;
             scene.configure_post()?;
         }
@@ -2494,9 +2631,23 @@ impl Scene {
         eprintln!("battle graphics distance: factor={} adaptive={} shadow-cascades={} shadow-size={}",self.distance_scale,self.adaptive_scale,self.features[L::FEATURES_SHADOWS],self.shadow_size);
     }
 
+    /// The battle's one switch for the post effects an enabled mod brings its own of (its
+    /// renderer preset, carried into the battle's content): each Enhanced post effect of the same
+    /// kind steps aside for the battle, from the next `set_post_effects` (the battle's settings
+    /// apply it when they are first applied, so set it while the battle loads). Processing
+    /// (render scale, antialiasing, shadows, the upscaler, vehicle motion blur) is not here and
+    /// always stays. Without a call nothing steps aside.
+    pub fn set_mod_post(&mut self, post: ModPost) {
+        if post != ModPost::default() {
+            eprintln!("Enhanced leaves the mod's own post effects: {post:?}");
+        }
+        self.mod_post = post;
+    }
+
     /// `bloom` is the 2004 bloom and glow setting, `light_bloom` the 2005 game's Light Bloom.
     pub fn set_post_effects(&mut self, bloom: bool, light_bloom: bool, soft_focus: bool, upscaler: &str) -> Result<(),String> {
         let map_bloom = self.bridge.r.post_chain.input[bfe_render::post_chain::layout::facts::HDR] != 0.;
+        let (bloom, light_bloom) = (bloom && !self.mod_post.bloom, light_bloom && !self.mod_post.bloom);
         self.bloom = battle_bloom(self.is_swbf2, map_bloom, bloom, light_bloom);
         if self.is_swbf2 {
             eprintln!("battle bloom: {} (Light Bloom {})", if self.bloom { "on" } else { "off" }, if light_bloom { "on" } else { "off" });
@@ -2560,7 +2711,8 @@ impl Scene {
     }
     fn configure_post_images(&mut self)->Result<(),String>{
         use bfe_render::post_chain::layout::{facts as pf,program as pp,resource as pr,mode,aa};
-        let intermediate=self.bloom||self.soft_focus&&self.bridge.r.post_chain.input[pf::BLUR_ENABLED]!=0.||self.post_mode>=mode::SPATIAL||self.vehicle_blur&&self.vehicle_speed>0.0001/0.085;
+        let look=self.look.is_some();
+        let intermediate=look||self.bloom||self.soft_focus&&self.bridge.r.post_chain.input[pf::BLUR_ENABLED]!=0.||self.post_mode>=mode::SPATIAL||self.vehicle_blur&&self.vehicle_speed>0.0001/0.085;
         let fxaa=self.fxaa()!=aa::OFF;
         let temporal=self.post_mode==mode::TEMPORAL;
         if temporal && self.temporal_motion.is_none() {
@@ -2575,12 +2727,20 @@ impl Scene {
                 self.bridge.r.post_chain.input[pf::PROGRAMS+program]=self.bridge.add_owned_program(key)? as f64;
             }
         }
+        if look{
+            for (program,key) in [(pp::LOOK_DOWN0,"post-hud/look-down0"),(pp::LOOK_DOWN,"post-hud/look-down"),(pp::LOOK_UP,"post-hud/look-up"),(pp::LOOK_COMBINE,"post-hud/look-combine"),(pp::LOOK_FINISH,"post-hud/look-finish")]{
+                self.bridge.r.post_chain.input[pf::PROGRAMS+program]=self.bridge.add_owned_program(key)? as f64;
+            }
+        }
         let mut wanted=Vec::new();
         // The blur and bloom targets are low-frequency screen effects: their
         // share is of the window, not of the (possibly supersampled) scene,
         // so their texel size on screen is the same at every render scale.
         // A negative factor is that share of the canvas (see below).
-        if intermediate{wanted.extend([(pr::QUARTER,-self.blur_downsize),(pr::BLOOM,-self.bloom_downsize),(pr::SCRATCH,-self.bloom_downsize),(pr::POST,1.),(pr::AA,1.)]);}
+        // A mod's look has no use for the game's bloom images: its own
+        // levels halve the window (look_level), its graded image is the scene's size.
+        if look{wanted.extend([(pr::QUARTER,-self.blur_downsize),(pr::POST,1.),(pr::AA,1.),(pr::LOOK_GRADED,1.)]);wanted.extend(LOOK_LEVELS.map(|slot|(slot,1.)));}
+        else if intermediate{wanted.extend([(pr::QUARTER,-self.blur_downsize),(pr::BLOOM,-self.bloom_downsize),(pr::SCRATCH,-self.bloom_downsize),(pr::POST,1.),(pr::AA,1.)]);}
         // FXAA before an upscale writes its own target even with no other effect on (the Performance preset).
         else if fxaa{wanted.push((pr::AA,1.));}
         if temporal{wanted.extend([(pr::HISTORY0,-1.),(pr::HISTORY1,-1.),(pr::MOTION,1.),(pr::VELOCITY,1.)]);}
@@ -2591,10 +2751,11 @@ impl Scene {
             self.bridge.r.forget_texture(texture);self.resources.dispose_sample(sample)?;
             self.bridge.r.post_chain.input[pf::RESOURCES+slot*pr::STRIDE..][..pr::STRIDE].fill(-1.);self.post_images.remove(i);
         }
+        let half=self.resources.limits().half_float;
         for(slot,factor)in wanted{
             if self.post_images.iter().any(|r|r.3==slot){continue;}
-            let extent=if factor<0.{self.size.map(|v|(v as f64*-factor).ceil().max(1.) as i32)}else{self.render_size.map(|v|(v as f64*factor).ceil().max(1.) as i32)};
-            let source=self.resources.source(&post_image(extent,slot))?;
+            let extent=post_extent(slot,factor,self.size,self.render_size);
+            let source=self.resources.source(&post_image(extent,slot,half))?;
             let sample=self.resources.sample(source,r#"{"wrapS":1001,"wrapT":1001,"wrapR":1001,"min":1006,"mag":1006,"anisotropy":1,"flip":false,"premultiply":false,"alignment":1,"mipmaps":false,"compare":null}"#)?;
             self.resources.upload(sample)?;let texture=self.bridge.r.core.add_texture(self.resources.texture(sample)?);
             let target=match self.bridge.post_target(texture){
@@ -2787,10 +2948,12 @@ impl Scene {
     /// The player's water choices (WATER QUALITY, OCEAN AND SKY, WATER AND
     /// STEAM), applied as the client applied them: live.
     pub fn set_water_settings(&mut self, settings: &WaterSettings) -> Result<(), String> {
-        if let Some(storm) = &mut self.storm { storm.enabled = settings.ocean == "enhanced"; }
-        if let Some(flyers) = &mut self.flyers { flyers.set_enhanced(settings.ocean == "enhanced"); }
-        crate::static_scene::join_sky_seams(&self.static_content, &mut self.bridge, settings.ocean == "enhanced");
-        if let Some(sun) = &mut self.sun { sun.enhanced = settings.ocean == "enhanced"; }
+        // Each Enhanced change of the sky steps aside where a mod brings that thing (`ModOwn`).
+        let (enhanced, own) = (settings.ocean == "enhanced", self.mod_own);
+        if let Some(storm) = &mut self.storm { storm.enabled = enhanced; }
+        if let Some(flyers) = &mut self.flyers { flyers.set_enhanced(enhanced && !own.flyers); }
+        crate::static_scene::join_sky_seams(&self.static_content, &mut self.bridge, enhanced && !own.sky);
+        if let Some(sun) = &mut self.sun { sun.enhanced = enhanced && !own.sun; }
         match &mut self.water {
             Some(host) => host.set_settings(&mut self.bridge, &mut self.resources, settings),
             None => Ok(()),
@@ -2825,10 +2988,11 @@ impl Scene {
         self.image_step[bfe_render::post::STEP_WIDTH] = size[0] as f64;
         self.image_step[bfe_render::post::STEP_HEIGHT] = size[1] as f64;
         self.bridge.r.replace_sample_texture(self.depth_texture as usize, self.resources.texture(self.depth_sample)?)?;
+        let half = self.resources.limits().half_float;
         for &(source, sample, texture, slot, factor) in &self.post_images {
             use bfe_render::post_chain::layout::{facts as pf, resource as pr};
-            let extent=if factor<0.{self.size.map(|v|(v as f64*-factor).ceil().max(1.)as i32)}else{size.map(|v|(v as f64*factor).ceil().max(1.)as i32)};
-            self.resources.source_desc(source, &post_image(extent,slot))?;
+            let extent = post_extent(slot, factor, self.size, size);
+            self.resources.source_desc(source, &post_image(extent,slot,half))?;
             self.resources.upload(sample)?;
             self.bridge.r.replace_sample_texture(texture as usize, self.resources.texture(sample)?)?;
             let at = pf::RESOURCES + slot * pr::STRIDE;
@@ -3240,7 +3404,8 @@ impl Scene {
         let view = &mut frame_view;
         if !self.shadows_enabled { set(view, "shadowStrength", &[0.]); }
         set(view, "bump", &[self.bump_mapping as u8 as f64]);
-        set(view, "terrainShade", &[self.terrain_detail as u8 as f64]);
+        // The Enhanced terrain shade, but on ground a mod painted (`ModOwn`).
+        set(view, "terrainShade", &[(self.terrain_detail && !self.mod_own.ground) as u8 as f64]);
         set(view, "resolution", &[self.render_size[0] as f64, self.render_size[1] as f64]);
         self.bridge.frame_begin_frame();
         self.bridge.r.frames.plan.facts.fill(0.);
@@ -4123,7 +4288,7 @@ fn inspectable(mesh: &bfe_content_native::loader::Mesh) -> bool {
 
 // materials.js::setLighting/setFog read only authored map content. The inspector
 // uses these values without fabricating point lights, shadow facts or actors.
-fn environment(view: &mut View, map: &serde_json::Value) {
+fn environment(view: &mut View, map: &serde_json::Value, swbf2: bool) {
     let l = &map["lighting"];
     for (uniform, key) in [
         ("ambient", "ambient"),
@@ -4146,15 +4311,25 @@ fn environment(view: &mut View, map: &serde_json::Value) {
     }
     set(view, "sunDirection", &[sun.x, sun.y, sun.z]);
     set(view, "shadowStrength", &[1.]);
-    let low = &map["distance"]["lowRes"];
-    if let Ok(fog) = serde_json::from_value::<[f64; 3]>(low["fog"].clone()) {
-        set(view, "fogColor", &fog.map(|v| v / 255.));
+    let (color, range) = far_fog(map, swbf2);
+    if let Some(color) = color {
+        set(view, "fogColor", &color);
     }
+    set(view, "fogRange", &range);
+}
+
+/// The far scene's fog: its colour (0 to 1) when the map sets one, and its range ([1e9, 2e9]
+/// when it has none). The 2004 game fogs the far scene by its low-resolution terrain's fog.
+/// The 2005 game takes no fog from that block (only its pictures, scales, patch size and
+/// reach), so a 2005 sky that carries one, as a mod's copy of a 2004 sky can, fogs nothing.
+fn far_fog(map: &serde_json::Value, swbf2: bool) -> (Option<[f64; 3]>, [f64; 2]) {
+    let low = if swbf2 { &serde_json::Value::Null } else { &map["distance"]["lowRes"] };
+    let color = serde_json::from_value::<[f64; 3]>(low["fog"].clone()).ok().map(|fog| fog.map(|v| v / 255.));
     let range = serde_json::from_value::<[f64; 2]>(low["fogRange"].clone())
         .ok()
         .filter(|r| !low["fog"].is_null() && r[0] >= 0. && r[0] < r[1])
         .unwrap_or([1e9, 2e9]);
-    set(view, "fogRange", &range);
+    (color, range)
 }
 
 /// Whether a 2005 map's sky has the game's star field (a `Stars` block in its
@@ -4399,6 +4574,15 @@ const GLOW_2005: f64 = 3.;
 /// 2005 map has its bloom steps (its own values or the game's).
 fn battle_bloom(swbf2: bool, map_bloom: bool, bloom: bool, light_bloom: bool) -> bool {
     if swbf2 { light_bloom && map_bloom } else { bloom }
+}
+
+/// The post chain a scene sets up while it loads, before any battle settings come
+/// (`set_post_effects`): `Some(bloom)` makes its images and passes then. A 2005 still (not
+/// a live battle) shows the game's bloom. A mod's look always draws its own passes, and
+/// unbound they leave the window black, so a scene with a look binds them at once: the
+/// look draws the same whether its battle's settings were applied yet or never.
+fn post_at_load(swbf2: bool, live: bool, look: bool) -> Option<bool> {
+    if swbf2 && !live { Some(true) } else if look { Some(false) } else { None }
 }
 
 fn build_light2(
@@ -5104,6 +5288,52 @@ mod camera_tests {
         }
     }
     #[test]
+    fn a_mods_look_has_its_passes_from_the_scenes_load() {
+        // A live battle with a mod's look: bound while it loads, with no bloom of the game's, so a
+        // bench frame that never applies the post settings draws the look, not a black window.
+        assert_eq!(post_at_load(true, true, true), Some(false));
+        // A 2005 still shows the game's bloom, look or not; a live battle without a look waits
+        // for its settings, as before.
+        assert_eq!(post_at_load(true, false, true), Some(true));
+        assert_eq!(post_at_load(true, false, false), Some(true));
+        assert_eq!(post_at_load(true, true, false), None);
+        assert_eq!(post_at_load(false, true, false), None);
+        assert_eq!(post_at_load(false, false, false), None);
+    }
+    #[test]
+    fn each_enhanced_sky_and_ground_change_steps_aside_for_the_mods_own() {
+        use bfe_content::mods_changes::ModChanges;
+        use std::collections::BTreeSet;
+        let record = |files: &[&str], keys: &[(&str, &str, Option<&[&str]>)]| {
+            let mut changes = ModChanges { files: files.iter().map(|f| f.to_string()).collect(), ..Default::default() };
+            for (file, key, entries) in keys {
+                let entries = entries.map(|e| e.iter().map(|s| s.to_string()).collect::<BTreeSet<_>>());
+                changes.keys.entry(file.to_string()).or_default().insert(key.to_string(), entries);
+            }
+            changes
+        };
+        // Every mod off (the library has no record): nothing steps aside.
+        assert_eq!(ModOwn::read(&ModChanges::default(), "abc1"), ModOwn::default());
+        // A map the mod drew whole (every file its own): each Enhanced change steps aside.
+        let whole = record(
+            &["maps/abc1/map.json", "maps/abc1/terrain_weights.bin", "maps/abc1/sky/flyers.json", "common/sky/suns.json"],
+            &[("common/sky/suns.json", "maps", Some(&["abc1", "xyz2"][..]))],
+        );
+        assert_eq!(ModOwn::read(&whole, "ABC1"), ModOwn { ground: true, sky: true, sun: true, flyers: true });
+        // A game map the mod changed only the water of (and another map's sun): the Enhanced sky,
+        // sun and ground stay.
+        let water = record(
+            &["maps/def3/map.json", "common/sky/suns.json"],
+            &[("maps/def3/map.json", "water", None), ("common/sky/suns.json", "maps", Some(&["abc1"][..]))],
+        );
+        assert_eq!(ModOwn::read(&water, "def3"), ModOwn::default());
+        // Its painted ground and its sky entry, each on its own.
+        let ground = record(&["maps/def3/terrain_weights.bin"], &[]);
+        assert_eq!(ModOwn::read(&ground, "def3"), ModOwn { ground: true, ..Default::default() });
+        let sky = record(&["maps/def3/map.json"], &[("maps/def3/map.json", "sky", None)]);
+        assert_eq!(ModOwn::read(&sky, "def3"), ModOwn { sky: true, ..Default::default() });
+    }
+    #[test]
     fn build_light2_selects_non_primary_global_directional_as_fallback() {
         let map = serde_json::json!({
             "globalLights": {"light1": "main_sun"},
@@ -5188,6 +5418,13 @@ mod camera_tests {
         }
         wet["distance"]["farScene"] = serde_json::json!([5000.0, 5000.0]);
         assert_eq!(ground_reach(&wet, false), None);
+    }
+
+    #[test]
+    fn only_a_2004_sky_fogs_the_far_scene_by_its_low_resolution_terrain() {
+        let map = serde_json::json!({"distance": {"lowRes": {"fog": [51.0, 102.0, 204.0], "fogRange": [300.0, 1100.0]}}});
+        assert_eq!(far_fog(&map, false), (Some([0.2, 0.4, 0.8]), [300.0, 1100.0]));
+        assert_eq!(far_fog(&map, true), (None, [1e9, 2e9]));
     }
 
     #[test]

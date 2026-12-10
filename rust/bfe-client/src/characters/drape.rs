@@ -399,6 +399,23 @@ pub(super) fn material(texture: Option<usize>, hard_edge: bool, transparent: boo
         record: Default::default(),
     }
 }
+/// The pieces a unit of `model` wears among a side's models' pieces: each named piece from the unit's
+/// own model where that model has it (a mod's low-detail copy of a model carries pieces of the same
+/// names, hung from joints the full model lacks), from the other models otherwise (a cloth class's
+/// own mesh); never a low-detail piece.
+fn worn<'a>(all: &'a BTreeMap<String, Vec<Piece>>, model: &str, names: &[&str]) -> Vec<&'a Piece> {
+    let own = |m: &str| m.eq_ignore_ascii_case(model);
+    let in_own = |name: &str| all.iter().any(|(m, v)| own(m) && v.iter().any(|p| p.name == name));
+    all.iter()
+        .flat_map(|(m, v)| v.iter().map(move |p| (m, p)))
+        .filter(|(m, p)| {
+            names.contains(&p.name.as_str())
+                && !p.name.to_ascii_lowercase().contains("low1")
+                && (own(m) || !in_own(&p.name))
+        })
+        .map(|(_, p)| p)
+        .collect()
+}
 pub(super) fn admit(
     side: &SideFiles,
     unit: &Source,
@@ -422,10 +439,9 @@ pub(super) fn admit(
         .read(&format!("{dir}/classes.json"))
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok());
-    for piece in all.values().flatten().filter(|p| {
-        names.iter().any(|n| n.as_str() == Some(&p.name))
-            && !p.name.to_ascii_lowercase().contains("low1")
-    }) {
+    let model = unit.get("model").and_then(Source::as_str).unwrap_or("");
+    let names: Vec<&str> = names.iter().filter_map(Source::as_str).collect();
+    for piece in worn(&all, model, &names) {
         let geometry = geometry(piece, rig)?;
         let texture = image(side, &piece.texture, library)?;
         let settings = class_settings(classes.as_ref(), &piece.name);
@@ -491,5 +507,20 @@ mod tests {
         assert_eq!(found.len(), 1, "unknown types and joints are left out");
         assert_eq!((found[0].joint, found[0].kind, found[0].size), (4, cloth::Kind::Box, [1., 2., 3.]));
         assert_eq!(found[0].local.elements[13], 1.);
+    }
+    #[test]
+    fn a_unit_wears_its_own_models_pieces_before_a_low_detail_copys_of_the_same_name() {
+        let piece = |name: &str, parent: &str| json!({
+            "name": name, "parent": parent, "transform": [1,0,0, 0,1,0, 0,0,1, 0,0,0], "texture": "",
+            "positions": [], "uvs": [], "fixedPoints": [], "fixedWeights": [], "triangles": [],
+        });
+        let all: BTreeMap<String, Vec<Piece>> = serde_json::from_value(json!({
+            "made_up_knight": [piece("made_up_cape", "root"), piece("made_up_cape", "root")],
+            "made_up_knight_low1": [piece("made_up_cape", "made_up_knight")],
+            "made_up_cape_mesh": [piece("made_up_sash", "root")],
+        }))
+        .unwrap();
+        let worn: Vec<_> = worn(&all, "Made_Up_Knight", &["made_up_cape", "made_up_sash"]).iter().map(|p| (p.name.as_str(), p.parent.as_str())).collect();
+        assert_eq!(worn, vec![("made_up_sash", "root"), ("made_up_cape", "root"), ("made_up_cape", "root")]);
     }
 }

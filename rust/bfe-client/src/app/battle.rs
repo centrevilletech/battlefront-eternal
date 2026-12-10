@@ -209,6 +209,9 @@ pub struct InstantAdmission {
     pub(super) admitted: crate::local::thread::AdmittedWorldInfo,
     /// The AI the battle fields, as a bug report names it ([`ai_words`]).
     pub(super) ai: String,
+    /// The game folder the world and scene were read from, held from the moment it was composed
+    /// for the battle's life; none for a replay (composed when it opens).
+    pub(super) played: Option<bfe_content::mods::HeldRoot>,
 }
 pub struct OnlineAdmission {
     launch: MultiplayerLaunch,
@@ -223,6 +226,9 @@ pub struct OnlineAdmission {
     graphics: Option<crate::scene::Prepared>,
     /// The games this build plays: a battle of one it does not is sat out.
     gate: bfe_family::Gate,
+    /// The root the scene was read from, held from the moment it was composed for the battle's
+    /// life.
+    played: bfe_content::mods::HeldRoot,
 }
 
 impl OnlineAdmission {
@@ -238,11 +244,33 @@ impl OnlineAdmission {
         let why = if self.launch.spectate { Why::Spectator } else if self.gate.plays(self.selection.family) { Why::NoMap } else { Why::Unavailable };
         let client = crate::online::lobby_client::LobbyClient::connect(self.endpoint, expected);
         let recording=record.and_then(|dir|crate::online::recording::Scores::create(dir,&self.selection,&self.server_info).map_err(|e|eprintln!("Score recording unavailable: {e}")).ok());
-        // A battle on a server's mod map the player lacks names the mod.
-        let needs_mod=bfe_online::mods::mod_for_map(&self.server_info.mods,&self.selection.map).map(|m|m.name.clone());
-        let mut session=SitOut::new(client,self.target,self.server_info.query,why);session.recording=recording;session.needs_mod=needs_mod;
+        // A battle on a server's mod map the player lacks names the mods it needs.
+        let needs=with_coming(crate::online::info::needed_mods(&self.server_info,&self.selection),self.selection.family);
+        let mut session=SitOut::new(client,self.target,self.server_info.query,why);session.recording=recording;session.needs=needs;
         Ok((session,self.launch))
     }
+}
+
+/// The needed mods the player lacks that the featured list holds for a later client, each with
+/// what the game waits on (`entry_coming`): the sit-out screen says so.
+fn with_coming(
+    mut needs: Vec<crate::online::sitout::NeededMod>,
+    family: bfe_family::GameFamily,
+) -> Vec<crate::online::sitout::NeededMod> {
+    use crate::online::sitout::Held;
+    if needs.iter().all(|needed| needed.held == Held::Ready) {
+        return needs;
+    }
+    let mods = crate::app::settings::current_desktop_paths().user_data.join("mods");
+    let catalogue = bfe_desktop::mods::catalogue::load_cached_catalogue(&mods);
+    for needed in needs.iter_mut().filter(|needed| needed.held != Held::Ready) {
+        needed.coming = catalogue
+            .mods
+            .iter()
+            .find(|entry| entry.id == needed.id && entry.game == family)
+            .and_then(super::mods_manager::entry_coming);
+    }
+    needs
 }
 
 /// A join's error when the player leaves the loading screen while it waits on the server
@@ -1734,6 +1762,9 @@ pub struct BattleController {
     career: super::settings::CareerRecord,
     /// The map's boundary and the LEAVING BATTLEFIELD warning's state.
     leaving: super::leaving::LeavingFeed,
+    /// The hold on the composed root the battle is played from (none for the library): kept for
+    /// the battle's life, so no trim or prune takes it while the battle reads it.
+    root_hold: Option<bfe_content::mods::OverlayHold>,
     /// The next online battle has been said in the log (the fade holds it for a moment and asks again
     /// every frame meanwhile).
     rotation_told: bool,
@@ -1843,7 +1874,8 @@ impl BattleController {
         {
             return Err("invalid map name".into());
         }
-        let root = super::instant::battle_root(content_dir, family, &map_id);
+        let played = super::instant::battle_root(content_dir, family, &map_id);
+        let root = played.root.clone();
         let content_dir = root.as_path();
         if family == GameFamily::Swbf2 {
             use bfe_content_native::setup::{Ai, BattleOptions};
@@ -1932,7 +1964,7 @@ impl BattleController {
             }
             let fingerprint = bfe_content_native::fingerprint::hash_for_family(&DirFiles::from_resolved_root(content_dir, family), family, &admitted.query)?;
             eprintln!("Instant Action {family:?}/{map_id}:{era}:{mode} {fingerprint}; world {}", admitted.query);
-            return Ok(InstantAdmission { setup:Some(setup), playback: None, request, playlist_index, family, map_id, era, mode, world, admitted, ai });
+            return Ok(InstantAdmission { setup:Some(setup), playback: None, request, playlist_index, family, map_id, era, mode, world, admitted, ai, played: Some(played) });
         }
         let files = DirFiles::new(content_dir, bfe_family::GameFamily::Swbf1);
         let bytes = files
@@ -2001,6 +2033,7 @@ impl BattleController {
             world,
             admitted,
             ai,
+            played: Some(played),
         })
     }
 
@@ -2026,7 +2059,7 @@ impl BattleController {
             eprintln!("battle settings: lamp lighting not applied: {err}");
         }
         let InstantAdmission {
-            setup: _, playback,
+            setup: _, playback, played,
             request,
             playlist_index,
             family,
@@ -2118,7 +2151,10 @@ impl BattleController {
 
         crate::loading_work::frame().await;
         let replay_camera = playback.as_ref().map(|_| camera.position);
-        let battle_root = super::instant::battle_root(content_dir, family, &map_id);
+        // The root the world and scene were read from, held for the battle's life (a replay reads
+        // the library's; it is composed here as it was).
+        let played = played.unwrap_or_else(|| super::instant::battle_root(content_dir, family, &map_id));
+        let battle_root = played.root.clone();
         let leaving = super::leaving::LeavingFeed::load(&battle_root, &map_id);
         let mut battle = Self::finish_init(
             &battle_root,
@@ -2152,6 +2188,7 @@ impl BattleController {
             battle.playback = playback;
         }
         battle.leaving = leaving;
+        battle.root_hold = played.hold;
         Ok(battle)
     }
 
@@ -2224,8 +2261,8 @@ impl BattleController {
             )?;
             on_map(selection.family, &selection.map);
             let mut selection = selection;
-            let root = crate::online::info::session_root(content_dir, &server_info, &selection);
-            let graphics = online_scene(&root, &server_info, &mut selection, textures)?;
+            let played = crate::online::info::session_root_held(content_dir, &server_info, &selection);
+            let graphics = online_scene(&played.root, &server_info, &mut selection, textures)?;
             return Ok(OnlineAdmission {
                 launch,
                 target: format!("{}{id}", crate::online::info::LISTED),
@@ -2234,6 +2271,7 @@ impl BattleController {
                 endpoint,
                 graphics,
                 gate,
+                played,
             });
         }
 
@@ -2262,8 +2300,8 @@ impl BattleController {
         on_map(selection.family, &selection.map);
 
         // A battle on a server's mod map reads the player's copy of that mod.
-        let root = crate::online::info::session_root(content_dir, &server_info, &selection);
-        let graphics = online_scene(&root, &server_info, &mut selection, textures)?;
+        let played = crate::online::info::session_root_held(content_dir, &server_info, &selection);
+        let graphics = online_scene(&played.root, &server_info, &mut selection, textures)?;
         Ok(OnlineAdmission {
             launch,
             target,
@@ -2272,6 +2310,7 @@ impl BattleController {
             endpoint,
             graphics,
             gate,
+            played,
         })
     }
     /// The map-free session of an online join the server gave the sit-out
@@ -2290,7 +2329,6 @@ impl BattleController {
         }
     }
     pub async fn open_online(
-        content_dir: &Path,
         prepared: OnlineAdmission,
         size: [i32; 2],
         settings: &AppSettingsStore,
@@ -2306,13 +2344,14 @@ impl BattleController {
             endpoint,
             graphics,
             gate: _,
+            played,
         } = prepared;
         let graphics = graphics.ok_or("a battle sat out has no scene")?;
         let (map, era) = chosen.display(&launch.map, &launch.era);
         let map_id = map.value().to_owned();
         let era = era.value().to_owned();
-        let session = crate::online::info::session_root(content_dir, &server_info, &chosen);
-        let root = super::instant::content_root(&session, chosen.family);
+        // The root the scene was read from, held for the battle's life.
+        let root = super::instant::content_root(&played.root, chosen.family).into_owned();
 
         // Load the 3D scene and HUD replicas for the server's active mission query.
         let mut graphics=graphics;
@@ -2335,6 +2374,7 @@ impl BattleController {
             client.receiver.recording = Some(crate::online::recording::Recording::new(settings.paths.user_data_dir.join("replays"), &chosen, &server_info, replicas.wire_bounds));
         }
         client.watch_expected = launch.spectate;
+        client.needs = with_coming(crate::online::info::needed_mods(&server_info, &chosen), chosen.family);
         client.receiver.control_family = chosen.family;
         client.sender.auto_spawn = false;
         // A 2005 match: nothing it sends is read before its signed answer names the
@@ -2370,6 +2410,7 @@ impl BattleController {
             battle.scene.spectator = Some(crate::spectator::Spectator::new(position));
         }
         battle.leaving = leaving;
+        battle.root_hold = played.hold;
         Ok(battle)
     }
 
@@ -2525,6 +2566,7 @@ impl BattleController {
             hud_end_darkness: 0.,
             career: Default::default(),
             leaving: Default::default(),
+            root_hold: None,
             rotation_told: false,
             frame_seconds: 0.,
             overlay_batch: Batch::new(),

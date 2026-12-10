@@ -2390,7 +2390,7 @@ impl Sound {
                 if hull.id >= MAX_SPACE_HULLS {
                     continue;
                 }
-                let count = usize::from(hull.weapon_count).min(5);
+                let count = usize::from(hull.weapon_count).min(hull.weapons.len());
                 for wi in 0..count {
                     if hull.weapons[wi].fired {
                         hull_fired[hull.id] |= 1u8 << wi;
@@ -2543,7 +2543,7 @@ impl Sound {
                 if eid >= audio_control::phase::RECORDS {
                     continue;
                 }
-                let count = usize::from(hull.weapon_count).min(5);
+                let count = usize::from(hull.weapon_count).min(hull.weapons.len());
                 for wi in 0..count {
                     let w = &hull.weapons[wi];
                     if w.class == 0 {
@@ -3714,7 +3714,7 @@ mod batch_tests {
 
         let mut frame = Frame::reserved(Counts { fighters: 4, turrets: 2, rounds: 4, ..Default::default() });
         frame.tick = 1;
-        let mut weapons = [HullWeapon::default(); 5];
+        let mut weapons = [HullWeapon::default(); bfe_sim::space::flight::MAX_FIGHTER_WEAPONS];
         weapons[0] = HullWeapon {
             class: zero_hash("wpn_alpha"),
             fired: true,

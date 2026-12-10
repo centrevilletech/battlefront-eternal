@@ -93,7 +93,7 @@ pub const PROVISIONAL_PAD_FLOOR_PROBE_UP: f64 = 2.0;
 pub const PROVISIONAL_PAD_FLOOR_PROBE_DOWN: f64 = 40.0;
 
 /// Provisional per-pad pre-allocated fighter slot cap (`SpawnCount` upper bound).
-pub const PROVISIONAL_PAD_MAX_SPAWN_COUNT: u32 = 8;
+pub const PROVISIONAL_PAD_MAX_SPAWN_COUNT: u32 = 16;
 
 /// Admission ceiling across all vehicle pads, including optional layers.
 pub const MAX_PREPARED_FIGHTERS: usize = 1024;
@@ -2336,7 +2336,12 @@ impl SpaceBattlefield {
                 let pos = self.fighters[idx].position;
                 let team = self.fighters[idx].team;
                 let body = self.fighters[idx].kernel_body;
-                for widx in 0..self.profiles[profile_idx].weapons.len() {
+                let weapon_limit = self.profiles[profile_idx]
+                    .weapons
+                    .len()
+                    .min(self.fighters[idx].weapons.len())
+                    .min(self.fighters[idx].weapon_locks.len());
+                for widx in 0..weapon_limit {
                     let specs = &self.profiles[profile_idx].weapons;
                     let spec = &specs[widx];
                     let seat = spec.seat;

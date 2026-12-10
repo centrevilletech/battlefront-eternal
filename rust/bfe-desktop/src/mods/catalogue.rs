@@ -11,6 +11,7 @@
 //! - One-click catalogue downloads require a pinned 64-character lowercase SHA-256 hash and
 //!   stream into a `.part` file that is verified before being renamed into place.
 
+use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -23,6 +24,8 @@ use sha2::{Digest, Sha256};
 
 use crate::archive::{hex_encode, random_hex_suffix};
 use crate::mods::archive_io::{check_free_space, CANCELLED_MSG};
+use crate::mods::identify::{self, Said, SaidKind};
+use crate::mods::installer;
 use crate::mods::{CancelToken, ModInstallPhase, ModInstallProgress};
 
 /// Default remote catalogue URL hosted on battlefronteternal.com.
@@ -30,6 +33,17 @@ pub const DEFAULT_CATALOGUE_URL: &str = "https://battlefronteternal.com/mods/cat
 
 /// Bundled fallback catalogue shipped with the client.
 pub const BUNDLED_CATALOGUE_JSON: &str = include_str!("catalog.json");
+
+/// What this client can install, as a catalogue entry's `supported_from_level` counts it:
+/// 1 is every client before the December 2026 preview, 2 reads installer programs as data and
+/// a package published in several downloads. Raise it when a client learns to install a kind of
+/// mod an older one cannot, and give that mod's entry the new level.
+pub const CATALOGUE_LEVEL: u32 = 2;
+
+/// What an entry waits for on a client below its `supported_from_level` (the card: "Coming:
+/// needs <note>"). The catalogue gives the same words in `support_note` for clients that know
+/// nothing of levels.
+pub const UPDATE_NOTE: &str = "the latest Battlefront Eternal update";
 
 /// Maximum accepted size of `catalog.json` (4 MiB).
 pub const MAX_CATALOGUE_BYTES: u32 = 4 * 1024 * 1024;
@@ -104,6 +118,12 @@ fn deserialize_string_or_vec<'de, D: Deserializer<'de>>(
     }
 }
 
+/// A level that is not a whole number from 0 up reads as absent, so one bad entry does not
+/// cost the whole catalogue.
+fn deserialize_level<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<u32>, D::Error> {
+    Ok(Option::<serde_json::Value>::deserialize(deserializer)?.and_then(|v| serde_json::from_value::<u32>(v).ok()))
+}
+
 /// One featured mod entry in `catalog.json`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CatalogueEntry {
@@ -140,6 +160,10 @@ pub struct CatalogueEntry {
     /// Catalogue ids of mods this one needs installed and enabled with it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub requires: Vec<String>,
+    /// Catalogue ids of mods whose files this one carries (a package bundling a patch), so a mod
+    /// requiring one of them is met by this one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub provides: Vec<String>,
     /// The size the mod's host lists for its file when no SHA-256 is pinned (the card says
     /// "about"); a page download of about this size is recognised in Downloads.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -153,6 +177,12 @@ pub struct CatalogueEntry {
     /// What a `later` mod waits for (the card: "Coming: needs <note>").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub support_note: Option<String>,
+    /// The lowest [`CATALOGUE_LEVEL`] that installs and plays the mod. A client at or above it
+    /// reads the entry as `now` whatever `support` says; one below it shows the mod as coming,
+    /// needing the latest update ([`UPDATE_NOTE`]). Clients from before levels read only
+    /// `support` and `support_note`, so an entry for a newer client keeps `later` there.
+    #[serde(default, deserialize_with = "deserialize_level", skip_serializing_if = "Option::is_none")]
+    pub supported_from_level: Option<u32>,
     /// False leaves the mod out of Featured; absent means featured ([`CatalogueEntry::is_featured`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub featured: Option<bool>,
@@ -173,6 +203,98 @@ pub struct CatalogueEntry {
     pub test_status: CatalogueTestStatus,
     #[serde(default)]
     pub gaps: Vec<String>,
+    /// The downloads a mod published in several files is made of, first part first: each one
+    /// installs into the same mod, laid over the parts before it ([`CataloguePart`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<CataloguePart>,
+    /// How the mod's downloads are known whatever a new release names them
+    /// ([`CatalogueIdentify`]); checked besides `file_names`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identify: Option<CatalogueIdentify>,
+}
+
+/// How a mod's downloads are known by what they say of themselves (a few small reads, nothing
+/// run or unpacked), else by name patterns, so a new release with new names and sizes is still
+/// found in Downloads.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct CatalogueIdentify {
+    /// Words a package part's own title says (every word of one entry, in any order).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub titles: Vec<String>,
+    /// The names a package's part archives go by in it (`maps.7z`), as each part says.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub archives: Vec<String>,
+    /// Words an installer program's product name says.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub products: Vec<String>,
+    /// File name patterns (`*` any text, `?` one character), without regard to case: a
+    /// download's own name, or a name in an archive's list of files. A program or a part
+    /// archive matched by a pattern alone must also read as one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub file_names: Vec<String>,
+}
+
+impl CatalogueIdentify {
+    /// Whether what a file says of itself (`said`) is this mod's.
+    fn knows(&self, said: &Said) -> bool {
+        let words = |list: &[String], text: &Option<String>| {
+            text.as_deref().is_some_and(|t| list.iter().any(|w| identify::says_words(t, w)))
+        };
+        match said.kind {
+            SaidKind::Part => {
+                said.archive.as_deref().is_some_and(|a| self.archives.iter().any(|n| n.eq_ignore_ascii_case(a)))
+                    || words(&self.titles, &said.title)
+            }
+            SaidKind::Installer | SaidKind::Launcher => words(&self.products, &said.title) || words(&self.titles, &said.title),
+            SaidKind::Archive => said.names.iter().any(|name| self.names(name)),
+            SaidKind::Nothing => false,
+        }
+    }
+
+    /// Whether a file name fits one of the patterns.
+    fn names(&self, name: &str) -> bool {
+        self.file_names.iter().any(|p| identify::fits_pattern(p, name))
+    }
+
+    /// The block with its unusable items dropped (a pattern must name at least three
+    /// characters besides its wildcards); `None` when nothing is left.
+    fn sanitized(mut self) -> Option<Self> {
+        let clean = |list: &mut Vec<String>| {
+            list.retain(|s| !s.trim().is_empty() && s.len() <= 120 && !s.chars().any(char::is_control));
+            list.truncate(16);
+        };
+        clean(&mut self.titles);
+        clean(&mut self.archives);
+        clean(&mut self.products);
+        clean(&mut self.file_names);
+        self.file_names.retain(|p| usable_file_name(p) && p.chars().filter(|c| !matches!(c, '*' | '?')).count() >= 3);
+        let empty = self.titles.is_empty() && self.archives.is_empty() && self.products.is_empty() && self.file_names.is_empty();
+        (!empty).then_some(self)
+    }
+}
+
+/// One of the files a mod is published in several of (`parts` of a [`CatalogueEntry`]).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CataloguePart {
+    /// What the part is called on the mod's page ("Part 2: sides").
+    pub name: String,
+    /// The names the part's file is published under.
+    #[serde(default)]
+    pub file_names: Vec<String>,
+    /// The size the mod's host lists for the file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub listed_size_bytes: Option<f64>,
+    /// The SHA-256 the file must have, when pinned.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+    /// The MD5 the mod's host lists for the file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub md5: Option<String>,
+    /// How the part is known in a package whatever it is named (its archive's name, its
+    /// title's words, name patterns): only to say which parts are still missing, as a package
+    /// numbers its own parts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identify: Option<CatalogueIdentify>,
 }
 
 impl CatalogueEntry {
@@ -264,15 +386,42 @@ pub fn catalogue_cache_path(mods_dir: &Path) -> PathBuf {
     mods_dir.join("cache").join("catalogue.json")
 }
 
-/// Loads the cached catalogue if present and valid, otherwise the bundled fallback.
+/// Loads the cached catalogue if present and valid and not older than the bundled one,
+/// otherwise the bundled one.
 pub fn load_cached_catalogue(mods_dir: &Path) -> Catalogue {
     let path = catalogue_cache_path(mods_dir);
     if let Ok(raw) = bfe_content::files::read_file(&path, MAX_CATALOGUE_BYTES) {
         if let Ok(cat) = parse_and_sanitize_catalogue(&raw) {
-            return cat;
+            return not_older_than_bundled(cat);
         }
     }
     bundled_catalogue()
+}
+
+/// `found` (fetched or cached), unless the catalogue built into the client was published later:
+/// a client never runs on a list older than the one it shipped with.
+fn not_older_than_bundled(found: Catalogue) -> Catalogue {
+    let bundled = bundled_catalogue();
+    if published_later(&bundled, &found) {
+        bundled
+    } else {
+        found
+    }
+}
+
+/// Whether catalogue `a` was published later than `b` by `updated_at` (ISO 8601, compared by
+/// its first 14 digits, year to second). A missing or unreadable date counts as the oldest.
+pub(crate) fn published_later(a: &Catalogue, b: &Catalogue) -> bool {
+    fn stamp(cat: &Catalogue) -> Option<String> {
+        let digits: String = cat.updated_at.as_deref()?.chars().filter(char::is_ascii_digit).take(14).collect();
+        (digits.len() >= 8).then(|| format!("{digits:0<14}"))
+    }
+    stamp(a) > stamp(b)
+}
+
+/// A file name a catalogue may list: one plain name, no folder.
+fn usable_file_name(name: &str) -> bool {
+    !name.trim().is_empty() && name.len() <= 255 && !name.contains(['/', '\\']) && !name.chars().any(char::is_control)
 }
 
 /// Parses a catalogue JSON document and drops entries with invalid IDs.
@@ -296,17 +445,43 @@ pub fn parse_and_sanitize_catalogue(bytes: &[u8]) -> Result<Catalogue, String> {
             .map(|s| s.trim().to_ascii_lowercase())
             .filter(|s| s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit()));
         entry.requires.retain(|id| bfe_content::mods::validate_mod_id(id).is_ok());
+        entry.provides.retain(|id| bfe_content::mods::validate_mod_id(id).is_ok());
         entry.listed_size_bytes = entry.listed_size_bytes.filter(|s| s.is_finite() && *s >= 0.0).map(f64::trunc);
-        entry.file_names.retain(|name| {
-            !name.trim().is_empty() && name.len() <= 255 && !name.contains(['/', '\\']) && !name.chars().any(char::is_control)
-        });
+        entry.file_names.retain(|name| usable_file_name(name));
         entry.file_names.truncate(16);
+        entry.parts.retain(|part| !part.name.trim().is_empty());
+        entry.parts.truncate(16);
+        for part in &mut entry.parts {
+            part.name = part.name.trim().chars().filter(|c| !c.is_control()).take(80).collect();
+            part.file_names.retain(|name| usable_file_name(name));
+            part.file_names.truncate(16);
+            part.listed_size_bytes = part.listed_size_bytes.filter(|s| s.is_finite() && *s >= 0.0).map(f64::trunc);
+            part.sha256 = part.sha256.take().map(|s| s.trim().to_ascii_lowercase()).filter(|s| is_valid_sha256(s));
+            part.md5 = part
+                .md5
+                .take()
+                .map(|s| s.trim().to_ascii_lowercase())
+                .filter(|s| s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit()));
+            part.identify = part.identify.take().and_then(CatalogueIdentify::sanitized);
+        }
+        entry.identify = entry.identify.take().and_then(CatalogueIdentify::sanitized);
         entry.support = entry.support.take().map(|s| s.trim().to_ascii_lowercase()).filter(|s| s == "now" || s == "later");
         entry.support_note = entry
             .support_note
             .take()
             .map(|s| s.trim().chars().filter(|c| !c.is_control()).take(120).collect::<String>())
             .filter(|s| !s.is_empty());
+        match entry.supported_from_level {
+            Some(level) if CATALOGUE_LEVEL >= level => {
+                entry.support = Some("now".to_string());
+                entry.support_note = None;
+            }
+            Some(_) => {
+                entry.support = Some("later".to_string());
+                entry.support_note = Some(UPDATE_NOTE.to_string());
+            }
+            None => {}
+        }
     }
     Ok(cat)
 }
@@ -325,6 +500,121 @@ impl CatalogueEntry {
             self.listed_size_bytes.filter(|s| *s > 0.0)
         }
     }
+
+    /// Which of the entry's parts (1 for the first) a file named `file_name` is, by the names
+    /// the catalogue lists for its parts.
+    pub fn part_of(&self, file_name: &str) -> Option<u32> {
+        let index = self.parts.iter().position(|p| p.file_names.iter().any(|n| n.eq_ignore_ascii_case(file_name)))?;
+        u32::try_from(index + 1).ok()
+    }
+
+    /// Which of the entry's parts a package's file is by what the catalogue says of its parts:
+    /// a listed name, else the part's `identify` (its archive's name, its title's words, a name
+    /// pattern). `None` when no part says so.
+    pub fn part_known_as(&self, file_name: &str, title: Option<&str>, archive: Option<&str>) -> Option<u32> {
+        if let Some(part) = self.part_of(file_name) {
+            return Some(part);
+        }
+        let said = Said {
+            kind: SaidKind::Part,
+            title: title.map(str::to_string),
+            archive: archive.map(str::to_string),
+            ..Said::default()
+        };
+        let index = self
+            .parts
+            .iter()
+            .position(|p| p.identify.as_ref().is_some_and(|id| id.knows(&said) || id.names(file_name)))?;
+        u32::try_from(index + 1).ok()
+    }
+
+    /// Whether `file_name` is one the catalogue lists for the mod or one of its parts.
+    fn lists(&self, file_name: &str) -> bool {
+        self.file_names.iter().any(|n| n.eq_ignore_ascii_case(file_name)) || self.part_of(file_name).is_some()
+    }
+
+    /// Whether a download named `name` that says `said` of itself is this mod's, and how:
+    /// `Some(by_content, part)`. Content first (a part's description, an installer's product
+    /// name, the names in an archive), else a listed name, else a name pattern; a program or a
+    /// part archive known only by a pattern must also read as one. Size is never asked.
+    fn recognise(&self, name: &str, said: &Said) -> Option<(bool, Option<u32>)> {
+        let lower = name.to_ascii_lowercase();
+        let program_or_part = NAME_ONLY_ENDINGS.iter().any(|end| lower.ends_with(end));
+        let identify = self.identify.as_ref();
+        let content = identify.is_some_and(|id| id.knows(said))
+            || (said.kind == SaidKind::Archive && said.names.iter().any(|inner| self.lists(inner)));
+        let patterned = identify.is_some_and(|id| id.names(name)) && (!program_or_part || said.is_package_file());
+        if !(content || self.lists(name) || patterned) {
+            return None;
+        }
+        Some((content, self.part_for(name, said)))
+    }
+
+    /// The part a download is: a program's or a part's own number (its title, then its name),
+    /// else the part the catalogue knows it as. `None` for a download of the whole package.
+    fn part_for(&self, name: &str, said: &Said) -> Option<u32> {
+        if said.is_package_file() {
+            let own = said.title.as_deref().and_then(installer::part_number).or_else(|| installer::part_number(name));
+            if own.is_some() {
+                return own;
+            }
+        }
+        self.part_known_as(name, said.title.as_deref(), said.archive.as_deref())
+    }
+
+    /// The name of the entry's part `part` (1 for the first).
+    pub fn part_name(&self, part: u32) -> Option<&str> {
+        let index = usize::try_from(part).ok()?.checked_sub(1)?;
+        self.parts.get(index).map(|p| p.name.as_str())
+    }
+
+    /// The name of the entry's part that knows a package's file ([`Self::part_known_as`]).
+    pub fn listed_name(&self, file_name: &str, title: Option<&str>, archive: Option<&str>) -> Option<String> {
+        self.part_known_as(file_name, title, archive).and_then(|n| self.part_name(n)).map(str::to_string)
+    }
+
+    /// What a download is or holds by the parts' identities ([`part_keys`]), as far as what it
+    /// says of itself and its names tell; empty when they tell nothing.
+    fn keys_of(&self, name: &str, said: &Said) -> Vec<String> {
+        let mut keys = BTreeSet::new();
+        if said.is_package_file() {
+            let title = said.title.as_deref();
+            let own = title.and_then(installer::part_number).or_else(|| installer::part_number(name));
+            let listed = self.listed_name(name, title, said.archive.as_deref());
+            keys.extend(part_keys(own, said.archive.as_deref(), listed.as_deref()));
+        } else {
+            keys.extend(part_keys(None, None, self.listed_name(name, None, None).as_deref()));
+            for inner in said.names.iter().filter(|n| {
+                let lower = n.to_ascii_lowercase();
+                NAME_ONLY_ENDINGS.iter().any(|end| lower.ends_with(end))
+            }) {
+                let listed = self.listed_name(inner, Some(inner), None);
+                keys.extend(part_keys(installer::part_number(inner), None, listed.as_deref()));
+            }
+        }
+        keys.into_iter().collect()
+    }
+
+    /// The parts an archive's programs and part archives are, by their names.
+    fn parts_named(&self, names: &[String]) -> Vec<u32> {
+        let mut parts: Vec<u32> = names
+            .iter()
+            .filter(|n| {
+                let lower = n.to_ascii_lowercase();
+                NAME_ONLY_ENDINGS.iter().any(|end| lower.ends_with(end))
+            })
+            .filter_map(|n| installer::part_number(n).or_else(|| self.part_known_as(n, Some(n), None)))
+            .collect();
+        parts.sort_unstable();
+        parts.dedup();
+        parts
+    }
+}
+
+/// Whether a file of `size` is within 2 percent of an expected size, when one is known
+/// (a host's listed size changes a little when a file is published again under its name).
+fn near_size(size: f64, expected: Option<f64>) -> bool {
+    expected.is_none_or(|e| (size - e).abs() <= e * 0.02)
 }
 
 /// A file in a folder the player downloads into that is a catalogue mod's (the manager's
@@ -336,50 +626,111 @@ pub struct DownloadMatch {
     pub path: PathBuf,
     #[serde(serialize_with = "bfe_content::mods::serialize_whole_f64")]
     pub size_bytes: f64,
-    /// Matched by one of the entry's `file_names` (else by its size alone).
+    /// Matched by what it says of itself or by its name (else by its size alone).
     pub by_name: bool,
+    /// Matched by what it says of itself ([`CatalogueIdentify`]).
+    pub by_content: bool,
+    /// The part of a mod published in several files this one is (1 for the first).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub part: Option<u32>,
+    /// The package's version, when the file says it (a part's description).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    /// The parts an archive's files are, by their names (for an archive holding several).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub parts_inside: Vec<u32>,
+    /// What parts it is or holds, by their identities ([`part_keys`]), when it tells.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub keys: Vec<String>,
+}
+
+/// A package part's identities, whatever number an install gives it: the part number its
+/// package gives it (`part 2`), its archive's name in the package (`archive sides.7z`) and, for a
+/// part its package does not number (an add-on), the catalogue part that knows it (`listed
+/// Umbara DLC`). A new part replaces an installed one when they share one; so a package's own
+/// part 4 is never the catalogue's add-on that happens to be listed fourth.
+pub fn part_keys(own: Option<u32>, archive: Option<&str>, listed: Option<&str>) -> Vec<String> {
+    let mut keys = Vec::new();
+    if let Some(n) = own {
+        keys.push(format!("part {n}"));
+    }
+    if let Some(archive) = archive.map(str::trim).filter(|a| !a.is_empty()) {
+        keys.push(format!("archive {}", archive.to_ascii_lowercase()));
+    }
+    if own.is_none() {
+        if let Some(listed) = listed {
+            keys.push(format!("listed {listed}"));
+        }
+    }
+    keys
 }
 
 /// Archive endings a mod's file is published with.
 const DOWNLOAD_ENDINGS: [&str; 3] = [".zip", ".7z", ".rar"];
 
-/// The files directly in `dir` that are catalogue mods' page downloads: a finished archive
-/// (a browser's partial download is passed over) named as one of an entry's `file_names`
-/// (without regard to case; its size within 2 percent of the expected size when one is known),
-/// else, for an entry with no names, an archive within 2 percent of its expected size. Each
-/// file matches at most one entry, a name match first. Nothing is read but names and sizes.
+/// Endings of an installer program and of a package's part archives: such a download is never
+/// matched by its size alone.
+const NAME_ONLY_ENDINGS: [&str; 2] = [".exe", ".bin"];
+
+/// The files directly in `dir` that are catalogue mods' page downloads (a browser's partial
+/// download is passed over): known by what the file says of itself (an entry's `identify`: a
+/// part's description, an installer's product name, the names in an archive), by one of an
+/// entry's or its parts' `file_names` (without regard to case), or by an `identify` name
+/// pattern; else, for an entry with no names, an archive within 2 percent of its expected
+/// size. Size never turns down a name or content match. An installer program or part archive
+/// matched by a pattern alone must read as one (a lookalike name is not enough). Each file
+/// matches at most one entry. Only a few small parts of each file are read; nothing is run.
 pub fn match_downloads(dir: &Path, catalogue: &Catalogue) -> Vec<DownloadMatch> {
     let Ok(read) = fs::read_dir(dir) else { return Vec::new() };
-    let near = |size: f64, expected: Option<f64>| expected.is_none_or(|e| (size - e).abs() <= e * 0.02);
-    let mut out = Vec::new();
-    let mut files: Vec<(String, PathBuf, f64)> = read
-        .flatten()
-        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
-        .filter_map(|e| {
-            let name = e.file_name().to_str()?.to_string();
-            let lower = name.to_ascii_lowercase();
-            DOWNLOAD_ENDINGS.iter().any(|end| lower.ends_with(end)).then_some(())?;
-            let size = e.metadata().ok()?.len() as f64;
-            Some((name, e.path(), size))
-        })
-        .collect();
-    files.sort_by(|a, b| a.0.cmp(&b.0));
-    for (name, path, size) in files {
-        let named = catalogue.mods.iter().find(|entry| {
-            entry.file_names.iter().any(|n| n.eq_ignore_ascii_case(&name)) && near(size, entry.expected_size_bytes())
-        });
-        let found = named.map(|e| (e, true)).or_else(|| {
-            catalogue
-                .mods
+    let mut paths: Vec<PathBuf> = read.flatten().map(|e| e.path()).collect();
+    paths.sort();
+    paths.iter().filter_map(|path| match_download(path, &catalogue.mods)).collect()
+}
+
+/// Which of `entries` the file at `path` is a page download of, by the rules of
+/// [`match_downloads`]; `None` for a folder, a partial download or any other file.
+pub fn match_download(path: &Path, entries: &[CatalogueEntry]) -> Option<DownloadMatch> {
+    let meta = fs::metadata(path).ok().filter(|m| m.is_file())?;
+    let name = path.file_name()?.to_str()?;
+    let lower = name.to_ascii_lowercase();
+    DOWNLOAD_ENDINGS.iter().chain(&NAME_ONLY_ENDINGS).any(|end| lower.ends_with(end)).then_some(())?;
+    let size = meta.len() as f64;
+    let said = identify::read(path);
+    let program = NAME_ONLY_ENDINGS.iter().any(|end| lower.ends_with(end));
+    // An entry that knows the file by what it says comes before one that knows only its name.
+    let known: Vec<(&CatalogueEntry, bool, Option<u32>)> =
+        entries.iter().filter_map(|entry| entry.recognise(name, &said).map(|(content, part)| (entry, content, part))).collect();
+    let (entry, by_name, by_content, part) = known
+        .iter()
+        .find(|k| k.1)
+        .or(known.first())
+        .map(|&(entry, content, part)| (entry, true, content, part))
+        .or_else(|| {
+            entries
                 .iter()
-                .find(|e| e.file_names.is_empty() && e.expected_size_bytes().is_some() && near(size, e.expected_size_bytes()))
-                .map(|e| (e, false))
-        });
-        if let Some((entry, by_name)) = found {
-            out.push(DownloadMatch { entry_id: entry.id.clone(), path, size_bytes: size, by_name });
-        }
-    }
-    out
+                .find(|e| {
+                    !program
+                        && e.file_names.is_empty()
+                        && e.parts.is_empty()
+                        && e.identify.is_none()
+                        && e.expected_size_bytes().is_some()
+                        && near_size(size, e.expected_size_bytes())
+                })
+                .map(|e| (e, false, false, None))
+        })?;
+    let parts_inside = if said.kind == SaidKind::Archive { entry.parts_named(&said.names) } else { Vec::new() };
+    let keys = entry.keys_of(name, &said);
+    Some(DownloadMatch {
+        entry_id: entry.id.clone(),
+        path: path.to_path_buf(),
+        size_bytes: size,
+        by_name,
+        by_content,
+        part,
+        version: said.version,
+        parts_inside,
+        keys,
+    })
 }
 
 fn build_http_agent(timeout_secs: u32) -> ureq::Agent {
@@ -467,7 +818,7 @@ pub fn fetch_catalogue_with(
     validate_url(url, allow_loopback)?;
     match fetch_catalogue_remote(mods_dir, url, allow_loopback) {
         Ok(catalogue) => Ok(CatalogueFetchResult {
-            catalogue,
+            catalogue: not_older_than_bundled(catalogue),
             from_remote: true,
             warning: None,
         }),
@@ -549,6 +900,17 @@ pub(crate) fn webp_as_png(data: &[u8]) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
+/// A card picture [`fetch_picture_with`] saved earlier, found without the network.
+pub fn saved_picture(mods_dir: &Path, url: &str, allow_loopback: bool) -> Option<PathBuf> {
+    let clean_url = validate_url(url, allow_loopback).ok()?;
+    let url_hash = hex_encode(&Sha256::digest(clean_url.as_bytes()));
+    saved_picture_named(&mods_dir.join("cache").join("images"), &url_hash)
+}
+
+fn saved_picture_named(images_dir: &Path, url_hash: &str) -> Option<PathBuf> {
+    ["png", "jpg"].into_iter().map(|ext| images_dir.join(format!("{url_hash}.{ext}"))).find(|p| p.is_file())
+}
+
 /// Fetches and caches a card picture under `<mods_dir>/cache/images/<sha256>.<ext>`.
 pub fn fetch_picture_with(
     mods_dir: &Path,
@@ -559,11 +921,8 @@ pub fn fetch_picture_with(
     let clean_url = validate_url(url, allow_loopback)?;
     let url_hash = hex_encode(&Sha256::digest(clean_url.as_bytes()));
     let images_dir = mods_dir.join("cache").join("images");
-    for ext in ["png", "jpg"] {
-        let candidate = images_dir.join(format!("{url_hash}.{ext}"));
-        if candidate.is_file() {
-            return Ok(candidate);
-        }
+    if let Some(saved) = saved_picture_named(&images_dir, &url_hash) {
+        return Ok(saved);
     }
     if cancel.is_cancelled() {
         return Err(CANCELLED_MSG.to_string());
@@ -772,13 +1131,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn bundled_catalogue_ships_all_twenty_featured_mods_with_credit_and_pages() {
+    fn a_card_picture_fetched_before_is_found_without_the_network() {
+        let dir = std::env::temp_dir().join(format!("bfe-saved-picture-{}-{}", std::process::id(), random_hex_suffix()));
+        let url = "https://mods.example.org/card.png";
+        assert_eq!(saved_picture(&dir, url, false), None, "nothing fetched yet");
+        let images = dir.join("cache").join("images");
+        fs::create_dir_all(&images).unwrap();
+        let kept = images.join(format!("{}.jpg", hex_encode(&Sha256::digest(url.as_bytes()))));
+        fs::write(&kept, b"invented").unwrap();
+        assert_eq!(saved_picture(&dir, url, false), Some(kept));
+        assert_eq!(saved_picture(&dir, "http://mods.example.org/card.png", false), None, "https only");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bundled_catalogue_ships_the_websites_nineteen_featured_mods_with_credit_and_pages() {
         let cat = bundled_catalogue();
         assert_eq!(cat.schema, 1);
-        assert_eq!(cat.mods.len(), 20);
+        assert_eq!(cat.mods.len(), 19);
         let swbf1 = cat.mods.iter().filter(|m| m.game == GameFamily::Swbf1).count();
         let swbf2 = cat.mods.iter().filter(|m| m.game == GameFamily::Swbf2).count();
-        assert_eq!((swbf1, swbf2), (10, 10));
+        assert_eq!((swbf1, swbf2), (9, 10));
         for entry in &cat.mods {
             assert!(entry.is_featured(), "{} must be featured", entry.id);
             assert!(!entry.name_quoted, "{} should show its title directly", entry.id);
@@ -791,5 +1164,79 @@ mod tests {
         }
         assert!(cat.mods.iter().any(|m| m.id == "swbf2-bf3-legacy"));
         assert!(cat.mods.iter().any(|m| m.id == "swbf2-tatooine-at-war"));
+    }
+
+    // A client at or above an entry's catalogue level reads it as supported, one below shows it
+    // as coming with the update note, a level that is not a whole number is passed over, and an
+    // entry with no level reads as it says. The built-in entry of Harrisonfog's package says
+    // "later" with the update note to clients from before levels, and this client reads it as
+    // supported.
+    #[test]
+    fn an_entry_reads_as_supported_from_its_catalogue_level() {
+        let json = serde_json::json!({"schema": 1, "mods": [
+            {"id": "swbf2-at-level", "game": "swbf2", "name": "At Level", "support": "later", "support_note": UPDATE_NOTE,
+             "supported_from_level": CATALOGUE_LEVEL},
+            {"id": "swbf2-below", "game": "swbf2", "name": "Below", "support": "later", "supported_from_level": 1},
+            {"id": "swbf2-above", "game": "swbf2", "name": "Above", "support": "now", "supported_from_level": CATALOGUE_LEVEL + 1},
+            {"id": "swbf2-bad-level", "game": "swbf2", "name": "Bad Level", "support": "later", "support_note": "the RAR reader",
+             "supported_from_level": "two"},
+            {"id": "swbf2-negative", "game": "swbf2", "name": "Negative", "support": "now", "supported_from_level": -1},
+            {"id": "swbf2-half", "game": "swbf2", "name": "Half", "supported_from_level": 1.5},
+            {"id": "swbf2-no-level", "game": "swbf2", "name": "No Level", "support": "later", "support_note": "the RAR reader"}]});
+        let cat = parse_and_sanitize_catalogue(json.to_string().as_bytes()).unwrap();
+        let read: Vec<(&str, Option<&str>, Option<&str>)> =
+            cat.mods.iter().map(|m| (m.id.as_str(), m.support.as_deref(), m.support_note.as_deref())).collect();
+        assert_eq!(read, [
+            ("swbf2-at-level", Some("now"), None),
+            ("swbf2-below", Some("now"), None),
+            ("swbf2-above", Some("later"), Some(UPDATE_NOTE)),
+            ("swbf2-bad-level", Some("later"), Some("the RAR reader")),
+            ("swbf2-negative", Some("now"), None),
+            ("swbf2-half", None, None),
+            ("swbf2-no-level", Some("later"), Some("the RAR reader")),
+        ]);
+        assert_eq!(cat.mods.iter().filter(|m| m.supported_from_level.is_some()).count(), 3);
+
+        let raw: serde_json::Value = serde_json::from_str(BUNDLED_CATALOGUE_JSON).unwrap();
+        let package = raw["mods"].as_array().unwrap().iter().find(|m| m["id"] == "swbf2-bf2-remaster-harrisonfog").unwrap();
+        assert_eq!((&package["support"], &package["support_note"]), (&serde_json::json!("later"), &serde_json::json!(UPDATE_NOTE)));
+        assert!(package["supported_from_level"] == CATALOGUE_LEVEL);
+        let bundled = bundled_catalogue();
+        let entry = bundled.mods.iter().find(|m| m.id == "swbf2-bf2-remaster-harrisonfog").unwrap();
+        assert_eq!((entry.support.as_deref(), entry.support_note.as_deref(), entry.test_status), (Some("now"), None, CatalogueTestStatus::WorksWithGaps));
+        for text in entry.gaps.iter().chain([&entry.description]) {
+            assert!(!text.contains('\u{2014}') && !text.contains('\u{2013}'), "plain dashes only: {text}");
+        }
+    }
+
+    // A client never runs on a catalogue older than the one built in: a cache published before it
+    // (or with no readable date) gives way to the built-in list, one published since is used.
+    #[test]
+    fn a_catalogue_older_than_the_built_in_one_is_passed_over() {
+        let dated = |at: Option<&str>| Catalogue { updated_at: at.map(str::to_string), ..Catalogue::default() };
+        assert!(published_later(&dated(Some("2026-12-10T00:00:01Z")), &dated(Some("2026-12-10T00:00:00Z"))));
+        assert!(published_later(&dated(Some("2026-12-10")), &dated(Some("2026-11-30T23:59:59Z"))));
+        assert!(!published_later(&dated(Some("2026-11-30T05:05:00.000Z")), &dated(Some("2026-11-30T05:05:00Z"))), "the same moment");
+        assert!(published_later(&dated(Some("2026-01-01")), &dated(None)));
+        assert!(published_later(&dated(Some("2026-01-01")), &dated(Some("soon"))));
+        assert!(!published_later(&dated(None), &dated(Some("2026-01-01"))));
+
+        let bundled = bundled_catalogue();
+        assert!(bundled.updated_at.is_some());
+        let dir = std::env::temp_dir().join(format!("bfe-catalogue-age-{}-{}", std::process::id(), random_hex_suffix()));
+        let cache = catalogue_cache_path(&dir);
+        fs::create_dir_all(cache.parent().unwrap()).unwrap();
+        let cached = |at: &str| {
+            serde_json::json!({"schema": 1, "updated_at": at, "mods": [{"id": "swbf2-cached", "game": "swbf2", "name": "Cached"}]})
+                .to_string()
+        };
+        // The website's list before this release.
+        fs::write(&cache, cached("2026-11-30T05:05:00Z")).unwrap();
+        assert_eq!(load_cached_catalogue(&dir), bundled, "a cache from before this client");
+        fs::write(&cache, cached("2099-01-01T00:00:00Z")).unwrap();
+        assert_eq!(load_cached_catalogue(&dir).mods[0].id, "swbf2-cached", "a cache published since");
+        fs::write(&cache, cached("")).unwrap();
+        assert_eq!(load_cached_catalogue(&dir), bundled, "a cache with no date");
+        let _ = fs::remove_dir_all(&dir);
     }
 }

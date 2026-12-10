@@ -75,7 +75,7 @@ class FamilyProfile:
 
     def mission_pattern(self, map_id):
         if self.id == SWBF2:
-            return re.escape(map_id) + r"[cg]_[a-z0-9_]+"
+            return re.escape(map_id) + r"[a-z0-9]_[a-z0-9_]+"
         return re.escape(map_id) + r"[a-z](_h)?"
 
     def archives(self, game):
@@ -266,17 +266,29 @@ def preparation_manifest(payload, script_name=None):
 RECORDER_TIMEOUT_SECONDS = 60
 
 
-def read_script_globals(archive, script_name, names, tool=None):
-    """Run `bfe-script-tool globals <archive> <script> NAME...`: the globals the script's top-level chunk
-    sets, as parsed JSON by name. Raises like read_mission_manifest."""
+def _recorder_flag_args(preload=(), answers=(), globals_=()):
+    flags = []
+    for script in preload:
+        flags += ["--preload", str(script)]
+    for name, value in globals_:
+        flags += ["--global", f"{name}={value}"]
+    for name, value in answers:
+        flags += ["--answer", f"{name}={value}"]
+    return flags
+
+
+def read_script_globals(archive, script_name, names, tool=None, *, preload=(), answers=(), globals_=()):
+    """Run `bfe-script-tool globals [flags] <archive> <script> NAME...`: the globals the script's top-level
+    chunk sets, as parsed JSON by name. Raises like read_mission_manifest."""
     exe = Path(tool) if tool is not None else script_tool()
     if exe is None or not exe.exists():
         raise FileNotFoundError(
             "BFE_SCRIPT_TOOL is not set or does not exist; reading 2005 scripts requires bfe-script-tool"
         )
     prefix = script_tool_args() if tool is None else []
+    flags = _recorder_flag_args(preload=preload, answers=answers, globals_=globals_)
     try:
-        run = subprocess.run([str(exe), *prefix, "globals", str(archive), str(script_name), *names],
+        run = subprocess.run([str(exe), *prefix, "globals", *flags, str(archive), str(script_name), *names],
                              capture_output=True, text=True, encoding="utf-8", errors="replace",
                              timeout=RECORDER_TIMEOUT_SECONDS)
     except subprocess.TimeoutExpired as error:
@@ -290,8 +302,8 @@ def read_script_globals(archive, script_name, names, tool=None):
     return values
 
 
-def read_addon_listing(addme_script, tool=None):
-    """Run `bfe-script-tool addon <addme.script>`: the calls an add-on's addme script makes
+def read_addon_listing(addme_script, tool=None, *, answers=(("ScriptCB_IsFileExist", "0"),), globals_=()):
+    """Run `bfe-script-tool addon [flags] <addme.script>`: the calls an add-on's addme script makes
     (AddDownloadableContent) and the shell's mission lists it fills, as
     {"calls": manifest, "lists": {list name: entries}}. Raises like read_mission_manifest."""
     exe = Path(tool) if tool is not None else script_tool()
@@ -300,8 +312,9 @@ def read_addon_listing(addme_script, tool=None):
             "BFE_SCRIPT_TOOL is not set or does not exist; reading an add-on requires bfe-script-tool"
         )
     prefix = script_tool_args() if tool is None else []
+    flags = _recorder_flag_args(answers=answers, globals_=globals_)
     try:
-        run = subprocess.run([str(exe), *prefix, "addon", str(addme_script)],
+        run = subprocess.run([str(exe), *prefix, "addon", *flags, str(addme_script)],
                              capture_output=True, text=True, encoding="utf-8", errors="replace",
                              timeout=RECORDER_TIMEOUT_SECONDS)
     except subprocess.TimeoutExpired as error:

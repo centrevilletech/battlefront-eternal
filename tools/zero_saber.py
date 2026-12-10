@@ -59,13 +59,26 @@ def _fire_points(props):
         elif key == "LightSaberTexture":
             blade["texture"] = value
         elif key == "LightSaberTrailColor":
-            blade["trailColor"] = [int(c) for c in value.split()]
+            # A colour byte each: a mod's "0 0 256 18" means full blue.
+            blade["trailColor"] = [min(max(int(c), 0), 255) for c in value.split()]
     yield model, hand, socket, blade
 
 
 def _socket(skeletons, model, socket):
     rig = skeletons.get(model)
     return next((m for n, m in zip(rig["names"], rig["model"]) if n.lower() == socket), None) if rig else None
+
+
+def _blade_socket(skeletons, model, socket):
+    """Where a blade leaves its hilt: the named point, else (a mod's hilt whose point has another
+    name than its weapon's FirePointName) the hilt's own root, so the blade is still drawn from the
+    hilt instead of the whole army being refused."""
+    found = _socket(skeletons, model, socket)
+    if found is None:
+        rig = skeletons.get(model)
+        if rig and rig.get("model"):
+            return rig["model"][0]
+    return found
 
 
 def saber_hilts(weapon, actor, animation, models, skeletons, textures):
@@ -77,14 +90,17 @@ def saber_hilts(weapon, actor, animation, models, skeletons, textures):
         for model, hand, socket, blade in _fire_points(props):
             if "texture" not in blade:
                 continue
-            if model not in models or model not in skeletons:
-                raise ValueError(f"missing hilt model or skeleton {model!r}")
-            transform = _socket(skeletons, model, socket)
-            if transform is None:
-                raise ValueError(f"missing hilt socket {model}/{socket}")
             tex = blade["texture"].lower()
             if tex not in textures:
-                raise ValueError(f"missing blade texture {blade['texture']}")
+                # Some melee weapons (vibroswords, staffs) set a placeholder
+                # LightSaberTexture name not present in the archive so they use
+                # lightsaber hit detection without drawing a glowing blade.
+                continue
+            if model not in models or model not in skeletons:
+                raise ValueError(f"missing hilt model or skeleton {model!r}")
+            transform = _blade_socket(skeletons, model, socket)
+            if transform is None:
+                raise ValueError(f"missing hilt socket {model}/{socket}")
             if (model, hand) not in hilts:
                 hilts[model, hand] = {"model": model, "attachment": attachment(hand, actor, animation), "blades": []}
             hilts[model, hand]["blades"].append({"socket": socket, "transform": transform,
@@ -94,19 +110,24 @@ def saber_hilts(weapon, actor, animation, models, skeletons, textures):
     return list(hilts.values())
 
 
-def bladeless_edges(weapon, actor, animation, skeletons):
+def bladeless_edges(weapon, actor, animation, skeletons, textures=None):
     """The damage edges of a melee weapon that draw no blade: each fire point
-    given a LightSaberLength or LightSaberWidth and no LightSaberTexture (a
-    creature's claws, an axe), in property order. An edge is its socket's
-    transform in its model and the bone or hard point the model hangs from,
-    with the blade numbers given. A fire point whose model, socket or bone
-    the archive lacks gives none."""
+    given a LightSaberLength or LightSaberWidth and either no LightSaberTexture
+    or a placeholder texture not in the archive (a creature's claws, an axe, a
+    vibrosword), in property order. An edge is its socket's transform in its
+    model and the bone or hard point the model hangs from, with the blade
+    numbers given. A fire point whose model, socket or bone the archive lacks
+    gives none."""
     if weapon.get("base") not in ("melee", "meleethrow"):
         return []
     edges = []
     try:
         for model, hand, socket, blade in _fire_points(weapon["properties"]):
-            if "texture" in blade or not ("length" in blade or "width" in blade):
+            has_visible_blade = (
+                "texture" in blade
+                and (textures is None or blade["texture"].lower() in textures)
+            )
+            if has_visible_blade or not ("length" in blade or "width" in blade):
                 continue
             transform = _socket(skeletons, model, socket)
             if transform is None:
@@ -115,7 +136,8 @@ def bladeless_edges(weapon, actor, animation, skeletons):
                 mount = attachment(hand, actor, animation)
             except ValueError:
                 continue
-            edges.append({"model": model, "attachment": mount, "socket": socket, "transform": transform, **blade})
+            edge_blade = {k: v for k, v in blade.items() if k != "texture"}
+            edges.append({"model": model, "attachment": mount, "socket": socket, "transform": transform, **edge_blade})
     except ValueError:
         return []
     return edges

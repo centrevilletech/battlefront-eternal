@@ -53,9 +53,9 @@ pub(crate) fn encode(request: &Selection, objects: Vec<NamedObject>, regions: Op
         }
         c.row[0] = ((c.row.len() - 1) / 4) as f64;
     }
-    // A map with flags also carries its region shapes and the flags' homes
-    // (Capture the Flag); a map without flags records exactly as before.
-    if !flags.is_empty() {
+    // A map with flags (or a Campaign mission, whose objectives query map regions)
+    // carries its region shapes and flag homes; other maps record exactly as before.
+    if !flags.is_empty() || request.mode == "c" {
         if c.row.is_empty() { c.row.push(0.0); }
         let shapes = regions.unwrap_or(&[]).iter().filter_map(|r| region_record(r).map(|d| (r, d))).collect::<Vec<_>>();
         c.row.push(shapes.len() as f64);

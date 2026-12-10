@@ -34,10 +34,10 @@ pub(crate) fn authored_string(
     value: Option<&Value>,
 ) -> Result<Option<StrId>, AdmitError> {
     present(value)
-        .map(|v| {
-            v.as_str()
-                .map(|v| strings.intern_str(v))
-                .ok_or_else(|| error("AI string field must be text"))
+        .map(|v| match v {
+            Value::String(s) => Ok(strings.intern_str(s)),
+            Value::Number(_) => Ok(strings.intern_str(&string(Some(v)))),
+            _ => Err(error("AI string field must be text")),
         })
         .transpose()
 }

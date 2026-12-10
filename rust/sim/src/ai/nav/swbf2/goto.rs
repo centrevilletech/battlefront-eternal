@@ -266,6 +266,12 @@ pub trait Swbf2GotoWorld: GotoWorld {
     fn drop_between(&mut self, _from: Vec3, _to: Vec3, _forced: bool) -> DropCheck {
         DropCheck::Clear
     }
+    /// Whether a soldier's straight walk with no route from `from` toward `to` takes him off a floor's edge (a rule of
+    /// ours for Enhanced battles, held off until the next simulation batch: the floor followed along the line, never
+    /// waiting). A world without collision sees none.
+    fn edge_between(&mut self, _from: Vec3, _to: Vec3) -> bool {
+        false
+    }
     /// Whether `rays` more rays fit in the tick's ray room, which counts a corner step's rays ([`corner_step`]). A
     /// world without collision has room.
     fn corner_room(&mut self, _rays: u32) -> bool {
@@ -1450,6 +1456,18 @@ impl super::super::route::MapNavigation {
         }
         let min_sq = if origin_clear { 0.04 } else { 1e-4 };
         let progressed = h2(origin.x, origin.z, end.x, end.z) >= min_sq;
+        // A rule of ours for soldiers and droidekas, as for a slide ([`Self::start_direct`]): a straight walk (a
+        // recovery's, with no route to follow) that would take the body off a floor's edge is not made; the move that
+        // asked for it picks again. A soldier on a ledge so never walks off it for want of a way. The world answers
+        // only in Enhanced battles, and only once the next simulation batch turns the check on
+        // (`owned::walk::STRAIGHT_WALK_EDGE_CHECK`).
+        if progressed
+            && (unit.kind == kind::SOLDIER || unit.kind == kind::DROIDEKA)
+            && world.edge_between(origin, end)
+        {
+            self.fail_walk(h, unit);
+            return;
+        }
         if !progressed && (requested > 0.5 || !origin_clear) {
             let above_feet = Vec3::new(origin.x, origin.y + 0.5, origin.z);
             let jet_recover = self.controls[h.control].stranded_for >= STALL_SECONDS

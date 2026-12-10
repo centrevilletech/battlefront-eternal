@@ -188,6 +188,8 @@ struct Style {
     rail: Option<([f64; 3], f64)>,
     // Extra post-end lifetime in 60 Hz ticks for beams with FadeOutTime.
     fade_out_ticks: f64,
+    // An enabled mod changed the class's look: the Enhanced sniper look leaves it alone.
+    classic: bool,
 }
 #[derive(Clone, Copy, Default)]
 // Dynamic projectiles carry samples only. The shared Ordnance net owner
@@ -416,10 +418,20 @@ const ENHANCED_DEATH: usize = usize::MAX / 2;
 const CHUNK_BURST: usize = usize::MAX / 4;
 /// A wreck's half size: a hull's, then a building's (m).
 const WRECK_HALF: [[f64; 3]; 2] = [[1.8, 0.9, 1.8], [1.1, 1.2, 1.1]];
+/// What the Enhanced bolt, beam and sniper looks are drawn from: a class whose any of these an
+/// enabled mod changed keeps its own look (bfe_content::mods_changes).
+const BOLT_LOOK: &[&str] = &[
+    "base", "LaserTexture", "LaserGlowColor", "LightColor", "LaserWidth", "LaserLength", "GlowLength", "BlurLength",
+    "FadeOutTime", "LightRadius",
+];
+/// A combat definition's own class name (the registry names each by its path).
+pub(super) fn class_name<'a>(path: &'a str, def: &'a bfe_content::Value) -> &'a str {
+    def.get("class").and_then(bfe_content::Value::as_str).unwrap_or_else(|| path.rsplit(['.', '/']).next().unwrap_or(path))
+}
 /// A definition's text value: its own key, or, for a 2005 unit's death
 /// explosion (registered as its class record), the last value its class
 /// properties give that key.
-fn def_str<'a>(def: &'a bfe_content::Value, key: &str) -> Option<&'a str> {
+pub(super) fn def_str<'a>(def: &'a bfe_content::Value, key: &str) -> Option<&'a str> {
     def.get(key).and_then(bfe_content::Value::as_str).or_else(|| {
         def.get("properties")?.as_array()?.iter().rev().find_map(|pair| {
             let pair = pair.as_array()?;
@@ -437,7 +449,11 @@ fn def_str<'a>(def: &'a bfe_content::Value, key: &str) -> Option<&'a str> {
 /// detonator's about 1.3, a mine's or a charge's more); a hull's own is a
 /// large wreck that smoulders (a building's wreck follows its destruction).
 /// A droid's is left to its own Enhanced death.
-fn enhanced_deaths(defs: &bfe_content::defs::Defs, droid_explosions: &[usize]) -> Vec<Option<(f64, f64, bool)>> {
+fn enhanced_deaths(
+    defs: &bfe_content::defs::Defs,
+    droid_explosions: &[usize],
+    changes: &bfe_content::mods_changes::ModChanges,
+) -> Vec<Option<(f64, f64, bool)>> {
     use bfe_content::Value;
     let mut table: Vec<Option<(f64, f64, bool)>> = vec![None; defs.registry.combat.len() + 1];
     for (i, (_, def)) in defs.registry.combat.iter().enumerate() {
@@ -471,7 +487,18 @@ fn enhanced_deaths(defs: &bfe_content::defs::Defs, droid_explosions: &[usize]) -
             *entry = None;
         }
     }
+    // An explosion whose effect an enabled mod changed plays as the mod has it, alone.
+    for (i, (path, def)) in defs.registry.combat.iter().enumerate() {
+        if table[i + 1].is_some() && mod_explosion(changes, class_name(path, def), def) {
+            table[i + 1] = None;
+            super::mod_look("explosion", class_name(path, def));
+        }
+    }
     table
+}
+/// Whether an enabled mod changed the explosion class `name`'s effect, or that effect.
+pub(super) fn mod_explosion(changes: &bfe_content::mods_changes::ModChanges, name: &str, def: &bfe_content::Value) -> bool {
+    changes.class_look("expc", name, &["Effect"]) || def_str(def, "Effect").is_some_and(|effect| changes.effect(effect))
 }
 /// A definition's colour, 0 to 255 a channel. A 2004 definition holds a list; a Battlefront II
 /// one still holds its file's line of numbers.
@@ -586,7 +613,8 @@ impl Combat {
         // visual resources. Keep an explicit map so omitted unsupported or
         // model-less definitions cannot shift every later style association.
         let mut budget = crate::loading_work::Budget::new();
-        for (id, (_, def)) in defs.registry.definitions().enumerate() {
+        for (id, (path, def)) in defs.registry.definitions().enumerate() {
+            let class = class_name(path, def);
             if budget.tick().await {
                 bridge.r.core.state.reset();
             }
@@ -665,11 +693,19 @@ impl Combat {
                     row[s::LOOK_COLOR..s::LOOK_COLOR + 3].copy_from_slice(&style::vivid(&hue, 1.6));
                 }
             }
-            if swbf2 {
-                row[s::STYLE_FLAGS] = (1u32 << sf::SWBF2) as f64;
-                if base == "beam" {
-                    row[s::BEAM_GLOW_WIDTH] = swbf2::beam_glow_width(def);
-                }
+            // A class whose look an enabled mod changed (its laser's numbers or picture) keeps it:
+            // the Enhanced bolt, beam and sniper looks, drawn from them, step aside for it.
+            let section = if base == "explosion" { "expc" } else { "ordc" };
+            let changes = &content.mod_changes;
+            let classic = changes.class_look(section, class, BOLT_LOOK) || changes.picture(laser);
+            if swbf2 || classic {
+                row[s::STYLE_FLAGS] = f64::from(u32::from(swbf2) << sf::SWBF2 | u32::from(classic) << sf::CLASSIC);
+            }
+            if classic && (base == "bolt" || base == "beam") {
+                super::mod_look(base, class);
+            }
+            if swbf2 && base == "beam" {
+                row[s::BEAM_GLOW_WIDTH] = swbf2::beam_glow_width(def);
             }
             ordnance.set_style(index);
             let terrain = def.get("ImpactEffectTerrain").and_then(bfe_content::Value::as_str);
@@ -698,8 +734,17 @@ impl Combat {
                 let wanted = format!("{prefix}{}", def.get(key).and_then(bfe_content::Value::as_str)?);
                 effect_names.iter().find(|(n, _)| n.eq_ignore_ascii_case(&wanted)).map(|(_, id)| *id)
             };
-            let enhanced_trail = (swbf2 && base == "missile").then(|| enhanced(ENHANCED_TRAIL, "TrailEffect")).flatten();
-            let enhanced_blast = (swbf2 && base == "explosion").then(|| enhanced(ENHANCED_BLAST, "Effect")).flatten();
+            // Each steps aside where an enabled mod changed the class's own effect or what it names.
+            let own = |key: &str| changes.class_look(section, class, &[key]) || def_str(def, key).is_some_and(|name| changes.effect(name));
+            let stepped = |what: &str, made: Option<usize>, key: &str| {
+                let kept = made.filter(|_| !own(key));
+                if made.is_some() && kept.is_none() {
+                    super::mod_look(what, class);
+                }
+                kept
+            };
+            let enhanced_trail = stepped("rocket trail", (swbf2 && base == "missile").then(|| enhanced(ENHANCED_TRAIL, "TrailEffect")).flatten(), "TrailEffect");
+            let enhanced_blast = stepped("rocket blast", (swbf2 && base == "explosion").then(|| enhanced(ENHANCED_BLAST, "Effect")).flatten(), "Effect");
             let fade_out_ticks = if base == "beam" { number(def, "FadeOutTime").max(0.) * 60. } else { 0. };
             let rail = (!(swbf2 && base == "beam") && number(def, "FadeOutTime") > 0.)
                 .then(|| (rail_color(def), number(def, "Velocity") * number(def, "LifeSpan")));
@@ -712,6 +757,7 @@ impl Combat {
                 enhanced_blast,
                 rail,
                 fade_out_ticks,
+                classic,
             });
         }
         // PredictedShots.fire: only a bolt flies straight enough to draw
@@ -805,10 +851,11 @@ impl Combat {
             .classes
             .iter()
             .filter(|c| c.record.get("chunks").and_then(bfe_content::Value::as_array).is_some_and(|l| !l.is_empty()))
+            .filter(|c| !super::destruction::mod_death(content, &defs, c))
             .filter_map(|c| super::destruction::explosion_of(&c.record))
             .flat_map(|name| super::destruction::explosion_ids(&defs, name).collect::<Vec<_>>())
             .collect();
-        let enhanced_deaths = if swbf2 { enhanced_deaths(&defs, &droid_explosions) } else { Vec::new() };
+        let enhanced_deaths = if swbf2 { enhanced_deaths(&defs, &droid_explosions, &content.mod_changes) } else { Vec::new() };
         // warmup: each group's longest particle life,
         // at most 4 s.
         let lifetime = |d: &serde_json::Value| d["transformer"]["lifetime"].as_f64().unwrap_or(0.);
@@ -1444,7 +1491,7 @@ impl Combat {
                         let style = self.definitions.get(source.definition as usize).copied().flatten();
                         let group = style.and_then(|s| self.styles[s].impact.get(source.surface as usize).copied().flatten());
                         let position = source.view.position.unwrap_or_default();
-                        let rail = style.is_some_and(|s| self.styles[s].rail.is_some());
+                        let rail = style.is_some_and(|s| self.styles[s].rail.is_some() && !self.styles[s].classic);
                         // ProjectilePresentation.end: a rocket, shell or
                         // grenade that struck something is gone when the
                         // clock reaches this record's tick, its last stretch
@@ -1915,7 +1962,7 @@ impl Combat {
                 if let Some((group, position)) = bolt.impact.take() {
                     let due = bolt.flight + bolt.life * 60.;
                     let id = bolt.id;
-                    let rail = self.styles[bolt.style].rail.is_some();
+                    let rail = self.styles[bolt.style].rail.is_some() && !self.styles[bolt.style].classic;
                     if pending_within_window(tick, due) {
                         self.defer(group, position, id, due, rail);
                     }

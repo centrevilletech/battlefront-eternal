@@ -154,17 +154,25 @@ fn swbf2_map(data: &ShellData, map: &ShellMap) -> PickMap {
             }
         }
     }
-    // The game's own order of its modes.
-    modes.sort_by_key(|m| match m.code.as_str() {
-        "con" => 0,
-        "ctf" => 1,
-        "1flag" => 2,
-        "ass" | "eli" => 3,
-        "hunt" => 4,
-        "xl" => 5,
-        _ => 6,
+    // The game's own order of its modes, followed by extended patch/mod modes.
+    modes.sort_by(|a, b| {
+        let rank = |code: &str| match code {
+            "con" => 0,
+            "ctf" => 1,
+            "1flag" => 2,
+            "ass" | "eli" => 3,
+            "hunt" => 4,
+            "xl" => 5,
+            "c" => 6,
+            "siege" | "seige" => 7,
+            _ => 8,
+        };
+        rank(&a.code).cmp(&rank(&b.code)).then(a.label.cmp(&b.label)).then(a.code.cmp(&b.code))
     });
-    let (title, line) = data.later_texts.maps.get(&map.id).cloned().unwrap_or_else(|| (map.name.clone(), String::new()));
+    let (mut title, line) = data.later_texts.maps.get(&map.id).cloned().unwrap_or_else(|| (map.name.clone(), String::new()));
+    if title.trim().is_empty() {
+        title = map.name.clone();
+    }
     PickMap { family: GameFamily::Swbf2, id: map.id.clone(), name: map.name.to_uppercase(), title, line, eras, modes, picture: None }
 }
 
@@ -234,7 +242,14 @@ impl PickerState {
                 }
             }
         }
-        out.sort_by(|a, b| a.0.cmp(&b.0));
+        out.sort_by(|a, b| {
+            let rank = |code: &str| match code {
+                "cw" => 0,
+                "gcw" => 1,
+                _ => 2,
+            };
+            rank(&a.0).cmp(&rank(&b.0)).then(a.0.cmp(&b.0))
+        });
         out
     }
 
@@ -403,5 +418,14 @@ mod tests {
         state.all = false;
         state.help_mode = Some("ctf".into());
         assert_eq!(description(&state, &maps), ("CTF".to_string(), "Carry the flag home.".to_string()));
+    }
+
+    #[test]
+    fn blank_map_title_in_text_table_falls_back_to_map_name() {
+        let mut d = data(None);
+        d.later_texts.maps.insert("dune7".into(), (String::new(), "Outpost description.".into()));
+        let maps = maps_of(&d, GameFamily::Swbf2);
+        assert_eq!(maps[0].title, "Isle dune7");
+        assert_eq!(maps[0].line, "Outpost description.");
     }
 }

@@ -3213,3 +3213,39 @@ fn a_weapon_edge_may_have_no_length_of_its_own() {
     assert!(claw(f64::NAN, 0.07).validate().is_err());
     assert!(claw(0.0, 0.0).validate().is_err());
 }
+
+#[test]
+fn posture_all_and_extra_out_of_range_attack_edge_load_cleanly() {
+    let raw = r#"{
+        "1234abcd": {
+            "nameHash": "1234abcd",
+            "states": [
+                {
+                    "name": "IDLE",
+                    "children": [
+                        {"key": "Posture", "values": ["All"]},
+                        {"key": "Duration", "values": [0.5]},
+                        {"key": "Attack", "children": [{"key": "Edge", "values": [0]}, {"key": "DamageTime", "values": [0.0, 0.2]}]},
+                        {"key": "Attack", "children": [{"key": "Edge", "values": [1]}, {"key": "DamageTime", "values": [0.0, 0.2]}]},
+                        {"key": "Attack", "children": [{"key": "Edge", "values": [2]}, {"key": "DamageTime", "values": [0.0, 0.2]}]}
+                    ]
+                }
+            ]
+        }
+    }"#;
+    let spec = WeaponMeleeSpec {
+        combo_hash: 0x1234_abcd,
+        num_edges: 2,
+        edges: [
+            EdgeSpec { default_length: 1.0, default_width: 0.2 },
+            EdgeSpec { default_length: 1.0, default_width: 0.2 },
+            EdgeSpec::default(),
+            EdgeSpec::default(),
+        ],
+        ..WeaponMeleeSpec::default()
+    };
+    let machine = ComboMachine::load_combo_by_hash(raw, &spec, 30.0, |_| Some(0.5))
+        .expect("Posture(All) and stray extra edge 2 on 2-edge weapon should load");
+    assert_eq!(machine.states[0].posture, None);
+    assert_eq!(machine.states[0].attacks.len(), 2);
+}

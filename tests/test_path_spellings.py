@@ -52,6 +52,16 @@ ALLOWED = {
     ("zero_mod2", "MOD_SIDE_DIR] = str(joined)"):
         "the folder of a mod run's joined army archives, handed to the steps "
         "it starts in their environment; never written into a prepared file",
+    ("zero_mod2", "MOD_WORLDS] = str(plan_file)"):
+        "the world plan of a mod run's add-on maps, handed to the steps it "
+        "starts in their environment; never written into a prepared file",
+    ("zero_mod2", 'BFE_INTERFACE_ADDON_DIR"] = str(interface_addon)'):
+        "the folder of a companion interface add-on on this machine, handed "
+        "to child steps in their environment; never written into a prepared file",
+    ("zero_mod_sound", "BFE_CONTENT_DIR=str(work), BFE_ENHANCE_MOD_SOUND"):
+        "the working folder of a mod's Enhanced sound on this machine, handed "
+        "to the sound tool runs in their environment; never written into a "
+        "prepared file",
     ("zero_mod2", "os.pathsep.join(str(p) for p in parents"):
         "the game's army archives a mod's armies take parent classes from, "
         "handed to the steps in their environment; never written into a "

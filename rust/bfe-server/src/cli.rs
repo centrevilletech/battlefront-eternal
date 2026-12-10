@@ -15,6 +15,8 @@ Commands:
   --players [--since YYYY-MM-DD]
                    list who played (from operator.sqlite, read only)
   --contract       print the network contract (protocol, profile, simulation) as JSON
+  mods COMMAND     add, prepare, list, enable, disable or remove the server's mods
+                   (bfeserver mods --help)
   -h, --help       print this help
 
 Options:
@@ -58,6 +60,8 @@ pub enum Command {
     /// `--players [--since DATE]`: who played, read from operator.sqlite.
     Players(Option<String>),
     MissionRecorder(Vec<String>),
+    /// `mods ...`: the server's mods (`crate::mods_cli`).
+    Mods(Vec<String>),
     Help,
 }
 
@@ -148,6 +152,22 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Cli, String> {
             }
             "--mission-recorder" => {
                 set(Command::MissionRecorder(it.collect()), &mut command)?;
+                break;
+            }
+            // The rest is the mods command's own, but for a state folder given after it.
+            "mods" => {
+                let mut rest = Vec::new();
+                while let Some(arg) = it.next() {
+                    match arg.strip_prefix("--dir=") {
+                        Some(value) => dir = Some(non_empty_dir(value)?),
+                        None if arg == "--dir" => {
+                            let value = it.next().filter(|v| !v.starts_with('-')).ok_or("missing value for --dir")?;
+                            dir = Some(non_empty_dir(&value)?);
+                        }
+                        None => rest.push(arg),
+                    }
+                }
+                set(Command::Mods(rest), &mut command)?;
                 break;
             }
             "--admin" => {
@@ -254,6 +274,11 @@ mod tests {
         assert_eq!(p(&["--dir", "state", "--check-content"]).unwrap().command, Command::CheckContent);
         assert_eq!(p(&["--mission-recorder", "list", "mission.lvl"]).unwrap().command,
             Command::MissionRecorder(vec!["list".into(), "mission.lvl".into()]));
+        let mods = p(&["mods", "add", "a.zip", "--dir", "/srv/state", "--game", "/g"]).unwrap();
+        assert_eq!(mods.command, Command::Mods(vec!["add".into(), "a.zip".into(), "--game".into(), "/g".into()]));
+        assert_eq!(mods.dir, Some(PathBuf::from("/srv/state")));
+        assert_eq!(p(&["--dir=/s", "mods", "list"]).unwrap().command, Command::Mods(vec!["list".into()]));
+        assert!(p(&["--serve", "mods", "list"]).is_err(), "one command");
         let serve = p(&["--serve", "--dir", "/srv/state"]).unwrap();
         assert_eq!(serve.command, Command::Serve);
         assert_eq!(serve.dir, Some(PathBuf::from("/srv/state")));

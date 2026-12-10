@@ -25,6 +25,8 @@ struct Class {
     radius: Option<f64>,
     max: f64,
     look: usize,
+    // An enabled mod changed the shield: the Enhanced look steps aside for it.
+    own: bool,
 }
 // A Shield effect's settings (Effects.shields), with the renderer model that
 // draws it and the material values the model starts from.
@@ -198,10 +200,24 @@ impl Shields {
             let Some(id) = class.registry_id else {
                 continue;
             };
-            let Some(shield) = class.weapons.iter().map(|w| &defs.weapons[*w].record).find(|w| w.get("base").and_then(Value::as_str) == Some("shield"))
+            let Some(weapon) = class.weapons.iter().map(|w| &defs.weapons[*w]).find(|w| w.record.get("base").and_then(Value::as_str) == Some("shield"))
             else {
                 continue;
             };
+            let shield = &weapon.record;
+            // An enabled mod that changed the shield (its weapon's effect, the effect or its picture)
+            // keeps it as the mod has it: the Enhanced shell and aura step aside.
+            let changes = &content.mod_changes;
+            let effect = shield.get("ShieldEffect").and_then(Value::as_str);
+            let own = weapon.class.is_some_and(|name| changes.class_look("wpnc", defs.names.text(name), &["base", "ShieldEffect"]))
+                || effect.is_some_and(|name| changes.effect(name))
+                || effect
+                    .and_then(|name| authored.iter().find(|(known, _)| known == name))
+                    .and_then(|(_, look)| look.get("Texture").and_then(Value::as_str))
+                    .is_some_and(|texture| changes.picture(texture));
+            if own {
+                super::mod_look("droideka shield", defs.names.text(class.name));
+            }
             let Some(source) = authored.iter().position(|(name, _)| Some(name.as_str()) == shield.get("ShieldEffect").and_then(Value::as_str)) else {
                 continue;
             };
@@ -250,6 +266,7 @@ impl Shields {
                 radius: number(shield, "ShieldRadius"),
                 max: number(shield, "MaxShield").unwrap_or(0.),
                 look,
+                own,
             });
         }
         bridge.fx_reserve((data + BUBBLES * (fields.length + aura.length)) as u32);
@@ -306,7 +323,7 @@ impl Shields {
         x[f::ON] = facts.on as u8 as f64;
         x[f::DEAD] = facts.dead as u8 as f64;
         x[f::ROLLED] = facts.rolled as u8 as f64;
-        x[f::ENHANCED] = self.enhanced as u8 as f64;
+        x[f::ENHANCED] = (self.enhanced && !class.own) as u8 as f64;
         x[f::FADE_IN] = look.fade_in;
         x[f::FADE_OUT] = look.fade_out;
         Some(class.look)
@@ -385,7 +402,7 @@ impl Shields {
         values[fields.time] = x[f::TIME] as f32;
         values[fields.fade] = x[f::FADE] as f32;
         values[fields.charge] = x[f::CHARGE] as f32;
-        values[fields.enhanced] = self.enhanced as u8 as f32;
+        values[fields.enhanced] = x[f::ENHANCED] as f32;
         values[fields.birth] = x[f::BIRTH] as f32;
         values[fields.inside] = x[f::INSIDE] as f32;
         values[fields.flash] = x[f::FLASH] as f32;

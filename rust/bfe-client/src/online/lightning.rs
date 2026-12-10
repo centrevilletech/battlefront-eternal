@@ -299,6 +299,8 @@ pub struct Arcs {
     epoch: f64,
     /// The Enhanced look (`arcCasterEffects` is not "classic").
     pub enhanced: bool,
+    // The definitions whose look an enabled mod changed: drawn as the game draws them.
+    own: std::collections::BTreeSet<usize>,
     // The Enhanced look's capsule batch and the camera facts its shader
     // sizes thin arcs by.
     batch: u32,
@@ -333,9 +335,13 @@ impl Arcs {
         // then names its effect and the owner draws by the definition's id.
         let mut owner = Box::<Lightning>::default();
         let mut names = Vec::new();
+        let mut own = std::collections::BTreeSet::new();
         let mut meshes = Vec::new();
         let mut made: Vec<(String, Option<u32>)> = Vec::new();
         for (name, definition, texture) in definitions(content) {
+            // An arc whose look an enabled mod changed (its effect or its picture) keeps it: the
+            // Enhanced capsule steps aside for it.
+            let changed = content.mod_changes.effect(&name) || content.mod_changes.picture(&texture);
             let mesh = match made.iter().find(|(known, _)| *known == texture) {
                 Some((_, mesh)) => *mesh,
                 None => {
@@ -357,7 +363,12 @@ impl Arcs {
                     mesh
                 }
             };
-            names.push((name, owner.definition(definition)));
+            let id = owner.definition(definition);
+            if changed {
+                own.insert(id);
+                super::mod_look("arc", &name);
+            }
+            names.push((name, id));
             meshes.push(mesh);
         }
         // ArcBatch: one instanced draw of every capsule, faded against the
@@ -375,6 +386,7 @@ impl Arcs {
         Ok(Self {
             owner,
             names,
+            own,
             meshes,
             shooters: vec![None; lim::BOLTS],
             rng: jsrt::rng::ClassicRandom::new(
@@ -433,7 +445,8 @@ impl Arcs {
         spawn[sp::FOLLOW_UNIT] = -1.;
         spawn[sp::FOLLOW_AT..sp::FOLLOW_AT + 3].copy_from_slice(&from);
         let rng = &mut self.rng;
-        let bolt = self.owner.add(*definition, true, self.enhanced, &mut || rng.uniform(), casts);
+        let enhanced = self.enhanced && !self.own.contains(definition);
+        let bolt = self.owner.add(*definition, true, enhanced, &mut || rng.uniform(), casts);
         if let Some(slot) = self.shooters.get_mut(bolt) {
             *slot = shooter;
             self.shown += 1;
@@ -487,7 +500,8 @@ impl Arcs {
             // drawn, which the Enhanced look finds him by.
             spawn[sp::FOLLOW_AT..sp::FOLLOW_AT + 3].copy_from_slice(&held.flatten().unwrap_or(from));
             let rng = &mut self.rng;
-            let bolt = self.owner.add(*definition, true, self.enhanced, &mut || rng.uniform(), casts);
+            let enhanced = self.enhanced && !self.own.contains(definition);
+            let bolt = self.owner.add(*definition, true, enhanced, &mut || rng.uniform(), casts);
             if let Some(slot) = self.shooters.get_mut(bolt) {
                 *slot = shooter;
                 self.shown += 1;

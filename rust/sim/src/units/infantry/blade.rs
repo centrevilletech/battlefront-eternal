@@ -245,6 +245,23 @@ impl BladePose {
         let joints = character.rig.joints.len();
         let mut layers = Vec::with_capacity(machine.animations.len());
         for animation in &machine.animations {
+            if binding
+                .get("clipTiming")
+                .and_then(|v| v.get(&animation.name))
+                .is_some_and(Value::is_null)
+            {
+                layers.push(Layer {
+                    clip: Clip {
+                        frames: 1,
+                        fps: 30.0,
+                        root_motion: false,
+                        tracks: Vec::new(),
+                        data: Vec::new(),
+                    },
+                    moving: vec![false; joints],
+                });
+                continue;
+            }
             let clip = &character.clips[character.weapon_clip(binding, &animation.name)?];
             layers.push(Layer {
                 clip: clip.simulation_clip(),

@@ -39,6 +39,7 @@ mod spectator;
 pub mod session;
 pub mod sound;
 mod static_scene;
+mod look;
 mod characters;
 mod water_host;
 mod ocean_host;

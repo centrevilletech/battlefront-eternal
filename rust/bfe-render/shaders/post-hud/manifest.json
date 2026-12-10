@@ -216,6 +216,99 @@
         "offset": 2,
         "weight": 1
       }
+    },
+    {
+      "key": "post-hud/look-down0",
+      "vertex": "copy.vert",
+      "fragment": [
+        "look-common.frag",
+        "look-down0.frag"
+      ],
+      "attributes": {
+        "position": 0,
+        "uv": 1
+      },
+      "uniforms": {
+        "map": 32,
+        "threshold": 1,
+        "grid": 2
+      }
+    },
+    {
+      "key": "post-hud/look-down",
+      "vertex": "copy.vert",
+      "fragment": [
+        "look-common.frag",
+        "look-down.frag"
+      ],
+      "attributes": {
+        "position": 0,
+        "uv": 1
+      },
+      "uniforms": {
+        "map": 32
+      }
+    },
+    {
+      "key": "post-hud/look-up",
+      "vertex": "copy.vert",
+      "fragment": [
+        "look-common.frag",
+        "look-up.frag"
+      ],
+      "attributes": {
+        "position": 0,
+        "uv": 1
+      },
+      "uniforms": {
+        "map": 32,
+        "base": 32,
+        "scale": 3
+      }
+    },
+    {
+      "key": "post-hud/look-combine",
+      "vertex": "copy.vert",
+      "fragment": [
+        "look-common.frag",
+        "look-combine.frag"
+      ],
+      "attributes": {
+        "position": 0,
+        "uv": 1
+      },
+      "uniforms": {
+        "map": 32,
+        "blurred": 32,
+        "bloom": 32,
+        "table": 33,
+        "blend": 1,
+        "speedBlur": 1,
+        "speedTurn": 1,
+        "bloomMode": 1,
+        "bloomBlend": 1,
+        "bloomScale": 3,
+        "exposure": 1
+      }
+    },
+    {
+      "key": "post-hud/look-finish",
+      "vertex": "copy.vert",
+      "fragment": [
+        "look-common.frag",
+        "look-finish.frag"
+      ],
+      "attributes": {
+        "position": 0,
+        "uv": 1
+      },
+      "uniforms": {
+        "map": 32,
+        "casPeak": 1,
+        "upscalerSharpness": 1,
+        "vignette": 2,
+        "vignetteOn": 1
+      }
     }
   ]
 }

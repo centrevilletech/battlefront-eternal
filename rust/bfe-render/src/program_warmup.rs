@@ -745,4 +745,9 @@ pub static PROGRAMS: &[WarmSpec] = &[
     WarmSpec {key:"post-hud/sharpen",family:4,cascades:-1,lamps:-1,dynamic:false,derived:false,shadow:-1,csm:-1},
     WarmSpec {key:"post-hud/hdr-extract",family:4,cascades:-1,lamps:-1,dynamic:false,derived:false,shadow:-1,csm:-1},
     WarmSpec {key:"post-hud/hdr-blur",family:4,cascades:-1,lamps:-1,dynamic:false,derived:false,shadow:-1,csm:-1},
+    WarmSpec {key:"post-hud/look-down0",family:4,cascades:-1,lamps:-1,dynamic:false,derived:false,shadow:-1,csm:-1},
+    WarmSpec {key:"post-hud/look-down",family:4,cascades:-1,lamps:-1,dynamic:false,derived:false,shadow:-1,csm:-1},
+    WarmSpec {key:"post-hud/look-up",family:4,cascades:-1,lamps:-1,dynamic:false,derived:false,shadow:-1,csm:-1},
+    WarmSpec {key:"post-hud/look-combine",family:4,cascades:-1,lamps:-1,dynamic:false,derived:false,shadow:-1,csm:-1},
+    WarmSpec {key:"post-hud/look-finish",family:4,cascades:-1,lamps:-1,dynamic:false,derived:false,shadow:-1,csm:-1},
 ];

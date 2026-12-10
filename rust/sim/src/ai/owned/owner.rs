@@ -22,6 +22,15 @@ pub struct Owner {
     /// check (`walk::DROP_HOLD`), and the tick they were held in.
     pub(super) drop_held: u32,
     hold_tick: Option<u32>,
+    /// A 2005 ground battle's planning hubs (`[x, z, radius]`), read at its admission for the spawn search
+    /// (`walk::spawn_shut_in`), which runs while the battle may be on loan; and the spawn points searched so far,
+    /// each with whether it is shut in (a point is searched once a battle).
+    pub(super) spawn_hubs: Vec<[f64; 3]>,
+    pub(super) shut_in: Vec<([f64; 3], bool)>,
+    /// Whether a straight walk with no route is checked for a floor's edge (`walk::edge_between`): an Enhanced 2005
+    /// battle's only, set at its admission (the 2005 game's own bots are not known to make the check), and only once
+    /// `walk::STRAIGHT_WALK_EDGE_CHECK` is on (the next simulation batch).
+    pub(super) edge_walks: bool,
     /// Named 2005 navigation calls a mission made while the battle was on
     /// loan, applied in order when it comes back (`EnableBarriers` /
     /// `DisableBarriers`, `BlockPlanningGraphArcs` / `UnblockPlanningGraphArcs`).
@@ -162,7 +171,7 @@ impl Owner {
             self.hold_drop_rays(tick, hold);
         }
     }
-    pub const fn new() -> Self { Self { process: Process::new(), battle: None, ground_probe: None, rays: 0, ray_tick: None, drop_held: 0, hold_tick: None, pending_barriers: Vec::new() } }
+    pub const fn new() -> Self { Self { process: Process::new(), battle: None, ground_probe: None, rays: 0, ray_tick: None, drop_held: 0, hold_tick: None, spawn_hubs: Vec::new(), shut_in: Vec::new(), edge_walks: false, pending_barriers: Vec::new() } }
 
     /// At a tick's start (once a tick): hold `walk::DROP_HOLD` rays of the tick's room and drop allowance for the
     /// oldest walk waiting for its drop check, if one does (`hold`). Every other ray user sees the room less what is
@@ -224,6 +233,7 @@ impl Owner {
         core.prepare(c.posts,c.registry,capacity.repair_jobs as usize);
         let (mut shared,vehicles)=self.process.begin();
         shared.enhanced_swbf2=input.enhanced&&swbf2;
+        self.edge_walks=super::walk::STRAIGHT_WALK_EDGE_CHECK&&input.enhanced&&swbf2;
         let random=match input.streams.as_ref() {Some(states)=>RandomState::from_stream_states(input.seed,[states.a,states.b,states.c],b.random_b),None=>RandomState::with_random_b(input.seed,b.random_b)};
         // classicBinding.consumeFire samples the spawn direction until the
         // first post-movement aim hook runs. Starting hooked skips that first
@@ -316,6 +326,10 @@ impl Owner {
         // Nor are rays held for a walk that was waiting when it ended.
         self.drop_held = 0;
         self.hold_tick = None;
+        // Nor are its hubs and searched spawn points the next battle's.
+        self.spawn_hubs.clear();
+        self.shut_in.clear();
+        self.edge_walks = false;
         let Some(battle)=self.battle.take() else{return};
         self.ground_probe = None;
         let Battle {combat,vehicles,..}=*battle;

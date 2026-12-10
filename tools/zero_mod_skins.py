@@ -1,0 +1,722 @@
+"""A replacement mod's user scripts read as class rules for the 2005 game (docs/mods-internals.md).
+
+A mod's data/_lvl_pc/user_script_N.lvl runs in every mission, where the game's patched
+interface runs it, and sets class properties by the flag files the mod's options place
+(side/skinchanger/*.txt). tools/zero_mod2.py runs this as its `skins` step. Never running the
+mod's code, the script recorder (`bfe-script-tool userscripts`) replays each mission with
+those scripts for the default flag files, for each choice, and for each set of choices of
+groups that change the same classes, and records the class properties they set (beside the
+mission alone, whose own settings are not the scripts'). Written under skins/<mod id>/:
+
+- rules.json: per mission, what the defaults set and what each choice changes, each rule with
+  what Battlefront Eternal does with it: "look" (the client draws it), "play" (the battle's
+  admission takes it for a server's choice), "skeleton" (a look while it names the class's
+  prepared skeleton), "ignored" (nothing drawn differs: low detail models, first person arms,
+  an addon's joint) or "unsupported" (the class keeps its prepared look and play); and the
+  problems met, which the preparation lists for the player;
+- actors/ and textures/: the bodies and pictures the look rules name, from the side archives
+  the scripts read, those of an army's folder first (the first archive holding a name wins, as
+  in the game, which reads them before the army).
+
+A replay that fails is never read as a change: a mission whose replay alone or with the
+defaults failed is left out, and so is a choice whose replay failed there. The choices that
+change nothing Battlefront Eternal shows are listed as hidden, and so are the groups left
+without such a choice: the MODS screen leaves them out.
+
+Usage: zero_mod_skins.py --prepared DIR --base DIR --missions FILE --mod-id ID
+"""
+
+import argparse
+import itertools
+import json
+import re
+import subprocess
+import sys
+import tempfile
+from collections import Counter
+from pathlib import Path
+
+from zero_family import script_tool, script_tool_args
+from zero_mod_options import load_options_spec
+from zero_mod_replace import SWBF2_NO_EFFECT_TARGETS, load_replaces
+from zero_paths import GAME, PUBLIC, read_archive as map_file, resolve, write_text_lf
+from zero_retry import rmtree
+
+SCHEMA = 1
+SKINS_DIR = "skins"
+# Drawn by the client (rust/bfe-content-native/src/looks.rs).
+DRAWN = frozenset({"geometryname", "overridetexture", "overridetexture2", "skeletonrootscale"})
+# Nothing drawn differs: the client always draws the full model and the third person body.
+IGNORED = frozenset({"geometrylowres", "skeletonlowres", "firstperson", "animatedaddon", "addonattachjoint"})
+# Taken by the battle's admission for a server's choice (rust/content/src/mod_rules.rs).
+PLAY = frozenset({"collisionrootscale"})
+# Sets of choices of one cluster replayed together, of all clusters, and every configuration
+# replayed (the defaults, each choice and those sets).
+COMBO_LIMIT = 128
+TOTAL_COMBO_LIMIT = 256
+CONFIGURATION_LIMIT = 512
+# Missions replayed by one run of the script recorder, whose output stays in memory.
+MISSION_BATCH = 8
+RUN_TIMEOUT_SECONDS = 1800
+PROBLEM_LIMIT = 40
+# What the step reads of a replay's record.
+READ_CALLS = frozenset({"SetClassProperty", "ReadDataFile"})
+# Calls that only ask the game something: nothing they do is left unread.
+QUERY_PREFIXES = ("Get", "Is", "ScriptCB_Get", "ScriptCB_Is", "uf_is", "uf_get", "print")
+BODY_NAME = re.compile(r"[a-z0-9_][a-z0-9_.-]*")
+
+
+def norm_target(target):
+    text = (target or "").strip().replace("\\", "/").lstrip("/").lower()
+    return text[len("data/_lvl_pc/"):] if text.startswith("data/_lvl_pc/") else text
+
+
+def choice_flags(choice):
+    """{flag file: present} that a choice places."""
+    flags = {}
+    for sub in choice.get("files") or []:
+        action = sub.get("action") or {}
+        if action.get("kind") == "flag-file":
+            flags[norm_target(sub.get("target"))] = action.get("present", True) is not False
+    return flags
+
+
+def other_actions(choice):
+    """Whether a choice does anything but place flag files (a sound, an overlay, a disable): it
+    is never hidden for what its flags show."""
+    return any((sub.get("action") or {}).get("kind") != "flag-file" for sub in choice.get("files") or [])
+
+
+def default_choice(group):
+    choices = group.get("choices") or []
+    return next((c for c in choices if c.get("id") == group.get("default")), choices[0] if choices else {})
+
+
+def plain_id(text):
+    """An option id the rules can key on: `=` and `&` join them there."""
+    return isinstance(text, str) and bool(text) and "=" not in text and "&" not in text
+
+
+def flag_groups(spec):
+    return [g for g in spec.get("options") or [] if any(choice_flags(c) for c in g.get("choices") or [])]
+
+
+def script_switches(spec, scripts):
+    """The choices that take user scripts out (a `disable` of their archive), each as (group,
+    choice, the scripts left): such a choice is replayed with the scripts it leaves, so it takes
+    away only what the scripts it disables set."""
+    names = {f"{name}.lvl" for name, _ in scripts}
+    out = []
+    for group in spec.get("options") or []:
+        if not plain_id(group.get("id")):
+            continue
+        for choice in group.get("choices") or []:
+            off = {norm_target(sub.get("target")) for sub in choice.get("files") or []
+                   if (sub.get("action") or {}).get("kind") == "disable"} & names
+            if off and plain_id(choice.get("id")) and choice.get("id") != default_choice(group).get("id"):
+                out.append((group, choice.get("id"), [(name, path) for name, path in scripts if f"{name}.lvl" not in off]))
+    return out
+
+
+def archive(path):
+    """Whether a file is a game archive (a mod may ship an empty user script to blank one)."""
+    try:
+        with open(path, "rb") as f:
+            return f.read(4) == b"ucfb"
+    except OSError:
+        return False
+
+
+def user_scripts(replaces):
+    """(script name, archive) of each user_script_N.lvl the mod brings, in the game's order."""
+    found = []
+    for target, path in (replaces or {}).items():
+        stem = target[:-4] if target.endswith(".lvl") else ""
+        if target in SWBF2_NO_EFFECT_TARGETS:
+            continue
+        if "/" not in target and stem.startswith("user_script_") and stem[12:].isdigit() and archive(path):
+            found.append((int(stem[12:]), stem, Path(path)))
+    return [(stem, path) for _, stem, path in sorted(found)]
+
+
+def present_files(groups, chosen):
+    """The flag files present when each group in `chosen` has that choice and the rest their defaults."""
+    flags = {}
+    for group in groups:
+        flags.update(choice_flags(default_choice(group)))
+    for group in groups:
+        choice = chosen.get(group["id"])
+        if choice is None:
+            continue
+        for key in choice_flags(default_choice(group)):
+            flags[key] = False
+        flags.update(choice_flags(choice))
+    return sorted(k for k, v in flags.items() if v)
+
+
+def replay(missions, scripts, configurations, work, label):
+    """The script recorder's runs of each mission for each configuration, a few missions to a run
+    so no run's record grows past what it is allowed to print."""
+    exe = script_tool()
+    if exe is None or not exe.exists():
+        raise FileNotFoundError("BFE_SCRIPT_TOOL is not set or does not exist; reading user scripts requires bfe-script-tool")
+    runs = []
+    for at in range(0, len(missions), MISSION_BATCH):
+        spec = {
+            "userScripts": [{"archive": Path(path).as_posix(), "script": name} for name, path in scripts],
+            "record": ["SetClassProperty"],
+            "missions": [{"id": m["key"], "archive": m["archive"], "script": m["script"],
+                          "campaign": bool(m.get("campaign"))} for m in missions[at:at + MISSION_BATCH]],
+            "configurations": [{"id": cid, "present": present} for cid, present in configurations],
+        }
+        path = work / f"{label}-{at}.json"
+        path.write_text(json.dumps(spec), encoding="utf-8")
+        try:
+            run = subprocess.run([str(exe), *script_tool_args(), "userscripts", str(path)], capture_output=True,
+                                 text=True, encoding="utf-8", errors="replace", timeout=RUN_TIMEOUT_SECONDS)
+        except subprocess.TimeoutExpired as error:
+            raise RuntimeError(f"The user script replay timed out after {RUN_TIMEOUT_SECONDS} seconds") from error
+        if run.returncode != 0:
+            raise RuntimeError(f"bfe-script-tool userscripts failed (rc={run.returncode}): {(run.stderr or run.stdout).strip()}")
+        found = json.loads(run.stdout).get("runs")
+        if not isinstance(found, list):
+            raise ValueError("bfe-script-tool userscripts printed no runs")
+        runs.extend(found)
+    return runs
+
+
+def value_text(value):
+    if isinstance(value, bool):
+        return "1" if value else "0"
+    if isinstance(value, (int, float)):
+        return format(float(value), ".14g")
+    return value if isinstance(value, str) else None
+
+
+def recorded(runs):
+    """The runs read: {(mission, configuration): ({(class, property): value}, [archives read],
+    Counter of the other calls that change the game)} of those that ran, the keys of those that
+    failed (a run naming a failed one as its "same" too), and the failures' messages."""
+    out, failed, errors = {}, set(), []
+    for run in runs:
+        key = (run.get("mission"), run.get("configuration"))
+        if "error" in run:
+            failed.add(key)
+            errors.append(f"{key[0]} ({key[1]}): {run['error']}")
+            continue
+        if "same" in run:
+            out[key] = ("same", run["same"])
+            continue
+        props, reads, calls = {}, [], Counter()
+        for call in (run.get("manifest") or {}).get("calls") or []:
+            name, args = call.get("name"), call.get("args") or []
+            if name == "SetClassProperty" and len(args) >= 3 and isinstance(args[0], str) and isinstance(args[1], str):
+                value = value_text(args[2])
+                if value is not None:
+                    props[(args[0].lower(), args[1].lower())] = value
+            elif name == "ReadDataFile" and args and isinstance(args[0], str):
+                reads.append(args[0])
+            elif isinstance(name, str) and not name.startswith("mission:") and not name.startswith(QUERY_PREFIXES):
+                calls[(name, json.dumps(args, sort_keys=True))] += 1
+        out[key] = (props, reads, calls)
+    for key, entry in list(out.items()):
+        if entry[0] == "same":
+            source = out.get((key[0], entry[1]))
+            if source is None or source[0] == "same":
+                del out[key]
+                failed.add(key)
+            else:
+                out[key] = source
+    return out, failed, errors
+
+
+def replays_of(missions, configs, alone, runs):
+    """Per mission, what the user scripts set for each configuration whose replay ran, beside the
+    mission's own settings: ({mission: {configuration: {(class, property): value}}}, [missions
+    left out]). A mission whose replay alone or with the defaults failed is left out, and so is a
+    configuration whose replay failed there: a failure is never read as a change."""
+    per_mission, skipped = {}, []
+    for mission in missions:
+        own = alone.get((mission, "mission"))
+        if own is None or (mission, "base") not in runs:
+            skipped.append(mission)
+            continue
+        found = {}
+        for cid in configs:
+            entry = runs.get((mission, cid))
+            if entry is not None:
+                found[cid] = {k: v for k, v in entry[0].items() if own[0].get(k) != v}
+        per_mission[mission] = found
+    return per_mission, skipped
+
+
+def unread_calls(missions, configs, alone, runs):
+    """The functions other than class properties the user scripts call to change the game (a hero,
+    a unit count, an army): what the mission alone does not call so. Not read here."""
+    names = set()
+    for mission in missions:
+        own = alone.get((mission, "mission"))
+        if own is None:
+            continue
+        for cid in configs:
+            entry = runs.get((mission, cid))
+            if entry is not None:
+                names.update(name for name, _ in entry[2] - own[2])
+    return sorted(names)
+
+
+def combo_count(options):
+    """How many sets of two or more choices `options` make (each group's [None] and its choices
+    other than the default), counted before any is made."""
+    total = 1
+    for choices in options:
+        total *= len(choices)
+    return total - 1 - sum(len(choices) - 1 for choices in options)
+
+
+def side_path(raw):
+    """A side archive a script reads (`side/...lvl`), relative to the game's data/_lvl_pc, in lower
+    case with `/`; None for any other read and for a path that could leave that folder (a drive,
+    a leading separator, an empty part, `.` or `..`)."""
+    path = raw.split(";", 1)[0].strip().replace("\\", "/").lower()
+    parts = path.split("/")
+    if ":" in path or any(part in ("", ".", "..") for part in parts):
+        return None
+    return path if len(parts) > 1 and parts[0] == "side" and path.endswith(".lvl") else None
+
+
+def side_sources(read_lists):
+    """The side archives the scripts read: an army's folder (side/skinchanger/) first, then the armies."""
+    seen = []
+    for reads in read_lists:
+        for raw in reads:
+            path = side_path(raw)
+            if path is not None and path not in seen:
+                seen.append(path)
+    return [p for p in seen if p.count("/") > 1] + [p for p in seen if p.count("/") == 1]
+
+
+def prepared_classes(roots):
+    """class (lower case) -> side, base, model and properties (lower-case keys); the first root naming it wins."""
+    out = {}
+    for root in roots:
+        for units_file in sorted(Path(root).glob("sides/*/units.json")):
+            try:
+                units = json.loads(units_file.read_bytes()).get("units") or {}
+            except (OSError, ValueError):
+                continue
+            for name, unit in units.items():
+                if name.lower() in out or not isinstance(unit, dict):
+                    continue
+                props = {}
+                for pair in unit.get("properties") or []:
+                    if isinstance(pair, list) and len(pair) == 2:
+                        props[str(pair[0]).lower()] = str(pair[1])
+                out[name.lower()] = {"side": units_file.parent.name, "base": (unit.get("base") or "").lower(),
+                                     "model": (unit.get("model") or "").lower(), "props": props}
+    return out
+
+
+def same_value(a, b):
+    if a is None or b is None:
+        return a is None and b is None
+    try:
+        return abs(float(a) - float(b)) < 1e-6
+    except ValueError:
+        return a.strip().lower() == b.strip().lower()
+
+
+def prepared_value(info, prop):
+    if prop == "geometryname":
+        return info["model"] or info["props"].get(prop)
+    return info["props"].get(prop)
+
+
+def applied(rules, prepared):
+    """What a composed rule set does to each class it names: {class: frozenset((property, value))},
+    a class with an unsupported change (or a skeleton other than its own) keeping all it had."""
+    by_class = {}
+    for (cls, prop), (value, status) in rules.items():
+        by_class.setdefault(cls, []).append((prop, value, status))
+    out = {}
+    for cls, entries in by_class.items():
+        info = prepared.get(cls)
+        if info is None:
+            continue
+        changed = [(p, v, s) for p, v, s in entries if not same_value(v, prepared_value(info, p))]
+        if any(s in ("unsupported", "skeleton") for _, _, s in changed):
+            continue
+        kept = frozenset((p, v.lower()) for p, v, s in changed if s in ("look", "play"))
+        if kept:
+            out[cls] = kept
+    return out
+
+
+def compose(base, deltas):
+    rules = dict(base)
+    for delta, scope in deltas:
+        for key, entry in delta.items():
+            if entry is None:
+                rules.pop(key, None)
+            elif scope == "server-choice" or entry[1] != "play":
+                rules[key] = entry
+    return rules
+
+
+def fold_first(table):
+    """A table keyed by name with names that differ only in case kept once, the first (the
+    archive read first) winning, as the game reads names."""
+    out = {}
+    for name, value in table.items():
+        out.setdefault(name.lower(), value)
+    return out
+
+
+def extract(sources, bodies_wanted, textures_wanted, out, problems):
+    """Write the wanted soldier bodies and pictures; returns (bodies written, {texture: path}). A
+    body name that is not a plain file name is never written (`problems` says so)."""
+    from extract import write_actor, write_textures
+    from extract_swbf2 import _fix_material_textures, _soldier_root_named, _write_textures_once
+    from ucfb import iter_all_archives
+    from zero_model import collect_models
+    from zero_texture import SWBF2_DECODABLE, collect_textures
+
+    models, skeletons, textures = {}, {}, {}
+    for rel in sources:
+        path = resolve(GAME, *rel.split("/"))
+        if not path.is_file():
+            problems.append(f"{rel}: the user scripts read it, and it is not in the game folder")
+            continue
+        data = map_file(path)
+        sections = list(iter_all_archives(data))
+        collect_models(data, models, skeletons, sections=sections, swbf2=True)
+        collect_textures(data, textures, sections=sections, decodable=SWBF2_DECODABLE)
+    folded_models, folded_skeletons = fold_first(models), fold_first(skeletons)
+    textures = {name: textures[name] for name in fold_first({k: k for k in textures}).values()}
+    plain = {name for name in bodies_wanted if BODY_NAME.fullmatch(name)}
+    for name in sorted(bodies_wanted - plain):
+        problems.append(f"{name!r}: a body the user scripts name is not a plain file name; the class keeps its look")
+    wanted = {name: folded_models[name] for name in sorted(plain) if name in folded_models}
+    _fix_material_textures((wanted,), textures)
+    written, used = set(), set(textures_wanted)
+    for name, parts in wanted.items():
+        skeleton = folded_skeletons.get(name)
+        if skeleton is None:
+            continue
+        named, parts = _soldier_root_named(skeleton, parts)
+        actor = write_actor({name: parts}, {name: named}, name, out / "actors", swbf2=True)
+        if actor:
+            written.add(name)
+            used.update(p[k] for p in actor["parts"] for k in ("texture", "bump") if p.get(k))
+    paths = _write_textures_once(write_textures, textures, used, out / "textures")
+    return written, {name.lower(): path for name, path in paths.items()}
+
+
+def capped(problems):
+    """The problems, at most PROBLEM_LIMIT of them, the rest counted."""
+    if len(problems) <= PROBLEM_LIMIT:
+        return list(problems)
+    return problems[:PROBLEM_LIMIT] + [f"and {len(problems) - PROBLEM_LIMIT} more"]
+
+
+def plan_combos(clusters, by_id, default_id, budget, problems):
+    """The sets of choices of each cluster of more than one group to replay together, as
+    (key, {group: choice}); a cluster with more than COMBO_LIMIT sets, or past `budget` in all,
+    has each choice read alone (`problems` says which)."""
+    combos = []
+    for cluster in (c for c in clusters if len(c) > 1):
+        options = [[None] + [c for c in by_id[gid]["choices"] if c.get("id") != default_id[gid]] for gid in cluster]
+        count = combo_count(options)
+        if count > COMBO_LIMIT or len(combos) + count > budget:
+            problems.append(f"{' + '.join(cluster)}: {count} sets of choices change the same classes; "
+                            "each choice is read alone")
+            continue
+        for p in itertools.product(*options):
+            chosen = {gid: c for gid, c in zip(cluster, p) if c is not None}
+            if len(chosen) > 1:
+                combos.append(("&".join(f"{gid}={c['id']}" for gid, c in chosen.items()), chosen))
+    return combos
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n", 1)[0])
+    parser.add_argument("--prepared", required=True, type=Path, help="the mod's prepared folder (its armies)")
+    parser.add_argument("--base", required=True, type=Path, help="the prepared library")
+    parser.add_argument("--missions", required=True, type=Path, help="JSON list of {key, archive, script, campaign}")
+    parser.add_argument("--mod-id", required=True)
+    args = parser.parse_args()
+    if not args.mod_id or not all(c.isalnum() or c in "-_." for c in args.mod_id) or args.mod_id.startswith("."):
+        print(f"skins: invalid mod id {args.mod_id!r}", flush=True)
+        return 2
+
+    spec = load_options_spec() or {}
+    problems = []
+    groups = []
+    for group in flag_groups(spec):
+        if plain_id(group.get("id")) and all(plain_id(c.get("id")) for c in group.get("choices") or []):
+            groups.append(group)
+        else:
+            problems.append(f"option {group.get('id')!r}: an id holds '=' or '&'; its choices are not read")
+    scripts = user_scripts(load_replaces())
+    out = PUBLIC / SKINS_DIR / args.mod_id
+    if not groups or not scripts:
+        print("skins: the mod has no user script or no flag file choices", flush=True)
+        return 0
+    missions = json.loads(args.missions.read_bytes())
+    by_id = {g["id"]: g for g in groups}
+    scope = {g["id"]: g.get("scope") or "player-choice" for g in groups}
+    default_id = {g["id"]: default_choice(g).get("id") for g in groups}
+
+    # A choice that takes user scripts out is replayed with the scripts it leaves (and its own flag
+    # files): what it changes is what the scripts it disables set.
+    switches = []
+    for group, choice, left in script_switches(spec, scripts):
+        scope.setdefault(group["id"], group.get("scope") or "player-choice")
+        chosen = {group["id"]: c for c in group.get("choices") or [] if c.get("id") == choice} if group["id"] in by_id else {}
+        switches.append((f"{group['id']}={choice}", left, present_files(groups, chosen)))
+    switched = {cid for cid, _, _ in switches}
+    singles = [(f"{g['id']}={c['id']}", {g["id"]: c}) for g in groups for c in g["choices"]
+               if c.get("id") != default_id[g["id"]] and f"{g['id']}={c['id']}" not in switched]
+    if len(singles) + len(switches) + 1 > CONFIGURATION_LIMIT:
+        problems.append(f"{len(singles) + len(switches)} choices to read, more than {CONFIGURATION_LIMIT - 1}; "
+                        "the user scripts are not read")
+        write_rules(out, spec, scripts, groups, scope, {}, [], [], {}, {}, set(), [], problems)
+        return 0
+    configurations = [("base", present_files(groups, {}))] + [(cid, present_files(groups, chosen)) for cid, chosen in singles]
+    keys = [m["key"] for m in missions]
+    work = Path(tempfile.mkdtemp(prefix="skins-", dir=PUBLIC))
+    try:
+        alone, _, errors = recorded(replay(missions, [], [("mission", [])], work, "alone"))
+        runs, _, more = recorded(replay(missions, scripts, configurations, work, "first"))
+        errors += more
+        for at, (cid, left, present) in enumerate(switches):
+            extra, _, more = recorded(replay(missions, left, [(cid, present)], work, f"switch-{at}"))
+            runs.update(extra)
+            errors += more
+        singles_seen, _ = replays_of(keys, ["base"] + [cid for cid, _ in singles], alone, runs)
+
+        # Groups that change the same classes are replayed together, choice by choice.
+        touched = {}
+        for found in singles_seen.values():
+            base = found["base"]
+            for cid, _ in singles:
+                mine = found.get(cid)
+                if mine is None:
+                    continue
+                group = cid.split("=", 1)[0]
+                touched.setdefault(group, set()).update(
+                    (k[0],) for k in set(base) | set(mine) if base.get(k) != mine.get(k))
+        clusters = []
+        for group in groups:
+            joined = [c for c in clusters if any(touched.get(group["id"], set()) & touched.get(o, set()) for o in c)]
+            merged = [group["id"]]
+            for c in joined:
+                clusters.remove(c)
+                merged = c + merged
+            clusters.append(sorted(merged, key=lambda gid: [g["id"] for g in groups].index(gid)))
+        budget = min(TOTAL_COMBO_LIMIT, CONFIGURATION_LIMIT - len(configurations))
+        combos = [(key, present_files(groups, chosen)) for key, chosen in plan_combos(clusters, by_id, default_id, budget, problems)]
+        if combos:
+            extra, _, more = recorded(replay(missions, scripts, combos, work, "combos"))
+            runs.update(extra)
+            errors += more
+    finally:
+        rmtree(work, ignore_errors=True)
+
+    configs = ["base"] + [cid for cid, _ in singles] + [cid for cid, _, _ in switches] + [key for key, _ in combos]
+    per_mission, skipped = replays_of(keys, configs, alone, runs)
+    if skipped:
+        problems.append(f"{len(skipped)} of {len(keys)} missions could not be replayed with the user scripts; "
+                        "their classes keep the mod's prepared looks there")
+    if not per_mission:
+        problems.append("no mission could be replayed with the user scripts: the mod's class looks are not read")
+    unread = unread_calls(keys, configs, alone, runs)
+    if unread:
+        problems.append(f"the user scripts also call {', '.join(unread)}: not read here, the battle plays without them")
+    problems.extend(errors)
+
+    prepared = prepared_classes([args.prepared, args.base])
+    bodies_wanted, textures_wanted = set(), set()
+    for found in per_mission.values():
+        for (cls, prop), value in (kv for p in found.values() for kv in p.items()):
+            info = prepared.get(cls)
+            if info is None or info["base"] != "soldier":
+                continue
+            if prop == "geometryname":
+                bodies_wanted.add(value.lower())
+            elif prop in ("overridetexture", "overridetexture2"):
+                textures_wanted.add(value)
+    sources = side_sources([entry[1] for (_, cid), entry in sorted(runs.items(), key=lambda kv: kv[0][1] != "base")])
+    written, texture_paths = extract(sources, bodies_wanted, textures_wanted, out, problems)
+    # A choice taking scripts out of a group with flag files counts as any other of the group (it
+    # does more than place flag files, so it is never hidden).
+    shown = singles + [(f"{g['id']}={c['id']}", {g["id"]: c}) for g in groups for c in g["choices"]
+                       if f"{g['id']}={c['id']}" in switched]
+    write_rules(out, spec, scripts, groups, scope, per_mission, configs, clusters, prepared, texture_paths,
+                written, shown, problems)
+    return 0
+
+
+def rule_status(prepared, written, texture_paths):
+    def status(cls, prop, value):
+        info = prepared.get(cls) or {}
+        if prop in DRAWN:
+            if info.get("base") != "soldier":
+                return "unsupported"
+            if prop == "geometryname":
+                return "look" if value.lower() in written else "unsupported"
+            if prop in ("overridetexture", "overridetexture2"):
+                return "look" if value.lower() in texture_paths else "unsupported"
+            return "look"
+        if prop == "skeletonname":
+            return "skeleton"
+        if prop in IGNORED:
+            return "ignored"
+        if prop in PLAY and info.get("base") == "soldier":
+            return "play"
+        return "unsupported"
+    return status
+
+
+def mission_records(per_mission, configs, prepared, status, scope):
+    """rules.json's rules, sets and missions, and the choices that change what is shown (a set of
+    choices that does makes each of its choices one)."""
+    entries, entry_index, sets, set_index = [], {}, [], {}
+
+    def entry_id(cls, prop, value):
+        key = (cls, prop, value)
+        if key not in entry_index:
+            entry_index[key] = len(entries)
+            entries.append([cls, prop, value, status(cls, prop, value) if value is not None else None])
+        return entry_index[key]
+
+    def set_id(delta):
+        ids = sorted(entry_id(cls, prop, value) for (cls, prop), value in delta.items())
+        key = tuple(ids)
+        if key not in set_index:
+            set_index[key] = len(sets)
+            sets.append(ids)
+        return set_index[key]
+
+    def ruled(found):
+        return {k: (v, status(*k, v)) for k, v in found.items()}
+
+    missions_out, works = {}, set()
+    for key, found in per_mission.items():
+        base = found["base"]
+        record = {"base": set_id(base)}
+        base_applied = applied(ruled(base), prepared)
+        for cid in configs[1:]:
+            if cid not in found:
+                continue
+            delta = {k: found[cid].get(k) for k in set(base) | set(found[cid]) if base.get(k) != found[cid].get(k)}
+            if not delta:
+                continue
+            record.setdefault("choices" if "&" not in cid else "combos", {})[cid] = set_id(delta)
+            parts = cid.split("&")
+            server = all(scope.get(part.split("=", 1)[0]) == "server-choice" for part in parts)
+            ruled_delta = {k: (None if v is None else (v, status(*k, v))) for k, v in delta.items()}
+            if applied(compose(ruled(base), [(ruled_delta, "server-choice" if server else "player-choice")]), prepared) != base_applied:
+                works.update(parts)
+        missions_out[key] = record
+    return entries, sets, missions_out, works
+
+
+def hidden_of(groups, singles, works):
+    """The choices that change nothing shown, by group, and the groups left with none that does.
+    A choice that does anything besides placing flag files is never hidden."""
+    hidden_choices = {}
+    for cid, chosen in singles:
+        group, choice = cid.split("=", 1)
+        if cid not in works and not other_actions(chosen[group]):
+            hidden_choices.setdefault(group, []).append(choice)
+    hidden = sorted(g["id"] for g in groups
+                    if len(hidden_choices.get(g["id"], [])) == sum(1 for c, _ in singles if c.split("=", 1)[0] == g["id"])
+                    and hidden_choices.get(g["id"]))
+    return hidden, {g: sorted(c) for g, c in sorted(hidden_choices.items()) if g not in hidden}
+
+
+def write_rules(out, spec, scripts, groups, scope, per_mission, configs, clusters, prepared, texture_paths,
+                written, singles, problems):
+    status = rule_status(prepared, written, texture_paths)
+    entries, sets, missions_out, works = mission_records(per_mission, configs, prepared, status, scope)
+    hidden, hidden_choices = hidden_of(groups, singles, works)
+    stepped = sorted({f"{e[0]}.{e[1]}" for e in entries if e[3] == "unsupported"})
+    rules = {
+        "schema": SCHEMA,
+        "scripts": [name for name, _ in scripts],
+        "groups": {g["id"]: {"scope": scope.get(g["id"]) or g.get("scope") or "player-choice",
+                             "default": default_choice(g).get("id")}
+                   for g in groups + [group for group, _, _ in script_switches(spec, scripts)]},
+        "switches": sorted({group["id"] for group, _, _ in script_switches(spec, scripts)}),
+        "clusters": [c for c in clusters if len(c) > 1],
+        "rules": entries,
+        "sets": sets,
+        "missions": missions_out,
+        "actors": {name: f"actors/{name}.json" for name in sorted(written)},
+        "textures": texture_paths,
+        "hidden": hidden,
+        "hiddenChoices": hidden_choices,
+        "problems": capped(problems),
+    }
+    out.mkdir(parents=True, exist_ok=True)
+    write_text_lf(out / "rules.json", json.dumps(rules, sort_keys=True))
+    print(f"skins: {len(missions_out)} missions, {len(entries)} rules in {len(sets)} sets, "
+          f"{len(written)} bodies, {len(texture_paths)} pictures; hidden: {', '.join(hidden) or 'none'}", flush=True)
+    for name in stepped[:40]:
+        print(f"  skins: not drawn here, the class keeps its look: {name}", flush=True)
+    for problem in capped(problems):
+        print(f"  skins: {problem}", flush=True)
+
+
+def mod_id_of(spec):
+    """The mod's id: the options spec names it, else its installed folder (mods/<id>/source)."""
+    named = (spec or {}).get("modId")
+    if isinstance(named, str) and named:
+        return named
+    source = (spec or {}).get("sourceDir") or ""
+    return Path(source).parent.name if source else ""
+
+
+def wanted(spec, replaces):
+    """Whether the mod has user scripts and flag file choices to read."""
+    return bool(spec and flag_groups(spec) and user_scripts(replaces))
+
+
+def unread_scripts(spec, replaces):
+    """What the preparation says of a mod's user scripts it does not read: those of a mod without
+    flag file choices (they run in every mission as they are, and set what they set there)."""
+    scripts = user_scripts(replaces)
+    if not scripts or (spec and flag_groups(spec)):
+        return []
+    names = ", ".join(f"{name}.lvl" for name, _ in scripts)
+    return [f"{names}: user scripts with no options to choose are not read here; the battle plays as the mod's other files have it"]
+
+
+def problems_of(public_dir, mod_id):
+    """The problems the step met, as the preparation lists them."""
+    try:
+        rules = json.loads((public_dir / SKINS_DIR / mod_id / "rules.json").read_bytes())
+    except (OSError, ValueError):
+        return []
+    return [f"Class looks: {p}" for p in rules.get("problems") or [] if isinstance(p, str)]
+
+
+def record_hidden(public_dir, mod_id, receipt_name):
+    """Copy the choices and groups that change nothing shown into the options receipt."""
+    try:
+        rules = json.loads((public_dir / SKINS_DIR / mod_id / "rules.json").read_bytes())
+    except (OSError, ValueError):
+        return
+    path = public_dir / receipt_name
+    try:
+        receipt = json.loads(path.read_bytes())
+    except (OSError, ValueError):
+        receipt = {"schema": 1, "choices": {}}
+    receipt["hidden"] = rules.get("hidden") or []
+    receipt["hiddenChoices"] = rules.get("hiddenChoices") or {}
+    write_text_lf(path, json.dumps(receipt, indent=2, sort_keys=True))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1927,7 +1927,7 @@ impl Replicas {
             let turn = [turn.x, turn.y, turn.z, turn.w];
             let class = slot.class;
             self.jets.update(unit, class, active, position, turn, velocity, dt);
-            if active && !self.jets.enhanced {
+            if active && !self.jets.enhanced_for(class) {
                 if let Some(group) = self.jets.classic(class) {
                     self.combat.flame(unit, group, position, velocity, turn);
                 }
@@ -2093,7 +2093,7 @@ impl Replicas {
         self.jets.enhanced = looks.jetpack;
         self.hud.set_reticle_enhanced(looks.reticle);
         if let Some(rain) = &mut self.rain {
-            rain.enhanced = looks.rain;
+            rain.enhanced = looks.rain && !rain.own;
         }
         self.combat.map_effects.enhanced = looks.environment;
         if self.combat.destruction.enhanced && !looks.destruction {

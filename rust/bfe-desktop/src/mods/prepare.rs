@@ -169,30 +169,110 @@ pub(crate) fn read_receipt(dir: &Path) -> Result<(bool, Vec<ModMission>, Vec<Str
 }
 
 /// The SHA-256 of a prepared folder (each file's path, size and SHA-256, in path order; the
-/// tools' record and lock, which name this machine's folders, left out) and its bytes.
+/// tools' record and lock, which name this machine's folders, the options record and the measure
+/// of how it plays online left out, and so are the Enhanced sound, which a player may leave out
+/// and whose encoded bytes differ from system to system, and the record of what the mod changed,
+/// made from the rest) and its bytes.
 pub(crate) fn prepared_digest(dir: &Path) -> Result<(String, f64), String> {
-    fn walk(base: &Path, at: &Path, out: &mut BTreeMap<String, PathBuf>) -> Result<(), String> {
-        for entry in fs::read_dir(at).map_err(|e| format!("Failed reading {}: {e}", at.display()))?.flatten() {
-            let path = entry.path();
-            let kind = entry.file_type().map_err(|e| format!("Failed reading {}: {e}", path.display()))?;
-            if kind.is_dir() {
-                walk(base, &path, out)?;
-            } else if kind.is_file() {
-                let rel = path.strip_prefix(base).map_err(|e| e.to_string())?.to_string_lossy().replace('\\', "/");
-                if rel != RECEIPT && rel != LOCK {
-                    out.insert(rel, path);
-                }
-            }
-        }
-        Ok(())
+    let skip = [RECEIPT, LOCK, crate::mods::options::OPTIONS_RECEIPT, bfe_content::mods::MOD_PLAY_FILE];
+    tree_digest(dir, &skip, |rel| rel.starts_with("audio/enhanced/") || rel == bfe_content::mods_changes::CHANGES_FILE)
+}
+
+/// The SHA-256 of the files a mod plays with: each file under its add-on folders and data
+/// roots, by its path inside that folder in lower case, the folders of each kind numbered in
+/// the order of their names in lower case, and its options file and Shader Patch settings
+/// wherever its folder keeps them. Read-me files, documents and pictures of it count for
+/// nothing. The same mod so hashes alike installed from an archive or a folder, wrapped in
+/// another folder or not (an add-on folder added itself as well as one inside an archive),
+/// under any spelling of its folders and under any id. A mod with neither hashes every file of
+/// its `source/` folder the same way, by its path in lower case.
+pub(crate) fn source_digest(source: &Path, addon_dirs: &[String], data_roots: &[String]) -> Result<String, String> {
+    fn ordered(dirs: &[String]) -> Vec<&String> {
+        let mut dirs: Vec<&String> = dirs.iter().collect();
+        dirs.sort_by_key(|dir| dir.to_lowercase());
+        dirs
+    }
+    let mut roots: Vec<(String, &String)> = Vec::new();
+    for (n, dir) in ordered(addon_dirs).into_iter().enumerate() {
+        roots.push((format!("addon/{n}/"), dir));
+    }
+    for (n, dir) in ordered(data_roots).into_iter().enumerate() {
+        roots.push((format!("data/{n}/"), dir));
+    }
+    let whole = String::from(".");
+    if roots.is_empty() {
+        roots.push((String::new(), &whole));
     }
     let mut files = BTreeMap::new();
-    walk(dir, dir, &mut files)?;
+    for (prefix, dir) in roots {
+        let at = if dir.as_str() == "." { source.to_path_buf() } else { source.join(dir) };
+        let mut found = BTreeMap::new();
+        list_files(&at, &at, &[], &mut found)?;
+        let played = found.into_iter().filter(|(rel, _)| !is_document(rel) && mod_setting(rel).is_none());
+        files.extend(played.map(|(rel, path)| (format!("{prefix}{}", rel.to_lowercase()), path)));
+    }
+    let mut everything = BTreeMap::new();
+    list_files(source, source, &[], &mut everything)?;
+    let mut settings: Vec<(String, String, PathBuf)> =
+        everything.into_iter().filter_map(|(rel, path)| Some((mod_setting(&rel)?, rel.to_lowercase(), path))).collect();
+    settings.sort();
+    files.extend(settings.into_iter().map(|(leaf, _, path)| (format!("setting/{leaf}"), path)));
+    hash_files(files, |_| false).map(|(hash, _)| hash)
+}
+
+/// A file beside a mod's game files that says nothing of how it plays: a read-me, a document,
+/// a web link or a picture of it, or a record a file browser leaves.
+fn is_document(rel: &str) -> bool {
+    let lower = rel.to_ascii_lowercase();
+    let leaf = lower.rsplit('/').next().unwrap_or(&lower);
+    matches!(leaf, "thumbs.db" | "desktop.ini" | ".ds_store")
+        || leaf.rsplit_once('.').is_some_and(|(_, ext)| {
+            matches!(ext, "txt" | "md" | "pdf" | "rtf" | "doc" | "docx" | "htm" | "html" | "url" | "nfo" | "jpg" | "jpeg" | "gif" | "bmp")
+        })
+}
+
+/// The name in lower case of a file a mod's play reads beyond its game files (its options file,
+/// its Shader Patch settings), wherever its folder keeps it.
+fn mod_setting(rel: &str) -> Option<String> {
+    let leaf = rel.rsplit('/').next().unwrap_or(rel).to_ascii_lowercase();
+    matches!(leaf.as_str(), "bfe-mod-options.json" | "shader patch.yml" | "shaderpatch.yml").then_some(leaf)
+}
+
+/// The digest of the files under `dir` but `skip`; those `unhashed` count in the size only.
+fn tree_digest(dir: &Path, skip: &[&str], unhashed: impl Fn(&str) -> bool) -> Result<(String, f64), String> {
+    let mut files = BTreeMap::new();
+    list_files(dir, dir, skip, &mut files)?;
+    hash_files(files, unhashed)
+}
+
+/// Every file under `at`, by its path from `base`, but `skip`.
+fn list_files(base: &Path, at: &Path, skip: &[&str], out: &mut BTreeMap<String, PathBuf>) -> Result<(), String> {
+    for entry in fs::read_dir(at).map_err(|e| format!("Failed reading {}: {e}", at.display()))?.flatten() {
+        let path = entry.path();
+        let kind = entry.file_type().map_err(|e| format!("Failed reading {}: {e}", path.display()))?;
+        if kind.is_dir() {
+            list_files(base, &path, skip, out)?;
+        } else if kind.is_file() {
+            let rel = path.strip_prefix(base).map_err(|e| e.to_string())?.to_string_lossy().replace('\\', "/");
+            if !skip.contains(&rel.as_str()) {
+                out.insert(rel, path);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Each file's path, size and SHA-256, in path order, and their bytes.
+fn hash_files(files: BTreeMap<String, PathBuf>, unhashed: impl Fn(&str) -> bool) -> Result<(String, f64), String> {
     let mut whole = Sha256::new();
     let mut bytes = 0.0;
     for (rel, path) in files {
+        if unhashed(&rel) {
+            bytes += fs::metadata(&path).map_or(0.0, |meta| meta.len() as f64);
+            continue;
+        }
         let (size, sha) = crate::archive::hash_file(&path)?;
-        bytes += size as f64;
+        bytes += size;
         whole.update(format!("{rel}\0{size}\0{sha}\n").as_bytes());
     }
     Ok((hex_encode(&whole.finalize()), bytes))
@@ -274,8 +354,8 @@ pub(crate) fn run_tools(
 }
 
 /// Top-level parts of the library a mod's root does not take: the other maps (a mod's
-/// missions read only their own), the Enhanced sound (a mod's own sound banks have no
-/// Enhanced version), the tools' locks and the library's mission list.
+/// missions read only their own), the Enhanced sound (but the banks `fill_from_library` names),
+/// the tools' locks and the library's mission list.
 fn left_to_library(rel: &str) -> bool {
     rel == LOCK
         || rel == "missions.json"
@@ -292,9 +372,19 @@ const SWBF1_LIBRARY_DIRS: &[&str] = &["audio", "common", "sides"];
 
 /// Links every file of `family`'s library at `base` that the mod's folder `dir` lacks into it
 /// (a copy where the two folders are on different volumes), except what `left_to_library`
-/// names. Returns how many files were linked and how many copied.
+/// names. The library's Enhanced sound comes along for each bank whose sound the mod left as the
+/// library has it (less the streams the mod replaced) and for each bank the mod has its own
+/// Enhanced version of (whose files the same as the library's its preparation left out). Writes
+/// the record of what the mod changed (bfe_content::mods_changes). Returns how many files were
+/// linked and how many copied.
 pub(crate) fn fill_from_library(dir: &Path, base: &Path, family: GameFamily) -> Result<(u32, u32), String> {
-    fn walk(base: &Path, dir: &Path, rel: &str, top: &[&str], counts: &mut (u32, u32)) -> Result<(), String> {
+    fn walk(
+        base: &Path,
+        dir: &Path,
+        rel: &str,
+        (top, enhanced): (&[&str], &BTreeSet<String>),
+        counts: &mut (u32, u32),
+    ) -> Result<(), String> {
         let from = if rel.is_empty() { base.to_path_buf() } else { base.join(rel) };
         let mut entries: Vec<_> = fs::read_dir(&from)
             .map_err(|e| format!("Failed reading {}: {e}", from.display()))?
@@ -308,11 +398,11 @@ pub(crate) fn fill_from_library(dir: &Path, base: &Path, family: GameFamily) -> 
                 continue;
             }
             let child = if rel.is_empty() { name } else { format!("{rel}/{name}") };
-            if left_to_library(&child) {
+            if left_to_library(&child) && !library_enhanced(&child, enhanced) {
                 continue;
             }
             if kind.is_dir() {
-                walk(base, dir, &child, top, counts)?;
+                walk(base, dir, &child, (top, enhanced), counts)?;
             } else if kind.is_file() {
                 let target = dir.join(&child);
                 if target.exists() {
@@ -338,9 +428,119 @@ pub(crate) fn fill_from_library(dir: &Path, base: &Path, family: GameFamily) -> 
     if !base.join(marker).is_file() {
         return Err(format!("{title} is not prepared."));
     }
+    // The mod's own files, before the library's come in.
+    let own = own_files(dir)?;
+    let sound = OwnSound::of(&own);
+    let enhanced: BTreeSet<String> = fs::read_dir(base.join("audio/enhanced"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+        .filter_map(|entry| entry.file_name().to_str().map(str::to_string))
+        .filter(|bank| sound.enhanced_from_library(bank))
+        .collect();
     let mut counts = (0, 0);
-    walk(base, dir, "", top, &mut counts)?;
+    walk(base, dir, "", (top, &enhanced), &mut counts)?;
+    if !sound.streams.is_empty() {
+        for bank in enhanced.iter().filter(|bank| !sound.manifests.contains(&bank.to_ascii_lowercase())) {
+            strip_streams(&dir.join("audio/enhanced").join(bank).join("manifest.json"), &sound.streams)?;
+        }
+    }
+    bfe_content::mods_changes::ModChanges::compute(dir, base, &own).write(dir)?;
     Ok(counts)
+}
+
+/// What of the sound a mod's own files hold (names in lower case).
+#[derive(Default)]
+struct OwnSound {
+    /// Banks with any file of the mod's own under `audio/<bank>/` or `audio/enhanced/<bank>/`.
+    banks: BTreeSet<String>,
+    /// Banks the mod has its own Enhanced version of.
+    manifests: BTreeSet<String>,
+    /// Streams the mod has its own version of.
+    streams: BTreeSet<String>,
+}
+
+impl OwnSound {
+    fn of(own: &[String]) -> Self {
+        let mut sound = Self::default();
+        for rel in own {
+            let lower = rel.to_ascii_lowercase();
+            if let Some(rest) = lower.strip_prefix("audio/streams/") {
+                if let Some(stem) = rest.strip_suffix(".bin").or_else(|| rest.strip_suffix(".json")) {
+                    if !stem.contains('/') {
+                        sound.streams.insert(stem.to_string());
+                    }
+                }
+            } else if let Some(rest) = lower.strip_prefix("audio/enhanced/") {
+                if let Some((bank, file)) = rest.split_once('/') {
+                    if file == "manifest.json" {
+                        sound.manifests.insert(bank.to_string());
+                    }
+                    sound.banks.insert(bank.to_string());
+                }
+            } else if let Some((bank, _)) = lower.strip_prefix("audio/").and_then(|rest| rest.split_once('/')) {
+                sound.banks.insert(bank.to_string());
+            }
+        }
+        sound
+    }
+
+    /// Whether the library's Enhanced sound of `bank` fits the mod's: the mod left the bank as the
+    /// library has it, or made its own Enhanced version over the library's.
+    fn enhanced_from_library(&self, bank: &str) -> bool {
+        let bank = bank.to_ascii_lowercase();
+        bank != "samples" && bank != "streams" && (self.manifests.contains(&bank) || !self.banks.contains(&bank))
+    }
+}
+
+/// Whether `rel` is one of the library's Enhanced sound files for `banks` (or a folder holding them).
+fn library_enhanced(rel: &str, banks: &BTreeSet<String>) -> bool {
+    if rel == "audio/enhanced" {
+        return !banks.is_empty();
+    }
+    rel.strip_prefix("audio/enhanced/")
+        .and_then(|rest| rest.split('/').next())
+        .is_some_and(|bank| banks.contains(bank))
+}
+
+/// Drops `streams` from the Enhanced manifest at `path` (a new file, never the library's): they
+/// play as the mod has them.
+fn strip_streams(path: &Path, streams: &BTreeSet<String>) -> Result<(), String> {
+    let Ok(bytes) = fs::read(path) else { return Ok(()) };
+    let Ok(mut manifest) = serde_json::from_slice::<Value>(&bytes) else { return Ok(()) };
+    let Some(map) = manifest.get_mut("streams").and_then(Value::as_object_mut) else { return Ok(()) };
+    let before = map.len();
+    map.retain(|name, _| !streams.contains(&name.to_ascii_lowercase()));
+    if map.len() == before {
+        return Ok(());
+    }
+    let encoded = serde_json::to_vec(&manifest).map_err(|e| e.to_string())?;
+    fs::remove_file(path).map_err(|e| format!("Failed replacing {}: {e}", path.display()))?;
+    fs::write(path, encoded).map_err(|e| format!("Failed writing {}: {e}", path.display()))
+}
+
+/// The paths of the files in a mod's prepared folder, but the tools' record and lock.
+fn own_files(dir: &Path) -> Result<Vec<String>, String> {
+    fn walk(root: &Path, at: &Path, out: &mut Vec<String>) -> Result<(), String> {
+        for entry in fs::read_dir(at).map_err(|e| format!("Failed reading {}: {e}", at.display()))?.flatten() {
+            let path = entry.path();
+            let kind = entry.file_type().map_err(|e| format!("Failed reading {}: {e}", path.display()))?;
+            if kind.is_dir() {
+                walk(root, &path, out)?;
+            } else if kind.is_file() {
+                let rel = path.strip_prefix(root).map_err(|e| e.to_string())?.to_string_lossy().replace('\\', "/");
+                if rel != RECEIPT && rel != LOCK && !rel.starts_with(".locks/") {
+                    out.push(rel);
+                }
+            }
+        }
+        Ok(())
+    }
+    let mut out = Vec::new();
+    walk(dir, dir, &mut out)?;
+    out.sort();
+    Ok(out)
 }
 
 /// The mod root's own list of missions (the library's `missions.json` format): its
@@ -418,6 +618,48 @@ pub(crate) fn write_replaces_map(path: &Path, map: &BTreeMap<String, PathBuf>) -
     fs::write(path, bytes).map_err(|e| format!("Failed writing {}: {e}", path.display()))
 }
 
+/// The Shader Patch settings in a 2005 mod's installed folder that preparation reads its look
+/// from, as data (tools/zero_post_effects.py, `BFE_MOD_SHADER_PATCH`): the patch's own settings
+/// file (`shader patch.yml`, any case), which names the effects config it uses, wherever the mod
+/// keeps it (at the top, inside a folder the mod is wrapped in, beside a `GameData` tree); else a
+/// preset alone, an effects config (`*.spfx`), drawn with the patch's own default settings. The
+/// one nearest the top wins, then the first by path.
+pub(crate) fn shader_patch_settings(source: &Path) -> Option<PathBuf> {
+    let mut found = Vec::new();
+    find_shader_patch_settings(source, 0, &mut found);
+    found.into_iter().min().map(|(_, _, path)| path)
+}
+
+/// Collects `(is an effects config alone, depth, path)` for each settings file under `dir`.
+fn find_shader_patch_settings(dir: &Path, depth: usize, found: &mut Vec<(bool, usize, PathBuf)>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        let path = entry.path();
+        if kind.is_dir() {
+            if depth < SHADER_PATCH_SEARCH_DEPTH {
+                find_shader_patch_settings(&path, depth + 1, found);
+            }
+        } else if kind.is_file() {
+            if entry.file_name().to_str().is_some_and(|name| name.eq_ignore_ascii_case(SHADER_PATCH_SETTINGS)) {
+                found.push((false, depth, path));
+            } else if path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("spfx")) {
+                found.push((true, depth, path));
+            }
+        }
+    }
+}
+
+/// The file name of the Shader Patch's settings.
+pub(crate) const SHADER_PATCH_SETTINGS: &str = "shader patch.yml";
+
+/// How many folders deep a mod's Shader Patch settings are looked for.
+const SHADER_PATCH_SEARCH_DEPTH: usize = 6;
+
 /// The progress report of a preparation.
 pub(crate) fn report(mod_id: &str, progress: &RunProgress, now: Instant) -> ModInstallProgress {
     ModInstallProgress {
@@ -440,6 +682,8 @@ pub(crate) fn prepared_record(mut record: ModRecord, dir: &Path, generation: u32
     record.prepared_hash = Some(hash);
     record.prepared_generation = Some(generation);
     record.prepared_bytes = bytes;
+    record.prepared_stale = false;
+    record.kept_prepared = None;
     for problem in problems {
         if !record.problems.contains(&problem) {
             record.problems.push(problem);
@@ -451,6 +695,28 @@ pub(crate) fn prepared_record(mut record: ModRecord, dir: &Path, generation: u32
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_mods_shader_patch_settings_are_found_wherever_it_keeps_them_nearest_the_top_first() {
+        let base = std::env::temp_dir().join(format!("bfe-mods-sp-{}-{}", std::process::id(), crate::archive::random_hex_suffix()));
+        // A mod wrapped in its own folder: the settings file wins over a preset beside it.
+        let wrapped = base.join("wrapped/Invented Mod/GameData");
+        fs::create_dir_all(wrapped.join("data/shaderpatch")).unwrap();
+        fs::write(wrapped.join("Shader Patch.yml"), b"Shader Patch Enabled: yes\n").unwrap();
+        fs::write(wrapped.join("invented.spfx"), b"Bloom:\n").unwrap();
+        fs::write(wrapped.join("data/shaderpatch/deeper.spfx"), b"Bloom:\n").unwrap();
+        assert_eq!(shader_patch_settings(&base.join("wrapped")), Some(wrapped.join("Shader Patch.yml")));
+        // A preset alone: the one nearest the top.
+        let preset = base.join("preset/Invented Preset");
+        fs::create_dir_all(preset.join("more")).unwrap();
+        fs::write(preset.join("more/a.spfx"), b"Bloom:\n").unwrap();
+        fs::write(preset.join("b.SPFX"), b"Bloom:\n").unwrap();
+        assert_eq!(shader_patch_settings(&base.join("preset")), Some(preset.join("b.SPFX")));
+        // None at all.
+        fs::create_dir_all(base.join("none/data/_lvl_pc")).unwrap();
+        assert_eq!(shader_patch_settings(&base.join("none")), None);
+        let _ = fs::remove_dir_all(&base);
+    }
 
     #[test]
     fn a_mods_root_gets_its_own_loading_entries_and_the_library_keeps_its_file() {
@@ -475,6 +741,46 @@ mod tests {
         assert_eq!((written["languages"]["english"]["titles"]["qq1"].as_str(), written["languages"]["german"]["titles"]["qq1"].as_str()), (Some("Quarry"), Some("Quarry")));
         let untouched: Value = serde_json::from_slice(&fs::read(library.join("common/shell/load2.json")).unwrap()).unwrap();
         assert_eq!(untouched, catalog, "the library's catalog is never written");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_mods_root_takes_the_librarys_enhanced_sound_only_where_it_fits() {
+        let base = std::env::temp_dir().join(format!("bfe-mods-enh-{}-{}", std::process::id(), crate::archive::random_hex_suffix()));
+        let (library, root) = (base.join("library"), base.join("root"));
+        let put = |at: &Path, rel: &str, text: &str| {
+            fs::create_dir_all(at.join(rel).parent().unwrap()).unwrap();
+            fs::write(at.join(rel), text).unwrap();
+        };
+        put(&library, ".prepare-swbf2.json", "{}");
+        let streams = r#"{"streams":{"s1":{"kind":"music"},"s2":{"kind":"music"}}}"#;
+        for bank in ["aa", "bb", "cc"] {
+            put(&library, &format!("audio/{bank}/sound.json"), bank);
+            put(&library, &format!("audio/enhanced/{bank}/manifest.json"), streams);
+            put(&library, &format!("audio/enhanced/{bank}/samples/1.flac"), bank);
+        }
+        put(&library, "audio/enhanced/samples/cache.flac", "cache");
+        put(&library, "audio/streams/s1.bin", "s1");
+        put(&library, "sides/zz/classes.json", r#"{"ordc":{"zz_bolt":{"speed":1},"zz_rocket":{"speed":1}}}"#);
+        // The mod's own sound of bb without an Enhanced version, its own Enhanced version of cc,
+        // its own s1 stream and a changed class.
+        put(&root, "audio/bb/sound.json", "mine");
+        put(&root, "audio/cc/sound.json", "mine");
+        put(&root, "audio/enhanced/cc/manifest.json", r#"{"streams":{"s1":{"kind":"music"}}}"#);
+        put(&root, "audio/streams/s1.bin", "mine");
+        put(&root, "sides/zz/classes.json", r#"{"ordc":{"zz_bolt":{"speed":2},"zz_rocket":{"speed":1}}}"#);
+        fill_from_library(&root, &library, GameFamily::Swbf2).unwrap();
+        let read = |at: &Path, rel: &str| fs::read_to_string(at.join(rel)).unwrap_or_default();
+        assert_eq!(read(&root, "audio/enhanced/aa/manifest.json"), r#"{"streams":{"s2":{"kind":"music"}}}"#, "less the mod's stream");
+        assert_eq!(read(&library, "audio/enhanced/aa/manifest.json"), streams, "the library's is never written");
+        assert_eq!(read(&root, "audio/enhanced/aa/samples/1.flac"), "aa");
+        assert!(!root.join("audio/enhanced/bb").exists(), "the mod's own sound of bb plays as it is");
+        assert_eq!(read(&root, "audio/enhanced/cc/manifest.json"), r#"{"streams":{"s1":{"kind":"music"}}}"#);
+        assert_eq!(read(&root, "audio/enhanced/cc/samples/1.flac"), "cc", "the library's files the mod left out");
+        assert!(!root.join("audio/enhanced/samples").exists(), "never the tools' caches");
+        let changes = bfe_content::mods_changes::ModChanges::read(&root);
+        assert!(changes.class("ordc", "zz_bolt") && !changes.class("ordc", "zz_rocket"), "the class the mod changed, and only it");
+        assert!(!changes.file("audio/streams/s1.bin"), "sound is not a look the Enhanced effects step aside for");
         let _ = fs::remove_dir_all(&base);
     }
 
@@ -523,8 +829,75 @@ mod tests {
         fs::write(dir.join(RECEIPT), b"{\"complete\":true,\"game\":\"elsewhere\"}").unwrap();
         assert_eq!(prepared_digest(&dir).unwrap(), (hash.clone(), bytes), "the record is not part of the content");
         assert_eq!(bytes, 2.0);
+        fs::write(dir.join(bfe_content::mods::MOD_PLAY_FILE), b"{}").unwrap();
+        assert_eq!(prepared_digest(&dir).unwrap(), (hash.clone(), bytes), "how it plays online is not part of it");
         fs::write(dir.join("maps/qq1/map.json"), b"{ }").unwrap();
         assert_ne!(prepared_digest(&dir).unwrap().0, hash);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_same_installed_files_hash_alike_however_they_were_laid_down() {
+        let base = std::env::temp_dir().join(format!("bfe-mod-source-{}-{}", std::process::id(), crate::archive::random_hex_suffix()));
+        let (one, two) = (base.join("one"), base.join("two"));
+        for (root, first) in [(&one, "data/_lvl_pc/side/aaa.lvl"), (&two, "data/_lvl_pc/maps/qq1.lvl")] {
+            fs::create_dir_all(root.join("data/_lvl_pc/side")).unwrap();
+            fs::create_dir_all(root.join("data/_lvl_pc/maps")).unwrap();
+            fs::write(root.join(first), b"first").unwrap();
+        }
+        fs::write(one.join("data/_lvl_pc/maps/qq1.lvl"), b"first").unwrap();
+        fs::write(two.join("data/_lvl_pc/side/aaa.lvl"), b"first").unwrap();
+        assert_eq!(source_digest(&one, &[], &[]).unwrap(), source_digest(&two, &[], &[]).unwrap(), "written in another order");
+        fs::write(two.join("data/_lvl_pc/side/aaa.lvl"), b"other").unwrap();
+        assert_ne!(source_digest(&one, &[], &[]).unwrap(), source_digest(&two, &[], &[]).unwrap());
+
+        // The same add-on from an archive with a wrapping folder and from a folder of other
+        // letter case, beside a readme the game never reads.
+        let (zip, folder) = (base.join("zip"), base.join("folder"));
+        fs::create_dir_all(zip.join("Pack 1.2/addon/QQX/data/_LVL_PC")).unwrap();
+        fs::write(zip.join("Pack 1.2/addon/QQX/addme.script"), b"addme").unwrap();
+        fs::write(zip.join("Pack 1.2/addon/QQX/data/_LVL_PC/QQX.lvl"), b"map").unwrap();
+        fs::write(zip.join("Pack 1.2/readme.txt"), b"thanks").unwrap();
+        fs::create_dir_all(folder.join("addon/qqx/data/_lvl_pc")).unwrap();
+        fs::write(folder.join("addon/qqx/addme.script"), b"addme").unwrap();
+        fs::write(folder.join("addon/qqx/data/_lvl_pc/qqx.lvl"), b"map").unwrap();
+        let from_zip = source_digest(&zip, &["Pack 1.2/addon/QQX".into()], &["Pack 1.2/addon/QQX/data/_LVL_PC".into()]).unwrap();
+        let from_folder = source_digest(&folder, &["addon/qqx".into()], &["addon/qqx/data/_lvl_pc".into()]).unwrap();
+        assert_eq!(from_zip, from_folder, "the same mod however it came");
+        // The add-on folder itself added (its folder is the mod's source), with a picture of it.
+        let added = base.join("added");
+        fs::create_dir_all(added.join("data/_lvl_pc")).unwrap();
+        fs::write(added.join("addme.script"), b"addme").unwrap();
+        fs::write(added.join("data/_lvl_pc/qqx.lvl"), b"map").unwrap();
+        fs::write(added.join("preview.jpg"), b"picture").unwrap();
+        assert_eq!(source_digest(&added, &[".".into()], &["data/_lvl_pc".into()]).unwrap(), from_zip, "the add-on folder added");
+
+        // Two data folders of another spelling, and a bare one beside its read-me.
+        let (upper, lower) = (base.join("upper"), base.join("lower"));
+        for (root, names) in [(&upper, ["A_Part", "B_Part"]), (&lower, ["a_part", "B_Part"])] {
+            for (name, bytes) in names.iter().zip([b"first" as &[u8], b"second"]) {
+                fs::create_dir_all(root.join(name).join("side")).unwrap();
+                fs::write(root.join(name).join("side/aaa.lvl"), bytes).unwrap();
+            }
+        }
+        let parts = |root: &Path, names: [&str; 2]| source_digest(root, &[], &names.map(String::from)).unwrap();
+        assert_eq!(parts(&upper, ["B_Part", "A_Part"]), parts(&lower, ["a_part", "B_Part"]), "data folders in the order of their names");
+        let bare = base.join("bare");
+        fs::create_dir_all(bare.join("side")).unwrap();
+        fs::write(bare.join("side/aaa.lvl"), b"first").unwrap();
+        fs::write(bare.join("readme.txt"), b"thanks").unwrap();
+        let wrapped = base.join("wrapped");
+        fs::create_dir_all(wrapped.join("Pack/data/_lvl_pc/side")).unwrap();
+        fs::write(wrapped.join("Pack/data/_lvl_pc/side/aaa.lvl"), b"first").unwrap();
+        assert_eq!(source_digest(&bare, &[], &[".".into()]).unwrap(), source_digest(&wrapped, &[], &["Pack/data/_lvl_pc".into()]).unwrap());
+
+        // Its options file counts, wherever it is kept.
+        fs::write(wrapped.join("Pack/bfe-mod-options.json"), b"{\"options\":[]}").unwrap();
+        assert_ne!(source_digest(&bare, &[], &[".".into()]).unwrap(), source_digest(&wrapped, &[], &["Pack/data/_lvl_pc".into()]).unwrap());
+
+        fs::write(folder.join("addon/qqx/data/_lvl_pc/qqx.lvl"), b"another map").unwrap();
+        let changed = source_digest(&folder, &["addon/qqx".into()], &["addon/qqx/data/_lvl_pc".into()]).unwrap();
+        assert_ne!(from_zip, changed, "other files");
+        let _ = fs::remove_dir_all(&base);
     }
 }

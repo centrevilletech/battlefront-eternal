@@ -337,7 +337,7 @@ mod tests {
             }
             if s.key.starts_with("post-hud/") { assert!(s.uniforms.len() <= crate::post::MAX_UNIFORMS); }
         }
-        assert_eq!(catalog::PROGRAMS.iter().filter(|s| s.key.starts_with("post-hud/")).count(), 14);
+        assert_eq!(catalog::PROGRAMS.iter().filter(|s| s.key.starts_with("post-hud/")).count(), 19);
     }
     #[test]
     fn shadowed_world_programs_declare_cascade_maps_as_shadow_sampler_arrays() {

@@ -182,6 +182,10 @@ pub(crate) fn register_all(vm: &mut ScriptVm<HostState>) -> Result<(), ScriptErr
         if let Some(&(_, func)) = CTF_BINDINGS.iter().find(|(n, _)| *n == name) {
             return func(ctx);
         }
+        // Extended 2005 campaign/mod host functions served on demand.
+        if let Some(res) = super::extended::dispatch(ctx, name) {
+            return res;
+        }
         charge(ctx)?;
         // Count unknown calls in BOTH strict and permissive modes before returning/throwing.
         if name.len() > 256 { return Err(ScriptError::ResourceLimit("mission global name")); }
@@ -240,7 +244,7 @@ const CTF_BINDINGS: &[(&str, ScriptNativeFn<HostState>)] = &[
     ("RewindAnimation", host_rewind_animation),
 ];
 
-fn host_play_animation(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
+pub(super) fn host_play_animation(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
     animation(ctx, crate::battle::ground_anims::AnimationCall::Play)
 }
 
@@ -248,7 +252,7 @@ fn host_pause_animation(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), Sc
     animation(ctx, crate::battle::ground_anims::AnimationCall::Pause)
 }
 
-fn host_rewind_animation(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
+pub(super) fn host_rewind_animation(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
     animation(ctx, crate::battle::ground_anims::AnimationCall::Rewind)
 }
 
@@ -939,7 +943,7 @@ fn host_delete_ai_goal(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), Scr
 
 /// Resolve a Lua object argument (userdata or raw name string) against the
 /// authoritative simulation index. NEVER fabricates missing objects.
-fn resolve_authoritative_object(
+pub(super) fn resolve_authoritative_object(
     ctx: &mut ScriptCallCtx<'_, HostState>,
     idx: usize,
     op: &str,
@@ -1348,6 +1352,10 @@ fn host_on_timer_elapse(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), Sc
 }
 
 fn register_object(ctx: &mut ScriptCallCtx<'_, HostState>, family: ListenerFamily) -> Result<(), ScriptError> {
+    if ctx.arg(0).is_nil() {
+        charge(ctx)?;
+        return ctx.push_return(ScriptValue::Nil);
+    }
     let Some(object) = resolve_authoritative_object(ctx, 1, "object listener")? else {
         return ctx.push_return(ScriptValue::Nil);
     };
@@ -1395,8 +1403,42 @@ pub(super) fn release_listener_family(
     Ok(())
 }
 
+pub(super) fn release_listener_families(
+    ctx: &mut ScriptCallCtx<'_, HostState>,
+    families: &[ListenerFamily],
+) -> Result<(), ScriptError> {
+    charge(ctx)?;
+    let ScriptValue::Number(n) = ctx.arg(0) else {
+        return Ok(());
+    };
+    let Some(id) = lua_to_exact_handle(n) else {
+        return Ok(());
+    };
+    let (vm, host) = ctx.split();
+    let Some(&actual) = host.listener_families.get(&id) else {
+        return Ok(());
+    };
+    if !families.contains(&actual) {
+        host.diagnostics.record_error(
+            host.tick,
+            host.phase,
+            Some(id),
+            DiagnosticKind::InvalidArgument,
+            format!("mismatched Release*: expected {families:?}, handle is {actual:?}"),
+        );
+        return Ok(());
+    }
+    if let Ok(Some(vref)) = host.remove_listener_of_family(id, Some(actual)) {
+        vm.release_ref(vref);
+    }
+    Ok(())
+}
+
 fn host_release_character_death(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
-    release_listener_family(ctx, ListenerFamily::CharacterDeath)
+    release_listener_families(
+        ctx,
+        &[ListenerFamily::CharacterDeath, ListenerFamily::CharacterDeathTeam],
+    )
 }
 
 fn host_release_ticket_count_change(
@@ -1416,7 +1458,15 @@ fn host_release_team_points_change(
 }
 
 fn host_release_object_kill(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
-    release_listener_family(ctx, ListenerFamily::ObjectKill)
+    release_listener_families(
+        ctx,
+        &[
+            ListenerFamily::ObjectKill,
+            ListenerFamily::ObjectKillAny,
+            ListenerFamily::ObjectKillClass,
+            ListenerFamily::ObjectKillTeam,
+        ],
+    )
 }
 
 fn host_release_object_damage(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
@@ -2057,6 +2107,9 @@ fn host_broadcast_voice_over(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(
 fn host_set_bleeding_vo(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
     charge(ctx)?;
     setup_only(ctx)?;
+    if ctx.arg(0).is_nil() || ctx.arg(1).is_nil() {
+        return Ok(());
+    }
     let team = check_int(ctx, 0)?;
     let losing_team = check_int(ctx, 1)?;
     let sound = check_string(ctx, 2)?;
@@ -2074,6 +2127,9 @@ fn host_set_low_reinforcements_vo(
 ) -> Result<(), ScriptError> {
     charge(ctx)?;
     setup_only(ctx)?;
+    if ctx.arg(0).is_nil() || ctx.arg(1).is_nil() {
+        return Ok(());
+    }
     let team = check_int(ctx, 0)?;
     let losing_team = check_int(ctx, 1)?;
     let sound = check_string(ctx, 2)?;
@@ -2090,6 +2146,9 @@ fn host_set_low_reinforcements_vo(
 fn host_set_out_of_bounds_vo(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
     charge(ctx)?;
     setup_only(ctx)?;
+    if ctx.arg(0).is_nil() {
+        return Ok(());
+    }
     let team = check_int(ctx, 0)?;
     let sound = check_string(ctx, 1)?;
     ctx.host_mut()
@@ -2103,6 +2162,9 @@ fn host_set_out_of_bounds_vo(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(
 fn host_set_ambient_music(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
     charge(ctx)?;
     setup_only(ctx)?;
+    if ctx.arg(0).is_nil() {
+        return Ok(());
+    }
     let team = check_int(ctx, 0)?;
     let threshold = ctx.opt_number(1, 1.0).ok().and_then(lua_to_finite_f64).unwrap_or(1.0);
     let sound = check_string(ctx, 2)?;
@@ -2119,6 +2181,9 @@ fn host_set_ambient_music(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), 
 fn host_set_victory_music(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
     charge(ctx)?;
     setup_only(ctx)?;
+    if ctx.arg(0).is_nil() {
+        return Ok(());
+    }
     let team = check_int(ctx, 0)?;
     let sound = check_string(ctx, 1)?;
     ctx.host_mut()
@@ -2132,6 +2197,9 @@ fn host_set_victory_music(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), 
 fn host_set_defeat_music(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
     charge(ctx)?;
     setup_only(ctx)?;
+    if ctx.arg(0).is_nil() {
+        return Ok(());
+    }
     let team = check_int(ctx, 0)?;
     let sound = check_string(ctx, 1)?;
     ctx.host_mut()
@@ -2405,7 +2473,7 @@ fn arg_region(ctx: &ScriptCallCtx<'_, HostState>, idx: usize) -> Option<u32> {
 }
 
 /// A region argument, counting a miss the way object lookups do.
-fn region_or_record(ctx: &mut ScriptCallCtx<'_, HostState>, idx: usize, op: &str) -> Option<u32> {
+pub(super) fn region_or_record(ctx: &mut ScriptCallCtx<'_, HostState>, idx: usize, op: &str) -> Option<u32> {
     let region = arg_region(ctx, idx);
     if region.is_none() {
         let flags_battle = with_actions(|a| a.ctf().is_some()).unwrap_or(false);
@@ -2415,7 +2483,7 @@ fn region_or_record(ctx: &mut ScriptCallCtx<'_, HostState>, idx: usize, op: &str
 }
 
 /// A character handle argument as the battle's character.
-fn arg_character(ctx: &ScriptCallCtx<'_, HostState>, idx: usize) -> Option<crate::store::Ref<crate::gen::Character>> {
+pub(super) fn arg_character(ctx: &ScriptCallCtx<'_, HostState>, idx: usize) -> Option<crate::store::Ref<crate::gen::Character>> {
     let ScriptValue::Number(n) = ctx.arg(idx) else { return None };
     ctx.host().character(lua_to_exact_handle(n)?).map(|entry| entry.sim_ref)
 }
@@ -2432,7 +2500,7 @@ fn arg_flag_index(ctx: &mut ScriptCallCtx<'_, HostState>, idx: usize, op: &str) 
     })
 }
 
-fn push_character(ctx: &mut ScriptCallCtx<'_, HostState>, character: Option<crate::store::Ref<crate::gen::Character>>) -> Result<(), ScriptError> {
+pub(super) fn push_character(ctx: &mut ScriptCallCtx<'_, HostState>, character: Option<crate::store::Ref<crate::gen::Character>>) -> Result<(), ScriptError> {
     let Some(character) = character else { return ctx.push_return(ScriptValue::Nil) };
     let (team, human) = with_actions(|a| (a.character_team(character).map_or(0, |t| t as i32), a.character_is_human(character).ok()))
         .unwrap_or((0, None));
@@ -2444,7 +2512,7 @@ fn push_character(ctx: &mut ScriptCallCtx<'_, HostState>, character: Option<crat
 
 /// `GetObjectPtr(name)`: the object itself when the battle has it, else nil.
 /// The value it returns addresses the same object in every later call.
-fn host_get_object_ptr(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
+pub(super) fn host_get_object_ptr(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
     charge(ctx)?;
     let value = ctx.arg(0);
     match resolve_authoritative_object(ctx, 0, "GetObjectPtr")? {
@@ -2500,7 +2568,7 @@ fn host_is_character_in_region(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result
 
 /// `OnEnterRegion(callback, region)`: called with (region, character) for each
 /// character entering the region while it is active.
-fn host_on_enter_region(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
+pub(super) fn host_on_enter_region(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
     let Some(region) = region_or_record(ctx, 1, "OnEnterRegion") else {
         charge(ctx)?;
         return ctx.push_return(ScriptValue::Nil);

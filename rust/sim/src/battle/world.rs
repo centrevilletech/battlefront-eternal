@@ -67,6 +67,10 @@ pub trait SpawningWorld: PostsWorld {
     fn droideka_class(&mut self, _class: Option<StrId>) -> bool { false }
     /// Settles a 2005 spawn point onto the floor before hull-clearance checks; 2004 worlds leave it unchanged.
     fn settle_spawn(&mut self, at: [f64; 3]) -> [f64; 3] { at }
+    /// Whether a soldier set down at the settled 2005 spawn point `at` is shut in: the floor he could walk to from
+    /// there is a small closed pocket with no planning hub in it (a ledge outside a hull wall a mod moved the point
+    /// to). A rule of ours: such a point is passed over like one a hull covers. False where nothing is judged.
+    fn shut_in(&mut self, _at: [f64; 3]) -> bool { false }
     /// Clock reads only active/team/ally count. Native owners avoid building
     /// complete spawn paths merely to count locals; capture hosts can retain
     /// their full source observation sequence through the default reader.

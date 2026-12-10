@@ -48,7 +48,7 @@ from zero_hash import fnv1a
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
-from zero_paths import PUBLIC, beneath as _beneath, child as _child, write_text_lf  # noqa: E402
+from zero_paths import PUBLIC, beneath as _beneath, child as _child, install_dir as _install_dir, write_text_lf  # noqa: E402
 from zero_retry import replace, unlink  # noqa: E402
 
 # Every field, element type and file name the 2005 load and hud_ chunks
@@ -303,10 +303,102 @@ def archive_path(lvl_pc, *parts):
     return _child(lvl_pc, *parts) or Path(lvl_pc).joinpath(*parts)
 
 
+def _is_interface_addon_dir(folder):
+    """True when `folder` contains companion interface scripts, HUD archives, or
+    battle fix archives, regardless of what the folder is named."""
+    folder = Path(folder)
+    if not folder.is_dir():
+        return False
+    scripts_dir = _child(folder, "scripts")
+    if scripts_dir is not None and scripts_dir.is_dir():
+        if (_child(scripts_dir, "ingame_controller.lvl") is not None
+                or _child(scripts_dir, "interface_controller.lvl") is not None):
+            return True
+    hud_dir = _child(folder, "HUD")
+    if hud_dir is not None and hud_dir.is_dir():
+        try:
+            if any(p.is_file() and p.suffix.lower() == ".lvl" for p in hud_dir.iterdir()):
+                return True
+        except OSError:
+            pass
+    prem = _child(folder, "_LVL_PREMUNGE")
+    if prem is not None and prem.is_dir():
+        if (_child(prem, "NoAwardWeapons.lvl") is not None
+                or _child(prem, "TatMusicFix.lvl") is not None):
+            return True
+    return False
+
+
+def interface_addon_dir(lvl_pc):
+    """Optional companion interface add-on folder holding external HUD/sound/script
+    archives. During mod preparation, only an explicit `BFE_INTERFACE_ADDON_DIR`
+    from the mod's own source is used; outside a mod run, scans `addon/*` beside
+    `lvl_pc` by content regardless of folder name."""
+    env = os.environ.get("BFE_INTERFACE_ADDON_DIR", "").strip()
+    if env:
+        found = Path(env)
+        if found.is_dir():
+            return found
+    if os.environ.get("BFE_MOD_REPLACES", "").strip() or os.environ.get("BFE_MOD_ADDONS", "").strip():
+        return None
+    addon_root = _child(_install_dir(Path(lvl_pc)), "addon")
+    if addon_root is None or not addon_root.is_dir():
+        return None
+    try:
+        entries = sorted(addon_root.iterdir(), key=lambda p: p.name.lower())
+    except OSError:
+        return None
+    for entry in entries:
+        if entry.is_dir() and _is_interface_addon_dir(entry):
+            return entry
+    return None
+
+
+def companion_hud_archive(lvl_pc):
+    """Aspect-ratio HUD archive from an installed interface add-on (`HUD/*.lvl`), or None."""
+    addon = interface_addon_dir(lvl_pc)
+    if addon is None:
+        return None
+    hud_dir = _child(addon, "HUD")
+    if hud_dir is None or not hud_dir.is_dir():
+        return None
+    wanted = os.environ.get("BFE_INTERFACE_HUD", "").strip()
+    candidates = []
+    if wanted:
+        name = wanted if wanted.lower().endswith(".lvl") else f"{wanted}.lvl"
+        candidates.append(name)
+    candidates.extend(("hud_16x09.lvl", "hud_16x10.lvl", "hud_04x03.lvl"))
+    for name in candidates:
+        found = _child(hud_dir, name)
+        if found is not None and found.is_file():
+            return found
+    try:
+        lvl_files = sorted(
+            (p for p in hud_dir.iterdir() if p.is_file() and p.suffix.lower() == ".lvl"),
+            key=lambda p: p.name.lower(),
+        )
+    except OSError:
+        return None
+    return lvl_files[0] if lvl_files else None
+
+
+def has_hud_files(lvl_pc):
+    """Whether HUD definitions can be read: from ingame.lvl, or from the aspect-ratio HUD archive of a
+    companion interface add-on when an interface mod takes them out of ingame.lvl (`hud_files`)."""
+    if config_chunks(read_archive(archive_path(lvl_pc, "ingame.lvl")), b"hud_"):
+        return True
+    return companion_hud_archive(lvl_pc) is not None
+
+
 def hud_files(lvl_pc):
-    """ingame.lvl's HUD definitions as {file name: parsed chunk}."""
+    """ingame.lvl's HUD definitions as {file name: parsed chunk}, falling back to a companion
+    aspect-ratio HUD archive when an interface mod moves the HUD trees out of ingame.lvl."""
     data = read_archive(archive_path(lvl_pc, "ingame.lvl"))
     chunks = config_chunks(data, b"hud_")
+    if not chunks:
+        companion = companion_hud_archive(lvl_pc)
+        if companion is not None:
+            chunks = config_chunks(read_archive(companion), b"hud_")
     if not chunks:
         raise ConfigError("ingame.lvl contains no HUD definitions")
     return {chunk["file"]: chunk for chunk in chunks}

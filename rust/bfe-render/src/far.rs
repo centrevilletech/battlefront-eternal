@@ -95,10 +95,13 @@ pub const F_SKY: u32 = 4096;
 const SKY_NEAR: f64 = 0.01;
 
 // Perspective projection with its near plane pulled in to `sky_near` while keeping
-// the lens (`[0], [5], [8], [9]`) and far plane bit-identical. Returns `None` for
-// oblique-clipped mirror matrices, orthographic matrices, or matrices already at or
-// closer than `sky_near`.
-pub fn sky_projection(projection: &Mat4, sky_near: f64) -> Option<Mat4> {
+// the lens (`[0], [5], [8], [9]`) bit-identical, and the far plane too unless the sky
+// reaches past it (`reach`: metres from the eye to the sky's farthest point). The sky
+// writes no depth, so its far plane only decides what of a dome is cut away: a dome
+// larger than the far scene (a mod's star box at the space scale) is drawn whole.
+// Returns `None` for oblique-clipped mirror matrices, orthographic matrices, or
+// matrices already at or closer than `sky_near`.
+pub fn sky_projection(projection: &Mat4, sky_near: f64, reach: f64) -> Option<Mat4> {
     if projection[2] != 0.0 || projection[6] != 0.0 || projection[11] != -1.0 || projection[15] != 0.0 {
         return None;
     }
@@ -112,6 +115,7 @@ pub fn sky_projection(projection: &Mat4, sky_near: f64) -> Option<Mat4> {
     if !near.is_finite() || !far.is_finite() || near <= sky_near * (1.0 + 1e-9) || far <= sky_near {
         return None;
     }
+    let far = far.max(reach);
     let mut out = *projection;
     out[10] = -(far + sky_near) / (far - sky_near);
     out[14] = -2.0 * sky_near * far / (far - sky_near);
@@ -710,6 +714,7 @@ impl<C: HasContext> FarPass<C> {
         // This frame's items: shown, in view, with their depths.
         self.list.clear();
         let mut has_transparent = false;
+        let mut sky_reach = 0.0f64;
         for (i, item) in self.items.iter().enumerate() {
             if input[item.slot] == 0.0 {
                 continue;
@@ -718,6 +723,10 @@ impl<C: HasContext> FarPass<C> {
             let (center, radius) = math::sphere_to_world(&world, &item.sphere.0, item.sphere.1);
             if item.flags & F_CULLED != 0 && !camera.frustum.sphere(&center, radius) {
                 continue;
+            }
+            if item.flags & F_SKY != 0 {
+                let d = [center[0] - eye[0], center[1] - eye[1], center[2] - eye[2]];
+                sky_reach = sky_reach.max((d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() + radius + 1.0);
             }
             // three's z: the sphere's centre through the view and projection.
             let z = math::sphere_to_world(&screen, &center, 0.0).0[2];
@@ -732,7 +741,10 @@ impl<C: HasContext> FarPass<C> {
         // needs no temporary allocation on maps with a large visible list.
         self.list.sort_unstable_by(|a,b|order(&items[a.0],a.1,&items[b.0],b.1).then_with(||a.0.cmp(&b.0)));
         self.vao = None;
-        let sky_proj = sky_projection(&projection, SKY_NEAR);
+        // Only the view's own far scene keeps a sky whole: a probe face or a mirror keeps
+        // the far plane its camera has.
+        let sky_reach = if frame == Some(crate::core::VIEW_FAR) { sky_reach } else { 0.0 };
+        let sky_proj = sky_projection(&projection, SKY_NEAR, sky_reach);
         let mut using_sky = false;
         let list = std::mem::take(&mut self.list);
         for &(i, _) in &list {
@@ -1145,7 +1157,7 @@ mod tests {
             0.00125, -0.0025, -(far + near) / (far - near), -1.0,
             0.0, 0.0, -2.0 * far * near / (far - near), 0.0,
         ];
-        let sky = sky_projection(&proj, SKY_NEAR).expect("standard perspective adjusts near plane");
+        let sky = sky_projection(&proj, SKY_NEAR, 0.0).expect("standard perspective adjusts near plane");
         // Lens and jitter entries stay bit-identical so unclipped sky pixels do not shift.
         for idx in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 15] {
             assert_eq!(sky[idx].to_bits(), proj[idx].to_bits(), "entry {idx} changed");
@@ -1162,8 +1174,21 @@ mod tests {
         // Oblique-clipped mirror projection and already-close near plane are left untouched.
         let mut oblique = proj;
         oblique[2] = 0.25;
-        assert!(sky_projection(&oblique, SKY_NEAR).is_none());
-        assert!(sky_projection(&sky, SKY_NEAR).is_none());
+        assert!(sky_projection(&oblique, SKY_NEAR, 0.0).is_none());
+        assert!(sky_projection(&sky, SKY_NEAR, 0.0).is_none());
+
+        // A sky inside the far plane leaves the projection as it was, bit for bit.
+        let inside = sky_projection(&proj, SKY_NEAR, far - 1.0).unwrap();
+        assert!(inside.iter().zip(&sky).all(|(a, b)| a.to_bits() == b.to_bits()));
+        // An invented dome reaching 6 km past a 4 km far plane: only the depth row moves,
+        // and the dome's point straight ahead at 5.9 km stays inside the clip volume.
+        let wide = sky_projection(&proj, SKY_NEAR, 6000.0).unwrap();
+        for idx in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 15] {
+            assert_eq!(wide[idx].to_bits(), sky[idx].to_bits(), "entry {idx} changed");
+        }
+        let ahead = |m: &Mat4| (m[10] * -5900.0 + m[14]) / 5900.0;
+        assert!(ahead(&sky) > 1.0, "the far scene's plane cuts the invented dome");
+        assert!((-1.0..=1.0).contains(&ahead(&wide)), "the sky's own far plane keeps it");
     }
 }
 
