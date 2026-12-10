@@ -4,7 +4,7 @@
     "manifestVersion": 1,
     "protocol": 5,
     "profile": "snapshot-delta-v1",
-    "simulation": "bfe-sim-46",
+    "simulation": "bfe-sim-47",
     "serverAdapterABI": 4,
     "ownCorrectionSchema": 11
   },

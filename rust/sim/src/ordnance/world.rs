@@ -285,6 +285,9 @@ pub trait World {
         }
     }
     fn standing(&mut self, index: usize) -> Vec3;
+    /// The upright cylinder a power-up touches target `index` by, about
+    /// where he stands: its radius, height and middle's height above that.
+    fn taker_body(&mut self, _index: usize) -> [f64; 3] { crate::units::separate::MAIN_STAND }
     fn give(&mut self, index: usize, def: DefId) -> bool;
     fn pickup(&mut self, def: DefId, position: Vec3);
 

@@ -1057,6 +1057,11 @@ impl World for JsWorld<'_, '_> {
         self.target(index).position
     }
 
+    fn taker_body(&mut self, index: usize) -> [f64; 3] {
+        if crate::units::f3::active_in(&self.w.units) { return crate::units::f3_items::taker_body_in(self.w, index); }
+        crate::units::separate::MAIN_STAND
+    }
+
     fn give(&mut self, index: usize, def: DefId) -> bool {
         if crate::units::f3::active_in(&self.w.units) {
             return crate::units::f3_items::give_in(self.w, index,def,self.recon.as_mut().map(crate::units::f3::WorldServices::reborrow));
