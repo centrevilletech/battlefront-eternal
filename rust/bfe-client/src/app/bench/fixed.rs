@@ -159,9 +159,20 @@ pub(super) fn capture(
             for (id, name, p) in candidates.iter().filter(|(_, name, _)| name.starts_with("vehicle")) {
                 eprintln!("fixed battle {map} {name} {id} at {p:.2?}");
             }
+            // near=x,y,z: the subject is the living unit (of the named class, with `subject`)
+            // nearest that point, and the log lists the nearest few with where they stand.
+            let near: Vec<f64> = super::value("near").map(|v| v.split(',').filter_map(|s| s.parse().ok()).collect()).unwrap_or_default();
+            if near.len() >= 3 {
+                let apart = |p: &[f64; 3]| (0..3).map(|i| (p[i] - near[i]).powi(2)).sum::<f64>().sqrt();
+                candidates.retain(|(_, name, _)| desired.is_empty() || name.contains(&desired));
+                candidates.sort_by(|a, b| apart(&a.2).total_cmp(&apart(&b.2)));
+                for (id, name, p) in candidates.iter().take(6) {
+                    eprintln!("fixed battle {map} tick={t} near: {id} {name} at [{:.2}, {:.2}, {:.2}] {:.2} m", p[0], p[1], p[2], apart(p));
+                }
+            }
             let picked = candidates
                 .iter()
-                .find(|(_, name, _)| !desired.is_empty() && name.contains(&desired))
+                .find(|(_, name, _)| near.len() >= 3 || (!desired.is_empty() && name.contains(&desired)))
                 .or_else(|| candidates.first())
                 .ok_or("fixed battle has no living subjects")?;
             let (_, name, p) = picked;
