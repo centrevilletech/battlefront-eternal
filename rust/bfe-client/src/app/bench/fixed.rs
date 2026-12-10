@@ -142,26 +142,30 @@ pub(super) fn capture(
                 if kind > k::VEHICLE || row[r::DEAD] != 0. {
                     continue;
                 }
+                // A vehicle is named by its class too (`subject=rep_walk_atte`).
                 let name = if kind == k::VEHICLE {
-                    "vehicle"
+                    format!("vehicle {}", online.class_name(row[r::CLASS_ID] as usize)).trim_end().to_string()
                 } else {
-                    online.class_name(row[r::CLASS_ID] as usize)
+                    online.class_name(row[r::CLASS_ID] as usize).to_string()
                 };
-                *census.entry(name.to_string()).or_insert(0usize) += 1;
+                *census.entry(name.clone()).or_insert(0usize) += 1;
                 candidates.push((
                     row[r::ID] as u32,
-                    name.to_string(),
+                    name,
                     std::array::from_fn::<_, 3, _>(|i| row[r::POSITION + i]),
                 ));
             }
             candidates.sort_by_key(|(id, _, _)| *id);
+            for (id, name, p) in candidates.iter().filter(|(_, name, _)| name.starts_with("vehicle")) {
+                eprintln!("fixed battle {map} {name} {id} at {p:.2?}");
+            }
             let picked = candidates
                 .iter()
                 .find(|(_, name, _)| !desired.is_empty() && name.contains(&desired))
                 .or_else(|| candidates.first())
                 .ok_or("fixed battle has no living subjects")?;
             let (_, name, p) = picked;
-            let far = name == "vehicle";
+            let far = name.starts_with("vehicle");
             let dist = if far { 13. } else { 4.2 };
             let aim = Vector3::new(p[0], p[1] + if far { 1.8 } else { 0.9 }, p[2]);
             let eye = Vector3::new(aim.x - dist * 0.63, aim.y + dist * 0.27, aim.z + dist);
