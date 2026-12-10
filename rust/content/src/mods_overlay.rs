@@ -126,8 +126,14 @@ pub fn composed_options(family_root: &Path) -> Vec<(String, Value)> {
 const HOLD_FILE: &str = ".overlay-hold";
 /// File in a work folder that its builder locks while the composition is built in it.
 const BUILD_LOCK: &str = ".overlay-build";
-/// How long a work folder, or a root being moved away, is left alone without its lock: made but
-/// not yet locked, or left but not yet published.
+/// Start of the name of the file beside the roots of a cache folder (`.publishing-<instance>`)
+/// that a builder locks while it publishes the root it built: from before the root is renamed onto
+/// its name until the builder holds it by its hold file. Windows renames no folder with a file
+/// open in it, so the builder cannot hold the root through the rename; this keeps a prune or trim
+/// off it meanwhile ([`remove_root`]).
+const PUBLISHING: &str = ".publishing-";
+/// How long a work folder, a root being moved away or a publishing file is left alone without
+/// its lock: made but not yet locked, or left but not yet published.
 const PASSING_GRACE: Duration = Duration::from_secs(60);
 
 /// Removes the cached roots in `.overlay/` under `mods_dir`, except those a battle holds
@@ -148,12 +154,45 @@ pub fn prune_overlay_cache(mods_dir: &Path, now: SystemTime) {
             }
         } else if path.is_dir() {
             remove_root(&path, &dir.join(format!(".stale-{name}-{}", unique_suffix())));
+        } else if name.starts_with(PUBLISHING) {
+            // A builder's while it publishes; one a builder that stopped left goes once it is old.
+            let locked = fs::File::open(&path).is_ok_and(|file| matches!(file.try_lock(), Err(fs::TryLockError::WouldBlock)));
+            let young = fs::metadata(&path)
+                .and_then(|m| m.modified())
+                .is_ok_and(|made| now.duration_since(made).unwrap_or_default() <= PASSING_GRACE);
+            if !locked && !young {
+                let _ = fs::remove_file(&path);
+            }
         } else {
             let _ = fs::remove_file(&path);
         }
     }
     // Gone when nothing is left in it.
     let _ = fs::remove_dir(&dir);
+}
+
+/// Locks the publishing file of the root `instance` of `cache_dir` ([`PUBLISHING`]) until
+/// [`end_publishing`]. On a file system without locks it keeps nothing off, as a hold does not.
+pub(crate) fn start_publishing(cache_dir: &Path, instance: &str) -> Option<fs::File> {
+    let file = fs::File::create(cache_dir.join(format!("{PUBLISHING}{instance}"))).ok()?;
+    let _ = file.lock();
+    Some(file)
+}
+
+/// Removes the publishing file of the root `instance` of `cache_dir` and lets its lock go.
+pub(crate) fn end_publishing(cache_dir: &Path, instance: &str, lock: Option<fs::File>) {
+    let _ = fs::remove_file(cache_dir.join(format!("{PUBLISHING}{instance}")));
+    drop(lock);
+}
+
+/// Whether the builder of the root `instance` of `cache_dir` is publishing it ([`PUBLISHING`]).
+fn being_published(cache_dir: &Path, instance: &[u8]) -> bool {
+    // An instance is a process and a number (`unique_suffix`): nothing else names a file here.
+    let Some(instance) = std::str::from_utf8(instance).ok().filter(|i| i.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')) else {
+        return false;
+    };
+    fs::File::open(cache_dir.join(format!("{PUBLISHING}{instance}")))
+        .is_ok_and(|file| matches!(file.try_lock(), Err(fs::TryLockError::WouldBlock)))
 }
 
 /// A battle's hold on the composed root it is played from ([`hold_overlay`]): while it is
@@ -246,11 +285,12 @@ fn in_progress(dir: &Path, reference: SystemTime) -> bool {
             .is_ok_and(|made| reference.duration_since(made).unwrap_or_default() <= PASSING_GRACE)
 }
 
-/// Removes the composed root `dir` unless a battle holds it ([`hold_overlay`]). Under the whole
-/// lock of its hold file (no hold is taken meanwhile) it is moved to `aside`, so a hold taken
-/// before finds it gone from the path, and deleted there. No root is published without that file
-/// but an earlier version's, which its battles hold by a lock on its ready marker. Whether it is
-/// gone.
+/// Removes the composed root `dir` unless a battle holds it ([`hold_overlay`]) or its builder is
+/// publishing it ([`PUBLISHING`]). Under the whole lock of its hold file (no hold is taken
+/// meanwhile) it is moved to `aside`, so a hold taken before finds it gone from the path, and
+/// deleted there (where the lock keeps it from being moved, on Windows, deleted where it is). No
+/// root is published without that file but an earlier version's, which its battles hold by a lock
+/// on its ready marker. Whether it is gone.
 fn remove_root(dir: &Path, aside: &Path) -> bool {
     let Ok(lock) = fs::File::open(dir.join(HOLD_FILE)) else {
         let held = fs::File::open(dir.join(READY_MARKER))
@@ -262,8 +302,14 @@ fn remove_root(dir: &Path, aside: &Path) -> bool {
     }
     // Still the root at the path: none was moved away before the lock was taken.
     let at_path = read_file(&dir.join(READY_MARKER), 65_536).ok();
-    let instance = read_open(&lock);
-    if instance.is_none() || at_path.as_deref().and_then(split_marker).map(|(_, at)| at) != instance.as_deref() {
+    let Some(instance) = read_open(&lock) else {
+        return false;
+    };
+    if at_path.as_deref().and_then(split_marker).map(|(_, at)| at) != Some(instance.as_slice()) {
+        return false;
+    }
+    // Its builder holds it once it is published; until then the builder's publishing file does.
+    if dir.parent().is_some_and(|cache_dir| being_published(cache_dir, &instance)) {
         return false;
     }
     let gone = if fs::rename(dir, aside).is_ok() {
@@ -391,20 +437,21 @@ fn compose_root_checked(
         let suffix = unique_suffix();
         let work = cache_dir.join(format!(".work-{slug}-{suffix}"));
         let _ = fs::remove_dir_all(&work);
-        let hold = match build_held(&work, &base_family, family, clean_map, layers, &key, &suffix) {
-            Ok(hold) => hold,
-            Err(err) => {
-                let _ = fs::remove_dir_all(&work);
-                return Err(err);
-            }
-        };
-        if let Some(name) = publish(&work, cache_dir, &slug, &key, &suffix) {
+        if let Err(err) = build_ready(&work, &base_family, family, clean_map, layers, &key, &suffix) {
+            let _ = fs::remove_dir_all(&work);
+            return Err(err);
+        }
+        // Kept from a prune or trim from before it is renamed onto its name until it is held.
+        let publishing = start_publishing(cache_dir, &suffix);
+        let held = publish(&work, cache_dir, &slug, &key, &suffix)
+            .and_then(|name| hold_composed(&cache_dir.join(&name), Some(key.as_str())).map(|hold| (name, hold)));
+        end_publishing(cache_dir, &suffix, publishing);
+        if let Some((name, hold)) = held {
             if trim {
                 trim_cache(cache_dir, &name);
             }
             return Ok(HeldRoot { root: cache_dir.join(name), hold: Some(hold) });
         }
-        drop(hold);
         let _ = fs::remove_dir_all(&work);
     }
     Err(format!("Failed publishing overlay {}", cache_dir.join(&slug).display()))
@@ -425,9 +472,11 @@ fn find_composed(cache_dir: &Path, slug: &str, key: &str) -> Option<(PathBuf, Ov
     })
 }
 
-/// Builds the composition of `key` in `work` under its build lock, naming it `instance`, and
-/// holds it before it is published: no prune or trim takes it from its builder.
-fn build_held(
+/// Builds the composition of `key` in `work` under its build lock, naming it `instance`. Nothing
+/// in it is left open: Windows renames no folder with a file open in it, so its builder holds it
+/// once it is published ([`PUBLISHING`]); until then a prune or trim leaves it alone as a work
+/// folder younger than [`PASSING_GRACE`].
+fn build_ready(
     work: &Path,
     base_family: &Path,
     family: GameFamily,
@@ -435,7 +484,7 @@ fn build_held(
     layers: &[OverlayLayer<'_>],
     key: &str,
     instance: &str,
-) -> Result<OverlayHold, String> {
+) -> Result<(), String> {
     // A prune may take the emptied cache folder away meanwhile: it is made again.
     let mut made = fs::create_dir_all(work);
     for _ in 0..2 {
@@ -449,10 +498,9 @@ fn build_held(
     build_overlay(work, base_family, family, map, layers)?;
     write_new_file(&work.join(HOLD_FILE), instance.as_bytes())?;
     write_new_file(&work.join(READY_MARKER), format!("{key}\n{instance}").as_bytes())?;
-    let hold = hold_composed(work, Some(key)).ok_or_else(|| format!("Failed holding {}", work.display()))?;
     drop(build_lock);
     let _ = fs::remove_file(work.join(BUILD_LOCK));
-    Ok(hold)
+    Ok(())
 }
 
 /// Publishes the built `work` folder as the root `slug` of `cache_dir` composing `key`. It is

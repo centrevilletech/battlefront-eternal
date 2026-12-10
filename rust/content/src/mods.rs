@@ -4171,6 +4171,25 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    // Windows renames no folder with a file open in it: a builder holds its root once it is in
+    // place, and its publishing file keeps a prune off it until then.
+    #[test]
+    fn a_root_its_builder_is_still_publishing_stays_through_a_prune() {
+        let root = temp_dir("prune-publishing");
+        let (library, mods_dir) = one_replacement(&root);
+        let composed = battle_content_root(&mods_dir, &library, GameFamily::Swbf2, "qq1", None);
+        assert_ne!(composed, library, "composed, not the library");
+        let instance = fs::read_to_string(composed.join(".overlay-hold")).unwrap();
+        let cache_dir = composed.parent().unwrap();
+        let publishing = crate::mods_overlay::start_publishing(cache_dir, &instance);
+        prune_overlay_cache(&mods_dir, std::time::SystemTime::now());
+        assert!(plays_the_replacement(&composed), "a root being published stays");
+        crate::mods_overlay::end_publishing(cache_dir, &instance, publishing);
+        prune_overlay_cache(&mods_dir, std::time::SystemTime::now());
+        assert!(!composed.exists(), "and goes once it is published and no battle holds it");
+        let _ = fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn a_battle_holds_its_root_from_the_moment_it_is_composed() {
         let root = temp_dir("held-composed");

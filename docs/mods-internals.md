@@ -507,7 +507,10 @@ root its own menu catalog listing the mod's maps.
   after a mod is prepared or removed takes it away, and the shell holds the
   roots it reads its menus from the same way. A root is built in a work
   folder of its own (`.work-<map>-<process>-<n>`, locked while it is built)
-  and published by renaming it onto its name: when another process published
+  and published by renaming it onto its name. Windows renames no folder with
+  a file open in it, so its builder holds it once it is in place; from before
+  the rename until then a locked `.publishing-<process>-<n>` file beside it
+  keeps the trim and the prune off it. When another process published
   the same composition first, theirs is kept; a root of another composition
   that no battle holds is set aside and removed; one that a battle holds is
   left as it is and the new composition is published beside it
