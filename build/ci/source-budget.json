@@ -69,7 +69,7 @@
   },
   "bfe-server": {
     "unsafe": 1,
-    "wide": 185
+    "wide": 184
   },
   "bfe-shell": {
     "unsafe": 8,
@@ -117,7 +117,7 @@
   },
   "sim": {
     "unsafe": 26,
-    "wide": 385
+    "wide": 384
   },
   "sim-gen": {
     "unsafe": 0,

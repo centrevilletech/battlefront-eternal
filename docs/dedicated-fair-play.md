@@ -117,6 +117,102 @@ for an account. Get the 32-character decision ID from `status`, then run
 Omit personal details. Check `status` again for the response. Contact the
 server operator for a local decision.
 
+## Moderating a match locally
+
+A local operator can always use the loopback admin endpoint. A trusted player
+can also moderate a live match with a **public player ID** listed in the
+server's `localModeration.adminKeys`. This gives them three in-match commands.
+It gives them no access to the admin endpoint, the server's files, the
+directory's moderation roles or permanent bans. Use the full lowercase
+64-character ID from the operator's `status` or `bfe-client --account id`.
+Check it with the player privately. Keep all private keys on their own hosts.
+
+Here is an example for a server with at least two player slots. Replace
+`MODERATOR_PUBLIC_ID` before loading this configuration. Leave the key list
+empty and use zero reserved slots to operate without in-game moderators.
+
+```json
+{
+  "recordPlayers": true,
+  "worldSpectators": false,
+  "localModeration": {
+    "adminKeys": ["MODERATOR_PUBLIC_ID"],
+    "reservedAdminSlots": 1,
+    "worldSpectatorKeys": [],
+    "voteToKick": false,
+    "idleKickSeconds": 0,
+    "pingLimitMs": 0,
+    "filterWords": [],
+    "blockedNetworks": []
+  }
+}
+```
+
+| In-game command | Result |
+| --- | --- |
+| `/players` or `/players 2` | Privately list current names and connection numbers, five at a time. |
+| `/mute NUMBER` or `/unmute NUMBER` | Hide or restore this connection's chat for you. |
+| `/admin silence NUMBER` or `/admin restore NUMBER` | A listed moderator stops or restores a player's chat for the current connection. Private reports remain available. |
+| `/admin kick NUMBER` | A listed moderator disconnects the player. The player may rejoin. |
+| `/vote kick NUMBER` | Propose a kick if the operator enabled voting. |
+| `/vote yes`, `/vote no` or `/vote` | Vote once or check the active vote privately. |
+
+Commands share the four-line chat limit per five seconds. Private command
+text doesn't go to other players. The vote proposal and outcome go to the
+whole room. Connection numbers change when players rejoin. Duplicate names
+get a suffix and the status view includes the key prefix and connection
+number. Always select by number. Similar-looking names remain possible.
+
+Moderators cannot act on themselves or one another. Players cannot vote
+against a listed moderator. Administrator actions and vote starts and
+outcomes use the operator's `audit` table. They need `recordPlayers` and a
+working recorder. A new action cannot proceed if the recorder refuses the
+audit event. The write is asynchronous. Check disk failures in the server
+log. Treat this table as private.
+
+### Voting and admission
+
+- A kick vote lasts 30 seconds. The original voter counts as a yes.
+  Only active, unsilenced players connected for at least one minute when
+  it opened can vote. A prefix gets one vote, using the full IPv4 address
+  or IPv6 /64. The target's prefix is excluded. A successful vote needs
+  75% of eligible prefixes rounded up, with at least three yes votes.
+  Leaving cannot reduce the threshold. Reconnecting cannot add a vote.
+  The target leaving cancels the vote. There is a five-minute room cooldown.
+  This limits coordinated abuse but can also exclude players sharing a router.
+- A reserved slot counts toward `maxPlayers`. A local moderator still
+  needs to meet every admission rule, including verification and bans.
+- Five wrong password attempts in one minute start a 15-second hold for
+  that prefix. Trying during the hold cannot prolong it. A correct password
+  presented during the hold also gets a refusal. Wait before retrying.
+- `blockedNetworks` is an optional local list. Each entry needs `address`,
+  `prefix` and `expires`. For example, `{"address":"192.0.2.0","prefix":24,"expires":1900000000}`
+  names an IPv4 documentation range and an expiry in Unix seconds.
+  Use an aligned network address. A single host uses /32 or /128. Blocks
+  apply to the peer address at admission and on a path change, including
+  through TURN. A shared address can affect innocent players. Prefer player
+  decisions, never enter the relay's address here and keep this list private.
+
+### Chat, spectators and idle slots
+
+- `filterWords` masks matching whole words in names and chat. Supply your
+  own words. It handles case, repeated letters, hidden controls and a limited
+  set of common substitutions. Test the list in the languages you host.
+  It can miss disguised words or mask an innocent one.
+- Keep `worldSpectators` off for competitive games. For a trusted broadcaster,
+  enable it and explicitly list approved public IDs in `worldSpectatorKeys`.
+  An empty array denies all live views. Omitting the list preserves the old
+  behavior of allowing anyone with matching content if `worldSpectators` is
+  enabled. Moderators have no automatic exception. A live viewer's chat
+  reaches only other live viewers. Scoreboard access remains separate. A
+  broadcaster with the live feed can still relay information outside BFE.
+- Both slot limits default to zero (off). `idleKickSeconds` accepts 60 to
+  86,400. Only accepted gameplay activity refreshes it. Empty, unchanged
+  commands, chat and keepalives do not. `pingLimitMs` accepts 50 to 5,000.
+  A player must be over the limit for 30 consecutive seconds on fresh
+  transport measurements. A gap or recovery clears the interval. These
+  limits apply to active players. A removal never adds a ban.
+
 ## Start with observation
 
 Keep the default view settings for public play. For an isolated trial with
@@ -139,7 +235,7 @@ Recording and automatic replay deletion are both opt-in. Leave both off
 until the operator has set access and retention expectations. Online
 directory use requires the usual [online consent](native-server.md).
 A player with a live world spectator view can relay information about both
-teams. Leave that view disabled. There is no spectator delay.
+teams. The live view has no delay. Keep it off or restrict it to approved keys.
 
 ## Checks that always run
 
@@ -178,6 +274,17 @@ bfeserver --admin '{"action":"status"}'
 | `transport.replayRequested`, `transport.replayRecording` | Investigate a requested recording that has stopped. Verify playback after the match. |
 | `transport.distantCandidates`, `transport.suppressedUnits` | Counts of candidate and omitted units across recipient updates. A single unit can be counted repeatedly. |
 | `players[].fairPlay` | Cumulative decisions sampled from the simulation for the active connection. A missing sample can mean the player has yet to send input. |
+
+`players[].reviewWindow` appears after 30 continuous seconds of simulation
+samples. It shows changes in accepted commands, rejected commands, late
+presses, view samples, limited views and aim discrepancies. `netKills` uses
+the scoreboard's team-kill penalty and can be missing across a roster change.
+For each metric with at least eight comparable players, `highCounts` marks
+counts of three or more above the upper quartile plus 1.5 times the
+interquartile range. This comparison runs only on an operator status request.
+It can highlight players with heavy activity or poor links. It does not judge
+accuracy or intent and never triggers a sanction. These scores and markers
+stay local.
 
 Read `accepted`, `rejected`, `future`, `outsideLife`, `presses` and `late`
 alongside connection quality. `views` includes held and discrete samples.
@@ -297,6 +404,7 @@ are one million view-policy cases and 12,000 input steps per game. Linux CI
 uses those counts for the cases that run without game data. The 2005
 input barrage uses a generated test battle. Set `BFE_CONTENT_DIR` to prepared
 2004 content and `BFE_SWBF2_PREPARED` to the prepared 2005 content folder
-for the additional checks. Missing content is reported. Run
+for the additional checks, including 36,000 ticks of live play with eleven
+reconnects across any round changes. Missing content is reported. Run
 `build/ci/released-battles.sh BASE_COMMIT` separately for release digest
 qualification. No finite test run establishes immunity to cheating.

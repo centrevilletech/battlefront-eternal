@@ -69,7 +69,8 @@ misspelling) is named on stderr at start; the file keeps it.
 
 | Additional setting | Default | Effect |
 | --- | --- | --- |
-| `worldSpectators` | `false` | Allow a live view of both teams. Leave off for competitive matches. |
+| `localModeration` | `{}` | [Local roles, voting, chat, spectator keys, slot limits and temporary address blocks](dedicated-fair-play.md#moderating-a-match-locally). |
+| `worldSpectators` | `false` | Allow a live view of both teams. Set `localModeration.worldSpectatorKeys` to an explicit list of trusted public IDs before enabling. |
 | `recordReplays` | `false` | Save the server's full battle recording locally. |
 | `manageReplays` | `false` | Use the bounded `server-review` archive when recording. Enables automatic expiry of recordings there. |
 | `enforceViewLimits` | `false` | Apply the measured view and infantry aim limits. With the default, collect counters only for those limits. |

@@ -619,13 +619,14 @@ run as separate instances.
 **Native UDP for the lowest latency.** WebRTC's per-connection SCTP congestion
 control and reliable-channel retransmission were the measured source of state
 backlog under loss. The replacement is
-[BFE-UDP/1](docs/native-udp-transport.md), implemented in `rust/bfe-transport`
+[BFE-UDP/1](docs/network-contract.md), implemented in `rust/bfe-transport`
 and shared by `bfe-client` and `bfeserver`. It uses standard cryptographic
 primitives (X25519, Ed25519, HKDF-SHA256, AES-256-GCM) in established
 constructions: a SIGMA-I handshake as TLS 1.3 uses, QUIC's acknowledgement
 ranges and loss detection, and WireGuard-style session ids, roaming and replay
-windows. Its handshake, parsers and trust boundaries had a security review
-([docs/native-udp-security-review.md](docs/native-udp-security-review.md)).
+windows. The [dedicated security review](docs/dedicated-security.md)
+describes the current trust boundaries and tests. The earlier BFU1
+transport and its review are historical.
 
 Required behavior, as implemented:
 
@@ -1044,12 +1045,12 @@ reference](docs/native-server.md) for current `config.json` settings and
 | Language, tags | For the list's filters |
 | Profanity filter | Off unless the operator turns it on |
 | Sponsor | Logo and website |
-| Moderators | The local operator and separately granted directory reviewer keys |
+| Moderators | Local operator, optional in-match player keys and separately granted directory reviewer keys |
 | Block list | Player key decisions with local, network and official scopes |
 | Global bans | Honor or ignore the project's signed ban feed; local bans still apply |
 | Verified matches | Optional BFE accounts with age and good standing requirements |
-| Votes (planned) | VOTE TO BOOT and vote to skip the map; thresholds, cooldowns |
-| Idle kick, ping limit, reserved admin slots | |
+| Votes | Optional vote to kick with a fixed roster, threshold and cooldown. Map votes remain planned |
+| Idle kick, ping limit, reserved admin slots | Optional in `localModeration` |
 | Master servers | Official by default; more can be added |
 | Relay | Auto, never or always |
 | Updates | Follow the release channel; applied once nobody is playing, or held by the operator |
@@ -1076,18 +1077,15 @@ map change.
 | Time limit | Off, or minutes | Off (BF2's modes need it) |
 | Bleed | The mission's, or off | The mission's |
 
-### Profanity filter
+### Filtering and player controls
 
-- Opt-in per server. It covers chat and the player names shown on that
-  server. Actions: mask (the default), drop, mute after N offences, kick after
-  N.
-- Matching ignores case, repeated letters, leetspeak, look-alike Unicode and
-  invisible characters. Word lists come per language, with an allow list for
-  innocent words that contain bad ones, and the admin can add words.
-- Separately, every player has a client-side option to hide profanity,
-  whatever the server does.
-- The official master filters server names, descriptions and sponsor text
-  itself.
+The dedicated server supports a local word list for names and chat.
+It masks whole words after normalizing case, repeated characters, invisible
+controls and some common substitutions. Players can mute a specific
+connection and report abuse. The operator can grant narrow moderator powers
+or enable votes. See [moderating a match](docs/dedicated-fair-play.md#moderating-a-match-locally).
+Per-language lists, user filter preferences and automatic actions for
+repeated offences remain design goals.
 
 ### Sponsor
 
@@ -1332,11 +1330,14 @@ also include future work.
 - A player can modify a client executable, so aim help and seeing through
   walls stay possible. Filter private fields per recipient, trial distance
   limits conservatively, and use counters and recordings for human review.
-  Full visibility filtering and vote moderation remain future work.
+  Full visibility filtering remains future work. Keep live world spectators
+  off or restrict them to a list of trusted keys.
 - Rate limits cover datagrams, control messages, input and chat.
 - Clients authenticate the server's Ed25519 identity against the identity
   supplied by the listing, direct-connect information or join data.
-- The menu is local only. No admin port faces the network.
+- The menu and operator endpoint are local. A listed moderator can use
+  authenticated in-match commands to silence, restore or remove one current
+  connection. Those commands cannot change the server configuration or bans.
 - Treat names, chat, MOTD and logos as untrusted content; validate all
   decoded strings and image headers before rendering.
 

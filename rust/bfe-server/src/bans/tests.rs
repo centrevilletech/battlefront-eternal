@@ -284,3 +284,21 @@ fn scoped_admission_checks_audience_and_distinguishes_revocation_and_outage() {
     assert!(strict.refusal(&eligible, false, at).is_some());
     assert!(strict.refusal(&eligible, true, at).is_none());
 }
+
+#[test]
+fn revision_order_survives_crossing_a_word_boundary_and_restart() {
+    let fixture = Fixture::new();
+    let mut cache = fixture.cache(None);
+    let ms = now().as_millis();
+    let mut list = json!({"issued":ms, "expires":ms+300000, "revision":u32::MAX, "bans":[]});
+    fixture.publish(&list);
+    cache.refresh().unwrap();
+    list["revision"] = serde_json::from_str("4294967296").unwrap();
+    fixture.publish(&list);
+    cache.refresh().unwrap();
+    let mut restored = fixture.cache(None);
+    assert_eq!(restored.health()["restored"], true);
+    list["revision"] = json!(u32::MAX);
+    fixture.publish(&list);
+    assert!(restored.refresh().is_err());
+}

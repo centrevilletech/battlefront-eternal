@@ -2,6 +2,7 @@
 //! A cached file is a copy of the signed response, never an authority of its own.
 
 use crate::{identity::verify, trust::digest};
+use bfe_wide::Wide;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, value::RawValue, Value};
 use std::{
@@ -58,7 +59,7 @@ pub(crate) fn valid_id(value: &str) -> bool {
 pub(crate) struct Snapshot {
     issued: Duration,
     expires: Duration,
-    revision: u64,
+    revision: Wide,
     deadline: Instant,
     bans: HashMap<String, Duration>,
     pub(crate) member: bool,
@@ -262,8 +263,8 @@ impl<R: BanRequester> BanCache<R> {
         let issued = Duration::from_millis(p["issued"].as_u64().ok_or(INVALID)?);
         let expires = Duration::from_millis(p["expires"].as_u64().ok_or(INVALID)?);
         let revision = match p.get("revision") {
-            Some(value) => value.as_u64().ok_or(INVALID)?,
-            None if self.scope.is_none() => 0,
+            Some(value) => Wide::from_le_bytes(value.as_u64().ok_or(INVALID)?.to_le_bytes()),
+            None if self.scope.is_none() => Wide::ZERO,
             None => return Err(INVALID.into()),
         };
         if issued > at + SKEW

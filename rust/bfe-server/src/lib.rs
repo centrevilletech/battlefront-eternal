@@ -29,6 +29,7 @@ pub mod lan;
 pub mod lobby;
 pub mod mods_cli;
 pub mod local_server;
+pub mod local_moderation;
 mod replay;
 pub mod master_client;
 pub mod net_metrics;

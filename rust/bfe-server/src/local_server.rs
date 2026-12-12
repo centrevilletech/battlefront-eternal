@@ -421,46 +421,9 @@ fn released_world_loop(w: &mut NativeWorldHost, state: WorldLoop) {
                         );
                     }
                     WorldPeerEvent::Chat { id, text, team } => {
-                        if crate::review::command(&mut u, &played, w.tick, now_ms, &id, &text,
-                            recording.as_ref().and_then(|s| s.filename())) { continue; }
-                        // A peer sitting the battle out speaks on the global channel only,
-                        // to everyone who reads it.
-                        if let Some(peer) = u.peers.get(&id).filter(|p| p.watching || p.sitting_out.is_some()) {
-                            if team {
-                                continue;
-                            }
-                            let message = json!({"type":"chat", "sender":peer.peer.name.clone(), "text":text, "team":false});
-                            let recipients: Vec<_> = u.peers.iter()
-                                .filter(|(_, state)| state.session.started || state.sitting_out.is_some())
-                                .map(|(peer, _)| peer.clone()).collect();
-                            for peer in recipients {
-                                u.send_events(&peer, &message);
-                            }
-                            continue;
-                        }
-                        // routes only started players, and a
-                        // team line follows current teams after a side switch.
-                        if !u.peers.get(&id).is_some_and(|p| p.session.started) {
-                            continue;
-                        }
-                        let Some(sender_team) = w.player_team(&id) else {
-                            continue;
-                        };
-                        let sender = u.peers[&id].peer.name.clone();
-                        let recipients: Vec<_> = u
-                            .peers
-                            .iter()
-                            .filter(|(peer, state)| {
-                                state.session.started
-                                    && (!team || !state.watching && w.player_team(peer) == Some(sender_team))
-                                    // Global chat also reaches peers sitting the battle out.
-                                    || !team && state.sitting_out.is_some()
-                            })
-                            .map(|(peer, _)| peer.clone())
-                            .collect();
-                        let message = json!({"type":"chat", "sender":sender, "text":text, "team":team});
-                        for peer in recipients {
-                            u.send_events(&peer, &message);
+                        if !crate::review::command(&mut u, &played, w.tick, now_ms, &id, &text,
+                            recording.as_ref().and_then(|s| s.filename())) {
+                            crate::local_moderation::route(&mut u, w, now_ms, &id, &text, team);
                         }
                     }
                     WorldPeerEvent::EdgeAck { id, message } => {
@@ -472,9 +435,9 @@ fn released_world_loop(w: &mut NativeWorldHost, state: WorldLoop) {
                     WorldPeerEvent::Input { id, bytes } => {
                         if let Some(peer) = u.peers.get_mut(&id) {
                             peer.session.decisions = w.sample_player(&id, now_ms, peer.peer.timing_sample(now_ms));
-                        }
-                        if !w.handle_input(&id, &bytes, now_ms) {
-                            if let Some(peer) = u.peers.get_mut(&id) { peer.peer.drop_invalid_state(); }
+                            if !w.tracked_input(&id, &bytes, now_ms, Some(&mut peer.controls)) {
+                                peer.peer.drop_invalid_state();
+                            }
                         }
                     }
                     WorldPeerEvent::Resync { id } => {
@@ -737,41 +700,9 @@ fn swbf2_world_loop(w: &mut NativeWorldHost, state: WorldLoop) {
                         );
                     }
                     WorldPeerEvent::Chat { id, text, team } => {
-                        if crate::review::command(&mut u, &played, w.tick, now_ms, &id, &text,
-                            recording.as_ref().and_then(|s| s.filename())) { continue; }
-                        if let Some(peer) = u.peers.get(&id).filter(|p| p.watching || p.sitting_out.is_some()) {
-                            if team {
-                                continue;
-                            }
-                            let message = json!({"type":"chat", "sender":peer.peer.name.clone(), "text":text, "team":false});
-                            let recipients: Vec<_> = u.peers.iter()
-                                .filter(|(_, state)| state.session.started || state.sitting_out.is_some())
-                                .map(|(peer, _)| peer.clone()).collect();
-                            for peer in recipients {
-                                u.send_events(&peer, &message);
-                            }
-                            continue;
-                        }
-                        if !u.peers.get(&id).is_some_and(|p| p.session.started) {
-                            continue;
-                        }
-                        let Some(sender_team) = w.player_team(&id) else {
-                            continue;
-                        };
-                        let sender = u.peers[&id].peer.name.clone();
-                        let recipients: Vec<_> = u
-                            .peers
-                            .iter()
-                            .filter(|(peer, state)| {
-                                state.session.started
-                                    && (!team || !state.watching && w.player_team(peer) == Some(sender_team))
-                                    || !team && state.sitting_out.is_some()
-                            })
-                            .map(|(peer, _)| peer.clone())
-                            .collect();
-                        let message = json!({"type":"chat", "sender":sender, "text":text, "team":team});
-                        for peer in recipients {
-                            u.send_events(&peer, &message);
+                        if !crate::review::command(&mut u, &played, w.tick, now_ms, &id, &text,
+                            recording.as_ref().and_then(|s| s.filename())) {
+                            crate::local_moderation::route(&mut u, w, now_ms, &id, &text, team);
                         }
                     }
                     WorldPeerEvent::EdgeAck { id, message } => {
@@ -783,9 +714,9 @@ fn swbf2_world_loop(w: &mut NativeWorldHost, state: WorldLoop) {
                     WorldPeerEvent::Input { id, bytes } => {
                         if let Some(peer) = u.peers.get_mut(&id) {
                             peer.session.decisions = w.sample_player(&id, now_ms, peer.peer.timing_sample(now_ms));
-                        }
-                        if !w.handle_input(&id, &bytes, now_ms) {
-                            if let Some(peer) = u.peers.get_mut(&id) { peer.peer.drop_invalid_state(); }
+                            if !w.tracked_input(&id, &bytes, now_ms, Some(&mut peer.controls)) {
+                                peer.peer.drop_invalid_state();
+                            }
                         }
                     }
                     WorldPeerEvent::Resync { id } => {
@@ -1070,6 +1001,7 @@ impl LocalDedicatedServer {
             .map(|mut udp| {
                 udp.password = config.password.clone();
                 udp.world_spectators = config.world_spectators;
+                udp.room.configure(&config.local_moderation);
                 udp.access = crate::trust::Access::starting(config);
                 udp.battle_mod = battle_mod.clone();
                 udp.play = play.clone();
@@ -1084,6 +1016,7 @@ impl LocalDedicatedServer {
                 u.play = play.clone();
                 u.password = config.password.clone();
                 u.world_spectators = config.world_spectators;
+                u.room.configure(&config.local_moderation);
                 u.battle_mod = battle_mod.clone();
                 // A battle started on a handed-over port is the one its predecessor announced.
                 u.announced_running = u.pending_match.is_some();
@@ -1289,6 +1222,7 @@ impl LocalDedicatedServer {
             .map(|mut udp| {
                 udp.password = config.password.clone();
                 udp.world_spectators = config.world_spectators;
+                udp.room.configure(&config.local_moderation);
                 udp.access = crate::trust::Access::starting(config);
                 udp.battle_mod = battle_mod.clone();
                 udp
@@ -1302,6 +1236,7 @@ impl LocalDedicatedServer {
                 u.play = None;
                 u.password = config.password.clone();
                 u.world_spectators = config.world_spectators;
+                u.room.configure(&config.local_moderation);
                 u.battle_mod = battle_mod.clone();
                 // A battle started on a handed-over port is the one its predecessor announced.
                 u.announced_running = u.pending_match.is_some();

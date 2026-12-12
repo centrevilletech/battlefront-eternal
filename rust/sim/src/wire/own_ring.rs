@@ -61,12 +61,19 @@ impl Ring {
         Ok(())
     }
     pub fn latest(&self) -> Option<&Own> { self.ring.get(self.ring.newest_tick(), None).map(|&at| &self.rows[at].value) }
-    pub fn has(&self, tick: f64, epoch: f64) -> bool { self.ring.has(tick as i64, Some(epoch as u32)) }
+    /// Only a completed publication can be acknowledged as a shared baseline.
+    /// An own-only send can still supply a correction via get().
+    pub fn has(&self, tick: f64, epoch: f64) -> bool { self.audience(tick, epoch).is_some() }
     pub fn get(&self, tick: f64, epoch: f64) -> Option<&Own> {
-        self.index(tick, epoch).map(|at| &self.rows[at].value)
+        self.ring.get(tick as i64, Some(epoch as u32)).map(|&at| &self.rows[at].value)
     }
     fn index(&self, tick: f64, epoch: f64) -> Option<usize> {
-        self.ring.get(tick as i64, Some(epoch as u32)).copied()
+        // Require an exact wire stamp. A narrowing conversion alone could
+        // alias an invalid acknowledgement to a valid tick or epoch.
+        let stamp = tick as u32;
+        let battle = epoch as u16;
+        if f64::from(stamp) != tick || f64::from(battle) != epoch { return None; }
+        self.ring.get(stamp.into(), Some(battle.into())).copied()
     }
     /// prepareOwn retains a missing correction's baseline body, and always
     /// replaces the personal field set. It does not retain omitted statistics.
@@ -102,5 +109,34 @@ impl Ring {
     }
     pub fn prepared(&self, prepared: &Prepared) -> (&Own, Option<&Own>) {
         (&self.rows[prepared.current].value, prepared.baseline.map(|at| &self.rows[at].value))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{super::audience::Audience, Ring};
+
+    #[test]
+    fn only_complete_publications_with_exact_wire_stamps_can_be_acknowledged() {
+        let mut ring = Ring::new(2).unwrap();
+        ring.write(0., 1., 0., None, &[]).unwrap();
+        assert!(ring.get(0., 1.).is_some());
+        assert!(!ring.has(0., 1.));
+        ring.complete(0., 1., Audience::default());
+        assert!(ring.has(0., 1.));
+        for tick in [-1., 0.1, f64::NAN, f64::INFINITY] {
+            assert!(!ring.has(tick, 1.));
+        }
+        for epoch in [1.5, 65_537., f64::NAN] {
+            assert!(!ring.has(0., epoch));
+        }
+        ring.write(0., 1., 0., None, &[]).unwrap();
+        assert!(!ring.has(0., 1.), "replacing a row clears the completion mark");
+        let (tick, epoch) = (f64::from(u32::MAX), f64::from(u16::MAX));
+        ring.write(tick, epoch, 0., None, &[]).unwrap();
+        ring.complete(tick, epoch, Audience::default());
+        assert!(ring.has(tick, epoch));
+        assert!(!ring.has(tick + 1., epoch));
+        assert!(!ring.has(tick, epoch + 1.));
     }
 }

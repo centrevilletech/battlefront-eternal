@@ -191,12 +191,11 @@ impl GameSessionState {
         }
         if now_ms - self.last_ping_ms >= PING_INTERVAL_MS {
             self.last_ping_ms = now_ms;
-            let time = now_ms.round() as i64;
-            self.awaiting_pong = Some(time as f64);
             let ping = json!({
                 "type": "ping",
-                "time": time,
+                "time": now_ms.round() as i64,
             });
+            self.awaiting_pong = ping["time"].as_f64();
             return vec![SessionAction::SendEvents(ping.to_string())];
         }
         Vec::new()
@@ -316,7 +315,7 @@ impl GameSessionState {
                     body: body.clone(),
                 }]
             }
-            "chat" | "player-report" => {
+            "chat" | "player-report" | "player-command" => {
                 let Some(text) = obj.get("text").and_then(Value::as_str) else {
                     return Vec::new();
                 };
@@ -331,6 +330,9 @@ impl GameSessionState {
                     .collect();
                 let text = text.trim().to_owned();
                 if text.is_empty() {
+                    return Vec::new();
+                }
+                if msg_type == "player-command" && bfe_online::text::player_command(&text).is_none() {
                     return Vec::new();
                 }
                 if msg_type == "player-report" && !text.split_whitespace().next().is_some_and(|s| s.eq_ignore_ascii_case("/report")) {

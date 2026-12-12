@@ -2955,6 +2955,11 @@ impl NativeWorldHost {
 
     /// Returns false when a state datagram fails the complete input decoder.
     pub fn handle_input(&mut self, peer_id: &str, bytes: &[u8], now_ms: f64) -> bool {
+        self.tracked_input(peer_id, bytes, now_ms, None)
+    }
+
+    pub(crate) fn tracked_input(&mut self, peer_id: &str, bytes: &[u8], now_ms: f64,
+        mut controls: Option<&mut crate::local_moderation::Participant>) -> bool {
         self.last_now_ms = self.last_now_ms.max(now_ms);
         let Some(&native_id) = self.native_by_client.get(peer_id) else {
             return true;
@@ -3126,7 +3131,13 @@ impl NativeWorldHost {
                     }
                 }
                 if accepted {
-                    if let Some(pilot) = pilot_entries.iter().find(|e| e.sequence == cmd.sequence) {
+                    let pilot = pilot_entries.iter().find(|e| e.sequence == cmd.sequence);
+                    if let Some(player) = controls.as_deref_mut() {
+                        let active = !cmd.down_codes.is_empty() || !pkt.edges.is_empty()
+                            || pilot.is_some_and(|p| p.controls != Default::default());
+                        player.input(now_ms, cmd.look_total, active);
+                    }
+                    if let Some(pilot) = pilot {
                         // The controls ride only for the life the command was
                         // stamped for: an old life's never reach the next.
                         let _ = self.context.owned(|w| {

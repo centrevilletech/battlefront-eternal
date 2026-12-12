@@ -13,6 +13,9 @@ use serde_json::{json, Value};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+mod window;
+pub(crate) use window::mark_high_counts;
+
 static NEXT: AtomicU32 = AtomicU32::new(1);
 const INTERVAL: u32 = 60;
 const HISTORY: usize = 31;
@@ -22,14 +25,15 @@ const LIMIT: u32 = 2000;
 #[derive(Clone, Copy)]
 struct Sample {
     tick: u32,
+    tally: Option<(u16, i32)>,
     decisions: Decisions,
     rtt: Option<f64>,
     dropped: u32,
 }
 
 pub(crate) struct Review {
-    code: u32,
-    joined: f64,
+    pub(crate) code: u32,
+    pub(crate) joined: f64,
     list_at: f64,
     report_at: f64,
     next_tick: u32,
@@ -172,8 +176,12 @@ pub(crate) fn sample(server: &mut UdpGameServer, world: &NativeWorldHost, battle
         if r.samples.len() == HISTORY {
             r.samples.pop_front();
         }
+        let tally = world.native_by_client.get(key)
+            .and_then(|id| world.player_by_native.get(id))
+            .and_then(|&player| world.context.owned(|w| bfe_sim::world::lobby::player_net_kills(w, player)).ok().flatten());
         r.samples.push_back(Sample {
             tick,
+            tally,
             decisions,
             rtt: peer.peer.last_rtt,
             dropped: s.dropped_controls,
@@ -218,7 +226,7 @@ pub enum Update {
     },
 }
 
-fn private(server: &mut UdpGameServer, id: &str, text: &str) {
+pub(crate) fn private(server: &mut UdpGameServer, id: &str, text: &str) {
     server.send_events(
         id,
         &json!({"type":"chat","sender":"Server","text":text,"team":false,"admin":true}),

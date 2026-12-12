@@ -238,6 +238,7 @@ pub struct ServerConfig {
     /// Whether to enforce the signed master ban list (`defaults.honorGlobalBans`).
     pub honor_global_bans: bool,
     pub moderation: crate::trust::Moderation,
+    pub local_moderation: crate::local_moderation::Rules,
     /// Maximum simultaneous human players (`config.maxPlayers ?? 64`).
     pub max_players: Option<usize>,
     /// Maximum simultaneous sessions from a single IPv4 `/32` or IPv6 `/64` (`config.maxPlayersPerAddress ?? 8`).
@@ -364,6 +365,7 @@ impl Default for ServerConfig {
             relay_policy: "auto".to_string(),
             honor_global_bans: true,
             moderation: Default::default(),
+            local_moderation: Default::default(),
             max_players: None,
             max_players_per_address: None,
             state_bytes_per_second: DEFAULT_STATE_BYTES_PER_SECOND,
@@ -628,6 +630,7 @@ impl ServerConfig {
             "recordPlayers",
             "minPlayers",
             "worldSpectators",
+            "localModeration",
             "recordReplays",
             "manageReplays",
             "enforceViewLimits",
@@ -657,6 +660,12 @@ impl ServerConfig {
         for (k, v) in obj {
             if !known.contains(k.as_str()) && !crate::trust::SETTINGS.contains(&k.as_str()) {
                 cfg.extra.insert(k.clone(), v.clone());
+            }
+        }
+        if let Some(value) = obj.get("localModeration") {
+            match crate::local_moderation::Rules::read(value, cfg.max_players.unwrap_or(64), cfg.record_players) {
+                Ok(rules) => cfg.local_moderation = rules,
+                Err(error) => bad.push(error),
             }
         }
         match crate::trust::Moderation::read(obj, cfg.record_players, cfg.honor_global_bans) {
@@ -721,6 +730,9 @@ impl ServerConfig {
             "honorGlobalBans".to_string(),
             Value::Bool(self.honor_global_bans),
         );
+        if self.local_moderation != crate::local_moderation::Rules::default() {
+            map.insert("localModeration".into(), json!(&self.local_moderation));
+        }
         if self.moderation != crate::trust::Moderation::default() {
             if let Value::Object(settings) = json!(&self.moderation) {
                 map.extend(settings);

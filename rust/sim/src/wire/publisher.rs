@@ -249,7 +249,7 @@ impl Publisher {
         for (index, recipient) in self.recipients.iter().enumerate().filter(|(_, r)| r.full) {
             let c = &mut host.clients[recipient.at];
             c.acked.retain(|&a| tick - a < 128. && host.ring.has(a as i64, Some(host.epoch as u32))
-                && c.publication.as_ref().is_some_and(|p| p.ring.audience(a, host.epoch).is_some()));
+                && c.publication.as_ref().is_some_and(|p| p.ring.has(a, host.epoch)));
             for &t in &c.acked {
                 let at = if let Some(at) = self.candidates.iter().position(|c| c.tick == t) { at }
                     else { self.candidates.push(Candidate { tick: t, holders: [0; 4] }); self.candidates.len() - 1 };
@@ -362,7 +362,7 @@ impl Publisher {
             let recipient = self.recipients[i]; let c = &mut host.clients[recipient.at];
             let base = {
                 let p = c.publication.as_ref().unwrap();
-                c.acked.retain(|&a| tick - a < 128. && host.ring.has(a as i64, Some(host.epoch as u32)) && p.ring.audience(a, host.epoch).is_some());
+                c.acked.retain(|&a| tick - a < 128. && host.ring.has(a as i64, Some(host.epoch as u32)) && p.ring.has(a, host.epoch));
                 if recipient.full { self.chosen.iter().find(|t| c.acked.contains(t)).copied() } else { c.acked.first().copied() }.unwrap_or(0.)
             };
             // Keep this client's original exception boundary. In particular,

@@ -77,6 +77,7 @@ pub struct Tally {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
     Review(crate::review::Update),
+    Moderation { action: String, target: String, reason: String },
     Join { battle: Battle, key: String, name: String, kind: Kind },
     Leave { battle: Battle, key: String, tally: Option<Tally> },
     /// The battle ended, or (`stopped`) the server stopped it first: either closes its visits.
@@ -94,7 +95,7 @@ pub fn clean(text: &str, chars: usize) -> String {
     if cut.is_empty() { "Player".to_string() } else { cut }
 }
 
-fn now_seconds() -> u32 {
+pub(crate) fn now_seconds() -> u32 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| u32::try_from(d.as_secs()).unwrap_or(u32::MAX))
 }
 
@@ -197,6 +198,16 @@ impl Writer {
     /// Takes one event at `now` (seconds since 1970).
     pub fn take(&mut self, event: Event, now: u32) {
         match event {
+            Event::Moderation { action, target, reason } => {
+                if let Some(db) = &self.conn {
+                    if let Err(error) = db.execute(
+                        "INSERT INTO audit(time,action,id,reason) VALUES (?1*1000,?2,?3,?4)",
+                        params![now,action,target,reason],
+                    ) {
+                        (self.log)(&format!("Could not save moderation action. {error}"));
+                    }
+                }
+            }
             Event::Review(update) => {
                 if let Some(db) = &self.conn {
                     if let Err(error) = crate::review::write(db, update, now) {
@@ -245,6 +256,9 @@ impl Writer {
 /// Events waiting for the recorder at most; past it (a stalled disk) an event is dropped, never
 /// queued without end and never waited for.
 pub const QUEUE: usize = 4096;
+
+#[cfg(test)]
+pub(crate) static TEST_WRITER: Mutex<()> = Mutex::new(());
 
 static SINK: OnceLock<Mutex<Option<SyncSender<Event>>>> = OnceLock::new();
 static DROPPED_WARNED: AtomicBool = AtomicBool::new(false);
@@ -313,7 +327,7 @@ pub fn note(event: Event) { let _ = try_note(event); }
 
 /// Acknowledges a queue admission only. The writer may still encounter a disk error.
 pub(crate) fn try_note(event: Event) -> bool {
-    if matches!(event, Event::Review(_)) && !reports_ready() { return false; }
+    if matches!(event, Event::Review(_) | Event::Moderation { .. }) && !reports_ready() { return false; }
     let Some(sink) = SINK.get() else { return false };
     let guard = sink.lock().unwrap_or_else(|e| e.into_inner());
     let Some(tx) = guard.as_ref() else { return false };
@@ -616,6 +630,7 @@ mod tests {
     // Closing the recorder drains queued join/stop events to disk before the server exits.
     #[test]
     fn install_and_close_flush_queued_events_before_returning() {
+        let _writer = TEST_WRITER.lock().unwrap();
         let dir = scratch("flush");
         let store = crate::operator::OperatorStore::open(&dir).unwrap();
         let handle = install(&dir);

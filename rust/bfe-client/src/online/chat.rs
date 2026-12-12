@@ -20,6 +20,10 @@ pub fn encode(text: &str, team: bool) -> Vec<u8> {
         return serde_json::to_vec(&serde_json::json!({"type":"player-report","text":&text[..end]}))
             .expect("bounded report command");
     }
+    if bfe_online::text::player_command(text).is_some() {
+        return serde_json::to_vec(&serde_json::json!({"type":"player-command","text":&text[..end]}))
+            .expect("bounded player command");
+    }
     serde_json::to_vec(&serde_json::json!({"type":"chat","text":&text[..end],"team":team}))
         .expect("bounded chat message")
 }
@@ -62,6 +66,15 @@ mod tests {
             let body: serde_json::Value = serde_json::from_slice(&encode("  /REPORT 12 aim ",team)).unwrap();
             assert_eq!(body["type"], "player-report");
             assert!(body.get("team").is_none());
+        }
+    }
+
+    #[test]
+    fn room_commands_never_use_the_public_or_team_chat_envelope() {
+        for line in ["/players", "/mute 5", " /UNMUTE 5", "/admin kick 17", "/vote yes"] {
+            let msg: serde_json::Value = serde_json::from_slice(&encode(line, true)).unwrap();
+            assert_eq!(msg["type"], "player-command");
+            assert!(msg.get("team").is_none());
         }
     }
 
