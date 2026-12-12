@@ -99,3 +99,7 @@ objc2-foundation = { version = "0.2", default-features = false, features = ["std
 
 [build-dependencies]
 slint-build.workspace = true
+
+[target.'cfg(windows)'.build-dependencies]
+find-msvc-tools = "0.1.15"
+image = { version = "0.25", default-features = false, features = ["ico"] }

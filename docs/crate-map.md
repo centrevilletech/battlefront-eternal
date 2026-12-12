@@ -370,7 +370,9 @@ replicas (`online/`), and the bridge from published state to the renderer.
 Main entry points: `src/main.rs` (calls `bfe_client::app::run`) and the
 `render-smoke` binary used by the renderer smoke check. It depends on every
 library crate except `sim-gen`; its tests also link `bfe-server` and
-`bfe-test-gate`. Tests: `src/` and `rust/bfe-client/tests/` (including the
+`bfe-test-gate`. On Windows, `build.rs` uses `image` and `find-msvc-tools` to
+embed the shortcut icon in `bfe-client.exe` with the Windows SDK.
+Tests: `src/` and `rust/bfe-client/tests/` (including the
 `world_digest` battle digest, the released-build golden tests
 `family_golden.rs` and `released_discovery.rs`, and the allocation tests
 `ui_zero_alloc.rs`, `menu_motion_alloc.rs`, `local_runtime.rs` and
