@@ -12,7 +12,7 @@
 //! - [`network_contract`]: `NETWORK_CONTRACT` ABI and wire compatibility validation.
 //! - [`notices`]: what a scripted 2005 battle's mission announces, to each player, reliably and in order.
 //! - [`online_server`]: directory registration, dual-family heartbeats, STUN NAT detection, and rendezvous.
-//! - [`operator`]: bundled `rusqlite` `operator.sqlite` store (`bans`, `scores`, `audit`) and loopback `/admin` + `/healthz` HTTP server.
+//! - [`operator`]: bundled `rusqlite` `operator.sqlite` store (`bans`, `scores`, `reports`, `audit`) and loopback `/admin` + `/healthz` HTTP server.
 //! - [`udp_peer`]: server-side `BFE-UDP/1` peer state, `BNI1`/`BNA1` framing, `120 ms`/`50 ms` congestion hysteresis, and `StateBudget`.
 //! - [`udp_server`]: dual-stack `BFE-UDP/1` game port listener, handshake admission, and per-prefix limits.
 //! - [`world_worker`]: native `bfe_sim::abi::context::Context` world host (`Context::world_admit`, `world_host_start`, `world_host_client`, `world_host_client_leave`, `world_tick`, `world_publish_into`) and `BNI1`/`BNA1`/`BNS1`/`BNO1` wire codecs.
@@ -35,7 +35,9 @@ pub mod network_contract;
 pub mod notices;
 pub mod online_server;
 pub mod operator;
+mod archive;
 pub mod players;
+pub mod review;
 mod sockets;
 pub mod sponsor_logo;
 pub mod udp_peer;

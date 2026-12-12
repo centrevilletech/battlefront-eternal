@@ -132,7 +132,13 @@ impl OperatorStore {
              CREATE TABLE IF NOT EXISTS scores(match TEXT NOT NULL,id TEXT NOT NULL,name TEXT NOT NULL,kills INTEGER NOT NULL,deaths INTEGER NOT NULL,points INTEGER NOT NULL,updated INTEGER NOT NULL,PRIMARY KEY(match,id));
              CREATE TABLE IF NOT EXISTS audit(time INTEGER NOT NULL,action TEXT NOT NULL,id TEXT,reason TEXT);",
         )?;
-        crate::players::migrate(conn)
+        crate::players::migrate(conn)?;
+        // Optional evidence storage must never disable the admission ban list.
+        let now = u32::try_from(Self::now_ms() / 1000).unwrap_or(u32::MAX);
+        if let Err(error) = crate::review::migrate(conn).and_then(|()| crate::review::prune(conn, now)) {
+            eprintln!("bfeserver: could not initialize player reports. {error}");
+        }
+        Ok(())
     }
 
     /// Whether the store has its database (see [`OperatorStore::open`]).
@@ -669,6 +675,8 @@ pub fn execute_admin_command(
             "tick": control.tick(),
             "pid": std::process::id(),
             "startedAt": control.started_at(),
+            "localStoreOpen": store.is_open(),
+            "reportsReady": crate::players::reports_ready(),
             "bans": store.bans(),
             "players": control.players(),
             "transport": control.transport_metrics(false),
@@ -687,6 +695,15 @@ pub fn execute_admin_command(
             let id = cmd.get("id").and_then(Value::as_str);
             let players = store.stats(id)?;
             Ok(json!({"players": players}))
+        }
+        "reports" | "resolve-report" => {
+            let db = store.db.lock().map_err(|_| "operator database unavailable")?;
+            let conn = db.as_ref().ok_or("operator database closed")?;
+            let number = cmd.get("number").map(|n| n.as_u64().and_then(|v| u32::try_from(v).ok())
+                .filter(|n| *n != 0).ok_or("invalid report number")).transpose()?;
+            if action == "reports" { return crate::review::list(conn, number).map_err(|e| e.to_string()); }
+            crate::review::resolve(conn, number.ok_or("missing report number")?,
+                cmd.get("decision").and_then(Value::as_str).unwrap_or_default())
         }
         "metrics" | "reset-metrics" => {
             let metrics = control
@@ -815,6 +832,23 @@ fn restrict_side_files(dir: &Path) {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn broken_report_schema_cannot_disable_local_bans() {
+        let dir = std::env::temp_dir().join(format!("bfe-op-review-{}", std::process::id()));
+        let key = "b".repeat(64);
+        let store = OperatorStore::open(&dir).unwrap();
+        store.ban(&key, 1., "local").unwrap();
+        store.close();
+        let db = Connection::open(dir.join("operator.sqlite")).unwrap();
+        db.execute_batch("DROP TABLE reports; CREATE TABLE reports(unrelated TEXT);").unwrap();
+        drop(db);
+        let reopened = OperatorStore::open(&dir).unwrap();
+        assert!(reopened.is_open());
+        assert!(reopened.banned(&key));
+        reopened.close();
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn operator_sqlite_and_wal_side_files_are_owner_only() {

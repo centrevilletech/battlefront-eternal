@@ -632,6 +632,26 @@ fn droideka_target(c: &Combat, u: &Unit, edges: &Edges, channel: f64, world: &mu
     (target, direction)
 }
 
+/// The closest direction the third-person camera can produce. At greater
+/// distances the converged direction moves towards the body's forward vector.
+/// Use the same authored camera, posture and zoom rules as crosshair_aim.
+pub(crate) fn nearest_crosshair(u: &mut Unit, defs: &CombatDefs) -> Option<Vector3> {
+    let UnitBody::Soldier(s) = &u.soldier else { return None };
+    let c = &mut u.combat;
+    if !u.human || c.first_person || matches!(c.aim_override, Nullable::Value(_)) { return None; }
+    let cameras = defs.facts.get(u.class_def.0 as usize)?.cameras.as_ref()?;
+    let zoomed = c.zoom_step > 0.;
+    if zoomed && current(c, defs, 0).is_some_and(|p| c.weapons[p].level(class_of(c, defs, p)).get(K::ZoomFirstPerson).truthy()) {
+        return None;
+    }
+    let posture = if s.air.is_some() { Posture::Stand } else { s.posture };
+    let section = &cameras[posture as usize + if zoomed { 3 } else { 0 }];
+    let (mut near, forward) = bfe_presentation::aim::crosshair_start::<crate::cameras::HostMath>(v(s.position), s.aim_yaw, s.aim_pitch, section);
+    let basis = bfe_presentation::aim::Basis::new::<crate::cameras::HostMath>(v(s.position), s.aim_yaw, s.aim_pitch, posture as usize, s.air.is_some());
+    near.sub(&basis.origin).normalize();
+    (near.dot(&forward) > 0.).then_some(near)
+}
+
 /// A soldier player's shot converged on his crosshair's point, as the 2004
 /// game converges every round he fires in third person: the first thing
 /// within 60 m along the ray from `crosshair_start` (the posture's camera,

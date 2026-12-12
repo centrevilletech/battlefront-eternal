@@ -9,7 +9,7 @@ use crate::gen::*;
 use crate::world::owner::World;
 
 fn edge(shot: &Shot, button: f64) -> CbEdge {
-    CbEdge { button, id: Some(shot.id), late: Some(shot.late), aim_yaw: shot.aim_yaw, aim_pitch: shot.aim_pitch }
+    CbEdge { button, id: Some(shot.draw.unwrap_or(shot.id)), late: Some(shot.late), aim_yaw: shot.aim_yaw, aim_pitch: shot.aim_pitch }
 }
 
 /// preparePhase's row loop for the bodies the connections own: every body

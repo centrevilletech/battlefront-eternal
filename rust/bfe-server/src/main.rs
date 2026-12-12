@@ -232,7 +232,7 @@ fn plain_admission(err: &str, config: &ServerConfig) -> String {
 /// Interactive live server administration submenu (`async function adminMenu(io)`).
 fn admin_menu(stdin: &mut io::StdinLock<'_>, directory: &Path, port: u16) -> io::Result<()> {
     println!(
-        "1  Status and players\n2  Kick player\n3  Ban identity\n4  Unban identity\n5  Player statistics\n6  Server message\n7  Restart match"
+        "1  Status and players\n2  Kick player\n3  Ban identity\n4  Unban identity\n5  Player statistics\n6  Server message\n7  Restart match\n8  Player reports\n9  Resolve report"
     );
     let choice = prompt(stdin, "Admin choice: ")?;
     let request = match choice.as_str() {
@@ -265,6 +265,16 @@ fn admin_menu(stdin: &mut io::StdinLock<'_>, directory: &Path, port: u16) -> io:
             Some(json!({"action": "message", "text": text}))
         }
         "7" => Some(json!({"action": "restart"})),
+        "8" => {
+            let number = prompt(stdin, "Report number (blank for open reports) ")?;
+            if number.is_empty() { Some(json!({"action":"reports"})) }
+            else { Some(json!({"action":"reports","number":number.parse::<u32>().unwrap_or(0)})) }
+        }
+        "9" => {
+            let number = prompt(stdin, "Report number ")?.parse::<u32>().unwrap_or(0);
+            let decision = prompt(stdin, "Decision (reviewed, dismissed, inconclusive) ")?;
+            Some(json!({"action":"resolve-report","number":number,"decision":decision}))
+        }
         _ => None,
     };
     if let Some(req) = request {
@@ -706,7 +716,9 @@ fn serve(directory: &Path, operator_port: u16, rules: &cli::RuleFlags) -> Result
                 // As at startup: the random order, then an initial entry with content.
                 rotation::randomize_order(&mut saved, rotation::random_below);
                 rotation::skip_missing_first(&mut saved);
-                if players_handle.is_none() && bfe_server::players::wanted(true, saved.record_players, operator.is_open()) {
+                if !saved.record_players {
+                    bfe_server::players::close(players_handle.take());
+                } else if players_handle.is_none() && bfe_server::players::wanted(true, saved.record_players, operator.is_open()) {
                     players_handle = bfe_server::players::install(directory);
                 }
                 launch_match(directory, &saved, &operator, &control, started_at,

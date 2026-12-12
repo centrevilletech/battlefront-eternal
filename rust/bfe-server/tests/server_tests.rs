@@ -2122,7 +2122,8 @@ fn online_server_registers_with_master_and_relays_signaling_over_websocket() {
 
     let cfg = ServerConfig {
         online_notice_accepted: true,
-        honor_global_bans: false,
+        // This mock has no signed feed. Directory and signaling must still start.
+        honor_global_bans: true,
         relay_policy: "never".to_string(),
         master: format!(
             "http://{}",
@@ -2145,6 +2146,9 @@ fn online_server_registers_with_master_and_relays_signaling_over_websocket() {
     );
 
     online.start().expect("start online server");
+    let status = online.reachability();
+    assert_eq!(status["globalBans"]["valid"], false);
+    assert_eq!(status["globalBans"]["error"], "signature-or-key");
 
     let wait_start = Instant::now();
     while wait_start.elapsed() < Duration::from_secs(3) {

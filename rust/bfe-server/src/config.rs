@@ -292,6 +292,12 @@ pub struct ServerConfig {
     /// Let spectators see both armies and fly a camera. Otherwise send only the lobby table.
     pub world_spectators: bool,
     pub record_replays: bool,
+    /// Retain recordings in a bounded, private subdirectory.
+    pub manage_replays: bool,
+    /// Enable the measured rewind budget and aim guard after qualification.
+    pub enforce_view_limits: bool,
+    /// Experimental 2004 infantry replication policy, off on unqualified maps.
+    pub distance_pilot: bool,
     /// Resolved by the operator when loading this configuration.
     pub replay_directory: Option<PathBuf>,
     /// Allow optional controller reticle slowdown for this server's matches.
@@ -376,6 +382,9 @@ impl Default for ServerConfig {
             show_names: true,
             world_spectators: false,
             record_replays: false,
+            manage_replays: false,
+            enforce_view_limits: false,
+            distance_pilot: false,
             replay_directory: None,
             pad_aim_assist: false,
             game_port: None,
@@ -525,6 +534,9 @@ impl ServerConfig {
         if let Some(n) = number("minPlayers", 0..=64, &mut bad) {
             cfg.min_players = n as u32;
         }
+        if let Some(b) = flag("distancePilot", &mut bad) { cfg.distance_pilot = b; }
+        if let Some(b) = flag("enforceViewLimits", &mut bad) { cfg.enforce_view_limits = b; }
+        if let Some(b) = flag("manageReplays", &mut bad) { cfg.manage_replays = b; }
         if let Some(b) = flag("recordReplays", &mut bad) { cfg.record_replays = b; }
         if let Some(b) = flag("worldSpectators", &mut bad) {
             cfg.world_spectators = b;
@@ -615,6 +627,9 @@ impl ServerConfig {
             "minPlayers",
             "worldSpectators",
             "recordReplays",
+            "manageReplays",
+            "enforceViewLimits",
+            "distancePilot",
             "showNames",
             "padAimAssist",
             "aiDifficulty",
@@ -736,6 +751,9 @@ impl ServerConfig {
         if self.min_players != 0 {
             map.insert("minPlayers".to_string(), json!(self.min_players));
         }
+        if self.distance_pilot { map.insert("distancePilot".into(), Value::Bool(true)); }
+        if self.enforce_view_limits { map.insert("enforceViewLimits".into(), Value::Bool(true)); }
+        if self.manage_replays { map.insert("manageReplays".into(), Value::Bool(true)); }
         if self.record_replays { map.insert("recordReplays".into(), Value::Bool(true)); }
         if self.world_spectators {
             map.insert("worldSpectators".into(), Value::Bool(true));
@@ -1671,6 +1689,18 @@ mod tests {
         for query in ["?map=nab2", "?map=swbf2/kas2&mode=con"] {
             assert_eq!(with_ai_settings(query, &on), format!("{query}&padAimAssist=1"));
             assert_eq!(with_ai_settings(query, &ServerConfig::default()), query);
+        }
+    }
+
+    #[test]
+    fn dedicated_fair_play_switches_are_opt_in_and_round_trip() {
+        let defaults = ServerConfig::default().to_json_value();
+        for name in ["enforceViewLimits", "distancePilot", "manageReplays"] {
+            assert!(defaults.get(name).is_none());
+            let cfg = ServerConfig::from_json_value(&serde_json::json!({(name): true})).unwrap();
+            assert_eq!(cfg.to_json_value()[name], true);
+            assert!(cfg.unknown_settings().is_empty());
+            assert!(ServerConfig::from_json_value(&serde_json::json!({(name): "true"})).is_err());
         }
     }
 

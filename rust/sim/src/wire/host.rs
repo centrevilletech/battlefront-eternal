@@ -220,7 +220,7 @@ impl Host {
             return false;
         }
         let Some(c) = self.clients.iter_mut().find(|c| c.id == id) else { return false };
-        let held = c.publication.as_ref().map_or_else(|| c.own.has(tick as i64, Some(epoch as u32)), |p| p.ring.has(tick, epoch));
+        let held = c.publication.as_ref().map_or_else(|| c.own.has(tick as i64, Some(epoch as u32)), |p| p.ring.audience(tick, epoch).is_some());
         if tick > c.baseline && held {
             c.acked.insert(0, tick);
             c.acked.truncate(8);

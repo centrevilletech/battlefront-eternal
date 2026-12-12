@@ -143,6 +143,10 @@ impl Runtime {
         baseline: f64,
         interval: f64,
     ) -> codec::Result<&[Vec<u8>]> {
+        self.encode_for(tick, epoch, baseline, interval, None)
+    }
+    pub(crate) fn encode_for(&mut self, tick: f64, epoch: f64, baseline: f64, interval: f64,
+        views: Option<super::audience::Projection>) -> codec::Result<&[Vec<u8>]> {
         let (current, base) = if let Some(ring) = &mut self.retained {
             ring.pair(tick, epoch, (baseline != 0.).then_some(baseline))?
         } else {
@@ -150,7 +154,7 @@ impl Runtime {
             let base = if baseline == 0. { None } else { Some(self.ring.get(baseline as i64, Some(epoch as u32)).ok_or("chosen snapshot baseline not held")?) };
             (current, base)
         };
-        self.encoder.encode(current, base, interval, self.bounds.width())
+        self.encoder.encode_for(current, base, interval, self.bounds.width(), views)
     }
 }
 pub(crate) fn wire_create_in(w: &mut crate::world::owner::World, args: &[f64]) -> usize {

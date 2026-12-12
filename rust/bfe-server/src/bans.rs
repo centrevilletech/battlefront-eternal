@@ -48,6 +48,8 @@ pub struct BanCache<R: BanRequester> {
     expires: u64,
     key: Option<String>,
     key_error: Option<String>,
+    verified_at: Option<std::time::Instant>,
+    last_error: Option<&'static str>,
 }
 
 impl<R: BanRequester> BanCache<R> {
@@ -67,14 +69,14 @@ impl<R: BanRequester> BanCache<R> {
             file,
             bans: Vec::new(),
             expires: 0,
-            key, key_error,
+            key, key_error, verified_at: None, last_error: None,
         }
     }
 
     /// Verify a replacement list without holding the lock used for player admission.
     pub(crate) fn for_refresh(&self) -> Self {
         Self { master: Arc::clone(&self.master), file: self.file.clone(), key: self.key.clone(), key_error: self.key_error.clone(),
-            expires: 0, bans: Vec::new() }
+            expires: 0, bans: Vec::new(), verified_at: None, last_error: None }
     }
 
     /// Returns the currently pinned master ban-signing SPKI public key (base64), if any.
@@ -171,7 +173,27 @@ impl<R: BanRequester> BanCache<R> {
         }
         self.bans = parsed_bans;
         self.expires = expires;
+        self.verified_at = Some(std::time::Instant::now());
+        self.last_error = None;
         Ok(())
+    }
+
+    /// Keep the last verified document intact and expose only a coarse failure category.
+    pub(crate) fn failed(&mut self, error: &str) {
+        self.last_error = Some(if error.contains("signature") || error.contains("key") {
+            "signature-or-key"
+        } else if error.contains("lifetime") { "lifetime" } else { "refresh" });
+    }
+
+    /// Local operator diagnostics. Never return a signing key or a raw service error.
+    pub fn health(&self) -> Value {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+        serde_json::json!({
+            "valid": std::time::Duration::from_millis(self.expires) > now,
+            "expires": self.expires,
+            "ageSeconds": self.verified_at.map(|at| at.elapsed().as_secs()),
+            "error": self.last_error,
+        })
     }
 
     /// Returns `true` if `id` is currently banned in a non-expired ban list (`contains(id)`).

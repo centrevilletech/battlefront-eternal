@@ -51,6 +51,7 @@ struct WorldLoop {
     /// The host's Min Players to Start (0: at once).
     min_players: usize,
     record_to: Option<std::path::PathBuf>,
+    manage_replays: bool,
     show_names: bool,
 }
 
@@ -148,6 +149,21 @@ struct WorldTickCounters {
     attempted: AtomicU64,
     refused: AtomicU64,
     errors: AtomicU64,
+    distant: std::sync::atomic::AtomicU32,
+    suppressed: std::sync::atomic::AtomicU32,
+    recording: AtomicBool,
+    requested: AtomicBool,
+}
+
+impl WorldTickCounters {
+    fn observe(&self, w: &NativeWorldHost, recording: bool) {
+        self.recording.store(recording, Ordering::Relaxed);
+        if !w.tick.is_multiple_of(60) { return; }
+        if let Ok(Some((distant, suppressed))) = w.context.owned(|world| world.distance_totals(w.publication_session)) {
+            self.distant.store(distant, Ordering::Relaxed);
+            self.suppressed.store(suppressed, Ordering::Relaxed);
+        }
+    }
 }
 
 /// The game port of a running service: its UDP game socket and its `/info` route. One battle
@@ -265,8 +281,9 @@ impl Drop for BattleReadiness<'_> {
 
 fn released_world_loop(w: &mut NativeWorldHost, state: WorldLoop) {
     let WorldLoop { udp_c, info_c, tick_c, finished_c, world_ticks_c, stop_c, world_rx, server_id, server_name,
-        content_for_tick, rotation, auto_spawn, auto_assign_teams, browser_c, is_banned, max_players, actual_port, min_players, record_to, show_names } = state;
-    let mut recording = record_to.as_deref().and_then(|dir|crate::replay::start(w, dir, show_names));
+        content_for_tick, rotation, auto_spawn, auto_assign_teams, browser_c, is_banned, max_players, actual_port, min_players, record_to, manage_replays, show_names } = state;
+    world_ticks_c.requested.store(record_to.is_some(), Ordering::Relaxed);
+    let mut recording = record_to.as_deref().and_then(|dir|crate::replay::start(w, dir, show_names, manage_replays));
     let mut hold = StartHold::new(min_players);
     let mut next_tick = Instant::now();
     let mut world_tick_failed = false;
@@ -315,7 +332,7 @@ fn released_world_loop(w: &mut NativeWorldHost, state: WorldLoop) {
             w.last_now_ms = w.last_now_ms.max(now_ms);
             for ev in events {
                 match ev {
-                    WorldPeerEvent::Joined { id, name, plan, spectator, .. } => {
+                    WorldPeerEvent::Joined { id, name, plan, spectator, seed, .. } => {
                         // The battle is over and the next one is announced: the finished
                         // world has no spawn for a newcomer, so send it on to the next battle.
                         if let Some(next) = u.joiner_match_event() {
@@ -324,12 +341,13 @@ fn released_world_loop(w: &mut NativeWorldHost, state: WorldLoop) {
                         }
                         // Send `entity-registry` before `welcome` (`handle("join")`).
                         u.send_events(&id, &w.registry_message());
-                        match w.add_player(
+                        match w.add_seeded_player(
                             &id,
                             &name,
                             spectator,
                             auto_spawn && !spectator,
                             !auto_assign_teams && !spectator,
+                            seed.0,
                         ) {
                             Ok(player_welcome) => {
                                 crate::players::note(crate::players::Event::Join { battle: played.clone(), key: id.clone(), name: name.clone(),
@@ -403,6 +421,8 @@ fn released_world_loop(w: &mut NativeWorldHost, state: WorldLoop) {
                         );
                     }
                     WorldPeerEvent::Chat { id, text, team } => {
+                        if crate::review::command(&mut u, &played, w.tick, now_ms, &id, &text,
+                            recording.as_ref().and_then(|s| s.filename())) { continue; }
                         // A peer sitting the battle out speaks on the global channel only,
                         // to everyone who reads it.
                         if let Some(peer) = u.peers.get(&id).filter(|p| p.watching || p.sitting_out.is_some()) {
@@ -450,6 +470,9 @@ fn released_world_loop(w: &mut NativeWorldHost, state: WorldLoop) {
                         w.handle_record(&id, kind, revision, &body, now_ms);
                     }
                     WorldPeerEvent::Input { id, bytes } => {
+                        if let Some(peer) = u.peers.get_mut(&id) {
+                            peer.session.decisions = w.sample_player(&id, now_ms, peer.peer.timing_sample(now_ms));
+                        }
                         if !w.handle_input(&id, &bytes, now_ms) {
                             if let Some(peer) = u.peers.get_mut(&id) { peer.peer.drop_invalid_state(); }
                         }
@@ -460,6 +483,7 @@ fn released_world_loop(w: &mut NativeWorldHost, state: WorldLoop) {
                 }
             }
 
+            crate::review::sample(&mut u, w.tick, &played);
             w.links.clear();
             for (id, peer) in &u.peers {
                 if let Some(&native_id) = w.native_by_client.get(id) {
@@ -496,6 +520,7 @@ fn released_world_loop(w: &mut NativeWorldHost, state: WorldLoop) {
                 }
             };
             if !waits { crate::replay::sample(w, &mut recording); }
+            world_ticks_c.observe(w, recording.is_some());
             if let Some(pub_out) = publication {
                 // A player whose updates have failed for a second is told why and
                 // leaves; the battle goes on for everyone else.
@@ -586,8 +611,9 @@ fn released_world_loop(w: &mut NativeWorldHost, state: WorldLoop) {
 
 fn swbf2_world_loop(w: &mut NativeWorldHost, state: WorldLoop) {
     let WorldLoop { udp_c, info_c, tick_c, finished_c, world_ticks_c, stop_c, world_rx, server_id, server_name,
-        content_for_tick, rotation, auto_spawn, auto_assign_teams, browser_c, is_banned, max_players, actual_port, min_players, record_to, show_names } = state;
-    let mut recording = record_to.as_deref().and_then(|dir|crate::replay::start(w, dir, show_names));
+        content_for_tick, rotation, auto_spawn, auto_assign_teams, browser_c, is_banned, max_players, actual_port, min_players, record_to, manage_replays, show_names } = state;
+    world_ticks_c.requested.store(record_to.is_some(), Ordering::Relaxed);
+    let mut recording = record_to.as_deref().and_then(|dir|crate::replay::start(w, dir, show_names, manage_replays));
     let mut hold = StartHold::new(min_players);
     let mut next_tick = Instant::now();
     let mut world_tick_failed = false;
@@ -632,18 +658,19 @@ fn swbf2_world_loop(w: &mut NativeWorldHost, state: WorldLoop) {
             w.last_now_ms = w.last_now_ms.max(now_ms);
             for ev in events {
                 match ev {
-                    WorldPeerEvent::Joined { id, name, plan, spectator, .. } => {
+                    WorldPeerEvent::Joined { id, name, plan, spectator, seed, .. } => {
                         if let Some(next) = u.joiner_match_event() {
                             u.send_events(&id, &next);
                             continue;
                         }
                         u.send_events(&id, &w.registry_message());
-                        match w.add_player(
+                        match w.add_seeded_player(
                             &id,
                             &name,
                             spectator,
                             auto_spawn && !spectator,
                             !auto_assign_teams && !spectator,
+                            seed.0,
                         ) {
                             Ok(player_welcome) => {
                                 crate::players::note(crate::players::Event::Join { battle: played.clone(), key: id.clone(), name: name.clone(),
@@ -710,6 +737,8 @@ fn swbf2_world_loop(w: &mut NativeWorldHost, state: WorldLoop) {
                         );
                     }
                     WorldPeerEvent::Chat { id, text, team } => {
+                        if crate::review::command(&mut u, &played, w.tick, now_ms, &id, &text,
+                            recording.as_ref().and_then(|s| s.filename())) { continue; }
                         if let Some(peer) = u.peers.get(&id).filter(|p| p.watching || p.sitting_out.is_some()) {
                             if team {
                                 continue;
@@ -752,6 +781,9 @@ fn swbf2_world_loop(w: &mut NativeWorldHost, state: WorldLoop) {
                         w.handle_record(&id, kind, revision, &body, now_ms);
                     }
                     WorldPeerEvent::Input { id, bytes } => {
+                        if let Some(peer) = u.peers.get_mut(&id) {
+                            peer.session.decisions = w.sample_player(&id, now_ms, peer.peer.timing_sample(now_ms));
+                        }
                         if !w.handle_input(&id, &bytes, now_ms) {
                             if let Some(peer) = u.peers.get_mut(&id) { peer.peer.drop_invalid_state(); }
                         }
@@ -762,6 +794,7 @@ fn swbf2_world_loop(w: &mut NativeWorldHost, state: WorldLoop) {
                 }
             }
 
+            crate::review::sample(&mut u, w.tick, &played);
             w.links.clear();
             for (id, peer) in &u.peers {
                 if let Some(&native_id) = w.native_by_client.get(id) {
@@ -798,6 +831,7 @@ fn swbf2_world_loop(w: &mut NativeWorldHost, state: WorldLoop) {
                 }
             };
             if !waits { crate::replay::sample(w, &mut recording); }
+            world_ticks_c.observe(w, recording.is_some());
             if let Some(pub_out) = publication {
                 for (id, reason) in faults.note(&pub_out.faults, unix_ms) {
                     eprintln!("ending player {id}'s session: their updates failed for a second: {reason}");
@@ -1086,6 +1120,8 @@ impl LocalDedicatedServer {
         let root_for_tick = checked.root.clone();
         let query_for_tick = active_query.clone();
         let gate_for_tick = config.gate;
+        let enforce_view_limits = config.enforce_view_limits;
+        let distance_pilot = config.distance_pilot;
         let state = WorldLoop {
             udp_c: Arc::clone(&udp),
             info_c: Arc::clone(&info_snapshot),
@@ -1105,6 +1141,7 @@ impl LocalDedicatedServer {
             max_players,
             actual_port,
             min_players: config.min_players as usize,
+            manage_replays: config.manage_replays,
             record_to: config.record_replays.then(||config.replay_directory.clone().unwrap_or_else(||crate::config::state_dir().join("replays"))),
             show_names: config.show_names,
         };
@@ -1113,6 +1150,8 @@ impl LocalDedicatedServer {
             let _on_exit = BattleReadiness(&running);
             let mut w = match NativeWorldHost::load_battle(&root_for_tick, bfe_family::GameFamily::Swbf1, &query_for_tick, 1, gate_for_tick) {
                 Ok(mut host) => {
+                    let _ = host.context.owned(|w| w.measure_distance_filter(host.publication_session, distance_pilot));
+                    host.enforce_view_limits = enforce_view_limits;
                     host.set_state_budget(state_bytes_per_second as f64);
                     running.store(host.world_admitted, Ordering::Release);
                     let _ = init_tx.send(Ok(host.world_admitted));
@@ -1192,6 +1231,7 @@ impl LocalDedicatedServer {
         let root_for_tick = checked.root.clone();
         let query_for_tick = active_query.clone();
         let gate_for_tick = config.gate;
+        let enforce_view_limits = config.enforce_view_limits;
         // A mission's callbacks re-enter the script interpreter, which a
         // debug build gives up to 4 MiB of stack.
         let ready = Arc::new(AtomicBool::new(false));
@@ -1202,6 +1242,7 @@ impl LocalDedicatedServer {
             .spawn(move || {
                 let mut w = match NativeWorldHost::load_battle(&root_for_tick, bfe_family::GameFamily::Swbf2, &query_for_tick, 1, gate_for_tick) {
                     Ok(mut host) => {
+                        host.enforce_view_limits = enforce_view_limits;
                         host.set_state_budget(state_bytes_per_second as f64);
                         let _ = init_tx.send(Ok((host.world_admitted, host.fingerprint.clone(), host.has_space())));
                         host
@@ -1323,6 +1364,7 @@ impl LocalDedicatedServer {
             max_players,
             actual_port,
             min_players: config.min_players as usize,
+            manage_replays: config.manage_replays,
             record_to: config.record_replays.then(||config.replay_directory.clone().unwrap_or_else(||crate::config::state_dir().join("replays"))),
             show_names: config.show_names,
         }).map_err(|_| "battle stopped before its first tick".to_string())?;
@@ -1409,6 +1451,10 @@ impl LocalDedicatedServer {
         let mut metrics = self.udp.lock().map(|mut u| u.transport_metrics(reset)).unwrap_or_else(|_| json!({}));
         // Like the world tick, lifetime authority totals do not reset when
         // the operator asks for a fresh transport sampling window.
+        metrics["distantCandidates"] = json!(self.world_ticks.distant.load(Ordering::Relaxed));
+        metrics["suppressedUnits"] = json!(self.world_ticks.suppressed.load(Ordering::Relaxed));
+        metrics["replayRequested"] = json!(self.world_ticks.requested.load(Ordering::Relaxed));
+        metrics["replayRecording"] = json!(self.world_ticks.recording.load(Ordering::Relaxed));
         metrics["worldTickAttempts"] = json!(self.world_ticks.attempted.load(Ordering::Relaxed));
         metrics["worldTicksRefused"] = json!(self.world_ticks.refused.load(Ordering::Relaxed));
         metrics["worldTickErrors"] = json!(self.world_ticks.errors.load(Ordering::Relaxed));

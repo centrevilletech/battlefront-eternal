@@ -81,11 +81,23 @@ pub struct ConnectedPeer {
 /// [`UdpGameServer::send_superseding`]).
 const SUPERSEDING_BACKLOG_BYTES: usize = 8_192;
 
+/// Private input supplied by the server at authenticated admission. Never
+/// serialize this value or include it in diagnostics for a world event.
+#[derive(Clone)]
+pub struct AdmissionSeed(pub(crate) [u8; 32]);
+
+impl std::fmt::Debug for AdmissionSeed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AdmissionSeed([redacted])")
+    }
+}
+
 /// Events emitted by [`UdpGameServer::poll`] for the world loop (`WorldRouter`).
 #[derive(Clone, Debug)]
 pub enum WorldPeerEvent {
     /// A client completed the `BFE-UDP/1` handshake and was admitted (`admitSession`).
     Joined {
+        seed: AdmissionSeed,
         id: String,
         name: String,
         address: String,
@@ -641,6 +653,7 @@ pub struct UdpGameServer {
     pub endpoint: ServerEndpoint,
     /// Connected players keyed by 64-hex Ed25519 identity (`peers` map).
     pub peers: HashMap<String, ConnectedPeer>,
+    pub(crate) recent: crate::review::Recent,
     /// Reverse lookup from `ServerEndpoint` session ID (`u32`) to 64-hex player identity.
     pub by_session: HashMap<u32, String>,
     /// Active session count per IPv4 `/32` or IPv6 `/64` prefix (`byPrefix`).
@@ -688,7 +701,7 @@ pub struct UdpGameServer {
     bindings: Bindings,
     /// Completed `poll` calls, so a waiting caller knows answers can arrive.
     polls: u64,
-    /// What each source address may send while a 2005 match is hosted.
+    /// What each source address may send in either game.
     pub inbound: crate::inbound::Inbound,
 }
 
@@ -734,6 +747,7 @@ impl UdpGameServer {
             family,
             endpoint,
             peers: HashMap::new(),
+            recent: Default::default(),
             by_session: HashMap::new(),
             by_prefix: HashMap::new(),
             max_players,
@@ -879,6 +893,7 @@ impl UdpGameServer {
     /// The active battle, on admission and at every map change: a 2005
     /// match's descriptor, or None for a 2004 battle.
     pub fn set_match(&mut self, descriptor: Option<Descriptor>) {
+        self.recent = Default::default();
         self.battle = match &descriptor {
             Some(d) => Selection::swbf2(&d.mode).unwrap_or_else(Selection::swbf1),
             None => Selection::swbf1(),
@@ -977,15 +992,13 @@ impl UdpGameServer {
                             self.endpoint.counters.malformed = self.endpoint.counters.malformed.saturating_add(1);
                             continue;
                         }
-                        // A 2005 match's sources are held to the inbound limit before any decode.
-                        if self.descriptor.is_some() {
-                            match self.inbound.check(normalize_socket_addr(rinfo), len, now_ms) {
-                                crate::inbound::Verdict::Take => {}
-                                crate::inbound::Verdict::Drop => continue,
-                                crate::inbound::Verdict::Close => {
-                                    over_limit.push(normalize_socket_addr(rinfo));
-                                    continue;
-                                }
+                        // Apply the same per-address budget on both paths and in both games.
+                        match self.inbound.check(normalize_socket_addr(rinfo), len, now_ms) {
+                            crate::inbound::Verdict::Take => {}
+                            crate::inbound::Verdict::Drop => continue,
+                            crate::inbound::Verdict::Close => {
+                                over_limit.push(normalize_socket_addr(rinfo));
+                                continue;
                             }
                         }
                         let packet = &self.recv_buf[..len];
@@ -1024,14 +1037,12 @@ impl UdpGameServer {
                         self.endpoint.counters.malformed = self.endpoint.counters.malformed.saturating_add(1);
                         continue;
                     }
-                    if self.descriptor.is_some() {
-                        match self.inbound.check(normalize_socket_addr(peer), data.len(), now_ms) {
-                            crate::inbound::Verdict::Take => {}
-                            crate::inbound::Verdict::Drop => continue,
-                            crate::inbound::Verdict::Close => {
-                                over_limit.push(normalize_socket_addr(peer));
-                                continue;
-                            }
+                    match self.inbound.check(normalize_socket_addr(peer), data.len(), now_ms) {
+                        crate::inbound::Verdict::Take => {}
+                        crate::inbound::Verdict::Drop => continue,
+                        crate::inbound::Verdict::Close => {
+                            over_limit.push(normalize_socket_addr(peer));
+                            continue;
                         }
                     }
                     sink.relays.route(peer, id);
@@ -1091,6 +1102,7 @@ impl UdpGameServer {
                     now_ms,
                     &mut sink,
                 );
+                self.recent.remember(old, now_ms);
                 events.push(WorldPeerEvent::Left {
                     id: peer_id.clone(),
                 });
@@ -1129,7 +1141,13 @@ impl UdpGameServer {
                     let request = client.hello.get("battle").map(Request::read)?.ok()?;
                     revisions::plan(&descriptor.records, &request.supports).ok()
                 });
+                let mut seed = AdmissionSeed([0; 32]);
+                if getrandom::getrandom(&mut seed.0).is_err() {
+                    self.close_peer(&peer_id, close_code::REJECTED as u16, "session unavailable", now_ms);
+                    continue;
+                }
                 events.push(WorldPeerEvent::Joined {
+                    seed,
                     id: peer_id,
                     name,
                     address,
@@ -1184,7 +1202,7 @@ impl UdpGameServer {
                         connected.peer.drop_invalid_state();
                         continue;
                     }
-                    // Enforce the 180 packets/sec input rate limit (`GameSession.binary`).
+                    // Enforce the 75 packets/sec input rate limit (`GameSession.binary`).
                     if let Some(SessionAction::ForwardInput(bytes)) =
                         connected.session.on_state_datagram(&payload, now_ms)
                     {
@@ -1208,7 +1226,7 @@ impl UdpGameServer {
                         _ => connected.peer.metrics.record_drop("state"),
                     }
                 } else if text && lane == Lane::Events {
-                    // Enforce the 32 messages/sec control rate limit (`GameSession.control`).
+                    // Charge the control budget before parsing JSON.
                     let actions = connected.session.on_events_message(&payload, now_ms);
                     for action in actions {
                         match action {
@@ -1233,6 +1251,7 @@ impl UdpGameServer {
                             SessionAction::ClientStart { call_id, args } => {
                                 if connected.sitting_out.is_some() {
                                     // Gameplay calls are refused while sitting out.
+                                    connected.session.started = false;
                                     let reply = json!({"type": "reply", "id": call_id, "ok": false, "error": "sitting-out"}).to_string();
                                     if let Some(ts) = self.endpoint.session_mut(sid) {
                                         connected.peer.send_lane(&mut ts.connection, Lane::Events, true, reply.as_bytes(),
@@ -1312,6 +1331,7 @@ impl UdpGameServer {
                     if connected
                         .session
                         .check_congestion_transition(connected.peer.state_congested)
+                        && connected.session.allow_resync(now_ms)
                     {
                         events.push(WorldPeerEvent::Resync {
                             id: peer_id.clone(),
@@ -1358,6 +1378,7 @@ impl UdpGameServer {
             if let Some(peer_id) = self.by_session.remove(&sid) {
                 if let Some(removed) = self.peers.remove(&peer_id) {
                     self.dec_prefix(&removed.peer.prefix);
+                    self.recent.remember(removed, now_ms);
                     events.push(WorldPeerEvent::Left { id: peer_id });
                 }
             }
@@ -1539,6 +1560,7 @@ impl UdpGameServer {
             now_ms,
             &mut sink,
         );
+        self.recent.remember(removed, now_ms);
     }
 
     /// Closes all connected peers with `CLOSE_CODE.SHUTDOWN` (`clearBattle` / `close`), then
@@ -1659,6 +1681,10 @@ impl UdpGameServer {
                     "address": connected.peer.address,
                     "rtt": connected.session.rtt,
                     "droppedInputs": connected.session.dropped_inputs,
+                    "droppedControls": connected.session.dropped_controls,
+                    "droppedStateText": connected.session.dropped_state_text,
+                    "limitedResyncs": connected.session.limited_resyncs,
+                    "fairPlay": connected.session.decisions.map(crate::game_session::decision_summary),
                     "supersededEvents": connected.superseded,
                     "net": net,
                 }));
@@ -1685,11 +1711,9 @@ impl UdpGameServer {
         if reset {
             *c = Default::default();
         }
-        // A 2005 battle's inbound limit (lifetime totals, like the world tick's).
-        if self.descriptor.is_some() {
-            out["inboundDropped"] = json!(self.inbound.dropped);
-            out["inboundDroppedBytes"] = json!(self.inbound.dropped_bytes);
-        }
+        // The inbound limit (lifetime totals, like the world tick's).
+        out["inboundDropped"] = json!(self.inbound.dropped);
+        out["inboundDroppedBytes"] = json!(self.inbound.dropped_bytes);
         out
     }
 }
@@ -1750,6 +1774,11 @@ mod admission_corpus;
 #[cfg(test)]
 mod admission_tests {
     use super::*;
+
+    #[test]
+    fn admission_seeds_are_redacted_in_diagnostics() {
+        assert_eq!(format!("{:?}", AdmissionSeed([117; 32])), "AdmissionSeed([redacted])");
+    }
     use super::admission_corpus::{cases, summary, Case, CONTENT, FINGERPRINT};
     use bfe_sim::wire::revisions::{Entry, Support, Supports, Table, SOLDIER, SUPPORTS, WRITES};
 

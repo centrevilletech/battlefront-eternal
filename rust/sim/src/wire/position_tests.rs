@@ -318,3 +318,48 @@ fn wide_receiver_checks_absolute_and_delta_width_before_using_the_codes() {
         assert_eq!(receiver.header[net_header::ACK_TICK], f64::from(tick));
     }
 }
+
+#[test]
+fn private_views_remove_restore_and_resync_on_the_receivers_actual_baseline() {
+    use super::{audience::{Audience, Projection}, mission::{HeroOffer, HERO_OFFER_SCHEMA, write_hero_offer}};
+    use crate::gen::{WireField, WireRecordState};
+    let bounds = PositionBounds::LEGACY;
+    let mut runtime = Runtime::with_bounds(bounds);
+    runtime.reserve_world(0, 4).unwrap();
+    let mut soldier = WireRecord {
+        kind: WireRecordKind::Soldier, id: 7., generation: 1., health: Some(100.), active: true,
+        pitch: Some(0.), yaw: Some(0.), state: WireRecordState::F64(0.), ..Default::default()
+    };
+    let mut offer = WireField { schema: f64::from(HERO_OFFER_SCHEMA), id: 3., generation: 1., ..Default::default() };
+    write_hero_offer(&HeroOffer { slot: 3, due: 999, hero: "Private offer", class: "hero" }, &mut offer.payload);
+    let display = WireField { schema: 6., id: 100007., generation: 1., payload: vec![10, 11, 12] };
+    let allowed = Audience { offer: Some(3), ..Audience::default() };
+    let mut hidden = Audience::default();
+    hidden.hide(7);
+    let mut receiver = Session::new();
+    receiver.reserve_receive();
+    // Tick 2 does not arrive. Tick 3 must remove both the unit and its attached
+    // fields against tick 1. Tick 4 restores everything without a keyframe.
+    for (tick, base, current, baseline) in [
+        (1, 0, allowed, hidden), (2, 1, hidden, allowed), (3, 1, hidden, allowed),
+        (4, 3, allowed, hidden), (5, 0, hidden, allowed), (6, 5, allowed, hidden)
+    ] {
+        soldier.position = Some([f64::from(tick), 0., 10.]);
+        if tick == 6 { soldier.generation = 2.; }
+        runtime.capture_canonical(f64::from(tick),1.,std::slice::from_ref(&soldier),[&offer,&display].into_iter(),&Strings::default()).unwrap();
+        let parts = runtime.encode_for(f64::from(tick),1.,f64::from(base),1.,Some(Projection { current,baseline })).unwrap();
+        if current == hidden {
+            assert!(parts.iter().all(|part| !part.windows(13).any(|w| w == b"Private offer")));
+        }
+        if tick == 2 { continue; }
+        for part in parts { receiver.receive_with_bounds(part,&bounds).unwrap(); }
+        receiver.receive_with_bounds(&own_packet(tick,base,None), &bounds).unwrap();
+        assert_eq!(receiver.header[net_header::ACK_TICK], f64::from(tick));
+        assert_eq!(receiver.lookup(net_kind::SOLDIER,7.,&bounds).is_some(),current == allowed,"tick {tick}");
+        let snapshot = receiver.recorded_snapshot().unwrap();
+        assert_eq!(snapshot.fields().any(|(_,schema,_,_)| schema == HERO_OFFER_SCHEMA),current == allowed);
+        assert_eq!(snapshot.fields().any(|(_,schema,_,_)| schema == 6),current == allowed);
+        // A changed audience must never mutate the authoritative recording.
+        assert_eq!(runtime.latest().unwrap().world.len(),2);
+    }
+}

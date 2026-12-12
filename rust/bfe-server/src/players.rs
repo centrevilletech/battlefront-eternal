@@ -76,6 +76,7 @@ pub struct Tally {
 /// What the world thread tells the recorder.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
+    Review(crate::review::Update),
     Join { battle: Battle, key: String, name: String, kind: Kind },
     Leave { battle: Battle, key: String, tally: Option<Tally> },
     /// The battle ended, or (`stopped`) the server stopped it first: either closes its visits.
@@ -196,6 +197,13 @@ impl Writer {
     /// Takes one event at `now` (seconds since 1970).
     pub fn take(&mut self, event: Event, now: u32) {
         match event {
+            Event::Review(update) => {
+                if let Some(db) = &self.conn {
+                    if let Err(error) = crate::review::write(db, update, now) {
+                        (self.log)(&format!("Could not save player report. {error}"));
+                    }
+                }
+            }
             Event::Join { battle, key, name, kind } => {
                 let name = clean(&name, 32);
                 let short: String = key.chars().take(8).collect();
@@ -212,6 +220,7 @@ impl Writer {
                 self.row(&battle, &key, &visit.name, visit.kind, tally, visit.joined, Some(now), now);
             }
             Event::End { battle, humans, tallies, stopped } => {
+                if let Some(db) = &self.conn { let _ = crate::review::prune(db, now); }
                 let how = if stopped { "stopped before its end" } else { "ended" };
                 (self.log)(&format!("battle {how}: {}/{} with {humans} human player{}", battle.game, battle.map, if humans == 1 { "" } else { "s" }));
                 // Every visit of this battle ends with it (also a battle the server stopped early: a
@@ -239,6 +248,10 @@ pub const QUEUE: usize = 4096;
 
 static SINK: OnceLock<Mutex<Option<SyncSender<Event>>>> = OnceLock::new();
 static DROPPED_WARNED: AtomicBool = AtomicBool::new(false);
+static REPORTS_READY: AtomicBool = AtomicBool::new(false);
+
+/// The background writer has opened and checked the reports table.
+pub(crate) fn reports_ready() -> bool { REPORTS_READY.load(Ordering::Acquire) }
 
 /// Whether this service records who played: only when `recordPlayers` is on in a config that
 /// loaded without fault (a broken config file never turns recording on, whatever the default)
@@ -251,13 +264,17 @@ pub fn wanted(config_loaded: bool, record_players: bool, store_open: bool) -> bo
 /// in `dir` (see [`wanted`]): its thread writes the rows and prints the journal lines.
 pub fn install(dir: &Path) -> Option<JoinHandle<()>> {
     DROPPED_WARNED.store(false, Ordering::Relaxed);
+    REPORTS_READY.store(false, Ordering::Release);
     let (tx, rx): (SyncSender<Event>, Receiver<Event>) = sync_channel(QUEUE);
     let file: PathBuf = dir.join("operator.sqlite");
     let handle = std::thread::Builder::new().name("players".into()).spawn(move || {
         let mut writer = Writer::new(Some(&file), Box::new(|line: &str| eprintln!("{line}")));
+        let ready = writer.conn.as_ref().is_some_and(|db| crate::review::check_writer(db).is_ok());
+        REPORTS_READY.store(ready, Ordering::Release);
         for event in rx {
             writer.take(event, now_seconds());
         }
+        REPORTS_READY.store(false, Ordering::Release);
     }).ok()?;
     *SINK.get_or_init(|| Mutex::new(None)).lock().unwrap_or_else(|e| e.into_inner()) = Some(tx);
     Some(handle)
@@ -275,14 +292,23 @@ pub fn close(handle: Option<JoinHandle<()>>) {
 
 /// Posts an event for the recorder; nothing happens when none runs (tests, recording off).
 /// Never blocks the caller.
-pub fn note(event: Event) {
-    let Some(sink) = SINK.get() else { return };
-    if let Some(tx) = sink.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-        if let Err(TrySendError::Full(_)) = tx.try_send(event) {
+pub fn note(event: Event) { let _ = try_note(event); }
+
+/// Acknowledges a queue admission only. The writer may still encounter a disk error.
+pub(crate) fn try_note(event: Event) -> bool {
+    if matches!(event, Event::Review(_)) && !reports_ready() { return false; }
+    let Some(sink) = SINK.get() else { return false };
+    let guard = sink.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(tx) = guard.as_ref() else { return false };
+    match tx.try_send(event) {
+        Ok(()) => true,
+        Err(TrySendError::Full(_)) => {
             if !DROPPED_WARNED.swap(true, Ordering::Relaxed) {
                 eprintln!("players: event queue full ({QUEUE}); dropping events until the disk catches up");
             }
+            false
         }
+        Err(TrySendError::Disconnected(_)) => false,
     }
 }
 

@@ -82,6 +82,10 @@ pub struct Recorder {
 
 impl Recorder {
     pub fn create(dir: &Path, header: &Header) -> io::Result<Self> {
+        Self::create_with_limit(dir, header, u32::MAX)
+    }
+
+    fn create_with_limit(dir: &Path, header: &Header, limit: u32) -> io::Result<Self> {
         fs::create_dir_all(dir)?;
         let json = serde_json::to_vec(header)?;
         if json.len() > LIMIT as usize {
@@ -97,16 +101,21 @@ impl Recorder {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs_f64();
+        if json.len() + 28 > limit as usize { return Err(invalid("Recording limit is too small.")); }
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        if header.source == Source::Server {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
         let (file, path) = (0..100)
             .find_map(|suffix| {
                 let path = dir.join(format!("{stamp:.3}-{map}-{suffix}.{EXTENSION}"));
                 if path.exists() {
                     return None;
                 }
-                match OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .open(path.with_extension("partial"))
+                match options.open(path.with_extension("partial"))
                 {
                     Err(e) if e.kind() == io::ErrorKind::AlreadyExists => None,
                     result => Some(result.map(|file| (file, path))),
@@ -124,7 +133,7 @@ impl Recorder {
         let worker = thread::Builder::new()
             .name("replay-writer".into())
             .spawn(move || {
-                let result = write_file(file, &json, receive, recycle);
+                let result = write_file(file, &json, receive, recycle, limit);
                 let partial = destination.with_extension("partial");
                 let result = result.and_then(|()| fs::hard_link(&partial, destination));
                 let _ = fs::remove_file(partial);
@@ -222,6 +231,7 @@ fn write_file(
     header: &[u8],
     receive: Receiver<Work>,
     recycle: SyncSender<Block>,
+    limit: u32,
 ) -> io::Result<()> {
     file.write_all(MAGIC)?;
     file.write_all(&VERSION.to_le_bytes())?;
@@ -249,7 +259,7 @@ fn write_file(
                 }
                 position = position
                     .checked_add(21 + packed.len() as u32)
-                    .filter(|&p| p < u32::MAX - 12)
+                    .filter(|&p| p <= limit.saturating_sub(12))
                     .ok_or_else(|| invalid("Replay file is full."))?;
                 file.write_all(SEGMENT)?;
                 file.write_all(&block.start.to_le_bytes())?;
@@ -477,6 +487,19 @@ mod tests {
             tick_rate: 60,
             setup: serde_json::Value::Null,
         }
+    }
+
+    #[test]
+    fn a_full_archive_never_publishes_a_truncated_replay() {
+        let dir = tempfile::tempdir().unwrap();
+        let header = Header { source: Source::Server, ..header() };
+        let overhead = serde_json::to_vec(&header).unwrap().len() as u32 + 28;
+        assert!(Recorder::create_with_limit(dir.path(), &header, overhead - 1).is_err());
+        let mut writer = Recorder::create_with_limit(dir.path(), &header, overhead).unwrap();
+        writer.segment(0, true).unwrap();
+        writer.record(1, 1, &[0xaa, 0xbb]).unwrap();
+        assert!(writer.finish(2).is_err());
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
     }
 
     #[test]

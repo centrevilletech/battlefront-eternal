@@ -394,7 +394,10 @@ impl OnlineServer {
 
     fn refresh_bans(&self) -> Result<(), String> {
         let mut next = self.bans.lock().map_err(|_| "ban cache unavailable")?.for_refresh();
-        next.refresh()?;
+        if let Err(err) = next.refresh() {
+            if let Ok(mut cache) = self.bans.lock() { cache.failed(&err); }
+            return Err(err);
+        }
         *self.bans.lock().map_err(|_| "ban cache unavailable")? = next;
         if let Some(udp) = &self.udp {
             let mut udp = udp.lock().map_err(|_| "game port unavailable")?;
@@ -586,6 +589,9 @@ impl OnlineServer {
             &reflexive,
             &self.host_addresses(),
         );
+        status["globalBans"] = if self.config.honor_global_bans {
+            self.bans.lock().map(|cache| cache.health()).unwrap_or_else(|_| serde_json::json!({"valid":false,"error":"cache"}))
+        } else { serde_json::json!({"enabled":false}) };
         let drops = self.master.signal_drops.load(Ordering::Relaxed);
         if drops != 0 { status["signalQueueRefused"] = Value::from(drops); }
         status
@@ -958,19 +964,12 @@ impl OnlineServer {
     /// (`async start()`: 20 s heartbeats, 120 s global ban refresh + kick,
     /// 60 s STUN re-discovery, and 3 s reconnect backoff).
     pub fn start(self: &Arc<Self>) -> Result<(), String> {
-        if self.config.honor_global_bans {
-            self.refresh_bans()?;
+        if self.config.honor_global_bans && self.refresh_bans().is_err() {
+            eprintln!("Global ban refresh failed. Check the globalBans field in operator status.");
         }
-        let listing = self.listing();
-        let reply = self
-            .master
-            .request("/v1/servers", "POST", Some(&listing), 0)
-            .map_err(|e| e.message)?;
-        self.send_logo_if_wanted(&reply);
-        self.listed.store(true, Ordering::Relaxed);
-        self.learn_master_stun();
         let (events_tx, events_rx): (SyncSender<MasterEvent>, Receiver<MasterEvent>) = mpsc::sync_channel(64);
-        self.master.connect(events_tx.clone())?;
+        let mut connected = self.register(&events_tx).is_ok();
+        if !connected { eprintln!("Directory registration failed. Retrying in the background."); }
         self.discover();
 
         self.stop.store(false, Ordering::SeqCst);
@@ -980,6 +979,7 @@ impl OnlineServer {
             .name("bfe-online-loop".to_string())
             .spawn(move || {
                 let mut last_beat = Instant::now();
+                let mut reconnect = last_beat + Duration::from_secs(3);
                 let mut last_ban = Instant::now();
                 let mut last_maint = Instant::now();
                 // Until a reflexive address is known, discovery is retried after 5, 10, 20 and
@@ -991,22 +991,9 @@ impl OnlineServer {
                             server.handle_signal(&sig);
                         }
                         Ok(MasterEvent::Disconnected) => {
-                            // Reconnect loop with 3-second backoff (`reconnect()`).
-                            while !stop.load(Ordering::Relaxed) {
-                                thread::sleep(Duration::from_secs(3));
-                                if stop.load(Ordering::Relaxed) {
-                                    break;
-                                }
-                                let listing = server.listing();
-                                if server
-                                    .master
-                                    .request("/v1/servers", "POST", Some(&listing), 0)
-                                    .is_ok()
-                                    && server.master.connect(events_tx.clone()).is_ok()
-                                {
-                                    break;
-                                }
-                            }
+                            connected = false;
+                            server.listed.store(false, Ordering::Relaxed);
+                            reconnect = Instant::now() + Duration::from_secs(3);
                         }
                         Err(mpsc::RecvTimeoutError::Timeout) => {}
                         Err(mpsc::RecvTimeoutError::Disconnected) => break,
@@ -1015,7 +1002,13 @@ impl OnlineServer {
 
                     // 20-second directory heartbeat (`setInterval(..., 20000)`).
                     let now = Instant::now();
-                    if now.duration_since(last_beat) >= Duration::from_secs(20) {
+                    // Never block the ban refresh timer in a reconnect loop.
+                    if !connected && now >= reconnect {
+                        connected = server.register(&events_tx).is_ok();
+                        reconnect = Instant::now() + Duration::from_secs(3);
+                        last_beat = now;
+                    }
+                    if connected && now.duration_since(last_beat) >= Duration::from_secs(20) {
                         last_beat = now;
                         let beat = server.beat();
                         server.listed.store(beat.is_ok(), Ordering::Relaxed);
@@ -1046,6 +1039,15 @@ impl OnlineServer {
         if let Ok(mut guard) = self.worker.lock() {
             *guard = Some(handle);
         }
+        Ok(())
+    }
+
+    fn register(&self, events: &SyncSender<MasterEvent>) -> Result<(), String> {
+        let reply = self.master.request("/v1/servers", "POST", Some(&self.listing()), 0).map_err(|e| e.message)?;
+        self.send_logo_if_wanted(&reply);
+        self.learn_master_stun();
+        self.master.connect(events.clone())?;
+        self.listed.store(true, Ordering::Relaxed);
         Ok(())
     }
 

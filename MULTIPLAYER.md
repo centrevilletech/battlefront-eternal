@@ -1318,6 +1318,10 @@ moves to the server.
 
 ## Security
 
+The [dedicated server fair play guide](docs/dedicated-fair-play.md) describes
+the implemented checks, opt-in trials and remaining risks. The goals below
+also include future work.
+
 - Every packet from the internet is hostile. Decoders check sizes and counts
   before allocating (the in-process `InputMailbox` already validates shapes
   and caps), and they get fuzzed.

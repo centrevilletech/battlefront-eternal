@@ -5,6 +5,7 @@
 //! resynchronisations runs through those handlers into a live battle that
 //! steps between them. The battle keeps stepping, every body the decoder
 //! refuses is reported, and afterwards a player still spawns.
+use bfe_server::game_session::{GameSessionState, SessionAction};
 use bfe_server::udp_peer::{ACK_MAGIC, INPUT_MAGIC};
 use bfe_server::world_worker::NativeWorldHost;
 use bfe_test_gate::OPEN;
@@ -183,6 +184,64 @@ fn mutate(r: &mut Rng, mut p: Vec<u8>) -> Vec<u8> {
     p
 }
 
+#[test]
+fn mixed_control_streams_preserve_session_invariants() {
+    let messages: &[&[u8]] = &[
+        br#"{"type":"call","method":"start","id":1}"#,
+        br#"{"type":"resync"}"#,
+        br#"{"type":"pong","time":-3000}"#,
+        br#"{"type":"player-report","text":"hello"}"#,
+        br#"{"type":"player-report","text":" /REPORT list 1"}"#,
+        br#"{"type":"edge-ack","ack":[]}"#,
+    ];
+    let mut r = Rng(0x4d3e_7da1);
+    let mut starts = 0;
+    let mut resets = 0;
+    let mut closes = 0;
+    for _ in 0..1000 {
+        let mut session = GameSessionState::new("test".into(), 0.);
+        let mut started = false;
+        let mut last_reset = -500.;
+        let mut now = 0.;
+        for _ in 0..256 {
+            now += f64::from(r.below(36));
+            let frame = messages[r.below(messages.len() as u32) as usize];
+            let altered;
+            let input = if r.chance(2) {
+                altered = mutate(&mut r, frame.to_vec());
+                &altered[..]
+            } else {
+                frame
+            };
+            for action in session.on_events_message(input, now) {
+                match action {
+                    SessionAction::ClientStart { .. } => {
+                        assert!(!started);
+                        started = true;
+                        starts += 1;
+                    }
+                    SessionAction::ResyncState => {
+                        assert!(started && now - last_reset >= 500.);
+                        last_reset = now;
+                        resets += 1;
+                    }
+                    SessionAction::ClientChat { text, .. } => {
+                        assert!(text.split_whitespace().next().unwrap().eq_ignore_ascii_case("/report"));
+                    }
+                    SessionAction::Close { .. } => closes += 1,
+                    _ => {}
+                }
+            }
+            assert_eq!(session.rtt, None);
+            if session.closed {
+                assert!(session.on_events_message(messages[0], now).is_empty());
+                break;
+            }
+        }
+    }
+    assert!(starts > 500 && resets > 500 && closes > 500);
+}
+
 /// A snapshot acknowledgement keepalive.
 fn keepalive(r: &mut Rng, tick: u32) -> Vec<u8> {
     let mut p = ACK_MAGIC.to_le_bytes().to_vec();
@@ -223,12 +282,16 @@ fn edge_ack(r: &mut Rng) -> Value {
 /// Runs the stream against a started battle with two players and returns
 /// how many datagrams the battle read and how many it refused.
 fn barrage(host: &mut NativeWorldHost, aim: &Aim, seed: u32, steps: u32) -> (u32, u32, f64) {
+    // The extended run stays deterministic and exercises the enforcement path too.
+    let steps = std::env::var("BFE_INPUT_STEPS").ok().and_then(|s| s.parse::<u32>().ok())
+        .unwrap_or(steps).clamp(steps, 100_000);
+    host.enforce_view_limits = true;
     let mut r = Rng(seed);
     let mut now = 1000.0;
     let mut sequence = 1u32;
     let (mut read, mut refused) = (0, 0);
-    let mut generation = host.add_player("human", "Human", false, false, false).unwrap().generation;
-    host.add_player("watcher", "Watcher", false, false, false).unwrap();
+    let mut generation = host.add_seeded_player("human", "Human", false, false, false, [42; 32]).unwrap().generation;
+    host.add_seeded_player("watcher", "Watcher", false, false, false, [73; 32]).unwrap();
     host.handle_start("human", now);
     host.handle_start("watcher", now);
     for step in 0..steps {
@@ -236,7 +299,7 @@ fn barrage(host: &mut NativeWorldHost, aim: &Aim, seed: u32, steps: u32) -> (u32
         if step % 700 == 350 {
             host.remove_player("human");
         } else if step % 700 == 400 {
-            generation = host.add_player("human", "Human", false, false, false).unwrap().generation;
+            generation = host.add_seeded_player("human", "Human", false, false, false, [42; 32]).unwrap().generation;
             host.handle_start("human", now);
         }
         for _ in 0..1 + r.below(3) {
@@ -250,6 +313,8 @@ fn barrage(host: &mut NativeWorldHost, aim: &Aim, seed: u32, steps: u32) -> (u32
                 }
                 _ => datagram(&mut r, aim, tick, generation, &mut sequence),
             };
+            let sample = host.sample_player(peer, now, (step % 500 == 0, Some(f64::from(step % 400))));
+            if let Some(s) = sample { assert!(s.enforcing && s.budget <= 24.); }
             if host.handle_input(peer, &bytes, now) {
                 read += 1;
             } else {
@@ -349,6 +414,7 @@ fn a_2005_battle_survives_hostile_input() {
 fn a_2004_battle_survives_hostile_input() {
     use bfe_transport::layout::{INPUT_ACTIONS, INPUT_CODES};
     let Ok(content) = std::env::var("BFE_CONTENT_DIR") else {
+        eprintln!("Skipping prepared 2004 barrage. Set BFE_CONTENT_DIR to run it.");
         return;
     };
     let mut host = NativeWorldHost::load_from_content(Path::new(&content), "?map=nab2&side=rep&seed=1", 1).unwrap();

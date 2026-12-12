@@ -127,7 +127,27 @@ pub(crate) fn wire_publish_load_in(w: &mut crate::world::owner::World, session:u
 
 
 impl crate::world::owner::World {
-    /// Borrow the normal public snapshot after publication, with a separate encoder
+    /// A dedicated host must bind privacy before admitting any network peer.
+    pub fn dedicated_publication(&mut self, session: u32) -> bool {
+        let Some(s) = self.wire.as_deref_mut().and_then(|owner| owner.publications.get_mut(session as usize)) else { return false };
+        s.publisher.dedicated = true;
+        true
+    }
+
+    /// Set once at dedicated battle admission. Offline play does no distance scans.
+    pub fn measure_distance_filter(&mut self, session: u32, enforce: bool) {
+        if let Some(s) = self.wire.as_deref_mut().and_then(|owner| owner.publications.get_mut(session as usize)) {
+            s.publisher.distance_pilot = Some(enforce);
+        }
+    }
+
+    /// Candidate and suppressed soldier records, counted across recipients.
+    pub fn distance_totals(&self, session: u32) -> Option<(u32, u32)> {
+        let p = &self.wire.as_deref()?.publications.get(session as usize)?.publisher;
+        Some((p.distant_candidates, p.suppressed))
+    }
+
+    /// Borrow the complete canonical snapshot after publication, with a separate encoder
     /// selection for the file. Recording never registers a recipient or changes ACKs.
     pub fn record_shared_snapshot<T>(&mut self, session:u32, tick:u32, previous:Option<u32>, write: impl FnOnce(&[Vec<u8>])->T) -> Result<Option<T>, &'static str> {
         let wire=self.wire.as_deref_mut().ok_or("Missing battle publication.")?;

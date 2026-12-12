@@ -3,14 +3,14 @@
 use crate::gen::WireField;
 use super::{codec::Result, host::Own, ring::SnapshotRing};
 
-struct Row { value: Own, payload: Vec<u8>, fields: Vec<WireField> }
+struct Row { audience: Option<super::audience::Audience>, value: Own, payload: Vec<u8>, fields: Vec<WireField> }
 impl Row {
     // prepareOwn reserves three personal fields (spawn, personal record and a
     // manned 2005 turret's asked aim) and one complete correction. Nested
     // buffers belong to the row across optional-section changes. They are
     // never dropped when a dead player temporarily has no body.
     fn new() -> Self {
-        Self { value: Own { payload: None, summaries: Vec::with_capacity(3) }, payload: Vec::with_capacity(768),
+        Self { audience: None, value: Own { payload: None, summaries: Vec::with_capacity(3) }, payload: Vec::with_capacity(768),
             fields: (0..3).map(|_| WireField { payload: Vec::with_capacity(96), ..Default::default() }).collect() }
     }
     // prepareOwn replaces personal fields rather than merging omissions.
@@ -63,7 +63,10 @@ impl Ring {
     pub fn latest(&self) -> Option<&Own> { self.ring.get(self.ring.newest_tick(), None).map(|&at| &self.rows[at].value) }
     pub fn has(&self, tick: f64, epoch: f64) -> bool { self.ring.has(tick as i64, Some(epoch as u32)) }
     pub fn get(&self, tick: f64, epoch: f64) -> Option<&Own> {
-        self.ring.get(tick as i64, Some(epoch as u32)).map(|&at| &self.rows[at].value)
+        self.index(tick, epoch).map(|at| &self.rows[at].value)
+    }
+    fn index(&self, tick: f64, epoch: f64) -> Option<usize> {
+        self.ring.get(tick as i64, Some(epoch as u32)).copied()
     }
     /// prepareOwn retains a missing correction's baseline body, and always
     /// replaces the personal field set. It does not retain omitted statistics.
@@ -77,6 +80,7 @@ impl Ring {
         let base = if baseline == 0. { None } else { self.ring.get(baseline as i64, Some(epoch as u32)).copied() };
         let at = self.free.pop().ok_or("own ring capacity exceeded")?;
         let (left, right) = self.rows.split_at_mut(at); let (row, right) = right.split_first_mut().unwrap();
+        row.audience = None;
         let old = base.map(|p| if p < at { &left[p].value } else { &right[p - at - 1].value });
         let payload = correction.or_else(|| old.and_then(|b| b.payload.as_deref()));
         if let Err(error) = row.write(payload, summaries) { self.free.push(at); return Err(error); }
@@ -87,6 +91,14 @@ impl Ring {
         self.ring.set_with_eviction(tick as i64, epoch as u32, at, |old, _| free.push(old))?;
         if let Some(old) = replaced { self.free.push(old); }
         Ok(Prepared { current: at, baseline: base })
+    }
+    /// Only a complete publication is eligible as a shared delta baseline.
+    pub(crate) fn complete(&mut self, tick: f64, epoch: f64, audience: super::audience::Audience) {
+        if let Some(at) = self.index(tick, epoch) { self.rows[at].audience = Some(audience); }
+    }
+    pub(crate) fn audience(&self, tick: f64, epoch: f64) -> Option<super::audience::Audience> {
+        let at = self.index(tick, epoch)?;
+        self.rows[at].audience
     }
     pub fn prepared(&self, prepared: &Prepared) -> (&Own, Option<&Own>) {
         (&self.rows[prepared.current].value, prepared.baseline.map(|at| &self.rows[at].value))

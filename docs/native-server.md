@@ -5,6 +5,9 @@ It drives the authoritative simulation (`bfe-sim`), content loaders
 (`bfe-content` and `bfe-content-native`), and `BFE-UDP/1` transport
 (`bfe-transport`) in a single native binary.
 
+See [Dedicated server fair play](dedicated-fair-play.md) for private player
+reports, recording limits, compatibility and a staged rollout of view checks.
+
 Build with `cargo build --manifest-path rust/Cargo.toml -p bfe-server --release`
 and run `bfeserver --serve`, `bfeserver --admin '{"action":"status"}'`,
 `bfeserver --version`, `bfeserver --contract` (the network contract as JSON, as
@@ -58,6 +61,14 @@ The battle rules can also be given on the command line with `--serve`, over
 also takes `--flag=value`. A key in `config.json` that is not a setting (a
 misspelling) is named on stderr at start; the file keeps it.
 
+| Additional setting | Default | Effect |
+| --- | --- | --- |
+| `worldSpectators` | `false` | Allow a live view of both teams. Leave off for competitive matches. |
+| `recordReplays` | `false` | Save the server's full battle recording locally. |
+| `manageReplays` | `false` | Use the bounded `server-review` archive when recording. Enables automatic expiry of recordings there. |
+| `enforceViewLimits` | `false` | Apply the measured view and infantry aim limits. With the default, collect counters only for those limits. |
+| `distancePilot` | `false` | Withhold selected distant enemies on 2004 maps. Qualify each map first. |
+
 ## Identity and global bans
 
 `identity.json` stores the server's long-term Ed25519 keypair: `publicKey` is
@@ -69,7 +80,10 @@ When `honorGlobalBans` is enabled, `BanCache` fetches `/v1/info` and `/v1/bans`
 from the master, pins the master's Ed25519 public key on first use in
 `master-ban-key` (`0600`), verifies the Ed25519 signature over the canonical
 JSON payload (`bans`, `issued`, `expires`), and rejects expired or tampered ban
-lists.
+lists. A failed refresh leaves the last signed list in effect until expiry.
+Directory registration retries independently. Check `network.globalBans` and
+`network.listed` in operator status. Without a valid list only local bans
+apply, and those require `localStoreOpen`.
 
 ## Game port, LAN discovery, and online directory
 
@@ -98,15 +112,14 @@ listener.
   `stateBytesPerSecond` (`burst = max(4096, rate * 0.25)`). Reliable `events`
   messages are bounded to `262144` bytes so full mission `entity-registry`
   descriptors transmit without truncation.
-- **Inbound limit (Battlefront II battles)**: while a 2005 battle is hosted,
-  every source address may send `32000` bytes a second (burst `8000`) and `120`
+- **Inbound limit** applies to both games, directly and through the relay.
+  Every source address may send `32000` bytes a second (burst `8000`) and `120`
   datagrams a second (burst `30`), checked before any byte of a datagram is
   decoded (`bfe-server/src/inbound.rs`). A datagram over either is dropped and
   counted (`inboundDropped`, `inboundDroppedBytes` in the transport metrics); a
   source with a dropped datagram in each of five seconds in a row is closed
   (`KICKED`, "inbound rate over the limit"). A seated pilot sends about 21.5 kB
-  in its worst measured second. A 2004 battle keeps the released path and
-  reports neither counter.
+  in its worst measured second. The source includes its UDP port.
 - **LAN discovery**: `LanDiscoveryResponder` listens on UDP `discoveryPort`
   (default `18452`) over IPv4 broadcast and IPv6 link-local multicast
   (`ff02::bf:1`), rate-limits per-address probes to one every `250` ms, and
@@ -148,6 +161,6 @@ heap allocations on the transport packet path.
   (Servers up to Preview 395 answer `"running"` until the endpoint closes; the
   host waits for the endpoint to close either way.)
 - `POST /admin`: bearer-authenticated (`operator-token`, mode `0600`) JSON
-  actions (`status`, `kick`, `ban`, `unban`, `stats`, `message`, `restart`,
-  `stop`) backed by `operator.sqlite` (`bans`, `scores`, and `audit` tables in
+  actions (`status`, `kick`, `ban`, `unban`, `stats`, `metrics`, `message`, `restart`,
+  `stop`, `reports`, `resolve-report`) backed by `operator.sqlite` (`bans`, `scores`, `reports` and `audit` tables in
   WAL mode).

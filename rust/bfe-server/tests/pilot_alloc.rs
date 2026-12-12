@@ -119,7 +119,7 @@ fn server_handle_input_with_pilot_record_adds_zero_extra_allocations() {
     let query = "?map=spa6&era=cw&mode=ass&side=rep&seed=41";
     let mut host = NativeWorldHost::load_for(&root, query, 1, GameFamily::Swbf2, OPEN).unwrap();
     let space_plan = plan(&Table::of(WRITES_SPACE), &Supports::of(SUPPORTS)).unwrap();
-    let welcome = host.add_player("pilot", "Pilot", false, false, false).unwrap();
+    let welcome = host.add_seeded_player("pilot", "Pilot", false, false, false, [24; 32]).unwrap();
     host.set_plan("pilot", Some(space_plan));
     host.handle_start("pilot", 0.0);
     let mut now = 0.0f64;

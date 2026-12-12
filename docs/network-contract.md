@@ -19,7 +19,7 @@ world. Its readiness state carries the validated contract to the LAN listener,
 master listing, transport hello and game session. Health checks (`/healthz`)
 inspect the advertised contract as well as process liveness.
 
-The current engine requires `bfe-sim-47`, adapter ABI 4, and own-player
+The current engine requires `bfe-sim-48`, adapter ABI 4, and own-player
 correction schema 11. The server sends the verified entity registry followed by
 a `snapshot-delta-v1` welcome and starts the shared snapshot publisher directly.
 Local and remote worlds use the same records and the same snapshot codec
@@ -60,6 +60,8 @@ presentation omits default-valued fields and cannot overwrite own replay state.
 Input and own-correction view ticks retain their fractional part. Hit-history
 interpolates same-life poses without crossing death or teleport boundaries;
 projectile catch-up retains the existing 48-tick limit and checks current walls.
+The dedicated server can impose a shorter per-player view window at input
+resolution. See [Dedicated server fair play](dedicated-fair-play.md).
 Bolt launch/terminal payloads are 130/82 bytes: fractional float64 launch time,
 integer execution tick, and primary/secondary channel identity. Prediction matches
 sound, every pellet and its impact by channel and execution tick. Old clients must
@@ -303,20 +305,25 @@ neither holds nor restarts its time, and its new craft is made the first tick
 the place is clear of that craft (never inside it); and in Enhanced a craft
 whose time is up waits up to 2 s for a player's soldier standing in its place (see
 [vehicles.md](vehicles.md)). No record kind was added. A `bfe-sim-45` peer got
-the update message. This release keeps protocol 5 and uses `bfe-sim-47`: a
+the update message. The following release kept protocol 5 and used `bfe-sim-47`. A
 2005 walker's walk clips no longer move the nodes its guns turn and slide (each
 section's turret, aimer and barrel node), which start from the model's own rest
 pose and move only with the aim and the recoil, so the AT-TE's main cannon sits
 on its turret and fires from there, and the AT-AT's head and chin guns face
 forward; and a power-up is taken when it touches the taker's own collision body
 (a soldier's or droideka's by posture), not the narrower body that rounds hit,
-so one resting against a wall can be picked up. No record kind is added. A
-`bfe-sim-46` peer gets the update message.
-Update clients and dedicated servers together. A 2004 battle publishes and exchanges
-what it did under `bfe-sim-29` and protocol 3: the same input tables,
-numeric adapter and decoder, the same snapshot and own-correction bytes, the
-same hellos, announcements and `/info` apart from the two version values, and
-the same admission on any rotation. A 2005 match names itself and its record
+so one resting against a wall can be picked up. No record kind was added. A
+`bfe-sim-46` peer got the update message.
+
+**Dedicated server fair play fix for 2004 and 2005.** `bfe-sim-48` keeps
+protocol 5, the input tables, adapter, decoder, record layouts and own
+correction format. The dedicated host owns action timing and random draws,
+can limit view age and sampled aim, and restricts snapshot contents per
+recipient. A private `player-report` event uses the existing reliable JSON lane.
+The 2004 source traffic limit now matches 2005. A `bfe-sim-47` peer gets the
+update message. Update clients and dedicated servers together.
+
+A 2005 match names itself and its record
 revisions in a `battle` descriptor in the signed server hello, and a joining
 client names the match it asks for and the revisions it implements; a client
 that lacks a required revision is refused for that match alone. Every 2005

@@ -1,5 +1,5 @@
-//! The operator records public snapshots from the publication ring. There is no
-//! synthetic player, acknowledgement, team reservation or network session.
+//! The operator records the canonical snapshots before recipient filtering.
+//! Keep recordings private. The recorder needs no network session or team slot.
 use crate::world_worker::NativeWorldHost;
 use bfe_storage::replay::{
     stream::{Setup, Stream},
@@ -11,10 +11,13 @@ pub(crate) fn start(
     w: &NativeWorldHost,
     dir: &std::path::Path,
     show_names: bool,
+    managed: bool,
 ) -> Option<Stream> {
     let header = header(w, show_names)?;
-    Stream::create(dir, &header)
-        .map_err(|e| eprintln!("Replay recording unavailable: {e}"))
+    let opened = if managed {
+        crate::archive::prepare(dir).and_then(|dir| Stream::create_with_limit(&dir, &header, crate::archive::ONE_FILE))
+    } else { Stream::create(dir, &header) };
+    opened.map_err(|e| eprintln!("Replay recording unavailable: {e}"))
         .ok()
 }
 
@@ -162,14 +165,14 @@ mod tests {
             )
             .unwrap();
             world
-                .add_player("pilot", "Pilot", false, true, false)
+                .add_seeded_player("pilot", "Pilot", false, true, false, [79; 32])
                 .unwrap();
             world.links.push(bfe_sim::gen::WirePublicationLink {
                 id: world.native_by_client["pilot"],
                 ..Default::default()
             });
             world.handle_start("pilot", 1000.);
-            let mut file = enabled.then(|| start(&world, &dir, true).unwrap());
+            let mut file = enabled.then(|| start(&world, &dir, true, false).unwrap());
             let mut digest = Sha256::new();
             let mut costs = Vec::with_capacity(3600);
             let mut packets = 0;

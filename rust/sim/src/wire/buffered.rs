@@ -17,6 +17,7 @@ impl Part {
 }
 
 pub struct Encoder {
+    current_public: crate::gen::WireField, previous_public: crate::gen::WireField,
     records: Vec<Writer>, fields: Vec<Writer>, field_count: usize,
     touched: Vec<usize>, group: Vec<usize>, grouped: Vec<usize>, groups: Vec<(usize, usize)>,
     parts: Vec<Part>, output: Vec<Vec<u8>>, world: Writer,
@@ -28,7 +29,8 @@ impl Encoder {
     /// An encoder whose field banks hold `capacity`'s world fields.
     pub fn with_capacity(max_fields: usize, capacity: super::bounds::Capacity) -> Self {
         let writers = |count| (0..count).map(|_| Writer(Vec::with_capacity(MAX_DATAGRAM))).collect();
-        Self { records: (0..SLOTS).map(|_| Writer(Vec::with_capacity(256))).collect(), fields: writers(max_fields.min(capacity.fields).saturating_mul(2)), field_count: 0,
+        let scratch = || crate::gen::WireField { payload: Vec::with_capacity(PAYLOAD), ..Default::default() };
+        Self { current_public: scratch(), previous_public: scratch(), records: (0..SLOTS).map(|_| Writer(Vec::with_capacity(256))).collect(), fields: writers(max_fields.min(capacity.fields).saturating_mul(2)), field_count: 0,
             touched: Vec::with_capacity(SLOTS), group: Vec::with_capacity(SLOTS), grouped: Vec::with_capacity(SLOTS),
             groups: Vec::with_capacity(SLOTS), parts: (0..capacity.parts).map(|_| Part::new()).collect(),
             output: (0..capacity.parts).map(|_| Vec::with_capacity(MAX_DATAGRAM)).collect(), world: Writer(Vec::with_capacity(MAX_DATAGRAM)) }
@@ -66,10 +68,15 @@ impl Encoder {
     /// The host consumes them while building its publication arena, before
     /// another baseline encode can replace this scratch result.
     pub fn encode(&mut self, current: &WireSnapshot, baseline: Option<&WireSnapshot>, interval: f64, width: PositionWidth) -> Result<&[Vec<u8>]> {
+        self.encode_for(current, baseline, interval, width, None)
+    }
+
+    pub(crate) fn encode_for(&mut self, current: &WireSnapshot, baseline: Option<&WireSnapshot>, interval: f64,
+        width: PositionWidth, views: Option<super::audience::Projection>) -> Result<&[Vec<u8>]> {
         let mut entries: [Option<&WireEntry>; SLOTS] = [None; SLOTS];
         let mut bases = [None; SLOTS];
-        for row in &current.slots { entries[codec::slot(row.slot)?] = Some(&row.entry); }
-        if let Some(base) = baseline { for row in &base.slots { bases[codec::slot(row.slot)?] = Some(&row.entry); } }
+        for row in &current.slots { if views.is_some_and(|v| !v.current.permits_entry(&row.entry)) { continue; } entries[codec::slot(row.slot)?] = Some(&row.entry); }
+        if let Some(base) = baseline { for row in &base.slots { if views.is_some_and(|v| !v.baseline.permits_entry(&row.entry)) { continue; } bases[codec::slot(row.slot)?] = Some(&row.entry); } }
         self.touched.clear();
         for slot in 0..SLOTS {
             let record = &mut self.records[slot]; record.0.clear();
@@ -89,14 +96,23 @@ impl Encoder {
         self.field_count = 0;
         let before = baseline.map_or(&[][..], |b| b.world.as_slice());
         for field in &current.world {
-            let base = before.iter().find(|b| b.id == field.id && b.schema == field.schema);
+            if views.is_some_and(|v| !v.current.permits_field(field)) { continue; }
+            let base = before.iter().find(|b| b.id == field.id && b.schema == field.schema
+                && views.is_none_or(|v| v.baseline.permits_field(b)));
+            let (field, base) = match views.as_ref() {
+                Some(v) => (v.current.project(field, &mut self.current_public)?,
+                    base.map(|b| v.baseline.project(b, &mut self.previous_public)).transpose()?),
+                None => (field, base),
+            };
             if base.is_some_and(|b| b.generation == field.generation && b.payload == field.payload) { continue; }
             if field.payload.len() > PAYLOAD { return Err("snapshot record exceeds datagram"); }
             let out = self.fields.get_mut(self.field_count).ok_or("snapshot needs too many parts")?;
             out.0.clear(); codec::field(out, field, false, base)?; self.field_count += 1;
         }
         for field in before {
-            if current.world.iter().any(|c| c.id == field.id && c.schema == field.schema) { continue; }
+            if views.is_some_and(|v| !v.baseline.permits_field(field)) { continue; }
+            if current.world.iter().any(|c| c.id == field.id && c.schema == field.schema
+                && views.is_none_or(|v| v.current.permits_field(c))) { continue; }
             let out = self.fields.get_mut(self.field_count).ok_or("snapshot needs too many parts")?;
             out.0.clear(); codec::field(out, field, true, None)?; self.field_count += 1;
         }

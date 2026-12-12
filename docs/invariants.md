@@ -68,7 +68,10 @@ sampling, the 2005 script runtime, prepared data):
   `HashMap` or `HashSet` is used only for keyed lookups;
 - randomness comes from the battle's seeded streams (`jsrt::rng` and the
   simulation's own generators), and time from the tick count, never from the
-  wall clock or the operating system;
+  wall clock or the operating system. In dedicated play the authenticated
+  transport supplies each joining player with a private simulation seed.
+  It stays server-side. A reproducible test must supply the same join seeds
+  as well as the same battle seed and commands.
 - the preparation tools use `tools/portable_math.py` for `sin`, `cos` and
   `atan2`, because their output is fingerprinted and compared between a
   player and a server.
@@ -157,8 +160,13 @@ validates them ([MULTIPLAYER.md](../MULTIPLAYER.md), "Netcode" and
 - `rust/bfe-server/tests/input_corpus.rs` (`released_input_decoder_corpus`)
   checks that the 2004 decoder accepts, rejects and reads exactly what the
   released one did.
-- `rust/bfe-server/tests/inbound_limit.rs` drops and closes a flooding player
-  over real sockets while the player beside it keeps playing.
+- `rust/bfe-server/tests/inbound_limit.rs` exercises both games over real
+  sockets. A sustained flood closes the offending session while another plays.
+- The [dedicated server fair play fix](dedicated-fair-play.md) in `bfe-sim-48`
+  changes 2004 dedicated action settlement, traffic limits and private
+  publication. Offline 2004 digests must still match. Run
+  `build/ci/fair-play.sh` for adversarial inputs, receiver baselines, evidence
+  handling and the prepared-content checks.
 - `rust/sim/tests/fuzz_2005_records.rs` and
   `rust/sim/tests/wire_record_checks.rs` fuzz and check every 2005 record
   reader; none may panic, and nothing is stored before it is checked.
