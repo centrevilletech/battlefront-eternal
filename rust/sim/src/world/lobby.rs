@@ -94,6 +94,16 @@ pub fn board_body(match_token: &str, table: &LobbyTable, pings: impl Fn(u16) -> 
     json!({"match": match_token, "tick": table.tick, "phase": table.phase, "winner": table.winner, "teams": teams, "rows": rows})
 }
 
+/// Sample a single active player's displayed kill tally without building
+/// names or allocating a complete score table. The slot distinguishes a
+/// changed roster row when comparing two observations.
+pub fn player_net_kills(w: &World, player: u32) -> Option<(u16, i32)> {
+    let slot = player_slot(w, player)?;
+    let reference = *w.sim.store.battle.characters.get(usize::from(slot))?;
+    let c = w.sim.store.character.get(reference)?;
+    c.human.then(|| (slot, clamp_i32(c.kills - 2.0 * c.team_kills)))
+}
+
 /// The roster slot of a network player's character, which the table's rows
 /// are keyed by: how a host joins a row with that player's connection. None
 /// while the player has no character on rows 0 to 255.

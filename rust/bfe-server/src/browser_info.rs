@@ -52,6 +52,8 @@ fn no_2005_family(family: &Option<bfe_family::GameFamily>) -> bool {
 #[serde(rename_all = "camelCase")]
 pub struct BrowserInfo {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub moderation: Option<bfe_online::browser::ModerationInfo>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sponsor: Option<SponsorInfo>,
@@ -287,6 +289,16 @@ pub fn browser_info_for_family(
     });
     let uptime = now_ms.saturating_sub(started_at_ms) / 1000;
     BrowserInfo {
+        moderation: (!config.moderation.moderation_network.is_empty()).then(|| {
+            let policy = &config.moderation;
+            bfe_online::browser::ModerationInfo {
+                network: policy.moderation_network.clone(),
+                verified_only: policy.verified_only,
+                minimum_account_days: policy.minimum_account_days,
+                minimum_standing_days: policy.minimum_standing_days,
+                share_reports: policy.share_reports,
+            }
+        }),
         description: clip_text(config.description.as_deref(), 280),
         sponsor: sponsor_of(config.sponsor.as_ref()),
         location: clip_text(config.location.as_deref(), 80),

@@ -10,10 +10,10 @@ use rusqlite::{params, Connection, OpenFlags};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TrySendError};
+use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, SyncSender, TrySendError};
 use std::sync::{Mutex, OnceLock};
 use std::thread::JoinHandle;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// The newest rows kept.
 pub const MAX_ROWS: u32 = 200_000;
@@ -76,6 +76,8 @@ pub struct Tally {
 /// What the world thread tells the recorder.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
+    Review(crate::review::Update),
+    Moderation { action: String, target: String, reason: String },
     Join { battle: Battle, key: String, name: String, kind: Kind },
     Leave { battle: Battle, key: String, tally: Option<Tally> },
     /// The battle ended, or (`stopped`) the server stopped it first: either closes its visits.
@@ -93,7 +95,7 @@ pub fn clean(text: &str, chars: usize) -> String {
     if cut.is_empty() { "Player".to_string() } else { cut }
 }
 
-fn now_seconds() -> u32 {
+pub(crate) fn now_seconds() -> u32 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| u32::try_from(d.as_secs()).unwrap_or(u32::MAX))
 }
 
@@ -196,6 +198,23 @@ impl Writer {
     /// Takes one event at `now` (seconds since 1970).
     pub fn take(&mut self, event: Event, now: u32) {
         match event {
+            Event::Moderation { action, target, reason } => {
+                if let Some(db) = &self.conn {
+                    if let Err(error) = db.execute(
+                        "INSERT INTO audit(time,action,id,reason) VALUES (?1*1000,?2,?3,?4)",
+                        params![now,action,target,reason],
+                    ) {
+                        (self.log)(&format!("Could not save moderation action. {error}"));
+                    }
+                }
+            }
+            Event::Review(update) => {
+                if let Some(db) = &self.conn {
+                    if let Err(error) = crate::review::write(db, update, now) {
+                        (self.log)(&format!("Could not save player report. {error}"));
+                    }
+                }
+            }
             Event::Join { battle, key, name, kind } => {
                 let name = clean(&name, 32);
                 let short: String = key.chars().take(8).collect();
@@ -212,6 +231,7 @@ impl Writer {
                 self.row(&battle, &key, &visit.name, visit.kind, tally, visit.joined, Some(now), now);
             }
             Event::End { battle, humans, tallies, stopped } => {
+                if let Some(db) = &self.conn { let _ = crate::review::prune(db, now); }
                 let how = if stopped { "stopped before its end" } else { "ended" };
                 (self.log)(&format!("battle {how}: {}/{} with {humans} human player{}", battle.game, battle.map, if humans == 1 { "" } else { "s" }));
                 // Every visit of this battle ends with it (also a battle the server stopped early: a
@@ -237,8 +257,15 @@ impl Writer {
 /// queued without end and never waited for.
 pub const QUEUE: usize = 4096;
 
+#[cfg(test)]
+pub(crate) static TEST_WRITER: Mutex<()> = Mutex::new(());
+
 static SINK: OnceLock<Mutex<Option<SyncSender<Event>>>> = OnceLock::new();
 static DROPPED_WARNED: AtomicBool = AtomicBool::new(false);
+static REPORTS_READY: AtomicBool = AtomicBool::new(false);
+
+/// The background writer has opened and checked the reports table.
+pub(crate) fn reports_ready() -> bool { REPORTS_READY.load(Ordering::Acquire) }
 
 /// Whether this service records who played: only when `recordPlayers` is on in a config that
 /// loaded without fault (a broken config file never turns recording on, whatever the default)
@@ -251,13 +278,34 @@ pub fn wanted(config_loaded: bool, record_players: bool, store_open: bool) -> bo
 /// in `dir` (see [`wanted`]): its thread writes the rows and prints the journal lines.
 pub fn install(dir: &Path) -> Option<JoinHandle<()>> {
     DROPPED_WARNED.store(false, Ordering::Relaxed);
+    REPORTS_READY.store(false, Ordering::Release);
     let (tx, rx): (SyncSender<Event>, Receiver<Event>) = sync_channel(QUEUE);
     let file: PathBuf = dir.join("operator.sqlite");
     let handle = std::thread::Builder::new().name("players".into()).spawn(move || {
         let mut writer = Writer::new(Some(&file), Box::new(|line: &str| eprintln!("{line}")));
-        for event in rx {
-            writer.take(event, now_seconds());
+        let ready = writer.conn.as_ref().is_some_and(|db| crate::review::check_writer(db).is_ok());
+        REPORTS_READY.store(ready, Ordering::Release);
+        // An empty server can sit on the same map for weeks. Expire private
+        // evidence even when no new report or match end arrives. A closed
+        // channel wakes the writer immediately and drains pending events.
+        let interval = Duration::from_secs(3600);
+        let mut last = Instant::now();
+        loop {
+            match rx.recv_timeout(interval.saturating_sub(last.elapsed())) {
+                Ok(event) => writer.take(event, now_seconds()),
+                Err(RecvTimeoutError::Disconnected) => break,
+                Err(RecvTimeoutError::Timeout) => {}
+            }
+            if last.elapsed() >= interval {
+                last = Instant::now();
+                if let Some(db) = writer.conn.as_ref().filter(|_| ready) {
+                    if let Err(error) = crate::review::prune(db, now_seconds()) {
+                        (writer.log)(&format!("Could not expire player reports. {error}"));
+                    }
+                }
+            }
         }
+        REPORTS_READY.store(false, Ordering::Release);
     }).ok()?;
     *SINK.get_or_init(|| Mutex::new(None)).lock().unwrap_or_else(|e| e.into_inner()) = Some(tx);
     Some(handle)
@@ -275,14 +323,23 @@ pub fn close(handle: Option<JoinHandle<()>>) {
 
 /// Posts an event for the recorder; nothing happens when none runs (tests, recording off).
 /// Never blocks the caller.
-pub fn note(event: Event) {
-    let Some(sink) = SINK.get() else { return };
-    if let Some(tx) = sink.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-        if let Err(TrySendError::Full(_)) = tx.try_send(event) {
+pub fn note(event: Event) { let _ = try_note(event); }
+
+/// Acknowledges a queue admission only. The writer may still encounter a disk error.
+pub(crate) fn try_note(event: Event) -> bool {
+    if matches!(event, Event::Review(_) | Event::Moderation { .. }) && !reports_ready() { return false; }
+    let Some(sink) = SINK.get() else { return false };
+    let guard = sink.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(tx) = guard.as_ref() else { return false };
+    match tx.try_send(event) {
+        Ok(()) => true,
+        Err(TrySendError::Full(_)) => {
             if !DROPPED_WARNED.swap(true, Ordering::Relaxed) {
                 eprintln!("players: event queue full ({QUEUE}); dropping events until the disk catches up");
             }
+            false
         }
+        Err(TrySendError::Disconnected(_)) => false,
     }
 }
 
@@ -573,6 +630,7 @@ mod tests {
     // Closing the recorder drains queued join/stop events to disk before the server exits.
     #[test]
     fn install_and_close_flush_queued_events_before_returning() {
+        let _writer = TEST_WRITER.lock().unwrap();
         let dir = scratch("flush");
         let store = crate::operator::OperatorStore::open(&dir).unwrap();
         let handle = install(&dir);

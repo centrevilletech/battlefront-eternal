@@ -85,17 +85,37 @@ pub fn players_auto_in(w: &mut World, handle: u32, flag: u32) {
     if let Some(p) = player(w, handle) { p.auto_respawn = flag != 0; }
 }
 
-/// world.input: his input lead is a running max that never decays (one
-/// lag spike widens his rewind window for the rest of the connection; a
-/// shrinking lead would change simulation results), and accepted input
-/// marks him awake.
+/// Input already checked for framing and epoch by the dedicated host. A life
+/// mismatch may still carry a valid spawn request, but cannot buy rewind.
+pub fn dedicated_input_in(w: &mut World, handle: u32, at: f64, lead: f64, generation: f64, accepted: bool) {
+    let future = !lead.is_finite() || lead > 120.;
+    let current = accepted && alive_body(w, handle).is_some_and(|(life, alive)| alive && life == Some(generation));
+    if let Some(policy) = player(w, handle).and_then(|p| p.policy.as_mut()) {
+        if future { policy.counts.future = policy.counts.future.saturating_add(1); }
+        if accepted && !current { policy.counts.stale_life = policy.counts.stale_life.saturating_add(1); }
+    }
+    players_input_in(w, handle, at, if current { lead } else { f64::NAN }, u32::from(accepted && !future));
+}
+
+/// Only accepted movement can wake a player or contribute to the lead estimate.
 pub fn players_input_in(w: &mut World, handle: u32, at: f64, lead: f64, accepted: u32) {
     let Some(p) = player(w, handle) else { return };
-    if lead.is_finite() {
-        let bounded = v8math::max(0.0, v8math::min(MAX_INPUT_LEAD_TICKS, lead));
-        p.input_lead_ticks = Some(v8math::max(p.input_lead_ticks.unwrap_or(0.0), bounded));
+    if let Some(policy) = p.policy.as_mut() {
+        if accepted == 0 {
+            policy.counts.rejected = policy.counts.rejected.saturating_add(1);
+            return;
+        }
+        policy.counts.accepted = policy.counts.accepted.saturating_add(1);
     }
-    if accepted != 0 { p.heard(at); }
+    if accepted == 0 { return; }
+    if lead.is_finite() && at.is_finite() {
+        let bounded = v8math::max(0.0, v8math::min(MAX_INPUT_LEAD_TICKS, lead));
+        p.input_lead_ticks = Some(match p.policy.as_mut() {
+            Some(policy) => policy.accepted_lead(p.input_lead_ticks, bounded, at),
+            None => v8math::max(p.input_lead_ticks.unwrap_or(0.0), bounded),
+        });
+    }
+    p.heard(at);
 }
 
 /// `p.unit.generation` and `p.unit.alive`, through his connection.
@@ -104,6 +124,17 @@ fn alive_body(w: &mut World, handle: u32) -> Option<(Option<f64>, bool)> {
     let unit = crate::battle::f4_connections::wire_view_in(&mut w.battle, &w.sim.store, &character)?.unit?;
     let u = w.sim.store.unit.get(unit)?;
     Some((Some(u.generation), u.alive))
+}
+
+/// Read the player's current server-owned infantry pose for an authorized
+/// moderation clip. Missing, eliminated and seated bodies leave a gap.
+pub fn review_pose(w: &World, handle: u32) -> Option<([f64; 3], f64, f64)> {
+    let character = w.input.players.pool.get(handle as usize)?.character.as_ref()?;
+    let unit = crate::battle::f4_connections::wire_view_in(&w.battle, &w.sim.store, character)?.unit?;
+    let u = w.sim.store.unit.get(unit)?;
+    if !u.alive || u.seat.is_some() { return None; }
+    let pos = u.position();
+    Some(([pos.x, pos.y, pos.z], u.aim_yaw(), u.generation))
 }
 
 /// world.fire: a reliable trigger edge for a living, connected player.

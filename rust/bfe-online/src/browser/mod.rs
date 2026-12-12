@@ -621,6 +621,9 @@ pub struct RawSponsor {
     pub logo: Option<String>,
 }
 
+mod moderation;
+pub use moderation::ModerationInfo;
+
 // Deserialized server listing entry from the master server (`GET /v1/servers`),
 // LAN discovery (`BFE-LAN/1`), or direct `/info` query (the desktop host).
 // Uses `#[serde(default)]` across fields so partial LAN or mock entries parse
@@ -744,6 +747,9 @@ pub struct ServerEntry {
         deserialize_with = "crate::mods::deserialize_optional_bool"
     )]
     pub allow_client_mods: Option<bool>,
+    // Append optional fields after the released positional layout.
+    #[serde(default, deserialize_with = "moderation::read", skip_serializing_if = "Option::is_none")]
+    pub moderation: Option<ModerationInfo>,
 }
 
 impl ServerEntry {

@@ -1,12 +1,12 @@
 # Network contract for both games
 
 The client and dedicated server in this release use application protocol 5
-and simulation revision `bfe-sim-47`. The release before it (Preview 464) used protocol 5 and
+and simulation revision `bfe-sim-48`. The previous revision was `bfe-sim-47`. Preview 464 used protocol 5 and
 `bfe-sim-46`, the one before that (Preview 462) protocol 5 and `bfe-sim-45`, the one before that (Preview 460) protocol 5 and `bfe-sim-44`, the one before that (Preview 458) protocol 5 and `bfe-sim-43`, the one before that (Preview 457) protocol 5 and `bfe-sim-42`, the one before that (Preview 453) protocol 5 and `bfe-sim-41`, the one before that (Preview 445) protocol 5 and `bfe-sim-40`, the one before that (Preview 443) protocol 5 and `bfe-sim-39`, the one before that protocol 5 and `bfe-sim-38`, the one before that protocol 5 and `bfe-sim-37`, the one before that protocol 5 and `bfe-sim-36`, Preview 398 protocol 5 and `bfe-sim-35`, Preview 396 protocol 5 and `bfe-sim-34`, Preview 394 protocol 5 and `bfe-sim-33`, Preview 393 protocol 5 and `bfe-sim-31`; Preview 391 used protocol 4 and `bfe-sim-30`. Both programs must be from a compatible release to play
 online. Both games play online.
 
-Three things are kept apart below: what a 2004 battle exchanges (exactly what
-it did before, apart from two version values), what the 2005 game's network
+Three things are kept apart below. They cover what a 2004 battle exchanges,
+what the 2005 game's network
 path implements and how far it is reachable, and the drafts that later 2005
 features will fill in without another protocol change.
 
@@ -32,8 +32,8 @@ features will fill in without another protocol change.
 
 ## A 2004 battle
 
-A 2004 battle uses the same messages with protocol 5 and `bfe-sim-47` as
-it did in Preview 391 with protocol 4 and `bfe-sim-30`. This applies to
+A 2004 battle keeps its input and snapshot formats with protocol 5 and
+`bfe-sim-48`. This applies to
 every rotation, including one that also plays 2005 maps.
 
 - The hellos, the admission and its refusal texts, `/info`, the LAN reply,
@@ -47,14 +47,15 @@ every rotation, including one that also plays 2005 maps.
 - The discovery and signed-hello readers keep their tolerance for extensions
   they do not know, including an explicit `family`, a lone `mode` and a
   `families` list of any members.
-- Snapshots, own corrections, events and the journal are byte for byte the
-  same. A 2004 battle uses the fixed 2004 position box, 256 working entries,
+- Dedicated snapshots omit private detail and use the receiving player's
+  actual baseline. The [fair play fix](dedicated-fair-play.md) also adds a
+  reliable private report command. A 2004 battle uses the fixed 2004 position box, 256 working entries,
   192 world fields, 256 known identities, 512 rows and at most 32 parts a
   snapshot.
 - A 2004 load never reads, checks or keeps 2005 class movement numbers, so
   they cannot refuse it.
 
-This is proven against the released build: generated corpora of the numeric
+Earlier release checks included generated corpora of the numeric
 adapter, both writers, the sender's edges, the discovery and signed-hello
 readers and the admission decisions, each compared with a capture from the
 released code; 2004 world digests on eight maps; and byte comparisons of the

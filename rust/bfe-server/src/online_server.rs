@@ -150,6 +150,7 @@ pub struct OnlineServer {
     pub query: String,
     pub master: Arc<MasterClient>,
     pub bans: Arc<Mutex<BanCache<MasterClient>>>,
+    network_bans: Option<Mutex<BanCache<MasterClient>>>,
     pub reflexive: Arc<Mutex<ReflexiveMap>>,
     pub offers: Arc<Mutex<HashMap<String, Instant>>>,
     pub beats: Arc<Mutex<u64>>,
@@ -166,6 +167,9 @@ pub struct OnlineServer {
     is_banned: Arc<dyn Fn(&str) -> bool + Send + Sync>,
     stop: Arc<AtomicBool>,
     worker: Mutex<Option<JoinHandle<()>>>,
+    delivery_store: std::path::PathBuf,
+    moderation_worker: Mutex<Option<JoinHandle<()>>>,
+    refreshing: Mutex<()>,
     /// The battle being played once it is no longer the one this server started with: the
     /// registration, the signalling connection and the relay allocations carry on across a battle
     /// change, and only these details change (see [`Self::next_battle`]).
@@ -206,10 +210,14 @@ impl OnlineServer {
             identity.clone(),
             config.online_notice_accepted,
         )?);
-        let bans = Arc::new(Mutex::new(BanCache::new(
-            Arc::clone(&master),
-            directory.join("master-ban-key"),
+        let pin = directory.join("master-ban-key");
+        let bans = Arc::new(Mutex::new(BanCache::directory(
+            Arc::clone(&master), pin.clone(), master.base_url(), None,
         )));
+        let network_bans = (!config.moderation.moderation_network.is_empty()).then(|| {
+            let request = config.moderation.request(config.honor_global_bans);
+            Mutex::new(BanCache::directory(Arc::clone(&master), pin, master.base_url(), Some((&id, request))))
+        });
         let content = config
             .content
             .clone()
@@ -231,6 +239,7 @@ impl OnlineServer {
             query,
             master,
             bans,
+            network_bans,
             reflexive: Arc::new(Mutex::new(ReflexiveMap::default())),
             offers: Arc::new(Mutex::new(HashMap::new())),
             beats: Arc::new(Mutex::new(0)),
@@ -244,6 +253,9 @@ impl OnlineServer {
             is_banned,
             stop: Arc::new(AtomicBool::new(false)),
             worker: Mutex::new(None),
+            delivery_store: directory.join("operator.sqlite"),
+            moderation_worker: Mutex::new(None),
+            refreshing: Mutex::new(()),
             battle: RwLock::new(None),
             logo,
             logo_sent: Mutex::new(None),
@@ -392,19 +404,45 @@ impl OnlineServer {
             .unwrap_or(false)
     }
 
-    fn refresh_bans(&self) -> Result<(), String> {
-        let mut next = self.bans.lock().map_err(|_| "ban cache unavailable")?.for_refresh();
-        next.refresh()?;
-        *self.bans.lock().map_err(|_| "ban cache unavailable")? = next;
+    fn refresh_one(cache: &Mutex<BanCache<MasterClient>>) -> Result<(), String> {
+        let mut next = cache.lock().map_err(|_| "ban cache unavailable")?.for_refresh();
+        if let Err(err) = next.refresh() {
+            if let Ok(mut current) = cache.lock() { current.failed(&err); }
+            return Err(err);
+        }
+        *cache.lock().map_err(|_| "ban cache unavailable")? = next;
+        Ok(())
+    }
+
+    fn access(&self) -> crate::trust::Access {
+        let global = self.bans.lock().ok().and_then(|b| b.snapshot.clone());
+        let network = self.network_bans.as_ref().and_then(|cache| cache.lock().ok()?.snapshot.clone());
+        crate::trust::Access::ready(&self.config, &self.id, global, network)
+    }
+
+    fn install_access(&self) -> Result<(), String> {
+        let access = self.access();
         if let Some(udp) = &self.udp {
             let mut udp = udp.lock().map_err(|_| "game port unavailable")?;
+            udp.access = access;
+            let now = crate::bans::now();
             for id in udp.players() {
-                if self.globally_banned(&id) {
-                    udp.kick(&id, "You are banned from online play.");
+                if let Some(reason) = udp.access.refusal(&id, true, now) {
+                    udp.kick(&id, reason.message());
                 }
             }
         }
         Ok(())
+    }
+
+    /// Refresh both signed decisions, serialized with the periodic refresh.
+    pub fn refresh_bans(&self) -> Result<(), String> {
+        let _refresh = self.refreshing.lock().map_err(|_| "ban refresh unavailable")?;
+        // Failure of one authority must never suppress the other.
+        let global = if self.config.honor_global_bans { Self::refresh_one(&self.bans) } else { Ok(()) };
+        let network = if let Some(cache) = &self.network_bans { Self::refresh_one(cache) } else { Ok(()) };
+        self.install_access()?;
+        global.and(network)
     }
 
     /// Returns the STUN `(host, port)` pair (`OnlineServer.stunServer()`): the configured one,
@@ -586,6 +624,13 @@ impl OnlineServer {
             &reflexive,
             &self.host_addresses(),
         );
+        status["globalBans"] = if self.config.honor_global_bans {
+            self.bans.lock().map(|cache| cache.health()).unwrap_or_else(|_| serde_json::json!({"valid":false,"error":"cache"}))
+        } else { serde_json::json!({"enabled":false}) };
+        status["networkBans"] = self.network_bans.as_ref().map(|cache| {
+            cache.lock().map(|b| b.health()).unwrap_or_else(|_| serde_json::json!({"valid":false,"error":"cache"}))
+        }).unwrap_or_else(|| serde_json::json!({"enabled":false}));
+        status["moderation"] = serde_json::json!(self.config.moderation);
         let drops = self.master.signal_drops.load(Ordering::Relaxed);
         if drops != 0 { status["signalQueueRefused"] = Value::from(drops); }
         status
@@ -667,15 +712,16 @@ impl OnlineServer {
         if !is_hex_64(&m.from) {
             return;
         }
-        if (self.is_banned)(&m.from) || self.globally_banned(&m.from) {
-            return;
-        }
+        let refusal = if (self.is_banned)(&m.from) {
+            Some(bfe_online::rendezvous::Refusal::Local)
+        } else { self.access().refusal(&m.from, false, crate::bans::now()) };
         let Ok(signal) = serde_json::from_str::<Value>(&m.payload) else {
             return;
         };
 
         // Handle map-rotation readiness probe (`m.type === "matchProbe"`).
         if m.msg_type == "matchProbe" || signal.get("matchProbe").is_some() {
+            if refusal.is_some() { return; }
             if let Some(obj) = signal.as_object() {
                 if m.msg_type == "matchProbe"
                     && obj.get("type").and_then(|v| v.as_str()) == Some("matchProbe")
@@ -735,6 +781,12 @@ impl OnlineServer {
             offers.insert(m.from.clone(), now);
         }
 
+        if let Some(reason) = refusal {
+            let _ = self.master.signal(&m.from, &serde_json::json!({
+                "type":"reject", "udp":1, "nonce":nonce, "reason":reason,
+            }));
+            return;
+        }
         let Some(candidates_val) = signal.get("candidates") else {
             return;
         };
@@ -958,19 +1010,20 @@ impl OnlineServer {
     /// (`async start()`: 20 s heartbeats, 120 s global ban refresh + kick,
     /// 60 s STUN re-discovery, and 3 s reconnect backoff).
     pub fn start(self: &Arc<Self>) -> Result<(), String> {
-        if self.config.honor_global_bans {
-            self.refresh_bans()?;
+        // A still-valid signed cache can admit players while the directory
+        // is slow to answer the first refresh after a restart.
+        let cached = self.access();
+        let now = crate::bans::now();
+        if (!self.config.honor_global_bans || cached.global.as_ref().is_some_and(|s| s.valid(now)))
+            && (self.network_bans.is_none() || cached.member(now)) {
+            self.install_access()?;
         }
-        let listing = self.listing();
-        let reply = self
-            .master
-            .request("/v1/servers", "POST", Some(&listing), 0)
-            .map_err(|e| e.message)?;
-        self.send_logo_if_wanted(&reply);
-        self.listed.store(true, Ordering::Relaxed);
-        self.learn_master_stun();
+        if self.refresh_bans().is_err() {
+            eprintln!("Online admission refresh failed. Check globalBans and networkBans in operator status.");
+        }
         let (events_tx, events_rx): (SyncSender<MasterEvent>, Receiver<MasterEvent>) = mpsc::sync_channel(64);
-        self.master.connect(events_tx.clone())?;
+        let mut connected = self.register(&events_tx).is_ok();
+        if !connected { eprintln!("Directory registration failed. Retrying in the background."); }
         self.discover();
 
         self.stop.store(false, Ordering::SeqCst);
@@ -980,6 +1033,7 @@ impl OnlineServer {
             .name("bfe-online-loop".to_string())
             .spawn(move || {
                 let mut last_beat = Instant::now();
+                let mut reconnect = last_beat + Duration::from_secs(3);
                 let mut last_ban = Instant::now();
                 let mut last_maint = Instant::now();
                 // Until a reflexive address is known, discovery is retried after 5, 10, 20 and
@@ -991,22 +1045,9 @@ impl OnlineServer {
                             server.handle_signal(&sig);
                         }
                         Ok(MasterEvent::Disconnected) => {
-                            // Reconnect loop with 3-second backoff (`reconnect()`).
-                            while !stop.load(Ordering::Relaxed) {
-                                thread::sleep(Duration::from_secs(3));
-                                if stop.load(Ordering::Relaxed) {
-                                    break;
-                                }
-                                let listing = server.listing();
-                                if server
-                                    .master
-                                    .request("/v1/servers", "POST", Some(&listing), 0)
-                                    .is_ok()
-                                    && server.master.connect(events_tx.clone()).is_ok()
-                                {
-                                    break;
-                                }
-                            }
+                            connected = false;
+                            server.listed.store(false, Ordering::Relaxed);
+                            reconnect = Instant::now() + Duration::from_secs(3);
                         }
                         Err(mpsc::RecvTimeoutError::Timeout) => {}
                         Err(mpsc::RecvTimeoutError::Disconnected) => break,
@@ -1015,17 +1056,23 @@ impl OnlineServer {
 
                     // 20-second directory heartbeat (`setInterval(..., 20000)`).
                     let now = Instant::now();
-                    if now.duration_since(last_beat) >= Duration::from_secs(20) {
+                    // Never block the ban refresh timer in a reconnect loop.
+                    if !connected && now >= reconnect {
+                        connected = server.register(&events_tx).is_ok();
+                        reconnect = Instant::now() + Duration::from_secs(3);
+                        last_beat = now;
+                    }
+                    if connected && now.duration_since(last_beat) >= Duration::from_secs(20) {
                         last_beat = now;
                         let beat = server.beat();
                         server.listed.store(beat.is_ok(), Ordering::Relaxed);
                     }
-                    // 120-second global ban list refresh + active player eviction (`setInterval(..., 120000)`).
+                    // Only fall back to synchronous refresh if the dedicated worker failed (`setInterval(..., 120000)`).
                     if now.duration_since(last_ban) >= Duration::from_secs(120) {
                         last_ban = now;
-                        if server.config.honor_global_bans {
-                            let _ = server.refresh_bans();
-                        }
+                        let covered = server.moderation_worker.lock().ok()
+                            .is_some_and(|handle| handle.as_ref().is_some_and(|h| !h.is_finished()));
+                        if !covered { let _ = server.refresh_bans(); }
                     }
                     // 60-second STUN reflexive mapping refresh (`setInterval(..., 60000)`).
                     if now.duration_since(last_maint) >= Duration::from_secs(60) {
@@ -1046,6 +1093,22 @@ impl OnlineServer {
         if let Ok(mut guard) = self.worker.lock() {
             *guard = Some(handle);
         }
+        if self.config.honor_global_bans || self.network_bans.is_some() {
+            let server = Arc::clone(self);
+            match thread::Builder::new().name("bfe-moderation".into()).spawn(move || server.moderate()) {
+                Ok(handle) => *self.moderation_worker.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle),
+                Err(_) => eprintln!("Moderation worker unavailable. The directory loop will refresh bans. Reports stay queued."),
+            }
+        }
+        Ok(())
+    }
+
+    fn register(&self, events: &SyncSender<MasterEvent>) -> Result<(), String> {
+        let reply = self.master.request("/v1/servers", "POST", Some(&self.listing()), 0).map_err(|e| e.message)?;
+        self.send_logo_if_wanted(&reply);
+        self.learn_master_stun();
+        self.master.connect(events.clone())?;
+        self.listed.store(true, Ordering::Relaxed);
         Ok(())
     }
 
@@ -1073,11 +1136,46 @@ impl OnlineServer {
         }
     }
 
+    // HTTP refreshes and clip delivery must not delay TURN maintenance,
+    // signalling or the game loop. Refresh has priority over pending reports.
+    fn moderate(&self) {
+        let mut db = None;
+        let mut warned = false;
+        let mut until = Instant::now() + Duration::from_secs(120);
+        while !self.stop.load(Ordering::Acquire) {
+            if Instant::now() >= until {
+                until = Instant::now() + Duration::from_secs(120);
+                let _ = self.refresh_bans();
+                if self.stop.load(Ordering::Acquire) { break; }
+            }
+            let at = crate::bans::now();
+            if let Some(dest) = self.access().sharing(at) {
+                // Never hold a game or database lock during a network request.
+                if db.is_none() { db = crate::delivery::open(&self.delivery_store).ok(); }
+                let ok = db.as_ref().is_some_and(|db| crate::delivery::send_one(
+                    db, dest, &self.identity, &self.master, at.as_secs().try_into().unwrap_or(u32::MAX),
+                ).is_ok());
+                if !ok && !warned { eprintln!("Report sender cannot update the local queue. Check operator storage."); }
+                warned = !ok;
+                if !ok { db = None; }
+            }
+            let remaining = until.saturating_duration_since(Instant::now());
+            thread::park_timeout(if self.config.moderation.share_reports {
+                remaining.min(Duration::from_secs(4))
+            } else { remaining });
+        }
+    }
+
     /// Unregisters the server (`DELETE /v1/servers/:id`) and stops the signaling thread
     /// (`async close()`).
     pub fn close(&self) {
         self.stop.store(true, Ordering::SeqCst);
         self.master.close();
+        let moderation = self.moderation_worker.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(handle) = moderation {
+            handle.thread().unpark();
+            let _ = handle.join();
+        }
         if let Ok(mut guard) = self.worker.lock() {
             if let Some(handle) = guard.take() {
                 let _ = handle.join();

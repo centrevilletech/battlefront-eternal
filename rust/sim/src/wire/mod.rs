@@ -45,3 +45,4 @@ pub(crate) mod publish_module;
 pub(crate) mod store_source;
 #[cfg(test)]
 mod position_tests;
+pub mod audience;

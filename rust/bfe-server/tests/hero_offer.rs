@@ -33,7 +33,7 @@ fn a_declined_hero_offer_passes_to_the_next_human_at_once() {
     // Four players, two on each team.
     for n in 0..4 {
         let id = format!("{n:064x}");
-        host.add_player(&id, &format!("Player {n}"), false, false, false).unwrap();
+        host.add_seeded_player(&id, &format!("Player {n}"), false, false, false, [n as u8; 32]).unwrap();
         host.handle_start(&id, now);
     }
     let step = |host: &mut NativeWorldHost, now: &mut f64| {

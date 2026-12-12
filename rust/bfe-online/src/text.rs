@@ -2,6 +2,15 @@
 // breaks a line or turns the direction of what follows, which could stretch a row, push panels off
 // the screen or make a name read as something else.
 
+/// Local controls use a private envelope. Unknown versions must ignore the
+/// command instead of showing it in public chat.
+pub fn player_command(text: &str) -> Option<&'static str> {
+    let word = text.split_whitespace().next()?;
+    ["/players", "/mute", "/unmute", "/admin", "/vote"]
+        .into_iter()
+        .find(|name| word.eq_ignore_ascii_case(name))
+}
+
 // C0 and C1 controls and DEL, line and paragraph separators, and the direction marks, embeddings,
 // overrides and isolates.
 pub fn is_hidden_control(c: char) -> bool {

@@ -785,6 +785,37 @@ impl super::publisher::World for PublicationWorld<'_> {
             ack: self.source.mailbox(&self.w,peer.id).map_or(0.,|m|m.state.ack), ack_tick: self.source.mailbox(&self.w,peer.id).map_or(0.,|m|m.state.ack_tick), discarded_input: self.source.mailbox(&self.w,peer.id).map_or(0.,|m|m.state.discarded),
             discarded_actions }
     }
+    fn audience(&self, peer: u32, actor: super::publisher::Actor, measure: bool) -> super::audience::Audience {
+        use crate::gen::{Member, UnitBody};
+        let mut view = super::audience::Audience::default();
+        if !actor.present || actor.spectator { return view; }
+        let store = &self.w.sim.store;
+        if self.source.mission.is_some() {
+            // A roster index is neither a transport peer nor a body slot. Resolve the
+            // current qualified connection, including a human waiting to deploy.
+            view.offer = self.source.peers.iter().find(|p| p.id == peer)
+                .and_then(|p| p.character.as_ref())
+                .and_then(|h| crate::battle::f4_connections::wire_character_in(self.w.battle, store, h))
+                .and_then(|r| store.battle.characters.iter().position(|c| *c == r))
+                .and_then(|at| u16::try_from(at).ok());
+        }
+        if !measure || self.w.movement.family() != bfe_family::GameFamily::Swbf1 { return view; }
+        let (Some((id, life)), Some(at)) = (actor.unit, actor.position) else { return view };
+        let Some(me) = store.unit.reference(id as u32).and_then(|r| store.unit.get(r)) else { return view };
+        if me.generation != life || !me.alive || me.seat.is_some() || me.combat.has_remotes { return view; }
+        // Experimental infantry-only range policy. A map must be qualified for
+        // sightlines, radar and scripted cues before the operator enables it.
+        for member in &store.units.list {
+            let Member::Unit(r) = member else { continue };
+            let Some(other) = store.unit.get(*r) else { continue };
+            if other.removed || other.hero || other.seat.is_some() || other.team == me.team
+                || !matches!(me.team, 1. | 2.) || !matches!(other.team, 1. | 2.) { continue; }
+            let pos = match &other.soldier { UnitBody::Soldier(s) => s.position, UnitBody::Droideka(d) => d.position };
+            let (dx, dz) = (pos[0] - at[0], pos[2] - at[2]);
+            if dx * dx + dz * dz > 600. * 600. { view.hide(r.slot); }
+        }
+        view
+    }
     fn summaries(&mut self, peer: u32, epoch: f64, fields: &mut super::publisher::Fields) -> super::codec::Result<()> {
         self.source.own_summaries(&mut self.w,peer,epoch)?;
         fields.clear(); for field in self.source.own_stagger.entries.iter().filter_map(|e| e.field.as_ref()) { fields.push(field)?; } Ok(())

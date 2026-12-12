@@ -4,6 +4,7 @@
 //! them. The host admits connections and input through `module`; nothing
 //! of a tick is decided outside Rust.
 pub mod controls;
+pub mod fair_play;
 pub mod owner;
 pub mod views;
 pub mod commands;

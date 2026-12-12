@@ -232,7 +232,7 @@ fn plain_admission(err: &str, config: &ServerConfig) -> String {
 /// Interactive live server administration submenu (`async function adminMenu(io)`).
 fn admin_menu(stdin: &mut io::StdinLock<'_>, directory: &Path, port: u16) -> io::Result<()> {
     println!(
-        "1  Status and players\n2  Kick player\n3  Ban identity\n4  Unban identity\n5  Player statistics\n6  Server message\n7  Restart match"
+        "1  Status and players\n2  Kick player\n3  Ban identity\n4  Unban identity\n5  Player statistics\n6  Server message\n7  Restart match\n8  Player reports\n9  Resolve report"
     );
     let choice = prompt(stdin, "Admin choice: ")?;
     let request = match choice.as_str() {
@@ -265,6 +265,16 @@ fn admin_menu(stdin: &mut io::StdinLock<'_>, directory: &Path, port: u16) -> io:
             Some(json!({"action": "message", "text": text}))
         }
         "7" => Some(json!({"action": "restart"})),
+        "8" => {
+            let number = prompt(stdin, "Report number (blank for open reports) ")?;
+            if number.is_empty() { Some(json!({"action":"reports"})) }
+            else { Some(json!({"action":"reports","number":number.parse::<u32>().unwrap_or(0)})) }
+        }
+        "9" => {
+            let number = prompt(stdin, "Report number ")?.parse::<u32>().unwrap_or(0);
+            let decision = prompt(stdin, "Decision (reviewed, dismissed, inconclusive) ")?;
+            Some(json!({"action":"resolve-report","number":number,"decision":decision}))
+        }
         _ => None,
     };
     if let Some(req) = request {
@@ -440,19 +450,8 @@ fn launch_match(
     *control.status.write().unwrap_or_else(|e| e.into_inner()) = "loading".to_string();
     let identity = ServerIdentity::load(directory)?;
     let op_for_ban = Arc::clone(operator);
-    let online_for_ban = Arc::clone(control);
-    // Combined ban predicate (`isBanned(id)`): checks local `operator.sqlite` bans and global master bans.
-    let is_banned = move |peer_id: &str| -> bool {
-        if op_for_ban.banned(peer_id) {
-            return true;
-        }
-        if let Some(online) = online_for_ban.online.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-            if online.globally_banned(peer_id) {
-                return true;
-            }
-        }
-        false
-    };
+    // The game port separately checks its verified online snapshots on every path.
+    let is_banned = move |peer_id: &str| op_for_ban.banned(peer_id);
     let op_for_score = Arc::clone(operator);
     let on_score =
         move |match_id: &str, id: &str, name: &str, kills: i64, deaths: i64, points: i64| {
@@ -520,7 +519,7 @@ fn launch_match(
                     directory,
                     &contract_json,
                     query,
-                    Some(udp),
+                    Some(Arc::clone(&udp)),
                     browser_fn,
                     is_local_banned,
                 ) {
@@ -538,6 +537,7 @@ fn launch_match(
                         }
                     }
                     Err(err) => {
+                        if let Ok(mut game) = udp.lock() { game.directory_unavailable(config); }
                         *control.error.write().unwrap_or_else(|e| e.into_inner()) = Some(err.clone());
                         eprintln!("Online registration: {err}");
                     }
@@ -585,6 +585,11 @@ fn serve(directory: &Path, operator_port: u16, rules: &cli::RuleFlags) -> Result
     config.replay_directory=Some(directory.join("replays"));
     for bad in config.apply_env(|name| std::env::var(name).ok()) {
         eprintln!("bfeserver: ignoring unusable environment value {bad}");
+    }
+    if not_started.is_none() {
+        if let Err(error) = config.moderation.check_online(config.online_notice_accepted) {
+            not_started = Some(("fault", error));
+        }
     }
     // Whether the config file loaded; a broken one serves the defaults but never records players.
     let config_loaded = not_started.is_none();
@@ -700,13 +705,16 @@ fn serve(directory: &Path, operator_port: u16, rules: &cli::RuleFlags) -> Result
                 for bad in saved.apply_env(|name| std::env::var(name).ok()) {
                     eprintln!("bfeserver: ignoring unusable environment value {bad}");
                 }
+                saved.moderation.check_online(saved.online_notice_accepted)?;
                 rules.apply(&mut saved);
                 saved.gate = bfe_family::Gate::BUILT;
                 bfe_server::config::check_families(&saved.rotation, saved.gate)?;
                 // As at startup: the random order, then an initial entry with content.
                 rotation::randomize_order(&mut saved, rotation::random_below);
                 rotation::skip_missing_first(&mut saved);
-                if players_handle.is_none() && bfe_server::players::wanted(true, saved.record_players, operator.is_open()) {
+                if !saved.record_players {
+                    bfe_server::players::close(players_handle.take());
+                } else if players_handle.is_none() && bfe_server::players::wanted(true, saved.record_players, operator.is_open()) {
                     players_handle = bfe_server::players::install(directory);
                 }
                 launch_match(directory, &saved, &operator, &control, started_at,

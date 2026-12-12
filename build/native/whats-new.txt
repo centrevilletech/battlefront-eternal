@@ -4,5 +4,7 @@
 # The game shows them once after it updates (What's new), in the update notice, and in Options,
 # UPDATES under separate NEW and BUG FIXES headings. Lines starting with # are comments and are
 # not shown. Write them for each preview in the change that merges it; no dashes between words.
-New: The Windows installer now gives the game its logo in Search, the Start menu, the desktop shortcut and the list of installed apps. If you already have the game, run the new installer once to get it.
-Fixed: Windows Search and the Start menu showed a plain default icon for Battlefront Eternal instead of its logo. The new installer is at battlefronteternal.com/download.
+New: Type /report in multiplayer chat to privately report a player to the server operator. On participating servers you can also share a short gameplay clip with moderators.
+New: Server groups can share bans. The server browser shows which matches require a verified Battlefront Eternal profile or offer report clips.
+New: Players can check suspensions and appeal them with the game's account commands. Ordinary matches still work without an account.
+Fixed: The dedicated server now keeps hero offers private and checks the timing of repeated actions in both games.

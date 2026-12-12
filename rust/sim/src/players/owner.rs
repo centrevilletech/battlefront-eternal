@@ -18,6 +18,7 @@ pub const ONLINE_PLAYOUT_MAX_TICKS: f64 = 10.0;
 /// One of his trigger presses this tick (FireCommands.take's shots).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Shot {
+    pub draw: Option<f64>,
     pub id: f64,
     pub tick: f64,
     pub late: f64,
@@ -221,6 +222,7 @@ pub struct Player {
     pub disconnected_at: Option<f64>,
     pub last_input_at: f64,
     pub inputs_stale: bool,
+    pub(crate) policy: Option<Box<super::fair_play::Policy>>,
     pub input_lead_ticks: Option<f64>,
     pub controls: Controls,
     /// FireCommands: its state, with the take's shots beside it.
@@ -252,7 +254,7 @@ impl Player {
         Self {
             mailbox, character: None, spectator: false, reliable_fire: false, separate_actions: false, team_select: true,
             auto_respawn: false, ordinal: 0.0, team: 0.0, recon_key: None, disconnected_at: None, last_input_at: at,
-            inputs_stale: false, input_lead_ticks: None, controls: Controls::new(), fire: Self::fire_lane(), actions: Self::actions_lane(),
+            inputs_stale: false, policy: None, input_lead_ticks: None, controls: Controls::new(), fire: Self::fire_lane(), actions: Self::actions_lane(),
             action_entries, action_humans: Vec::with_capacity(16),
             actions_taken: Vec::with_capacity(64), human_taken: Vec::with_capacity(16 * capacity.max(1)), looks: Vec::with_capacity(2048), changed: true, applied: false, stopped: false,
         }

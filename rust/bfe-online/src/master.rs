@@ -230,6 +230,7 @@ impl MasterClient {
     ) -> Self {
         let config = Config::builder()
             .http_status_as_error(false)
+            .max_redirects(0)
             .timeout_global(Some(timeout))
             .ip_family(ip_family.into_ureq())
             .build();
@@ -317,7 +318,7 @@ impl MasterClient {
     // once after `self.retry_delay` (750ms) when a transport error occurs.
     // Non-idempotent `POST` requests and explicit HTTP 4xx/5xx responses fail
     // immediately without retrying, matching `request()` in the online master client.
-    fn request_master<T: serde::de::DeserializeOwned>(
+    pub(crate) fn request_master<T: serde::de::DeserializeOwned>(
         &self,
         method: &str,
         route: &str,
@@ -403,7 +404,7 @@ impl MasterClient {
         // On HTTP 4xx/5xx, prefer the master's structured `{ "error": "..." }`
         // message (`result.error || ...` in the online master client), falling back
         // to `"Request failed (<status>)"` when the body is not a JSON error object.
-        if status >= 400 {
+        if !(200..300).contains(&status) {
             if let Ok(env) = serde_json::from_str::<ErrorEnvelope>(&text) {
                 if let Some(msg) = env.error.filter(|s| !s.is_empty()) {
                     return Err(RequestOutcome::HttpError(msg));

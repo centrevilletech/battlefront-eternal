@@ -53,8 +53,8 @@ Steam versions of both originals are the reference for behavior. Multiplayer is 
 | Planned: the client exports server world data as an alternative | Upload a versioned gameplay-only bundle; server setup asks for its path and validates it |
 | Missing content means spectator-only; mixed playlists stay joinable | Lobby/scoreboard view without assets; 3D spectating only with renderable content |
 | New public service repositories use GPL-3.0-only | No retail data in releases |
-| Locally generated player identities are always allowed | No mandatory Steam/email/Discord account or verification-only server mode |
-| Global bans with operator choice | Optional shared ban list; each operator can honor or ignore it independently of local bans |
+| Local profiles by default | Ordinary matches require no account. Enrolled servers can restrict participation to verified BFE profiles with minimum age and standing |
+| Shared decisions with operator choice | An operator chooses a moderation network and whether to honor the official list. Local bans remain independent |
 | Closing the app offers keep-running or stop-server | Background `bfeserver` survives client exit and can be managed on reopening |
 | Stats stay per server | No global aggregation or leaderboard for now |
 | One front end for both games | Family-specific in-match HUDs remain separate from the front-end choice |
@@ -285,7 +285,8 @@ deployment succeeds. Failures use the original's messages.
 In battle: Tab's scoreboard (implemented: every player and bot with kills,
 deaths and command post points, and each player's ping; the original's
 network list has only the players' names, teams, pings and kills), chat (all
-and team), VOTE TO BOOT, and an admin menu for admins. The GAME
+and team) and private `/report` commands. Voting and an in-game admin
+menu are planned. The GAME
 OPTIONS that are rules (friendly fire, AI, difficulty, heroes, battle size)
 belong to the server while connected and show read-only: the host's ruleset is
 authoritative online.
@@ -618,13 +619,14 @@ run as separate instances.
 **Native UDP for the lowest latency.** WebRTC's per-connection SCTP congestion
 control and reliable-channel retransmission were the measured source of state
 backlog under loss. The replacement is
-[BFE-UDP/1](docs/native-udp-transport.md), implemented in `rust/bfe-transport`
+[BFE-UDP/1](docs/network-contract.md), implemented in `rust/bfe-transport`
 and shared by `bfe-client` and `bfeserver`. It uses standard cryptographic
 primitives (X25519, Ed25519, HKDF-SHA256, AES-256-GCM) in established
 constructions: a SIGMA-I handshake as TLS 1.3 uses, QUIC's acknowledgement
 ranges and loss detection, and WireGuard-style session ids, roaming and replay
-windows. Its handshake, parsers and trust boundaries had a security review
-([docs/native-udp-security-review.md](docs/native-udp-security-review.md)).
+windows. The [dedicated security review](docs/dedicated-security.md)
+describes the current trust boundaries and tests. The earlier BFU1
+transport and its review are historical.
 
 Required behavior, as implemented:
 
@@ -1029,9 +1031,9 @@ bfeserver update
 
 ### Server settings
 
-This is the target set of settings. Today the server reads its name,
-description, location, sponsor, rotation and bots from `config.json`
-([docs/server-browser.md](docs/server-browser.md)).
+This table includes planned controls. Use the [dedicated configuration
+reference](docs/native-server.md) for current `config.json` settings and
+[the browser guide](docs/server-browser.md) for advertised rules.
 
 | Setting | Notes |
 | --- | --- |
@@ -1043,11 +1045,12 @@ description, location, sponsor, rotation and bots from `config.json`
 | Language, tags | For the list's filters |
 | Profanity filter | Off unless the operator turns it on |
 | Sponsor | Logo and website |
-| Admins | Player keys |
-| Block list | By player key, name pattern, IP address or prefix; permanent or timed, with a reason. An allow-list mode makes a server private to a clan |
+| Moderators | Local operator, optional in-match player keys and separately granted directory reviewer keys |
+| Block list | Player key decisions with local, network and official scopes |
 | Global bans | Honor or ignore the project's signed ban feed; local bans still apply |
-| Votes | VOTE TO BOOT and vote to skip the map; thresholds, cooldowns |
-| Idle kick, ping limit, reserved admin slots | |
+| Verified matches | Optional BFE accounts with age and good standing requirements |
+| Votes | Optional vote to kick with a fixed roster, threshold and cooldown. Map votes remain planned |
+| Idle kick, ping limit, reserved admin slots | Optional in `localModeration` |
 | Master servers | Official by default; more can be added |
 | Relay | Auto, never or always |
 | Updates | Follow the release channel; applied once nobody is playing, or held by the operator |
@@ -1074,18 +1077,15 @@ map change.
 | Time limit | Off, or minutes | Off (BF2's modes need it) |
 | Bleed | The mission's, or off | The mission's |
 
-### Profanity filter
+### Filtering and player controls
 
-- Opt-in per server. It covers chat and the player names shown on that
-  server. Actions: mask (the default), drop, mute after N offences, kick after
-  N.
-- Matching ignores case, repeated letters, leetspeak, look-alike Unicode and
-  invisible characters. Word lists come per language, with an allow list for
-  innocent words that contain bad ones, and the admin can add words.
-- Separately, every player has a client-side option to hide profanity,
-  whatever the server does.
-- The official master filters server names, descriptions and sponsor text
-  itself.
+The dedicated server supports a local word list for names and chat.
+It masks whole words after normalizing case, repeated characters, invisible
+controls and some common substitutions. Players can mute a specific
+connection and report abuse. The operator can grant narrow moderator powers
+or enable votes. See [moderating a match](docs/dedicated-fair-play.md#moderating-a-match-locally).
+Per-language lists, user filter preferences and automatic actions for
+repeated offences remain design goals.
 
 ### Sponsor
 
@@ -1148,7 +1148,11 @@ explicit.
 | `WSS /v1/signal` | Connection rendezvous/signaling. Servers keep one open |
 | `POST /v1/relay-credentials` | Short-lived credentials for the chosen relay |
 | `POST /v1/reports` | Report a player or a server |
-| `GET /v1/bans` | Signed global player-ban feed with expiry/revocation; operators choose enforcement |
+| `GET /v1/bans` | Signed official decisions with an expiry. Operators choose enforcement |
+| `POST /v1/moderation/feed` | Signed decisions and eligibility for an enrolled server and its exact policy |
+| `POST /v1/moderation/reports` | Enrolled server submits a player-requested signed clip |
+| `POST /v1/moderation/review` | Authorized case review, referrals, decisions, appeals and audit |
+| `POST /v1/moderation/account` | Profile status, applications, key linking and appeals |
 | `GET /v1/info` | This master's name, relays, rules and public key |
 
 A server that misses three heartbeats (about a minute) leaves the list. The
@@ -1200,37 +1204,29 @@ are shared (carrier-grade NAT) or rotate (IPv6 privacy addresses).
   key; the name is only a label. The client proves it holds the key when it
   connects, by signing a challenge bound to the authenticated session transcript and a fresh server nonce.
 - Export and import (a passphrase-protected file) keep a profile across machines or a reinstall. Never include private keys in world exports.
-- Locally generated identities are always supported, online and on LAN.
-  Steam, email or Discord verification is never a prerequisite to play, and
-  the supported server policy has no verification-only mode. Optional account
-  linking may be added later for convenience, without extra gameplay access.
-  SteamCMD sign-in for downloading owned files grants no player/admin rights.
-- Bans target player keys, with optional operator-controlled IP/prefix bans.
-  Players can generate replacement keys; acknowledge that ban evasion remains
-  possible. Do not solve it by requiring a third-party account. Shared IPs
-  also make address bans imperfect, so keep reasons, expiry and appeal paths.
-- The project can issue global player bans through a signed, versioned feed.
-  Each operator chooses **Honor global bans** or **Ignore global bans**;
-  local bans apply in either mode. The default is to honor (the desktop HOST
-  does), plainly shown in setup and adjustable in Moderation. Ignoring the feed
-  must actually allow those players to join unless the operator has separately
-  banned them.
-- Feed entries contain the player key, ban ID, public reason category, issue
-  time, expiry and revocation state; keep private reports/evidence off the
-  public feed. Cache validated feeds, apply removals promptly and show stale
-  feed status during outages. A feed outage cannot become a verification
-  requirement or an unconditional denial of all joins.
-- Enforce this optional global player-ban feed at the game server, not through
-  mandatory master/relay admission checks that would override operator choice.
-  Official infrastructure can still rate-limit attacks or delist abusive
-  servers under its own service policy; distinguish those actions from an
-  operator's player-ban preference.
-- On a LAN, keys are the only identity.
-- Admins are player keys, promoted from the menu's Live page. They kick,
-  ban, mute and change the map from an in-game admin menu or with chat
-  commands. Every action is logged with the admin who took it.
-- Players can mute and block others client-side, and report them. Reports
-  go to the server's log, and reports about a server to the master.
+- Ordinary online and LAN play uses locally generated profiles. Players
+  can make new keys. Servers enrolled in a moderation network may require
+  a verified BFE account and minimum age or good standing. Verification
+  requires a human decision and uses no third-party sign-in. A player can
+  link profiles by proving control of both keys.
+- The dedicated operator can kick and ban a player locally. Network
+  moderators act across enrolled servers in their group. Official decisions
+  reach online servers with `honorGlobalBans` enabled, the default. The
+  directory host grants these roles separately. Linked profiles share
+  decisions within each participating scope.
+- The game server enforces signed lists at rendezvous, at admission and on
+  refresh, including TURN connections. Relay addresses are unsuitable for
+  player identity. The directory and relay retain independent service limits.
+  Valid signed lists persist across restart. Ordinary matches continue with
+  available lists during outages. Operators can pause new joins on stale
+  feeds. Verified matches always need fresh eligibility for new players.
+- `/report` names current connection numbers. Local reports remain private
+  to the operator unless the reporter explicitly adds `share` on a server
+  offering network review. A reviewer can inspect a signed clip, refer it
+  to official review, record a decision or hear an appeal. An accusation
+  cannot trigger a sanction on its own. Private clips stay out of feeds.
+- See [dedicated fair play](docs/dedicated-fair-play.md) for the configuration,
+  account commands, retention, trust limits and qualification checks.
 
 ## Versions and content
 
@@ -1318,6 +1314,10 @@ moves to the server.
 
 ## Security
 
+The [dedicated server fair play guide](docs/dedicated-fair-play.md) describes
+the implemented checks, opt-in trials and remaining risks. The goals below
+also include future work.
+
 - Every packet from the internet is hostile. Decoders check sizes and counts
   before allocating (the in-process `InputMailbox` already validates shapes
   and caps), and they get fuzzed.
@@ -1328,13 +1328,16 @@ moves to the server.
   team/seat access and command tick windows at the server; bound rewind history.
   Never trust client content claims or a build string as anti-cheat attestation.
 - A player can modify a client executable, so aim help and seeing through
-  walls stay possible. The limits: don't send units far outside relevance
-  (distance first, map visibility later); flag statistical outliers; record
-  demos that admins can review; VOTE TO BOOT.
-- Rate limits on chat, votes, spawns and team changes.
+  walls stay possible. Filter private fields per recipient, trial distance
+  limits conservatively, and use counters and recordings for human review.
+  Full visibility filtering remains future work. Keep live world spectators
+  off or restrict them to a list of trusted keys.
+- Rate limits cover datagrams, control messages, input and chat.
 - Clients authenticate the server's Ed25519 identity against the identity
   supplied by the listing, direct-connect information or join data.
-- The menu is local only. No admin port faces the network.
+- The menu and operator endpoint are local. A listed moderator can use
+  authenticated in-match commands to silence, restore or remove one current
+  connection. Those commands cannot change the server configuration or bans.
 - Treat names, chat, MOTD and logos as untrusted content; validate all
   decoded strings and image headers before rendering.
 
@@ -1452,10 +1455,11 @@ Each of these answers a question before the design leans on it:
   traffic before acknowledgment, and Back preserves offline/LAN play. Test
   online HOST and deep-link entry, operator/notice changes, optional-location
   defaults and removal, and joins and relay selection with no shared location.
-- **Identity and bans**: a local key can join without any third-party account;
-  the same banned key is rejected by an honoring server and accepted by an
-  ignoring server unless locally banned. Test signatures, feed outages,
-  expirations, revocations and moderation audit records.
+- **Identity and bans**. A local key can join an ordinary match without
+  signing in to a third party. Verify official and network enforcement
+  independently of local bans. Exercise direct and relay admissions, active
+  sessions, profile links, verified matches, age and standing thresholds,
+  stale lists, restart, appeals, reversals and the audit trail.
 
 ## Roadmap
 

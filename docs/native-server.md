@@ -5,6 +5,9 @@ It drives the authoritative simulation (`bfe-sim`), content loaders
 (`bfe-content` and `bfe-content-native`), and `BFE-UDP/1` transport
 (`bfe-transport`) in a single native binary.
 
+See [Dedicated server fair play](dedicated-fair-play.md) for private player
+reports, recording limits, compatibility and a staged rollout of view checks.
+
 Build with `cargo build --manifest-path rust/Cargo.toml -p bfe-server --release`
 and run `bfeserver --serve`, `bfeserver --admin '{"action":"status"}'`,
 `bfeserver --version`, `bfeserver --contract` (the network contract as JSON, as
@@ -30,7 +33,13 @@ configured, `fault` when `config.json` cannot be read or admission fails.
 | `master` | `"https://online.battlefronteternal.com"` | Online directory master URL (`BFE_MASTER_URL` overrides) |
 | `onlineNoticeAccepted` | `false` | Enables master registration and global ban fetches (`BFE_ACCEPT_ONLINE=1` overrides) |
 | `relayPolicy` | `"auto"` | `"auto"`, `"never"`, or `"always"` (`BFE_RELAY_POLICY` overrides) |
-| `honorGlobalBans` | `true` | Consults the master's signed ban list during admission |
+| `honorGlobalBans` | `true` | Enforces the directory's signed official list when online |
+| `moderationNetwork` | `""` | Name of the network that enrolled this server's public ID. Requires the online notice |
+| `shareReports` | `false` | Allows players to share signed clips using `/report NUMBER REASON share`. Requires `moderationNetwork` and `recordPlayers` |
+| `verifiedOnly` | `false` | Requires current eligibility on a verified BFE account. Requires `moderationNetwork` |
+| `minimumAccountDays` | `0` | Minimum whole days since account application, 0 to 3650. Positive values require `verifiedOnly` |
+| `minimumStandingDays` | `0` | Minimum whole days in good standing, 0 to 3650. Positive values require `verifiedOnly` |
+| `banOutagePolicy` | `"continue"` | `"continue"` enforces valid lists. `"requireFresh"` pauses new admissions when any enabled list is unavailable. The latter requires online use and at least one feed |
 | `maxPlayers` | `64` | Maximum concurrent connected players (`1..=64`) |
 | `maxPlayersPerAddress` | `8` | Maximum concurrent sessions per IPv4 address or IPv6 `/64` prefix |
 | `stateBytesPerSecond` | `100000` | Per-peer outgoing state budget in bytes/s (`16384..=1048576`) |
@@ -58,18 +67,43 @@ The battle rules can also be given on the command line with `--serve`, over
 also takes `--flag=value`. A key in `config.json` that is not a setting (a
 misspelling) is named on stderr at start; the file keeps it.
 
-## Identity and global bans
+| Additional setting | Default | Effect |
+| --- | --- | --- |
+| `localModeration` | `{}` | [Local roles, voting, chat, spectator keys, slot limits and temporary address blocks](dedicated-fair-play.md#moderating-a-match-locally). |
+| `worldSpectators` | `false` | Allow a live view of both teams. Set `localModeration.worldSpectatorKeys` to an explicit list of trusted public IDs before enabling. |
+| `recordReplays` | `false` | Save the server's full battle recording locally. |
+| `manageReplays` | `false` | Use the bounded `server-review` archive when recording. Enables automatic expiry of recordings there. |
+| `enforceViewLimits` | `false` | Apply the measured view and infantry aim limits. With the default, collect counters only for those limits. |
+| `distancePilot` | `false` | Withhold selected distant enemies on 2004 maps. Qualify each map first. |
+
+## Identity and bans across servers
 
 `identity.json` stores the server's long-term Ed25519 keypair: `publicKey` is
 base64 SPKI DER (`44` bytes) and `privateKey` is PKCS#8 PEM (`48` bytes). The
 server ID is the lowercase SHA-256 hex digest of `publicKey`. Both `BFE-UDP/1`
 handshakes and online master requests sign with this key.
 
-When `honorGlobalBans` is enabled, `BanCache` fetches `/v1/info` and `/v1/bans`
-from the master, pins the master's Ed25519 public key on first use in
-`master-ban-key` (`0600`), verifies the Ed25519 signature over the canonical
-JSON payload (`bans`, `issued`, `expires`), and rejects expired or tampered ban
-lists.
+Local bans stay in `operator.sqlite`. For servers that accept the online
+notice, `honorGlobalBans` enables `GET /v1/bans`. Enrolled servers can use
+`POST /v1/moderation/feed` for a network list independently. A signed
+player key identifies the player on both direct and relay paths. An
+operator's local decision never becomes an official or network decision
+by itself.
+
+On first use the server gets the directory public key from `/v1/info`
+and pins it in `master-ban-key` after checking a signed response. Protect
+that first HTTPS connection and the state directory. The server verifies
+Ed25519 over the exact signed payload. Cache files use a suffix derived
+from the directory and policy, and are checked again after restart. Keep
+the system clock accurate. The directory issues five-minute lists, refreshed
+about every two minutes. A failed refresh preserves a valid list only until
+it expires. Directory registration retries independently.
+
+Check `localStoreOpen`, `network.listed`, `network.globalBans` and
+`network.networkBans` in operator status. Even with `continue` a verified
+match always needs a valid membership list for new joins. Outages alone
+leave current players connected. See the [enrollment, account, report and
+outage guide](dedicated-fair-play.md) for examples.
 
 ## Game port, LAN discovery, and online directory
 
@@ -98,15 +132,14 @@ listener.
   `stateBytesPerSecond` (`burst = max(4096, rate * 0.25)`). Reliable `events`
   messages are bounded to `262144` bytes so full mission `entity-registry`
   descriptors transmit without truncation.
-- **Inbound limit (Battlefront II battles)**: while a 2005 battle is hosted,
-  every source address may send `32000` bytes a second (burst `8000`) and `120`
+- **Inbound limit** applies to both games, directly and through the relay.
+  Every source address may send `32000` bytes a second (burst `8000`) and `120`
   datagrams a second (burst `30`), checked before any byte of a datagram is
   decoded (`bfe-server/src/inbound.rs`). A datagram over either is dropped and
   counted (`inboundDropped`, `inboundDroppedBytes` in the transport metrics); a
   source with a dropped datagram in each of five seconds in a row is closed
   (`KICKED`, "inbound rate over the limit"). A seated pilot sends about 21.5 kB
-  in its worst measured second. A 2004 battle keeps the released path and
-  reports neither counter.
+  in its worst measured second. The source includes its UDP port.
 - **LAN discovery**: `LanDiscoveryResponder` listens on UDP `discoveryPort`
   (default `18452`) over IPv4 broadcast and IPv6 link-local multicast
   (`ff02::bf:1`), rate-limits per-address probes to one every `250` ms, and
@@ -148,6 +181,6 @@ heap allocations on the transport packet path.
   (Servers up to Preview 395 answer `"running"` until the endpoint closes; the
   host waits for the endpoint to close either way.)
 - `POST /admin`: bearer-authenticated (`operator-token`, mode `0600`) JSON
-  actions (`status`, `kick`, `ban`, `unban`, `stats`, `message`, `restart`,
-  `stop`) backed by `operator.sqlite` (`bans`, `scores`, and `audit` tables in
+  actions (`status`, `kick`, `ban`, `unban`, `stats`, `metrics`, `message`, `restart`,
+  `stop`, `reports`, `resolve-report`) backed by `operator.sqlite` (`bans`, `scores`, `reports` and `audit` tables in
   WAL mode).

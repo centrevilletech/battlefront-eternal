@@ -409,6 +409,10 @@ impl Drop for MasterClient {
 }
 
 impl BanRequester for MasterClient {
+    fn scoped(&self, request: &Value) -> Result<String, String> {
+        self.request_text("/v1/moderation/feed", "POST", Some(request), 0).map_err(|e| e.message)
+    }
+
     fn request_text(&self, path: &str) -> Result<String, String> {
         MasterClient::request_text(self, path, "GET", None, 0).map_err(|e| e.message)
     }

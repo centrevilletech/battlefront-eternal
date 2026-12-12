@@ -1,5 +1,6 @@
 //! One snapshot-host publication: capture, eligibility, baseline choice,
 //! cosmetic delivery and own packets run before the transport sees any spans.
+use super::audience::{Audience, Projection};
 use crate::{gen::*, store::block::Block};
 use super::{codec::{self, Result, Writer}, host::Host, own_ring, delivery, PositionBounds, Runtime};
 
@@ -41,6 +42,7 @@ pub trait World {
     fn validate(&self) -> Result<()> { Ok(()) }
     fn capture(&mut self, tick: f64, epoch: f64, runtime: &mut Runtime) -> Result<()>;
     fn actor(&self, peer: u32) -> Actor;
+    fn audience(&self, _peer: u32, _actor: Actor, _measure: bool) -> Audience { Audience::default() }
     fn summaries(&mut self, peer: u32, epoch: f64, fields: &mut Fields) -> Result<()>;
     fn own(&mut self, peer: u32, epoch: f64) -> Result<Correction<'_>>;
     /// Own correction together with a manned 2005 turret's `(turret_id, [ask_yaw, ask_pitch])`
@@ -129,9 +131,9 @@ impl Personal {
 #[derive(Clone, Copy)]
 struct Recipient { at: usize, full: bool, actor: Actor }
 struct Candidate { tick: f64, holders: [u64; 4] }
-struct Group { value: WirePublishedGroup, joined: bool }
+struct Group { projection: Projection, value: WirePublishedGroup, joined: bool }
 impl Default for Group {
-    fn default() -> Self { Self { value: WirePublishedGroup { clients: Vec::with_capacity(CLIENTS), parts: Vec::with_capacity(256), ..Default::default() }, joined: false } }
+    fn default() -> Self { Self { projection: Projection::default(), value: WirePublishedGroup { clients: Vec::with_capacity(CLIENTS), parts: Vec::with_capacity(256), ..Default::default() }, joined: false } }
 }
 /// All result bytes belong to this publisher until its next call. The host
 /// copies spans into transport-owned buffers after the native borrow ends.
@@ -140,7 +142,12 @@ pub struct Publisher {
     // Encoded groups are cached before a client's own preparation finishes.
     // A failed own builder can leave a cache entry, but only a later join
     // makes that group visible to transport. group_order records those joins.
-    groups: [Group; 4], group_count: usize, group_order: Vec<usize>,
+    pub(crate) dedicated: bool,
+    group_bytes: usize,
+    pub(crate) distance_pilot: Option<bool>,
+    pub(crate) distant_candidates: u32,
+    pub(crate) suppressed: u32,
+    groups: Vec<Group>, group_count: usize, group_order: Vec<usize>,
     recipients: Vec<Recipient>, candidates: Vec<Candidate>, chosen: Vec<f64>, costs: [f64; CLIENTS],
     edge_spare: Vec<WirePublishedEdges>, reliable_spare: Vec<WirePublishedReliable>,
     pub events: super::journal::Events, last_encodes: u32,
@@ -163,7 +170,8 @@ impl Publisher {
         let mut block = Block::default(); block.words.reserve(OUTPUT_WORDS + WirePublicationOutput::WORDS + 5); block.heap.reserve(OUTPUT_WORDS);
         Self { output: WirePublicationOutput { own: Vec::with_capacity(512), acks: Vec::with_capacity(CLIENTS), edges: Vec::with_capacity(CLIENTS),
                 created: Vec::with_capacity(128), retired: Vec::with_capacity(4096), records: Vec::with_capacity(64), reliable: Vec::with_capacity(CLIENTS), faults: Vec::with_capacity(CLIENTS + 1), ..Default::default() },
-            block, bytes: Vec::with_capacity(arena), groups: std::array::from_fn(|_| Group::default()), group_count: 0, group_order: Vec::with_capacity(4),
+            block, bytes: Vec::with_capacity(arena), groups: (0..4).map(|_| Group::default()).collect(), group_count: 0, group_order: Vec::with_capacity(CLIENTS),
+            dedicated: false, group_bytes: capacity.parts * codec::MAX_DATAGRAM, distance_pilot: None, distant_candidates: 0, suppressed: 0,
             recipients: Vec::with_capacity(CLIENTS), candidates: Vec::with_capacity(CLIENTS * 8), chosen: Vec::with_capacity(3), costs: [1024.; CLIENTS],
             edge_spare: (0..32).map(|_| WirePublishedEdges { received: Vec::with_capacity(32), results: Vec::with_capacity(32), ..Default::default() }).collect(),
             reliable_spare: (0..32).map(|_| WirePublishedReliable { records: Vec::with_capacity(64), ..Default::default() }).collect(), events: super::journal::Events::with_bounds(bounds), last_encodes: 0, own_facts: Vec::with_capacity(CLIENTS) }
@@ -203,6 +211,9 @@ impl Publisher {
     }
     pub fn admit(&mut self, clients: usize) {
         self.events.reserve(clients);
+        // Different audiences can share a baseline without sharing the encoded bytes.
+        let needed = clients.clamp(4, CLIENTS);
+        if needed > self.groups.len() { self.groups.resize_with(needed, Group::default); }
         // Edge and reliable banks follow actual admissions. A 32-peer battle
         // does not need the nested storage for all 256 protocol connections.
         while self.edge_spare.len() + self.output.edges.len() < clients.min(CLIENTS) {
@@ -212,6 +223,7 @@ impl Publisher {
             self.reliable_spare.push(WirePublishedReliable { records: Vec::with_capacity(64), ..Default::default() });
         }
         let bytes = ARENA.max(clients.min(CLIENTS) * 2400 + 48 * 1024);
+        let bytes = bytes.max(needed * self.group_bytes + clients.min(CLIENTS) * 2400);
         self.bytes.reserve(bytes.saturating_sub(self.bytes.len()));
     }
     // Metadata rows with nested lists return to their original free banks.
@@ -262,10 +274,11 @@ impl Publisher {
     // partsFor encodes each selected baseline once. Copying its datagrams
     // into the publication arena lets the encoder reuse scratch for the next
     // baseline without changing bytes already assigned to another client.
-    fn group(&mut self, runtime: &mut Runtime, tick: f64, epoch: f64, base: f64, interval: f64) -> Result<usize> {
-        if let Some(at) = self.groups[..self.group_count].iter().position(|g| g.value.baseline == base) { return Ok(at); }
-        let parts = runtime.encode(tick, epoch, base, interval)?;
+    fn group(&mut self, runtime: &mut Runtime, tick: f64, epoch: f64, base: f64, interval: f64, projection: Projection) -> Result<usize> {
+        if let Some(at) = self.groups[..self.group_count].iter().position(|g| g.value.baseline == base && g.projection == projection) { return Ok(at); }
+        let parts = runtime.encode_for(tick, epoch, base, interval, Some(projection))?;
         let at = self.group_count; let group = self.groups.get_mut(at).ok_or("publication baseline capacity exceeded")?;
+        group.projection = projection;
         group.value.baseline = base;
         for part in parts { group.value.parts.push(append(&mut self.bytes, part)?); group.value.bytes += part.len() as f64; }
         self.group_count += 1; Ok(at)
@@ -357,7 +370,34 @@ impl Publisher {
             // while joining the visible group follows successful event packing.
             // A later own-packet failure keeps charges for earlier sends.
             let result = (|| -> Result<()> {
-                let group = if recipient.full { Some(self.group(runtime, tick, host.epoch, base, host.interval)?) } else { None };
+                let p = c.publication.as_ref().unwrap();
+                let mut current = world.audience(p.peer, recipient.actor, self.distance_pilot.is_some() && recipient.full);
+                if self.distance_pilot.is_some() {
+                    self.distant_candidates = self.distant_candidates.saturating_add(current.count());
+                    if self.distance_pilot == Some(true) { self.suppressed = self.suppressed.saturating_add(current.count()); }
+                    else { current.reveal_units(); }
+                }
+                current.dedicated = self.dedicated;
+                if self.dedicated {
+                    if let Some((id, life)) = recipient.actor.unit {
+                        if runtime.latest().is_some_and(|s| s.world.iter().any(|field| field.schema == 6.
+                            && field.id == 100000. + id && field.generation == life
+                            && field.payload.get(20).is_some_and(|len| *len > 0))) {
+                            current.repair = Some(id as u32);
+                        }
+                    }
+                }
+                // Normalize views with no outstanding offer to keep public encodes shared.
+                if let Some(slot) = current.offer {
+                    if !runtime.latest().is_some_and(|s| s.world.iter().any(|f| f.schema == f64::from(super::mission::HERO_OFFER_SCHEMA) && f.id == f64::from(slot))) {
+                        current.offer = None;
+                    }
+                }
+                let baseline = if base == 0. { Audience::default() }
+                    else { p.ring.audience(base, host.epoch).ok_or("missing recipient baseline")? };
+                let group = if recipient.full {
+                    Some(self.group(runtime, tick, host.epoch, base, host.interval, Projection { current, baseline })?)
+                } else { None };
                 if recipient.full && base == 0. { c.metrics[6] += 1.; }
                 let p = c.publication.as_mut().unwrap();
                 if !p.cached || tick >= c.summaries_due || p.spawn_protected != recipient.actor.spawn_protected {
@@ -439,6 +479,7 @@ impl Publisher {
                     c.metrics[1] += 1.; c.metrics[2] += p.packet.0.len() as f64;
                     super::host::charge(&mut c.sent, &mut c.sent_bytes, at, p.packet.0.len() as f64);
                 }
+                if recipient.full { p.ring.complete(tick, host.epoch, current); }
                 self.own_facts.push(facts);
                 c.metrics[3] = p.outbox.dropped; c.metrics[4] = p.outbox.owed_dropped; c.metrics[5] = p.outbox.resent;
                 if recipient.full { c.metrics[0] += 1.; }

@@ -1,7 +1,7 @@
-//! The inbound limit of a server hosting a 2005 battle, through real sockets
+//! The inbound limit in both games, through real sockets
 //! and the real signed handshake: a joined player who floods the server is
 //! dropped undecoded and closed after five seconds over the limit, a player
-//! beside it keeps playing, and a 2004 battle's server never applies it.
+//! beside it keeps playing, and the 2004 path counts a short burst without closing the player.
 use bfe_server::udp_server::UdpGameServer;
 use bfe_sim::wire::revisions::{Descriptor, Request, Supports, Table, SUPPORTS, WRITES};
 use bfe_transport::crypto::Identity;
@@ -150,7 +150,7 @@ fn a_flooding_player_is_closed_and_the_player_beside_it_keeps_playing() {
 }
 
 #[test]
-fn a_2004_battle_never_applies_the_limit() {
+fn a_2004_battle_also_limits_bursts_without_closing_the_player() {
     let mut net = Loopback::new(None);
     let (mut player, raw) = net.join("Player", 3);
     let id = id_hex(&player.identity);
@@ -163,7 +163,8 @@ fn a_2004_battle_never_applies_the_limit() {
         net.turn(&mut [&mut player]);
     }
     let m = metrics(&mut net);
-    assert!(m.get("inboundDropped").is_none() && m.get("inboundDroppedBytes").is_none(), "{m}");
-    assert_eq!(net.server.inbound.dropped, 0);
+    assert!(net.server.inbound.dropped > 0);
+    assert_eq!(m["inboundDropped"], net.server.inbound.dropped);
+    assert_eq!(m["inboundDroppedBytes"], net.server.inbound.dropped_bytes);
     assert!(net.server.players().contains(&id));
 }

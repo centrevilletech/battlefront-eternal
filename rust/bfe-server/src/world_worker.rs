@@ -1346,6 +1346,8 @@ pub struct NativeWorldHost {
     pub winner: Option<u8>,
     /// `true` if and only if `Context::world_admit` succeeded on this world (`multiplayerReady`).
     pub world_admitted: bool,
+    /// Activate the measured bounds after validating the playlist.
+    pub enforce_view_limits: bool,
     /// Reusable per-tick input struct passed to `context.world_tick`.
     pub tick_input: WorldTickInput,
     /// Handles returned by `Context::world_admit` (`mailbox`, `player`, `publication`, `host`, `edges`, `client`).
@@ -1893,6 +1895,7 @@ impl NativeWorldHost {
             match_seed: admit_options.seed,
             links: Vec::with_capacity(256),
             world_admitted,
+            enforce_view_limits: false,
             tick_input: first_tick(initial_units, &admit_options.bots),
             admitted_handles,
             admitted_player_id,
@@ -1930,6 +1933,9 @@ impl NativeWorldHost {
 
         // Initialize the admitted edge host to `(epoch, generation = 1)` (`EntityEdges.reset` in
         // `src/runtime/network-entity-edge-host.js`) so edges for generation 1 are accepted immediately.
+        if host.world_admitted && !host.context.owned(|world| world.dedicated_publication(host.publication_session)).unwrap_or(false) {
+            return Err("cannot initialize private dedicated publication".into());
+        }
         if host.world_admitted && host.admitted_handles.edges != 0 {
             host.reset_edges_host(host.admitted_handles.edges, epoch as f64, 1.0);
         }
@@ -2225,8 +2231,8 @@ impl NativeWorldHost {
         self.context.world_network_team(*player).ok().flatten()
     }
 
-    /// Admits a player into the world roster (`world.addPlayer` and `entityHost.addClient` in
-    /// `handle("join")`).
+    /// Direct local roster entry for offline fixtures and playback. An authenticated
+    /// network session must use [`Self::add_seeded_player`] with its private admission seed.
     pub fn add_player(
         &mut self,
         peer_id: &str,
@@ -2240,6 +2246,39 @@ impl NativeWorldHost {
             GameFamily::Swbf1 => self.released_add_player(peer_id, name, spectator, auto_spawn, team_select),
             GameFamily::Swbf2 => self.swbf2_add_player(peer_id, name, spectator, auto_spawn, team_select),
         }
+    }
+
+    /// The network boundary supplies the private seed once per authenticated
+    /// connection. A fixed seed and input stream are reproducible in tests.
+    pub fn add_seeded_player(
+        &mut self,
+        peer_id: &str,
+        name: &str,
+        spectator: bool,
+        auto_spawn: bool,
+        team_select: bool,
+        key: [u8; 32],
+    ) -> Result<PlayerWelcome, String> {
+        let welcome = self.add_player(peer_id, name, spectator, auto_spawn, team_select)?;
+        if spectator { return Ok(welcome); }
+        let bound = self.native_by_client.get(peer_id).and_then(|id| self.player_by_native.get(id))
+            .is_some_and(|&player| self.context.owned(|w| {
+                bfe_sim::players::fair_play::admit(w, player, key, self.enforce_view_limits)
+            }).unwrap_or(false));
+        if !bound && self.world_admitted {
+            self.remove_player(peer_id);
+            return Err("cannot bind dedicated player policy".into());
+        }
+        Ok(welcome)
+    }
+
+    /// Read back only aggregate counters. Timing uses the transport's RTT.
+    pub fn sample_player(&self, peer_id: &str, now_ms: f64, (changed, rtt): (bool, Option<f64>)) -> Option<bfe_sim::players::fair_play::Decisions> {
+        let player = *self.player_by_native.get(self.native_by_client.get(peer_id)?)?;
+        self.context.owned(|w| {
+            if changed { bfe_sim::players::fair_play::reset_path(w, player); }
+            bfe_sim::players::fair_play::sample(w, player, now_ms, rtt)
+        }).ok()?
     }
 
     /// Subscribe to snapshots without reserving a team, a bot's place or an input mailbox.
@@ -2916,6 +2955,11 @@ impl NativeWorldHost {
 
     /// Returns false when a state datagram fails the complete input decoder.
     pub fn handle_input(&mut self, peer_id: &str, bytes: &[u8], now_ms: f64) -> bool {
+        self.tracked_input(peer_id, bytes, now_ms, None)
+    }
+
+    pub(crate) fn tracked_input(&mut self, peer_id: &str, bytes: &[u8], now_ms: f64,
+        mut controls: Option<&mut crate::local_moderation::Participant>) -> bool {
         self.last_now_ms = self.last_now_ms.max(now_ms);
         let Some(&native_id) = self.native_by_client.get(peer_id) else {
             return true;
@@ -3034,6 +3078,8 @@ impl NativeWorldHost {
             for cmd in &pkt.commands {
                 let lead = cmd.tick as f64 - self.tick as f64;
                 if !lead.is_finite() || lead > 120.0 {
+                    let _ = self.context.owned(|w| bfe_sim::players::module::dedicated_input_in(
+                        w, player_handle, self.last_now_ms, lead, f64::from(cmd.generation), false));
                     continue;
                 }
                 let codes: Vec<StrId> = cmd
@@ -3085,7 +3131,13 @@ impl NativeWorldHost {
                     }
                 }
                 if accepted {
-                    if let Some(pilot) = pilot_entries.iter().find(|e| e.sequence == cmd.sequence) {
+                    let pilot = pilot_entries.iter().find(|e| e.sequence == cmd.sequence);
+                    if let Some(player) = controls.as_deref_mut() {
+                        let active = !cmd.down_codes.is_empty() || !pkt.edges.is_empty()
+                            || pilot.is_some_and(|p| p.controls != Default::default());
+                        player.input(now_ms, cmd.look_total, active);
+                    }
+                    if let Some(pilot) = pilot {
                         // The controls ride only for the life the command was
                         // stamped for: an old life's never reach the next.
                         let _ = self.context.owned(|w| {
@@ -3095,12 +3147,8 @@ impl NativeWorldHost {
                         });
                     }
                 }
-                let _ = self.context.players_input(
-                    player_handle,
-                    self.last_now_ms,
-                    lead,
-                    u32::from(accepted),
-                );
+                let _ = self.context.owned(|w| bfe_sim::players::module::dedicated_input_in(
+                    w, player_handle, self.last_now_ms, lead, f64::from(cmd.generation), accepted));
             }
         }
         true

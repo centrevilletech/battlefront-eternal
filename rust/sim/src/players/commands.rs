@@ -211,7 +211,7 @@ fn released_apply(w: &mut World, players: &mut Players, key: usize, unit: Ref<Un
         for shot in &p.fire.shots {
             let button = shot.button as usize;
             if button < 2 && facts.shots[button].is_none() {
-                facts.shots[button] = Some(Shot { id: shot.id, tick: shot.tick, late: v8math::max(0.0, tick - shot.tick),
+                facts.shots[button] = Some(Shot { draw: None, id: shot.id, tick: shot.tick, late: v8math::max(0.0, tick - shot.tick),
                     aim_yaw: shot.aim_yaw, aim_pitch: shot.aim_pitch, view_tick: shot.view_tick });
             }
         }
@@ -221,7 +221,6 @@ fn released_apply(w: &mut World, players: &mut Players, key: usize, unit: Ref<Un
         let (primary, secondary): (&[StrId], &[StrId]) = if flying { (&names.flight_fire_primary, &names.flight_fire_secondary) } else { (&names.fire_primary, &names.fire_secondary) };
         intent.buttons = [f64::from(p.controls.held(primary)), f64::from(p.controls.held(secondary))];
     }
-    shadow.network = Some(facts);
     // Space brakes and lifts, Control descends: the hull and jet keys.
     intent.brake = Some(p.controls.has(names.space));
     intent.up = Some(f64::from(p.controls.has(names.space)));
@@ -239,6 +238,11 @@ fn released_apply(w: &mut World, players: &mut Players, key: usize, unit: Ref<Un
             _ => body_look(w, unit, x, y, scale, command.invert_mouse),
         }
     }
+    if let Some(policy) = p.policy.as_mut() {
+        let body = if remotes_active { None } else { super::fair_play::Look::capture(w, unit, tick) };
+        policy.resolve(&mut facts, tick, body);
+    }
+    shadow.network = Some(facts);
     if let Some((lease, hull, _, _)) = seat_of(w, unit) {
         if let Some(hull) = hull {
             if intent.next_primary { seat_command(w, unit, F2SeatOp::Cycle, Some(hull), Some(lease), 0.0, hull_life(w, hull), 1.0); }
@@ -386,7 +390,7 @@ fn swbf2_apply(w: &mut World, players: &mut Players, key: usize, unit: Ref<Unit>
         for shot in &p.fire.shots {
             let button = shot.button as usize;
             if button < 2 && facts.shots[button].is_none() {
-                facts.shots[button] = Some(Shot { id: shot.id, tick: shot.tick, late: v8math::max(0.0, tick - shot.tick),
+                facts.shots[button] = Some(Shot { draw: None, id: shot.id, tick: shot.tick, late: v8math::max(0.0, tick - shot.tick),
                     aim_yaw: shot.aim_yaw, aim_pitch: shot.aim_pitch, view_tick: shot.view_tick });
             }
         }
@@ -395,7 +399,6 @@ fn swbf2_apply(w: &mut World, players: &mut Players, key: usize, unit: Ref<Unit>
         let (primary, secondary): (&[StrId], &[StrId]) = if flying { (&names.flight_fire_primary, &names.flight_fire_secondary) } else { (&names.fire_primary, &names.fire_secondary) };
         intent.buttons = [f64::from(p.controls.held(primary)), f64::from(p.controls.held(secondary))];
     }
-    shadow.network = Some(facts);
     // A 2005 soldier's triggers for his combo and his offhand weapon: the
     // fire lane's levels and presses, so a tap between two commands counts.
     if let Some((held, offhand)) = triggers {
@@ -425,6 +428,11 @@ fn swbf2_apply(w: &mut World, players: &mut Players, key: usize, unit: Ref<Unit>
             _ => body_look(w, unit, x, y, scale, command.invert_mouse),
         }
     }
+    if let Some(policy) = p.policy.as_mut() {
+        let body = if remotes_active { None } else { super::fair_play::Look::capture(w, unit, tick) };
+        policy.resolve(&mut facts, tick, body);
+    }
+    shadow.network = Some(facts);
     if let Some((lease, hull, _, _)) = seat_of(w, unit) {
         if let Some(hull) = hull {
             if intent.next_primary { seat_command(w, unit, F2SeatOp::Cycle, Some(hull), Some(lease), 0.0, hull_life(w, hull), 1.0); }

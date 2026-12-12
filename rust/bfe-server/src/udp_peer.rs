@@ -166,6 +166,11 @@ pub struct UdpPeerState {
     pub state_invalid_drops: u64,
     /// Last RTT sample recorded from `Connection.rtt`.
     pub last_rtt: Option<f64>,
+    // New ACKs only. Never keep refreshing the fairness estimator with an old sample.
+    last_ack_sample: Option<f64>,
+    measured_path: Option<PeerPath>,
+    measurement: Option<f64>,
+    path_changed: bool,
 }
 
 impl UdpPeerState {
@@ -201,12 +206,31 @@ impl UdpPeerState {
             state_budget_drops: 0,
             state_invalid_drops: 0,
             last_rtt: None,
+            last_ack_sample: None, measured_path: None, measurement: None, path_changed: false,
         }
+    }
+
+    /// Transfer one fresh timing observation to the authority.
+    pub(crate) fn timing_sample(&mut self, now_ms: f64) -> (bool, Option<f64>) {
+        // A client can stop sending game inputs while old transport data remains
+        // queued. Do not let a stale sample start another observation window.
+        let fresh = self.last_ack_sample.is_some_and(|at| (0.0..2000.0).contains(&(now_ms - at)));
+        (std::mem::take(&mut self.path_changed), self.measurement.take().filter(|_| fresh))
     }
 
     /// Updates RTT/loss metrics and evaluates the `CONGESTED_MS` (120 ms) / `CLEAR_MS` (50 ms)
     /// congestion hysteresis state machine (`UdpPeer.stateBacklog`).
     pub fn update_congestion(&mut self, conn: &mut Connection, now_ms: f64) {
+        if self.measured_path != Some(self.path) {
+            self.measured_path = Some(self.path);
+            self.path_changed = true;
+            self.measurement = None;
+            self.last_ack_sample = conn.rtt_sample_at;
+        }
+        if conn.rtt_sample_at != self.last_ack_sample {
+            self.last_ack_sample = conn.rtt_sample_at;
+            self.measurement = Some(conn.latest_rtt);
+        }
         if conn.rtt.is_finite() && self.last_rtt != Some(conn.rtt) {
             self.last_rtt = Some(conn.rtt);
             self.metrics.record_rtt(conn.rtt);
@@ -343,5 +367,23 @@ impl UdpPeerState {
             json!(conn.stats.datagram_packets_lost),
         );
         Value::Object(obj)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn timing_samples_are_single_use_and_expire_while_idle() {
+        let path = PeerPath::direct("127.0.0.1:9000".parse().unwrap());
+        let mut peer = UdpPeerState::new("id".into(), "name".into(), 1, "127.0.0.1".into(), path, 0, 0.);
+        peer.last_ack_sample = Some(500.);
+        peer.path_changed = true;
+        peer.measurement = Some(80.);
+        assert_eq!(peer.timing_sample(501.), (true, Some(80.)));
+        assert_eq!(peer.timing_sample(502.), (false, None));
+        peer.measurement = Some(310.);
+        assert_eq!(peer.timing_sample(2500.), (false, None));
     }
 }

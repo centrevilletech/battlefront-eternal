@@ -15,6 +15,7 @@
 // - `declared`: what a listing row or a `/info` reply names as its battle's
 //   game, read beside the released readers.
 
+pub mod account;
 pub mod browser;
 pub mod declared;
 pub mod direct;

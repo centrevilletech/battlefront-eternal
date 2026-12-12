@@ -77,7 +77,12 @@ pub struct Stream {
 }
 impl Stream {
     pub fn create(dir: &Path, header: &Header) -> io::Result<Self> {
-        let writer = Recorder::create(dir, header)?;
+        Self::create_with_limit(dir, header, u32::MAX)
+    }
+
+    /// Apply the limit to the final compressed file including its footer.
+    pub fn create_with_limit(dir: &Path, header: &Header, limit: u32) -> io::Result<Self> {
+        let writer = Recorder::create_with_limit(dir, header, limit)?;
         eprintln!("Recording battle to {}", writer.path.display());
         Ok(Self {
             writer: Some(writer),
@@ -86,6 +91,10 @@ impl Stream {
             last: 0,
             end: 0,
         })
+    }
+    /// Filename only. Match identifiers and local paths stay out of replay metadata.
+    pub fn filename(&self) -> Option<&str> {
+        self.writer.as_ref()?.path.file_name()?.to_str()
     }
     pub fn needs_key(&self, tick: u32) -> bool {
         self.start.is_none() || tick.saturating_sub(self.key) >= INTERVAL

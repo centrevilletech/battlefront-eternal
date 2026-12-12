@@ -61,6 +61,8 @@ pub struct Connection{
     number:u32,floor:u32,sent:Vec<Meta>,lost_history:[Option<(u32,f64)>;256],lost_head:usize,reliable:usize,stream_flight:usize,last_reliable:f64,
     tx:[SendStream;2],rx:[ReceiveStream;2],state:Queue,fragments:Fragments,received:Ranges,replay:Replay,
     largest_at:f64,ack_needed:bool,ack_deadline:f64,largest_acked:Option<u32>,loss_time:f64,pto_count:u32,
+    // Time of a transport ACK sample, independent of application echoes.
+    pub rtt_sample_at:Option<f64>,
     pub rtt:f64,pub rtt_var:f64,pub latest_rtt:f64,pub min_rtt:f64,has_rtt:bool,pub window:usize,threshold:usize,recovery:f64,reorder:u32,time_threshold:f64,
     control:[[u8;9];l::MAX_CONTROL_FRAMES],control_count:usize,ping:bool,handshake_done:bool,pub handshake_confirmed:bool,
     pub path:SocketAddr,challenge:Option<Challenge>,last_challenge:f64,probe_tokens:f64,probe_at:f64,
@@ -79,7 +81,7 @@ impl Connection{
             number:0,floor:0,sent:vec![Meta::default();l::MAX_SENT_PACKETS],lost_history:[None;256],lost_head:0,reliable:0,stream_flight:0,last_reliable:f64::NEG_INFINITY,
             tx:[SendStream::new(),SendStream::new()],rx:[ReceiveStream::new(),ReceiveStream::new()],state:Queue::new(),fragments:Fragments::new(),received:Ranges::new(l::MAX_RECEIVED_RANGES+1),replay:Replay::default(),
             largest_at:f64::NEG_INFINITY,ack_needed:false,ack_deadline:f64::INFINITY,largest_acked:None,loss_time:f64::INFINITY,pto_count:0,
-            rtt,rtt_var:rtt/2.,latest_rtt:rtt,min_rtt:f64::INFINITY,has_rtt:false,window:32*l::MAX_DATAGRAM,threshold:usize::MAX,recovery:f64::NEG_INFINITY,reorder:3,time_threshold:9./8.,
+            rtt_sample_at:None,rtt,rtt_var:rtt/2.,latest_rtt:rtt,min_rtt:f64::INFINITY,has_rtt:false,window:32*l::MAX_DATAGRAM,threshold:usize::MAX,recovery:f64::NEG_INFINITY,reorder:3,time_threshold:9./8.,
             control:[[0;9];l::MAX_CONTROL_FRAMES],control_count:0,ping:false,handshake_done:false,handshake_confirmed:false,path,challenge:None,last_challenge:f64::NEG_INFINITY,probe_tokens:64.,probe_at:now,
             last_received:now,last_sent:now,pending_close:None,closed:None,close_at:f64::NEG_INFINITY,last_echo:f64::NEG_INFINITY,ack_progress:now,
             loss_bucket_id: [-1; LOSS_BUCKETS],
@@ -285,7 +287,7 @@ impl Connection{
             }
         }
         self.trim_sent();if !newly{return Ok(());}self.largest_acked=Some(self.largest_acked.map_or(ack.largest as u32,|n|n.max(ack.largest as u32)));
-        if let Some(time)=largest_time{self.rtt_sample(now-time,ack.delay.min(40.));}
+        if let Some(time)=largest_time{self.rtt_sample(now-time,ack.delay.min(40.));self.rtt_sample_at=Some(now);}
         if stream_bytes>0{self.ack_progress=now;}
         if stream_bytes>0{let gain=if self.window<self.threshold{stream_bytes}else{(l::MAX_DATAGRAM*stream_bytes/self.window).max(1)};self.window=(self.window+gain).min(l::MAX_STREAM_BUFFER);}
         self.pto_count=0;self.detect_loss(now)

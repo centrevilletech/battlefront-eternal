@@ -1,4 +1,4 @@
-//! The inbound limit of a server hosting a 2005 battle: what one source
+//! The inbound limit for both game families: what one source
 //! address may send it, checked before anything of a datagram is decoded.
 //!
 //! A seated pilot sends a datagram every tick, at most about 21.5 kB a second
@@ -6,8 +6,8 @@
 //! Each source gets 32,000 bytes a second with an 8,000-byte burst and 120
 //! datagrams a second (twice the 60 Hz send) with a burst of 30. A datagram
 //! over either is dropped undecoded and counted; a source that was over in five
-//! seconds in a row is closed. A 2004 battle's server keeps the released path:
-//! the limit applies only while a 2005 match is hosted.
+//! seconds in a row is closed. An address includes the port, so players
+//! behind a shared public IP have separate budgets.
 use std::collections::HashMap;
 use std::net::SocketAddr;
 
