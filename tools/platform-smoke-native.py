@@ -12,6 +12,21 @@ import sys
 import tempfile
 
 
+def check_windows_icon(client):
+    # The Start Menu and desktop shortcuts both use icon index 0 of the executable.
+    # Ask the shell for that icon directly so its generic fallback cannot pass.
+    import ctypes
+    large, small = ctypes.c_void_p(), ctypes.c_void_p()
+    ctypes.windll.shell32.ExtractIconExW(str(client), 0, ctypes.byref(large), ctypes.byref(small), 1)
+    try:
+        if not (large and small):
+            raise RuntimeError(f"Windows could not extract both shortcut icon sizes from {client}")
+    finally:
+        for icon in (large, small):
+            if icon:
+                ctypes.windll.user32.DestroyIcon(icon)
+
+
 def seed_profile(directory, content):
     # The player profile and interface values share one file. Unknown keys and
     # distinctive whitespace reveal normalization by a load/save cycle.
@@ -55,6 +70,8 @@ def main():
     client = Path(args.client_bin).resolve()
     if not client.is_file():
         raise RuntimeError(f"release client missing: {client}")
+    if sys.platform == "win32":
+        check_windows_icon(client)
     # Keep desktop settings and fixture content isolated from the runner's profile.
     with tempfile.TemporaryDirectory(prefix="bfe-platform-smoke-") as temporary:
         root = Path(temporary)
