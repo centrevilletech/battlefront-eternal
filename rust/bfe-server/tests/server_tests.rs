@@ -18,7 +18,7 @@
 //   * Sequential battle lifecycles, concurrent world isolation, and 12,000-tick stress (`0` leaked contexts)
 //   * 64 concurrent clients across 2 full waves within the `1 GiB` cgroup memory limit
 //   * Network shaping (`50ms +/- 15ms` jitter, `5%` loss, reordering) and `3s` `100%` blackout recovery
-//   * 10-minute (`36,000`-tick) 8-bot cold-admitted `nab2` battle with 4 native UDP clients
+//   * 10-minute (`36,000`-tick) session on `nab2` with at least 8 bots and 4 native UDP clients
 //     joining, leaving, and rejoining (`AI_JOURNAL` hearing records, `BNO1` presentation records,
 //     unpoisoned `Context`, and per-tick latency distribution).
 // ============================================================================
@@ -2959,22 +2959,10 @@ fn native_world_host_client_join_and_leave_drive_world_host_client_and_leave() {
 
 /// Round 3 Gate on `bfe-emu-8` (ignored by default so quick unit runs stay under 1s; invoked
 /// explicitly with `--ignored --nocapture`):
-/// Runs a 10-minute (`36,000` simulated ticks at 60 Hz = `600.0` seconds) 8-bot battle on `nab2`
-/// admitted cold via `Context::world_admit` with 4 native `bfe_transport::endpoint::Endpoint`
-/// clients joining, leaving, and rejoining over `BFE-UDP/1`:
-/// - Verifies `NativeWorldHost::world_admitted == true` (cold admission on `BFE_CONTENT_DIR`).
-/// - Verifies at least 8 active AI bots are fielded in the admitted world (`KIND_UNIT` / `KIND_CHARACTER`).
-/// - Connects 4 native UDP clients (`Endpoint::connect` + `establish`), drives them through
-///   `entity-registry`, `welcome`, `start`, and periodic `BNI1` + `BNA1` input/ack frames,
-///   disconnects and removes clients at staggered intervals (`ticks 6,000, 12,000, 18,000, 24,000, 30,000`)
-///   invoking `Context::world_host_client_leave`, and rejoins them with `Context::world_host_client`.
-/// - Verifies across the 36,000-tick battle:
-///   1. AI hearing records fed (`world_host_journal` sound/damage/death records > 0 and unit phase
-///      event journal `world_host_events` offset > 0).
-///   2. Presentation records published to clients (`gameplay-events` with `kind == "combat"` /
-///      `WirePublishedRecord` count > 0, plus `BNS1` and `BNO1` snapshots).
-///   3. No poisoned `Context` (`world_host_events()` and `world_host_journal(...)` succeed at tick 36,000).
-///   4. Per-tick time distribution (`min`, `p50`, `p95`, `p99`, `max`, `mean` ms across 36,000 ticks).
+/// Exercise a full ten minutes of live authority on Naboo. The world can finish
+/// before tick 36,000. Rotate it on the same UDP port, carry the authenticated
+/// clients forward, and keep the eleven scheduled disconnects independent of
+/// the rounds. A refused join or missing state in any session fails the run.
 #[test]
 #[ignore]
 fn ten_minute_eight_bot_battle_with_four_native_clients_joining_leaving_and_rejoining() {
@@ -3052,7 +3040,7 @@ fn ten_minute_eight_bot_battle_with_four_native_clients_joining_leaving_and_rejo
     }
     impl ServerSink for UdpHarnessSink {
         fn send_packet(&mut self, bytes: &[u8], to: SocketAddr) {
-            let _ = self.socket.send_to(bytes, to);
+            self.socket.send_to(bytes, to).expect("send loopback packet");
         }
         fn on_hello(&mut self) -> Value {
             json!({
@@ -3124,6 +3112,56 @@ fn ten_minute_eight_bot_battle_with_four_native_clients_joining_leaving_and_rejo
         rejoins: usize,
     }
 
+    // Each optional BNO1 section and each record in the cosmetics section
+    // has a little-endian length prefix. Fail on a partial section or record.
+    fn count_cosmetics(bytes: &[u8]) -> usize {
+        fn take<'a>(rest: &mut &'a [u8]) -> &'a [u8] {
+            let len = u16::from_le_bytes(rest[..2].try_into().unwrap());
+            let (section, after) = rest[2..].split_at(usize::from(len));
+            *rest = after;
+            section
+        }
+        assert_eq!(&bytes[..4], b"BNO1");
+        let flags = bytes[20];
+        if flags & 4 == 0 {
+            return 0;
+        }
+        let mut body = &bytes[21..];
+        for bit in [1, 2] {
+            if flags & bit != 0 {
+                take(&mut body);
+            }
+        }
+        let mut cosmetics = take(&mut body);
+        let mut count = 0;
+        while !cosmetics.is_empty() {
+            assert!(take(&mut cosmetics).len() >= 14);
+            count += 1;
+        }
+        count
+    }
+
+    #[derive(Default)]
+    struct Received {
+        snapshots: usize,
+        own: usize,
+        presentation: usize,
+    }
+
+    impl Received {
+        fn finish(&mut self, client: &mut NativeBattleClient, tick: u32) {
+            assert_eq!(client.welcomes, 1, "welcome through tick {tick}");
+            assert!(client.input_acks > 0, "missing input acknowledgements through tick {tick}");
+            assert!(client.bns1_received > 0, "missing snapshots through tick {tick}");
+            assert!(client.bno1_received > 0, "missing own state through tick {tick}");
+            self.snapshots += std::mem::take(&mut client.bns1_received);
+            self.own += std::mem::take(&mut client.bno1_received);
+            self.presentation += std::mem::take(&mut client.presentation_records);
+            client.welcomes = 0;
+            client.input_acks = 0;
+        }
+    }
+
     let host_fingerprint = host.fingerprint.clone();
     let connect_native_client = |idx: usize,
                                  rejoins: usize,
@@ -3147,12 +3185,12 @@ fn ten_minute_eight_bot_battle_with_four_native_clients_joining_leaving_and_rejo
         let hs_start = Instant::now();
         let mut buf = [0u8; 2048];
         while !endpoint.ready() && hs_start.elapsed() < Duration::from_secs(2) {
-            let _ = endpoint.pump(&mut |_, _, _, _| {});
+            endpoint.pump(&mut |_, _, _, _| {}).expect("pump handshake");
             while let Ok((n, from)) = udp_socket.recv_from(&mut buf) {
                 srv_ep.receive(&buf[..n], from, now_ms, srv_sink);
             }
             srv_ep.poll(now_ms, srv_sink);
-            let _ = endpoint.pump(&mut |_, _, _, _| {});
+            endpoint.pump(&mut |_, _, _, _| {}).expect("pump handshake");
             std::thread::sleep(Duration::from_millis(1));
         }
         assert!(endpoint.ready(), "native client {idx} handshake established");
@@ -3179,6 +3217,9 @@ fn ten_minute_eight_bot_battle_with_four_native_clients_joining_leaving_and_rejo
     let mut total_client_leaves = 0usize;
     let mut total_client_rejoins = 0usize;
 
+    let mut completed_ticks = 0;
+    let mut received = Received::default();
+    let mut admissions = 0u32;
     for tick in 1..=total_ticks {
         let now_ms = 1000.0 + tick as f64 * (1000.0 / 60.0);
         let unix_ms = 1_700_000_000_000u64 + (now_ms as u64);
@@ -3188,8 +3229,9 @@ fn ten_minute_eight_bot_battle_with_four_native_clients_joining_leaving_and_rejo
         if tick % 3_000 == 0 && tick < total_ticks {
             let slot_idx = ((tick / 3_000) as usize - 1) % 4;
             let old = &mut clients[slot_idx];
+            received.finish(old, tick);
             old.endpoint.close(0, b"staggered leave");
-            let _ = old.endpoint.flush();
+            old.endpoint.flush().unwrap();
             while let Ok((n, from)) = udp_socket.recv_from(&mut recv_buf) {
                 srv_ep.receive(&recv_buf[..n], from, now_ms, &mut srv_sink);
             }
@@ -3213,45 +3255,69 @@ fn ten_minute_eight_bot_battle_with_four_native_clients_joining_leaving_and_rejo
             srv_ep.receive(&recv_buf[..n], from, now_ms, &mut srv_sink);
         }
 
-        // Process newly joined sessions -> `NativeWorldHost::add_player` (`world_host_client`)
-        for peer_id in srv_sink.joined.drain(..) {
-            if let Ok(welcome) = host.add_player(&peer_id, "Player", false, true, false) {
-                host.handle_start(&peer_id, now_ms);
-                if let Some(&sid) = srv_sink.session_by_peer.get(&peer_id) {
-                    let reg_msg = serde_json::to_vec(&json!({
-                        "type": "entity-registry",
-                        "registry": host.registry_descriptor,
-                    }))
-                    .unwrap();
-                    let wel_msg = serde_json::to_vec(
-                        &bfe_server::world_worker::build_welcome_message(
-                            &json!({"map": "nab2"}),
-                            &srv_id.id,
-                            &welcome,
-                        ),
-                    )
-                    .unwrap();
-                    let _ = srv_ep.queue(sid, Lane::Events, true, &reg_msg);
-                    let _ = srv_ep.queue(sid, Lane::Events, true, &wel_msg);
-                }
-            }
-        }
         for peer_id in srv_sink.left.drain(..) {
             host.remove_player(&peer_id);
         }
+        if host.ended {
+            // The normal operator rotates here. A finished team may have no
+            // eligible post, so a subsequent spawn in that world can be refused.
+            let epoch = host.epoch + 1;
+            completed_ticks += host.tick;
+            host.context.world_host_events().expect("finished world events");
+            host.context.world_host_journal(|j| j.seq).expect("finished world journal");
+            println!("Naboo round {} ended at session tick {completed_ticks}", host.epoch);
+            for client in &mut clients {
+                // A replacement that just connected is already queued for its first welcome.
+                if !srv_sink.joined.contains(&client.peer_id) {
+                    received.finish(client, tick);
+                    host.remove_player(&client.peer_id);
+                    srv_sink.joined.push(client.peer_id.clone());
+                }
+            }
+            srv_sink.inputs.clear();
+            drop(host);
+            host = NativeWorldHost::load_from_content(&content_dir, query, epoch)
+                .expect("admit the next Naboo round");
+            assert!(host.world_admitted);
+            assert_eq!(host.fingerprint, host_fingerprint);
+        }
+
+        for peer_id in srv_sink.joined.drain(..) {
+            admissions += 1;
+            let mut seed = [0; 32];
+            seed[..4].copy_from_slice(&admissions.to_le_bytes());
+            let welcome = host.add_seeded_player(&peer_id, "Player", false, true, false, seed)
+                .unwrap_or_else(|e| panic!("admission failed at tick {tick} in round {}: {e}", host.epoch));
+            host.handle_start(&peer_id, now_ms);
+            let sid = srv_sink.session_by_peer[&peer_id];
+            let registry = serde_json::to_vec(&json!({
+                "type": "entity-registry",
+                "registry": host.registry_descriptor,
+            })).unwrap();
+            let welcome = serde_json::to_vec(
+                &bfe_server::world_worker::build_welcome_message(
+                    &json!({"map": "nab2"}), &srv_id.id, &welcome,
+                ),
+            ).unwrap();
+            assert!(srv_ep.queue(sid, Lane::Events, true, &registry).unwrap());
+            assert!(srv_ep.queue(sid, Lane::Events, true, &welcome).unwrap());
+        }
+        assert_eq!(host.native_by_client.len(), clients.len(), "world at tick {tick}");
+        assert_eq!(srv_sink.session_by_peer.len(), clients.len(), "transport at tick {tick}");
         for peer_id in srv_sink.starts.drain(..) {
             host.handle_start(&peer_id, now_ms);
         }
         for (peer_id, bytes) in srv_sink.inputs.drain(..) {
-            host.handle_input(&peer_id, &bytes, now_ms);
+            assert!(host.handle_input(&peer_id, &bytes, now_ms), "input at tick {tick}");
         }
 
         // Periodic client input (movement/look command + piggybacked snapshot-ack, ne=0) + BNA1 every 30 ticks
-        if tick % 30 == 1 {
+        let round_tick = host.tick + 1;
+        if round_tick % 30 == 1 {
             let mut bni1 = Vec::with_capacity(64);
             bni1.extend_from_slice(&INPUT_MAGIC.to_le_bytes());
-            bni1.extend_from_slice(&1u32.to_le_bytes()); // epoch = 1
-            bni1.extend_from_slice(&1u32.to_le_bytes()); // generation = 1
+            bni1.extend_from_slice(&host.epoch.to_le_bytes());
+            bni1.extend_from_slice(&0u32.to_le_bytes()); // generation for this player, below
             bni1.push(1); // nv = 1
             bni1.push(1); // nc = 1
             bni1.push(0); // ne = 0
@@ -3259,25 +3325,27 @@ fn ten_minute_eight_bot_battle_with_four_native_clients_joining_leaving_and_rejo
             bni1.extend_from_slice(&32u16.to_le_bytes());
             bni1.extend_from_slice(&0u16.to_le_bytes());
             bni1.extend_from_slice(&1.25f64.to_le_bytes());
-            bni1.extend_from_slice(&tick.to_le_bytes());
-            bni1.extend_from_slice(&tick.to_le_bytes());
+            bni1.extend_from_slice(&round_tick.to_le_bytes());
+            bni1.extend_from_slice(&round_tick.to_le_bytes());
             bni1.push(0);
             let mut mask = [0u8; 16];
             mask[0] = 0b0000_0001;
             bni1.extend_from_slice(&mask);
             bni1.extend_from_slice(&0.5f64.to_le_bytes());
             bni1.extend_from_slice(&(-0.25f64).to_le_bytes());
-            bni1.extend_from_slice(&1u16.to_le_bytes());
-            bni1.extend_from_slice(&tick.saturating_sub(3).to_le_bytes());
+            bni1.extend_from_slice(&(host.epoch as u16).to_le_bytes());
+            bni1.extend_from_slice(&host.tick.to_le_bytes());
 
             let mut bna1 = Vec::with_capacity(10);
             bna1.extend_from_slice(&ACK_MAGIC.to_le_bytes());
-            bna1.extend_from_slice(&1u16.to_le_bytes());
-            bna1.extend_from_slice(&tick.saturating_sub(3).to_le_bytes());
+            bna1.extend_from_slice(&(host.epoch as u16).to_le_bytes());
+            bna1.extend_from_slice(&host.tick.to_le_bytes());
             for c in &mut clients {
-                let _ = c.endpoint.send(Lane::State, false, &bni1);
-                let _ = c.endpoint.send(Lane::State, false, &bna1);
-                let _ = c.endpoint.flush();
+                let generation = host.player_welcomes[&c.peer_id].generation;
+                bni1[8..12].copy_from_slice(&generation.to_le_bytes());
+                assert!(c.endpoint.send(Lane::State, false, &bni1).unwrap());
+                assert!(c.endpoint.send(Lane::State, false, &bna1).unwrap());
+                c.endpoint.flush().unwrap();
             }
         }
 
@@ -3294,77 +3362,16 @@ fn ten_minute_eight_bot_battle_with_four_native_clients_joining_leaving_and_rejo
         if let Some(decoded) = pub_opt {
             for group in &decoded.shared {
                 for peer_id in &group.clients {
-                    if let Some(&sid) = srv_sink.session_by_peer.get(peer_id) {
-                        for part in &group.parts {
-                            let _ = srv_ep.queue(sid, Lane::State, false, part);
-                        }
+                    let sid = srv_sink.session_by_peer[peer_id];
+                    for part in &group.parts {
+                        assert!(srv_ep.queue(sid, Lane::State, false, part).unwrap());
                     }
                 }
             }
-            // Decode the optional `cosmetics` section (`flags & 4 != 0` at byte 20 of `BNO1`)
-            // produced by `bfe_sim::wire::publisher::Publisher::run` and `Outbox::pack`
-            // (`rust/sim/src/wire/publisher.rs` and `rust/sim/src/wire/delivery.rs`).
-            // In the native wire format (`rust/sim/src/wire/codec.rs` `own_sections`):
-            // - Bytes 0..20 hold the `BNO1` datagram header (`magic`, `epoch`, `tick`, `interval`,
-            //   `baseline`, `parts`, `ack`).
-            // - Byte 20 holds the section flags bitmask:
-            //   * bit 0 (`1`): `correction` section (`u16` length prefix + delta/full bytes)
-            //   * bit 1 (`2`): `summaries` section (`u16` length prefix + world section bytes)
-            //   * bit 2 (`4`): `cosmetics` section (`u16` length prefix + packed cosmetic records)
-            //   * bit 3 (`8`): second own-datagram indicator
-            // - Inside the `cosmetics` section, each entry is prefixed by its `u16` byte length
-            //   followed by the encoded cosmetic event (`id: u32`, `generation: u32`, `tick: u32`,
-            //   `schema: u16`, `compact_tag: u8`, ...), where `schema == 1` is ordnance launch,
-            //   `schema == 2` is ordnance impact, and `schema == 8` is a presentation event
-            //   (`"vo"` voice notice or `"shot"` weapon fire notice emitted by `sim::host::Drain`).
-            let count_bno1_cosmetics = |bytes: &[u8]| -> (usize, usize) {
-                if bytes.len() < 21 || &bytes[..4] != b"BNO1" {
-                    return (0, 0);
-                }
-                let flags = bytes[20];
-                if flags & 4 == 0 {
-                    return (0, 0);
-                }
-                let mut cursor = 21usize;
-                for bit in [1u8, 2u8] {
-                    if flags & bit != 0 {
-                        if cursor + 2 > bytes.len() {
-                            return (0, 0);
-                        }
-                        let len = u16::from_le_bytes([bytes[cursor], bytes[cursor + 1]]) as usize;
-                        cursor += 2 + len;
-                    }
-                }
-                if cursor + 2 > bytes.len() {
-                    return (0, 0);
-                }
-                let cosmetics_len = u16::from_le_bytes([bytes[cursor], bytes[cursor + 1]]) as usize;
-                cursor += 2;
-                let end = (cursor + cosmetics_len).min(bytes.len());
-                let mut total_cosmetic = 0usize;
-                let mut schema8 = 0usize;
-                while cursor + 2 <= end {
-                    let rec_len = u16::from_le_bytes([bytes[cursor], bytes[cursor + 1]]) as usize;
-                    cursor += 2;
-                    if cursor + rec_len > end || rec_len < 14 {
-                        break;
-                    }
-                    let schema = u16::from_le_bytes([bytes[cursor + 12], bytes[cursor + 13]]);
-                    total_cosmetic += 1;
-                    if schema == 8 {
-                        schema8 += 1;
-                    }
-                    cursor += rec_len;
-                }
-                (total_cosmetic, schema8)
-            };
-
             for own in &decoded.own_packets {
-                let (cos_count, _schema8) = count_bno1_cosmetics(&own.bytes);
-                total_published_presentation_records += cos_count;
-                if let Some(&sid) = srv_sink.session_by_peer.get(&own.peer_id) {
-                    let _ = srv_ep.queue(sid, Lane::State, false, &own.bytes);
-                }
+                total_published_presentation_records += count_cosmetics(&own.bytes);
+                let sid = srv_sink.session_by_peer[&own.peer_id];
+                assert!(srv_ep.queue(sid, Lane::State, false, &own.bytes).unwrap());
             }
             for ev in &decoded.events {
                 if ev.message.get("type").and_then(Value::as_str) == Some("gameplay-events") {
@@ -3372,11 +3379,9 @@ fn ten_minute_eight_bot_battle_with_four_native_clients_joining_leaving_and_rejo
                         total_published_presentation_records += recs.len();
                     }
                 }
-                if let Some(&sid) = srv_sink.session_by_peer.get(&ev.peer_id) {
-                    if let Ok(bytes) = serde_json::to_vec(&ev.message) {
-                        let _ = srv_ep.queue(sid, Lane::Events, true, &bytes);
-                    }
-                }
+                let sid = srv_sink.session_by_peer[&ev.peer_id];
+                let bytes = serde_json::to_vec(&ev.message).unwrap();
+                assert!(srv_ep.queue(sid, Lane::Events, true, &bytes).unwrap());
             }
         }
 
@@ -3389,7 +3394,7 @@ fn ten_minute_eight_bot_battle_with_four_native_clients_joining_leaving_and_rejo
                 let bno1 = &mut c.bno1_received;
                 let pres = &mut c.presentation_records;
                 let acks = &mut c.input_acks;
-                let _ = c.endpoint.pump(&mut |lane, text, bytes, _now| {
+                c.endpoint.pump(&mut |lane, text, bytes, _now| {
                     if lane == Lane::Events && text {
                         if let Ok(v) = serde_json::from_slice::<Value>(bytes) {
                             match v.get("type").and_then(Value::as_str) {
@@ -3409,52 +3414,21 @@ fn ten_minute_eight_bot_battle_with_four_native_clients_joining_leaving_and_rejo
                             *bns1 += 1;
                         } else if magic == OWN_MAGIC {
                             *bno1 += 1;
-                            if bytes.len() >= 21 && bytes[20] & 4 != 0 {
-                                let flags = bytes[20];
-                                let mut cursor = 21usize;
-                                for bit in [1u8, 2u8] {
-                                    if flags & bit != 0 && cursor + 2 <= bytes.len() {
-                                        let len = u16::from_le_bytes([bytes[cursor], bytes[cursor + 1]]) as usize;
-                                        cursor += 2 + len;
-                                    }
-                                }
-                                if cursor + 2 <= bytes.len() {
-                                    let cosmetics_len = u16::from_le_bytes([bytes[cursor], bytes[cursor + 1]]) as usize;
-                                    cursor += 2;
-                                    let end = (cursor + cosmetics_len).min(bytes.len());
-                                    while cursor + 2 <= end {
-                                        let rec_len = u16::from_le_bytes([bytes[cursor], bytes[cursor + 1]]) as usize;
-                                        cursor += 2;
-                                        if cursor + rec_len > end || rec_len < 14 {
-                                            break;
-                                        }
-                                        *pres += 1;
-                                        cursor += rec_len;
-                                    }
-                                }
-                            }
+                            *pres += count_cosmetics(bytes);
                         }
                     }
-                });
+                }).expect("receive state on the live connection");
             }
         }
     }
 
-    // Verify that after 36,000 ticks (10 simulated minutes at 60 Hz) with 43 active AI bots
-    // and 4 native UDP clients repeatedly leaving (`Context::world_host_client_leave`) and
-    // rejoining (`Context::world_host_client`):
-    // 1. `Context::world_host_events()` succeeds (proving `Context.poisoned == false`) and
-    //    reports a non-zero unit-phase event journal epoch and word offset (`acknowledge` in
-    //    `rust/sim/src/host/after.rs`).
-    // 2. `Context::world_host_journal(...)` succeeds and contains `Event::Shot` / `Event::Damage`
-    //    records fed into `AI_JOURNAL` by `Authority::before_step` (`rust/sim/src/host/before.rs`)
-    //    after `Drain::run` (`rust/sim/src/host/drain.rs`) drained `EVENT_F3_SHOT` and `EVENT_AI_VOICE`.
-    // 3. Presentation and cosmetic combat records (`schema 1`, `schema 2`, `schema 8`) were captured
-    //    into `wire_combat` via `Capture::emit` / `Capture::emit_record` (`rust/sim/src/host/capture.rs`),
-    //    packed into per-client `BNO1` datagrams by `Publisher::run`, and received over UDP by the
-    //    4 native `bfe_transport::endpoint::Endpoint` clients.
-    // 4. Shared `BNS1` entity delta snapshots and `BNO1` own-player datagrams streamed continuously
-    //    across all 11 leave/rejoin transitions with per-tick execution well within the 16.67 ms budget.
+    // Check the final live connections too. Never discard an earlier
+    // connection's evidence when replacing its client or rotating the world.
+    for client in &mut clients {
+        received.finish(client, total_ticks);
+    }
+    assert_eq!(total_client_leaves, 11);
+    assert_eq!(total_client_rejoins, 11);
     let (event_epoch, event_offset) = host
         .context
         .world_host_events()
@@ -3477,9 +3451,10 @@ fn ten_minute_eight_bot_battle_with_four_native_clients_joining_leaving_and_rejo
         })
         .expect("world_host_journal read must succeed on unpoisoned Context");
 
-    let client_pres_received: usize = clients.iter().map(|c| c.presentation_records).sum();
-    let client_bns1_received: usize = clients.iter().map(|c| c.bns1_received).sum();
-    let client_bno1_received: usize = clients.iter().map(|c| c.bno1_received).sum();
+    let client_pres_received = received.presentation;
+    let client_bns1_received = received.snapshots;
+    let client_bno1_received = received.own;
+    let played = completed_ticks + host.tick;
 
     tick_times_us.sort_unstable();
     let n = tick_times_us.len();
@@ -3492,7 +3467,7 @@ fn ten_minute_eight_bot_battle_with_four_native_clients_joining_leaving_and_rejo
 
     println!(
         "10-MINUTE_8BOT_4CLIENT_GATE_SUMMARY: ticks={} ai_bots={} leaves={} rejoins={} event_epoch={} event_offset={} journal_total={} (sounds={}, damages={}, deaths={}) published_presentation_records={} client_presentation_received={} client_bns1={} client_bno1={} tick_ms(min={:.3}, p50={:.3}, p95={:.3}, p99={:.3}, max={:.3}, mean={:.3})",
-        host.tick,
+        played,
         ai_bot_count,
         total_client_leaves,
         total_client_rejoins,
@@ -3514,7 +3489,7 @@ fn ten_minute_eight_bot_battle_with_four_native_clients_joining_leaving_and_rejo
         mean_ms
     );
 
-    assert_eq!(host.tick, total_ticks);
+    assert_eq!(played, total_ticks);
     assert!(
         event_offset > 0 && journal_seq > 0 && (journal_shots > 0 || journal_damages > 0),
         "AI hearing records must be fed into SimEvents / AI_JOURNAL (offset={event_offset}, journal_seq={journal_seq}, shots={journal_shots}, damages={journal_damages})"
