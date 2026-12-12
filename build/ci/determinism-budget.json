@@ -42,7 +42,7 @@
     "f64::min": 2,
     "f64::round": 2,
     "for loop over a hash type": 3,
-    "std::collections::HashMap::iter": 5,
+    "std::collections::HashMap::iter": 1,
     "std::collections::HashMap::keys": 1,
     "std::collections::HashMap::retain": 1,
     "std::collections::HashSet::retain": 1,
