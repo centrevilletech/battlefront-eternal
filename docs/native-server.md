@@ -33,7 +33,13 @@ configured, `fault` when `config.json` cannot be read or admission fails.
 | `master` | `"https://online.battlefronteternal.com"` | Online directory master URL (`BFE_MASTER_URL` overrides) |
 | `onlineNoticeAccepted` | `false` | Enables master registration and global ban fetches (`BFE_ACCEPT_ONLINE=1` overrides) |
 | `relayPolicy` | `"auto"` | `"auto"`, `"never"`, or `"always"` (`BFE_RELAY_POLICY` overrides) |
-| `honorGlobalBans` | `true` | Consults the master's signed ban list during admission |
+| `honorGlobalBans` | `true` | Enforces the directory's signed official list when online |
+| `moderationNetwork` | `""` | Name of the network that enrolled this server's public ID. Requires the online notice |
+| `shareReports` | `false` | Allows players to share signed clips using `/report NUMBER REASON share`. Requires `moderationNetwork` and `recordPlayers` |
+| `verifiedOnly` | `false` | Requires current eligibility on a verified BFE account. Requires `moderationNetwork` |
+| `minimumAccountDays` | `0` | Minimum whole days since account application, 0 to 3650. Positive values require `verifiedOnly` |
+| `minimumStandingDays` | `0` | Minimum whole days in good standing, 0 to 3650. Positive values require `verifiedOnly` |
+| `banOutagePolicy` | `"continue"` | `"continue"` enforces valid lists. `"requireFresh"` pauses new admissions when any enabled list is unavailable. The latter requires online use and at least one feed |
 | `maxPlayers` | `64` | Maximum concurrent connected players (`1..=64`) |
 | `maxPlayersPerAddress` | `8` | Maximum concurrent sessions per IPv4 address or IPv6 `/64` prefix |
 | `stateBytesPerSecond` | `100000` | Per-peer outgoing state budget in bytes/s (`16384..=1048576`) |
@@ -69,21 +75,34 @@ misspelling) is named on stderr at start; the file keeps it.
 | `enforceViewLimits` | `false` | Apply the measured view and infantry aim limits. With the default, collect counters only for those limits. |
 | `distancePilot` | `false` | Withhold selected distant enemies on 2004 maps. Qualify each map first. |
 
-## Identity and global bans
+## Identity and bans across servers
 
 `identity.json` stores the server's long-term Ed25519 keypair: `publicKey` is
 base64 SPKI DER (`44` bytes) and `privateKey` is PKCS#8 PEM (`48` bytes). The
 server ID is the lowercase SHA-256 hex digest of `publicKey`. Both `BFE-UDP/1`
 handshakes and online master requests sign with this key.
 
-When `honorGlobalBans` is enabled, `BanCache` fetches `/v1/info` and `/v1/bans`
-from the master, pins the master's Ed25519 public key on first use in
-`master-ban-key` (`0600`), verifies the Ed25519 signature over the canonical
-JSON payload (`bans`, `issued`, `expires`), and rejects expired or tampered ban
-lists. A failed refresh leaves the last signed list in effect until expiry.
-Directory registration retries independently. Check `network.globalBans` and
-`network.listed` in operator status. Without a valid list only local bans
-apply, and those require `localStoreOpen`.
+Local bans stay in `operator.sqlite`. For servers that accept the online
+notice, `honorGlobalBans` enables `GET /v1/bans`. Enrolled servers can use
+`POST /v1/moderation/feed` for a network list independently. A signed
+player key identifies the player on both direct and relay paths. An
+operator's local decision never becomes an official or network decision
+by itself.
+
+On first use the server gets the directory public key from `/v1/info`
+and pins it in `master-ban-key` after checking a signed response. Protect
+that first HTTPS connection and the state directory. The server verifies
+Ed25519 over the exact signed payload. Cache files use a suffix derived
+from the directory and policy, and are checked again after restart. Keep
+the system clock accurate. The directory issues five-minute lists, refreshed
+about every two minutes. A failed refresh preserves a valid list only until
+it expires. Directory registration retries independently.
+
+Check `localStoreOpen`, `network.listed`, `network.globalBans` and
+`network.networkBans` in operator status. Even with `continue` a verified
+match always needs a valid membership list for new joins. Outages alone
+leave current players connected. See the [enrollment, account, report and
+outage guide](dedicated-fair-play.md) for examples.
 
 ## Game port, LAN discovery, and online directory
 

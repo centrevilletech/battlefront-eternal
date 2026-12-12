@@ -10,10 +10,10 @@ use rusqlite::{params, Connection, OpenFlags};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TrySendError};
+use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, SyncSender, TrySendError};
 use std::sync::{Mutex, OnceLock};
 use std::thread::JoinHandle;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// The newest rows kept.
 pub const MAX_ROWS: u32 = 200_000;
@@ -271,8 +271,25 @@ pub fn install(dir: &Path) -> Option<JoinHandle<()>> {
         let mut writer = Writer::new(Some(&file), Box::new(|line: &str| eprintln!("{line}")));
         let ready = writer.conn.as_ref().is_some_and(|db| crate::review::check_writer(db).is_ok());
         REPORTS_READY.store(ready, Ordering::Release);
-        for event in rx {
-            writer.take(event, now_seconds());
+        // An empty server can sit on the same map for weeks. Expire private
+        // evidence even when no new report or match end arrives. A closed
+        // channel wakes the writer immediately and drains pending events.
+        let interval = Duration::from_secs(3600);
+        let mut last = Instant::now();
+        loop {
+            match rx.recv_timeout(interval.saturating_sub(last.elapsed())) {
+                Ok(event) => writer.take(event, now_seconds()),
+                Err(RecvTimeoutError::Disconnected) => break,
+                Err(RecvTimeoutError::Timeout) => {}
+            }
+            if last.elapsed() >= interval {
+                last = Instant::now();
+                if let Some(db) = writer.conn.as_ref().filter(|_| ready) {
+                    if let Err(error) = crate::review::prune(db, now_seconds()) {
+                        (writer.log)(&format!("Could not expire player reports. {error}"));
+                    }
+                }
+            }
         }
         REPORTS_READY.store(false, Ordering::Release);
     }).ok()?;

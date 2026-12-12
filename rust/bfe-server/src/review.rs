@@ -1,7 +1,9 @@
 //! Private reports for the operator of this battle. Clients select an opaque
 //! connection number, never a name, player key, address or recycled body slot.
 use crate::{
+    delivery::{self, Destination, Point},
     game_session::decision_summary,
+    world_worker::NativeWorldHost,
     players::{self, Battle, Event},
     udp_server::{ConnectedPeer, UdpGameServer},
 };
@@ -33,6 +35,7 @@ pub(crate) struct Review {
     next_tick: u32,
     follow_up: Option<u32>,
     samples: VecDeque<Sample>,
+    track: VecDeque<Point>,
 }
 
 impl Review {
@@ -45,6 +48,7 @@ impl Review {
             next_tick: 0,
             follow_up: None,
             samples: VecDeque::with_capacity(HISTORY),
+            track: VecDeque::new(),
         }
     }
 
@@ -73,7 +77,7 @@ struct Departed {
 }
 
 /// One extra minute for someone reporting a participant who just left.
-/// Only retain the connection number, identity, display name and counters.
+/// Includes a bounded pose buffer only on enrolled servers offering shared reports.
 #[derive(Default)]
 pub(crate) struct Recent(VecDeque<Departed>);
 
@@ -111,8 +115,35 @@ impl Recent {
     }
 }
 
-/// Fixed storage per connection. Only a report causes serialization or disk work.
-pub(crate) fn sample(server: &mut UdpGameServer, tick: u32, battle: &Battle) {
+fn pose(world: &NativeWorldHost, key: &str) -> Option<Point> {
+    let player = *world
+        .player_by_native
+        .get(world.native_by_client.get(key)?)?;
+    let ([x, y, z], yaw, life) = world
+        .context
+        .owned(|w| bfe_sim::players::module::review_pose(w, player))
+        .ok()??;
+    if ![x, y, z, yaw, life].into_iter().all(f64::is_finite)
+        || [x, y, z].into_iter().any(|c| c.abs() > 1_000_000.)
+    {
+        return None;
+    }
+    let angle = yaw % std::f64::consts::TAU;
+    Some((
+        world.tick,
+        (x * 100.) as i32,
+        (y * 100.) as i32,
+        (z * 100.) as i32,
+        (angle * 1000.) as i32,
+        life as u32,
+    ))
+}
+
+/// Up to 30 seconds in memory. A signed membership and the operator's setting
+/// are both needed to collect the pose stream. Only an explicit report saves it.
+pub(crate) fn sample(server: &mut UdpGameServer, world: &NativeWorldHost, battle: &Battle) {
+    let tick = world.tick;
+    let sharing = server.access.sharing(crate::bans::now()).is_some();
     server.recent.expire(server.now_ms());
     for (key, peer) in &mut server.peers {
         let s = &mut peer.session;
@@ -120,6 +151,20 @@ pub(crate) fn sample(server: &mut UdpGameServer, tick: u32, battle: &Battle) {
             continue;
         };
         let r = &mut s.review;
+        if !sharing {
+            r.track.clear();
+        } else if tick.is_multiple_of(12) && r.track.back().is_none_or(|p| p.0 < tick) {
+            while r
+                .track
+                .front()
+                .is_some_and(|p| tick.saturating_sub(p.0) > 1800)
+            {
+                r.track.pop_front();
+            }
+            if let Some(point) = pose(world, key) {
+                r.track.push_back(point);
+            }
+        }
         if tick < r.next_tick {
             continue;
         }
@@ -144,6 +189,7 @@ pub(crate) fn sample(server: &mut UdpGameServer, tick: u32, battle: &Battle) {
                 connection: r.code,
                 tick,
                 samples: r.history(Some(at)),
+                track: r.track.iter().copied().filter(|p| p.0 > at).collect(),
             }));
         }
     }
@@ -160,6 +206,7 @@ pub enum Update {
         reason: String,
         samples: Value,
         replay: Option<String>,
+        share: Option<Box<(Destination, Vec<Point>)>>,
     },
     After {
         battle: String,
@@ -167,6 +214,7 @@ pub enum Update {
         connection: u32,
         tick: u32,
         samples: Value,
+        track: Vec<Point>,
     },
 }
 
@@ -232,6 +280,9 @@ pub(crate) fn command(
         let pages = names.len().div_ceil(5).max(1);
         let page = page.min(pages);
         private(server, reporter, &format!("Players {page}/{pages}. /report list PAGE or /report NUMBER aim|vision|abuse|other"));
+        if let Some(dest) = server.access.sharing(crate::bans::now()) {
+            private(server, reporter, &format!("Optional: add share to send the target key, category and game clip to {} moderators for 30 days. They can refer it to BFE.", dest.name()));
+        }
         for (number, name) in names.iter().skip((page - 1) * 5).take(5) {
             private(server, reporter, &format!("{number}  {name}"));
         }
@@ -239,7 +290,9 @@ pub(crate) fn command(
     }
     let code = arg.and_then(|a| a.parse::<u32>().ok());
     let reason = args.next().unwrap_or("");
+    let sharing = args.next();
     if !matches!(reason, "aim" | "vision" | "abuse" | "other")
+        || !matches!(sharing, None | Some("share"))
         || args.next().is_some()
         || code.is_none()
     {
@@ -250,6 +303,19 @@ pub(crate) fn command(
         );
         return true;
     }
+    let destination = if sharing.is_some() {
+        let Some(dest) = server.access.sharing(crate::bans::now()) else {
+            private(
+                server,
+                reporter,
+                "Network reports are unavailable. Omit share for a private report to this server.",
+            );
+            return true;
+        };
+        Some(dest.clone())
+    } else {
+        None
+    };
     if now < r.report_at {
         private(
             server,
@@ -293,6 +359,7 @@ pub(crate) fn command(
         reason: reason.into(),
         samples: review.history(None),
         replay: replay.map(str::to_owned),
+        share: destination.map(|dest| Box::new((dest, review.track.iter().copied().collect()))),
     };
     let queued = players::try_note(Event::Review(update));
     if queued && follow_up {
@@ -301,7 +368,9 @@ pub(crate) fn command(
     private(
         server,
         reporter,
-        if queued {
+        if queued && sharing.is_some() {
+            "Network report queued. Only the first report for this player in this battle is saved."
+        } else if queued {
             "Report queued privately for this server's operator."
         } else {
             "Reports are unavailable on this server right now."
@@ -316,11 +385,13 @@ pub(crate) fn migrate(db: &Connection) -> rusqlite::Result<()> {
         game TEXT NOT NULL, map TEXT NOT NULL, reporter TEXT NOT NULL, target TEXT NOT NULL,
         connection INTEGER NOT NULL, tick INTEGER NOT NULL, reason TEXT NOT NULL, samples TEXT NOT NULL,
         followup TEXT, replay TEXT, decision TEXT, UNIQUE(battle,reporter,target));
-        CREATE INDEX IF NOT EXISTS report_date ON reports(created);")
+        CREATE INDEX IF NOT EXISTS report_date ON reports(created);")?;
+    delivery::migrate(db)
 }
 
 pub(crate) fn check_writer(db: &Connection) -> rusqlite::Result<()> {
     db.prepare(INSERT_REPORT)?;
+    db.prepare("SELECT number,state,receipt FROM report_delivery LIMIT 0")?;
     db.prepare("SELECT number, followup, decision FROM reports LIMIT 0")?;
     Ok(())
 }
@@ -333,6 +404,10 @@ pub(crate) fn prune(db: &Connection, now: u32) -> rusqlite::Result<()> {
         "DELETE FROM reports WHERE created < ?1 OR number <=
         (SELECT number FROM reports ORDER BY number DESC LIMIT 1 OFFSET ?2)",
         params![now.saturating_sub(KEEP), LIMIT],
+    )?;
+    db.execute(
+        "DELETE FROM report_delivery WHERE number NOT IN (SELECT number FROM reports)",
+        [],
     )?;
     Ok(())
 }
@@ -348,8 +423,10 @@ pub(crate) fn write(db: &Connection, event: Update, now: u32) -> rusqlite::Resul
             reason,
             samples,
             replay,
+            share,
         } => {
-            db.execute(
+            let tx = db.unchecked_transaction()?;
+            let inserted = tx.execute(
                 INSERT_REPORT,
                 params![
                     now,
@@ -365,7 +442,11 @@ pub(crate) fn write(db: &Connection, event: Update, now: u32) -> rusqlite::Resul
                     replay
                 ],
             )?;
-            prune(db, now)?;
+            if let (1, Some(clip)) = (inserted, share) {
+                delivery::queue(&tx, &clip.0, &clip.1, now)?;
+            }
+            prune(&tx, now)?;
+            tx.commit()?;
         }
         Update::After {
             battle,
@@ -373,22 +454,32 @@ pub(crate) fn write(db: &Connection, event: Update, now: u32) -> rusqlite::Resul
             connection,
             tick,
             samples,
+            track,
         } => {
-            db.execute("UPDATE reports SET followup=? WHERE battle=? AND target=? AND connection=? AND tick BETWEEN ? AND ? AND followup IS NULL",
+            let tx = db.unchecked_transaction()?;
+            tx.execute("UPDATE report_delivery SET tail=? WHERE frozen IS NULL AND state='pending' AND number IN
+                (SELECT number FROM reports WHERE battle=? AND target=? AND connection=? AND tick BETWEEN ? AND ? AND followup IS NULL)",
+                params![json!(track).to_string(),battle,target,connection,tick.saturating_sub(11*INTERVAL),tick])?;
+            tx.execute("UPDATE reports SET followup=? WHERE battle=? AND target=? AND connection=? AND tick BETWEEN ? AND ? AND followup IS NULL",
                 params![samples.to_string(), battle,target,connection,tick.saturating_sub(11*INTERVAL),tick])?;
+            tx.commit()?;
         }
     }
     Ok(())
 }
 
 pub(crate) fn list(db: &Connection, number: Option<u32>) -> rusqlite::Result<Value> {
-    let mut query = db.prepare("SELECT number,created,battle,game,map,reporter,target,tick,reason,samples,followup,replay,decision
-        FROM reports WHERE (?1 IS NULL AND decision IS NULL) OR number=?1 ORDER BY number DESC LIMIT 50")?;
+    let mut query = db.prepare("SELECT number,created,battle,game,map,reporter,target,tick,reason,samples,followup,replay,decision,d.network,d.state,d.receipt,d.attempts
+        FROM reports LEFT JOIN report_delivery d USING(number) WHERE (?1 IS NULL AND decision IS NULL) OR number=?1 ORDER BY number DESC LIMIT 50")?;
     let rows = query.query_map([number],|row| {
         let mut item = json!({"number":row.get::<_,u32>(0)?, "created":row.get::<_,u32>(1)?,
             "battle":row.get::<_,String>(2)?, "game":row.get::<_,String>(3)?, "map":row.get::<_,String>(4)?,
             "reporter":row.get::<_,String>(5)?, "target":row.get::<_,String>(6)?, "tick":row.get::<_,u32>(7)?,
             "reason":row.get::<_,String>(8)?, "replay":row.get::<_,Option<String>>(11)?, "decision":row.get::<_,Option<String>>(12)?});
+        if let Some(network) = row.get::<_,Option<String>>(13)? {
+            item["delivery"] = json!({"network":network,"state":row.get::<_,String>(14)?,
+                "receipt":row.get::<_,Option<String>>(15)?, "attempts":row.get::<_,u32>(16)?});
+        }
         if number.is_some() {
             for (which,i) in [("before",9),("after",10)] {
                 item[which] = row.get::<_,Option<String>>(i)?.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(Value::Null);
@@ -456,6 +547,7 @@ mod tests {
             reason: "aim".into(),
             samples: json!([{"tick":120}]),
             replay: Some("example.bfereplay".into()),
+            share: None,
         };
         write(&db, item.clone(), start).unwrap();
         write(&db, item, start + 1).unwrap();
@@ -471,6 +563,7 @@ mod tests {
                     connection: code,
                     tick: 723,
                     samples: json!([code]),
+                    track: Vec::new(),
                 },
                 start + 10,
             )

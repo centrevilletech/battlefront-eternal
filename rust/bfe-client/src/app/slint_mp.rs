@@ -1022,11 +1022,11 @@ impl SlintHost {
             let prepared = shell.app.data.prepared_games();
             let games = playlist_games(selected);
             let join = join_for(selected, &ServerContract::current(), prepared);
-            let description = match join {
-                JoinFor::Now => selected.description.clone(),
-                _ if selected.description.is_empty() => join_sentence(join),
-                _ => format!("{} {}", join_sentence(join), selected.description),
-            };
+            let mut lines = Vec::new();
+            if join != JoinFor::Now { lines.push(join_sentence(join)); }
+            if let Some(policy) = &selected.moderation { lines.push(policy.notice()); }
+            if !selected.description.is_empty() { lines.push(selected.description.clone()); }
+            let description = lines.join(" ");
             mp.set_info_description(bfe_online::text::display_text(&description, 400).into());
 
             let mut chips: Vec<SharedString> = info

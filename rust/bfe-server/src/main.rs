@@ -450,19 +450,8 @@ fn launch_match(
     *control.status.write().unwrap_or_else(|e| e.into_inner()) = "loading".to_string();
     let identity = ServerIdentity::load(directory)?;
     let op_for_ban = Arc::clone(operator);
-    let online_for_ban = Arc::clone(control);
-    // Combined ban predicate (`isBanned(id)`): checks local `operator.sqlite` bans and global master bans.
-    let is_banned = move |peer_id: &str| -> bool {
-        if op_for_ban.banned(peer_id) {
-            return true;
-        }
-        if let Some(online) = online_for_ban.online.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-            if online.globally_banned(peer_id) {
-                return true;
-            }
-        }
-        false
-    };
+    // The game port separately checks its verified online snapshots on every path.
+    let is_banned = move |peer_id: &str| op_for_ban.banned(peer_id);
     let op_for_score = Arc::clone(operator);
     let on_score =
         move |match_id: &str, id: &str, name: &str, kills: i64, deaths: i64, points: i64| {
@@ -530,7 +519,7 @@ fn launch_match(
                     directory,
                     &contract_json,
                     query,
-                    Some(udp),
+                    Some(Arc::clone(&udp)),
                     browser_fn,
                     is_local_banned,
                 ) {
@@ -548,6 +537,7 @@ fn launch_match(
                         }
                     }
                     Err(err) => {
+                        if let Ok(mut game) = udp.lock() { game.directory_unavailable(config); }
                         *control.error.write().unwrap_or_else(|e| e.into_inner()) = Some(err.clone());
                         eprintln!("Online registration: {err}");
                     }
@@ -595,6 +585,11 @@ fn serve(directory: &Path, operator_port: u16, rules: &cli::RuleFlags) -> Result
     config.replay_directory=Some(directory.join("replays"));
     for bad in config.apply_env(|name| std::env::var(name).ok()) {
         eprintln!("bfeserver: ignoring unusable environment value {bad}");
+    }
+    if not_started.is_none() {
+        if let Err(error) = config.moderation.check_online(config.online_notice_accepted) {
+            not_started = Some(("fault", error));
+        }
     }
     // Whether the config file loaded; a broken one serves the defaults but never records players.
     let config_loaded = not_started.is_none();
@@ -710,6 +705,7 @@ fn serve(directory: &Path, operator_port: u16, rules: &cli::RuleFlags) -> Result
                 for bad in saved.apply_env(|name| std::env::var(name).ok()) {
                     eprintln!("bfeserver: ignoring unusable environment value {bad}");
                 }
+                saved.moderation.check_online(saved.online_notice_accepted)?;
                 rules.apply(&mut saved);
                 saved.gate = bfe_family::Gate::BUILT;
                 bfe_server::config::check_families(&saved.rotation, saved.gate)?;

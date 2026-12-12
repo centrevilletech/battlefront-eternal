@@ -67,6 +67,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 mod common;
+#[path = "common/moderation.rs"]
+mod moderation;
 use common::minimal_content_dir;
 
 /// Creates a unique temporary directory under `std::env::temp_dir()` for isolated test state

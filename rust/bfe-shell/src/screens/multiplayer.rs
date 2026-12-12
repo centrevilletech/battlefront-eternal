@@ -833,7 +833,7 @@ impl ShellApp {
     pub fn online_notice_for(master_url: &str) -> PopupState {
         PopupState::OnlineNotice {
             message: format!(
-                "Before you play online\n\nOnline services are operated by {ONLINE_NOTICE_OPERATOR}.\n\nThe service sees your IP address and public player identity. Reports are retained for 30 days. TURN relay traffic is forwarded.\n\nAccept to contact {master_url}. Your choice is saved on this computer."
+                "Before you play online\n\nOnline services are operated by {ONLINE_NOTICE_OPERATOR}.\n\nThe service sees your IP address and public player ID. Relays forward encrypted traffic. Servers marked REPORT CLIPS can share short movement recordings with moderators. Reports are kept for 30 days.\n\nAccept to contact {master_url}. Your choice is saved on this computer."
             ),
             selected_accept: false,
         }

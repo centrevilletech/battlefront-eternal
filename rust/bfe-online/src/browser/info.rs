@@ -639,6 +639,10 @@ pub fn describe_server(
     // assignment policy. Top-level server flags take precedence over nested
     // `battle` summary flags when both are present.
     let mut chips = Vec::with_capacity(4);
+    if let Some(policy) = &server.moderation {
+        if policy.verified_only { chips.push("VERIFIED ONLY".into()); }
+        if policy.share_reports { chips.push("REPORT CLIPS".into()); }
+    }
     let mode_str = battle.map(|b| b.mode.as_str()).unwrap_or("");
     if !mode_str.is_empty() {
         chips.push(mode_label(mode_str));

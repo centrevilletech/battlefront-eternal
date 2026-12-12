@@ -25,6 +25,13 @@ fn main() {
     attach_parent_console();
     // The preparation tools run the client as the 2005 mission recorder (`BFE_SCRIPT_TOOL`).
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|arg| arg == "--account") {
+        if let Err(err) = bfe_online::account::command(&args[1..]) {
+            eprintln!("{err}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if args.first().map(String::as_str) == Some(bfe_client::MISSION_RECORDER_ARG) {
         if let Err(err) = bfe_script::tool::run(&args[1..]) {
             eprintln!("error: {err}");

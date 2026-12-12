@@ -126,6 +126,17 @@ fn alive_body(w: &mut World, handle: u32) -> Option<(Option<f64>, bool)> {
     Some((Some(u.generation), u.alive))
 }
 
+/// Read the player's current server-owned infantry pose for an authorized
+/// moderation clip. Missing, eliminated and seated bodies leave a gap.
+pub fn review_pose(w: &World, handle: u32) -> Option<([f64; 3], f64, f64)> {
+    let character = w.input.players.pool.get(handle as usize)?.character.as_ref()?;
+    let unit = crate::battle::f4_connections::wire_view_in(&w.battle, &w.sim.store, character)?.unit?;
+    let u = w.sim.store.unit.get(unit)?;
+    if !u.alive || u.seat.is_some() { return None; }
+    let pos = u.position();
+    Some(([pos.x, pos.y, pos.z], u.aim_yaw(), u.generation))
+}
+
 /// world.fire: a reliable trigger edge for a living, connected player.
 pub fn players_fire_in(w: &mut World, handle: u32) -> u32 {
     let (row, heap) = w.sim.calls.args();

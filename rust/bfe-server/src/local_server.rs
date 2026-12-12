@@ -483,7 +483,7 @@ fn released_world_loop(w: &mut NativeWorldHost, state: WorldLoop) {
                 }
             }
 
-            crate::review::sample(&mut u, w.tick, &played);
+            crate::review::sample(&mut u, w, &played);
             w.links.clear();
             for (id, peer) in &u.peers {
                 if let Some(&native_id) = w.native_by_client.get(id) {
@@ -794,7 +794,7 @@ fn swbf2_world_loop(w: &mut NativeWorldHost, state: WorldLoop) {
                 }
             }
 
-            crate::review::sample(&mut u, w.tick, &played);
+            crate::review::sample(&mut u, w, &played);
             w.links.clear();
             for (id, peer) in &u.peers {
                 if let Some(&native_id) = w.native_by_client.get(id) {
@@ -1070,6 +1070,7 @@ impl LocalDedicatedServer {
             .map(|mut udp| {
                 udp.password = config.password.clone();
                 udp.world_spectators = config.world_spectators;
+                udp.access = crate::trust::Access::starting(config);
                 udp.battle_mod = battle_mod.clone();
                 udp.play = play.clone();
                 udp
@@ -1288,6 +1289,7 @@ impl LocalDedicatedServer {
             .map(|mut udp| {
                 udp.password = config.password.clone();
                 udp.world_spectators = config.world_spectators;
+                udp.access = crate::trust::Access::starting(config);
                 udp.battle_mod = battle_mod.clone();
                 udp
             })

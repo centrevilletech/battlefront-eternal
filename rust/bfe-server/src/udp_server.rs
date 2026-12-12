@@ -323,6 +323,7 @@ struct PollSink<'a, F: FnMut(&str) -> bool> {
     /// The mod whose map the battle is on, as a player is told it (`UdpGameServer::battle_mod`).
     battle_mod: Option<&'a str>,
     is_banned: &'a mut F,
+    access: &'a crate::trust::Access,
     admitted: Vec<(u32, ClientInfo, SocketAddr, f64, Option<&'static str>)>,
     messages: Vec<(u32, Lane, bool, Vec<u8>)>,
     message_budget: HashMap<u32, MessageBudget>,
@@ -551,6 +552,9 @@ impl<F: FnMut(&str) -> bool> ServerSink for PollSink<'_, F> {
                 "You are banned from this server.",
             );
         }
+        if let Some(reason) = self.access.refusal(&client.id_hex, false, crate::bans::now()) {
+            return refused(reason.message());
+        }
         // Reject new joins once active player count reaches `maxPlayers` (`peers.size >= maxPlayers`).
         if let Some(request) = hello.get("spectate") {
             match request.as_str() {
@@ -654,6 +658,8 @@ pub struct UdpGameServer {
     /// Connected players keyed by 64-hex Ed25519 identity (`peers` map).
     pub peers: HashMap<String, ConnectedPeer>,
     pub(crate) recent: crate::review::Recent,
+    pub(crate) access: crate::trust::Access,
+    removed_by_policy: Vec<String>,
     /// Reverse lookup from `ServerEndpoint` session ID (`u32`) to 64-hex player identity.
     pub by_session: HashMap<u32, String>,
     /// Active session count per IPv4 `/32` or IPv6 `/64` prefix (`byPrefix`).
@@ -748,6 +754,8 @@ impl UdpGameServer {
             endpoint,
             peers: HashMap::new(),
             recent: Default::default(),
+            access: Default::default(),
+            removed_by_policy: Vec::new(),
             by_session: HashMap::new(),
             by_prefix: HashMap::new(),
             max_players,
@@ -771,6 +779,12 @@ impl UdpGameServer {
             polls: 0,
             inbound: crate::inbound::Inbound::default(),
         })
+    }
+
+    /// Directory construction failed before the first refresh. Leave the
+    /// startup state while respecting requireFresh and verified membership.
+    pub fn directory_unavailable(&mut self, config: &crate::config::ServerConfig) {
+        self.access = crate::trust::Access::ready(config, "", None, None);
     }
 
     /// Returns the bound UDP game port (`bound.port`).
@@ -933,6 +947,10 @@ impl UdpGameServer {
 
     /// Closes a player's session with `CLOSE_CODE.KICKED` (`kick(id, message)`).
     pub fn kick(&mut self, peer_id: &str, reason: &str) {
+        if !self.has_peer(peer_id) { return; }
+        // Explicit close removes the session lookup. Notify the world before
+        // processing a possible reconnect with the same authenticated identity.
+        self.removed_by_policy.push(peer_id.to_string());
         let now_ms = self.now_ms();
         self.close_peer(peer_id, close_code::KICKED as u16, reason, now_ms);
     }
@@ -950,6 +968,7 @@ impl UdpGameServer {
     {
         let now_ms = self.now_ms();
         let mut events = Vec::new();
+        events.extend(self.removed_by_policy.drain(..).map(|id| WorldPeerEvent::Left { id }));
 
         let mut admitted = Vec::new();
         // Sources over the inbound limit too long: closed once the sockets are drained.
@@ -977,6 +996,7 @@ impl UdpGameServer {
                 password: self.password.as_ref(),
                 battle_mod: self.battle_mod.as_deref(),
                 is_banned: &mut is_banned,
+                access: &self.access,
                 admitted: Vec::new(),
                 messages: Vec::new(), message_budget: HashMap::new(),
                 paths: Vec::new(),
@@ -1820,7 +1840,7 @@ mod admission_tests {
         let (mut relays, mut bindings) = (Relays::default(), Bindings::default());
         let banned = case.banned;
         let mut is_banned = |_: &str| banned;
-        let mut sink = PollSink { socket: &socket, relays: &mut relays, bindings: &mut bindings, now_ms: 0., content: CONTENT,
+        let mut sink = PollSink { access: &Default::default(), socket: &socket, relays: &mut relays, bindings: &mut bindings, now_ms: 0., content: CONTENT,
             fingerprint: FINGERPRINT, play, descriptor, max_players: 8, active_spectators: 0, world_spectators: false, active_players: case.active, password, battle_mod, is_banned: &mut is_banned,
             admitted: Vec::new(), messages: Vec::new(), message_budget: HashMap::new(), paths: Vec::new(), closed: Vec::new() };
         let client = ClientInfo { id: [7; 32], id_hex: "07".repeat(32), public_key: String::new(), hello: case.hello.clone() };
@@ -1913,7 +1933,7 @@ mod admission_tests {
     fn hello_slot_claims_cannot_replace_the_authenticated_peer() {
         let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
         let (mut relays, mut bindings) = (Relays::default(), Bindings::default());
-        let mut sink = PollSink { socket: &socket, relays: &mut relays, bindings: &mut bindings, now_ms: 0.,
+        let mut sink = PollSink { access: &Default::default(), socket: &socket, relays: &mut relays, bindings: &mut bindings, now_ms: 0.,
             content: CONTENT, fingerprint: FINGERPRINT, play: None, descriptor: None, max_players: 8, active_players: 0,
             active_spectators: 0, world_spectators: false,
             password: None, battle_mod: None, is_banned: &mut |_| false, admitted: Vec::new(), messages: Vec::new(),
@@ -1942,7 +1962,7 @@ mod admission_tests {
         let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
         let (mut relays, mut bindings) = (Relays::default(), Bindings::default());
         let mut no = |_: &str| false;
-        let mut sink = PollSink {
+        let mut sink = PollSink { access: &Default::default(),
             socket: &socket, relays: &mut relays, bindings: &mut bindings, now_ms: 0., content: CONTENT,
             fingerprint: FINGERPRINT, play: None, descriptor: None, max_players: 1, active_players: 1,
             active_spectators: 0, world_spectators: false, password: None, battle_mod: None, is_banned: &mut no,
@@ -2172,7 +2192,7 @@ mod admission_tests {
         let mut no = |_: &str| false;
         let match_ = eli(WRITES);
         for (descriptor, keys) in [(None, 5), (Some(&match_), 6)] {
-            let mut sink = PollSink { socket: &socket, relays: &mut relays, bindings: &mut bindings, now_ms: 0., content: CONTENT,
+            let mut sink = PollSink { access: &Default::default(), socket: &socket, relays: &mut relays, bindings: &mut bindings, now_ms: 0., content: CONTENT,
                 fingerprint: FINGERPRINT, play: None, descriptor, max_players: 8, active_spectators: 0, world_spectators: false, active_players: 0, password: None, battle_mod: None, is_banned: &mut no,
                 admitted: Vec::new(), messages: Vec::new(), message_budget: HashMap::new(), paths: Vec::new(), closed: Vec::new() };
             let hello = sink.on_hello();
@@ -2196,7 +2216,7 @@ mod admission_tests {
         let longest = Descriptor { mode: "m".repeat(32), map: format!("swbf2/{}", "k".repeat(32)), token: "f".repeat(32),
             records: Table::of(&table) };
         let label = "l".repeat(4_000);
-        let mut sink = PollSink { socket: &socket, relays: &mut relays, bindings: &mut bindings, now_ms: 0., content: &label,
+        let mut sink = PollSink { access: &Default::default(), socket: &socket, relays: &mut relays, bindings: &mut bindings, now_ms: 0., content: &label,
             fingerprint: FINGERPRINT, play: None, descriptor: Some(&longest), max_players: 8, active_spectators: 0, world_spectators: false, active_players: 0, password: None, battle_mod: None, is_banned: &mut no,
             admitted: Vec::new(), messages: Vec::new(), message_budget: HashMap::new(), paths: Vec::new(), closed: Vec::new() };
         let answer = sink.on_hello();

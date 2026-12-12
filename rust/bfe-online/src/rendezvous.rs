@@ -79,6 +79,41 @@ struct Answer {
     candidates: Vec<WireCandidate>,
 }
 
+/// Only a fixed set of join refusals is displayed from signalling. Player
+/// names, free text and moderator notes never travel on this path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Refusal {
+    Local,
+    Official,
+    Network,
+    Unavailable,
+    Membership,
+}
+
+impl Refusal {
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::Local => "You are banned from this server.",
+            Self::Official => "Official BFE suspension. Use --account status to check or appeal.",
+            Self::Network => "Network suspension. Use --account status to check or appeal.",
+            Self::Unavailable => "Online admission checks unavailable. Please try again shortly.",
+            Self::Membership => "Verified BFE membership and server age rules required. Use --account status.",
+        }
+    }
+}
+
+/// Match a rejection to a pending offer from this exact player to the selected server.
+pub fn parse_refusal(text: &str, server_id: &str, nonces: &[String]) -> Option<Refusal> {
+    #[derive(Deserialize)]
+    struct Reply { udp: u8, nonce: String, reason: Refusal }
+    if text.len() > MAX_SIGNAL_BYTES { return None; }
+    let envelope: Envelope = serde_json::from_str(text).ok()?;
+    if !envelope.from.eq_ignore_ascii_case(server_id) || envelope.kind != "reject" { return None; }
+    let value: Reply = serde_json::from_str(&envelope.payload).ok()?;
+    (value.udp == 1 && nonces.contains(&value.nonce)).then_some(value.reason)
+}
+
 /// The candidates of a signalling message from the master when it is the
 /// server's answer (or later candidate) to one of our offers; `None` for
 /// anything else. Addresses that are not plain IPs or have port 0 are dropped.
@@ -269,6 +304,18 @@ mod tests {
     use super::*;
 
     const SERVER: &str = "ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12";
+
+    #[test]
+    fn only_the_selected_server_can_decline_a_current_offer_with_a_known_reason() {
+        let nonces = vec!["ab".repeat(16)];
+        let payload = json!({"type":"reject","nonce":nonces[0],"udp":1,"reason":Refusal::Network}).to_string();
+        let text = json!({"type":"reject","payload":payload,"from":SERVER}).to_string();
+        assert_eq!(parse_refusal(&text, SERVER, &nonces), Some(Refusal::Network));
+        assert_eq!(parse_refusal(&text, "other", &nonces), None);
+        assert_eq!(parse_refusal(&text, SERVER, &[]), None);
+        assert_eq!(parse_refusal(&text.replace("network","arbitrary"), SERVER, &nonces), None);
+        assert_eq!(parse_refusal(&text.replace("reject","answer"), SERVER, &nonces), None);
+    }
 
     #[test]
     fn answers_are_matched_to_the_server_and_our_offer() {

@@ -18,6 +18,7 @@
 //! - [`world_worker`]: native `bfe_sim::abi::context::Context` world host (`Context::world_admit`, `world_host_start`, `world_host_client`, `world_host_client_leave`, `world_tick`, `world_publish_into`) and `BNI1`/`BNA1`/`BNS1`/`BNO1` wire codecs.
 
 pub mod bans;
+pub mod trust;
 pub mod browser_info;
 pub mod cli;
 pub mod config;
@@ -37,6 +38,7 @@ pub mod online_server;
 pub mod operator;
 mod archive;
 pub mod players;
+mod delivery;
 pub mod review;
 mod sockets;
 pub mod sponsor_logo;

@@ -161,7 +161,11 @@ trap 'stop_watching_memory; rm -rf "${alsa_conf}" "${smoke_tmp}"' EXIT
 
 if wants tests; then
   echo "==> Step 3: cargo test across native workspace crates"
-  cargo test --manifest-path "${manifest}" --locked "${test_pkg_args[@]}"
+  # Keep the generated fair-play corpus in the ordinary CI run. The
+  # prepared-map checks also run on hosts with the player's game data.
+  BFE_FAIR_PLAY_CASES="${BFE_FAIR_PLAY_CASES:-1000000}" \
+    BFE_INPUT_STEPS="${BFE_INPUT_STEPS:-12000}" \
+    cargo test --manifest-path "${manifest}" --locked "${test_pkg_args[@]}"
 
   echo "==> Step 4: Native audio null-device test (ALSA null plugin)"
   cat > "${alsa_conf}" <<'EOF'

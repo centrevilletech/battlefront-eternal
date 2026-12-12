@@ -1022,6 +1022,10 @@ pub fn prepare_listed_for_role(server_id:&str,root:&Path,path:&Path,name:&str,pa
         }
         match signalling.receive(Duration::from_millis(200)){
             Ok(Some(text))=>{
+                if let Some(reason)=rv::parse_refusal(&text,&id,&nonces){
+                    signalling.close();
+                    return Err(reason.message().into());
+                }
                 first=rv::parse_answer(&text,&id,&nonces);
                 if first.is_some(){
                     let answer=answered_battle(&text,&id,&nonces).unwrap_or_default();

@@ -1,9 +1,8 @@
 # Dedicated server fair play
 
 Use matching `bfe-sim-48` clients and servers. Application protocol 5, the
-input tables and the correction format stay the same. The named 2004 and
-2005 dedicated server fix changes how actions settle and what each client
-receives. Offline play retains its deterministic rules.
+input tables and the correction format stay the same. Both games change how the dedicated server resolves
+actions and what each client receives. Offline play retains its deterministic rules.
 
 Trust the operator and machine running the match. A signed handshake proves
 control of a key. Players can create new keys and modify their clients. A
@@ -11,6 +10,112 @@ content match checks compatibility. It cannot establish that a client plays
 fairly. The host of a community match controls its simulation, evidence and
 local scores. Keep those results local. Any future trusted result service
 needs a separate allowlist of operators under project control.
+
+## How a ban follows a player
+
+| Scope | Who decides | Where it applies |
+| --- | --- | --- |
+| Local | The dedicated operator | This server's `operator.sqlite` across restarts |
+| Network | An authorized reviewer in that network | Servers enrolled in that group and configured to use it |
+| Official | The project moderator or directory host | Online servers using that directory with `honorGlobalBans` enabled |
+
+Every connection proves possession of a player key in the game handshake.
+Both games apply the same decision on direct UDP and TURN. A relayed player
+still proves their own key. The relay forwards encrypted traffic and a
+single relay address can serve many players. The server also checks signed
+rendezvous requests before reserving a route. A new signed decision can
+disconnect a player already in the match.
+
+A local ban never propagates automatically. To share decisions, enroll
+each server's **public** ID separately and grant moderators their own
+keys on the directory. See the
+[directory operator guide](https://github.com/centrevilletech/battlefront-eternal-master/blob/main/MODERATION.md)
+and [review dashboard](https://online.battlefronteternal.com/moderation).
+A directory listing alone gives no moderation privileges. Keep separate
+identity files on every server. Never send private keys to an administrator.
+
+For a community network named `blue`, merge the following fields into each
+enrolled server's `config.json` after reviewing the online notice. Restart
+and check that `network.networkBans.valid` and `member` are true on each.
+
+```json
+{
+  "onlineNoticeAccepted": true,
+  "moderationNetwork": "blue",
+  "honorGlobalBans": true,
+  "banOutagePolicy": "continue"
+}
+```
+
+The master signs five-minute lists. The server normally refreshes every
+two minutes. Allow for that delay after issuing or lifting a suspension.
+The server verifies cached bytes on restart and checks the directory key,
+scope, server ID, rules and freshness where applicable. A failed refresh
+leaves a valid list in force until expiry. Local bans continue independently.
+
+- `continue` is the default. Ordinary matches use whichever valid lists
+  remain. If both expire, only local decisions apply.
+- `requireFresh` pauses **new** admissions when an enabled list is missing
+  or expired, including loss of network membership. Verified matches always
+  require a fresh membership list for new admissions.
+- An outage alone never ejects connected players. A current ban or a fresh
+  list showing a player no longer qualifies can remove them. A disabled
+  official feed does not count toward network standing.
+
+## Optional verified matches
+
+Ordinary play requires no BFE account. For a competition on an enrolled
+network, add these fields to the configuration above. This example requires
+a profile on a verified account at least seven days old with three full days
+of good standing. Each minimum accepts 0 to 3650 days.
+
+```json
+{
+  "verifiedOnly": true,
+  "minimumAccountDays": 7,
+  "minimumStandingDays": 3,
+  "banOutagePolicy": "requireFresh"
+}
+```
+
+The directory counts age from application and standing from verification
+or the end of the last applicable suspension, whichever is later. A lifted
+decision, an unrelated network's decision, an accusation or an unusual score
+cannot lower standing. The server checks a list of eligible keys hashed for
+its own ID, without a directory request for each join. A known key can still
+be checked against that list. Verification records human approval of a BFE
+profile. It does not establish a unique person or an unmodified game.
+
+### For players
+
+Use your existing multiplayer profile. Run the game executable from a
+terminal. Help and ID work locally. Review the online notice in Multiplayer
+before any directory operation. Read the optional account notice in help
+before adding `--agree`.
+
+```sh
+bfe-client --account help
+bfe-client --account id
+bfe-client --account status
+bfe-client --account apply --agree
+```
+
+An official reviewer must approve the application. To link another profile
+you control, get its public ID with `id`. Run the first command below on
+your verified profile and the second on the new profile within ten minutes.
+Substitute the full 64-character public IDs. Up to four linked keys share
+eligibility and network and official suspensions.
+
+```sh
+bfe-client --account offer NEW_PLAYER_ID
+bfe-client --account link OWNER_ID --agree
+```
+
+You can appeal an active network or official suspension without applying
+for an account. Get the 32-character decision ID from `status`, then run
+`bfe-client --account appeal DECISION_ID`. Enter one line when prompted.
+Omit personal details. Check `status` again for the response. Contact the
+server operator for a local decision.
 
 ## Start with observation
 
@@ -68,7 +173,8 @@ bfeserver --admin '{"action":"status"}'
 | --- | --- |
 | `localStoreOpen` | False means local bans and history are unavailable. Repair the store before relying on them. |
 | `reportsReady` | The player writer opened the reports table. A later disk failure can still lose a queued report. Check the server log. |
-| `network.listed`, `network.globalBans` | For online games, check listing, `valid`, `ageSeconds`, `expires` and `error`. The directory can succeed while the feed fails. The last verified list works until it expires. After that only local bans apply. |
+| `network.listed`, `network.moderation` | Check listing and effective policy separately. Directory registration can succeed during a feed failure. |
+| `network.globalBans`, `network.networkBans` | Inspect `valid`, `ageSeconds`, `expires`, `error`, `saved` and `restored`. For a group, also check `member`. |
 | `transport.replayRequested`, `transport.replayRecording` | Investigate a requested recording that has stopped. Verify playback after the match. |
 | `transport.distantCandidates`, `transport.suppressedUnits` | Counts of candidate and omitted units across recipient updates. A single unit can be counted repeatedly. |
 | `players[].fairPlay` | Cumulative decisions sampled from the simulation for the active connection. A missing sample can mean the player has yet to send input. |
@@ -113,14 +219,38 @@ These samples cannot reconstruct a player's exact screen.
 
 Review available footage, connection quality, rules and timing before deciding.
 `reviewed`, `dismissed` and `inconclusive` close an open report and add an audit
-entry. Kicks and bans require separate operator actions. Reports stay on this
-server. No automatic sanction or master upload follows.
+entry. Kicks and bans require separate operator actions. A report alone
+never starts a sanction.
+
+### Sharing a report with reviewers
+
+Reports stay local by default. An enrolled operator can also set
+`"recordPlayers": true` and `"shareReports": true` and disclose the policy
+to players. With current membership, the server holds a rolling buffer
+of infantry positions, heading and life changes at five samples a second.
+Vehicle use, deaths and missing samples can leave gaps. The browser and
+the private `/report` response disclose the feature.
+
+Only an explicit command such as `/report 17 vision share` queues the
+target's clip. It contains up to 30 seconds before and 10 seconds after
+the report, the counter samples, target public ID, category, game, map,
+tick, time and server identity. The reporter's key, network addresses,
+chat and full replay stay off the upload. A reviewer can refer the case
+to official moderators. The directory keeps clips for 30 days.
+
+Check `delivery` in the report detail for `pending`, `sent` with a case
+receipt, or `refused`. The delivery worker retries temporary failures with
+the same frozen signed content, bound to the original directory, network
+and server identity. Changing settings cannot promote a private report.
+Reviewers can play or scrub the clip on the dashboard. The full local
+recording, if enabled, remains the operator's responsibility.
 
 ## Storage and retention
 
-Keep the server state directory private. Report cleanup at startup, insertion
-and battle end keeps up to 2,000 reports for at most 30 days as of the last
-cleanup. The existing score history and action audit have separate retention.
+Keep the server state directory private. The server cleans up reports at
+startup, insertion, battle end and hourly while the writer runs. It keeps
+up to 2,000 reports for at most 30 days as of the last successful cleanup.
+The existing score history and action audit have separate retention.
 With `recordReplays` alone, the operator manages recordings manually.
 
 With both recording switches enabled, the recorder uses `server-review` under
@@ -163,7 +293,8 @@ access during and after the match.
 Run `bash build/ci/fair-play.sh` from the checkout on a test machine. It
 runs seeded mutation and invariant tests, record readers, receiver and
 recovery tests, local socket scenarios and operator checks. The defaults
-are one million view-policy cases and 12,000 input steps per game. The 2005
+are one million view-policy cases and 12,000 input steps per game. Linux CI
+uses those counts for the cases that run without game data. The 2005
 input barrage uses a generated test battle. Set `BFE_CONTENT_DIR` to prepared
 2004 content and `BFE_SWBF2_PREPARED` to the prepared 2005 content folder
 for the additional checks. Missing content is reported. Run

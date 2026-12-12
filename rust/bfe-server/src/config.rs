@@ -237,6 +237,7 @@ pub struct ServerConfig {
     pub relay_policy: String,
     /// Whether to enforce the signed master ban list (`defaults.honorGlobalBans`).
     pub honor_global_bans: bool,
+    pub moderation: crate::trust::Moderation,
     /// Maximum simultaneous human players (`config.maxPlayers ?? 64`).
     pub max_players: Option<usize>,
     /// Maximum simultaneous sessions from a single IPv4 `/32` or IPv6 `/64` (`config.maxPlayersPerAddress ?? 8`).
@@ -362,6 +363,7 @@ impl Default for ServerConfig {
             online_notice_accepted: false,
             relay_policy: "auto".to_string(),
             honor_global_bans: true,
+            moderation: Default::default(),
             max_players: None,
             max_players_per_address: None,
             state_bytes_per_second: DEFAULT_STATE_BYTES_PER_SECOND,
@@ -653,9 +655,13 @@ impl ServerConfig {
         .into_iter()
         .collect();
         for (k, v) in obj {
-            if !known.contains(k.as_str()) {
+            if !known.contains(k.as_str()) && !crate::trust::SETTINGS.contains(&k.as_str()) {
                 cfg.extra.insert(k.clone(), v.clone());
             }
+        }
+        match crate::trust::Moderation::read(obj, cfg.record_players, cfg.honor_global_bans) {
+            Ok(moderation) => cfg.moderation = moderation,
+            Err(error) => bad.push(error),
         }
         if bad.is_empty() {
             Ok(cfg)
@@ -715,6 +721,11 @@ impl ServerConfig {
             "honorGlobalBans".to_string(),
             Value::Bool(self.honor_global_bans),
         );
+        if self.moderation != crate::trust::Moderation::default() {
+            if let Value::Object(settings) = json!(&self.moderation) {
+                map.extend(settings);
+            }
+        }
         if let Some(max_players) = self.max_players {
             map.insert("maxPlayers".to_string(), json!(max_players));
         }
