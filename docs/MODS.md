@@ -64,8 +64,10 @@ mod automatically:
   of Enhanced's own bloom and soft focus, and the render scale,
   anti-aliasing, shadows and temporal upscaler stay. With two mods that each
   have a look, the one later in the load order draws; the battle's log names
-  the mod and preset it draws. Not drawn yet: the patch's ambient occlusion,
-  film grain, depth of field and linear lighting. Each mod's **Shader Patch
+  the mod and preset it draws. On wgpu, **Video → Ambient Occlusion → Map
+  Default** uses the preset's screen-space shadow settings. OpenGL skips
+  this effect. Film grain, depth of field and linear lighting remain
+  unsupported. Each mod's **Shader Patch
   look** option (on by default) turns its look off, offline and online.
 - **Light Bloom with a mod (2005):** while a mod's Shader Patch look draws,
   the 2005 game's **Light Bloom** steps aside, as the patch leaves the game's

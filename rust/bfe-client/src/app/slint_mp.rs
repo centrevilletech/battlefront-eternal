@@ -1075,25 +1075,28 @@ impl SlintHost {
                 mp.set_info_sponsor_url("".into());
             }
 
-            // Live map preview texture from `shell.preview_texture`
-            let has_frame = shell
-                .preview_movies
-                .layers
-                .iter()
-                .flatten()
-                .any(|l| l.frame.is_some());
-            let [tw, th] = shell.preview_texture.size();
-            if has_frame && tw > 0 && th > 0 {
+            // Both backends keep the same texture while the movie advances.
+            // During a delay or a missing movie, use the normal still/mark path.
+            let preview = if !shell.preview_movies.has_frame() {
+                None
+            } else if let Some(graphics) = &shell.native_menu {
+                graphics.menu_preview().and_then(|texture| slint::Image::try_from(texture).ok())
+            } else {
+                let [tw, th] = shell.preview_texture.size();
+                (tw > 0 && th > 0).then(|| {
+                    // SAFETY: the GL renderer shares the context with ShellHost,
+                    // which keeps this RGBA8 texture alive across UI frames.
+                    unsafe {
+                        slint::BorrowedOpenGLTextureBuilder::new_gl_2d_rgba_texture(
+                            shell.preview_texture.texture.0,
+                            (tw as u32, th as u32).into(),
+                        )
+                        .build()
+                    }
+                })
+            };
+            if let Some(img) = preview {
                 self.mp_models.preview_still = None;
-                // SAFETY: `shell.preview_texture.texture.0` is a valid `GL_TEXTURE_2D` RGBA8
-                // texture owned by the same OpenGL context and kept alive by `ShellHost`.
-                let img = unsafe {
-                    slint::BorrowedOpenGLTextureBuilder::new_gl_2d_rgba_texture(
-                        shell.preview_texture.texture.0,
-                        (tw as u32, th as u32).into(),
-                    )
-                    .build()
-                };
                 mp.set_preview_image(img);
                 mp.set_has_preview_image(true);
                 mp.set_preview_mark("".into());

@@ -143,6 +143,91 @@ class EffectBindings(unittest.TestCase):
         self.assertEqual((trail["matrix"][12:15], trail["EffectMinSpeed"]), ([-3., 0., 2.], 9.))
         self.assertEqual(missing, {("kite", "glint", "absent")})
 
+    def test_mounts_keep_exact_names_and_resolve_padded_joint_references(self):
+        wing, padded = list(IDENTITY), list(IDENTITY)
+        wing[12], padded[12] = 3., 7.
+        props = [("ContrailEffect", "ribbon"), ("ContrailAttachPoint", "Wing "),
+                 ("ContrailAttachOffset", "1 0 0"), ("ThrustEffect", "spark"),
+                 ("ThrustAttachPoint", " wing\t"), ("ContrailEffect", "empty"),
+                 ("ContrailAttachPoint", "   ")]
+        rig = {"names": ["Wing"], "model": [wing]}
+        mounts, missing = fx.mounting_points({"kite": props}, {"kite": rig})
+        self.assertEqual([(m["joint"], m["matrix"][12]) for m in mounts["kite"]["mounts"]],
+                         [("wing", 4.), ("wing", 3.)])
+        self.assertEqual(missing, {("kite", "empty", "   ")})
+        rig = {"names": ["Wing", "Wing "], "model": [wing, padded]}
+        mounts, _ = fx.mounting_points({"kite": props}, {"kite": rig})
+        self.assertEqual(mounts["kite"]["mounts"][0]["matrix"][12], 8.)
+
+    def test_numbered_damage_joints_keep_their_index_and_exact_name_wins(self):
+        translated = list(IDENTITY)
+        translated[12] = 10.
+        rig = {"names": ["HP_DAMAGE_3"], "model": [translated]}
+        props = [("DamageStartPercent", "32"), ("DamageEffect", "embers"),
+                 ("DamageAttachPoint", "HP_Damage3"), ("DamageAttachOffset", "1 0 0"),
+                 ("DamageStartPercent", "18"), ("DamageEffect", "mist"), ("DamageAttachPoint", "hp_damage2"),
+                 ("ThrustEffect", "plume"), ("ThrustAttachPoint", "hp_damage3")]
+        mounts, missing = fx.mounting_points({"deck": props}, {"deck": rig})
+        band, = mounts["deck"]["mounts"]
+        self.assertEqual((band["joint"], band["StartPercent"], band["matrix"][12]), ("hp_damage_3", 32., 11.))
+        self.assertEqual(missing, {("deck", "mist", "hp_damage2"), ("deck", "plume", "hp_damage3")})
+        # A mod can intentionally declare both spellings at different positions.
+        both = {"names": ["hp_damage_3", "hp_damage3"], "model": [translated, IDENTITY]}
+        mounts, _ = fx.mounting_points({"deck": props}, {"deck": both})
+        band, plume = mounts["deck"]["mounts"]
+        self.assertEqual((band["joint"], band["matrix"][12], plume["joint"]), ("hp_damage3", 1., "hp_damage3"))
+        ambiguous = {"names": ["hp_damage_3", "HP_DAMAGE_3"], "model": [translated, IDENTITY]}
+        self.assertFalse(fx.mounting_points({"deck": props}, {"deck": ambiguous})[0])
+
+    def test_contrail_offsets_can_use_a_single_identity_dummy_node(self):
+        props = [("ContrailEffect", "ribbon"), ("ContrailAttachPoint", "DummyRoot"),
+                 ("ContrailAttachOffset", "-4 0 -2"), ("ContrailEffect", "other"),
+                 ("ContrailAttachPoint", "dummyroot"), ("ContrailAttachOffset", "4 0 -2"),
+                 ("DamageStartPercent", "60"), ("DamageEffect", "smoke"), ("DamageAttachPoint", "dummyroot")]
+        rig = {"names": ["DummyNode"], "model": [list(IDENTITY)], "parents": [""]}
+        mounts, missing = fx.mounting_points({"kite": props}, {"kite": rig})
+        self.assertEqual([(m["joint"], m["matrix"][12:15]) for m in mounts["kite"]["mounts"]],
+                         [("dummynode", [-4., 0., -2.]), ("dummynode", [4., 0., -2.])])
+        self.assertEqual(missing, {("kite", "smoke", "dummyroot")})
+        # The literal, offset root wins when present.
+        translated = list(IDENTITY)
+        translated[12] = 10.
+        actual = {"names": ["DummyNode", "DummyRoot"], "model": [IDENTITY, translated],
+                  "parents": ["", "DummyNode"]}
+        mounts, missing = fx.mounting_points({"kite": props}, {"kite": actual})
+        self.assertFalse(missing)
+        self.assertEqual(mounts["kite"]["mounts"][0]["matrix"][12], 6.)
+        for bad in ({**rig, "model": [translated]}, {**rig, "names": ["wing"]},
+                    {**rig, "parents": ["parent"]}, {**actual, "names": ["DummyNode", "wing"],
+                                                       "parents": ["", ""]}):
+            self.assertFalse(fx.mounting_points({"kite": props}, {"kite": bad})[0])
+        self.assertFalse(fx.mounting_points({"kite": props[:2]}, {"kite": rig})[0])
+
+    def test_only_old_packs_with_affected_missing_joint_names_need_refresh(self):
+        pack = {"version": fx.PACK_VERSION, "hdr": {}, "attachRepeat": True, **{key: {} for key in
+                ("effects", "models", "textures", "bindings", "mounts", "links", "rounds", "beams")}}
+        with TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            for node in ("dummyroot", "wing ", "absent"):
+                old = {**pack, "missing": {"hardpoints": [["kite", "ribbon", node]]}}
+                (out / "effects.json").write_text(json.dumps(old))
+                self.assertEqual(fx.pack_current(out), node == "absent")
+                # A genuine missing socket must not trigger another repair on every launch.
+                (out / "effects.json").write_text(json.dumps({**old, "mountJoints": True}))
+                self.assertTrue(fx.pack_current(out))
+
+    def test_numbered_damage_references_refresh_once_without_rebuilding_unaffected_packs(self):
+        pack = {"version": fx.PACK_VERSION, "hdr": {}, "attachRepeat": True, **{key: {} for key in
+                ("effects", "models", "textures", "bindings", "mounts", "links", "rounds", "beams")}}
+        with TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            for node in ("hp_damage1", "hp_damage15", "hp_damage_1", "hp_damage", "hp_damage3x", "hp_light_1"):
+                pack["missing"] = {"hardpoints": [["deck", "smoke", node]]}
+                for version in (False, True, fx.MOUNT_JOINTS_VERSION):
+                    (out / "effects.json").write_text(json.dumps({**pack, "mountJoints": version}))
+                    needs_refresh = version != fx.MOUNT_JOINTS_VERSION and node in ("hp_damage1", "hp_damage15")
+                    self.assertEqual(fx.pack_current(out), not needs_refresh, (version, node))
+
     def test_offset_numbers_run_together_are_read_as_the_game_reads_them(self):
         # Two numbers with no space between them: each ends where its digits do (the game's "%f %f %f").
         props = [("ContrailEffect", "ribbon"), ("ContrailAttachOffset", "-1.25-7.5 +.5e1 trailing words"),

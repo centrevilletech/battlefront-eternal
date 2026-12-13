@@ -1,13 +1,8 @@
-//! Slint draws into the game's current GL context; the host alone presents.
+//! Slint uses the active renderer's device. Only the game host presents.
 //! Keep the version-pinned cursor and composition hooks in this adapter so
 //! screen components never duplicate window-system or input-method plumbing.
 use glow::HasContext;
-use glutin::{
-    context::PossiblyCurrentContext,
-    display::GetGlDisplay,
-    prelude::*,
-    surface::{Surface, WindowSurface},
-};
+use crate::graphics::Context;
 use i_slint_core::{
     cursor::MouseCursorInner,
     input::{InternalKeyEvent, KeyEventType},
@@ -16,7 +11,7 @@ use i_slint_core::{
 };
 pub(super) use slint::ComponentHandle;
 use slint::platform::{
-    femtovg_renderer::{FemtoVGRenderer, OpenGLInterface},
+    femtovg_renderer::{FemtoVGRenderer, FemtoVGWGPURenderer, OpenGLInterface},
     WindowAdapter, WindowEvent as UiEvent,
 };
 use std::{
@@ -35,14 +30,14 @@ use winit::{
     keyboard::{Key as WinitKey, NamedKey},
     window::{CursorIcon, Window},
 };
-slint::include_modules!();
+pub use bfe_ui::*;
 
 type Failure = Box<dyn std::error::Error + Send + Sync>;
 type Pending = Arc<Mutex<VecDeque<Box<dyn FnOnce() + Send>>>>;
 struct Gl {
-    context: Rc<PossiblyCurrentContext>,
+    context: Rc<Context>,
 }
-// get_proc_address forwards to the same live glutin display as the game.
+// get_proc_address forwards to the same display as the game.
 unsafe impl OpenGLInterface for Gl {
     fn ensure_current(&self) -> Result<(), Failure> {
         if self.context.is_current() {
@@ -52,7 +47,7 @@ unsafe impl OpenGLInterface for Gl {
         }
     }
     fn get_proc_address(&self, name: &CStr) -> *const c_void {
-        self.context.display().get_proc_address(name)
+        self.context.get_proc_address(name)
     }
     // Slint must never swap or resize independently of the game frame clock.
     fn swap_buffers(&self) -> Result<(), Failure> {
@@ -62,12 +57,15 @@ unsafe impl OpenGLInterface for Gl {
         Ok(())
     }
 }
+enum Painter {
+    Gl(Box<FemtoVGRenderer>),
+    Native(Box<FemtoVGWGPURenderer>),
+}
+
 struct Adapter {
     ui_window: slint::Window,
-    renderer: FemtoVGRenderer,
+    renderer: Painter,
     window: Arc<Window>,
-    // Hold the surface until the UI renderer releases all graphics resources.
-    _surface: Rc<Surface<WindowSurface>>,
     cursor: Cell<CursorIcon>,
     cursor_requests: Cell<u64>,
     ime_requests: Cell<u64>,
@@ -85,7 +83,10 @@ impl WindowAdapter for Adapter {
         &self.ui_window
     }
     fn renderer(&self) -> &dyn slint::platform::Renderer {
-        &self.renderer
+        match &self.renderer {
+            Painter::Gl(renderer) => renderer.as_ref(),
+            Painter::Native(renderer) => renderer.as_ref(),
+        }
     }
     fn size(&self) -> slint::PhysicalSize {
         let s = self.size.get();
@@ -304,25 +305,25 @@ pub(super) struct SlintHost {
     pressed: u8,
     pub frames: Cell<u64>,
     gl: Rc<glow::Context>,
-    context: Rc<PossiblyCurrentContext>,
+    context: Rc<Context>,
     composited_frames: Rc<Cell<u64>>,
 }
 impl SlintHost {
     pub fn new(
         window: Arc<Window>,
-        context: Rc<PossiblyCurrentContext>,
-        surface: Rc<Surface<WindowSurface>>,
+        context: Rc<Context>,
     ) -> Result<Self, String> {
-        let renderer = FemtoVGRenderer::new(Gl {
-            context: context.clone(),
-        })
-        .map_err(|e| e.to_string())?;
+        let renderer = match context.page_renderer()? {
+            Some(renderer) => Painter::Native(Box::new(renderer)),
+            None => Painter::Gl(Box::new(FemtoVGRenderer::new(Gl {
+                context: context.clone(),
+            }).map_err(|e| e.to_string())?)),
+        };
         let window_size = Rc::new(Cell::new(window.inner_size()));
         let adapter: Rc<Adapter> = Rc::new_cyclic(|weak: &std::rc::Weak<Adapter>| Adapter {
             ui_window: slint::Window::new(weak.clone()),
             renderer,
             window: window.clone(),
-            _surface: surface,
             cursor: Cell::new(CursorIcon::Default),
             cursor_requests: Cell::new(0),
             ime_requests: Cell::new(0),
@@ -451,16 +452,12 @@ impl SlintHost {
         let underlay: Rc<Cell<Option<(glow::Framebuffer, [i32; 2])>>> = Rc::new(Cell::new(None));
         let source = underlay.clone();
         let os = window_size.clone();
-        let gl = Rc::new(unsafe {
-            glow::Context::from_loader_function_cstr(|name| {
-                context.display().get_proc_address(name)
-            })
-        });
+        let gl = Rc::new(context.gl());
         let readback = gl.clone();
         let composited_frames = Rc::new(Cell::new(0u64));
         let composited = composited_frames.clone();
-        root.window()
-            .set_rendering_notifier(move |state, _| {
+        if matches!(adapter.renderer, Painter::Gl(_)) {
+            root.window().set_rendering_notifier(move |state, _| {
                 if matches!(state, slint::RenderingState::BeforeRendering) {
                     if let Some((fb, size)) = source.get() {
                         unsafe {
@@ -500,6 +497,7 @@ impl SlintHost {
                 }
             })
             .map_err(|e| format!("UI rendering notifier: {e:?}"))?;
+        }
         root.show().map_err(|e| e.to_string())?;
         let mp_models = super::slint_mp::MpModels::install(&root);
         let pictures = super::slint_pictures::AsyncPictureCache::new(Some(window.clone()));
@@ -1107,14 +1105,26 @@ impl SlintHost {
         if self.root.get_render_pass() != pass {
             self.root.set_render_pass(pass);
         }
-        self.underlay.set(Some((fb, size)));
         self.adapter.suppress_redraw.set(true);
         self.root.window().request_redraw();
         self.adapter.suppress_redraw.set(false);
-        self.adapter.renderer.render().map_err(|e| e.to_string())?;
+        let result = match &self.adapter.renderer {
+            Painter::Gl(renderer) => {
+                self.underlay.set(Some((fb, size)));
+                renderer.render().map_err(|e| e.to_string())
+            }
+            Painter::Native(renderer) => {
+                let result = self.context.render_ui(renderer, &self.gl, fb, size, pass);
+                if result.is_ok() {
+                    self.composited_frames.set(self.composited_frames.get() + 1);
+                }
+                result
+            }
+        };
         if pass != 0 {
             self.root.set_render_pass(0);
         }
+        result?;
         let copy_back = ((self.root.get_shell_visible()
             || self.setup_visible()
             || self.root.global::<IaModel>().get_loading_visible())
@@ -1122,7 +1132,7 @@ impl SlintHost {
             && !self.root.get_proof_controls())
             || (self.root.get_gameplay()
                 && super::slint_battle::battle_overlay_visible(&self.root));
-        if copy_back {
+        if copy_back && matches!(self.adapter.renderer, Painter::Gl(_)) {
             unsafe {
                 let read = self.gl.get_parameter_i32(glow::READ_FRAMEBUFFER_BINDING);
                 let draw = self.gl.get_parameter_i32(glow::DRAW_FRAMEBUFFER_BINDING);
@@ -1418,28 +1428,21 @@ impl SlintHost {
     }
     /// Read the composited backbuffer before the host's sole swap, for platform
     /// smoke evidence. The scene's offscreen readback cannot see the UI layer.
-    pub fn pixels(&self) -> Vec<u8> {
+    pub fn pixels(&self, scene: &crate::scene::Scene) -> Result<Vec<u8>, String> {
         let size = self.adapter.window.inner_size();
-        let mut pixels = vec![0; size.width as usize * size.height as usize * 4];
-        unsafe {
-            self.gl.bind_framebuffer(glow::READ_FRAMEBUFFER, None);
-            self.gl.read_pixels(
-                0,
-                0,
-                size.width as i32,
-                size.height as i32,
-                glow::RGBA,
-                glow::UNSIGNED_BYTE,
-                glow::PixelPackData::Slice(Some(&mut pixels)),
-            );
+        // The PNG writer accepts bottom-up rows from both renderers.
+        let overlay = || {
+            if let Some(pixels) = self.context.menu_pixels([size.width as i32, size.height as i32]) {
+                return pixels;
+            }
+            let mut pixels = Vec::new();
+            crate::graphics::diagnostics::read_overlay(&self.gl, [size.width, size.height], &mut pixels)?;
+            Ok(pixels)
+        };
+        match &scene.modern {
+            Some(world) => world.pixels([size.width as i32, size.height as i32], overlay),
+            None => overlay(),
         }
-        let stride = size.width as usize * 4;
-        for y in 0..size.height as usize / 2 {
-            let opposite = size.height as usize - 1 - y;
-            let (top, bottom) = pixels.split_at_mut(opposite * stride);
-            top[y * stride..(y + 1) * stride].swap_with_slice(&mut bottom[..stride]);
-        }
-        pixels
     }
     // Platform CI cannot depend on an installed desktop IME. Exercise its
     // preedit/commit protocol through the real adapter and a compiled TextInput.

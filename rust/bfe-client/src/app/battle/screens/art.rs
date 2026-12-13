@@ -75,7 +75,15 @@ impl ScreenArt {
     /// Register a picture made during the battle (the Enhanced reticle's sharp pictures), by its
     /// asset alone: the HUD draws it by that asset, never by name.
     pub fn register(&mut self, (handle, w, h): (u32, u32, u32)) {
-        self.assets.insert(handle, Asset { texture: handle as i32, width: w.into(), height: h.into(), ready: true });
+        self.assets.insert(
+            handle,
+            Asset {
+                texture: handle as i32,
+                width: w.into(),
+                height: h.into(),
+                ready: true,
+            },
+        );
     }
 
     /// Register an admitted bitmap or a side model's projected icon.
@@ -118,6 +126,38 @@ impl ScreenArt {
         false
     }
 
+    /// Leave the bottom strip to the 2005 control hints. Keep the line
+    /// between the two team counters, including longer diagnostic labels.
+    pub(in crate::app::battle) fn draw_stats(&self, batch: &mut Batch, text: &[u16]) {
+        use bfe_render::interface::{Anchor, Instrument};
+        let font = &self.fonts[0];
+        if text.is_empty() || font.height <= 0. {
+            return;
+        }
+        let at = bfe_render::interface::anchor(0.5, 0., false, 768.);
+        let mut scale = 13. / font.height;
+        let width = font.width(text, scale, scale);
+        if width <= 0. {
+            return;
+        }
+        if width > 285. {
+            scale *= 285. / width;
+        }
+        let half = font.width(text, scale, scale) * 0.5 + 5.;
+        let first = batch.count;
+        batch.quad(
+            at,
+            [-half, 4., half, 22.],
+            self.solid,
+            bfe_render::interface::UV,
+            [0., 0., 0., 0.66],
+            0.,
+            0,
+        );
+        font.draw(batch, at, 0., 6., text, [1.; 4], 2, scale, scale, 0.);
+        batch.mark(first, Anchor::Instrument(Instrument::Performance, [1024., 768.]));
+    }
+
     /// Append the overlay to a world frame without allocating or retaining a battle observation.
     pub fn draw(
         &self,
@@ -148,6 +188,34 @@ impl ScreenArt {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mission_stats_append_to_the_hud_only_when_requested() {
+        use bfe_render::interface::Glyph;
+        let mut art = ScreenArt {
+            textures: HashMap::new(),
+            assets: HashMap::new(),
+            fonts: Default::default(),
+            solid: 2,
+        };
+        let mut batch = Batch::new();
+        let digit = u16::from(b'6');
+        art.draw_stats(&mut batch, &[digit]);
+        assert_eq!(batch.count, 0);
+        art.fonts[0].glyphs.insert(
+            digit,
+            Glyph {
+                page: 3,
+                advance: 8.,
+                bounds: [0., 1., 7., 10.],
+                ..Default::default()
+            },
+        );
+        art.draw_stats(&mut batch, &[digit, digit]);
+        assert_eq!(batch.count, 3);
+        art.draw_stats(&mut batch, &[]);
+        assert_eq!(batch.count, 3);
+    }
 
     #[test]
     fn bitmap_pages_load_from_the_family_root_and_report_upload_errors() {

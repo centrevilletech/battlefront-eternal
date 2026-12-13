@@ -6,6 +6,9 @@ license = "GPL-3.0-only"
 publish = false
 description = "Shared native page theme and Slint components"
 
+[features]
+game = []
+
 [dependencies]
 slint.workspace = true
 

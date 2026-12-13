@@ -41,6 +41,10 @@ HDR_FIELDS = {"DownSizeFactor": 0.25, "NumBloomPasses": 5, "MaxTotalWeight": 1.2
 SHADOW_DEFAULT_INTENSITY = 0.5
 CONFIG_NAMES.update({fnv1a(key): key for key in ["Effect", "Enable", "Intensity", *DUST_FIELDS, *HDR_FIELDS]})
 PACK_VERSION = 10
+# The first joint repair wrote True. Only missions reporting a potentially
+# recoverable socket need to run this part of preparation again.
+MOUNT_JOINTS_VERSION = 2
+NUMBERED_DAMAGE = re.compile(r"hp_damage([0-9]+)")
 # Every bolt and beam draws its glow with this shared texture, which the game keeps beside its other
 # effect textures and no class names.
 GLOW_TEXTURE = "lightglow"
@@ -425,6 +429,33 @@ def placements(instances, classes, rigs):
     return placed, sorted(missing)
 
 
+def mount_joint(kind, fields, rig, joints):
+    """Resolve the joint before composing its authored local offset."""
+    node = fields.get("AttachPoint", "").lower()
+    if not node or node in joints:
+        return node
+    # Some stock contrail records pad just one of four references to the same
+    # joint. Preserve a literal match and never turn a blank name into a socket.
+    node = node.strip() or node
+    if node in joints:
+        return node
+    # Capital ship generators refer to hp_damage3 but the model supplies
+    # hp_damage_3. Only use the same number on this rig, and only if unique.
+    if kind == "Damage" and (suffix := NUMBERED_DAMAGE.fullmatch(node)):
+        candidate = "hp_damage_" + suffix[1]
+        if candidate in joints and sum(n.lower() == candidate for n in rig["names"]) == 1:
+            return candidate
+    # The droid gunship's paired contrails name dummyroot but its model calls
+    # the identity root dummynode. Only an explicit offset at that unique root
+    # can be used unchanged in model space.
+    if (kind == "Contrail" and node == "dummyroot" and "AttachOffset" in fields
+            and joints.get("dummynode") == IDENTITY and rig["names"][0].lower() == "dummynode"):
+        parents = rig.get("parents", ())
+        if parents and parents[0] == "" and parents.count("") == 1:
+            return "dummynode"
+    return node
+
+
 def mounting_points(classes, rigs, skipped=None):
     """Resolve each exhaust, contrail and damage socket independently."""
     skipped = [] if skipped is None else skipped
@@ -451,7 +482,7 @@ def mounting_points(classes, rigs, skipped=None):
             effect = fields["Effect"].lower()
             with resource(skipped, f"{name}/{kind}/{effect}"):
                 entry = {"kind": kind.lower(), "effect": effect}
-                node = fields.get("AttachPoint", "").lower()
+                node = mount_joint(kind, fields, rig, joints)
                 if node:
                     entry["joint"] = node
                 local = joints.get(node) if node else IDENTITY
@@ -723,7 +754,8 @@ def write_pack(game, root, map_id, manifest):
                 "spaceDust": dust, "hdr": hdr, "shadowIntensity": shadow, "bloomFromLevel": True, "attachRepeat": True, "particleBudget": particle_budget(effects, bound, placed),
                 "models": packed, "textures": paths, "bindings": bound,
                 "muzzleModel": f"effects/{muzzle_model}" if muzzle_model in packed else None,
-                "instances": placed, "mounts": mounts, "links": links, "extensions": extensions,
+                "instances": placed, "mounts": mounts, "mountJoints": MOUNT_JOINTS_VERSION,
+                "links": links, "extensions": extensions,
                 "missing": {"effects": missing, "invalid": skipped, "models": sorted(models - meshes.keys()),
                             "textures": sorted(textures - paths.keys()), "hardpoints": sorted(set(missing_nodes) | missing_mounts)}}
         # Publish complete resources before their description. Replacing files
@@ -750,6 +782,15 @@ def pack_current(out):
         # A pack from before an attached effect's pause before it plays again was kept is prepared again.
         if not pack.get("attachRepeat"):
             return False
+        # Refresh just the old packs that dropped a possible mount. A new
+        # pack may still report a genuinely absent joint.
+        joints = pack.get("mountJoints")
+        if joints != MOUNT_JOINTS_VERSION:
+            for _, _, node in pack.get("missing", {}).get("hardpoints", ()):
+                if not joints and (node != node.strip() or node.lower() == "dummyroot"):
+                    return False
+                if NUMBERED_DAMAGE.fullmatch(node.strip().lower()):
+                    return False
         if any(OLD_DEPTH_REASON in str(row.get("reason", "")) for row in pack.get("missing", {}).get("invalid", ())):
             return False
         if any(not isinstance(pack.get(k), dict) for k in

@@ -82,6 +82,10 @@ wave_crates=(
   bfe-parity
   bfe-vectorize
   bfe-test-gate
+  bfe-upscale
+  bfe-fsr
+  bfe-metalfx
+  bfe-xess
 )
 
 present_wave_crates=()

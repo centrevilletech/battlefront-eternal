@@ -713,7 +713,9 @@ impl Turrets {
                 inverse.elements.copy_from_slice(world);
                 inverse.invert();
                 let mut row = part.row;
-                row[draw::REC_MOTION_ID]=17179869184.+t.id;row[draw::REC_MOTION_GENERATION]=t.generation;row[draw::REC_MOTION_PART]=part_index as f64;
+                row[draw::REC_MOTION_ID] = motion_id(t.id, index, bridge.actors.enabled());
+                row[draw::REC_MOTION_GENERATION] = t.generation;
+                row[draw::REC_MOTION_PART] = part_index as f64;
                 row[draw::REC_WORLD..draw::REC_WORLD + 16].copy_from_slice(world);
                 row[draw::REC_BIND_INVERSE..draw::REC_BIND_INVERSE + 16].copy_from_slice(&inverse.elements);
                 row[draw::REC_BONES] = count as f64;
@@ -729,11 +731,37 @@ impl Turrets {
     }
 }
 
+// A space placement can be presented solely from the interpolated space
+// snapshot. Its ordinary entity id stays -1 until a network row arrives.
+// The roster slot is stable for the whole map even when draw rows compact.
+fn motion_id(id: f64, slot: usize, modern: bool) -> f64 {
+    if modern && id < 0. {
+        // Namespace 6 follows building looks (5). Switching to namespace 4
+        // when a network id arrives also starts a new motion history.
+        25_769_803_776. + slot as f64
+    } else {
+        17_179_869_184. + id
+    }
+}
+
 #[cfg(test)]
 mod gunner_tests {
     use super::gunner_shown;
     use crate::online::{replay::History, seat_view::View};
     use bfe_presentation::network::preview::Phase;
+
+    #[test]
+    fn unnumbered_space_placements_do_not_share_history_with_hulls_or_each_other() {
+        use super::motion_id;
+        let old = motion_id(-1., 0, false);
+        let a = motion_id(-1., 0, true);
+        let b = motion_id(-1., 1, true);
+        assert_eq!(old, 4. * 4_294_967_296. - 1.);
+        assert_eq!(a, 6. * 4_294_967_296.);
+        assert_eq!(b, a + 1.);
+        assert_ne!(b, motion_id(1., 1, true));
+        assert_eq!(motion_id(1., 0, false), motion_id(1., 7, true));
+    }
 
     // A turret that faces south-west (2.2 rad from +Z) with its drum 0.3 rad off centre: the
     // rig gets the drum's own angle, the minimap the direction the gunner really looks in.

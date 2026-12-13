@@ -37,9 +37,9 @@ use bfe_environment::{
 use bfe_render::{effect_layout as layout, effects as render};
 use three::{Matrix4, Quaternion, Vector3};
 
-const HOT: usize = 1536;
-const SMOKE: usize = 1536;
-const ARCS: usize = 48;
+pub(crate) const HOT: usize = 1536;
+pub(crate) const SMOKE: usize = 1536;
+pub(crate) const ARCS: usize = 48;
 // The lights' colours, by the phase's names for them.
 const COLORS: [[f64; 3]; 3] = [[0.5, 0.72, 1.0], [1.0, 0.62, 0.3], [1.0, 0.42, 0.12]];
 // m/s, drifting the smoke (WIND).
@@ -663,6 +663,11 @@ impl Destructions {
                 }
             }
         }
+    }
+
+    /// The two batch handles and the mesh handle live in separate draw tables.
+    pub(crate) fn published(&self) -> [u32; 3] {
+        [self.hot, self.smoke, self.arcs]
     }
 
     /// DestructionFx: the hot and smoke pools and the arcs as draws.

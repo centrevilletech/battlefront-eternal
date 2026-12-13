@@ -154,7 +154,15 @@ impl HudModel {
         if self.expanded {
             let m = self.at(0.5, 0.5, false);
             let h = self.input[H::HEIGHT];
-            let fit = if h > 0. { (h * (600. / 768.)).min(600.) } else { 600. };
+            // Give both eyes the same 16:9 reference art, even when the
+            // desktop mirror is resized. The visor sets the angular size.
+            let fit = if self.batch.track_anchors {
+                450.
+            } else if h > 0. {
+                (h * (600. / 768.)).min(600.)
+            } else {
+                600.
+            };
             self.write_map_draw(m, fit, true, false, true, 0);
             self.battlefield();
             return;
@@ -203,7 +211,10 @@ impl HudModel {
         // post overlays and labels, with the player's own arrow on top. A unit's
         // centre outside range is omitted rather than pinned onto the post-icon rim.
         self.map_units(m, 143.36, true, -turn);
-        self.post_details(m, 143.36, true, true, false);
+        // Distant posts can land on the same spot along the rim. In a
+        // headset keep their pins and capture flashes on the small radar,
+        // and show the names at their real locations on the expanded map.
+        self.post_details(m, 143.36, true, !self.batch.track_anchors, false);
         self.quad(m, [-8., -8., 8., 8.], PLAYER, UV, WHITE);
     }
     // drawMapUnits uses eligibility from update, with current presentation
@@ -277,7 +288,7 @@ impl HudModel {
                 if mini {
                     self.text(m, x, y + icon / 2., id, 0, self.post_color(o, spawn), 2, 0.5, 0.);
                 } else {
-                    let scale = if spawn { 0.65 } else { 0.72 };
+                    let scale = if spawn { 0.65 } else if self.batch.track_anchors { 0.85 } else { 0.72 };
                     let ly = y + icon / 2. + 1.;
                     self.text(m, x + 1., ly + 1., id, 0, [0., 0., 0., 0.85], 2, scale, 0.);
                     self.text(m, x, ly, id, 0, self.post_color(o, spawn), 2, scale, 0.);

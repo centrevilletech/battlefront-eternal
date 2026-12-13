@@ -9,8 +9,12 @@
 use super::replay::Collision;
 use crate::render_bridge::Bridge;
 use bfe_content_native::BattleContent;
-use bfe_environment::layout::{atmosphere_stats as st, square_batch as sb, squares, view as v};
+use bfe_environment::common::Stereo;
+use bfe_environment::layout::{atmosphere_stats as st, square_batch as sb, squares};
 use bfe_render::{effect_layout as layout, effects as render};
+
+#[cfg(test)]
+mod headset;
 
 // A batch's floats: each square's centre and size (4) and its turn and alpha
 // (2), plane after plane, then the batch's tint (4) and the two axes its
@@ -23,13 +27,16 @@ const ORDER: f64 = 10.;
 
 pub struct Atmosphere {
     phase: bfe_environment::AtmospherePhase,
-    // Each batch: its renderer id and its tint.
-    batches: Vec<(u32, [f64; 4])>,
+    // Batch handle, original content image and tint. GL texture handles
+    // can differ from content indices when a map has mirrored sky textures.
+    batches: Vec<(u32, usize, [f64; 4])>,
     at: usize,
     collision: Collision,
     world: u32,
     /// The map's own near scene: where it starts to fade and where it ends.
     range: Option<[f64; 2]>,
+    // Apply the authored fade only when the frame extends beyond it.
+    fade: Option<[f64; 2]>,
     /// Squares drawn in the last frame: the fog's, then the placed clouds'.
     pub drawn: [usize; 2],
     /// Frames anything of the haze was drawn.
@@ -37,6 +44,10 @@ pub struct Atmosphere {
 }
 
 impl Atmosphere {
+    pub(crate) fn published(&self) -> impl ExactSizeIterator<Item = (u32, usize)> + '_ {
+        self.batches.iter().map(|&(batch, image, _)| (batch, image))
+    }
+
     /// None on a map with no FogCloud and no placed dust (or none whose
     /// texture the map carries).
     pub fn new(
@@ -54,7 +65,7 @@ impl Atmosphere {
         let mut image = |name: Option<&str>| {
             name.and_then(|name| content.texture_paths.get(&name.to_lowercase()).cloned())
                 .and_then(|path| content.textures.load(&path).ok())
-                .and_then(|image| textures.get(image).copied())
+                .and_then(|image| textures.get(image).map(|&map| (image, map)))
         };
         let fog = image(data["fogCloud"]["texture"].as_str());
         // Each class draws its particles from a seed of its own name.
@@ -93,60 +104,50 @@ impl Atmosphere {
             } else {
                 maps.iter().find(|(class, _)| name.strip_prefix("map-dust-") == Some(class.as_str())).and_then(|(_, map)| *map)
             };
-            let Some(map) = map else {
+            let Some((image, map)) = map else {
                 return Err(format!("map haze {name} has no texture"));
             };
             let tint = std::array::from_fn(|i| row["tint"][i].as_f64().unwrap_or(1.));
             let batch = bridge.effect_batch(layout::SQUARE as u32, 0, shadows, map as i32, squares::CAPACITY as u32, -1, &[])?;
-            batches.push((batch, tint));
+            batches.push((batch, image, tint));
         }
         bridge.fx_reserve((at + batches.len() * BATCH_FLOATS) as u32);
         // Where the map's own near scene starts to fade and where it ends.
         let near = &content.map["distance"]["nearScene"];
         let range = near[1].as_f64().zip(near[3].as_f64()).filter(|(start, end)| start.is_finite() && end.is_finite() && *start >= 0. && *end > *start).map(|(start, end)| [start, end]);
-        Ok(Some(Self { phase, batches, at, collision, world, range, drawn: [0; 2], frames: 0 }))
+        Ok(Some(Self { phase, batches, at, collision, world, range, fade: None, drawn: [0; 2], frames: 0 }))
     }
 
     pub fn end(&self) -> usize {
         self.at + self.batches.len() * BATCH_FLOATS
     }
 
-    /// The frame: the clouds step, the squares in view are gathered and each
-    /// batch with any is drawn. `camera` is the frame's projection, then
-    /// view matrix.
-    pub fn frame(&mut self, dt: f64, eye: [f64; 3], camera: &[f64], bridge: &mut Bridge) {
-        let view = &mut self.phase.view;
-        view[v::DT] = dt;
-        let mut inverse = three::Matrix4::default();
-        inverse.elements.copy_from_slice(&camera[16..32]);
-        let mut world = inverse;
-        world.invert();
-        view[v::CAMERA..v::CAMERA + 16].copy_from_slice(&world.elements);
-        view[v::INVERSE..v::INVERSE + 16].copy_from_slice(&inverse.elements);
-        view[v::PROJECTION..v::PROJECTION + 16].copy_from_slice(&camera[..16]);
-        view[v::FOV] = 2. * (1. / camera[5]).atan().to_degrees();
-        view[v::ASPECT] = camera[5] / camera[0];
-        view[v::POSITION..v::POSITION + 3].copy_from_slice(&eye);
+    pub(super) fn advance(&mut self, dt: f64, eye: [f64; 3], camera: &[f64]) {
+        super::weather::camera(&mut self.phase.camera, dt, eye, camera);
+        if let Some(atmosphere) = &mut self.phase.atmosphere {
+            atmosphere.advance(dt);
+        }
+        let fade = bfe_render::shader::FRAME_OFFSETS[bfe_render::shader::FRAME_MEMBERS.iter().position(|(name, _)| *name == "fade").expect("frame member")];
+        self.fade = self.range.filter(|range| camera.len() > fade + 1 && camera[fade + 1] > range[1]);
+    }
+
+    /// Publish one shared batch per texture using the final drawing views.
+    pub(super) fn gather(&mut self, views: Option<&Stereo>, first: bool, bridge: &mut Bridge) {
         let (collision, world_id) = (&self.collision, self.world);
         // The ground under a point of the fog: the highest thing there (none: no square).
         let mut ground = |x: f64, z: f64| {
             let ray = bfe_sim::collision::Ray { ox: x, oy: 2000., oz: z, dx: 0., dy: -1., dz: 0. };
             collision.borrow_mut().ray_hit(world_id, ray, 4000., -1).map_or(f64::NAN, |(_, hit)| hit.py)
         };
-        self.phase.update(&mut ground);
+        let Some(atmosphere) = self.phase.atmosphere.as_mut() else { return };
+        atmosphere.gather(&self.phase.camera, views, &mut ground, &mut self.phase.result);
         let result = &self.phase.result;
         self.drawn = [result[st::FOG] as usize, result[st::DUST] as usize];
-        let Some(atmosphere) = self.phase.atmosphere.as_ref() else {
-            return;
-        };
-        // With a view distance longer than the map's own, the haze keeps the map's range: each
-        // square fades over the map's own near scene as it does at the game's setting (the
-        // shader's own fade, the frame's, is then past it and leaves the square alone).
-        let fade = bfe_render::shader::FRAME_OFFSETS[bfe_render::shader::FRAME_MEMBERS.iter().position(|(name, _)| *name == "fade").expect("frame member")];
-        let own = self.range.filter(|range| camera.len() > fade + 1 && camera[fade + 1] > range[1]);
         let mut draws = bridge.r.effects.input[render::IN_DRAWS] as usize;
         let mut any = false;
-        for (k, ((batch, tint), squares)) in self.batches.iter().zip(&atmosphere.batches).enumerate() {
+        for (k, ((batch, _, tint), squares)) in
+            self.batches.iter().zip(&atmosphere.batches).enumerate()
+        {
             let gathered = squares.count.min(squares::CAPACITY);
             if gathered == 0 || draws == render::MAX_DRAWS {
                 continue;
@@ -158,8 +159,8 @@ impl Atmosphere {
             let (spins, mut count) = (at + squares::CAPACITY * 4, 0);
             for i in 0..gathered {
                 let (centre, mut alpha) = (&squares.center[i * 4..i * 4 + 4], squares.spin[i * 2 + 1]);
-                if let Some([start, end]) = own {
-                    let depth = -(camera[18] * f64::from(centre[0]) + camera[22] * f64::from(centre[1]) + camera[26] * f64::from(centre[2]) + camera[30]);
+                if let Some([start, end]) = self.fade {
+                    let depth = card_depth(&self.phase.camera.inverse.elements, views, centre);
                     let near = ((end - depth) / (end - start).max(1.)).clamp(0., 1.);
                     alpha *= (near * near) as f32;
                     if alpha < 0.002 {
@@ -189,6 +190,17 @@ impl Atmosphere {
             any = true;
         }
         bridge.r.effects.input[render::IN_DRAWS] = draws as f64;
-        self.frames = self.frames.wrapping_add(u32::from(any));
+        self.frames = self.frames.wrapping_add(u32::from(first && any));
+    }
+}
+
+// The nearer tracked depth preserves a card that still contributes to
+// one eye at the map's fade boundary. The shader applies each lens's fade.
+fn card_depth(view: &[f64; 16], views: Option<&Stereo>, centre: &[f32]) -> f64 {
+    let p = three::Vector3::new(f64::from(centre[0]), f64::from(centre[1]), f64::from(centre[2]));
+    if let Some(views) = views {
+        views.eyes[0].depth(&p).min(views.eyes[1].depth(&p))
+    } else {
+        -(view[2] * p.x + view[6] * p.y + view[10] * p.z + view[14])
     }
 }

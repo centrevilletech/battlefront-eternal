@@ -6,7 +6,6 @@ use crate::{
     scene::{MapCamera, Scene},
 };
 use bfe_shell::screens::ScreenId;
-use glow::HasContext;
 use std::{collections::HashSet, path::PathBuf, time::Instant};
 
 pub(super) struct Smoke {
@@ -64,7 +63,7 @@ impl Smoke {
     pub fn advance(
         &mut self,
         shell: &mut ShellHost,
-        load: impl FnMut() -> glow::Context,
+        graphics: &crate::graphics::Context,
     ) -> Result<Option<Box<Scene>>, String> {
         if self.started.elapsed().as_secs() > 90 {
             return Err(format!("platform smoke timed out before the main menu (still on {:?})", shell.app.current_screen()));
@@ -81,16 +80,19 @@ impl Smoke {
                         .content_dir
                         .as_ref()
                         .ok_or("smoke content not admitted")?;
-                    let (scene, _) = Scene::load(root, "room", shell.size, load)?;
+                    let (scene, _) = Scene::load(root, "room", shell.size, || graphics.gl())?;
                     let mut scene = Box::new(scene);
                     let mut camera = MapCamera::new([0., 2., 3.], shell.size)?;
-                    scene.draw(camera.present(0.))?;
+                    graphics.draw_world(&mut scene, camera.present(0.), crate::graphics::Output::StereoCanvas)?;
+                    if graphics.id() != "opengl" && scene.modern.is_none() {
+                        return Err("wgpu smoke fell back to the GL scene".into());
+                    }
                     self.capture("scene", scene.size, &scene.pixels()?)?;
                     if scene.admitted < 2 || scene.draws == 0 {
                         return Err("platform smoke room admitted no drawable content".into());
                     }
                     let gl = &scene.bridge.r.core.gl;
-                    let renderer = unsafe { gl.get_parameter_string(glow::RENDERER) };
+                    let (version, _, renderer) = crate::headless::driver_strings(gl);
                     // Linux and Windows run this smoke on Mesa's software renderer and must say so. macOS
                     // has only its own OpenGL: a GPU on a real Mac, Apple's software renderer in a
                     // virtual machine.
@@ -99,7 +101,7 @@ impl Smoke {
                     }
                     let report = serde_json::json!({
                         "ok": true, "renderer": renderer,
-                        "version": unsafe { gl.get_parameter_string(glow::VERSION) },
+                        "version": version, "backend": graphics.id(),
                         "arch": std::env::consts::ARCH, "os": std::env::consts::OS,
                         "admitted": scene.admitted, "draws": scene.draws,
                         "glErrors": 0, "frames": self.frames,

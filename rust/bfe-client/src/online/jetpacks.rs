@@ -5,8 +5,8 @@
 //! The jetpackEffects setting picks this Enhanced look or the class's stock
 //! JetExhaust effect (updateJetFlame), which the combat owner plays.
 //! The nozzles sit where the class's effect authors them on the ribcage,
-//! not on the pack model's own outlets (JetpackNozzles), and the exhaust's
-//! light is not drawn.
+//! not on the pack model's own outlets (JetpackNozzles). The shared light
+//! pool receives one request at the mean exhaust point while firing.
 use crate::render_bridge::Bridge;
 use bfe_content_native::{loader::authored_json, BattleContent};
 use bfe_presentation::{
@@ -31,9 +31,35 @@ pub const FLOATS: usize = PACKS * PACK;
 // authored, and its effect group for the Classic exhaust.
 struct Class {
     definitions: String,
+    exhaust: bool,
     classic: Option<usize>,
     // An enabled mod changed the class's jet: the Enhanced nozzles step aside for it.
     own: bool,
+}
+impl Class {
+    fn new(source: Option<&bfe_content::Value>, classic: Option<usize>) -> Self {
+        let Some(source) = source else {
+            return Self { definitions: "[]".into(), exhaust: false, classic, own: false };
+        };
+        let definitions = authored_json(source);
+        // The volume owner has fallback outlets. Only illuminate an authored exhaust.
+        let exhaust = definitions.as_array().is_some_and(|rows| rows.iter().any(|row| {
+            row["name"].as_str().is_some_and(|n| {
+                ["JetExhaust", "JetExhaust_Left", "JetExhaust_Right"].iter().any(|name| n.eq_ignore_ascii_case(name))
+            }) && row["spawner"]["offset"].as_array().is_some_and(|p| p.len() == 3)
+        }));
+        let definitions = definitions.to_string();
+        let exhaust = exhaust && serde_json::from_str::<Vec<Definition>>(&definitions).is_ok();
+        Self { definitions, exhaust, classic, own: false }
+    }
+
+    fn light(&self, owner: &Jetpack, lights: &mut super::lights::SceneLights) {
+        if self.exhaust && !self.own && owner.volume.input[v::SHOWN] != 0. && owner.volume.input[v::COUNT] > 0. {
+            // JetpackEffects' EXHAUST_LIGHT, with the owner's position and throttle scale.
+            let position = std::array::from_fn(|axis| owner.input[j::LIGHT_POSITION + axis]);
+            super::lightning::effect_light(lights, position, [1., 0.52, 0.18], 1.5, owner.input[j::LIGHT_STRENGTH], false);
+        }
+    }
 }
 struct Pack {
     owner: Jetpack,
@@ -96,11 +122,9 @@ fn resolve_swbf1_class(
     // jetEffect: the side's own effect of that name, else
     // the shared one, else none.
     let own = side_fx.and_then(|fx| fx.get("effects")).and_then(|e| e.get(name));
-    let definitions = own
-        .or_else(|| shared_fx.get("effects").and_then(|e| e.get(name)))
-        .map_or_else(|| "[]".to_string(), |d| authored_json(d).to_string());
+    let source = own.or_else(|| shared_fx.get("effects").and_then(|e| e.get(name)));
     let classic = effects.iter().find(|(known, _)| known == name).map(|(_, group)| *group);
-    Some(Class { definitions, classic, own: false })
+    Some(Class::new(source, classic))
 }
 
 fn resolve_swbf2_class(
@@ -111,15 +135,13 @@ fn resolve_swbf2_class(
 ) -> Option<Class> {
     let name = swbf2_jet_effect(record)?;
     let own = side_fx.and_then(|fx| swbf2_effect_definition(fx, name));
-    let definitions = own
-        .or_else(|| swbf2_effect_definition(shared_fx, name))
-        .map_or_else(|| "[]".to_string(), |d| authored_json(d).to_string());
+    let source = own.or_else(|| swbf2_effect_definition(shared_fx, name));
     let classic = effects
         .iter()
         .find(|(known, _)| known == name)
         .or_else(|| effects.iter().find(|(known, _)| known.eq_ignore_ascii_case(name)))
         .map(|(_, group)| *group);
-    Some(Class { definitions, classic, own: false })
+    Some(Class::new(source, classic))
 }
 
 fn resolve_class(
@@ -191,6 +213,10 @@ impl Jetpacks {
             draws: 0,
         })
     }
+    /// Batch handles for the attached flame and the combustion, smoke and ember pools.
+    pub(crate) fn published(&self) -> (u32, [u32; 3]) {
+        (self.flame, self.wakes)
+    }
     /// The Classic exhaust's effect group for a class with a JetEffect.
     pub fn classic(&self, class: usize) -> Option<usize> {
         self.classes.get(class)?.as_ref()?.classic
@@ -255,7 +281,7 @@ impl Jetpacks {
     }
     /// The frame's draws: each pack's flame, then its wake pools. A pack
     /// whose body is gone, or that has burnt out, goes back to the pool.
-    pub fn finish(&mut self, depth: bool, bridge: &mut Bridge) {
+    pub fn finish(&mut self, depth: bool, lights: &mut super::lights::SceneLights, bridge: &mut Bridge) {
         let mut draws = bridge.r.effects.input[render::IN_DRAWS] as usize;
         for at in 0..self.packs.len() {
             let pack = &mut self.packs[at];
@@ -273,6 +299,9 @@ impl Jetpacks {
             }
             let base = self.data + at * PACK;
             // JetpackVolume.publish: the nozzles as the owner bent them.
+            if let Some(Some(class)) = self.classes.get(pack.class) {
+                class.light(&pack.owner, lights);
+            }
             let volume = &pack.owner.volume;
             let count = (volume.input[v::COUNT] as usize).min(lim::NOZZLES);
             if volume.input[v::SHOWN] != 0. && count > 0 && draws < render::MAX_DRAWS {
@@ -355,8 +384,31 @@ mod tests {
         .unwrap();
         assert_eq!(resolved.classic, Some(7));
         let parsed: Vec<Definition> = serde_json::from_str(&resolved.definitions).unwrap();
-        let owner = Jetpack::new(parsed);
+        let mut owner = Jetpack::new(parsed);
         assert_eq!(owner.input[j::NOZZLES], 2.);
+        let mut lights = crate::online::lights::SceneLights::new();
+        owner.input[j::DT] = 0.04;
+        owner.input[j::ACTIVE] = 1.;
+        owner.input[j::ENHANCED] = 1.;
+        owner.input[j::QUATERNION + 3] = 1.;
+        owner.frame(&mut || 0.5);
+        resolved.light(&owner, &mut lights);
+        lights.frame(0.04, [0.; 3], 50.);
+        assert_eq!(lights.count, 1);
+        assert_eq!(&lights.packed[..4], &[-0.42, -0.2, 0., 1.5]);
+        let strength = owner.input[j::LIGHT_STRENGTH];
+        assert_eq!(&lights.packed[4..7], &[strength, 0.52 * strength, 0.18 * strength]);
+        Class::new(None, None).light(&owner, &mut lights);
+        let malformed = parse(r#"[{"name":"JetExhaust","spawner":{"offset":[1,2,3]}}]"#);
+        Class::new(Some(&malformed), None).light(&owner, &mut lights);
+        let mut modded = resolve_class(bfe_content::GameFamily::Swbf2, &props, Some(&pack), &shared, &effects).unwrap();
+        modded.own = true;
+        modded.light(&owner, &mut lights);
+        owner.input[j::ACTIVE] = 0.;
+        owner.frame(&mut || 0.5);
+        resolved.light(&owner, &mut lights);
+        lights.frame(0.04, [0.; 3], 50.);
+        assert_eq!(lights.count, 0);
     }
 
     #[test]

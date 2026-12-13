@@ -8,7 +8,7 @@
 //! only thing here the phase asks of the host): each grid corner is asked
 //! once and blended between.
 
-use crate::common::{sort_descending, Camera, EngineRandom, Frustum};
+use crate::common::{sort_descending, Camera, EngineRandom, Frustum, Stereo};
 use crate::layout::{atmosphere_config as ac, atmosphere_stats as st, dust_config as dc, square_batch as sb, squares};
 use jsrt::conv::{js_max, js_min};
 use three::{deg_to_rad, Vector3};
@@ -346,7 +346,7 @@ impl Atmosphere {
     // from a fixed seed, scrolled by the wind, and stood a height over the ground.
     // A point draws inside the box around the view's slab from the near range to
     // the far, its alpha falling off with the squared distance's place between.
-    fn fog_squares(fog: &Fog, time: f64, eye: &Vector3, right: &Vector3, up: &Vector3, forward: &Vector3, tan_x: f64, tan_y: f64, heights: &mut GroundHeights, ground: &mut dyn FnMut(f64, f64) -> f64, batch: &mut Batch) -> usize {
+    fn fog_squares(fog: &Fog, time: f64, eye: &Vector3, right: &Vector3, up: &Vector3, forward: &Vector3, tan_x: f64, tan_y: f64, views: Option<&Stereo>, heights: &mut GroundHeights, ground: &mut dyn FnMut(f64, f64) -> f64, batch: &mut Batch) -> usize {
         let (near, far, cell, size) = (fog.near, fog.far, fog.cell, fog.size);
         if far.partial_cmp(&near) != Some(std::cmp::Ordering::Greater) || fog.density.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
             return 0;
@@ -356,7 +356,7 @@ impl Atmosphere {
         let norm = 1.0 / (1.0 + tan_x * tan_x + tan_y * tan_y).sqrt();
         let (mut min_x, mut min_y, mut min_z) = (f64::INFINITY, f64::INFINITY, f64::INFINITY);
         let (mut max_x, mut max_y, mut max_z) = (f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
-        let mut take = |dx: f64, dy: f64, dz: f64, distance: f64| {
+        let mut take = |eye: &Vector3, dx: f64, dy: f64, dz: f64, distance: f64| {
             let (x, y, z) = (eye.x + dx * distance, eye.y + dy * distance, eye.z + dz * distance);
             if x < min_x { min_x = x; }
             if x > max_x { max_x = x; }
@@ -365,15 +365,29 @@ impl Atmosphere {
             if z < min_z { min_z = z; }
             if z > max_z { max_z = z; }
         };
-        take(forward.x, forward.y, forward.z, near);
-        take(forward.x, forward.y, forward.z, far);
-        for sx in [-1.0, 1.0] {
-            for sy in [-1.0, 1.0] {
-                let dx = (forward.x + right.x * sx * tan_x + up.x * sy * tan_y) * norm;
-                let dy = (forward.y + right.y * sx * tan_x + up.y * sy * tan_y) * norm;
-                let dz = (forward.z + right.z * sx * tan_x + up.z * sy * tan_y) * norm;
-                take(dx, dy, dz, near);
-                take(dx, dy, dz, far);
+        if let Some(views) = views {
+            for view in &views.eyes {
+                for ray in &view.rays {
+                    // A radial near boundary and a conservative far bound.
+                    // Include the middle of each curved edge even on a wide,
+                    // off-axis lens. The radial test below trims the excess.
+                    take(&view.position, ray.x, ray.y, ray.z, near / ray.length());
+                    let mut outer = *ray;
+                    outer.clamp_scalar(-1., 1.);
+                    take(&view.position, outer.x, outer.y, outer.z, far);
+                }
+            }
+        } else {
+            take(eye, forward.x, forward.y, forward.z, near);
+            take(eye, forward.x, forward.y, forward.z, far);
+            for sx in [-1.0, 1.0] {
+                for sy in [-1.0, 1.0] {
+                    let dx = (forward.x + right.x * sx * tan_x + up.x * sy * tan_y) * norm;
+                    let dy = (forward.y + right.y * sx * tan_x + up.y * sy * tan_y) * norm;
+                    let dz = (forward.z + right.z * sx * tan_x + up.z * sy * tan_y) * norm;
+                    take(eye, dx, dy, dz, near);
+                    take(eye, dx, dy, dz, far);
+                }
             }
         }
         let pad = size * SQRT_HALF;
@@ -415,7 +429,19 @@ impl Atmosphere {
                     let (dx, dy, dz) = (px - eye.x, py - eye.y, pz - eye.z);
                     // Where the point's squared distance lies between the range's squares, -1
                     // to 1; its alpha is 1 - t squared of the colour's.
-                    let t = (dx * dx + dy * dy + dz * dz - mid) * scale;
+                    let t = if let Some(views) = views {
+                        let at = Vector3::new(px, py, pz);
+                        let mut best = 1.0;
+                        for view in &views.eyes {
+                            let t = ((at.distance_to_squared(&view.position) - mid) * scale).abs();
+                            if t < best && view.frustum.intersects_sphere(&at, pad) {
+                                best = t;
+                            }
+                        }
+                        best
+                    } else {
+                        (dx * dx + dy * dy + dz * dz - mid) * scale
+                    };
                     if t * t >= 1.0 { continue; }
                     let depth = (px - eye.x) * forward.x + (py - eye.y) * forward.y + (pz - eye.z) * forward.z;
                     batch.push(depth, px, py, pz, size, angle * std::f64::consts::PI, (1.0 - t * t) * fog.alpha);
@@ -433,10 +459,22 @@ impl Atmosphere {
     // batch. Dust objects are culled as the engine culls any object, by a sphere
     // of the class's radius against the view.
     pub fn update(&mut self, camera: &Camera, ground: &mut dyn FnMut(f64, f64) -> f64, result: &mut [f64]) {
-        // A frame is counted for at most a quarter second.
-        let dt = js_min(js_max(camera.dt, 0.0), 0.25);
+        self.advance(camera.dt);
+        self.gather(camera, None, ground, result);
+    }
+
+    /// Each class owns one random stream, independent of the number of views.
+    pub fn advance(&mut self, dt: f64) {
+        let dt = js_min(js_max(dt, 0.0), 0.25);
         self.time += dt;
-        let e = &camera.world.elements;
+        for dust in &mut self.dust {
+            dust.update(dt);
+        }
+    }
+
+    /// Gather once from the final view or pair, using the already stepped classes.
+    pub fn gather(&mut self, camera: &Camera, views: Option<&Stereo>, ground: &mut dyn FnMut(f64, f64) -> f64, result: &mut [f64]) {
+        let e = &views.map_or(&camera.world, |v| &v.world).elements;
         let eye = Vector3::new(e[12], e[13], e[14]);
         let mut right = Vector3::new(e[0], e[1], e[2]);
         right.normalize();
@@ -450,7 +488,9 @@ impl Atmosphere {
         // the class's radius around them, against the view.
         // Dust objects are culled as the engine culls any object.
         let mut frustum = Frustum::default();
-        camera.frustum(&mut frustum);
+        if views.is_none() {
+            camera.frustum(&mut frustum);
+        }
         for batch in self.batches.iter_mut() {
             batch.used = 0;
         }
@@ -461,11 +501,10 @@ impl Atmosphere {
             let r = &mut result[stats + b * sb::STRIDE..];
             r[sb::AXIS_U..sb::AXIS_U + 3].copy_from_slice(&[right.x, right.y, right.z]);
             r[sb::AXIS_V..sb::AXIS_V + 3].copy_from_slice(&[up.x, up.y, up.z]);
-            fog_count = Self::fog_squares(fog, self.time, &eye, &right, &up, &forward, tan_x, tan_y, &mut self.heights, ground, &mut self.batches[b]);
+            fog_count = Self::fog_squares(fog, self.time, &eye, &right, &up, &forward, tan_x, tan_y, views, &mut self.heights, ground, &mut self.batches[b]);
             b += 1;
         }
-        for dust in self.dust.iter_mut() {
-            dust.update(dt);
+        for dust in &self.dust {
             let scale = dust.def[dc::HEIGHT_SCALE];
             // The camera's axes in the objects' frame: the world's, the height
             // scaled. u runs down the square, v across, as the engine maps them.
@@ -476,8 +515,13 @@ impl Atmosphere {
             for k in 0..dust.instances {
                 let at = (dust.first_instance + k) * 3;
                 let at = Vector3::new(self.instances[at], self.instances[at + 1], self.instances[at + 2]);
-                let fade = dust.fade((at.x - eye.x) * forward.x + (at.y - eye.y) * forward.y + (at.z - eye.z) * forward.z);
-                if fade <= 0.0 || !frustum.intersects_sphere(&at, radius) {
+                let fade = if let Some(views) = views {
+                    views.eyes.iter().filter(|view| view.frustum.intersects_sphere(&at, radius))
+                        .map(|view| dust.fade(view.depth(&at))).fold(0.0, f64::max)
+                } else {
+                    dust.fade((at.x - eye.x) * forward.x + (at.y - eye.y) * forward.y + (at.z - eye.z) * forward.z)
+                };
+                if fade <= 0.0 || (views.is_none() && !frustum.intersects_sphere(&at, radius)) {
                     continue;
                 }
                 objects += 1;

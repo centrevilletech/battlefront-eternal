@@ -31,6 +31,8 @@ struct Class {
 // A Shield effect's settings (Effects.shields), with the renderer model that
 // draws it and the material values the model starts from.
 struct Look {
+    image: Option<usize>,
+    spheres: [u32; 2],
     radius: Option<f64>,
     height: Option<f64>,
     fade_in: f64,
@@ -64,6 +66,8 @@ struct Fields {
     birth: usize,
     inside: usize,
     flash: usize,
+    color: usize,
+    specular: usize,
     sun_direction: usize,
     sun_color: usize,
     impacts: usize,
@@ -174,6 +178,8 @@ impl Shields {
                 "birth" => fields.birth = at,
                 "inside" => fields.inside = at,
                 "flash" => fields.flash = at,
+                "fieldColor" => fields.color = at,
+                "specularColor" => fields.specular = at,
                 "sunDirection" => fields.sun_direction = at,
                 "sunColor" => fields.sun_color = at,
                 "impacts" => fields.impacts = at,
@@ -234,7 +240,8 @@ impl Shields {
                         look.get(key).and_then(Value::as_array).map(|c| c.iter().map(|v| v.as_f64().unwrap_or(0.)).collect::<Vec<_>>())
                     };
                     let policy = serde_json::json!({"Color": colors("Color"), "SpecularColor": colors("SpecularColor")}).to_string();
-                    let texture = look.get("Texture").and_then(Value::as_str).and_then(|name| images.get(name)).map_or(-1, |image| textures[*image] as i32);
+                    let image = look.get("Texture").and_then(Value::as_str).and_then(|name| images.get(name)).copied();
+                    let texture = image.map_or(-1, |image| textures[image] as i32);
                     let row = bridge.actor_effect(sphere, layout::ACTOR_SHIELD as u32, shadow_cascades > 0, false, texture, &policy)?;
                     if row.len() != 4 + fields.length {
                         return Err("shield model values differ from the catalog".into());
@@ -243,11 +250,14 @@ impl Shields {
                     let veil = bridge
                         .actor_source(r#"{"kind":"sphere","radius":1,"widthSegments":48,"heightSegments":24}"#, &[], &[])?
                         .ok_or("shield aura sphere refused")?;
+                    let spheres = [sphere, veil];
                     let veil = bridge.actor_effect(veil, layout::ACTOR_AURA as u32, shadow_cascades > 0, false, texture, &policy)?;
                     if veil.len() != 4 + aura.length {
                         return Err("shield aura values differ from the catalog".into());
                     }
                     list.push(Look {
+                        image,
+                        spheres,
                         radius: number(look, "Radius"),
                         height: number(look, "Height"),
                         fade_in: number(look, "FadeIn").unwrap_or(0.),
@@ -294,7 +304,7 @@ impl Shields {
     }
     /// One past the last float of effect data this owner writes.
     pub fn end(&self) -> usize {
-        self.data + BUBBLES * self.fields.length
+        self.data + BUBBLES * (self.fields.length + self.aura.length)
     }
     /// A bubble for a droideka of this class as its body is first drawn, None
     /// for a class without a shield look or when every bubble is out.
@@ -420,9 +430,7 @@ impl Shields {
         let center = Vector3::new(x[f::CENTER], x[f::CENTER + 1], x[f::CENTER + 2]);
         let mut matrix = Matrix4::default();
         matrix.compose(&center, &Quaternion::default(), &Vector3::new(x[f::SCALE], x[f::SCALE + 1], x[f::SCALE + 2]));
-        // The last matrices of the frame's bank, two a bubble; model
-        // particles fill it from the front.
-        let matrix_at = (render::MAX_DRAWS - 2 * BUBBLES + 2 * self.drawn) * 16;
+        let matrix_at = (super::effect_slots::SHIELDS + 2 * self.drawn) * 16;
         bridge.r.effects.matrices[matrix_at..matrix_at + 16].copy_from_slice(&matrix.elements);
         // The mesh sorts as three sorts it: render order 4, by its centre.
         let row = &mut bridge.r.effects.input[render::DRAW_AT + draws * render::DRAW_STRIDE..][..render::DRAW_STRIDE];
@@ -463,6 +471,78 @@ impl Shields {
         bridge.r.effects.input[render::IN_DRAWS] = draws as f64;
         self.drawn += 1;
         self.draws += 1;
+    }
+}
+
+/// The current shell and its six live contacts. Both renderers use the
+/// already published state so neither eye advances the animation clock.
+pub(crate) struct Visible {
+    pub image: Option<usize>,
+    pub center: [f32; 3],
+    pub scale: [f32; 3],
+    pub color: [f32; 3],
+    pub specular: [f32; 3],
+    pub direction: [f32; 3],
+    pub sunlight: [f32; 3],
+    pub time: f32,
+    pub fade: f32,
+    pub charge: f32,
+    pub enhanced: bool,
+    pub aura: bool,
+    pub birth: f32,
+    pub flash: f32,
+    pub impacts: [[f32; 4]; 6],
+    pub powers: [f32; 6],
+    pub blasts: [f32; 6],
+}
+
+impl Shields {
+    pub(crate) fn spheres(&self) -> Option<[u32; 2]> {
+        self.looks.first().map(|look| look.spheres)
+    }
+
+    pub(crate) fn visit(&self, bridge: &Bridge, mut visit: impl FnMut(Visible)) {
+        if self.drawn == 0 {
+            return;
+        }
+        let fx = &bridge.r.effects;
+        let fields = &self.fields;
+        let mut rows = fx.input[render::DRAW_AT..].as_chunks::<{ render::DRAW_STRIDE }>().0.iter()
+            .take(fx.input[render::IN_DRAWS] as usize).peekable();
+        while let Some(row) = rows.next() {
+            if row[0] != render::KIND_MODEL as f64 {
+                continue;
+            }
+            let Some(look) = self.looks.iter().find(|look| look.model == row[1] as u32) else {
+                continue;
+            };
+            let Some(values) = fx.data.get(row[3] as usize..).and_then(|v| v.get(..fields.length)) else {
+                continue;
+            };
+            let Some(matrix) = fx.matrices.get(row[2] as usize..).and_then(|v| v.get(..16)) else {
+                continue;
+            };
+            let color = |i: usize| [values[i], values[i + 1], values[i + 2]];
+            visit(Visible {
+                image: look.image,
+                center: [12, 13, 14].map(|i| matrix[i] as f32),
+                scale: [0, 5, 10].map(|i| matrix[i] as f32),
+                color: color(fields.color),
+                specular: color(fields.specular),
+                direction: color(fields.sun_direction),
+                sunlight: color(fields.sun_color),
+                time: values[fields.time],
+                fade: values[fields.fade],
+                charge: values[fields.charge],
+                enhanced: values[fields.enhanced] > 0.5,
+                aura: rows.peek().is_some_and(|next| next[0] == render::KIND_MODEL as f64 && next[1] == look.aura as f64),
+                birth: values[fields.birth],
+                flash: values[fields.flash],
+                impacts: std::array::from_fn(|i| std::array::from_fn(|j| values[fields.impacts + 4 * i + j])),
+                powers: std::array::from_fn(|i| values[fields.powers + i]),
+                blasts: std::array::from_fn(|i| values[fields.blasts + i]),
+            });
+        }
     }
 }
 

@@ -82,6 +82,32 @@ impl MoveTrace {
     }
 }
 
+// A screen is published before its dialog is observed. A cold frame can
+// run past the entire dialog animation between those two publications.
+// Compare the actual dialog curves independently of the screen's clock.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct PopupFrame {
+    number: transition::MoveNumber,
+    closing: bool,
+    entrance: f32,
+    fade: f32,
+    exit: f32,
+}
+
+impl PopupFrame {
+    fn changed(last: &mut Option<Self>, motion: &ScreenMotion) -> Option<Self> {
+        let c = motion.curves();
+        let frame = Self {
+            number: motion.popups(),
+            closing: motion.popup_closing(),
+            entrance: c.popup_in,
+            fade: c.popup_fade,
+            exit: c.popup_out,
+        };
+        (last.replace(frame) != Some(frame)).then_some(frame)
+    }
+}
+
 pub(super) struct MotionModels {
     items_in: Rc<VecModel<f32>>,
     rows_in: Rc<VecModel<f32>>,
@@ -91,8 +117,9 @@ pub(super) struct MotionModels {
     leaving_panel: Option<&'static str>,
     /// Published at rest: nothing to send until the next move.
     resting: bool,
-    /// The move, entering boundary, and popup numbers last published (elements remember them when they are made).
-    published: (transition::MoveNumber, transition::MoveNumber, transition::MoveNumber, bool),
+    /// Elements remember the move and entering boundary when they are made.
+    published: (transition::MoveNumber, transition::MoveNumber),
+    popup: Option<PopupFrame>,
     /// The time of this frame's observation.
     now: f64,
     /// How deep the options screens' own stack was (its pages are moves of their own).
@@ -193,7 +220,8 @@ impl MotionModels {
             leaving: None,
             leaving_panel: None,
             resting: false,
-            published: (-1, -1, -1, false),
+            published: (-1, -1),
+            popup: None,
             now: 0.,
             options_depth: None,
             ia_depth: None,
@@ -412,28 +440,23 @@ impl MotionModels {
         } else {
             0.
         };
-        let motion = shell.motion.clone();
-        self.publish_popup(root, &motion, self.now);
+        self.publish_popup(root, &shell.motion);
     }
 
-    fn publish_popup(&mut self, root: &GameUi, motion: &ScreenMotion, now: f64) {
-        let playing = motion.playing(now);
-        let numbers = (motion.moves(), motion.entering_from(), motion.popups(), motion.popup_closing());
-        if self.resting && !playing && numbers == self.published {
+    fn publish_popup(&mut self, root: &GameUi, motion: &ScreenMotion) {
+        let Some(frame) = PopupFrame::changed(&mut self.popup, motion) else {
             return;
-        }
-        self.published = numbers;
-        self.resting = !playing;
-        let c = motion.curves();
+        };
         let g = root.global::<Motion>();
-        g.set_popup_closing(motion.popup_closing());
-        g.set_popup_out(c.popup_out);
-        g.set_popups(motion.popups());
-        g.set_popup_in(c.popup_in);
-        g.set_popup_fade(c.popup_fade);
+        g.set_popup_closing(frame.closing);
+        g.set_popup_out(frame.exit);
+        g.set_popups(frame.number);
+        g.set_popup_in(frame.entrance);
+        g.set_popup_fade(frame.fade);
     }
 
     fn publish(&mut self, root: &GameUi, motion: &ScreenMotion, now: f64) {
+        self.publish_popup(root, motion);
         let leaving = motion.leaving_instance();
         if leaving != self.leaving {
             self.leaving = leaving;
@@ -446,7 +469,7 @@ impl MotionModels {
             root.global::<Motion>().set_leaving_panel(panel.unwrap_or("").into());
         }
         let playing = motion.playing(now);
-        let numbers = (motion.moves(), motion.entering_from(), motion.popups(), motion.popup_closing());
+        let numbers = (motion.moves(), motion.entering_from());
         if self.resting && !playing && numbers == self.published {
             return;
         }
@@ -478,13 +501,39 @@ impl MotionModels {
         g.set_chosen_opacity(c.chosen_opacity);
         g.set_page_in(c.page_in);
         g.set_page_out(c.page_out);
-        g.set_popup_closing(motion.popup_closing());
-        g.set_popup_out(c.popup_out);
-        g.set_popups(motion.popups());
-        g.set_popup_in(c.popup_in);
-        g.set_popup_fade(c.popup_fade);
         set_steps(&self.items_in, &c.items_in);
         set_steps(&self.rows_in, &c.rows_in);
         set_steps(&self.items_out, &c.items_out);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slow_first_draw_still_publishes_the_open_dialog_over_its_blur() {
+        let mut motion = ScreenMotion::new();
+        let mut last = None;
+        motion.observe_popup(1., true);
+        let first = PopupFrame::changed(&mut last, &motion).unwrap();
+        assert_eq!((first.entrance, first.fade), (0., 0.));
+
+        // The screen is already at rest when the next frame begins.
+        motion.advance(2.);
+        assert!(!motion.playing(2.));
+        assert_eq!(PopupFrame::changed(&mut last, &motion), None);
+        motion.observe_popup(2., true);
+        let visible = PopupFrame::changed(&mut last, &motion).unwrap();
+        assert_eq!(first.number, visible.number);
+        assert_eq!((visible.entrance, visible.fade), (1., 1.));
+        assert_eq!(PopupFrame::changed(&mut last, &motion), None);
+
+        motion.observe_popup(3., false);
+        assert!(PopupFrame::changed(&mut last, &motion).unwrap().closing);
+        motion.observe_popup(3.1, true);
+        let reopened = PopupFrame::changed(&mut last, &motion).unwrap();
+        assert!(!reopened.closing);
+        assert_ne!(reopened.number, first.number);
     }
 }

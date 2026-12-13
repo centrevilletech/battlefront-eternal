@@ -7,6 +7,25 @@ use bfe_presentation::network_layout::{net_kind as k, net_record as r};
 use bfe_render::instances as draw;
 use three::{Matrix4, Quaternion, Vector3};
 use super::hull_effects::{Body, ClassFx, Frame, HullEffects};
+
+// The high word identifies placements (1), characters (2), hulls (3),
+// turrets (4) and live building looks (5). The compact building id is local.
+const BUILDING_MOTION_BASE: f64 = 21_474_836_480.;
+
+#[derive(Default)]
+struct Motion {
+    generation: u32,
+    // A replacement can already have the same look by the next frame.
+    // The two publishers name their objects differently.
+    turret_life: (u32, u32),
+    system_life: u32,
+}
+impl Motion {
+    fn reset(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+    }
+}
+
 struct Look {
     bind: Vec<(Vector3, Quaternion)>,
     rig: HullRig,
@@ -72,6 +91,7 @@ struct Building {
     station: bool,
     id: usize,
     moving_instance: Option<usize>,
+    motion: Motion,
     looks: [Option<Look>; 3],
     state: usize,
     health: f64,
@@ -109,8 +129,13 @@ impl Building {
         if self.objective.as_ref().is_some_and(|o| o.left > 0.) { 0 } else { self.state }
     }
     fn state(&mut self, state: usize) {
+        // Count even transitions between two draws that return to this look.
+        let changed = state != self.state;
+        if changed {
+            self.motion.reset();
+        }
         if let Some(o) = self.objective.as_mut() {
-            if state != self.state {
+            if changed {
                 o.left = if o.seen && self.state == 0 && state == 1 { o.span } else { 0. };
                 o.time = 0.;
             }
@@ -130,6 +155,8 @@ pub struct StationFrame {
 }
 pub struct Buildings {
     rows: Vec<Building>,
+    epoch: f64,
+    last_shown: f64,
     // Whether each row was destroyed when last watched (newly_wrecked).
     wrecked: Vec<bool>,
 }
@@ -137,6 +164,10 @@ fn number(s: &bfe_content::Value, key: &str, default: f64) -> f64 {
     bfe_content::odf::num(s.get(key), default)
 }
 impl Buildings {
+    fn from_rows(rows: Vec<Building>) -> Self {
+        Self { rows, epoch: 0., last_shown: 0., wrecked: Vec::new() }
+    }
+
     pub async fn new(
         content: &BattleContent,
         bridge: &mut Bridge,
@@ -148,7 +179,7 @@ impl Buildings {
         let mut rows = Vec::new();
         let mut budget = crate::loading_work::Budget::new();
         let Some(data) = content.content.battle.props.as_ref() else {
-            return Ok(Self { rows, wrecked: Vec::new() });
+            return Ok(Self::from_rows(rows));
         };
         for (id, source) in
             bfe_sim::world::admit::rows::props::live_sources(&content.content.battle)
@@ -344,6 +375,7 @@ impl Buildings {
                 station: desc.get("base").and_then(bfe_content::Value::as_str)
                     == Some("powerupstation"),
                 id, moving_instance,
+                motion: Motion::default(),
                 state: if looks[2].is_some() { 2 } else { 0 },
                 health: if looks[2].is_some(){0.}else{number(source_settings,"MaxHealth",f64::INFINITY)},
                 looks,
@@ -361,9 +393,16 @@ impl Buildings {
                 objective,
             });
         }
-        Ok(Self { rows, wrecked: Vec::new() })
+        Ok(Self::from_rows(rows))
     }
     pub fn frame(&mut self, receiver: &Receiver, dt: f64, effects: &mut HullEffects) {
+        if self.epoch != receiver.epoch || self.last_shown > receiver.clock.shown {
+            for b in &mut self.rows {
+                b.motion.reset();
+            }
+        }
+        self.epoch = receiver.epoch;
+        self.last_shown = receiver.clock.shown;
         for field in receiver.publications.iter() {
             if field.row[r::KIND] != k::SUMMARY as f64 || field.row[r::SCHEMA] != 7. {
                 continue;
@@ -405,7 +444,12 @@ impl Buildings {
                 .find(|b| b.turret && b.id == row[r::BUILDING] as usize)
             {
                 b.health = row[r::HEALTH];
-                b.state = match row[r::STATE] as u32 {
+                let life = (row[r::ID] as u32, row[r::GENERATION] as u32);
+                if b.motion.turret_life != life {
+                    b.motion.turret_life = life;
+                    b.motion.reset();
+                }
+                b.state(match row[r::STATE] as u32 {
                     1 => 0,
                     2 => {
                         if b.looks[1].is_some() {
@@ -415,13 +459,17 @@ impl Buildings {
                         }
                     }
                     _ => 2,
-                };
+                });
             }
         }
         if let Some((frame, alpha)) = receiver.space.as_ref().and_then(|s| s.sample(receiver.clock.shown)) {
             for building in &mut self.rows {
                 let dead_state = if building.looks[1].is_some() { 1 } else { 2 };
                 if let Some(system) = frame.system(building.id) {
+                    if building.motion.system_life != system.generation {
+                        building.motion.system_life = system.generation;
+                        building.motion.reset();
+                    }
                     building.state(if system.alive { 0 } else { dead_state });
                     building.health = system.health;
                 } else if let Ok(index) = frame.turrets.binary_search_by_key(&building.id, |t| t.building) {
@@ -442,6 +490,11 @@ impl Buildings {
                 if dying || b.state == 0 {
                     objective.time += dt;
                     objective.left = (objective.left - dt).max(0.);
+                    // The death clip keeps the intact rig until draw_look
+                    // switches to the wreck, with no further state message.
+                    if dying && objective.left == 0. {
+                        b.motion.reset();
+                    }
                     let clip = if dying { objective.death.as_ref() } else { objective.idle.as_ref() };
                     if let Some(clip) = clip {
                         objective.pose.clear();
@@ -606,6 +659,22 @@ impl Buildings {
     pub fn append(
         &self,
         bridge: &mut Bridge,
+        records: usize,
+        bones: usize,
+    ) -> (usize, usize) {
+        self.append_into(
+            &mut bridge.r.core.input,
+            &mut bridge.r.core.bones,
+            &mut bridge.r.instances.overflow,
+            records,
+            bones,
+        )
+    }
+    fn append_into(
+        &self,
+        input: &mut [f64],
+        palette: &mut [f32],
+        overflow: &mut draw::InstanceOverflow,
         mut records: usize,
         mut bones: usize,
     ) -> (usize, usize) {
@@ -613,22 +682,27 @@ impl Buildings {
             let Some(l) = b.looks[b.draw_look()].as_ref() else {
                 continue;
             };
-            for recipe in &l.rows {
+            // Separate parts can share geometry. Their admitted order stays
+            // fixed as the visible record and palette offsets change.
+            for (part, recipe) in l.rows.iter().enumerate() {
                 let count = l.inverses.len();
                 if records >= draw::MAX_RECORDS {
-                    bridge.r.instances.overflow.note_record_drop(1);
+                    overflow.note_record_drop(1);
                     continue;
                 }
                 if bones + count > draw::MAX_BONES {
-                    bridge.r.instances.overflow.note_bone_drop(1);
+                    overflow.note_bone_drop(1);
                     continue;
                 }
                 let mut row = *recipe;
+                row[draw::REC_MOTION_ID] = BUILDING_MOTION_BASE + b.id as f64;
+                row[draw::REC_MOTION_GENERATION] = f64::from(b.motion.generation);
+                row[draw::REC_MOTION_PART] = part as f64;
                 row[draw::REC_BONE_AT] = bones as f64;
                 row[draw::REC_BONES] = count as f64;
-                bridge.r.core.bones[bones * 16..(bones + count) * 16].copy_from_slice(&l.skin);
+                palette[bones * 16..(bones + count) * 16].copy_from_slice(&l.skin);
                 let at = draw::IN_RECORDS + records * draw::REC_STRIDE;
-                bridge.r.core.input[at..at + draw::REC_STRIDE].copy_from_slice(&row);
+                input[at..at + draw::REC_STRIDE].copy_from_slice(&row);
                 records += 1;
                 bones += count;
             }
@@ -638,10 +712,13 @@ impl Buildings {
 }
 
 #[cfg(test)]
+mod motion_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
-    fn test_turret(id: usize, state: usize, at: [f64; 3]) -> Building {
+    pub(super) fn test_turret(id: usize, state: usize, at: [f64; 3]) -> Building {
         let mut placement = Matrix4::default();
         placement.elements[12..15].copy_from_slice(&at);
         Building {
@@ -649,6 +726,7 @@ mod tests {
             station: false,
             id,
             moving_instance: None,
+            motion: Motion::default(),
             looks: [None, None, None],
             state,
             health: if state == 0 { 800. } else { 0. },
@@ -670,7 +748,7 @@ mod tests {
     #[test]
     fn buildable_turret_triggers_newly_wrecked_on_unbuilt_transition_and_keeps_pad_state() {
         // Starts unbuilt (state = 2, no DestroyedGeometryName).
-        let mut buildings = Buildings { rows: vec![test_turret(20, 2, [10., 2., 30.])], wrecked: Vec::new() };
+        let mut buildings = Buildings::from_rows(vec![test_turret(20, 2, [10., 2., 30.])]);
         assert!(buildings.newly_wrecked().is_empty(), "initial observation must not fire");
         // Engineer builds it (2 -> 0): not wrecked.
         buildings.rows[0].state(0);

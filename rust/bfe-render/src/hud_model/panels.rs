@@ -19,11 +19,12 @@ impl HudModel {
         if self.input[H::ARSENAL] == 0. {
             return;
         }
+        let first = self.batch.count;
         let group = rotate_y(translate(self.at(0., 0., true), 0., 21., 40.), PI / 6.);
         // drawWeapons samples the group fade once. A channel can wake that fader
         // while choosing its progress bar or discovering new ammo numbers, but both
         // channels and their names keep the same sampled alpha for this draw.
-        let fade = self.weapon_fader.alpha;
+        let fade = self.batch.instrument_opacity(self.weapon_fader.alpha);
         let tint = alpha(WHITE, fade);
         let count = if self.input[H::SUPPLY_AMMO] != 0. {
             alpha(mix(WHITE, GREEN, 0.75 * self.supply_pulse()), fade)
@@ -131,6 +132,8 @@ impl HudModel {
                 self.weapon_fader.wake();
             }
         }
+        let units = [1024., self.input[H::HEIGHT]];
+        self.batch.mark(first, Anchor::Instrument(Instrument::Equipment, units));
         // drawWeapons places names after both channels' panels. Changing a weapon
         // starts its two-second name timer, including when a channel disappears.
         // Seat names replace weapon labels, but do not change the identity used to
@@ -151,8 +154,11 @@ impl HudModel {
             let k = self.name_left[ch] / 2. * fade;
             let label = if self.input[H::VEHICLE] != 0. { self.input[H::SEAT_NAME] } else { self.input[o + W::LABEL] };
             let at = translate(group_mat, 123., 1., 0.);
+            let first = self.batch.count;
             self.text(at, 0., 0., label as usize, 0, alpha(SHADOW, k), 0, 1., 3.);
             self.text(at, 0., 0., label as usize, 0, alpha(WHITE, k), 0, 1., 0.);
+            let role = if ch == 0 { Instrument::PrimaryLabel } else { Instrument::SecondaryLabel };
+            self.batch.mark(first, Anchor::Instrument(role, units));
         }
     }
     fn supply_pulse(&self) -> f64 {
@@ -184,7 +190,7 @@ impl HudModel {
             return;
         }
         let m = rotate_y(translate(self.at(1., 0., true), 0., 25., 40.), -PI / 6.);
-        let fade = self.health_fader.alpha;
+        let fade = self.batch.instrument_opacity(self.health_fader.alpha);
         let tint = alpha(WHITE, fade);
         // drawHealth reserves at most five seat pips. A negative sentinel ends the
         // seat list, zero draws an empty slot, and a held seat adds its fill over it.
@@ -365,7 +371,8 @@ impl HudModel {
                     );
                 }
             }
-            self.number(m, if side == 0 { -4. } else { 4. }, 3., count, 0, color, if side == 0 { 1 } else { 0 }, 0.6);
+            let ink = self.batch.score_ink(color);
+            self.number(m, if side == 0 { -4. } else { 4. }, 3., count, 0, ink, if side == 0 { 1 } else { 0 }, 0.6);
         }
         let countdown = self.input[H::COUNTDOWN];
         if countdown.is_nan() {
@@ -430,23 +437,50 @@ impl HudModel {
             return;
         }
         let age = if self.prompt == id as f64 { self.prompt_age } else { 0. };
+        let fade = (age / 0.5).min(1.);
+        let at = self.at(0.5, 0.875, false);
+        if self.batch.track_anchors && fade > 0. {
+            self.visor_prompt_strip(at, id, fade);
+        }
         self.text(
-            self.at(0.5, 0.875, false),
+            at,
             0.,
             -self.fonts[1].caps_middle(),
             id,
             1,
-            alpha(WHITE, 0.8 * (age / 0.5).min(1.)),
+            alpha(WHITE, 0.8 * fade),
             2,
             1.,
             0.,
         );
     }
 
+    // The white lettering can disappear against snow in either eye. Keep
+    // the backing inside the same prompt span so its padding scales with the
+    // lettering. Leave room for the glyphs even in a nearly full batch.
+    fn visor_prompt_strip(&mut self, at: Matrix, id: usize, fade: f64) {
+        let Some(text) = self.texts.get(id) else { return };
+        let font = &self.fonts[1];
+        let width = font.width(text, 1., 1.);
+        if width <= 0. || self.batch.count + text.len() + 3 > QUADS {
+            return;
+        }
+        let x = width * 0.5 + font.height * 0.75;
+        let y = font.height * 0.72;
+        let rim = [0.45, 0.72, 0.96, 0.72 * fade];
+        self.quad(at, [-x, -y, x, y], SOLID, UV, [0.025, 0.075, 0.14, 0.74 * fade]);
+        self.quad(at, [-x, -y - 1., x, -y], SOLID, UV, rim);
+        self.quad(at, [-x, y, x, y + 1.], SOLID, UV, rim);
+    }
+
     // drawMessages: newest at the bottom, with a fixed five-line ring and
     // scrolling held separately from expiry and the squad panel's offset.
     // Keep the command list legible while both bottom-right overlays live.
     pub(super) fn messages(&mut self) {
+        if self.batch.track_anchors {
+            self.visor_messages();
+            return;
+        }
         let m = translate(self.at(1., 0.9, true), 0., if self.command_left > 0. { -76. } else { 0. }, 0.);
         for i in 0..self.message_count {
             let line = &self.messages[i];

@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 import subprocess
 from budgets import ROOT, check, lower, members, paths
+import gpu_bindings
 
 BUDGET = "build/ci/source-budget.json"
 
@@ -19,6 +20,7 @@ def measure():
     for crate, package in crates.items():
         directory = Path(package["manifest_path"]).parent.relative_to(ROOT).as_posix() + "/"
         crate_files = {p[len(directory):]: c for p, c in counts.items() if p.startswith(directory)}
+        gpu_bindings.check_files(crate, crate_files)
         totals[crate] = dict(unsafe=sum(n for n, _ in crate_files.values()),
                              wide=sum(n for _, n in crate_files.values()))
         # Integration tests compile as separate crates. Several install a counting
@@ -52,4 +54,4 @@ if __name__ == "__main__":
     elif not args.base:
         parser.error("--base is required")
     else:
-        check(BUDGET, totals, args.base)
+        check(BUDGET, totals, args.base, initial=gpu_bindings.initial(args.base))

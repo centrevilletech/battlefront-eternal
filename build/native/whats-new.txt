@@ -4,7 +4,8 @@
 # The game shows them once after it updates (What's new), in the update notice, and in Options,
 # UPDATES under separate NEW and BUG FIXES headings. Lines starting with # are comments and are
 # not shown. Write them for each preview in the change that merges it; no dashes between words.
-New: Type /report in multiplayer chat to privately report a player to the server operator. On participating servers you can also share a short gameplay clip with moderators.
-New: Server groups can share bans. The server browser shows which matches require a verified Battlefront Eternal profile or offer report clips.
-New: Players can check suspensions and appeal them with the game's account commands. Ordinary matches still work without an account.
-Fixed: The dedicated server now keeps hero offers private and checks the timing of repeated actions in both games.
+New: An experimental second renderer you can switch on in Options, Video Options, Renderer: Vulkan on Windows and Linux, Metal on Mac. OpenGL stays the default. Pick OPENGL and restart to go back.
+New: On the experimental renderer, more upscalers where your graphics card supports them (AMD FSR 3.1, Apple MetalFX, Intel XeSS) and an Ambient Occlusion setting for soft contact shadows.
+New: Experimental seated VR through OpenXR on Windows and Linux, played with keyboard, mouse or gamepad. It has been tried on a simulator only so far, not yet on a headset.
+Fixed: On Battlefront II's Geonosis, a patch of ground that drew black now shows its ground texture.
+Fixed: In Battlefront II space battles, missing ship contrails and the smoke and flames on a damaged generator inside a capital ship come back the next time the game is prepared.

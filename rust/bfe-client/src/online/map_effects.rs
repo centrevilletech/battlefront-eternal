@@ -3,11 +3,11 @@
 //! Each plays its stock effect while it is in view, out to the near scene's
 //! end, and is killed when it leaves; on entering view it is stepped ahead
 //! by up to its particles' lifetime, so a torch is already burning.
-//! The Enhanced forms of fountains and steam vents (water and
-//! volume shaders) are not drawn natively; those play their stock effect in
-//! both modes.
+//! Enhanced vents and fountains publish one volume or jet source in
+//! place of the stock effect, even when both eyes see the same source.
 use super::effects::Spawner;
 use bfe_content_native::BattleContent;
+use bfe_environment::common::Stereo;
 mod attachments;
 use attachments::Attachment;
 
@@ -58,12 +58,42 @@ impl Wakes {
     }
 }
 
+enum Sight<'a> {
+    Mono { eye: [f64; 3], planes: &'a [[f64; 4]; 6] },
+    Tracked(&'a Stereo),
+}
+
+impl Sight<'_> {
+    fn sees(&self, position: [f64; 3], center: [f64; 3], radius: f64, reach_squared: f64) -> bool {
+        match self {
+            Self::Mono { eye, planes } => {
+                let far = (0..3).map(|k| (position[k] - eye[k]).powi(2)).sum::<f64>();
+                far < reach_squared && planes.iter().all(|p| {
+                    p[0] * center[0] + p[1] * center[1] + p[2] * center[2] + p[3] >= -radius
+                })
+            }
+            Self::Tracked(views) => {
+                let position = three::Vector3::new(position[0], position[1], position[2]);
+                let center = three::Vector3::new(center[0], center[1], center[2]);
+                // An individual eye must pass both tests.
+                views.eyes.iter().any(|eye| {
+                    eye.position.distance_to_squared(&position) < reach_squared
+                        && eye.frustum.intersects_sphere(&center, radius)
+                })
+            }
+        }
+    }
+}
+
 pub struct MapEffects {
     instances: Vec<Instance>,
     attachments: Vec<Attachment>,
     reach: f64,
     // The last frame's projection then view matrix, and its eye.
     camera: Option<([f64; 32], [f64; 3])>,
+    // The predicted views for this update, also used by pose selection.
+    // The base camera remains the reference for the effects gallery.
+    pub(super) tracked: Option<Stereo>,
     /// The environmentEffects setting: Enhanced draws the vents' steam as
     /// volumes (steam.rs) instead of their stock effect.
     pub enhanced: bool,
@@ -93,6 +123,9 @@ pub struct MapEffects {
 impl MapEffects {
     pub fn new(content: &BattleContent, names: &[(String, usize)], warmups: &[f64]) -> Self {
         let mut instances = Vec::new();
+        // The two views can admit more sources than either eye alone.
+        // Size the reusable lists at admission, including modded maps.
+        let (mut vents, mut jets) = (0, 0);
         for (source, item) in content.environment_instances.iter().enumerate() {
             let Some(&(_, group)) = names.iter().find(|(n, _)| *n == item.effect) else {
                 continue;
@@ -125,6 +158,8 @@ impl MapEffects {
                 let (level, low) = super::fountains::levels(content, position);
                 super::fountains::Fountain { slot, position, level, low }
             });
+            vents += usize::from(volume.is_some());
+            jets += usize::from(fountain.is_some());
             instances.push(Instance {
                 source,
                 fountain,
@@ -156,7 +191,26 @@ impl MapEffects {
                 eprintln!("fx-map unknown effect {name}");
             }
         }
-        Self { instances, attachments: Vec::new(), reach: end.max(90.), camera: None, enhanced: true, jets: false, volumes: Vec::with_capacity(32), fountains: Vec::with_capacity(8), started: 0, visible: 0, show, show_next: 0, show_clock: 0., show_handle: None, blasts: Vec::new(), wakes: Wakes::new(), report: wanted.map(|_| 0.) }
+        Self {
+            instances,
+            attachments: Vec::new(),
+            reach: end.max(90.),
+            camera: None,
+            tracked: None,
+            enhanced: true,
+            jets: false,
+            volumes: Vec::with_capacity(vents),
+            fountains: Vec::with_capacity(jets),
+            started: 0,
+            visible: 0,
+            show,
+            show_next: 0,
+            show_clock: 0.,
+            show_handle: None,
+            blasts: Vec::new(),
+            wakes: Wakes::new(),
+            report: wanted.map(|_| 0.),
+        }
     }
 
     /// EnvironmentWakes.update for the player's soldier (None when dead,
@@ -187,6 +241,8 @@ impl MapEffects {
     /// The frame's camera, once it is chosen: the next update tests
     /// visibility against it.
     pub fn view(&mut self, camera: &[f64], eye: [f64; 3]) {
+        // Refilled only after this frame actually locates a pair.
+        self.tracked = None;
         if (self.instances.is_empty() && self.show.is_empty()) || camera.len() < 32 {
             return;
         }
@@ -233,13 +289,19 @@ impl MapEffects {
                 eprintln!("fx-show {name} {ms} {:.2} {:.2} {:.2}", at[0], at[1], at[2]);
             }
         }
-        let planes = frustum(&camera);
+        let planes;
+        let sight = match &self.tracked {
+            Some(views) => Sight::Tracked(views),
+            None => {
+                planes = frustum(&camera);
+                Sight::Mono { eye, planes: &planes }
+            }
+        };
         let reach = self.reach * self.reach;
         self.visible = 0;
         self.volumes.clear();
         self.fountains.clear();
         for (at, i) in self.instances.iter_mut().enumerate() {
-            let far = (0..3).map(|k| (i.position[k] - eye[k]).powi(2)).sum::<f64>();
             // Enhanced vents: a volume while in view out to 90 m, the sphere
             // 2 m along the vent and 7 m round; their stock effect stops.
             // Enhanced fountains: jets while in view out to 90 m (the sphere
@@ -249,7 +311,7 @@ impl MapEffects {
                     effects.kill(handle);
                 }
                 let center = [f.position[0], f.position[1] + 2., f.position[2]];
-                if far < 90. * 90. && planes.iter().all(|p| p[0] * center[0] + p[1] * center[1] + p[2] * center[2] + p[3] >= -9.) {
+                if sight.sees(i.position, center, 9., 90. * 90.) {
                     self.visible += 1;
                     self.fountains.push(f);
                 }
@@ -260,13 +322,13 @@ impl MapEffects {
                     effects.kill(handle);
                 }
                 let center: [f64; 3] = std::array::from_fn(|k| v.position[k] + v.direction[k] * 2.);
-                if far < 90. * 90. && planes.iter().all(|p| p[0] * center[0] + p[1] * center[1] + p[2] * center[2] + p[3] >= -7.) {
+                if sight.sees(i.position, center, 7., 90. * 90.) {
                     self.visible += 1;
                     self.volumes.push(v);
                 }
                 continue;
             }
-            let visible = far < reach && planes.iter().all(|p| p[0] * i.center[0] + p[1] * i.center[1] + p[2] * i.center[2] + p[3] >= -16.);
+            let visible = sight.sees(i.position, i.center, 16., reach);
             self.visible += visible as usize;
             match (visible, i.handle) {
                 (true, None) => {
@@ -298,6 +360,7 @@ impl MapEffects {
 
     /// A new battle: each starts again when next in view.
     pub fn reset(&mut self, effects: &mut Spawner) {
+        self.tracked = None;
         for i in &mut self.instances {
             if let Some(handle) = i.handle.take() {
                 effects.kill(handle);
@@ -326,6 +389,9 @@ fn frustum(camera: &[f64; 32]) -> [[f64; 4]; 6] {
     }
     planes
 }
+
+#[cfg(test)]
+mod headset;
 
 #[cfg(test)]
 mod tests {

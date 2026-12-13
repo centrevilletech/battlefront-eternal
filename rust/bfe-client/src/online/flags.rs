@@ -479,7 +479,11 @@ fn upload_common_texture(
     gpu.upload(sample).ok()?;
     let _ = gpu.release_pixels(source);
     let tex = gpu.texture(sample).ok()?;
-    Some(bridge.r.core.add_texture(tex) as i32)
+    let handle = bridge.r.core.add_texture(tex);
+    if let Err(error) = bridge.actors.content_image(handle as u32, idx, image) {
+        eprintln!("graphics: banner texture {name} unavailable on wgpu ({error})");
+    }
+    Some(handle as i32)
 }
 
 fn rigid_actor_key(material: &Material, cascades: usize) -> Result<(String, bool), String> {
@@ -565,6 +569,7 @@ fn build_rigid_model(
                 offset: 0,
             });
             geometries[ti] = geom.register(&mut bridge.r, &key)?;
+            bridge.actors.admit(geometries[ti], &geom, crate::graphics::actors::Surface::single_pass(material));
         }
 
         // Compute local bounds from interleaved position/normal/uv buffer 0.
@@ -827,6 +832,7 @@ impl Flags {
             }];
             for _ in 0..MAX_FLAGS {
                 let g = geom.register(&mut bridge.r, &cloth_key)?;
+                bridge.actors.admit_stream(g, &geom, Default::default());
                 slots.push(FlagSlot {
                     geometry: g,
                     clock: cloth::Clock::default(),
@@ -1067,6 +1073,7 @@ impl Flags {
                         crate::session::bytes(&tpl.indices),
                     );
                     bridge.r.core.geometry_count(slot.geometry, tpl.indices.len());
+                    bridge.actors.stream_indices(slot.geometry, &tpl.indices);
                     slot.last_cloth = Some(ci);
                 }
                 if slot.last_tint != Some(tint) || state_changed {
@@ -1123,6 +1130,7 @@ impl Flags {
                     0,
                     crate::session::bytes(out),
                 );
+                bridge.actors.stream_vertices(slot.geometry, out.as_chunks::<8>().0, tint.rgba());
 
                 let mut row = [0.0; draw::REC_STRIDE];
                 row[draw::REC_KIND] = 2.0;
@@ -1148,16 +1156,16 @@ impl Flags {
         }
     }
 
-    pub fn append(
+    pub(crate) fn append(
         &self,
         bridge: &mut Bridge,
         mut records: usize,
         bones: usize,
+        camera: &crate::characters::near::Sight,
     ) -> (usize, usize) {
         if self.drawn.is_empty() {
             return (records, bones);
         }
-        let camera = bridge.r.core.camera();
         for flag in &self.drawn {
             for row in &flag.rows {
                 if records == draw::MAX_RECORDS {
@@ -1170,7 +1178,7 @@ impl Flags {
                     row[draw::REC_WORLD + 14],
                 ];
                 let radius = row[draw::REC_SPHERE + 3].max(1.5);
-                if !camera.frustum.sphere(&center, radius) {
+                if !camera.sphere(&center, radius) {
                     continue;
                 }
                 let at = draw::IN_RECORDS + records * draw::REC_STRIDE;

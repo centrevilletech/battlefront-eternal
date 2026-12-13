@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the release app's startup, menu and synthetic room on software OpenGL."""
+"""Run the release app's startup, menu and synthetic room on OpenGL or native wgpu."""
 import argparse
 import importlib.util
 import json
@@ -7,10 +7,12 @@ import os
 from pathlib import Path
 import shutil
 import signal
+import struct
 import subprocess
 import sys
 import tempfile
 
+from zero_hash import fnv1a
 
 def check_windows_icon(client):
     # The Start Menu and desktop shortcuts both use icon index 0 of the executable.
@@ -27,7 +29,25 @@ def check_windows_icon(client):
                 ctypes.windll.user32.DestroyIcon(icon)
 
 
-def seed_profile(directory, content):
+def check_graphics_log(wanted, stdout, stderr):
+    """A presented frame can still hide Vulkan errors or the wrong UI backend."""
+    lines = (stdout + b"\n" + stderr).decode(errors="replace").splitlines()
+    for line in lines:
+        if "VUID-" in line or "validation error" in line.lower():
+            raise RuntimeError(f"GPU validation failed: {line[:400]}")
+    if f"startup: active renderer {wanted}" not in lines:
+        raise RuntimeError(f"missing renderer activation for {wanted}")
+    pages = [line for line in lines if line.startswith("graphics: wgpu Slint pages on ")]
+    if wanted == "opengl":
+        if pages:
+            raise RuntimeError("OpenGL selected the wgpu page renderer")
+    else:
+        api = "Metal" if sys.platform == "darwin" else "Vulkan"
+        if f"graphics: wgpu Slint pages on {api}" not in pages:
+            raise RuntimeError(f"missing native wgpu page renderer on {api}")
+
+
+def seed_profile(directory, content, renderer='opengl'):
     # The player profile and interface values share one file. Unknown keys and
     # distinctive whitespace reveal normalization by a load/save cycle.
     records = {
@@ -37,6 +57,10 @@ def seed_profile(directory, content):
         },
         "desktop-settings.json": {"contentDir": str(content), "futureDesktopKey": {"keep": True}},
     }
+    # Use the exact preference the Video page persists. The default profile
+    # predates the selector and should stay byte-identical on OpenGL.
+    if renderer != "opengl":
+        records["player-settings.json"]["values"]["renderer"] = renderer
     expected = {}
     for name, record in records.items():
         path = directory / name
@@ -53,10 +77,28 @@ def check_profile(expected):
             raise RuntimeError(f"starting and quitting without changes rewrote {path.name}")
 
 
+def smoke_environment(root, profile):
+    # Supply a valid empty movie index. Without one, the menu can open real
+    # movies or start a Windows installation search that outlives the test.
+    game = root / "game"
+    movies = game / "Movies"
+    movies.mkdir(parents=True)
+    index = struct.pack("<4s5I", b"ucfb", 16, fnv1a("Info"), 0, fnv1a("Data"), 0)
+    (movies / "shell.mvs").write_bytes(index)
+    # llvmpipe can reuse incompatible machine code when a previous run
+    # used a different LP_NATIVE_VECTOR_WIDTH. Keep this cache private.
+    env = dict(os.environ, BFE_USER_DATA_DIR=str(profile), BFE_GAME_DIR=str(game),
+               XDG_CONFIG_HOME=str(root), MESA_SHADER_CACHE_DIR=str(root),
+               LIBGL_ALWAYS_SOFTWARE="1", GALLIUM_DRIVER="llvmpipe", LP_NUM_THREADS="2")
+    env.pop("BFE_RENDERER", None)
+    return env
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--client-bin", required=True)
     parser.add_argument("--output-dir", required=True)
+    parser.add_argument("--renderer", choices=("opengl", "wgpu", "openxr"), default="opengl")
     args = parser.parse_args()
     repo = Path(__file__).resolve().parent.parent
     spec = importlib.util.spec_from_file_location("renderer_fixture", repo / "tools/renderer-smoke-native.py")
@@ -79,12 +121,14 @@ def main():
         fixture.write_synthetic_content(content)
         profile = root / "profile"
         profile.mkdir()
-        original_profile = seed_profile(profile, content)
-        env = dict(os.environ, BFE_USER_DATA_DIR=str(profile), XDG_CONFIG_HOME=str(root),
-                   LIBGL_ALWAYS_SOFTWARE="1", GALLIUM_DRIVER="llvmpipe", LP_NUM_THREADS="2")
+        wanted = "modern" if args.renderer == "wgpu" else args.renderer
+        original_profile = seed_profile(profile, content, wanted)
+        env = smoke_environment(root, profile)
         command = [str(client), "--content-dir", str(content), "--no-audio", "--skip-update-check",
-                   "--desktop-gl", "--width", "640", "--height", "360", "--script", "platform-smoke",
+                   "--width", "640", "--height", "360", "--script", "platform-smoke",
                    "--shots-dir", str(output)]
+        if args.renderer == "opengl":
+            command.append("--desktop-gl")
         if sys.platform.startswith("linux") and not env.get("DISPLAY"):
             xvfb = shutil.which("xvfb-run")
             if not xvfb:
@@ -110,8 +154,11 @@ def main():
             # xvfb-run sends the app's stderr to stdout: show the end of both.
             tail = "\n".join((stdout + stderr).decode(errors="replace").splitlines()[-15:])
             raise RuntimeError(f"release app failed ({process.returncode}):\n{tail}")
+        check_graphics_log(wanted, stdout, stderr)
         check_profile(original_profile)
         summary = json.loads((output / "summary.json").read_text(encoding="utf-8"))
+        if summary.get("backend") != wanted:
+            raise RuntimeError(f"requested {args.renderer}, got {summary.get('backend')}")
         # macOS draws with its own OpenGL (Apple's software renderer on a hosted runner); elsewhere the
         # smoke must have run on Mesa's llvmpipe.
         expected_renderer = "apple" if sys.platform == "darwin" else "llvmpipe"

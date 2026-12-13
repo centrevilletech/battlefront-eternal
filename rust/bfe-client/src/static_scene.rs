@@ -393,6 +393,9 @@ pub fn props(
                 }
             }
             let g = geometry.register(&mut bridge.r, &key)?;
+            if !bake {
+                bridge.actors.admit(g, &geometry, crate::graphics::actors::Surface::single_pass(material));
+            }
             bridge.prop_geometries.insert(resource, g);
             g
         };
@@ -651,6 +654,9 @@ pub fn props_swbf2(
                 attribute("bakedLight", Scalar::Float, false, light.clone());
             }
             let g = geometry.register(&mut bridge.r, &key)?;
+            if !bake {
+                bridge.actors.admit(g, &geometry, material.into());
+            }
             bridge.prop_geometries.insert(resource, g);
             g
         };
@@ -1201,6 +1207,17 @@ impl Admission {
     }
 }
 
+/// An opaque hull spans both depth buffers through the near fade.
+/// Transparent panels belong to exactly one, even across the overlap.
+pub(crate) fn placement_bands(kind: f64, distance: f64, radius: f64, far_start: f64, near_end: f64) -> [bool; 2] {
+    const BLEND_SPLIT: f64 = 530.;
+    if kind == I::KIND_BLENDED || kind == I::KIND_BLENDED_RIGID {
+        [!near_end.is_finite() || distance < BLEND_SPLIT, far_start <= 0. || distance >= BLEND_SPLIT]
+    } else {
+        [distance - radius <= near_end, distance + radius >= far_start]
+    }
+}
+
 fn select_rows_filtered(
     records: &[[f64; I::REC_STRIDE]],
     frustum: &bfe_render::math::Frustum,
@@ -1211,7 +1228,6 @@ fn select_rows_filtered(
     max_records: usize,
     next: &mut Vec<usize>,
 ) -> (usize, usize) {
-    const BLEND_SPLIT: f64 = 530.;
     let band_active = min_dist_max > 0. || max_dist_min.is_finite();
     next.clear();
     let mut bones = 0;
@@ -1239,21 +1255,9 @@ fn select_rows_filtered(
             let dy = center[1] - eye[1];
             let dz = center[2] - eye[2];
             let dist = (dx * dx + dy * dy + dz * dz).sqrt();
-            let blended = row[I::REC_KIND] == I::KIND_BLENDED || row[I::REC_KIND] == I::KIND_BLENDED_RIGID;
-            if blended {
-                if min_dist_max > 0. && dist < BLEND_SPLIT {
-                    continue;
-                }
-                if max_dist_min.is_finite() && dist >= BLEND_SPLIT {
-                    continue;
-                }
-            } else {
-                if dist + radius < min_dist_max {
-                    continue;
-                }
-                if dist - radius > max_dist_min {
-                    continue;
-                }
+            let [near, far] = placement_bands(row[I::REC_KIND], dist, radius, min_dist_max, max_dist_min);
+            if !near || !far {
+                continue;
             }
         }
         if !frustum.sphere(&center, radius) {

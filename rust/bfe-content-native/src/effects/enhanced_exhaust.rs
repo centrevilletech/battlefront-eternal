@@ -253,6 +253,7 @@ pub fn additions(pack: &Value) -> Additions {
                 }
             }
             let at = &mount["matrix"];
+            let first = extra.len();
             let scale = |key: &str, default: f64| mount.get(key).and_then(Value::as_f64).unwrap_or(default);
             extra.push(json!({"kind": "plume", "effect": format!("{PLUME}{effect}"), "matrix": at,
                 "EffectMinScale": scale("EffectMinScale", 0.), "EffectMaxScale": scale("EffectMaxScale", 1.),
@@ -263,6 +264,13 @@ pub fn additions(pack: &Value) -> Additions {
             extra.push(json!({"kind": "lift", "effect": format!("{LIFT}{effect}"), "matrix": at}));
             extra.push(json!({"kind": "idle", "effect": format!("{IDLE}{effect}"), "matrix": at}));
             extra.push(json!({"kind": "wake", "effect": format!("{WAKE}{effect}"), "matrix": at}));
+            // A moving nozzle's matrix is local to its animated joint. Bare
+            // matrices remain correct only for rigid, root-mounted engines.
+            if let Some(joint) = mount.get("joint").and_then(Value::as_str) {
+                for generated in &mut extra[first..] {
+                    generated["joint"] = Value::String(joint.to_owned());
+                }
+            }
         }
         if !extra.is_empty() {
             let mut record = record.clone();
@@ -288,7 +296,7 @@ mod tests {
                 "spawner": {"color": {"channels": [[10, 30], [200, 200], [180, 190], [99, 99]]}}}]},
             "mounts": {
                 "skiff": {"mounts": [
-                    {"kind": "thrust", "effect": "teal_jet", "matrix": [1,0,0,0, 0,1,0,0, 0,0,1,0, 2,0,-3,1], "EffectMaxScale": 1.8},
+                    {"kind": "thrust", "effect": "teal_jet", "joint": "wing_l", "matrix": [1,0,0,0, 0,1,0,0, 0,0,1,0, 2,0,-3,1], "EffectMaxScale": 1.8},
                     {"kind": "thrust", "effect": "teal_jet", "matrix": [1,0,0,0, 0,1,0,0, 0,0,1,0, -2,0,-3,1]},
                     {"kind": "contrail", "effect": "teal_jet", "matrix": [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]}]},
                 "gun": {"mounts": [{"kind": "damage", "effect": "teal_jet", "matrix": [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]}]}
@@ -304,6 +312,8 @@ mod tests {
         assert_eq!(kinds, ["plume", "boost", "deck", "lift", "idle", "wake", "plume", "boost", "deck", "lift", "idle", "wake"]);
         assert_eq!(skiff[3]["matrix"], skiff[0]["matrix"]);
         assert_eq!(skiff[9]["matrix"], skiff[1]["matrix"]);
+        assert!(skiff[3..9].iter().all(|m| m["joint"] == "wing_l"));
+        assert!(skiff[9..].iter().all(|m| m.get("joint").is_none()));
         assert_eq!(skiff[3]["EffectMaxScale"], 1.8);
         let group = |name: &str| made.effects.iter().find(|(n, _)| n == name).map(|(_, g)| g.clone()).unwrap_or_default();
         // The plume's colour is the engine's: (20, 200, 185) at its plume emitter.

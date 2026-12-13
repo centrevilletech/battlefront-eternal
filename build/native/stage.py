@@ -211,6 +211,15 @@ def build_tree_index(root: Path, platform: str) -> dict:
 
 MACOS_APP_NAME = 'Battlefront Eternal.app'
 
+# Installed under legal/graphics/: the licences THIRD-PARTY-NOTICES.md cites for the
+# optional wgpu renderer's upscaler ports, binding headers and patched crate.
+GRAPHICS_NOTICES = (
+    ('bfe-fsr', 'LICENSE-sp-fidelity.txt'),
+    ('bfe-fsr', 'LICENSE-sp-fidelity-wgpu.txt'),
+    ('bfe-xess', 'LICENSE-Intel-headers.txt'),
+    ('wgpu-stencil', 'LICENSE-wgpu-types.txt'),
+)
+
 
 def build_bundle_tree_index(app: Path, platform: str) -> dict:
     """Write Contents/Resources/bfe-tree.json of a macOS app bundle.
@@ -345,6 +354,15 @@ def stage_tree(
             raise FileNotFoundError(f'Required legal file missing: {src}')
         shutil.copy2(src, legal_dst / filename)
         (legal_dst / filename).chmod(0o644)
+    # Notices of the source the optional wgpu renderer's upscalers and patches derive from.
+    graphics_dst = legal_dst / 'graphics'
+    graphics_dst.mkdir(parents=True, exist_ok=True)
+    for crate, name in GRAPHICS_NOTICES:
+        src = repo_root / 'rust' / crate / name
+        if not src.is_file():
+            raise FileNotFoundError(f'Required legal file missing: {src}')
+        shutil.copy2(src, graphics_dst / name)
+        (graphics_dst / name).chmod(0o644)
     licenses_dst = legal_dst / 'licenses'
     licenses_dst.mkdir(parents=True, exist_ok=True)
     for license_file in sorted((repo_root / 'licenses').glob('*.txt')):

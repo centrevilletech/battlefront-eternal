@@ -35,6 +35,13 @@ taskbar), or close it before you start the game again.";
 /// The lock this process holds, kept until it ends.
 static HELD: OnceLock<File> = OnceLock::new();
 
+/// Windows starts a replacement process after the old window has closed.
+/// Give it the same opportunity to claim the profile as a manual start.
+#[cfg(windows)]
+pub(super) fn release_for_restart() -> io::Result<()> {
+    HELD.get().map_or(Ok(()), File::unlock)
+}
+
 fn open(dir: &Path) -> io::Result<File> {
     fs::create_dir_all(dir)?;
     OpenOptions::new().create(true).truncate(false).read(true).write(true).open(dir.join(LOCK_NAME))

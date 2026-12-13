@@ -86,7 +86,7 @@ pub fn surface(data: &Value, divisions: usize, rows: usize) -> Result<Surface, S
         index: vec![],
     };
     for c in cells {
-        if c[2].as_f64().unwrap_or(0.) != 0. {
+        if c[2].as_bool().unwrap_or_else(|| c[2].as_f64().unwrap_or(0.) != 0.) {
             continue;
         }
         let x = c[0].as_f64().ok_or("invalid water column")? * cell - offsets[0];
@@ -237,6 +237,10 @@ mod tests {
         let s = surface(&data, 1, 1).unwrap();
         assert_eq!(&s.vertices[..5], &[-16., -4., -16., 0., 0.]);
         assert_eq!(s.index, [0, 2, 1, 1, 2, 3, 4, 5, 6]);
+        data["cells"] = serde_json::json!([[0, 0, false], [1, 0, true]]);
+        let flags = surface(&data, 1, 1).unwrap();
+        assert_eq!(flags.vertices, s.vertices);
+        assert_eq!(flags.index, s.index);
         data["patches"][0]["indices"][2] = serde_json::json!(9);
         assert!(surface(&data, 1, 1).is_err());
         assert!(surface(&data, usize::MAX, 1).is_err());

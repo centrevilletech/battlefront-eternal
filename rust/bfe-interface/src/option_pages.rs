@@ -8,6 +8,8 @@
 
 mod battle_controls;
 mod controller;
+mod renderer;
+pub use renderer::RESTART_RENDERER;
 pub use controller::{PadButton, PadEvent, PadOptions, PadPage, PadRow, BUTTONS_PAGE as PAD_BUTTONS_PAGE, SETTINGS_PAGE as PAD_SETTINGS_PAGE};
 pub use battle_controls::CapturePointer;
 use bfe_family::GameFamily;
@@ -124,6 +126,8 @@ pub struct OptionsContext {
     pub swbf2_control_strings: HashMap<String, String>,
     /// True when the options menu is opened over a paused battle rather than the front end.
     pub in_battle: bool,
+    /// The interactive client can relaunch itself with the saved renderer.
+    pub can_restart_renderer: bool,
     /// The game being played when the options menu is opened from a battle.
     pub battle_family: Option<GameFamily>,
     /// Optional battle camera viewpoint (`Some(true)` for 1st person, `Some(false)` for 3rd person).
@@ -144,7 +148,7 @@ pub struct OptionsContext {
     pub surface_height: f64,
     /// Current physical viewport pixel dimensions `[width, height]` used by `renderScale` notes.
     pub viewport: Option<[u32; 2]>,
-    /// The GL renderer string, for the QUALITY PRESET row's `GPU:` note (empty when unknown).
+    /// Active adapter name for the QUALITY PRESET row's GPU note (empty when unknown).
     pub gpu_renderer: String,
     /// The battle's audio output for AUDIO DETAILS: what it is ("5.1 SURROUND, 6 CHANNELS, 48000 HZ"),
     /// what renders it ("ENHANCED, PAIRWISE PANNING"), and its channels' names in device order.
@@ -168,6 +172,7 @@ impl Default for OptionsContext {
             swbf2_control_strings: HashMap::new(),
             // Front-end shell mode by default (`in_battle: false`).
             in_battle: false,
+            can_restart_renderer: false,
             battle_family: None,
             // No active battle camera viewpoint toggle in the front-end shell.
             viewpoint: None,
@@ -351,6 +356,22 @@ fn build_option_items(page: &str, settings: &Settings, ctx: &OptionsContext) -> 
 
     // Convert every schema entry belonging to `page` into a formatted `OptionsItem` row.
     for spec in options_for(page) {
+        if spec.key == "displayMode" {
+            // Keep the VR sizing control beside its renderer, even before restarting.
+            items.extend(renderer::restart_row(settings, ctx));
+        }
+        if spec.key == "vrHudScale"
+            && crate::options::active_renderer_id() != "openxr"
+            && settings.get_string("renderer") != "openxr"
+        {
+            continue;
+        }
+        if spec.key == "ambientOcclusion"
+            && crate::options::active_renderer_id() == "opengl"
+            && settings.get_string("renderer") == "opengl"
+        {
+            continue;
+        }
         if matches!(spec.key, "exhaustEffects" | "rocketEffects" | "saberEffects") && ctx.battle_family != Some(GameFamily::Swbf2)
             || spec.key == "spawnCountEffects" && ctx.battle_family == Some(GameFamily::Swbf1)
         {
@@ -919,8 +940,10 @@ impl OptionsController {
         if let Some(p) = page {
             let new_items = build_option_items(p, &self.settings, &self.context);
             if let Some(Widget::Options(opts)) = top.widget_mut("rows") {
-                // Clamp selection index in case row count changed and keep visible scroll window.
-                let sel = opts.selected.min(new_items.len().saturating_sub(1));
+                // A reset can remove the VR slider and restart button above this row.
+                let sel = opts.items.get(opts.selected)
+                    .and_then(|old| new_items.iter().position(|row| row.id == old.id))
+                    .unwrap_or_else(|| opts.selected.min(new_items.len().saturating_sub(1)));
                 let first = opts.first;
                 opts.items = new_items;
                 opts.selected = sel;
@@ -1075,6 +1098,9 @@ impl OptionsController {
                 }
                 // Handle in-battle viewpoint toggle, credits modal popup, or external host actions.
                 WidgetAction::Named(name) => {
+                    if self.renderer_action(&name) {
+                        return;
+                    }
                     if name == "yes" && self.display_trial.take().is_some() {
                         self.stack.pop();
                         self.refresh_active_screen();
@@ -1162,6 +1188,86 @@ impl OptionsController {
 mod tests {
     use super::*;
     use crate::hotkeys::ControlContext;
+
+    #[test]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    fn vr_hud_size_is_live_only_for_a_headset_and_does_not_change_the_preset() {
+        for family in [None, Some(GameFamily::Swbf1), Some(GameFamily::Swbf2)] {
+            let ctx = OptionsContext {
+                in_battle: family.is_some(),
+                battle_family: family,
+                ..Default::default()
+            };
+            let mut ctrl = OptionsController::new(Settings::new(), ctx);
+            let visible = |ctrl: &OptionsController| {
+                let Some(Widget::Options(opts)) = ctrl.stack.top().unwrap().widget("rows") else {
+                    panic!("missing video options");
+                };
+                opts.items.iter().find(|item| item.id == "vrHudScale").map(|item| item.value_text.clone())
+            };
+            ctrl.settings.set("performancePreset", "balanced");
+            ctrl.open_page("video");
+            assert_eq!(visible(&ctrl), None);
+            ctrl.on_key_down("ArrowDown", false);
+            ctrl.on_key_down("ArrowRight", false);
+            assert_eq!(visible(&ctrl), None);
+            ctrl.on_key_down("ArrowRight", false);
+            assert_eq!(visible(&ctrl).as_deref(), Some("100%"));
+            ctrl.on_key_down("ArrowDown", false);
+            ctrl.on_key_down("ArrowRight", false);
+            assert_eq!(visible(&ctrl).as_deref(), Some("105%"));
+            assert_eq!(ctrl.settings.get_string("performancePreset"), "balanced");
+            assert!(ctrl.display_trial.is_none());
+            ctrl.on_key_down("ArrowUp", false);
+            ctrl.on_key_down("ArrowLeft", false);
+            assert_eq!(visible(&ctrl), None);
+            assert!((ctrl.settings.get_f64("vrHudScale") - 1.05).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn video_selects_the_next_renderer_in_the_shell_and_both_pause_menus() {
+        for family in [None, Some(GameFamily::Swbf1), Some(GameFamily::Swbf2)] {
+            let context = OptionsContext {
+                in_battle: family.is_some(),
+                battle_family: family,
+                ..Default::default()
+            };
+            let mut ctrl = OptionsController::new(Settings::new(), context);
+            ctrl.open_page("video");
+            ctrl.on_key_down("ArrowDown", false);
+            let renderer = |ctrl: &OptionsController| {
+                let Some(Widget::Options(opts)) = ctrl.stack.top().unwrap().widget("rows") else {
+                    panic!("missing video options");
+                };
+                let row = &opts.items[opts.selected];
+                assert_eq!(row.id, "renderer");
+                assert!(row.note.contains("USING OPENGL"));
+                assert!(row.note.contains("RESTART"));
+                if row.value_text != "OPENGL" {
+                    assert!(row.note.ends_with(&format!("SWITCH TO {}", row.value_text)));
+                }
+                row.value_text.clone()
+            };
+            assert_eq!(renderer(&ctrl), "OPENGL");
+            ctrl.on_key_down("ArrowRight", false);
+            assert_eq!(ctrl.settings.get_string("renderer"), "modern");
+            assert_eq!(renderer(&ctrl), if cfg!(target_os = "macos") {
+                "WGPU METAL (EXPERIMENTAL)"
+            } else {
+                "WGPU VULKAN (EXPERIMENTAL)"
+            });
+            #[cfg(any(target_os = "windows", target_os = "linux"))]
+            {
+                ctrl.on_key_down("ArrowRight", false);
+                assert_eq!(ctrl.settings.get_string("renderer"), "openxr");
+                assert_eq!(renderer(&ctrl), "WGPU VR (EXPERIMENTAL)");
+            }
+            ctrl.on_key_down("ArrowRight", false);
+            assert_eq!(renderer(&ctrl), "OPENGL");
+            assert!(ctrl.display_trial.is_none());
+        }
+    }
 
     #[test]
     fn a_battle_shows_engine_exhaust_only_for_the_2005_game() {
@@ -1406,24 +1512,22 @@ mod tests {
         ctrl.on_key_down("Escape", false);
         assert_eq!(ctrl.stack.top().ok_or("missing options top")?.id, "options");
 
-        // Open VIDEO OPTIONS and verify all 41 front-end rendering rows (`performancePreset`..`spawnCountEffects`).
+        // Open VIDEO OPTIONS and verify the front-end rendering rows.
         ctrl.open_page("video");
         let top = ctrl.stack.top().ok_or("missing options-video top")?;
         assert_eq!(top.id, "options-video");
         if let Some(Widget::Options(opts)) = top.widget("rows") {
-            // The browser build's 31 video options in its order, the native RESOLUTION and
-            // INTERFACE SCALE next, the four field of view rows and their reset after them,
-            // and LIGHT BLOOM after BLOOM AND GLOW.
-            assert_eq!(opts.items.len(), 41);
+            assert_eq!(opts.items.len(), 42);
             assert_eq!(opts.items[0].id, "performancePreset");
-            assert_eq!(opts.items[1].id, "displayMode");
-            assert_eq!(opts.items[2].id, "interfaceScale");
-            assert_eq!(opts.items[3].id, "fieldOfView");
-            assert_eq!(opts.items[7].id, FIELD_OF_VIEW_RESET);
+            assert_eq!(opts.items[1].id, "renderer");
+            assert_eq!(opts.items[2].id, "displayMode");
+            assert_eq!(opts.items[3].id, "interfaceScale");
+            assert_eq!(opts.items[4].id, "fieldOfView");
+            assert_eq!(opts.items[8].id, FIELD_OF_VIEW_RESET);
             assert!(opts.items.windows(2).any(|w| w[0].id == "bloom" && w[1].id == "bloomSwbf2"));
             assert!(!opts.items.iter().any(|row| matches!(&*row.id, "exhaustEffects" | "rocketEffects" | "saberEffects")));
-            assert_eq!(opts.items[38].id, "deathCamera");
-            assert_eq!(opts.items[39].id, "reticleEffects");
+            assert_eq!(opts.items[39].id, "deathCamera");
+            assert_eq!(opts.items[40].id, "reticleEffects");
         } else {
             return Err("expected Options widget on videoPage".into());
         }

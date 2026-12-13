@@ -63,6 +63,12 @@ pub(crate) fn item(bridge: &mut Bridge, key: &'static str, geometry: &Geometry, 
     Ok(Item { slot: at, fields, follow: None })
 }
 impl StormHost {
+    /// The active sky's normalized wind and existing presentation state.
+    /// A modern frame advances this once, before drawing either eye.
+    pub(crate) fn presentation(&mut self) -> Option<([f64; 2], &mut bfe_environment::storm::Storm)> {
+        self.enabled.then_some((self.wind, &mut self.storm))
+    }
+
     pub fn hide(&self, input: &mut [f64]) {
         input[self.sky.slot] = 0.;
         input[self.bolt] = 0.;

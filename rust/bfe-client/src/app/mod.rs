@@ -62,6 +62,7 @@ mod slint_mp;
 mod slint_mods;
 mod mods_manager;
 mod moved;
+mod renderer_restart;
 pub mod script;
 pub mod settings;
 pub mod shell;
@@ -73,7 +74,7 @@ mod page_integrations;
 pub(crate) mod page_battle;
 mod page_pause;
 mod page_browser;
-mod page_surfaces;
+pub(crate) mod page_surfaces;
 mod frame_log;
 mod icon_bake;
 mod icon_host;
@@ -114,10 +115,10 @@ mod text_input;
 use glow::HasContext;
 use glutin::{
     config::ConfigTemplateBuilder,
-    context::{ContextApi, ContextAttributesBuilder, PossiblyCurrentContext, Version},
+    context::{ContextApi, ContextAttributesBuilder, Version},
     display::{GetGlDisplay, GlDisplay},
     prelude::*,
-    surface::{Surface, SwapInterval, WindowSurface},
+    surface::SwapInterval,
 };
 use glutin_winit::{DisplayBuilder, GlWindow};
 use raw_window_handle::HasWindowHandle;
@@ -498,7 +499,6 @@ pub fn run_standalone_game(opts: StandaloneOptions, with_audio: bool) -> Result<
         x11_grab: None,
         slint_ui: None,
         window: None,
-        surface: None,
         context: None,
         gl: None,
         pad,
@@ -544,12 +544,20 @@ pub fn run_standalone_game(opts: StandaloneOptions, with_audio: bool) -> Result<
         last_presence_key: String::new(),
         gate,
         bench: bench::Bench::from_env(),
+        restart: None,
+        start_guard: None,
         error: None,
     };
 
     event_loop.run_app(&mut app).map_err(|e| e.to_string())?;
     if let Some(err) = app.error.take() {
         return Err(err);
+    }
+    if let Some(command) = app.restart.take() {
+        // Normal exit has restored the display mode and drained profile writes.
+        // Release the old window and graphics resources before opening a new session.
+        drop(app);
+        return renderer_restart::launch(command);
     }
     Ok(())
 }
@@ -700,12 +708,9 @@ struct StandaloneWindowApp {
     x11_grab: Option<x11_pointer::Grab>,
     /// UI releases its graphics resources before the shared context and surface.
     slint_ui: Option<slint_ui::SlintHost>,
-    /// Native OS window handle.
+    /// The shared device and its surface must be released before the native window.
+    context: Option<Rc<crate::graphics::Context>>,
     window: Option<Arc<Window>>,
-    /// `glutin` window surface for buffer swaps.
-    surface: Option<Rc<Surface<WindowSurface>>>,
-    /// Current OpenGL / OpenGL ES context.
-    context: Option<Rc<PossiblyCurrentContext>>,
     /// `glow` function pointer table bound to the current GL context.
     gl: Option<glow::Context>,
     /// Whether the OS window currently has input focus.
@@ -776,6 +781,11 @@ struct StandaloneWindowApp {
     folder_dialog: Option<mpsc::Receiver<Result<Option<PathBuf>,String>>>,
     /// What the open chooser's answer is for.
     dialog_use: DialogUse,
+    /// Prepared only after confirmation and a successful synchronous settings save.
+    restart: Option<std::process::Command>,
+    /// An experimental renderer's start marker and the frames shown so far
+    /// (`graphics::start_guard`). None on OpenGL and once the start has settled.
+    start_guard: Option<(std::path::PathBuf, u32)>,
     /// Fatal error message captured during frame stepping or GL initialization.
     error: Option<String>,
 }
@@ -2156,22 +2166,23 @@ impl StandaloneWindowApp {
     ///
     /// Uses `glBlitFramebuffer` with `GL_LINEAR` filtering from `READ_FRAMEBUFFER = src_fb`
     /// to `DRAW_FRAMEBUFFER = 0` (the default window surface) and immediately swaps the
-    /// window backbuffer via `glutin::surface::Surface::swap_buffers`.
+    /// window backbuffer through the active renderer.
     fn blit_framebuffer_to_window(&mut self, src_fb: glow::Framebuffer, src_size: [i32; 2]) -> Result<(), String> {
-        let (Some(ui), Some(surface), Some(context)) = (&self.slint_ui, &self.surface, &self.context)
+        let (Some(ui), Some(context)) = (&self.slint_ui, &self.context)
         else {
             return Err("window presentation resources missing".into());
         };
-        // The Slint notifier copies this frame after its transparent clear and
-        // before its UI draw. Only this host swaps the shared window surface.
+        // Both Slint adapters paint before the host's sole window swap.
         let timer = match &mut self.state { AppState::Battle(b) => { let c = &mut b.scene.bridge.r.core; c.profile.begin(&c.gl) } _ => None };
         ui.render(src_fb, src_size)?;
         if let AppState::Battle(battle)=&mut self.state{
+            context.capture_ui(&mut battle.scene);
             let c = &mut battle.scene.bridge.r.core; c.profile.end(&c.gl, "window composite", timer);
-            battle.scene.resolution_presented(battle.pause_menu.is_open||!self.focused||self.hidden)?;
+            let inactive = context.frame_clock().hidden(self.hidden || !self.focused);
+            battle.scene.resolution_presented(battle.pause_menu.is_open || inactive)?;
         }
         let swap = match &self.state { AppState::Battle(b) => b.scene.bridge.r.core.profile.clock(), _ => None };
-        let swapped = surface.swap_buffers(context).map_err(|e| format!("window presentation failed: {e}"));
+        let swapped = context.present();
         if let AppState::Battle(b) = &mut self.state { b.scene.bridge.r.core.profile.cpu("window swap", swap); }
         swapped
     }
@@ -2183,7 +2194,7 @@ impl StandaloneWindowApp {
     /// `glErrors == 0` across all 24 shell and battle phases.
     fn check_gl_errors(&mut self) {
         if let Some(gl) = &self.gl {
-            let err = unsafe { gl.get_error() };
+            let err = crate::headless::gl_error(gl);
             if err != glow::NO_ERROR {
                 if let Some(gate) = &mut self.gate {
                     gate.gl_errors += 1;
@@ -2313,12 +2324,23 @@ impl ApplicationHandler for StandaloneWindowApp {
                 attrs = attrs.with_fullscreen(Some(Fullscreen::Borderless(None)));
             }
 
-            let GlFrame { window, display, context, surface, wayland } =
-                open_gl_window(event_loop, attrs, self.opts.desktop_gl)?;
+            let marker = self.settings.paths.user_data_dir.join(crate::graphics::start_guard::MARKER);
+            let crate::graphics::Frame { window, context, wayland, requested } = crate::graphics::open(
+                event_loop, attrs, &self.settings.interface.get_string("renderer"), self.opts.desktop_gl,
+                &marker,
+            )?;
+            if context.id() == "opengl" {
+                // Nothing experimental is running: also clears a marker left by a choice since changed.
+                crate::graphics::start_guard::settled(&marker);
+            } else {
+                self.start_guard = Some((marker, 0));
+            }
             self.wayland = wayland;
-            let make_gl = || gl_context(&display);
-            if bench::capture_world(&self.opts, make_gl)? {
-                surface.swap_buffers(&context).map_err(|e| e.to_string())?;
+            eprintln!("startup: active renderer {}", context.id());
+            bfe_interface::options::set_renderer_session(requested, context.id());
+            let make_gl = || context.gl();
+            if bench::capture_world(&self.opts, &context)? {
+                context.present()?;
                 event_loop.exit();
                 return Ok(());
             }
@@ -2334,37 +2356,49 @@ impl ApplicationHandler for StandaloneWindowApp {
             // battle that looks different on one machine is then explained by its log.
             let limits = bfe_render::driver::Limits::ask(&gl, bfe_render::driver::Without::from_environment());
             self.gpu_driver = format!("{}; {}", self.gpu_driver, limits.line());
-            eprintln!("startup: graphics {renderer}: {}", self.gpu_driver);
+            let active = context.adapter_info();
+            let (name, device_vendor) = if let Some(info) = &active {
+                self.gpu_driver = format!(
+                    "wgpu {:?} {} {} | compatibility GL {renderer} {}",
+                    info.backend, info.driver, info.driver_info, self.gpu_driver
+                );
+                (info.name.as_str(), format!("0x{:04x}", info.vendor))
+            } else {
+                (renderer.as_str(), vendor.clone())
+            };
+            eprintln!("startup: graphics {name}: {}", self.gpu_driver);
             battle_fault::record_driver(
                 &self.settings.paths.prepare_log_file.with_file_name(battle_fault::DRIVER_LOG),
                 &bfe_desktop::prepare::run_header(&self.settings.paths.content_root),
-                &renderer,
+                name,
                 &self.gpu_driver,
             );
-            let fill = if self.settings.interface.fresh { gpu_probe::fill_ms_per_mpix(&gl) } else { None };
-            self.settings.adopt_gpu_preset(&renderer, &vendor, fill)?;
-            crate::resources::Ranges::install_multi_draw(&gl,display.get_proc_address(std::ffi::CStr::from_bytes_with_nul(if gl.version().is_embedded{b"glMultiDrawElementsEXT\0"}else{b"glMultiDrawElements\0"}).unwrap()),bfe_render::driver::multi_draw_draws(&vendor,limits.without));
+            // A GL fill measurement only predicts work on that device.
+            let fill = if active.is_none() && self.settings.interface.fresh {
+                gpu_probe::fill_ms_per_mpix(&gl)
+            } else {
+                None
+            };
+            self.settings.adopt_gpu_preset(name, &device_vendor, fill)?;
+            crate::resources::Ranges::install_multi_draw(&gl,context.get_proc_address(std::ffi::CStr::from_bytes_with_nul(if gl.version().is_embedded{b"glMultiDrawElementsEXT\0"}else{b"glMultiDrawElements\0"}).unwrap()),bfe_render::driver::multi_draw_draws(&vendor,limits.without));
             let physical = window.inner_size();
             self.window_size = physical;
             self.opts.size = [physical.width as i32, physical.height as i32];
-            let shell = Box::new(ShellHost::new(
+            let mut shell = Box::new(ShellHost::new(
                 self.opts.size,
                 &self.settings,
                 self.opts.server_target.clone(),
                 make_gl,
             )?);
+            shell.use_native_menu(context.clone(), name);
+            shell.options_ctrl.context.can_restart_renderer = renderer_restart::available(&self.opts);
 
             window.set_ime_allowed(true);
             #[cfg(target_os = "macos")]
             mac_menu::install();
-            let window = Arc::new(window);
-            let context = Rc::new(context);
-            crate::scene::set_particle_loading_context(&context);
-            let surface = Rc::new(surface);
             self.slint_ui = Some(slint_ui::SlintHost::new(
                 window.clone(),
                 context.clone(),
-                surface.clone(),
             )?);
             let modes = display_mode::modes(&window);
             eprintln!("startup: graphics and interface ready {:.3} s after start", frame_log::since_start(Instant::now()));
@@ -2375,7 +2409,6 @@ impl ApplicationHandler for StandaloneWindowApp {
             if let Some(ui) = &mut self.slint_ui {
                 ui.set_scale_factor(initial_ui_scale);
             }
-            self.surface = Some(surface);
             self.context = Some(context);
             self.gl = Some(gl);
             self.shell = Some(shell);
@@ -2417,9 +2450,13 @@ impl ApplicationHandler for StandaloneWindowApp {
     fn window_event(
         &mut self,
         event_loop: &ActiveEventLoop,
-        _window_id: WindowId,
+        window_id: WindowId,
         event: WindowEvent,
     ) {
+        // The preview uses a hidden drawable for the legacy interface.
+        if self.window.as_ref().is_some_and(|window| window.id() != window_id) {
+            return;
+        }
         // Who has the menus' highlight, settled before the screen hears of this event: a pad that
         // hid the cursor keeps it from a mouse motion (the motion only shows the cursor again), and
         // a key press takes it before the screen applies anything the pointer queued.
@@ -2454,6 +2491,9 @@ impl ApplicationHandler for StandaloneWindowApp {
             }
         }
         if matches!(event, WindowEvent::RedrawRequested) {
+            if self.context.as_ref().is_some_and(|c| c.mirror_redraw(self.hidden)) {
+                return;
+            }
             self.redraw(event_loop);
             // After the frame: the client's hit regions are those of the screen just drawn.
             self.hover_where_the_pointer_is();
@@ -2558,11 +2598,11 @@ impl ApplicationHandler for StandaloneWindowApp {
                 if phys.width > 0 && phys.height > 0 {
                     let new_size = [phys.width as i32, phys.height as i32];
                     self.opts.size = new_size;
-                    if let (Some(surface), Some(context)) = (&self.surface, &self.context) {
+                    if let Some(context) = &self.context {
                         if let (Some(w), Some(h)) =
                             (NonZeroU32::new(phys.width), NonZeroU32::new(phys.height))
                         {
-                            surface.resize(context, w, h);
+                            context.resize(w, h);
                         }
                     }
                     let ui_scale = self.ui_scale();
@@ -2580,11 +2620,11 @@ impl ApplicationHandler for StandaloneWindowApp {
                     self.window_size = size;
                     if size.width > 0 && size.height > 0 {
                         self.opts.size = [size.width as i32, size.height as i32];
-                        if let (Some(surface), Some(context)) = (&self.surface, &self.context) {
+                        if let Some(context) = &self.context {
                             if let (Some(w), Some(h)) =
                                 (NonZeroU32::new(size.width), NonZeroU32::new(size.height))
                             {
-                                surface.resize(context, w, h);
+                                context.resize(w, h);
                             }
                         }
                     }
@@ -2874,6 +2914,12 @@ impl ApplicationHandler for StandaloneWindowApp {
     /// the next refresh where the loop counts those itself.
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
         self.pad.shutdown();
+        // A start that ends in an error keeps its marker: the next one opens on OpenGL.
+        if self.error.is_none() {
+            if let Some((marker, _)) = self.start_guard.take() {
+                crate::graphics::start_guard::settled(&marker);
+            }
+        }
         if let Some(window) = &self.window {
             self.display_mode.restore(window);
         }
@@ -2898,6 +2944,19 @@ impl ApplicationHandler for StandaloneWindowApp {
         if instance::focus_asked() {
             window.set_minimized(false);
             window.focus_window();
+        }
+        if self.context.as_ref().is_some_and(|c| c.frame_clock().runtime) {
+            // The compositor owns this clock. A slow monitor or a hidden
+            // Wayland surface may deliver no RedrawRequested at all.
+            event_loop.set_control_flow(ControlFlow::Poll);
+            if !event_loop.exiting() {
+                if !self.hidden {
+                    window.request_redraw();
+                }
+                self.redraw(event_loop);
+                self.hover_where_the_pointer_is();
+            }
+            return;
         }
         if self.unpaced || self.loading() {
             event_loop.set_control_flow(ControlFlow::Poll);
@@ -2950,6 +3009,11 @@ impl StandaloneWindowApp {
     /// step for a hidden window. In a battle the frameLimit setting may let
     /// the chance pass (frameBody).
     fn redraw(&mut self, event_loop: &ActiveEventLoop) {
+        if let Err(error) = self.context.as_ref().map_or(Ok(()), |ctx| ctx.check_device()) {
+            self.error = Some(error);
+            event_loop.exit();
+            return;
+        }
         if self.score_replay.is_none() && !matches!(&self.state, AppState::SitOut { launch, .. } if launch.spectate) {
             if let Some(ui) = &self.slint_ui {
                 if ui.root.get_score_spectator() {
@@ -2965,6 +3029,10 @@ impl StandaloneWindowApp {
             if let Some(gate) = &self.gate {
                 let _ = gate.write_summary_report();
             }
+            event_loop.exit();
+            return;
+        }
+        if self.prepare_renderer_restart() {
             event_loop.exit();
             return;
         }
@@ -2993,7 +3061,8 @@ impl StandaloneWindowApp {
         }
         self.redraw_asked = None;
         self.watch_host();
-        let free = self.unpaced || self.loading();
+        let free = self.unpaced || self.loading()
+            || self.context.as_ref().is_some_and(|c| c.frame_clock().runtime);
         // Where the loop counts the refreshes itself the swap must not wait
         // for one as well: the two together can halve the frame rate.
         self.set_swap_wait(!free && !self.wayland && !self.display.timed);
@@ -3041,6 +3110,13 @@ impl StandaloneWindowApp {
         }
         self.last_present = now;
         self.step_frame(event_loop);
+        if let Some((marker, frames)) = self.start_guard.as_mut() {
+            *frames += 1;
+            if *frames >= crate::graphics::start_guard::SETTLED_FRAMES {
+                crate::graphics::start_guard::settled(marker);
+                self.start_guard = None;
+            }
+        }
     }
 
     /// While the Host Server screen shows, keeps its connection facts current: the
@@ -3079,10 +3155,8 @@ impl StandaloneWindowApp {
         if wait == self.swap_waits {
             return;
         }
-        if let (Some(surface), Some(context)) = (&self.surface, &self.context) {
-            let interval = if wait { SwapInterval::Wait(NonZeroU32::MIN) } else { SwapInterval::DontWait };
-            // A driver that refuses is caught by the display's own count.
-            let _ = surface.set_swap_interval(context, interval);
+        if let Some(context) = &self.context {
+            context.wait_for_display(wait);
             self.swap_waits = wait;
         }
     }
@@ -3633,11 +3707,11 @@ impl StandaloneWindowApp {
                 let new_size = [phys.width as i32, phys.height as i32];
                 if new_size != self.opts.size {
                     self.opts.size = new_size;
-                    if let (Some(surface), Some(context)) = (&self.surface, &self.context) {
+                    if let Some(context) = &self.context {
                         if let (Some(w), Some(h)) =
                             (NonZeroU32::new(phys.width), NonZeroU32::new(phys.height))
                         {
-                            surface.resize(context, w, h);
+                            context.resize(w, h);
                         }
                     }
                     if let Some(ui) = &mut self.slint_ui {
@@ -3654,16 +3728,10 @@ impl StandaloneWindowApp {
         let ui_scale = self.ui_scale();
         let frame_res: Result<(), String> = (|| {
             if let (Some(shell), Some(context)) = (&mut self.shell, &self.context) {
-                let display = context.display();
-                shell.resize(self.opts.size, ui_scale, || unsafe {
-                    glow::Context::from_loader_function_cstr(|name| display.get_proc_address(name))
-                })?;
+                shell.resize(self.opts.size, ui_scale, || context.gl())?;
             }
             if let (AppState::Battle(battle), Some(context)) = (&mut self.state, &self.context) {
-                let display = context.display();
-                battle.resize(self.opts.size, ui_scale, || unsafe {
-                    glow::Context::from_loader_function_cstr(|name| display.get_proc_address(name))
-                })?;
+                battle.resize(self.opts.size, ui_scale, || context.gl())?;
             }
             // A scripted run answers the first run's confirm screen itself: its lit action once the
             // copy is checked (PREPARE), as a player pressing Enter does, pictured before and during.
@@ -3901,15 +3969,13 @@ impl StandaloneWindowApp {
                                 ui.render_pass(fb, sz, 1)?;
                             }
                             shell.apply_modal_blur();
-                            let (Some(ui), Some(surface), Some(context)) =
-                                (&self.slint_ui, &self.surface, &self.context)
+                            let (Some(ui), Some(context)) =
+                                (&self.slint_ui, &self.context)
                             else {
                                 return Err("window presentation resources missing".into());
                             };
                             ui.render_pass(fb, sz, 2)?;
-                            surface
-                                .swap_buffers(context)
-                                .map_err(|e| format!("window presentation failed: {e}"))?;
+                            context.present()?;
                         } else {
                             self.blit_framebuffer_to_window(fb, sz)?;
                         }
@@ -3963,17 +4029,11 @@ impl StandaloneWindowApp {
                         if !smoke.startup {
                             return Err("platform smoke missed startup rendering".into());
                         }
-                        let display = context.display();
-                        if let Some(scene) = smoke.advance(
-                            shell,
-                            || unsafe {
-                                glow::Context::from_loader_function_cstr(|name| display.get_proc_address(name))
-                            },
-                        )? {
+                        if let Some(scene) = smoke.advance(shell, context)? {
                             let ui = self.slint_ui.as_mut().ok_or("Slint host missing")?;
                             let input = ui.prove_input()?;
                             ui.render(scene.canvas.framebuffer, scene.size)?;
-                            smoke.record_ui(scene.size, &ui.pixels(), input)?;
+                            smoke.record_ui(scene.size, &ui.pixels(&scene)?, input)?;
                             self.blit_framebuffer_to_window(scene.canvas.framebuffer, scene.size)?;
                         }
                     }
@@ -4075,7 +4135,7 @@ impl StandaloneWindowApp {
                         .as_ref()
                         .and_then(|s| s.content_dir.clone())
                         .unwrap_or_else(|| self.settings.paths.content_root.clone());
-                    let display = self.context.as_ref().ok_or("missing GL context")?.display();
+                    let context = self.context.clone().ok_or("missing graphics context")?;
                     let pace = loading::Pace {
                         interval: self.display.interval(),
                         due: self.shell.as_ref().is_some_and(|shell| shell.battle_loading_complete()),
@@ -4091,11 +4151,7 @@ impl StandaloneWindowApp {
                         &self.opts.server_target,
                         self.opts.record || replays::enabled(&self.settings),
                         pace,
-                        move || unsafe {
-                            glow::Context::from_loader_function_cstr(|name| {
-                                display.get_proc_address(name)
-                            })
-                        },
+                        move || context.gl(),
                     );
                     let mut handover = None;
                     let drawing = Instant::now();
@@ -4332,10 +4388,13 @@ impl StandaloneWindowApp {
                     battle.scene.set_direct(false);
                     let stepped = Instant::now();
                     let hitch_step = bfe_render::hitch::span("battle step and draw");
+                    let context = self.context.as_deref().ok_or("missing graphics context")?;
+                    let clock = context.frame_clock();
                     let transition = match battle.step_and_draw(
+                        context,
                         elapsed_dt,
                         self.focused,
-                        self.hidden,
+                        clock.hidden(self.hidden),
                         &mut self.settings,
                         &self.audio_router,
                     ) {
@@ -4395,12 +4454,12 @@ impl StandaloneWindowApp {
                     let hitch_tag = (battle.frames, battle.elapsed_s, battle.player_spawns);
                     let presented = Instant::now();
                     if battle.scene.direct {
-                        battle.scene.resolution_presented(battle.pause_menu.is_open||!self.focused||self.hidden)?;
-                        let (Some(surface), Some(context)) = (&self.surface, &self.context) else {
+                        battle.scene.resolution_presented(battle.pause_menu.is_open || clock.hidden(self.hidden || !self.focused))?;
+                        let Some(context) = &self.context else {
                             return Err("window presentation resources missing".into());
                         };
                         let swap = battle.scene.bridge.r.core.profile.clock();
-                        surface.swap_buffers(context).map_err(|e| format!("window presentation failed: {e}"))?;
+                        context.present()?;
                         battle.scene.bridge.r.core.profile.cpu("window swap", swap);
                     } else if two_pass {
                         // Over a kept pause backdrop the dialog's backdrop cannot change either,
@@ -4412,14 +4471,25 @@ impl StandaloneWindowApp {
                         let settled = blur_factor >= 0.999
                             && self.slint_ui.as_ref().is_some_and(|ui| !ui.animating());
                         let key = battle.pause_page.kept.clone();
-                        if settled && key.is_some() && battle.pause_page.modal == key {
+                        let Some(context) = &self.context else {
+                            return Err("window presentation resources missing".into());
+                        };
+                        let dialog = crate::graphics::Page::Dialog;
+                        let reuse = settled && key.is_some() && battle.pause_page.modal == key;
+                        let cached = if reuse && battle.scene.modern.is_some() {
+                            context.reuse_page(&mut battle.scene, dialog)?
+                        } else if reuse {
                             battle.pause_page.blur.show_blurred(&battle.scene.bridge.r.core.gl, fb);
+                            true
                         } else {
+                            false
+                        };
+                        if !cached {
                             if let Some(ui) = &self.slint_ui {
                                 ui.render_pass(fb, sz, 1)?;
                             }
                             let sigma = 4.0 * f64::from(blur_factor);
-                            if sigma > 0.05 {
+                            if sigma > 0.05 && !context.blur_page(&mut battle.scene, dialog, sigma)? {
                                 battle
                                     .pause_page
                                     .blur
@@ -4428,16 +4498,13 @@ impl StandaloneWindowApp {
                             battle.pause_page.modal = key.filter(|_| settled);
                         }
                         battle.scene.bridge.r.core.state.reset();
-                        let (Some(ui), Some(surface), Some(context)) =
-                            (&self.slint_ui, &self.surface, &self.context)
-                        else {
+                        let Some(ui) = &self.slint_ui else {
                             return Err("window presentation resources missing".into());
                         };
                         ui.render_pass(fb, sz, 2)?;
-                        battle.scene.resolution_presented(battle.pause_menu.is_open||!self.focused||self.hidden)?;
-                        surface
-                            .swap_buffers(context)
-                            .map_err(|e| format!("window presentation failed: {e}"))?;
+                        context.capture_ui(&mut battle.scene);
+                        battle.scene.resolution_presented(battle.pause_menu.is_open || clock.hidden(self.hidden || !self.focused))?;
+                        context.present()?;
                     } else {
                         let _hitch = bfe_render::hitch::span("present blit");
                         self.blit_framebuffer_to_window(fb, sz)?;

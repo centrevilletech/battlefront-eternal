@@ -38,6 +38,37 @@ pub(super) fn append_layer(
     Ok(())
 }
 
+// Like MapAdmission, prefer embedded bones, then the exact skeleton name,
+// then an ASCII case-insensitive match. Exported part arrays can reference
+// these bones through vertexStreams.joints even in a fixed bind pose.
+fn prepare_models(props: &mut Value) -> Result<BTreeSet<String>, String> {
+    let models = props.get_mut("models").and_then(Value::as_object_mut)
+        .ok_or("props have no model table")?;
+    let mut models = std::mem::take(models);
+    let skeletons = props["skeletons"].as_object();
+    for (name, model) in &mut models {
+        if !model["bones"].is_null() && !model["bones"].as_array().is_some_and(Vec::is_empty) {
+            continue;
+        }
+        let bones = skeletons.and_then(|table| {
+            table.get(name).or_else(|| table.iter()
+                .find(|(key, _)| key.eq_ignore_ascii_case(name)).map(|(_, bones)| bones))
+        });
+        if model.is_array() {
+            // Without a skeleton, use the same static bone as a rigid model.
+            let rigid = bones.and_then(Value::as_array).is_none_or(Vec::is_empty);
+            *model = json!({ "parts": model.take(), "bones": bones.cloned().unwrap_or_else(|| json!([])), "rigid": rigid });
+        } else if model.is_object() {
+            if let Some(bones) = bones {
+                model["bones"] = bones.clone();
+            }
+        }
+    }
+    let names = models.keys().cloned().collect();
+    props["models"] = Value::Object(models);
+    Ok(names)
+}
+
 pub(super) fn scenery(
     files: &Library, map_name: &str, map: &Value, layer: Option<&Value>,
 ) -> Result<Battle, String> {
@@ -45,15 +76,7 @@ pub(super) fn scenery(
     let read = |file: &str| files.read(&format!("{dir}/{file}")).map(Rc::<[u8]>::from);
     let world = authored(map)?;
     let mut props: Value = serde_json::from_slice(&read("props.json")?).map_err(|e| e.to_string())?;
-    // The exported rigid parts are already in model space. An empty bone list
-    // uses the existing static bone and applies the instance matrix exactly once.
-    let models = props["models"].as_object_mut().ok_or("props have no model table")?;
-    for model in models.values_mut() {
-        if model.is_array() {
-            *model = json!({ "parts": model.take(), "bones": [] });
-        }
-    }
-    let model_names: BTreeSet<_> = models.keys().cloned().collect();
+    let model_names = prepare_models(&mut props)?;
     let instances = props["instances"].as_array_mut().ok_or("props have no instance table")?;
     if let Some(layer) = layer {
         instances.extend_from_slice(layer["placedObjects"].as_array().ok_or("layer has no placements")?);
@@ -97,4 +120,46 @@ pub(super) fn scenery(
         bodies: Vec::new(), walkers: Vec::new(), nav: None, ai_mission: None,
         class_data: Vec::new(), nav_bin: None, fetched: Default::default(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exported_streams_use_the_matching_skeleton_and_keep_raw_metadata() {
+        let parts = json!([{ "vertexStreams": { "joints": 0 } }]);
+        let skeletons = json!({
+            "STATION": [{ "name": "other" }],
+            "station": [{ "name": "root" }, { "name": "arm" }],
+            "Door": [{ "name": "hinge" }]
+        });
+        let mut props = json!({
+            "models": { "station": parts, "door": parts, "rock": [] },
+            "skeletons": skeletons
+        });
+        let names = prepare_models(&mut props).unwrap();
+        assert_eq!(names.len(), 3);
+        assert!(names.contains("station"));
+        assert_eq!(props["skeletons"], skeletons);
+        let models = &props["models"];
+        assert_eq!(models["station"]["parts"], parts);
+        assert_eq!(models["station"]["bones"], skeletons["station"]);
+        assert_eq!(models["station"]["rigid"], false);
+        assert_eq!(models["door"]["bones"], skeletons["Door"]);
+        assert_eq!(models["rock"], json!({ "parts": [], "bones": [], "rigid": true }));
+    }
+
+    #[test]
+    fn inline_rigs_take_precedence_unless_empty() {
+        let existing = json!({ "parts": [], "bones": [{ "name": "built-in" }], "radius": 3 });
+        let mut props = json!({
+            "models": { "a": existing, "b": { "parts": [], "bones": [], "radius": 1 } },
+            "skeletons": { "a": [{ "name": "external" }], "b": [{ "name": "base" }] }
+        });
+        prepare_models(&mut props).unwrap();
+        assert_eq!(props["models"]["a"], existing);
+        assert_eq!(props["models"]["b"]["bones"], props["skeletons"]["b"]);
+        assert_eq!(props["models"]["b"]["radius"], 1);
+    }
 }

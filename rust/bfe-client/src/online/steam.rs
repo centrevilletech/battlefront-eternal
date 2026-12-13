@@ -19,18 +19,28 @@ pub struct Volume {
     pub kind: f64,
 }
 
-const VOLUMES: usize = 32;
-const WISP_SOURCES: usize = 9;
-const WISPS: usize = WISP_SOURCES * 16;
+pub(crate) const VOLUMES: usize = 32;
+pub(crate) const WISP_SOURCES: usize = 9;
+pub(crate) const WISPS: usize = WISP_SOURCES * 16;
 // The volume's values: time, resolution, hasDepth, 8 wakes, 8 motions,
 // the reflection's matrix and whether there is one.
-const VOLUME_VALUES: usize = 1 + 2 + 1 + 32 + 32 + 16 + 1;
-const WISP_VALUES: usize = 1 + 36 + 36 + 32 + 32 + 1;
+pub(crate) const VOLUME_VALUES: usize = 1 + 2 + 1 + 32 + 32 + 16 + 1;
+pub(crate) const WISP_VALUES: usize = 1 + 36 + 36 + 32 + 32 + 1;
+
+/// Match this owner's offscreen draw, composite and optional smoke image
+/// against the live effect rows without stepping the vents again.
+#[derive(Clone, Copy)]
+pub(crate) struct Batches {
+    pub volume: u32,
+    pub target: u32,
+    pub composite: u32,
+    pub wisps: Option<(u32, usize)>,
+}
 
 pub struct Steam {
     volume: u32,
     composite: u32,
-    wisps: Option<u32>,
+    wisps: Option<(u32, usize)>,
     wisp_seeds: Vec<f32>,
     // The half-size target: its source, sample and registered texture, and
     // its size now.
@@ -43,6 +53,15 @@ pub struct Steam {
 }
 
 impl Steam {
+    pub(crate) fn published(&self) -> Batches {
+        Batches {
+            volume: self.volume,
+            target: self.target.2,
+            composite: self.composite,
+            wisps: self.wisps,
+        }
+    }
+
     /// None on a map without steam vents. `at`: where its floats start.
     pub fn new(content: &mut BattleContent, bridge: &mut Bridge, textures: &[u32], gpu: &mut crate::resources::Resources, at: usize) -> Result<Option<Self>, String> {
         let steam = content.environment_instances.iter().any(|i| is_steam(&i.effect));
@@ -78,9 +97,20 @@ impl Steam {
             .get("thicksmoke2")
             .cloned()
             .and_then(|path| content.textures.load(&path).ok())
-            .and_then(|image| textures.get(image).copied());
+            .and_then(|image| textures.get(image).map(|&map| (image, map)));
         let wisps = match (fountains, smoke) {
-            (false, Some(smoke)) => Some(bridge.effect_batch(layout::WISPS as u32, 0, shadows, smoke as i32, WISPS as u32, -1, &[])?),
+            (false, Some((image, smoke))) => {
+                let batch = bridge.effect_batch(
+                    layout::WISPS as u32,
+                    0,
+                    shadows,
+                    smoke as i32,
+                    WISPS as u32,
+                    -1,
+                    &[],
+                )?;
+                Some((batch, image))
+            }
             _ => None,
         };
         // SteamWisps' seeds: the source, then three draws of its stream.
@@ -171,7 +201,7 @@ impl Steam {
         draw(bridge, [render::KIND_INTO as f64, self.volume as f64, count as f64, at as f64, self.target.2 as f64, packed], 9.5, self.volume as f64);
         draw(bridge, [render::KIND_BATCH as f64, self.composite as f64, 1., 0., composite_at as f64, 1.], 10., self.composite as f64);
         // SteamWisps: the first nine vents in view, render order 11.
-        if let Some(wisps) = self.wisps {
+        if let Some((wisps, _)) = self.wisps {
             let wisps_at = composite_at + 3;
             let data = &mut bridge.r.effects.data;
             data[wisps_at..wisps_at + WISPS * 4].copy_from_slice(&self.wisp_seeds);

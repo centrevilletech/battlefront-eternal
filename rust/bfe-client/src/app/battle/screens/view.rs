@@ -258,6 +258,7 @@ pub(super) fn observed<R>(
     seated: super::ground::Seated,
     stats_due: bool,
     chat: &[ChatMessage],
+    mut eyes: Option<(&mut crate::graphics::eye_hud::Frame, f32)>,
     consume: impl FnOnce(&BattleView<'_>) -> R,
 ) -> R {
     let own = &hud.own_summary;
@@ -371,7 +372,10 @@ pub(super) fn observed<R>(
                 let lift = if g.carrier.is_some() { 2.35 } else { 0.95 };
                 [g.position[0] as f32, (g.position[1] + lift) as f32, g.position[2] as f32]
             });
-            let projected = camera.and_then(|cam| name_point(cam, anchor));
+            let projected = match eyes.as_mut() {
+                Some((frame, _)) => frame.flag(anchor),
+                None => camera.and_then(|cam| name_point(cam, anchor)),
+            };
             Flag {
                 team: g.team,
                 map: point(projection, at, at),
@@ -642,8 +646,19 @@ pub(super) fn observed<R>(
             .filter_map(|b| {
                 let who = observed.roster.get(b.character).copied().flatten().filter(|p| p.human)?;
                 let label = name(who);
-                let (at, distance) = name_point(camera, b.head)?;
-                let alpha = name_alpha(distance, NAME_NEAR);
+                let (at, alpha) = match eyes.as_mut() {
+                    Some((frame, _)) => {
+                        let alpha = name_alpha(frame.distance(b.head), NAME_NEAR);
+                        if label.is_empty() || alpha <= 0. {
+                            return None;
+                        }
+                        (frame.name(b.head)?, alpha)
+                    }
+                    None => {
+                        let (at, distance) = name_point(camera, b.head)?;
+                        (at, name_alpha(distance, NAME_NEAR))
+                    }
+                };
                 (!label.is_empty() && alpha > 0.).then_some(NameTag { name: label, at, friendly: b.team == team, alpha })
             })
             .collect(),
@@ -766,7 +781,19 @@ pub(super) fn observed<R>(
         jet,
     };
     let mounted = cockpit.filter(|_| phase == Phase::Playing);
-    consume(&mounted.map_or(view, |c| c.view(view)))
+    let mut shown = mounted.map_or(view, |c| c.view(view));
+    if let (Some((frame, fraction)), Some(target)) = (eyes, shown.target.as_mut()) {
+        let bounds = mounted.and_then(|c| c.bounds.map(|b| (b, c.fraction))).or_else(|| {
+            let l = observed.locked.filter(|l| {
+                target.lock == Lock::Locked && (l.life.slot, l.life.generation) == (target.subject.id, target.subject.generation)
+            })?;
+            Some(([(l.before.center, l.before.radius), (l.now.center, l.now.radius)], fraction))
+        });
+        if let Some((bounds, f)) = bounds {
+            target.bracket = frame.target(bounds, f).map(|r| r.map(Sample::steady));
+        }
+    }
+    consume(&shown)
 }
 
 /// A weapon of the player's hull seat as the screens draw it: its 2005 name, picture and

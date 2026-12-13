@@ -2,7 +2,8 @@
 //! counts nothing (and so passes every zero-allocation test) fails here.
 
 use bfe_test_alloc::{
-    measure_all, measure_thread, measure_thread_of_size, measure_thread_peak, Counting,
+    measure_all, measure_thread, measure_thread_activity, measure_thread_of_size, measure_thread_peak,
+    Counting,
 };
 use std::hint::black_box;
 
@@ -21,6 +22,15 @@ fn a_thread_counts_its_own_calls() {
     });
     assert_eq!(three, 3);
     drop(kept);
+}
+
+#[test]
+fn device_activity_counts_releasing_a_buffer_allocated_earlier() {
+    let (buffer, allocated) = measure_thread_activity(|| black_box(vec![0u8; 512]));
+    assert_eq!(allocated, 1);
+    let (((), frees), allocations) = measure_thread(|| measure_thread_activity(|| drop(buffer)));
+    assert_eq!(frees, 1);
+    assert_eq!(allocations, 0);
 }
 
 #[test]

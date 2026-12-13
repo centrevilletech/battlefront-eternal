@@ -70,6 +70,30 @@ impl Frustum {
     }
 }
 
+/// A tracked eye. Each world-space corner ray advances one metre along
+/// the eye's forward axis, including the lens's optical offset.
+pub struct Eye {
+    pub position: Vector3,
+    pub forward: Vector3,
+    pub rays: [Vector3; 4],
+    pub frustum: Frustum,
+}
+
+impl Eye {
+    pub fn depth(&self, point: &Vector3) -> f64 {
+        (point.x - self.position.x) * self.forward.x
+            + (point.y - self.position.y) * self.forward.y
+            + (point.z - self.position.z) * self.forward.z
+    }
+}
+
+/// Both eyes admit geometry. The common head pose orients and sorts the
+/// one set of transparent cards shared by their draws.
+pub struct Stereo {
+    pub eyes: [Eye; 2],
+    pub world: Matrix4,
+}
+
 /// The camera the client hands over each frame: its world matrix, the world
 /// matrix inverse and the projection (three keeps all three), and the lens.
 // The camera the client hands over each frame: its world matrix, the world

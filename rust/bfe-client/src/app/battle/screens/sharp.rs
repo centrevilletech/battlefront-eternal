@@ -336,7 +336,12 @@ mod tests {
         let mut uploads = 0;
         assert!(art.make(|w, h, rgba| {
             uploads += 1;
+            assert_eq!((w, h), (20, 20));
             assert_eq!(rgba.len(), (w * h * 4) as usize);
+            // Both renderers upload these rows as given, with the top of the triangle first.
+            let pixel = |x: usize, y: usize| &rgba[(y * 20 + x) * 4..][..4];
+            assert_eq!(pixel(10, 6), &[255; 4]);
+            assert_eq!(pixel(10, 13)[3], 0);
             Ok(77)
         }));
         assert_eq!(uploads, 1);

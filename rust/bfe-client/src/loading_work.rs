@@ -138,6 +138,10 @@ impl Drop for DeadlineGuard {
     }
 }
 
+pub(crate) fn paced() -> bool {
+    DEADLINE.with(|d| d.get()).is_some()
+}
+
 /// Whether this frame's time for display steps is used up.
 fn spent() -> bool {
     DEADLINE.with(|d| d.get()).is_some_and(|at| clock::now() >= at)
@@ -472,7 +476,7 @@ pub(crate) fn idle() -> Frame {
 pub(crate) async fn wait_thread<T>(
     handle: std::thread::JoinHandle<Result<T, String>>,
 ) -> Result<T, String> {
-    if DEADLINE.with(|d| d.get()).is_some() {
+    if paced() {
         while !handle.is_finished() {
             idle().await;
         }

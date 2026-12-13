@@ -403,9 +403,20 @@ game without the patch: that bloom passes every texel over its threshold whole
 and widens it five times, each pass adding more than it spreads (about 3.7
 times in all at a total weight of 1.2), where the look's bloom is blended.
 
-Not drawn: the patch's ambient occlusion, film grain, depth of field, linear
-lighting (`HDR Rendering`), bloom dirt texture and the per-map effects configs
-a map can carry (no released map is known to carry one). The bloom levels are
+On wgpu, `look/occlusion.rs` reads a prepared `ssao` object and
+`graphics/world/occlusion.wgsl` estimates contact shadows at half the
+scene width and height per eye. The radius is in map units. Quality sets
+the sample count. Shadow multiplier, power, detail, sharpness and blur
+passes control shading and depth-aware filtering. With `global` off,
+the shader estimates the ambient share from the surface normal, sunlight
+and ambient colours. This is an approximation of the preset. The effect
+runs on opaque near geometry before transparency and grading. Low and High
+override the sample and blur counts, retaining the preset's lighting values.
+Map Default respects a missing or disabled preset. OpenGL skips this pass.
+
+Neither renderer applies film grain, depth of field, linear lighting
+(`HDR Rendering`), bloom dirt textures or per-map effects configs
+(no released map is known to carry one). The bloom levels are
 half-float where the patch keeps them in an 11/11/10-bit float format, and the
 dither is a fixed pattern where the patch's moves every frame.
 
@@ -601,10 +612,9 @@ the frame or the sound better from whatever content the battle has.
 | Enhanced spatial sound, room acoustics, dynamics | processing | how the sound is mixed | kept |
 | Droideka dust tint | tuned value | the dust colour under a droideka, per planet | kept: the game has no dust colour of its own for a mod to set |
 
-The renderer has no colour grading or tone mapping, vignette, film grain,
-ambient occlusion or depth of field of its own, so a mod's of those has
-nothing to step aside for. Soft focus is the map's own blur (its effects file)
-and plays as the mod's map has it.
+Colour grading and vignette follow the active look. Soft focus uses the
+map's own effects file. The wgpu ambient occlusion control can override
+the active look as described above.
 
 ### Enhanced sound of a mod's sound
 

@@ -678,6 +678,16 @@ fn a_bar_draws_its_backing_and_takes_the_team_colour_through_its_group_tint() {
     assert!((fill[1] - enemy[1]).abs() < 1e-3);
     assert!((fill[2] - enemy[2] * 0.2).abs() < 1e-3);
     assert!((fill[3] - 0.5).abs() < 1e-6);
+    let flat = surface.batch.tint[..surface.batch.count * 16].to_vec();
+    surface.batch.begin();
+    surface.batch.track_anchors = true;
+    screens.draw(&mut surface, &view, [1024., 768.], 0.);
+    assert_eq!(surface.batch.count * 16, flat.len());
+    let at = quads[0] * 16;
+    assert_eq!(surface.batch.tint[at..at + 16], flat[at..at + 16]);
+    let at = quads[1] * 16;
+    assert_eq!(surface.batch.tint[at..at + 3], flat[at..at + 3]);
+    assert_eq!(surface.batch.tint[at + 3], 0.75);
 }
 
 // A target of no team, and a target the reticle has left, take the neutral colour; the left
@@ -783,6 +793,17 @@ fn hud_text_uses_its_own_font_at_the_games_size_and_counters_read_points_over_ta
     assert!((slash - one - step).abs() < 1e-3, "{one} {slash}");
     assert!((eight - slash - step).abs() < 1e-3);
     assert!((tint[0] - 20. / 255.).abs() < 1e-4 && (tint[2] - 60. / 255.).abs() < 1e-4);
+    let position = surface.batch.position[..surface.batch.count * 12].to_vec();
+    let flat = surface.batch.tint[..surface.batch.count * 16].to_vec();
+    surface.batch.begin();
+    surface.batch.track_anchors = true;
+    screens.draw(&mut surface, &view, [1024., 768.], 0.);
+    assert_eq!(surface.batch.position[..surface.batch.count * 12], position);
+    for d in surface.batch.draws.iter().filter(|d| matches!(d.texture, 951..=953)) {
+        let at = d.first / 6 * 16;
+        let ink = &surface.batch.tint[at..at + 3];
+        assert!(ink[2] > ink[1] && ink[1] > ink[0] && ink[0] > flat[at]);
+    }
 }
 
 /// The 2005 definition's jetpack bar: a group turned 270 degrees at the left edge, a grey fill
@@ -1026,6 +1047,18 @@ fn the_players_own_reinforcements_count_on_the_left_in_blue_whatever_the_team_nu
         for (tint, colour) in [(left_tint, blue), (right_tint, red)] {
             assert!(tint.iter().zip(colour).all(|(a, b)| (a - b).abs() < 1e-4), "team {own}: {tint:?}");
         }
+        let position = surface.batch.position[..surface.batch.count * 12].to_vec();
+        surface.batch.begin();
+        surface.batch.track_anchors = true;
+        screens.draw(&mut surface, &view, [1024., 768.], 0.);
+        assert_eq!(surface.batch.position[..surface.batch.count * 12], position);
+        for (ch, peak) in [(left, 2), (right, 0)] {
+            let page = if ch == '3' { 963 } else { 967 };
+            let d = surface.batch.draws.iter().find(|d| d.texture == page).unwrap();
+            let ink = &surface.batch.tint[d.first / 6 * 16..][..3];
+            assert_eq!(ink[peak], 1.);
+            assert!(ink.iter().all(|v| *v >= 0.34));
+        }
     }
 }
 
@@ -1266,6 +1299,63 @@ fn message_lines_stack_from_the_top_of_the_list_oldest_first() {
 }
 
 #[test]
+fn headset_feed_preserves_event_audience_and_hue_with_a_single_fading_panel() {
+    use bfe_render::interface::{Anchor, Instrument};
+    let mut catalog = Catalog::default();
+    catalog.layout = Layout::read(
+        br#"{"file":"1playerhud","entries":[{"name":"MultilineText","values":["notes"],"children":[
+            {"name":"position","values":[40,60]},{"name":"Rect","values":[420,160]},
+            {"name":"EventText","values":["player1.message"]},
+            {"name":"format","values":["Format"],"children":[
+                {"name":"TextAlignment","values":["Left","Center"]},{"name":"TextFont","values":["gamefont_small"]},
+                {"name":"color","values":[180,20,20]}]}]}]}"#.as_slice(),
+        br#"{"file":"hudtransforms","entries":[]}"#.as_slice(),
+    ).unwrap();
+    let mut screens = Screens::new(catalog);
+    let mut surface = OwnedUiSurface::default();
+    surface.fonts[1].glyphs.get_mut(&u16::from(b'O')).unwrap().page = 981;
+    surface.fonts[1].glyphs.get_mut(&u16::from(b'X')).unwrap().page = 982;
+    surface.solid = 983;
+    let mut view = super::screens_tests::view();
+    view.aim.visible = false;
+    let make = |sequence, audience| Event {
+        sequence, audience, until_tick: 400,
+        message: Message::Kill { killer: "Oak", victim: "Nettle", weapon: "", weapon_name: None },
+    };
+    let other = Event {
+        message: Message::Chat { sender: None, text: "XXX" },
+        ..make(3, Audience::Player(view.player.wrapping_add(1)))
+    };
+    let events = [make(1, Audience::All), make(2, Audience::All), other];
+    view.events = &events;
+    let draw = |s: &mut Screens, surface: &mut OwnedUiSurface, tracked| {
+        surface.batch.begin();
+        surface.batch.track_anchors = tracked;
+        s.draw(surface, &view, [1024., 768.], 0.);
+        let first = surface.batch.draws.iter().find(|d| d.texture == 981).unwrap().first / 6;
+        let i = first * 16;
+        surface.batch.tint[i..i + 4].to_vec()
+    };
+    let flat = draw(&mut screens, &mut surface, false);
+    let ink = draw(&mut screens, &mut surface, true);
+    let batch = &surface.batch;
+    let (span, _) = batch.anchors.iter().find(|(_, a)| matches!(a, Anchor::Instrument(Instrument::Messages, _))).unwrap();
+    let panel = batch.draws.iter().find(|d| d.first / 6 == span.start).unwrap();
+    assert_eq!(panel.texture, surface.solid);
+    assert_eq!(panel.count, 6);
+    assert!(!batch.draws.iter().any(|d| d.texture == 982));
+    assert!(batch.tint[span.start * 16 + 3] > 0.7);
+    assert!(ink[0] > ink[1] && ink[1] > flat[1]);
+    assert_eq!(ink[3], flat[3]);
+    assert_eq!(draw(&mut screens, &mut surface, false), flat);
+    surface.batch.begin();
+    surface.batch.track_anchors = true;
+    view.tick = 900;
+    screens.draw(&mut surface, &view, [1024., 768.], 0.);
+    assert!(!surface.batch.anchors.iter().any(|(_, a)| matches!(a, Anchor::Instrument(Instrument::Messages, _))));
+}
+
+#[test]
 fn space_assault_group_puts_own_ship_right_marks_where_the_mission_says_and_colours_by_health() {
     let mut catalog = Catalog::default();
     catalog.layout = Layout::read(
@@ -1431,6 +1521,31 @@ fn the_tooltip_strip_draws_its_box_background_in_nine_pieces_grown_by_the_border
     let text = surface.batch.draws.iter().position(|d| d.texture == 1).unwrap();
     let strip = surface.batch.draws.iter().position(|d| d.texture == 40).unwrap();
     assert!(strip < text);
+
+    // A tracked HUD reflows the words onto the visible strip. Restoring
+    // desktop mode must bring back the entire nine-piece background.
+    screens.catalog.tooltip_rows = Some([0.3, 0.7]);
+    for tracked in [true, false] {
+        surface.batch.begin();
+        surface.batch.track_anchors = tracked;
+        screens.draw(&mut surface, &view, [1024., 768.], 1.);
+        let band = surface.batch.draws.iter().find(|d| d.texture == 40).unwrap();
+        assert_eq!(band.count / 6, if tracked { 1 } else { 9 });
+        let q = band.first / 6 + if tracked { 0 } else { 4 };
+        let corner = |n| plane_corner(&surface, q, n);
+        let uv = &surface.batch.uv[q * 8..q * 8 + 8];
+        if tracked {
+            assert!(near(corner(0)[0], 224.));
+            assert!(near(corner(3)[0], 800.));
+            assert!(near(corner(0)[1] + corner(3)[1], 768.));
+            assert!(corner(3)[1] - corner(0)[1] >= 33.99);
+        } else {
+            assert!(near(corner(0)[1], ys[1]));
+            assert!(near(corner(3)[1], ys[2]));
+        }
+        assert!(near(uv[1], if tracked { 0.3 } else { 0.1 }));
+        assert!(near(uv[7], if tracked { 0.7 } else { 0.9 }));
+    }
 }
 
 #[test]
@@ -2574,4 +2689,36 @@ fn the_longest_hint_is_drawn_whole() {
     let drawn: usize = surface.batch.draws.iter().filter(|d| d.texture == 981).map(|d| d.count / 6).sum();
     // Every glyph, the test font drawing spaces too, but for a space at a line break.
     assert!(drawn + 2 >= long.chars().count() && drawn <= long.chars().count(), "{drawn} of {}", long.chars().count());
+}
+
+#[test]
+fn headset_radar_marks_the_disc_and_contacts_without_changing_the_mission_batch() {
+    use bfe_render::interface::{Anchor, Instrument};
+    let build = |tracked| {
+        let (mut screens, mut surface, mut view) = radar();
+        surface.batch.track_anchors = tracked;
+        let contact = Contact {
+            subject: Subject::default(),
+            team: 12,
+            map: [0.625, 0.5].map(Sample::steady),
+            icon: "contact",
+        };
+        view.contacts = std::slice::from_ref(&contact);
+        screens.draw(&mut surface, &view, [1920., 1080.], 0.);
+        surface.batch
+    };
+    let flat = build(false);
+    let tracked = build(true);
+    assert!(flat.anchors.is_empty());
+    assert_eq!(flat.draws, tracked.draws);
+    assert_eq!(flat.position, tracked.position);
+    assert_eq!(flat.uv, tracked.uv);
+    assert_eq!(flat.mask_uv, tracked.mask_uv);
+    assert_eq!(flat.tint, tracked.tint);
+    let (range, _) = tracked.anchors.iter().find(|(_, tag)| {
+        *tag == Anchor::Instrument(Instrument::Radar, [1920. / (1080. / 768.), 768.])
+    }).unwrap();
+    let contact = tracked.draws.iter().find(|d| d.texture == 805).unwrap();
+    assert!(range.contains(&(contact.first / 6)));
+    assert!(tracked.anchors.windows(2).all(|a| a[0].0.end <= a[1].0.start));
 }

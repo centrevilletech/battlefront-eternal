@@ -1,6 +1,8 @@
 //! Synthetic admission fixtures exercise the prepared formats without game data.
 use bfe_content_native::{geometry::Geometry, textures::Library};
 use serde_json::json;
+#[path = "fixtures/texture_spelling.rs"]
+mod texture_spelling;
 use std::{
     path::PathBuf,
     sync::atomic::{AtomicUsize, Ordering},

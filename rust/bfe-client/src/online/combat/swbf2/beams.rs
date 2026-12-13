@@ -35,6 +35,19 @@ pub(super) struct Beams {
     mesh: u32,
     data: usize,
 }
+
+impl super::MissionEffects {
+    pub(crate) const fn beam_topology() -> (usize, &'static [u32]) {
+        (VERTICES, &INDICES)
+    }
+
+    /// Dynamic mesh, first arena word and maximum number of placed lights.
+    pub(crate) fn placed_beams(&self) -> Option<(u32, usize, usize)> {
+        let lights = self.beams.as_ref()?;
+        Some((lights.mesh, lights.data, lights.placed.len()))
+    }
+}
+
 impl Beams {
     pub(super) fn new(
         battle: &BattleContent,

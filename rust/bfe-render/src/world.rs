@@ -220,6 +220,21 @@ impl<C: HasContext> WorldPass<C> {
         self.world[w as usize].cells = Some(Cells { visible: vec![0; n], parts, runs, offsets: vec![0; n], counts: vec![0; n] });
     }
 
+    /// Immutable index spans and bounds in draw order. The modern upload
+    /// copies them once alongside the same cell-sorted index stream.
+    pub fn cell_ranges(&self, id: u32) -> impl Iterator<Item = [f64; 8]> + '_ {
+        self.world
+            .get(id as usize)
+            .and_then(|bucket| bucket.cells.as_ref())
+            .into_iter()
+            .flat_map(|cells| {
+                cells.runs.iter().map(move |&[part, first, end]| {
+                    let ([x, y, z], [u, v, w]) = cells.parts[part as usize];
+                    [f64::from(first), f64::from(end), x, y, z, u, v, w]
+                })
+            })
+    }
+
     // Whether a bucket is drawn (false: three draws it again, or nothing does).
     pub fn world_shown(&mut self, w: u32, shown: bool) {
         self.world[w as usize].shown = shown;

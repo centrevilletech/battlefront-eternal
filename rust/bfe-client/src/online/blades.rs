@@ -26,8 +26,33 @@ struct Blade {
 #[derive(Default)]
 struct Fields {
     projection: usize,
+    diffuse: usize,
     opacity: usize,
     length: usize,
+}
+impl Fields {
+    fn basic() -> Self {
+        let mut fields = Self::default();
+        for &(name, size) in layout::PRODUCERS[layout::ACTOR_BASIC].1 {
+            let at = fields.length;
+            fields.length += size as usize;
+            match name {
+                "projectionMatrix" => fields.projection = at,
+                "diffuse" => fields.diffuse = at,
+                "opacity" => fields.opacity = at,
+                _ => {}
+            }
+        }
+        fields
+    }
+}
+
+// The effect list is shared by a frame's views. The actor index names a
+// single posed hand for this presentation, including in a reflected view.
+struct Strip {
+    actor: usize,
+    draw: usize,
+    opacity: f64,
 }
 pub struct Blades {
     // By weapon registry id.
@@ -35,7 +60,7 @@ pub struct Blades {
     fields: Fields,
     data: usize,
     matrices: usize,
-    drawn: usize,
+    strips: Vec<Strip>,
 }
 
 fn melee(content: &BattleContent) -> Vec<(u16, String, [f64; 3])> {
@@ -68,16 +93,13 @@ pub fn textures(content: &BattleContent) -> Vec<String> {
 
 impl Blades {
     pub fn new(content: &BattleContent, bridge: &mut Bridge, textures: &[u32], images: &BTreeMap<String, usize>, data: usize, matrices: usize) -> Result<Self, String> {
-        let mut out = Self { blades: Vec::new(), fields: Fields::default(), data, matrices, drawn: 0 };
-        for &(name, size) in layout::PRODUCERS[layout::ACTOR_BASIC].1 {
-            let at = out.fields.length;
-            out.fields.length += size as usize;
-            match name {
-                "projectionMatrix" => out.fields.projection = at,
-                "opacity" => out.fields.opacity = at,
-                _ => {}
-            }
-        }
+        let mut out = Self {
+            blades: Vec::new(),
+            fields: Fields::basic(),
+            data,
+            matrices,
+            strips: Vec::with_capacity(MATRICES),
+        };
         let wanted = melee(content);
         if wanted.is_empty() {
             return Ok(out);
@@ -90,6 +112,9 @@ impl Blades {
                 return Ok(None);
             };
             let row = bridge.actor_effect(source, layout::ACTOR_BASIC as u32, false, false, texture, "{}")?;
+            if bridge.actors.enabled() && row.len() == 4 + out.fields.length {
+                bridge.blade_strip(row[0] as u32, source, texture as u32, [out.fields.diffuse, out.fields.opacity])?;
+            }
             Ok((row.len() == 4 + out.fields.length).then(|| Model { id: row[0] as u32, values: row[4..].iter().map(|v| *v as f32).collect() }))
         };
         let glow_texture = image(GLOW_TEXTURE);
@@ -109,22 +134,73 @@ impl Blades {
         Ok(out)
     }
 
+    pub fn end(&self) -> usize {
+        self.data + MATRICES * self.fields.length
+    }
+
     pub fn begin(&mut self) {
-        self.drawn = 0;
+        self.strips.clear();
     }
 
     pub fn has(&self, weapon: usize) -> bool {
         self.blades.get(weapon).is_some_and(Option::is_some)
     }
 
-    /// The blade of a melee weapon held with its hilt at `hilt` (the hand's world matrix); `camera` is the frame's
-    /// projection, then view matrix: the strips turn to the camera that draws them.
-    pub fn draw(&mut self, bridge: &mut Bridge, weapon: usize, hilt: &[f64; 16], camera: &[f64]) {
+    /// Keep the two model rows in their normal place before water and deferred
+    /// weather. They start dark until a view actually submits the held model.
+    pub fn reserve(
+        &mut self,
+        input: &mut [f64],
+        data: &mut [f32],
+        actor: usize,
+        weapon: usize,
+        camera: &[f64],
+    ) {
         let Some(Some(blade)) = self.blades.get(weapon) else { return };
-        let mut view = Matrix4::default();
-        view.elements.copy_from_slice(&camera[16..32]);
-        view.invert();
-        let eye = [view.elements[12], view.elements[13], view.elements[14]];
+        let parts = [Some((&blade.core, 1.)), blade.glow.as_ref().map(|g| (g, 100. / 255.))];
+        for (model, opacity) in parts.into_iter().flatten() {
+            let draw = input[render::IN_DRAWS] as usize;
+            let index = self.strips.len();
+            if index == MATRICES || draw >= render::MAX_DRAWS {
+                return;
+            }
+            let fields = &self.fields;
+            let at = self.data + index * fields.length;
+            let values = &mut data[at..at + fields.length];
+            values.copy_from_slice(&model.values);
+            for (slot, value) in values[fields.projection..fields.projection + 16].iter_mut().zip(&camera[..16]) {
+                *slot = *value as f32;
+            }
+            values[fields.opacity] = 0.;
+            let matrix_at = (self.matrices + index) * 16;
+            let row = &mut input[render::DRAW_AT + draw * render::DRAW_STRIDE..][..render::DRAW_STRIDE];
+            row.fill(0.);
+            row[..4].copy_from_slice(&[render::KIND_MODEL as f64, f64::from(model.id), matrix_at as f64, at as f64]);
+            row[render::DRAW_KEY + 5] = (index + 1) as f64;
+            input[render::IN_DRAWS] = (draw + 1) as f64;
+            self.strips.push(Strip { actor, draw, opacity });
+        }
+    }
+
+    /// Replaying a capture or drawing the main view after a mirror can hide
+    /// a previously submitted hilt. Never append a second set of FX rows.
+    pub fn begin_view(&self, data: &mut [f32]) {
+        for index in 0..self.strips.len() {
+            data[self.data + index * self.fields.length + self.fields.opacity] = 0.;
+        }
+    }
+
+    /// The hilt's actual pose and near fade, after seat, camera and budget checks.
+    pub fn place(
+        &self,
+        bridge: &mut Bridge,
+        actor: usize,
+        weapon: usize,
+        hilt: &[f64; 16],
+        eye: [f64; 3],
+        fade: f64,
+    ) {
+        let Some(Some(blade)) = self.blades.get(weapon) else { return };
         let length = (AXIS[0] * AXIS[0] + AXIS[1] * AXIS[1] + AXIS[2] * AXIS[2]).sqrt();
         let axis = Vector3::new(AXIS[0] / length, AXIS[1] / length, AXIS[2] / length);
         // The blade group: the hilt's frame moved to the base point.
@@ -150,30 +226,36 @@ impl Blades {
         local.set_position(axis.x * length / 2., axis.y * length / 2., axis.z * length / 2.);
         let mut world = group.clone();
         world.multiply(&local);
-        let parts = [Some((&blade.core, 1.)), blade.glow.as_ref().map(|g| (g, 100. / 255.))];
-        for (model, opacity) in parts.into_iter().flatten() {
-            let draws = bridge.r.effects.input[render::IN_DRAWS] as usize;
-            if self.drawn == MATRICES || draws == render::MAX_DRAWS {
-                return;
+        let effects = &mut bridge.r.effects;
+        self.write(actor, &world, fade, &mut effects.input, &mut effects.data, &mut effects.matrices);
+    }
+
+    fn write(
+        &self,
+        actor: usize,
+        world: &Matrix4,
+        fade: f64,
+        input: &mut [f64],
+        data: &mut [f32],
+        matrices: &mut [f64],
+    ) {
+        for (index, strip) in self.strips.iter().enumerate().filter(|(_, s)| s.actor == actor) {
+            if strip.draw >= input[render::IN_DRAWS] as usize {
+                break;
             }
-            let fields = &self.fields;
-            let at = self.data + self.drawn * fields.length;
-            let values = &mut bridge.r.effects.data[at..at + fields.length];
-            values.copy_from_slice(&model.values);
-            for (slot, value) in values[fields.projection..fields.projection + 16].iter_mut().zip(&camera[..16]) {
-                *slot = *value as f32;
+            let row = &mut input[render::DRAW_AT + strip.draw * render::DRAW_STRIDE..][..render::DRAW_STRIDE];
+            let matrix_at = (self.matrices + index) * 16;
+            let at = self.data + index * self.fields.length;
+            // A capture can replace the shared list with a shorter one.
+            if row[0] != render::KIND_MODEL as f64 || row[2] != matrix_at as f64 || row[3] != at as f64 {
+                continue;
             }
-            values[fields.opacity] = opacity as f32;
-            let matrix_at = (self.matrices + self.drawn) * 16;
-            bridge.r.effects.matrices[matrix_at..matrix_at + 16].copy_from_slice(&world.elements);
-            let row = &mut bridge.r.effects.input[render::DRAW_AT + draws * render::DRAW_STRIDE..][..render::DRAW_STRIDE];
-            row.fill(0.);
-            row[..3].copy_from_slice(&[render::KIND_MODEL as f64, model.id as f64, matrix_at as f64]);
-            row[3] = at as f64;
             row[render::DRAW_KEY + 2..render::DRAW_KEY + 5].copy_from_slice(&world.elements[12..15]);
-            row[render::DRAW_KEY + 5] = (self.drawn + 1) as f64;
-            bridge.r.effects.input[render::IN_DRAWS] = (draws + 1) as f64;
-            self.drawn += 1;
+            matrices[matrix_at..matrix_at + 16].copy_from_slice(&world.elements);
+            data[at + self.fields.opacity] = (strip.opacity * (1. - fade)) as f32;
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

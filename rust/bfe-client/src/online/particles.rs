@@ -37,6 +37,7 @@ mod model_blend_tests {
 }
 mod haze;
 mod refraction;
+pub(crate) use refraction::copy_size as refraction_size;
 mod trails;
 #[cfg(all(test, target_os = "linux"))]
 mod gl_tests;
@@ -50,7 +51,7 @@ const DROP_SHADOW_FEET: f64 = 0.88;
 const DROP_SHADOW_FIGURE: f64 = 0.76;
 const DROP_SHADOW_OPACITY: f32 = 0.6;
 // Model particles drawn in one frame, each part of a model counting one.
-const MODEL_DRAWS: usize = 256;
+pub(super) const MODEL_DRAWS: usize = 256;
 // A particle recipe names existing renderer programs and one texture.
 // CPU effects, analytic effects and ordnance quads have distinct attribute
 // layouts even when they name the same image. The complete key below keeps
@@ -166,11 +167,25 @@ impl Prepared {
         textures: &[u32],
         resources: &mut Resources,
     ) -> Result<Particles, String> {
-        let materials = (content.content.battle.family == bfe_content::GameFamily::Swbf2)
+        let mut materials = (content.content.battle.family == bfe_content::GameFamily::Swbf2)
             .then(|| refraction::materials(content, &self));
-        let hazes = (content.content.battle.family == bfe_content::GameFamily::Swbf2)
+        let mut hazes = (content.content.battle.family == bfe_content::GameFamily::Swbf2)
             .then(|| haze::materials(content, &self));
         let mut particles = self.admit_shared(content, bridge, textures, resources)?;
+        // Keep the CPU rows for each eye. GL's copy commands and half-float
+        // capability only describe the window context, not the wgpu device.
+        if particles.modern.is_some() {
+            for m in materials.take().into_iter().flatten() {
+                particles.distortion(m.definition, Distortion { haze: false, image: m.image, settings: m.settings });
+            }
+            if let Some(hot) = hazes.take() {
+                // All hot air shares the first material and a single field, like Haze::new.
+                for m in &hot {
+                    particles.distortion(m.definition, Distortion { haze: true, image: hot[0].image, settings: hot[0].settings });
+                }
+            }
+            bridge.fx_reserve(particles.words as u32);
+        }
         if let Some(materials) = materials.filter(|v| !v.is_empty()) {
             particles.refraction = Some(refraction::Refraction::new(&materials, &mut particles, textures, resources, bridge)?);
         }
@@ -226,6 +241,9 @@ impl Prepared {
         let mut words = 1024 * 12;
         let swbf2 = content.content.battle.family == bfe_content::GameFamily::Swbf2;
         let (mut swbf2_cpu, mut swbf2_analytic) = (None, None);
+        let mut modern = bridge.actors.enabled().then(|| {
+            Box::new(crate::graphics::particles::Frame::new(swbf2, &effects.gpu_tracks))
+        });
         for recipe in self.recipes {
             let key = if recipe.analytic {
                 "effects/particle-analytic"
@@ -280,7 +298,10 @@ impl Prepared {
             let stride = if recipe.analytic { 18 } else { 21 };
             let at = words;
             words += capacity * stride;
-            batches.push(Batch { handle, analytic: recipe.analytic, at, stride, capacity, count: 0, order: 0 });
+            batches.push(Batch { target: BatchTarget::Effect(handle), analytic: recipe.analytic, at, stride, capacity, count: 0, order: 0 });
+            if let Some(frame) = &mut modern {
+                frame.register(handle, recipe);
+            }
         }
         // glowModel: each model a GEOMETRY definition names, drawn
         // additive and double-sided with its first part's texture, tinted
@@ -324,7 +345,8 @@ impl Prepared {
                 effect_glows.push(None);
                 continue;
             };
-            let texture = first.material.texture.map_or(-1, |t| textures[t] as i32);
+            let image = first.material.texture;
+            let texture = image.map_or(-1, |t| textures[t] as i32);
             let policy = bfe_render::actor_effects::Policy::new(bfe_render::effect_layout::ACTOR_GLOW, shadows, false, texture, &Default::default())?;
             if policy.defaults.len() != fields.length {
                 return Err("glow model values differ from the catalog".into());
@@ -333,6 +355,7 @@ impl Prepared {
             let mut parts = Vec::new();
             for mesh in meshes {
                 let model = bridge.fx_add_model(texture, &blend, 1, glow::LEQUAL, &policy.values, &bounds(&mesh.geometry));
+                bridge.actors.admit_effect(model, &mesh.geometry, image, blend == ALPHA_BLEND, [fields.diffuse, fields.opacity]);
                 for (key, side) in &policy.keys {
                     let program = bridge.add_owned_program(key)?;
                     let geometry = mesh.geometry.register(&mut bridge.r, key)?;
@@ -348,6 +371,7 @@ impl Prepared {
         words += MODEL_DRAWS * fields.length;
         bridge.fx_reserve(words as u32);
         Ok(Particles {
+            modern,
             refraction: None,
             haze: None,
             trails: Vec::new(),
@@ -402,8 +426,19 @@ struct GlowFields {
     opacity: usize,
     length: usize,
 }
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct Distortion {
+    pub(crate) haze: bool,
+    pub(crate) image: usize,
+    pub(crate) settings: [f32; 2],
+}
+#[derive(Clone, Copy, PartialEq)]
+enum BatchTarget {
+    Effect(u32),
+    Distortion(Distortion),
+}
 struct Batch {
-    handle: u32,
+    target: BatchTarget,
     analytic: bool,
     at: usize,
     stride: usize,
@@ -413,6 +448,12 @@ struct Batch {
     order: u32,
 }
 impl Batch {
+    fn handle(&self) -> Option<u32> {
+        match self.target {
+            BatchTarget::Effect(handle) => Some(handle),
+            BatchTarget::Distortion(_) => None,
+        }
+    }
     fn full(&self, dropped: &mut u32) -> bool {
         if self.count < self.capacity {
             return false;
@@ -436,6 +477,7 @@ impl Batch {
     }
 }
 pub struct Particles {
+    pub(crate) modern: Option<Box<crate::graphics::particles::Frame>>,
     pub(in crate::online) refraction: Option<refraction::Refraction>,
     // The Enhanced exhaust's heat haze, when the battle's craft have it.
     haze: Option<haze::Haze>,
@@ -458,6 +500,29 @@ pub struct Particles {
     epochs: Vec<f64>,
 }
 impl Particles {
+    fn distortion(&mut self, definition: usize, material: Distortion) {
+        let target = BatchTarget::Distortion(material);
+        let slot = self.batches.iter().rposition(|b| b.target == target).unwrap_or_else(|| {
+            let capacity = if material.haze { haze::CAPACITY } else { MISSION_CAPACITY };
+            let slot = self.batches.len();
+            self.batches.push(Batch { target, analytic: false, at: self.words, stride: 21, capacity, count: 0, order: 0 });
+            self.words += capacity * 21;
+            slot
+        });
+        self.effect_batches[definition] = Some(slot);
+    }
+
+    /// Dedicated batches follow the ordinary ones. Only their live rows are
+    /// exposed, in the same particle-cpu layout used by the GL shaders.
+    pub(crate) fn distortions<'a>(&'a self, data: &'a [f32]) -> impl Iterator<Item = (Distortion, u32, &'a [[f32; 21]])> {
+        self.batches.iter().rev().take_while(|b| b.handle().is_none()).filter_map(move |b| {
+            let BatchTarget::Distortion(material) = b.target else { return None };
+            if b.count == 0 { return None; }
+            let rows = data.get(b.at..)?.as_chunks::<21>().0.get(..b.count)?;
+            Some((material, b.order, rows))
+        })
+    }
+
     pub(crate) async fn warm_mission(&self, bridge: &mut Bridge, target: glow::Framebuffer, second_queue: bool) -> Result<(), String> {
         if self.batches.is_empty() { return Ok(()); }
         // The scene may have spent this display frame admitting models and shadows.
@@ -466,9 +531,9 @@ impl Particles {
         // existed the NVIDIA driver runs the window context's calls through its multi-context layer for the rest of
         // the battle, about 0.1 ms a frame on a Kamino battle, and a 2004 battle had none before.
         if second_queue {
-            crate::particle_worker::precache(bridge, self.batches.iter().map(|b| b.handle)).await?;
+            crate::particle_worker::precache(bridge, self.batches.iter().filter_map(Batch::handle)).await?;
         }
-        let batches = self.batches.iter().map(|b| (b.handle, b.at));
+        let batches = self.batches.iter().filter_map(|b| Some((b.handle()?, b.at)));
         bridge.r.effects.warm_particle_batches(&mut bridge.r.core, target, batches, crate::loading_work::idle).await
     }
 
@@ -699,12 +764,13 @@ impl Particles {
     pub fn finish(&self, bridge: &mut Bridge) {
         let mut draws = 0;
         for b in &self.batches {
+            let Some(handle) = b.handle() else { continue };
             if b.count == 0 || draws == render::MAX_DRAWS {
                 continue;
             }
             let row = &mut bridge.r.effects.input[render::DRAW_AT + draws * render::DRAW_STRIDE..][..render::DRAW_STRIDE];
             row.fill(0.);
-            row[..6].copy_from_slice(&[render::KIND_BATCH as f64, b.handle as f64, b.count as f64, 0., b.at as f64, b.count as f64]);
+            row[..6].copy_from_slice(&[render::KIND_BATCH as f64, handle as f64, b.count as f64, 0., b.at as f64, b.count as f64]);
             row[render::DRAW_KEY + 1] = 10.;
             row[render::DRAW_KEY + 5] = b.order as f64;
             draws += 1;
@@ -873,7 +939,7 @@ mod batch_capacity_tests {
 
     #[test]
     fn one_material_accepts_the_whole_mission_pool_and_counts_excess_rows() {
-        let mut batch = Batch { handle: 0, analytic: false, at: 0, stride: 21,
+        let mut batch = Batch { target: BatchTarget::Effect(0), analytic: false, at: 0, stride: 21,
             capacity: MISSION_CAPACITY, count: 0, order: 0 };
         let (mut sequence, mut dropped) = (0, 0);
         for _ in 0..MISSION_CAPACITY + 3 {

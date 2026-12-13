@@ -21,6 +21,8 @@ use bfe_render::transparent::{KEY_STRIDE, MAX_THREE, OBJ_STRIDE};
 use bfe_render::{effect_layout as k,water_resources as w};
 pub struct Bridge {
 pub r: Renderer<glow::Context, Ranges>,
+pub(crate) actors: crate::graphics::actors::Actors,
+pub(crate) hud_images: crate::graphics::hud_images::Images,
 pub hud_model: bfe_render::hud_model::HudModel,
 actor_resources: bfe_render::actor_resources::Bank,
 line_resources: bfe_render::line_resources::Lines,
@@ -38,7 +40,7 @@ pub prop_geometries: std::collections::HashMap<(String, String, u64), u32>,
 pub untextured_texture: Option<u32>,
 }
 impl Bridge {
-pub fn new(gl: glow::Context, multi: Ranges) -> Self { Self { r: Renderer::new(gl,multi), hud_model: bfe_render::hud_model::HudModel::new(),actor_resources:bfe_render::actor_resources::Bank::default(), line_resources:bfe_render::line_resources::Lines::default(),water_sources:vec![],water_geometry:std::collections::HashMap::new(), static_sources:vec![],static_worlds:vec![],static_recipes:vec![],stand_ins:std::collections::BTreeSet::new(), models:std::collections::HashMap::new(), prop_geometries:std::collections::HashMap::new(), untextured_texture: None } }
+pub fn new(gl: glow::Context, multi: Ranges) -> Self { Self { r: Renderer::new(gl,multi), actors:Default::default(), hud_images:Default::default(), hud_model: bfe_render::hud_model::HudModel::new(),actor_resources:bfe_render::actor_resources::Bank::default(), line_resources:bfe_render::line_resources::Lines::default(),water_sources:vec![],water_geometry:std::collections::HashMap::new(), static_sources:vec![],static_worlds:vec![],static_recipes:vec![],stand_ins:std::collections::BTreeSet::new(), models:std::collections::HashMap::new(), prop_geometries:std::collections::HashMap::new(), untextured_texture: None } }
 pub fn actor_flyer(&mut self, source: u32, flags: u32, fading: bool, capacity: u32, texture: i32, slot: u32, object: u32, shadows: bool) -> Result<Option<u32>,String> { use bfe_render::actor_layout::flyer as f;
         let capacity=capacity.min(256);let at=slot as usize+17;let end=at+f::LEN+capacity as usize*20;
         if end>self.r.far.input.len(){return Ok(None);}
@@ -67,6 +69,15 @@ pub fn actor_source(&mut self, authored: &str, vertices: &[f32], indices: &[u32]
         if shared{if let Some(id)=self.actor_resources.shape_sources.get(authored){return Ok(Some(*id));}}
         let id=self.actor_resources.source::<bfe_render::pixel_math::V8>(&record,vertices,indices).map_err(|e|e.to_string())?;
         if shared{if let Some(id)=id{self.actor_resources.shape_sources.insert(authored.to_owned(),id);}}Ok(id) }
+pub(crate) fn actor_source_data(&self, id: u32) -> Option<&bfe_render::actor_resources::Geometry> {
+    self.actor_resources.sources.get(id as usize)
+}
+pub(crate) fn blade_strip(&mut self, handle: u32, source: u32, texture: u32, fields: [usize; 2]) -> Result<(), String> {
+    if let Some(mesh) = self.actor_resources.sources.get(source as usize) {
+        self.actors.admit_strip(handle, mesh, texture, fields)?;
+    }
+    Ok(())
+}
 pub fn actor_source_facts(&mut self, source: u32) -> Result<String,String> { let source=self.actor_resources.sources.get(source as usize).ok_or_else(||String::from("unknown actor source"))?;
         serde_json::to_string(&source.facts).map_err(|e|e.to_string()) }
 pub fn actor_source_crowd(&mut self) -> Result<u32,String> { if let Some(id)=self.actor_resources.crowd.source{return Ok(id);}if self.actor_resources.sources.len()>=bfe_render::actor_resources::Bank::SOURCES{return Ok(u32::MAX);}let id=self.actor_resources.sources.len() as u32;self.actor_resources.sources.push(bfe_render::actor_crowd::Crowd::geometry());self.actor_resources.crowd.source=Some(id);Ok(id) }
@@ -1741,6 +1752,18 @@ use bfe_render::static_world::{ExtendedSurface, Geometry, Material, Record, Terr
 impl BfeRenderer {
     pub fn static_terrain_layers(&self, source:u32, weights: &[u8]) -> u32 {
         self.static_sources.get(source as usize).map_or(0,|s|bfe_render::static_world::terrain_layer_mask(&s.record,weights))
+    }
+    // The two backends share the original vertex ordering and the same
+    // choice of terrain representatives. Only the index upload is separate.
+    pub(crate) fn terrain_levels(&self, source: u32) -> Option<(&[u32], &Terrain)> {
+        let source = self.static_sources.get(source as usize)?;
+        // Admission moves the sorted full index into the geometry.
+        Some((&source.geometry.index, source.terrain.as_ref()?))
+    }
+    pub(crate) fn scenery_geometry(&self, source: u32) -> Option<&Geometry> {
+        let source = self.static_sources.get(source as usize)?;
+        // Terrain has its own levels. Fabric may have been subdivided.
+        (source.terrain.is_none() && !source.geometry.fabric).then_some(&source.geometry)
     }
     pub fn static_source_blended(&self, source: u32) -> bool {
         self.static_sources.get(source as usize).is_some_and(|s| {

@@ -13,19 +13,24 @@ pub const ENTER_TURRET: &str = "053d95e9";
 pub const CHANGE_UNIT: &str = "b946b816";
 
 pub(super) fn flight(p: &mut Painter<'_>, seat: &Vehicle<'_>, tick: u32, f: f32, overheat: &mut super::playing::Pulse) {
+    use bfe_render::interface::Instrument;
+    let first = p.surface.batch_mut().count;
     gauge(p, "player1.vehicle.healthFraction", seat.hull, f, None);
     if let Some(energy) = seat.boost {
         gauge(p, "player1.energyFraction", energy, f, None);
     }
+    p.mark_instrument(first, Instrument::Health);
     equipment(p, &seat.slots, tick, f);
     // A craft's rings stay at the centre; a ground seat's follow its reticle (see `playing::draw`).
     if seat.ground.is_none() {
         p.place(CENTRE);
+        let first = p.surface.batch_mut().count;
         weapon_rings(p, &seat.slots, tick, f, [0., 0.], overheat);
+        p.surface.batch_mut().mark(first, bfe_render::interface::Anchor::Aim(CENTRE));
     }
     // Take-off, landing and seat-change texts are control hints (`super::tips`).
     if let Some(ground) = seat.ground {
-        seating(p, &ground, tick, f);
+        p.instrument(Instrument::Seating, |p| seating(p, &ground, tick, f));
     }
 }
 
@@ -114,18 +119,74 @@ fn strip(p: &mut Painter<'_>, opacity: f32, text: std::fmt::Arguments<'_>) {
     let alpha = f64::from(opacity.clamp(0., 1.));
     p.place(w.pin);
     let layout = &p.catalog.layout;
-    if let Some(strip) = layout.parent(w).filter(|b| b.kind == "BorderedBox") {
-        let mut color = strip.color;
-        color[3] *= alpha;
-        p.bordered(strip, color);
-    }
     let mut color = w.color;
     color[3] *= alpha;
     // Hints can contain a full sentence and use a larger glyph limit than labels.
     let labels = p.glyph_limit;
     p.glyph_limit = TOOLTIP_GLYPHS;
+    if let Some(strip) = layout.parent(w).filter(|b| b.kind == "BorderedBox") {
+        let mut background = strip.color;
+        background[3] *= alpha;
+        if let Some(rows) = p.catalog.tooltip_rows.filter(|_| p.surface.batch_mut().track_anchors) {
+            headset_hint(p, &strip.bitmap, rows, background, color, text);
+            p.glyph_limit = labels;
+            return;
+        }
+        p.bordered(strip, background);
+    }
     p.game_text(w, w.at, color, text);
     p.glyph_limit = labels;
+}
+
+/// The desktop strip contains tall transparent margins. Lay out the
+/// localized words first, then size just the visible band around them.
+/// The headset fits this group as one unit in the lower centre slot.
+fn headset_hint(
+    p: &mut Painter<'_>,
+    picture: &str,
+    [top, bottom]: [f64; 2],
+    background: bfe_render::interface::Color,
+    color: bfe_render::interface::Color,
+    text: std::fmt::Arguments<'_>,
+) {
+    use super::paint::{Rows, Setting};
+    const FONT: &str = "gamefont_medium";
+    const STEP: f64 = 32.;
+    const WIDTH: f64 = 512.;
+    let line = p.line_height(FONT);
+    let setting = Setting {
+        font: FONT,
+        align: 2,
+        valign: 0,
+        shadow: true,
+        scale: STEP / line.max(1.),
+        spacing: 0.5,
+    };
+    let mut rows = Rows { at: [0.; 2], width: WIDTH, step: STEP, count: TOOLTIP_GLYPHS };
+    let lines = p.wrapped_rows(setting, rows, text);
+    if lines == 0 {
+        return;
+    }
+    if lines > 1 {
+        // Use the narrowest centred column that still fits the same number
+        // of lines. Avoid leaving the final word alone on a wide strip.
+        let mut low = 0.;
+        for _ in 0..5 {
+            let width = (low + rows.width) * 0.5;
+            let trial = Rows { width, count: lines + 1, ..rows };
+            if p.wrapped_rows(setting, trial, text) > lines {
+                low = width;
+            } else {
+                rows.width = width;
+            }
+        }
+    }
+    rows.count = lines;
+    let height = STEP * rows.count as f64;
+    rows.at = [(1024. - rows.width) * 0.5, (768. - height) * 0.5];
+    let rect = [(1024. - WIDTH) * 0.5 - 32., rows.at[1] - 6., WIDTH + 64., height + 12.];
+    p.image(rect, p.art(picture), [0., top, 1., bottom], background, 0);
+    p.set_wrapped(setting, rows, color, text);
 }
 
 /// The most glyphs of one hint: the game's longest break onto a second line in the strip.
@@ -289,6 +350,36 @@ const MARK: f64 = 0.15;
 mod tests {
     use super::*;
     use super::super::Sample;
+
+    #[test]
+    fn headset_prompts_balance_lines_and_keep_a_button_together() {
+        let mut surface = crate::OwnedUiSurface::default();
+        surface.batch.track_anchors = true;
+        let catalog = bfe_render::hud_model2::catalog::Catalog::default();
+        // Let the batch report exactly where the two ends of a binding landed.
+        for (ch, page) in [(b'[', 90), (b']', 91)] {
+            surface.fonts[2].glyphs.get_mut(&u16::from(ch)).unwrap().page = page;
+        }
+        let mut p = Painter::new(&mut surface, &catalog, [1024., 768.]);
+        let text = "Move to the post and press [MOUSE WHEEL UP] now";
+        headset_hint(&mut p, "band", [0., 1.], [1.;4], [1.;4], format_args!("{text}"));
+        assert_eq!(p.omitted_quads, 0);
+        let at = |texture| {
+            let run = surface.batch.draws.iter().find(|d| d.texture == texture).unwrap();
+            surface.batch.position[run.first / 6 * 12 + 1]
+        };
+        assert_eq!(at(90), at(91));
+        let mut rows = std::collections::BTreeMap::<i32, usize>::new();
+        for run in surface.batch.draws.iter().filter(|run| run.texture == 1) {
+            for i in run.first / 6..(run.first + run.count) / 6 {
+                if surface.batch.tint[i * 16] > 0. {
+                    *rows.entry(surface.batch.position[i * 12 + 1] as i32).or_default() += 1;
+                }
+            }
+        }
+        assert_eq!(rows.len(), 2);
+        assert!(rows.values().all(|n| (15..=27).contains(n)), "{rows:?}");
+    }
 
     fn sampled(previous: f32, current: f32) -> Gauge {
         Gauge { value: Sample { previous, current }, maximum: 1. }

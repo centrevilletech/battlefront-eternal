@@ -9,7 +9,7 @@ use super::{Batch, BattleContent, Bridge, Particles, Prepared, Resources};
 use bfe_render::effects as draw;
 
 /// Haze particles a frame.
-const CAPACITY: usize = 1024;
+pub(super) const CAPACITY: usize = 1024;
 /// Where the haze sits in the transparent order: after every other particle
 /// (render order 10) and the game's own blur particles (10.5).
 const ORDER: f64 = 10.6;
@@ -23,9 +23,9 @@ const SMALL_FULL: &str = "0.013";
 const NEAR: f64 = 1.;
 
 pub(super) struct Material {
-    definition: usize,
-    image: usize,
-    settings: [f32; 2],
+    pub(super) definition: usize,
+    pub(super) image: usize,
+    pub(super) settings: [f32; 2],
 }
 
 #[cfg(all(test, target_os = "linux"))]
@@ -175,7 +175,7 @@ impl Haze {
         bridge.r.effects.batch_constants(&bridge.r.core, handle, &[("hazeSettings", &first.settings)]);
         bridge.r.effects.prepare_batch(&bridge.r.core, handle, CAPACITY);
         let slot = particles.batches.len();
-        particles.batches.push(Batch { handle, analytic: false, at: particles.words, stride: 21, capacity: CAPACITY, count: 0, order: 0 });
+        particles.batches.push(Batch { target: super::BatchTarget::Effect(handle), analytic: false, at: particles.words, stride: 21, capacity: CAPACITY, count: 0, order: 0 });
         particles.words += CAPACITY * 21;
         for m in materials {
             particles.effect_batches[m.definition] = Some(slot);

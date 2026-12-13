@@ -675,7 +675,16 @@ fn planet_overlay(kind: LoadingScreenKind, planet: &str, word: &str) -> Option<(
     (kind == LoadingScreenKind::PlanetZoom).then(|| (planet.to_owned(), word.to_owned()))
 }
 
+/// Lives until its content, font set or loading sequence is retired.
+enum LoadingTexture {
+    Gl(glow::Texture),
+    Native(u32),
+}
+
 pub struct ShellHost {
+    /// The shared wgpu device and canvas when the window uses the native renderer.
+    pub(super) native_menu: Option<std::rc::Rc<crate::graphics::Context>>,
+    native_images: Option<crate::graphics::menu_backdrop::LoadingImages>,
     pub(super) replay_browser: Option<super::replay_browser::Browser>,
     /// The mod manager while MODS is open (made when the screen opens, dropped when it closes).
     pub(super) mods: Option<super::mods_manager::ModsManager>,
@@ -745,7 +754,7 @@ pub struct ShellHost {
     front_end_options: Option<OptionsContext>,
     /// The speaker test the battle's AUDIO DETAILS asked for (`left`, `right`, `all`, `around`), for the window to play.
     pub(super) speaker_request: Option<String>,
-    /// The GL renderer string, for the `GPU:` note under QUALITY PRESET.
+    /// The active adapter name for the GPU note under QUALITY PRESET.
     gpu_renderer: String,
     /// Front-end shell state machine (`Gate`, `Main`, `Singleplayer`, `InstantAction`, `Profile`, `Multiplayer`, `HostDialog`).
     pub app: ShellApp,
@@ -766,6 +775,8 @@ pub struct ShellHost {
     pub(super) options_scrolled_into_notes: bool,
     /// An Options > UPDATES request for the window app ("updates", "update-check" ...).
     pub update_request: Option<String>,
+    /// The choice the player confirmed on the Video page. A later change cancels it.
+    pub(super) renderer_restart: Option<String>,
     blur: super::page_blur::PageBlur,
     /// Last rendered menu target, used to recognize a double click.
     last_page_click: Option<(bfe_shell::page::Hit, Instant)>,
@@ -791,13 +802,13 @@ pub struct ShellHost {
     loading_art: loading_art::LoadingArt,
     battle_loading_started: Instant,
     // The map whose loading pictures are in `textures.loading_stages`, and
-    // their GL textures: one map's at a time (four 1024-pixel images).
-    stage_map: Option<(String, Vec<glow::Texture>)>,
+    // their textures, one map at a time (four 1024-pixel images).
+    stage_map: Option<(String, Vec<LoadingTexture>)>,
     // The current menu theme's full-window pattern (`page.patterns`).
     pattern: Option<glow::Texture>,
-    // GL textures the loaded content made, deleted when other content replaces it.
-    content_textures: Vec<glow::Texture>,
-    content_fonts: Vec<glow::Texture>,
+    // Loading pictures and font pages retire when other content replaces them.
+    content_textures: Vec<LoadingTexture>,
+    content_fonts: Vec<LoadingTexture>,
     /// The holds on the composed roots the shell reads its menus, music and pictures from (of each
     /// game; none for the library), kept while they are the shell's: no trim or prune takes them.
     shell_roots: Vec<bfe_content::mods::OverlayHold>,
@@ -840,6 +851,45 @@ fn finish_battle_options(
 }
 
 impl ShellHost {
+    /// Desktop and headset windows share the same menu target. Standalone
+    /// OpenGL hosts (including the screenshot examples) keep their canvas.
+    pub(super) fn use_native_menu(&mut self, context: std::rc::Rc<crate::graphics::Context>, adapter: &str) {
+        if let Some(images) = context.loading_images() {
+            adapter.clone_into(&mut self.gpu_renderer);
+            adapter.clone_into(&mut self.options_ctrl.context.gpu_renderer);
+            self.native_images = Some(images);
+            self.native_menu = Some(context);
+        }
+    }
+
+    /// Upload the decoded pixels once, to the active renderer.
+    fn loading_picture(
+        core: &mut Core<glow::Context, Ranges>,
+        native: &mut Option<crate::graphics::menu_backdrop::LoadingImages>,
+        size: [u32; 2],
+        pixels: &[u8],
+    ) -> Result<(u32, LoadingTexture), String> {
+        if let Some(images) = native {
+            let handle = images.upload(size, pixels)?;
+            return Ok((handle, LoadingTexture::Native(handle)));
+        }
+        let texture = Self::upload_rgba(&core.gl, size[0] as i32, size[1] as i32, pixels)?;
+        Ok((core.add_texture(texture), LoadingTexture::Gl(texture)))
+    }
+
+    fn retire_pictures(&mut self, made: Vec<LoadingTexture>) {
+        for texture in made {
+            match texture {
+                LoadingTexture::Gl(texture) => unsafe { self.core.gl.delete_texture(texture) },
+                LoadingTexture::Native(id) => {
+                    if let Some(images) = &mut self.native_images {
+                        images.remove(id);
+                    }
+                }
+            }
+        }
+    }
+
     /// The graphics driver's name of this computer's adapter, for a fault's log.
     pub(crate) fn gpu_renderer(&self) -> &str {
         &self.gpu_renderer
@@ -917,6 +967,8 @@ impl ShellHost {
         let blur = super::page_blur::PageBlur::new(&core.gl, size)?;
         core.state.reset();
         let mut host = Self {
+            native_menu: None,
+            native_images: None,
             replay_browser: None,
             mods: None,
             mod_status: (0, false),
@@ -960,6 +1012,7 @@ impl ShellHost {
             options_can_scroll_down: false,
             options_scrolled_into_notes: false,
             update_request: None,
+            renderer_restart: None,
             last_page_click: None,
             fonts,
             textures,
@@ -1095,7 +1148,7 @@ impl ShellHost {
 
         // Deduplicate texture uploads by relative asset URL.
         let mut uploaded_paths: HashMap<String, (u32, u32, u32)> = HashMap::new();
-        let core = &mut self.core;
+        let (core, native) = (&mut self.core, &mut self.native_images);
         let mut upload_path = |rel_url: &str| -> Option<(u32, u32, u32)> {
             let clean = rel_url.trim_start_matches('/');
             if let Some(&cached) = uploaded_paths.get(clean) {
@@ -1103,10 +1156,9 @@ impl ShellHost {
             }
             let img_idx = lib.load(clean).ok()?;
             let img = &lib.images[img_idx];
-            let tex =
-                Self::upload_rgba(&core.gl, img.width as i32, img.height as i32, &img.data).ok()?;
+            let (handle, tex) =
+                Self::loading_picture(core, native, [img.width, img.height], &img.data).ok()?;
             made.borrow_mut().push(tex);
-            let handle = core.add_texture(tex);
             let entry = (handle, img.width, img.height);
             uploaded_paths.insert(clean.to_string(), entry);
             Some(entry)
@@ -1171,7 +1223,7 @@ impl ShellHost {
             .find(|m| m.family == bfe_family::GameFamily::Swbf1 && m.id == "nab2")
             .or_else(|| data.maps.first());
         if let Some(map) = load_map {
-            let made = Self::upload_stages(&mut self.core, &mut lib, Some(map), data.load.backdrop.as_deref(), &mut textures);
+            let made = Self::upload_stages(&mut self.core, &mut self.native_images, &mut lib, Some(map), data.load.backdrop.as_deref(), &mut textures);
             self.stage_map = Some((map.id.clone(), made));
         }
         let mut stage_targets = Self::stage_targets(&textures.loading_stages);
@@ -1200,16 +1252,11 @@ impl ShellHost {
                         image.height as usize,
                         look,
                     );
-                    let texture = Self::upload_rgba(
-                        &self.core.gl,
-                        image.width as i32,
-                        image.height as i32,
-                        &rgba,
+                    let (handle, texture) = Self::loading_picture(
+                        &mut self.core, &mut self.native_images, [image.width, image.height], &rgba,
                     )?;
                     made.borrow_mut().push(texture);
-                    textures
-                        .by_name
-                        .insert(name.into(), self.core.add_texture(texture));
+                    textures.by_name.insert(name.into(), handle);
                 }
             }
         }
@@ -1234,6 +1281,7 @@ impl ShellHost {
         let mut opt_ctx = OptionsContext::default();
         opt_ctx.has_integrations = true;
         opt_ctx.has_content = true;
+        opt_ctx.can_restart_renderer = self.options_ctrl.context.can_restart_renderer;
         opt_ctx.gpu_renderer = self.gpu_renderer.clone();
         if bfe_family::GameFamily::Swbf2.is_available() {
             opt_ctx.swbf2_control_strings = super::control_strings::load(&swbf2_root);
@@ -1297,9 +1345,7 @@ impl ShellHost {
         self.content_textures = made.into_inner();
         // The roots just read are the shell's now; those of the content they replace go.
         self.shell_roots = holds;
-        for texture in retired {
-            unsafe { self.core.gl.delete_texture(texture) };
-        }
+        self.retire_pictures(retired);
         Ok(())
     }
 
@@ -1413,7 +1459,9 @@ impl ShellHost {
             settings.capture_from_interface_settings(&self.options_ctrl.settings, &mut self.app);
 
         if let Some(action) = self.options_ctrl.last_named_action.take() {
-            if action == "integrations" {
+            if action == bfe_interface::option_pages::RESTART_RENDERER {
+                self.renderer_restart = Some(self.options_ctrl.settings.get_string("renderer"));
+            } else if action == "integrations" {
                 self.open_integrations(settings);
             } else if action == "updates" || action.starts_with("update-") {
                 // Options > UPDATES and its rows: the window app holds the updater (app/updates.rs).
@@ -1681,23 +1729,26 @@ impl ShellHost {
 
     /// Decodes and uploads one map's loading pictures (the last stage zooms
     /// nowhere) into `textures`; a map without pictures (an add-on's) gets
-    /// load.lvl's simple backdrop instead. Returns the GL textures made.
+    /// load.lvl's simple backdrop instead. Returns the textures made.
     fn upload_stages(
         core: &mut Core<glow::Context, Ranges>,
+        native: &mut Option<crate::graphics::menu_backdrop::LoadingImages>,
         images: &mut Library,
         map: Option<&bfe_shell::data::ShellMap>,
         backdrop: Option<&str>,
         textures: &mut ShellTextures,
-    ) -> Vec<glow::Texture> {
+    ) -> Vec<LoadingTexture> {
         let (mut stages, mut made) = (Vec::new(), Vec::new());
         let pictures = map.and_then(|m| m.load.as_ref()).map_or(&[][..], |load| &load.stages[..]);
         for (index, stage) in pictures.iter().enumerate() {
             let Ok(id) = images.load(stage.url.trim_start_matches('/')) else { continue };
             let image = &images.images[id];
-            let Ok(texture) = Self::upload_rgba(&core.gl, image.width as i32, image.height as i32, &image.data) else { continue };
+            let Ok((handle, texture)) =
+                Self::loading_picture(core, native, [image.width, image.height], &image.data)
+            else { continue };
             made.push(texture);
             stages.push(StageTexture {
-                texture: core.add_texture(texture),
+                texture: handle,
                 width: image.width.max(1) as f64,
                 height: image.height.max(1) as f64,
                 target: if index + 1 < pictures.len() { stage.target } else { None },
@@ -1706,9 +1757,11 @@ impl ShellHost {
         textures.by_name.remove(bfe_shell::render::LOADING_BACKDROP);
         if stages.is_empty() {
             let image = backdrop.and_then(|url| images.load(url.trim_start_matches('/')).ok()).map(|id| &images.images[id]);
-            if let Some(texture) = image.and_then(|i| Self::upload_rgba(&core.gl, i.width as i32, i.height as i32, &i.data).ok()) {
+            if let Some((handle, texture)) = image.and_then(|i| {
+                Self::loading_picture(core, native, [i.width, i.height], &i.data).ok()
+            }) {
                 made.push(texture);
-                textures.by_name.insert(bfe_shell::render::LOADING_BACKDROP.into(), core.add_texture(texture));
+                textures.by_name.insert(bfe_shell::render::LOADING_BACKDROP.into(), handle);
             }
         }
         textures.loading_stages = stages;
@@ -1742,8 +1795,8 @@ impl ShellHost {
             None => map_id.to_ascii_uppercase(),
         };
         if self.stage_map.as_ref().is_none_or(|(id, _)| id != map_id) {
-            for texture in self.stage_map.take().into_iter().flat_map(|(_, made)| made) {
-                unsafe { self.core.gl.delete_texture(texture) };
+            if let Some((_, made)) = self.stage_map.take() {
+                self.retire_pictures(made);
             }
             self.textures.loading_stages.clear();
             self.textures.by_name.remove(bfe_shell::render::LOADING_BACKDROP);
@@ -1754,7 +1807,10 @@ impl ShellHost {
                     map_id,
                 );
                 if let Ok(mut images) = Library::new(&played.root, false, 4096, 0) {
-                    let made = Self::upload_stages(&mut self.core, &mut images, map.as_ref(), self.app.data.load.backdrop.as_deref(), &mut self.textures);
+                    let made = Self::upload_stages(
+                        &mut self.core, &mut self.native_images, &mut images, map.as_ref(),
+                        self.app.data.load.backdrop.as_deref(), &mut self.textures,
+                    );
                     self.stage_map = Some((map_id.to_string(), made));
                 }
             }
@@ -1848,6 +1904,9 @@ impl ShellHost {
     /// (`slint_setup`): the shell draws nothing of its own then, so no half-loaded loading screen
     /// comes between the first frame and the menu.
     pub fn draw_startup_loader(&mut self, dt: f64, _state: &StartupContentState) {
+        if let Some(graphics) = &self.native_menu {
+            graphics.setup_page();
+        }
         self.loading_time += dt.clamp(0.0, 0.1);
         self.loading_overlay = None;
     }
@@ -2009,14 +2068,18 @@ impl ShellHost {
             let (_, events) = self.app.media.finish_intro(None);
             self.app.media_events.extend(events);
         }
-        self.movie_texture.draw(&self.movies,self.backdrop.output_size(0,self.size));
-        self.right_texture.draw(&self.right_movies,self.backdrop.output_size(1,self.size));
         let rect = bfe_shell::media::preview_rect(self.layout_size[0] as f64, self.layout_size[1] as f64);
-        self.preview_texture.draw(
-            &self.preview_movies,
+        let sizes = [
+            self.backdrop.output_size(0, self.size),
+            self.backdrop.output_size(1, self.size),
             [rect[2].max(1.) as i32, rect[3].max(1.) as i32],
-        );
-        self.core.state.reset();
+        ];
+        if self.native_menu.is_none() {
+            self.movie_texture.draw(&self.movies, sizes[0]);
+            self.right_texture.draw(&self.right_movies, sizes[1]);
+            self.preview_texture.draw(&self.preview_movies, sizes[2]);
+            self.core.state.reset();
+        }
         // Page consumes current textures/crops and never assumes a still image.
         self.page.media = self.page_media_textures();
         if !self.page.input_matches(&self.app) && std::env::var_os("BFE_MENU_INPUT_TRACE").is_some()
@@ -2038,10 +2101,17 @@ impl ShellHost {
         {
             self.page.discord_asked = true;
         }
-        self.ensure_theme_pattern();
+        let look = bfe_shell::page::look_index(&self.app.settings.menu_theme);
+        if self.native_menu.is_some() {
+            self.page.patterns = [0; 3];
+            self.page.patterns[look] = crate::graphics::menu_backdrop::PATTERN;
+        } else {
+            self.ensure_theme_pattern();
+        }
         // While the option hub is idle, run the option pages' panel blur once on this frame's canvas
         // (drawn over just below), so a page's first frame does not pay for its first use.
-        if !self.blur_warmed
+        if self.native_menu.is_none()
+            && !self.blur_warmed
             && self.app.current_screen() == ScreenId::Options
             && !self.motion.playing(self.motion_epoch.elapsed().as_secs_f64())
         {
@@ -2128,7 +2198,22 @@ impl ShellHost {
         {
             self.maybe_open_steam_offer(settings);
         }
-        if let Some(modal) = self.page.modal_start {
+        if let Some(graphics) = &self.native_menu {
+            let frame = crate::graphics::menu_backdrop::Frame {
+                batch: &self.batch,
+                players: [&self.movies, &self.right_movies, &self.preview_movies],
+                sizes,
+                media: self.page.media,
+                solid: self.textures.solid,
+                look,
+                layout_size: self.layout_size,
+                panel: options_blur_rect
+                    .filter(|_| options_blur_factor > 0.005)
+                    .map(|rect| (rect, 10. * options_blur_factor as f32)),
+            };
+            graphics.with_menu(|menu, target| menu.draw(target, frame)).expect("native shell canvas");
+            self.frames += 1;
+        } else if let Some(modal) = self.page.modal_start {
             if let Some(rect) = options_blur_rect.filter(|_| options_blur_factor > 0.005) {
                 self.draw_options_backdrop(modal, rect, 10. * options_blur_factor);
             } else {
@@ -3096,13 +3181,26 @@ impl ShellHost {
     /// `self.canvas.framebuffer`.
     pub fn apply_modal_blur(&mut self) {
         let sigma = 4. * f64::from(self.modal_blur.clamp(0., 1.));
+        if let Some(graphics) = &self.native_menu {
+            if sigma > 0.05 {
+                graphics.with_menu(|menu, target| menu.blur(target, sigma as f32)).expect("native shell canvas");
+            }
+            return;
+        }
         if sigma > 0.05 {
             self.blur.apply(&self.core.gl, self.canvas.framebuffer, sigma);
         }
         self.core.state.reset();
     }
     pub fn upload_and_draw_batch(&mut self) {
-        self.draw_range(0, self.batch.count, true);
+        if let (Some(graphics), Some(images)) = (&self.native_menu, &self.native_images) {
+            graphics.with_menu(|menu, target| {
+                menu.draw_loading(target, &self.batch, self.textures.solid, images);
+            }).expect("native loading canvas");
+            self.frames += 1;
+        } else {
+            self.draw_range(0, self.batch.count, true);
+        }
     }
     fn draw_range(&mut self, first: usize, last: usize, clear: bool) {
         self.draw_range_clipped(first, last, clear, None);
@@ -3172,31 +3270,15 @@ impl ShellHost {
         self.frames += 1;
     }
 
-    /// Reads the current `self.canvas.framebuffer` pixels (bottom-up RGBA8).
-    ///
-    /// Binds `self.canvas.framebuffer`, sets `GL_PACK_ALIGNMENT = 1`, reads `width * height * 4`
-    /// RGBA8 bytes via `glReadPixels`, and verifies `glGetError() == GL_NO_ERROR`.
+    /// Reads the active renderer's menu canvas for a screenshot (bottom-up RGBA8).
     pub fn pixels(&self) -> Result<Vec<u8>, String> {
-        let gl = &self.core.gl;
-        let mut bytes = vec![0u8; self.size[0] as usize * self.size[1] as usize * 4];
-        unsafe {
-            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(self.canvas.framebuffer));
-            gl.pixel_store_i32(glow::PACK_ALIGNMENT, 1);
-            gl.read_pixels(
-                0,
-                0,
-                self.size[0],
-                self.size[1],
-                glow::RGBA,
-                glow::UNSIGNED_BYTE,
-                glow::PixelPackData::Slice(Some(&mut bytes)),
-            );
-            let error = gl.get_error();
-            if error != glow::NO_ERROR {
-                return Err(format!("shell GL error {error}"));
+        if let Some(graphics) = &self.native_menu {
+            if let Some(pixels) = graphics.menu_pixels(self.size) {
+                return pixels;
             }
         }
-        Ok(bytes)
+        use crate::graphics::diagnostics::{read_rgba8, Target};
+        read_rgba8(&self.core.gl, self.canvas.framebuffer, self.size, Target::Shell)
     }
 
     /// Resizes the front-end framebuffer and HUD viewport.

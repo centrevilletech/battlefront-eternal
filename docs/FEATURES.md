@@ -28,7 +28,7 @@ Amazon, or retail PC install/disc).
 | **Spectating** | Yes (chase camera, free flight, battlefield map; up to 8 dedicated server spectator slots with operator camera policy) | Yes (chase camera, free flight, battlefield map; up to 8 dedicated server spectator slots with operator camera policy) |
 | **Controllers** | Yes (Xbox, PlayStation, Switch Pro and most pads; 2004 console default layout, per-seat rebinding, prompts, aim assist) | Yes (Xbox, PlayStation, Switch Pro and most pads; 2005 console default layout, per-seat rebinding, prompts, aim assist) |
 | **Platforms** | Yes (Windows 10/11 x64, Linux x64 and ARM64, macOS on Apple silicon; self-updating) | Yes (Windows 10/11 x64, Linux x64 and ARM64, macOS on Apple silicon; self-updating) |
-| **Renderer** | Yes (OpenGL ES 3.0 / OpenGL 3.3, Classic and Enhanced visuals, cascaded shadows, reflective water, weather, bloom, FOV sliders, 4 quality presets; optional modern rendering path Planned) | Yes (OpenGL ES 3.0 / OpenGL 3.3, Light Bloom, Enhanced engine exhaust, rockets and lightsabers, FOV sliders, 4 quality presets; optional modern rendering path Planned) |
+| **Renderer** | Yes (OpenGL ES 3.0 / OpenGL 3.3, Classic and Enhanced visuals, cascaded shadows, reflective water, weather, bloom, FOV sliders, 4 quality presets; experimental opt-in [wgpu renderer](modern-renderer.md) on Vulkan, Metal and seated OpenXR) | Yes (OpenGL ES 3.0 / OpenGL 3.3, Light Bloom, Enhanced engine exhaust, rockets and lightsabers, FOV sliders, 4 quality presets; experimental opt-in [wgpu renderer](modern-renderer.md) on Vulkan, Metal and seated OpenXR) |
 | **Sound** | Yes (48 kHz Rust mixer; Classic exact mix and Enhanced spatial stage up to 7.1.4 and binaural headphones, room acoustics, optional sample upscaling) | Yes (48 kHz Rust mixer; Classic 2005 mix and Enhanced spatial stage up to 7.1.4 and binaural headphones; some mission sounds still missing) |
 | **Content packs (`.bfepack`)** | Yes (export/import prepared library in one verified ZIP64 pack; `bfepack` CLI and library) | Yes (export/import prepared library alone or combined with 2004 in one verified ZIP64 pack; `bfepack` CLI and library) |
 | **Galactic Conquest and campaigns** | Planned (Historical Campaign and Galactic Conquest) | Planned (Rise of the Empire campaign and Galactic Conquest) |
@@ -54,8 +54,8 @@ Amazon, or retail PC install/disc).
 
 ## Planned work
 
-- Optional modern rendering path beside OpenGL (Metal, Direct3D/Vulkan class
-  hardware) after game parity work completes.
+- Take the experimental [wgpu renderer](modern-renderer.md) out of experimental:
+  wider hardware and headset testing, and the remaining map and effect coverage.
 - Galactic Conquest, single-player campaigns and Battlefront II split screen.
 - First-person vehicle cockpits, Intel Mac builds, signed Windows installers,
   SteamCMD server acquisition, server-data bundles, TURN over TCP/TLS, and

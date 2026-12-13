@@ -11,6 +11,7 @@ macro_rules! eprintln {
 pub mod client_log;
 
 pub mod app;
+mod graphics;
 
 /// The first argument that makes the client the 2005 mission recorder the preparation tools run
 /// (`bfe-script-tool`'s commands follow it).

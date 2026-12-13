@@ -21,6 +21,8 @@ use std::path::Path;
 use three::{CoordinateSystem, Matrix4, Vector3};
 
 mod infantry;
+mod targets;
+mod terrain;
 
 // Visibility is independent of execution order. Component probes retain
 // the same semantic role bank as the normal interactive scene.
@@ -351,9 +353,18 @@ fn short_fade(range: &serde_json::Value, long: [f64; 2]) -> [f64; 2] {
 pub(crate) struct TextureOptions{pub compressed:bool,pub max_size:u32,pub capabilities:u32}
 impl TextureOptions{
     pub fn discover(gl:&glow::Context,compressed:bool)->Self{
+        let max_size = unsafe { gl.get_parameter_i32(glow::MAX_TEXTURE_SIZE) }.max(1) as u32;
         let ext=gl.supported_extensions();
         let capabilities=texture_capabilities(|name|ext.contains(name),&unsafe{gl.get_parameter_string(glow::RENDERER)},gl.version().is_embedded);
-        Self{compressed,max_size:unsafe{gl.get_parameter_i32(glow::MAX_TEXTURE_SIZE)}.max(1) as u32,capabilities}
+        if bfe_interface::options::active_renderer_id() != "opengl" {
+            let common = if compressed { crate::graphics::compressed::shared(capabilities) } else { 0 };
+            let compressed = common != 0;
+            let capabilities = if compressed {
+                common | bfe_content_native::textures::BLOCK_ALIGNED_MIPS
+            } else { 0 };
+            return Self { compressed, max_size: crate::graphics::max_texture_size().min(max_size), capabilities };
+        }
+        Self{compressed,max_size,capabilities}
     }
 }
 // The formats the GPU samples itself (texture_format::Capabilities bits). ETC2 is
@@ -637,6 +648,10 @@ impl FlightChart {
 }
 
 pub struct Scene {
+    pub(crate) modern: Option<Box<crate::graphics::World>>,
+    // A modern battle retains valid fallback texture names. The first GL
+    // world draw commits their storage at the current settings and size.
+    gl_targets_deferred: bool,
     pub(crate) spectator: Option<crate::spectator::Spectator>,
     /// Map-relative prepared chart used by the 2005 flight instruments.
     pub(crate) flight_chart: Option<FlightChart>,
@@ -674,6 +689,7 @@ pub struct Scene {
     // Timestamps at the frame's start, the scene's end and the frame's end; result pending; scene mark written.
     resolution_queries:Option<([glow::Query;3],bool,bool)>,
     resolution_query_active:bool,
+    pub(crate) modern_resolution: Option<crate::graphics::ResolutionEvidence>,
     resolution_gpu_ms:f64,
     resolution_scene_ms:f64,
     resolution_cpu_ms:f64,
@@ -908,7 +924,7 @@ const FAR_MIN_LINES: f64 = 540.;
 /// size a supersampled scene already holds a far sample a window pixel),
 /// or with reduced far terrain down to half of that, but no fewer than
 /// FAR_MIN_LINES lines (so a 960x540 scene keeps a full-size far image and a 1920x1080 one gets 960x540).
-fn far_extent(size: [i32; 2], window: [i32; 2], reduced: bool) -> [i32; 2] {
+pub(crate) fn far_extent(size: [i32; 2], window: [i32; 2], reduced: bool) -> [i32; 2] {
     let size = [size[0].min(window[0]).max(1), size[1].min(window[1]).max(1)];
     if !reduced { return size; }
     let scale = (FAR_MIN_LINES / size[1].max(1) as f64).clamp(0.5, 1.);
@@ -1404,7 +1420,9 @@ impl Scene {
         }).transpose()?;
         let mut details = Vec::with_capacity(content.world.len());
         let mut layer_ids = Vec::with_capacity(content.world.len());
-        for mesh in &content.world {
+        let is_swbf2 = content.family == bfe_content_native::GameFamily::Swbf2;
+        let recover_paint = is_swbf2 && !ModOwn::read(&content.mod_changes, map).ground;
+        for mesh in &mut content.world {
             let mut ids = Vec::new();
             if let Some(names) = mesh.material.record["layers"].as_array() {
                 for name in names {
@@ -1413,6 +1431,11 @@ impl Scene {
                         .get(&name.to_lowercase())
                         .ok_or("missing terrain sampler")?;
                     ids.push(content.textures.load(path)?);
+                }
+            }
+            if recover_paint && mesh.material.kind == MaterialKind::Terrain {
+                if let Some(weights) = mesh.geometry.buffers.get_mut(1) {
+                    terrain::restore_aliased_paint(&ids, &mesh.material.record["scales"], weights);
                 }
             }
             layer_ids.push(ids);
@@ -1527,7 +1550,6 @@ impl Scene {
         } else {
             0
         };
-        let is_swbf2 = content.family == bfe_content_native::GameFamily::Swbf2;
         let want_shadows = live || is_swbf2;
         let mut features = [0; L::FEATURES_LENGTH];
         features[L::FEATURES_SHADOWS] = if want_shadows { 4 } else { 0 };
@@ -1686,17 +1708,8 @@ impl Scene {
         load: impl FnMut() -> glow::Context,
     ) -> Result<(Self, MapCamera), String> {
         let (mut scene, camera) = Self::open_prepared_shared(prepared, size, load).await?;
-        let second_queue = scene.is_swbf2;
-        if let Some(online) = &scene.online {
-            if let Some(frame) = &scene.frame {
-                let warm = match scene.resources.framebuffer(frame.target, false, 0) {
-                    Ok(target) => online.combat.particles.warm_mission(&mut scene.bridge, target, second_queue).await,
-                    Err(reason) => bfe_render::effects::check_warm_errors(&scene.bridge.r.core.gl).and(Err(reason)),
-                };
-                if let Err(reason) = warm {
-                    eprintln!("Particle batches will initialize during play: {reason}");
-                }
-            }
+        if !scene.gl_targets_deferred {
+            scene.warm_gl_particles().await;
         }
         Ok((scene, camera))
     }
@@ -1731,6 +1744,29 @@ impl Scene {
             used,
             live, shadow_size,
         } = prepared;
+        // A recorded character performance can run without a network
+        // receiver. It still needs live skin, attachment and cloth meshes.
+        let actor_images = live || characters.is_some();
+        let mut modern = if bfe_interface::options::active_renderer_id() == "opengl" {
+            None
+        } else {
+            match crate::graphics::map::extract(&content, (&layer_ids, &details), (&sky_modes, &sky_seams), &placed, (&foliage, &foliage_images, canopy_leaf), &water, actor_images) {
+                Ok(map) => Some(Box::new(crate::graphics::World::new(map))),
+                Err(reason) => {
+                    eprintln!("graphics: using OpenGL for this map ({reason})");
+                    None
+                }
+            }
+        };
+        if let Some(world) = &mut modern {
+            world.set_ground_reach(ground_reach(&content.map, content.family == bfe_content_native::GameFamily::Swbf2));
+        }
+        if let Some(world) = modern.as_mut().filter(|_| actor_images) {
+            world.water_frame.set_ripple(water.ripple);
+            if let Some(particles) = &prepared_particles {
+                world.set_fountain_foam(particles.textures.get("waterfoam1").copied());
+            }
+        }
         let is_swbf2 = content.family == bfe_content_native::GameFamily::Swbf2;
         let want_shadows = live || is_swbf2;
         let near_scene_end = content.map["distance"]["nearScene"][3]
@@ -1793,6 +1829,12 @@ impl Scene {
                 bridge.r.core.state.reset();
             }
         }
+        if modern.is_some() && actor_images {
+            bridge.actors.enable(&textures);
+        }
+        if modern.is_some() && live {
+            bridge.hud_images.enable();
+        }
         let menu_grid=menu_grid.map(|id|textures[id as usize]);
         for model in &mut menu_models {model.texture=textures[model.texture as usize];}
         let empty = resources.world_fallback(false)?;
@@ -1803,6 +1845,7 @@ impl Scene {
             let white = resources.white_fallback()?;
             bridge.untextured_texture = Some(bridge.r.core.add_texture(resources.texture(white)?));
         }
+        bridge.actors.fallbacks(empty, neutral, bridge.untextured_texture);
         // buildWorld attaches canopy footprints before native source admission.
         // Zero state rows retain the authored billboard LOD in this inspector;
         // the existing tree descriptor still owns grouping and mask geometry.
@@ -1823,6 +1866,7 @@ impl Scene {
         let water_data = &content.map["water"];
         let sea_water = bfe_environment::content::recipe(bfe_environment::layout::environment_recipe::WATER as u32, water_data)["ocean"].as_bool().unwrap_or(false);
         let mut ocean_mask = empty;
+        let mut modern_sea = None;
         if sea_water {
             let data = &content.map["water"];
             let grid = data["grid"]
@@ -1846,6 +1890,9 @@ impl Scene {
             let sample=resources.sample(source,r#"{"wrapS":1001,"wrapT":1001,"wrapR":1001,"min":1003,"mag":1003,"anisotropy":1,"flip":false,"premultiply":false,"alignment":1,"mipmaps":false,"compare":null}"#)?;
             resources.upload(sample)?;
             ocean_mask = bridge.r.core.add_texture(resources.texture(sample)?);
+            if modern.is_some() {
+                modern_sea = Some((grid, pixels));
+            }
         }
         let mut static_content = if let Some(prop_bumps) = prop_bumps {
             let bump_lookup: std::collections::HashMap<String, u32> = prop_bumps
@@ -1922,6 +1969,9 @@ impl Scene {
         } else {
             None
         };
+        if let (Some(world), Some(mean)) = (&mut modern, far_ground_mean) {
+            world.ground_mean(mean);
+        }
         if crate::loading_work::checkpoint().await {
             bridge.r.core.state.reset();
         }
@@ -2008,6 +2058,11 @@ impl Scene {
             if crate::loading_work::checkpoint().await {
                 bridge.r.core.state.reset();
             }
+            if mesh.material.kind == MaterialKind::Terrain && !mesh.material.far {
+                if let (Some(world), Some((full, levels))) = (&mut modern, bridge.terrain_levels(source)) {
+                    world.terrain_levels(mesh_index, full, levels);
+                }
+            }
             let source_blended = bridge.static_source_blended(source);
             if want_shadows && !mesh.material.far && !source_blended
                 && mesh.material.kind != MaterialKind::Terrain {
@@ -2071,6 +2126,16 @@ impl Scene {
                 admitted as u32,
             )?;
             if !mesh.material.far && !source_blended {
+                if let Some(world) = &mut modern {
+                    world.bind_lamp_world(mesh_index, world_id);
+                    if let Some(geometry) = bridge.scenery_geometry(source) {
+                        world.near_scenery(
+                            admitted as u32,
+                            geometry,
+                            bridge.r.world.cell_ranges(world_id),
+                        );
+                    }
+                }
                 near_world_ids.push(world_id);
             }
             if mesh.material.far {
@@ -2085,18 +2150,20 @@ impl Scene {
         // Graphics.farTarget and NearPass.writeImage retain separate images:
         // the shared schedule clears near depth/color before the far image's
         // depth-tested composite. A canvas alias cannot preserve that order.
-        let far_source=resources.source(&serde_json::json!({"width":size[0],"height":size[1],"depth":1,"target":glow::TEXTURE_2D,"format":1023,"dataType":1009,"srgb":false,"renderTarget":true}).to_string())?;
+        let gl_targets_deferred = modern.is_some();
+        let gl_size = if gl_targets_deferred { [1, 1] } else { size };
+        let far_source = resources.source(&frame_image(gl_size))?;
         let far_sample=resources.sample(far_source,r#"{"wrapS":1001,"wrapT":1001,"wrapR":1001,"min":1006,"mag":1006,"anisotropy":1,"flip":false,"premultiply":false,"alignment":1,"mipmaps":false,"compare":null}"#)?;
-        let far_target=resources.target(&serde_json::json!({"width":size[0],"height":size[1],"color":far_sample,"depth":null,"depthBuffer":true,"stencil":false,"samples":0,"resolveDepth":false,"resolveStencil":false,"cube":false}).to_string())?;
+        let far_target = resources.target(&frame_target(gl_size, far_sample, false, 0))?;
         // The canvas keeps its depth in a 24-bit depth and stencil buffer; a
         // depth copy needs the same format on the other side. The target's
         // colour is one byte a pixel and never drawn.
-        let depth_source=resources.source(&serde_json::json!({"width":size[0],"height":size[1],"depth":1,"target":glow::TEXTURE_2D,"format":1027,"dataType":1020,"srgb":false,"renderTarget":true}).to_string())?;
+        let depth_source=resources.source(&serde_json::json!({"width":gl_size[0],"height":gl_size[1],"depth":1,"target":glow::TEXTURE_2D,"format":1027,"dataType":1020,"srgb":false,"renderTarget":true}).to_string())?;
         let depth_sample=resources.sample(depth_source,r#"{"wrapS":1001,"wrapT":1001,"wrapR":1001,"min":1003,"mag":1003,"anisotropy":1,"flip":false,"premultiply":false,"alignment":1,"mipmaps":false,"compare":null}"#)?;
-        let depth_color=resources.source(&serde_json::json!({"width":size[0],"height":size[1],"depth":1,"target":glow::TEXTURE_2D,"format":1028,"dataType":1009,"srgb":false,"renderTarget":true}).to_string())?;
+        let depth_color=resources.source(&serde_json::json!({"width":gl_size[0],"height":gl_size[1],"depth":1,"target":glow::TEXTURE_2D,"format":1028,"dataType":1009,"srgb":false,"renderTarget":true}).to_string())?;
         let depth_color_source = depth_color;
         let depth_color=resources.sample(depth_color,r#"{"wrapS":1001,"wrapT":1001,"wrapR":1001,"min":1003,"mag":1003,"anisotropy":1,"flip":false,"premultiply":false,"alignment":1,"mipmaps":false,"compare":null}"#)?;
-        let depth_target=resources.target(&serde_json::json!({"width":size[0],"height":size[1],"color":depth_color,"depth":depth_sample,"depthBuffer":true,"stencil":true,"samples":0,"resolveDepth":false,"resolveStencil":false,"cube":false}).to_string())?;
+        let depth_target=resources.target(&serde_json::json!({"width":gl_size[0],"height":gl_size[1],"color":depth_color,"depth":depth_sample,"depthBuffer":true,"stencil":true,"samples":0,"resolveDepth":false,"resolveStencil":false,"cube":false}).to_string())?;
         let depth_texture = bridge.r.core.add_texture(resources.texture(depth_sample)?);
         let far_texture = bridge.r.core.add_texture(resources.texture(far_sample)?);
         bridge.set_far_map(far_texture);
@@ -2136,9 +2203,9 @@ impl Scene {
             eprintln!("battle graphics: this driver draws into no half-float image: the scene's colour is 8-bit");
         }
         let frame = if live || is_swbf2 {
-            let source = resources.source(&scene_image(size, wide))?;
+            let source = resources.source(&scene_image(gl_size, wide))?;
             let sample = resources.sample(source, r#"{"wrapS":1001,"wrapT":1001,"wrapR":1001,"min":1006,"mag":1006,"anisotropy":1,"flip":false,"premultiply":false,"alignment":1,"mipmaps":false,"compare":null}"#)?;
-            let target = resources.target(&frame_target(size, sample, true, 0))?;
+            let target = resources.target(&frame_target(gl_size, sample, true, 0))?;
             // The target's own answer at this size: a half-float image the driver did not
             // complete was made 8-bit, and every copy of the scene follows.
             let wide = wide && resources.limits().half_float;
@@ -2160,6 +2227,10 @@ impl Scene {
             let side = crate::look::TABLE_SIDE;
             let source = resources.source(&serde_json::json!({"width":side,"height":side,"depth":side,"target":glow::TEXTURE_3D,"format":1023,"dataType":1009,"srgb":true}).to_string())?;
             resources.source_pixels(source, &table)?;
+            if let Some(world) = &mut modern {
+                world.set_look_table(table);
+                world.set_occlusion(look.occlusion);
+            }
             let sample = resources.sample(source, r#"{"wrapS":1001,"wrapT":1001,"wrapR":1001,"min":1006,"mag":1006,"anisotropy":1,"mipmaps":false,"flip":false,"premultiply":false,"alignment":1,"compare":null}"#)?;
             resources.upload(sample)?;
             let texture = bridge.r.core.add_texture(resources.texture(sample)?);
@@ -2197,10 +2268,11 @@ impl Scene {
                 &textures,
                 &mut far_slot,
                 far_reach,
-                size,
+                gl_size,
                 live,
                 (ocean_mask, stormy),
             )?;
+            host.set_window(size);
             host.swbf2 = is_swbf2;
             host.own = content.map["name"].as_str().is_some_and(|map| content.mod_changes.map_key(map, "water"));
             if host.own {
@@ -2208,6 +2280,9 @@ impl Scene {
             }
             host.set_scene_wide(&mut bridge, &mut resources, frame.as_ref().is_some_and(|f| f.wide))?;
             host.set_settings(&mut bridge, &mut resources, &crate::water_host::Settings::default())?;
+            if let (Some(world), Some(sea), Some((grid, pixels))) = (modern.as_mut(), host.ocean(), modern_sea) {
+                world.admit_ocean(sea, grid, pixels)?;
+            }
             Some(host)
         } else {
             None
@@ -2224,6 +2299,9 @@ impl Scene {
         let storm = if stormy && !own_sky {
             Some(crate::storm_host::StormHost::new(&mut bridge, &mut resources, &content.world, &textures, water_data, &mut far_slot)?)
         } else { None };
+        if let Some(world) = modern.as_mut().filter(|_| storm.is_some()) {
+            world.admit_storm(&content.world);
+        }
         crate::loading_work::frame().await;
         bridge.r.core.state.reset();
         let flyers = crate::sky_host::SkyHost::new(&mut bridge, &mut resources, &content, &textures, &mut far_slot, !mod_own.flyers)?;
@@ -2234,6 +2312,9 @@ impl Scene {
         });
         if let Some(sun) = &mut sun {
             sun.enhanced = !mod_own.sun;
+            if let Some(world) = &mut modern {
+                world.admit_flare(sun, &bridge.r.far.input, &content.world);
+            }
         }
         for (what, own) in [
             ("ground", mod_own.ground),
@@ -2296,6 +2377,9 @@ impl Scene {
                 if r.shadow_dir.is_some() && r.slot < SHADOW_REGION_SLOTS {
                     bridge.r.shadow.statics.regions[r.slot] = Some(r.volume());
                 }
+            }
+            if let Some(world) = &mut modern {
+                world.set_shadow_regions(regions.iter().filter(|r| r.shadow_dir.is_some()).map(LightRegionMeta::volume));
             }
             light_regions = regions;
             if crate::loading_work::checkpoint().await {
@@ -2433,6 +2517,15 @@ impl Scene {
         };
         if let Some(resources) = &mut online {
             resources.combat.map_effects.bind_attachments(&content, &static_content);
+            if let Some(world) = &mut modern {
+                world.particles = resources.combat.particles.modern.take();
+                let mission = resources.combat.mission_effects.as_deref();
+                world.register_shafts(
+                    mission.and_then(|m| m.placed_beams()),
+                    mission.and_then(|m| m.space_dust_batch()),
+                    &content.map,
+                );
+            }
         }
         if let Some(fleet) = online.as_mut().and_then(|r| r.space_fleet.as_mut()) {
             fleet.bind_props(&content, &static_content);
@@ -2455,23 +2548,33 @@ impl Scene {
         } else {
             static_content.records.iter().map(|row| (row[bfe_render::instances::REC_GROUPS] as usize).clamp(1, 4)).sum()
         };
-        let shadows = if want_shadows && shadow_count>0 {
+        let shadows_active = want_shadows && shadow_count > 0;
+        let shadows = if gl_targets_deferred {
+            if shadows_active {
+                crate::shadows::configure_cascades(&mut bridge, shadow_count, shadow_size);
+            }
+            None
+        } else if shadows_active {
             Some(crate::shadows::Shadows::new(&mut bridge, &mut resources, bones,shadow_groups,shadow_count,shadow_size,is_swbf2).await?)
         } else {
             None
         };
         if let Some(l2) = light2_data.as_mut() {
-            unit_shadows_live(&mut bridge, l2, shadows.is_some());
+            unit_shadows_live(&mut bridge, l2, shadows_active);
         }
-        if is_space && shadows.is_some() {
+        if is_space && shadows_active {
             bridge.r.cameras.input[bfe_render::cameras::layout::input::MAX_FAR] = 350.;
         }
-        bridge.r.world.depth_prepass(&mut bridge.r.core, want_shadows && shadow_count > 0)?;
+        if !gl_targets_deferred {
+            bridge.r.world.depth_prepass(&mut bridge.r.core, shadows_active)?;
+        }
         while !bridge.r.frame_reserve_role() {
             crate::loading_work::frame().await;
         }
         crate::loading_work::frame().await;
         let mut scene = Self {
+            gl_targets_deferred,
+            modern,
             spectator: None,
                 flight_chart,
                 water: water_host.take(),
@@ -2493,7 +2596,7 @@ impl Scene {
                 far_target,
                 depth_target,
                 depth_source, depth_color_source, depth_sample, depth_color,
-                render_scale: 1., render_size: size, adaptive_scale:1., resolution_target:0.,resolution_limit:0.,resolution_configured:false,resolution_last_frame:None, resolution:bfe_sim::client::timing::Timing::new(), resolution_fence:None,resolution_queries:None,resolution_query_active:false,resolution_gpu_ms:f64::NAN,resolution_scene_ms:f64::NAN,resolution_cpu_ms:f64::NAN,resolution_cpu_sample:None,resolution_timestamps:None,
+                render_scale: 1., render_size: size, adaptive_scale:1., resolution_target:0.,resolution_limit:0.,resolution_configured:false,resolution_last_frame:None, resolution:bfe_sim::client::timing::Timing::new(), resolution_fence:None,resolution_queries:None,resolution_query_active:false,modern_resolution:None,resolution_gpu_ms:f64::NAN,resolution_scene_ms:f64::NAN,resolution_cpu_ms:f64::NAN,resolution_cpu_sample:None,resolution_timestamps:None,
                 profile_start: None, profile_rss_after: false, direct: false, stage_backdrop: false,
                 post_images, post_mode: 0, aa_wanted: -1, upscaler_wanted: 0, temporal_refused: false, temporal_motion:None, blur_downsize:content.map["post"]["blur"]["downsize"].as_f64().filter(|v|v.is_finite()&&*v>0.).unwrap_or(0.25), bloom_downsize: hdr.map_or(0.25, |h| h.downsize), bloom: false, mod_post: ModPost { bloom: look.as_ref().is_some_and(|l| !l.game_bloom) }, look, soft_focus: false, vehicle_blur:false,vehicle_speed:0.,
                 reduced_far_terrain: false, shadows_enabled: shadow_count>0, shadow_bones:bones, shadow_groups, shadow_size, features, bump_mapping: true, terrain_detail: true, mod_own,
@@ -2623,6 +2726,17 @@ impl Scene {
 
     pub fn log_graphics(&self) {
         self.log_resolution();
+        if let Some(world) = &self.modern {
+            if let Some(presentation) = world.presentation {
+                eprintln!(
+                    "battle graphics: {presentation} shadows={} cascades={} shadow-size={} farReduced={} bump={} terrainEnhanced={} bloom={} softFocus={} distance={}",
+                    self.shadows_enabled, self.features[L::FEATURES_SHADOWS], self.shadow_size,
+                    self.reduced_far_terrain, self.bump_mapping, self.terrain_detail,
+                    self.bloom, self.soft_focus, self.distance_scale,
+                );
+            }
+            return;
+        }
         use bfe_render::post_chain::layout::state;
         eprintln!("battle graphics: scene={:?} canvas={:?} shadows={} farReduced={} bump={} terrainEnhanced={} bloom={} softFocus={} postSteps={}",
             self.render_size, self.size, self.shadows_enabled, self.reduced_far_terrain,
@@ -2646,6 +2760,9 @@ impl Scene {
 
     /// `bloom` is the 2004 bloom and glow setting, `light_bloom` the 2005 game's Light Bloom.
     pub fn set_post_effects(&mut self, bloom: bool, light_bloom: bool, soft_focus: bool, upscaler: &str) -> Result<(),String> {
+        if let Some(world) = &mut self.modern {
+            world.set_upscaler(upscaler);
+        }
         let map_bloom = self.bridge.r.post_chain.input[bfe_render::post_chain::layout::facts::HDR] != 0.;
         let (bloom, light_bloom) = (bloom && !self.mod_post.bloom, light_bloom && !self.mod_post.bloom);
         self.bloom = battle_bloom(self.is_swbf2, map_bloom, bloom, light_bloom);
@@ -2690,6 +2807,9 @@ impl Scene {
     // setting names, and the battle goes on.
     fn configure_post(&mut self)->Result<(),String>{
         use bfe_render::post_chain::layout::mode;
+        if self.gl_targets_deferred {
+            return Ok(());
+        }
         match self.configure_post_images() {
             Err(error) if self.post_mode==mode::TEMPORAL => {
                 eprintln!("battle graphics: the temporal upscaler's images were refused ({error}): the spatial upscaler takes over");
@@ -2822,9 +2942,22 @@ impl Scene {
             canopies.configure(&mut self.bridge,enhanced,self.tree_sun)?;
         }Ok(())
     }
+    pub(crate) fn set_ambient_occlusion(&mut self, choice: &str) {
+        if let Some(world) = &mut self.modern {
+            let authored = self.look.as_ref().and_then(|look| look.occlusion);
+            world.set_occlusion(crate::look::Occlusion::choose(choice, authored));
+        }
+    }
+
     pub fn set_far_terrain(&mut self, reduced: bool) -> Result<(), String> {
         if self.reduced_far_terrain == reduced { return Ok(()); }
         self.reduced_far_terrain = reduced;
+        if let Some(world) = self.modern.as_mut() {
+            world.options.reduced_far = reduced;
+        }
+        if self.gl_targets_deferred {
+            return Ok(());
+        }
         let far = far_extent(self.render_size, self.size, reduced);
         self.bridge.r.core.state.reset();
         self.resources.source_desc(self.far_source, &frame_image(far))?;
@@ -2841,7 +2974,9 @@ impl Scene {
         let size = if effective_scale(self.size, self.render_scale, self.adaptive_scale) > 1.0 {
             size.min(self.size[0].max(self.size[1]).max(1) as usize)
         } else { size };
-        self.bridge.r.world.depth_prepass(&mut self.bridge.r.core, count > 0)?;
+        if !self.gl_targets_deferred {
+            self.bridge.r.world.depth_prepass(&mut self.bridge.r.core, count > 0)?;
+        }
         if self.features[L::FEATURES_SHADOWS] as usize==count&&self.shadow_size==size{return Ok(());}
         if let Some(shadows)=self.shadows.take(){shadows.dispose(&mut self.bridge,&mut self.resources)?;}
         self.features[L::FEATURES_SHADOWS]=count as u32;self.features[L::FEATURES_CSM]=(count>0) as u32;self.shadow_size=size;self.shadows_enabled=count>0;
@@ -2851,7 +2986,13 @@ impl Scene {
         self.bridge.effect_settings(count>0)?;
         self.bridge.r.foliage.configure_shadows(&mut self.bridge.r.core,count>0)?;
         self.bridge.static_world_settings(&self.features,&[0;L::FEATURES_LENGTH])?;
-        if count>0{self.shadows=Some(crate::loading_work::finish(crate::shadows::Shadows::new(&mut self.bridge,&mut self.resources,self.shadow_bones,self.shadow_groups,count,size,self.is_swbf2))?);}
+        if count > 0 {
+            if self.gl_targets_deferred {
+                crate::shadows::configure_cascades(&mut self.bridge, count, size);
+            } else {
+                self.create_gl_shadows()?;
+            }
+        }
         if let Some(l2)=self.light2_data.as_mut(){unit_shadows_live(&mut self.bridge,l2,count>0);}
         self.bridge.r.world.sort(false);self.bridge.r.core.state.reset();Ok(())
     }
@@ -2870,14 +3011,23 @@ impl Scene {
         if !changed{return Ok(());}
         self.delete_resolution_queries();
         if let Some((fence,_))=self.resolution_fence.take(){unsafe{self.bridge.r.core.gl.delete_sync(fence);}}
+        self.modern_resolution = None;
         self.resolution_last_frame=None;self.resolution_cpu_ms=f64::NAN;self.resolution_gpu_ms=f64::NAN;self.resolution_scene_ms=f64::NAN;self.resolution_query_active=false;
         self.resolution_configured=true;self.resolution_target=target;self.resolution_limit=limit;self.render_scale=base;self.adaptive_scale=1.;
         self.resolution.run(15,target,0.,0.,0.,0.);
         let previous=self.render_size;self.resize_scene_targets()?;
-        if previous==self.render_size{self.log_resolution();}
+        if previous == self.render_size && self.modern.is_none() {
+            self.log_resolution();
+        }
         Ok(())
     }
-    pub(crate) fn resolution_frame_begin(&mut self){self.resolution_cpu_sample=self.resolution_enabled().then(CpuSample::now);}
+    pub(crate) fn resolution_frame_begin(&mut self) {
+        self.modern_resolution = None;
+        self.resolution_cpu_sample = self.resolution_enabled().then(CpuSample::now);
+    }
+    pub(crate) fn resolution_restarted(&self) -> bool {
+        self.resolution_last_frame.is_none()
+    }
     pub(crate) fn resolution_presented(&mut self,paused:bool)->Result<(),String>{
         self.resolution_gpu_end();
         if let Some(sample)=self.resolution_cpu_sample.take(){self.adapt_resolution(sample.elapsed_ms(),paused)?;}
@@ -2888,7 +3038,7 @@ impl Scene {
         if let Some((q,_,_))=self.resolution_queries.take(){for q in q{unsafe{core.gl.delete_query(q);}}}
     }
     fn resolution_gpu_begin(&mut self){
-        if !self.resolution_enabled(){return;}
+        if self.modern.is_some() || !self.resolution_enabled(){return;}
         let gl=&self.bridge.r.core.gl;
         // Without a working timer the controller reads the GPU from its fences instead (adapt_resolution).
         if self.resolution_queries.is_none()&&*self.resolution_timestamps.get_or_insert_with(||bfe_render::profile::gpu_timestamps(gl)){unsafe{
@@ -2909,12 +3059,7 @@ impl Scene {
         let marked=core.scene_end_mark.take().is_none();
         if let Some((q,pending,scene))=&mut self.resolution_queries{unsafe{core.gl.query_counter(q[2],glow::TIMESTAMP);}*pending=true;*scene=marked;}
     }
-    pub fn resolution_enabled(&self)->bool{self.resolution_target>0.}
-    pub fn adapt_resolution(&mut self,cpu_ms:f64,paused:bool)->Result<(),String>{
-        if !self.resolution_enabled(){return Ok(());}
-        self.resolution_cpu_ms=cpu_ms;
-        let now=std::time::Instant::now();
-        let interval_ms=self.resolution_last_frame.replace(now).map_or(f64::NAN,|last|now.duration_since(last).as_secs_f64()*1000.);
+    fn gl_resolution_evidence(&mut self) -> (f64, f64) {
         let gl=&self.bridge.r.core.gl;
         if let Some((q,pending,scene))=&mut self.resolution_queries{if *pending&&unsafe{gl.get_query_parameter_u32(q[2],glow::QUERY_RESULT_AVAILABLE)}!=0{
             let [start,mark,end]=q.map(|q|unsafe{gl.get_query_parameter_u64(q,glow::QUERY_RESULT)});
@@ -2930,19 +3075,59 @@ impl Scene {
             if state==glow::WAIT_FAILED{(f64::NAN,f64::NAN)}else{((state==glow::TIMEOUT_EXPIRED) as u8 as f64,sent.elapsed().as_secs_f64()*1000.)}
         }else{(f64::NAN,f64::NAN)};
         self.resolution_fence=unsafe{gl.fence_sync(glow::SYNC_GPU_COMMANDS_COMPLETE,0)}.ok().map(|f|(f,std::time::Instant::now()));
+        (behind, latency)
+    }
+    pub fn resolution_enabled(&self)->bool{self.resolution_target>0.}
+    pub fn adapt_resolution(&mut self,cpu_ms:f64,paused:bool)->Result<(),String>{
+        if !self.resolution_enabled(){return Ok(());}
+        self.resolution_cpu_ms=cpu_ms;
+        let now=std::time::Instant::now();
+        let interval_ms=self.resolution_last_frame.replace(now).map_or(f64::NAN,|last|now.duration_since(last).as_secs_f64()*1000.);
+        let (behind, latency) = if self.modern.is_some() {
+            // A GL sync object only measures interface work on this path.
+            let evidence = self.modern_resolution.take().unwrap_or_default();
+            self.resolution_gpu_ms = evidence.gpu_ms;
+            self.resolution_scene_ms = evidence.scene_ms;
+            (evidence.behind, evidence.latency_ms)
+        } else {
+            self.gl_resolution_evidence()
+        };
         if paused{self.resolution.run(16,0.,0.,0.,0.,0.);return Ok(());}
         // When even the floor could not bring the frame under the line, the cost is not the
         // scene's size: give the controller no GPU evidence, so it holds instead of shrinking.
-        let scale=effective_scale(self.size,self.render_scale,self.adaptive_scale);
-        let floor=effective_scale(self.size,self.render_scale,0.5);
+        // Estimate savings from the workload actually timed. An SDK preset
+        // can round, clamp, or reject the controller's requested scale.
+        let presented = self.modern.as_ref().and_then(|w| w.presentation);
+        let canvas = presented.map_or(self.size, |p| p.output.map(|n| n as i32));
+        let scale = presented.map_or_else(
+            || effective_scale(canvas, self.render_scale, self.adaptive_scale),
+            |p| f64::from(p.input[1]) / f64::from(p.output[1].max(1)),
+        );
+        let floor=effective_scale(canvas,self.render_scale,0.5);
         let (gpu,behind,latency)=if resolution_can_help(self.resolution_gpu_ms,self.resolution_scene_ms,scale,floor,1000./self.resolution_target){(self.resolution_gpu_ms,behind,latency)}else{(f64::NAN,f64::NAN,f64::NAN)};
         let scale=self.resolution.run(17,interval_ms,cpu_ms,gpu,behind,latency);
         if scale!=self.adaptive_scale{self.adaptive_scale=scale;self.resize_scene_targets()?;}
         Ok(())
     }
-    fn log_resolution(&self){
-        let scale=effective_scale(self.size,self.render_scale,self.adaptive_scale);
-        eprintln!("battle resolution: canvas-device={}x{} renderScale={} adaptive={} effective={} scene-device={}x{} target-fps={} GPU-ms={} scene-GPU-ms={} CPU-thread-ms={}",self.size[0],self.size[1],self.render_scale,self.adaptive_scale,scale,self.render_size[0],self.render_size[1],self.resolution_target,self.resolution_gpu_ms,self.resolution_scene_ms,self.resolution_cpu_ms);
+    pub(crate) fn log_resolution(&self) {
+        // A device upscaler may adjust either dimension to meet SDK
+        // requirements. In VR, report the left eye, never the mirror.
+        let (input, output, scale) = if let Some(world) = &self.modern {
+            let Some(p) = world.presentation else { return };
+            (p.input, p.output, f64::from(p.input[0]) / f64::from(p.output[0].max(1)))
+        } else {
+            (
+                self.world_size(),
+                self.size.map(|n| n.max(1) as u32),
+                effective_scale(self.size, self.render_scale, self.adaptive_scale),
+            )
+        };
+        eprintln!(
+            "battle resolution: canvas-device={}x{} renderScale={} adaptive={} effective={} scene-device={}x{} target-fps={} GPU-ms={} scene-GPU-ms={} CPU-thread-ms={}",
+            output[0], output[1], self.render_scale, self.adaptive_scale, scale,
+            input[0], input[1], self.resolution_target, self.resolution_gpu_ms,
+            self.resolution_scene_ms, self.resolution_cpu_ms,
+        );
     }
 
     /// The player's water choices (WATER QUALITY, OCEAN AND SKY, WATER AND
@@ -2950,6 +3135,10 @@ impl Scene {
     pub fn set_water_settings(&mut self, settings: &WaterSettings) -> Result<(), String> {
         // Each Enhanced change of the sky steps aside where a mod brings that thing (`ModOwn`).
         let (enhanced, own) = (settings.ocean == "enhanced", self.mod_own);
+        if let Some(world) = &mut self.modern {
+            world.water_low = settings.quality == "low";
+            world.join_sky_seams = enhanced && !own.sky;
+        }
         if let Some(storm) = &mut self.storm { storm.enabled = enhanced; }
         if let Some(flyers) = &mut self.flyers { flyers.set_enhanced(enhanced && !own.flyers); }
         crate::static_scene::join_sky_seams(&self.static_content, &mut self.bridge, enhanced && !own.sky);
@@ -2972,37 +3161,13 @@ impl Scene {
                 frame.far_samples = far_samples;
             }
         }
-        self.bridge.r.core.state.reset();
-        let far = far_extent(size, self.size, self.reduced_far_terrain);
-        self.resources.source_desc(self.far_source, &frame_image(far))?;
-        self.resources.resize_target(self.far_target, &frame_target(far, self.far_sample, false, self.frame.as_ref().map_or(0, |f| f.far_samples)))?;
-        if let Some(frame) = &self.frame {
-            self.resources.source_desc(frame.source, &scene_image(size, frame.wide))?;
-            self.resources.resize_target(frame.target, &frame_target(size, frame.sample, true, frame.samples))?;
+        if !self.gl_targets_deferred {
+            self.resize_gl_targets(size)?;
         }
-        let depth = particle_depth_extent(size, self.size);
-        for (source, format, data_type) in [(self.depth_source, 1027, 1020), (self.depth_color_source, 1028, 1009)] {
-            self.resources.source_desc(source, &serde_json::json!({"width":depth[0],"height":depth[1],"depth":1,"target":glow::TEXTURE_2D,"format":format,"dataType":data_type,"srgb":false,"renderTarget":true}).to_string())?;
-        }
-        self.resources.resize_target(self.depth_target, &serde_json::json!({"width":depth[0],"height":depth[1],"color":self.depth_color,"depth":self.depth_sample,"depthBuffer":true,"stencil":true,"samples":0,"resolveDepth":false,"resolveStencil":false,"cube":false}).to_string())?;
-        self.image_step[bfe_render::post::STEP_WIDTH] = size[0] as f64;
-        self.image_step[bfe_render::post::STEP_HEIGHT] = size[1] as f64;
-        self.bridge.r.replace_sample_texture(self.depth_texture as usize, self.resources.texture(self.depth_sample)?)?;
-        let half = self.resources.limits().half_float;
-        for &(source, sample, texture, slot, factor) in &self.post_images {
-            use bfe_render::post_chain::layout::{facts as pf, resource as pr};
-            let extent = post_extent(slot, factor, self.size, size);
-            self.resources.source_desc(source, &post_image(extent,slot,half))?;
-            self.resources.upload(sample)?;
-            self.bridge.r.replace_sample_texture(texture as usize, self.resources.texture(sample)?)?;
-            let at = pf::RESOURCES + slot * pr::STRIDE;
-            self.bridge.r.post_chain.input[at + pr::WIDTH] = extent[0] as f64;
-            self.bridge.r.post_chain.input[at + pr::HEIGHT] = extent[1] as f64;
-        }
-        if let Some(host) = &mut self.water { host.resize(&mut self.bridge, &mut self.resources, size)?; }
         self.render_size = size;
-        self.bridge.r.core.state.reset();
-        self.log_resolution();
+        if self.modern.is_none() {
+            self.log_resolution();
+        }
         // Crossing the window's own size changes whether the temporal
         // upscaler stands down; its images follow the mode.
         let mode = self.effective_post_mode();
@@ -3021,6 +3186,9 @@ impl Scene {
     /// over the multisampled choices too.
     pub fn set_antialiasing(&mut self, choice: &str, upscaler: &str) -> Result<(), String> {
         use bfe_render::post_chain::layout::aa;
+        if let Some(world) = &mut self.modern {
+            world.set_antialiasing(choice);
+        }
         let Some(frame) = &mut self.frame else {
             return Ok(());
         };
@@ -3069,6 +3237,11 @@ impl Scene {
             "fxaa-fast" => aa::FAST,
             _ => aa::FXAA,
         };
+        if self.gl_targets_deferred {
+            frame.samples = samples;
+            frame.far_samples = far_samples;
+            return Ok(());
+        }
         // The frame keeps what the driver completed, read back only once the target stands:
         // a count it refused at this size is never asked for again by a later resize.
         if samples != frame.samples {
@@ -3114,17 +3287,19 @@ impl Scene {
         self.canvas = Canvas::new(load(), new_size)?;
         self.resources.canvas = Some(self.canvas.framebuffer);
         self.bridge.r.core.canvas_framebuffer = Some(self.canvas.framebuffer);
-        self.resources.source_desc(
-            self.far_source,
-            &serde_json::json!({"width":new_size[0],"height":new_size[1],"depth":1,"target":glow::TEXTURE_2D,"format":1023,"dataType":1009,"srgb":false,"renderTarget":true}).to_string(),
-        )?;
-        self.resources.resize_target(
-            self.far_target,
-            &frame_target(new_size, self.far_sample, false, self.frame.as_ref().map_or(0, |frame| frame.far_samples)),
-        )?;
-        if let Some(frame) = &self.frame {
-            self.resources.source_desc(frame.source, &scene_image(new_size, frame.wide))?;
-            self.resources.resize_target(frame.target, &frame_target(new_size, frame.sample, true, frame.samples))?;
+        if !self.gl_targets_deferred {
+            self.resources.source_desc(
+                self.far_source,
+                &serde_json::json!({"width":new_size[0],"height":new_size[1],"depth":1,"target":glow::TEXTURE_2D,"format":1023,"dataType":1009,"srgb":false,"renderTarget":true}).to_string(),
+            )?;
+            self.resources.resize_target(
+                self.far_target,
+                &frame_target(new_size, self.far_sample, false, self.frame.as_ref().map_or(0, |frame| frame.far_samples)),
+            )?;
+            if let Some(frame) = &self.frame {
+                self.resources.source_desc(frame.source, &scene_image(new_size, frame.wide))?;
+                self.resources.resize_target(frame.target, &frame_target(new_size, frame.sample, true, frame.samples))?;
+            }
         }
         self.image_step[bfe_render::post::STEP_WIDTH] = new_size[0] as f64;
         self.image_step[bfe_render::post::STEP_HEIGHT] = new_size[1] as f64;
@@ -3165,6 +3340,10 @@ impl Scene {
     pub(crate) fn present_network_timed(&mut self, receiver:&crate::online::receiver::Receiver,
         replay:&crate::online::replay::Replay, history:&crate::online::replay::History,
         camera:&mut MapCamera,dt:f64, camera_dt:f64) {
+        if let Some(characters) = &mut self.characters {
+            characters.set_saber_enhanced(self.saber_enhanced);
+            characters.set_arrivals(self.arrivals_enhanced);
+        }
         (self.infantry.present)(self, receiver, replay, history, camera, dt, camera_dt);
         if let Some(resources) = &mut self.online {
             resources.rumble_feed.frame(receiver, replay, &resources.hud, dt);
@@ -3212,8 +3391,6 @@ impl Scene {
             if let Some(characters) = &mut self.characters {
                 characters.set_hidden_crew(&[]);
                 characters.set_chair_riders(&[]);
-                characters.set_saber_enhanced(self.saber_enhanced);
-                characters.set_arrivals(self.arrivals_enhanced);
             }
             // A ground battlefield's animated props (fans, spinners, swaying
             // lamps, the bridges and gates its mission moves) stand where the
@@ -3315,7 +3492,7 @@ impl Scene {
                 resources.present_swbf2_arcs(
                     receiver,
                     characters,
-                    false,
+                    None,
                     dt.min(8. / 60.),
                     &world,
                     &camera.snapshot().values[..16],
@@ -3353,7 +3530,7 @@ impl Scene {
                 resources.reticle_point(receiver, replay).map(|point| crate::online::hud::Aim { point, project_x: false }));
             resources.hud.aim(&mut self.bridge, camera.snapshot(), reticle, &resources.hulls);
             if let Some((frame, alpha)) = receiver.space.as_ref().and_then(|s| s.sample(receiver.clock.shown)) {
-                frame.draw_lock(alpha, camera.snapshot(), &mut self.bridge);
+                frame.draw_lock(alpha, camera.snapshot(), &mut self.bridge, &mut resources.hud.sight.lock);
             }
             // A mission's voice-overs play from the same view the screens read, whoever made it.
             if let Some(view) = &receiver.mission_view {
@@ -3383,10 +3560,286 @@ impl Scene {
         if let Some(online)=&self.online {client.receiver.observe_mission(&*online.hud,&client.replay);}
         client.receiver.publications.clear();
     }
+    pub(crate) fn presentation(&self, renderer: &str) -> Option<crate::graphics::Presentation> {
+        use bfe_render::post_chain::layout::{aa, mode};
+        if let Some(world) = &self.modern {
+            return world.presentation;
+        }
+        let input = self.world_size();
+        let output = self.size.map(|n| n.max(1) as u32);
+        let method = match self.post_mode {
+            mode::TEMPORAL => "Temporal",
+            mode::SPATIAL if input[0] > output[0] => "SSAA",
+            _ if input == output => "Native",
+            mode::SPATIAL => "Spatial",
+            _ => "Bilinear",
+        };
+        let aa = match (self.frame.as_ref().map_or(0, |f| f.samples), self.fxaa()) {
+            (8, _) => "MSAA 8x",
+            (4, _) => "MSAA 4x",
+            (2, _) => "MSAA 2x",
+            (_, aa::FAST) => "FXAA Fast",
+            (_, aa::FXAA) => "FXAA",
+            _ => "",
+        };
+        Some(crate::graphics::Presentation {
+            backend: if renderer == "opengl" { "OpenGL" } else { "GL fallback" },
+            input, output, method, aa,
+        })
+    }
+
+    /// Use the current predicted head pose before map effects and remote
+    /// animation are filtered. The body camera can still be adjusted by a
+    /// mounted rider, so the final eye matrices are composed after posing.
+    pub(crate) fn begin_headset_frame(&mut self, graphics: &crate::graphics::Context, base: &View) {
+        let Some(online) = &mut self.online else { return };
+        let active = self.modern.is_some() && graphics.frame_clock().runtime;
+        let views = if active { graphics.predict_eyes(base) } else { None };
+        online.begin_headset_frame(active, views.as_ref());
+    }
+
+    pub(crate) fn world_size(&self) -> [u32; 2] {
+        self.render_size.map(|v| v.max(1) as u32)
+    }
+
+    /// An eye's base resolution is the runtime recommendation. Never derive
+    /// its scale or aspect ratio from the size of the desktop mirror.
+    #[cfg(any(windows, target_os = "linux"))]
+    pub(crate) fn eye_scale(&self, sizes: [[u32; 2]; 2]) -> f64 {
+        let smaller = sizes[0][1].min(sizes[1][1]);
+        effective_scale([1, smaller as i32], self.render_scale, self.adaptive_scale)
+    }
+
+    // Both renderers select volumes from the same central view. The two
+    // eye passes must not switch regional shadow maps between submissions.
+    fn prepare_light_regions(&mut self, view: &View, shadow_slots: usize) -> Option<crate::shadows::RegionalShadow> {
+        // The extended block carries every region and static local light of
+        // the map when they fit (every stock world does), so nothing in it
+        // changes as the eye moves; a world with more carries the ones
+        // nearest the eye, chosen again once the eye has moved on.
+        if self.is_swbf2 && (!self.static_locals.is_empty() || !self.light_regions.is_empty()) {
+            let eye = [view.values[32], view.values[33], view.values[34]];
+            let moved = match self.local_pack_eye {
+                None => true,
+                Some(e) => (e[0] - eye[0]).powi(2) + (e[1] - eye[1]).powi(2) + (e[2] - eye[2]).powi(2) > 9.0,
+            };
+            if moved {
+                let chosen_locals = nearest_locals(&self.static_locals, eye);
+                let chosen_regions = nearest_regions(&self.light_regions, eye);
+                let locals_changed = self.local_slots.as_ref() != Some(&chosen_locals);
+                let regions_changed = chosen_regions != self.region_slots;
+                if let Some(l2) = &mut self.light2_data {
+                    if locals_changed {
+                        pack_locals(l2, &self.static_locals, &chosen_locals);
+                    }
+                    if regions_changed {
+                        pack_regions(l2, &mut self.light_regions, &chosen_regions);
+                        for slot in 0..SHADOW_REGION_SLOTS {
+                            self.bridge.r.shadow.statics.regions[slot] = chosen_regions
+                                .get(slot)
+                                .map(|&i| &self.light_regions[i])
+                                .filter(|r| r.shadow_dir.is_some())
+                                .map(|r| r.volume());
+                        }
+                    }
+                    if locals_changed || regions_changed {
+                        self.bridge.r.core.set_light2(l2);
+                    }
+                }
+                self.local_slots = Some(chosen_locals);
+                self.region_slots = chosen_regions;
+                self.local_pack_eye = Some(eye);
+            }
+        }
+        let active_regional_shadow = if self.is_swbf2 && !self.light_regions.is_empty() {
+            select_regional_shadow(&self.light_regions, [view.values[32], view.values[33], view.values[34]], shadow_slots)
+        } else {
+            None
+        };
+        let desired_shadow_slot = if self.shadows_enabled && self.shadows.is_some() {
+            // The GL cache owns only its first four volumes. The modern
+            // receiver publishes the packed light index in Sun::set_lights.
+            active_regional_shadow.as_ref().map(|r| r.slot).filter(|&slot| slot < SHADOW_REGION_SLOTS)
+        } else {
+            None
+        };
+        if self.active_shadow_region != desired_shadow_slot {
+            self.active_shadow_region = desired_shadow_slot;
+            if let Some(l2) = &mut self.light2_data {
+                l2[shader::LIGHT2_META + 2] = desired_shadow_slot.map_or(0.0, |s| (s + 1) as f64);
+                self.bridge.r.core.set_light2(l2);
+            }
+        }
+        active_regional_shadow
+    }
+
+    fn prepare_scenery_view(&mut self, view: &View) {
+        // In the static scenery viewer, step world animations from the view's explicit time.
+        // Live battles keep world animations out of the presentation clock and drive them
+        // explicitly from the fixed 60 Hz simulation tick via `update_animations_sim`.
+        if self.online.is_none() {
+            if !self.static_content.animations.is_empty() {
+                self.static_content.update_animations(view.values[35]);
+            }
+            self.static_content.update_energy(&mut self.bridge, view.values[35]);
+        }
+        if self.static_content.portals.is_active() {
+            let mut wide_proj = view.values[..16].try_into().unwrap_or([0.; 16]);
+            let far = self.far_reach * self.distance_scale;
+            wide_proj[10] = -(far + 0.3) / (far - 0.3);
+            wide_proj[14] = -0.6 * far / (far - 0.3);
+            let view_mat: [f64; 16] = view.values[16..32].try_into().unwrap();
+            let wide_vp = bfe_render::math::mul(&wide_proj, &view_mat);
+            let wide_frustum = bfe_render::math::Frustum::from_matrix(&wide_vp);
+            self.static_content.portals.update(
+                [view.values[32], view.values[33], view.values[34]],
+                &wide_frustum,
+                &wide_vp,
+            );
+        }
+    }
+
+    /// Reuse the same published game poses and HUD as an OpenGL battle.
+    /// The wgpu map and actors have their own draw lists and do not submit a
+    /// GL world pass. Neither predicted headset pose can affect simulation.
+    pub(crate) fn prepare_modern(&mut self, view: &View, eyes: Option<&[View; 2]>) -> Result<(), String> {
+        self.prepare_scenery_view(view);
+        let region = self.prepare_light_regions(view, shader::MAX_LIGHT_REGIONS);
+        if let Some(world) = &mut self.modern {
+            world.anisotropy = self.anisotropy.clamp(1., 16.) as u16;
+            world.options.bump = self.bump_mapping;
+            world.options.terrain_detail = self.terrain_detail && !self.mod_own.ground;
+            world.options.soft_particles = self.online.as_ref().is_some_and(|online| online.soft_particles());
+            world.far_projection = Some([self.far_projection[10] as f32, self.far_projection[14] as f32]);
+            let sun_casts = self.light2_data.as_ref().is_none_or(|lights| lights[shader::LIGHT2_TERRAIN_LIGHT + 1] > 0.5);
+            let count = if self.shadows_enabled && (sun_casts || region.is_some()) { self.features[L::FEATURES_SHADOWS] as usize } else { 0 };
+            world.set_shadow_views(eyes.filter(|_| count != 0), self.is_space);
+            world.set_sun(view, count, self.shadow_size, region.as_ref(), self.light2_data.as_ref());
+            world.place_scenery(
+                &self.static_content, view, self.is_space.then_some(self.near_band),
+                eyes.is_some(), self.floor_shadow.as_ref(), region.as_ref(),
+            );
+            world.set_foliage(view, eyes, self.canopies.as_ref());
+            world.set_flare(view, self.sun.as_ref());
+            world.set_traffic(view, self.flyers.as_mut(), self.far_reach * self.distance_scale);
+            self.water_soldiers.clear();
+            if let Some(online) = self.online.as_ref().filter(|_| self.water.is_some()) {
+                online.soldiers_on_foot(&mut self.water_soldiers);
+                if let Some(characters) = &self.characters {
+                    characters.water_contacts(&mut self.water_soldiers);
+                }
+            }
+            world.water_frame.publish(
+                view, self.water.as_ref(), &self.water_soldiers,
+                self.online.as_ref().map(|o| o.water_collision()),
+            );
+            world.set_storm(view, self.storm.as_mut(), world.water_frame.time());
+            world.set_ocean(view, self.water.as_ref());
+            world.set_post(self.bloom, self.bloom_downsize, self.soft_focus, self.blur_downsize, &self.bridge.r.post_chain.input);
+            if let Some(online) = &mut self.online {
+                online.publish_headset_weather(eyes, &mut self.resources, &mut self.bridge);
+            }
+            world.publish_effects(self.online.as_deref(), &self.bridge, if eyes.is_some() { [0; 2] } else { self.size })?;
+        }
+        let bridge = &mut *self.bridge;
+        bridge.frame_begin_frame();
+        bridge.r.core.input[..shader::FRAME_FLOATS].copy_from_slice(&view.values);
+        bridge.actors.fade = bridge.r.actor_fade;
+        bridge.actors.set_views(eyes);
+        bridge.actors.reflected = self.modern.as_ref()
+            .and_then(|world| world.water_frame.reflected_eyes(view, eyes))
+            .map(|views| views.map(|reflection| {
+                use bfe_render::math::{mul, Frustum};
+                let projection = reflection.values.first_chunk::<16>().unwrap();
+                let inverse = reflection.values[16..].first_chunk::<16>().unwrap();
+                Frustum::from_matrix(&mul(projection, inverse))
+            }));
+        bridge.actors.ship_projection = self.is_space.then_some([self.far_projection[10], self.far_projection[14]]);
+        bridge.actors.ship_parts = 0..0;
+        bridge.actors.shocks.begin();
+        let (mut records, mut bones) = (0, 0);
+        if let Some(online) = &mut self.online {
+            (records, bones) = online.append_visible(bridge, records, bones, eyes);
+        }
+        if let Some(characters) = &mut self.characters {
+            (records, bones) = characters.append_visible(bridge, records, bones, eyes, self.online.as_ref().map(|o| &*o.arcs));
+        }
+        if self.online.is_some() {
+            crate::app::bench::drawn(bridge, &view.values, 0, records, self.characters.as_ref());
+        }
+        let online = &self.online;
+        let mut lamp_visible = |from, to| online.as_ref().is_none_or(|o| o.lamp_visible(from, to));
+        let use_lamps = self.modern.as_mut().is_some_and(|world| {
+            world.begin_lamps(&mut self.lamps, &self.lamp_worlds, &mut bridge.actors, &mut lamp_visible)
+        });
+        if use_lamps {
+            self.lamps.instances(&mut bridge.r.core, records, false, &mut lamp_visible);
+        }
+        if self.shadows_enabled {
+            if let Some(floor) = &self.floor_shadow {
+                floor.apply_instances(&mut bridge.r.core, records);
+            }
+        }
+        if self.shadows_enabled {
+            let shadow_records = self.online.as_ref().map_or(records, |online| online.append_hidden_shadows(bridge, records, bones));
+            bridge.actors.shadow_region = region.map(|light| light.volume);
+            bridge.actors.pose_with_shadows(&bridge.r.core.input, &bridge.r.core.bones, records, shadow_records);
+            bridge.actors.shadow_region = None;
+        } else {
+            bridge.actors.pose(&bridge.r.core.input, &bridge.r.core.bones, 0..records);
+        }
+        bridge.actors.reflected = None;
+        bridge.actors.append_effects(&bridge.r.effects.input, &bridge.r.effects.data, &bridge.r.effects.matrices);
+        if eyes.is_some() {
+            if let Some(online) = self.online.as_deref_mut().filter(|o| o.first_person.enabled) {
+                self.infantry.append_avatar(online, self.characters.as_mut(), bridge);
+            }
+        }
+        if let Some(online) = &self.online {
+            let (count, _) = (self.infantry.append)(&self.infantry, online, bridge);
+            crate::app::bench::drawn_arms(bridge, count);
+            if use_lamps {
+                self.lamps.instances(&mut bridge.r.core, count, true, &mut |from, to| online.lamp_visible(from, to));
+            }
+            bridge.actors.append_view(&bridge.r.core.input, &bridge.r.core.bones, count, online.cameras.arms_scale);
+            bridge.actors.append_view_effects(&bridge.r.view.input, &bridge.r.effects.data, &bridge.r.effects.matrices);
+        }
+        bridge.actors.set_views(None);
+        Ok(())
+    }
+
+    pub(crate) fn modern_canvas(&mut self, hud: bool) -> Result<(), String> {
+        let bridge = &mut *self.bridge;
+        let core = &mut bridge.r.core;
+        core.begin_phase();
+        let gl = &core.gl;
+        // SAFETY: this scene owns a complete, current RGBA canvas. Clear
+        // stale interface pixels before drawing the premultiplied HUD.
+        unsafe {
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(self.canvas.framebuffer));
+            gl.disable(glow::SCISSOR_TEST);
+            gl.color_mask(true, true, true, true);
+            gl.clear_color(0., 0., 0., 0.);
+            gl.clear(glow::COLOR_BUFFER_BIT);
+        }
+        if hud && self.online.is_some() {
+            // GL may have missed several incremental updates while the HUD
+            // was drawn directly on the modern surface.
+            use bfe_render::hud::{IN_UPLOAD, QUADS};
+            bridge.r.hud.input[IN_UPLOAD] = 0.;
+            bridge.r.hud.input[IN_UPLOAD + 1] = (QUADS * 4) as f64;
+            bridge.r.hud.draw(core);
+        }
+        core.end_phase().map(|_| ())
+    }
+
     pub fn draw(&mut self, view: &View) -> Result<(), String> {
         self.draw_selected(view, Component::All)
     }
     fn draw_selected(&mut self, view: &View, component: Component) -> Result<(), String> {
+        if self.gl_targets_deferred {
+            self.activate_gl_targets()?;
+        }
         if self.profile_start.is_none() && self.frame.is_some() && std::env::var_os("BFE_GRAPHICS_TRACE").is_some() {
             self.bridge.r.core.start_profile();
             self.profile_start=Some(std::time::Instant::now());
@@ -3491,29 +3944,7 @@ impl Scene {
                 self.bridge.r.frames.plan.facts[f::TEMPORAL]=1.;
             }
         }
-        // In the static scenery viewer, step world animations from the view's explicit time.
-        // Live battles keep world animations out of the presentation clock and drive them
-        // explicitly from the fixed 60 Hz simulation tick via `update_animations_sim`.
-        if self.online.is_none() {
-            if !self.static_content.animations.is_empty() {
-                self.static_content.update_animations(view.values[35]);
-            }
-            self.static_content.update_energy(&mut self.bridge, view.values[35]);
-        }
-        if self.static_content.portals.is_active() {
-            let mut wide_proj = view.values[..16].try_into().unwrap_or([0.; 16]);
-            let far = self.far_reach * self.distance_scale;
-            wide_proj[10] = -(far + 0.3) / (far - 0.3);
-            wide_proj[14] = -0.6 * far / (far - 0.3);
-            let view_mat: [f64; 16] = view.values[16..32].try_into().unwrap();
-            let wide_vp = bfe_render::math::mul(&wide_proj, &view_mat);
-            let wide_frustum = bfe_render::math::Frustum::from_matrix(&wide_vp);
-            self.static_content.portals.update(
-                [view.values[32], view.values[33], view.values[34]],
-                &wide_frustum,
-                &wide_vp,
-            );
-        }
+        self.prepare_scenery_view(view);
         let canopy_timer = self.bridge.r.core.profile.clock();
         if let Some(canopies)=&self.canopies{canopies.frame(&mut self.bridge,&mut self.resources,view,self.shadows_enabled)?;}
         self.bridge.r.core.profile.cpu("canopy preparation", canopy_timer);
@@ -3639,7 +4070,7 @@ impl Scene {
             })
             .max()
             .unwrap_or(0);
-        if component==Component::All{let first=records;let online_timer=self.bridge.r.core.profile.clock();if let Some(online)=&mut self.online{(records,bones)=online.append(&mut self.bridge,records,bones);}self.bridge.r.core.profile.cpu("replica instance append",online_timer);let characters_timer=self.bridge.r.core.profile.clock();if let Some(c)=&mut self.characters{(records,bones)=c.append(&mut self.bridge,records,bones);}self.bridge.r.core.profile.cpu("character instance append",characters_timer);if self.online.is_some(){crate::app::bench::drawn(&self.bridge,&view.values,first,records,self.characters.as_ref());}}
+        if component==Component::All{let first=records;let online_timer=self.bridge.r.core.profile.clock();if let Some(online)=&mut self.online{(records,bones)=online.append(&mut self.bridge,records,bones);}self.bridge.r.core.profile.cpu("replica instance append",online_timer);let characters_timer=self.bridge.r.core.profile.clock();if let Some(c)=&mut self.characters{(records,bones)=c.append(&mut self.bridge,records,bones,self.online.as_ref().map(|o| &*o.arcs));}self.bridge.r.core.profile.cpu("character instance append",characters_timer);if self.online.is_some(){crate::app::bench::drawn(&self.bridge,&view.values,first,records,self.characters.as_ref());}}
         self.bridge.r.core.profile.cpu("actor instance append",append_timer);
         let lamp_timer = self.bridge.r.core.profile.clock();
         let online=&self.online;
@@ -3649,7 +4080,7 @@ impl Scene {
                 floor.apply_instances(&mut self.bridge.r.core, records);
             }
         }
-        if !self.lamp_worlds.is_empty(){let values=self.lamps.select((1u64<<49,0,0,0),[0.;3],&mut |from,to|online.as_ref().is_none_or(|online|online.lamp_visible(from,to)));for &id in &self.lamp_worlds{self.bridge.world_lamps(id,&values);}}
+        if !self.lamp_worlds.is_empty(){let values=self.lamps.select(crate::lamps::WORLD_KEY,[0.;3],&mut |from,to|online.as_ref().is_none_or(|online|online.lamp_visible(from,to)));for &id in &self.lamp_worlds{self.bridge.world_lamps(id,&values);}}
         self.bridge.r.core.profile.cpu("lamp selection", lamp_timer);
         let motion_timer = self.bridge.r.core.profile.clock();
         if let Some(native)=&mut self.temporal_motion{
@@ -3666,61 +4097,7 @@ impl Scene {
         }
         self.bridge.r.core.profile.cpu("motion preparation", motion_timer);
         let shadow_timer=self.bridge.r.core.profile.clock();
-        // The extended block carries every region and static local light of
-        // the map when they fit (every stock world does), so nothing in it
-        // changes as the eye moves; a world with more carries the ones
-        // nearest the eye, chosen again once the eye has moved on.
-        if self.is_swbf2 && (!self.static_locals.is_empty() || !self.light_regions.is_empty()) {
-            let eye = [view.values[32], view.values[33], view.values[34]];
-            let moved = match self.local_pack_eye {
-                None => true,
-                Some(e) => (e[0] - eye[0]).powi(2) + (e[1] - eye[1]).powi(2) + (e[2] - eye[2]).powi(2) > 9.0,
-            };
-            if moved {
-                let chosen_locals = nearest_locals(&self.static_locals, eye);
-                let chosen_regions = nearest_regions(&self.light_regions, eye);
-                let locals_changed = self.local_slots.as_ref() != Some(&chosen_locals);
-                let regions_changed = chosen_regions != self.region_slots;
-                if let Some(l2) = &mut self.light2_data {
-                    if locals_changed {
-                        pack_locals(l2, &self.static_locals, &chosen_locals);
-                    }
-                    if regions_changed {
-                        pack_regions(l2, &mut self.light_regions, &chosen_regions);
-                        for slot in 0..SHADOW_REGION_SLOTS {
-                            self.bridge.r.shadow.statics.regions[slot] = chosen_regions
-                                .get(slot)
-                                .map(|&i| &self.light_regions[i])
-                                .filter(|r| r.shadow_dir.is_some())
-                                .map(|r| r.volume());
-                        }
-                    }
-                    if locals_changed || regions_changed {
-                        self.bridge.r.core.set_light2(l2);
-                    }
-                }
-                self.local_slots = Some(chosen_locals);
-                self.region_slots = chosen_regions;
-                self.local_pack_eye = Some(eye);
-            }
-        }
-        let active_regional_shadow = if self.is_swbf2 && !self.light_regions.is_empty() {
-            select_regional_shadow(&self.light_regions, [view.values[32], view.values[33], view.values[34]])
-        } else {
-            None
-        };
-        let desired_shadow_slot = if self.shadows_enabled && self.shadows.is_some() {
-            active_regional_shadow.as_ref().map(|r| r.slot)
-        } else {
-            None
-        };
-        if self.active_shadow_region != desired_shadow_slot {
-            self.active_shadow_region = desired_shadow_slot;
-            if let Some(l2) = &mut self.light2_data {
-                l2[shader::LIGHT2_META + 2] = desired_shadow_slot.map_or(0.0, |s| (s + 1) as f64);
-                self.bridge.r.core.set_light2(l2);
-            }
-        }
+        let active_regional_shadow = self.prepare_light_regions(view, SHADOW_REGION_SLOTS);
         if self.shadows_enabled { if let Some(shadows) = &mut self.shadows {
             let shadow_records = self.online.as_ref().map_or(records, |online| {
                 online.append_hidden_shadows(&mut self.bridge, records, bones)
@@ -3935,7 +4312,7 @@ impl Scene {
         let mut bones = self.bridge.r.core.input[i::IN_RECORDS..].chunks_exact(i::REC_STRIDE).take(records)
             .map(|row| (row[i::REC_BONE_AT] + row[i::REC_BONES]) as usize).max().unwrap_or(0);
         if let Some(online) = &mut self.online { (records, bones) = online.append(&mut self.bridge, records, bones); }
-        if let Some(c)=&mut self.characters{(records,bones)=c.append(&mut self.bridge,records,bones);}
+        if let Some(c)=&mut self.characters{(records,bones)=c.append(&mut self.bridge,records,bones,self.online.as_ref().map(|o| &*o.arcs));}
         let online = &self.online;
         self.lamps.instances(&mut self.bridge.r.core, records, false,
             &mut |from, to| online.as_ref().is_none_or(|online| online.lamp_visible(from, to)));
@@ -4189,25 +4566,12 @@ impl Scene {
         Ok(format!("{:x}", Sha256::digest(self.pixels()?)))
     }
     pub fn pixels(&self) -> Result<Vec<u8>, String> {
-        let gl = &self.bridge.r.core.gl;
-        let mut bytes = vec![0; self.size[0] as usize * self.size[1] as usize * 4];
-        unsafe {
-            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(self.canvas.framebuffer));
-            gl.read_pixels(
-                0,
-                0,
-                self.size[0],
-                self.size[1],
-                glow::RGBA,
-                glow::UNSIGNED_BYTE,
-                glow::PixelPackData::Slice(Some(&mut bytes)),
-            );
-            let error = gl.get_error();
-            if error != glow::NO_ERROR {
-                return Err(format!("native scene GL error {error}"));
-            }
+        use crate::graphics::diagnostics::{read_rgba8, Target};
+        let overlay = || read_rgba8(&self.bridge.r.core.gl, self.canvas.framebuffer, self.size, Target::Scene);
+        match &self.modern {
+            Some(world) => world.pixels(self.size, overlay),
+            None => overlay(),
         }
-        Ok(bytes)
     }
 }
 
@@ -4450,9 +4814,8 @@ fn parse_rgb_triplet(s: &str) -> Option<[f64; 3]> {
     Some([r / 255., g / 255., b / 255.])
 }
 
-// The moving casters' regional shadow maps hold four regions: the regions
-// with a shadowed regional light lead the block, and only four of them can
-// have one.
+// GL caches four regional static depth lists. Modern depth is fitted to
+// one active light and can use any currently packed lighting slot.
 const SHADOW_REGION_SLOTS: usize = 4;
 
 // One of the map's static local lights (a point, or a spot with its
@@ -4540,9 +4903,11 @@ fn region_bound(half: [f64; 3], is_sphere: bool, radius: f64, band: f64) -> f64 
 fn select_regional_shadow(
     regions: &[LightRegionMeta],
     eye: [f64; 3],
+    shadow_slots: usize,
 ) -> Option<crate::shadows::RegionalShadow> {
     let mut dir0_scale = 1.0f64;
     for r in regions {
+        if r.slot >= shader::MAX_LIGHT_REGIONS { continue; }
         let w = r.weight(eye);
         if w > 0.0 {
             dir0_scale = dir0_scale.min(1.0 + (r.dir0_scale - 1.0) * w);
@@ -4553,7 +4918,7 @@ fn select_regional_shadow(
     }
     for r in regions {
         if let Some(direction) = r.shadow_dir {
-            if r.slot < SHADOW_REGION_SLOTS && r.weight(eye) > 0.5 {
+            if r.slot < shadow_slots && r.weight(eye) > 0.5 {
                 return Some(crate::shadows::RegionalShadow {
                     slot: r.slot,
                     direction,
@@ -5369,12 +5734,25 @@ mod camera_tests {
         assert_eq!(&l2[shader::LIGHT2_REGION_HALF + 4..shader::LIGHT2_REGION_HALF + 7], &[15.0, -1.0, 0.0]);
         assert_eq!(l2[shader::LIGHT2_REGION_AMB_TOP + 4 + 3], 0.0);
         // Inside both the shadow suppression sphere and the bay box -> regional shadow activates.
-        let active = select_regional_shadow(&metas, [0.0, 0.0, 0.0]).expect("regional shadow inside bay");
+        let active = select_regional_shadow(&metas, [0.0, 0.0, 0.0], SHADOW_REGION_SLOTS).expect("regional shadow inside bay");
         assert_eq!(active.slot, 0);
         assert_eq!(active.volume.half, metas[0].half);
         assert_eq!(active.volume.inverse, metas[0].inverse);
         // Outside the suppression sphere -> global sun shadows stay active.
-        assert!(select_regional_shadow(&metas, [19.0, 0.0, 0.0]).is_none());
+        assert!(select_regional_shadow(&metas, [19.0, 0.0, 0.0], SHADOW_REGION_SLOTS).is_none());
+
+        // Noncasting lights retain their lighting order even when the
+        // first shadowing lamp follows the GL cache's four slots.
+        let mut room = [metas[1]; SHADOW_REGION_SLOTS + 1];
+        room[SHADOW_REGION_SLOTS] = metas[0];
+        for (slot, r) in room.iter_mut().enumerate() { r.slot = slot; }
+        let choose = |room: &[LightRegionMeta]| {
+            select_regional_shadow(room, [0.; 3], shader::MAX_LIGHT_REGIONS).map(|r| r.slot)
+        };
+        assert!(select_regional_shadow(&room, [0.; 3], SHADOW_REGION_SLOTS).is_none());
+        assert_eq!(choose(&room), Some(4));
+        room[4].slot = usize::MAX;
+        assert_eq!(choose(&room), None);
     }
 
     #[test]

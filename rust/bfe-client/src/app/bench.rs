@@ -142,14 +142,40 @@ pub(crate) fn apply_camera(camera: &mut crate::scene::MapCamera) -> bool {
     fixed
 }
 
+// Screenshots used for renderer comparisons must never silently show the
+// fallback renderer, including when uploading the first frame fails.
+fn draw_capture(
+    graphics: &crate::graphics::Context,
+    scene: &mut crate::scene::Scene,
+    view: &crate::scene::View,
+) -> Result<(), String> {
+    graphics.draw_world(scene, view, crate::graphics::Output::Canvas)?;
+    if graphics.id() != "opengl" && scene.modern.is_none() {
+        return Err("Capture fell back to OpenGL while drawing the scene".into());
+    }
+    Ok(())
+}
+
 /// Draw a fixed view of the prepared map through the battle renderer, without
 /// starting a world thread, publishing units, or opening the spawn screen.
 pub(super) fn capture_world(
     opts: &super::cli::StandaloneOptions,
-    load: impl FnMut() -> glow::Context,
+    graphics: &crate::graphics::Context,
 ) -> Result<bool, String> {
-    if let Some(map)=value("fixed_battle"){return fixed::capture(opts,&map,load);}
-    if let Some(path)=value("characters"){return characters::capture(opts,&path,load);}
+    if !opts.desktop_gl
+        && graphics.id() == "opengl"
+        && matches!(std::env::var("BFE_RENDERER").as_deref(), Ok("modern" | "wgpu" | "openxr"))
+        && ["world", "fixed_battle", "characters"].iter().any(|key| value(key).is_some())
+    {
+        return Err("Capture could not start the requested renderer".into());
+    }
+    if let Some(map) = value("fixed_battle") {
+        return fixed::capture(opts, &map, graphics);
+    }
+    if let Some(path) = value("characters") {
+        return characters::capture(opts, &path, graphics);
+    }
+    let load = || graphics.gl();
     let Some(map) = value("world") else { return Ok(false) };
     let root = opts.content_dir.as_ref().ok_or("world capture needs --content-dir")?;
     let out = opts.shots_dir.as_ref().ok_or("world capture needs --shots-dir")?;
@@ -171,7 +197,7 @@ pub(super) fn capture_world(
             .position(|(name, _)| *name == "time").unwrap()];
         view.values[at] = t;
     }
-    scene.draw(&view)?;
+    draw_capture(graphics, &mut scene, &view)?;
     scene.canvas.show();
     let pixels = scene.pixels()?;
     std::fs::create_dir_all(out).map_err(|e| e.to_string())?;
@@ -179,16 +205,15 @@ pub(super) fn capture_world(
     let single_draws = scene.draws;
     eprintln!("bench world capture: {map}, {} segments, {single_draws} draws", scene.admitted);
     if let Some(frames) = value("bench_frames").and_then(|s| s.parse::<usize>().ok()).filter(|&n| n > 0) {
-        use glow::HasContext;
         for _ in 0..8 {
-            scene.draw(&view)?;
+            draw_capture(graphics, &mut scene, &view)?;
         }
-        unsafe { scene.bridge.r.core.gl.finish(); }
+        graphics.finish(&scene.bridge.r.core.gl)?;
         let mut times = Vec::with_capacity(frames);
         for _ in 0..frames {
             let t0 = std::time::Instant::now();
-            scene.draw(&view)?;
-            unsafe { scene.bridge.r.core.gl.finish(); }
+            draw_capture(graphics, &mut scene, &view)?;
+            graphics.finish(&scene.bridge.r.core.gl)?;
             times.push(t0.elapsed().as_secs_f64() * 1000.);
         }
         times.sort_by(f64::total_cmp);

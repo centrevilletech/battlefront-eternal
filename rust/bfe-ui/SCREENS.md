@@ -4,7 +4,7 @@ Every menu, setup, server browser and battle screen follows the single pattern e
 
 ## 1. Where a Screen Lives
 - Screen `.slint` files live under `rust/bfe-ui/ui/screens/<group>.slint` (for example `rust/bfe-ui/ui/screens/main.slint`) and are re-exported from `rust/bfe-ui/ui/gallery.slint` and `rust/bfe-client/ui/overlay.slint`.
-- `rust/bfe-client/build.rs` compiles `ui/overlay.slint` with `with_include_paths(vec![PathBuf::from("../bfe-ui/ui")])`, sharing the single `Theme` global and font registrations across `bfe-ui` and `bfe-client`.
+- With the `game` feature, `rust/bfe-ui/build.rs` compiles the client overlay and the shared screens together. This keeps one `Theme` and one set of font registrations. Standalone builds of `bfe-ui` compile the gallery.
 - **Component & Token Rule**: Screens may only compose `bfe-ui` components (`ScreenFrame`, `PageBrand`, `Wordmark`, `PageTitle`, `PageText`, `PageButton`, `PageTab`, `TabStrip`, `PageList`, `PageListRow`, `OptionRow`, `OptionArrow`, `PageToggle`, `InputField`, `SelectField`, `PageSlider`, `PopupBox`, `PageDialog`, `OfferDialog`, `MovieLayer`, `BackdropMovies`, `PreviewFrame`) and `Theme` tokens (`Theme.menu-theme`, `Theme.bfe-*`). Never hardcode colors, gradients, or font names inside a screen file.
 
 ## 2. How the Rust Model Feeds It

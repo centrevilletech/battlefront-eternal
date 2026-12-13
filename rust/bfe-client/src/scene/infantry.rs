@@ -69,6 +69,25 @@ pub(crate) struct Admission {
 }
 
 impl Admission {
+    /// This runs between the world and arms uploads. It can reuse record
+    /// zero without consuming either pass's record or joint capacity.
+    pub(super) fn append_avatar(
+        &self,
+        online: &mut Replicas,
+        characters: Option<&mut crate::characters::Characters>,
+        bridge: &mut Bridge,
+    ) {
+        match &self.second {
+            Some(second) if second.arms.is_visible() => {
+                if let Some(characters) = characters {
+                    characters.append_avatar(bridge);
+                }
+            }
+            None => online.append_avatar(bridge),
+            _ => {}
+        }
+    }
+
     pub(super) fn classic() -> Self {
         Self {
             poll: |_, world, receiver, now| world.poll_publications(receiver, now),

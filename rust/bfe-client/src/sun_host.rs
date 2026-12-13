@@ -73,6 +73,14 @@ impl SunHost {
         Ok(Some(Self { item, flare_aim: aim, enhanced: true }))
     }
 
+    /// The map's immutable picture, available before the first GL frame.
+    /// storm_host::item reserves the visibility word and the model matrix.
+    /// Skip sunAim too, as frame() only writes it when GL draws the sky.
+    pub(crate) fn picture<'a>(&self, input: &'a [f64]) -> Option<([f64; 3], &'a [f64; 27])> {
+        let start = self.item.slot + 1 + 16 + 4;
+        Some((self.flare_aim, input.get(start..)?.first_chunk()?))
+    }
+
     /// The frame: the sun draws, in the look the sky setting asks for.
     pub fn frame(&self, bridge: &mut Bridge, sunlight: [f64; 3]) {
         let aim = disc_aim(self.flare_aim, sunlight, self.enhanced);
@@ -85,7 +93,7 @@ impl SunHost {
     }
 }
 
-fn disc_aim(flare: [f64; 3], sunlight: [f64; 3], enhanced: bool) -> [f64; 3] {
+pub(crate) fn disc_aim(flare: [f64; 3], sunlight: [f64; 3], enhanced: bool) -> [f64; 3] {
     if enhanced {
         let [x, y, z] = sunlight;
         let length = (x * x + y * y + z * z).sqrt();

@@ -60,6 +60,7 @@ pub(crate) mod shields;
 pub(crate) mod holograms;
 mod lights;
 pub mod particles;
+pub(crate) mod effect_slots;
 
 pub mod atmosphere;
 pub mod steam;

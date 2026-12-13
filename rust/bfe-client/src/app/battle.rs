@@ -3108,7 +3108,9 @@ impl BattleController {
             BattleAuthority::InstantAction { camera, .. } => camera.set_view_range(fade, far),
             BattleAuthority::Online { client, .. } => client.camera.set_view_range(fade, far),
         }
-        if let Err(err)=self.scene.set_post_effects(settings.interface.get_bool("bloom"), settings.interface.get_bool("bloomSwbf2"), settings.interface.get_bool("softFocus"), &settings.interface.get_string("upscaler")){eprintln!("battle settings: post effects not applied: {err}");}
+        let saved_upscaler = settings.interface.get_string("upscaler");
+        let upscaler = saved_upscaler.as_str();
+        if let Err(err)=self.scene.set_post_effects(settings.interface.get_bool("bloom"), settings.interface.get_bool("bloomSwbf2"), settings.interface.get_bool("softFocus"), upscaler){eprintln!("battle settings: post effects not applied: {err}");}
         self.scene.loading_step().await;
         if let Err(err)=self.scene.set_tree_detail(settings.interface.get_string("treeDetail")!="original"){eprintln!("battle settings: tree detail not applied: {err}");}
         if let Err(err)=self.scene.set_vehicle_blur(settings.interface.get_bool("vehicleMotionBlur")){eprintln!("battle settings: vehicle blur not applied: {err}");}
@@ -3117,11 +3119,12 @@ impl BattleController {
         self.scene.loading_step().await;
         if let Err(err)=self.scene.set_far_terrain(settings.interface.get_string("farTerrain") == "reduced"){eprintln!("battle settings: far terrain not applied: {err}");}
         if let Err(err)=self.scene.set_shadows(&settings.interface.get_string("shadows")){eprintln!("battle settings: shadows not applied: {err}");}
+        self.scene.set_ambient_occlusion(&settings.interface.get_string("ambientOcclusion"));
         self.scene.loading_step().await;
         self.scene.set_material_detail(settings.interface.get_bool("bumpMapping"), settings.interface.get_string("terrainDetail") == "enhanced");
         if let Err(err) = self
             .scene
-            .set_antialiasing(&settings.interface.get_string("antialiasing"), &settings.interface.get_string("upscaler"))
+            .set_antialiasing(&settings.interface.get_string("antialiasing"), upscaler)
         {
             eprintln!("battle settings: antialiasing not applied: {err}");
         }
@@ -3772,8 +3775,9 @@ impl BattleController {
     /// 6. **Unified 3D + HUD Draw & Allocation Accounting**: Invokes `scene.draw(&view)`
     ///    and records steady-state render-thread heap allocations after warmup.
 
-    pub fn step_and_draw(
+    pub(crate) fn step_and_draw(
         &mut self,
+        graphics: &crate::graphics::Context,
         dt: f64,
         focused: bool,
         hidden: bool,
@@ -4203,6 +4207,7 @@ impl BattleController {
                 }
                 camera.present(alpha_interp);
                 self.scene.bridge.r.core.profile.cpu("receive/predict",receive_timer);
+                self.scene.begin_headset_frame(graphics, camera.snapshot());
                 self.scene
                     .present_network_timed(receiver, replay, &sender.history, camera, battle_dt, dt);
                 super::bench::observe_tows(receiver);
@@ -4237,6 +4242,7 @@ impl BattleController {
                     return Ok(Some(BattleTransition::LeaveOnline { reason: Some(err) }));
                 }
                 self.scene.bridge.r.core.profile.cpu("receive/predict",receive_timer);
+                self.scene.begin_headset_frame(graphics, client.camera.snapshot());
                 self.scene.online_frame(client, dt);
                 // Every ten seconds: how often and how far the own prediction was corrected,
                 // the command lead, and commands the server ran late.
@@ -4430,7 +4436,7 @@ impl BattleController {
         self.scene.bridge.hud_model.input[H::POST_CHANGE] = f64::from(u8::from(post_change));
         self.scene.bridge.hud_model.stats_line.len = 0;
         if settings.interface.get_bool("showStats") {
-            self.update_stats_line();
+            self.update_stats_line(graphics);
         }
         if self.spawn_ctrl.is_open() && self.mission_screen.is_some() {
             self.sync_ports_cold(&settings.player.profile_name);
@@ -4439,6 +4445,34 @@ impl BattleController {
         // The 2005 boards are pages of their own (the Slint board): the live screen gives way to them, while
         // the player plays and while he waits for his wave with only the count up.
         let board = board_due || self.scoreboard_ctrl.model.is_open();
+        // The first world frame can precede the joining player's own correction.
+        // A spectator never deploys, so the mission camera does not hold for one.
+        let mission_entry = self.mission_screen.is_some() && self.player_spawns == 0 && !own_alive
+            && self.scene.spectator.is_none()
+            && !self.authority.receiver().mission_score.is_some_and(|score| score.outcome.is_some());
+        // Locate once before the mission rejects off-screen labels. Only
+        // the headset path needs the pause transition's value this early.
+        let headset = !overlay_active && !mission_entry && self.scene.modern.is_some()
+            && graphics.id() == "openxr";
+        let early_blur = headset.then(|| self.pause_page.blur_factor(self.pause_menu.is_open));
+        let tracked = early_blur.is_some_and(|blur| blur <= 0.005);
+        let mut eyes = if tracked {
+            super::bench::apply_view(&mut view);
+            let (sight, zoom) = self.scene.online.as_ref().map_or((Default::default(), 1.), |o| {
+                let own = &self.authority.receiver().own;
+                let player = o.hud.scoped && own.alive && self.scene.spectator.is_none()
+                    && !self.spawn_ctrl.is_open() && !board
+                    && o.animated.held_camera(own.id as u32, own.generation as u32).is_none();
+                (o.hud.sight, if player { o.cameras.sight_zoom() } else { 1. })
+            });
+            graphics.hud_frame(&view, sight, zoom).map(|mut frame| {
+                frame.instrument_scale = settings.interface.get_f64("vrHudScale");
+                frame
+            })
+        } else {
+            None
+        };
+        self.scene.bridge.hud_model.batch.track_anchors = eyes.is_some();
         let mission_drawn = if let (Some(screen),Some(replicas)) =
             (&mut self.mission_screen,&self.scene.online) {
             let receiver = self.authority.receiver();
@@ -4449,12 +4483,18 @@ impl BattleController {
             let held = replicas.animated.held(receiver.own.id as u32, receiver.own.generation as u32).is_some();
             (self.scene.spectator.is_none() || receiver.mission_score.is_some_and(|s| s.outcome.is_some())) && !self.pause_menu.is_open && !self.spawn_ctrl.is_open() && !board && screen.draw_live(receiver,&replicas.hud,held,replicas.flags.anchors(),&view,
                 self.spawn_ctrl.view.map_proj,&mut self.scene.bridge.hud_model.batch,self.size,
-                alpha_interp as f32,&mut self.chat,self.elapsed_s * 1000.0)
+                alpha_interp as f32,&mut self.chat,self.elapsed_s * 1000.0,eyes.as_mut())
         } else {false};
         if mission_drawn {
+            // The 2005 mission HUD builds its own batch, bypassing HudModel::build.
+            // Append the player's existing stats line using this game's fonts.
+            if let Some(screen) = self.mission_screen.as_ref().filter(|_| !overlay_active) {
+                let hud = &mut self.scene.bridge.hud_model;
+                screen.art.draw_stats(&mut hud.batch, hud.stats_line.text());
+            }
             // The Enhanced reticle's pictures this frame asked for, for the next frames.
             if let Some(screen) = self.mission_screen.as_mut() {
-                screen.make_sharp(&mut self.scene.bridge.r.core, &mut self.scene.bridge.hud_model.assets);
+                screen.make_sharp(&mut self.scene.bridge);
             }
         }
         self.hud_lists_chat = mission_drawn && self.mission_screen.as_ref().is_some_and(|screen| screen.messages_drawn());
@@ -4493,11 +4533,6 @@ impl BattleController {
         let page_score=self.page_battle.scoreboard&&self.scoreboard_ctrl.model.is_open()&&!self.pause_menu.is_open;
         let pause_groups=self.scene.bridge.r.hud.input[render_hud::IN_GROUPS];
         if (self.authority.family() == GameFamily::Swbf2 && !mission_drawn && self.scene.spectator.is_none()) || self.pause_menu.is_open||page_spawn||page_score {self.scene.bridge.r.hud.input[render_hud::IN_GROUPS]=0.;}
-        // The first world frame can precede the joining player's own correction.
-        // A spectator never deploys, so the mission camera does not hold for one.
-        let mission_entry = self.mission_screen.is_some() && self.player_spawns == 0 && !own_alive
-            && self.scene.spectator.is_none()
-            && !self.authority.receiver().mission_score.is_some_and(|score| score.outcome.is_some());
         let spawn_full = page_spawn && self.spawn_page_opacity() >= 0.999;
         if spawn_full || mission_entry {self.page_battle.direct(&mut view);}
         let motion=match &self.authority{BattleAuthority::InstantAction{replay,..}=>replay.fleet.vehicle_motion(),BattleAuthority::Online{client,..}=>client.replay.fleet.vehicle_motion()};
@@ -4511,21 +4546,43 @@ impl BattleController {
         if !self.pause_menu.is_open && self.bug.picture_due() {
             self.bug.picture_not_taken();
         }
-        let pause_blur = self.pause_page.blur_factor(self.pause_menu.is_open);
+        let pause_blur = early_blur.unwrap_or_else(|| self.pause_page.blur_factor(self.pause_menu.is_open));
         let pause_visual = self.pause_menu.is_open || pause_blur > 0.005;
-        super::bench::apply_view(&mut view);
-        self.scene.set_direct(self.direct_allowed && !overlay_active && !pause_visual && !page_spawn && !page_score);
+        if !tracked {
+            super::bench::apply_view(&mut view);
+        }
+        self.scene.set_direct(graphics.id() == "opengl" && self.direct_allowed && !overlay_active && !pause_visual && !page_spawn && !page_score);
         let behind=if spawn_full {self.page_battle.backdrop()} else {super::page_battle::Backdrop::Draw};
         // Instant Action's world stands still behind the pause menu: its
         // filtered frame is drawn once and shown again once the 0.25 s open
         // blur reaches full strength, until something changes it.
         let frozen=self.pause_menu.is_open&&matches!(self.authority,BattleAuthority::InstantAction{..});
         let key=(self.size,settings.interface.revision,self.pause_page.theme.clone());
-        let kept=frozen&&pause_blur>=0.999&&self.pause_page.kept.as_ref()==Some(&key)&&self.pause_page.blur.show_kept(&self.scene.bridge.r.core.gl,self.scene.canvas.framebuffer);
+        use crate::graphics::Page;
+        let kept = frozen && pause_blur >= 0.999 && self.pause_page.kept.as_ref() == Some(&key)
+            && if self.scene.modern.is_some() {
+                graphics.reuse_page(&mut self.scene, Page::Pause)?
+            } else {
+                self.pause_page.blur.show_kept(&self.scene.bridge.r.core.gl, self.scene.canvas.framebuffer)
+            };
+        let behind = if !kept && behind == super::page_battle::Backdrop::Reuse
+            && !graphics.reuse_deployment(&mut self.scene) {
+            super::page_battle::Backdrop::Draw
+        } else {
+            behind
+        };
         if kept {
         } else if behind==super::page_battle::Backdrop::Draw {
             let _hitch=bfe_render::hitch::span("scene draw");
-            self.scene.draw(&view)?;
+            // Simulation, input and HUD publication above run once. A headset
+            // gets independent eye cameras during play and a panel in menus.
+            let stereo = !overlay_active && !pause_visual && !page_spawn && !page_score && !mission_entry;
+            use crate::graphics::Output;
+            let output = if !stereo { Output::Canvas }
+                else if tracked { Output::Tracked { eyes: eyes.as_ref(), direct: self.direct_allowed } }
+                else if self.direct_allowed { Output::Direct }
+                else { Output::StereoCanvas };
+            graphics.draw_world(&mut self.scene, &view, output)?;
             // Before the menu's blur goes over it: the frame as the player saw it.
             if self.bug.picture_due() && self.pause_menu.is_open {
                 let reading = std::time::Instant::now();
@@ -4547,9 +4604,10 @@ impl BattleController {
                     self.page_battle.draw(&mut self.scene,class,&self.pause_page.theme,self.spawn_ctrl.view.map_proj,&self.spawn_ctrl.model,&self.spawn_port)?;
                     if fade >= 0.999 {
                         self.page_battle.drawn_behind(&self.scene);
+                        graphics.keep_deployment(&mut self.scene);
                     }
                 }
-            } else {
+            } else if !graphics.blur_page(&mut self.scene, Page::Pause, 4.)? {
                 self.pause_page.blur.apply(&self.scene.bridge.r.core.gl,self.scene.canvas.framebuffer,4.);
             }
             self.scene.bridge.r.core.state.reset();
@@ -4557,14 +4615,17 @@ impl BattleController {
         }
         if pause_visual {
             if !kept {
-                let gl=&self.scene.bridge.r.core.gl;
                 let sigma = 6. * pause_blur;
-                if sigma > 0.05 {
+                let filtered = sigma > 0.05 && graphics.blur_page(&mut self.scene, Page::Pause, sigma)?;
+                let gl=&self.scene.bridge.r.core.gl;
+                if sigma > 0.05 && !filtered {
                     self.pause_page.blur.apply(gl,self.scene.canvas.framebuffer,sigma);
                 }
                 self.pause_page.modal=None;
                 self.pause_page.kept=None;
-                if frozen && pause_blur >= 0.999 {
+                if frozen && pause_blur >= 0.999 && filtered {
+                    self.pause_page.kept=Some(key);
+                } else if frozen && pause_blur >= 0.999 && self.scene.modern.is_none() {
                     match self.pause_page.blur.keep(gl) {
                         Ok(())=>self.pause_page.kept=Some(key),
                         Err(err)=>eprintln!("pause backdrop not kept: {err}"),
@@ -4913,13 +4974,17 @@ impl BattleController {
     }
 
     // Format into retained storage; the client overlay supplies CSS-pixel sizing.
-    fn update_stats_line(&mut self) {
+    fn update_stats_line(&mut self, graphics: &crate::graphics::Context) {
         use std::fmt::Write;
         let mean = self.frame_seconds / self.frames.max(1) as f64;
         let fps = if mean > 0. { 1. / mean } else { 0. };
+        let status = self.scene.presentation(graphics.id());
         let line = &mut self.scene.bridge.hud_model.stats_line;
         line.len = 0;
-        let _ = write!(line, "{fps:.0} fps | mean frame {:.2} ms | {}x{} Native", mean * 1000., self.size[0], self.size[1]);
+        let _ = write!(line, "{fps:.0} fps | {:.2} ms", mean * 1000.);
+        if let Some(status) = status {
+            let _ = write!(line, " | {status}");
+        }
         let overflow = &self.scene.bridge.r.instances.overflow;
         if overflow.total_drops() > 0 {
             let _ = write!(

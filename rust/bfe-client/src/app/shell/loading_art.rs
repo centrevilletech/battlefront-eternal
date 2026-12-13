@@ -51,8 +51,10 @@ impl ShellHost {
     pub(super) fn prepare_loading_art(&mut self) {
         if self.loading_art.made == SkinTextures::default() {
             let [segment, accent, eternal_panel, blue_panel] = skin_pictures().map(|picture| {
-                Self::upload_rgba(&self.core.gl, picture.width as i32, picture.height as i32, &picture.rgba)
-                    .map_or(0, |texture| self.core.add_texture(texture))
+                // Generated art lives as long as the shell.
+                Self::loading_picture(
+                    &mut self.core, &mut self.native_images, [picture.width, picture.height], &picture.rgba,
+                ).map_or(0, |(handle, _)| handle)
             });
             self.loading_art.made = SkinTextures { segment, accent, eternal_panel, blue_panel };
         }
@@ -77,7 +79,7 @@ impl ShellHost {
         let manifest = std::fs::File::open(library.path("common/shell/load2.json")?)
             .map_err(|e| format!("2005 loading manifest: {e}"))?;
         let lamps = PreparedLamps::read(manifest)?;
-        let (core, made) = (&mut self.core, &mut self.content_textures);
+        let (core, native, made) = (&mut self.core, &mut self.native_images, &mut self.content_textures);
         let mut upload = |path: &Path| -> Result<(u32, u32, u32), String> {
             let mut bytes = Vec::new();
             std::fs::File::open(path)
@@ -87,9 +89,10 @@ impl ShellHost {
                 return Err("oversized loading picture".into());
             }
             let image = bfe_render::texture_image::decode_png(&bytes, 2048)?;
-            let texture = Self::upload_rgba(&core.gl, image.width as i32, image.height as i32, &image.rgba)?;
+            let (handle, texture) =
+                Self::loading_picture(core, native, [image.width, image.height], &image.rgba)?;
             made.push(texture);
-            Ok((core.add_texture(texture), image.width, image.height))
+            Ok((handle, image.width, image.height))
         };
         let fonts = crate::app::battle::screens::ScreenArt::bitmap_fonts(root, &mut upload);
         let lamp = lamps

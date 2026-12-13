@@ -13,7 +13,7 @@
     "clippy::await_holding_refcell_ref": 1,
     "clippy::box_default": 5,
     "clippy::boxed_local": 1,
-    "clippy::chunks_exact_to_as_chunks": 58,
+    "clippy::chunks_exact_to_as_chunks": 57,
     "clippy::clone_on_copy": 4,
     "clippy::cloned_ref_to_slice_refs": 3,
     "clippy::collapsible_if": 4,

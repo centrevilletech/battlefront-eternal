@@ -1,5 +1,5 @@
-//! The note under the QUALITY PRESET row: the GPU the client draws with, and a warning when it is a
-//! software renderer. A native window has only the GL renderer string to go by.
+//! The note under QUALITY PRESET identifies the active GPU and warns about
+//! software rendering. Use the adapter selected by the active backend.
 
 /// Renderer names that are a CPU rasteriser (`SOFTWARE`), tried in this order.
 const SOFTWARE: [&str; 8] = [
@@ -109,7 +109,7 @@ fn warning(renderer: &str) -> Option<&'static str> {
     software_match(renderer).map(|_| "DRAWN IN SOFTWARE: UPDATE THE GRAPHICS DRIVER")
 }
 
-/// The QUALITY PRESET row's note for `renderer`, the GL renderer string (`gpuNote`).
+/// The QUALITY PRESET row's note for the active renderer (`gpuNote`).
 ///
 /// "GPU: " and the name's first words up to 26 letters, then the warning when there is one. `None`
 /// when the renderer is unknown and there is nothing to warn about.

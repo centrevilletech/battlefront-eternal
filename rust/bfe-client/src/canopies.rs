@@ -70,3 +70,16 @@ impl Canopies {
         Ok(())
     }
 }
+
+// The modern draw reads the same sun-shaded leaves as the GL host. Its own
+// retained selector can run without publishing a GL frame or updating GL state.
+impl Canopies {
+    pub(crate) fn spheres(&self) -> impl ExactSizeIterator<Item = [f64; 4]> + '_ {
+        self.groups.iter().map(|group| group.sphere)
+    }
+
+    pub(crate) fn leaves(&self, id: usize) -> (&[f32], &[f32], &[f32]) {
+        let group = &self.groups[id];
+        (&group.center, &group.size, &group.shade)
+    }
+}

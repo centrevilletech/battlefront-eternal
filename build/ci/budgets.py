@@ -25,7 +25,7 @@ def increases(old, new):
                 yield f"{owner}: {rule} {before} -> {count}"
 
 
-def check(path, actual, base):
+def check(path, actual, base, *, initial=None):
     current = json.loads((ROOT / path).read_bytes())
     if current != actual:
         for label, left, right in (("over budget", current, actual), ("retire allowance", actual, current)):
@@ -34,7 +34,10 @@ def check(path, actual, base):
         raise ValueError(f"{path} must match the current counts (including workspace members)")
     prior = previous(path, base)
     if prior is not None:
-        raised = list(increases(json.loads(prior), current))
+        before = json.loads(prior)
+        for owner, counts in (initial or {}).items():
+            before.setdefault(owner, counts)
+        raised = list(increases(before, current))
         if raised:
             raise ValueError(f"{path} grew since {base}:\n" + "\n".join(raised))
 

@@ -8,6 +8,21 @@ use bfe_render::{
 
 pub fn quality(choice:&str)->(usize,usize){match choice{"off"=>(0,0),"low"=>(2,1024),"medium"=>(3,2048),"ultra"=>(4,4096),_=>(4,2048)}}
 
+/// The shared camera producer needs the cascade extents even when wgpu
+/// owns the depth textures and GL never submits a shadow pass.
+pub(crate) fn configure_cascades(bridge: &mut Bridge, count: usize, size: usize) {
+    let input = &mut bridge.r.cameras.input;
+    // Graphics.applyShadows' high preset and CSM light-space range.
+    input[I::CASCADE_COUNT] = count as f64;
+    input[I::MAP_SIZE] = size as f64;
+    input[I::MAX_FAR] = 300.;
+    input[I::LIGHT_RANGE..I::LIGHT_RANGE + 2].copy_from_slice(&[1., 3000.]);
+    input[I::MARGIN] = 400.;
+    for row in input[I::SHADOW_METADATA..I::SHADOW_METADATA + count * 6].as_chunks_mut::<6>().0 {
+        row.copy_from_slice(&[1., -0.015 / 2999., 0., 1., size as f64, size as f64]);
+    }
+}
+
 /// Active regional directional shadow source (e.g. an interior hangar light
 /// whose volume replaces the suppressed global sun while the camera is inside).
 #[derive(Clone, Copy)]
@@ -89,16 +104,7 @@ impl Shadows {
         bridge.set_shadow_maps(&maps);
         let unit_atlas = (unit_cells > 0).then_some(atlas[0]);
         bridge.r.core.set_unit_maps(unit_atlas.as_slice());
-        let input = &mut bridge.r.cameras.input;
-        // Graphics.applyShadows' high preset and CSM light-space range.
-        input[I::CASCADE_COUNT] = count as f64;
-        input[I::MAP_SIZE] = size as f64;
-        input[I::MAX_FAR] = 300.;
-        input[I::LIGHT_RANGE..I::LIGHT_RANGE + 2].copy_from_slice(&[1., 3000.]);
-        input[I::MARGIN] = 400.;
-        for row in input[I::SHADOW_METADATA..I::SHADOW_METADATA + count * 6].chunks_exact_mut(6) {
-            row.copy_from_slice(&[1., -0.015 / 2999., 0., 1., size as f64, size as f64]);
-        }
+        configure_cascades(bridge, count, size);
         bridge.static_depth_finish()?;
         bridge.r.shadow.admit_native_commands(max_groups);
         bridge.frame_shadow_reserve_frame();

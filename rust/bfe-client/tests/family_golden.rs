@@ -225,8 +225,16 @@ fn a_released_player_settings_file_reads_and_saves_byte_for_byte() {
     let dir = scratch("settings");
     std::fs::write(dir.join("player-settings.json"), RELEASED_SETTINGS).unwrap();
     let mut store = AppSettingsStore::load(paths(&dir));
+    assert_eq!(store.interface.get_string("renderer"), "opengl");
     assert_eq!(store.player.ia_playlist, parse_rotation(Some("nab2:rep,nab2:cis,hot1:imp,nab2:cw,hot1:gcw,nab2")));
     store.save_player().unwrap();
+    assert_eq!(std::fs::read_to_string(dir.join("player-settings.json")).unwrap(), RELEASED_SETTINGS);
+    store.interface.set("renderer", "modern");
+    store.save_player().unwrap();
+    let mut reopened = AppSettingsStore::load(paths(&dir));
+    assert_eq!(reopened.interface.get_string("renderer"), "modern");
+    reopened.interface.set("renderer", "opengl");
+    reopened.save_player().unwrap();
     assert_eq!(std::fs::read_to_string(dir.join("player-settings.json")).unwrap(), RELEASED_SETTINGS);
     let _ = std::fs::remove_dir_all(&dir);
 }

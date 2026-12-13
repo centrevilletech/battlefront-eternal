@@ -38,6 +38,10 @@ optional_crates=(
   xtask
   bfe-parity
   bfe-vectorize
+  bfe-upscale
+  bfe-fsr
+  bfe-metalfx
+  bfe-xess
 )
 for crate in "${optional_crates[@]}"; do
   if [[ -f "rust/${crate}/Cargo.toml" ]]; then

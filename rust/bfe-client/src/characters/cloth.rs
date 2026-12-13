@@ -611,8 +611,12 @@ impl Pool {
         let scratch = all().map(Piece::scratch_len).max().unwrap_or(1);
         let geometry = pool_geometry(vertices, indices)?;
         let geometries = (0..instances * pieces)
-            .map(|_| geometry.register(&mut bridge.r, key))
-            .collect::<Result<Vec<_>, _>>()?;
+            .map(|_| {
+                let id = geometry.register(&mut bridge.r, key)?;
+                bridge.actors.admit_stream(id, &geometry, Default::default());
+                Ok(id)
+            })
+            .collect::<Result<Vec<_>, String>>()?;
         Ok(Self {
             instances: vec![Instance::default(); instances],
             clocks: vec![Clock::default(); instances * pieces],
@@ -712,6 +716,7 @@ impl Pool {
                 let g = self.geometries[k * self.pieces + c];
                 bridge.r.core.geometry_index_sub_data(g, 0, crate::session::bytes(&self.indices));
                 bridge.r.core.geometry_count(g, self.indices.len());
+                bridge.actors.stream_indices(g, &self.indices);
             }
             self.instances[k] = Instance { holder: Some(holder), last: shown, drawn: 0, reset: true };
             k
@@ -769,6 +774,7 @@ impl Pool {
             }
             self.frames[place] = frame;
             bridge.r.core.geometry_buffer_sub_data(self.geometries[place], 0, 0, crate::session::bytes(out));
+            bridge.actors.stream_vertices(self.geometries[place], out.as_chunks::<8>().0, [255; 4]);
             at += n;
         }
         self.moved += 1;

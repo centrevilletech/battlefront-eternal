@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["bfe-family", "bfe-test-alloc", "bfe-wide", "bfe-script", "bfe-storage", "bfe-ui", "bfe-video", "bfe-transport", "bfe-online", "bfe-shell", "bfe-render", "bfe-presentation", "bfe-pose", "bfe-client", "bfe-content-native", "bfe-battle-ui", "sim", "sim-gen", "content", "v8math", "jsrt", "three", "audio", "audio-decode", "basis-transcode", "bfe-environment", "audio-control", "bfe-desktop", "xtask", "bfe-interface", "bfe-server", "bfe-test-gate", "bfe-parity", "bfe-vectorize"]
+members = ["bfe-upscale", "bfe-fsr", "bfe-metalfx", "bfe-xess", "bfe-family", "bfe-test-alloc", "bfe-wide", "bfe-script", "bfe-storage", "bfe-ui", "bfe-video", "bfe-transport", "bfe-online", "bfe-shell", "bfe-render", "bfe-presentation", "bfe-pose", "bfe-client", "bfe-content-native", "bfe-battle-ui", "sim", "sim-gen", "content", "v8math", "jsrt", "three", "audio", "audio-decode", "basis-transcode", "bfe-environment", "audio-control", "bfe-desktop", "xtask", "bfe-interface", "bfe-server", "bfe-test-gate", "bfe-parity", "bfe-vectorize"]
 
 [workspace.dependencies]
 # Slint is used under its GPL-3.0-only option. Keep compiler and runtime in
@@ -12,6 +12,16 @@ i-slint-core = { version = "=1.18.1", default-features = false }
 [patch.crates-io]
 # gilrs finds controllers through /dev/input on Linux; no libudev is linked (see the crate).
 libudev-sys = { path = "libudev-none" }
+# See wgpu-stencil for the dynamic stencil reference required by Vulkan
+# when FemtoVG fills a non-convex path in the desktop or OpenXR menu.
+wgpu-types = { path = "wgpu-stencil" }
+# Vulkan forbids host buffer offsets on function-local types. Keep the
+# matching Naga writer until upstream separates these storage classes.
+naga = { path = "wgpu-spirv" }
+
+[patch."https://github.com/gfx-rs/wgpu"]
+# Keep a single set of naga types across the pinned wgpu source and crates.io.
+naga-types = { version = "=30.0.1" }
 
 [profile.release]
 opt-level = 3

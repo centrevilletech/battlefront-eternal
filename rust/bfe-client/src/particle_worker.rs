@@ -50,6 +50,13 @@ pub(crate) async fn precache(
     bridge: &crate::render_bridge::Bridge,
     batches: impl Iterator<Item = u32>,
 ) -> Result<(), String> {
+    // Creating a second CGL context can synchronously dispatch to AppKit.
+    // A synchronous host (fixed camera, tooling) cannot pump its main queue
+    // here. The normal warm-up on the window context still runs.
+    #[cfg(target_os = "macos")]
+    if !crate::loading_work::paced() {
+        return Ok(());
+    }
     let Some(window) = DISPLAY_CONTEXT.with(|c| c.borrow().upgrade()) else {
         return Ok(());
     };

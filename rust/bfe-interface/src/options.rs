@@ -1,7 +1,11 @@
 //! Option pages, schema, notes, and row builders.
 
-use crate::settings::{SettingValue, Settings, PERFORMANCE_PRESETS};
+use crate::settings::{SettingValue, Settings, PERFORMANCE_PRESETS, VR_HUD_RANGE};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+mod upscaling;
+pub use upscaling::{set_available_upscalers, DeviceUpscaler};
 
 /// Option page descriptor (`PAGES`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -80,18 +84,21 @@ pub enum ApplyMode {
     Map,
     /// Applies on the next battle / mission restart (`"battle"`).
     Battle,
+    /// The window and its graphics device are created at game startup.
+    Restart,
     /// Fixed constant that does not change (`"fixed"`).
     Fixed,
 }
 
 impl ApplyMode {
-    /// Returns the `src/menus/options.js` string identifier (`"live"`, `"map"`, `"battle"`, `"fixed"`).
+    /// Returns the timing identifier for this setting.
     #[inline]
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Live => "live",
             Self::Map => "map",
             Self::Battle => "battle",
+            Self::Restart => "restart",
             Self::Fixed => "fixed",
         }
     }
@@ -297,6 +304,64 @@ const CHOICES_PERFORMANCE_PRESET: [ChoiceItem; 5] = [
     ChoiceItem::s("quality", "HIGH QUALITY"),
 ];
 
+// OpenGL is the default and the only renderer a profile gets without the
+// player choosing another. Every wgpu choice is opt-in and says in its own
+// name that it is experimental, here and in the notes and questions that
+// repeat the name.
+const CHOICES_RENDERER: &[ChoiceItem] = &[
+    ChoiceItem::s("opengl", "OPENGL"),
+    #[cfg(target_os = "macos")]
+    ChoiceItem::s("modern", "WGPU METAL (EXPERIMENTAL)"),
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    ChoiceItem::s("modern", "WGPU VULKAN (EXPERIMENTAL)"),
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    ChoiceItem::s("openxr", "WGPU VR (EXPERIMENTAL)"),
+];
+
+// The saved preference can differ from the running device after a change,
+// a startup fallback or a headset disconnect. Only the window host updates
+// these display facts. Neither publishes any device state to other threads.
+// One index into the Cartesian product of requested and active choices.
+// Zero is the normal OpenGL session even on a build without VR.
+static RENDERER_SESSION: AtomicUsize = AtomicUsize::new(0);
+
+fn renderer_index(id: &str) -> usize {
+    CHOICES_RENDERER
+        .iter()
+        .position(|choice| matches!(choice.value, ChoiceVal::Text(value) if value == id))
+        .unwrap_or(0)
+}
+
+pub(crate) fn renderer_choice(id: &str) -> ChoiceItem {
+    CHOICES_RENDERER[renderer_index(id)]
+}
+
+/// Report the renderer that is actually presenting the game.
+pub fn set_active_renderer(id: &str) {
+    set_renderer_session(id, id);
+}
+
+/// Preserve the backend that actually tried to start. The profile may
+/// contain a different selection after a command-line override or an edit.
+pub fn set_renderer_session(requested: &str, active: &str) {
+    let index = renderer_index(requested) * CHOICES_RENDERER.len() + renderer_index(active);
+    RENDERER_SESSION.store(index, Ordering::Relaxed);
+}
+
+fn renderer_session() -> (ChoiceItem, ChoiceItem) {
+    let index = RENDERER_SESSION.load(Ordering::Relaxed);
+    let count = CHOICES_RENDERER.len();
+    (CHOICES_RENDERER[index / count], CHOICES_RENDERER[index % count])
+}
+
+/// Renderer in use this frame, independent of the next-launch preference.
+pub fn active_renderer_id() -> &'static str {
+    match renderer_session().1.value {
+        ChoiceVal::Text(id) => id,
+        ChoiceVal::Int(_) => unreachable!("renderer choices are text"),
+    }
+}
+
 /// Full-screen display resolution choices (`displayMode`): the desktop's own mode, then the monitor's modes as
 /// the host lists them at run time ([`set_display_modes`]), as the 2004 game's RESOLUTION option offered them.
 const CHOICES_DISPLAY_MODE: [ChoiceItem; 1] = [ChoiceItem::s("desktop", "DESKTOP")];
@@ -340,8 +405,11 @@ fn mode_shape(w: u32, h: u32, desktop: (u32, u32)) -> Option<String> {
     ))
 }
 
-/// An option's choices: its own list, or for `displayMode` the monitor's modes once the host has listed them.
+/// Choices available on the current display and graphics device.
 pub fn choices_of(spec: &OptionSpec) -> &'static [ChoiceItem] {
+    if spec.key == "upscaler" {
+        return upscaling::choices();
+    }
     if spec.key == "displayMode" {
         if let Some(list) = DISPLAY_MODES.read().ok().and_then(|l| *l) {
             return list;
@@ -395,6 +463,17 @@ const CHOICES_UPSCALER: [ChoiceItem; 4] = [
     ChoiceItem::s("temporal", "TEMPORAL"),
 ];
 
+/// Display and cycle from the running fallback without rewriting a profile.
+fn row_value(spec: &OptionSpec, settings: &Settings) -> SettingValue {
+    let value = settings.get(spec.key);
+    if spec.key == "upscaler" {
+        if let Some(active) = value.as_str().and_then(DeviceUpscaler::from_id).and_then(DeviceUpscaler::fallback) {
+            return SettingValue::from(active);
+        }
+    }
+    value
+}
+
 /// Edge antialiasing choices (`antialiasing`).
 const CHOICES_ANTIALIASING: [ChoiceItem; 6] = [
     ChoiceItem::s("off", "OFF"),
@@ -415,6 +494,13 @@ const CHOICES_SHADOWS: [ChoiceItem; 5] = [
     ChoiceItem::s("medium", "MEDIUM"),
     ChoiceItem::s("high", "HIGH"),
     ChoiceItem::s("ultra", "ULTRA"),
+];
+
+const CHOICES_OCCLUSION: [ChoiceItem; 4] = [
+    ChoiceItem::s("map", "MAP DEFAULT"),
+    ChoiceItem::s("low", "LOW"),
+    ChoiceItem::s("high", "HIGH"),
+    ChoiceItem::s("off", "OFF"),
 ];
 
 /// Texture filtering anisotropy choices (`anisotropy`).
@@ -636,8 +722,8 @@ impl OptionSpec {
     }
 }
 
-/// All 57 option specifications in exact `src/menus/options.js` order.
-pub const OPTIONS: [OptionSpec; 70] = [
+/// Option specifications in menu order.
+pub const OPTIONS: [OptionSpec; 73] = [
     // 1..6: Starfighter & key bindings
     // 1. `flightFirstPerson`: starfighter cockpit camera preference (`game` page, live toggle).
     // Default: `false` (3rd-person chase camera); toggles cockpit view in starfighters.
@@ -791,6 +877,27 @@ pub const OPTIONS: [OptionSpec; 70] = [
         None,
         &CHOICES_PERFORMANCE_PRESET,
     ),
+    OptionSpec::choice(
+        "renderer",
+        "video",
+        "RENDERER",
+        None,
+        ApplyMode::Restart,
+        None,
+        CHOICES_RENDERER,
+    ),
+    OptionSpec::slider(
+        "vrHudScale",
+        "video",
+        "VR HUD SIZE",
+        None,
+        ApplyMode::Live,
+        None,
+        VR_HUD_RANGE[0],
+        VR_HUD_RANGE[1],
+        0.05,
+        SliderFormat::Percent,
+    ),
     // 14b. `displayMode`: full-screen output resolution (`desktop`, or one of the monitor's modes as `WxH`).
     // Default: `"desktop"`; another mode switches the display while the game is full screen, with a
     // 15-second keep-or-revert confirmation (OptionsController).
@@ -903,7 +1010,7 @@ pub const OPTIONS: [OptionSpec; 70] = [
         0.05,
         SliderFormat::ScaleX,
     ),
-    // 18. `upscaler`: reconstruction pass used when `renderScale < 1.0` (`off`, `bilinear`, `spatial`, `temporal`).
+    // 18. `upscaler`: reconstruction pass. The running device can add temporal upscalers.
     // Default: `"temporal"`; selects how sub-native 3D frames are reconstructed to window size.
     // Keeps the 2D HUD at native window resolution whenever an upscaler is active.
     OptionSpec::choice(
@@ -953,6 +1060,15 @@ pub const OPTIONS: [OptionSpec; 70] = [
         ApplyMode::Live,
         Some("shadows"),
         &CHOICES_SHADOWS,
+    ),
+    OptionSpec::choice(
+        "ambientOcclusion",
+        "video",
+        "AMBIENT OCCLUSION",
+        None,
+        ApplyMode::Live,
+        None,
+        &CHOICES_OCCLUSION,
     ),
     // 22. `anisotropy`: texture filtering sample count (`1` trilinear up to `16`x anisotropic).
     // Default: `16` (`16X ANISOTROPIC`); selects texture filtering sample count (`1..16`).
@@ -1471,7 +1587,7 @@ pub const OPTIONS: [OptionSpec; 70] = [
 ];
 
 /// Keys in [`OPTIONS`] (`OPTION_KEYS`), in exact table order.
-pub const OPTION_KEYS: [&str; 70] = [
+pub const OPTION_KEYS: [&str; 73] = [
     // 1..6: Starfighter camera, key binding maps, and flight controls.
     "flightFirstPerson",
     "keyBindings",
@@ -1489,6 +1605,8 @@ pub const OPTION_KEYS: [&str; 70] = [
     "physicsRate",
     // 14..26: Video quality preset, frame pacing, upscaling, shadows, textures, water, and distance.
     "performancePreset",
+    "renderer",
+    "vrHudScale",
     "displayMode",
     "interfaceScale",
     "fieldOfView",
@@ -1502,6 +1620,7 @@ pub const OPTION_KEYS: [&str; 70] = [
     "upscaleSharpness",
     "antialiasing",
     "shadows",
+    "ambientOcclusion",
     "anisotropy",
     "textureCompression",
     "waterQuality",
@@ -1621,16 +1740,26 @@ pub fn option_note(
     };
     // The notes of rows with their own (`note`).
     let custom = match key {
+        "vrHudScale" => "LARGER PANELS MOVE TOWARD THE EDGES. AIM AND WORLD MARKERS STAY IN PLACE".to_string(),
+        "ambientOcclusion" => "SOFT CONTACT SHADOWS ON WGPU. MAP DEFAULT FOLLOWS MOD SETTINGS AND IS OFF ON STOCK MAPS".to_string(),
+        "renderScale" if active_renderer_id() == "openxr" =>
+            "SCALES THE 3D VIEW FOR EACH EYE. HUD USES THE HEADSET RESOLUTION".to_string(),
         "renderScale" => match (render_resolution(settings, viewport), viewport) {
             (Some(size), Some([vw, vh])) => format!("3D VIEW {}, WINDOW {vw}X{vh}", size.to_uppercase()),
             _ => String::new(),
         },
         "upscaler" => match settings.get_string("upscaler").as_str() {
+            "off" | "bilinear" if matches!(active_renderer_id(), "modern" | "openxr") =>
+                "LINEAR SCALING OF THE 3D VIEW. HUD STAYS SHARP",
+            "spatial" if active_renderer_id() == "openxr" =>
+                "SHARPENS EACH EYE AT HEADSET RESOLUTION",
+            "temporal" if active_renderer_id() == "openxr" =>
+                "REBUILDS DETAIL OVER TIME FOR EACH EYE SEPARATELY",
             "off" => "STRETCHES THE WHOLE PICTURE, HUD INCLUDED: THE CHEAPEST",
             "bilinear" => "STRETCHES THE 3D VIEW, HUD STAYS SHARP: ALMOST AS CHEAP AS OFF",
             "spatial" => "SHARPER STRETCH: ONE EXTRA PASS AT WINDOW SIZE",
             "temporal" => "REBUILDS DETAIL OVER FRAMES: SEVERAL PASSES AT WINDOW SIZE, HEAVY ON OLD GPUS",
-            _ => "",
+            id => DeviceUpscaler::from_id(id).map_or("", |kind| kind.note(settings.get_f64("renderScale"))),
         }
         .to_string(),
         "fieldOfView" => "DEGREES ACROSS A 16:9 SCREEN. 81 IS THE GAME VIEW, WIDER ON WIDE SCREENS".to_string(),
@@ -1651,6 +1780,21 @@ pub fn option_note(
         } else {
             "TAKES EFFECT WHEN A BATTLE STARTS".to_string()
         },
+        ApplyMode::Restart => {
+            let (requested, active) = renderer_session();
+            let selected = renderer_choice(&settings.get_string("renderer"));
+            if selected == active {
+                format!("USING {}. RESTART THE GAME TO SWITCH RENDERERS", active.label)
+            } else if selected == requested {
+                if selected.value == ChoiceVal::Text("openxr") {
+                    format!("OPENXR UNAVAILABLE. USING {}. START THE HEADSET AND RESTART", active.label)
+                } else {
+                    format!("{} UNAVAILABLE. USING {} FOR THIS SESSION", requested.label, active.label)
+                }
+            } else {
+                format!("USING {}. RESTART TO SWITCH TO {}", active.label, selected.label)
+            }
+        }
         ApplyMode::Fixed => "THE BATTLE ALWAYS RUNS AT 60 HZ".to_string(),
         ApplyMode::Live => String::new(),
     }
@@ -1662,7 +1806,7 @@ pub fn format_option_value(
     settings: &Settings,
     strings: &HashMap<String, String>,
 ) -> String {
-    let val = settings.get(spec.key);
+    let val = row_value(spec, settings);
     match spec.kind {
         // Look up the matching choice item's localized label, or format raw value as fallback.
         OptionKind::Choice => {
@@ -1713,7 +1857,7 @@ pub fn step_option(spec: &OptionSpec, settings: &mut Settings, dir: i32) -> bool
             if choices.len() < 2 {
                 return false;
             }
-            let current = settings.get(spec.key);
+            let current = row_value(spec, settings);
             let idx = choices
                 .iter()
                 .position(|c| c.value.matches(&current))
@@ -1767,7 +1911,7 @@ mod tests {
 
     #[test]
     fn every_settings_key_is_present_with_default_and_page() {
-        assert_eq!(DEFAULTS.len(), 72);
+        assert_eq!(DEFAULTS.len(), 75);
         for def in DEFAULTS {
             assert!(
                 default_for(def.key).is_some(),

@@ -3,9 +3,9 @@ use super::{Batch, BattleContent, Bridge, Particles, Prepared, Resources, MISSIO
 use bfe_render::effects as draw;
 
 pub(super) struct Material {
-    definition: usize,
-    image: usize,
-    settings: [f32; 2],
+    pub(super) definition: usize,
+    pub(super) image: usize,
+    pub(super) settings: [f32; 2],
 }
 
 pub(super) fn materials(content: &BattleContent, prepared: &Prepared) -> Vec<Material> {
@@ -65,7 +65,7 @@ pub(in crate::online) struct Refraction {
 /// its levels cost a quarter of the scene's (a blur frame on Kashyyyk at
 /// a render scale of 1.5 took 2.3 ms on an Apple M4 for its copy, half of
 /// it in the mip levels of a 2560 pixel copy nothing reads).
-fn copy_size(screen: [i32; 2], window: [i32; 2]) -> [i32; 2] {
+pub(crate) fn copy_size(screen: [i32; 2], window: [i32; 2]) -> [i32; 2] {
     if window[0] <= 0 || window[1] <= 0 { return screen; }
     if screen[0] > window[0] || screen[1] > window[1] {
         let half = screen.map(|v| (v / 2).max(1));
@@ -177,7 +177,7 @@ impl Refraction {
                     .prepare_batch(&bridge.r.core, handle, MISSION_CAPACITY);
                 let slot = particles.batches.len();
                 particles.batches.push(Batch {
-                    handle,
+                    target: super::BatchTarget::Effect(handle),
                     analytic: false,
                     at: particles.words,
                     stride: 21,

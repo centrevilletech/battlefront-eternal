@@ -66,8 +66,8 @@ impl Default for Bolt{fn default()->Self{Self{active:false,classic:false,def:0,s
 #[derive(Clone,Copy,Default)]struct Joint{on:bool,base:Q,applied:Q,offset:Q}
 // Fixed arc and joint banks cover a full body or shield shock.
 // Their descriptors are reused on every strike instead of allocating paths.
-#[derive(Clone,Copy)]struct Shock{on:bool,generation:f64,age:f64,life:f64,strength:f64,rgb:[f64;3],seed:u32,flicker:f64,next_flicker:f64,next_arcs:f64,next_twitch:f64,arcs:[Arc;lim::ARCS],arc_count:usize,joints:[Joint;lim::JOINTS],impact:V}
-impl Default for Shock{fn default()->Self{Self{on:false,generation:0.,age:0.,life:0.,strength:0.,rgb:[0.;3],seed:0,flicker:1.,next_flicker:0.,next_arcs:0.,next_twitch:0.,arcs:[Arc::default();lim::ARCS],arc_count:0,joints:[Joint::default();lim::JOINTS],impact:V::default()}}}
+#[derive(Clone,Copy)]struct Shock{on:bool,generation:f64,age:f64,life:f64,strength:f64,rgb:[f64;3],seed:u32,flicker:f64,next_flicker:f64,next_arcs:f64,next_twitch:f64,arm_arcs:bool,arcs:[Arc;lim::ARCS],arc_count:usize,joints:[Joint;lim::JOINTS],impact:V}
+impl Default for Shock{fn default()->Self{Self{on:false,generation:0.,age:0.,life:0.,strength:0.,rgb:[0.;3],seed:0,flicker:1.,next_flicker:0.,next_arcs:0.,next_twitch:0.,arm_arcs:false,arcs:[Arc::default();lim::ARCS],arc_count:0,joints:[Joint::default();lim::JOINTS],impact:V::default()}}}
 #[derive(Clone,Copy,Default)]struct Spark{p:V,v:V,age:f64,life:f64,floor:f64,bounced:bool,rgb:[f64;3]}
 #[derive(Default,Deserialize)]pub struct Actor{#[serde(skip)]pub node_start:Option<usize>,pub parents:Vec<i32>,pub bones:Vec<usize>,pub low:Vec<usize>,pub chest:Option<usize>,pub twitch:Vec<(usize,f64)>}
 // Collision is an existing foreign owner. Its host callback returns a hit fact;
@@ -75,24 +75,185 @@ impl Default for Shock{fn default()->Self{Self{on:false,generation:0.,age:0.,lif
 pub trait Collision{fn cast(&mut self,from:V,dir:V,length:f64)->Option<(f64,V)>;}
 pub struct EmptyCollision;
 impl Collision for EmptyCollision{fn cast(&mut self,_:V,_:V,_:f64)->Option<(f64,V)>{None}}
+/// Power events already name their participants. An absent target is a fixed
+/// endpoint, including blocks, misses and hits whose original life is gone.
+#[derive(Clone, Copy)]
+pub struct PowerEndpoints {
+    pub shooter: Option<usize>,
+    pub target: Option<usize>,
+}
+
+/// One Classic bolt's emitted strands, before the host batches by texture.
+/// Both ranges refer to the shared frame banks. Indices are absolute.
+pub struct Ribbon {
+    pub definition: usize,
+    pub vertices: std::ops::Range<usize>,
+    pub indices: std::ops::Range<usize>,
+}
+
+/// An admitted world-space rig keeps its animator's pose read-only. A local
+/// shock rotation R around the posed joint W acts on a descendant's world
+/// or skin matrix by W R W^-1. Combine those changes from root to tip once,
+/// then share them between the effect anchors and each visible draw.
+pub struct Reaction {
+    nearest: Vec<usize>,
+    parent: Vec<usize>,
+    changes: Vec<Matrix4>,
+    ready: bool,
+}
+
+impl Reaction {
+    fn new(actor: &Actor, parent: impl Fn(usize) -> Option<usize>) -> Option<Self> {
+        if actor.twitch.is_empty() {
+            return None;
+        }
+        let n = actor.parents.len();
+        let parents: Vec<_> = (0..n).map(|i| parent(i).filter(|&p| p != i && p < n)).collect();
+        let mut nearest = vec![NONE; n];
+        for (bone, slot) in nearest.iter_mut().enumerate() {
+            let mut next = Some(bone);
+            for _ in 0..n {
+                let Some(at) = next else { break };
+                if *slot == NONE {
+                    *slot = actor.twitch.iter().position(|&(j, _)| j == at).unwrap_or(NONE);
+                }
+                next = parents[at];
+            }
+            if next.is_some() {
+                return None; // Invalid cycle in the source rig.
+            }
+        }
+        let parent = actor.twitch.iter().map(|&(bone, _)| {
+            parents[bone].map_or(NONE, |p| nearest[p])
+        }).collect();
+        Some(Self { nearest, parent, changes: vec![Matrix4::default(); actor.twitch.len()], ready: false })
+    }
+
+    fn update(&mut self, actor: &Actor, nodes: &[f64], joints: &[f64]) {
+        let mut local = [Matrix4::default(); lim::JOINTS];
+        for (i, &(bone, _)) in actor.twitch.iter().enumerate() {
+            let row = &joints[i * jo::STRIDE..];
+            if row[jo::ON] == 0. {
+                return;
+            }
+            let q = &row[jo::QUATERNION..];
+            let mut rotation = Matrix4::default();
+            rotation.make_rotation_from_quaternion(&Q::new(q[0], q[1], q[2], q[3]));
+            let at = actor.node_start.unwrap() + bone * no::STRIDE + no::MATRIX;
+            let mut world = Matrix4::default();
+            world.elements.copy_from_slice(&nodes[at..at + 16]);
+            let mut inverse = world;
+            inverse.invert();
+            if inverse.elements[15] == 0. {
+                return;
+            }
+            world.multiply(&rotation).multiply(&inverse);
+            if !world.elements.iter().all(|&v| (v as f32).is_finite()) {
+                return;
+            }
+            local[i] = world;
+        }
+        for (i, change) in self.changes.iter_mut().enumerate() {
+            *change = local[i];
+            let mut ancestor = self.parent[i];
+            while ancestor != NONE {
+                change.premultiply(&local[ancestor]);
+                ancestor = self.parent[ancestor];
+            }
+            if !change.elements.iter().all(|&v| (v as f32).is_finite()) {
+                return;
+            }
+        }
+        self.ready = true;
+    }
+
+    pub fn place(&self, bone: usize, world: &mut Matrix4) {
+        if let Some(change) = self.nearest.get(bone).and_then(|&i| self.changes.get(i)) {
+            world.premultiply(change);
+        }
+    }
+
+    /// Transform only the copy being submitted to the renderer.
+    pub fn apply_palette(&self, skin: &mut [f32]) {
+        for (&joint, row) in self.nearest.iter().zip(skin.as_chunks_mut::<16>().0) {
+            let Some(change) = self.changes.get(joint) else { continue };
+            let mut m = Matrix4 {
+                elements: row.map(f64::from),
+            };
+            m.premultiply(change);
+            let posed = m.elements.map(|v| v as f32);
+            if posed.iter().all(|v| v.is_finite()) {
+                row.copy_from_slice(&posed);
+            }
+        }
+    }
+}
+
 pub struct Lightning{
+ reactions: Vec<Option<Box<Reaction>>>,
+ pub ribbons: Vec<Ribbon>,
  pub used:Vec<u32>,pub unit_order:Vec<u32>,pub aim:Vec<u32>,pub readers:Vec<u32>,pub follows:Vec<u32>,pub frame:[f64;f::STRIDE],pub units:Vec<f64>,pub nodes:Vec<f64>,pub spawn:[f64;sp::STRIDE],pub held:Vec<f64>,pub output:Vec<f64>,pub shocks_output:Vec<f64>,pub joints:Vec<f64>,pub lights:Vec<f64>,pub capsules:Vec<f32>,pub view_capsules:Vec<f32>,pub positions:Vec<f32>,pub uvs:Vec<f32>,pub colors:Vec<f32>,pub indices:Vec<u32>,pub counts:[u32;h::STRIDE],
  shock_order:Vec<usize>,shield_order:Vec<usize>,defs:Vec<Definition>,bolts:Vec<Bolt>,order:Vec<usize>,shocks:Vec<Shock>,shields:Vec<Shock>,charges:Vec<Shock>,actors:Vec<Actor>,sparks:Vec<Spark>,time:f64,enhanced:bool,main:Path,worlds:[Matrix4;lim::NODES_PER_UNIT],view:bool,
 }
-impl Default for Lightning{fn default()->Self{Self{used:vec![0;lim::UNITS],unit_order:vec![0;lim::UNITS],aim:vec![0;lim::UNITS],readers:vec![0;lim::UNITS],follows:vec![0;lim::BOLTS],frame:[0.;f::STRIDE],units:vec![0.;lim::UNITS*u::STRIDE],nodes:Vec::new(),spawn:[0.;sp::STRIDE],held:vec![0.;lim::BOLTS*3],output:vec![0.;lim::BOLTS*bo::STRIDE],shocks_output:vec![0.;lim::UNITS*so::STRIDE],joints:vec![0.;lim::UNITS*lim::JOINTS*jo::STRIDE],lights:vec![0.;lim::LIGHTS*li::STRIDE],capsules:vec![0.;lim::CAPSULES*ca::STRIDE],view_capsules:vec![0.;lim::CAPSULES*ca::STRIDE],positions:vec![0.;lim::VERTICES*3],uvs:vec![0.;lim::VERTICES*2],colors:vec![0.;lim::VERTICES*4],indices:vec![0;lim::VERTICES*3],counts:[0;h::STRIDE],shock_order:Vec::with_capacity(lim::UNITS),shield_order:Vec::with_capacity(lim::UNITS),defs:Vec::new(),bolts:vec![Bolt::default();lim::BOLTS],order:Vec::with_capacity(lim::BOLTS),shocks:vec![Shock::default();lim::UNITS],shields:vec![Shock::default();lim::UNITS],charges:vec![Shock::default();lim::UNITS],actors:(0..lim::UNITS).map(|_|Actor::default()).collect(),sparks:Vec::with_capacity(lim::SPARKS),time:0.,enhanced:false,main:Path::default(),worlds:[Matrix4::default();lim::NODES_PER_UNIT],view:false}}}
+impl Default for Lightning{fn default()->Self{Self{reactions:(0..lim::UNITS).map(|_|None).collect(),ribbons:Vec::with_capacity(lim::BOLTS),used:vec![0;lim::UNITS],unit_order:vec![0;lim::UNITS],aim:vec![0;lim::UNITS],readers:vec![0;lim::UNITS],follows:vec![0;lim::BOLTS],frame:[0.;f::STRIDE],units:vec![0.;lim::UNITS*u::STRIDE],nodes:Vec::new(),spawn:[0.;sp::STRIDE],held:vec![0.;lim::BOLTS*3],output:vec![0.;lim::BOLTS*bo::STRIDE],shocks_output:vec![0.;lim::UNITS*so::STRIDE],joints:vec![0.;lim::UNITS*lim::JOINTS*jo::STRIDE],lights:vec![0.;lim::LIGHTS*li::STRIDE],capsules:vec![0.;lim::CAPSULES*ca::STRIDE],view_capsules:vec![0.;lim::CAPSULES*ca::STRIDE],positions:vec![0.;lim::VERTICES*3],uvs:vec![0.;lim::VERTICES*2],colors:vec![0.;lim::VERTICES*4],indices:vec![0;lim::VERTICES*3],counts:[0;h::STRIDE],shock_order:Vec::with_capacity(lim::UNITS),shield_order:Vec::with_capacity(lim::UNITS),defs:Vec::new(),bolts:vec![Bolt::default();lim::BOLTS],order:Vec::with_capacity(lim::BOLTS),shocks:vec![Shock::default();lim::UNITS],shields:vec![Shock::default();lim::UNITS],charges:vec![Shock::default();lim::UNITS],actors:(0..lim::UNITS).map(|_|Actor::default()).collect(),sparks:Vec::with_capacity(lim::SPARKS),time:0.,enhanced:false,main:Path::default(),worlds:[Matrix4::default();lim::NODES_PER_UNIT],view:false}}}
 impl Lightning{
  // Definitions are immutable resource admission, outside displayed frames.
  // The returned index also selects the Classic texture on the host.
  pub fn definition(&mut self,def:Definition)->usize{let id=self.defs.len();self.defs.push(def);id}
  // Actor admission allocates only cold topology. Parent indices must precede
  // children; invalid and oversized nodes are ignored without frame panics.
- pub fn actor(&mut self,id:usize,mut actor:Actor)->usize{if id>=lim::UNITS{return NONE;}self.shocks[id].joints=[Joint::default();lim::JOINTS];let n=actor.parents.len().min(lim::NODES_PER_UNIT);actor.parents.truncate(n);for (i,p) in actor.parents.iter_mut().enumerate(){if *p>=i as i32{*p = -1;}}
+ pub fn actor(&mut self,id:usize,mut actor:Actor)->usize{if id>=lim::UNITS{return NONE;}self.reactions[id] = None;
+  self.shocks[id].joints = [Joint::default(); lim::JOINTS];
+  self.shocks[id].next_twitch = 0.;
+  self.shocks[id].next_arcs = 0.;
+  self.shocks[id].arc_count = 0;
+  let n=actor.parents.len().min(lim::NODES_PER_UNIT);actor.parents.truncate(n);for (i,p) in actor.parents.iter_mut().enumerate(){if *p>=i as i32{*p = -1;}}
   actor.bones.retain(|i|*i<n);actor.bones.truncate(n);actor.low.retain(|i|*i<n);actor.low.truncate(n);actor.twitch.retain(|(i,_)|*i<n);actor.twitch.truncate(lim::JOINTS);actor.chest=actor.chest.filter(|i|*i<n);let start=self.actors[id].node_start.unwrap_or(self.nodes.len());
   // Local pose slabs are admitted with the actor, not reserved for the whole
   // army. Reusing a host slot retains its slab through subsequent lives.
   if self.actors[id].node_start.is_none(){self.nodes.resize(start+lim::NODES_PER_UNIT*no::STRIDE,0.);}
   actor.node_start=Some(start);self.actors[id]=actor;start
  }
+ /// Already posed actors supply world matrices and their real parent links
+ /// separately. Their joint output is an offset from identity, so the
+ /// animator's transforms are never overwritten or applied twice.
+ pub fn world_actor(&mut self, id: usize, mut actor: Actor, parent: impl Fn(usize) -> Option<usize>) -> usize {
+    actor.parents.fill(-1);
+    let start = self.actor(id, actor);
+    if start != NONE {
+        let actor = &self.actors[id];
+        for &(bone, _) in &actor.twitch {
+            let at = start + bone * no::STRIDE + no::QUATERNION;
+            self.nodes[at..at + 4].copy_from_slice(&[0., 0., 0., 1.]);
+        }
+        self.reactions[id] = Reaction::new(actor, parent).map(Box::new);
+    }
+    start
+ }
+
+ /// Only the body bank owns a skinned overlay. Riders, walkers and held
+ /// soldiers can still have a visible body even when they cannot twitch.
+ pub fn visible_shock(&self, id: usize) -> Option<&[f64; so::STRIDE]> {
+    if id >= lim::UNITS || !self.enhanced || self.actors[id].parents.is_empty() {
+        return None;
+    }
+    let row = self.shocks_output[id * so::STRIDE..].first_chunk::<{so::STRIDE}>()?;
+    (row[so::ACTIVE] == 1. && row[so::SHOW] == 1. && row[so::SHIELD] == 0.
+        && row[so::AGE] >= 0. && row[so::AGE] < row[so::LIFE] && row[so::LIFE].is_finite()
+        && self.same(id, row[so::GENERATION]) && self.fact(id, u::LISTED) != 0.
+        && self.fact(id, u::SHOWN) != 0. && self.fact(id, u::BODY_VISIBLE) != 0.).then_some(row)
+ }
+
+ fn showing_shock(&self, id: usize) -> bool {
+    self.visible_shock(id).is_some() && self.fact(id, u::DEAD) == 0.
+        && self.fact(id, u::WALKER) == 0. && self.fact(id, u::SEAT) == 0. && self.fact(id, u::HELD) == 0.
+ }
+
+ pub fn reaction(&self, id: usize) -> Option<&Reaction> {
+    let rig = self.reactions.get(id)?.as_deref()?;
+    (rig.ready && self.showing_shock(id)).then_some(rig)
+ }
+
  // Every unit reference is checked before addressing a generated row.
  // Missing ids observe no body, never the final occupied slot.
  fn fact(&self,id:usize,field:usize)->f64{if id<lim::UNITS{self.units[id*u::STRIDE+field]}else{0.}}
@@ -106,18 +267,43 @@ impl Lightning{
  // Ports Lightning.spawn and ArcLightning.add. Chains and soldier matching use
  // qualified ids; packed bolt slots never become host unit identities.
  pub fn add(&mut self,def:usize,classic:bool,enhanced:bool,random:&mut dyn FnMut()->f64,collision:&mut dyn Collision)->usize{
+  self.spawn_bolt(def, classic, enhanced, None, random, collision)
+ }
+ pub fn add_power(&mut self, def: usize, enhanced: bool, endpoints: PowerEndpoints,
+                  random: &mut dyn FnMut() -> f64, collision: &mut dyn Collision) -> usize {
+  self.spawn_bolt(def, true, enhanced, Some(endpoints), random, collision)
+ }
+ fn spawn_bolt(&mut self, def: usize, classic: bool, enhanced: bool, power: Option<PowerEndpoints>,
+               random: &mut dyn FnMut() -> f64, collision: &mut dyn Collision) -> usize {
   if def>=self.defs.len(){return NONE;}let Some(id)=self.bolts.iter().position(|b|!b.active)else{self.counts[h::DROPPED]=self.counts[h::DROPPED].saturating_add(1);return NONE;};
   let d=self.defs[def];let mut b=Bolt{active:true,classic,def,start:vec(&self.spawn,sp::START),end:vec(&self.spawn,sp::END),charge:self.spawn[sp::CHARGE],follow:self.spawn[sp::FOLLOW]!=0.,follow_unit:if self.spawn[sp::FOLLOW_UNIT]<0.{NONE}else{self.spawn[sp::FOLLOW_UNIT] as usize},classic_life:d.fade_time.unwrap_or(0.),..Default::default()};b.from=b.start;b.to=b.end;
   if classic{b.seed_a=seed(random);b.seed_b=seed(random);}b.born=self.time;
   if enhanced{b.charge=if b.charge.is_nan(){0.}else{b.charge.clamp(0.,1.)};b.life=d.fade_time.filter(|x|*x!=0.).unwrap_or(0.6).max(0.25)+0.1;b.seed=seed(random);b.jag=seed(random);b.branch_seed=seed(random);
    b.rgb=rgb(d.color.unwrap_or([130.,170.,255.,255.]),1.6);b.child_rgb=rgb(d.child_color.or(d.color).unwrap_or([140.,180.,255.,100.]),1.4);
    b.child_count=((d.num_children.unwrap_or(1.)*b.charge).floor() as usize).clamp(1, lim::CHILDREN);for child in &mut b.children[..b.child_count]{child.seed=seed(random);child.on=true;}
-   let mut parent=false;for &i in &self.order{let other=self.bolts[i];if self.time-other.born<0.25&&other.end.distance_to_squared(&b.start)<1e-4{parent=true;b.delay=other.delay+0.05;b.source=other.target;b.source_gen=other.target_gen;self.bolts[i].air=false;}}
-   let count=(self.frame[f::ORDER_COUNT] as usize).min(lim::UNITS);
-   if b.follow{let at=vec(&self.spawn,sp::FOLLOW_AT);let mut nearest=0.25;
-    for order_index in 0..count{let i=self.unit_order[order_index] as usize;if self.fact(i,u::LISTED)==0.||self.fact(i,u::COMBAT)==0.||self.fact(i,u::REMOVED)!=0.||self.fact(i,u::SOLDIER)==0.||self.fact(i,u::HAS_ORIGIN)==0.{continue;}let distance=self.point(i,u::ORIGIN).distance_to_squared(&at);if distance<nearest{nearest=distance;b.shooter=i;b.shooter_gen=self.fact(i,u::GENERATION);}}
+   let mut parent = false;
+   if let Some(power) = power {
+    // Unlike a coordinate-only caster chain, a power is a direct link.
+    // A nearby soldier or an unrelated link at the same point cannot claim it.
+    let participant = |id: &usize| self.fact(*id, u::LISTED) != 0.
+        && self.fact(*id, u::SOLDIER) != 0. && self.fact(*id, u::ALIVE) != 0.
+        && self.fact(*id, u::REMOVED) == 0. && self.fact(*id, u::DEAD) == 0.;
+    if let Some(id) = power.shooter.filter(participant) {
+     b.shooter = id;
+     b.shooter_gen = self.fact(id, u::GENERATION);
+    }
+    if let Some(id) = power.target.filter(participant) {
+     b.target = id;
+     b.target_gen = self.fact(id, u::GENERATION);
+    }
+   } else {
+    for &i in &self.order{let other=self.bolts[i];if self.time-other.born<0.25&&other.end.distance_to_squared(&b.start)<1e-4{parent=true;b.delay=other.delay+0.05;b.source=other.target;b.source_gen=other.target_gen;self.bolts[i].air=false;}}
+    let count=(self.frame[f::ORDER_COUNT] as usize).min(lim::UNITS);
+    if b.follow{let at=vec(&self.spawn,sp::FOLLOW_AT);let mut nearest=0.25;
+     for order_index in 0..count{let i=self.unit_order[order_index] as usize;if self.fact(i,u::LISTED)==0.||self.fact(i,u::COMBAT)==0.||self.fact(i,u::REMOVED)!=0.||self.fact(i,u::SOLDIER)==0.||self.fact(i,u::HAS_ORIGIN)==0.{continue;}let distance=self.point(i,u::ORIGIN).distance_to_squared(&at);if distance<nearest{nearest=distance;b.shooter=i;b.shooter_gen=self.fact(i,u::GENERATION);}}
+    }
+    let mut nearest=1.6*1.6;for order_index in 0..count{let i=self.unit_order[order_index] as usize;if self.fact(i,u::LISTED)==0.||i==b.shooter||self.fact(i,u::SOLDIER)==0.||self.fact(i,u::REMOVED)!=0.||self.fact(i,u::ALIVE)==0.{continue;}let mut p=self.point(i,u::ROOT);p.y+=1.;let distance=p.distance_to_squared(&b.end);if distance<nearest{nearest=distance;b.target=i;b.target_gen=self.fact(i,u::GENERATION);}}
    }
-   let mut nearest=1.6*1.6;for order_index in 0..count{let i=self.unit_order[order_index] as usize;if self.fact(i,u::LISTED)==0.||i==b.shooter||self.fact(i,u::SOLDIER)==0.||self.fact(i,u::REMOVED)!=0.||self.fact(i,u::ALIVE)==0.{continue;}let mut p=self.point(i,u::ROOT);p.y+=1.;let distance=p.distance_to_squared(&b.end);if distance<nearest{nearest=distance;b.target=i;b.target_gen=self.fact(i,u::GENERATION);}}
    if b.target==NONE{let delta=sub(b.end,b.start);let length=delta.length();if length>=0.1{if let Some((distance,normal))=collision.cast(b.start,mul(delta,1./length),length+0.25){if (distance-length).abs()<0.35{b.surface=Some(normal);}}}
     if b.surface.is_none()&&!parent{let cone=if self.fact(b.shooter,u::HAS_WEAPON)!=0.{self.fact(b.shooter,u::CONE)}else{30.};b.air=(b.start.distance_to(&b.end)-cone).abs()<0.1;}
    }
@@ -140,6 +326,13 @@ impl Lightning{
     local.elements.copy_from_slice(&a[o+no::MATRIX..o+no::MATRIX+16]);
    }
    let par=actor.parents[i];let world_parent=if par<0{parent}else{self.worlds[par as usize]};self.worlds[i].multiply_matrices(&world_parent,&local);
+  }
+  if let Some(rig) = &self.reactions[id] {
+    if rig.ready && self.showing_shock(id) {
+        for (i, world) in self.worlds[..actor.parents.len()].iter_mut().enumerate() {
+            rig.place(i, world);
+        }
+    }
   }
  }
  fn node_point(&self,id:usize,index:usize)->V{if index<self.actors[id].parents.len(){let e=self.worlds[index].elements;V::new(e[12],e[13],e[14])}else{self.point(id,u::ROOT)}}
@@ -196,14 +389,26 @@ impl Lightning{
  }
  // Classic alpha uses authored byte colors, while Enhanced uses sheath hues.
  // Children consume fresh seeds even when their ribbon exceeds its segment cap.
- fn classic(&mut self,b:&Bolt,random:&mut dyn FnMut()->f64){let d=self.defs[b.def];let fade=(2.*b.classic_life/d.fade_time.unwrap_or(0.)).min(1.);let width=0.3+0.7*b.charge;let alpha=fade*(0.5+0.5*b.charge);let mut color=d.color.unwrap_or([0.;4]);for c in &mut color{*c/=255.;}color[3]*=alpha;
+ fn classic(&mut self,b:&Bolt,random:&mut dyn FnMut()->f64){
+  let first_vertex = self.counts[h::VERTICES] as usize;
+  let first_index = self.counts[h::INDICES] as usize;
+  let d=self.defs[b.def];let fade=(2.*b.classic_life/d.fade_time.unwrap_or(0.)).min(1.);let width=0.3+0.7*b.charge;let alpha=fade*(0.5+0.5*b.charge);let mut color=d.color.unwrap_or([0.;4]);for c in &mut color{*c/=255.;}color[3]*=alpha;
   self.strand(b.start,b.end,d.width.unwrap_or(0.)*width,d.spread_factor.unwrap_or(0.),d.break_distance.unwrap_or(0.),d.texture_size.unwrap_or(0.),color,b.seed_a,b.seed_b,b.phase,Some([d.branch_factor.unwrap_or(0.),d.max_branches.unwrap_or(0.),d.branch_length.unwrap_or(0.),d.branch_spread_factor.unwrap_or(0.)]));
   let children=((d.num_children.unwrap_or(0.)*b.charge).floor() as usize).clamp(1, lim::CHILDREN);let mut color=d.child_color.unwrap_or([0.;4]);for c in &mut color{*c/=255.;}color[3]*=alpha;
   for _ in 0..children{let s=seed(random);self.strand(b.start,b.end,d.child_width.unwrap_or(0.)*width,d.child_spread_factor.unwrap_or(0.),d.child_break_distance.unwrap_or(0.),d.child_texture_size.unwrap_or(0.),color,s,s,0.,None);}
+  let end = self.counts[h::INDICES] as usize;
+  if end > first_index {
+   if self.ribbons.is_empty() { self.counts[h::TEXTURE] = b.def as u32; }
+   self.ribbons.push(Ribbon {
+    definition: b.def,
+    vertices: first_vertex..self.counts[h::VERTICES] as usize,
+    indices: first_index..end,
+   });
+  }
  }
  // Ports ArcLightning.spray and stepSpark. The fixed 600-record store keeps
  // the old visual ceiling even after an arbitrarily long pause or burst.
- fn spray(&mut self,b:&mut Bolt,at:V,count:usize,speed:f64,random:&mut dyn FnMut()->f64,collision:&mut dyn Collision){let floor=if let Some(floor)=b.floor{floor}else{let mut floor=at.y-1.5;if b.target!=NONE{floor=self.point(b.target,u::ROOT).y;}else{let from=V::new(at.x,at.y+0.2,at.z);if let Some((distance,_))=collision.cast(from,V::new(0.,-1.,0.),4.){floor=at.y+0.2-distance;}}b.floor=Some(floor);floor};
+ fn spray(&mut self,b:&mut Bolt,at:V,count:usize,speed:f64,random:&mut dyn FnMut()->f64,collision:&mut dyn Collision){let floor=if let Some(floor)=b.floor{floor}else{let mut floor=at.y-1.5;if self.same(b.target,b.target_gen){floor=self.point(b.target,u::ROOT).y;}else{let from=V::new(at.x,at.y+0.2,at.z);if let Some((distance,_))=collision.cast(from,V::new(0.,-1.,0.),4.){floor=at.y+0.2-distance;}}b.floor=Some(floor);floor};
   let away=b.surface.unwrap_or_else(||norm(sub(b.from,b.to)));
   for _ in 0..count.min(lim::SPARKS-self.sparks.len()){let mut v=norm(V::new(random()*2.-1.,random()*2.-1.,random()*2.-1.));v=mul(norm(scaled(scaled(v,away,0.9),UP,0.6)),(2.+random()*4.5)*speed);self.sparks.push(Spark{p:at,v,age:0.,life:0.25+random()*0.4,floor,bounced:false,rgb:b.rgb});}
  }
@@ -287,10 +492,27 @@ impl Lightning{
  // old effect's chest anchors after its own upper-body twitch.
  fn draw_shock(&mut self,id:usize,dt:f64,random:&mut dyn FnMut()->f64){let mut shock=self.shocks[id];shock.age+=dt;if !self.same(id,shock.generation)||shock.age>=shock.life{self.end_shock(id,&mut shock);self.shocks[id]=shock;return;}
   if self.time>=shock.next_flicker{shock.flicker=0.5+0.5*random();shock.next_flicker=self.time+1./30.;}let k=1.-shock.age/shock.life;let intensity=(shock.age/0.04).min(1.)*pow(k,1.2)*shock.flicker*shock.strength*(1.+1.4*(1.-shock.age/0.15).max(0.));
-  if self.fact(id,u::WALKER)==0.&&self.fact(id,u::SEAT)==0.&&self.fact(id,u::HELD)==0.{self.twitch(id,&mut shock,intensity,random);}self.shocks[id]=shock;let chest=self.chest(id);let shown=self.fact(id,u::SHOWN)!=0.;
+  if self.fact(id,u::WALKER)==0.&&self.fact(id,u::SEAT)==0.&&self.fact(id,u::HELD)==0.{self.twitch(id,&mut shock,intensity,random);}self.shocks[id]=shock;
+  self.publish_shock(id, &shock, intensity, false);
+  let visible = self.showing_shock(id);
+  if let Some(rig) = &mut self.reactions[id] {
+    rig.ready = false;
+    if visible {
+        let at = id * lim::JOINTS * jo::STRIDE;
+        rig.update(&self.actors[id], &self.nodes, &self.joints[at..]);
+    }
+  }
+  let chest = self.chest(id);
+  let shown = self.fact(id, u::SHOWN) != 0.;
+  let arms = !shown && self.own(id);
+  if shock.arm_arcs != arms {
+    shock.arm_arcs = arms;
+    shock.arc_count = 0;
+    shock.next_arcs = 0.;
+  }
   if shown{if self.time>=shock.next_arcs{self.pick_arcs(id,&mut shock,intensity,random);}for i in 0..shock.arc_count{self.draw_crawl(id,&shock,shock.arcs[i],intensity,random);}}
   else if self.own(id){if self.time>=shock.next_arcs{self.pick_arm_arcs(id,&mut shock,random);}self.view=true;for i in 0..shock.arc_count{self.draw_arm_arc(id,&shock,shock.arcs[i],intensity,random);}self.view=false;}
-  self.light(0.,chest,shock.rgb,3.+1.5*shock.strength,0.9*intensity);self.publish_shock(id,&shock,intensity,false);self.shocks[id]=shock;
+  self.light(0.,chest,shock.rgb,3.+1.5*shock.strength,0.9*intensity);self.shocks[id]=shock;
  }
  fn turned(from:V,angle:f64,random:&mut dyn FnMut()->f64)->V{let (u,w)=basis(V::default(),from);let spin=random()*std::f64::consts::PI*2.;norm(scaled(scaled(mul(from,cos(angle)),u,sin(angle)*cos(spin)),w,sin(angle)*sin(spin)))}
  // Ports drawShieldShock/turned. Each path stays on the current ellipsoid;
@@ -335,16 +557,26 @@ impl Lightning{
  }
  // A frame is one whole effect phase. Scratch paths and all output banks
  // retain their capacity, including when the host pauses without drawing.
- pub fn step(&mut self,random:&mut dyn FnMut()->f64,collision:&mut dyn Collision){let dt=self.frame[f::DT];let enhanced=self.frame[f::ENHANCED]!=0.;self.counts[h::CAPSULES]=0;self.counts[h::VIEW_CAPSULES]=0;self.counts[h::VERTICES]=0;self.counts[h::INDICES]=0;self.counts[h::LIGHTS]=0;self.counts[h::TEXTURE]=u32::MAX;if enhanced||self.enhanced{self.joints.fill(0.);}
+ pub fn step(&mut self,random:&mut dyn FnMut()->f64,collision:&mut dyn Collision){let dt=self.frame[f::DT];let enhanced=self.frame[f::ENHANCED]!=0.;self.counts[h::CAPSULES]=0;self.counts[h::VIEW_CAPSULES]=0;self.counts[h::VERTICES]=0;self.counts[h::INDICES]=0;self.counts[h::LIGHTS]=0;self.counts[h::TEXTURE]=u32::MAX;self.ribbons.clear();if enhanced||self.enhanced{self.joints.fill(0.);}
   // Classic timing advances even while Enhanced is displayed, exactly as
   // Lightning.update did before choosing its draw family.
   for k in 0..self.order.len(){let id=self.order[k];let b=&mut self.bolts[id];if b.classic{b.classic_life-=dt;if b.classic_life>0.{b.phase+=self.defs[b.def].interpolation_speed.unwrap_or(0.)*dt;while b.phase>=1.{b.phase-=1.;b.seed_a=b.seed_b;b.seed_b=seed(random);}if b.follow{b.start=vec(&self.held,id*3);}}}}
   if enhanced{self.time+=dt;self.enhanced=true;for at in 0..self.shock_order.len(){let id=self.shock_order[at];if self.shocks[id].on{self.draw_shock(id,dt,random);}}for at in 0..self.shield_order.len(){let id=self.shield_order[at];if self.shields[id].on{self.draw_shield(id,dt,random);}}
-   for k in 0..self.order.len(){let id=self.order[k];let mut b=self.bolts[id];if b.life>0. && !self.draw_bolt(&mut b,dt,random,collision){b.life=0.;}
-    if b.life<=0.&&(!b.classic||b.classic_life<=0.){b.active=false;}self.bolts[id]=b;}
+   for k in 0..self.order.len() {
+    let id = self.order[k];
+    let mut b = self.bolts[id];
+    if b.life > 0. {
+     if !self.draw_bolt(&mut b, dt, random, collision) { b.life = 0.; }
+    } else if b.classic && b.classic_life > 0. {
+     // A mod can retain its authored ribbon alongside ordinary Enhanced bolts.
+     self.classic(&b, random);
+    }
+    if b.life <= 0. && (!b.classic || b.classic_life <= 0.) { b.active = false; }
+    self.bolts[id] = b;
+   }
    self.draw_sparks(dt);for at in 0..(self.frame[f::ORDER_COUNT] as usize).min(lim::UNITS){let id=self.unit_order[at] as usize;if self.fact(id,u::LISTED)==0.||self.fact(id,u::COMBAT)==0.||self.fact(id,u::REMOVED)!=0.||self.fact(id,u::DEAD)!=0.||self.fact(id,u::MOUNTED)!=0.||self.fact(id,u::SOLDIER)==0.{continue;}self.draw_charge(id,random);}
   }else{if self.enhanced{for id in 0..lim::UNITS{if self.shocks[id].on{let mut shock=self.shocks[id];self.end_shock(id,&mut shock);self.shocks[id]=shock;}self.shields[id].on=false;self.charges[id].on=false;}self.sparks.clear();for b in &mut self.bolts{b.life=0.;}self.enhanced=false;}
-   for k in 0..self.order.len(){let id=self.order[k];let b=self.bolts[id];if b.classic&&b.classic_life>0.{if self.counts[h::TEXTURE]==u32::MAX{self.counts[h::TEXTURE]=b.def as u32;}self.classic(&b,random);}else{self.bolts[id].active=false;}}
+   for k in 0..self.order.len(){let id=self.order[k];let b=self.bolts[id];if b.classic&&b.classic_life>0.{self.classic(&b,random);}else{self.bolts[id].active=false;}}
   }
   self.shock_order.retain(|id|self.shocks[*id].on);self.shield_order.retain(|id|self.shields[*id].on);let mut kept=0;for k in 0..self.order.len(){let id=self.order[k];self.publish_bolt(id);if self.bolts[id].active{self.order[kept]=id;kept+=1;}}self.order.truncate(kept);self.counts[h::BOLTS]=kept as u32;self.counts[h::SPARKS]=self.sparks.len() as u32;self.counts[h::ENHANCED_ACTIVE]=self.enhanced as u32;self.retain_units();
  }
@@ -356,7 +588,7 @@ impl Lightning{
  }
  // Clearing the look restores native-owned joint offsets before hiding it.
  // All retained allocations remain available for a later Enhanced birth.
- pub fn clear(&mut self){self.used.fill(0);self.enhanced=false;self.counts[h::ENHANCED_ACTIVE]=0;self.joints.fill(0.);for id in 0..lim::UNITS{let mut shock=self.shocks[id];if shock.on{self.end_shock(id,&mut shock);}self.shocks[id]=shock;self.shields[id].on=false;self.charges[id].on=false;}for b in &mut self.bolts{b.active=false;}self.order.clear();self.sparks.clear();self.counts[h::CAPSULES]=0;self.counts[h::VIEW_CAPSULES]=0;self.counts[h::BOLTS]=0;self.counts[h::SPARKS]=0;self.counts[h::LIGHTS]=0;self.counts[h::VERTICES]=0;self.counts[h::INDICES]=0;}
+ pub fn clear(&mut self){self.used.fill(0);self.enhanced=false;self.counts[h::ENHANCED_ACTIVE]=0;self.joints.fill(0.);for id in 0..lim::UNITS{let mut shock=self.shocks[id];if shock.on{self.end_shock(id,&mut shock);}self.shocks[id]=shock;self.shields[id].on=false;self.charges[id].on=false;}for b in &mut self.bolts{b.active=false;}self.order.clear();self.ribbons.clear();self.counts[h::TEXTURE]=u32::MAX;self.sparks.clear();self.counts[h::CAPSULES]=0;self.counts[h::VIEW_CAPSULES]=0;self.counts[h::BOLTS]=0;self.counts[h::SPARKS]=0;self.counts[h::LIGHTS]=0;self.counts[h::VERTICES]=0;self.counts[h::INDICES]=0;}
 }
 
 // Native recordings supply the same collision answers as the client host.
@@ -402,6 +634,108 @@ pub(crate) mod tests {
  #[global_allocator]static ALLOCATOR:Counting=Counting;
  fn random()->impl FnMut()->f64{let mut seed=7u32;move||{seed=seed.wrapping_mul(1664525).wrapping_add(1013904223);seed as f64/4294967296.}}
  fn definition()->Definition{serde_json::from_str(r#"{"Width":0.5,"FadeTime":0.6,"SpreadFactor":0.8,"InterpolationSpeed":5,"BranchFactor":0.15,"BranchSpreadFactor":0.8,"BranchLength":4,"MaxBranches":3,"BreakDistance":1,"TextureSize":3.5,"ChildBreakDistance":1.5,"ChildTextureSize":2,"ChildWidth":0.4,"ChildSpreadFactor":1,"NumChildren":3,"Color":[130,170,255,250],"ChildColor":[140,180,255,100]}"#).unwrap()}
+ #[test]
+ fn powers_use_only_qualified_participants_even_when_another_body_is_closer() {
+  let mut owner = Lightning::default();
+  let def = owner.definition(definition());
+  let mut rng = random();
+  owner.frame[f::ENHANCED] = 1.;
+  owner.frame[f::DT] = 0.08;
+  owner.frame[f::ORDER_COUNT] = 3.;
+  for (id, z) in [0., 4.5, 5.].into_iter().enumerate() {
+   owner.unit_order[id] = id as u32;
+   let row = &mut owner.units[id * u::STRIDE..][..u::STRIDE];
+   for k in [u::LISTED, u::SOLDIER, u::ALIVE, u::GENERATION] { row[k] = 1.; }
+   row[u::ROOT + 2] = z;
+  }
+  let start = V::new(0., 1.35, 0.25);
+  let end = V::new(0., 1.1, 3.75);
+  put(&mut owner.spawn, sp::START, start);
+  put(&mut owner.spawn, sp::END, end);
+  owner.spawn[sp::FOLLOW_UNIT] = -1.;
+  let fixed = PowerEndpoints { shooter: Some(0), target: None };
+  let hit = PowerEndpoints { shooter: Some(0), target: Some(2) };
+  let blocked = owner.add_power(def, true, fixed, &mut rng, &mut EmptyCollision);
+  let landed = owner.add_power(def, true, hit, &mut rng, &mut EmptyCollision);
+  // A separate cast beginning on an earlier bolt's endpoint isn't a chain.
+  put(&mut owner.spawn, sp::START, end);
+  put(&mut owner.spawn, sp::END, V::new(0., 1., 4.5));
+  let missed = owner.add_power(def, true, fixed, &mut rng, &mut EmptyCollision);
+  assert_eq!(owner.bolts[missed].source, NONE);
+  assert_eq!(owner.bolts[missed].delay, 0.);
+  owner.step(&mut rng, &mut EmptyCollision);
+  assert_eq!(owner.bolts[blocked].to, end);
+  assert_eq!(owner.bolts[blocked].target, NONE);
+  assert_eq!(owner.bolts[missed].target, NONE);
+  assert_eq!(owner.bolts[landed].shooter, 0);
+  assert_eq!(owner.bolts[landed].target, 2);
+  assert_eq!(owner.bolts[landed].to, V::new(0., 1., 5.));
+  assert!(!owner.shocks[1].on && owner.shocks[2].on);
+  owner.units[2 * u::STRIDE + u::GENERATION] += 1.;
+  owner.step(&mut rng, &mut EmptyCollision);
+  assert_eq!(owner.bolts[landed].to, end);
+  assert!(!owner.shocks[2].on);
+  owner.units[2 * u::STRIDE + u::LISTED] = 0.;
+  let missing = owner.add_power(def, true, hit, &mut rng, &mut EmptyCollision);
+  assert_eq!(owner.bolts[missing].target, NONE);
+ }
+
+ #[test]
+ fn world_poses_require_authored_joints_valid_links_and_an_invertible_basis() {
+  let mut owner = Lightning::default();
+  let actor = || Actor { parents: vec![-1; 2], twitch: vec![(1, 0.25)], ..Default::default() };
+  owner.world_actor(0, Actor { parents: vec![-1; 2], ..Default::default() }, |_| None);
+  assert!(owner.reactions[0].is_none());
+  owner.world_actor(0, actor(), |i| Some(1 - i));
+  assert!(owner.reactions[0].is_none());
+  let start = owner.world_actor(0, actor(), |i| (i == 1).then_some(0));
+  let rig = owner.reactions[0].as_mut().unwrap();
+  owner.joints[jo::ON] = 1.;
+  owner.joints[jo::QUATERNION + 3] = 1.;
+  let base = start + no::STRIDE + no::MATRIX;
+  owner.nodes[base..base + 16].fill(0.);
+  rig.update(&owner.actors[0], &owner.nodes, &owner.joints);
+  assert!(!rig.ready);
+  owner.nodes[base..base + 16].copy_from_slice(&Matrix4::default().elements);
+  rig.update(&owner.actors[0], &owner.nodes, &owner.joints);
+  assert!(rig.ready);
+  assert!(owner.reaction(0).is_none());
+ }
+
+ #[test]
+ fn classic_only_and_enhanced_bolts_coexist_without_double_draw_or_lifetime_restart() {
+  let mut owner = Lightning::default();
+  let stock = owner.definition(definition());
+  let custom = owner.definition(Definition { fade_time: Some(0.2), ..definition() });
+  let mut rng = random();
+  owner.frame[f::ENHANCED] = 1.;
+  owner.frame[f::DT] = 0.06;
+  owner.spawn[sp::END + 2] = 8.;
+  owner.spawn[sp::FOLLOW_UNIT] = -1.;
+  owner.add(stock, true, true, &mut rng, &mut EmptyCollision);
+  owner.add(custom, true, false, &mut rng, &mut EmptyCollision);
+  owner.step(&mut rng, &mut EmptyCollision);
+  assert!(owner.counts[h::CAPSULES] > 0);
+  assert_eq!(owner.ribbons.len(), 1);
+  assert_eq!(owner.ribbons[0].definition, custom);
+  assert_eq!(owner.counts[h::TEXTURE], custom as u32);
+  assert_eq!(owner.ribbons[0].indices, 0..owner.counts[h::INDICES] as usize);
+  owner.frame[f::ENHANCED] = 0.;
+  owner.step(&mut rng, &mut EmptyCollision);
+  assert_eq!(owner.counts[h::CAPSULES], 0);
+  assert_eq!(owner.ribbons.len(), 2);
+  assert_eq!(owner.ribbons[0].vertices.end, owner.ribbons[1].vertices.start);
+  assert_eq!(owner.ribbons[0].indices.end, owner.ribbons[1].indices.start);
+  assert_eq!(owner.counts[h::TEXTURE], stock as u32);
+  owner.frame[f::DT] = 0.1;
+  owner.step(&mut rng, &mut EmptyCollision);
+  assert_eq!(owner.ribbons.len(), 1);
+  assert_eq!(owner.ribbons[0].definition, stock);
+  owner.clear();
+  assert!(owner.ribbons.is_empty());
+  assert_eq!(owner.counts[h::TEXTURE], u32::MAX);
+ }
+
  #[test]
  fn displaced_channels_keep_authored_ends_and_order(){let mut p=Path::default();let a=V::new(0.,1.,0.);let b=V::new(0.,1.,20.);displace(&mut p,a,b,6,SIDE,UP,Jag{time:0.3,writhe:2.6,coarse:2,..jag(0.2,0.6,7,11)});assert_eq!(p.count,65);assert_eq!(p.points[0],a);assert_eq!(p.points[64],b);for pair in p.points[..p.count].windows(2){assert!(pair[1].z>=pair[0].z);assert!(hypot(pair[0].x,pair[0].y-1.)<0.6/(1.-0.64));}}
  #[test]

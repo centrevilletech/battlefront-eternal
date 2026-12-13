@@ -1,15 +1,9 @@
 //! Presentation resources acquired once from the selected mission's family root.
 use super::ScreenArt;
-use crate::{app::shell::ShellHost, resources::Ranges, scene::Scene};
+use crate::{app::shell::ShellHost, render_bridge::Bridge, scene::Scene};
 use bfe_battle_ui::battle2::Screens;
-use bfe_render::{
-    core::Core,
-    hud_model2::catalog::child,
-    interface::Asset,
-};
+use bfe_render::{hud_model2::catalog::child, interface::Asset};
 use std::{io::Read, path::Path};
-
-type Gl = Core<glow::Context, Ranges>;
 
 pub(in crate::app::battle) struct Live {
     pub(super) flight: super::flight::FlightMap,
@@ -42,20 +36,26 @@ pub(in crate::app::battle) struct Live {
     pub(super) feed: super::launcher::Feed,
 }
 
-fn register(core: &mut Gl, assets: &mut Vec<Asset>, image: glow::Texture, w: u32, h: u32) -> u32 {
+// Match ShellHost's straight RGBA row order, linear filtering and clamped edges.
+// HudPass sees the core texture handle after HudModel resolves the logical asset ID.
+fn upload_rgba(bridge: &mut Bridge, w: u32, h: u32, rgba: &[u8]) -> Result<u32, String> {
+    let core = &mut bridge.r.core;
+    let image = ShellHost::upload_rgba(&core.gl, w as i32, h as i32, rgba)?;
     let held = core.hold_texture(image);
-    let handle = core.add_texture(held);
+    let handle = core.add_texture(held) as i32;
+    bridge.hud_images.insert_clamped(handle, w, h, rgba);
+    let assets = &mut bridge.hud_model.assets;
     let id = assets.len() as u32;
     assets.push(Asset {
-        texture: handle as i32,
+        texture: handle,
         width: w.into(),
         height: h.into(),
         ready: true,
     });
-    id
+    Ok(id)
 }
 
-fn upload(core: &mut Gl, assets: &mut Vec<Asset>, path: &Path) -> Result<(u32, u32, u32), String> {
+fn upload(bridge: &mut Bridge, path: &Path) -> Result<(u32, u32, u32), String> {
     let mut bytes = Vec::new();
     std::fs::File::open(path)
         .and_then(|f| f.take((64 << 20) + 1).read_to_end(&mut bytes))
@@ -64,17 +64,8 @@ fn upload(core: &mut Gl, assets: &mut Vec<Asset>, path: &Path) -> Result<(u32, u
         return Err("oversized battle image".into());
     }
     let image = bfe_render::texture_image::decode_png(&bytes, 4096)?;
-    let texture = ShellHost::upload_rgba(
-        &core.gl,
-        image.width as i32,
-        image.height as i32,
-        &image.rgba,
-    )?;
-    Ok((
-        register(core, assets, texture, image.width, image.height),
-        image.width,
-        image.height,
-    ))
+    let id = upload_rgba(bridge, image.width, image.height, &image.rgba)?;
+    Ok((id, image.width, image.height))
 }
 
 impl Live {
@@ -97,20 +88,28 @@ impl Live {
         let classes = scene.online.as_ref().map_or(&[][..], |r| r.hud.class_meta.as_slice());
         let buildings = scene.online.as_ref().map_or(&[][..], |r| r.hud.building_classes.as_slice());
         let names = super::view::Names::new(profile, classes, buildings, &screens.catalog);
-        let core = &mut scene.bridge.r.core;
-        let assets = &mut scene.bridge.hud_model.assets;
-        let bitmap = ScreenArt::bitmap_fonts(root, |path| upload(core, assets, path))?;
-        let texture = ShellHost::upload_rgba(&core.gl, 1, 1, &[255; 4])?;
-        let solid = register(core, assets, texture, 1, 1);
+        let bridge = &mut *scene.bridge;
+        let bitmap = ScreenArt::bitmap_fonts(root, |path| upload(bridge, path))?;
+        let solid = upload_rgba(bridge, 1, 1, &[255; 4])?;
         // The battle HUD's text is the game's own fonts; its boards are page screens.
         let fonts = [bitmap.tiny, bitmap.small, bitmap.medium, bitmap.large];
-        let mut art = ScreenArt::load(&screens.catalog, fonts, solid, |path| upload(core, assets, path))?;
+        let mut art = ScreenArt::load(&screens.catalog, fonts, solid, |path| upload(bridge, path))?;
         let catalog = &mut screens.catalog;
         load_map_hud_catalog(root, map, &mut catalog.meshes, &mut catalog.bounds, |key, path| {
             catalog.textures.insert(key.to_owned(), path.to_owned());
-            art.insert(key.to_owned(), upload(core, assets, path)?);
+            art.insert(key.to_owned(), upload(bridge, path)?);
             Ok(())
         })?;
+        // Look up the actual strip from the mission layout, including map
+        // overrides. Its transparent margins can occupy most of the image.
+        catalog.tooltip_rows = catalog.layout.binding("text", "player1.tooltips")
+            .and_then(|text| catalog.layout.parent(text))
+            .filter(|strip| strip.kind == "BorderedBox")
+            .and_then(|strip| art.handle(&strip.bitmap).or_else(|| {
+                art.handle(catalog.meshes.get(&strip.bitmap)?)
+            }))
+            .and_then(|id| bridge.hud_model.assets.get(id as usize))
+            .and_then(|asset| bridge.hud_images.visible_rows(asset.texture));
         let mut weapon_icons = std::collections::HashMap::new();
         if let Some(replicas) = &scene.online {
             let mut images = std::collections::HashMap::new();
@@ -128,7 +127,7 @@ impl Live {
             for side in ["all", "cis", "imp", "rep", "tur"] {
                 let rel = format!("sides/{side}/textures/{scope}.png");
                 if let Ok(path) = child(root, &rel) {
-                    if let Ok(uploaded) = upload(core, assets, &path) {
+                    if let Ok(uploaded) = upload(bridge, &path) {
                         art.insert(scope.to_owned(), uploaded);
                         scopes.push((scope.to_owned(), path));
                         break;
@@ -150,12 +149,12 @@ impl Live {
         if let Some(chart) = &scene.flight_chart {
             let path = child(root, &format!("maps/{map}/{}", chart.path))?;
             map_image.clone_from(&chart.path);
-            let uploaded = upload(core, assets, &path)?;
+            let uploaded = upload(bridge, &path)?;
             map_asset = Some(uploaded.0);
             art.insert(map_image.clone(), uploaded);
             flight.chart_extent = Some((chart.center, chart.half));
             flight.symbols = super::flight::radar_symbols(root, map, &chart.symbols, |key, path| {
-                art.insert(key.to_owned(), upload(core, assets, path)?);
+                art.insert(key.to_owned(), upload(bridge, path)?);
                 Ok(())
             })?;
         } else {
@@ -172,13 +171,13 @@ impl Live {
                 .and_then(serde_json::Value::as_str)
             {
                 let path = child(map_dir.parent().unwrap(), file)?;
-                let uploaded = upload(core, assets, &path)?;
+                let uploaded = upload(bridge, &path)?;
                 map_asset = Some(uploaded.0);
                 art.insert(key.clone(), uploaded);
                 map_image = key;
             }
         }
-        core.state.reset();
+        bridge.r.core.state.reset();
         // Bind the 2005 command post icon into HudModel's FLAG slot so the shared
         // spawn hologram draws command post rings on 2005 maps too.
         let cp_icon_name = screens
@@ -256,16 +255,15 @@ impl Live {
 
     /// Makes the Enhanced reticle's sharp pictures the last draw asked for (a few a frame): the
     /// next frames draw them.
-    pub fn make_sharp(&mut self, core: &mut Gl, assets: &mut Vec<Asset>) {
+    pub fn make_sharp(&mut self, bridge: &mut Bridge) {
         let art = &mut self.art;
         let made = self.sharp.make(|w, h, rgba| {
-            let texture = ShellHost::upload_rgba(&core.gl, w as i32, h as i32, rgba)?;
-            let id = register(core, assets, texture, w, h);
+            let id = upload_rgba(bridge, w, h, rgba)?;
             art.register((id, w, h));
             Ok(id)
         });
         if made {
-            core.state.reset();
+            bridge.r.core.state.reset();
         }
     }
 

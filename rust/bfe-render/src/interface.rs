@@ -4,6 +4,9 @@
 use std::collections::HashMap;
 use std::fmt::{self, Write};
 
+mod messages;
+pub use messages::MessagePanel;
+
 pub const QUADS: usize = 2048;
 pub type Matrix = [f64; 16];
 pub type Color = [f64; 4];
@@ -91,6 +94,57 @@ pub struct Draw {
     pub mask: u32,
 }
 
+/// Independent groups of artwork on the player's visor. Keep the role with
+/// the publisher. It knows which quads belong together even when a texture
+/// run spans several groups or when the player changes vehicle or class.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Instrument {
+    Teams,
+    FriendlyScore,
+    OpposingScore,
+    Clock,
+    Target,
+    /// The first quad is the stationary map disc. Moving contacts and
+    /// labels may extend past its edge without changing the radius.
+    Radar,
+    /// The player explicitly opened the full map. Its square, north-up
+    /// background is the first quad, followed by markers and place names.
+    TacticalMap,
+    Systems,
+    Flags,
+    Capture,
+    Health,
+    Equipment,
+    Primary,
+    Secondary,
+    PrimaryLabel,
+    SecondaryLabel,
+    Jetpack,
+    Seating,
+    Prompt,
+    Offer,
+    Messages,
+    Chat,
+    Stats,
+    Performance,
+}
+
+/// Semantic ranges for an optional second projection of a published batch.
+/// Each pivot is in top-left viewport fractions. Indices refer to the
+/// current observation's names and flags. Texture runs remain unchanged.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Anchor {
+    /// The virtual viewport in authored HUD units, before a monitor or
+    /// headset projection. One unit has the same size on both axes.
+    Instrument(Instrument, [f64; 2]),
+    Aim([f64; 2]),
+    Lock([f64; 2]),
+    Name(usize, [f64; 2]),
+    Flag(usize, [f64; 2]),
+    /// Maximum size of each corner as a fraction of the source viewport.
+    Bracket([f64; 2]),
+}
+
 // Batch retains the prior frame's bytes even after its active count resets.
 // A smaller new batch may leave old vertices beyond its draw range, but those
 // vertices never acquire a draw record. A later larger batch compares and
@@ -101,6 +155,8 @@ pub struct Batch {
     pub mask_uv: Vec<f32>,
     pub tint: Vec<f32>,
     pub draws: Vec<Draw>,
+    pub track_anchors: bool,
+    pub anchors: Vec<(std::ops::Range<usize>, Anchor)>,
     pub count: usize,
     pub start: usize,
     pub end: usize,
@@ -118,6 +174,8 @@ impl Batch {
             mask_uv: vec![0.; QUADS * 8],
             tint: vec![0.; QUADS * 16],
             draws: Vec::with_capacity(QUADS),
+            track_anchors: false,
+            anchors: Vec::new(),
             count: 0,
             start: QUADS * 4,
             end: 0,
@@ -127,9 +185,39 @@ impl Batch {
     pub fn begin(&mut self) {
         self.count = 0;
         self.draws.clear();
+        self.anchors.clear();
         self.start = QUADS * 4;
         self.end = 0;
     }
+    pub fn mark(&mut self, first: usize, anchor: Anchor) {
+        if self.track_anchors && first < self.count {
+            self.anchors.push((first..self.count, anchor));
+        }
+    }
+
+    /// Two layers' worth of opacity on the visor. This lifts a 40% idle
+    /// gauge to 64% without changing the fade clock or its endpoints.
+    pub fn instrument_opacity(&self, alpha: f64) -> f64 {
+        if self.track_anchors { alpha * (2. - alpha) } else { alpha }
+    }
+
+    /// The authored red and blue digits nearly disappear against space.
+    /// Keep their hue, preserve neutral pulse colours and let the existing
+    /// outline provide separation on snow and bright skies.
+    pub fn score_ink(&self, color: Color) -> Color {
+        if !self.track_anchors {
+            return color;
+        }
+        let [r, g, b, a] = color;
+        let peak = r.max(g).max(b);
+        if peak <= 0. {
+            return color;
+        }
+        let saturation = ((peak - r.min(g).min(b)) * 4.).clamp(0., 1.);
+        let channel = |v| v + saturation * (0.34 + 0.66 * v / peak - v);
+        [channel(r), channel(g), channel(b), self.instrument_opacity(a)]
+    }
+
     // Retains the ported JS/GL call-site signature without an extra wrapper struct.
     #[allow(clippy::too_many_arguments)]
     pub fn quad(&mut self, m: Matrix, rect: [f64; 4], texture: u32, uv: [f64; 4], tint: Color, z: f64, mask: u32) {

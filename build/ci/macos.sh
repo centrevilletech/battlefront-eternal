@@ -44,6 +44,10 @@ strict_clippy_crates=(
   xtask
   bfe-parity
   bfe-vectorize
+  bfe-upscale
+  bfe-fsr
+  bfe-metalfx
+  bfe-xess
 )
 test_crates=(
   sim
@@ -77,6 +81,10 @@ test_crates=(
   xtask
   bfe-parity
   bfe-vectorize
+  bfe-upscale
+  bfe-fsr
+  bfe-metalfx
+  bfe-xess
 )
 
 echo "==> Step 2: cargo clippy (-D warnings) on strict crate list: ${strict_clippy_crates[*]}"
