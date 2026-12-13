@@ -8,8 +8,8 @@ use bfe_presentation::{unit_effects::trail::Trail, visual_effects_layout::trail_
 use bfe_render::{effect_layout as layout, effects as render};
 
 /// Droidekas trailing dust at once.
-const TRAILS: usize = 6;
-const CAPACITY: usize = 160;
+pub(crate) const TRAILS: usize = 6;
+pub(crate) const CAPACITY: usize = 160;
 const FLOATS: usize = CAPACITY * 12 + 4;
 
 /// What a droideka is doing this frame.
@@ -36,6 +36,10 @@ pub struct Trails {
 }
 
 impl Trails {
+    pub(crate) fn batch(&self) -> u32 {
+        self.batch
+    }
+
     pub fn new(content: &bfe_content_native::BattleContent, bridge: &mut Bridge, collision: Collision, world: u32, at: usize) -> Result<Self, String> {
         let batch = bridge.effect_batch(layout::TRAIL as u32, 0, bridge.shadow_cascades() > 0, -1, CAPACITY as u32, -1, &[])?;
         bridge.fx_batch_interleaved(batch);

@@ -2,6 +2,7 @@
 //! samples remain in the shared Rust ring; no scalar facade sits between the
 //! receiver, animation phase and renderer's existing instance/bone banks.
 pub mod presented;
+mod avatar;
 mod preview;
 mod mission_flashes;
 mod infantry2;
@@ -23,10 +24,6 @@ use three::Matrix4;
 use crate::app::page_battle::appearance::{self,Appearance};
 use crate::characters::near;
 const POOL: usize = lim::ACTORS;
-/// Where the frame block holds the camera's place.
-static CAMERA_AT: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| {
-    bfe_render::shader::FRAME_OFFSETS[bfe_render::shader::FRAME_MEMBERS.iter().position(|(name, _)| *name == "cameraPosition").unwrap_or(0)]
-});
 // FLASH_SCALE: the flash model's size at a muzzle.
 pub(super) const FLASH_SCALE: f64 = 0.6;
 
@@ -157,6 +154,16 @@ pub struct Looks {
     /// it says "classic".
     pub reticle: bool,
 }
+// While the headset is running the simulation still advances in its usual
+// place. Only view-dependent weather rows wait for the located pair.
+#[derive(Clone, Copy)]
+enum WeatherDraw {
+    Immediate,
+    Pending,
+    // The first deferred row, in case this frame needs the GL fallback.
+    Tracked(usize),
+}
+
 pub struct Replicas {
     /// A Space battle's rounds, hits, explosions, thrust and damage
     /// (`combat::swbf2::space`), local or online.
@@ -178,9 +185,10 @@ pub struct Replicas {
     pub(crate) rumble_feed: crate::app::gamepad::rumble::events::BattleFeed,
     pub presented: presented::Presented,
     pub arcs: Box<super::lightning::Arcs>,
-    jets: Box<super::jetpacks::Jetpacks>,
+    pub(crate) jets: Box<super::jetpacks::Jetpacks>,
     near_blends: near::Blends,
     pub rain: Option<Box<super::weather::Rain>>,
+    weather_draw: WeatherDraw,
     pub snow: Option<Box<super::weather::Snow>>,
     pub atmosphere: Option<Box<super::atmosphere::Atmosphere>>,
     pub steam: Option<Box<super::steam::Steam>>,
@@ -196,8 +204,8 @@ pub struct Replicas {
     // The world's collision, for an arc that meets a surface.
     collision: super::replay::Collision,
     world: u32,
-    shields: Box<super::shields::Shields>,
-    holograms: Box<super::holograms::Holograms>,
+    pub(crate) shields: Box<super::shields::Shields>,
+    pub(crate) holograms: Box<super::holograms::Holograms>,
     blades: Box<super::blades::Blades>,
     /// The frame's point lights, packed for the camera once the owners
     /// have asked for theirs.
@@ -412,6 +420,7 @@ impl Replicas {
                 grouped.groups.push(bfe_content_native::geometry::Group { first, count: grouped.indices.len() - first, material });
             }
             let geometry = grouped.register(&mut bridge.r, &key)?;
+            bridge.actors.admit(geometry, &grouped, Default::default());
             let preview_geometry=grouped.register(&mut bridge.r,"interface/model-skin")?;
             let mut preview_parts=Vec::new();
             for group in &grouped.groups {
@@ -817,8 +826,8 @@ impl Replicas {
         )?);
         crate::loading_work::frame().await;
         bridge.r.core.state.reset();
-        // The holograms' values follow the bubbles' in the effect data, and
-        // their matrices sit just before the bubbles' at the bank's end.
+        // Reserve one disjoint range of transforms per effect producer.
+        super::effect_slots::reserve(&mut bridge.r.effects.matrices);
         let holograms = Box::new(super::holograms::Holograms::new(
             content,
             bridge,
@@ -826,24 +835,23 @@ impl Replicas {
             textures,
             &arc_images,
             shields.end(),
-            // A bubble takes two matrices (shields.rs).
-            bfe_render::effects::MAX_DRAWS - 2 * super::shields::BUBBLES - super::holograms::MATRICES,
+            super::effect_slots::POSTS,
         )?);
         crate::loading_work::frame().await;
         bridge.r.core.state.reset();
-        // The blades' values follow the holograms', their matrices just before them.
+        // The blades' values follow the holograms' in the effect data.
         let blades = Box::new(super::blades::Blades::new(
             content,
             bridge,
             textures,
             &arc_images,
             holograms.end(),
-            bfe_render::effects::MAX_DRAWS - 2 * super::shields::BUBBLES - super::holograms::MATRICES - super::blades::MATRICES,
+            super::effect_slots::BLADES,
         )?);
         bridge.r.core.state.reset();
-        // The map's rain, its floats after the holograms'.
-        let rain = super::weather::Rain::new(content, bridge, renderer, resources.collision.clone(), resources.world, holograms.end())?.map(Box::new);
-        let snow_at = rain.as_ref().map_or(holograms.end(), |r| r.end());
+        // The map's weather follows the melee effects.
+        let rain = super::weather::Rain::new(content, bridge, renderer, resources.collision.clone(), resources.world, blades.end())?.map(Box::new);
+        let snow_at = rain.as_ref().map_or(blades.end(), |r| r.end());
         let snow = super::weather::Snow::new(content, bridge, textures, renderer, resources.collision.clone(), resources.world, snow_at)?.map(Box::new);
         crate::loading_work::frame().await;
         bridge.r.core.state.reset();
@@ -904,6 +912,7 @@ impl Replicas {
             arcs,
             jets,
             rain,
+            weather_draw: WeatherDraw::Immediate,
             snow,
             atmosphere,
             steam,
@@ -1491,6 +1500,18 @@ impl Replicas {
             self.units.input[at + 3] = plane.c;
         }
     }
+    // Use the current predicted pair, with the draw sphere's margin.
+    // The seated camera's final attachment still depends on this pose.
+    fn pose_frame(&mut self) {
+        if let Some(views) = self.combat.map_effects.tracked.as_ref() {
+            self.units.pose_frame_with_visibility(Some(&|center| {
+                views.eyes.iter().any(|eye| eye.frustum.intersects_sphere(center, 2.2))
+            }));
+        } else {
+            self.units.pose_frame();
+        }
+    }
+
     // VehicleDriver.updateCamera uses an exposed rider's posed head. Advance the
     // mounted body phase before selecting its camera, once per frame; the
     // inactive infantry view has no camera dependency while aboard a hull.
@@ -1504,7 +1525,7 @@ impl Replicas {
             return None;
         }
         self.first_person.frame(&mut self.units, receiver, prediction, &self.guns, camera, 0.);
-        self.units.pose_frame();
+        self.pose_frame();
         let identity = (receiver.own.id as u32, receiver.own.generation as u32);
         let slot = self
             .slots
@@ -1536,7 +1557,7 @@ impl Replicas {
         }
         if receiver.own.mount_kind != k::VEHICLE {
             self.first_person.frame(&mut self.units, receiver, prediction, &self.guns, camera, cue);
-            self.units.pose_frame();
+            self.pose_frame();
         }
         profile.cpu("unit animation", pose_timer);
         let skin_timer = profile.clock();
@@ -1694,7 +1715,7 @@ impl Replicas {
         // ArcLightning's view layer: with the first person arms shown, the
         // crackle on the player's own gun and a strike on his arms are
         // drawn with the arms, after them.
-        let arms = self.first_person.enabled && self.units.header[bfe_presentation::layout::unit_header::FIRST_PERSON_VISIBLE] != 0.;
+        let arms = self.first_person.arc_pose(&self.units, &self.guns);
         self.arcs.begin(dt, eye, [turn.x, turn.y, turn.z, turn.w], arms);
         let mut aims = 0;
         for slot in &self.slots {
@@ -1740,10 +1761,12 @@ impl Replicas {
                     Some([point.x, point.y, point.z])
                 };
                 let seated = slot.mount.is_some();
-                let hidden = out[o::GONE] == -1. || (mine && self.first_person.enabled && !slot.dead);
+                let hidden = out[o::SEAT_VISIBLE] == 0. || out[o::GONE] == -1. || eyes;
                 let bubble = slot.bubble.and_then(|bubble| self.shields.shell(bubble));
+                let Some(identity) = slot.identity else { continue };
                 let facts = super::lightning::Unit {
-                    generation: slot.identity.map_or(0., |identity| identity.1 as f64),
+                    identity,
+                    held: self.units.input[f::STRIDE + slot.actor * i::STRIDE + i::HELD] != 0.,
                     dead: slot.dead,
                     mounted: seated,
                     walker: slot.walker,
@@ -1779,14 +1802,16 @@ impl Replicas {
             self.units.refresh_actor(slot.actor);
             let start = self.units.actor_node_start(slot.actor) + 2;
             let nodes = &self.units.nodes;
-            self.arcs.pose(at, &self.models[slot.model].bones, |bone| {
+            let model = &self.models[slot.model];
+            let parent = |bone: usize| usize::try_from(model.parents[bone]).ok();
+            self.arcs.pose(at, &model.bones, parent, |bone| {
                 let node = (start + bone) * bfe_presentation::layout::unit_node::STRIDE + bfe_presentation::layout::unit_node::WORLD;
                 nodes[node..node + 16].try_into().unwrap()
             });
         }
         let mut casts = super::lightning::Casts { collision: &self.collision, world: self.world };
-        self.arcs.finish(&mut casts, projection, height, bridge);
-        self.combat.present_sniper(camera, projection, height, bridge);
+        self.arcs.finish(&mut casts, projection, height, &mut self.lights, bridge);
+        self.combat.present_sniper(camera, projection, height, &mut self.lights, bridge);
         self.presented.shown[12] = self.combat.total_streaks;
         self.present_flashes(receiver, None, false, dt, bridge);
         self.present_jets(dt, characters, bridge);
@@ -1850,7 +1875,7 @@ impl Replicas {
         &mut self,
         receiver: &Receiver,
         characters: &mut crate::characters::Characters,
-        arms_visible: bool,
+        arms: Option<&super::first_person2::Views>,
         dt: f64,
         camera: &Matrix4,
         projection: &[f64],
@@ -1861,7 +1886,8 @@ impl Replicas {
         let mut turn = three::Quaternion::default();
         turn.set_from_rotation_matrix(camera);
         let eye = [camera.elements[12], camera.elements[13], camera.elements[14]];
-        self.arcs.begin(dt, eye, [turn.x, turn.y, turn.z, turn.w], false);
+        let arms_visible = arms.is_some_and(|a| a.is_visible());
+        self.arcs.begin(dt, eye, [turn.x, turn.y, turn.z, turn.w], arms.and_then(|a| a.arc_pose()));
         if self.arcs.reads_units() {
             let own = (receiver.own.id as u32, receiver.own.generation as u32);
             let mission = self.combat.mission_effects.as_deref();
@@ -1886,8 +1912,8 @@ impl Replicas {
                 .flatten()
         });
         characters.pose_for_arcs(&mut self.arcs);
-        self.arcs.finish(&mut casts, projection, height, bridge);
-        self.combat.present_sniper(camera, projection, height, bridge);
+        self.arcs.finish(&mut casts, projection, height, &mut self.lights, bridge);
+        self.combat.present_sniper(camera, projection, height, &mut self.lights, bridge);
         self.presented.shown[12] = self.combat.total_streaks;
         self.present_flashes(receiver, Some(characters), arms_visible, dt, bridge);
         self.present_jets(dt, Some(characters), bridge);
@@ -1933,7 +1959,7 @@ impl Replicas {
                 }
             }
         }
-        self.jets.finish(self.soft, bridge);
+        self.jets.finish(self.soft, &mut self.lights, bridge);
         self.presented.shown[13] = self.jets.draws + self.combat.total_flames;
     }
     // updateFlashes, for every body: the flash model sits at the
@@ -2201,6 +2227,53 @@ impl Replicas {
         }
         self.combat.destruction.draw(bridge);
     }
+    /// Called before either mounted or on-foot pose selection.
+    pub(crate) fn begin_headset_frame(&mut self, active: bool, eyes: Option<&[crate::scene::View; 2]>) {
+        self.combat.map_effects.tracked = eyes.map(super::weather::tracked_views);
+        self.weather_draw = if active { WeatherDraw::Pending } else { WeatherDraw::Immediate };
+    }
+
+    /// Finish a deferred gather before the renderer reads the shared rows.
+    /// If wgpu fails afterwards, replace just those trailing rows for GL.
+    pub(crate) fn publish_headset_weather(
+        &mut self,
+        eyes: Option<&[crate::scene::View; 2]>,
+        gpu: &mut crate::resources::Resources,
+        bridge: &mut Bridge,
+    ) {
+        use bfe_render::effects::IN_DRAWS;
+        let first = match self.weather_draw {
+            WeatherDraw::Pending => true,
+            WeatherDraw::Tracked(start) if eyes.is_none() => {
+                bridge.r.effects.input[IN_DRAWS] = start as f64;
+                false
+            }
+            _ => return,
+        };
+        self.combat.map_effects.tracked = eyes.map(super::weather::tracked_views);
+        self.weather_draw = if eyes.is_some() {
+            WeatherDraw::Tracked(bridge.r.effects.input[IN_DRAWS] as usize)
+        } else {
+            WeatherDraw::Immediate
+        };
+        self.gather_weather(first, gpu, bridge);
+    }
+
+    fn gather_weather(&mut self, first: bool, gpu: &mut crate::resources::Resources, bridge: &mut Bridge) {
+        let views = self.combat.map_effects.tracked.as_ref();
+        if let Some(snow) = &mut self.snow {
+            snow.gather(views, first, gpu, bridge);
+        }
+        if let Some(atmosphere) = &mut self.atmosphere {
+            atmosphere.gather(views, first, bridge);
+            if first && self.frame.is_multiple_of(600) && crate::app::bench::fx().is_some() {
+                eprintln!("fx-haze fog={} clouds={} frames={}", atmosphere.drawn[0], atmosphere.drawn[1], atmosphere.frames);
+            }
+        }
+    }
+
+    /// Update weather after camera placement and refresh the cover texture
+    /// when a cell changes.
     pub fn present_weather(&mut self, dt: f64, eye: [f64; 3], camera: &[f64], screen: [i32; 2], gpu: &mut crate::resources::Resources, bridge: &mut Bridge) {
         if let Some(material) = &mut self.combat.particles.refraction {
             material.frame(screen, camera, gpu, bridge);
@@ -2242,13 +2315,13 @@ impl Replicas {
             }
         }
         if let Some(snow) = &mut self.snow {
-            snow.frame(dt, eye, camera, gpu, bridge);
+            snow.advance(dt, eye, camera);
         }
         if let Some(atmosphere) = &mut self.atmosphere {
-            atmosphere.frame(dt, eye, camera, bridge);
-            if self.frame.is_multiple_of(600) && crate::app::bench::fx().is_some() {
-                eprintln!("fx-haze fog={} clouds={} frames={}", atmosphere.drawn[0], atmosphere.drawn[1], atmosphere.frames);
-            }
+            atmosphere.advance(dt, eye, camera);
+        }
+        if !matches!(self.weather_draw, WeatherDraw::Pending) {
+            self.gather_weather(true, gpu, bridge);
         }
         // With the bench's fx key, how often each was drawn, every 600 frames.
         if self.frame % 600 == 0 && crate::app::bench::fx().is_some() {
@@ -2277,6 +2350,7 @@ impl Replicas {
         self.combat.project(bridge, camera, size[1] as f64);
         self.presented.shown[11] = self.combat.total_blasters;
         self.shields.begin();
+        self.blades.begin();
         for at in 0..self.slots.len() {
             let Some(bubble) = self.slots[at].bubble.filter(|_| self.slots[at].active) else {
                 continue;
@@ -2344,24 +2418,23 @@ impl Replicas {
             bridge,
         );
         self.presented.shown[14] = self.holograms.draws;
-        // CombatPresentation's held hilts: a melee weapon in hand shows its blade.
-        self.blades.begin();
+        // Reserve only for the primary hilt still in hand. The actual draw
+        // follows the held model in append_visible, including per-view fades.
+        let effects = &mut bridge.r.effects;
         for slot in &self.slots {
-            let weapon = slot.primary;
-            if !slot.active || slot.held.is_none() || !self.blades.has(weapon) || slot.held != self.weapon_classes.get(weapon).copied().flatten() {
+            if !slot.active || !self.blades.has(slot.primary) || slot.held != slot.weapon {
                 continue;
             }
             let input = &self.units.input[f::STRIDE + slot.actor * i::STRIDE..];
             let output = &self.units.output[slot.actor * o::STRIDE..];
-            if output[o::DEAD] != 0. || output[o::GONE] == -1. || input[i::PRESENT] == 0. || (input[i::OWN] != 0. && self.first_person.enabled) {
+            if input[i::PRESENT] == 0. || input[i::MOUNT_PRESENT] != 0. || (input[i::OWN] != 0. && self.first_person.enabled)
+                || output[o::DEAD] != 0. || output[o::GONE] == -1. || output[o::SEAT_VISIBLE] == 0.
+                || self.models[slot.model].hand.is_none()
+                || slot.held.and_then(|id| self.held.get(id)?.as_ref()).is_none_or(|m| m.rows.is_empty())
+            {
                 continue;
             }
-            let Some(hand) = self.models[slot.model].hand else { continue };
-            let node = (self.units.actor_node_start(slot.actor) + hand) * bfe_presentation::layout::unit_node::STRIDE
-                + bfe_presentation::layout::unit_node::WORLD;
-            let mut matrix = [0.; 16];
-            matrix.copy_from_slice(&self.units.nodes[node..node + 16]);
-            self.blades.draw(bridge, weapon, &matrix, camera);
+            self.blades.reserve(&mut effects.input, &mut effects.data, slot.actor, slot.primary, camera);
         }
     }
     /// Pausing is a cold observation point; the canonical clocks and blend
@@ -2564,18 +2637,51 @@ impl Replicas {
         let (records, bones) = self.turrets.append(bridge, records, bones);
         self.buildings.append(bridge, records, bones)
     }
-    pub fn append(&mut self, bridge: &mut Bridge, mut records: usize, mut bones: usize) -> (usize, usize) {
+    pub fn append(&mut self, bridge: &mut Bridge, records: usize, bones: usize) -> (usize, usize) {
+        self.append_visible(bridge, records, bones, None)
+    }
+
+    // A headset and a spectator see the same animated skin, light and lifetime.
+    fn body_row(&self, slot: &Slot, output: &[f64], bones: usize) -> [f64; draw::REC_STRIDE] {
+        let mut row = self.models[slot.model].row;
+        let (id, generation) = slot.identity.unwrap_or_default();
+        row[draw::REC_MOTION_ID] = 8589934592. + f64::from(id);
+        row[draw::REC_MOTION_GENERATION] = f64::from(generation);
+        if let Some((maps, _)) = self.skins.get(slot.class).and_then(Option::as_ref) {
+            row[draw::REC_TEXTURES..draw::REC_TEXTURES + 4].copy_from_slice(maps);
+        }
+        let look = unit_look(
+            self.family,
+            self.light.at([
+                output[o::ROOT_WORLD + 12],
+                output[o::ROOT_WORLD + 13],
+                output[o::ROOT_WORLD + 14],
+            ]),
+        );
+        row[draw::REC_LOOK..draw::REC_LOOK + 4].copy_from_slice(&look);
+        row[draw::REC_WORLD..draw::REC_WORLD + 16]
+            .copy_from_slice(&output[o::ROOT_WORLD..o::ROOT_WORLD + 16]);
+        row[draw::REC_BIND_INVERSE..draw::REC_BIND_INVERSE + 16]
+            .copy_from_slice(&output[o::BIND_INVERSE..o::BIND_INVERSE + 16]);
+        row[draw::REC_BONES] = output[o::SKIN_COUNT];
+        row[draw::REC_BONE_AT] = bones as f64;
+        row
+    }
+
+    pub(crate) fn append_visible(
+        &mut self,
+        bridge: &mut Bridge,
+        mut records: usize,
+        mut bones: usize,
+        eyes: Option<&[crate::scene::View; 2]>,
+    ) -> (usize, usize) {
+        self.blades.begin_view(&mut bridge.r.effects.data);
         // Drawing clips at the renderer's existing record and bone budgets.
         // Filling either leaves gameplay, transport and the next frame alive.
-        let camera = bridge.r.core.camera();
-        // The 2004 game's soldier near rule (`near`), in third-person views.
-        // 2005 soldiers are the characters', which apply it themselves.
-        let near_rule = (self.family == bfe_family::GameFamily::Swbf1 && !self.cameras.eye_view).then(|| {
-            let eye: [f64; 3] = std::array::from_fn(|i| bridge.r.core.input[*CAMERA_AT + i]);
-            let (forward, near) = near::view(&bridge.r.core.input[..16], &camera.view);
-            (eye, forward, near)
-        });
-        for slot in &self.slots {
+        let camera = near::Sight::new(&bridge.r.core.input, eyes).with_reflections(bridge.actors.reflected);
+        // The 2005 characters apply the same near rule in their own pass.
+        let near_rule = self.family == bfe_family::GameFamily::Swbf1 && !self.cameras.eye_view;
+        for (unit, slot) in self.slots.iter().enumerate() {
             if !slot.active {
                 continue;
             }
@@ -2593,14 +2699,14 @@ impl Replicas {
             // An off-camera actor retains stale bone matrices. Cull from
             // its current displayed feet, then place only an actual draw.
             let center = [output[o::POSITION], output[o::POSITION + 1] + 0.9, output[o::POSITION + 2]];
-            if !camera.frustum.sphere(&center, 2.2) { continue; }
+            if !camera.sphere(&center, 2.2) { continue; }
             // A soldier's torso nearer than the near distance is not drawn,
             // gear and all; a little past it he is faded.
             let fade = match near_rule {
-                Some((eye, forward, near)) if !slot.walker && !mounted => {
+                true if !slot.walker && !mounted => {
                     let posture = if output[o::DIVE] != 0. { 1 } else if output[o::AIR] != 0. { 0 } else { output[o::POSTURE] as usize };
                     let feet = [output[o::POSITION], output[o::POSITION + 1], output[o::POSITION + 2]];
-                    near::fade(near::torso(feet, posture), eye, forward, near)
+                    camera.fade(near::torso(feet, posture))
                 }
                 _ => 0.,
             };
@@ -2622,26 +2728,24 @@ impl Replicas {
             }
             // Bind inverses and skin bases belong to this prepared model.
             // Copy one instance record, then its contiguous skin prefix.
-            let mut row = self.models[slot.model].row;
+            let mut row = self.body_row(slot, output, bones);
             let (id,generation)=slot.identity.unwrap_or((0,0));
-            row[draw::REC_MOTION_ID]=8589934592.+id as f64;row[draw::REC_MOTION_GENERATION]=generation as f64;
             let shadow_flags = if output[o::SHADOW_NEAR] == 0. { draw::NO_SHADOW } else { 0 };
             row[draw::REC_FLAGS] = (row[draw::REC_FLAGS] as u32 | shadow_flags) as f64;
-            if let Some((maps, _)) = self.skins.get(slot.class).and_then(Option::as_ref) {
-                row[draw::REC_TEXTURES..draw::REC_TEXTURES + 4].copy_from_slice(maps);
-            }
-            let look = unit_look(self.family, self.light.at([output[o::ROOT_WORLD + 12], output[o::ROOT_WORLD + 13], output[o::ROOT_WORLD + 14]]));
-            row[draw::REC_LOOK..draw::REC_LOOK + 4].copy_from_slice(&look);
-            row[draw::REC_WORLD..draw::REC_WORLD + 16].copy_from_slice(&output[o::ROOT_WORLD..o::ROOT_WORLD + 16]);
-            row[draw::REC_BIND_INVERSE..draw::REC_BIND_INVERSE + 16].copy_from_slice(&output[o::BIND_INVERSE..o::BIND_INVERSE + 16]);
-            row[draw::REC_BONES] = count as f64;
-            row[draw::REC_BONE_AT] = bones as f64;
             let start = output[o::SKIN_START] as usize * 16;
-            bridge.r.core.bones[bones * 16..(bones + count) * 16].copy_from_slice(&self.units.skin[start..start + count * 16]);
+            let skin = &mut bridge.r.core.bones[bones * 16..(bones + count) * 16];
+            skin.copy_from_slice(&self.units.skin[start..start + count * 16]);
+            let reaction = slot.identity.and_then(|id| self.arcs.reaction(unit, id));
+            if let Some(offset) = reaction {
+                offset.apply_palette(skin);
+            }
             let at = draw::IN_RECORDS + records * draw::REC_STRIDE;
             bridge.r.core.input[at..at + draw::REC_STRIDE].copy_from_slice(&row);
             let body = records;
             records += 1;
+            bridge.actors.shocks.body(body..records, || {
+                slot.identity.and_then(|id| self.arcs.overlay(unit, id))
+            });
             bones += count;
             // PlayerCombat.updateHeld hides personal weapons while dead or
             // mounted, including riders visible in open gunner seats.
@@ -2653,9 +2757,17 @@ impl Replicas {
                     + bfe_presentation::layout::unit_node::WORLD;
                 let mut matrix = [0.; 16];
                 matrix.copy_from_slice(&self.units.nodes[node..node + 16]);
+                if let (Some(offset), Some(bone)) = (reaction, hand.checked_sub(2)) {
+                    let mut held = Matrix4 { elements: matrix };
+                    offset.place(bone, &mut held);
+                    matrix = held.elements;
+                }
                 let first=records;
                 (records, bones) = model.append(bridge, &matrix, records, bones);
                 for part in first..records{let row=&mut bridge.r.core.input[draw::IN_RECORDS+part*draw::REC_STRIDE..][..draw::REC_STRIDE];row[draw::REC_MOTION_ID]=8589934592.+id as f64;row[draw::REC_MOTION_GENERATION]=generation as f64;row[draw::REC_MOTION_PART]=(part-first+1)as f64;row[draw::REC_FLAGS]=(row[draw::REC_FLAGS]as u32|shadow_flags)as f64;}
+                if records > first && slot.held == slot.weapon {
+                    self.blades.place(bridge, slot.actor, slot.primary, &matrix, camera.midpoint(), fade);
+                }
             }
             if fade > 0. {
                 self.near_blends.apply(bridge, body, records, fade);
@@ -2668,10 +2780,15 @@ impl Replicas {
         let first = records;
         let (records, bones) = self.turrets.append(bridge, records, bones);
         let (records, bones) = self.buildings.append(bridge, records, bones);
+        // The distant space pass uses the very same poses. Animated ground
+        // props, dropped items and effects belong only to the near bank.
+        if bridge.actors.ship_projection.is_some() {
+            bridge.actors.ship_parts = first..records;
+        }
         let (records, bones) = self.animated.append(bridge, records, bones);
         crate::shadows::limit_distance(&mut bridge.r.core.input, first, records, 70.);
         let (records, bones) = self.items.append(bridge, records, bones);
-        let (records, bones) = self.flags.append(bridge, records, bones);
+        let (records, bones) = self.flags.append(bridge, records, bones, &camera);
         self.combat.append(bridge, records, bones)
     }
 }

@@ -827,6 +827,7 @@ impl Combat {
         // BlasterBatch: one instanced draw of every Enhanced bolt, after the
         // particles' own data.
         let blasters = bridge.effect_batch(bfe_render::effect_layout::BLASTER as u32, 0, shadow_cascades > 0, -1, limits::BLASTERS as u32, -1, &[])?;
+        if let Some(frame) = &mut particles.modern { frame.register_tracers(blasters); }
         let blasters_at = particles.words;
         particles.words += BLASTER_FLOATS;
         // SniperTrace's two instanced draws: capsules (bolts, tracer lines,
@@ -2380,14 +2381,24 @@ impl Combat {
             self.total_blasters += count as u64;
         }
     }
+    pub(crate) fn sniper_batches(&self) -> [u32; 2] {
+        [self.streaks, self.flares]
+    }
+
     /// SniperTrace's frame, once the camera is posed: this frame's rounds
     /// and waiting impacts go to the trace as commands (touch, headshot,
     /// defer), it collects them and steps, its callbacks play the impacts
     /// whose tracers arrived, and its capsules and flares are drawn.
-    /// `camera` is the camera's world matrix. Its lights are not drawn
-    /// (there are none here), and in first person the bolt leaves the
-    /// camera's side, not the first-person gun's muzzle.
-    pub fn present_sniper(&mut self, camera: &Matrix4, projection: &[f64], height: f64, bridge: &mut Bridge) {
+    /// `camera` is the camera's world matrix. In first person the bolt
+    /// leaves the camera's side.
+    pub fn present_sniper(
+        &mut self,
+        camera: &Matrix4,
+        projection: &[f64],
+        height: f64,
+        lights: &mut super::lights::SceneLights,
+        bridge: &mut Bridge,
+    ) {
         use bfe_presentation::sniper_layout::{sniper_command as c, sniper_counts as counts, sniper_frame as sf, sniper_kind as k};
         let live = self.sniper.counts[counts::RECORDS] > 0;
         if self.rail_touches.is_empty() && self.rail_impacts.is_empty() && self.rail_heads.is_empty() && !live {
@@ -2398,6 +2409,8 @@ impl Combat {
             self.sniper.input[sf::HAS_CAMERA] = 0.;
             let rng = &mut self.rail_rng;
             self.sniper.frame(&mut || rng.uniform());
+            // A previously unmatched headshot can still time out into a flash.
+            self.rail_events(lights);
             return;
         }
         let mut inverse = *camera;
@@ -2462,14 +2475,14 @@ impl Combat {
             let rng = &mut self.rail_rng;
             self.sniper.collect(&mut || rng.uniform());
         }
-        self.rail_events();
+        self.rail_events(lights);
         self.sniper.input[sf::COMMANDS] = 0.;
         self.sniper.input[sf::BEGIN] = 0.;
         {
             let rng = &mut self.rail_rng;
             self.sniper.frame(&mut || rng.uniform());
         }
-        self.rail_events();
+        self.rail_events(lights);
         // SniperTrace.end: the two publications are prefixes of the trace's
         // retained rows. Capsules draw with the bolts (render order 11),
         // flares over them (12).
@@ -2506,15 +2519,18 @@ impl Combat {
         bridge.r.effects.input[render::IN_DRAWS] = draws as f64;
         self.total_streaks += (streaks + flares) as u64;
     }
-    // SniperTrace.apply: a callback plays the impact it was given, a
-    // release forgets one whose tracer is gone. (Its LIGHT and FLASH events
-    // ask for lights, which are not drawn here.)
-    fn rail_events(&mut self) {
+    // Both collect and frame start a fresh event list. Consume each once,
+    // in publication order, alongside the impact and release callbacks.
+    fn rail_events(&mut self, lights: &mut super::lights::SceneLights) {
         use bfe_presentation::sniper_layout::{sniper_counts as counts, sniper_event as e, sniper_event_kind as ek};
-        for at in 0..self.sniper.counts[counts::EVENTS] as usize {
+        let count = (self.sniper.counts[counts::EVENTS] as usize).min(sn::EVENTS);
+        for at in 0..count {
             let event = &self.sniper.events[at * e::STRIDE..][..e::STRIDE];
-            let kind = event[e::KIND] as u32;
-            if kind != ek::CALLBACK && kind != ek::RELEASE {
+            let kind = event[e::KIND];
+            if rail_light(event, lights) {
+                continue;
+            }
+            if kind != f64::from(ek::CALLBACK) && kind != f64::from(ek::RELEASE) {
                 continue;
             }
             let token = event[e::TOKEN] as u32;
@@ -2522,7 +2538,7 @@ impl Combat {
                 continue;
             };
             let (_, group, position, id) = self.rail_waiting.remove(held);
-            if kind == ek::CALLBACK {
+            if kind == f64::from(ek::CALLBACK) {
                 self.present_effect(group, position, id);
             }
         }
@@ -2605,6 +2621,23 @@ fn pending_within_window(tick: f64, due: f64) -> bool {
     tick - due <= PENDING_LATE_WINDOW
 }
 
+fn rail_light(event: &[f64], lights: &mut super::lights::SceneLights) -> bool {
+    use bfe_presentation::sniper_layout::{sniper_event as e, sniper_event_kind as ek};
+    let flash = event[e::KIND] == f64::from(ek::FLASH);
+    if !flash && event[e::KIND] != f64::from(ek::LIGHT) {
+        return false;
+    }
+    super::lightning::effect_light(
+        lights,
+        std::array::from_fn(|axis| event[e::POSITION + axis]),
+        std::array::from_fn(|axis| event[e::COLOR + axis]),
+        event[e::REACH],
+        if flash { event[e::TIME] } else { 1. },
+        flash,
+    );
+    true
+}
+
 fn lookup_effect_released(effect_names: &[(String, usize)], name: &str) -> Option<usize> {
     effect_names.iter().find(|(n, _)| n == name).map(|(_, g)| *g)
 }
@@ -2616,6 +2649,54 @@ fn lookup_effect_swbf2(effect_names: &[(String, usize)], name: &str) -> Option<u
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_delayed_headshot_flash_can_arrive_without_a_live_tracer() {
+        use bfe_presentation::sniper_layout::{sniper_command as c, sniper_counts as counts, sniper_frame as sf, sniper_kind as k};
+        let mut trace = bfe_presentation::sniper::Sniper::default();
+        trace.input[sf::COMMANDS] = 1.;
+        trace.input[sf::STRIDE + c::KIND] = f64::from(k::HEADSHOT);
+        trace.input[sf::STRIDE + c::POINT] = 8.;
+        trace.collect(&mut || 0.5);
+        assert_eq!(trace.counts[counts::EVENTS], 0);
+        trace.input[sf::COMMANDS] = 0.;
+        trace.input[sf::TIME] = 0.2;
+        trace.frame(&mut || 0.5);
+        assert_eq!(trace.counts[counts::RECORDS], 0);
+        assert_eq!(trace.counts[counts::EVENTS], 1);
+        let mut lights = crate::online::lights::SceneLights::new();
+        assert!(rail_light(&trace.events, &mut lights));
+        lights.frame(0., [0.; 3], 50.);
+        assert_eq!(&lights.packed[..7], &[8., 0., 0., 8., 1.6, 1.4, 1.1]);
+        trace.frame(&mut || 0.5);
+        assert_eq!(trace.counts[counts::EVENTS], 0);
+    }
+
+    #[test]
+    fn tracer_lights_expire_but_impact_flashes_keep_fading() {
+        use bfe_presentation::sniper_layout::{sniper_event as e, sniper_event_kind as ek};
+        let mut lights = crate::online::lights::SceneLights::new();
+        let mut event = [0.; e::STRIDE];
+        event[e::KIND] = f64::from(ek::LIGHT);
+        event[e::COLOR..e::COLOR + 3].copy_from_slice(&[1.6, 1.4, 1.1]);
+        event[e::REACH] = 4.;
+        assert!(rail_light(&event, &mut lights));
+        event[e::KIND] = f64::from(ek::CALLBACK);
+        assert!(!rail_light(&event, &mut lights));
+        event[e::KIND] = f64::NAN;
+        assert!(!rail_light(&event, &mut lights));
+        event[e::KIND] = f64::from(ek::FLASH);
+        event[e::POSITION] = 5.;
+        event[e::TIME] = 0.5;
+        rail_light(&event, &mut lights);
+        lights.frame(0., [0.; 3], 100.);
+        assert_eq!(lights.count, 2);
+        lights.frame(0.25, [0.; 3], 100.);
+        assert_eq!(lights.count, 1);
+        assert_eq!(&lights.packed[..7], &[5., 0., 0., 4., 0.8, 0.7, 0.55]);
+        lights.frame(0.25, [0.; 3], 100.);
+        assert_eq!(lights.count, 0);
+    }
 
     #[test]
     fn a_round_first_shows_one_tick_into_its_flight() {

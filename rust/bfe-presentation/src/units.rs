@@ -438,6 +438,12 @@ impl Units {
     /// batch before its camera phase; a native replay already has both sets
     /// of inputs and calls frame() to execute the same two phases together.
     pub fn pose_frame(&mut self) {
+        self.pose_frame_with_visibility(None);
+    }
+
+    /// Extra visibility affects only the off-screen pose cadence. The base
+    /// camera still owns distance LOD, near shadows and all gameplay inputs.
+    pub fn pose_frame_with_visibility(&mut self, extra: Option<&dyn Fn(&Vector3) -> bool>) {
         self.rider_sources.fill(&mut self.input);
         self.network.units(&mut self.input);
         self.header.fill(0.0);
@@ -771,7 +777,7 @@ impl Units {
                 if input[i::OWN] != 0.0 || a.walker.is_some() || self.input[f::HAS_VIEW] == 0.0 {
                     1
                 } else {
-                    lod(&self.input, input, position)
+                    lod(&self.input, input, position, extra)
                 };
             let d2 = vector(input, i::AUTHORITATIVE_POSITION)
                 .distance_to_squared(&vector(&self.input, f::CAMERA_POSITION));
@@ -1317,7 +1323,7 @@ fn interpolate(a: &mut Actor, input: &[f64], dt: f64, out: &mut [f64]) {
 }
 
 /// Unit.present's frustum sphere, centered 0.9 m over the drawn feet.
-fn lod(frame: &[f64], input: &[f64], position: Vector3) -> u32 {
+fn lod(frame: &[f64], input: &[f64], position: Vector3, extra: Option<&dyn Fn(&Vector3) -> bool>) -> u32 {
     for plane in 0..6 {
         let p = f::FRUSTUM + plane * 4;
         let distance = frame[p] * position.x
@@ -1325,6 +1331,9 @@ fn lod(frame: &[f64], input: &[f64], position: Vector3) -> u32 {
             + frame[p + 2] * position.z
             + frame[p + 3];
         if distance < -1.5 {
+            if extra.is_some_and(|sees| sees(&Vector3::new(position.x, position.y + 0.9, position.z))) {
+                break;
+            }
             return 6;
         }
     }
@@ -1336,6 +1345,23 @@ fn lod(frame: &[f64], input: &[f64], position: Vector3) -> u32 {
     } else {
         1
     }
+}
+
+#[test]
+fn extra_view_only_removes_the_offscreen_pose_penalty() {
+    let mut frame = [0.; f::STRIDE];
+    let mut actor = [0.; i::STRIDE];
+    frame[f::FRUSTUM + 2] = -1.;
+    let feet = Vector3::new(0., 1., 15.);
+    let tracked = |center: &Vector3| *center == Vector3::new(0., 1.9, 15.);
+    assert_eq!(lod(&frame, &actor, feet, None), 6);
+    assert_eq!(lod(&frame, &actor, feet, Some(&|_| false)), 6);
+    actor[i::AUTHORITATIVE_POSITION + 2] = 120.;
+    assert_eq!(lod(&frame, &actor, feet, Some(&tracked)), 1);
+    actor[i::AUTHORITATIVE_POSITION + 2] = 121.;
+    assert_eq!(lod(&frame, &actor, feet, Some(&tracked)), 2);
+    assert_eq!(lod(&frame, &actor, feet, None), 6);
+    assert_eq!(lod(&frame, &actor, Vector3::new(0., 0., -1.), Some(&|_| panic!())), 2);
 }
 
 /// riderSample/ninePose and props.js Turret.riderSample. Clip

@@ -471,21 +471,19 @@ impl FloorShadow {
     }
 
     #[inline]
-    fn apply_row(&self, row: &mut [f64]) {
-        if row[I::REC_RECEIVE_SHADOW] <= 0.5 {
-            return;
-        }
-        if !self.any_cascade {
-            row[I::REC_RECEIVE_SHADOW] = 0.0;
-            return;
-        }
+    pub(crate) fn receives(&self, row: &[f64]) -> bool {
         let pos = [row[I::REC_WORLD + 12], row[I::REC_WORLD + 13], row[I::REC_WORLD + 14]];
         let clearance = if row[I::REC_KIND] == 1.0 || row[I::REC_KIND] == I::KIND_BLENDED {
             1.2
         } else {
             0.6
         };
-        if !self.takes_cascade(pos, clearance) {
+        self.takes_cascade(pos, clearance)
+    }
+
+    #[inline]
+    fn apply_row(&self, row: &mut [f64]) {
+        if row[I::REC_RECEIVE_SHADOW] > 0.5 && !self.receives(row) {
             row[I::REC_RECEIVE_SHADOW] = 0.0;
         }
     }

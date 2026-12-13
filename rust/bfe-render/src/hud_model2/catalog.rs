@@ -94,6 +94,9 @@ fn locale(name: &str) -> String {
 #[derive(Default)]
 pub struct Catalog {
     pub layout: Layout,
+    /// Vertical texture interval containing the control hint's visible
+    /// background, when known. Used only to fit the strip in a headset.
+    pub tooltip_rows: Option<[f64; 2]>,
     pub textures: BTreeMap<String, PathBuf>,
     pub meshes: HashMap<String, String>,
     /// A model picture's extent in model units: left, bottom, right, top.
@@ -189,6 +192,7 @@ impl Catalog {
         }
         Ok(Self {
             layout,
+            tooltip_rows: None,
             textures,
             meshes: index.meshes,
             bounds: index.bounds,
@@ -240,6 +244,7 @@ mod tests {
     fn fallback_applies_per_string_and_accepts_a_prepared_id() {
         let catalog = Catalog {
             layout: Layout::default(),
+            tooltip_rows: None,
             textures: Default::default(),
             meshes: Default::default(),
             bounds: Default::default(),

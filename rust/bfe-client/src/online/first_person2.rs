@@ -1192,6 +1192,9 @@ impl Prepared {
             let mut parts = Vec::with_capacity(rig.parts.len());
             for part in rig.parts {
                 let (row, blended) = register_view_part(bridge, textures, part.geometry, part.material, rig.bones.len())?;
+                if let Some(bone) = rig.bones.get(part.bone) {
+                    bridge.actors.admit_arm(&bone.name, &row);
+                }
                 parts.push(GpuPart {
                     bone: part.bone,
                     row,
@@ -1331,6 +1334,7 @@ fn register_view_part(
     let (key, use_bump) = resolve_view_program_key(&material, skinned)?;
     let program = bridge.add_owned_program(&key)?;
     let geo_id = geometry.register(&mut bridge.r, &key)?;
+    bridge.actors.admit(geo_id, &geometry, (&material).into());
     let mut row = [0.0; draw::REC_STRIDE];
     let blended = material.blend != Blend::Opaque;
     row[draw::REC_KIND] = match (skinned, blended) {
@@ -2052,6 +2056,21 @@ impl Views {
 
     pub fn hand_world(&self) -> Option<[f64; 16]> {
         self.is_visible().then_some(self.hand_world).flatten()
+    }
+
+    pub(crate) fn arc_pose(&self) -> Option<super::lightning::ArmPose> {
+        let hand = self.hand_world()?;
+        let rig = &self.rigs[self.active_class?.rig];
+        if rig.bones.get(rig.hand)?.name != "hp_weapons" {
+            return None;
+        }
+        let wrist = rig.bones.iter().position(|b| b.name.contains("l_wrist") || b.name.contains("l_hand")).map(|i| {
+            let e = &self.world_mat[i].elements;
+            [e[12], e[13], e[14]]
+        });
+        let local = self.weapons.get(self.drawn_weapon).filter(|w| !w.parts.is_empty()).and_then(|w| w.fire_point);
+        if rig.parts.is_empty() && local.is_none() { return None; }
+        super::lightning::ArmPose::new(&hand, wrist, local)
     }
 
     pub fn fire_point_matrix(&self, registry_weapon: usize) -> Option<Matrix4> {

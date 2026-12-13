@@ -14,7 +14,7 @@
 //! one mission share one look and one set of symbols, those of the earliest listed post
 //! that has a hologram, as the 2004 holograms do. The 2005 data has no flare
 //! texture, so a 2005 hologram draws its beam, halo, symbol and light only.
-use super::{Fields, Holograms, Model, Post, HOLOGRAMS, LOGO_TEXTURE, PARTS};
+use super::{Fields, Holograms, Model, Picture, Post, HOLOGRAMS, LOGO_TEXTURE, PARTS};
 use crate::render_bridge::Bridge;
 use bfe_content::Value;
 use bfe_content_native::BattleContent;
@@ -248,6 +248,7 @@ pub(super) fn new(
         d.posts.iter().map(|(index, name, anchor)| Post { index: *index, name: name.clone(), anchor: *anchor, landing: false }).collect()
     });
     let mut holograms = Holograms {
+        sources: BTreeMap::new(),
         colors,
         height: look.height,
         size,
@@ -292,10 +293,13 @@ pub(super) fn new(
     bridge.fx_reserve((data + HOLOGRAMS * PARTS * holograms.fields.length) as u32);
     let Some(described) = described.filter(|d| !d.posts.is_empty()) else { return Ok(holograms) };
     let length = holograms.fields.length;
-    let model = |bridge: &mut Bridge, source: u32, texture: i32| -> Result<Model, String> {
+    let mut model = |bridge: &mut Bridge, source: u32, texture: i32, picture: Picture| -> Result<Model, String> {
         let row = bridge.actor_effect(source, layout::ACTOR_BASIC as u32, false, false, texture, "{}")?;
         if row.len() != 4 + length {
             return Err("hologram model values differ from the catalog".into());
+        }
+        if bridge.actors.enabled() {
+            holograms.sources.insert(row[0] as u32, (source, picture));
         }
         Ok(Model { id: row[0] as u32, values: row[4..].iter().map(|v| *v as f32).collect() })
     };
@@ -316,10 +320,10 @@ pub(super) fn new(
     let cone = bridge.actor_source(&serde_json::json!({"kind":"cylinder","height":holograms.height}).to_string(), &[], &[])?;
     let square = bridge.actor_source(r#"{"kind":"plane","width":1,"height":1}"#, &[], &[])?;
     if let Some(cone) = cone {
-        holograms.beam = Some(model(bridge, cone, gradient)?);
+        holograms.beam = Some(model(bridge, cone, gradient, Picture::Beam)?);
     }
     if let Some(square) = square {
-        holograms.halo = Some(model(bridge, square, halo)?);
+        holograms.halo = Some(model(bridge, square, halo, Picture::Halo)?);
     }
     // Each slot's symbol from the map's prop models, each part with its own texture.
     let mut teams = Teams { slots: Default::default(), named: false };
@@ -333,7 +337,7 @@ pub(super) fn new(
             let record = serde_json::json!({"kind":"model","parts":[{"vertexOffset":0,"vertexCount":part.count(),
                 "indexOffset":0,"indexCount":part.index.len()}]});
             if let Some(source) = bridge.actor_source(&record.to_string(), &part.data, &part.index)? {
-                parts.push(model(bridge, source, image(texture))?);
+                parts.push(model(bridge, source, image(texture), Picture::Logo(images.get(texture).copied()))?);
             }
         }
         if !parts.is_empty() {
@@ -457,6 +461,7 @@ mod tests {
         teams.slots[3] = Some((vec![Model { id: 7, values: vec![] }], true));
         teams.slots[6] = Some((vec![Model { id: 9, values: vec![] }], false));
         let mut h = Holograms {
+            sources: BTreeMap::new(),
             owner: Posts::new(Descriptor::default()),
             posts: vec![],
             pads: vec![],

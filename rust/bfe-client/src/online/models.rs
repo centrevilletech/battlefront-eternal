@@ -171,6 +171,9 @@ impl Model {
             let key = bridge.r.core.program_key(row[draw::REC_PROGRAM] as usize)?.to_string();
             let heated = bfe_render::actor_resources::heated(&key)?;
             row[draw::REC_PROGRAM] = bridge.add_owned_program(&heated).ok()? as f64;
+            if bridge.actors.enabled() {
+                bridge.actors.pieces.admit(row[draw::REC_PROGRAM] as u32);
+            }
         }
         Some(Self { rows, radius: self.radius, bounds: self.bounds.clone() })
     }

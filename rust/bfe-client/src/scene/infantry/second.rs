@@ -353,15 +353,11 @@ impl Scene {
                 .cpu("ordnance presentation", ordnance_timer);
             let effects_timer = self.bridge.r.core.profile.clock();
             if let Some(characters) = &mut self.characters {
-                let arms_visible = self
-                    .infantry
-                    .second
-                    .as_ref()
-                    .is_some_and(|s| s.arms.is_visible());
+                let arms = self.infantry.second.as_ref().map(|s| &s.arms);
                 resources.present_swbf2_arcs(
                     receiver,
                     characters,
-                    arms_visible,
+                    arms,
                     dt.min(8. / 60.),
                     &world,
                     &camera.snapshot().values[..16],
@@ -450,7 +446,7 @@ impl Scene {
                 .as_ref()
                 .and_then(|s| s.sample(receiver.clock.shown))
             {
-                frame.draw_lock(alpha, camera.snapshot(), &mut self.bridge);
+                frame.draw_lock(alpha, camera.snapshot(), &mut self.bridge, &mut resources.hud.sight.lock);
             }
             if let Some(view) = &receiver.mission_view {
                 resources.sound.swbf2_mission_voices(view);

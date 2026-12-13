@@ -1,6 +1,6 @@
 //! The arc caster's lightning, in
 //! the look the player's arcCasterEffects setting names. Classic: every live
-//! bolt is redrawn each frame as camera-facing ribbons in one dynamic mesh.
+//! bolt is redrawn as camera-facing ribbons, one dynamic mesh per texture.
 //! Enhanced: lit, animated arcs that leap from the gun to whoever they
 //! strike, crawl over his body and throw sparks, drawn as glowing capsules.
 //! The bolts' lives, shapes, vertices and capsules are the shared owner's
@@ -13,10 +13,11 @@ use bfe_content::Value;
 use bfe_content_native::BattleContent;
 use bfe_presentation::{
     effects::{
-        lightning::{Actor, Collision, Definition, DrawCamera, Lightning},
+        lightning::{Actor, Collision, Definition, DrawCamera, Lightning, PowerEndpoints, Reaction, Ribbon},
         lightning_layout::{
             lightning_bolt as bo, lightning_camera as cam, lightning_capsule as ca, lightning_counts as h, lightning_frame as f,
-            lightning_limits as lim, lightning_node as no, lightning_readers as rd, lightning_spawn as sp, lightning_unit as u,
+            lightning_light as li, lightning_limits as lim, lightning_node as no, lightning_readers as rd, lightning_shock as so, lightning_spawn as sp,
+            lightning_unit as u,
         },
     },
     network_layout::{net_kind as k, net_record as r},
@@ -32,15 +33,69 @@ const RIBBONS: usize = lim::VERTICES * 9 + lim::VERTICES * 3;
 // After them, the capsules drawn with the first person arms (the crackle on
 // the player's own gun and a strike on his arms: a few dozen at most) and
 // the same five values.
-const VIEW_CAPSULES: usize = 1024;
+pub(crate) const VIEW_CAPSULES: usize = 1024;
 pub const FLOATS: usize = RIBBONS + lim::CAPSULES * ca::STRIDE + 8 + VIEW_CAPSULES * ca::STRIDE + 8;
+
+// ArcLightning's upper-body joint limits, in radians. Match only bones
+// actually present on this model, in the original random sampling order.
+const TWITCH: [(&str, f64); lim::JOINTS] = [
+    ("bone_b_spine", 0.08), ("bone_ribcage", 0.10), ("bone_neck", 0.12), ("bone_head", 0.18),
+    ("bone_l_clavicle", 0.10), ("bone_r_clavicle", 0.10),
+    ("bone_l_upperarm", 0.26), ("bone_r_upperarm", 0.26),
+    ("bone_l_forearm", 0.32), ("bone_r_forearm", 0.32),
+];
+
+/// Only the rig currently drawn in the first-person pass can supply these
+/// anchors. Without a fire point a hit may still end on the hand.
+#[derive(Clone, Copy)]
+pub(crate) struct ArmPose {
+    grip: [f64; 3],
+    wrist: Option<[f64; 3]>,
+    muzzle: Option<[f64; 3]>,
+}
+
+impl ArmPose {
+    pub(crate) fn new(hand: &[f64; 16], wrist: Option<[f64; 3]>, local: Option<[f64; 3]>) -> Option<Self> {
+        let valid = |p: &[f64; 3]| p.iter().all(|&v| (v as f32).is_finite());
+        let grip = [hand[12], hand[13], hand[14]];
+        if !hand.iter().all(|&v| (v as f32).is_finite()) || (hand[15] - 1.).abs() > 1e-6 {
+            return None;
+        }
+        let muzzle = local.map(|[x, y, z]| {
+            let mut point = three::Vector3::new(x, y, z);
+            point.apply_matrix4(&three::Matrix4 { elements: *hand });
+            [point.x, point.y, point.z]
+        }).filter(valid);
+        Some(Self { grip, wrist: wrist.filter(valid), muzzle })
+    }
+}
+
+/// Material inputs for the existing skinned shock overlay. The published
+/// intensity already contains the effect's envelope and overlay gain.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ShockOverlay {
+    pub time: f64,
+    pub intensity: f64,
+    pub seed: f64,
+    pub color: [f64; 3],
+}
+
+impl ShockOverlay {
+    /// The shock shader reads these seven words starting at REC_EXTRA + 4.
+    /// Its shell sits twelve millimetres above the posed skin.
+    pub fn values(self) -> [f64; 7] {
+        let [r, g, b] = self.color;
+        [self.time, self.intensity, self.seed, 0.012, r, g, b]
+    }
+}
 
 /// What the Enhanced look reads of one drawn body (ArcLightning.publishUnits
 /// and publishDetails): observations only, the owner decides what to draw.
 pub struct Unit {
-    pub generation: f64,
+    pub identity: (u32, u32),
     pub dead: bool,
     pub mounted: bool,
+    pub held: bool,
     pub walker: bool,
     pub first_person: bool,
     // The player's own body.
@@ -291,6 +346,9 @@ pub struct Arcs {
     // Each definition's mesh: one per texture, shared by the definitions
     // that name it. None when the content lacks the texture.
     meshes: Vec<Option<u32>>,
+    // The modern material bank uses content image indices. Record one per
+    // admitted mesh, including when several definitions share its texture.
+    mesh_images: Vec<(u32, usize)>,
     // The shooter a bolt's start follows, by the owner's bolt slot.
     shooters: Vec<Option<(u32, u32)>>,
     rng: jsrt::rng::ClassicRandom,
@@ -305,11 +363,12 @@ pub struct Arcs {
     // sizes thin arcs by.
     batch: u32,
     lens: DrawCamera,
-    // Where the owner keeps each unit's bone matrices once its topology is
-    // admitted (ArcLightning.actor), and how many units were listed this
-    // frame.
+    // A presentation slot can be reused by a different soldier with the same
+    // wire generation. Preserve the complete life key separately from the
+    // local generation that qualifies the owner's retained associations.
+    identities: Vec<Option<(u32, u32)>>,
     actors: Vec<Option<usize>>,
-    listed: usize,
+    view: Option<ArmPose>,
     /// Bolts spawned so far, and ribbon vertices handed to the renderer.
     pub shown: u64,
     pub vertices: u64,
@@ -337,6 +396,7 @@ impl Arcs {
         let mut names = Vec::new();
         let mut own = std::collections::BTreeSet::new();
         let mut meshes = Vec::new();
+        let mut mesh_images = Vec::new();
         let mut made: Vec<(String, Option<u32>)> = Vec::new();
         for (name, definition, texture) in definitions(content) {
             // An arc whose look an enabled mod changed (its effect or its picture) keeps it: the
@@ -348,7 +408,8 @@ impl Arcs {
                     // Lightning.material: additive, both sides, vertex
                     // colours over the map. The mesh descriptor carries that
                     // state; the map's transform is the identity.
-                    let mesh = match images.get(&texture) {
+                    let image = images.get(&texture);
+                    let mesh = match image {
                         Some(image) => Some(bridge.effect_mesh(
                             bfe_render::effect_layout::LIGHTNING as u32,
                             shadow_cascades > 0,
@@ -359,6 +420,11 @@ impl Arcs {
                         )?),
                         None => None,
                     };
+                    if bridge.actors.enabled() {
+                        if let (Some(id), Some(&image)) = (mesh, image) {
+                            mesh_images.push((id, image));
+                        }
+                    }
                     made.push((texture, mesh));
                     mesh
                 }
@@ -388,6 +454,7 @@ impl Arcs {
             names,
             own,
             meshes,
+            mesh_images,
             shooters: vec![None; lim::BOLTS],
             rng: jsrt::rng::ClassicRandom::new(
                 std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0., |t| t.as_nanos() as u32 as f64),
@@ -397,8 +464,9 @@ impl Arcs {
             enhanced: true,
             batch,
             lens: DrawCamera { output: [0.; cam::STRIDE] },
+            identities: vec![None; lim::UNITS],
             actors: vec![None; lim::UNITS],
-            listed: 0,
+            view: None,
             shown: 0,
             vertices: 0,
             capsules: 0,
@@ -406,11 +474,17 @@ impl Arcs {
             drawing: false,
         })
     }
+    pub(crate) fn published(&self) -> (u32, &[(u32, usize)]) {
+        (self.batch, &self.mesh_images)
+    }
     pub fn sync_epoch(&mut self, epoch: f64) {
         if self.epoch != epoch {
             self.epoch = epoch;
             self.owner.clear();
             self.shooters.fill(None);
+            self.identities.fill(None);
+            self.owner.frame[f::ORDER_COUNT] = 0.;
+            self.owner.units.fill(0.);
         }
     }
     pub fn clear_actor(&mut self, unit: usize) {
@@ -418,16 +492,23 @@ impl Arcs {
             *slot = None;
         }
     }
-    /// Spawn a 2005 emitter power bolt from `from` to `to` using the named LightningBolt
-    /// definition. When `shooter` is present, its start tracks that caster's hand each frame.
+    fn listed_slot(&self, identity: (u32, u32)) -> Option<usize> {
+        let count = self.owner.frame[f::ORDER_COUNT] as usize;
+        self.owner.unit_order[..count].iter().map(|&id| id as usize)
+            .find(|&id| self.identities[id] == Some(identity))
+    }
+
+    /// A power publication carries the actual participants. Resolve them
+    /// against this frame's roster, preserving the supplied endpoints when
+    /// a participant has gone or the bolt was blocked or missed.
     pub fn spawn_power_bolt(
         &mut self,
         name: &str,
-        shooter: Option<(u32, u32)>,
-        from: [f64; 3],
-        to: [f64; 3],
+        shooter: (u32, u32),
+        target: Option<(u32, u32)>,
+        [from, to]: [[f64; 3]; 2],
         charge: f64,
-        casts: &mut Casts,
+        casts: &mut dyn Collision,
     ) -> bool {
         let Some((_, definition)) = self
             .names
@@ -436,19 +517,25 @@ impl Arcs {
         else {
             return false;
         };
+        let endpoints = PowerEndpoints {
+            shooter: self.listed_slot(shooter),
+            target: target.and_then(|id| self.listed_slot(id)),
+        };
         let spawn = &mut self.owner.spawn;
         spawn.fill(0.);
         spawn[sp::START..sp::START + 3].copy_from_slice(&from);
         spawn[sp::END..sp::END + 3].copy_from_slice(&to);
         spawn[sp::CHARGE] = charge;
-        spawn[sp::FOLLOW] = shooter.is_some() as u8 as f64;
+        spawn[sp::FOLLOW] = 1.;
         spawn[sp::FOLLOW_UNIT] = -1.;
-        spawn[sp::FOLLOW_AT..sp::FOLLOW_AT + 3].copy_from_slice(&from);
         let rng = &mut self.rng;
         let enhanced = self.enhanced && !self.own.contains(definition);
-        let bolt = self.owner.add(*definition, true, enhanced, &mut || rng.uniform(), casts);
+        if !enhanced && self.meshes[*definition].is_none() {
+            return false;
+        }
+        let bolt = self.owner.add_power(*definition, enhanced, endpoints, &mut || rng.uniform(), casts);
         if let Some(slot) = self.shooters.get_mut(bolt) {
-            *slot = shooter;
+            *slot = Some(shooter);
             self.shown += 1;
             true
         } else {
@@ -465,11 +552,7 @@ impl Arcs {
     /// last frame, and tests the bolt's end against `casts`.
     pub fn receive(&mut self, receiver: &Receiver, known: impl Fn(u32, u32) -> Option<Option<[f64; 3]>>, casts: &mut Casts) {
         // Another battle's bolts never cross into this one.
-        if self.epoch != receiver.epoch {
-            self.epoch = receiver.epoch;
-            self.owner.clear();
-            self.shooters.fill(None);
-        }
+        self.sync_epoch(receiver.epoch);
         for field in receiver.publications.iter() {
             if field.row[r::KIND] != k::COMBAT as f64 || field.row[r::SCHEMA] != 8. {
                 continue;
@@ -501,6 +584,9 @@ impl Arcs {
             spawn[sp::FOLLOW_AT..sp::FOLLOW_AT + 3].copy_from_slice(&held.flatten().unwrap_or(from));
             let rng = &mut self.rng;
             let enhanced = self.enhanced && !self.own.contains(definition);
+            if !enhanced && self.meshes[*definition].is_none() {
+                continue;
+            }
             let bolt = self.owner.add(*definition, true, enhanced, &mut || rng.uniform(), casts);
             if let Some(slot) = self.shooters.get_mut(bolt) {
                 *slot = shooter;
@@ -521,20 +607,21 @@ impl Arcs {
     }
     /// ArcLightning.update's first step: the frame's facts. Every unit is
     /// unlisted until `list` names it. `camera` is the view's quaternion.
-    pub fn begin(&mut self, dt: f64, eye: [f64; 3], camera: [f64; 4], arms: bool) {
+    pub(crate) fn begin(&mut self, dt: f64, eye: [f64; 3], camera: [f64; 4], view: Option<ArmPose>) {
         let owner = &mut *self.owner;
         owner.frame[f::DT] = dt;
         owner.frame[f::ENHANCED] = self.enhanced as u8 as f64;
         // With the first person arms shown, the gun's crackle and a strike
         // on the player are the arms' own arcs, drawn with them.
-        owner.frame[f::HAS_VIEW] = arms as u8 as f64;
+        self.view = view;
+        owner.frame[f::HAS_VIEW] = view.is_some() as u8 as f64;
         owner.frame[f::EYE..f::EYE + 3].copy_from_slice(&eye);
         owner.frame[f::CAMERA..f::CAMERA + 4].copy_from_slice(&camera);
         owner.frame[f::LAYERS] = 1.;
         for unit in 0..lim::UNITS {
             owner.units[unit * u::STRIDE + u::LISTED] = 0.;
         }
-        self.listed = 0;
+        owner.frame[f::ORDER_COUNT] = 0.;
     }
     /// Whether the owner reads units this frame: the Enhanced look, or the
     /// frame that clears it after the setting changed.
@@ -544,26 +631,31 @@ impl Arcs {
     /// ArcLightning.publishUnits and publishDetails for one drawn body.
     /// `unit` is its stable number, below `lim::UNITS`.
     pub fn list(&mut self, unit: usize, facts: &Unit) {
-        if unit >= lim::UNITS || self.listed == lim::UNITS {
+        let listed = self.owner.frame[f::ORDER_COUNT] as usize;
+        if unit >= lim::UNITS || listed >= lim::UNITS {
             return;
         }
         let owner = &mut *self.owner;
         let x = &mut owner.units[unit * u::STRIDE..][..u::STRIDE];
         let flag = |on: bool| on as u8 as f64;
+        if self.identities[unit] != Some(facts.identity) || x[u::REMOVED] != 0. {
+            self.identities[unit] = Some(facts.identity);
+            x[u::GENERATION] += 1.;
+        }
         x[u::LISTED] = 1.;
-        x[u::GENERATION] = facts.generation;
         x[u::ALIVE] = 1.;
         x[u::SOLDIER] = 1.;
         x[u::REMOVED] = 0.;
         x[u::COMBAT] = 1.;
-        x[u::OWN] = flag(facts.own);
+        let view = self.view.filter(|_| facts.own && facts.first_person && !facts.shown && !facts.dead && !facts.mounted);
+        x[u::OWN] = flag(view.is_some());
         x[u::DEAD] = flag(facts.dead);
         x[u::MOUNTED] = flag(facts.mounted);
         x[u::SEAT] = flag(facts.mounted);
         x[u::WALKER] = flag(facts.walker);
-        x[u::HELD] = 0.;
-        x[u::FIRST_PERSON] = flag(facts.first_person);
-        x[u::BODY_VISIBLE] = 1.;
+        x[u::HELD] = flag(facts.held);
+        x[u::FIRST_PERSON] = flag(facts.first_person || view.is_some());
+        x[u::BODY_VISIBLE] = flag(facts.shown);
         x[u::SHOWN] = flag(facts.shown);
         x[u::CHARGING] = flag(facts.charging);
         x[u::PRESSED] = facts.pressed;
@@ -573,18 +665,24 @@ impl Arcs {
         x[u::CONE] = facts.cone.unwrap_or(30.);
         // `bolt?.Color || WHITE`.
         x[u::COLOR..u::COLOR + 4].copy_from_slice(&facts.color.unwrap_or([130., 170., 255., 255.]));
+        let current = if facts.first_person || view.is_some() {
+            view.and_then(|pose| pose.muzzle)
+        } else {
+            facts.current_muzzle
+        };
+        x[u::GRIP..u::GRIP + 3].copy_from_slice(&view.map_or([0.; 3], |pose| pose.grip));
         for (has, at, point) in [
             (u::HAS_ORIGIN, u::ORIGIN, facts.origin),
             (u::HAS_MUZZLE, u::MUZZLE, facts.muzzle),
-            (u::HAS_CURRENT_MUZZLE, u::CURRENT_MUZZLE, facts.current_muzzle),
+            (u::HAS_CURRENT_MUZZLE, u::CURRENT_MUZZLE, current),
+            (u::HAS_HAND, u::HAND, view.map(|pose| pose.grip)),
+            (u::HAS_WRIST, u::WRIST, view.and_then(|pose| pose.wrist)),
         ] {
             x[has] = flag(point.is_some());
             if let Some(point) = point {
                 x[at..at + 3].copy_from_slice(&point);
             }
         }
-        x[u::HAS_HAND] = 0.;
-        x[u::HAS_WRIST] = 0.;
         x[u::SHIELD] = flag(facts.shield.is_some());
         if let Some((center, radius)) = facts.shield {
             x[u::CENTER..u::CENTER + 3].copy_from_slice(&center);
@@ -592,8 +690,9 @@ impl Arcs {
         }
         // Bone matrices are published in the world's frame.
         x[u::PARENT..u::PARENT + 16].copy_from_slice(&[1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.]);
-        owner.unit_order[self.listed] = unit as u32;
-        self.listed += 1;
+        // Power events drain after list and before prepare.
+        owner.unit_order[listed] = unit as u32;
+        owner.frame[f::ORDER_COUNT] = (listed + 1) as f64;
     }
     /// The owner's prepare phase: it picks the bodies whose poses it will
     /// read, and every live bolt held to a shooter gets its start for this
@@ -614,7 +713,6 @@ impl Arcs {
             }
         }
         owner.frame[f::UNITS] = lim::UNITS as f64;
-        owner.frame[f::ORDER_COUNT] = self.listed as f64;
         owner.prepare();
         for at in 0..owner.counts[h::FOLLOW] as usize {
             let bolt = owner.follows[at] as usize;
@@ -632,7 +730,13 @@ impl Arcs {
     /// The topology is admitted the first time a body is struck: which
     /// bones arcs may crawl over (not hard points or roots), which are
     /// extremities, and the chest a bolt lands on.
-    pub fn pose(&mut self, unit: usize, bones: &[String], world: impl Fn(usize) -> [f64; 16]) {
+    pub fn pose(
+        &mut self,
+        unit: usize,
+        bones: &[String],
+        parent: impl Fn(usize) -> Option<usize>,
+        world: impl Fn(usize) -> [f64; 16],
+    ) {
         let count = bones.len().min(lim::NODES_PER_UNIT);
         if unit >= lim::UNITS {
             return;
@@ -643,7 +747,10 @@ impl Arcs {
                 .iter()
                 .position(|name| name == "bone_ribcage")
                 .or_else(|| bones[..count].iter().position(|name| name.contains("ribcage") || name.contains("spine")));
-            let start = self.owner.actor(
+            let twitch = TWITCH.into_iter().filter_map(|(name, amount)| {
+                bones[..count].iter().position(|bone| bone == name).map(|bone| (bone, amount))
+            }).collect();
+            let start = self.owner.world_actor(
                 unit,
                 Actor {
                     // Every bone hangs straight off the world: its matrix
@@ -654,11 +761,10 @@ impl Arcs {
                         .filter(|i| listed(&bones[*i]) && ["foot", "toe", "calf", "hand"].iter().any(|part| bones[*i].contains(part)))
                         .collect(),
                     chest,
-                    // The body's own animator poses its joints; a shock's
-                    // twitch is not applied to it.
-                    twitch: Vec::new(),
+                    twitch,
                     ..Default::default()
                 },
+                parent,
             );
             self.actors[unit] = Some(start);
         }
@@ -671,13 +777,49 @@ impl Arcs {
             self.owner.nodes[at + no::MATRIX..at + no::MATRIX + 16].copy_from_slice(&world(bone));
         }
     }
-    /// The owner's step, then the frame's draws: the Classic mesh, or the
-    /// Enhanced capsules. `projection` is the frame's projection matrix and
-    /// `height` the drawn frame's height in pixels, which size thin arcs.
-    pub fn finish(&mut self, casts: &mut Casts, projection: &[f64], height: f64, bridge: &mut Bridge) {
+    fn same_body(&self, unit: usize, identity: (u32, u32)) -> bool {
+        self.enhanced && self.identities.get(unit) == Some(&Some(identity)) && self.actors[unit].is_some()
+    }
+
+    /// Query only for a visible skinned body after finish. A rig can have
+    /// an overlay even when it has no matching upper-body twitch joints.
+    pub fn overlay(&self, unit: usize, identity: (u32, u32)) -> Option<ShockOverlay> {
+        if !self.same_body(unit, identity) {
+            return None;
+        }
+        let row = self.owner.visible_shock(unit)?;
+        let overlay = ShockOverlay {
+            time: row[so::TIME],
+            intensity: row[so::OVERLAY_INTENSITY],
+            seed: row[so::SEED],
+            color: std::array::from_fn(|i| row[so::COLOR + i]),
+        };
+        (overlay.intensity > 0. && overlay.values().iter().all(|&v| (v as f32).is_finite())).then_some(overlay)
+    }
+
+    /// A slot may have been rebound since the last pose. Apply the offset
+    /// only to this same visible life and never to an animation cache.
+    pub(crate) fn reaction(&self, unit: usize, identity: (u32, u32)) -> Option<&Reaction> {
+        if !self.same_body(unit, identity) {
+            return None;
+        }
+        self.owner.reaction(unit)
+    }
+
+    /// Publish lights once per step, before either eye draws. The world and
+    /// arm batches have separate budgets from the Classic meshes.
+    pub fn finish(
+        &mut self,
+        casts: &mut Casts,
+        projection: &[f64],
+        height: f64,
+        lights: &mut super::lights::SceneLights,
+        bridge: &mut Bridge,
+    ) {
         let owner = &mut *self.owner;
         let rng = &mut self.rng;
         owner.step(&mut || rng.uniform(), casts);
+        arc_lights(owner, lights);
         let vertices = owner.counts[h::VERTICES] as usize;
         let indices = owner.counts[h::INDICES] as usize;
         let capsules = owner.counts[h::CAPSULES] as usize;
@@ -689,30 +831,11 @@ impl Arcs {
                 &owner.capsules[..if capsules > 0 { ca::STRIDE } else { 0 }]
             );
         }
-        let mut draws = bridge.r.effects.input[render::IN_DRAWS] as usize;
-        // The frame's texture is the first live bolt's, as Lightning.update
-        // picks its material.
-        let mesh = self.meshes.get(owner.counts[h::TEXTURE] as usize).copied().flatten();
-        if let Some(mesh) = mesh.filter(|_| indices > 0 && draws < render::MAX_DRAWS) {
-            // The mesh's attributes one after another, then its indices' bits.
-            let mut at = self.data;
-            for (source, size) in [(&owner.positions, 3), (&owner.uvs, 2), (&owner.colors, 4)] {
-                bridge.r.effects.data[at..at + vertices * size].copy_from_slice(&source[..vertices * size]);
-                at += vertices * size;
-            }
-            for (slot, index) in bridge.r.effects.data[at..at + indices].iter_mut().zip(&owner.indices) {
-                *slot = f32::from_bits(*index);
-            }
-            // The mesh sorts as three sorts it: never culled, at the origin,
-            // render order 5.
-            let row = &mut bridge.r.effects.input[render::DRAW_AT + draws * render::DRAW_STRIDE..][..render::DRAW_STRIDE];
-            row.fill(0.);
-            row[..6].copy_from_slice(&[render::KIND_MESH as f64, mesh as f64, vertices as f64, indices as f64, self.data as f64, 0.]);
-            row[render::DRAW_KEY + 1] = 5.;
-            row[render::DRAW_KEY + 5] = mesh as f64;
-            draws += 1;
+        if indices > 0 {
+            let vertices = write_ribbons(owner, &self.meshes, self.data, &mut bridge.r.effects.input, &mut bridge.r.effects.data);
             self.vertices += vertices as u64;
         }
+        let mut draws = bridge.r.effects.input[render::IN_DRAWS] as usize;
         if capsules > 0 && draws < render::MAX_DRAWS {
             // ArcBatch: the capsules as the owner wrote them, then the
             // batch's values. The glow narrows within 2.5 m of the eye and
@@ -763,18 +886,91 @@ impl Arcs {
         }
     }
 }
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn records_carry_the_bolt_and_its_optional_channel() {
-        let held: Input = serde_json::from_str(
-            r#"{"kind":"lightning","name":"arc","from":[1,2,3],"to":[4,5,6],"charge":0.5,"channel":0,"ownerId":7,"ownerGeneration":2}"#,
-        )
-        .unwrap();
-        assert_eq!((held.name, held.from, held.to), (Some("arc"), Some([1., 2., 3.]), Some([4., 5., 6.])));
-        assert_eq!((held.charge, held.channel, held.owner_id, held.owner_generation), (Some(0.5), Some(0), 7, 2));
-        let loose: Input = serde_json::from_str(r#"{"kind":"lightning","name":"arc","from":[1,2,3],"to":null,"charge":1}"#).unwrap();
-        assert_eq!((loose.to, loose.channel, loose.owner_id), (None, None, 0));
+// The original event rows use either a frame scale or a flash duration.
+// Reject malformed data before it can displace valid requests in the pool.
+// Bright flashes legitimately exceed one and must retain their full color.
+pub(super) fn effect_light(
+    lights: &mut super::lights::SceneLights,
+    position: [f64; 3],
+    color: [f64; 3],
+    radius: f64,
+    amount: f64,
+    flash: bool,
+) {
+    let finite = |v: f64| (v as f32).is_finite();
+    if !position.into_iter().all(finite) || !finite(radius) || radius <= 0. || !finite(amount) || amount <= 0.
+        || !color.into_iter().all(|v| v >= 0. && finite(v) && (flash || finite(v * amount)))
+        || color == [0.; 3]
+    {
+        return;
+    }
+    if flash {
+        lights.flash(position, color, radius, amount);
+    } else {
+        lights.add(position, color, radius, amount);
     }
 }
+
+fn arc_lights(owner: &Lightning, lights: &mut super::lights::SceneLights) {
+    for row in owner.lights.as_chunks::<{ li::STRIDE }>().0.iter().take(owner.counts[h::LIGHTS] as usize) {
+        if !matches!(row[li::KIND], 0. | 1.) {
+            continue;
+        }
+        effect_light(
+            lights,
+            std::array::from_fn(|axis| row[li::POSITION + axis]),
+            std::array::from_fn(|axis| row[li::COLOR + axis]),
+            row[li::RADIUS],
+            row[li::SCALE],
+            row[li::KIND] == 1.,
+        );
+    }
+}
+
+// Each mesh receives its own planar attributes and locally numbered indices.
+// Sort only the spans, after shape generation, preserving the birth order
+// within a texture. The combined payload still fits the original reservation.
+fn write_ribbons(owner: &mut Lightning, meshes: &[Option<u32>], base: usize, input: &mut [f64], data: &mut [f32]) -> usize {
+    let mesh = |r: &Ribbon| meshes.get(r.definition).copied().flatten();
+    owner.ribbons.sort_unstable_by_key(|r| (mesh(r), r.vertices.start));
+    let mut draws = input[render::IN_DRAWS] as usize;
+    let mut at = base;
+    let mut written = 0;
+    for group in owner.ribbons.chunk_by(|a, b| mesh(a) == mesh(b)) {
+        if draws >= render::MAX_DRAWS {
+            break;
+        }
+        let Some(id) = mesh(&group[0]) else { continue };
+        let start = at;
+        for (source, size) in [(&owner.positions, 3), (&owner.uvs, 2), (&owner.colors, 4)] {
+            for part in group {
+                let span = &source[part.vertices.start * size..part.vertices.end * size];
+                data[at..at + span.len()].copy_from_slice(span);
+                at += span.len();
+            }
+        }
+        let mut vertices = 0;
+        let first_index = at;
+        for part in group {
+            for &index in &owner.indices[part.indices.clone()] {
+                data[at] = f32::from_bits(index - part.vertices.start as u32 + vertices as u32);
+                at += 1;
+            }
+            vertices += part.vertices.len();
+        }
+        let indices = at - first_index;
+        let row = &mut input[render::DRAW_AT + draws * render::DRAW_STRIDE..][..render::DRAW_STRIDE];
+        row.fill(0.);
+        row[..6].copy_from_slice(&[render::KIND_MESH as f64, id as f64, vertices as f64, indices as f64, start as f64, 0.]);
+        row[render::DRAW_KEY + 1] = 5.;
+        row[render::DRAW_KEY + 5] = id as f64;
+        draws += 1;
+        written += vertices;
+    }
+    debug_assert!(at - base <= RIBBONS);
+    input[render::IN_DRAWS] = draws as f64;
+    written
+}
+
+#[cfg(test)]
+mod tests;

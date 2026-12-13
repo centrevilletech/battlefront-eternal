@@ -63,6 +63,9 @@ audio-decode       -> v8math
 audio-control      -> bfe-family, v8math
 bfe-environment    -> jsrt, three, v8math
 bfe-render         -> three, v8math, jsrt
+bfe-fsr            -> bfe-upscale
+bfe-metalfx        -> bfe-upscale
+bfe-xess           -> bfe-upscale
 bfe-presentation   -> jsrt, audio-control, bfe-pose, three, v8math
 sim                -> bfe-family, bfe-presentation, bfe-script, bfe-wide, bfe-pose,
                       audio-control, content, v8math, three, jsrt   (build: sim-gen)
@@ -267,6 +270,18 @@ geometry. Main entry point: `renderer::Renderer`. It depends on `three`,
 `v8math` and `jsrt`, plus `glow` for OpenGL. It must not depend on the
 simulation. Tests: `src/` and `rust/bfe-render/tests/`. Serves both games. See
 [rendering.md](rendering.md).
+
+**`bfe-upscale`** defines the desktop reconstruction interface, texture
+requirements, projection and motion conventions, jitter and reset rules.
+
+**`bfe-fsr`** runs the FidelityFX Super Resolution 3.1 compute passes in
+wgpu. It owns the per-view resources and optional sharpening pass.
+
+**`bfe-metalfx`** binds Apple's optional temporal scaler to the wgpu Metal
+device, queue and textures on macOS.
+
+**`bfe-xess`** negotiates optional Intel XeSS-SR support on Windows x64
+and records Vulkan work on the renderer's device.
 
 ### Simulation
 

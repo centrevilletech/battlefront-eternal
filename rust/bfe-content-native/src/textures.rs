@@ -8,6 +8,12 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
+mod spelling;
+
+/// A second consumer requires whole 4x4 base blocks and a complete
+/// chain. Keep partial chains in RGBA so it can filter the missing tail.
+pub const BLOCK_ALIGNED_MIPS: u32 = 1 << 7;
+
 #[derive(Clone, Debug)]
 pub struct Mip {
     pub width: u32,
@@ -52,6 +58,7 @@ impl Default for Sampler {
 }
 pub struct Library {
     root: PathBuf,
+    spelling: spelling::Index,
     compressed: bool,
     max_size: u32,
     capabilities: u32,
@@ -75,6 +82,7 @@ impl Library {
         }
         Ok(Self {
             root,
+            spelling: spelling::Index::default(),
             compressed,
             max_size,
             capabilities,
@@ -104,12 +112,15 @@ impl Library {
             return Err("invalid content-relative path".into());
         }
         let path = self.root.join(name);
-        if let Ok(resolved) = path.canonicalize() {
-            if !resolved.starts_with(&self.root) {
-                return Err("content path escapes its directory".into());
+        match path.canonicalize() {
+            Ok(resolved) if !resolved.starts_with(&self.root) => {
+                Err("content path escapes its directory".into())
             }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                Ok(self.spelling.find(&self.root, &path)?.unwrap_or(path))
+            }
+            _ => Ok(path),
         }
-        Ok(path)
     }
     pub fn read(&self, name: &str) -> Result<Vec<u8>, String> {
         bfe_content::files::read_file(&self.path(name)?, 512 * 1024 * 1024).map_err(|e| format!("asset {name}: {e}"))
@@ -167,13 +178,21 @@ impl Library {
                     "KTX2 texture arrays and cubes are not supported by TextureLibrary".into(),
                 );
             }
+            let mut capabilities = self.capabilities;
+            if capabilities & BLOCK_ALIGNED_MIPS != 0
+                && (!info.width.is_multiple_of(4)
+                    || !info.height.is_multiple_of(4)
+                    || info.levels != 1 + info.width.max(info.height).ilog2())
+            {
+                capabilities = 0;
+            }
             let format = bfe_render::texture_format::choose(
-                Capabilities::from_bits(self.capabilities),
+                Capabilities::from_bits(capabilities),
                 info.uastc,
                 info.alpha,
                 info.width,
                 info.height,
-                self.capabilities & 64 != 0,
+                capabilities & 64 != 0,
             );
             let decoded = decoder.transcode(format.transcode())?;
             Image {

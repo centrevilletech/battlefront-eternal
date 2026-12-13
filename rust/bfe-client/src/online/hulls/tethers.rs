@@ -66,33 +66,50 @@ impl Hulls {
         }
     }
 
+    /// Both paths sample the same displayed nodes, anchor and wrap count.
+    /// The two generations prevent reusing a cable after a vehicle respawn.
+    fn tether(&self, index: usize, out: &mut [[f32; 3]; POINTS]) -> Option<([u32; 4], usize)> {
+        let slot = &self.slots[index];
+        let state = slot.cable.as_ref()?.state.as_ref()?;
+        if !slot.active || slot.health <= 0. || slot.dying || slot.identity != Some(state.owner) {
+            return None;
+        }
+        let target = &self.slots[*self.bound.get(&state.target)?];
+        if !target.active || target.health <= 0. || target.dying {
+            return None;
+        }
+        let target_nodes = self.owner.slot_nodes(target.rig, 0)?;
+        let frame = Matrix4 { elements: target_nodes[n::WORLD..n::WORLD + 16].try_into().unwrap() };
+        let gun = match self.models[slot.model].tow_node {
+            Some(node) => {
+                let nodes = self.owner.slot_nodes(slot.rig, 0)?;
+                let at = node * n::STRIDE + n::WORLD + 12;
+                let p = nodes.get(at..at + 3)?;
+                Vector3::new(p[0], p[1], p[2])
+            }
+            None => {
+                let p = self.aim_point(state.owner)?;
+                Vector3::new(p[0], p[1], p[2])
+            }
+        };
+        let key = [state.owner.0, state.owner.1, state.target.0, state.target.1];
+        Some((key, points(state, &frame, self.models[target.model].bounds, gun, out)))
+    }
+
+    pub(crate) fn visit_tethers(&self, mut visit: impl FnMut([u32; 4], &[[f32; 3]])) {
+        let mut vertices = [[0.; 3]; POINTS];
+        for index in 0..self.slots.len() {
+            if let Some((key, count)) = self.tether(index, &mut vertices) {
+                visit(key, &vertices[..count]);
+            }
+        }
+    }
+
     pub fn draw_tethers(&mut self, camera: &[f64], bridge: &mut Bridge) -> Result<(), String> {
         let mut shown = 0;
+        let mut vertices = [[0.; 3]; POINTS];
         for index in 0..self.slots.len() {
-            let slot = &self.slots[index];
-            let Some(cable) = &slot.cable else { continue; };
-            let Some(state) = &cable.state else { continue; };
-            if !slot.active || slot.health <= 0. || slot.dying || slot.identity != Some(state.owner) { continue; }
-            let Some(&target) = self.bound.get(&state.target) else { continue; };
-            let target = &self.slots[target];
-            if !target.active || target.health <= 0. || target.dying { continue; }
-            let Some(target_nodes) = self.owner.slot_nodes(target.rig, 0) else { continue; };
-            let frame = Matrix4 { elements: target_nodes[n::WORLD..n::WORLD + 16].try_into().unwrap() };
-            let gun = match self.models[slot.model].tow_node {
-                Some(node) => {
-                    let Some(nodes) = self.owner.slot_nodes(slot.rig, 0) else { continue; };
-                    let at = node * n::STRIDE + n::WORLD + 12;
-                    let Some(p) = nodes.get(at..at + 3) else { continue; };
-                    Vector3::new(p[0], p[1], p[2])
-                }
-                None => {
-                    let Some(p) = self.aim_point(state.owner) else { continue; };
-                    Vector3::new(p[0], p[1], p[2])
-                }
-            };
-            let mut vertices = [[0.; 3]; POINTS];
-            let count = points(state, &frame, self.models[target.model].bounds, gun, &mut vertices);
-            let object = state.owner.0;
+            let Some(([object, ..], count)) = self.tether(index, &mut vertices) else { continue; };
             let cable = self.slots[index].cable.as_mut().unwrap();
             cable.serial += 1.;
             let raw = bridge.bank("line_data")?;

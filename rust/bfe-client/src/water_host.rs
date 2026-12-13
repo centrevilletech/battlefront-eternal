@@ -101,9 +101,6 @@ const PASSES: [usize; 3] = [kinds::WATER_TINT, kinds::WATER_REFLECTION, kinds::W
 // Water.surfaceAnchor's render orders: after the opaque scene, ahead of
 // everything else that blends.
 const ORDER: [f64; 3] = [-20., -19., -20.];
-// The rows of the effect matrices the near passes take, ahead of the shields'.
-const MATRICES: usize = 8;
-const RESERVED_MATRICES: usize = crate::online::shields::BUBBLES + crate::online::holograms::MATRICES;
 // The far camera's near plane (Graphics.farCamera).
 const FAR_NEAR: f64 = 2.;
 // The mirror's target before the first frame's size is known (REFLECTION_SIZE).
@@ -329,6 +326,7 @@ impl WaterHost {
         shadows: bool,
         sea: (u32, bool),
     ) -> Result<Self, String> {
+        crate::online::effect_slots::reserve(&mut bridge.r.effects.matrices);
         let look = &data["look"];
         let recipe = bfe_environment::content::recipe(recipe_kind::WATER as u32, data);
         let ocean = recipe["ocean"].as_bool().unwrap_or(false);
@@ -491,6 +489,26 @@ impl WaterHost {
     // Water.lowPass.visible: the textured pass, where the map has one.
     fn low(&self) -> bool {
         self.near[2].is_some() && self.mode["low"].as_bool().unwrap_or(false)
+    }
+
+    // The independent renderer advances its own presentation phase. Reuse the
+    // admitted water, resolved settings and collision queries without updating
+    // this host's clocks, uploading GL resources or touching the game clock.
+    pub(crate) fn surface_source(&self) -> (&bfe_sim::units::water::WaterState, &Value, &[f64], f64, [f64; 4]) {
+        (&self.state, &self.data, &self.phase.config, self.far_reach, self.underwater)
+    }
+
+    pub(crate) fn surface_quality(&self) -> (f64, bool, f64) {
+        (self.quality("scale"), self.shore_quality > 0., if self.shore_foam { self.shore_quality } else { 0. })
+    }
+
+    pub(crate) fn shore_queries<'a>(
+        &'a self,
+        (collision, world): (&'a crate::online::replay::Collision, u32),
+        gathered: &'a mut bfe_sim::collision::spheres::Gathered,
+        terrain: &'a mut Vec<u32>,
+    ) -> impl bfe_environment::shore::Queries + 'a {
+        Shore { collision, world: world as usize, state: &self.state, gathered, terrain }
     }
 
     /// Water.applyQuality: the passes the settings choose.
@@ -943,7 +961,7 @@ impl WaterHost {
                     }
                     // The group lifts by the bob; the sort key is the
                     // sphere's centre through that matrix.
-                    let matrix = (fx::MAX_DRAWS - RESERVED_MATRICES - MATRICES + k) * 16;
+                    let matrix = (crate::online::effect_slots::WATER + k) * 16;
                     effects.matrices[matrix..matrix + 16].copy_from_slice(&world);
                     let entry = &mut effects.input[fx::DRAW_AT + draws * fx::DRAW_STRIDE..][..fx::DRAW_STRIDE];
                     entry.fill(0.);

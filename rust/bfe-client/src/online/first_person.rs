@@ -31,6 +31,7 @@ pub struct Prepared {
 struct View {
     id: usize,
     hand: usize,
+    wrist: Option<usize>,
     parts: Vec<(usize, Model)>,
     classes: Vec<usize>,
 }
@@ -121,9 +122,17 @@ impl Prepared {
             {
                 let bone = mesh.material.record["bone"].as_str().unwrap_or("");
                 let node = resource.input.bones.iter().position(|b| b.name.eq_ignore_ascii_case(bone)).map_or(0, |i| i + 1);
-                parts.push((node, Model::part(content, bridge, textures, index)?));
+                let part = Model::part(content, bridge, textures, index)?;
+                for row in &part.rows {
+                    bridge.actors.admit_arm(bone, row);
+                }
+                parts.push((node, part));
             }
-            views.push(View { id, hand, parts, classes: resource.classes });
+            let wrist = resource.input.bones.iter().position(|bone| {
+                let name = bone.name.to_ascii_lowercase();
+                name.contains("l_wrist") || name.contains("l_hand")
+            }).map(|i| i + 1);
+            views.push(View { id, hand, wrist, parts, classes: resource.classes });
         }
         let defs = content.defs()?;
         let mut weapons = Vec::new();
@@ -168,6 +177,23 @@ impl Views {
     pub fn hand_node(&self, units: &Units) -> Option<usize> {
         let view = &self.views[self.active?];
         Some(units.view_node_start(view.id) + view.hand)
+    }
+    pub(super) fn arc_pose(&self, units: &Units, guns: &super::lightning::Guns) -> Option<super::lightning::ArmPose> {
+        let view = &self.views[self.active?];
+        if !self.enabled || units.header[h::FIRST_PERSON_VISIBLE] == 0. || view.hand == 0 {
+            return None;
+        }
+        let world = |node: usize| {
+            let at = (units.view_node_start(view.id) + node) * n::STRIDE + n::WORLD;
+            units.nodes.get(at..at + 16)?.first_chunk::<16>()
+        };
+        let wrist = view.wrist.and_then(world).map(|m| [m[12], m[13], m[14]]);
+        let model = units.header[h::FIRST_PERSON_MODEL];
+        let local = (model >= 0. && model.fract() == 0.).then_some(model as usize)
+            .filter(|&i| self.weapons.get(i).is_some_and(Option::is_some))
+            .and_then(|i| guns.ids.get(i)).and_then(|&id| guns.muzzles.get(id)).copied().flatten();
+        if view.parts.is_empty() && local.is_none() { return None; }
+        super::lightning::ArmPose::new(world(view.hand)?, wrist, local)
     }
     // FirstPersonView receives the current private arsenal and body facts.
     // The units owner selects clips, samples bones and places its attachment

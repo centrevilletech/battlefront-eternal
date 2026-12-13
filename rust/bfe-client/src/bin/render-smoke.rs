@@ -3,9 +3,11 @@
 #![deny(warnings, clippy::all)]
 
 use bfe_client::{
+    headless::{driver_strings, gl_error, headless},
     render_bridge::Bridge,
     resources::Ranges,
     scene::{Scene, View},
+    session::bytes,
 };
 use glow::HasContext;
 use serde::{Deserialize, Serialize};
@@ -573,10 +575,6 @@ fn default_view(width: u32, height: u32) -> View {
     View { values }
 }
 
-// The windowless context (surfaceless EGL, or CGL on macOS) is the library's, shared with the
-// launcher icon bake.
-use bfe_client::headless::headless;
-
 /// Runs the complete shader compile/link sweep and the 6 representative family draws.
 fn run() -> Result<(), String> {
     let args = parse_args()?;
@@ -600,14 +598,7 @@ fn run() -> Result<(), String> {
 
     // Query the active OpenGL strings so the JSONL log records the exact
     // software (`llvmpipe`) or hardware (`NVIDIA ...`) driver under test.
-    let gl_probe = load();
-    let (gl_version, gl_vendor, gl_renderer) = unsafe {
-        (
-            gl_probe.get_parameter_string(glow::VERSION),
-            gl_probe.get_parameter_string(glow::VENDOR),
-            gl_probe.get_parameter_string(glow::RENDERER),
-        )
-    };
+    let (gl_version, gl_vendor, gl_renderer) = driver_strings(&load());
     let context_kind = headless.kind;
 
     sink.emit(&json!({
@@ -678,7 +669,7 @@ fn run() -> Result<(), String> {
             let driver_log = cold_bridge.r.core.driver_notes.as_mut().map(std::mem::take).unwrap_or_default();
 
             // Check both the GL error state and `Core::fault` after every link.
-            let gl_err = unsafe { cold_bridge.r.core.gl.get_error() };
+            let gl_err = gl_error(&cold_bridge.r.core.gl);
             let fault = cold_bridge.r.core.fault.take();
             let spec = bfe_render::programs::spec(key)?;
             program_kinds.insert(kind_code(spec.kind));
@@ -829,7 +820,7 @@ fn run() -> Result<(), String> {
         // `Core::fault` and `gl.get_error()`.
         let fault = scene.bridge.r.core.fault.take();
         let pixels = scene.pixels()?;
-        let gl_error = unsafe { scene.bridge.r.core.gl.get_error() };
+        let gl_error = gl_error(&scene.bridge.r.core.gl);
         let metrics = analyze_pixels(&pixels);
 
         let mut pass_draws = BTreeMap::new();
@@ -1062,7 +1053,7 @@ fn driver_limits(scene: &mut Scene) -> Result<(bool, Value), String> {
     ok &= upscaler.is_ok() && temporal == limits.half_float;
     let (stored, levelled) = scene.resources.storage_counts();
     ok &= if limits.storage { stored > 0 } else { stored == 0 && levelled > 0 };
-    let gl_error = unsafe { scene.bridge.r.core.gl.get_error() };
+    let gl_error = gl_error(&scene.bridge.r.core.gl);
     ok &= gl_error == glow::NO_ERROR;
     // The switch never gives a driver something it lacks: what it withholds is gone.
     let without = limits.without;
@@ -1612,23 +1603,17 @@ fn draw_utility_family(scene: &mut Scene) -> Result<(Vec<String>, [u64; 15]), St
     ];
     // Write vertex positions into `line_data` at each source's `C::VERTICES * 3` stride.
     {
-        let raw_data = scene.bridge.bank("line_data")?;
-        let line_data: &mut [f32] = unsafe {
-            std::slice::from_raw_parts_mut(raw_data.as_mut_ptr().cast(), raw_data.len() / 4)
-        };
-        let f_at = (flight_src as usize) * C::VERTICES * 3;
-        line_data[f_at..f_at + 18].copy_from_slice(&flight_pts);
-        let t_at = (tow_src as usize) * C::VERTICES * 3;
-        line_data[t_at..t_at + 18].copy_from_slice(&tow_pts);
+        let data = scene.bridge.bank("line_data")?;
+        for (source, points) in [(flight_src, &flight_pts), (tow_src, &tow_pts)] {
+            let at = source as usize * C::VERTICES * 3 * size_of::<f32>();
+            let vertices = bytes(points);
+            data[at..at + vertices.len()].copy_from_slice(vertices);
+        }
     }
     // Publish the view header (`PROJECTION`, `INVERSE`, `WORLD`, `ORTHOGRAPHIC`, `COUNT`)
     // and two `ROW::LEN` instance records into `line_input` before calling `line_frame(2)`.
     {
-        let raw_input = scene.bridge.bank("line_input")?;
-        let input: &mut [f64] = unsafe {
-            std::slice::from_raw_parts_mut(raw_input.as_mut_ptr().cast(), raw_input.len() / 8)
-        };
-        input.fill(0.0);
+        let mut input = [0.0; V::LEN + 2 * ROW::LEN];
         input[V::PROJECTION..V::PROJECTION + 16].copy_from_slice(&IDENTITY_F64);
         input[V::INVERSE..V::INVERSE + 16].copy_from_slice(&IDENTITY_F64);
         input[V::WORLD..V::WORLD + 16].copy_from_slice(&IDENTITY_F64);
@@ -1643,6 +1628,10 @@ fn draw_utility_family(scene: &mut Scene) -> Result<(Vec<String>, [u64; 15]), St
             r[ROW::WORLD..ROW::WORLD + 16].copy_from_slice(&IDENTITY_F64);
             r[ROW::OBJECT] = (i + 1) as f64;
         }
+        let bank = scene.bridge.bank("line_input")?;
+        let records = bytes(&input);
+        bank[..records.len()].copy_from_slice(records);
+        bank[records.len()..].fill(0);
     }
     scene.bridge.line_frame(2);
 
@@ -1652,17 +1641,11 @@ fn draw_utility_family(scene: &mut Scene) -> Result<(Vec<String>, [u64; 15]), St
     let axes_prog = scene.bridge.add_owned_program("utility/line-3-solid")?;
     let axes_geo = scene.bridge.add_geometry();
     let (axes_pos, axes_col) = bfe_render::line_resources::Descriptor::axes();
-    let pos_bytes: &[u8] = unsafe {
-        std::slice::from_raw_parts(axes_pos.as_ptr().cast(), std::mem::size_of_val(&axes_pos))
-    };
-    let col_bytes: &[u8] = unsafe {
-        std::slice::from_raw_parts(axes_col.as_ptr().cast(), std::mem::size_of_val(&axes_col))
-    };
-    let pos_buf = scene.bridge.geometry_buffer(axes_geo, pos_bytes);
+    let pos_buf = scene.bridge.geometry_buffer(axes_geo, bytes(&axes_pos));
     scene
         .bridge
         .geometry_pointer(axes_geo, pos_buf, 0, 3, glow::FLOAT, false, 0, 0);
-    let col_buf = scene.bridge.geometry_buffer(axes_geo, col_bytes);
+    let col_buf = scene.bridge.geometry_buffer(axes_geo, bytes(&axes_col));
     scene
         .bridge
         .geometry_pointer(axes_geo, col_buf, 3, 3, glow::FLOAT, false, 0, 0);
@@ -1866,6 +1849,7 @@ fn write_contact_sheet(
 #[cfg(test)]
 mod particle_tests {
     use super::*;
+    use bfe_client::headless::finish;
 
     fn next_loading_frame() -> impl std::future::Future<Output = ()> {
         let mut waiting = true;
@@ -1891,7 +1875,7 @@ mod particle_tests {
     #[ignore = "requires a headless graphics context"]
     fn first_battle_particle_draw_uses_only_loaded_resources() -> Result<(), String> {
         let context = headless()?;
-        let load = || unsafe { glow::Context::from_loader_function(|s| (context.symbol)(s)) };
+        let load = || context.gl();
         let mut bridge = Bridge::new_boxed(load(), Ranges::new(load()));
         let canvas = bfe_client::canvas::Canvas::new(load(), [8, 8])?;
         let key = "effects/particle-cpu";
@@ -1917,11 +1901,10 @@ mod particle_tests {
             &mut bridge.r.core, broken, [(batch, 0)].into_iter(), next_loading_frame,
         ));
         assert!(failed.is_err());
-        assert_eq!(unsafe { bridge.r.core.gl.get_error() }, glow::NO_ERROR);
-        unsafe {
-            bridge.r.core.gl.delete_framebuffer(broken);
-            bridge.r.core.gl.bind_framebuffer(glow::FRAMEBUFFER, Some(canvas.framebuffer));
-        }
+        assert_eq!(gl_error(&bridge.r.core.gl), glow::NO_ERROR);
+        unsafe { bridge.r.core.gl.delete_framebuffer(broken) };
+        bridge.r.core.canvas_framebuffer = Some(canvas.framebuffer);
+        bridge.r.core.bind_framebuffer(glow::FRAMEBUFFER, None);
         // A failed warm draw keeps the ordinary resizing path available.
         bridge.r.effects.draw_view_batch(&mut bridge.r.core, batch as usize, 2, 0, 2);
         bridge.r.effects.prepare_batch(&bridge.r.core, batch, 8);
@@ -1933,26 +1916,19 @@ mod particle_tests {
 
         // Use the same current device with build calls absent from its dispatch.
         // A resize, new object or shader compilation on the first burst fails here.
-        bridge.r.core.gl = unsafe {
-            glow::Context::from_loader_function(|name| match name {
-                "glBufferData" | "glGenBuffers" | "glGenTextures" | "glGenVertexArrays"
-                | "glTexImage2D" | "glTexStorage2D" | "glCompressedTexImage2D"
-                | "glCreateProgram" | "glCreateShader" | "glCompileShader" | "glLinkProgram" => {
-                    std::ptr::null()
-                }
-                _ => (context.symbol)(name),
-            })
-        };
-        unsafe {
-            bridge.r.core.gl.bind_framebuffer(glow::FRAMEBUFFER, Some(canvas.framebuffer));
-        }
+        bridge.r.core.gl = context.gl_without(&[
+            "glBufferData", "glGenBuffers", "glGenTextures", "glGenVertexArrays",
+            "glTexImage2D", "glTexStorage2D", "glCompressedTexImage2D",
+            "glCreateProgram", "glCreateShader", "glCompileShader", "glLinkProgram",
+        ]);
+        bridge.r.core.bind_framebuffer(glow::FRAMEBUFFER, None);
         let before = bridge.r.core.stats.pass_draws[bfe_render::core::PASS_VIEW];
         for count in [3, 7, 2] {
             bridge.r.effects.draw_view_batch(&mut bridge.r.core, batch as usize, count, 0, count);
         }
-        unsafe { bridge.r.core.gl.finish(); }
+        finish(&bridge.r.core.gl);
         assert_eq!(bridge.r.core.stats.pass_draws[bfe_render::core::PASS_VIEW] - before, 3);
-        assert_eq!(unsafe { bridge.r.core.gl.get_error() }, glow::NO_ERROR);
+        assert_eq!(gl_error(&bridge.r.core.gl), glow::NO_ERROR);
         Ok(())
     }
 
@@ -1987,18 +1963,26 @@ mod particle_tests {
 
         let root = std::env::var_os("BFE_CONTENT_DIR").ok_or("set BFE_CONTENT_DIR to prepared content")?;
         let device = headless()?;
+        let draw_fn = device.address("glDrawElementsInstanced");
+        let get_fn = device.address("glGetIntegerv");
+        let buffer_fn = device.address("glBufferData");
+        if draw_fn.is_null() || get_fn.is_null() || buffer_fn.is_null() {
+            return Err("missing GL entry point for the particle draw probe".into());
+        }
+        // SAFETY: these are the non-null entry points and matching GL signatures
+        // of the device kept current for this test.
         unsafe {
             DISPATCH.set(Some((
-                std::mem::transmute::<*const c_void, Draw>((device.symbol)("glDrawElementsInstanced")),
-                std::mem::transmute::<*const c_void, Get>((device.symbol)("glGetIntegerv")),
-                std::mem::transmute::<*const c_void, BufferData>((device.symbol)("glBufferData")),
+                std::mem::transmute::<*const c_void, Draw>(draw_fn),
+                std::mem::transmute::<*const c_void, Get>(get_fn),
+                std::mem::transmute::<*const c_void, BufferData>(buffer_fn),
             )));
         }
         let load = || unsafe {
             glow::Context::from_loader_function(|name| match name {
                 "glDrawElementsInstanced" => draw as *const c_void,
                 "glBufferData" => resize as *const c_void,
-                _ => (device.symbol)(name),
+                _ => device.address(name),
             })
         };
         let map = std::env::var("BFE_MAP").unwrap_or_else(|_| "tat2".into());
@@ -2010,9 +1994,8 @@ mod particle_tests {
             particles.quad(&mut scene.bridge, batch, &[0.25; 21]);
         }
         particles.finish(&mut scene.bridge);
-        let canvas = bfe_client::canvas::Canvas::new(load(), [32, 32])?;
         let renderer = &mut scene.bridge.r;
-        unsafe { renderer.core.gl.bind_framebuffer(glow::FRAMEBUFFER, Some(canvas.framebuffer)) };
+        renderer.core.bind_framebuffer(glow::FRAMEBUFFER, None);
         RESIZES.set(0);
         let draws = renderer.effects.input[IN_DRAWS] as usize;
         assert!(draws > 0);
@@ -2021,12 +2004,12 @@ mod particle_tests {
             let (handle, count, offset) = (row[1] as usize, row[2] as usize, row[4] as usize);
             renderer.effects.draw_view_batch(&mut renderer.core, handle, count, offset, count);
         }
-        unsafe { renderer.core.gl.finish() };
+        finish(&renderer.core.gl);
         let burst = DRAWS.take();
         assert_eq!(burst.len(), draws);
         assert_eq!(burst.difference(&loaded).count(), 0, "particle layouts first drawn in battle");
         assert_eq!(RESIZES.get(), 0, "particle buffers resized during a battle burst");
-        assert_eq!(unsafe { renderer.core.gl.get_error() }, glow::NO_ERROR);
+        assert_eq!(gl_error(&renderer.core.gl), glow::NO_ERROR);
         Ok(())
     }
 }

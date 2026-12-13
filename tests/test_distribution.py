@@ -448,6 +448,28 @@ class DistributionTest(unittest.TestCase):
             self.assertEqual(os.readlink(downloads / 'latest-macos'), 'preview-8')
             self.assertIn('darwin-arm64', channel()['platforms'])
 
+    def test_staging_indexes_the_graphics_notices(self):
+        repo = Path(__file__).parents[1]
+        spec = importlib.util.spec_from_file_location('stage', repo / 'build/native/stage.py')
+        stage = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(stage)
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            program = root / 'program'
+            program.write_bytes(b'stub')
+            toolchain = root / 'toolchain'
+            toolchain.mkdir()
+            out = root / 'staged'
+            tree = stage.stage_tree(platform='win32-x64', client_bin=program, server_bin=program,
+                                    toolchain_dir=toolchain, out_dir=out)
+            files = {entry['path']: entry for entry in tree['files']}
+            for package, name in stage.GRAPHICS_NOTICES:
+                path = f'resources/legal/graphics/{name}'
+                expected = (repo / 'rust' / package / name).read_bytes()
+                self.assertEqual((out / path).read_bytes(), expected)
+                self.assertEqual(files[path]['sha256'], hashlib.sha256(expected).hexdigest())
+                self.assertEqual(files[path]['mode'], 0o644)
+
     def test_staging_refuses_a_binary_with_the_test_only_gate(self):
         """build/native/stage.py stages no client or server that contains the
         test-only gate's marker (rust/bfe-test-gate)."""

@@ -449,6 +449,7 @@ pub struct Hud {
     pub scope_weapon: Option<usize>,
     pub zoom_first_person: bool,
     pub scoped: bool,
+    pub(crate) sight: crate::graphics::eye_hud::Sight,
     pub reticle_at: [f64; 2],
     pub reticle_visible: bool,
     pub reticle_relation: f64,
@@ -1054,12 +1055,24 @@ impl Prepared {
         Ok(result)
     }
     pub fn admit(self, bridge: &mut Bridge, textures: &[u32], solid: u32, size: [i32; 2]) -> Result<Hud, String> {
+        // Both map and mask entries in HudPass are sampler handles. Asset
+        // zero and solid artwork share the same white pixel.
+        bridge.hud_images.insert(solid as i32, 1, 1, &[255; 4]);
         for (id, a) in self.assets.iter().enumerate() {
-            let texture = a
-                .image
-                .map_or(if id == A::SOLID as usize || id == 0 { solid as i32 } else { -1 }, |i| {
-                    textures[i] as i32
-                });
+            let texture = match a.image {
+                Some(image) => {
+                    // Live maps retain all content images in source order.
+                    // Reuse their unflipped pixels and mips, even when a
+                    // larger atlas preserves the original HUD dimensions.
+                    let handle = textures[image] as i32;
+                    if handle >= 0 {
+                        bridge.hud_images.material(handle, image);
+                    }
+                    handle
+                }
+                None if id == A::SOLID as usize || id == 0 => solid as i32,
+                None => -1,
+            };
             let ready = if id == 0 { true } else { texture >= 0 };
             bridge.hud_model_asset(id as u32, texture, a.width.max(if id == 0 { 1.0 } else { 0.0 }), a.height.max(if id == 0 { 1.0 } else { 0.0 }), ready);
         }
@@ -1187,6 +1200,7 @@ impl Prepared {
             scope_weapon: None,
             zoom_first_person: false,
             scoped: false,
+            sight: Default::default(),
             reticle_at: [0.5, 0.5],
             reticle_visible: true,
             reticle_relation: 4.,
@@ -2143,6 +2157,7 @@ impl Hud {
         let x = &mut bridge.hud_model.input;
         x[H::FOV] = 2. * bfe_pose::rig::math::atan(1. / view.values[5]).to_degrees();
         x[H::ASPECT] = view.values[5] / view.values[0];
+        self.sight = crate::graphics::eye_hud::Sight { aim: point.map(|p| p.point), lock: None };
         x[H::RETICLE_X] = 0.5;
         x[H::RETICLE_Y] = 0.5;
         if let Some(point) = point {
@@ -2177,6 +2192,7 @@ impl Hud {
                 let mut p = three::Vector3::new(point[0], point[1], point[2]);
                 p.apply_matrix4(&inverse).apply_matrix4(&projection);
                 if (-1. ..=1.).contains(&p.z) {
+                    self.sight.lock = Some(point);
                     x[H::MARKER] = 1.;
                     x[H::MARKER_X] = (p.x + 1.) / 2.;
                     x[H::MARKER_Y] = (1. - p.y) / 2.;
@@ -3125,6 +3141,7 @@ mod heading_tests {
             sharp: None,
             zoom_first_person: false,
             scoped: false,
+            sight: Default::default(),
             reticle_at: [0., 0.],
             reticle_visible: false,
             reticle_relation: 0.,

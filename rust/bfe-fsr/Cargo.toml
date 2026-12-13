@@ -1,0 +1,13 @@
+[package]
+name = "bfe-fsr"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+publish = false
+description = "FidelityFX Super Resolution 3.1.4 temporal upscaling for the desktop renderer"
+
+[dependencies]
+bfe-upscale = { path = "../bfe-upscale" }
+pollster = "0.4"
+sp-fidelity = "=0.3.5"
+wgpu = { version = "30.0.1", default-features = false, features = ["std", "parking_lot", "wgsl", "vulkan", "metal"] }

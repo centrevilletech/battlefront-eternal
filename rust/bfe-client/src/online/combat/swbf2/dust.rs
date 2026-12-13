@@ -148,6 +148,13 @@ pub(super) struct SpaceDust {
     batch: u32,
     data: usize,
 }
+
+impl super::MissionEffects {
+    pub(crate) fn space_dust_batch(&self) -> Option<u32> {
+        self.dust.as_ref().map(|dust| dust.batch)
+    }
+}
+
 impl SpaceDust {
     pub fn new(
         battle: &BattleContent,

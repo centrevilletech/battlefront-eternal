@@ -1,0 +1,24 @@
+[package]
+name = "wgpu-types"
+version = "30.0.1"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+publish = false
+description = "Vulkan stencil reference compatibility for wgpu 30"
+
+[dependencies]
+# The exact commit published as wgpu-types 30.0.1. Using its upstream source
+# keeps the rest of the API intact without vendoring wgpu or patching caches.
+upstream = { package = "wgpu-types", git = "https://github.com/gfx-rs/wgpu", rev = "40f4a34ebaf56f9a046231f54125ad046239d3f3", default-features = false }
+serde = { version = "1", optional = true, default-features = false, features = ["derive"] }
+
+[features]
+default = ["std"]
+std = ["upstream/std"]
+counters = ["upstream/counters"]
+exhaust = ["upstream/exhaust"]
+fragile-send-sync-non-atomic-wasm = ["upstream/fragile-send-sync-non-atomic-wasm"]
+serde = ["dep:serde", "upstream/serde"]
+strict_asserts = ["upstream/strict_asserts"]
+trace = ["std", "serde", "upstream/trace"]
+web = ["upstream/web"]

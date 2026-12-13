@@ -131,6 +131,9 @@ impl Reticles {
                 None => bridge.r.core.add_texture(gl_texture),
             };
             self.uploaded[i] = Some(Uploaded { source, texture });
+            // Resizing reuses the same handle. Publish the new unflipped
+            // raster only after the texture replacement succeeds.
+            bridge.hud_images.insert_clamped(texture as i32, pixels[0] as u32, pixels[1] as u32, &rgba);
             let to = FIRST_ASSET + i as u32;
             bridge.hud_model_asset(to, texture as i32, pixels[0], pixels[1], true);
             self.swaps.push(ReticleSwap { from: shape.from, to, size: pixels });

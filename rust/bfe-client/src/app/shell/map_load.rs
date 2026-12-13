@@ -16,7 +16,7 @@ pub(super) struct MapLoad {
     label: String,
     word: Vec<u16>,
     lines: Vec<Vec<Vec<u16>>>,
-    handles: Vec<glow::Texture>,
+    handles: Vec<LoadingTexture>,
     textures: BackdropTextures,
     overlay: Option<(BackdropTextPlacement, Option<usize>)>,
 }
@@ -24,9 +24,7 @@ pub(super) struct MapLoad {
 impl ShellHost {
     pub(super) fn release_map_load(&mut self) {
         if let Some(load) = self.map_load.take() {
-            for texture in load.handles {
-                unsafe { self.core.gl.delete_texture(texture) };
-            }
+            self.retire_pictures(load.handles);
         }
     }
 
@@ -99,15 +97,11 @@ impl ShellHost {
                     return None;
                 }
                 let img = bfe_render::texture_image::decode_png(&bytes, 2048).ok()?;
-                let tex = Self::upload_rgba(
-                    &self.core.gl,
-                    img.width as i32,
-                    img.height as i32,
-                    &img.rgba,
-                )
-                .ok()?;
+                let (handle, tex) = Self::loading_picture(
+                    &mut self.core, &mut self.native_images, [img.width, img.height], &img.rgba,
+                ).ok()?;
                 handles.push(tex);
-                Some((self.core.add_texture(tex), img.width, img.height))
+                Some((handle, img.width, img.height))
             },
         );
         self.release_map_load();

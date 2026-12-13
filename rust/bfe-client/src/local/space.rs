@@ -387,12 +387,16 @@ impl Frame {
         alpha: f64,
         view: &crate::scene::View,
         bridge: &mut crate::render_bridge::Bridge,
+        marker: &mut Option<[f64; 3]>,
     ) {
         use bfe_render::hud_model::layout::HudFrame as H;
         if self.mount.is_none() {
             return;
         }
         let x = &mut bridge.hud_model.input;
+        // On foot the regular HUD owns the marker. In a craft this
+        // sample replaces both its screen location and its world point.
+        *marker = None;
         x[H::MARKER] = 0.;
         let Some((slot, life, channel, progress)) = self.fighter_lock else { return };
         let Some(target) = self.hulls.iter().find(|f| f.id == slot && f.generation == life) else {
@@ -411,6 +415,7 @@ impl Frame {
         matrix.elements.copy_from_slice(&view.values[..16]);
         p.apply_matrix4(&matrix);
         if (-1. ..=1.).contains(&p.z) {
+            *marker = Some(at);
             x[H::MARKER] = 1.;
             x[H::MARKER_X] = (p.x + 1.) * 0.5;
             x[H::MARKER_Y] = (1. - p.y) * 0.5;

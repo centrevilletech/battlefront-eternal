@@ -37,13 +37,88 @@ pub(crate) fn view(projection: &[f64], view: &[f64; 16]) -> ([f64; 3], f64) {
     ([-view[2], -view[6], -view[10]], projection[14] / (projection[10] - 1.))
 }
 
+/// Build the actor list once for both eyes. A pose that crosses only one
+/// lens must remain available to that eye, including a head turn away from
+/// the player's normal aim. The more visible torso wins at the near plane.
+pub(crate) struct Sight {
+    primary: Lens,
+    other: Option<Lens>,
+    reflected: Option<[bfe_render::math::Frustum; 2]>,
+}
+
+struct Lens {
+    frustum: bfe_render::math::Frustum,
+    eye: [f64; 3],
+    forward: [f64; 3],
+    near: f64,
+}
+
+impl Lens {
+    fn read(frame: &[f64]) -> Self {
+        use bfe_render::{cameras::layout::shader_frame as f, math};
+        let projection = frame[f::PROJECTION..].first_chunk::<16>().unwrap();
+        let inverse = frame[f::VIEW..].first_chunk::<16>().unwrap();
+        let (forward, near) = view(projection, inverse);
+        Self {
+            frustum: math::Frustum::from_matrix(&math::mul(projection, inverse)),
+            eye: *frame[f::EYE..].first_chunk().unwrap(),
+            forward,
+            near,
+        }
+    }
+
+    fn fade(&self, torso: [f64; 3]) -> f64 {
+        fade(torso, self.eye, self.forward, self.near)
+    }
+}
+
+impl Sight {
+    pub fn new(frame: &[f64], eyes: Option<&[crate::scene::View; 2]>) -> Self {
+        match eyes {
+            Some([left, right]) => Self {
+                primary: Lens::read(&left.values),
+                other: Some(Lens::read(&right.values)),
+                reflected: None,
+            },
+            None => Self { primary: Lens::read(frame), other: None, reflected: None },
+        }
+    }
+
+    /// A body seen only through a reflection needs its pose and cloth, but
+    /// mirrors must not move the player's eye or change third-person fades.
+    pub fn with_reflections(mut self, reflected: Option<[bfe_render::math::Frustum; 2]>) -> Self {
+        self.reflected = reflected;
+        self
+    }
+
+    pub fn midpoint(&self) -> [f64; 3] {
+        let left = self.primary.eye;
+        match &self.other {
+            Some(right) => std::array::from_fn(|i| (left[i] + right.eye[i]) * 0.5),
+            None => left,
+        }
+    }
+
+    pub fn sphere(&self, center: &[f64; 3], radius: f64) -> bool {
+        self.primary.frustum.sphere(center, radius)
+            || self.other.as_ref().is_some_and(|eye| eye.frustum.sphere(center, radius))
+            || self.reflected.as_ref().is_some_and(|eyes| eyes.iter().any(|eye| eye.sphere(center, radius)))
+    }
+
+    pub fn fade(&self, torso: [f64; 3]) -> f64 {
+        let first = self.primary.fade(torso);
+        self.other.as_ref().map_or(first, |eye| first.min(eye.fade(torso)))
+    }
+}
+
 /// The blend each opaque program of a fading soldier draws with in the blended pass (ordinary alpha blending,
 /// depth tested and written), made once per program and sidedness.
 #[derive(Default)]
 pub(crate) struct Blends(Vec<(u32, bool, f64)>);
 
 impl Blends {
-    fn get(&mut self, bridge: &mut Bridge, program: u32, both_sides: bool) -> f64 {
+    fn get(&mut self, bridge: &mut Bridge, program: u32, flags: u32) -> f64 {
+        let both_sides = flags & 3 == 2;
         if let Some(&(_, _, id)) = self.0.iter().find(|b| b.0 == program && b.1 == both_sides) {
             return id;
         }
@@ -61,7 +136,9 @@ impl Blends {
         } else {
             vec![program, 0]
         };
-        let id = f64::from(bridge.inst_add_blend(&blend, 3, glow::LEQUAL, &passes));
+        let id = bridge.inst_add_blend(&blend, 3, glow::LEQUAL, &passes);
+        bridge.actors.admit_fade(id, flags);
+        let id = f64::from(id);
         self.0.push((program, both_sides, id));
         id
     }
@@ -80,7 +157,7 @@ impl Blends {
                 2. => Some(draw::KIND_BLENDED_RIGID),
                 _ => None,
             };
-            let blend = blended.map(|_| self.get(bridge, program, flags & 3 == 2));
+            let blend = blended.map(|_| self.get(bridge, program, flags));
             let row = &mut bridge.r.core.input[at..at + draw::REC_STRIDE];
             row[draw::REC_FADE] = fade;
             if let (Some(kind), Some(blend)) = (blended, blend) {
@@ -97,6 +174,41 @@ mod tests {
     use super::*;
 
     const AHEAD: [f64; 3] = [0., 0., -1.];
+
+    #[test]
+    fn a_head_turn_can_reveal_a_body_in_only_one_eye() {
+        use bfe_render::cameras::layout::shader_frame as f;
+        use three::{CoordinateSystem, Matrix4};
+        let camera = |yaw, left, right| {
+            let mut v = crate::scene::View { values: [0.; f::LEN] };
+            Matrix4::default()
+                .make_perspective(left, right, 0.3, -0.3, 0.3, 120., CoordinateSystem::WebGL)
+                .to_array(&mut v.values, f::PROJECTION);
+            Matrix4::default().make_rotation_y(yaw).to_array(&mut v.values, f::VIEW);
+            v
+        };
+        let base = camera(0., -0.3, 0.3);
+        let eyes = [
+            camera(std::f64::consts::PI, -0.3, 0.1),
+            camera(std::f64::consts::PI, -0.1, 0.3),
+        ];
+        let mono = Sight::new(&base.values, None);
+        let stereo = Sight::new(&base.values, Some(&eyes));
+        let mirrored = Sight::new(&base.values, None)
+            .with_reflections(Some(eyes.map(|eye| Lens::read(&eye.values).frustum)));
+        assert_eq!(mirrored.midpoint(), mono.midpoint());
+        for x in [-8., 8.] {
+            let point = [x, 0., 10.];
+            assert!(!mono.sphere(&point, 0.1));
+            assert!(stereo.sphere(&point, 0.1));
+            assert!(mirrored.sphere(&point, 0.1));
+            assert_eq!(mirrored.fade(point), mono.fade(point));
+            assert_eq!(mono.fade(point), 1.);
+            assert_eq!(stereo.fade(point), 0.);
+        }
+        assert!(!stereo.sphere(&[0., 0., -5.], 0.1));
+        assert!(mono.sphere(&[0., 0., -5.], 0.1));
+    }
 
     #[test]
     fn a_soldier_fades_over_the_game_distances() {

@@ -14,14 +14,18 @@ host-stills = []
 # Trusts one more update key for trying the updater against a stand-in feed
 # (bfe-desktop's `update-test-key`). Never part of a release.
 update-test-key = ["bfe-desktop/update-test-key"]
+# Optional NVIDIA SDK integration. The ordinary client has no NGX build dependency.
+dlss = ["dep:dlss_wgpu"]
 
 [dependencies]
 arrayvec = "0.7"
 gilrs = "0.11"
 bfe-wide = { path = "../bfe-wide" }
+bfe-upscale = { path = "../bfe-upscale" }
+bfe-fsr = { path = "../bfe-fsr" }
 smallvec = "1"
-slint.workspace = true
-bfe-ui = { path = "../bfe-ui" }
+slint = { workspace = true, features = ["renderer-femtovg-wgpu", "unstable-wgpu-30"] }
+bfe-ui = { path = "../bfe-ui", features = ["game"] }
 i-slint-core.workspace = true
 bfe-render = { path = "../bfe-render" }
 bfe-battle-ui = { path = "../bfe-battle-ui" }
@@ -31,6 +35,10 @@ bfe-interface = { path = "../bfe-interface" }
 audio = { path = "../audio" }
 glow = "0.18"
 libloading = "0.8"
+# Only native backends. The OpenGL renderer continues to use glutin directly.
+wgpu = { version = "30.0.1", default-features = false, features = ["std", "parking_lot", "wgsl", "vulkan", "metal"] }
+bytemuck = { version = "1", features = ["derive"] }
+pollster = "0.4"
 glutin = { version = "0.32", default-features = false, features = ["egl", "glx", "x11", "wayland", "wgl"] }
 glutin-winit = { version = "0.5", default-features = false, features = ["egl", "glx", "x11", "wayland", "wgl"] }
 winit = { version = "0.30", default-features = false, features = ["x11", "wayland", "wayland-dlopen", "rwh_06"] }
@@ -72,33 +80,50 @@ arboard = { version = "3", default-features = false, features = ["wayland-data-c
 
 [dev-dependencies]
 bfe-test-alloc = { path = "../bfe-test-alloc" }
+# Scratch folders for the wgpu texture and map tests.
+tempfile = "3"
 # The rotation tests run a server, which hosts 2005 battles under the test-only open gate.
 bfe-server = { path = "../bfe-server" }
 bfe-test-gate = { path = "../bfe-test-gate" }
 # The simulation's test-only readers, for the headless probes (characters::heronet::jedi).
 sim = { path = "../sim", features = ["test-support"] }
 
+[target.'cfg(any(target_os = "linux", windows))'.dev-dependencies]
+# Inspect the instructions wgpu submits to Vulkan without opening a device.
+spirv = "0.4"
+
 [target.'cfg(unix)'.dependencies]
 # Free disk space before a preparation starts (statvfs through a safe wrapper).
 rustix = { version = "1.1", features = ["fs"] }
 
+[target.'cfg(all(windows, target_arch = "x86_64"))'.dependencies]
+# XeSS-SR is discovered on the Vulkan device when the SDK runtime is installed.
+bfe-xess = { path = "../bfe-xess" }
+
 [target.'cfg(windows)'.dependencies]
+# Windows desktops typically have a runtime registered, with no loader on PATH.
+openxr = { version = "0.23", default-features = false, features = ["static"] }
 # PlayStation pads read from their own input reports (Windows has no gamepad mapping for
 # them); the crate's Windows backend in Rust, no C library.
 hidapi = { version = "2.6", default-features = false, features = ["windows-native"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+# Load the system OpenXR loader only when the player requests VR.
+openxr = "0.23"
 # Reuse the Xlib connection behind winit's X11 window; other backends do not load it.
 x11-dl = "2.21"
 
+[target.'cfg(any(target_os = "linux", windows))'.dependencies]
+# OpenXR requires access to the native Vulkan graphics binding.
+ash = "0.38"
+dlss_wgpu = { version = "6.0.1", optional = true }
+
 [target.'cfg(target_os = "macos")'.dependencies]
+bfe-metalfx = { path = "../bfe-metalfx" }
 # The menu bar; the versions winit's AppKit window already brings.
 objc2 = "0.5"
 objc2-app-kit = { version = "0.2", default-features = false, features = ["std", "NSApplication", "NSEvent", "NSMenu", "NSMenuItem", "NSResponder"] }
 objc2-foundation = { version = "0.2", default-features = false, features = ["std", "NSString", "NSThread"] }
-
-[build-dependencies]
-slint-build.workspace = true
 
 [target.'cfg(windows)'.build-dependencies]
 find-msvc-tools = "0.1.15"

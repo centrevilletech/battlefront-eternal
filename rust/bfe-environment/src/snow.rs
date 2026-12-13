@@ -5,7 +5,7 @@
 //! each frame the boxes in view are chosen, nearest last, for one instanced
 //! draw to repeat them over.
 
-use crate::common::{sort_descending, Camera, EngineRandom, Frustum};
+use crate::common::{sort_descending, Camera, EngineRandom, Frustum, Stereo};
 use crate::cover::Cover;
 use crate::layout::{snow_config as sc, snow_result as sr};
 use jsrt::conv::{js_hypot3, js_max, js_min};
@@ -269,20 +269,110 @@ impl Snow {
         count
     }
 
+    // Walk the union once. A cell can touch either asymmetric frustum, but
+    // always has just one set of flakes and one place in the draw budget.
+    fn stereo_boxes(&mut self, views: &Stereo) -> usize {
+        let far = self.range;
+        let half = BOX * 0.5;
+        let mut low = views.eyes[0].position;
+        let mut high = low;
+        for eye in &views.eyes {
+            low.min(&eye.position);
+            high.max(&eye.position);
+            for ray in &eye.rays {
+                // A cell whose centre is within range may touch the frustum
+                // up to half a diagonal farther along the view.
+                let mut corner = eye.position;
+                corner.add_scaled_vector(ray, far + half * 3.0_f64.sqrt());
+                low.min(&corner);
+                high.max(&corner);
+            }
+        }
+        let m = &views.world.elements;
+        let cells = |lo: f64, hi: f64, origin: f64| {
+            // A lens arbitrarily close to a right angle has an unbounded
+            // tangent. Keep even a bad runtime sample within a local grid.
+            let middle = (origin / BOX).floor() as i32;
+            let first = ((lo - half) / BOX).floor() as i32;
+            let last = ((hi + half) / BOX).floor() as i32;
+            first.max(middle.saturating_sub(32))..=last.min(middle.saturating_add(32))
+        };
+        let ys = cells(low.y, high.y, m[13]);
+        let zs = cells(low.z, high.z, m[14]);
+        let fade_from = far * 0.66;
+        // Order equal depths by grid coordinates, matching stable traversal.
+        // Partition before sorting so a wide lens only sorts the retained cells.
+        let nearer = |a: &[f64; 5], b: &[f64; 5]| {
+            a[0].total_cmp(&b[0])
+                .then_with(|| b[1].total_cmp(&a[1]))
+                .then_with(|| b[2].total_cmp(&a[2]))
+                .then_with(|| b[3].total_cmp(&a[3]))
+        };
+        let mut found = 0;
+        for x in cells(low.x, high.x, m[12]) {
+            let cx = (f64::from(x) + 0.5) * BOX;
+            for y in ys.clone() {
+                let cy = (f64::from(y) + 0.5) * BOX;
+                for z in zs.clone() {
+                    let cz = (f64::from(z) + 0.5) * BOX;
+                    let center = Vector3::new(cx, cy, cz);
+                    let min = Vector3::new(cx - half, cy - half, cz - half);
+                    let max = Vector3::new(cx + half, cy + half, cz + half);
+                    // Only the depth of an eye that can see the box may
+                    // contribute to its fade. Keep the stronger contribution.
+                    let mut depth = far;
+                    for eye in &views.eyes {
+                        let d = eye.depth(&center);
+                        if d < depth && eye.frustum.intersects_box(&min, &max) {
+                            depth = d;
+                        }
+                    }
+                    if depth >= far {
+                        continue;
+                    }
+                    if found == FOUND {
+                        // Extremely wide lenses can fill the scratch bank.
+                        // Keep the nearest candidates before continuing.
+                        if self.box_limit >= FOUND {
+                            continue;
+                        }
+                        self.found.select_nth_unstable_by(self.box_limit, nearer);
+                        found = self.box_limit;
+                    }
+                    let key = (m[12] - cx) * m[8] + (m[13] - cy) * m[9] + (m[14] - cz) * m[10];
+                    let fade = if depth > fade_from { (far - depth) / (far - fade_from) } else { 1.0 };
+                    self.found[found] = [key, cx, cy, cz, fade];
+                    found += 1;
+                }
+            }
+        }
+        let count = found.min(self.box_limit);
+        if count < found {
+            self.found[..found].select_nth_unstable_by(count, nearer);
+        }
+        let kept = &mut self.found[..count];
+        kept.sort_unstable_by(|a, b| nearer(b, a));
+        for (out, cell) in self.box_data.as_chunks_mut::<4>().0.iter_mut().zip(kept) {
+            out.copy_from_slice(&[cell[1] as f32, cell[2] as f32, cell[3] as f32, cell[4] as f32]);
+        }
+        count
+    }
+
     /// The frame (Snow.update). `cast` answers the cover cache's cell
     /// queries; `position` is the camera's position the cache follows.
     // The frame: the flakes and the wind step, the cover cache refreshes (all of
     // it the first time, a budget of cells after), the flakes' texels are written,
     // and the boxes in view are chosen.
     pub fn update(&mut self, camera: &Camera, position: [f64; 3], cast: &mut dyn FnMut(f64, f64, f64) -> f64, result: &mut [f64]) {
-        let dt = js_min(js_max(camera.dt, 0.0), 0.25);
+        self.advance(camera.dt, position, cast, result);
+        self.gather(camera, None, result);
+    }
+
+    /// Step the wind, flakes and cover once, before tracked views are known.
+    pub fn advance(&mut self, dt: f64, position: [f64; 3], cast: &mut dyn FnMut(f64, f64, f64) -> f64, result: &mut [f64]) {
+        let dt = js_min(js_max(dt, 0.0), 0.25);
         let wind = self.wind.update(dt);
         self.flakes.update(dt, wind);
-        let e = &camera.world.elements;
-        let mut right = Vector3::new(e[0], e[1], e[2]);
-        right.normalize();
-        let mut up = Vector3::new(e[4], e[5], e[6]);
-        up.normalize();
         let budget = if self.initial { self.cover.cells() } else { 96 };
         let (covered, changed) = self.cover.update(position, budget, cast);
         self.initial = false;
@@ -293,15 +383,30 @@ impl Snow {
             self.flake_data[i * 4 + 3] = f.alphas[i];
             self.flake_data[(n + i) * 4] = f.turns[i];
         }
-        let mut frustum = Frustum::default();
-        camera.frustum(&mut frustum);
-        let boxes = self.boxes(camera, &frustum);
-        result[sr::BOXES] = boxes as f64;
-        result[sr::INSTANCES] = (boxes * n) as f64;
         result[sr::COVERED] = f64::from(covered);
-        result[sr::VISIBLE] = f64::from(covered && boxes > 0);
         result[sr::CHANGED] = f64::from(changed);
         result[sr::QUERIES] = self.cover.queries as f64;
+    }
+
+    /// Select cells from the stepped state without spending another cover ray.
+    pub fn gather(&mut self, camera: &Camera, views: Option<&Stereo>, result: &mut [f64]) {
+        let e = &views.map_or(&camera.world, |v| &v.world).elements;
+        let mut right = Vector3::new(e[0], e[1], e[2]);
+        right.normalize();
+        let mut up = Vector3::new(e[4], e[5], e[6]);
+        up.normalize();
+        let boxes = match views {
+            Some(_) if result[sr::COVERED] == 0.0 => 0,
+            Some(views) => self.stereo_boxes(views),
+            None => {
+                let mut frustum = Frustum::default();
+                camera.frustum(&mut frustum);
+                self.boxes(camera, &frustum)
+            }
+        };
+        result[sr::BOXES] = boxes as f64;
+        result[sr::INSTANCES] = (boxes * self.flakes.count) as f64;
+        result[sr::VISIBLE] = f64::from(result[sr::COVERED] != 0.0 && boxes > 0);
         result[sr::CAMERA_RIGHT..sr::CAMERA_RIGHT + 3].copy_from_slice(&[right.x, right.y, right.z]);
         result[sr::CAMERA_UP..sr::CAMERA_UP + 3].copy_from_slice(&[up.x, up.y, up.z]);
     }

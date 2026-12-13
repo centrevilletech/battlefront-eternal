@@ -8,8 +8,12 @@
 use super::replay::Collision;
 use crate::render_bridge::Bridge;
 use bfe_content_native::BattleContent;
+use bfe_environment::common::{Camera, Eye, Frustum, Stereo};
 use bfe_environment::weather::{self as rain, Impact, Weather};
 use bfe_render::{effect_layout as layout, effects as render};
+
+#[cfg(test)]
+pub(super) mod headset;
 
 const IMPACTS: usize = 96 * 2;
 const MIST: usize = 48;
@@ -64,6 +68,13 @@ fn number(v: &serde_json::Value, key: &str, fallback: f64) -> f64 {
 }
 
 impl Rain {
+    /// Published batch identities in drawing order and the current collision
+    /// heights. A second view can read these without advancing Weather.
+    pub(crate) fn published(&self) -> ([u32; 4], &[f32]) {
+        let cover = &self.state.cover;
+        ([self.sheets, self.drops, self.mist, self.impacts], &cover.heights[..cover.cells()])
+    }
+
     /// None on a map without rain (no precipitation, or snow's Quads).
     /// `at`: where its floats start in the effect data; it reserves them.
     pub fn new(content: &BattleContent, bridge: &mut Bridge, gpu: &mut crate::resources::Resources, collision: Collision, world: u32, at: usize) -> Result<Option<Self>, String> {
@@ -320,6 +331,58 @@ fn cover_desc(size: usize) -> String {
     serde_json::json!({"width":size,"height":size,"depth":1,"target":glow::TEXTURE_2D,"format":1028,"dataType":1015,"srgb":false}).to_string()
 }
 
+// Read the same projection and view records that go to the renderer.
+// Cover follows the base eye even when the world is drawn with two lenses.
+pub(super) fn camera(out: &mut Camera, dt: f64, eye: [f64; 3], values: &[f64]) {
+    out.dt = dt;
+    out.position = eye;
+    out.inverse.elements.copy_from_slice(&values[16..32]);
+    out.world = out.inverse;
+    out.world.invert();
+    out.projection.elements.copy_from_slice(&values[..16]);
+    out.fov = 2. * (1. / values[5]).atan().to_degrees();
+    out.aspect = values[5] / values[0];
+}
+
+/// The already located pair, with one midpoint pose for card axes and sorting.
+/// Preserve the runtime's separate eye rotations and off-axis projection terms.
+pub(super) fn tracked_views(views: &[crate::scene::View; 2]) -> Stereo {
+    use three::{Matrix4, Quaternion, Vector3};
+
+    let mut rotations = [Quaternion::default(); 2];
+    let eyes = std::array::from_fn(|i| {
+        let values = &views[i].values;
+        let mut projection = Matrix4::default();
+        let mut inverse = Matrix4::default();
+        inverse.from_array(values, 16);
+        projection.from_array(values, 0).multiply(&inverse);
+        let mut frustum = Frustum::default();
+        frustum.set_from_projection_matrix(&projection);
+        // A rigid eye's basis is in the rows of the view matrix.
+        rotations[i].set_from_rotation_matrix(&inverse).normalize().conjugate();
+        let position = Vector3::new(values[32], values[33], values[34]);
+        let forward = Vector3::new(-values[18], -values[22], -values[26]);
+        let right = Vector3::new(values[16], values[20], values[24]);
+        let up = Vector3::new(values[17], values[21], values[25]);
+        let rays = std::array::from_fn(|corner| {
+            let x = if corner & 1 == 0 { -1. } else { 1. };
+            let y = if corner & 2 == 0 { -1. } else { 1. };
+            let mut ray = forward;
+            ray.add_scaled_vector(&right, (x + values[8]) / values[0]);
+            ray.add_scaled_vector(&up, (y + values[9]) / values[5]);
+            ray
+        });
+        Eye { position, forward, rays, frustum }
+    });
+    let [mut rotation, right] = rotations;
+    rotation.slerp(&right, 0.5);
+    let mut center = eyes[0].position;
+    center.lerp(&eyes[1].position, 0.5);
+    let mut world = Matrix4::default();
+    world.make_rotation_from_quaternion(&rotation).set_position_v3(&center);
+    Stereo { eyes, world }
+}
+
 /// The map's snow over the shared Snow state: flakes in a 5 m
 /// box repeated through every grid cell in view, each flake's position and
 /// turn in a small float texture, the cells in another, cut off under
@@ -330,12 +393,15 @@ pub struct Snow {
     box_limit: usize,
     size: f64,
     tint: [f64; 4],
+    image: Option<usize>,
     batch: u32,
     // Source, sample and renderer id of the flakes', boxes' and cover's
     // textures.
     flakes: (u32, u32, u32),
     boxes: (u32, u32, u32),
     cover: (u32, u32, u32),
+    // A tracked draw reads CPU heights. Keep any change until GL needs them.
+    cover_dirty: bool,
     at: usize,
     collision: Collision,
     world: u32,
@@ -366,6 +432,18 @@ fn refresh(gpu: &mut crate::resources::Resources, bridge: &mut Bridge, texture: 
 }
 
 impl Snow {
+    /// The authored image and active CPU streams backing the float textures.
+    pub(crate) fn published(&self) -> Option<SnowData<'_>> {
+        let snow = self.phase.snow.as_ref()?;
+        Some(SnowData {
+            batch: self.batch,
+            image: self.image,
+            cover: &snow.cover.heights[..snow.cover.cells()],
+            flakes: &snow.flake_data,
+            boxes: &snow.box_data,
+        })
+    }
+
     /// None on a map without snow (precipitation of Type Quads).
     pub fn new(
         content: &mut BattleContent,
@@ -388,11 +466,11 @@ impl Snow {
         let _ = recipe;
         let color = p["Color"].as_array().map_or([192., 192., 192., 160.], |c| std::array::from_fn(|i| c.get(i).and_then(|v| v.as_f64()).unwrap_or(255.)));
         // Its flake texture, from the map's textures; none draws plain quads.
-        let map = p["Texture"][0]
+        let image = p["Texture"][0]
             .as_str()
             .and_then(|name| content.texture_paths.get(&name.to_lowercase()).cloned())
-            .and_then(|path| content.textures.load(&path).ok())
-            .and_then(|image| textures.get(image).copied())
+            .and_then(|path| content.textures.load(&path).ok());
+        let map = image.and_then(|image| textures.get(image).copied())
             .map_or(-1, |t| t as i32);
         let shadows = bridge.shadow_cascades() > 0;
         let flakes = floats(gpu, bridge, &rgba_desc(count, 2), count * 2 * 16)?;
@@ -406,10 +484,12 @@ impl Snow {
             box_limit,
             size: number(p, "ParticleSize", 0.02),
             tint: [color[0] / 255., color[1] / 255., color[2] / 255., color[3] / 255.],
+            image,
             batch,
             flakes,
             boxes,
             cover,
+            cover_dirty: false,
             at,
             collision,
             world,
@@ -422,44 +502,40 @@ impl Snow {
         self.at + 16
     }
 
-    /// Snow.update and its draw. `camera` is the frame's projection, then
-    /// view matrix; `fov` and `aspect` its lens.
-    pub fn frame(&mut self, dt: f64, eye: [f64; 3], camera: &[f64], gpu: &mut crate::resources::Resources, bridge: &mut Bridge) {
-        use bfe_environment::layout::{snow_result as sr, view as v};
-        let view = &mut self.phase.view;
-        view[v::DT] = dt;
-        let mut inverse = three::Matrix4::default();
-        inverse.elements.copy_from_slice(&camera[16..32]);
-        let mut world = inverse;
-        world.invert();
-        view[v::CAMERA..v::CAMERA + 16].copy_from_slice(&world.elements);
-        view[v::INVERSE..v::INVERSE + 16].copy_from_slice(&inverse.elements);
-        view[v::PROJECTION..v::PROJECTION + 16].copy_from_slice(&camera[..16]);
-        // three's PerspectiveCamera fov (vertical, degrees) and aspect.
-        view[v::FOV] = 2. * (1. / camera[5]).atan().to_degrees();
-        view[v::ASPECT] = camera[5] / camera[0];
-        view[v::POSITION..v::POSITION + 3].copy_from_slice(&eye);
+    /// Advance the single flake field and cover cache even on a skipped draw.
+    pub(super) fn advance(&mut self, dt: f64, eye: [f64; 3], values: &[f64]) {
+        use bfe_environment::layout::snow_result as sr;
+        camera(&mut self.phase.camera, dt, eye, values);
         let (collision, world_id, water) = (&self.collision, self.world, &self.water);
         let mut height = |x: f64, y: f64, z: f64| {
             let ray = bfe_sim::collision::Ray { ox: x, oy: y, oz: z, dx: 0., dy: -1., dz: 0. };
             let floor = collision.borrow_mut().ray_hit(world_id, ray, 512., -1).map_or(-100000., |(_, h)| h.py);
             water.as_ref().filter(|w| w.over(x, z)).map_or(floor, |w| floor.max(w.level()))
         };
-        self.phase.update(&mut height);
+        let Some(snow) = self.phase.snow.as_mut() else { return };
+        snow.advance(dt, eye, &mut height, &mut self.phase.result);
+        self.cover_dirty |= self.phase.result[sr::CHANGED] != 0.;
+    }
+
+    pub(super) fn gather(&mut self, views: Option<&Stereo>, first: bool, gpu: &mut crate::resources::Resources, bridge: &mut Bridge) {
+        use bfe_environment::layout::snow_result as sr;
+        let Some(snow) = self.phase.snow.as_mut() else { return };
+        snow.gather(&self.phase.camera, views, &mut self.phase.result);
         let result = &self.phase.result;
-        let Some(snow) = self.phase.snow.as_ref() else {
-            return;
-        };
-        if result[sr::CHANGED] != 0. {
-            let cells = snow.cover.size * snow.cover.size;
-            refresh(gpu, bridge, self.cover, &snow.cover.heights[..cells]);
+        if views.is_none() && self.cover_dirty {
+            refresh(gpu, bridge, self.cover, &snow.cover.heights[..snow.cover.cells()]);
+            self.cover_dirty = false;
         }
         let boxes = (result[sr::BOXES] as usize).min(self.box_limit);
         if result[sr::VISIBLE] == 0. || boxes == 0 {
             return;
         }
-        refresh(gpu, bridge, self.flakes, &snow.flake_data);
-        refresh(gpu, bridge, self.boxes, &snow.box_data);
+        // The headset consumes the CPU slices directly. A GL fallback
+        // gathers the base view and refreshes both textures there.
+        if views.is_none() {
+            refresh(gpu, bridge, self.flakes, &snow.flake_data);
+            refresh(gpu, bridge, self.boxes, &snow.box_data);
+        }
         let list = [
             self.count as f64, self.size,
             result[sr::CAMERA_RIGHT], result[sr::CAMERA_RIGHT + 1], result[sr::CAMERA_RIGHT + 2],
@@ -481,6 +557,16 @@ impl Snow {
         row[render::DRAW_KEY + 1] = 20.;
         row[render::DRAW_KEY + 5] = self.batch as f64;
         bridge.r.effects.input[render::IN_DRAWS] = (draws + 1) as f64;
-        self.frames += 1;
+        if first {
+            self.frames += 1;
+        }
     }
+}
+
+pub(crate) struct SnowData<'a> {
+    pub batch: u32,
+    pub image: Option<usize>,
+    pub cover: &'a [f32],
+    pub flakes: &'a [f32],
+    pub boxes: &'a [f32],
 }

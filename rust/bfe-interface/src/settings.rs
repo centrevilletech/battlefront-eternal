@@ -143,7 +143,7 @@ pub struct PerformancePreset {
     pub id: &'static str,
     /// 3D viewport resolution multiplier (`renderScale`).
     pub render_scale: f64,
-    /// Upscaling algorithm (`upscaler`: `"off"`, `"bilinear"`, `"spatial"`, `"temporal"`).
+    /// Upscaling preference. The active renderer determines which options are available.
     pub upscaler: &'static str,
     /// Adaptive resolution target (`dynamicResolution`: `"0"`, `"30"` or `"60"`).
     pub dynamic_resolution: &'static str,
@@ -500,10 +500,20 @@ impl SettingDefault {
     }
 }
 
-/// All 60 keys and defaults from `DEFAULTS`, in exact source order.
-/// Settings of the 2005 game a complete record writes only once the player changes them, so a
-/// settings file keeps the released build's bytes until then.
-pub const UNWRITTEN_AT_DEFAULT: [&str; 10] = [
+/// Scale of the instruments relative to the headset's usable field of view.
+pub const VR_HUD_RANGE: [f64; 2] = [0.8, 1.2];
+
+pub fn vr_hud_scale(value: f64) -> f64 {
+    if value.is_finite() {
+        value.clamp(VR_HUD_RANGE[0], VR_HUD_RANGE[1])
+    } else {
+        1.
+    }
+}
+
+/// Settings a complete record writes only when changed, so an untouched
+/// profile keeps the released build's bytes.
+pub const UNWRITTEN_AT_DEFAULT: [&str; 13] = [
     "bloomSwbf2",
     "reticleEffects",
     "spawnCountEffects",
@@ -514,6 +524,9 @@ pub const UNWRITTEN_AT_DEFAULT: [&str; 10] = [
     "weaponFieldOfView",
     "interfaceScale",
     "turretTurnAssist",
+    "renderer",
+    "vrHudScale",
+    "ambientOcclusion",
 ];
 
 /// Resolves the effective logical UI scale factor from physical window dimensions,
@@ -554,19 +567,22 @@ pub const PRESET_FOLLOWERS: [&str; 2] = ["exhaustEffects", "rocketEffects"];
 /// The field of view settings, which a profile writes only once the player changes them.
 pub const FIELD_OF_VIEW_KEYS: [&str; 4] = ["fieldOfView", "vehicleFieldOfView", "flightFieldOfView", "weaponFieldOfView"];
 
-pub const DEFAULTS: [SettingDefault; 72] = [
+pub const DEFAULTS: [SettingDefault; 75] = [
     // Simulation rate (`"60"` Hz fixed tick) and video preset / pacing / upscaling.
     // 1. Fixed 60 Hz gameplay simulation tick rate.
     SettingDefault::s("physicsRate", "60"),
     // 2. Active rendering preset (`"custom"`, `"minimum"`, `"performance"`, `"balanced"`, `"quality"`).
     SettingDefault::s("performancePreset", "custom"),
+    // Both games use the same graphics device. A quality preset never changes it.
+    SettingDefault::s("renderer", "opengl"),
+    SettingDefault::n("vrHudScale", 1.0),
     // 3. Frame pacing limit (`"0"` follows display refresh rate).
     SettingDefault::s("frameLimit", "0"),
     // 4. Adaptive resolution target frame rate (`"0"` disables dynamic scaling).
     SettingDefault::s("dynamicResolution", "0"),
     // 5. 3D viewport render resolution multiplier (`0.25..2.0`).
     SettingDefault::n("renderScale", 1.0),
-    // 6. Sub-native 3D frame upscaler (`"off"`, `"bilinear"`, `"spatial"`, `"temporal"`).
+    // 6. 3D frame upscaler. Device-specific preferences survive renderer changes.
     SettingDefault::s("upscaler", "temporal"),
     // 7. Contrast-adaptive sharpening strength (`0.0..1.0`).
     SettingDefault::n("upscaleSharpness", 0.4),
@@ -577,6 +593,8 @@ pub const DEFAULTS: [SettingDefault; 72] = [
     SettingDefault::s("antialiasing", "4x"),
     // 10. Cascaded shadow map quality tier (`"off"`, `"low"`, `"medium"`, `"high"`, `"ultra"`).
     SettingDefault::s("shadows", "high"),
+    // A prepared 2005 look can request occlusion. Stock maps opt in via Video.
+    SettingDefault::s("ambientOcclusion", "map"),
     // 11. Texture filtering anisotropy level (`1`, `2`, `4`, `8`, `16`).
     SettingDefault::i("anisotropy", 16),
     // Surface shading, post-processing blur/bloom, soft particles, and character lamp lights.
@@ -1109,6 +1127,15 @@ impl Settings {
                 settings.values.insert(key.into(), value.into());
             }
         }
+        // Profiles can travel between systems with different backend support.
+        let renderer = settings.values.get_mut("renderer").expect("renderer default");
+        let choice = crate::options::renderer_choice(renderer.as_str().unwrap_or_default());
+        if !choice.value.matches(renderer) {
+            *renderer = choice.value.to_setting_value();
+        }
+        if let Some(SettingValue::Number(value)) = settings.values.get_mut("vrHudScale") {
+            *value = vr_hud_scale(*value);
+        }
         // `physicsRate` is fixed at 60 Hz.
         settings
             .values
@@ -1330,13 +1357,22 @@ impl Settings {
         if key == "physicsRate" {
             return;
         }
-        let val = value.into();
+        let mut val = value.into();
+        if key == "vrHudScale" {
+            val = SettingValue::Number(vr_hud_scale(val.as_f64().unwrap_or(1.)));
+        }
         self.revision = self.revision.wrapping_add(1);
         self.overrides.remove(key);
         self.values.insert(key.to_string(), val.clone());
         self.saved.insert(key.to_string(), true);
         self.changed.insert(key.to_string(), true);
         self.fresh = false;
+
+        // An older partial profile only saves this session's changes.
+        // Keep renderer preferences across later edits.
+        if matches!(key, "renderer" | "vrHudScale" | "ambientOcclusion") {
+            self.complete = true;
+        }
 
         // Choosing a named `performancePreset` cascades all 27 `PRESET_KEYS` to that preset's values.
         if key == "performancePreset" {
@@ -1634,6 +1670,46 @@ mod tests {
     }
 
     #[test]
+    fn renderer_defaults_are_compatible_and_independent_of_quality_presets() {
+        for profile in [
+            r#"{"complete":true,"values":{"shadows":"low"}}"#,
+            r#"{"renderer":123}"#,
+            r#"{"renderer":"unknown"}"#,
+            #[cfg(target_os = "macos")]
+            r#"{"renderer":"openxr"}"#,
+        ] {
+            let settings = Settings::from_json_str(profile);
+            assert_eq!(settings.get_string("renderer"), "opengl");
+            assert!(!settings.to_desktop_snapshot().values.contains_key("renderer"));
+        }
+        let mut settings = Settings::new();
+        for preset in PERFORMANCE_PRESETS {
+            settings.set("performancePreset", preset.id);
+            settings.set("renderer", "modern");
+            assert_eq!(settings.get_string("performancePreset"), preset.id);
+            settings.set("performancePreset", "minimum");
+            assert_eq!(settings.get_string("renderer"), "modern");
+        }
+        crate::options::reset_page("video", &mut settings);
+        assert_eq!(settings.get_string("renderer"), "opengl");
+        assert!(!settings.to_desktop_snapshot().values.contains_key("renderer"));
+    }
+
+    #[test]
+    fn vr_size_is_bounded_and_absent_until_changed() {
+        let mut s = Settings::new();
+        assert_eq!(s.get_f64("vrHudScale"), 1.);
+        assert!(!s.to_desktop_snapshot().values.contains_key("vrHudScale"));
+        s.set("vrHudScale", 2.);
+        assert_eq!(s.get_f64("vrHudScale"), 1.2);
+        let selected = Settings::from_json_str(r#"{"complete":true,"values":{"vrHudScale":-5}}"#);
+        assert_eq!(selected.get_f64("vrHudScale"), 0.8);
+        s.set("vrHudScale", f64::NAN);
+        assert_eq!(s.get_f64("vrHudScale"), 1.);
+        assert!(!s.to_desktop_snapshot().values.contains_key("vrHudScale"));
+    }
+
+    #[test]
     fn interface_scale_defaults_to_auto_stays_unwritten_and_scales_high_density_screens() {
         let mut s = Settings::new();
         assert_eq!(s.get_string("interfaceScale"), "auto");
@@ -1675,7 +1751,7 @@ mod tests {
     // Verifies all 59 DEFAULTS keys, preset cascading, `physicsRate` lock, `mouseScale`, and `adoptHardwareDefaults`.
     #[test]
     fn settings_defaults_presets_and_hardware_rules_match_js() {
-        assert_eq!(DEFAULTS.len(), 72);
+        assert_eq!(DEFAULTS.len(), 75);
         let mut s = Settings::new();
         assert!(s.fresh);
         assert_eq!(s.get_string("physicsRate"), "60");

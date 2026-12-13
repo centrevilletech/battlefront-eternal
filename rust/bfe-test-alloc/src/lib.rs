@@ -21,7 +21,7 @@
 //!
 //! Three families, because tests need them:
 //! - per thread, always on: [`thread_allocations`], [`measure_thread`],
-//!   [`measure_thread_of_size`], [`measure_thread_peak`]. Tests that run in
+//!   [`measure_thread_activity`], [`measure_thread_of_size`], [`measure_thread_peak`]. Tests that run in
 //!   parallel do not count each other.
 //! - all threads, switched on for a window: [`measure_all`].
 //! - all threads, live and peak bytes, with [`Tracking`] only: [`live_bytes`],
@@ -57,6 +57,8 @@ impl<const TRACK_LIVE: bool> Default for Allocator<TRACK_LIVE> {
 thread_local! {
     /// Allocation calls on this thread (`alloc`, `alloc_zeroed`, `realloc`).
     static TOTAL: Cell<u32> = const { Cell::new(0) };
+    /// Calls to dealloc, tracked separately for real-time callback tests.
+    static FREES: Cell<u32> = const { Cell::new(0) };
     /// Requested bytes on this thread (`alloc`, `alloc_zeroed`, `realloc`).
     static TOTAL_BYTES: Cell<u32> = const { Cell::new(0) };
     /// Size to watch, or 0 for none, and the calls of exactly that size.
@@ -162,6 +164,7 @@ unsafe impl<const TRACK_LIVE: bool> GlobalAlloc for Allocator<TRACK_LIVE> {
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        let _ = FREES.try_with(|n| n.set(n.get().wrapping_add(1)));
         note_thread_live(signed(layout.size()).saturating_neg());
         unsafe { System.dealloc(ptr, layout) };
         shrank::<TRACK_LIVE>(layout.size());
@@ -178,6 +181,15 @@ pub fn measure_thread<R>(f: impl FnOnce() -> R) -> (R, u32) {
     let before = thread_allocations();
     let out = f();
     (out, thread_allocations().wrapping_sub(before))
+}
+
+/// Like [`measure_thread`], counting frees as well. A real-time callback
+/// must avoid both. A reallocation still counts as one allocator call.
+pub fn measure_thread_activity<R>(f: impl FnOnce() -> R) -> (R, u32) {
+    let before = FREES.with(Cell::get);
+    let (out, allocations) = measure_thread(f);
+    let freed = FREES.with(Cell::get).wrapping_sub(before);
+    (out, allocations.wrapping_add(freed))
 }
 
 /// Run `f` and return its result plus the allocation calls and requested bytes it made on this thread.

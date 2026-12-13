@@ -84,6 +84,36 @@ pub struct Fountains {
     pub frames: u64,
 }
 
+/// Stable identities of this map's fountain draws in the shared effect arena.
+/// The two basin models use identity transforms and the original map centres.
+pub(crate) struct Publication<'a> {
+    pub at: usize,
+    pub jets: [u32; 10],
+    pub behind: u32,
+    pub target: u32,
+    pub composite: u32,
+    pub basins: [u32; 2],
+    pub centres: &'a [[f64; 4]; FOUNTAINS],
+    pub splashes: u32,
+}
+
+impl Fountains {
+    pub(crate) fn published(&self) -> Option<Publication<'_>> {
+        let basins = self.basins.as_ref().filter(|b| b.copying)?;
+        let meshes = self.meshes.first_chunk::<10>()?;
+        Some(Publication {
+            at: self.at,
+            jets: meshes.each_ref().map(|mesh| mesh.batch),
+            behind: self.behind.2,
+            target: self.spray.2,
+            composite: self.composite,
+            basins: basins.models.map(|(model, _)| model),
+            centres: &basins.centres,
+            splashes: basins.spray,
+        })
+    }
+}
+
 fn target_desc(size: [i32; 2], wide: bool) -> String {
     serde_json::json!({"width":size[0],"height":size[1],"depth":1,"target":glow::TEXTURE_2D,"format":1023,"dataType":if wide { 1016 } else { 1009 },"srgb":false,"renderTarget":true}).to_string()
 }
@@ -191,8 +221,7 @@ impl Fountains {
                 seeds.push(random() as f32);
             }
         }
-        let matrices = bfe_render::effects::MAX_DRAWS
-            - 2 * super::shields::BUBBLES - super::holograms::MATRICES - super::blades::MATRICES - 2;
+        let matrices = super::effect_slots::BASINS;
         let basins = Basins { copy, size: ([1, 1], false), models: [outer, tier], centres, foam: foam >= 0, at: at + VALUES + 3, matrices, copying: false, spray: spray_batch, seeds };
         let fountains = Self { basins: Some(basins), meshes, composite, behind, spray, behind_size: ([0, 0], false), spray_size: [0, 0], wide: false, at, time: 0., frames: 0 };
         bridge.fx_reserve(fountains.end() as u32);

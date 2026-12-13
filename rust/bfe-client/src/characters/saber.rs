@@ -174,7 +174,9 @@ fn texture(bridge: &mut Bridge, width: i32, height: i32, pixels: &[u8]) -> Resul
         for p in [glow::TEXTURE_WRAP_S, glow::TEXTURE_WRAP_T] {
             gl.tex_parameter_i32(glow::TEXTURE_2D, p, glow::CLAMP_TO_EDGE as i32);
         }
-        Ok(bridge.r.core.add_texture(native))
+        let id = bridge.r.core.add_texture(native);
+        bridge.actors.generated_image(id, width as u32, height as u32, pixels);
+        Ok(id)
     }
 }
 impl Edge {
@@ -201,17 +203,22 @@ impl Edge {
             bump: None,
             record: serde_json::json!({}),
         };
+        let surface = (&material).into();
         let (mut blade, key) = material_row(bridge, &[diffuse], material, false)?;
         blade[draw::REC_FLAGS] = (2 | draw::NO_SHADOW) as f64;
         blade[draw::REC_LOOK + 3] = BLADE_EMISSIVE;
-        blade[draw::REC_GEOMETRY] =
-            f64::from(blade_mesh(data.emitter.core_cap())?.register(&mut bridge.r, &key)?);
+        let mut register = |cap| -> Result<f64, String> {
+            let mesh = blade_mesh(cap)?;
+            let id = mesh.register(&mut bridge.r, &key)?;
+            bridge.actors.admit(id, &mesh, surface);
+            Ok(f64::from(id))
+        };
+        blade[draw::REC_GEOMETRY] = register(data.emitter.core_cap())?;
 
         let mut glow = blade;
         glow[draw::REC_TEXTURES] = f64::from(glow_texture);
         glow[draw::REC_LOOK + 3] = GLOW_EMISSIVE;
-        glow[draw::REC_GEOMETRY] =
-            f64::from(blade_mesh(data.emitter.glow_cap())?.register(&mut bridge.r, &key)?);
+        glow[draw::REC_GEOMETRY] = register(data.emitter.glow_cap())?;
 
         // Enhanced: the same strip in the blade's colour (its trail colour, else
         // the plain colour of a blade without a texture).
@@ -233,7 +240,7 @@ impl Edge {
         trail_row[draw::REC_LOOK + 3] = 1.0;
 
         let trail = if let Some(color) = data.trail {
-            pool.reserve(bridge, &key)?;
+            pool.reserve(bridge, &key, surface)?;
             let mut pixels = [0; WIDTH * HEIGHT * 4];
             for (i, rgba) in pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
                 let radius = (i % WIDTH) as f64 / (WIDTH - 1) as f64;
@@ -264,6 +271,21 @@ impl Edge {
     pub fn socket(&self) -> &Matrix4 {
         &self.emitter.socket
     }
+
+    fn glow_row(&self, enhanced: bool) -> &Row {
+        if enhanced && !self.own {
+            &self.glow_tinted
+        } else {
+            &self.glow
+        }
+    }
+}
+
+// Additive actor programs read the same final opacity as the held parts.
+// Keep the shared material, emissive gain and trail's age curve intact.
+fn with_fade(mut row: Row, fade: f64) -> Row {
+    row[draw::REC_FADE] = fade;
+    row
 }
 impl Emitter {
     /// Rounded tip cap extension relative to the colored blade's shifted shaft length.
@@ -507,6 +529,7 @@ impl History {
         &self,
         edge: &Edge,
         hand: &Matrix4,
+        fade: f64,
         tick: f64,
         eye: &[f64; 3],
         bridge: &mut Bridge,
@@ -530,15 +553,15 @@ impl History {
             .blade_strip([base, tip], eye)
             .filter(|_| *count < draw::MAX_RECORDS)
         {
-            emit(bridge, count, &edge.blade, &matrix, None, id, part);
+            emit(bridge, count, &with_fade(edge.blade, fade), &matrix, None, id, part);
             let s = shimmer(id.0.wrapping_mul(31) ^ part as u32, tick);
             if let Some(glow_matrix) = edge
                 .emitter
                 .glow_strip([base, tip], eye, s)
                 .filter(|_| *count < draw::MAX_RECORDS)
             {
-                let glow = if pool.enhanced && !edge.own { &edge.glow_tinted } else { &edge.glow };
-                emit(bridge, count, glow, &glow_matrix, None, id, part + 1);
+                let glow = with_fade(*edge.glow_row(pool.enhanced), fade);
+                emit(bridge, count, &glow, &glow_matrix, None, id, part + 1);
             }
             true
         } else {
@@ -549,7 +572,7 @@ impl History {
             .trail
             .filter(|_| pool.jobs.len() < MAX_RIBBONS && self.recent_attack(tick, lifetime))
         {
-            let mut ribbon = Job::new(edge.trail_row, texture, base, id, part + 2, lifetime);
+            let mut ribbon = Job::new(with_fade(edge.trail_row, fade), texture, base, id, part + 2, lifetime);
             let mut samples = [([Vector3::default(); 2], 0.0_f64); MAX_SAMPLES];
             let mut n = 0usize;
             if current.active {
@@ -720,6 +743,7 @@ impl Job {
 #[derive(Default)]
 pub(super) struct Pool {
     geometries: Vec<u32>,
+    indices: Vec<u32>,
     jobs: Vec<Job>,
     /// The saberEffects setting is Enhanced.
     pub(super) enhanced: bool,
@@ -733,13 +757,18 @@ impl Pool {
     pub(super) fn trail_lifetime(&self) -> f64 {
         if self.enhanced { ENHANCED_TRAIL_LIFETIME } else { CLASSIC_TRAIL_LIFETIME }
     }
-    fn reserve(&mut self, bridge: &mut Bridge, key: &str) -> Result<(), String> {
+    fn reserve(&mut self, bridge: &mut Bridge, key: &str, surface: crate::graphics::actors::Surface) -> Result<(), String> {
         if !self.geometries.is_empty() {
             return Ok(());
         }
         let geometry = trail_geometry()?;
         for _ in 0..MAX_RIBBONS {
-            self.geometries.push(geometry.register(&mut bridge.r, key)?);
+            let id = geometry.register(&mut bridge.r, key)?;
+            bridge.actors.admit_stream(id, &geometry, surface);
+            self.geometries.push(id);
+        }
+        if bridge.actors.enabled() {
+            self.indices = geometry.indices;
         }
         self.jobs.reserve_exact(MAX_RIBBONS);
         Ok(())
@@ -772,6 +801,10 @@ impl Pool {
                 crate::session::bytes(vertex.as_flattened()),
             );
             bridge.r.core.geometry_count(geometry, job.segments * 6);
+            if bridge.actors.enabled() {
+                bridge.actors.stream_indices(geometry, &self.indices[..job.segments * 6]);
+                bridge.actors.stream_vertices(geometry, vertex, [255; 4]);
+            }
             job.row[draw::REC_GEOMETRY] = geometry.into();
             job.row[draw::REC_SPHERE..draw::REC_SPHERE + 3].fill(0.);
             job.row[draw::REC_SPHERE + 3] = job.radius.sqrt();
@@ -917,6 +950,42 @@ mod tests {
             trail_row: [0.; draw::REC_STRIDE],
             trail: None,
             own: false,
+        }
+    }
+
+    #[test]
+    fn held_fade_preserves_brightness_and_does_not_leak_to_a_thrown_saber() {
+        let mut edge = test_edge(DEFAULT_TURN_ON_TIME);
+        edge.blade[draw::REC_LOOK + 3] = BLADE_EMISSIVE;
+        edge.glow[draw::REC_LOOK + 3] = GLOW_EMISSIVE;
+        edge.glow_tinted[draw::REC_LOOK + 3] = ENHANCED_GLOW_EMISSIVE;
+        edge.trail_row[draw::REC_LOOK + 3] = 1.;
+        for (enhanced, own, gain) in [
+            (false, false, GLOW_EMISSIVE),
+            (true, false, ENHANCED_GLOW_EMISSIVE),
+            (true, true, GLOW_EMISSIVE),
+        ] {
+            edge.own = own;
+            for fade in [0.5, 0.94, 0.] {
+                let core = with_fade(edge.blade, fade);
+                let glow = with_fade(*edge.glow_row(enhanced), fade);
+                let ribbon = Job::new(
+                    with_fade(edge.trail_row, fade),
+                    7,
+                    Vector3::default(),
+                    (3, 4),
+                    8,
+                    CLASSIC_TRAIL_LIFETIME,
+                );
+                for (row, brightness) in [(&core, BLADE_EMISSIVE), (&glow, gain), (&ribbon.row, 1.)] {
+                    assert_eq!(row[draw::REC_FADE], fade);
+                    assert_eq!(row[draw::REC_LOOK + 3], brightness);
+                }
+                assert_eq!(ribbon.row[draw::REC_TEXTURES], 7.);
+                assert_eq!(edge.blade[draw::REC_FADE], 0.);
+                assert_eq!(edge.glow_row(enhanced)[draw::REC_FADE], 0.);
+                assert_eq!(edge.trail_row[draw::REC_FADE], 0.);
+            }
         }
     }
 

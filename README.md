@@ -21,7 +21,7 @@ Linux (x64 and ARM64) and macOS (Apple silicon).
 | **Dedicated servers** | `bfeserver`: headless Linux (x64 and ARM64, no GPU), systemd, Docker, LinuxGSM, or hosted from the app; single-game or mixed 2004/2005 playlists |
 | **Mods and Lua scripts** | Built-in **MODS** manager for both games (add-on maps, replacement mods, folders/ZIP/7z/RAR, one-switch Classic Only, online Get and join); 2005 stock and mod mission scripts run on `rust/bfe-script`, a sandboxed pure-Rust Lua 5.0.3 VM |
 | **Platforms** | Windows 10/11 (x64), Linux (x64 and ARM64), macOS (Apple silicon, signed and notarized); self-updating |
-| **Graphics, sound and input** | OpenGL ES 3.0 / OpenGL 3.3 (Classic and Enhanced modes), 48 kHz Classic and Enhanced spatial sound (up to 7.1.4 and binaural headphones), Xbox/PlayStation/Switch controllers, `.bfepack` content packs |
+| **Graphics, sound and input** | OpenGL ES 3.0 / OpenGL 3.3 (Classic and Enhanced modes), an experimental opt-in [wgpu renderer](docs/modern-renderer.md) on Vulkan, Metal and OpenXR, 48 kHz Classic and Enhanced spatial sound (up to 7.1.4 and binaural headphones), Xbox/PlayStation/Switch controllers, `.bfepack` content packs |
 | **Licence and game files** | Open source, GPL-3.0-only, written in Rust; players bring their own copies (Steam, GOG, EA app/Origin, Amazon, or retail PC install/disc) |
 
 See the full **[Feature matrix](docs/FEATURES.md)**, **[FAQ](#faq)**,
@@ -41,8 +41,8 @@ Website and downloads: <https://battlefronteternal.com>
 
 ## Why OpenGL
 
-Battlefront Eternal draws everything through **one renderer built on
-OpenGL**, and it starts there on purpose: OpenGL reaches more computers than
+Battlefront Eternal's default renderer is built on **OpenGL**, and it
+starts there on purpose: OpenGL reaches more computers than
 any other choice. These are classic games, and a classic game should play on
 classic computers: an old laptop, a living-room PC with integrated graphics,
 an ARM64 Linux machine, a Mac, as well as a current gaming card. OpenGL is a
@@ -67,24 +67,31 @@ first-class renderer here, not a legacy fallback, and it stays one.
   weather, destruction effects, bloom, upscaling and each game's own Classic
   looks are all built and tuned on this renderer today.
 
-### Planned: a modern rendering path, as an option
+### Experimental: the wgpu renderer, as an option
 
-**Planned, not built yet.** OpenGL comes first because it reaches the most
-computers. The next step is a second, modern rendering path for better
-visual effects on current graphics hardware, offered as an option beside
-OpenGL: the player or the app picks either one, and the simulation and the
-battles are identical on both.
+**Experimental and off unless you choose it.** A second renderer built on
+[wgpu](https://github.com/gfx-rs/wgpu) draws the same battles on Vulkan
+(Windows and Linux) and Metal (macOS), with a seated VR view through OpenXR
+on Windows and Linux. OpenGL stays the default for every new and existing
+profile, and it stays a first-class renderer.
 
-- It will cover Metal on macOS, and Direct3D and Vulkan class hardware on
-  Windows and Linux.
-- How it is built, as native pipelines or on a modern cross-platform layer
-  such as [wgpu](https://github.com/gfx-rs/wgpu), which is designed for
-  exactly Vulkan, Metal and Direct3D 12, will be decided by best practice
-  once the game parity work for both games is done.
-- OpenGL stays a first-class renderer either way, so the game keeps running
-  on the widest range of computers.
+- **Opting in.** In **Options → Video Options → Renderer** pick
+  **WGPU VULKAN (EXPERIMENTAL)**, **WGPU METAL (EXPERIMENTAL)** or
+  **WGPU VR (EXPERIMENTAL)**, then choose **Restart Game** from the front
+  end. Pick **OPENGL** and restart to go back.
+- **Same game.** Both renderers use the same prepared maps, mods,
+  simulation and servers, and players on either one share a battle.
+- **What to expect.** Coverage varies by map and mod, and it has been
+  tested on far fewer graphics cards and drivers than OpenGL. VR is seated,
+  with keyboard, mouse or gamepad, and has been tried on an OpenXR simulator
+  only, not yet on a headset. If the renderer cannot start, the game falls
+  back to OpenGL and keeps your saved choice.
+- **Upscalers.** On wgpu the Video page adds AMD FSR 3.1, Apple MetalFX and
+  Intel XeSS where the device and runtime support them. NVIDIA DLSS needs
+  an optional build with NVIDIA's SDK and is not in the released packages.
 
-Dates depend on testing and are not promised.
+See the [renderer guide](docs/modern-renderer.md) for VR controls, image
+quality options and recovery.
 
 ## How it sounds
 
@@ -576,9 +583,9 @@ Windows 10 and 11 (x64), Linux (x64 and ARM64, Debian/Ubuntu package or AppImage
 
 Planned work, not built yet:
 
-- **Rendering:** a modern rendering path for better visual effects, offered
-  as an option beside OpenGL, once game parity work is done
-  ([above](#planned-a-modern-rendering-path-as-an-option)).
+- **Rendering:** take the experimental [wgpu renderer](docs/modern-renderer.md)
+  out of experimental: testing across graphics hardware, headsets and modded
+  maps, and the remaining map and effect coverage.
 - **Battlefront II:** the missions and differences listed under its maps,
   Galactic Conquest, the campaign and split screen.
 - **Battlefront (2004):** Galactic Conquest and the Historical Campaign.

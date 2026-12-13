@@ -1,4 +1,6 @@
 //! Synchronous Instant Action playback for repeatable battle frames.
+mod audit;
+mod tow;
 use crate::{
     generated_input::{ClientCommand, ClientFlightCommand, ClientLook},
     local::{launch::Prepared, options::Options, runtime::Runtime},
@@ -7,14 +9,14 @@ use crate::{
 };
 use bfe_content_native::setup::admission::{CLOCK_START_MS, CLOCK_UNIX_MS};
 use bfe_presentation::network_layout::{net_kind as k, net_record as r};
-use glow::HasContext;
 use three::{Matrix4, Vector3};
 
 pub(super) fn capture(
     opts: &super::super::cli::StandaloneOptions,
     map: &str,
-    mut load: impl FnMut() -> glow::Context,
+    graphics: &crate::graphics::Context,
 ) -> Result<bool, String> {
+    let load = || graphics.gl();
     let root = opts
         .content_dir
         .as_deref()
@@ -23,6 +25,7 @@ pub(super) fn capture(
         .shots_dir
         .as_deref()
         .ok_or("fixed battle needs output")?;
+    let compress = super::value("textureCompression").is_none_or(|v| v != "0" && v != "false");
     let unit = super::value("unit");
     let desired = super::value("subject").unwrap_or_default();
     let tick = super::value("tick")
@@ -58,7 +61,7 @@ pub(super) fn capture(
         let (mut setup, journal) = Prepared::developer_mission(&root, &options, &selection, preferences)?;
         setup.engine.use_mission_spawn_screen();
         let world = Runtime::new(*setup.engine, *setup.admission, CLOCK_START_MS, CLOCK_UNIX_MS)?;
-        let textures = crate::scene::TextureOptions::discover(&load(), true);
+        let textures = crate::scene::TextureOptions::discover(&load(), compress);
         let prepared = Scene::prepare_scripted(
             &root, &selection.map, &journal.resources.query, &journal.resources.mission_json, textures, true,
         )?;
@@ -91,7 +94,9 @@ pub(super) fn capture(
             CLOCK_UNIX_MS,
         )?;
         let query = format!("?map={map}&side={side}&ai=classic&seed=7&heroes=on");
-        let (scene, camera) = Scene::load_online(root, &query, opts.size, load)?;
+        let textures = crate::scene::TextureOptions::discover(&load(), compress);
+        let prepared = Scene::prepare_online(root, &query, textures)?;
+        let (scene, camera) = crate::loading_work::finish(Scene::open_prepared(prepared, opts.size, load))?;
         (world, scene, camera)
     };
     // The bench's own graphics choices (owner=1 is one player's set:
@@ -104,15 +109,30 @@ pub(super) fn capture(
     if scale != 1. || owner { scene.set_resolution(scale, 0., 0.)?; }
     let shadows = pick("shadows", "ultra");
     if !shadows.is_empty() { scene.set_shadows(&shadows)?; }
+    if let Some(choice) = super::value("ambientOcclusion") {
+        scene.set_ambient_occlusion(&choice);
+    }
+    if let Some(enabled) = super::value("lamps") {
+        crate::loading_work::finish(scene.set_lamp_lighting(enabled == "1"))?;
+    }
     let upscaler = pick("upscaler", "temporal");
+    let sharpness = super::value("upscaleSharpness").and_then(|v| v.parse::<f64>().ok())
+        .filter(|v| v.is_finite()).unwrap_or(0.4).clamp(0., 1.);
+    scene.bridge.r.post_chain.input[bfe_render::post_chain::layout::facts::SHARPNESS] = sharpness;
     if owner || super::value("bloom").is_some() || super::value("upscaler").is_some() {
         let on = |key: &str| super::value(key).map_or(owner, |v| v != "0" && v != "false");
         scene.set_post_effects(on("bloom"), on("bloom"), on("softFocus"), if upscaler.is_empty() { "temporal" } else { &upscaler })?;
     }
     let aa = pick("antialiasing", "4x");
     if !aa.is_empty() { scene.set_antialiasing(&aa, if upscaler.is_empty() { "temporal" } else { &upscaler })?; }
+    if let Some(quality) = super::value("farTerrain") {
+        scene.set_far_terrain(quality == "reduced")?;
+    }
     let view_distance = pick("viewDistance", "max");
-    if !view_distance.is_empty() { scene.set_view_distance(&view_distance); }
+    if !view_distance.is_empty() {
+        let (fade, far) = scene.set_view_distance(&view_distance);
+        camera.set_view_range(fade, far);
+    }
     // `look=classic` or `look=enhanced`: the looks a player's Classic or Enhanced choices set (ocean and
     // sky, splashes and steam, tree and terrain detail, sabers); without it, the client's defaults.
     let look = super::value("look");
@@ -132,10 +152,10 @@ pub(super) fn capture(
     if look.is_some() {
         scene.set_material_detail(true, enhanced);
         scene.set_tree_detail(enhanced)?;
-        scene.saber_enhanced = enhanced;
+        scene.saber_enhanced = super::value("saberEffects").map_or(enhanced, |s| s == "enhanced");
     }
     let online = scene.online.as_mut().ok_or("missing battle presentation")?;
-    let replay = online
+    let mut replay = online
         .replay
         .take()
         .ok_or("missing battle prediction resources")?;
@@ -146,6 +166,7 @@ pub(super) fn capture(
     // effects=1: the effects check (see `effects_check`). Its blast starts
     // ten ticks before the frozen frame, its bolt in the last tick.
     let check = super::value("effects").filter(|v| !v.is_empty() && v != "0");
+    let cable = super::value("tow");
     for t in 1..=tick {
         let command = ClientCommand {
             generation: world.receiver().own.generation,
@@ -199,8 +220,12 @@ pub(super) fn capture(
             let picked = candidates
                 .iter()
                 .find(|(_, name, _)| near.len() >= 3 || (!desired.is_empty() && name.contains(&desired)))
-                .or_else(|| candidates.first())
-                .ok_or("fixed battle has no living subjects")?;
+                .or_else(|| if super::value("strictSubject").as_deref() == Some("1") && !desired.is_empty() {
+                    None
+                } else {
+                    candidates.first()
+                })
+                .ok_or_else(|| format!("fixed battle has no living subject matching {desired:?}"))?;
             let (_, name, p) = picked;
             let far = name.starts_with("vehicle");
             let dist = if far { 13. } else { 4.2 };
@@ -240,11 +265,14 @@ pub(super) fn capture(
                 start_check_effect(&mut scene, look, tick, t == tick)?;
             }
         }
+        if let Some(mode) = cable.as_deref().filter(|_| t == tick) {
+            tow::stage(mode, scene.online.as_deref().unwrap(), receiver, &mut replay)?;
+        }
         scene.present_network(receiver, &replay, &history, &mut camera, 1. / 60.);
         receiver.publications.clear();
     }
     if super::value("parade").is_some() {
-        let field = Field { receiver: world.receiver(), replay: &replay, history: &history, view_file: &view_file };
+        let field = Field { graphics, receiver: world.receiver(), replay: &replay, history: &history, view_file: &view_file };
         return parade(opts, map, tick, &field, &mut scene, &mut camera, out);
     }
     if subject.is_none() {
@@ -252,15 +280,49 @@ pub(super) fn capture(
     }
     let mut view = *camera.snapshot();
     super::apply_view(&mut view);
-    scene.draw(&view)?;
+    // A capture must prove the requested method generated every frame.
+    // Never label temporal fallback pixels as an SDK's output.
+    let requested = bfe_interface::options::DeviceUpscaler::from_id(&upscaler);
+    let draw = |scene: &mut Scene| -> Result<(), String> {
+        super::draw_capture(graphics, scene, &view)?;
+        if let Some(kind) = requested {
+            if graphics.device_upscaler().map(|active| active.kind) != Some(kind) {
+                return Err(format!("fixed battle did not use {} on {}", kind.label(), graphics.id()));
+            }
+        }
+        Ok(())
+    };
+    let warmup = super::value("warmup").and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(if requested.is_some() { 32 } else { 0 }).min(128);
+    for _ in 0..=warmup {
+        draw(&mut scene)?;
+    }
     scene.canvas.show();
     std::fs::create_dir_all(out).map_err(|e| e.to_string())?;
+    let pixels = scene.pixels()?;
     super::super::script::write_png(
         &out.join("world.png"),
         opts.size[0] as u32,
         opts.size[1] as u32,
-        &scene.pixels()?,
+        &pixels,
     )?;
+    eprintln!("fixed battle {map} tick={tick} renderer={} draws={} warmup={warmup} device_upscaler={}",
+        graphics.id(), scene.draws, graphics.device_upscaler().map_or("none", |active| active.kind.id()));
+    if let Some(status) = scene.presentation(graphics.id()) {
+        eprintln!("fixed battle presentation {status}");
+    }
+    if let Some(spec) = super::value("audit") {
+        if spec != "1" && (upscaler != "off" || super::value("captureOnly").as_deref() != Some("1")) {
+            return Err("layer comparisons require upscaler=off and captureOnly=1".into());
+        }
+        audit::record(graphics, &mut scene, &view, out, &pixels, &spec)?;
+    }
+    drop(pixels);
+    // A single screenshot needs neither a timing run nor the full matrix
+    // of depth and blend checks. The same effects have already been queued.
+    if super::value("captureOnly").as_deref() == Some("1") {
+        return Ok(true);
+    }
     if let Some(spec) = check {
         // A settings change re-sizes what the frame's presentation sizes
         // (the particles' depth among them): each combination presents the
@@ -270,16 +332,14 @@ pub(super) fn capture(
             scene.present_network(receiver, &replay, &history, &mut camera, 0.);
             receiver.publications.clear();
         };
-        return effects_check(&mut scene, &view, opts.size, &spec, out, &mut present);
+        return effects_check(graphics, &mut scene, &view, opts.size, &spec, out, &mut present);
     }
     let draws: usize = super::value("draws").and_then(|v| v.parse().ok()).unwrap_or(48).clamp(8, 960);
     let mut times = vec![0.; draws];
     for t in &mut times {
         let start = std::time::Instant::now();
-        scene.draw(&view)?;
-        unsafe {
-            scene.bridge.r.core.gl.finish();
-        }
+        draw(&mut scene)?;
+        graphics.finish(&scene.bridge.r.core.gl)?;
         *t = start.elapsed().as_secs_f64() * 1000.;
     }
     times.sort_by(f64::total_cmp);
@@ -350,6 +410,7 @@ fn start_check_effect(scene: &mut Scene, look: ([f64; 3], [f64; 3], [f64; 3]), t
 /// nine tenths of its reference or a quarter of the largest seen (bolts only
 /// in a battle where a reference frame shows the check's bolt).
 fn effects_check(
+    graphics: &crate::graphics::Context,
     scene: &mut Scene,
     view: &crate::scene::View,
     size: [i32; 2],
@@ -374,7 +435,7 @@ fn effects_check(
     let settle = |scene: &mut Scene| -> Result<Vec<u8>, String> {
         // A temporal history settles over a few frames.
         for _ in 0..6 {
-            scene.draw(view)?;
+            super::draw_capture(graphics, scene, view)?;
         }
         scene.pixels()
     };
@@ -464,6 +525,7 @@ fn changed_sides(a: &[u8], b: &[u8], size: [i32; 2]) -> (usize, usize) {
 /// The battle a parade walks: its units at the tick, what the frame's records are made from,
 /// and the file the fixed eye is read from.
 struct Field<'a> {
+    graphics: &'a crate::graphics::Context,
     receiver: &'a crate::online::receiver::Receiver,
     replay: &'a crate::online::replay::Replay,
     history: &'a History,
@@ -570,10 +632,10 @@ fn parade(
                         let mut view = *camera.snapshot();
                         super::apply_view(&mut view);
                         scene.light_plain(&mut view, 1.);
-                        scene.draw(&view)?;
+                        super::draw_capture(field.graphics, scene, &view)?;
                         let lit = scene.pixels()?;
                         scene.light_plain(&mut view, 0.);
-                        scene.draw(&view)?;
+                        super::draw_capture(field.graphics, scene, &view)?;
                         let share = answering_share(&lit, &scene.pixels()?, size, half);
                         if share > best {
                             (best, kept, shown) = (share, lit, *id);

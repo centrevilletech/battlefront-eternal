@@ -172,6 +172,78 @@ fn flight_prompts_minimap_range_and_localized_kill_feed_are_native() {
     assert_eq!(String::from_utf16(&h.messages[0].line[..h.messages[0].len]).unwrap(), "PILOT KILLED DROID");
 }
 #[test]
+fn visor_messages_wrap_long_names_without_scaling_or_tinting_desktop_text() {
+    let mut h = model();
+    h.fonts[0].height = 20.;
+    for c in [65, 66] {
+        h.fonts[0].glyphs.insert(c, Glyph { page: 401, advance: 9., bounds: [0., 0., 9., 15.], uv: UV });
+    }
+    let name = h.add_text("AAAAAAAAAAAAAAAAAAAAAAAAAABB", false) as usize;
+    h.messages[0] = Message { text: name, color: [0.8, 0.1, 0.1, 1.], age: 9.75, ..Message::default() };
+    h.message_count = 1;
+    let draw = |h: &mut HudModel, tracked| {
+        h.batch.begin();
+        h.batch.track_anchors = tracked;
+        h.instrument(Instrument::Messages, HudModel::messages);
+    };
+    draw(&mut h, false);
+    assert_eq!(h.batch.count, 28);
+    assert_eq!(h.batch.tint[..4], [0.8, 0.1, 0.1, 0.5]);
+    let flat = h.batch.position[..28 * 12].to_vec();
+    draw(&mut h, true);
+    assert_eq!(h.batch.draws[0].texture, SOLID);
+    assert_eq!(h.batch.anchors, [(0..29, Anchor::Instrument(Instrument::Messages, [1024., 768.]))]);
+    assert_eq!(h.batch.tint[3], 0.39);
+    assert_eq!(h.batch.tint[16], 1.);
+    assert!(h.batch.tint[17] > 0.6);
+    assert_eq!(h.batch.tint[19], 0.5);
+    assert_eq!(h.batch.position[12], h.batch.position[26 * 12]);
+    assert_eq!(h.batch.position[13] - h.batch.position[26 * 12 + 1], 20.);
+    draw(&mut h, false);
+    assert_eq!(h.batch.position[..28 * 12], flat);
+    h.messages[0].age = 10.;
+    draw(&mut h, true);
+    assert_eq!(h.batch.count, 0);
+    assert!(h.batch.anchors.is_empty());
+}
+
+#[test]
+fn headset_prompt_backs_only_visible_glyphs_and_keeps_the_fade_and_anchor() {
+    let mut h = model();
+    h.fonts[1].glyphs.insert(65, Glyph { page: 301, advance: 8., bounds: [0., 0., 8., 14.], uv: UV });
+    let id = f64::from(h.add_text("AA", false));
+    h.input[H::POST_CHANGE] = 1.;
+    h.input[H::POST_CHANGE_TEXT] = id;
+    h.prompt = id;
+    h.prompt_age = 0.25;
+    let publish = |h: &mut HudModel| {
+        h.batch.begin();
+        h.instrument(Instrument::Prompt, HudModel::flight_prompt);
+    };
+    publish(&mut h);
+    assert_eq!(h.batch.count, 2);
+    let text = h.batch.position[..24].to_vec();
+    let tint = h.batch.tint[..32].to_vec();
+    assert_eq!(tint[3], 0.4);
+    h.batch.track_anchors = true;
+    publish(&mut h);
+    assert_eq!(h.batch.draws.len(), 2);
+    assert_eq!(h.batch.draws[0].texture, SOLID);
+    assert_eq!(h.batch.anchors, [(0..5, Anchor::Instrument(Instrument::Prompt, [1024., 768.]))]);
+    assert_eq!(h.batch.position[36..60], text);
+    assert_eq!(h.batch.tint[48..80], tint);
+    assert_eq!(h.batch.tint[3], 0.37);
+    assert!(h.batch.position[0] < text[0] && h.batch.position[6] > text[18]);
+    h.prompt_age = 0.;
+    publish(&mut h);
+    assert_eq!(h.batch.count, 2);
+    h.input[H::POST_CHANGE] = 0.;
+    publish(&mut h);
+    assert_eq!(h.batch.count, 0);
+    assert!(h.batch.anchors.is_empty());
+}
+
+#[test]
 fn frame_draw_order_covers_death_layer_overlay_and_weapon_channel_deduplication() {
     let mut h = model();
     h.input[H::BATTLE] = 1.;
@@ -461,5 +533,152 @@ fn spawn_protection_countdown_sits_left_of_health_bar_in_yellow_leaving_health_b
     let expected = alpha(YELLOW, 204. / 255.).map(|v| v as f32);
     for (got, want) in tint.iter().zip(expected.iter()) {
         assert!((got - want).abs() < 1e-6, "countdown tint {tint:?} vs {expected:?}");
+    }
+}
+
+#[test]
+fn team_digits_gain_contrast_on_the_visor_without_tinting_the_ticket_bars() {
+    let mut h = model();
+    h.input[H::BATTLE] = 1.;
+    h.input[H::OWN] = 7.;
+    h.input[H::FOE] = 7.;
+    h.fonts[0].glyphs.insert(55, Glyph { page: 405, advance: 8., bounds: [0., 0., 7., 12.], uv: UV });
+    let render = |h: &mut HudModel, tracked| {
+        h.batch.begin();
+        h.batch.track_anchors = tracked;
+        h.teams();
+        assert_eq!(h.batch.count, 5);
+        let mut quads = [[0f32; 4]; 5];
+        for (i, rgba) in quads.iter_mut().enumerate() {
+            rgba.copy_from_slice(&h.batch.tint[i * 16..][..4]);
+        }
+        quads
+    };
+    let flat = render(&mut h, false);
+    let visor = render(&mut h, true);
+    for index in [0, 1, 3] {
+        assert_eq!(flat[index], visor[index]);
+    }
+    for (index, channel) in [(2, 1), (4, 0)] {
+        assert_eq!(flat[index][3], 0.8);
+        assert_eq!(visor[index][3], 0.96);
+        assert_eq!(visor[index][channel], 1.);
+        assert!(visor[index][2] > flat[index][2]);
+    }
+    assert_eq!(h.batch.score_ink(WHITE), WHITE);
+    assert_eq!(h.batch.score_ink([0.; 4]), [0.; 4]);
+    assert_eq!(render(&mut h, false), flat);
+}
+
+#[test]
+fn idle_gauges_retain_contrast_only_on_the_visor_without_changing_the_fade() {
+    let mut h = model();
+    h.input[H::ARSENAL] = 1.;
+    h.input[H::HEALTH] = 1.;
+    h.input[WEAPONS + W::ID] = 5.;
+    h.input[WEAPONS + W::ICON] = 3.;
+    for (a, expected) in [(0., 0.), (0.4, 0.64), (0.8, 0.96), (1., 1.)] {
+        h.health_fader.alpha = a;
+        h.weapon_fader.alpha = a;
+        h.batch.track_anchors = true;
+        h.build(0);
+        let offsets = [Instrument::Health, Instrument::Equipment].map(|role| {
+            h.batch.anchors.iter().find_map(|(quads, anchor)| {
+                matches!(anchor, Anchor::Instrument(r, _) if *r == role).then_some(16 * quads.start + 3)
+            }).unwrap()
+        });
+        for i in offsets {
+            assert!((h.batch.tint[i] - expected).abs() < 1e-6, "{a} {:?}", h.batch.tint[i]);
+        }
+        h.batch.track_anchors = false;
+        h.build(0);
+        for i in offsets {
+            assert!((h.batch.tint[i] - a as f32).abs() < 1e-6);
+        }
+        assert_eq!((h.health_fader.alpha, h.weapon_fader.alpha), (a, a));
+    }
+}
+
+#[test]
+fn tracking_instruments_keeps_the_classic_batch_and_excludes_the_tactical_map() {
+    let build = |tracked, expanded| {
+        let mut h = model();
+        h.batch.track_anchors = tracked;
+        h.input[H::ARSENAL] = 1.;
+        h.input[H::HEALTH] = 1.;
+        h.input[H::MAP] = 1.;
+        h.input[H::PLAYER] = 1.;
+        h.input[H::MAP_IMAGE] = 1.;
+        h.input[H::MAP_HALF] = 100.;
+        h.input[WEAPONS + W::ID] = 5.;
+        h.input[WEAPONS + W::ICON] = 3.;
+        if expanded {
+            h.event(C::TOGGLE_MAP, 0., 0., 0., 0.);
+        }
+        h.build(0);
+        h.batch
+    };
+    let standard = build(false, false);
+    let tracked = build(true, false);
+    assert!(standard.anchors.is_empty());
+    assert_eq!(standard.draws, tracked.draws);
+    assert_eq!(standard.position, tracked.position);
+    assert_eq!(standard.uv, tracked.uv);
+    assert_eq!(standard.mask_uv, tracked.mask_uv);
+    assert_eq!(standard.tint, tracked.tint);
+    let marked = |batch: &Batch, role| batch.anchors.iter()
+        .any(|(_, a)| *a == Anchor::Instrument(role, [1024., 768.]));
+    for role in [Instrument::Radar, Instrument::Health, Instrument::Equipment] {
+        assert!(marked(&tracked, role), "{role:?}");
+    }
+    assert!(tracked.anchors.windows(2).all(|a| a[0].0.end <= a[1].0.start));
+    let expanded = build(true, true);
+    assert!(!marked(&expanded, Instrument::Radar));
+    assert!(marked(&expanded, Instrument::TacticalMap));
+}
+
+#[test]
+fn visor_radar_keeps_pins_and_flashes_and_the_full_map_keeps_names() {
+    let mut h = model();
+    h.fonts[0].height = 14.;
+    h.fonts[0].glyphs.insert(
+        b'X' as u16,
+        Glyph { page: 301, advance: 8., bounds: [0., 0., 8., 14.], uv: [0., 0., 1., 1.] },
+    );
+    let name = h.add_text("X", false);
+    h.input[H::MAP] = 1.;
+    h.input[H::PLAYER] = 1.;
+    h.input[H::MAP_IMAGE] = 1.;
+    h.input[H::MAP_HALF] = 500.;
+    h.input[H::MAP_SCALE] = 1.;
+    h.input[H::POSTS] = 2.;
+    for i in 0..2 {
+        let o = POSTS + i * P::WORDS;
+        h.input[o + P::MAPPED] = 1.;
+        h.input[o + P::ACTIVE] = 1.;
+        h.input[o + P::X] = 200. + 100. * i as f64;
+        h.input[o + P::LABEL] = f64::from(name);
+    }
+    h.input[POSTS + P::PROGRESS] = 0.5;
+    h.input[POSTS + P::TOWARD] = 1.;
+    h.input[POSTS + P::TOWARD_RELATION] = 1.;
+    let count = |h: &HudModel, texture| {
+        h.batch.draws.iter().filter(|d| d.texture == texture).map(|d| d.count / 6).sum::<usize>()
+    };
+    h.build(0);
+    assert_eq!(count(&h, 301), 2);
+    h.batch.track_anchors = true;
+    h.build(0);
+    assert_eq!(count(&h, 301), 0);
+    assert_eq!(count(&h, FLAG), 2);
+    h.time = 0.3;
+    h.build(0);
+    assert_eq!(count(&h, FLAG), 3);
+    h.event(C::TOGGLE_MAP, 0., 0., 0., 0.);
+    for height in [768., 576., 320.] {
+        h.input[H::HEIGHT] = height;
+        h.build(0);
+        assert_eq!(count(&h, 301), 4);
+        assert_eq!(h.input[MAP_DRAW + M::SIZE], 450.);
     }
 }

@@ -78,6 +78,12 @@ pub(crate) fn cube(resources: &mut Resources, bridge: &mut Bridge, size: i32) ->
 }
 
 impl Ocean {
+    /// The two admitted material records share their authored constants
+    /// with the modern sea. Texture ids and frame values stay backend-local.
+    pub(crate) fn surface_look(&self) -> (f64, bool, &[f64], &[f64]) {
+        (self.height, self.stormy, &self.near[0].values, &self.near[1].values)
+    }
+
     /// OceanSurface.constructor: the surfaces of the classic and the Enhanced
     /// sea for the near and the far scene, the haze of a storm's far sea and
     /// the crest spray. `mask` is the water occupancy texture, `images` the

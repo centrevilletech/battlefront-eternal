@@ -2,6 +2,8 @@
 //! preparation wrote them (`common/post-effects.json`,
 //! tools/zero_post_effects.py), turned into the post chain's facts
 //! (bfe-render post_chain.rs look_steps, shaders/post-hud/look-*.frag).
+mod occlusion;
+pub(crate) use occlusion::Occlusion;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use bfe_render::post_chain::layout::facts as F;
 use serde_json::Value;
@@ -22,6 +24,7 @@ pub struct Look {
     /// The map's soft focus stays (the look turns it off under its blended bloom).
     pub scene_blur: bool,
     pub bloom: Option<Bloom>,
+    pub(crate) occlusion: Option<Occlusion>,
     pub exposure: f64,
     /// The grading table's texels (taken when it is made a texture).
     pub table: Vec<u8>,
@@ -81,6 +84,7 @@ impl Look {
             game_bloom: json["gameBloom"].as_bool().unwrap_or(false),
             scene_blur: json["sceneBlur"].as_bool().unwrap_or(true),
             bloom,
+            occlusion: Occlusion::read(&json["ssao"]),
             exposure: number(&grading["exposure"])?,
             table,
             vignette,

@@ -684,6 +684,7 @@ fn heat_haze_frames(ctx: &mut HeadlessRender, label: &str) {
     // A particle set with nothing but the haze, its one material bending hard and not softening,
     // so that a bent pixel is one taken from near the frame's limit away.
     let mut particles = super::Particles {
+        modern: None,
         refraction: None,
         haze: None,
         batches: Vec::new(),

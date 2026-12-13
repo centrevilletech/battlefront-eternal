@@ -2,7 +2,7 @@ use super::Caption;
 use crate::BattleUiSurface;
 use bfe_render::{
     hud_model2::{catalog::Catalog, Widget, PLANE},
-    interface::{anchor, rotate_z, translate, Color, Font, Matrix, QUADS, UV},
+    interface::{anchor, rotate_z, translate, Anchor, Color, Font, Instrument, Matrix, QUADS, UV},
 };
 use std::fmt::{Arguments, Write};
 
@@ -242,6 +242,19 @@ impl<'a> Painter<'a> {
         let local = rotate_z(translate(self.matrix, at[0], at[1], 0.), turn);
         self.projected_image(local, bounds, texture, uv, color, 0);
         true
+    }
+
+    pub(super) fn instrument(&mut self, role: Instrument, paint: impl FnOnce(&mut Self)) {
+        let first = self.surface.batch_mut().count;
+        paint(self);
+        self.mark_instrument(first, role);
+    }
+
+    pub(super) fn mark_instrument(&mut self, first: usize, role: Instrument) {
+        let batch = self.surface.batch_mut();
+        if batch.track_anchors {
+            batch.mark(first, Anchor::Instrument(role, self.viewport.map(|size| size / self.unit)));
+        }
     }
 
     /// Pin the plane to the window's edges (0 = left or top, 0.5 = centred, 1 = right or
@@ -625,6 +638,11 @@ impl<'a> Painter<'a> {
             0
         };
         let space = glyph(font, ' ');
+        // Keep multi-word button names such as [MOUSE WHEEL UP] together
+        // when a headset reflows a prompt. Use the ordinary character
+        // fallback when even a full line is too narrow for the binding.
+        let buttons = batch.track_anchors && font.glyphs.contains_key(&u16::from(b'['))
+            && font.glyphs.contains_key(&u16::from(b']'));
         let x = rows.at[0]
             + rows.width
                 * match setting.align {
@@ -645,6 +663,7 @@ impl<'a> Painter<'a> {
             let mut end = start + 1;
             let mut fit = text.len();
             let mut last_space = None;
+            let mut in_button = false;
             // The run's width as the font measures it: each glyph's rounded advance and spacing.
             let mut run_width = 0.;
             for i in start + 1..=text.len() {
@@ -653,7 +672,14 @@ impl<'a> Painter<'a> {
                     fit = i - 1;
                     break;
                 }
-                if i < text.len() && text[i] == space {
+                if buttons {
+                    if text[i - 1] == u16::from(b'[') {
+                        in_button = true;
+                    } else if text[i - 1] == u16::from(b']') {
+                        in_button = false;
+                    }
+                }
+                if i < text.len() && text[i] == space && !in_button {
                     last_space = Some(i);
                 }
                 end = i;

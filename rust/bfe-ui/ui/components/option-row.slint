@@ -52,8 +52,7 @@ export component OptionRow inherits Interaction {
     property <float> row-alpha: (root.visual-state == ControlState.disabled ? Theme.option-disabled-opacity : 1) * root.motion-p;
     property <float> focus-alpha: root.active ? 1 : 0;
     animate focus-alpha { duration: Theme.row-duration; }
-    // Option value pop from the earlier client (style.js .bfe-opt-text.changed): 0.32s spring
-    // from 1.22x with accent flash when an already-mounted row's value changes; idle at rest.
+    // A value change flashes the accent and springs back over 0.32s.
     property <string> last-label: "";
     property <string> last-value: "";
     property <bool> pop-kick: false;
@@ -147,7 +146,10 @@ export component OptionRow inherits Interaction {
             letter-spacing: 0.08 * self.font-size;
             color: root.value-pop > 0.15 ? Theme.bfe-accent : root.active ? Theme.bfe-value-focus : Theme.bfe-text;
             opacity: (root.dim-value ? 0.5 : 1) * root.row-alpha;
-            transform-scale-x: 1 + 0.22 * root.value-pop;
+            // A long choice such as WGPU VULKAN (EXPERIMENTAL) fills the label.
+            // Keep the pop inside the two gaps so it never covers either arrow.
+            transform-scale-x: 1 + root.value-pop * (root.kind == OptionKind.choice
+                ? min(0.22, 1.8 * values.spacing / max(self.width, 1px)) : 0.22);
             transform-scale-y: self.transform-scale-x;
             horizontal-alignment: root.kind == OptionKind.slider || root.kind == OptionKind.fixed ? right : center;
             vertical-alignment: center;

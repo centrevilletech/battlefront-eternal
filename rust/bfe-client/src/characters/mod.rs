@@ -1,5 +1,6 @@
 //! Live Battlefront II characters, sampled from the battle's published unit records.
 pub(crate) mod assets;
+mod avatar;
 mod body;
 pub(crate) mod cloth;
 mod drape;
@@ -362,7 +363,7 @@ impl Slot {
         hidden: Option<(u32, u32)>,
         hidden_crew: &[(u32, u32)],
         blown: &[(u32, u32)],
-        camera: &bfe_render::core::Camera,
+        camera: &near::Sight,
     ) -> Option<State> {
         let id = self.id?;
         if hidden == Some(id) || hidden_crew.contains(&id) || blown.contains(&id) {
@@ -375,7 +376,7 @@ impl Slot {
         }
         let mut p = self.feet(&state);
         p[1] += 1.;
-        camera.frustum.sphere(&p, 2.7).then_some(state)
+        camera.sphere(&p, 2.7).then_some(state)
     }
     /// Where the soldier stands: its seat's place when seated.
     fn feet(&self, state: &State) -> [f64; 3] {
@@ -413,7 +414,6 @@ pub(crate) struct Characters {
     classes: Vec<Option<usize>>,
     slots: Vec<Slot>,
     shown: f64,
-    camera_at: usize,
     hidden_own: Option<(u32, u32)>,
     /// The player's own 2005 soldier while this client predicts him: his poses
     /// are of the prediction's ticks and his clock is its displayed one, as
@@ -440,8 +440,11 @@ pub(crate) struct Characters {
     own_left: Option<f64>,
 }
 fn register(bridge: &mut Bridge, textures: &[u32], part: Part, skin: bool) -> Result<Row, String> {
+    let surface = (&part.material).into();
     let (mut row, key) = material_row(bridge, textures, part.material, skin)?;
-    row[draw::REC_GEOMETRY] = part.geometry.register(&mut bridge.r, &key)? as f64;
+    let id = part.geometry.register(&mut bridge.r, &key)?;
+    bridge.actors.admit(id, &part.geometry, surface);
+    row[draw::REC_GEOMETRY] = f64::from(id);
     Ok(row)
 }
 fn material_row(
@@ -556,6 +559,21 @@ fn emit(
     *records += 1;
 }
 impl Characters {
+    /// The 2005 soldier registry is separate from the 2004 replica list.
+    /// Use displayed feet even for a hidden first-person body.
+    pub(crate) fn water_contacts(&self, out: &mut Vec<(u32, [f64; 3], [f64; 3])>) {
+        for slot in &self.slots {
+            let Some(id) = slot.id else { continue };
+            if slot.leaving.is_some() || self.hidden_crew.contains(&id) || self.blown.contains(&id) {
+                continue;
+            }
+            let state = slot.actor.state_at(clock_of(self.ahead, self.shown, slot.id));
+            if state.action != Action::Death && state.seat.is_none() {
+                out.push((id.0, slot.feet(&state), state.velocity));
+            }
+        }
+    }
+
     /// The battle's characters, one model a loading step at a time.
     pub async fn new(
         data: assets::Prepared,
@@ -770,10 +788,6 @@ impl Characters {
             blown: Vec::with_capacity(BLOWN),
             chair_riders: Vec::with_capacity(chairs.len()),
             chairs,
-            camera_at: bfe_render::shader::FRAME_OFFSETS[bfe_render::shader::FRAME_MEMBERS
-                .iter()
-                .position(|(n, _)| *n == "cameraPosition")
-                .unwrap()],
         })
     }
     /// Poses the class with registry id `class` on the spawn launcher's stage and
@@ -828,7 +842,7 @@ impl Characters {
         }
     }
     pub fn visible_budget(&self, bridge: &Bridge) -> usize {
-        let camera = bridge.r.core.camera();
+        let camera = near::Sight::new(&bridge.r.core.input, None);
         let mut ribbons = 0;
         let ordinary = self
             .slots
@@ -839,9 +853,7 @@ impl Characters {
                 let model = &self.models[s.model];
                 let body_state = s.visible(shown, self.hidden_own, &self.hidden_crew, &self.blown, &camera);
                 let thrown_visible = s.thrown.matrix_at(shown).is_some_and(|m| {
-                    camera
-                        .frustum
-                        .sphere(&[m.elements[12], m.elements[13], m.elements[14]], 2.7)
+                    camera.sphere(&[m.elements[12], m.elements[13], m.elements[14]], 2.7)
                 });
                 if body_state.is_none() && !thrown_visible {
                     return None;
@@ -859,11 +871,8 @@ impl Characters {
                 {
                     let mut index = 0;
                     for (mount_idx, mount) in weapon.mounts.iter().enumerate() {
-                        let draw_mount = if mount_idx == 0 {
-                            body_state.is_some() || thrown_visible
-                        } else {
-                            body_state.is_some()
-                        };
+                        let held = body_state.is_some() && s.seat.is_none() && !mount.parts.is_empty();
+                        let draw_mount = held || (mount_idx == 0 && thrown_visible);
                         if draw_mount {
                             records += mount.parts.len();
                             for edge in &mount.edges {
@@ -1822,14 +1831,17 @@ impl Characters {
                     [root[0], root[1] + 1.35, root[2]]
                 }
             });
+            let hidden = self.hidden_own == Some(id) || self.hidden_crew.contains(&id) || self.blown.contains(&id)
+                || (mounted && (state.seat_clip.is_none() || self.slots[i].seat.is_none()));
             let facts = crate::online::lightning::Unit {
-                generation: id.1 as f64,
+                identity: id,
+                held: false,
                 dead,
                 mounted,
                 walker: false,
-                first_person: false,
+                first_person: id == own && self.hidden_own == Some(id),
                 own: id == own,
-                shown: self.hidden_own != Some(id),
+                shown: !hidden,
                 root,
                 origin: hand,
                 muzzle: hand,
@@ -1853,13 +1865,9 @@ impl Characters {
             let m = &self.models[self.slots[i].model];
             let joints = m.class.animation.rig.joints.len();
             let pose = self.poses.slot(i, joints);
-            arcs.pose(i, &m.bone_names, |bone| {
-                pose.world
-                    .get(bone)
-                    .map_or([1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.], |w| {
-                        w.elements
-                    })
-            });
+            let names = &m.bone_names[..joints.min(m.bone_names.len())];
+            let parent = |bone: usize| m.class.animation.rig.joints[bone].parent;
+            arcs.pose(i, names, parent, |bone| pose.world[bone].elements);
         }
     }
     pub fn own_clip(
@@ -1916,25 +1924,29 @@ impl Characters {
             }
         }
     }
-    pub fn append(
+    pub fn append(&mut self, bridge: &mut Bridge, records: usize, bones: usize, arcs: Option<&crate::online::lightning::Arcs>) -> (usize, usize) {
+        self.append_visible(bridge, records, bones, None, arcs)
+    }
+
+    pub(crate) fn append_visible(
         &mut self,
         bridge: &mut Bridge,
         mut records: usize,
         mut bones: usize,
+        eyes: Option<&[crate::scene::View; 2]>,
+        arcs: Option<&crate::online::lightning::Arcs>,
     ) -> (usize, usize) {
         let mut drawn = Drawn::default();
         self.cloth.begin();
-        let camera = bridge.r.core.camera();
-        let at = self.camera_at;
-        let eye = std::array::from_fn(|i| bridge.r.core.input[at + i]);
-        let (forward, near) = near::view(&bridge.r.core.input[..16], &camera.view);
+        let camera = near::Sight::new(&bridge.r.core.input, eyes).with_reflections(bridge.actors.reflected);
+        let eye = camera.midpoint();
         for (i, s) in self.slots.iter_mut().enumerate() {
             let Some(id) = s.id else { continue };
             let shown = clock_of(self.ahead, self.shown, s.id);
             let m = &self.models[s.model];
             let body_visible = s.visible(shown, self.hidden_own, &self.hidden_crew, &self.blown, &camera);
             let fade = match &body_visible {
-                Some(state) if self.near_rule => near::fade(near::torso(s.feet(state), usize::from(state.crouch)), eye, forward, near),
+                Some(state) if self.near_rule => camera.fade(near::torso(s.feet(state), usize::from(state.crouch))),
                 _ => 0.,
             };
             // Enhanced: leaving the field alive and arriving (see `Slot::leaving`), over half a second.
@@ -1947,9 +1959,7 @@ impl Characters {
             let raw_thrown = s.thrown.matrix_at(shown);
             let hide_primary_in_hand = raw_thrown.is_some();
             let draw_thrown = raw_thrown.filter(|tm| {
-                camera
-                    .frustum
-                    .sphere(&[tm.elements[12], tm.elements[13], tm.elements[14]], 2.7)
+                camera.sphere(&[tm.elements[12], tm.elements[13], tm.elements[14]], 2.7)
             });
             if body_visible.is_none() && draw_thrown.is_none() {
                 continue;
@@ -1984,8 +1994,12 @@ impl Characters {
                             inv
                         }
                     };
-                    bridge.r.core.bones[bones * 16..(bones + count) * 16]
-                        .copy_from_slice(&pose.palette[..count * 16]);
+                    let reaction = arcs.and_then(|arcs| arcs.reaction(i, id));
+                    let skin = &mut bridge.r.core.bones[bones * 16..(bones + count) * 16];
+                    skin.copy_from_slice(&pose.palette[..count * 16]);
+                    if let Some(offset) = reaction {
+                        offset.apply_palette(skin);
+                    }
                     let start = bones;
                     let first = records;
                     drawn.bodies += 1;
@@ -2014,6 +2028,7 @@ impl Characters {
                         self.cloth.update(i, id, s.model, &m.cloth, &pose.world[..], shown, cut, bridge)
                     };
                     let skinned = m.body.len() - moved.map_or(0, |_| m.cloth.len());
+                    let body = records;
                     for (part_i, r) in m.body[..skinned].iter().enumerate() {
                         emit(
                             bridge,
@@ -2025,6 +2040,7 @@ impl Characters {
                             part_i,
                         );
                     }
+                    bridge.actors.shocks.body(body..records, || arcs.and_then(|a| a.overlay(i, id)));
                     if let Some(k) = moved {
                         for (c, template) in m.cloth_rows.iter().enumerate() {
                             let (geometry, frame, reach) = self.cloth.piece(k, c);
@@ -2042,7 +2058,8 @@ impl Characters {
                     if let Some(w) = m
                         .weapons
                         .get(state.weapon)
-                        .filter(|_| state.action != Action::Death && state.seat.is_none())
+                        // Exposed turret chairs have a placement without a network seat.
+                        .filter(|_| state.action != Action::Death && state.seat.is_none() && s.seat.is_none())
                     {
                         let mut part = m.body.len();
                         let mut index = 0;
@@ -2052,7 +2069,11 @@ impl Characters {
                                 index += mount.edges.len();
                                 continue;
                             }
-                            let hand = &pose.world[mount.joint];
+                            let mut held = pose.world[mount.joint];
+                            if let Some(offset) = reaction {
+                                offset.place(mount.joint, &mut held);
+                            }
+                            let hand = &held;
                             if self.telemetry && s.weapon_pose.is_none() {
                                 let e = &hand.elements;
                                 let len = (e[8] * e[8] + e[9] * e[9] + e[10] * e[10]).sqrt();
@@ -2066,6 +2087,7 @@ impl Characters {
                                     });
                                 }
                             }
+                            let hilt = records;
                             for r in &mount.parts {
                                 drawn.held_parts += usize::from(records < draw::MAX_RECORDS);
                                 let at = records;
@@ -2076,10 +2098,11 @@ impl Characters {
                                 part += 1;
                             }
                             for edge in &mount.edges {
-                                if let Some(h) = s.edges.get(index) {
+                                if let Some(h) = s.edges.get(index).filter(|_| records > hilt) {
                                     drawn.blades += usize::from(h.draw(
                                         edge,
                                         hand,
+                                        fade,
                                         shown,
                                         &eye,
                                         bridge,
@@ -2144,6 +2167,7 @@ impl Characters {
                             drawn.blades += usize::from(h.draw(
                                 edge,
                                 &tm,
+                                0., // The flying hilt is independent of the wielder's fade.
                                 shown,
                                 &eye,
                                 bridge,

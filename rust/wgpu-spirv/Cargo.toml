@@ -1,0 +1,32 @@
+[package]
+name = "naga"
+version = "30.0.1"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+publish = false
+description = "Vulkan logical type layouts for the wgpu 30 SPIR-V writer"
+
+[dependencies]
+# Same commit as the Naga release, also used by wgpu-stencil.
+upstream = { package = "naga", git = "https://github.com/gfx-rs/wgpu", rev = "40f4a34ebaf56f9a046231f54125ad046239d3f3", default-features = false }
+spirv = { version = "0.4", optional = true }
+
+[features]
+default = []
+arbitrary = ["upstream/arbitrary"]
+deserialize = ["upstream/deserialize"]
+dot-out = ["upstream/dot-out"]
+fs = ["upstream/fs"]
+glsl-in = ["upstream/glsl-in"]
+glsl-out = ["upstream/glsl-out"]
+hlsl-out = ["upstream/hlsl-out"]
+hlsl-out-if-target-windows = ["upstream/hlsl-out-if-target-windows"]
+msl-out = ["upstream/msl-out"]
+msl-out-if-target-apple = ["upstream/msl-out-if-target-apple"]
+serialize = ["upstream/serialize"]
+spv-in = ["upstream/spv-in"]
+spv-out = ["upstream/spv-out", "dep:spirv"]
+stderr = ["upstream/stderr"]
+termcolor = ["upstream/termcolor"]
+wgsl-in = ["upstream/wgsl-in"]
+wgsl-out = ["upstream/wgsl-out"]

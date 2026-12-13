@@ -4,7 +4,12 @@ use bfe_render::{core::{Core,MultiDraw},instances as I};
 use glow::HasContext;
 use std::{collections::HashMap,path::PathBuf,time::Instant};
 type Cell=(i32,i32,i32);
-type Object=(u64,u32,u32,u32);
+pub(crate) type Object=(u64,u32,u32,u32);
+// Keep static selections disjoint from motion IDs and the view-model namespace.
+pub(crate) const WORLD_KEY: Object = (1 << 49, 0, 0, 0);
+pub(crate) const fn placement_key(slot: u32) -> Object {
+    (1 << 50, 0, slot, 0)
+}
 struct Recipe{path:PathBuf,lamp:bool,normal:bool,vertices:Vec<[f32;8]>,index:Vec<u32>}
 struct Source{position:[f64;3],color:[f64;3],radius:f64,strength:f64}
 #[derive(Default)]
@@ -14,6 +19,15 @@ pub struct Lamps{recipes:Vec<Recipe>,sources:Vec<Source>,grid:HashMap<Cell,Vec<u
 fn cell(p:[f64;3],size:f64)->Cell{((p[0]/size).floor()as i32,(p[1]/size).floor()as i32,(p[2]/size).floor()as i32)}
 fn distance(a:[f64;3],b:[f64;3])->f64{(0..3).map(|i|(a[i]-b[i]).powi(2)).sum::<f64>().sqrt()}
 impl Lamps{
+    /// The map's fixed, zero-based source order used by both renderers.
+    /// RGB already includes the fixture's area and orientation gain.
+    pub(crate) fn emitters(&self) -> impl ExactSizeIterator<Item = [f32; 8]> + '_ {
+        self.sources.iter().map(|source| {
+            let [x, y, z] = source.position.map(|v| v as f32);
+            let [r, g, b] = source.color.map(|v| v as f32);
+            [x, y, z, source.radius as f32, r, g, b, 0.]
+        })
+    }
     pub fn prepare(content:&BattleContent)->Result<Self,String>{
         let mut recipes=Vec::new();
         for mesh in &content.world{
@@ -72,7 +86,7 @@ impl Lamps{
         if std::env::var_os("BFE_GRAPHICS_TRACE").is_some() {
             eprintln!("graphics load: lamp reconstruction {:.3} ms, PNG read/decode {:.3} ms, {} images",build_start.elapsed().as_secs_f64()*1000.,decode_time.as_secs_f64()*1000.,images.len());
         }
-        let mut table=Vec::with_capacity(self.sources.len()*8);for s in &self.sources{table.extend(s.position.map(|v|v as f32));table.push(s.radius as f32);table.extend(s.color.map(|v|v as f32));table.push(0.);}
+        let mut table=Vec::with_capacity(self.sources.len()*8);table.extend(self.emitters().flatten());
         core.set_lamps(&table);self.built=true;self.enabled=enabled;self.recipes.clear();eprintln!("native lamp lighting: {} emitters",self.sources.len());Ok(changed)
     }
     fn index_sources(&mut self) {

@@ -198,6 +198,16 @@ impl Cameras {
     pub fn killer(&self) -> Option<(u32, u32)> {
         self.killer.map(|(id, generation, _)| (id, generation))
     }
+    /// The headset owns its field of view. Carry over only the current
+    /// optical magnification, without the desktop aspect or camera preset.
+    pub(crate) fn sight_zoom(&self) -> f64 {
+        use bfe_presentation::layout::camera_mode as mode;
+        match self.owner.output[o::MODE] as u32 {
+            mode::SOLDIER => self.owner.input[f::ZOOM],
+            mode::REMOTE => self.owner.input[f::REMOTE_ZOOM],
+            _ => 1.,
+        }
+    }
     pub fn frame(
         &mut self,
         receiver: &Receiver,
@@ -879,6 +889,21 @@ mod mounted_tests {
         expected.normalize();
         assert!(actual.distance_to(&expected) < 1e-10);
         assert!(!aim.project_x);
+    }
+
+    #[test]
+    fn the_headset_takes_magnification_only_from_the_active_sight() {
+        use bfe_presentation::layout::camera_mode as mode;
+        let mut c = cameras();
+        c.owner.input[f::ZOOM] = 4.;
+        c.owner.input[f::REMOTE_ZOOM] = 2.5;
+        for (active, zoom) in [
+            (mode::SOLDIER, 4.), (mode::REMOTE, 2.5), (mode::TURRET, 1.),
+            (mode::VEHICLE, 1.), (mode::DEATH, 1.),
+        ] {
+            c.owner.output[o::MODE] = f64::from(active);
+            assert_eq!(c.sight_zoom(), zoom);
+        }
     }
 
     #[test]

@@ -387,7 +387,7 @@ jobs:
         run: bash build/ci/format.sh
 
   renderer-smoke-native:
-    name: Native Software-GL Renderer Smoke
+    name: Native OpenGL and wgpu Renderer Smoke
     if: ${{ inputs.package_run_id == '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -397,7 +397,7 @@ jobs:
           persist-credentials: false
 
       # glslang-tools: the reference GLSL compiler, for the strict check of every shader.
-      - name: Install Mesa software OpenGL and Xvfb dependencies
+      - name: Install Mesa software OpenGL, Vulkan and Xvfb dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
@@ -417,6 +417,9 @@ jobs:
             libxkbcommon0 \
             libxkbcommon-x11-0 \
             libxrandr2 \
+            libvulkan1 \
+            mesa-vulkan-drivers \
+            xauth \
             mesa-utils \
             xvfb
 
@@ -429,11 +432,11 @@ jobs:
         with:
           name: linux-x64
 
-      - name: Build native renderer smoke binary
+      - name: Build the client and renderer smoke binary
         env:
           CARGO_PROFILE_DEV_DEBUG: "0"
         run: |
-          cargo build --manifest-path rust/Cargo.toml --locked -p bfe-client --bin render-smoke
+          cargo build --manifest-path rust/Cargo.toml --locked -p bfe-client --bin render-smoke --bin bfe-client
 
       # Before anything is drawn, every shader is read the strict way and by the reference
       # compiler: software OpenGL compiles what several Windows drivers refuse.
@@ -444,6 +447,12 @@ jobs:
             --output renderer-smoke-native.jsonl \
             --png-out renderer-smoke-native.png
 
+      - name: Run the client on software Vulkan through wgpu
+        run: |
+          python3 tools/platform-smoke-native.py \
+            --client-bin rust/target/debug/bfe-client \
+            --renderer wgpu --output-dir platform-smoke-wgpu
+
       - name: Upload renderer-smoke-native artifacts
         if: always()
         uses: actions/upload-artifact@v7
@@ -452,6 +461,7 @@ jobs:
           path: |
             renderer-smoke-native.png
             renderer-smoke-native.jsonl
+            platform-smoke-wgpu/
           if-no-files-found: error
 
   # The Enhanced sound service on Windows, driven as the preparation drives it (its battles on a

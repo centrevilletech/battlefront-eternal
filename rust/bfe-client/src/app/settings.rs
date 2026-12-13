@@ -421,6 +421,14 @@ impl PersistedPlayerSettings {
         map
     }
 
+    fn sync_pause_kv(&mut self, interface: &InterfaceSettings) {
+        // Complete profiles omit default video preferences. A reset must
+        // remove their old values from the pause menu's projection too.
+        self.pause_kv.remove("renderer");
+        self.pause_kv.remove("vrHudScale");
+        self.pause_kv.extend(Self::interface_to_pause_kv(interface, &self.shell));
+    }
+
     /// Re-synchronizes `values` and `pause_kv` from `self.shell`.
     pub fn sync_from_shell(&mut self) {
         if self.swbf2_controls_version.as_ref().and_then(Value::as_u64) != Some(1) {
@@ -448,10 +456,7 @@ impl PersistedPlayerSettings {
         let snap = interface.to_desktop_snapshot();
         self.complete = snap.complete;
         self.values = snap.values;
-        let fresh = Self::interface_to_pause_kv(&interface, &self.shell);
-        for (k, v) in fresh {
-            self.pause_kv.insert(k, v);
-        }
+        self.sync_pause_kv(&interface);
     }
 }
 
@@ -758,12 +763,7 @@ impl AppSettingsStore {
                 interface.set(key, value.to_owned());
             }
         }
-        parsed
-            .pause_kv
-            .extend(PersistedPlayerSettings::interface_to_pause_kv(
-                &interface,
-                &parsed.shell,
-            ));
+        parsed.sync_pause_kv(&interface);
         interface.fresh = fresh;
         (parsed, interface)
     }
@@ -850,11 +850,7 @@ impl AppSettingsStore {
         let snap = self.snapshot_with_battle_views();
         self.player.complete = snap.complete;
         self.player.values = snap.values;
-        let fresh =
-            PersistedPlayerSettings::interface_to_pause_kv(&self.interface, &self.player.shell);
-        for (k, v) in fresh {
-            self.player.pause_kv.insert(k, v);
-        }
+        self.player.sync_pause_kv(&self.interface);
     }
 
     /// Applies changes made in `bfe_interface::Settings` (from the `bfe-interface`
@@ -894,11 +890,7 @@ impl AppSettingsStore {
             &self.player.shell,
         );
         app.settings = self.player.shell.clone();
-        let fresh =
-            PersistedPlayerSettings::interface_to_pause_kv(&self.interface, &self.player.shell);
-        for (k, v) in fresh {
-            self.player.pause_kv.insert(k, v);
-        }
+        self.player.sync_pause_kv(&self.interface);
         self.save_player()?;
         Ok(true)
     }
@@ -992,14 +984,26 @@ impl AppSettingsStore {
     /// hands the serialized JSON off to the background writer thread so `fsync`
     /// never blocks menu rendering.
     pub fn save_player(&mut self) -> Result<(), String> {
-        self.sync_interface_from_player();
-        let mut text = serde_json::to_string_pretty(&self.player).map_err(|e| e.to_string())?;
-        text.push('\n');
+        let text = self.player_json()?;
         if let Some(writer) = &self.player_writer {
             if writer.enqueue(self.paths.player_settings_file.clone(), text.clone()) {
                 return Ok(());
             }
         }
+        write_player_file(&self.paths.player_settings_file, &text)
+    }
+
+    fn player_json(&mut self) -> Result<String, String> {
+        self.sync_interface_from_player();
+        let mut text = serde_json::to_string_pretty(&self.player).map_err(|e| e.to_string())?;
+        text.push('\n');
+        Ok(text)
+    }
+
+    /// A restart needs the result of the atomic write, even when menu saves are asynchronous.
+    pub(super) fn save_for_restart(&mut self) -> Result<(), String> {
+        self.flush_player_saves();
+        let text = self.player_json()?;
         write_player_file(&self.paths.player_settings_file, &text)
     }
 
@@ -1349,6 +1353,42 @@ mod tests {
     }
 
     #[test]
+    fn renderer_survives_restarts_and_later_profile_edits_until_reset() {
+        let paths = test_paths();
+        let mut app = ShellApp::new(bfe_shell::data::ShellData::default(), None);
+        let old = br#"{"complete":false,"values":{"shadows":"medium"}}"#;
+        fs::write(&paths.player_settings_file, old).unwrap();
+        let mut round_trip = |renderer: &str| {
+            let mut store = AppSettingsStore::load(paths.clone());
+            let mut page = store.interface.clone();
+            page.set("renderer", renderer);
+            page.set("vrHudScale", 1.1);
+            assert!(store.capture_from_interface_settings(&page, &mut app).unwrap());
+            let mut reopened = AppSettingsStore::load(paths.clone());
+            assert_eq!(reopened.interface.get_string("renderer"), renderer);
+            assert_eq!(reopened.interface.get_f64("vrHudScale"), 1.1);
+            assert_eq!(reopened.interface.get_string("shadows"), "medium");
+            assert_eq!(reopened.player.pause_kv["renderer"], renderer);
+            reopened.interface.set("frameLimit", "60");
+            reopened.save_player().unwrap();
+            let mut saved = AppSettingsStore::load(paths.clone());
+            assert_eq!(saved.interface.get_string("renderer"), renderer);
+            assert_eq!(saved.interface.get_f64("vrHudScale"), 1.1);
+            saved.interface.set("renderer", "opengl");
+            saved.interface.set("vrHudScale", 1.);
+            saved.save_player().unwrap();
+            assert!(!saved.player.values.contains_key("renderer"));
+            assert!(!saved.player.pause_kv.contains_key("renderer"));
+            assert!(!saved.player.values.contains_key("vrHudScale"));
+            assert!(!saved.player.pause_kv.contains_key("vrHudScale"));
+        };
+        round_trip("modern");
+        #[cfg(any(target_os = "windows", target_os = "linux"))]
+        round_trip("openxr");
+        fs::remove_dir_all(paths.user_data_dir).unwrap();
+    }
+
+    #[test]
     fn first_run_gpu_choice_matches_browser_and_keeps_saved_settings() {
         let paths = test_paths();
         let mut store = AppSettingsStore::load(paths.clone());
@@ -1638,6 +1678,24 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&paths.user_data_dir);
+    }
+
+    #[test]
+    fn restarting_saves_the_latest_renderer_and_reports_a_failed_write() {
+        let paths = test_paths();
+        let mut store = AppSettingsStore::load(paths.clone());
+        store.enable_async_player_save();
+        store.interface.set("renderer", "opengl");
+        store.save_player().unwrap();
+        store.interface.set("renderer", "modern");
+        store.save_for_restart().unwrap();
+        let saved = AppSettingsStore::load(paths.clone());
+        assert_eq!(saved.interface.get_string("renderer"), "modern");
+        // The current settings file cannot also be a directory.
+        store.paths.player_settings_file.push("missing.json");
+        assert!(store.save_for_restart().is_err());
+        drop(store);
+        let _ = fs::remove_dir_all(paths.user_data_dir);
     }
 
     #[test]

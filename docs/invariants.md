@@ -312,6 +312,15 @@ seed or bit set that needs 64 bits, use `bfe_wide::Wide` and `bfe_wide::Fnv`.
 Where an existing interface takes a 64-bit value, pass it through without
 widening anything else.
 
+The two desktop GPU bindings have a one-time, file-scoped exception.
+`bfe-metalfx` uses 11 `unsafe` tokens for Metal and Objective-C interop.
+`bfe-xess` uses 46 for Vulkan device and queue access, dispatch, and the
+Intel ABI, including function pointer declarations. The [reviewed file
+limits](../build/ci/gpu_bindings.py) allow none in public entry points,
+tests or new files. Both packages have zero wide integer allowance. The
+ordinary per-package budget can only decrease after introduction.
+The shared renderer, upscaling interface and FSR have no such exception.
+
 **Why.** Safe Rust keeps memory errors out of the game and the server, and
 32-bit arithmetic keeps results the same everywhere. The existing tree still
 has both: `unsafe` at the OpenGL, windowing, operating system and allocator

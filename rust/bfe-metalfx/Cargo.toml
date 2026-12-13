@@ -1,0 +1,27 @@
+[package]
+name = "bfe-metalfx"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+publish = false
+description = "Apple MetalFX temporal reconstruction on the game's wgpu Metal queue"
+
+[dependencies]
+bfe-upscale = { path = "../bfe-upscale" }
+wgpu = { version = "30.0.1", default-features = false, features = ["std"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+wgpu = { version = "30.0.1", default-features = false, features = ["metal", "parking_lot"] }
+# Use wgpu-hal's own Metal object types. Load MetalFX on demand so that the
+# client can still start when the framework is absent (before Ventura).
+objc2 = "0.6"
+objc2-metal = { version = "0.3.2", default-features = false, features = [
+    "std", "block2", "MTLAllocation", "MTLCommandBuffer", "MTLCommandQueue",
+    "MTLDevice", "MTLPixelFormat", "MTLResource", "MTLTexture",
+] }
+block2 = "0.6"
+libloading = "0.8"
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+pollster = "0.4"
+wgpu = { version = "30.0.1", default-features = false, features = ["wgsl"] }

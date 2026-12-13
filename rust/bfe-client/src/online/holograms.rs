@@ -59,6 +59,15 @@ struct Model {
     id: u32,
     values: Vec<f32>,
 }
+/// The independent renderer retains the geometry and image identities behind
+/// each model. Team assignment can change which handle a post publishes.
+#[derive(Clone, Copy)]
+pub(crate) enum Picture {
+    Beam,
+    Halo,
+    Flare(Option<usize>),
+    Logo(Option<usize>),
+}
 // Where each live value sits in a model's material values.
 #[derive(Default)]
 struct Fields {
@@ -69,6 +78,7 @@ struct Fields {
     length: usize,
 }
 pub struct Holograms {
+    pub(crate) sources: BTreeMap<u32, (u32, Picture)>,
     owner: Posts,
     posts: Vec<Post>,
     pads: Vec<Pad>,
@@ -159,6 +169,16 @@ fn part<'a>(common: &'a Value, model: &str) -> Option<&'a Value> {
     parts(common, model).first()
 }
 impl Holograms {
+    pub(crate) fn art(&self) -> &[u8] {
+        &self.owner.art
+    }
+
+    pub(crate) fn appearance(&self, data: &[f32], at: usize) -> Option<([f32; 4], f32)> {
+        let values = data.get(at..)?.get(..self.fields.length)?;
+        let rgb = &values[self.fields.diffuse..];
+        Some(([rgb[0], rgb[1], rgb[2], values[self.fields.opacity]], values[self.fields.map + 7]))
+    }
+
     // `images` are the textures the particle owner loaded, by name; `data`
     // is the first float of the effect data nothing else writes, and
     // `matrices` the first of this owner's matrices in the effect bank.
@@ -205,6 +225,7 @@ impl Holograms {
         }
         let color = |key: &str| std::array::from_fn(|i| map["hologram"][key][i].as_f64().unwrap_or(255.));
         let mut holograms = Self {
+            sources: BTreeMap::new(),
             colors: [color("neutral"), color("friendly"), color("enemy"), color("locals")],
             height: look.height,
             size: map["hologram"]["size"].as_f64().unwrap_or(1.),
@@ -245,10 +266,13 @@ impl Holograms {
             return Ok(holograms);
         }
         let length = holograms.fields.length;
-        let model = |bridge: &mut Bridge, source: u32, texture: i32| -> Result<Model, String> {
+        let mut model = |bridge: &mut Bridge, source: u32, texture: i32, picture: Picture| -> Result<Model, String> {
             let row = bridge.actor_effect(source, layout::ACTOR_BASIC as u32, false, false, texture, "{}")?;
             if row.len() != 4 + length {
                 return Err("hologram model values differ from the catalog".into());
+            }
+            if bridge.actors.enabled() {
+                holograms.sources.insert(row[0] as u32, (source, picture));
             }
             Ok(Model { id: row[0] as u32, values: row[4..].iter().map(|v| *v as f32).collect() })
         };
@@ -271,11 +295,11 @@ impl Holograms {
         let cone = bridge.actor_source(&serde_json::json!({"kind":"cylinder","height":holograms.height}).to_string(), &[], &[])?;
         let square = bridge.actor_source(r#"{"kind":"plane","width":1,"height":1}"#, &[], &[])?;
         if let Some(cone) = cone {
-            holograms.beam = Some(model(bridge, cone, gradient)?);
+            holograms.beam = Some(model(bridge, cone, gradient, Picture::Beam)?);
         }
         if let Some(square) = square {
-            holograms.flare = Some(model(bridge, square, image(FLARE_TEXTURE))?);
-            holograms.halo = Some(model(bridge, square, halo)?);
+            holograms.flare = Some(model(bridge, square, image(FLARE_TEXTURE), Picture::Flare(images.get(FLARE_TEXTURE).copied()))?);
+            holograms.halo = Some(model(bridge, square, halo, Picture::Halo)?);
         }
         // hologramLogos: each side's logo from the common hologram pack.
         let common = &content.content.battle.common;
@@ -297,7 +321,7 @@ impl Holograms {
                 }]})
                 .to_string();
                 if let Some(source) = bridge.actor_source(&record, &vertices, &indices)? {
-                    models.push(model(bridge, source, image(texture))?);
+                    models.push(model(bridge, source, image(texture), Picture::Logo(images.get(texture).copied()))?);
                 }
             }
             if models.is_empty() {
@@ -322,14 +346,15 @@ impl Holograms {
             }
             let color = std::array::from_fn(|i| raw.get("color").and_then(|a|a.at(i)).and_then(Value::as_f64).unwrap_or(255.)/255.);
             let beam = bridge.actor_source(&serde_json::json!({"kind":"cylinder","height":look.height}).to_string(),&[],&[])?
-                .map(|source|model(bridge,source,gradient)).transpose()?;
+                .map(|source|model(bridge,source,gradient,Picture::Beam)).transpose()?;
             let mut icons = Vec::new();
             let name = raw.get("image").and_then(Value::as_str).unwrap_or("");
             for part in content.content.props_models.as_ref().and_then(|m| m.get(name)).into_iter().flat_map(|m| m.iter()) {
                 let record = serde_json::json!({"kind":"model","parts":[{"vertexOffset":0,"vertexCount":part.count(),
                     "indexOffset":0,"indexCount":part.index.len()}]});
                 if let Some(source) = bridge.actor_source(&record.to_string(),&part.data,&part.index)? {
-                    icons.push(model(bridge,source,image(part.field("texture").and_then(Value::as_str).unwrap_or("")))?);
+                    let texture = part.field("texture").and_then(Value::as_str).unwrap_or("");
+                    icons.push(model(bridge, source, image(texture), Picture::Logo(images.get(texture).copied()))?);
                 }
             }
             holograms.pads.push(Pad { building,anchor,look,color,size:raw.get("size").and_then(Value::as_f64).unwrap_or(1.),

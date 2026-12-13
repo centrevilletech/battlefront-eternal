@@ -75,8 +75,9 @@ struct Frame {
 pub(super) fn capture(
     opts: &super::super::cli::StandaloneOptions,
     path: &str,
-    mut load: impl FnMut() -> glow::Context,
+    graphics: &crate::graphics::Context,
 ) -> Result<bool, String> {
+    let load = || graphics.gl();
     let seq: Sequence = serde_json::from_slice(&std::fs::read(path).map_err(|e| e.to_string())?)
         .map_err(|e| e.to_string())?;
     let root = opts
@@ -321,7 +322,7 @@ pub(super) fn capture(
                 _ => return Err("clocked captures require a display frame".into()),
             };
             scene.characters.as_mut().unwrap().at(shown);
-            scene.draw(&view)?;
+            super::draw_capture(graphics, &mut scene, &view)?;
             scene.canvas.show();
             let pixels = scene.pixels()?;
             super::super::script::write_png(

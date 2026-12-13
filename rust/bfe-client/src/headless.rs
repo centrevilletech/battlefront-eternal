@@ -1,7 +1,8 @@
 //! A graphics context with no window and no display: used by the renderer smoke and by the
 //! launcher icon bake, which must never show anything on the player's screen.
 
-use std::ffi::CString;
+use glow::HasContext;
+use std::ffi::{c_void, CString};
 
 #[cfg(not(target_os = "macos"))]
 use glutin::{
@@ -13,14 +14,53 @@ use glutin::{
 /// The windowless context of a run, current on this thread until dropped, and its symbol lookup.
 pub struct Headless {
     pub kind: &'static str,
-    pub symbol: Box<dyn Fn(&str) -> *const std::ffi::c_void>,
+    symbol: Box<dyn Fn(&str) -> *const c_void>,
 }
 
 impl Headless {
+    /// Resolve a native entry point for an instrumented smoke test.
+    pub fn address(&self, name: &str) -> *const c_void {
+        (self.symbol)(name)
+    }
+
     /// A `glow` handle on this context.
     pub fn gl(&self) -> glow::Context {
-        unsafe { glow::Context::from_loader_function(|name| (self.symbol)(name)) }
+        self.gl_without(&[])
     }
+
+    /// Withhold selected calls to check that a draw needs no resource creation.
+    pub fn gl_without(&self, omitted: &[&str]) -> glow::Context {
+        let load = |name: &str| {
+            if omitted.contains(&name) { std::ptr::null() } else { self.address(name) }
+        };
+        // SAFETY: this context is current on the caller's thread. Only the
+        // driver's own entry points or null for an absent call reach glow.
+        unsafe { glow::Context::from_loader_function(load) }
+    }
+}
+
+/// Version, vendor and renderer of the current device, as reported by the driver.
+pub fn driver_strings(gl: &glow::Context) -> (String, String, String) {
+    // SAFETY: all three string queries are defined on both GL and GLES.
+    unsafe {
+        (
+            gl.get_parameter_string(glow::VERSION),
+            gl.get_parameter_string(glow::VENDOR),
+            gl.get_parameter_string(glow::RENDERER),
+        )
+    }
+}
+
+/// Consume one GL error at a diagnostic checkpoint.
+pub fn gl_error(gl: &glow::Context) -> u32 {
+    // SAFETY: this query has no data or buffer arguments.
+    unsafe { gl.get_error() }
+}
+
+/// Wait for all work submitted to the current device before timing or inspecting it.
+pub fn finish(gl: &glow::Context) {
+    // SAFETY: synchronises the current context without accessing caller memory.
+    unsafe { gl.finish() }
 }
 
 /// A surfaceless EGL context via `EGL_EXT_device_enumeration` + `EGL_EXT_platform_device`:
@@ -97,7 +137,6 @@ fn headless_with(apis: &[bool]) -> Result<Headless, String> {
 /// profile the game's window gets there.
 #[cfg(target_os = "macos")]
 pub fn headless() -> Result<Headless, String> {
-    use std::ffi::c_void;
     #[link(name = "OpenGL", kind = "framework")]
     extern "C" {
         fn CGLChoosePixelFormat(attributes: *const i32, format: *mut *mut c_void, count: *mut i32) -> i32;

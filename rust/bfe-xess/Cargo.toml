@@ -1,0 +1,17 @@
+[package]
+name = "bfe-xess"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+publish = false
+description = "Optional Intel XeSS Super Resolution for the Vulkan desktop renderer"
+
+[dependencies]
+bfe-upscale = { path = "../bfe-upscale" }
+wgpu = { version = "30.0.1", default-features = false, features = ["std"] }
+
+[target.'cfg(all(windows, target_arch = "x86_64"))'.dependencies]
+ash = "0.38"
+libloading = "0.8"
+pollster = "0.4"
+wgpu = { version = "30.0.1", default-features = false, features = ["std", "parking_lot", "vulkan"] }

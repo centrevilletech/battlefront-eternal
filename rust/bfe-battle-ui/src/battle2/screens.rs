@@ -93,7 +93,9 @@ impl Screens {
                     &mut self.reticle,
                 );
                 if let Some((team, cursor)) = self.entry {
-                    super::playing::chat_entry(&mut p, &ChatEntry { team, draft: &self.draft, cursor });
+                    p.instrument(bfe_render::interface::Instrument::Chat, |p| {
+                        super::playing::chat_entry(p, &ChatEntry { team, draft: &self.draft, cursor });
+                    });
                 }
                 self.messages_drawn = true;
             }

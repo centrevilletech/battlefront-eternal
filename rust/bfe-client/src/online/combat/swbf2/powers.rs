@@ -150,6 +150,8 @@ fn blade_blast(weapon: &Value, pack: &Value, names: &[(String, usize)]) -> Optio
 struct PendingBolt {
     visual: usize,
     shooter: (u32, u32),
+    // Only a hit may follow a body. Blocks and empty casts keep their endpoints.
+    target: Option<(u32, u32)>,
     from: [f64; 3],
     to: [f64; 3],
     charge: f64,
@@ -803,6 +805,7 @@ impl PowerEffects {
                                 self.push_bolt(PendingBolt {
                                     visual: v_idx,
                                     shooter: caster,
+                                    target: Some(target),
                                     from,
                                     to,
                                     charge: lightning_scale,
@@ -863,6 +866,7 @@ impl PowerEffects {
                                 self.push_bolt(PendingBolt {
                                     visual: v_idx,
                                     shooter: caster,
+                                    target: None,
                                     from,
                                     to,
                                     charge: lightning_scale,
@@ -900,6 +904,7 @@ impl PowerEffects {
                             self.push_bolt(PendingBolt {
                                 visual: v_idx,
                                 shooter: caster,
+                                target: None,
                                 from,
                                 to,
                                 charge: lightning_scale,
@@ -920,9 +925,9 @@ impl PowerEffects {
             {
                 arcs.spawn_power_bolt(
                     name,
-                    Some(bolt.shooter),
-                    bolt.from,
-                    bolt.to,
+                    bolt.shooter,
+                    bolt.target,
+                    [bolt.from, bolt.to],
                     bolt.charge,
                     casts,
                 );
@@ -1216,6 +1221,8 @@ mod tests {
         assert_eq!(fx.bolts, 4, "1 hit + 1 blocked + 2 no-target bolts");
         assert_eq!(fx.pending_bolts.len(), 4);
         assert_eq!(fx.pending_bolts[0].to, [0., 1.1, 7.5]);
+        assert_eq!(fx.pending_bolts[0].target, Some(victim));
+        assert!(fx.pending_bolts[1..].iter().all(|bolt| bolt.target.is_none()));
         assert!((fx.pending_bolts[0].charge - 0.62).abs() < 1e-9);
         // Blocked bolt stops BLOCKED_PULLBACK (0.75 m) short of the defender's chest.
         let blocked_end = fx.pending_bolts[1].to;

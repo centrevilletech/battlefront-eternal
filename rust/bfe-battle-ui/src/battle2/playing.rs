@@ -4,7 +4,7 @@ use super::{
     SlotKind, Target, Team, MESSAGE_TICKS,
 };
 use bfe_render::hud_model2::{Widget, PLANE};
-use bfe_render::interface::{rotate_z, translate, Color, UV};
+use bfe_render::interface::{rotate_z, translate, Anchor, Color, Instrument, MessagePanel, UV};
 
 
 #[allow(clippy::too_many_arguments)]
@@ -21,7 +21,9 @@ pub(super) fn draw(
     // Bound labels attached to instruments before admitting optional lists into the frame.
     p.glyph_limit = 32;
     let body = v.body.as_ref();
+    let first = p.surface.batch_mut().count;
     let scoped = v.vehicle.is_none() && v.aim.scope.is_some_and(|name| scope_overlay(p, name));
+    p.surface.batch_mut().mark(first, Anchor::Aim(CENTRE));
     let show_reticle = v.vehicle.is_some()
         || body.is_some_and(|b| {
             !b.reticle.is_empty() || !b.slots.iter().flatten().any(|s| s.kind == SlotKind::Saber)
@@ -42,6 +44,11 @@ pub(super) fn draw(
             .filter(|_| !scoped)
             .map_or(anchor, |xy| p.viewport_point([f64::from(xy[0]), f64::from(xy[1])]));
         let offset = [at[0] - anchor[0], at[1] - anchor[1]];
+        let first = p.surface.batch_mut().count;
+        let pivot = [
+            0.5 + (p.matrix[0] * at[0] + p.matrix[12]) / PLANE[0],
+            0.5 - (p.matrix[5] * at[1] + p.matrix[13]) / PLANE[1],
+        ];
         // A ground hull's seat aims with its own weapon's reticle picture.
         let seat_reticle = v.vehicle.and_then(|seat| seat.ground).map(|ground| ground.reticle);
         let weapon = match body {
@@ -69,6 +76,7 @@ pub(super) fn draw(
         if let Some(seat) = v.vehicle.filter(|seat| seat.ground.is_some()) {
             weapon_rings(p, &seat.slots, v.tick, f, offset, &mut memory.overheat);
         }
+        p.surface.batch_mut().mark(first, Anchor::Aim(pivot));
     }
     if let Some(target) = &v.target {
         target_info(p, target, v.team, f);
@@ -76,6 +84,7 @@ pub(super) fn draw(
     if let Some(vehicle) = v.vehicle.as_ref() {
         super::space::flight(p, vehicle, v.tick, f, &mut memory.overheat);
     } else if let Some(body) = body {
+        let first = p.surface.batch_mut().count;
         let awarded = body.role == Role::AwardedHero;
         let health = if awarded {
             "player1.hero.healthFraction"
@@ -90,32 +99,33 @@ pub(super) fn draw(
             }
         }
         energy(p, body.stamina, body.exhausted, f);
-        jetpack(p, v, f, &mut memory.jet);
+        p.mark_instrument(first, Instrument::Health);
+        p.instrument(Instrument::Jetpack, |p| jetpack(p, v, f, &mut memory.jet));
         equipment(p, &body.slots, v.tick, f);
         // Boarding a vehicle or turret is a control hint; another boarding text stands alone.
         let hinted = matches!(v.enter_prompt, Some(Caption::Key(super::ENTER_VEHICLE | super::ENTER_TURRET)));
         if let Some(prompt) = v.enter_prompt.filter(|_| !hinted) {
-            super::space::tooltip(p, prompt);
+            p.instrument(Instrument::Prompt, |p| super::space::tooltip(p, prompt));
         }
     }
     scores(p, v, f, &mut memory.bleed);
     // Space Assault switches the small map off; its critical systems use that corner.
     if v.mode == super::Mode::SpaceAssault {
-        super::space::assault(p, v, f, &mut memory.flashes);
+        p.instrument(Instrument::Systems, |p| super::space::assault(p, v, f, &mut memory.flashes));
     } else {
-        radar(p, v, f);
+        p.instrument(Instrument::Radar, |p| { radar(p, v, f); });
     }
-    timer(p, v);
-    capture(p, v, f);
+    p.instrument(Instrument::Clock, |p| timer(p, v));
+    p.instrument(Instrument::Capture, |p| capture(p, v, f));
     // The change of unit at a post holds the strip while he may (a control hint waits).
     let changing = matches!(v.enter_prompt, Some(Caption::Key(super::CHANGE_UNIT)));
     if let Some((slot, opacity)) = v.tooltip.filter(|_| !changing) {
-        super::space::hint(p, slot, opacity, takeoff_key, pad_hints);
+        p.instrument(Instrument::Prompt, |p| super::space::hint(p, slot, opacity, takeoff_key, pad_hints));
     }
-    stats(p, v, f, &mut memory.stats);
-    flags(p, v, f, &mut memory.flag_marks);
-    hero_offer(p, v, hero_keys);
-    messages(p, v, f);
+    p.instrument(Instrument::Stats, |p| stats(p, v, f, &mut memory.stats));
+    p.instrument(Instrument::Flags, |p| flags(p, v, f, &mut memory.flag_marks));
+    p.instrument(Instrument::Offer, |p| hero_offer(p, v, hero_keys));
+    p.instrument(Instrument::Messages, |p| messages(p, v, f));
     leaving(p, v, f, &mut memory.leaving);
 }
 
@@ -148,11 +158,13 @@ fn names(p: &mut Painter<'_>, v: &BattleView<'_>) {
     }
     p.place(CENTRE);
     let setting = Setting { font: "gamefont_small", align: 2, valign: 1, shadow: true, scale: 1., spacing: super::paint::TEXT_SPACING };
-    for tag in v.names.iter().filter(|tag| tag.alpha > 0.) {
+    for (i, tag) in v.names.iter().enumerate().filter(|(_, tag)| tag.alpha > 0.) {
+        let first = p.surface.batch_mut().count;
         let at = p.viewport_point([f64::from(tag.at[0]), f64::from(tag.at[1])]);
         let mut color = team_color(tag.friendly);
         color[3] *= f64::from(tag.alpha);
         p.set_line(setting, at, [0., 0.], color, format_args!("{}", tag.name));
+        p.surface.batch_mut().mark(first, Anchor::Name(i, tag.at.map(f64::from)));
     }
 }
 
@@ -172,7 +184,8 @@ fn flag_world_marks(p: &mut Painter<'_>, v: &BattleView<'_>) {
         scale: 1.,
         spacing: super::paint::TEXT_SPACING,
     };
-    for flag in v.flags {
+    for (i, flag) in v.flags.iter().enumerate() {
+        let first = p.surface.batch_mut().count;
         let Some(screen) = flag.screen else {
             continue;
         };
@@ -202,6 +215,7 @@ fn flag_world_marks(p: &mut Painter<'_>, v: &BattleView<'_>) {
                 p.icon([at[0] - w * 0.5, at[1] - h, w, h], "hud_target_flag_onscreen", color);
             }
         }
+        p.surface.batch_mut().mark(first, Anchor::Flag(i, screen.map(f64::from)));
     }
 }
 
@@ -681,15 +695,18 @@ fn faded_gauge(
                 ]
             }
         });
+        // Lift only the fill. The empty section and the backing remain
+        // distinct and the panel's own fade still reaches zero.
+        let alpha = p.surface.batch_mut().instrument_opacity(w.color[3]) * opacity;
         let color = if event.is_some() {
             [
                 base[0] * w.inherit[0],
                 base[1] * w.inherit[1],
                 base[2] * w.inherit[2],
-                w.color[3] * opacity,
+                alpha,
             ]
         } else {
-            [base[0], base[1], base[2], w.color[3] * opacity]
+            [base[0], base[1], base[2], alpha]
         };
         bar_piece(p, w, amount, color);
     }
@@ -706,13 +723,14 @@ fn scores(p: &mut Painter<'_>, v: &BattleView<'_>, f: f32, bleed: &mut [Pulse; 2
         ("player1.team1.pointsText", "player1.team1.reinforcements"),
         ("player1.team2.pointsText", "player1.team2.reinforcements"),
     ];
-    for ((team, (points, reserve)), pulse) in own_first(v).into_iter().zip(signals).zip(bleed.iter_mut()) {
+    for (index, ((team, (points, reserve)), pulse)) in own_first(v).into_iter().zip(signals).zip(bleed.iter_mut()).enumerate() {
+        let first = p.surface.batch_mut().count;
         let layout = &p.catalog.layout;
         if team.show_score {
             let Some(w) = layout.binding("text", points) else {
                 continue;
             };
-            let color = pulse_color(w, pulse, team.bleed, v.tick, f);
+            let color = p.surface.batch_mut().score_ink(pulse_color(w, pulse, team.bleed, v.tick, f));
             p.place(w.pin);
             match team.target {
                 Some(target) => p.game_text(w, w.at, color, format_args!("{}/{target}", team.score)),
@@ -722,10 +740,12 @@ fn scores(p: &mut Painter<'_>, v: &BattleView<'_>, f: f32, bleed: &mut [Pulse; 2
             let Some(w) = layout.binding("text", reserve) else {
                 continue;
             };
-            let color = pulse_color(w, pulse, team.bleed, v.tick, f);
+            let color = p.surface.batch_mut().score_ink(pulse_color(w, pulse, team.bleed, v.tick, f));
             p.place(w.pin);
             p.game_text(w, w.at, color, format_args!("{count}"));
         }
+        let role = if index == 0 { Instrument::FriendlyScore } else { Instrument::OpposingScore };
+        p.mark_instrument(first, role);
     }
 }
 
@@ -968,8 +988,9 @@ pub(super) fn equipment(p: &mut Painter<'_>, slots: &[Option<Slot<'_>>; 2], tick
             "player1weapon2mesh",
         ],
     ];
-    for (slot, [name, ammo, mesh, infinite, backdrop, model]) in slots.iter().zip(SIGNALS) {
+    for (index, (slot, [name, ammo, mesh, infinite, backdrop, model])) in slots.iter().zip(SIGNALS).enumerate() {
         let Some(slot) = slot else { continue };
+        let first = p.surface.batch_mut().count;
         let layout = &p.catalog.layout;
         // Larger `ZOrder` lies further back: backdrop, weapon, count, infinity.
         if let Some(w) = layout.named(backdrop) {
@@ -994,6 +1015,8 @@ pub(super) fn equipment(p: &mut Painter<'_>, slots: &[Option<Slot<'_>>; 2], tick
             p.place(w.pin);
             p.model(&w.mesh, w.at, w.scale, w.color);
         }
+        let role = if index == 0 { Instrument::Primary } else { Instrument::Secondary };
+        p.mark_instrument(first, role);
         if let Some(label) = layout.binding("text", name) {
             let opacity = if label.enable.is_empty() {
                 1.
@@ -1019,7 +1042,10 @@ pub(super) fn equipment(p: &mut Painter<'_>, slots: &[Option<Slot<'_>>; 2], tick
                 let mut color = label.color;
                 color[3] *= opacity;
                 p.place(label.pin);
+                let first = p.surface.batch_mut().count;
                 p.game_label(label, label.at, color, slot.name);
+                let role = if index == 0 { Instrument::PrimaryLabel } else { Instrument::SecondaryLabel };
+                p.mark_instrument(first, role);
             }
         }
     }
@@ -1546,6 +1572,7 @@ fn faded(color: Color, opacity: f32) -> Color {
 /// gives its shield, with the "Shield" line under it. Once the reticle has left the target the
 /// panel keeps its last name and bar, the bar in the neutral colour, and fades out.
 fn target_info(p: &mut Painter<'_>, t: &Target<'_>, team: u8, f: f32) {
+    let first = p.surface.batch_mut().count;
     let locked = t.lock != Lock::None;
     let opacity = t.fading.unwrap_or(1.);
     if opacity <= 0. {
@@ -1576,6 +1603,7 @@ fn target_info(p: &mut Painter<'_>, t: &Target<'_>, team: u8, f: f32) {
         let color = if t.fading.is_some() || t.team == 0 { NEUTRAL } else { team_color(t.team == team) };
         faded_gauge(p, key, health, f, Some(color), opacity);
     }
+    p.mark_instrument(first, Instrument::Target);
     let Some(bounds) = t.bracket.filter(|_| locked) else {
         return;
     };
@@ -1598,6 +1626,7 @@ fn target_info(p: &mut Painter<'_>, t: &Target<'_>, team: u8, f: f32) {
     } else {
         art.color
     };
+    let first = p.surface.batch_mut().count;
     for (x, dx) in [(l, 1.), (r, -1.)] {
         for (y, dy) in [(t0, 1.), (b, -1.)] {
             let [u0, v0, u1, v1] = art.uv;
@@ -1620,6 +1649,10 @@ fn target_info(p: &mut Painter<'_>, t: &Target<'_>, team: u8, f: f32) {
             );
         }
     }
+    p.surface.batch_mut().mark(first, Anchor::Bracket([
+        (art.rect[2] * p.matrix[0]).abs() / PLANE[0],
+        (art.rect[3] * p.matrix[5]).abs() / PLANE[1],
+    ]));
 }
 
 /// Glyphs one kill message or notice may hold: two player names at their longest and the
@@ -1661,13 +1694,16 @@ fn messages(p: &mut Painter<'_>, v: &BattleView<'_>, f: f32) {
     };
     // A message longer than the format's box breaks at spaces onto the next row (TextBreak Word).
     let width = if format.text_box[0] > 0. { format.text_box[0] } else { list.rect[2] };
+    let panel = p.surface.batch_mut().track_anchors.then(|| MessagePanel::new(step, width));
+    let width = panel.as_ref().map_or(width, |s| s.width);
+    let rows = if panel.is_some() { rows.min(MessagePanel::ROWS) } else { rows };
     let setting = Setting {
         font: &format.font,
         align: format.align,
         valign: 0,
         shadow: format.shadow,
         scale: 1.,
-        spacing: super::paint::TEXT_SPACING,
+        spacing: super::paint::TEXT_SPACING * if panel.is_some() { 0.5 } else { 1. },
     };
     let [fade_in, _, fade_out] = format.fade;
     let speed = list.scroll;
@@ -1719,6 +1755,23 @@ fn messages(p: &mut Painter<'_>, v: &BattleView<'_>, f: f32) {
             used += need;
         }
     }
+    if let Some(panel) = &panel {
+        let mut lines = 0.;
+        let mut visible = 0.;
+        let mut strength = 0f64;
+        for &(_, _, _, room, opacity) in picked[..count].iter().rev() {
+            lines += room;
+            if opacity > 0. {
+                visible = lines;
+                strength = strength.max(opacity);
+            }
+        }
+        let solid = p.surface.solid_texture();
+        let batch = p.surface.batch_mut();
+        if batch.count + 1 < p.limit {
+            panel.draw(batch, p.matrix, solid, [list.rect[0], list.rect[1]], visible, strength);
+        }
+    }
     // Oldest at the top, newest at the bottom of the list.
     let mut row = 0.;
     for &(index, need, skip, room, opacity) in picked[..count].iter().rev() {
@@ -1732,6 +1785,7 @@ fn messages(p: &mut Painter<'_>, v: &BattleView<'_>, f: f32) {
                 step,
                 count: need,
             };
+            let color = if panel.is_some() { MessagePanel::ink(color) } else { color };
             let color = faded(color, opacity as f32);
             p.set_wrapped_after(setting, at, skip, color, format_args!("{a}{b}{c}{d}{g}"));
         }

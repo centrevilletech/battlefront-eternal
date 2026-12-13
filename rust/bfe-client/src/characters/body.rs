@@ -9,6 +9,7 @@ use bfe_content_native::{
 struct Batch {
     row: Row,
     key: String,
+    surface: crate::graphics::actors::Surface,
     ranges: Vec<(Group, f64)>,
 }
 
@@ -22,6 +23,7 @@ pub(super) fn register(
     let mut batches: Vec<Batch> = Vec::new();
     for (group, material) in materials {
         let opaque = material.blend == Blend::Opaque;
+        let surface = (&material).into();
         let (mut row, key) = material_row(bridge, textures, material, true)?;
         let diffuse = row[draw::REC_TEXTURES];
         row[draw::REC_TEXTURES] = -1.;
@@ -34,6 +36,7 @@ pub(super) fn register(
             batches.push(Batch {
                 row,
                 key,
+                surface,
                 ranges: vec![(group, diffuse)],
             });
         }
@@ -79,6 +82,7 @@ pub(super) fn register(
             batch.row[draw::REC_TEXTURES + n] = *diffuse;
         }
         core.geometry_index(id, &indices, glow::UNSIGNED_INT);
+        bridge.actors.admit_groups(id, mesh, batch.surface, batch.ranges.iter().map(|(group, _)| *group));
         batch.row[draw::REC_GEOMETRY] = f64::from(id);
         batch.row[draw::REC_GROUPS] = batch.ranges.len() as f64;
         rows.push(batch.row);

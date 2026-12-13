@@ -73,6 +73,7 @@
 
 pub mod layout;
 mod map;
+mod messages;
 mod panels;
 mod radar;
 pub mod reticle_look;
@@ -675,6 +676,12 @@ impl HudModel {
         self.fonts[0].draw(&mut self.batch, m, 0.5, y + 0.5, text, SHADOW, 2, scale, scale, 0.);
         self.fonts[0].draw(&mut self.batch, m, 0., y, text, [242. / 255., 239. / 255., 230. / 255., 1.], 2, scale, scale, 0.);
     }
+    fn instrument(&mut self, role: Instrument, publish: impl FnOnce(&mut Self)) {
+        let first = self.batch.count;
+        publish(self);
+        self.batch.mark(first, Anchor::Instrument(role, [1024., self.input[H::HEIGHT]]));
+    }
+
     pub fn build(&mut self, mode: u32) {
         self.commands();
         self.batch.begin();
@@ -689,7 +696,7 @@ impl HudModel {
             return;
         }
         if mode == 0 {
-            self.draw_stats_line();
+            self.instrument(Instrument::Performance, Self::draw_stats_line);
         }
         if mode == 1 {
             self.draw_banner();
@@ -709,26 +716,38 @@ impl HudModel {
         // Layer and covering-overlay precedence was resolved before reaching this
         // branch, so a spawn map never inherits a dead soldier's personal displays.
         if self.input[H::DEAD] != 0. {
-            self.teams();
-            self.messages();
-            self.stats();
+            self.instrument(Instrument::Teams, Self::teams);
+            self.instrument(Instrument::Messages, Self::messages);
+            self.instrument(Instrument::Stats, Self::stats);
         } else {
+            let first = self.batch.count;
             self.scope();
-            self.map();
-            self.teams();
+            self.batch.mark(first, Anchor::Aim([0.5, 0.5]));
+            if self.expanded {
+                self.instrument(Instrument::TacticalMap, Self::map);
+            } else {
+                self.instrument(Instrument::Radar, Self::map);
+            }
+            self.instrument(Instrument::Teams, Self::teams);
             self.weapons();
-            self.health();
-            self.spawn_protection();
-            self.flight_prompt();
-            self.capture();
-            self.messages();
+            self.instrument(Instrument::Health, |hud| {
+                hud.health();
+                hud.spawn_protection();
+            });
+            self.instrument(Instrument::Prompt, Self::flight_prompt);
+            self.instrument(Instrument::Capture, Self::capture);
+            self.instrument(Instrument::Messages, Self::messages);
             self.damage();
             self.leaving();
+            let first = self.batch.count;
             self.reticle();
             self.hit_ring();
+            self.batch.mark(first, Anchor::Aim([self.input[H::RETICLE_X], self.input[H::RETICLE_Y]]));
+            let first = self.batch.count;
             self.lock_diamond();
-            self.stats();
-            self.squad();
+            self.batch.mark(first, Anchor::Lock([self.input[H::MARKER_X], self.input[H::MARKER_Y]]));
+            self.instrument(Instrument::Stats, Self::stats);
+            self.instrument(Instrument::Seating, Self::squad);
         }
         self.draw_banner();
     }

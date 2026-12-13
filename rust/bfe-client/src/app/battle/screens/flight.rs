@@ -15,6 +15,7 @@ pub(super) struct Cockpit<'a> {
     /// The seat's instruments, or none on foot (the critical systems show either way).
     vehicle: Option<Vehicle<'a>>,
     target: Option<Target<'a>>,
+    pub(super) bounds: Option<crate::graphics::eye_hud::Bounds>,
     contacts: arrayvec::ArrayVec<Contact<'a>, { bfe_sim::space::MAX_PREPARED_FIGHTERS }>,
     systems: arrayvec::ArrayVec<System<'a>, { bfe_sim::battle::script::state::MAX_CRITICAL_SYSTEMS }>,
     /// The craft the player sits in, or the rocket he steers from it, is outside the
@@ -63,6 +64,7 @@ impl FlightMap {
                 fraction: alpha as f32,
                 vehicle: None,
                 target: None,
+                bounds: None,
                 contacts: arrayvec::ArrayVec::new(),
                 systems,
                 leaving: frame.out_of_bounds.is_some() || frame.rocket_out_of_bounds.is_some(),
@@ -134,6 +136,7 @@ impl FlightMap {
             let prev = old.weapons[channel].filter(|p| p.index == w.index);
             Some(craft_slot(w, prev, caption(&equipment.label, catalog), &equipment.icon, frame.weapon_changed[channel]))
         });
+        let mut bounds = None;
         let target = now.target.map(|t| {
             let prev = old
                 .target
@@ -145,6 +148,7 @@ impl FlightMap {
             }
             .map(|s| caption(s, catalog))
             .unwrap_or(Caption::Literal(""));
+            bounds = Some([(prev.position, prev.radius), (t.position, t.radius)]);
             let current = camera.and_then(|c| bracket(c, t.position, t.radius));
             let previous = camera.and_then(|c| bracket(c, prev.position, prev.radius));
             Target {
@@ -193,7 +197,7 @@ impl FlightMap {
             },
             ground: None,
         };
-        Some(Cockpit { fraction: alpha as f32, vehicle: Some(vehicle), target, contacts, systems, leaving: frame.out_of_bounds.is_some() || frame.rocket_out_of_bounds.is_some() })
+        Some(Cockpit { fraction: alpha as f32, vehicle: Some(vehicle), target, bounds, contacts, systems, leaving: frame.out_of_bounds.is_some() || frame.rocket_out_of_bounds.is_some() })
     }
 }
 

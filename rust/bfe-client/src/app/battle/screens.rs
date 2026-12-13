@@ -363,6 +363,7 @@ impl Live {
             Default::default(),
             due,
             &[],
+            None,
             |v| {
                 for (header, team) in port.teams.iter_mut().zip(&v.teams) {
                     let Some(header) = header else { continue };
@@ -409,6 +410,7 @@ impl Live {
         fraction: f32,
         chat: &mut bfe_battle_ui::ChatController,
         now_ms: f64,
+        eyes: Option<&mut crate::graphics::eye_hud::Frame>,
     ) -> bool {
         let Some(state) = receiver.mission_view.as_deref() else {
             return false;
@@ -441,6 +443,7 @@ impl Live {
             seated,
             stats_due,
             &chat.log.messages,
+            eyes.map(|frame| (frame, fraction)),
             |v| {
                 let fraction = cockpit.as_ref().filter(|_| v.vehicle.is_some()).map_or(fraction, |c| c.fraction);
                 // The control hints step once per battle tick, by what this tick's view asks of them.
