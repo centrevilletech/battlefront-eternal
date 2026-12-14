@@ -1123,30 +1123,48 @@ pub fn valid_playlist_entry(entry: &str) -> bool {
 /// saved playlist keeps as written) plays the first era, `cw` then `gcw`, that
 /// has a mission of its mode in that content (`maps/<map>/scripts/<era>-<mode>.json`;
 /// the default mode takes any), so an entry that played before plays the same;
-/// without one, the era its side fights in ([`swbf2::Entry::played_era`]). The
-/// battle query, the battle and the online directory all read the result, so
-/// the directory lists the battle with all three parts. Any other entry is
-/// returned as written.
+/// without one, the era its side fights in ([`swbf2::Entry::played_era`]). A
+/// 2005 entry whose mode is spelled `conquest`, as a 2004 entry spells it,
+/// plays the map's Conquest mission, which the 2005 game names `con`, when the
+/// content holds that one and none named `conquest`: its battle has the
+/// mission's teams, classes and rules, where the bare spelling used to start a
+/// battle with no mission, in which a joining player was never offered a team,
+/// class or post. The battle query, the battle and the online directory all
+/// read the result, so the directory lists the battle with all three parts.
+/// Any other entry is returned as written.
 pub fn played_entry(data: &str, entry: &str) -> String {
-    let Some(parsed) = swbf2::Entry::parse_complete(entry).filter(|parsed| parsed.era.is_none()) else {
+    let Some(parsed) = swbf2::Entry::parse_complete(entry) else {
         return entry.to_string();
     };
+    let default_mode = parsed.mode == bfe_family::DEFAULT_MODE;
+    if parsed.era.is_some() && !default_mode {
+        return entry.to_string();
+    }
     let scripts = match resolve_content_root(data) {
         Ok(resolved) => Some(GameFamily::Swbf2.content_dir(&resolved.root)),
         Err(_) => resolve_content_root_for(data, GameFamily::Swbf2).ok().map(|resolved| resolved.root),
     }
     .map(|dir| dir.join("maps").join(&parsed.map).join("scripts"));
+    let mission = |era: &str, mode: &str| scripts.as_ref().is_some_and(|scripts| scripts.join(format!("{era}-{mode}.json")).is_file());
     let has = |era: &str| {
-        scripts.as_ref().is_some_and(|scripts| if parsed.mode == bfe_family::DEFAULT_MODE {
-            fs::read_dir(scripts).is_ok_and(|files| files.flatten().take(256).any(|file| {
+        if default_mode {
+            scripts.as_ref().is_some_and(|scripts| fs::read_dir(scripts).is_ok_and(|files| files.flatten().take(256).any(|file| {
                 file.file_name().to_str().is_some_and(|name| name.starts_with(&format!("{era}-")) && name.ends_with(".json"))
-            }))
+            })))
         } else {
-            scripts.join(format!("{era}-{}.json", parsed.mode)).is_file()
-        })
+            mission(era, &parsed.mode)
+        }
     };
-    let era = ["cw", "gcw"].into_iter().find(|era| has(era)).unwrap_or(parsed.played_era());
-    format!("{}{}:{era}:{}", swbf2::PREFIX, parsed.map, parsed.mode)
+    let era = match parsed.era.as_deref() {
+        Some(era) => era,
+        None => ["cw", "gcw"].into_iter().find(|era| has(era)).unwrap_or(parsed.played_era()),
+    };
+    let mode = if default_mode && !mission(era, &parsed.mode) && mission(era, swbf2::CONQUEST) {
+        swbf2::CONQUEST
+    } else {
+        parsed.mode.as_str()
+    };
+    format!("{}{}:{era}:{mode}", swbf2::PREFIX, parsed.map)
 }
 
 /// The battle query of a rotation entry. A 2004 entry's map and side are
@@ -2116,6 +2134,38 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
 
+    // A 2005 entry spelled `conquest`, as the 2004 entries are, plays the map's Conquest mission
+    // (the 2005 game names it `con`): the battle then has its mission, so a joining player is
+    // offered his team, class and post. Content with a mission named `conquest`, or with no
+    // Conquest mission for that era, plays the entry as written.
+    #[test]
+    fn a_2005_entry_spelled_conquest_plays_the_maps_conquest_mission() {
+        let dir = std::env::temp_dir().join(format!("bfe-config-conquest-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let standalone = dir.join("standalone-bf2");
+        for (map, missions) in [("tat2", &["cw-con.json", "gcw-con.json", "gcw-eli.json"]), ("end1", &["gcw-conquest.json", "gcw-con.json", "gcw-hunt.json"])] {
+            let scripts = standalone.join("maps").join(map).join("scripts");
+            fs::create_dir_all(&scripts).unwrap();
+            fs::write(standalone.join("maps").join(map).join("map.json"), b"{}").unwrap();
+            for mission in missions {
+                fs::write(scripts.join(mission), b"{}").unwrap();
+            }
+        }
+        fs::write(standalone.join(bfe_content::layout::SWBF2_PREPARE_STATE_FILE), b"{}").unwrap();
+        let data = standalone.to_string_lossy().into_owned();
+        assert_eq!(played_entry(&data, "swbf2/tat2:cw:conquest"), "swbf2/tat2:cw:con");
+        assert_eq!(played_entry(&data, "swbf2/tat2:gcw:conquest"), "swbf2/tat2:gcw:con");
+        assert_eq!(played_entry(&data, "swbf2/tat2:cw:con"), "swbf2/tat2:cw:con");
+        assert_eq!(played_entry(&data, "swbf2/end1:gcw:conquest"), "swbf2/end1:gcw:conquest", "a mission of that name is played");
+        assert_eq!(played_entry(&data, "swbf2/end1:cw:conquest"), "swbf2/end1:cw:conquest", "no Conquest mission in that era");
+        assert_eq!(played_entry(&data, "swbf2/kam9:cw:conquest"), "swbf2/kam9:cw:conquest", "no such map here");
+        assert_eq!(played_entry(&data, "swbf1/tat2:rep:conquest"), "swbf1/tat2:rep:conquest");
+        let checked = check_content(&data, &["swbf2/tat2:cw:conquest".to_string()], "off", OPEN).unwrap();
+        assert_eq!(checked.rotation, ["swbf2/tat2:cw:con"]);
+        assert_eq!(checked.first_query, "?map=swbf2/tat2&side=rep&ai=off&seed=1&mode=con");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_2005_entry_uses_the_shared_grammar_and_a_qualified_map() {
         assert_eq!(rotation_family("swbf2/kam9:gcw:hunt"), GameFamily::Swbf2);
@@ -2263,7 +2313,7 @@ mod tests {
         let data = standalone.to_string_lossy().into_owned();
         assert_eq!(played_entry(&data, "swbf2/tat2::eli"), "swbf2/tat2:gcw:eli");
         assert_eq!(played_entry(&data, "swbf2/tat2::con"), "swbf2/tat2:cw:con");
-        assert_eq!(played_entry(&data, "swbf2/tat2::conquest"), "swbf2/tat2:cw:conquest");
+        assert_eq!(played_entry(&data, "swbf2/tat2::conquest"), "swbf2/tat2:cw:con");
         assert_eq!(played_entry(&data, "swbf2/tat2::hunt"), "swbf2/tat2:cw:hunt", "no mission: its side's era, as before");
         for entry in ["swbf2/tat2:cw:eli", "swbf1/nab2:rep:conquest", "swbf2/kam9"] {
             assert_eq!(played_entry(&data, entry), entry);

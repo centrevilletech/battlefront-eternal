@@ -4,8 +4,5 @@
 # The game shows them once after it updates (What's new), in the update notice, and in Options,
 # UPDATES under separate NEW and BUG FIXES headings. Lines starting with # are comments and are
 # not shown. Write them for each preview in the change that merges it; no dashes between words.
-New: An experimental second renderer you can switch on in Options, Video Options, Renderer: Vulkan on Windows and Linux, Metal on Mac. OpenGL stays the default. Pick OPENGL and restart to go back.
-New: On the experimental renderer, more upscalers where your graphics card supports them (AMD FSR 3.1, Apple MetalFX, Intel XeSS) and an Ambient Occlusion setting for soft contact shadows.
-New: Experimental seated VR through OpenXR on Windows and Linux, played with keyboard, mouse or gamepad. It has been tried on a simulator only so far, not yet on a headset.
-Fixed: On Battlefront II's Geonosis, a patch of ground that drew black now shows its ground texture.
-Fixed: In Battlefront II space battles, missing ship contrails and the smoke and flames on a damaged generator inside a capital ship come back the next time the game is prepared.
+Fixed: On a dedicated server whose rotation named a Battlefront II battle as conquest, players who joined saw the battle but were never shown the screen to pick a team, class and spawn point.
+Fixed: Server operators can write a Battlefront II Conquest battle as conquest or con in the rotation. Both now start the map's Conquest battle. Update the dedicated server to get this fix.

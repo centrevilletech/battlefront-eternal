@@ -218,6 +218,10 @@ pub fn map_title(map: &str) -> Option<&'static str> {
     })
 }
 
+/// The 2005 game's name of its Conquest mode, as its missions carry it. The
+/// shared default mode ([`DEFAULT_MODE`]) is the 2004 spelling, `conquest`.
+pub const CONQUEST: &str = "con";
+
 /// The 2005 game's own name of a mode (`modename.name.<mode>` in its
 /// strings; `eli` and `ass` are both its Assault), for a player who has not
 /// prepared that game.
