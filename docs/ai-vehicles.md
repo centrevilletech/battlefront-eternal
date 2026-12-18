@@ -338,6 +338,12 @@ controller drives, whose class may enter vehicles, of the vehicle's own team
 when it has one (any team when a player drives it), and whose team is not low
 on tickets. A told controller appends the entry to `vehicle_notes`.
 
+An empty 2004 tank or walker parked beside a planning barrier can also call
+a crew if the soldier's route ends within the hull's bounding radius. The
+route planner can move the destination away from the barrier, so the
+notifier checks the corrected point. When the route fails, the bot stops
+renewing its reservation and waits 15 seconds before trying again.
+
 ### Boarding (state 5) and leaving (state 6)
 
 The boarding interrupt (priority 6) is the Controller's; its gates call

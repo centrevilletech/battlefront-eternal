@@ -426,7 +426,9 @@ fn emit_power(
         K::Hit => "hit",
         K::Thrown => "thrown",
         K::Blocked => "blocked",
-        K::Held | K::Buffed => return Ok(()),
+        // The body an aura reached (`targetId`), for its buffed glow.
+        K::Buffed => "buffed",
+        K::Held => return Ok(()),
     };
     let mut fields = [("", Token::Null); 10];
     let mut len = 0usize;

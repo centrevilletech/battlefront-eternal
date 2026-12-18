@@ -566,9 +566,11 @@ impl Powers {
         let tick = self.tick;
         let event = PowerEvent { sequence: 0, tick, caster, target, weapon, kind, bot };
         self.log.push(event);
-        // Holds (every tick of a choke) and auras (their own named effect)
-        // show nothing of their own: only the rest travel to the viewers.
-        let shown = matches!(kind, PowerEventKind::Cast | PowerEventKind::Hit | PowerEventKind::Thrown | PowerEventKind::Blocked);
+        // Holds (every tick of a choke) show nothing of their own: the rest
+        // travel to the viewers. A buff names whom an aura reached, so each
+        // viewer can show the glow that body's class gives a buffed soldier
+        // for as long as the aura's modifiers last.
+        let shown = matches!(kind, PowerEventKind::Cast | PowerEventKind::Hit | PowerEventKind::Thrown | PowerEventKind::Blocked | PowerEventKind::Buffed);
         if shown && self.published.len() < self.published.capacity() {
             self.published.push((event, None));
         }

@@ -172,10 +172,10 @@ impl BoardAgent {
             let reach = a.radius + b.radius + 0.5;
             if a.center.distance_to_squared(&b.center) < reach * reach {
                 fsm.request_state(3.0);
-            } else if w.uses_swbf2() && w.has_helper(cx.agent) && w.helper_failed(cx.agent) {
-                // No planned route to the hull: once, he walks straight; if that is stopped too, he gives it up,
-                // and the next invitation for a while.
-                if fsm.state() == 2.0 {
+            } else if w.has_helper(cx.agent) && w.helper_failed(cx.agent) {
+                // A 2005 boarder tries once more on foot. In either game a failed approach
+                // must stop renewing the seat, so another soldier can take the invitation.
+                if w.uses_swbf2() && fsm.state() == 2.0 {
                     fsm.request_state(STRAIGHT);
                     return;
                 }

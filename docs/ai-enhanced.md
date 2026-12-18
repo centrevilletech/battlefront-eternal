@@ -81,9 +81,11 @@ the player sees on the HUD; no hidden enemy count is read.
 
 ### Spawning
 
-A bot spawns at the post its team can spawn at that is nearest its
-objective. Classic picks one at random. The player's own spawn choice is
-unchanged.
+A bot normally spawns at the friendly post nearest its objective. In both
+games, bots in even roster slots can instead deploy near an empty vehicle
+their team can board. The vehicle must be within 40 m of a friendly spawn
+with no soldier bot on foot within 15 m of the vehicle. Classic picks a
+post at random. The player's own spawn choice is unchanged.
 
 ### Objective focus
 

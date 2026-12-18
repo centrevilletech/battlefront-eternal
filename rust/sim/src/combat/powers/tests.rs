@@ -1278,6 +1278,36 @@ mod live {
     }
 
     #[test]
+    fn an_aura_publishes_every_body_it_buffed_for_the_viewers_glow() {
+        let class = hero(&[RALLY]);
+        let mut a = arena(&class, soldier(1.0, [0.0, 0.0, 0.0], 0.0), vec![
+            soldier(1.0, [3.0, 0.0, 0.0], 0.0),
+            soldier(1.0, [9.0, 0.0, 0.0], 0.0),
+            soldier(2.0, [2.0, 0.0, 0.0], 0.0),
+        ]);
+        let t = tuning(100.0);
+        let mut energy = State::new(&t);
+        let mut out = Vec::with_capacity(8);
+        world::drain_published_in(&mut a.w, &mut out);
+        assert!(out.is_empty(), "nothing before the cast");
+        cast(&mut a, 0, 8, &mut energy, &t);
+        world::drain_published_in(&mut a.w, &mut out);
+        let weapon = out.iter().find(|e| e.kind == PowerEventKind::Cast).expect("the cast still travels").weapon;
+        let mut buffed: Vec<LifeKey> = out
+            .iter()
+            .filter(|e| e.kind == PowerEventKind::Buffed)
+            .inspect(|e| assert!(e.weapon == weapon && e.caster == a.caster && e.burn.is_none()))
+            .filter_map(|e| e.target)
+            .collect();
+        buffed.sort_by_key(|k| k.slot);
+        let mut expected = vec![a.caster, a.others[0]];
+        expected.sort_by_key(|k| k.slot);
+        assert_eq!(buffed, expected, "the ally in range and the caster who shares it; never the far ally or the enemy");
+        world::drain_published_in(&mut a.w, &mut out);
+        assert!(out.is_empty(), "each buff is published once");
+    }
+
+    #[test]
     fn a_character_without_powers_locks_with_the_longest_reach_of_its_weapons() {
         let carbine = r#"{"class":"inv_carbine","base":"cannon","slot":1,"channel":0,"LockOnRange":"30","ordnance":{"base":"bolt"}}"#;
         let mut a = arena(&hero(&[carbine]), soldier(1.0, [0.0, 0.0, 0.0], 0.0), vec![

@@ -39,7 +39,7 @@ pub struct Fleet {
     pub prediction_tick: f64,
     pub alpha: f64,
     /// Hides a small correction of the piloted hull's prediction, as the client's vehicle
-    /// smoother does (beyond 3 m it is shown at once); counted like the soldier's.
+    /// smoother does. Fast aircraft allow more travel between corrections.
     pub smoother: bfe_pose::smoothing::SmootherState,
     pub snaps: u64,
     pub correction_metres: f64,
@@ -56,6 +56,12 @@ pub struct Fleet {
     /// names the ceiling.
     flight: Option<(Environment, bool, bool)>,
 }
+// A single missed update can move a fast flyer farther than the ground
+// snap limit. Use the same bounded travel allowance as a Space pilot.
+pub(super) fn flight_snap_distance(speed: f64) -> f64 {
+    (speed * 0.15).clamp(8., 30.)
+}
+
 impl Fleet {
     /// The smoothing offset of the piloted hull's drawn position.
     pub fn offset(&self) -> [f64; 3] {
@@ -312,7 +318,7 @@ impl Fleet {
         let Some(index) = index else {
             return Err("missing private hull class");
         };
-        let Hull { owner, arsenal, .. } = &mut self.hulls[index];
+        let Hull { owner, arsenal, flying, .. } = &mut self.hulls[index];
         words.clear();
         words.resize(ClientFrame::WORDS, 0.);
         let hull_at = owner.native_hull_frame(words, receiver.own.body_schema as u32, self.water.as_ref().map_or(f64::NAN,|w|w.level()))?;
@@ -388,7 +394,12 @@ impl Fleet {
         let hull = ClientHull::take(&owner.output[result.hull_at as usize..], &[]);
         let state = ClientHullState::take(&owner.output[hull.state_at as usize..], &[]);
         if result.check_found && self.shown_tick != 0. {
-            let note = self.smoother.note(self.shown_position, result.check_position, 3.);
+            let snap = if *flying && state.alive {
+                flight_snap_distance(state.velocity.iter().map(|v| v * v).sum::<f64>().sqrt())
+            } else {
+                3.
+            };
+            let note = self.smoother.note(self.shown_position, result.check_position, snap);
             self.correction_metres += note.size;
             if note.reset {
                 self.snaps += 1;
@@ -428,6 +439,16 @@ fn build_map_rules(world: &bfe_content::Value, kill_y: f64) -> Result<MapRules, 
 mod tests {
     use super::*;
     use bfe_presentation::network_layout::{net_kind as k, net_record as r};
+
+    #[test]
+    fn fighter_corrections_allow_one_late_update_but_still_snap_teleports() {
+        let mut visual = bfe_pose::smoothing::SmootherState::default();
+        let threshold = flight_snap_distance(105.);
+        assert!(!visual.note([0.; 3], [0., 0., 5.25], threshold).reset);
+        assert!(visual.note([0.; 3], [0., 0., 40.], threshold).reset);
+        assert_eq!(flight_snap_distance(0.), 8.);
+        assert_eq!(flight_snap_distance(400.), 30.);
+    }
 
     #[test]
     fn map_rules_match_server_for_2005_and_2004_worlds() {

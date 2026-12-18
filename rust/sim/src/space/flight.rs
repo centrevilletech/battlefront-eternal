@@ -667,6 +667,26 @@ impl SpaceFlightProfile {
             .unwrap_or(-self.contact_bounds_min[1] + PROVISIONAL_GEAR_CLEARANCE_Y)
     }
 
+    /// Gaps from a soldier to the landed hull in craft space. A player's
+    /// position is at the feet, while the deck can be well below the
+    /// collision mesh. Use the same body extent as the pad occupancy test.
+    pub(super) fn boarding_gaps(&self, fighter: &SpaceFighter, feet: [f64; 3], human: bool) -> [f64; 3] {
+        let mut point = three::Vector3::new(feet[0], feet[1], feet[2]);
+        point.apply_matrix4(&three::Matrix4 { elements: fighter.inverse });
+        let local = [point.x, point.y, point.z];
+        std::array::from_fn(|i| {
+            let (below, above) = match (human, i) {
+                (false, _) => (0., 0.),
+                (true, 1) => (0., PLACE_SOLDIER_HEIGHT),
+                _ => (PLACE_SOLDIER_RADIUS, PLACE_SOLDIER_RADIUS),
+            };
+            v8math::max(0., v8math::max(
+                self.contact_bounds_min[i] - (local[i] + above),
+                (local[i] - below) - self.contact_bounds_max[i],
+            ))
+        })
+    }
+
     /// How far the craft's collision box reaches from its origin seen from
     /// above, whatever its heading: the room it takes on a deck.
     pub fn footprint_radius(&self) -> f64 {

@@ -1065,6 +1065,29 @@ fn a_way_that_clips_a_walls_corner_is_stepped_round_and_the_route_kept() {
     assert_eq!(cursor.current, Some(1), "the route still starts at H1");
 }
 
+#[test]
+fn a_short_walk_after_wall_contact_rounds_a_prop_inside_the_hub() {
+    let data = json::parse_bytes(br#"{"schema":2,"plan":{
+        "hubs":[{"position":[0,0,0],"radius":5},{"position":[0,0,20],"radius":1}],
+        "arcs":[{"start":0,"end":1,"filterFlags":1}]}}"#).unwrap();
+    for kind in [kind::SOLDIER, kind::DROIDEKA] {
+        let mut nav = MapNavigation::new_swbf2(&data, None, None, Default::default()).unwrap();
+        let mut world = TestWorld::new(81).with_wall(-0.45, 0.8, 0.45, 0.8);
+        let mut unit = make_soldier(1, Vec3::default(), false);
+        unit.kind = kind;
+        let mut h = Swbf2GroundGoto::new(nav.new_control());
+        let goal = Vec3::new(0.0, 0.0, 2.4);
+        nav.swbf2_ground_goto(&mut h, &mut unit, &mut world, goal, GotoMode::Route);
+        unit.soldier.as_mut().unwrap().avoidance = Some(Vec3::new(0., 0., -1.));
+        nav.swbf2_navigation_input(h.control, &mut unit, 1. / 60., None, true, &mut world);
+        assert!(nav.swbf2.as_ref().unwrap().wall_normal(h.control).is_some());
+        nav.swbf2_ground_stop(&mut h, &mut unit, &mut world);
+        nav.swbf2_ground_goto(&mut h, &mut unit, &mut world, goal, GotoMode::Route);
+        let wp = nav.controls[h.control].executor.as_ref().unwrap().waypoint;
+        assert!(wp.x.abs() > 0.1 && wp.z.abs() < 0.1, "step beside the prop: {wp:?}, kind {kind}");
+    }
+}
+
 /// A soldier at the origin bound north for his first point 20 m on. A wall's end 1 m ahead clips his way; a wall
 /// beside him to the east closes every step that side; the wall's end reaches far enough west that each step west
 /// nearer than `d` still clips it on the way on, so the first step tried that clears it is `d` to the west.

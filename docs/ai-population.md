@@ -245,6 +245,9 @@ the mission sets them; the battle service must use the same default.
   post; class spawn points; else the post itself), one draw; `spawn_unit`;
   the class-0 retry; the living count (heroes excluded); a bot's objective is
   republished; the queue place is released.
+  If fixed scenery crosses the body at the chosen point, the spawn manager
+  tries the remaining points in path order, wrapping around without another
+  draw. When they are all obstructed the original fallback still applies.
 - Death: the timer is set to 4 s; a bot draws a fresh objective and forgets
   its post (a human keeps his); living count and reinforcement as above.
 

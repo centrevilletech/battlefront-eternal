@@ -131,7 +131,7 @@ impl<F:Lifecycle,H:HumanDriver> Services for Actions<'_, '_,F,H> {
         settle_spawn_in(self.w, at)
     }
     fn spawn_shut_in(&mut self,at:[f64;3])->bool {
-        crate::ai::owned::walk::spawn_shut_in(self.w, at)
+        spawn_intersects_wall(self.w, at) || crate::ai::owned::walk::spawn_shut_in(self.w, at)
     }
     fn droideka_class(&mut self,class:Option<StrId>)->bool {
         class.and_then(|c|f3::class_body_in(self.w,c)).is_some_and(|b|matches!(b,f3::ClassBody::Droideka{..}))
@@ -379,6 +379,26 @@ pub(super) fn object_state(w:&Root, s: &Store, object: &ObjectHandle) -> RuleRes
         Ok(ObjectState { alive, team, health })
     }
 
+/// A spawn path can run right through a wall or a prop even when the floor connects
+/// to a planning hub. Check across the body rather than casting out from its centre:
+/// a plane through the centre must also be seen. Only solid soldier collision counts.
+fn spawn_intersects_wall(w: &mut Root, [x, y, z]: [f64; 3]) -> bool {
+    use crate::units::native::fixed_cast_in;
+    use bfe_content::collision::mask::SOLDIER;
+    let world = f3::collision_world_in(&w.units);
+    let r = crate::ai::nav::units::DEFAULT_RADIUS;
+    for height in [0.6, 1.25] {
+        let level = y + height;
+        if fixed_cast_in(w, world, [x - r, level, z], [1., 0., 0.], 2. * r, SOLDIER, true).is_some()
+            || fixed_cast_in(w, world, [x, level, z - r], [0., 0., 1.], 2. * r, SOLDIER, true).is_some()
+        {
+            return true;
+        }
+    }
+    // A thin tabletop can sit entirely between the two horizontal checks.
+    fixed_cast_in(w, world, [x, y + 0.6, z], [0., 1., 0.], 0.65, SOLDIER, true).is_some()
+}
+
 /// The 2005 game's spawn placement: from the spawn point a cast 10 m up (to just under a roof, else 9.9 m), then a
 /// cast 20 m down onto the nearest floor. Where a roof of any kind is within the 10 m (`roof`), this keeps the point
 /// as authored (our collision's faces do not tell a roof from a floor as the game's do); in the open, the point is
@@ -424,6 +444,24 @@ pub(crate) fn unbury_spawn(at: [f64; 3], settled: [f64; 3]) -> [f64; 3] {
 #[cfg(test)]
 mod settle_tests {
     use super::settle_spawn;
+
+    #[test]
+    fn spawn_needs_body_clearance_even_with_an_open_floor() {
+        use bfe_content::install::CollisionKernel;
+        let mut w = crate::world::owner::World::new();
+        let verts = [0., 0., -2., 0., 0., 2., 0., 2., 2., 0., 2., -2.];
+        let indices = [0, 1, 2, 0, 2, 3];
+        let bvh = bfe_content::bvh::build(bfe_content::bvh::Positions::F32(&verts), &indices);
+        let pos = w.collision.positions(&verts);
+        let tree = w.collision.tree(pos, &indices, &bvh);
+        let world = w.collision.world_new(tree, -1, -1);
+        crate::units::f3::f3_init_in(&mut w, world, f64::NAN, 0);
+        for x in [-0.2, 0., 0.2] {
+            assert!(super::spawn_intersects_wall(&mut w, [x, 0., 0.]));
+        }
+        assert!(!super::spawn_intersects_wall(&mut w, [0.6, 0., 0.]));
+        assert!(!super::spawn_intersects_wall(&mut w, [0., 2., 0.]));
+    }
 
     #[test]
     fn a_spawn_point_under_the_terrain_in_the_open_comes_up_onto_it() {
