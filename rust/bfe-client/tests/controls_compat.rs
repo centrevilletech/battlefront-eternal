@@ -134,6 +134,80 @@ fn sample(input: &mut Input, tick: u32, active: bool, stream: &mut String) {
 }
 
 #[test]
+fn damaged_binding_arrays_keep_movement_defaults_and_explicit_clears_survive() {
+    use bfe_client::{
+        generated_input::ClientHeld,
+        input::{dom_code_to_keycode, keycode_to_dom_code},
+    };
+    use KeyCode::*;
+
+    let settings = Settings::from_json_str(r#"{"values":{"keyBindings":{
+        "axes.forward-":[null], "axes.right-":[false,3], "axes.right+":[" "],
+        "presses.jump":[], "presses.use":[null,"KeyI"]
+    }}}"#);
+    let saved = settings.to_desktop_snapshot();
+    assert_eq!(saved.values["keyBindings"], serde_json::json!({
+        "presses.jump":[], "presses.use":["KeyI"]
+    }));
+
+    let mut input = Input::default();
+    input.set_profile(bfe_family::GameFamily::Swbf1, &settings);
+    let mut tick = 0;
+    for (key, alias, flag) in [
+        (KeyW, ArrowUp, ClientHeld::Forward),
+        (KeyA, ArrowLeft, ClientHeld::Left),
+        (KeyS, ArrowDown, ClientHeld::Backward),
+        (KeyD, ArrowRight, ClientHeld::Right),
+    ] {
+        // Both aliases work independently, including after one of them is released.
+        for (physical, down, moving) in [
+            (key, true, true),
+            (alias, true, true),
+            (key, false, true),
+            (alias, false, false),
+        ] {
+            let code = keycode_to_dom_code(physical).unwrap();
+            input.key(dom_code_to_keycode(code).unwrap(), down);
+            tick += 1;
+            let ((cmd, ..), _) = input.sample_battle(tick, 1, true, 1., 1., false);
+            assert_eq!(cmd.held, if moving { 1 << flag as u8 } else { 0 }, "{code}");
+        }
+    }
+}
+
+#[test]
+fn unreadable_movement_codes_fall_back_without_stealing_another_binding() {
+    use bfe_client::generated_input::ClientHeld;
+    use KeyCode::*;
+
+    let settings = Settings::from_json_str(r#"{"values":{"keyBindings":{
+        "axes.forward-":["UnknownBack"], "axes.right-":["UnknownLeft"], "axes.right+":["UnknownRight"],
+        "axes.forward+":["KeyI","UnknownForward"], "presses.jump":["ArrowLeft"]
+    }}}"#);
+    let saved = settings.get_bindings_ref("keyBindings").unwrap();
+    let shown = bfe_interface::player_bindings(Some(saved));
+    assert_eq!(shown["axes.right-"], ["KeyA"]);
+    assert_eq!(shown["axes.forward-"], ["KeyS", "ArrowDown"]);
+    assert_eq!(shown["axes.forward+"], ["KeyI"]);
+    let changed = bfe_interface::rebind(&bfe_interface::flat_bindings(), Some(saved), "presses.reload", Some("KeyU"));
+    assert_eq!(bfe_interface::player_bindings(Some(&changed))["axes.right-"], ["KeyA"]);
+    assert_eq!(saved["axes.right-"], ["UnknownLeft"]);
+
+    let mut input = Input::default();
+    input.set_profile(bfe_family::GameFamily::Swbf1, &settings);
+    for (key, flag) in [(KeyA, ClientHeld::Left), (KeyS, ClientHeld::Backward), (KeyD, ClientHeld::Right)] {
+        input.key(key, true);
+        let ((cmd, ..), _) = input.sample_battle(1, 1, true, 1., 1., false);
+        assert_eq!(cmd.held, 1 << flag as u8);
+        input.key(key, false);
+    }
+    input.key(ArrowLeft, true);
+    input.key(KeyW, true);
+    let ((cmd, ..), _) = input.sample_battle(2, 1, true, 1., 1., false);
+    assert_eq!(cmd.held, 0);
+}
+
+#[test]
 fn device_events_match_the_released_command_stream() {
     use KeyCode::*;
     let mut settings = Settings::new();

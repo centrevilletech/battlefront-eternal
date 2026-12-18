@@ -863,7 +863,12 @@ impl SettingValue {
                             .iter()
                             .filter_map(|item| item.as_str().map(str::to_string))
                             .collect();
-                        map.insert(k.clone(), codes);
+                        // Only an explicit [] clears a binding. A damaged array such as
+                        // [null] must not turn into a permanent unbind on the next save.
+                        // Keep unknown, nonblank codes for profiles shared across versions.
+                        if arr.is_empty() || codes.iter().any(|code| !code.trim().is_empty()) {
+                            map.insert(k.clone(), codes);
+                        }
                     }
                 }
                 Some(Self::Bindings(map))

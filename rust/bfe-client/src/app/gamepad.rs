@@ -376,6 +376,14 @@ impl Devices {
         // that follows when it is equal (a trigger pulled straight to the end): start both
         // at zero so every value reaches the gate.
         let codes = [Button::LeftTrigger2, Button::RightTrigger2].map(|b| (b, pad.button_code(b)));
+        // Some Linux pads expose ABS_Z and ABS_RZ instead of named
+        // trigger buttons. Only accept a pair alongside two complete
+        // sticks, never a lone Z axis or one already mapped by SDL.
+        use gilrs::Axis;
+        self.calibration.paired_triggers = cfg!(target_os = "linux")
+            && codes.iter().all(|(_, code)| code.is_none())
+            && [Axis::LeftStickX, Axis::LeftStickY, Axis::RightStickX, Axis::RightStickY,
+                Axis::LeftZ, Axis::RightZ].iter().all(|&axis| pad.axis_code(axis).is_some());
         for (button, code) in codes {
             if let Some(code) = code {
                 self.gilrs.update(&gilrs::Event::new(id, EventType::ButtonChanged(button, 0., code)));
