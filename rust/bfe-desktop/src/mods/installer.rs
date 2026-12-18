@@ -15,9 +15,9 @@
 //!   the ZIP reader, which finds its directory from the end).
 //!
 //! The archive's paths are relative to the game folder the player picks in the installer
-//! (`GameData`): `addon/...`, `data/_lvl_pc/...`. Any other installer is named when its
-//! program says cheaply what it is (for example Inno Setup) and refused in plain words that
-//! say how to get its files.
+//! (`GameData`): `addon/...`, `data/_lvl_pc/...`. The package reader handles selected
+//! legacy Inno Setup payloads separately in `package/inno.rs`. Unsupported formats
+//! get a message explaining how to add the game files instead.
 
 use std::collections::VecDeque;
 use std::io::{self, Read, Seek, SeekFrom, Write};

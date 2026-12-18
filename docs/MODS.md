@@ -210,7 +210,8 @@ online so every player shares the exact same simulation.
 | ZIP (`.zip`) | Stored, Deflate, Deflate64, LZMA and ZIP64 | Built-in pure-Rust reader with path, link and size checks |
 | 7z (`.7z`) | LZMA, LZMA2, Deflate and PPMd | Pure-Rust reader (`sevenz-rust2`, Apache-2.0) under the same checks |
 | RAR (`.rar`) | RAR 1.5 to 4.x and RAR 5, solid archives and multi-part sets (`.partN.rar` or `.rar`/`.r00`) | Read with [rar-reader](https://github.com/centrevilletech/rar-reader) (BSD-2-Clause, safe Rust, ported from libarchive). Place every part of a multi-part set in one folder and add any part. Password-protected archives and links are refused plainly. |
-| Installer (`.exe`) | Paquet Builder packages and 7-Zip self-extractors, alone or inside a ZIP, 7z or RAR | Opened as data, never run: the 7z archive inside is found from the program's headers (every number checked against the file) and read like a `.7z`. Other installers are named and refused. |
+| Self-extracting archive (`.exe`) | Paquet Builder, 7-Zip, WinRAR and ZIP | The game reads the embedded archive as data and never runs the installer. |
+| Legacy Inno Setup (`.exe`) | Conversion Pack 2.0 and the Rising Son installer in the Dark Times II ZIP | [inno-data](https://github.com/centrevilletech/inno-data) reads the game files. Packages with alternate files or setup choices are refused. For the Unofficial v1.3 Patch, choose the r130 ZIP in Featured. |
 | Package parts | Plain 7z archives under any name (such as `.bin`) inside a download, beside an installer | Known by their contents; applied in their part order as one mod |
 
 7z archives are unpacked one block at a time on one thread, straight to disk.
