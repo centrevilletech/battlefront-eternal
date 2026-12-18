@@ -319,6 +319,11 @@ pub struct Glyph {
     pub bounds: [f64; 4],
     pub uv: [f64; 4],
 }
+impl Glyph {
+    pub fn scaled_bounds(&self, scale: f64) -> [f64; 4] {
+        self.bounds.map(|v| (v * scale + 0.5).floor())
+    }
+}
 pub struct Font {
     pub height: f64,
     pub glyphs: HashMap<u16, Glyph>,
@@ -362,6 +367,22 @@ impl Font {
         spacing: f64,
         z: f64,
     ) {
+        self.layout([x, y], text, align, scale, spacing, |g, rect| {
+            batch.quad(m, rect, g.page, g.uv, tint, z, 0);
+        });
+    }
+
+    /// Visit the same glyphs and boxes as draw, allowing a screen to align each
+    /// finished box to its own pixel grid without rounding the running pen.
+    pub fn layout(
+        &self,
+        [x, y]: [f64; 2],
+        text: &[u16],
+        align: u32,
+        scale: f64,
+        spacing: f64,
+        mut emit: impl FnMut(&Glyph, [f64; 4]),
+    ) {
         // Fonts.draw measures before moving the pen. Right/centre alignment includes
         // the final spacing unit, as in the original interface. Glyph bounds and
         // advances each round after scaling; rounding the complete string width or
@@ -374,9 +395,9 @@ impl Font {
         };
         for ch in text {
             if let Some(g) = self.glyphs.get(ch) {
-                let r = g.bounds.map(|v| (v * scale + 0.5).floor());
+                let r = g.scaled_bounds(scale);
                 if g.bounds[0] < g.bounds[2] {
-                    batch.quad(m, [pen + r[0], y + r[1], pen + r[2], y + r[3]], g.page, g.uv, tint, z, 0);
+                    emit(g, [pen + r[0], y + r[1], pen + r[2], y + r[3]]);
                 }
                 pen += (g.advance * scale + 0.5).floor() + spacing;
             }

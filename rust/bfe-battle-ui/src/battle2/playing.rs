@@ -81,7 +81,10 @@ pub(super) fn draw(
         p.surface.batch_mut().mark(first, Anchor::Aim(pivot));
     }
     if let Some(target) = &v.target {
-        target_info(p, target, v.team, f);
+        let opacity = memory.panel.opacity(target.lock, target.fading, v.tick, f);
+        target_info(p, target, v.team, f, opacity);
+    } else {
+        memory.panel = TargetPanel::Hidden;
     }
     if let Some(vehicle) = v.vehicle.as_ref() {
         super::space::flight(p, vehicle, v.tick, f, &mut memory.overheat);
@@ -533,6 +536,7 @@ pub(super) struct Memory {
     pub(super) flashes: super::space::Flashes,
     pub(super) leaving: Leaving,
     pub(super) flag_marks: FlagMarks,
+    panel: TargetPanel,
     /// The two team counters' bleed pulses, by counter.
     pub(super) bleed: [Pulse; 2],
     /// The weapon's overheat warning's pulse.
@@ -690,7 +694,7 @@ fn capture(p: &mut Painter<'_>, v: &BattleView<'_>, f: f32) {
 }
 
 fn bar_piece(p: &mut Painter<'_>, w: &Widget, amount: f64, color: Color) {
-    let mut rect = w.rect;
+    let mut rect = p.bar_rect(w.rect);
     rect[2] *= amount;
     if rect[2] <= 0. {
         return;
@@ -1076,6 +1080,25 @@ fn pulse_color(w: &Widget, pulse: &mut Pulse, rate: f32, tick: u32, f: f32) -> C
     pulsed(w, w.color, mix)
 }
 
+/// Ease both ends without changing the duration, midpoint or the time held.
+pub(super) fn ease(t: f32) -> f32 {
+    let t = t.clamp(0., 1.);
+    t * t * (3. - 2. * t)
+}
+
+fn age_ticks(start: u32, tick: u32, fraction: f32) -> f32 {
+    let fraction = if fraction.is_finite() { fraction.clamp(0., 1.) } else { 0. };
+    (tick - start) as f32 + fraction
+}
+
+/// Only the new model settles into its box over eight ticks. Keep the ammunition
+/// and warning instruments at full strength even during rapid weapon switches.
+fn equip_model(age: Option<f32>, scale: [f64; 2], mut color: Color) -> ([f64; 2], Color) {
+    let remaining = age.map_or(0., |ticks| 1. - f64::from(ease(ticks / 8.)));
+    color[3] *= 1. - 0.3 * remaining;
+    (scale.map(|axis| axis * (1. - 0.03 * remaining)), color)
+}
+
 /// The game's weapon boxes: the backdrop model, the weapon's own model where its `MeshInfo`
 /// puts it, the total ammunition (or the infinity model) and the name that fades after a change.
 pub(super) fn equipment(p: &mut Painter<'_>, slots: &[Option<Slot<'_>>; 2], tick: u32, f: f32) {
@@ -1109,10 +1132,12 @@ pub(super) fn equipment(p: &mut Painter<'_>, slots: &[Option<Slot<'_>>; 2], tick
             p.place(w.pin);
             p.model(&w.mesh, w.at, scale, w.color);
         }
+        let age = slot.changed_at.filter(|&start| start <= tick).map(|start| age_ticks(start, tick, f));
         let art = layout.mesh(mesh, slot.icon);
         if let Some(w) = layout.mesh_info(model, art) {
+            let (scale, color) = equip_model(age, w.scale, w.color);
             p.place(w.pin);
-            p.model(art, w.at, w.scale, w.color);
+            p.model(art, w.at, scale, color);
         }
         if let Some(count) = slot.rounds {
             if let Some(w) = layout.binding("text", ammo) {
@@ -1130,26 +1155,23 @@ pub(super) fn equipment(p: &mut Painter<'_>, slots: &[Option<Slot<'_>>; 2], tick
             let opacity = if label.enable.is_empty() {
                 1.
             } else {
-                slot.changed_at
-                    .filter(|&start| start <= tick)
-                    .map_or(0., |start| {
-                        let fraction = if f.is_finite() { f.clamp(0., 1.) } else { 0. };
-                        let age = ((tick - start) as f64 + f64::from(fraction)) / 60.;
-                        let [rise, hold, fall] = label.fade;
-                        if age < rise {
-                            age / rise
-                        } else if age < rise + hold {
-                            1.
-                        } else if age < rise + hold + fall {
-                            1. - (age - rise - hold) / fall
-                        } else {
-                            0.
-                        }
-                    })
+                age.map_or(0., |ticks| {
+                    let age = f64::from(ticks) / 60.;
+                    let [rise, hold, fall] = label.fade;
+                    if age < rise {
+                        age / rise
+                    } else if age < rise + hold {
+                        1.
+                    } else if age < rise + hold + fall {
+                        1. - (age - rise - hold) / fall
+                    } else {
+                        0.
+                    }
+                })
             };
             if opacity > 0. {
                 let mut color = label.color;
-                color[3] *= opacity;
+                color[3] *= f64::from(ease(opacity as f32));
                 p.place(label.pin);
                 let first = p.surface.batch_mut().count;
                 p.game_label(label, label.at, color, slot.name);
@@ -1676,14 +1698,51 @@ fn faded(color: Color, opacity: f32) -> Color {
     [color[0], color[1], color[2], color[3] * f64::from(opacity.clamp(0., 1.))]
 }
 
+/// Only a previously absent panel fades in. Health changes and a new target
+/// under the reticle update immediately, as do locks and the first battle frame.
+#[derive(Clone, Copy, Debug, Default)]
+enum TargetPanel {
+    #[default]
+    Steady,
+    Hidden,
+    Entering(u32),
+    Leaving(f32),
+}
+
+impl TargetPanel {
+    fn opacity(&mut self, lock: Lock, fading: Option<f32>, tick: u32, f: f32) -> f32 {
+        if lock != Lock::None {
+            *self = Self::Steady;
+            return fading.unwrap_or(1.);
+        }
+        if matches!(self, Self::Hidden) && fading.is_none() {
+            *self = Self::Entering(tick);
+        }
+        let strength = match *self {
+            Self::Entering(start) if start <= tick => 0.75 + 0.25 * ease(age_ticks(start, tick, f) / 6.),
+            Self::Leaving(start) if fading.is_some() => start,
+            _ => 1.,
+        };
+        if let Some(left) = fading {
+            // A fleeting contact can disappear during arrival. Fade from that
+            // strength without brightening again or extending the client's timer.
+            *self = Self::Leaving(strength);
+            return strength * left;
+        }
+        if strength >= 1. {
+            *self = Self::Steady;
+        }
+        strength
+    }
+}
+
 /// The target's name and health at the top centre, or, once locked, the lock-on group at the
 /// lower right; the four corners of a lock around the target on screen. A shielded target's bar
 /// gives its shield, with the "Shield" line under it. Once the reticle has left the target the
 /// panel keeps its last name and bar, the bar in the neutral colour, and fades out.
-fn target_info(p: &mut Painter<'_>, t: &Target<'_>, team: u8, f: f32) {
+fn target_info(p: &mut Painter<'_>, t: &Target<'_>, team: u8, f: f32, opacity: f32) {
     let first = p.surface.batch_mut().count;
     let locked = t.lock != Lock::None;
-    let opacity = t.fading.unwrap_or(1.);
     if opacity <= 0. {
         return;
     }
@@ -1695,7 +1754,11 @@ fn target_info(p: &mut Painter<'_>, t: &Target<'_>, team: u8, f: f32) {
     };
     if let Some(w) = layout.binding("text", key) {
         p.place(w.pin);
-        p.game_label(w, w.at, faded(w.color, opacity), t.name);
+        let color = faded(w.color, opacity);
+        let name = t.name.resolve(p.catalog);
+        if locked || !super::paint::native_caption(p, w, color, format_args!("{name}"), None) {
+            p.game_label(w, w.at, color, t.name);
+        }
     }
     if t.shielded && !locked {
         if let Some(w) = layout.binding("text", "player1.weapon1.target.shieldName") {
@@ -2057,5 +2120,37 @@ mod flag_fade_tests {
         assert_eq!([0., 0.25, 0.5, 2.].map(|age| switched(fade, true, age)), [0., 0.5, 1., 1.]);
         assert_eq!([0., 0.1, 0.2, 1.].map(|age| switched(fade, false, age)), [1., 0.5, 0., 0.]);
         assert_eq!((switched([0.; 3], true, 0.), switched([0.; 3], false, 0.)), (1., 0.));
+    }
+}
+
+#[cfg(test)]
+mod arrival_tests {
+    use super::*;
+
+    #[test]
+    fn equipment_settles_without_hiding_the_model_or_changing_its_final_tint() {
+        let scale = [-1., 2.];
+        let tint = [0.8, 0.7, 0.6, 0.5];
+        let at = |age| equip_model(age, scale, tint);
+        let (small, dim) = at(Some(0.));
+        let (mid, bright) = at(Some(age_ticks(10, 13, 0.5)));
+        assert!(small[0] < 0. && small[1] < mid[1] && mid[1] < scale[1]);
+        assert!(dim[3] > 0. && dim[3] < bright[3] && bright[3] < tint[3]);
+        assert_eq!(at(Some(8.)), (scale, tint));
+        assert_eq!(at(None), (scale, tint));
+        assert_eq!(age_ticks(10, 10, f32::NAN), 0.);
+    }
+
+    #[test]
+    fn a_short_contact_leaves_from_its_arrival_strength_and_does_not_dim_a_lock() {
+        let mut panel = TargetPanel::Hidden;
+        let first = panel.opacity(Lock::None, None, 9, 0.);
+        let halfway = panel.opacity(Lock::None, None, 12, 0.);
+        assert!(first >= 0.75 && first < halfway && halfway < 1.);
+        assert_eq!(panel.opacity(Lock::None, Some(1.), 12, 0.), halfway);
+        assert_eq!(panel.opacity(Lock::None, Some(0.5), 42, 0.), halfway * 0.5);
+        assert_eq!(panel.opacity(Lock::None, None, 43, 0.), 1.);
+        panel = TargetPanel::Hidden;
+        assert_eq!(panel.opacity(Lock::Locked, None, 50, 0.), 1.);
     }
 }

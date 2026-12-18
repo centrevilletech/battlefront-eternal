@@ -27,6 +27,28 @@ def bitmap(name, bgra):
 
 
 class ClassArtwork(unittest.TestCase):
+    def test_map_weapon_override_keeps_its_own_bounds_and_bitmap_fallback(self):
+        from test_extract_swbf2 import _make_modl_swbf2
+        from ucfb import iter_all_archives
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            model = _make_modl_swbf2("Plunger", "paint", [(4, 0, 1), (4, 0, 5), (4, 3, 2)])
+            data = chunk(b"ucfb", chunk(b"lvl_", bytes(8) + model))
+            classes = {"wpnc": {"switch": {"props": [("HUDModel", "PLUNGER"), ("HUDTag", "ring")]}}}
+            paint = bytes((22, 126, 208, 180))
+            textures = {name: Image(1, 1, rgba=paint) for name in ("paint", "ring")}
+            hud = root / "hud"
+            art.write_map_art(hud, classes, textures, root, [(data, list(iter_all_archives(data)))])
+            record = json.loads((hud / "catalog.json").read_bytes())
+            self.assertEqual(record["bounds"], {"mesh.plunger": [0, 1, 3, 5]})
+            self.assertEqual(record["meshes"], {"plunger": "mesh.plunger", "ring": "ring"})
+            w, h, rgba = decode_png((hud / record["textures"]["mesh.plunger"]).read_bytes())
+            self.assertGreater(h, 128)
+            self.assertLess(w, h)
+            self.assertIn(paint, rgba)
+            self.assertEqual(tuple(decode_png((hud / record["textures"]["ring"]).read_bytes())), (1, 1, paint))
+
     def test_named_mesh_uses_its_segment_texture_and_shares_a_name_with_a_bitmap(self):
         from test_extract_swbf2 import _make_modl_swbf2
         from ucfb import iter_all_archives
@@ -202,6 +224,18 @@ class ClassArtwork(unittest.TestCase):
                 self.skipTest(str(error))
             hud = alias / "out" / "hud"
             art.publish(hud, {"ribbon": (1, 1, bytes((8, 2, 9, 4)))}, {"meshes": {}})
+            self.assertTrue(art.catalog_current(hud))
+
+    def test_old_projected_icons_need_rebuilding_but_plain_textures_do_not(self):
+        from zero_battle_ui2 import EQUIPMENT_ART
+        with tempfile.TemporaryDirectory() as tmp:
+            hud = Path(tmp) / "hud"
+            art.publish(hud, {"item": (1, 1, bytes((1, 2, 3, 255)))}, {"meshes": {"item": "item"}})
+            self.assertFalse(art.catalog_current(hud))
+            record = hud / "catalog.json"
+            catalog = json.loads(record.read_bytes())
+            catalog["equipmentArt"] = EQUIPMENT_ART
+            record.write_text(json.dumps(catalog))
             self.assertTrue(art.catalog_current(hud))
 
     def test_resume_detects_missing_changed_and_external_catalog_entries(self):

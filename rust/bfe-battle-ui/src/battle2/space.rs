@@ -133,6 +133,12 @@ fn strip(p: &mut Painter<'_>, opacity: f32, text: std::fmt::Arguments<'_>) {
             return;
         }
         p.bordered(strip, background);
+        // Only the standard bordered strip reserves this much vertical space.
+        // Standalone or custom text widgets keep their authored font and layout.
+        if super::paint::native_caption(p, w, color, text, Some(w.text_box[0])) {
+            p.glyph_limit = labels;
+            return;
+        }
     }
     p.game_text(w, w.at, color, text);
     p.glyph_limit = labels;

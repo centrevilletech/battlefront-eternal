@@ -3501,8 +3501,22 @@ impl ShellHost {
         height: i32,
         rgba: &[u8],
     ) -> Result<glow::Texture, String> {
+        Self::write_rgba(gl, None, width, height, rgba)
+    }
+
+    /// Replace a live HUD atlas in place, or create a new clamped image.
+    pub(super) fn write_rgba(
+        gl: &glow::Context,
+        existing: Option<glow::Texture>,
+        width: i32,
+        height: i32,
+        rgba: &[u8],
+    ) -> Result<glow::Texture, String> {
         unsafe {
-            let tex = gl.create_texture().map_err(|e| e.to_string())?;
+            let tex = match existing {
+                Some(texture) => texture,
+                None => gl.create_texture().map_err(|e| e.to_string())?,
+            };
             gl.bind_texture(glow::TEXTURE_2D, Some(tex));
             gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
             gl.tex_parameter_i32(

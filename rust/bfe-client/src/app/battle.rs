@@ -2689,6 +2689,9 @@ impl BattleController {
         self.height = interface_height(new_size[0] as f64, new_size[1] as f64);
         self.pause_page.blur.resize(&self.scene.bridge.r.core.gl, new_size);
         self.scene.resize(new_size, make_gl)?;
+        if let Some(screen) = &mut self.mission_screen {
+            screen.resize_fonts(&mut self.scene.bridge, new_size);
+        }
         match &mut self.authority {
             BattleAuthority::InstantAction { camera, .. } => camera.resize(new_size),
             BattleAuthority::Online { client, .. } => client.camera.resize(new_size),

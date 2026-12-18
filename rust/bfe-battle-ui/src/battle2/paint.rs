@@ -2,7 +2,7 @@ use super::Caption;
 use crate::BattleUiSurface;
 use bfe_render::{
     hud_model2::{catalog::Catalog, Widget, PLANE},
-    interface::{anchor, rotate_z, translate, Anchor, Color, Font, Instrument, Matrix, QUADS, UV},
+    interface::{anchor, rotate_z, translate, Anchor, Batch, Color, Font, Instrument, Matrix, QUADS, UV},
 };
 use std::fmt::{Arguments, Write};
 
@@ -121,6 +121,46 @@ impl<'a> Caption<'a> {
     }
 }
 
+/// Pixels per plane unit, independent of the world's render scale.
+pub fn plane_unit([w, h]: [f64; 2]) -> f64 {
+    (w / PLANE[0]).min(h / PLANE[1])
+}
+
+/// Current screen pin, including the free space to either side of the authored plane.
+#[derive(Clone, Copy)]
+pub(super) struct PixelGrid {
+    matrix: Matrix,
+    origin: [f64; 2],
+    unit: f64,
+}
+
+impl PixelGrid {
+    pub(super) fn snap(&self, xy: [f64; 2]) -> [f64; 2] {
+        std::array::from_fn(|i| {
+            let px = self.origin[i] + xy[i] * self.unit;
+            (px.round() - self.origin[i]) / self.unit
+        })
+    }
+
+    fn text(&self, batch: &mut Batch, font: &Font, setting: Setting<'_>, at: [f64; 2], text: &[u16], color: Color) {
+        // Round each glyph's position independently, keeping the measured line width,
+        // wrapping and alignment. Equal glyphs always cover the same number of pixels.
+        let mut layer = |offset: f64, tint| {
+            font.layout(at, text, setting.align, TEXT_SCALE * setting.scale, setting.spacing, |g, r| {
+                let [x, y] = self.snap([r[0], r[1]]);
+                let w = ((r[2] - r[0]) * self.unit).round().max(1.) / self.unit;
+                let h = ((r[3] - r[1]) * self.unit).round().max(1.) / self.unit;
+                let (x, y) = (x + offset, y + offset);
+                batch.quad(self.matrix, [x, y, x + w, y + h], g.page, g.uv, tint, 0., 0);
+            });
+        };
+        if setting.shadow {
+            layer(self.unit.round().max(1.) / self.unit, [0., 0., 0., color[3]]);
+        }
+        layer(0., color);
+    }
+}
+
 pub struct Painter<'a> {
     pub surface: &'a mut dyn BattleUiSurface,
     pub catalog: &'a Catalog,
@@ -143,7 +183,7 @@ impl<'a> Painter<'a> {
         size: [f64; 2],
     ) -> Self {
         let [w, h] = size.map(|v| v.max(1.));
-        let unit = (w / PLANE[0]).min(h / PLANE[1]);
+        let unit = plane_unit([w, h]);
         let mut matrix = anchor(
             (1. - unit * PLANE[0] / w) * 0.5,
             (1. - unit * PLANE[1] / h) * 0.5,
@@ -164,6 +204,25 @@ impl<'a> Painter<'a> {
             omitted_quads: 0,
             sharp: false,
         }
+    }
+
+    pub(super) fn grid(&self) -> PixelGrid {
+        PixelGrid {
+            matrix: self.matrix,
+            origin: [
+                (0.5 + self.matrix[12] / PLANE[0]) * self.viewport[0],
+                (0.5 - self.matrix[13] / PLANE[1]) * self.viewport[1],
+            ],
+            unit: self.unit,
+        }
+    }
+
+    /// Place the fixed edges of a horizontal gauge on whole pixels before cropping.
+    pub fn bar_rect(&self, [x, y, w, h]: [f64; 4]) -> [f64; 4] {
+        let grid = self.grid();
+        let [left, top] = grid.snap([x, y]);
+        let [right, bottom] = grid.snap([x + w, y + h]);
+        [left, top, right - left, bottom - top]
     }
 
     /// The whole screen pixels a plane rect of size `w` by `h` covers.
@@ -515,12 +574,12 @@ impl<'a> Painter<'a> {
             valign,
             shadow,
             scale,
-            spacing,
+            ..
         } = setting;
         let scale = TEXT_SCALE * scale;
         let role = font_role(font_name);
         let layers = if shadow { 2 } else { 1 };
-        let matrix = self.matrix;
+        let grid = self.grid();
         let (batch, font) = self.surface.batch_and_font(role);
         let mut line = Line {
             font,
@@ -548,33 +607,7 @@ impl<'a> Painter<'a> {
         } else {
             at[1] - height * share(valign)
         };
-        if shadow {
-            let offset = 1.;
-            font.draw(
-                batch,
-                matrix,
-                x + offset,
-                y + offset,
-                text,
-                [0., 0., 0., color[3]],
-                align,
-                scale,
-                spacing,
-                0.,
-            );
-        }
-        font.draw(
-            batch,
-            matrix,
-            x,
-            y,
-            text,
-            color,
-            align,
-            scale,
-            spacing,
-            0.,
-        );
+        grid.text(batch, font, setting, [x, y], text, color);
     }
 
     /// The rows `args` takes when broken at spaces to fit `rows.width` (the definition's
@@ -619,7 +652,7 @@ impl<'a> Painter<'a> {
         let spacing = setting.spacing;
         let role = font_role(setting.font);
         let layers = if setting.shadow { 2 } else { 1 };
-        let matrix = self.matrix;
+        let grid = self.grid();
         let glyph_limit = self.glyph_limit;
         let limit = self.limit;
         let (batch, font) = self.surface.batch_and_font(role);
@@ -693,11 +726,7 @@ impl<'a> Painter<'a> {
                 omitted += (run.len() - allowed) * layers;
                 let run = &run[..allowed];
                 let y = rows.at[1] + (row - skip) as f64 * rows.step;
-                if setting.shadow {
-                    let black = [0., 0., 0., color[3]];
-                    font.draw(batch, matrix, x + 1., y + 1., run, black, setting.align, scale, spacing, 0.);
-                }
-                font.draw(batch, matrix, x, y, run, color, setting.align, scale, spacing, 0.);
+                grid.text(batch, font, setting, [x, y], run, color);
             }
             start = end;
             row += 1;
@@ -743,4 +772,103 @@ mod line_tests {
         let _ = line.write_str("Torpedo\r\n");
         assert_eq!(drawn(&line), "Torpedo Torpedo");
     }
+}
+
+/// At 1080p one bitmap pixel of the original large face occupies one screen pixel.
+pub const CAPTION_SCALE: f64 = 768. / 1080.;
+
+fn hint_break(chars: &[u16], font: &bfe_render::interface::Font, scale: f64, spacing: f64, width: f64) -> Option<usize> {
+    let total = font.width(chars, scale, spacing);
+    if total <= width {
+        Some(chars.len())
+    } else {
+        let mut best = None;
+        let mut longest = width;
+        let mut binding = false;
+        let mut used: f64 = 0.;
+        for (i, &ch) in chars.iter().enumerate() {
+            let advance = (font.glyphs[&ch].advance * scale).round() + spacing;
+            if ch == u16::from(b'[') { binding = true; }
+            if ch == u16::from(b']') { binding = false; }
+            if ch == u16::from(b' ') && !binding {
+                let length = used.max(total - used - advance);
+                if length <= longest {
+                    longest = length;
+                    best = Some(i);
+                }
+            }
+            used += advance;
+        }
+        best
+    }
+}
+
+#[test]
+fn control_hints_wrap_outside_bindings_or_fall_back() {
+    use bfe_render::interface::{Font, Glyph};
+    let mut font = Font::default();
+    let text: Vec<_> = "Use [MOUSE WHEEL UP] now".encode_utf16().collect();
+    for &code in &text {
+        font.glyphs.insert(code, Glyph {
+            page: 0, advance: 1., bounds: [0.; 4], uv: [0.; 4],
+        });
+    }
+    assert_eq!(hint_break(&text, &font, 1., 0., 24.), Some(text.len()));
+    assert_eq!(hint_break(&text, &font, 1., 0., 20.), Some(20));
+    assert_eq!(hint_break(&text, &font, 1., 0., 19.), None);
+}
+
+/// Both the centered target label and the bordered hint are originally tiny.
+/// Only a hint has a wrapping width. Never split a bracketed key name.
+/// Use the larger cut of the original game font for complete words instead of
+/// stretching four-pixel lowercase letters. Keep the authored layout as fallback.
+pub(super) fn native_caption(
+    p: &mut Painter<'_>, w: &Widget, color: Color, text: Arguments<'_>, wrap: Option<f64>,
+) -> bool {
+    if w.align != 2 || !w.shadow || font_role(&w.font) != crate::surface::FONT_TINY {
+        return false;
+    }
+    const CAPTION_GLYPHS: usize = 160;
+    let grid = p.grid();
+    let center = if wrap.is_some() {
+        [w.at[0] + w.text_box[0] * 0.5, w.at[1] + w.text_box[1] * 0.5]
+    } else {
+        let tiny = p.surface.font(crate::surface::FONT_TINY);
+        [w.at[0] + w.text_box[0] * 0.5, w.at[1] + tiny.caps_middle() * TEXT_SCALE]
+    };
+    let (batch, font) = p.surface.batch_and_font(crate::surface::FONT_LARGE);
+    struct Hint([u16; CAPTION_GLYPHS], usize);
+    impl Write for Hint {
+        fn write_str(&mut self, s: &str) -> std::fmt::Result {
+            for code in s.encode_utf16() {
+                *self.0.get_mut(self.1).ok_or(std::fmt::Error)? = code;
+                self.1 += 1;
+            }
+            Ok(())
+        }
+    }
+    let mut hint = Hint([0; CAPTION_GLYPHS], 0);
+    if hint.write_fmt(text).is_err() { return false; }
+    let chars = &hint.0[..hint.1];
+    if chars.len() > p.glyph_limit || chars.iter().any(|c| !font.glyphs.contains_key(c)) || batch.count + chars.len() * 2 > p.limit {
+        return false;
+    }
+    let scale = p.unit * CAPTION_SCALE;
+    let spacing = scale * 1.65;
+    let width = wrap.unwrap_or(f64::INFINITY) * p.unit;
+    let Some(split) = hint_break(chars, font, scale, spacing, width) else { return false };
+    let step = (p.unit * 15.5).round();
+    let lines = [&chars[..split], chars.get(split + 1..).unwrap_or_default()];
+    let mid = if split == chars.len() { 0. } else { step * 0.5 };
+    for (i, run) in lines.iter().enumerate() {
+        let baseline = i as f64 * step - mid - font.caps_middle() * scale;
+        for (offset, tint) in [(1., [0., 0., 0., color[3]]), (0., color)] {
+            font.layout([0., baseline], run, 2, scale, spacing, |g, r| {
+                let [x, y] = grid.snap([center[0] + (r[0] + offset) / p.unit, center[1] + (r[1] + offset) / p.unit]);
+                batch.quad(p.matrix, [x, y, x + (r[2] - r[0]) / p.unit, y + (r[3] - r[1]) / p.unit],
+                           g.page, g.uv, tint, 0., 0);
+            });
+        }
+    }
+    true
 }

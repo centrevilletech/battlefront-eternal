@@ -53,6 +53,8 @@ bfe-pose = { path = "../bfe-pose" }
 bfe-shell = { path = "../bfe-shell" }
 sha2 = "0.10"
 png = "0.18"
+# Resample HUD glyph coverage without enabling additional image decoders.
+image = { version = "0.25", default-features = false }
 # Mod card pictures published as WebP (lossy or lossless); the same decoder the renderer uses.
 image-webp = "=0.2.4"
 fontdue = "0.9"

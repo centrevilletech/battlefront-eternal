@@ -7,7 +7,7 @@ import tempfile
 
 from ucfb import chunks, iter_all_archives, node_name
 from zero_hud_chunks2 import ArchiveBudget, checked_chunks
-from zero_hud_icon import extent, parts, raster
+from zero_hud_icon import equipment, extent, parts, raster
 from zero_outputs2 import check_existing, named_image_matches
 from zero_texture import SWBF2_DECODABLE, decode_texture, write_png
 from zero_paths import write_text_lf  # noqa: E402
@@ -130,6 +130,10 @@ def catalog_current(directory):
     record = directory / "catalog.json"
     check_existing(record, directory=False)
     catalog = json.loads(record.read_bytes())
+    # A prior catalog with no projected models has nothing to regenerate.
+    from zero_battle_ui2 import EQUIPMENT_ART
+    if catalog["meshes"] and catalog.get("equipmentArt") != EQUIPMENT_ART:
+        return False
     textures = catalog["textures"]
     if not isinstance(textures, dict) or not all(key in textures for key in catalog["meshes"].values()):
         return False
@@ -154,6 +158,7 @@ def loose_textures(textures, model_sets, taken=()):
 def write_map_art(directory, classes, textures, game, sources=(), loose=()):
     names = references(classes, BITMAP_FIELDS) | {name.lower() for name in loose}
     tags = references(classes, MODEL_FIELDS)
+    weapons = references({"wpnc": classes.get("wpnc", {})}, MODEL_FIELDS)
     models = named_models(tags, sources, game)
     diffuse = {part["texture"].lower() for choices in models.values() for model in choices
                for part in model if part["texture"]}
@@ -169,7 +174,10 @@ def write_map_art(directory, classes, textures, game, sources=(), loose=()):
                 aliases[name] = name
                 images[name] = bitmaps[name]
             continue
-        choices = (raster(model, bitmaps.get) for model in models[name])
+        # Map art takes precedence over the shared battle pictures. Keep its
+        # own visible plane, texture and vertex alpha on weapon overrides.
+        choices = (equipment(model, bitmaps.get, extent(model)) if name in weapons
+                   else raster(model, bitmaps.get) for model in models[name])
         projection = next(choices)
         if any(other != projection for other in choices):
             conflicting_models.add(name)
@@ -186,7 +194,9 @@ def write_map_art(directory, classes, textures, game, sources=(), loose=()):
                   if part["texture"] and part["texture"].lower() not in bitmaps}
         if absent:
             missing_diffuse[name] = sorted(absent)
+    from zero_battle_ui2 import EQUIPMENT_ART
     publish(directory, images, {
+        "equipmentArt": EQUIPMENT_ART,
         "meshes": aliases, "missingDiffuse": missing_diffuse,
         "bounds": {key: box for key, box in sorted(extents.items()) if box},
         "missing": {"textures": sorted(names - bitmaps.keys() - ambiguous),

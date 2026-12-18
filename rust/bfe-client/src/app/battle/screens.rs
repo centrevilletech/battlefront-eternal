@@ -3,6 +3,7 @@ mod art;
 mod flight;
 mod ground;
 mod launcher;
+mod lettering;
 mod linger;
 pub(in crate::app) use launcher::HeroRow;
 mod live;

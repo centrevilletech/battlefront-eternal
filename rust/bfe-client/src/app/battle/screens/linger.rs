@@ -55,6 +55,7 @@ impl TargetMemory {
             return None;
         }
         let held = *held;
+        let left = 1. - age / FADE_TICKS;
         Some(Target {
             subject: held.subject,
             team: held.team,
@@ -64,7 +65,7 @@ impl TargetMemory {
             progress: Gauge::default(),
             bracket: None,
             shielded: held.shielded,
-            fading: Some(1. - age / FADE_TICKS),
+            fading: Some(left * left * (3. - 2. * left)),
         })
     }
 }

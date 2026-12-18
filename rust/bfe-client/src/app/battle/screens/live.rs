@@ -18,6 +18,7 @@ pub(in crate::app::battle) struct Live {
     binding_revision: Option<u64>,
     pub screens: Screens,
     pub art: ScreenArt,
+    font_atlas: super::lettering::FontAtlas,
     /// The Enhanced reticle's sharp pictures, made at the sizes the HUD asks for.
     pub(super) sharp: super::SharpArt,
     /// The developer switch `BFE_RETICLE_DEMO` (the reticle's states for stills and films).
@@ -56,14 +57,7 @@ fn upload_rgba(bridge: &mut Bridge, w: u32, h: u32, rgba: &[u8]) -> Result<u32, 
 }
 
 fn upload(bridge: &mut Bridge, path: &Path) -> Result<(u32, u32, u32), String> {
-    let mut bytes = Vec::new();
-    std::fs::File::open(path)
-        .and_then(|f| f.take((64 << 20) + 1).read_to_end(&mut bytes))
-        .map_err(|e| e.to_string())?;
-    if bytes.len() > 64 << 20 {
-        return Err("oversized battle image".into());
-    }
-    let image = bfe_render::texture_image::decode_png(&bytes, 4096)?;
+    let image = super::art::read_image(path)?;
     let id = upload_rgba(bridge, image.width, image.height, &image.rgba)?;
     Ok((id, image.width, image.height))
 }
@@ -89,10 +83,10 @@ impl Live {
         let buildings = scene.online.as_ref().map_or(&[][..], |r| r.hud.building_classes.as_slice());
         let names = super::view::Names::new(profile, classes, buildings, &screens.catalog);
         let bridge = &mut *scene.bridge;
-        let bitmap = ScreenArt::bitmap_fonts(root, |path| upload(bridge, path))?;
+        let (fonts, font_atlas) = ScreenArt::hud_fonts(root, scene.size, |w, h, rgba| {
+            upload_rgba(bridge, w, h, rgba)
+        })?;
         let solid = upload_rgba(bridge, 1, 1, &[255; 4])?;
-        // The battle HUD's text is the game's own fonts; its boards are page screens.
-        let fonts = [bitmap.tiny, bitmap.small, bitmap.medium, bitmap.large];
         let mut art = ScreenArt::load(&screens.catalog, fonts, solid, |path| upload(bridge, path))?;
         let catalog = &mut screens.catalog;
         load_map_hud_catalog(root, map, &mut catalog.meshes, &mut catalog.bounds, |key, path| {
@@ -241,6 +235,7 @@ impl Live {
             screens,
             names,
             art,
+            font_atlas,
             sharp,
             demo: super::sharp::Demo::from_env(),
             mode,
@@ -251,6 +246,24 @@ impl Live {
             team_labels: None,
             feed: Default::default(),
         })
+    }
+
+    /// Keep the logical handle and replace its storage in both HUD backends.
+    pub fn resize_fonts(&mut self, bridge: &mut Bridge, size: [i32; 2]) {
+        self.font_atlas.resize(&mut self.art.fonts, size, |id, image| {
+            let asset = &mut bridge.hud_model.assets[id as usize];
+            let core = &mut bridge.r.core;
+            let Some(texture) = core.sample_texture(asset.texture as u32) else { return };
+            if ShellHost::write_rgba(
+                &core.gl, Some(texture), image.width as i32, image.height as i32, &image.rgba,
+            ).is_err() {
+                return;
+            }
+            core.state.reset();
+            bridge.hud_images.insert_clamped(asset.texture, image.width, image.height, &image.rgba);
+            asset.width = image.width.into();
+            asset.height = image.height.into();
+        });
     }
 
     /// Makes the Enhanced reticle's sharp pictures the last draw asked for (a few a frame): the

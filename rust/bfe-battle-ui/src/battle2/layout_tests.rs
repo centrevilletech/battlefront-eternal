@@ -566,6 +566,42 @@ fn window_quads(surface: &OwnedUiSurface, size: [f64; 2]) -> Vec<[f64; 4]> {
 }
 
 #[test]
+fn single_and_wrapped_glyphs_land_on_pixels_at_every_pin() {
+    use super::paint::{Painter, Rows, Setting, TEXT_SPACING, WHITE};
+    let catalog = Catalog::default();
+    let mut surface = OwnedUiSurface::default();
+    let setting = Setting {
+        font: "gamefont_tiny", align: 2, valign: 0, shadow: true, scale: 1., spacing: TEXT_SPACING,
+    };
+    for size in [[1999., 787.], [1001., 1127.], [3840., 2160.]] {
+        for pin in [[0., 1.], [0.5, 0.], [1., 0.5]] {
+            surface.batch.begin();
+            let mut p = Painter::new(&mut surface, &catalog, size);
+            p.place(pin);
+            p.set_line(setting, [512.3, 10.2], [0.; 2], WHITE, format_args!("333"));
+            let rows = Rows { at: [502.3, 670.2], width: 20., step: 14.1, count: 2 };
+            assert_eq!(p.set_wrapped(setting, rows, WHITE, format_args!("A A")), 2);
+            let quads = window_quads(&surface, size);
+            assert_eq!(quads.len(), 10);
+            let unit = plane_unit(size);
+            let near = |a: f64, b: f64| assert!((a - b).abs() < 0.001, "{size:?} {pin:?}: {a} != {b}");
+            for q in &quads {
+                for &edge in q {
+                    near(edge, edge.round());
+                }
+                near(q[2] - q[0], (7. * unit).round());
+                near(q[3] - q[1], (13. * unit).round());
+            }
+            for (shadow, ink) in [(0, 3), (1, 4), (2, 5), (6, 7), (8, 9)] {
+                for (a, b) in quads[shadow][..2].iter().zip(quads[ink]) {
+                    near(a - b, unit.round().max(1.));
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn groups_keep_their_size_and_follow_their_screen_edge_at_any_aspect() {
     let mut catalog = Catalog::default();
     catalog.layout = Layout::read(
@@ -727,6 +763,21 @@ fn a_bar_draws_its_backing_and_takes_the_team_colour_through_its_group_tint() {
     let at = quads[1] * 16;
     assert_eq!(surface.batch.tint[at..at + 3], flat[at..at + 3]);
     assert_eq!(surface.batch.tint[at + 3], 0.75);
+
+    // The bar frame stays on the output grid. A partial fill crops both the
+    // snapped width and the original UV range by the observed fraction.
+    let size = [1999., 787.];
+    surface.batch.begin();
+    screens.draw(&mut surface, &view, size, 0.);
+    let boxes = window_quads(&surface, size);
+    let [l, t, r, b] = boxes[quads[1]];
+    for edge in [l, t, b].into_iter().chain(boxes[quads[0]]) {
+        assert!((edge.round() - edge).abs() < 0.001, "edge at {edge}");
+    }
+    let full = ((size[0] / 2. - 2. * plane_unit(size)).round()
+        - (size[0] / 2. - 102. * plane_unit(size)).round()).abs();
+    assert!((r - l - full * 0.75).abs() < 0.001);
+    assert_eq!(surface.batch.uv[quads[1] * 8 + 6], 0.75);
 }
 
 // A target of no team, and a target the reticle has left, take the neutral colour; the left
@@ -829,8 +880,11 @@ fn hud_text_uses_its_own_font_at_the_games_size_and_counters_read_points_over_ta
     let (eight, _) = x(953);
     // "1/8": no spaces, each advance at the game's size plus its spacing.
     let step = ((7. * super::paint::TEXT_SCALE + 0.5).floor() + super::paint::TEXT_SPACING) as f32;
-    assert!((slash - one - step).abs() < 1e-3, "{one} {slash}");
-    assert!((eight - slash - step).abs() < 1e-3);
+    // The pen stays fractional right up to the final pixel alignment of each glyph.
+    for (i, x) in [one, slash, eight].into_iter().enumerate() {
+        let pen = -150. + (i as f32 - 1.5) * step;
+        assert_eq!(x, pen.round());
+    }
     assert!((tint[0] - 20. / 255.).abs() < 1e-4 && (tint[2] - 60. / 255.).abs() < 1e-4);
     let position = surface.batch.position[..surface.batch.count * 12].to_vec();
     let flat = surface.batch.tint[..surface.batch.count * 16].to_vec();
