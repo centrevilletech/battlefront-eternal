@@ -46,10 +46,11 @@ pub enum InstallerKind {
     SevenZipSfx,
     RarSfx,
     ZipSfx,
+    Inno,
 }
 
 impl InstallerKind {
-    const ALL: [Self; 4] = [Self::PaquetBuilder, Self::SevenZipSfx, Self::RarSfx, Self::ZipSfx];
+    const ALL: [Self; 5] = [Self::PaquetBuilder, Self::SevenZipSfx, Self::RarSfx, Self::ZipSfx, Self::Inno];
 
     /// The record's name for it.
     pub fn id(self) -> &'static str {
@@ -58,6 +59,7 @@ impl InstallerKind {
             Self::SevenZipSfx => "7z-sfx",
             Self::RarSfx => "rar-sfx",
             Self::ZipSfx => "zip-sfx",
+            Self::Inno => "inno",
         }
     }
 
@@ -68,6 +70,7 @@ impl InstallerKind {
             Self::SevenZipSfx => "7-Zip self-extractor",
             Self::RarSfx => "WinRAR self-extracting archive",
             Self::ZipSfx => "ZIP self-extracting archive",
+            Self::Inno => "legacy Inno Setup package",
         }
     }
 
@@ -102,6 +105,10 @@ pub struct InstallerInfo {
 /// with the way to its files that works for that kind.
 pub(crate) fn not_readable(kind: Option<&str>) -> String {
     match kind {
+        Some(kind @ INNO) => format!(
+            "Battlefront Eternal cannot unpack this program ({kind}) and never runs it. Add the mod's .zip or .7z data archive instead, \
+             or select the folder containing the unpacked game files."
+        ),
         Some(kind @ NSIS) => format!(
             "This mod comes as an installer program ({kind}), which Battlefront Eternal cannot open yet, and it never \
              runs programs from a mod. 7-Zip opens this kind of installer: unpack it with 7-Zip into an empty folder \
@@ -118,6 +125,7 @@ pub(crate) fn not_readable(kind: Option<&str>) -> String {
 
 /// The player's name for an NSIS installer.
 const NSIS: &str = "an NSIS installer";
+pub(super) const INNO: &str = "an Inno Setup installer";
 
 fn le16(bytes: &[u8], at: usize) -> Option<u16> {
     Some(u16::from_le_bytes(bytes.get(at..at.checked_add(2)?)?.try_into().ok()?))
@@ -284,7 +292,11 @@ pub fn part_info<R: Read + Seek>(reader: &mut R, file_len: usize) -> Option<Part
 /// cheaply, anything that is not a Paquet Builder package or a 7-Zip self-extractor, and any
 /// number that does not fit the file.
 pub fn read_installer<R: Read + Seek>(reader: &mut R, file_len: usize) -> Result<InstallerInfo, String> {
-    match open_installer(reader, file_len)? {
+    archive_info(open_installer(reader, file_len)?)
+}
+
+pub(super) fn archive_info(opened: Opened) -> Result<InstallerInfo, String> {
+    match opened {
         Opened::Installer(info) => Ok(info),
         Opened::PartsBeside(_) => Err(PARTS_BESIDE_MSG.to_string()),
         Opened::Other(kind) => Err(not_readable(kind)),
@@ -405,7 +417,7 @@ pub fn open_installer<R: Read + Seek>(reader: &mut R, file_len: usize) -> Result
     let kind = if holds(&overlay, b"NullsoftInst") {
         Some(NSIS)
     } else if holds(&head, b"Inno Setup") || holds(&head, &utf16("Inno Setup")) {
-        Some("an Inno Setup installer")
+        Some(INNO)
     } else if holds(&head, b"InstallShield") || holds(&head, &utf16("InstallShield")) {
         Some("an InstallShield installer")
     } else if list.iter().any(|s| s.name.starts_with(b".wixburn")) {
@@ -820,7 +832,8 @@ pub(crate) mod tests {
         let mut inno = program(&[(".text", 0x200, 0x200)], &[]);
         inno[0x300..0x30a].copy_from_slice(b"Inno Setup");
         inno.extend_from_slice(b"zlb\x1a invented");
-        assert!(read(&inno).unwrap_err().contains("(an Inno Setup installer)"));
+        let refused = read(&inno).unwrap_err();
+        assert!(refused.contains("(an Inno Setup installer)") && refused.contains(".zip or .7z"));
         let mut nsis = program(&[(".text", 0x200, 0x200)], &[]);
         nsis.extend_from_slice(b"\0\0\0\0\xef\xbe\xad\xdeNullsoftInst");
         let refused = read(&nsis).unwrap_err();

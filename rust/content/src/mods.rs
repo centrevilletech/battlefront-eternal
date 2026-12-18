@@ -295,7 +295,7 @@ pub struct ModPart {
     pub listed_as: Option<String>,
 }
 
-/// The parts named in `package_parts` (a catalogue's list, in its order) that none of `parts`
+/// The required parts named in `package_parts` (empty slots stand for optional parts) that none of `parts`
 /// is: a part listed under a catalogue name is that part; one listed under none (the catalogue
 /// does not know it, or the record is older than the names) is the part at its number (1 for
 /// the first name).
@@ -303,6 +303,7 @@ pub fn missing_parts_of(package_parts: &[String], parts: &[ModPart]) -> Vec<Stri
     package_parts
         .iter()
         .enumerate()
+        .filter(|(_, name)| !name.is_empty())
         .filter(|(index, name)| {
             !parts.iter().any(|p| match &p.listed_as {
                 Some(listed) => listed == *name,

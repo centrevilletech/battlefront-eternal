@@ -533,6 +533,7 @@ dependencies = [
  "fs4",
  "getrandom 0.2.17",
  "image-webp",
+ "inno-data",
  "libc",
  "lzma-rust2",
  "png",
@@ -3053,6 +3054,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "inno-data"
+version = "0.1.0"
+source = "git+https://github.com/centrevilletech/inno-data?rev=328aa1097ec3ec2421f077e3d505fd208fb3e8f8#328aa1097ec3ec2421f077e3d505fd208fb3e8f8"
+dependencies = [
+ "crc32fast",
+ "flate2",
+ "lzma-rust2",
+ "md-5",
+ "sha1",
+]
+
+[[package]]
 name = "inotify"
 version = "0.11.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3414,6 +3427,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d640282b302c0bb0a2a8e0233ead9035e3bed871f0b7e81fe4a1ec829765db44"
 dependencies = [
  "libc",
+]
+
+[[package]]
+name = "md-5"
+version = "0.10.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d89e7ee0cfbedfc4da3340218492196241d89eefb6dab27de5df917a6d2e78cf"
+dependencies = [
+ "cfg-if",
+ "digest",
 ]
 
 [[package]]

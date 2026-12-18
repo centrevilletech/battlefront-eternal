@@ -10,6 +10,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
@@ -126,6 +127,82 @@ class Missions(unittest.TestCase):
         self.assertEqual(joined, chunk(b"ucfb", chunk(b"lvl_", b"AAAA") + chunk(b"lvl_", b"BBBBBB") + b"\0\0"))
         with self.assertRaises(ValueError):
             zero_mod2.joined_archive(b"RIFF", second)
+
+    def test_patch_addon_on_a_stock_shell_keeps_literal_and_localized_overrides(self):
+        entry = {"mapluafile": "BAY%s_%s", "era_y": 1, "mode_siege_y": 1,
+                 "change": {"era_y": {"name": "Późne lato"},
+                            "mode_siege": {"name": "glade.mode", "about": "Defend the shore"}}}
+        listing = {"lists": {"sp_missionselect_listbox_contents": [entry],
+                             "mp_missionselect_listbox_contents": [{"mapluafile": "bay%s_%s", "mode_siege_y": 1}]}}
+        addon = zero_addon.AddOn("gld", Path("GLD"), Path("."), Path("addme.script"))
+        with mock.patch.object(zero_mod2, "read_addon_listing", return_value=listing), \
+                mock.patch.object(zero_mod2, "child", return_value=Path("mission.lvl")), \
+                mock.patch.object(Path, "read_bytes", return_value=b""), \
+                mock.patch("zero_scripts2.script_index", return_value={"bayy_siege": b""}):
+            rows, problems = zero_mod2.addon_missions(addon, zero_mission2.with_extended_tables(self.TABLES), {"bay"})
+        self.assertEqual(problems, [])
+        self.assertEqual(rows[0]["modeDescription"], "Defend the shore")
+        locl = {fnv1a("glade.mode"): "High Tide"}
+        self.assertFalse(zero_mod2.menu_missions(rows, {"map:bay"}, locl)[0]["plays"])
+        mission, = zero_mod2.menu_missions(rows, {"map:bay", "effects:bay"}, locl)
+        self.assertEqual((mission["id"], mission["eraName"], mission["modeName"], mission["addOn"]),
+                         ("swbf2/bay:y:siege", "Późne lato", "High Tide", "gld"))
+        self.assertTrue(mission["online"] and mission["plays"])
+
+    def test_patch_alone_offers_only_recorded_extra_missions_in_receipt_and_overlay(self):
+        from prepare import Ran
+
+        def globals_for_shell(path, script, names, preload):
+            if path.read_bytes() == b"stock":
+                return {**self.TABLES, "sp_missionselect_listbox_contents": [
+                    {"mapluafile": "bay%s_%s", "era_c": 1, "mode_con_c": 1}]}
+            self.assertEqual(preload, ("ifs_era_handler",))
+            self.assertIn("custom_sp_missionselect_listbox_contents", names)
+            return {"custom_gMapModes": {"$bfe": "table", "entries": [
+                        ["count", 1], [3, {"key": "mode_sail", "subst": "boat"}]]},
+                    "custom_sp_missionselect_listbox_contents": {"$bfe": "table", "entries": [
+                        [7, {"mapluafile": "bay%s_%s", "era_c": 1, "mode_c_c": 1}],
+                        ["version", {}],
+                        [2, {"mapluafile": "bay%s_%s", "era_1": 1, "mode_sail_1": 1}]]}}
+
+        def index(data):
+            if data == b"patch":
+                return {"ifs_era_handler": b""}
+            if data == b"scripts":
+                return {name: b"" for name in ("bayc_con", "bay1_boat", "bayc_c")}
+            return {}
+
+        def record(archive, script):
+            if script == "bayc_c":
+                raise ValueError("unavailable")
+            return {"script": script, "calls": []}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            game, out = root / "game/GameData/data/_lvl_pc", root / "out"
+            touch(game / "shell.lvl", b"stock")
+            touch(game / "mission.lvl", b"scripts")
+            patch = touch(root / "mod/shell.lvl", b"patch")
+            addon = touch(root / "mod/patch/addme.script").parent  # no add-on data directory
+            touch(out / "missions.json", b'{"missions":[{"id":"stale"}]}')
+            env = {"BFE_FAMILY": "swbf2", "BFE_BASE_CONTENT": str(root / "base"), zero_addon.MOD_ADDONS: str(addon)}
+            with mock.patch.dict(os.environ, env), mock.patch.object(zero_mod2, "GAME", game), \
+                    mock.patch.object(zero_mod2, "PUBLIC", out), mock.patch("prepare.emit"), mock.patch("prepare.say"), \
+                    mock.patch("zero_mod2.load_replaces", return_value={"shell.lvl": patch}), \
+                    mock.patch("zero_mission2.read_script_globals", side_effect=globals_for_shell), \
+                    mock.patch("zero_scripts2.script_index", side_effect=index), \
+                    mock.patch("zero_mod2.read_mission_manifest", side_effect=record), \
+                    mock.patch("prepare.run_tool", return_value=Ran(True, [])):
+                self.assertEqual(zero_mod2.prepare_mod(SimpleNamespace(jobs=1, no_enhanced_sound=True)), 0)
+            receipt = json.loads((out / zero_mod2.RECEIPT).read_bytes())
+            self.assertTrue(receipt["complete"])
+            self.assertTrue(any("bayc_c" in problem for problem in receipt["problems"]))
+            for data in (receipt, json.loads((out / "missions.json").read_bytes())):
+                mission, = data["missions"]
+                self.assertEqual(mission["id"], "swbf2/bay:1:boat")
+                self.assertTrue(mission["plays"])
+                self.assertNotIn("addOn", mission)
+            self.assertEqual((game / "shell.lvl").read_bytes(), b"stock")
 
     def test_the_missions_offered_are_those_listed_held_and_declared(self):
         entry = {"mapluafile": "GLD%s_%s", "era_c": 1, "era_g": 1, "mode_con_c": 1, "mode_ctf_c": 1, "mode_con_g": 1}

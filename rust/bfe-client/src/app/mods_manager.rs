@@ -68,8 +68,9 @@ struct DownloadWatch {
 }
 
 fn archive_like(path: &Path) -> bool {
-    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("").to_ascii_lowercase();
-    [".zip", ".7z", ".rar", ".exe", ".bin"].iter().any(|ext| name.ends_with(ext))
+    path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| {
+        super::folder_dialog::MOD_EXTENSIONS.iter().any(|known| ext.eq_ignore_ascii_case(known))
+    })
 }
 
 fn file_size(path: &Path) -> Option<f64> {
@@ -94,7 +95,7 @@ impl DownloadWatch {
     /// One look at the folder: a new archive whose size held still since the last look.
     /// Uses the engine's `match_download` (the cached catalogue, else `entry` alone for a
     /// local catalogue file) to prefer a file that is `entry`'s by what it says or its name.
-    fn scan(&mut self, ctx: &ModContext, entry: &CatalogueEntry) -> Option<(PathBuf, bool)> {
+    fn scan(&mut self, ctx: &ModContext, entry: &CatalogueEntry) -> Option<PathBuf> {
         let Ok(entries) = std::fs::read_dir(&self.dir) else { return None };
         let mut ready = Vec::new();
         for path in entries.flatten().map(|e| e.path()).filter(|p| archive_like(p)) {
@@ -112,11 +113,17 @@ impl DownloadWatch {
             return None;
         }
         ready.sort();
-        // Only the files that just arrived are read.
-        if let Some(path) = ready.iter().find(|path| entry_matches_in(ctx, path, entry)) {
-            return Some((path.clone(), true));
+        // A browser can finish an unrelated download while the mod is still coming.
+        // Keep waiting for the requested file. A renamed download can still be dropped.
+        for path in ready {
+            if entry_matches_in(ctx, &path, entry) {
+                return Some(path);
+            }
+            if let Some(size) = self.seen.remove(&path) {
+                self.before.insert(path, size);
+            }
         }
-        ready.into_iter().next().map(|p| (p, false))
+        None
     }
 }
 
@@ -384,6 +391,43 @@ struct Looked {
     meta: Option<ModInstallMetadata>,
     catalogue_entry: Option<CatalogueEntry>,
     found: Option<(String, bool)>,
+}
+
+/// Picked files, drops and pasted links all go through the same catalogue and safety checks.
+fn inspect_mod(
+    ctx: &ModContext,
+    source: Source,
+    meta: Option<ModInstallMetadata>,
+    catalogue_entry: Option<CatalogueEntry>,
+    found: Option<(String, bool)>,
+) -> Result<Looked, String> {
+    let path = source.path();
+    let catalogue_entry = match catalogue_entry {
+        // A drop during a page download may be a different mod, such as its prerequisite.
+        Some(expected) if matches!(found, Some((_, false))) => {
+            if let Some(other) = ctx.catalogue_part_entry(path).filter(|other| other.id != expected.id) {
+                return Err(format!("This file belongs to {}. Add it separately, then try {} again.", other.name, expected.name));
+            }
+            Some(expected)
+        }
+        Some(entry) => Some(entry),
+        None => ctx.catalogue_part_entry(path),
+    };
+    let inspection = match &catalogue_entry {
+        Some(entry) => ctx.inspect_catalogue_file(entry, path),
+        None => ctx.inspect_source(path),
+    }
+    .map_err(|reason| {
+        // This hint changes no identification or checks. The legacy Windows installer
+        // is a different download from the checksum-pinned archive in Featured.
+        let name = path.file_name().unwrap_or_default().to_string_lossy().to_ascii_lowercase();
+        if name.ends_with(".exe") && name.contains("patch") && name.contains("1.3") {
+            format!("{reason} To get the verified ZIP directly, open FEATURED for Battlefront II, select Unofficial v1.3 Patch and choose INSTALL.")
+        } else {
+            reason
+        }
+    })?;
+    Ok(Looked { source, inspection, meta, catalogue_entry, found })
 }
 
 /// A featured mod's page is open in the browser: the manager waits for its file.
@@ -990,6 +1034,7 @@ impl ModsManager {
 
     pub(super) fn stop_waiting(&mut self) {
         if let Some(w) = self.waiting.take() {
+            self.then = None;
             self.status = Some((format!("Stopped waiting for {}.", entry_display_name(&w.entry)), false));
         }
     }
@@ -1247,14 +1292,14 @@ impl ModsManager {
             self.tick = self.tick.wrapping_add(1);
             changed = true;
             let free = self.sheet.is_none() || matches!(self.sheet, Some(Sheet::JoinWait));
-            if w.last.elapsed().as_millis() >= 1000 && free && self.job.is_none() {
+            if w.last.elapsed().as_millis() >= 1000 && free && self.job.is_none() && self.dialog.is_none() {
                 w.last = std::time::Instant::now();
                 let entry = w.entry.clone();
                 let found = w.watch.as_mut().and_then(|watch| watch.scan(&self.ctx, &entry));
-                if let Some((path, matched)) = found {
+                if let Some(path) = found {
                     self.waiting = None;
                     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                    self.inspect_with(path, None, Some(entry), Some((name, matched)));
+                    self.inspect_with(path, None, Some(entry), Some((name, true)));
                 }
             }
         }
@@ -1298,14 +1343,18 @@ impl ModsManager {
             }
         }
         let mut events = Vec::new();
-        let mut finished = false;
         if let Some(job) = &self.job {
             loop {
                 match job.rx.try_recv() {
-                    Ok(event) => events.push(event),
+                    Ok(event) => {
+                        let terminal = !matches!(event, JobEvent::Progress(_));
+                        events.push(event);
+                        // Handling completion may start a new job for the dependent mod.
+                        if terminal { break; }
+                    }
                     Err(TryRecvError::Empty) => break,
                     Err(TryRecvError::Disconnected) => {
-                        finished = true;
+                        events.push(JobEvent::Inspected(Err("The mod worker stopped unexpectedly. Please try again.".into())));
                         break;
                     }
                 }
@@ -1314,9 +1363,6 @@ impl ModsManager {
         for event in events {
             changed = true;
             self.job_event(event);
-        }
-        if finished {
-            self.job = None;
         }
         changed
     }
@@ -1336,6 +1382,8 @@ impl ModsManager {
             JobEvent::Inspected(Err(reason)) => {
                 self.job = None;
                 self.join = None;
+                self.then = None;
+                self.status = None;
                 if reason == CANCELLED_MSG {
                     self.sheet = None;
                     self.status = Some(("Cancelled. Nothing was downloaded or installed.".to_string(), false));
@@ -1344,24 +1392,22 @@ impl ModsManager {
                 }
             }
             JobEvent::Installed(result) => {
-                let catalogue = self.job.as_ref().and_then(|j| j.catalogue_id.clone());
                 self.job = None;
                 match result {
                     Ok(installed) => {
                         let id = installed.record.id.clone();
                         self.updates.remove(&id);
-                        // A new mod is on as it arrives; Classic only still wins while it is set.
-                        if !installed.enabled {
+                        // Only a new mod starts enabled. An update or a later part keeps
+                        // the player's choice and position in the load order.
+                        if !installed.enabled && !self.is_installed(&id) {
                             let _ = self.ctx.set_enabled(&id, true);
                         }
                         self.game = installed.record.game;
                         self.reload();
                         let name = installed.record.name.clone();
-                        let needs_prep = self
-                            .installed
-                            .iter()
-                            .find(|m| m.record.id == id)
-                            .map_or_else(|| installed.needs_prepare(), InstalledMod::needs_prepare);
+                        let current = self.installed.iter().find(|m| m.record.id == id).unwrap_or(&installed);
+                        let needs_prep = current.needs_prepare();
+                        let enabled = current.enabled;
                         if let Some(gate) = self.join.take().filter(|_| !needs_prep) {
                             // Everything the server needs is in and prepared: on to the join.
                             for m in &gate.plan.missing {
@@ -1386,6 +1432,8 @@ impl ModsManager {
                             p.title = "INSTALLED".to_string();
                             p.detail = if needs_prep {
                                 format!("{name} is installed. It still needs preparing before it can be played: choose PREPARE on the Installed tab.")
+                            } else if !enabled {
+                                format!("{name} is installed and off. Turn it on in the Installed tab when you want to play it.")
                             } else if self.classic_only {
                                 format!("{name} is installed and on. Classic only is set, so it waits until you turn Classic only off.")
                             } else {
@@ -1394,7 +1442,6 @@ impl ModsManager {
                             p.outcome = Some(Ok(name));
                             p.installed_id = Some(id.clone());
                         }
-                        let _ = catalogue;
                     }
                     Err(reason) => {
                         self.then = None;
@@ -1423,10 +1470,16 @@ impl ModsManager {
     }
 
     fn show_confirm(&mut self, looked: Looked) {
-        let Looked { source, inspection, meta, catalogue_entry, found } = looked;
-        // A catalogue mod's game is the catalogue's.
-        let choose_game =
-            inspection.game_unknown && catalogue_entry.is_none() && meta.as_ref().and_then(|m| m.game).is_none();
+        let Looked { source, mut inspection, meta, catalogue_entry, found } = looked;
+        // Mirror the installer's game choice before checking the prepared library.
+        let known_game = catalogue_entry.as_ref().map(|e| e.game).or_else(|| meta.as_ref().and_then(|m| m.game));
+        if let Some(game) = known_game.filter(|_| inspection.game_unknown) {
+            inspection.game = game;
+            inspection.game_unknown = false;
+            inspection.needs_game_prepared = !self.prepared[usize::from(game == GameFamily::Swbf2)];
+            inspection.warnings.retain(|w| w != bfe_desktop::mods::detect::GAME_UNKNOWN_NOTE);
+        }
+        let choose_game = inspection.game_unknown;
         if inspection.needs_game_prepared && !choose_game {
             self.prepare_first(&source, inspection.game);
             return;
@@ -1445,8 +1498,9 @@ impl ModsManager {
     fn prepare_first(&mut self, source: &Source, game: GameFamily) {
         let game = game.title();
         self.discard(source);
-        // A join waiting for this mod is given up: the game it needs is not prepared.
+        // A join or a dependent install cannot proceed without its game.
         self.join = None;
+        self.then = None;
         self.sheet = Some(Sheet::Message {
             eyebrow: "PREPARE THE GAME FIRST".to_string(),
             title: format!("This is a {game} mod"),
@@ -1468,7 +1522,7 @@ impl ModsManager {
         let mut facts = Vec::new();
         let mut warnings: Vec<String> = Vec::new();
         if let Some((file, matched)) = found {
-            facts.push(fact("FOUND", format!("{file}, in your Downloads")));
+            facts.push(fact("FOUND", file.clone()));
             if !matched {
                 warnings.push("Its name and size are not the ones the catalogue lists for this mod: check it is the file you meant.".to_string());
             }
@@ -1554,6 +1608,10 @@ impl ModsManager {
     /// A file or folder dropped onto the window, picked, or named. While a featured mod's
     /// page download is awaited, the file is taken as that mod (its credits come with it).
     pub(super) fn inspect_path(&mut self, path: PathBuf) {
+        if self.job.is_some() {
+            self.add_note = Some(("One mod at a time: wait for the install on screen to finish.".to_string(), true));
+            return;
+        }
         let awaited = self.waiting.take().map(|w| {
             let matched = entry_matches_file(&path, &w.entry);
             let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -1572,10 +1630,6 @@ impl ModsManager {
         catalogue_entry: Option<CatalogueEntry>,
         found: Option<(String, bool)>,
     ) {
-        if self.job.is_some() {
-            self.add_note = Some(("One mod at a time: wait for the install on screen to finish.".to_string(), true));
-            return;
-        }
         if found.is_none() {
             self.set_tab(Tab::Add);
         }
@@ -1584,19 +1638,7 @@ impl ModsManager {
         let ctx = self.ctx.clone();
         let cancel = CancelToken::new();
         let _ = std::thread::Builder::new().name("bfe-mods-inspect".into()).spawn(move || {
-            // A part of a mod published in several files goes into that mod, however it came.
-            let catalogue_entry = catalogue_entry.or_else(|| ctx.catalogue_part_entry(&path));
-            let looked = match &catalogue_entry {
-                Some(entry) => ctx.inspect_catalogue_file(entry, &path),
-                None => ctx.inspect_source(&path),
-            };
-            let result = looked.map(|inspection| Looked {
-                source: Source::Path(path),
-                inspection,
-                meta,
-                catalogue_entry,
-                found,
-            });
+            let result = inspect_mod(&ctx, Source::Path(path), meta, catalogue_entry, found);
             let _ = tx.send(JobEvent::Inspected(result.map(Box::new)));
         });
         self.job = Some(Job { rx, cancel, catalogue_id: None });
@@ -1613,6 +1655,8 @@ impl ModsManager {
         if self.job.is_some() {
             return;
         }
+        // A direct link starts its own install, separate from any page download.
+        self.stop_waiting();
         self.add_note = None;
         let mut progress = Progress::new("DOWNLOADING".to_string(), url.clone(), true);
         progress.mark = "\u{2913}".to_string();
@@ -1641,18 +1685,10 @@ impl ModsManager {
                 let _ = std::fs::remove_dir(ctx.mods_dir.join(".downloads"));
                 let _ = std::fs::remove_dir(&ctx.mods_dir);
             })
-            .and_then(|(path, _, _)| match ctx.inspect_source(&path) {
-                Ok(inspection) => Ok(Looked {
-                    source: Source::Downloaded(path, url.clone()),
-                    inspection,
-                    meta: Some(ModInstallMetadata { source_url: Some(url), ..Default::default() }),
-                    catalogue_entry: None,
-                    found: None,
-                }),
-                Err(e) => {
-                    discard_download(&ctx, &path);
-                    Err(e)
-                }
+            .and_then(|(path, _, _)| {
+                let source = Source::Downloaded(path.clone(), url.clone());
+                let meta = ModInstallMetadata { source_url: Some(url), ..Default::default() };
+                inspect_mod(&ctx, source, Some(meta), None, None).inspect_err(|_| discard_download(&ctx, &path))
             });
             let _ = tx.send(JobEvent::Inspected(result.map(Box::new)));
         });
@@ -1706,6 +1742,7 @@ impl ModsManager {
             return;
         }
         if !self.prepared[usize::from(entry.game == GameFamily::Swbf2)] {
+            self.then = None;
             self.sheet = Some(Sheet::Message {
                 eyebrow: "PREPARE THE GAME FIRST".to_string(),
                 title: format!("{} is a {} mod", entry.name, entry.game.title()),
@@ -1976,7 +2013,7 @@ impl ModsManager {
     }
 
     pub(super) fn pick(&mut self, folder: bool) {
-        if self.dialog.is_none() {
+        if self.dialog.is_none() && self.job.is_none() {
             self.dialog = Some(if folder { super::folder_dialog::mod_folder() } else { super::folder_dialog::mod_archive() });
         }
     }
@@ -1989,6 +2026,7 @@ impl ModsManager {
         self.card = index;
         if let Some(path) = self.updates.get(&entry.id).filter(|_| self.is_installed(&entry.id)).cloned() {
             if self.job.is_none() {
+                self.stop_waiting();
                 let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 self.inspect_with(path, None, Some(entry), Some((name, true)));
             }
@@ -2010,6 +2048,7 @@ impl ModsManager {
         if self.job.is_some() {
             return;
         }
+        self.stop_waiting();
         let needs = self.missing_requirements(&entry);
         if !needs.is_empty() && entry_coming(&entry).is_none() {
             self.sheet = Some(Sheet::Requires { entry: Box::new(entry), needs, button: 0 });
@@ -2091,6 +2130,7 @@ impl ModsManager {
                 } else {
                     self.discard(&source);
                     self.join = None;
+                    self.then = None;
                     self.status = Some(("Nothing was installed.".to_string(), false));
                 }
             }
@@ -2917,6 +2957,72 @@ mod tests {
     }
 
     #[test]
+    fn an_unsupported_patch_installer_points_to_the_verified_zip() {
+        let dir = temp_profile("legacy-patch");
+        std::fs::create_dir_all(&dir).unwrap();
+        let ctx = ModContext::new(&dir, &dir.join("content"));
+        let path = dir.join("SWBF2-v1.3patch-r130.EXE");
+        std::fs::write(&path, b"placeholder").unwrap();
+        let err = inspect_mod(&ctx, Source::Path(path), None, None, None).err().unwrap();
+        assert!(err.contains("FEATURED") && err.contains("INSTALL") && err.contains("ZIP"), "{err}");
+        let patch = ctx.load_cached_catalogue().mods.into_iter().find(|e| e.id == "swbf2-unofficial-v13-patch").unwrap();
+        assert!(patch.is_one_click() && patch.download_urls[0].ends_with(".zip"));
+        assert!(ctx.list_installed().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_catalogue_download_checks_its_own_game_before_offering_install() {
+        let dir = temp_profile("catalogue-game");
+        let mut ctx = ModContext::new(&dir, &dir.join("content"));
+        ctx.prepared = Some([true, false]);
+        let path = dir.join("neutral");
+        std::fs::create_dir_all(path.join("side")).unwrap();
+        std::fs::write(path.join("side/aaa.lvl"), b"ucfb invented").unwrap();
+        let entry = catalogue_entry(r#"{"id":"pack","game":"swbf2","name":"Pack"}"#);
+        let looked = inspect_mod(&ctx, Source::Path(path), None, Some(entry), None).unwrap();
+        let mut manager = ModsManager::new(ctx, [true, false]);
+        manager.show_confirm(looked);
+        assert!(matches!(manager.sheet, Some(Sheet::Message { ref eyebrow, .. }) if eyebrow == "PREPARE THE GAME FIRST"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_later_package_part_keeps_a_disabled_mod_off() {
+        let dir = temp_profile("part-update");
+        let ctx = ModContext::new(&dir, &dir.join("content"));
+        install_record(&ctx, &record("ember-ridge", "Ember Ridge", GameFamily::Swbf2, &[]));
+        let mut manager = ModsManager::new(ctx, [true, true]);
+        let installed = manager.installed[0].clone();
+        assert!(!installed.enabled);
+        manager.sheet = Some(Sheet::Progress(Progress::new("INSTALLING".into(), "Ember Ridge".into(), false)));
+        manager.job_event(JobEvent::Installed(Ok(Box::new(installed))));
+        assert!(!manager.installed[0].enabled);
+        assert!(matches!(manager.sheet, Some(Sheet::Progress(ref p)) if p.detail.contains("installed and off")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stopping_a_dependency_download_or_losing_its_worker_cancels_the_followup() {
+        let dir = temp_profile("stopped-download");
+        let mut manager = ModsManager::new(ModContext::new(&dir, &dir.join("content")), [true, true]);
+        let entry = catalogue_entry(r#"{"id":"pack","game":"swbf2","name":"Pack"}"#);
+        let base = catalogue_entry(r#"{"id":"base","game":"swbf2","name":"Base"}"#);
+        manager.then = Some(entry.clone());
+        manager.waiting = Some(Waiting { entry: base, watch: None, last: std::time::Instant::now() });
+        manager.stop_waiting();
+        assert!(manager.then.is_none());
+        manager.then = Some(entry);
+        let (tx, rx) = mpsc::channel();
+        manager.job = Some(Job { rx, cancel: CancelToken::new(), catalogue_id: None });
+        drop(tx);
+        manager.poll();
+        assert!(manager.then.is_none() && manager.job.is_none());
+        assert!(matches!(manager.sheet, Some(Sheet::Message { error: true, .. })));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn downloads_watch_uses_engine_match_downloads_once_file_size_holds_still() {
         let dir = temp_profile("watch-real");
         let dl = dir.join("downloads");
@@ -2929,9 +3035,12 @@ mod tests {
         let mut watch = DownloadWatch::new(dl.clone());
         assert_eq!(watch.scan(&ctx, &entry), None, "existing files never count");
         std::fs::write(dl.join("Ember_Ridge_v2.7z.part"), b"partial").unwrap();
+        std::fs::write(dl.join("unrelated.EXE"), b"other download").unwrap();
+        assert_eq!(watch.scan(&ctx, &entry), None);
+        assert_eq!(watch.scan(&ctx, &entry), None, "a different download cannot claim the mod's identity");
         std::fs::write(dl.join("Ember_Ridge_v2.7z"), vec![0u8; 995]).unwrap();
         assert_eq!(watch.scan(&ctx, &entry), None, "waits until size holds still");
-        assert_eq!(watch.scan(&ctx, &entry), Some((dl.join("Ember_Ridge_v2.7z"), true)));
+        assert_eq!(watch.scan(&ctx, &entry), Some(dl.join("Ember_Ridge_v2.7z")));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -3080,7 +3189,8 @@ mod tests {
         let dir = temp_profile("prep-repl");
         let ctx = ModContext::new(&dir, &dir.join("content"));
         install_record(&ctx, &record("cobalt-sides", "Cobalt Sides", GameFamily::Swbf2, &["side/rep.lvl"]));
-        install_record(&ctx, &record("menu-skin", "Menu Skin", GameFamily::Swbf2, &["shell.lvl"]));
+        install_record(&ctx, &record("menu-skin", "Menu Skin", GameFamily::Swbf2, &["inshell.lvl"]));
+        install_record(&ctx, &record("new-missions", "New Missions", GameFamily::Swbf2, &["shell.lvl"]));
         let mut ready = record("ready-sides", "Ready Sides", GameFamily::Swbf2, &["side/cis.lvl"]);
         let generation = ctx.current_generation(GameFamily::Swbf2);
         ready.prepared_generation = Some(generation);
@@ -3092,6 +3202,10 @@ mod tests {
         let row_of = |m: &ModsManager, id: &str| m.shown_rows().iter().position(|r| r.record.id == id).unwrap();
 
         manager.row = row_of(&manager, "cobalt-sides");
+        assert!(manager.selected_needs_prepare());
+        assert_eq!(manager.footer_labels().1, "PREPARE");
+
+        manager.row = row_of(&manager, "new-missions");
         assert!(manager.selected_needs_prepare());
         assert_eq!(manager.footer_labels().1, "PREPARE");
 

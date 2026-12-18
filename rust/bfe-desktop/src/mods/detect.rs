@@ -198,7 +198,7 @@ fn in_shader_patch(lower: &str, roots: &BTreeSet<String>) -> bool {
 /// install: a separate tool's own folder with its program and libraries, for example. The
 /// Shader Patch's own library and programs are left out too: Battlefront Eternal draws the
 /// look it gives itself and never loads its library.
-fn program_files(files: &[SourceFileEntry]) -> Result<Vec<String>, String> {
+pub(super) fn program_files(files: &[SourceFileEntry]) -> Result<Vec<String>, String> {
     let game_folders = game_folders(files);
     let shader_patch = shader_patch_roots(files);
     let mut left_out = Vec::new();
@@ -312,8 +312,54 @@ fn is_variant_folder(root: &str) -> bool {
     })
 }
 
+/// An explicitly optional folder and, when present, the choice immediately below it.
+/// Match a word in the packaging, never a file name or a path inside game data.
+/// The broader variant hints (e.g. "Old" in a map's name) are too weak to drop add-ons.
+fn optional_branch(path: &str) -> Option<&str> {
+    for (end, _) in path.match_indices('/') {
+        let folder = file_name(&path[..end]);
+        if folder.eq_ignore_ascii_case("_lvl_pc") {
+            break;
+        }
+        if folder.split(|c: char| !c.is_alphanumeric()).any(|word| word.eq_ignore_ascii_case("optional")) {
+            let choice = path[end + 1..].split_once('/').map(|(name, _)| name);
+            return Some(match choice {
+                Some(name) if !name.eq_ignore_ascii_case("data") && !name.eq_ignore_ascii_case("_lvl_pc") => {
+                    &path[..end + 1 + name.len()]
+                }
+                _ => &path[..end],
+            });
+        }
+    }
+    None
+}
+
+/// Files to omit from discovery, by path. A separately supplied optional mod still
+/// works when there is no main add-on or replacement alongside it.
+fn bundled_options(files: &[SourceFileEntry]) -> BTreeMap<&str, &str> {
+    let mut options = BTreeMap::new();
+    let mut main = false;
+    for file in files {
+        let path = file.rel_path.as_str();
+        if let Some(branch) = optional_branch(path) {
+            options.insert(path, branch);
+        } else if !main {
+            let lower = path.to_ascii_lowercase();
+            main = file_name(&lower) == "addme.script"
+                || (!is_document(&lower)
+                    && !in_shader_patch_data(&lower)
+                    && classify_replacement(file_name(&lower)).is_some()
+                    && !is_variant_folder(parent_dir(&lower)));
+        }
+    }
+    if !main {
+        options.clear();
+    }
+    options
+}
+
 /// Every folder named `_lvl_pc` with files below it, as spelled in the source.
-fn lvl_pc_roots_of(files: &[SourceFileEntry]) -> BTreeSet<String> {
+fn lvl_pc_roots_of<'a>(files: impl IntoIterator<Item = &'a SourceFileEntry>) -> BTreeSet<String> {
     let mut roots = BTreeSet::new();
     for entry in files {
         let parts: Vec<&str> = entry.rel_path.split('/').collect();
@@ -450,13 +496,13 @@ fn classify_replacement(rel: &str) -> Option<ModReplacement> {
 }
 
 /// Whether `replaces` contains at least one replacement target that takes effect
-/// when prepared for `family` (menu-only `shell.lvl` files in 2005 are excluded).
+/// when prepared for `family`. The 2005 game reads mission tables from `shell.lvl`.
 pub fn has_preparable_replacements(replaces: &[ModReplacement], family: GameFamily) -> bool {
     replaces.iter().any(|rep| {
         let t = rep.target.as_str();
         match family {
             GameFamily::Swbf2 => {
-                !matches!(t, "shell.lvl" | "inshell.lvl" | "custom_gc_10.lvl")
+                !matches!(t, "inshell.lvl" | "custom_gc_10.lvl")
                     && !t.starts_with("movies/")
             }
             GameFamily::Swbf1 => t != "inshell.lvl",
@@ -464,9 +510,9 @@ pub fn has_preparable_replacements(replaces: &[ModReplacement], family: GameFami
     })
 }
 
-/// What the player is told of a mod whose add-ons only add missions to the game's own maps.
-pub const SCRIPT_ONLY_NOT_YET: &str = "This mod's add-ons only add missions to the game's own maps (no game files \
-     of their own): Battlefront Eternal cannot prepare those yet. They are kept with the mod.";
+/// An addme script alone is not a playable add-on.
+pub const SCRIPT_ONLY_NOT_YET: &str = "The add-on scripts have no game data to prepare. Add the complete mod, including \
+     its game files.";
 
 /// Whether an installed add-on folder (`addon_dir` below `source_dir`, "." for its top) has
 /// game files of its own beside its script: a `data/_lvl_pc` (or bare `_lvl_pc`) folder.
@@ -498,7 +544,9 @@ pub fn resolve_replacement_sources(
     data_roots: &[String],
 ) -> Result<BTreeMap<String, std::path::PathBuf>, String> {
     let listing = list_source_files(source_dir)?;
-    let lvl_pc_roots = lvl_pc_roots_of(&listing.files);
+    let optional = bundled_options(&listing.files);
+    let files = || listing.files.iter().filter(|f| !optional.contains_key(f.rel_path.as_str()));
+    let lvl_pc_roots = lvl_pc_roots_of(files());
     let data_addons: Vec<&String> = addon_dirs
         .iter()
         .filter(|dir| {
@@ -515,7 +563,7 @@ pub fn resolve_replacement_sources(
     };
     let mut groups: BTreeMap<String, RootFiles> = BTreeMap::new();
     let mut paths: BTreeMap<(String, String), std::path::PathBuf> = BTreeMap::new();
-    for entry in &listing.files {
+    for entry in files() {
         let lower = entry.rel_path.to_ascii_lowercase();
         let ext = extension(file_name(&lower));
         if PROGRAM_EXTENSIONS.contains(&ext) || is_document(&lower) || in_addon(&lower) || in_shader_patch_data(&lower) {
@@ -545,15 +593,16 @@ pub fn resolve_replacement_sources(
     Ok(out)
 }
 
-/// A plain note for a replacement that does not change a battle the way its
-/// author meant (shown with the mod).
-fn replacement_note(target: &str) -> Option<String> {
-    match target {
-        "shell.lvl" | "inshell.lvl" => Some(
-            "Battlefront Eternal draws its own menus: this mod's menu files (shell.lvl) are not used."
-                .to_string(),
-        ),
-        _ => None,
+pub(super) const SHELL_NOTE: &str = "Battlefront Eternal draws its own menus. In Battlefront II, it reads the mission \
+    list from shell.lvl, including supported eras and modes.";
+
+/// An installed mod may still have the old notices from before mission lists were read.
+pub(super) fn refresh_shell_notes(problems: &mut Vec<String>) {
+    problems.retain(|note| !(note.starts_with("Its add-on script (") && note.ends_with("cannot prepare yet. It is kept with the mod.")));
+    for note in problems {
+        if note == "Battlefront Eternal draws its own menus: this mod's menu files (shell.lvl) are not used." {
+            *note = SHELL_NOTE.to_string();
+        }
     }
 }
 
@@ -583,6 +632,21 @@ fn name_hint(path: &Path) -> Option<GameFamily> {
     } else {
         None
     }
+}
+
+/// Some replacement packs contain only files common to both games. Even an
+/// offline inspection can resolve a published archive name. This hint never
+/// assigns a mod id or substitutes for verifying a pinned archive.
+fn bundled_archive_game(path: &Path) -> Option<GameFamily> {
+    use crate::mods::catalogue::{bundled_catalogue, matches_file_name, Catalogue};
+
+    static BUNDLED: std::sync::OnceLock<Catalogue> = std::sync::OnceLock::new();
+    let name = path.file_name()?.to_str()?;
+    let mut games = BUNDLED.get_or_init(bundled_catalogue).mods.iter()
+        .filter(|entry| entry.sha256.is_none() && entry.file_names.iter().any(|n| matches_file_name(name, n)))
+        .map(|entry| entry.game);
+    let game = games.next()?;
+    games.all(|g| g == game).then_some(game)
 }
 
 /// A readable name from the archive's or folder's own name, else its first add-on's folder.
@@ -689,8 +753,7 @@ fn inspect_listing(
     if listing.files.is_empty() {
         return Err("This archive or folder is empty.".to_string());
     }
-    let left_out = program_files(&listing.files)?;
-    let left_out_set: BTreeSet<&str> = left_out.iter().map(String::as_str).collect();
+    let mut left_out = program_files(&listing.files)?;
     let mut warnings = Vec::new();
     if !left_out.is_empty() {
         warnings.push(format!(
@@ -699,12 +762,35 @@ fn inspect_listing(
         ));
     }
 
+    // Filter before finding add-ons, game markers and probes. An optional addme.script
+    // may be a substitute for the main script, and its data may be in a different tree.
+    let optional = bundled_options(&listing.files);
+    if !optional.is_empty() {
+        let branches: BTreeSet<_> = optional.values().copied().collect();
+        let names = branches.into_iter().map(|path| format!("\"{path}\"")).collect::<Vec<_>>().join(", ");
+        // An explicit options manifest may need these files for the player's choices.
+        let declared = listing.files.iter().any(|f| {
+            !optional.contains_key(f.rel_path.as_str())
+                && file_name(&f.rel_path).eq_ignore_ascii_case(crate::mods::options::OPTIONS_MANIFEST)
+        });
+        if declared {
+            warnings.push(format!("Optional files in {names} are kept for the mod's settings and left out of automatic discovery."));
+        } else {
+            left_out.extend(optional.keys().copied().filter(|path| !is_program(path)).map(str::to_string));
+            warnings.push(format!("Only the main mod is installed. Files in {names} are marked optional and skipped."));
+        }
+    }
+    let left_out_set: BTreeSet<&str> = left_out.iter().map(String::as_str).collect();
+    let files = || listing.files.iter().filter(|f| {
+        !left_out_set.contains(f.rel_path.as_str()) && !optional.contains_key(f.rel_path.as_str())
+    });
+
     // Folders below which the games read files: every `_lvl_pc` directory, by its
     // path as spelled in the source.
-    let lvl_pc_roots = lvl_pc_roots_of(&listing.files);
+    let lvl_pc_roots = lvl_pc_roots_of(files());
     let mut addme_scripts = Vec::new();
     let mut nested = Vec::new();
-    for entry in &listing.files {
+    for entry in files() {
         let lower = entry.rel_path.to_ascii_lowercase();
         if file_name(&lower) == "addme.script" {
             addme_scripts.push(entry.rel_path.clone());
@@ -714,9 +800,9 @@ fn inspect_listing(
         }
     }
 
-    // An add-on: addme.script with a `data/_lvl_pc` (or a bare `_lvl_pc`) beside it. One
-    // without game files of its own only adds missions to the game's own maps (new eras or
-    // modes): it is an add-on too, and the files around it stay what they are.
+    // A script without a data tree can accompany a patch. Keep the surrounding
+    // replacement archives available to the mission-list reader.
+    let mut scripts_without_data = Vec::new();
     let mut addon_dirs: Vec<String> = Vec::new();
     let mut data_addons: Vec<String> = Vec::new();
     let mut addon_roots: BTreeSet<String> = BTreeSet::new();
@@ -728,10 +814,7 @@ fn inspect_listing(
             data_addons.push(shown.clone());
             addon_roots.insert(root.clone());
         } else {
-            warnings.push(format!(
-                "Its add-on script ({script}) brings no game files of its own: it only adds missions to the game's \
-                 own maps, which Battlefront Eternal cannot prepare yet. It is kept with the mod."
-            ));
+            scripts_without_data.push(script);
         }
         addon_dirs.push(shown);
     }
@@ -742,18 +825,21 @@ fn inspect_listing(
 
     // Replacements: files below a `_lvl_pc` root outside the add-ons, a bare replacement tree
     // (or a map's own folder), or a loose archive the games read; by the folder they sit in.
-    let shader_patch = shader_patch_roots(&listing.files);
+    let mut shader_patch = false;
     let mut groups: BTreeMap<String, RootFiles> = BTreeMap::new();
     let mut notes: BTreeSet<String> = BTreeSet::new();
     let (mut swbf1_marks, mut swbf2_marks) = (0u32, 0u32);
     let mut probes: Vec<String> = addme_scripts.clone();
     let mut looks = false;
-    for entry in &listing.files {
+    for entry in files() {
         let lower = entry.rel_path.to_ascii_lowercase();
-        if file_name(&lower) == SHADER_PATCH_SETTINGS || extension(file_name(&lower)) == "spfx" {
+        if file_name(&lower) == SHADER_PATCH_SETTINGS {
+            shader_patch = true;
+            looks = true;
+        } else if extension(file_name(&lower)) == "spfx" {
             looks = true;
         }
-        if left_out_set.contains(entry.rel_path.as_str()) || is_document(&lower) || in_shader_patch_data(&lower) {
+        if is_document(&lower) || in_shader_patch_data(&lower) {
             continue;
         }
         let (root, rel, under_lvl_pc) = replacement_place(&entry.rel_path, &lvl_pc_roots);
@@ -795,15 +881,23 @@ fn inspect_listing(
     let mut data_roots: BTreeSet<String> =
         lvl_pc_roots.difference(&addon_roots).filter(|root| !aside_set.contains(root)).cloned().collect();
     data_roots.extend(kept.iter().map(|root| if root.is_empty() { ".".to_string() } else { root.clone() }));
-    for target in replaces.keys() {
-        if let Some(note) = replacement_note(target) {
-            notes.insert(note);
+    if replaces.contains_key("shell.lvl") {
+        notes.insert(SHELL_NOTE.to_string());
+    }
+    if replaces.contains_key("inshell.lvl") {
+        notes.insert("Battlefront Eternal draws its own menus and skips custom screens from inshell.lvl.".to_string());
+    }
+    if !replaces.contains_key("shell.lvl") {
+        for script in scripts_without_data {
+            warnings.push(format!(
+                "Kept {script} with the mod. Without its own game data this script cannot be prepared as a separate add-on."
+            ));
         }
     }
     // A look of its own (the Shader Patch, or its presets) is a mod too: kept for the look
     // it gives, with nothing to prepare.
     let look_only = addon_dirs.is_empty() && replaces.is_empty() && looks;
-    if !shader_patch.is_empty() {
+    if shader_patch {
         notes.insert(SHADER_PATCH_NOTE.to_string());
     } else if look_only {
         notes.insert(PRESETS_NOTE.to_string());
@@ -834,14 +928,11 @@ fn inspect_listing(
     if swbf1_marks == swbf2_marks && addme_scripts.is_empty() {
         // Its layout does not say: its smallest game archives may hold compiled scripts too
         // (read in the same pass as the others).
-        let mut small: Vec<&SourceFileEntry> = listing
-            .files
-            .iter()
+        let mut small: Vec<&SourceFileEntry> = files()
             .filter(|f| {
                 let lower = f.rel_path.to_ascii_lowercase();
                 extension(file_name(&lower)) == "lvl"
                     && f.size_bytes <= f64::from(MAX_PROBE_BYTES)
-                    && !left_out_set.contains(f.rel_path.as_str())
                     && !probes.contains(&f.rel_path)
             })
             .collect();
@@ -866,7 +957,10 @@ fn inspect_listing(
         GameFamily::Swbf2
     } else if swbf1_marks > swbf2_marks {
         GameFamily::Swbf1
-    } else if let Some(hint) = name_hint(source_path).or_else(|| title.and_then(|t| name_hint(Path::new(t)))) {
+    } else if let Some(hint) = name_hint(source_path)
+        .or_else(|| title.and_then(|t| name_hint(Path::new(t))))
+        .or_else(|| bundled_archive_game(source_path))
+    {
         hint
     } else {
         // The player says which game it is for; until then, the game that is prepared.
@@ -958,9 +1052,11 @@ mod tests {
         let extra = classify_replacement("v1.3patch_strings.lvl").unwrap();
         assert_eq!((extra.kind, extra.target.as_str()), (ModKind::Other, "v1.3patch_strings.lvl"));
 
-        let menu_only = [ModReplacement { kind: ModKind::Interface, target: "shell.lvl".into() }];
+        let shell = [ModReplacement { kind: ModKind::Interface, target: "shell.lvl".into() }];
+        assert!(has_preparable_replacements(&shell, GameFamily::Swbf2));
+        assert!(has_preparable_replacements(&shell, GameFamily::Swbf1));
+        let menu_only = [ModReplacement { kind: ModKind::Interface, target: "inshell.lvl".into() }];
         assert!(!has_preparable_replacements(&menu_only, GameFamily::Swbf2));
-        assert!(has_preparable_replacements(&menu_only, GameFamily::Swbf1));
         assert!(has_preparable_replacements(&[loose_side], GameFamily::Swbf2));
     }
 

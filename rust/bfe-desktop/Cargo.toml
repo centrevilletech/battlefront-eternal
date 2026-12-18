@@ -17,6 +17,7 @@ crate-type = ["rlib"]
 update-test-key = []
 
 [dependencies]
+inno-data = { git = "https://github.com/centrevilletech/inno-data", rev = "328aa1097ec3ec2421f077e3d505fd208fb3e8f8" }
 base64 = "0.22"
 basis-transcode = { path = "../basis-transcode" }
 bfe-family = { path = "../bfe-family" }

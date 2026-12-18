@@ -43,6 +43,8 @@ COLLISION_LISTS_VERSION = 16
 # prepared again. Only the map step places a map's and its props' collision primitives; an army's collision is
 # not refined (zero_world.place_shape keeps 16 sides unless the map step asks), so nothing else is.
 CYLINDERS_VERSION = 17
+# Mod roots use the same generation as the library. Only mods need new mission receipts.
+MOD_MISSIONS_VERSION = 18
 # Every generation since the first prepared files that still play (OLDEST_RULED), each with the rule
 # still_done applies for it. A generation step (content-version.json "swbf2") with no rule here stops the
 # preparation instead of keeping every step of an older tree and calling it the new generation.
@@ -53,6 +55,7 @@ GENERATION_RULES = {
     OWN_SOUND_VERSION: "the maps whose missions share a sound sub-level",
     COLLISION_LISTS_VERSION: "every map (collision lists)",
     CYLINDERS_VERSION: "every map (large cylinders)",
+    MOD_MISSIONS_VERSION: "mod missions only (keep every stock step)",
 }
 
 
@@ -175,15 +178,27 @@ def _normalize_lua_table(value):
     return value
 
 
+def _table_rows(value):
+    """Rows in Lua array order, including sparse lists and lists with extra named fields."""
+    if isinstance(value, dict) and value.get("$bfe") == "table" and isinstance(value.get("entries"), list):
+        indexed = [pair for pair in value["entries"] if isinstance(pair, list) and len(pair) == 2
+                   and (type(pair[0]) is int or isinstance(pair[0], float) and pair[0].is_integer())
+                   and pair[0] >= 1]
+        value = [row for _, row in sorted(indexed, key=lambda pair: pair[0])]
+    if not isinstance(value, list):
+        return []
+    return [_normalize_lua_table(row) for row in value if isinstance(row, dict)]
+
+
 def with_extended_tables(tables):
     """Return `tables` augmented with v1.3 fallback modes and eras that are absent from `tables`."""
-    modes = [_normalize_lua_table(m) for m in (tables.get("gMapModes") or []) if isinstance(_normalize_lua_table(m), dict)]
+    modes = _table_rows(tables.get("gMapModes"))
     have_mode_keys = {m.get("key") for m in modes if isinstance(m.get("key"), str)}
     for extra in V13_FALLBACK_MODES:
         if extra["key"] not in have_mode_keys:
             modes.append(dict(extra))
             have_mode_keys.add(extra["key"])
-    eras = [_normalize_lua_table(e) for e in (tables.get("gMapEras") or []) if isinstance(_normalize_lua_table(e), dict)]
+    eras = _table_rows(tables.get("gMapEras"))
     have_era_letters = {e.get("subst", "").lower() for e in eras if isinstance(e.get("subst"), str)}
     for ch in "abcdefghijklmnopqrstuvwxyz12":
         if ch not in have_era_letters:
@@ -205,7 +220,16 @@ def read_mission_list_tables(shell_path):
         if "ifs_era_handler" in scripts:
             preload = ("ifs_era_handler",)
     script, _ = MISSION_LIST
-    return read_script_globals(shell_path, script, LIST_GLOBALS, preload=preload)
+    if not preload:
+        return read_script_globals(shell_path, script, LIST_GLOBALS, preload=preload)
+    # The v1.3 handler also publishes its tables as custom_* globals. A shell may
+    # leave the public name empty until its menu initializes.
+    names = LIST_GLOBALS + tuple(f"custom_{key}" for key in LIST_GLOBALS)
+    values = read_script_globals(shell_path, script, names, preload=preload)
+    return with_extended_tables({
+        key: _table_rows(values.get(key)) or _table_rows(values.get(f"custom_{key}"))
+        for key in LIST_GLOBALS
+    })
 
 
 def mission_archive(map_id=None):
@@ -238,55 +262,60 @@ def opening_manifest(map_id, script=None):
 def list_missions(tables):
     """The missions a mission list offers, in its order: dicts with map, era (cw, gcw, or custom era letter),
     mode (the script's suffix), script, and whether the multiplayer list offers it too. `tables` holds LIST_GLOBALS."""
-    modes = []
-    for raw in tables.get("gMapModes") or []:
-        m = _normalize_lua_table(raw)
-        if isinstance(m, dict) and isinstance(m.get("key"), str) and isinstance(m.get("subst"), str):
-            modes.append((m["key"], m["subst"], m))
-    letters = []
-    for raw in tables.get("gMapEras") or []:
-        e = _normalize_lua_table(raw)
-        if isinstance(e, dict) and isinstance(e.get("subst"), str) and era_code(e["subst"]):
-            letters.append((e["subst"].lower(), e))
-    text = lambda table, key: table[key] if isinstance(table, dict) and isinstance(table.get(key), str) else None
+    modes = [(m["key"], m["subst"], m) for m in _table_rows(tables.get("gMapModes"))
+             if isinstance(m.get("key"), str) and isinstance(m.get("subst"), str)]
+    letters = [(e["subst"].lower(), e) for e in _table_rows(tables.get("gMapEras")) if era_code(e.get("subst"))]
+
+    def text(table, key):
+        return table.get(key) if isinstance(table.get(key), str) else None
+
+    def override(changes, key, short):
+        # The patch uses the full field name. Older add-ons use just the substitution.
+        for name in (key, short):
+            if isinstance(changes.get(name), dict):
+                return changes[name]
+        return {}
+
     online = {}
-    for raw in tables.get("mp_missionselect_listbox_contents") or []:
-        entry = _normalize_lua_table(raw)
-        if isinstance(entry, dict) and isinstance(entry.get("mapluafile"), str):
-            online[entry["mapluafile"]] = entry
+    for entry in _table_rows(tables.get("mp_missionselect_listbox_contents")):
+        pattern = text(entry, "mapluafile")
+        if pattern:
+            online.setdefault(pattern.lower(), set()).update(key for key, flag in entry.items() if flag)
     found = []
-    for raw in tables.get("sp_missionselect_listbox_contents") or []:
-        entry = _normalize_lua_table(raw)
-        pattern = entry.get("mapluafile") if isinstance(entry, dict) else None
-        if not isinstance(pattern, str) or pattern.count("%s") != 2:
+    for entry in _table_rows(tables.get("sp_missionselect_listbox_contents")):
+        pattern = text(entry, "mapluafile")
+        if not pattern or pattern.count("%s") != 2 or pattern.count("%") != 2:
             continue
         map_id = pattern.split("%", 1)[0].lower()
         changes = entry.get("change") if isinstance(entry.get("change"), dict) else {}
         for letter, era in letters:
             if not entry.get(f"era_{letter}"):
                 continue
-            era_override = changes.get(letter) if isinstance(changes.get(letter), dict) else {}
-            era_name = text(era_override, "name") or text(era, "showstr")
+            era_override = override(changes, f"era_{letter}", letter)
+            era_label = text(era_override, "name")
             for key, subst, mode in modes:
                 if entry.get(f"{key}_{letter}"):
-                    mode_override = changes.get(subst) if isinstance(changes.get(subst), dict) else {}
-                    mode_name = text(mode_override, "name") or text(mode, "showstr")
-                    mode_desc = text(mode_override, "desc") or text(mode, "descstr")
+                    mode_override = override(changes, key, subst)
+                    mode_label = text(mode_override, "name")
+                    mode_desc = text(mode_override, "about") or text(mode_override, "desc") or text(mode, "descstr")
                     found.append({"map": map_id, "era": era_code(letter), "mode": subst,
                                   "script": (pattern % (letter, subst)).lower(),
-                                  "online": bool(online.get(pattern, {}).get(f"{key}_{letter}")),
-                                  "modeName": mode_name, "modeDescription": mode_desc,
-                                  "eraName": era_name})
+                                  "online": f"{key}_{letter}" in online.get(pattern.lower(), ()),
+                                  "modeName": mode_label or text(mode, "showstr"), "modeDescription": mode_desc,
+                                  "eraName": era_label or text(era, "showstr"),
+                                  **({"eraLabel": era_label} if era_label else {}),
+                                  **({"modeLabel": mode_label} if mode_label else {})})
     return found
 
 
-def listed_missions(game=None):
+def listed_missions(game=None, *, tables=None):
     """Every mission the game's own Instant Action list offers whose script mission.lvl holds: list_missions
     rows, read by running the shell's mission list with the recording host."""
     from zero_scripts2 import script_index
     game = GAME if game is None else Path(game)
     _, archive = MISSION_LIST
-    tables = read_mission_list_tables(resolve(game, archive))
+    if tables is None:
+        tables = read_mission_list_tables(resolve(game, archive))
     present = script_index(resolve(game, "mission.lvl").read_bytes())
     return [row for row in list_missions(tables) if row["script"] in present]
 

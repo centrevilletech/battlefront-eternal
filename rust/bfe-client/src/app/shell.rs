@@ -2617,6 +2617,13 @@ impl ShellHost {
 
     /// A file or folder dropped onto the window in the menus: the mod manager looks at it.
     pub(super) fn drop_mod(&mut self, path: PathBuf, settings: &AppSettingsStore) {
+        // GET AND JOIN waits over the server browser and offers a drop just like Featured.
+        if let Some(mods) = self.mods.as_mut().filter(|m| m.join.is_some()) {
+            if matches!(mods.sheet, Some(super::mods_manager::Sheet::JoinWait)) && mods.waiting.is_some() {
+                mods.inspect_path(path);
+            }
+            return;
+        }
         if !matches!(self.app.current_screen(), ScreenId::Main | ScreenId::Mods) || self.app.popup.is_some() {
             return;
         }

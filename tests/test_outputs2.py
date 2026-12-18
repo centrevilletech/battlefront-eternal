@@ -199,7 +199,7 @@ class InventoryTests(unittest.TestCase):
 
     def test_an_older_generation_prepares_again_only_what_each_later_generation_changed(self):
         from zero_mission2 import (COLLISION_LISTS_VERSION, CYLINDERS_VERSION, HULL_RIGS_VERSION, MAPS_CURRENT_VERSION,
-                                   OWN_SOUND_VERSION, PREPARED_VERSION, still_done)
+                                   MOD_MISSIONS_VERSION, OWN_SOUND_VERSION, PREPARED_VERSION, still_done)
         done = ["map:alpha", "map:spa6", "map:spa60", "side:north", "effects:alpha", "common", "audio:alphabank"]
         kept = ["effects:alpha", "common", "audio:alphabank"]
         self.assertEqual(still_done(done, MAPS_CURRENT_VERSION - 1), kept)
@@ -213,7 +213,9 @@ class InventoryTests(unittest.TestCase):
         # 16 -> 17: every map again (large cylinders in its and its props' collision), and only the maps.
         self.assertEqual(still_done(done, COLLISION_LISTS_VERSION), ["side:north"] + kept)
         self.assertEqual(CYLINDERS_VERSION, COLLISION_LISTS_VERSION + 1)
-        if PREPARED_VERSION == CYLINDERS_VERSION:
+        # 17 -> 18 updates the mod mission list only.
+        self.assertEqual(MOD_MISSIONS_VERSION, CYLINDERS_VERSION + 1)
+        if PREPARED_VERSION == MOD_MISSIONS_VERSION:
             self.assertEqual(still_done(done, CYLINDERS_VERSION), done)
 
     def test_every_generation_the_tools_step_to_names_its_rule(self):

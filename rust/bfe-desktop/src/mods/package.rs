@@ -11,6 +11,8 @@
 //! from them with hard links (copies on a drive without them), so a part added later takes its
 //! place in the order whatever order the parts arrive in.
 
+mod inno;
+
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
@@ -40,6 +42,8 @@ pub enum LayerSource {
     Installer(PathBuf),
     /// An installer program inside an archive or folder the player gave (its path there).
     Inside { archive: PathBuf, format: SourceFormat, rel: String },
+    /// A supported legacy Inno data stream, standalone or a named ZIP member.
+    Inno { archive: PathBuf, member: Option<String> },
     /// A plain archive or folder (a part of a package that is not an installer).
     Plain(PathBuf),
     /// A layer installed before, kept when another part is added (its folder).
@@ -155,7 +159,11 @@ pub fn open_layers(path: &Path, part: u32) -> Result<Option<Vec<Layer>>, String>
         let file = File::open(path).map_err(|e| format!("Failed opening {}: {e}", path.display()))?;
         let len = file.metadata().ok().and_then(|m| usize::try_from(m.len()).ok()).ok_or("Failed reading the installer.")?;
         let mut reader = BufReader::with_capacity(1 << 16, file);
-        let info = installer::read_installer(&mut reader, len)?;
+        let opened = installer::open_installer(&mut reader, len)?;
+        if matches!(opened, Opened::Other(Some(installer::INNO))) {
+            return Ok(Some(number(vec![inno::layer(path, &name, None, len as f64, false)?], part)));
+        }
+        let info = installer::archive_info(opened)?;
         let listing = if info.kind.holds_7z() {
             let mut window = Window::new(reader, info.start, info.end).map_err(|e| format!("Failed reading {name}: {e}"))?;
             list_7z_source(&mut window, SourceFormat::Installer)?
@@ -199,6 +207,12 @@ pub fn open_layers(path: &Path, part: u32) -> Result<Option<Vec<Layer>>, String>
         ));
     }
     let sizes: BTreeMap<&str, f64> = listing.files.iter().map(|f| (f.rel_path.as_str(), f.size_bytes)).collect();
+    if format == SourceFormat::Zip {
+        if let Some((member, patch)) = inno::dark_times(&candidates)? {
+            let layer = inno::layer(path, &name, Some(member), sizes[member], patch)?;
+            return Ok(Some(number(vec![layer], part)));
+        }
+    }
     let mut layers = Vec::new();
     let mut refused: Option<String> = None;
     let mut launcher: Option<String> = None;
@@ -572,6 +586,8 @@ pub fn layer_bytes(layer: &Layer, skip: &BTreeSet<String>) -> f64 {
     let kept: f64 = layer.listing.files.iter().filter(|f| !skip.contains(&f.rel_path)).map(|f| f.size_bytes).sum();
     match layer.source {
         LayerSource::Inside { .. } => kept + layer.part.bytes,
+        // The solid reader writes the data tree before removing optional files.
+        LayerSource::Inno { .. } => layer.listing.total_bytes,
         _ => kept,
     }
 }
@@ -681,7 +697,8 @@ pub fn unpack_layers(
                 let _ = fs::remove_file(&program);
                 result?;
             }
-            LayerSource::Installed(dir) => link_tree(dir, &dest, &layer.listing)?,
+            LayerSource::Inno { .. } => inno::unpack(layer, work, &dest, &skip, cancel, &mut report)?,
+            LayerSource::Installed(dir) => link_tree(dir, &dest, &layer.listing, &skip)?,
         }
         let kept: f64 = layer.listing.files.iter().filter(|f| !skip.contains(&f.rel_path)).map(|f| f.size_bytes).sum();
         done.set(base + kept);
@@ -720,10 +737,12 @@ fn unpack_extras(
     Ok(())
 }
 
-/// Links (or, on a drive without links, copies) every file of `listing` from `from` to `to`.
-fn link_tree(from: &Path, to: &Path, listing: &SourceListing) -> Result<(), String> {
+/// A retained part may now sit alongside a main part that makes some of its files optional.
+fn link_tree(from: &Path, to: &Path, listing: &SourceListing, skip: &BTreeSet<String>) -> Result<(), String> {
     for file in &listing.files {
-        place(&from.join(&file.rel_path), &to.join(&file.rel_path))?;
+        if !skip.contains(&file.rel_path) {
+            place(&from.join(&file.rel_path), &to.join(&file.rel_path))?;
+        }
     }
     Ok(())
 }

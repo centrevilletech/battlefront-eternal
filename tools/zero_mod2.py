@@ -68,7 +68,8 @@ RECEIPT = ".prepare-mod.json"
 # changes at once, so 6 names both: the worlds an add-on map's missions read, whatever their names
 # (world_plans), and a replaced space sky prepares the space maps again; and v1.3 extra eras/modes/missions,
 # scoped per-addon sides, companion interface HUD/audio config.
-RECEIPT_VERSION = 6
+# 7 includes missions offered by a replacement shell and the add-on's era and mode labels.
+RECEIPT_VERSION = 7
 # The Shader Patch settings a mod ships, and the post effects prepared from them.
 SHADER_PATCH = "BFE_MOD_SHADER_PATCH"
 MOD_NAME = "BFE_MOD_NAME"
@@ -380,7 +381,11 @@ def dc_sides(manifest):
 def text(locl, key, fallback):
     """A text table's wording for `key` (its tables are keyed by the key's FNV-1a hash), else `fallback`."""
     from zero_hash import fnv1a
-    found = locl.get(fnv1a(key)) if isinstance(key, str) else None
+    try:
+        found = locl.get(fnv1a(key)) if isinstance(key, str) else None
+    except UnicodeEncodeError:
+        # Literal labels need not fit the game's single-byte localization keys.
+        return fallback
     return found.strip() if isinstance(found, str) and found.strip() else fallback
 
 
@@ -471,6 +476,26 @@ def map_name(locl, map_id):
     """The map's name as its add-on's text names it (`mapname.name.<map>`, as the loading screen reads
     it), else its id in capitals."""
     return text(locl, f"mapname.name.{map_id}", map_id.upper())
+
+
+def menu_missions(rows, finished, locl):
+    """Prepare one receipt entry per mission whose setup was recorded, preferring the add-on's own entry."""
+    missions = {}
+    for row in rows:
+        mission_id = f"swbf2/{row['map']}:{row['era']}:{row['mode']}"
+        if mission_id in missions:
+            continue
+        ready = f"map:{row['map']}" in finished and f"effects:{row['map']}" in finished
+        # A v1.3 change.name can be either a localization key or a literal name.
+        missions[mission_id] = {
+            "id": mission_id,
+            **{k: row[k] for k in ("map", "era", "mode", "script", "online", "addOn") if k in row},
+            "mapName": map_name(locl, row.get("nameOf", row["map"])),
+            "modeName": text(locl, row.get("modeName"), row.get("modeLabel") or row["mode"]),
+            "eraName": text(locl, row.get("eraName"), row.get("eraLabel") or row["era"]),
+            "prepared": ready, "plays": ready,
+        }
+    return list(missions.values())
 
 
 def install(work, root):
@@ -633,7 +658,7 @@ def prepare_mod(args):
 
     _, shell_archive = MISSION_LIST
     stock_tables = read_mission_list_tables(resolve(GAME, shell_archive))
-    stock_listed = listed_missions(GAME)
+    stock_listed = listed_missions(GAME, tables=stock_tables)
     stock_maps = {row["map"] for row in stock_listed}
     stock_scripts = {row["script"] for row in stock_listed}
     stock_by_map = {}
@@ -669,7 +694,7 @@ def prepare_mod(args):
         if plan and (plan["shell_lvl"] or plan["mission_lvl"]):
             try:
                 active_tables = read_mission_list_tables(resolve(active_lvl_pc, shell_archive))
-                active_listed = listed_missions(active_lvl_pc)
+                active_listed = listed_missions(active_lvl_pc, tables=active_tables)
                 added_stock_rows = [row for row in active_listed if row["script"] not in stock_scripts]
             except (OSError, ValueError, RuntimeError) as error:
                 problems.append(f"shell.lvl: could not read extended mission list ({error})")
@@ -790,6 +815,7 @@ def prepare_mod(args):
             replace_worlds.add(row["map"])
         active_mission_lvl = resolve(active_lvl_pc, "mission.lvl")
         replace_map_manifests = {}
+        recorded_replacements = set()
         extra_needed_sides = {}
         for map_id in sorted(replace_worlds):
             map_rows = active_by_map.get(map_id) or []
@@ -808,6 +834,7 @@ def prepare_mod(args):
                     problems.append(f"{row['script']}: its setup could not be recorded ({error})")
                     continue
                 recorded_for_map.append(manifest)
+                recorded_replacements.add(row["script"])
                 for side, names in mission_assets(manifest, map_id)["sides"].items():
                     units = extra_needed_sides.setdefault(side, [])
                     for raw_name in names:
@@ -1135,35 +1162,18 @@ def prepare_mod(args):
         rmtree(PUBLIC / ".locks", ignore_errors=True)
 
     finished = set(state["done"])
-    missions = []
-    for row in recorded:
-        ready = f"map:{row['map']}" in finished and f"effects:{row['map']}" in finished
-        missions.append({"id": f"swbf2/{row['map']}:{row['era']}:{row['mode']}",
-                         **{k: row[k] for k in ("map", "era", "mode", "script", "online", "addOn")},
-                         "mapName": map_name(locl, row.get("nameOf", row["map"])), "modeName": text(locl, row.get("modeName"), row["mode"]),
-                         "eraName": text(locl, row.get("eraName"), row["era"]), "prepared": ready, "plays": ready})
-    if added_stock_rows:
-        try:
-            existing_missions = json.loads((PUBLIC / "missions.json").read_bytes()).get("missions") or []
-        except (OSError, ValueError, AttributeError):
-            existing_missions = []
-        by_id = {
-            e["id"]: e for e in existing_missions if isinstance(e, dict) and isinstance(e.get("id"), str)
-        }
-        for row in added_stock_rows:
-            ready = f"map:{row['map']}" in finished and f"effects:{row['map']}" in finished
-            entry = {
-                "id": f"swbf2/{row['map']}:{row['era']}:{row['mode']}",
-                "map": row["map"],
-                "era": row["era"],
-                "mode": row["mode"],
-                "script": row["script"],
-                "online": row["online"],
-                "prepared": ready,
-                "plays": ready,
-            }
-            by_id[entry["id"]] = entry
-        save(PUBLIC / "missions.json", {"version": 2, "missions": [by_id[k] for k in sorted(by_id)]})
+    # A patch can expose missions already in the game's mission.lvl without
+    # bringing a single add-on map. Keep them in both the menu's receipt and
+    # the replacement overlay. A failed recording must not inherit another
+    # mission's successful map and effects steps, even on a resumed run.
+    added = [row for row in added_stock_rows if row["script"] in recorded_replacements]
+    missions = menu_missions(recorded + added, finished, locl)
+    shell_missions = [{k: row[k] for k in ("id", "map", "era", "mode", "script", "online", "prepared", "plays")}
+                      for row in missions if "addOn" not in row]
+    if shell_missions:
+        save(PUBLIC / "missions.json", {"version": 2, "missions": shell_missions})
+    else:
+        (PUBLIC / "missions.json").unlink(missing_ok=True)
     complete = not failures and all(s[0] in finished for s in steps)
     # What the class looks step met (tools/zero_mod_skins.py), and the user scripts it does not read.
     for problem in zero_mod_skins.unread_scripts(options_spec, replaces) + (

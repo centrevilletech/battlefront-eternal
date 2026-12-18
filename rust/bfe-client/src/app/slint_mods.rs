@@ -513,7 +513,7 @@ pub(super) fn sync(root: &GameUi, ui: &mut ModsUi, mgr: &mut ModsManager) {
     );
     set_text(
         model.get_formats_line(),
-        "Reads .zip, .7z and .rar archives and folders, at any depth. Program files (.exe, .dll) are never installed or run.",
+        "Reads .zip, .7z, .rar, supported .exe installers, .bin parts and folders. Programs are never installed or run.",
         |s| model.set_formats_line(s),
     );
 
@@ -588,8 +588,7 @@ fn sync_detail(
         let size = size_line(e);
         if !size.is_empty() {
             let format = e.archive_format.as_deref().map(|f| match f {
-                "exe-installer" | "exe" => " (an installer program: the game takes the folder it installs, never the program)".to_string(),
-                "exe-sfx" => " (a self-unpacking program: unpack it, then add the folder)".to_string(),
+                "exe-installer" | "exe" | "exe-sfx" => " (installer, read as data when supported and never run)".to_string(),
                 other => format!(" ({} archive)", other.to_uppercase()),
             }).unwrap_or_default();
             list.push(fact("SIZE", format!("{size}{format}")));

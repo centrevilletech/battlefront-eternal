@@ -19,7 +19,7 @@ enum Kind {
     ImportFile,
     /// Where to save the export (`showSaveDialog` in `runContentTransfer`).
     ExportFile,
-    /// A mod's archive for the mod manager (`.zip`, `.7z`, `.rar`).
+    /// A mod's archive, installer or part for the mod manager.
     ModArchive,
     /// A mod's unpacked folder for the mod manager.
     ModFolder,
@@ -75,8 +75,38 @@ pub fn mod_archive() -> Receiver<Result<Option<PathBuf>, String>> {
 pub fn mod_folder() -> Receiver<Result<Option<PathBuf>, String>> {
     request(|reply| Request::Choose(Kind::ModFolder, reply))
 }
-const MOD_ARCHIVE_TITLE: &str = "Add a mod: choose its archive";
+/// Keep the native panels and the Downloads watcher in sync. Installers are opened
+/// by the archive reader as data and never launched.
+pub(super) const MOD_EXTENSIONS: [&str; 5] = ["zip", "7z", "rar", "exe", "bin"];
+const MOD_ARCHIVE_TITLE: &str = "Add a mod: choose its archive, installer or part";
 const MOD_FOLDER_TITLE: &str = "Add a mod: choose its folder";
+
+#[cfg(any(target_os = "linux", test))]
+fn mod_patterns() -> Vec<String> {
+    let mut patterns = Vec::new();
+    for ext in MOD_EXTENSIONS {
+        let mut variants = vec!["*.".to_string()];
+        for c in ext.chars() {
+            if c.is_ascii_lowercase() {
+                let upper = variants.iter().map(|s| format!("{s}{}", c.to_ascii_uppercase())).collect::<Vec<_>>();
+                variants.iter_mut().for_each(|s| s.push(c));
+                variants.extend(upper);
+            } else {
+                variants.iter_mut().for_each(|s| s.push(c));
+            }
+        }
+        patterns.extend(variants);
+    }
+    patterns
+}
+
+#[test]
+fn mod_chooser_accepts_installer_parts_and_mixed_case_archive_names() {
+    let patterns = mod_patterns();
+    for pattern in ["*.exe", "*.BIN", "*.7Z", "*.Zip", "*.RaR"] {
+        assert!(patterns.iter().any(|p| p == pattern), "{pattern}");
+    }
+}
 
 /// The user's downloads folder (`app.getPath("downloads")`): `XDG_DOWNLOAD_DIR`, the
 /// `user-dirs.dirs` entry, or `~/Downloads`.
@@ -224,10 +254,11 @@ fn choose_native(kind: Kind) -> Result<Option<PathBuf>, String> {
                 set_name(filter, c"Battlefront Eternal content".as_ptr());
                 add_pattern(filter, c"*.bfepack".as_ptr());
             } else if kind == Kind::ModArchive {
-                set_name(filter, c"Mod archives".as_ptr());
-                add_pattern(filter, c"*.zip".as_ptr());
-                add_pattern(filter, c"*.7z".as_ptr());
-                add_pattern(filter, c"*.rar".as_ptr());
+                set_name(filter, c"Mod archives, installers and parts".as_ptr());
+                // GTK patterns are case sensitive, including on mixed-case downloads.
+                for pattern in mod_patterns() {
+                    add_pattern(filter, CString::new(pattern).unwrap().as_ptr());
+                }
             } else {
                 set_name(filter, c"Battlefront Eternal content export".as_ptr());
                 add_pattern(filter, c"*.bfepack".as_ptr());
@@ -287,7 +318,8 @@ fn choose_native(kind: Kind) -> Result<Option<PathBuf>, String> {
         }
         Kind::ModArchive => {
             let start = downloads_dir().map(|d| d.to_string_lossy().replace('\'', "''")).unwrap_or_default();
-            format!("{prelude}$d=New-Object System.Windows.Forms.OpenFileDialog; $d.Title='{MOD_ARCHIVE_TITLE}'; $d.Filter='Mod archives|*.zip;*.7z;*.rar'; $d.InitialDirectory='{start}'; if($d.ShowDialog() -eq 'OK'){{[Console]::Write($d.FileName)}}")
+            let patterns = MOD_EXTENSIONS.map(|ext| format!("*.{ext}")).join(";");
+            format!("{prelude}$d=New-Object System.Windows.Forms.OpenFileDialog; $d.Title='{MOD_ARCHIVE_TITLE}'; $d.Filter='Mod archives, installers and parts|{patterns}'; $d.InitialDirectory='{start}'; if($d.ShowDialog() -eq 'OK'){{[Console]::Write($d.FileName)}}")
         }
         Kind::ModFolder => format!("{prelude}$d=New-Object System.Windows.Forms.FolderBrowserDialog; $d.Description='{MOD_FOLDER_TITLE}'; $d.ShowNewFolderButton=$false; if($d.ShowDialog() -eq 'OK'){{[Console]::Write($d.SelectedPath)}}"),
     };
@@ -337,7 +369,10 @@ fn choose_native(kind: Kind) -> Result<Option<PathBuf>, String> {
                 .unwrap_or_default();
             format!("POSIX path of (choose file name with prompt \"Export prepared game content\" default name {}{place})", applescript_text(EXPORT_NAME))
         }
-        Kind::ModArchive => format!("POSIX path of (choose file with prompt {} of type {{\"zip\", \"7z\", \"rar\"}})", applescript_text(MOD_ARCHIVE_TITLE)),
+        Kind::ModArchive => {
+            let types = MOD_EXTENSIONS.map(applescript_text).join(", ");
+            format!("POSIX path of (choose file with prompt {} of type {{{types}}})", applescript_text(MOD_ARCHIVE_TITLE))
+        }
         Kind::ModFolder => format!("POSIX path of (choose folder with prompt {})", applescript_text(MOD_FOLDER_TITLE)),
     };
     Ok(applescript(&expression)?.filter(|path| !path.is_empty()).map(PathBuf::from))

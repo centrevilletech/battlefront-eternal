@@ -327,10 +327,10 @@ mouse, keyboard or controller across all three menu looks.
   `rust/bfe-script`, the engine's pure-Rust, sandboxed, deterministic Lua
   5.0.3 virtual machine (`#![forbid(unsafe_code)]`). Battlefront (2004)
   add-on Lua 4.0 scripts (`addme.script` and `mission.lvl`) are read during
-  preparation and played on the engine's Conquest rules. Custom eras and
-  extra modes from the Unofficial v1.3 Patch are not wired into the mission
-  list yet, and `shell.lvl` menu replacements have no effect because
-  Battlefront Eternal draws its own menus.
+  preparation and played on the engine's Conquest rules. For the 2005 game,
+  Instant Action lists prepared missions from the Unofficial v1.3 Patch and
+  add-ons that define custom eras and modes. Battlefront Eternal draws its
+  own menus.
 - **Classic is never touched.** Every mod prepares in its own folder beside
   your game library, never inside it or your Steam/GOG install. One
   **CLASSIC ONLY** switch in the manager and on Instant Action turns every
@@ -568,7 +568,7 @@ Yes. Battlefront Eternal plays both *Star Wars: Battlefront* (2004) and *Star Wa
 Battlefront (2004) runs all 17 maps (the 16 original maps plus Jabba's Palace) and all 30 Conquest battles. Battlefront II (2005) runs all 24 maps (18 ground and 6 Space) and all 89 of its Instant Action missions across Conquest, 2-flag CTF, 1-flag CTF, Hunt, XL, Hero Assault and Space Assault.
 
 **Do mods and custom maps work? Do their Lua scripts run?**
-Yes. The built-in **MODS** manager supports community add-on maps and replacement mods for both games from folders, ZIP, 7z and RAR archives, with one-switch **CLASSIC ONLY** and online **Get and join**. Battlefront II (2005) add-on maps and replacement `mission.lvl` mods run their compiled Lua 5.0 mission scripts on `rust/bfe-script`, the engine's sandboxed pure-Rust Lua 5.0.3 VM (2004 Lua 4.0 scripts are read at preparation; Unofficial v1.3 Patch custom eras/modes and `shell.lvl` menu scripts are not wired yet, and executables/DLLs are refused by design).
+Yes. The built-in **MODS** manager supports community add-on maps and replacement mods for both games from folders, ZIP, 7z and RAR archives, with one-switch **CLASSIC ONLY** and online **Get and join**. Battlefront II (2005) add-on maps and replacement `mission.lvl` mods run their compiled Lua 5.0 mission scripts on `rust/bfe-script`, the engine's sandboxed pure-Rust Lua 5.0.3 VM. Instant Action supports custom eras and modes declared by v1.3 add-ons. The 2004 game's Lua 4.0 scripts are read during preparation. Battlefront Eternal draws its own menus and never runs mod installers or loads injected libraries.
 
 **How many players online?**
 Up to 64 players (32 a side) per server, with bots filling empty slots, running on a 60 Hz server-authoritative encrypted UDP transport with a server browser, LAN discovery, NAT hole punching and a relay.

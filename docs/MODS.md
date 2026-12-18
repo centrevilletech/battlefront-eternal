@@ -33,6 +33,13 @@ mod automatically:
   `addme.script` to discover its missions. For Battlefront (2004) add-on maps,
   compiled Lua 4.0 scripts (`addme.script` and `mission.lvl`) are read during
   preparation and played on the engine's Conquest rules.
+- **Unofficial v1.3 Patch (2005).** Install the patch ZIP from **FEATURED**
+  and enable it alongside any add-on that requires it. The patch can add
+  missions to the game's own maps even when installed on its own. Add-ons
+  can also supply custom eras and modes on new or existing maps. Instant
+  Action lists missions whose scripts are present and whose preparation
+  succeeds. Some missions still need [additional scripting functions](scripts.md#what-is-planned-not-yet-implemented)
+  to play correctly. After updating, choose **PREPARE** for older mods if prompted.
 - **Classic is never touched:** mods prepare beside your prepared library,
   never inside it and never inside your Steam or GOG folder. Flipping
   **CLASSIC ONLY** at the top of Installed or in the Instant Action footer
@@ -48,9 +55,9 @@ mod automatically:
   each look it left to the mod.
 - **Audio and menus:** a mod's own sound gets its own Enhanced version when
   the mod is prepared, unless a sound already has the full band, which then
-  plays as the mod made it. Replacements of `shell.lvl` menus install with a
-  notice that they have no effect, because Battlefront Eternal draws its own
-  menus.
+  plays as the mod made it. Battlefront Eternal reads the 2005 mission
+  list from `shell.lvl` and draws its own menus. Replacement menu screens
+  and controls have no effect.
 - **Shader Patch look (2005):** a mod that ships settings for the Shader
   Patch (an open-source replacement renderer for the 2005 game, such as
   "STAR WARS Battlefront 2 Remaster" by Harrisonfog does) gets the post
@@ -89,29 +96,27 @@ mod automatically:
   `GameData` folder, or beside a `data/_lvl_pc` tree). A separate tool's own
   folder (a configurator with its program and libraries) is simply left out
   with a "program files left out" note.
-- **Installers are opened, never run:** a mod published as a Windows
-  installer is read as data when it is a Paquet Builder package or a 7-Zip
-  self-extractor: its files are taken from the archive inside the program and
-  installed like any other mod's, and nothing in the installer is ever run.
-  Other installers (Inno Setup, NSIS, InstallShield, WiX, Windows Installer
-  `.msi`, WinRAR or ZIP self-extractors) are named and refused; add the mod's
-  `.zip`/`.7z`, or the folder the installer fills, instead. Shortcuts and
-  screen settings an installer would make are not needed.
+- **Installer files** are opened as archives. Battlefront Eternal never runs
+  their programs. It reads Paquet Builder, self-extracting 7-Zip, ZIP and
+  WinRAR archives, and selected older Inno Setup packages. For Conversion
+  Pack 2.0, add `ConvoPackInstaller.exe`. For Dark Times II, add the whole
+  ZIP. The installer for the older r129 patch inside that ZIP is skipped.
+  Use the Unofficial v1.3 Patch r130 ZIP from Featured before either mod.
+  The r130 EXE has multiple variants and is refused. For other unsupported
+  installers, add a data archive or a folder containing the game files.
 - **Packages in several parts:** a download holding several installers, or an
   installer with its parts beside it as plain 7z archives (for example
   `.bin` files), installs as one mod, parts applied in their order (the part
   number in their names). A mod the catalogue lists in parts (each its own
   download) also ends up as one mod: add the parts in any order, each one
   joins the mod and is laid in its place, and the mod says which parts are
-  still missing. It prepares on its own once every part is in, or when you
-  choose **PREPARE**.
+  still missing. It prepares on its own once every required part is in, or
+  when you choose **PREPARE**. Harrisonfog's Remaster needs the maps,
+  sides and space parts. You can add the Umbara DLC later.
 - **Shader Patch settings are kept as data:** when a part packs the Shader
   Patch, its settings, its effects preset and its data folder are installed
   with the mod so the mod's look can be carried by Battlefront Eternal's own
   renderer. Its libraries and programs are never installed or loaded.
-- **Still in progress:** custom eras and extra game modes provided by the
-  Unofficial v1.3 Patch for dependent mods are not yet wired into the mission
-  list.
 
 ## Getting and managing mods
 
@@ -157,10 +162,10 @@ images are bundled with the app).
   and your choices for it (on or off, load order, its options) are kept.
 - **One list for every client version:** the client never uses a catalogue
   older than the one built into it (by the catalogue's `updated_at`). Each
-  client also has a catalogue level (2 from the December 2026 preview, which
-  reads installer programs as data and packages in several downloads). An
-  entry with `supported_from_level` is supported on a client at or above
-  that level; a client below it shows the mod as coming, needing the latest
+  client also has a catalogue level. Level 2 reads supported installers as
+  data and combines packages from several downloads. Level 3 adds custom
+  v1.3 eras and modes on existing maps. A client at or above an entry's
+  `supported_from_level` offers the mod. Older clients ask for the latest
   Battlefront Eternal update. Such an entry keeps `"support": "later"` and
   `"support_note": "the latest Battlefront Eternal update"` for clients from
   before levels, which read only those two fields.
