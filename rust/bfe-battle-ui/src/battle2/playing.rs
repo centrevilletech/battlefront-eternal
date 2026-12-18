@@ -21,11 +21,11 @@ pub(super) fn draw(
     // Bound labels attached to instruments before admitting optional lists into the frame.
     p.glyph_limit = 32;
     let body = v.body.as_ref();
-    // First, so it tints the battle and every instrument stays on top of it.
-    hurt(p, v, f, &mut memory.hurt);
     let first = p.surface.batch_mut().count;
     let scoped = v.vehicle.is_none() && v.aim.scope.is_some_and(|name| scope_overlay(p, name));
     p.surface.batch_mut().mark(first, Anchor::Aim(CENTRE));
+    // Above the scope's opaque surround, below the reticle and instruments.
+    hurt(p, v, f, &mut memory.hurt);
     let show_reticle = v.vehicle.is_some()
         || body.is_some_and(|b| {
             !b.reticle.is_empty() || !b.slots.iter().flatten().any(|s| s.kind == SlotKind::Saber)
@@ -401,74 +401,109 @@ fn leaving(p: &mut Painter<'_>, v: &BattleView<'_>, f: f32, memory: &mut Leaving
     p.set_line(setting, centre, [0.; 2], color, format_args!("{text}"));
 }
 
-/// The player's own soldier as last observed (his life, the tick and his health), and the
-/// battle seconds his latest loss of health landed.
-#[derive(Clone, Copy, Debug, Default)]
-pub(super) struct Hurt {
-    seen: Option<(super::Subject, u32, f32)>,
-    since: Option<f64>,
+/// Slots and generations can coincide across soldier, ground and space registries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Controlled {
+    Soldier(super::Subject),
+    Ground(super::Subject),
+    Craft(super::Subject),
+    Turret(super::Subject),
 }
 
-/// The red's opacity on the tick the loss lands, and the seconds it takes to fade out.
-pub(super) const HURT_PEAK: f64 = 0.3;
-pub(super) const HURT_FADE: f64 = 0.4;
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Hurt {
+    seen: Option<(Controlled, u32, f32)>,
+    since: Option<u32>,
+}
+
 /// An awarded hero's lifetime debit, 10 health a second taken off without any damage
-/// (`bfe_sim` `battle::rules::hero_health::LIFETIME_DEBIT_PER_SECOND`), per tick: a loss no
-/// larger per elapsed tick is no hurt (online the role does not tell an awarded hero).
-pub(super) const HURT_DRAIN_PER_TICK: f32 = 10. / 60.;
+/// (`bfe_sim` `battle::rules::hero_health::LIFETIME_DEBIT_PER_SECOND`), per tick. Online
+/// the role does not distinguish awarded heroes. Confirmed contacts bypass this filter.
+const HURT_DRAIN_PER_TICK: f32 = 10. / 60.;
 
 impl Hurt {
-    fn opacity(&mut self, body: Option<(super::Subject, f32)>, tick: u32, fraction: f32) -> f64 {
-        let Some((subject, health)) = body.filter(|(_, hp)| hp.is_finite()) else {
+    fn strength(&mut self, observed: Option<(Controlled, f32)>, hit: Option<u32>, tick: u32, fraction: f32) -> f64 {
+        let Some((subject, health)) = observed.filter(|(_, hp)| hp.is_finite()) else {
             *self = Self::default();
             return 0.;
         };
         match self.seen {
             Some((last_subject, last_tick, last)) if last_subject == subject && last_tick <= tick => {
-                let elapsed = tick - last_tick;
-                if elapsed > 0 && last - health > HURT_DRAIN_PER_TICK * elapsed as f32 + 1e-3 {
-                    self.since = Some(f64::from(tick) / 60.);
+                // Corrections can change health on the same displayed tick. Ground hull
+                // health is already a fraction, so never apply the soldier's debit to it.
+                let threshold = if matches!(subject, Controlled::Soldier(_)) {
+                    HURT_DRAIN_PER_TICK * (tick - last_tick).max(1) as f32 + 1e-3
+                } else {
+                    0.
+                };
+                if last - health > threshold {
+                    self.since = Some(tick);
                 }
             }
             _ => self.since = None,
         }
         self.seen = Some((subject, tick, health));
+        if matches!(subject, Controlled::Soldier(_)) {
+            self.since = self.since.max(hit.filter(|&at| at <= tick));
+        }
         let Some(since) = self.since else { return 0. };
         let frac = if fraction.is_finite() { fraction.clamp(0., 1.) } else { 0. };
-        let age = (f64::from(tick) + f64::from(frac)) / 60. - since;
-        if age >= HURT_FADE {
-            self.since = None;
-            return 0.;
-        }
-        HURT_PEAK * (1. - age / HURT_FADE)
+        let age = f64::from(tick - since) + f64::from(frac);
+        bfe_render::interface::damage_strength(age / 60.)
     }
 }
 
 fn hurt(p: &mut Painter<'_>, v: &BattleView<'_>, f: f32, memory: &mut Hurt) {
-    let body = v.body.as_ref().map(|b| (b.subject, b.health.value.current));
-    let opacity = memory.opacity(body, v.tick, f);
-    if opacity <= 0. { return; }
+    let observed = if let Some(vehicle) = v.vehicle {
+        let subject = if vehicle.ground.is_some() {
+            Controlled::Ground(vehicle.subject)
+        } else if vehicle.flight == super::Flight::None {
+            Controlled::Turret(vehicle.subject)
+        } else {
+            Controlled::Craft(vehicle.subject)
+        };
+        Some((subject, vehicle.hull.value.current))
+    } else {
+        v.body.map(|b| (Controlled::Soldier(b.subject), b.health.value.current))
+    };
+    let strength = memory.strength(observed, v.hurt_at, v.tick, f);
+    if strength <= 0. { return; }
     let [r, g, b] = WARNING_RED;
     p.place(CENTRE);
     let window = super::end::window(p);
-    p.solid(window, [r, g, b, opacity]);
+    p.solid(window, [r, g, b, 0.08 * strength]);
+    let solid = p.surface.solid_texture();
+    p.surface.batch_mut().damage_edges(solid, strength);
 }
 
 #[test]
 fn hurt_flash_skips_drain_and_clears_between_lives() {
     let mut hurt = Hurt::default();
-    let body = |generation, hp| Some((super::Subject { id: 1, generation }, hp));
-    assert_eq!(hurt.opacity(body(1, 100.), 0, 0.), 0.);
-    assert_eq!(hurt.opacity(body(1, 99.), 6, 0.), 0.);
-    assert_eq!(hurt.opacity(body(1, 100.), 7, 0.), 0.);
-    assert_eq!(hurt.opacity(body(1, 50.), 8, 0.), HURT_PEAK);
-    assert!(hurt.opacity(body(1, 50.), 8, 0.5) < HURT_PEAK);
-    assert_eq!(hurt.opacity(body(1, 50.), 33, 0.), 0.);
-    assert_eq!(hurt.opacity(body(1, 40.), 34, 0.), HURT_PEAK);
-    assert_eq!(hurt.opacity(body(2, 20.), 35, 0.), 0.);
-    assert_eq!(hurt.opacity(body(2, 10.), 36, 0.), HURT_PEAK);
-    assert_eq!(hurt.opacity(None, 37, 0.), 0.);
-    assert_eq!(hurt.opacity(body(2, 5.), 38, 0.), 0.);
+    let body = |generation, hp| Some((Controlled::Soldier(super::Subject { id: 1, generation }), hp));
+    assert_eq!(hurt.strength(body(1, 100.), None, 0, 0.), 0.);
+    assert_eq!(hurt.strength(body(1, 99.), None, 6, 0.), 0.);
+    assert_eq!(hurt.strength(body(1, 100.), None, 7, 0.), 0.);
+    assert_eq!(hurt.strength(body(1, 50.), None, 8, 0.), 1.);
+    assert_eq!(hurt.strength(body(1, 50.), None, 8, 0.5), 1.);
+    assert_eq!(hurt.strength(body(1, 50.), None, 38, 0.), 0.);
+    assert_eq!(hurt.strength(body(1, 40.), None, 38, 0.), 1., "same-tick correction");
+    assert_eq!(hurt.strength(body(2, 20.), None, 39, 0.), 0.);
+    assert_eq!(hurt.strength(body(2, 10.), None, 40, 0.), 1.);
+    assert_eq!(hurt.strength(None, None, 41, 0.), 0.);
+    assert_eq!(hurt.strength(body(2, 5.), None, 42, 0.), 0.);
+}
+
+#[test]
+fn hurt_tracks_the_controlled_hull_without_inheriting_soldier_hits() {
+    let mut hurt = Hurt::default();
+    let id = super::Subject::default();
+    assert_eq!(hurt.strength(Some((Controlled::Soldier(id), 100.)), Some(10), 10, 0.), 1.);
+    let mut tick = 11;
+    for subject in [Controlled::Ground(id), Controlled::Craft(id), Controlled::Turret(id)] {
+        assert_eq!(hurt.strength(Some((subject, 0.8)), Some(10), tick, 0.), 0.);
+        assert_eq!(hurt.strength(Some((subject, 0.79)), Some(10), tick + 1, 0.), 1.);
+        tick += 2;
+    }
 }
 
 /// The aiming reticle's look (the reticleEffects setting). Classic draws the HUD's own pictures
@@ -504,7 +539,7 @@ pub(super) struct Memory {
     pub(super) overheat: Pulse,
     /// The jetpack bar's comings and goings and its strip's pulse.
     pub(super) jet: JetBar,
-    /// The red over the screen when the player's own soldier loses health.
+    /// Incoming damage to the controlled soldier or hull.
     pub(super) hurt: Hurt,
 }
 

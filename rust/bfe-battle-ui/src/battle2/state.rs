@@ -535,6 +535,8 @@ pub struct BattleView<'a> {
     pub map_image: &'a str,
     pub teams: [Team<'a>; 2],
     pub body: Option<Body<'a>>,
+    /// Tick of the latest confirmed damage to this soldier life, independent of the aim reticle.
+    pub hurt_at: Option<u32>,
     pub vehicle: Option<Vehicle<'a>>,
     pub aim: Aim<'a>,
     pub target: Option<Target<'a>>,

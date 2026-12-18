@@ -24,6 +24,7 @@ pub struct Stage<'a> {
     map_image: &'a str,
     teams: [Team<'a>; 2],
     body: Option<Body<'a>>,
+    hurt_at: Option<u32>,
     vehicle: Option<Vehicle<'a>>,
     target: Option<Target<'a>>,
     #[serde(default)]
@@ -50,6 +51,7 @@ impl Stage<'_> {
             map_image: self.map_image,
             teams: self.teams,
             body: self.body,
+            hurt_at: self.hurt_at,
             vehicle: self.vehicle,
             target: self.target,
             aim: self.aim,

@@ -132,6 +132,8 @@ pub struct Mission {
     own_leaving: Option<f32>,
     /// The player's newest hit (its tick, whether critical) and the life that made it.
     hit: Option<(u32, bool)>,
+    /// Incoming hits are distinct from the outgoing reticle mark.
+    hurt_at: Option<u32>,
     hit_life: Option<(u32, u32)>,
     /// The power lock target's pose on the tick before, for its bracket's motion.
     previous_lock: Option<(LifeId, u32, crate::local::mission_view::LockedPose)>,
@@ -199,6 +201,7 @@ impl Mission {
             held: [None; 2],
             own_leaving: None,
             hit: None,
+            hurt_at: None,
             hit_life: None,
             previous_lock: None,
             begun: false,
@@ -258,6 +261,7 @@ impl Mission {
         self.poses.fill(None);
         self.own_leaving = None;
         self.change_refused = None;
+        self.hurt_at = None;
         (self.hit, self.hit_life, self.previous_lock) = (None, None, None);
     }
 
@@ -585,6 +589,7 @@ impl Mission {
         self.slots(receiver, hud, replay, tick, out);
         self.mark_hits(receiver, tick);
         out.hit_marker = self.hit;
+        out.hurt_at = self.hurt_at;
         self.lock(receiver, hud, tick, out);
         self.set_own_leaving(self.own_soldier_leaving(receiver, tick));
         out.leaving = leaving(receiver.own.alive, self.own_leaving, receiver.space_online.as_deref().and_then(|space| space.own_body.as_ref()));
@@ -684,7 +689,7 @@ impl Mission {
     fn mark_hits(&mut self, receiver: &Receiver, tick: u32) {
         let life = (receiver.own.id as u32, receiver.own.generation as u32);
         if self.hit_life != Some(life) {
-            (self.hit_life, self.hit) = (Some(life), None);
+            (self.hit_life, self.hit, self.hurt_at) = (Some(life), None, None);
         }
         for field in receiver.publications.iter().filter(|f| f.row[r::KIND] == f64::from(k::COMBAT) && f.row[r::SCHEMA] == 3.) {
             let at = field.row[r::TICK];
@@ -692,8 +697,12 @@ impl Mission {
             // A combat record carries its capture's clock, the tick before the
             // step that made the hit; the marker starts on the step's own, as
             // a local view's does from the world's contact.
-            if receiver.own.alive && event.attacker == life && event.target != life {
-                self.hit = Some(((at.max(0.) as u32).saturating_add(1), critical));
+            let step = (at.max(0.) as u32).saturating_add(1);
+            if receiver.own.alive && event.target == life {
+                // Delayed records must not rewind a newer hit or restart its fade.
+                self.hurt_at = self.hurt_at.max(Some(step));
+            } else if receiver.own.alive && event.attacker == life {
+                self.hit = Some((step, critical));
             }
         }
         if self.hit.is_some_and(|(at, critical)| tick.saturating_sub(at) > if critical { 90 } else { 30 }) {

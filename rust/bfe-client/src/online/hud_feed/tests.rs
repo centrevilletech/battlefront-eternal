@@ -151,13 +151,13 @@ fn damage_dealt_marks_a_hit_and_damage_taken_points_at_its_source() {
     feed.present(&mut hud, &own(), &world, &receiver, &teams, false, &feedback((7, 2), (8, 2), 1, 2, Some([5., 0., 0.])));
     assert_eq!(hud.events[1][0], C::DAMAGE as f64);
     assert!((hud.events[1][1] + std::f64::consts::FRAC_PI_2).abs() < 1e-12);
-    // Without a source there is nothing to point at.
+    // Without a source the cue still lands, with its direction disabled.
     feed.present(&mut hud, &own(), &world, &receiver, &teams, false, &feedback((7, 2), (8, 2), 1, 2, None));
-    assert_eq!(hud.events.len(), 2);
+    assert_eq!(hud.events[2], [C::DAMAGE as f64, 0., 1., 0., 0.]);
     // Hurting himself raises both, the hit as a friendly one.
     feed.present(&mut hud, &own(), &world, &receiver, &teams, false, &feedback((7, 2), (7, 2), 1, 1, Some([0., 0., 5.])));
-    assert_eq!(hud.events[2], [C::HIT as f64, 1., 0., 0., 0.]);
-    assert_eq!(hud.events[3], [C::DAMAGE as f64, 0., 0., 0., 0.]);
+    assert_eq!(hud.events[3], [C::HIT as f64, 1., 0., 0., 0.]);
+    assert_eq!(hud.events[4], [C::DAMAGE as f64, 0., 0., 0., 0.]);
 }
 
 #[test]

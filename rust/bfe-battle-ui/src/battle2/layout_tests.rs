@@ -40,6 +40,45 @@ fn radar() -> (Screens, OwnedUiSurface, BattleView<'static>) {
 }
 
 #[test]
+fn incoming_hits_hold_one_fading_rim_above_the_scope_and_below_instruments() {
+    let (mut screens, mut surface, mut view) = radar();
+    surface.textures.insert("scope".into(), 907);
+    view.aim.visible = false;
+    view.aim.scope = Some("scope");
+    // The health samples are unchanged. A received hit suffices even at the
+    // first draw, and another refreshes it regardless of the reticle setting.
+    let mut draw = |tick, at, enhanced| {
+        view.tick = tick;
+        view.hurt_at = Some(at);
+        screens.reticle.enhanced = enhanced;
+        surface.batch.begin();
+        screens.draw(&mut surface, &view, [1920., 1080.], 0.);
+        let batch = &surface.batch;
+        assert_eq!(batch.draws[0].texture, 907);
+        let rim = &batch.draws[1];
+        if rim.texture != surface.solid || rim.mask != 0 {
+            return 0.;
+        }
+        assert_eq!(rim.count, 5 * 6, "one faint wash and four adjoining edges");
+        let first = rim.first / 6;
+        assert!(batch.tint[first * 16 + 3] <= 0.08);
+        assert_eq!(plane_corner(&surface, first + 1, 0), [0., 0.]);
+        assert_eq!(plane_corner(&surface, first + 1, 2), [1024., 0.]);
+        for q in first + 1..first + 5 {
+            assert_eq!(batch.tint[q * 16 + 7], 0., "clear towards the aim");
+        }
+        assert!(first + 4 < quad(&surface, 802));
+        batch.tint[(first + 1) * 16 + 3]
+    };
+    assert_eq!(draw(10, 10, false), 0.38);
+    assert_eq!(draw(17, 10, false), 0.38);
+    assert_eq!(draw(18, 18, true), 0.38);
+    assert_eq!(draw(25, 18, true), 0.38);
+    assert_eq!(draw(37, 18, true), 0.19);
+    assert_eq!(draw(48, 18, true), 0.);
+}
+
+#[test]
 fn the_contact_limit_applies_inside_the_visible_circle() {
     let (mut screens, mut surface, base) = radar();
     let near = Contact {

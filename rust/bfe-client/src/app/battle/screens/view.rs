@@ -761,6 +761,7 @@ pub(super) fn observed<R>(
         teams,
         // The seated soldier's own instruments give way to the hull's.
         body: if vehicle.is_some() { None } else { body },
+        hurt_at: observed.hurt_at,
         vehicle,
         aim,
         target,

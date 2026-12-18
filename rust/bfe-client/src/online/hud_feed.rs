@@ -495,11 +495,13 @@ impl Feed {
                 let relation = teams.relation(viewer(event.attacker_team), index(event.team));
                 self.raise(hud, "hit", C::HIT, [relation_code(relation), 0., 0., 0.]);
             }
-            if let (true, Some(source)) = (own.is(event.target), event.source) {
-                // own.soldier.aimYaw is the acknowledged aim: feedback is
-                // applied before this frame's prediction runs.
-                let angle = damage_direction(source[0] - event.position[0], source[2] - event.position[2], own.yaw);
-                self.raise(hud, "damage", C::DAMAGE, [angle, 0., 0., 0.]);
+            if own.is(event.target) {
+                // The second argument suppresses the directional arc when the
+                // authority supplied no source. The damage cue still applies.
+                let angle = event.source.map(|source| {
+                    damage_direction(source[0] - event.position[0], source[2] - event.position[2], own.yaw)
+                });
+                self.raise(hud, "damage", C::DAMAGE, [angle.unwrap_or(0.), f64::from(angle.is_none()), 0., 0.]);
             }
             return;
         }
