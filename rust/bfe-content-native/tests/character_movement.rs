@@ -203,7 +203,13 @@ fn stride_fixture(scale: f64) -> (Class, bfe_content::Value) {
     let name = "umber_test_stand_runforward_full";
     let stride = |name| json!({"crc":zero_hash::crc_hex(name),"tracks":[zero_hash::crc_hex("DummyRoot"),zero_hash::crc_hex("shoe")],"flags":1,"offset":0,"frames":3});
     let upper = |name, offset| json!({"crc":zero_hash::crc_hex(name),"tracks":[zero_hash::crc_hex("bone_a_spine"),zero_hash::crc_hex("bone_l_thigh")],"flags":0,"offset":offset,"frames":3});
-    let data = json!({"fps":2,"banks":{"umber":{"clips":[stride(name), stride("umber_test_diveforward"), stride("umber_tool_stand_runforward"), upper("umber_pistol_stand_runforward",42), stride("umber_tool_sprint"), upper("umber_pistol_sprint",84)]}}});
+    let mut left = stride("umber_sabr_stand_runleft");
+    left["offset"] = json!(126);
+    let data = json!({"fps":2,"banks":{"umber":{"clips":[
+        stride(name), stride("umber_test_diveforward"), stride("umber_tool_stand_runforward"),
+        upper("umber_pistol_stand_runforward",42), stride("umber_tool_sprint"),
+        upper("umber_pistol_sprint",84), left, upper("umber_sabr_stand_runright_upper",42),
+    ]}}});
     let meta = json::parse(&data.to_string()).unwrap();
     // Root and shoe translate. The spine and thigh keep their bind lengths,
     // so their independent ownership is visible in their rotations.
@@ -222,11 +228,14 @@ fn stride_fixture(scale: f64) -> (Class, bfe_content::Value) {
         .into_iter()
         .flatten()
         .flat_map(|(y, w, z)| [0., y, 0., w, 0., 0., z])
+        .chain([0., 1., 2., 0., -1., -2.].into_iter().flat_map(|x| [0., 0., 0., 1., x, 0., 0.]))
         .flat_map(f32::to_le_bytes)
         .collect();
     let archive = Archive::new(&meta, &bytes).unwrap();
     let def = json::parse(
-        &json!({"MaxSpeed":4,"SkeletonRootScale":scale,"weapons":[{"AnimationBank":"test"},{"AnimationBank":"pistol"}]}).to_string(),
+        &json!({"MaxSpeed":4,"SkeletonRootScale":scale,"weapons":[
+            {"AnimationBank":"test"},{"AnimationBank":"pistol"},{"AnimationBank":"sabr"}
+        ]}).to_string(),
     )
     .unwrap();
     let character = Character::bind(
@@ -253,6 +262,26 @@ fn stride_fixture(scale: f64) -> (Class, bfe_content::Value) {
         tables,
     };
     (class, def)
+}
+
+#[test]
+fn a_one_sided_stride_keeps_moving_legs_under_the_other_sides_arm_pose() {
+    let (class, _) = stride_fixture(1.);
+    let stride = class.animation.named_clip("umber_sabr_stand_runleft").unwrap();
+    for x in [2., -2.] {
+        let state = State { weapon: 2, velocity: [x, 0., 0.], ..Default::default() };
+        let sample = class.tables.sample(&class.animation, &state, 0.);
+        assert_eq!(sample.motion.lower.or(sample.motion.base), Some(stride));
+        assert_eq!(sample.rate, x / 2.);
+        assert!(sample.travel_yaw.abs() < 1e-9);
+        if x < 0. {
+            assert!(sample.motion.inherited_gait);
+            assert_eq!(
+                sample.motion.upper,
+                class.animation.named_clip("umber_sabr_stand_runright_upper")
+            );
+        }
+    }
 }
 
 #[test]

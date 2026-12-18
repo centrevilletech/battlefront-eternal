@@ -100,6 +100,7 @@ struct Bone {
     track_offsets: Vec<Option<usize>>,
     parent: Option<usize>,
     bind_pos: Vector3,
+    fixed_pivot: bool,
     bind_rot: Quaternion,
     bind_scale: Vector3,
 }
@@ -465,7 +466,7 @@ fn parse_rig(
     indices: &[u8],
     tex_map: &HashMap<String, usize>,
     camera_offset: [f64; 3],
-    droideka: bool,
+    bank_name: &str,
 ) -> Result<PreparedRig, String> {
     let bones_arr = rig_doc["bones"]
         .as_array()
@@ -476,7 +477,7 @@ fn parse_rig(
             bones_arr.len()
         ));
     }
-    let mut bones = Vec::with_capacity(bones_arr.len());
+    let mut bones: Vec<Bone> = Vec::with_capacity(bones_arr.len());
     for (idx, bval) in bones_arr.iter().enumerate() {
         let name = bval["name"]
             .as_str()
@@ -525,7 +526,14 @@ fn parse_rig(
         } else {
             bind_rot.normalize();
         }
+        // The SBD wrist clips use a longer forearm than the rigid first-person
+        // mesh. Rotate its plate around the mesh pivot so the plate and the
+        // weapon hardpoint stay attached throughout the animation.
+        let fixed_pivot = bank_name == "sbdroidfp"
+            && name == "bone_r_wrist"
+            && parent.is_some_and(|p| bones[p].name == "bone_r_forearm");
         bones.push(Bone {
+            fixed_pivot,
             name,
             crc,
             track_offsets: Vec::new(),
@@ -596,7 +604,7 @@ fn parse_rig(
         root,
         hand,
         parts,
-        offset: camera_offset_matrix(camera_offset, droideka),
+        offset: camera_offset_matrix(camera_offset, bank_name == "droidekafp"),
     })
 }
 
@@ -992,7 +1000,7 @@ impl Prepared {
                 &idx_bytes,
                 &tex_map,
                 banks[bank_index].camera_offset,
-                bank_name == "droidekafp",
+                &bank_name,
             )?;
             bind_tracks(&mut rig.bones, &banks[bank_index].clips);
             rig_names.push(rig_id.to_ascii_lowercase());
@@ -1978,7 +1986,7 @@ fn sample_clip(
         let p0 = Vector3::new(s0[4] as f64, s0[5] as f64, s0[6] as f64);
         let p1 = Vector3::new(s1[4] as f64, s1[5] as f64, s1[6] as f64);
         out_rot[bone_idx] = slerp_q(q0, q1, frac);
-        out_pos[bone_idx] = lerp_v3(p0, p1, frac);
+        out_pos[bone_idx] = if bone.fixed_pivot { bone.bind_pos } else { lerp_v3(p0, p1, frac) };
     }
 }
 
@@ -2618,6 +2626,30 @@ mod tests {
     }
 
     #[test]
+    fn sbd_wrist_rotates_at_the_mesh_pivot_without_disabling_other_arm_motion() {
+        let rig_doc = json!({
+            "bones": [
+                {"name":"bone_r_forearm", "parent":-1,
+                 "matrix":[1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]},
+                {"name":"bone_r_wrist", "parent":0, "crc":"10010002",
+                 "matrix":[1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,-0.25,1]}
+            ],
+            "parts": []
+        });
+        let (bank, anims, _) = synthetic_bank_and_anims();
+        let clip = &bank.clips[0];
+        for (bank_name, expected_z) in [("sbdroidfp", -0.25), ("humanfp", -0.05)] {
+            let mut rig = parse_rig(&rig_doc, &[], &[], &HashMap::new(), [0.; 3], bank_name).unwrap();
+            bind_tracks(&mut rig.bones, &bank.clips);
+            let mut p = [Vector3::default(); MAX_BONES];
+            let mut q = [Quaternion::default(); MAX_BONES];
+            sample_clip(0, clip, &anims, clip.duration * 0.5, false, &rig.bones, &mut p, &mut q);
+            assert!((p[1].z - expected_z).abs() < 1e-6, "{bank_name}");
+            assert!(q[1].x > 0.1, "{bank_name} wrist should still rotate");
+        }
+    }
+
+    #[test]
     fn different_joint_orders_resolve_tracks_when_the_rig_is_admitted() {
         let (bank, _, mut bones) = synthetic_bank_and_anims();
         bones.reverse();
@@ -2797,7 +2829,7 @@ mod tests {
             ],
             "parts": []
         });
-        assert!(parse_rig(&bad_rig, &[], &[], &HashMap::new(), [0.0; 3], false).is_err());
+        assert!(parse_rig(&bad_rig, &[], &[], &HashMap::new(), [0.0; 3], "humanfp").is_err());
 
         // Non-finite matrix must fail cleanly.
         let nan_rig = json!({
@@ -2806,7 +2838,7 @@ mod tests {
             ],
             "parts": []
         });
-        assert!(parse_rig(&nan_rig, &[], &[], &HashMap::new(), [0.0; 3], false).is_err());
+        assert!(parse_rig(&nan_rig, &[], &[], &HashMap::new(), [0.0; 3], "humanfp").is_err());
 
         // Truncated clip extent in anims.bin must fail cleanly.
         let bad_manifest = json!({

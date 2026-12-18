@@ -82,6 +82,13 @@ struct Particle {
 
 @vertex
 fn hot(b: Birth, @builtin(vertex_index) id: u32) -> Particle {
+    // The blast schedules its two flashes separately. Clamping a future
+    // birth to age zero would draw the second flash at peak brightness too.
+    if b.origin.w > conditions.hot_time {
+        var hidden: Particle;
+        hidden.position = vec4f(2., 2., 2., 1.);
+        return hidden;
+    }
     let motion = advance(b, conditions.hot_time);
     var p = motion.position;
     var v = motion.velocity;
@@ -242,6 +249,12 @@ fn fire(v: Particle) -> @location(0) vec4f {
             * (1. - smoothstep(.55, 1., age));
         color = heat(.78 - age * .45);
     }
+    // Noise can otherwise keep the edge of a rotating fire quad fully
+    // bright. Fade the round sprites before the square boundary, leaving
+    // the head of a spark and the separate floor glow intact.
+    if (kind > .5 && kind < 2.5) || kind > 3.5 {
+        alpha *= 1. - smoothstep(.8, 1., r2);
+    }
     alpha *= v.state.z * soft(v.position.xy, v.depth, reach) * smoothstep(.25, .9, v.depth);
     alpha *= 1. - fog(v.depth);
     if alpha < .002 { discard; }
@@ -270,7 +283,7 @@ fn soot(v: Particle) -> @location(0) vec4f {
         // The fire briefly lights the underside of young smoke.
         color += vec3f(1., .36, .07) * v.look.y * exp(-age * 10.)
             * (1. - smoothstep(-.9, .35, q.y)) * smoothstep(0., .5, density);
-        alpha *= soft(v.position.xy, v.depth, .45);
+        alpha *= (1. - smoothstep(.8, 1., r2)) * soft(v.position.xy, v.depth, .45);
     } else if kind < 1.5 {
         let n = noise(q * 2.4 + seed * 50.).x;
         alpha = step(max(abs(q.x), abs(q.y)) + (n - .5) * .7, .72) * (1. - smoothstep(.8, 1., age));

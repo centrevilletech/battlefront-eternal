@@ -162,6 +162,9 @@ pub struct State {
     /// The soldier holds its weapon ready: idle, turn, walk and run play
     /// their alert rows where the stance has them.
     pub alert: bool,
+    /// This life was awarded as a hero, as opposed to a regular spawn of
+    /// the same class in Hero Assault.
+    pub awarded_hero: bool,
     #[serde(skip)]
     pub tumble: Option<TumblePose>,
 }
@@ -186,8 +189,9 @@ enum Motion {
     Reload,
     Hit,
     Death,
+    HeroDefeat,
 }
-const MOTIONS: [Motion; 19] = [
+const MOTIONS: [Motion; 20] = [
     Motion::Idle,
     Motion::Walk,
     Motion::Run,
@@ -207,6 +211,7 @@ const MOTIONS: [Motion; 19] = [
     Motion::Reload,
     Motion::Hit,
     Motion::Death,
+    Motion::HeroDefeat,
 ];
 const PROVISIONAL_BLEND: f64 = 0.1;
 const PROVISIONAL_RUN_FRACTION: f64 = 0.6;
@@ -295,11 +300,11 @@ fn names(m: Motion, d: Direction, crouch: bool, alert: bool) -> Vec<String> {
             "hit".into(),
             "stand_hitfront".into(),
         ],
+        Motion::HeroDefeat => vec!["stand_deadhero".into()],
         Motion::NeutralDeath => vec![
             "die".into(),
             format!("{stance}_death"),
             "stand_death_backward".into(),
-            "stand_deadhero".into(),
             "thrown_landbacksoft".into(),
             "thrown_landfrontsoft".into(),
         ],
@@ -338,7 +343,6 @@ fn names(m: Motion, d: Direction, crouch: bool, alert: bool) -> Vec<String> {
         }
         Motion::Death => vec![
             format!("{stance}_death_{dir}"),
-            "stand_deadhero".into(),
             "stand_death_backward".into(),
             "die".into(),
             // Skeletons without a dedicated death use their own grounded fall.
@@ -652,10 +656,11 @@ impl Tables {
                             motions.push(motions[plain]);
                             continue;
                         }
-                        let mut forms = names(m, d, posture, alert);
-                        if hero && !posture && matches!(m, Motion::Death | Motion::NeutralDeath) {
-                            forms.insert(0, "stand_deadhero".into());
+                        if m == Motion::HeroDefeat && (!hero || posture) {
+                            motions.push(Row::default());
+                            continue;
                         }
+                        let forms = names(m, d, posture, alert);
                         let mut row = Row {
                             repeats: matches!(
                                 m,
@@ -1383,21 +1388,34 @@ impl Tables {
         // wider sector for the gait already playing.
         let limit = if was_backward { 72_f64 } else { 108_f64 }.to_radians();
         let backward = steering && angle.abs() > limit;
-        let axis = if directed(m, Direction::Left).exists()
-            && directed(m, Direction::Right).exists()
-            && m != Motion::Sprint
-        {
+        // A stance can supply just the arms for a side step. That does not
+        // make it a stride. Use the other side in reverse if it has legs,
+        // otherwise steer a forward/backward cycle under the arms.
+        let lateral = matches!(m, Motion::Walk | Motion::Run)
+            && matches!(dir, Direction::Left | Direction::Right);
+        let mut reverse = false;
+        let mut axis = if lateral && get(m).exists_stride() {
             dir
+        } else if lateral && directed(m, dir.opposite()).exists_stride() {
+            reverse = true;
+            dir.opposite()
         } else if backward {
             Direction::Backward
         } else {
             Direction::Forward
         };
         let mut motion = special.unwrap_or_else(|| directed(m, axis));
-        let mut reverse = false;
-        if steering && !motion.exists() {
-            motion = directed(m, Direction::Forward);
+        if steering && !motion.exists_stride() {
+            axis = Direction::Forward;
+            motion = directed(m, axis);
             reverse = backward;
+        }
+        if lateral && axis != dir && motion.exists_stride() {
+            if let Some(upper) = get(m).upper {
+                motion.lower = motion.lower.or(motion.base.take());
+                motion.upper = Some(upper);
+                motion.inherited_gait = true;
+            }
         }
         if !motion.exists() {
             motion = get(Motion::Idle);
@@ -1457,6 +1475,9 @@ impl Tables {
                 .map_or_else(|| get(Motion::NeutralHit), |d| directed(Motion::Hit, d))
         };
         let action = match s.action {
+            Action::Death if s.awarded_hero && get(Motion::HeroDefeat).exists() => {
+                Some(get(Motion::HeroDefeat))
+            }
             Action::Death => Some(s.impact.map_or_else(
                 || get(Motion::NeutralDeath),
                 |d| directed(Motion::Death, d.opposite()),
@@ -1493,7 +1514,7 @@ impl Tables {
         let travel_yaw = if steering {
             let authored = stride.filter(|k| k.speed > 1e-4).map_or_else(
                 || match axis {
-                    Direction::Backward if !reverse => std::f64::consts::PI,
+                    Direction::Backward => std::f64::consts::PI,
                     Direction::Left => std::f64::consts::FRAC_PI_2,
                     Direction::Right => -std::f64::consts::FRAC_PI_2,
                     _ => 0.,

@@ -75,6 +75,7 @@ struct Group {
     local: visibility::Bounds,
     lamps: Option<usize>,
     dirty: bool,
+    bounds_dirty: bool,
 }
 
 #[derive(Default)]
@@ -116,6 +117,7 @@ impl Frame {
                     local: visibility::Bounds::local(&mesh.vertices),
                     lamps: lamps::Frame::first_slot(mesh),
                     dirty: false,
+                    bounds_dirty: false,
                 }
             })
             .collect();
@@ -194,6 +196,7 @@ impl Frame {
                 let next = Instance::new(pose, old, state);
                 if next.now != instance.now {
                     self.moved += 1;
+                    group.bounds_dirty = true;
                     if let Some(base) = group.lamps {
                         lamps.move_placement(
                             base + index,
@@ -222,6 +225,7 @@ impl Frame {
                 if group.dirty {
                     group.upload(queue, mesh);
                     group.dirty = false;
+                    group.bounds_dirty = false;
                 }
             }
         }
@@ -230,9 +234,12 @@ impl Frame {
 
 impl Group {
     fn upload(&self, queue: &wgpu::Queue, mesh: &mut Mesh) {
-        if let visibility::Placements::Static(boxes) = &mut mesh.placements {
-            for (bounds, m) in boxes.iter_mut().zip(&self.instances) {
-                *bounds = self.local.transformed(&m.now);
+        // Changes to pulse, visibility or motion history don't move a box.
+        if self.bounds_dirty {
+            if let visibility::Placements::Static(boxes) = &mut mesh.placements {
+                for (bounds, m) in boxes.iter_mut().zip(&self.instances) {
+                    *bounds = self.local.transformed(&m.now);
+                }
             }
         }
         mesh.near = self.instances.iter().any(|i| i.state[0] > 0.);

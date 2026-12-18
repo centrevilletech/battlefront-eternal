@@ -561,6 +561,24 @@ mod destruction {
     }
 
     #[test]
+    fn an_arc_keeps_its_last_joint_position_after_the_body_disappears() {
+        let mut d = setup();
+        droid(&mut d);
+        d.frame[df::ENHANCED] = 1.0;
+        d.frame[df::DT] = 0.01;
+        let joint = Anchor::bone(0, 0, IDENTITY);
+        let end = Vector3::new(4.5, 0.0, 0.0);
+        assert!(d.fx.arc(&mut Random::new(1), joint, &Vector3::default(), Anchor::WORLD, &end, 0.1, 0.01, 1.0));
+        for (valid, x) in [(1.0, 4.0), (0.0, -200.0)] {
+            d.slot_state[sl::VALID] = valid;
+            d.slot_matrices[12] = x;
+            d.update(&mut floor);
+            assert!(d.fx.arcs.vertex > 0);
+            assert_eq!(d.fx.arcs.positions[0], 4.0);
+        }
+    }
+
+    #[test]
     fn a_battle_of_blasts_deaths_and_wrecks_allocates_nothing_a_frame() {
         // From the very first frame: nothing is allocated after construction, so
         // a view of the module's memory the client took once can never go stale.

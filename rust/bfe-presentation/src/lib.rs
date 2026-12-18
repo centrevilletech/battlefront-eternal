@@ -572,16 +572,14 @@ impl Presentation {
         let dt = self.input[f::DT];
         let dt = if dt.is_finite() && dt > 0.0 { dt } else { 0.0 };
         let mut cursor = 0;
-        let mut gpu_slot = 0;
         // Child births join the tail and are advanced this frame, just as the
         // growing Effects.effects list in the JS oracle.
         while cursor < self.order.len() {
             let slot = self.order[cursor];
-            let killed = self.effects[slot].killed;
-            self.step(slot, dt, gpu_slot);
-            if !killed {
-                gpu_slot += 1;
-            }
+            // The owner table below includes killed effects for one last
+            // frame so the client can release their handles. Draws must
+            // index that table, even when an earlier owner draws nothing.
+            self.step(slot, dt, cursor);
             cursor += 1;
         }
         let mut kept = 0;

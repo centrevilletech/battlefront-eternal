@@ -9,6 +9,7 @@ use three::{Matrix4, Quaternion, Vector3};
 
 mod beams;
 mod blast_lights;
+pub(super) mod contacts;
 mod dust;
 mod events;
 pub(super) mod fade;
@@ -69,6 +70,7 @@ struct PendingLaunch {
 pub struct MissionEffects {
     groups: Groups,
     events: events::EventBindings,
+    pub(super) contacts: contacts::Contacts,
     weapon_flash: Vec<(Flash, Vec<usize>)>,
     round_flash: Vec<Flash>,
     launches: Vec<Option<(u32, u32)>>,
@@ -310,6 +312,7 @@ impl MissionEffects {
         }
         let powers = powers::PowerEffects::new(battle, &combat.effect_names)?;
         let events = events::EventBindings::new(pack, &groups);
+        let contacts = contacts::Contacts::new(&groups, defs.classes.iter().map(|c| &c.record), &combat.effect_names);
         let award_aura_groups: Vec<usize> = combat
             .effect_names
             .iter()
@@ -318,6 +321,7 @@ impl MissionEffects {
         Ok(Self {
             groups,
             events,
+            contacts,
             weapon_flash,
             round_flash,
             launches: vec![None; combat.bolts.len()],
@@ -485,6 +489,7 @@ impl MissionEffects {
     /// Toggle medal buff aura particle drawing on this client (presentation-only).
     pub fn set_award_effects(&mut self, enabled: bool) {
         self.award_effects = enabled;
+        self.powers.set_buff_glows(enabled);
     }
 
     /// Resolve once for a contact, deflection or force-power source. Repeated fields retain their order.

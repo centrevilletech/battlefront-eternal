@@ -647,6 +647,7 @@ fn impact_and_evasion_use_the_equipped_stance() {
     for (name, frames) in [
         ("woven_weft_stand_death_backward", 3),
         ("woven_weft_stand_death_forward", 4),
+        ("woven_weft_stand_deadhero", 2),
         ("woven_weft_stand_hitfront", 2),
         ("woven_weft_stand_hitleft", 1),
         ("woven_weft_thrown_flyingleft", 2),
@@ -700,6 +701,30 @@ fn impact_and_evasion_use_the_equipped_stance() {
                 .unwrap()
                 .base,
             c.named_clip(&format!("woven_weft_stand_death_{ending}"))
+        );
+    }
+    // A shared bank can contain a defeat pose even for a regular soldier.
+    // Missing lateral deaths fall back to a fall, never that pose.
+    let hero = json::parse(r#"{"FleeLikeAHero":1,"weapons":[{"AnimationBank":"weft"}]}"#).unwrap();
+    let hero_table = Tables::new(&c, &hero, &bfe_content::Value::Null, &machines).unwrap();
+    for impact in [None, Some(Direction::Left), Some(Direction::Right)] {
+        assert_eq!(
+            sample(0, Action::Death, impact, None).action.unwrap().base,
+            c.named_clip("woven_weft_stand_death_backward")
+        );
+        let mut state = State { action: Action::Death, impact, ..Default::default() };
+        assert_eq!(
+            hero_table.sample(&c, &state, 0.).action.unwrap().base,
+            c.named_clip("woven_weft_stand_death_backward")
+        );
+        state.awarded_hero = true;
+        assert_eq!(
+            hero_table.sample(&c, &state, 0.).action.unwrap().base,
+            c.named_clip("woven_weft_stand_deadhero")
+        );
+        assert_eq!(
+            table.sample(&c, &state, 0.).action.unwrap().base,
+            c.named_clip("woven_weft_stand_death_backward")
         );
     }
     assert!(sample(0, Action::Hit, Some(Direction::Forward), None)

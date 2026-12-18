@@ -102,6 +102,7 @@ pub(super) fn movement(state: &mut State, sprint: bool, roll: Option<(RollDirect
 #[derive(Default)]
 pub(super) struct Clocks {
     pub last: Option<u32>,
+    pub awarded_hero: bool,
     position: Option<[f64; 3]>,
     seat: Option<(u32, u32, usize)>,
     health: f64,
@@ -388,6 +389,7 @@ impl Clocks {
         );
         let mut s = State {
             tick,
+            awarded_hero: self.awarded_hero,
             discontinuity,
             position,
             yaw,
@@ -701,6 +703,31 @@ mod tests {
             tables,
         }
     }
+    #[test]
+    fn hero_defeat_tracks_the_unit_life_and_ignores_other_summary_fields() {
+        let mut field = Field::default();
+        field.row[r::KIND] = f64::from(k::SUMMARY);
+        field.row[r::SCHEMA] = 6.;
+        field.row[r::ID] = 100_004.;
+        field.row[r::GENERATION] = 3.;
+        field.bytes[..4].copy_from_slice(&4u32.to_le_bytes());
+        field.length = 21;
+        field.bytes[4] = 6;
+        assert_eq!(field.awarded_hero(), Some(((4, 3), false)));
+        field.bytes[4] |= 1;
+        assert_eq!(field.awarded_hero(), Some(((4, 3), true)));
+        let mut clocks = Clocks {
+            awarded_hero: field.awarded_hero().unwrap().1,
+            ..Default::default()
+        };
+        assert!(clocks.state(&[0.; r::STRIDE], 1, 0, &generated_class()).awarded_hero);
+        field.row[r::ID] += 1.;
+        assert_eq!(field.awarded_hero(), None);
+        field.row[r::ID] -= 1.;
+        field.length = 4;
+        assert_eq!(field.awarded_hero(), None);
+    }
+
     #[test]
     fn a_published_melee_pose_drives_a_bot_through_the_players_combo_fields() {
         use bfe_sim::combat::combo::LoopMode;

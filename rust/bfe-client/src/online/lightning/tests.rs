@@ -441,3 +441,31 @@ fn a_visible_shock_has_the_native_material_even_without_twitch_bones() {
     assert!(arcs.overlay(3, (11, 1)).is_none());
     assert!(arcs.overlay(3, unit.identity).is_none());
 }
+
+fn guns_firing(shooters: Vec<Vec<(usize, usize)>>) -> Guns {
+    let weapons = 4;
+    Guns {
+        muzzles: vec![None; weapons],
+        flashes: vec![(0.1, [1.; 4]); weapons],
+        flash_lights: vec![None; weapons],
+        colors: vec![None; weapons],
+        holds: vec![0.; weapons],
+        casters: vec![None; 3],
+        shooters,
+        ahead: vec![false; weapons],
+        ids: Vec::new(),
+        charge_effects: vec![None; weapons],
+    }
+}
+
+#[test]
+fn a_deployables_round_is_never_drawn_from_the_gun_of_the_soldier_who_placed_it() {
+    // A combat registry of two rounds (wire ids 1 and 2): a marksman (class 1)
+    // fires round 1 from his rifle (weapon 3). Id 3 is past the registry, the
+    // deployed one's: his auto turret's bolt, whose wire owner is the marksman.
+    let guns = guns_firing(vec![Vec::new(), vec![(1, 3)], Vec::new()]);
+    assert_eq!(guns.drawn_weapon(1, 1), Some(3), "his rifle's bolt leaves his rifle");
+    assert_eq!(guns.drawn_weapon(2, 1), Some(0), "a registry round his class does not list: the gun he holds, as before");
+    assert_eq!(guns.drawn_weapon(1, 2), Some(0), "another class firing it: the gun he holds, as before");
+    assert_eq!(guns.drawn_weapon(3, 1), None, "the turret's bolt keeps the turret's own launch point");
+}

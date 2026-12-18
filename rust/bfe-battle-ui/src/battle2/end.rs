@@ -42,7 +42,7 @@ impl EndShow {
 }
 
 /// The whole window, as a rectangle of the interface plane.
-fn window(p: &Painter<'_>) -> [f64; 4] {
+pub(super) fn window(p: &Painter<'_>) -> [f64; 4] {
     let [l, t] = p.viewport_point([0., 0.]);
     let [r, b] = p.viewport_point([1., 1.]);
     [l, t, r - l, b - t]

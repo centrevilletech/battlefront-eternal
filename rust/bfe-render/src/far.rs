@@ -224,6 +224,8 @@ struct Item<C: HasContext> {
     table: usize,
     geometry: usize,
     sources: Vec<(usize, Source)>,
+    // The far terrain shader's groundReach.w, captured when binding the material.
+    ground_end: f64,
     flags: u32,
     depth_func: u32,
     blend: [u32; 6],
@@ -276,7 +278,7 @@ impl<C: HasContext> FarPass<C> {
     // A new base VAO must explicitly bind the next terrain level again.
     pub fn reprogram(&mut self,id:u32,program:u32,table:u32) {
         if let Some(w)=self.items.get_mut(id as usize) {
-            w.program=program as usize;w.table=table as usize;w.sources.clear();
+            w.program=program as usize;w.table=table as usize;w.sources.clear();w.ground_end=0.;
             if let Draw::Terrain(t)=&mut w.draw {t.bound=None;}
         }
     }
@@ -371,7 +373,7 @@ impl<C: HasContext> FarPass<C> {
         b.copy_from_slice(&blend[..6]);
         let count = core.geometries[geometry as usize].index_count;
         self.items.push(Item {
-            program: program as usize, table: table as usize, geometry: geometry as usize, sources: vec![], flags, depth_func, blend: b,
+            program: program as usize, table: table as usize, geometry: geometry as usize, sources: vec![], ground_end: 0., flags, depth_func, blend: b,
             order: [order[0], order[1], order[2], order[3]], sphere: ([sphere[0], sphere[1], sphere[2]], sphere[3]),
             slot: slot as usize, base: 0, draw: Draw::Range(0, count), instanced: None, range_at: None,input_blend:None, refresh: vec![], refresh_at: 0,
         });
@@ -394,7 +396,11 @@ impl<C: HasContext> FarPass<C> {
             SRC_CUBE_INPUT => Source::CubeInput(at as usize),
             _ => Source::Normal,
         };
-        self.items[item as usize].sources.push((uniform as usize, source));
+        let item = &mut self.items[item as usize];
+        if kind == SRC_FLOATS && self.tables[item.table].get(uniform as usize).is_some_and(|u| u.name == "groundReach") {
+            item.ground_end = f64::from(values.get(3).copied().unwrap_or_default());
+        }
+        item.sources.push((uniform as usize, source));
     }
 
     // The part of the index the item draws (three's draw range).
@@ -572,7 +578,6 @@ impl<C: HasContext> FarPass<C> {
             self.list.partition_point(|&(i, _)| self.items[i].flags & F_TRANSPARENT == 0)
         } else { self.list.len() };
         let eye = [core.input[32], core.input[33], core.input[34]];
-        let start = (core.input[crate::shader::FRAME_OFFSETS[18]] - 1.).max(0.);
         let mut world_bound = false;
         loop {
             let next_actor = instances.far_blend(actor);
@@ -587,7 +592,7 @@ impl<C: HasContext> FarPass<C> {
                         world_bound = true;
                     }
                     self.uniform_owners[item.program] = usize::MAX;
-                    self.draw_item(core, i, &projection, &camera.view, &eye, &camera.frustum, start * start);
+                    self.draw_item(core, i, &projection, &camera.view, &eye, &camera.frustum);
                     world += 1;
                     continue;
                 }
@@ -674,10 +679,6 @@ impl<C: HasContext> FarPass<C> {
         let view = camera.view;
         let screen = math::mul(&projection, &view);
         let eye = [core.input[32], core.input[33], core.input[34]];
-        // leaves out cells wholly nearer than the fade
-        // start (less a metre), where the far shaders discard every fragment.
-        let start = (core.input[crate::shader::FRAME_OFFSETS[18]] - 1.0).max(0.0);
-        let limit = start * start;
         let input = &self.input;
         if input[FAR_KEEP] == 0.0 {
             unsafe {
@@ -761,7 +762,7 @@ impl<C: HasContext> FarPass<C> {
                 }
             }
             let active = if using_sky { sky_proj.as_ref().unwrap() } else { &projection };
-            self.draw_item(core, i, active, &view, &eye, &camera.frustum, limit);
+            self.draw_item(core, i, active, &view, &eye, &camera.frustum);
         }
         if let Some(frame) = frame.filter(|_| using_sky) {
             core.input[..16].copy_from_slice(&projection);
@@ -771,9 +772,7 @@ impl<C: HasContext> FarPass<C> {
         has_transparent
     }
 
-    // Retains the ported JS/GL call-site signature without an extra wrapper struct.
-    #[allow(clippy::too_many_arguments)]
-    fn draw_item<M: MultiDraw>(&mut self, core: &mut Core<C, M>, i: usize, projection: &Mat4, view: &Mat4, eye: &[f64; 3], frustum: &math::Frustum, limit: f64) {
+    fn draw_item<M: MultiDraw>(&mut self, core: &mut Core<C, M>, i: usize, projection: &Mat4, view: &Mat4, eye: &[f64; 3], frustum: &math::Frustum) {
         let counted = self.counted;
         let gl = &core.gl;
         let (state, stats) = (&mut core.state, &mut core.stats);
@@ -828,6 +827,12 @@ impl<C: HasContext> FarPass<C> {
             Draw::Terrain(t) => {
                 let level = (input[item.slot + 1] as usize).min(t.levels.len().saturating_sub(1));
                 let Some(l) = t.levels.get(level).and_then(|l| l.as_ref()) else { return };
+                let fade = crate::shader::FRAME_OFFSETS[18];
+                let limit = terrain_limit(
+                    [core.input[fade], core.input[fade + 1]],
+                    item.ground_end,
+                    core.light2_input[crate::shader::LIGHT2_LOCAL_META + 2],
+                );
                 ranges = terrain_runs(&l.cells, frustum, eye, limit, &mut t.offsets, &mut t.counts);
                 if ranges == 0 {
                     return;
@@ -994,8 +999,24 @@ impl<C: HasContext> FarPass<C> {
     }
 }
 
-// update(): the cells in view and wholly past the fade
-// start (`limit`: its square), consecutive ones (in the cells' order, empty
+// Match the earliest farStart in the terrain shaders. Beyond the battlefield the
+// near ground still ends at its authored distance even on Far and Max. Culling
+// cells against the extended fade alone leaves sky showing through that band.
+fn terrain_limit([start, end]: [f64; 2], ground_end: f64, extended_start: f64) -> f64 {
+    let mut first = start;
+    if ground_end > 0. && end > ground_end {
+        first = first.min(ground_end * start / end);
+    }
+    if extended_start > 0. {
+        first = first.min(extended_start);
+    }
+    // Keep a metre of overlap at the shader's single-precision boundary.
+    let distance = (first - 1.).max(0.);
+    distance * distance
+}
+
+// Cells in view and at least partly past the fade start (`limit`: its square),
+// consecutive ones (in the cells' order, empty
 // cells having none) joined in one range. Writes each range's byte offset
 // and index count; returns how many.
 fn terrain_runs(cells: &[(u32, u32, [f64; 3], [f64; 3])], frustum: &math::Frustum, eye: &[f64; 3], limit: f64, offsets: &mut [i32], counts: &mut [i32]) -> usize {
@@ -1097,7 +1118,7 @@ mod tests {
 
     fn item(transparent: bool, order: [f64; 4]) -> Item<glow::Context> {
         Item {
-            program: 0, table: 0, geometry: 0, sources: vec![], flags: if transparent { F_TRANSPARENT } else { 0 }, depth_func: 0, blend: [0; 6],
+            program: 0, table: 0, geometry: 0, sources: vec![], ground_end: 0., flags: if transparent { F_TRANSPARENT } else { 0 }, depth_func: 0, blend: [0; 6],
             order, sphere: ([0.0; 3], 1.0), slot: 0, base: 0, draw: Draw::Range(0, 3), instanced: None, range_at: None,input_blend:None, refresh: vec![], refresh_at: 0,
         }
     }
@@ -1120,6 +1141,35 @@ mod tests {
         // Opaque: render order, material, near to far, id; then blended:
         // render order, far to near.
         assert_eq!(ids, [3.0, 4.0, 7.0, 2.0, 6.0, 5.0, 1.0]);
+    }
+
+    #[test]
+    fn longer_view_keeps_the_far_ground_under_the_authored_fade() {
+        let mut clip = [0.; 16];
+        clip[0] = 0.001;
+        clip[5] = 0.001;
+        clip[10] = 0.001;
+        clip[15] = 1.;
+        let frustum = math::Frustum::from_matrix(&clip);
+        let cells = [
+            (0, 6, [-1., -1., -50.], [1., 1., -40.]),
+            (6, 12, [-1., -1., -160.], [1., 1., -150.]),
+            (12, 18, [-1., -1., -520.], [1., 1., -510.]),
+        ];
+        let runs = |limit| {
+            let (mut offsets, mut counts) = ([0; 3], [0; 3]);
+            let n = terrain_runs(&cells, &frustum, &[0.; 3], limit, &mut offsets, &mut counts);
+            (n, offsets[0], counts[0])
+        };
+        for scale in [1., 2., 4.] {
+            let limit = terrain_limit([100. * scale, 140. * scale], 140., 0.);
+            assert_eq!(runs(limit), (1, 6 * 4, 12));
+        }
+        // No ground override keeps the longer cutoff unless the 2005 shader
+        // has an earlier authored start of its own.
+        assert_eq!(runs(terrain_limit([400., 560.], 0., 0.)), (1, 12 * 4, 6));
+        assert_eq!(runs(terrain_limit([400., 560.], 0., 100.)), (1, 6 * 4, 12));
+        assert_eq!(terrain_limit([30., 60.], 140., 100.), 29. * 29.);
     }
 
     #[test]

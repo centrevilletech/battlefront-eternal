@@ -131,6 +131,29 @@ fn probe() -> (BattleContent, placed::Placements, [usize; 3]) {
 }
 
 #[test]
+fn baked_world_cutouts_keep_texture_coverage_independent_of_vertex_tint() {
+    let (mut content, placed, [_, leaf, _]) = probe();
+    content.world.truncate(1);
+    let material = &mut content.world[0].material;
+    material.kind = loader::MaterialKind::Baked;
+    material.texture = Some(leaf);
+    material.blend = loader::Blend::Opaque;
+    material.cutout = true;
+    let map = extract(
+        &content,
+        (&[], &[]),
+        (&[], &[]),
+        &placed,
+        (&[], &[], None),
+        &Default::default(),
+        false,
+    )
+    .unwrap();
+    assert_eq!(map.meshes[0].blend, Blend::Cutout);
+    assert_eq!(map.meshes[0].vertices[0].color, [0.8, 0.7, 0.6, 1.]);
+}
+
+#[test]
 fn only_the_classified_dome_draws_stars() {
     let (mut content, placed, [texture, ..]) = probe();
     // Reuse the two probe meshes as domes in reverse draw order, sharing one image.

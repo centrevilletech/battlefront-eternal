@@ -50,7 +50,10 @@ fn plane_block(layer: u32, origin: vec2f, offset: vec2f, step: vec2f,
     let samples = textureGather(sun_depth, shadow_taps, origin, layer);
     let corner = dot(step, offset);
     let dz = corner + vec4f(step.y, step.x + step.y, step.x, 0.);
-    let reference = z + clamp(dz, vec4f(-.002), vec4f(.002));
+    // A grazing wall can change depth by more than six metres between
+    // texels. Clipping that gradient makes the wall shadow itself. Bound
+    // only the final depth, so empty texels at the far plane stay lit.
+    let reference = clamp(z + dz, vec4f(0.), vec4f(1.));
     return dot(wx.xyyx * wy.yyxx, select(vec4f(0.), vec4f(1.), reference <= samples));
 }
 
@@ -110,7 +113,7 @@ fn visibility_at(p: vec3f, facet: vec3f, units: bool) -> f32 {
                 let t = smoothstep(blend, end, depth);
                 if i + 1u < count {
                     light = mix(light, cascade_sample(i + 1u, p, facet, units), t);
-                } else if units {
+                } else {
                     light = mix(light, 1., t);
                 }
             }

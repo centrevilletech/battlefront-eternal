@@ -21,6 +21,8 @@ pub(super) fn draw(
     // Bound labels attached to instruments before admitting optional lists into the frame.
     p.glyph_limit = 32;
     let body = v.body.as_ref();
+    // First, so it tints the battle and every instrument stays on top of it.
+    hurt(p, v, f, &mut memory.hurt);
     let first = p.surface.batch_mut().count;
     let scoped = v.vehicle.is_none() && v.aim.scope.is_some_and(|name| scope_overlay(p, name));
     p.surface.batch_mut().mark(first, Anchor::Aim(CENTRE));
@@ -399,6 +401,76 @@ fn leaving(p: &mut Painter<'_>, v: &BattleView<'_>, f: f32, memory: &mut Leaving
     p.set_line(setting, centre, [0.; 2], color, format_args!("{text}"));
 }
 
+/// The player's own soldier as last observed (his life, the tick and his health), and the
+/// battle seconds his latest loss of health landed.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Hurt {
+    seen: Option<(super::Subject, u32, f32)>,
+    since: Option<f64>,
+}
+
+/// The red's opacity on the tick the loss lands, and the seconds it takes to fade out.
+pub(super) const HURT_PEAK: f64 = 0.3;
+pub(super) const HURT_FADE: f64 = 0.4;
+/// An awarded hero's lifetime debit, 10 health a second taken off without any damage
+/// (`bfe_sim` `battle::rules::hero_health::LIFETIME_DEBIT_PER_SECOND`), per tick: a loss no
+/// larger per elapsed tick is no hurt (online the role does not tell an awarded hero).
+pub(super) const HURT_DRAIN_PER_TICK: f32 = 10. / 60.;
+
+impl Hurt {
+    fn opacity(&mut self, body: Option<(super::Subject, f32)>, tick: u32, fraction: f32) -> f64 {
+        let Some((subject, health)) = body.filter(|(_, hp)| hp.is_finite()) else {
+            *self = Self::default();
+            return 0.;
+        };
+        match self.seen {
+            Some((last_subject, last_tick, last)) if last_subject == subject && last_tick <= tick => {
+                let elapsed = tick - last_tick;
+                if elapsed > 0 && last - health > HURT_DRAIN_PER_TICK * elapsed as f32 + 1e-3 {
+                    self.since = Some(f64::from(tick) / 60.);
+                }
+            }
+            _ => self.since = None,
+        }
+        self.seen = Some((subject, tick, health));
+        let Some(since) = self.since else { return 0. };
+        let frac = if fraction.is_finite() { fraction.clamp(0., 1.) } else { 0. };
+        let age = (f64::from(tick) + f64::from(frac)) / 60. - since;
+        if age >= HURT_FADE {
+            self.since = None;
+            return 0.;
+        }
+        HURT_PEAK * (1. - age / HURT_FADE)
+    }
+}
+
+fn hurt(p: &mut Painter<'_>, v: &BattleView<'_>, f: f32, memory: &mut Hurt) {
+    let body = v.body.as_ref().map(|b| (b.subject, b.health.value.current));
+    let opacity = memory.opacity(body, v.tick, f);
+    if opacity <= 0. { return; }
+    let [r, g, b] = WARNING_RED;
+    p.place(CENTRE);
+    let window = super::end::window(p);
+    p.solid(window, [r, g, b, opacity]);
+}
+
+#[test]
+fn hurt_flash_skips_drain_and_clears_between_lives() {
+    let mut hurt = Hurt::default();
+    let body = |generation, hp| Some((super::Subject { id: 1, generation }, hp));
+    assert_eq!(hurt.opacity(body(1, 100.), 0, 0.), 0.);
+    assert_eq!(hurt.opacity(body(1, 99.), 6, 0.), 0.);
+    assert_eq!(hurt.opacity(body(1, 100.), 7, 0.), 0.);
+    assert_eq!(hurt.opacity(body(1, 50.), 8, 0.), HURT_PEAK);
+    assert!(hurt.opacity(body(1, 50.), 8, 0.5) < HURT_PEAK);
+    assert_eq!(hurt.opacity(body(1, 50.), 33, 0.), 0.);
+    assert_eq!(hurt.opacity(body(1, 40.), 34, 0.), HURT_PEAK);
+    assert_eq!(hurt.opacity(body(2, 20.), 35, 0.), 0.);
+    assert_eq!(hurt.opacity(body(2, 10.), 36, 0.), HURT_PEAK);
+    assert_eq!(hurt.opacity(None, 37, 0.), 0.);
+    assert_eq!(hurt.opacity(body(2, 5.), 38, 0.), 0.);
+}
+
 /// The aiming reticle's look (the reticleEffects setting). Classic draws the HUD's own pictures
 /// exactly as the game sizes them; Enhanced draws them from their outlines at the screen's own
 /// size and moves them briefly when the aim's state changes, with the 2004 reticle's motion
@@ -432,6 +504,8 @@ pub(super) struct Memory {
     pub(super) overheat: Pulse,
     /// The jetpack bar's comings and goings and its strip's pulse.
     pub(super) jet: JetBar,
+    /// The red over the screen when the player's own soldier loses health.
+    pub(super) hurt: Hurt,
 }
 
 /// The player's own points and kills as last drawn, the last change of each, and the battle
