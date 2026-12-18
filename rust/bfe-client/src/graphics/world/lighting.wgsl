@@ -162,12 +162,15 @@ fn local_lights(p: vec3f, n: vec3f, moving: bool) -> vec3f {
     return first + second + third + fourth + spot;
 }
 
-// Smooth world models receive the moving casters' shadows. The rate at
-// which the authored normal turns per metre separates them from flat walls.
-fn surface_curvature(position: vec3f, normal: vec3f) -> f32 {
-    let x = length(dpdx(normal)) / max(length(dpdx(position)), 1e-6);
-    let y = length(dpdy(normal)) / max(length(dpdy(position)), 1e-6);
-    return smoothstep(.002, .008, max(x, y));
+// A smoothed corner can give one triangle of a flat wall a large normal
+// gradient. Project the interpolated vertex normals onto the facet instead.
+// This interpolates their cosines continuously across coplanar triangles.
+// Leave the interpolant unnormalized. On a round tower opposite tilts cancel
+// at mid-face, but their projections still agree that the face is curved.
+fn smooth_surface_weight(facet: vec3f, normal: vec3f) -> f32 {
+    let alignment = abs(dot(facet, normal)) * inverseSqrt(max(dot(facet, facet), 1e-30));
+    // Blend from full scenery shadows to moving casters alone over 6–12 degrees.
+    return 1. - smoothstep(.98, .995, alignment);
 }
 
 fn dynamic_lights(position: vec3f, n: vec3f) -> vec3f {

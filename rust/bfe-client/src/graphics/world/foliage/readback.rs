@@ -3,13 +3,13 @@
 use super::{tests::camera, *};
 use crate::graphics::{
     actors::Actors,
+    bloom::HDR_FACTS,
     map::{Image, Map, Mesh, Vertex},
     materials,
     world::{Sample, Target, IDENTITY},
 };
 use bfe_render::{
     cameras::layout::shader_frame as slot,
-    post_chain::layout::facts,
     static_cards::{Cards, Definition},
 };
 use three::{CoordinateSystem, Matrix4};
@@ -281,7 +281,7 @@ fn coverage(gpu: &Gpu) {
     assert_eq!(pixel(&omitted, 24, 56), CLEAR);
     world.anisotropy = 4;
     assert_eq!(gpu.mono(&mut world, &view, 10), rgba);
-    world.set_post(true, 1., false, 1., &[0.; facts::LEN]);
+    world.set_post(true, 1., false, 1., &HDR_FACTS);
     let wide = gpu.mono(&mut world, &view, 10);
     let bright = wide.as_chunks::<8>().0[56 * EDGE as usize + 24];
     // Binary16 1.5 survives the map's HDR pass before bloom.

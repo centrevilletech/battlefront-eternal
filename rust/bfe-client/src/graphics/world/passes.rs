@@ -24,7 +24,8 @@ impl Pipeline {
             queue,
         );
         let color = chain.map_or(&target.view, |c| &c.scene);
-        let pipelines = &self.pipelines[usize::from(chain.is_some())];
+        let wide = color.texture().format() == bloom::WIDE;
+        let pipelines = &self.pipelines[usize::from(wide)];
         let mut draws = 0;
         let soft = world.soft_depth();
         let occlusion = world.options.occlusion;
@@ -331,7 +332,7 @@ impl Pipeline {
                 for phase in phases {
                     if phase == SKY && bank == first {
                         if !multisampled {
-                            draws += self.draw_sky(&mut pass, world, chain.is_some(), &frustum);
+                            draws += self.draw_sky(&mut pass, world, wide, &frustum);
                         }
                     } else if !view && !(multisampled && phase == SOLID) && !world.meshes[bank][phase].is_empty() {
                         let mut current = None;
@@ -340,7 +341,7 @@ impl Pipeline {
                                 let choice = if bank == 1 && phase == SOLID { mesh.opaque } else { None };
                                 if current != Some(choice) {
                                     pass.set_pipeline(match choice {
-                                        Some(solid) => self.opaque.get(device, chain.is_some(), solid),
+                                        Some(solid) => self.opaque.get(device, wide, solid),
                                         None => &pipelines[0][phase],
                                     });
                                     current = Some(choice);
@@ -351,7 +352,7 @@ impl Pipeline {
                     }
                     if phase == SOLID && !view {
                         if let Some(sea) = world.ocean.as_ref().filter(|s| s.active()) {
-                            draws += sea.draw(&mut pass, &self.ocean, chain.is_some());
+                            draws += sea.draw(&mut pass, &self.ocean, wide);
                             self.restore_lighting(&mut pass, world, lighting);
                         }
                     }
@@ -370,11 +371,11 @@ impl Pipeline {
                                 draws += mesh.draw_level(&mut pass, &frustum, world.options.reduced_far, Some(&camera));
                             }
                             if let Some(water) = world.water.as_ref().filter(|_| wet.far) {
-                                draws += water.draw_far(&mut pass, &self.water, target, chain.is_some(), camera[frame::TIME]);
+                                draws += water.draw_far(&mut pass, &self.water, target, wide, camera[frame::TIME]);
                                 self.restore_lighting(&mut pass, world, lighting);
                             }
                             if let Some(traffic) = &world.traffic {
-                                draws += traffic.draw(&mut pass, &self.traffic, chain.is_some());
+                                draws += traffic.draw(&mut pass, &self.traffic, wide);
                                 self.restore_lighting(&mut pass, world, lighting);
                             }
                         }
@@ -395,9 +396,9 @@ impl Pipeline {
                     if bank == 1 && phase == SOLID {
                         draws += world
                             .cables
-                            .draw(&mut pass, &self.cables[usize::from(chain.is_some())]);
+                            .draw(&mut pass, &self.cables[usize::from(wide)]);
                         if !multisampled {
-                            draws += world.foliage.draw(&mut pass, &self.foliage, chain.is_some());
+                            draws += world.foliage.draw(&mut pass, &self.foliage, wide);
                         }
                         self.restore_lighting(&mut pass, world, lighting);
                     }
@@ -407,17 +408,17 @@ impl Pipeline {
                         world,
                         pipes: self,
                         bank,
-                        wide: chain.is_some(),
+                        wide,
                         camera: &camera,
                         frustum: &frustum,
                         lighting,
                     }.draw(&mut pass, target);
                     if bank == 0 {
                         if let Some(storm) = &world.storm {
-                            draws += storm.draw_bolt(&mut pass, &self.storm, chain.is_some());
+                            draws += storm.draw_bolt(&mut pass, &self.storm, wide);
                         }
                         if let Some(geometry) = world.ocean.as_ref().and_then(ocean::Resident::haze) {
-                            draws += self.storm.draw_haze(&mut pass, chain.is_some(), geometry);
+                            draws += self.storm.draw_haze(&mut pass, wide, geometry);
                         }
                     }
                 }
@@ -426,7 +427,7 @@ impl Pipeline {
                         draws += arcs.draw_capsules(
                             &mut pass,
                             &self.arcs,
-                            chain.is_some(),
+                            wide,
                             &self.particles.no_depth,
                             true,
                         );
@@ -447,7 +448,7 @@ impl Pipeline {
                         world,
                         pipes: self,
                         depth,
-                        wide: chain.is_some(),
+                        wide,
                     };
                     if section == transparent {
                         draws += layers.before_fountains(&mut pass);

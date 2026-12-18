@@ -14,6 +14,14 @@ use wgpu::{util::DeviceExt, *};
 
 pub(super) const WIDE: TextureFormat = TextureFormat::Rgba16Float;
 
+#[cfg(test)]
+pub(super) const HDR_FACTS: [f64; f::LEN] = {
+    let mut facts = [0.; f::LEN];
+    facts[f::HDR] = 1.;
+    facts[f::HDR_FACTOR] = 1.;
+    facts
+};
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Glow {
     Classic,
@@ -67,9 +75,22 @@ fn reduced_size(grid: [u32; 2], scale: f64) -> [u32; 2] {
 // and turn change every frame and must never rebuild the render targets.
 #[derive(Default, Clone, Copy, Debug, PartialEq)]
 struct Layout {
+    hdr: bool,
     glow: Option<Glow>,
     focus_scale: Option<f64>,
     look: Option<grading::Look>,
+}
+
+impl Layout {
+    fn scene_format(self) -> TextureFormat {
+        // Like the GL scene, 2004 clips additive light after each draw.
+        // Clipping only at composite lets bright flashes shine through smoke.
+        if self.hdr || self.look.is_some() {
+            WIDE
+        } else {
+            COLOR
+        }
+    }
 }
 
 /// The display grid is independent of the raster size. The default uses
@@ -115,6 +136,7 @@ impl Settings {
         let turn = facts[f::SPEED_TURN].clamp(-2., 2.) as f32;
         Self {
             layout: Layout {
+                hdr: facts[f::HDR] != 0.,
                 glow,
                 focus_scale,
                 look: grading::Look::from_facts(facts),
@@ -287,7 +309,7 @@ impl Chain {
         let layout = frame.settings.layout;
         let size = dimensions(output);
         let grid = frame.view.output;
-        let scene = image(device, "HDR world", size, WIDE);
+        let scene = image(device, "world before post", size, layout.scene_format());
         let mut passes = Vec::new();
         let blurred = layout.focus_scale.map(|scale| {
             let dest = image(device, "map soft focus", reduced_size(grid, scale), COLOR);
@@ -506,6 +528,19 @@ fn draw(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn classic_bloom_and_focus_keep_the_2004_scene_in_eight_bits() {
+        for (mut facts, format) in [([0.; f::LEN], COLOR), (HDR_FACTS, WIDE)] {
+            facts[f::BLUR_ENABLED] = 1.;
+            facts[f::BLUR_BLEND] = 0.3;
+            for (bloom, focus) in [(true, false), (false, true), (true, true)] {
+                let settings = Settings::from_scene(bloom, 0.5, focus, 0.25, &facts);
+                assert!(settings.active());
+                assert_eq!(settings.layout.scene_format(), format);
+            }
+        }
+    }
 
     #[test]
     fn independent_focus_and_speed_leave_the_resource_key_stable() {

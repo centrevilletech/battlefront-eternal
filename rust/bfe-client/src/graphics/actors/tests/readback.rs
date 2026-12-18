@@ -396,6 +396,66 @@ fn bloom_spreads_only_bright_pixels_and_can_be_switched_live() {
 
 #[test]
 #[ignore = "requires a Vulkan or Metal adapter, including software Vulkan"]
+fn classic_bloom_keeps_smoke_over_stacked_flashes() {
+    use crate::{graphics::particles::Frame, online::particles::Recipe};
+    use bfe_render::{effects as fx, post_chain::layout::facts as f};
+
+    let (device, queue) = gpu();
+    let pipeline = Pipeline::new(&device);
+    let target = Target::new(&device, [SIZE; 2]);
+    let (mut world, mut actors, _) = actor_scene();
+    let mut view = View {
+        values: input(&[])[..frame::LEN].try_into().unwrap(),
+    };
+    view.values[frame::FADE..frame::FADE + 2].copy_from_slice(&[1., 10.]);
+
+    // Two full red flashes, then half-opaque black smoke over both.
+    let mut sprites = Frame::new(false, &[]);
+    let mut rows = [0.; fx::INPUT_LEN];
+    rows[fx::IN_DRAWS] = 2.;
+    for (id, count, offset) in [(0, 2., 0.), (1, 1., 42.)] {
+        sprites.register(
+            id,
+            Recipe {
+                image: 0,
+                analytic: false,
+                bolt: false,
+                additive: id == 0,
+            },
+        );
+        let at = fx::DRAW_AT + id as usize * fx::DRAW_STRIDE;
+        rows[at..at + 6]
+            .copy_from_slice(&[fx::KIND_BATCH as f64, id as f64, count, 0., offset, count]);
+        rows[at + fx::DRAW_KEY + 5] = id as f64;
+    }
+    let mut data = [[0.; 21]; 3];
+    for sprite in &mut data {
+        sprite[3..7].fill(1.);
+        sprite[7] = 1.;
+        sprite[19..21].fill(1.);
+    }
+    data[2][3..7].copy_from_slice(&[0., 0., 0., 0.5]);
+    sprites.publish(&rows, data.as_flattened());
+    world.particles = Some(Box::new(sprites));
+
+    // At half intensity classic bloom adds nothing. HDR retains both
+    // flashes until composite, even with light extraction disabled.
+    let mut facts = crate::graphics::bloom::HDR_FACTS;
+    facts[f::HDR_THRESHOLD] = 2.;
+    for (hdr, expected) in [(0., 128u8), (1., 255), (0., 128)] {
+        facts[f::HDR] = hdr;
+        world.set_post(true, 1., false, 1., &facts);
+        let resident = world.prepare(&device, &queue, &pipeline, &mut actors).unwrap();
+        pipeline.draw(&device, &queue, resident, &view, &target);
+        let pixels = read_pixels(&device, &queue, &target.color);
+        let [r, g, b, a] = pixels.as_chunks::<4>().0[32 * SIZE as usize + 32];
+        assert!(r.abs_diff(expected) <= 1 && g.abs_diff(128) <= 1, "{hdr} {r} {g}");
+        assert_eq!([b, a], [0, 255]);
+    }
+}
+
+#[test]
+#[ignore = "requires a Vulkan or Metal adapter, including software Vulkan"]
 fn both_particle_formats_follow_the_same_emitter_and_expire() {
     use crate::{graphics::particles::Frame, online::particles::Recipe};
     use bfe_render::effects as fx;

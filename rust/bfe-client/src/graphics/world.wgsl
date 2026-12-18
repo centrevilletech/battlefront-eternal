@@ -325,11 +325,6 @@ fn fragment(v: Interpolated, @builtin(front_facing) ccw: bool) -> Pixel {
     let n = normal.xyz;
     // Use the actual triangle for the depth gradient, before any discard.
     let facet = cross(dpdx(v.world), dpdy(v.world));
-    // Evaluate the geometric normal's derivatives before cutout discard.
-    var curvature = 0.;
-    if surface.flags.y == 0. && !ground && map_lights.metadata.y > 0. {
-        curvature = surface_curvature(v.world, v.normal);
-    }
     // Only cutout surfaces encode coverage in alpha. Opaque textures can
     // use the same channel for gloss, bump strength or emission.
     let base = v.color * texel;
@@ -491,7 +486,7 @@ fn fragment(v: Interpolated, @builtin(front_facing) ccw: bool) -> Pixel {
                         shadow = mix(shadow, 1., region.shade);
                     } else if extended {
                         let shade = select(0., region.shade, map_lights.terrain_light.x < .5);
-                        let weight = mix(shade, 1., curvature);
+                        let weight = mix(shade, 1., smooth_surface_weight(facet, v.normal));
                         if weight > 0. { shadow = mix(shadow, unit_shade(v.world), weight); }
                     }
                 }
