@@ -1438,6 +1438,8 @@ impl ComboMachine {
                 .map(StateId)
                 .map_err(|_| ComboLoadError::new("state index exceeds u16 limit"))?;
             let mut st = ComboStateDef::new(state_id);
+            let mut declared_attack = false;
+            let mut missing_expiry = None;
             for node in opt_array(raw, "children", state_name)? {
                 let key = node
                     .get("key")
@@ -1445,6 +1447,7 @@ impl ComboMachine {
                     .ok_or_else(|| ComboLoadError::new("state child missing key"))?;
                 let vals = opt_array(node, "values", key)?;
                 let kids = opt_array(node, "children", key)?;
+                declared_attack |= key == "Attack";
                 parse_state_child(
                     &mut st,
                     name_hash,
@@ -1455,6 +1458,7 @@ impl ComboMachine {
                     weapon,
                     anim_fps,
                     &state_names,
+                    &mut missing_expiry,
                     &mut animations,
                     &mut deflect_animations,
                     &mut sounds,
@@ -1462,6 +1466,25 @@ impl ComboMachine {
                     &mut attack_group_shared_ids,
                     &mut clip_duration,
                 )?;
+            }
+            if let Some(target) = missing_expiry {
+                // An unconditional transition runs only at expiry. A clip
+                // holding its final frame never expires, unless the state
+                // supplies a duration (possibly after its transitions).
+                let holds = st.loop_mode == LoopMode::FinalFrame
+                    && matches!(st.duration, StateDuration::ClipLength);
+                if !holds || !st.transitions.iter().any(|t| !t.branches.is_empty()) {
+                    return Err(ComboLoadError::new(format!("Transition references unknown state '{target}'")));
+                }
+            }
+            // Shared combos can list an unused second blade before the
+            // first. Keep all usable swings in order, and refuse a state
+            // whose attacks would all disappear on the selected weapon.
+            if declared_attack && st.attacks.is_empty() {
+                return Err(ComboLoadError::new(format!(
+                    "invalid attack edge in state '{state_name}': no attack uses the weapon's {} edges",
+                    weapon.num_edges
+                )));
             }
             if let Some(clip) = st.animation {
                 st.clip_deadline = quantize_cs(animations[clip.0 as usize].duration_secs, 0, 1022);
@@ -1819,6 +1842,7 @@ fn parse_state_child(
     weapon: &WeaponMeleeSpec,
     anim_fps: f64,
     state_names: &[Box<str>],
+    missing_expiry: &mut Option<String>,
     animations: &mut Vec<AnimationMeta>,
     deflect_animations: &mut Vec<DeflectAnimDef>,
     sounds: &mut Vec<Box<str>>,
@@ -2249,12 +2273,7 @@ fn parse_state_child(
             let target = state_names
                 .iter()
                 .position(|s| s.as_ref() == target_name || s.eq_ignore_ascii_case(target_name))
-                .map(|i| StateId(i as u16))
-                .ok_or_else(|| {
-                    ComboLoadError::new(format!(
-                        "Transition references unknown state '{target_name}'"
-                    ))
-                })?;
+                .map(|i| StateId(i as u16));
             let mut energy_cost = 0.0;
             let mut branches = Vec::new();
             for node in kids {
@@ -2283,6 +2302,13 @@ fn parse_state_child(
                     }
                 }
             }
+            let Some(target) = target else {
+                if branches.is_empty() {
+                    *missing_expiry = Some(target_name.to_owned());
+                    return Ok(());
+                }
+                return Err(ComboLoadError::new(format!("Transition references unknown state '{target_name}'")));
+            };
             if st.transitions.len() >= NO_TRANSITION as usize {
                 return Err(ComboLoadError::new("too many transitions in state"));
             }
@@ -2462,13 +2488,7 @@ fn parse_attack(
                     )));
                 }
                 if e >= weapon.num_edges as i32 {
-                    if attack_index > 0 {
-                        return Ok(None);
-                    }
-                    return Err(ComboLoadError::new(format!(
-                        "invalid attack edge {v} for weapon with {} edges",
-                        weapon.num_edges
-                    )));
+                    return Ok(None);
                 }
                 edge = e as u8;
             }
@@ -2643,11 +2663,17 @@ fn parse_time_point(vals: &[Value], key: &str) -> Result<TimePoint, ComboLoadErr
         3 => {
             let is_frames = parse_time_unit(Some(&vals[1]), key)?;
             let rel = req_str(vals, 2, key)?;
-            if !rel.eq_ignore_ascii_case("FromEnd") {
-                return Err(ComboLoadError::new(format!("{key} unknown anchor '{rel}'")));
-            }
             let secs = if is_frames { raw / COMBO_ANIM_FPS } else { raw };
-            Ok(TimePoint::FromEnd(quantize_cs(secs, -512, 511)))
+            let point = quantize_cs(secs, -512, 511);
+            if rel.eq_ignore_ascii_case("FromEnd") {
+                Ok(TimePoint::FromEnd(point))
+            } else if key == "TimeEnd" && rel.eq_ignore_ascii_case("SyncIfOverTime") {
+                // A landing transition can outlive its one-frame launch state.
+                // The carried branch already uses the original state's clock.
+                Ok(TimePoint::FromStart(point))
+            } else {
+                Err(ComboLoadError::new(format!("{key} unknown anchor '{rel}'")))
+            }
         }
         _ => unreachable!(),
     }

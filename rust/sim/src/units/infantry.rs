@@ -383,10 +383,17 @@ fn melee_spec(weapon: &Value, binding: &Value) -> Result<WeaponMeleeSpec, String
     let blade_count = blades.clone().count();
     for (i, blade) in blades.enumerate() {
         let edge = spec.edges.get_mut(i).ok_or("too many blade sockets")?;
+        // A solid melee weapon can have a textured socket with both beam
+        // dimensions disabled. Its attacks still use the socket for damage.
+        let hidden = blade.get("length").and_then(Value::as_f64) == Some(0.0)
+            && blade.get("width").and_then(Value::as_f64) == Some(0.0);
         for (field, key, out) in [
             ("length", "LightSaberLength", &mut edge.default_length),
             ("width", "LightSaberWidth", &mut edge.default_width),
         ] {
+            if hidden && field == "width" {
+                continue;
+            }
             if let Some(value) = blade.get(field).and_then(Value::as_f64) {
                 *out = value;
             } else if let Some((_, v)) = pairs(weapon)
@@ -4125,6 +4132,22 @@ mod input_tests {
         pred.step(&model, 1.0, 0.0, false, false, press, 0.0, dt);
         assert!(pred.movement.roll.is_some());
         assert_eq!(pred.scale(&model), tuning.roll.turn);
+    }
+
+    #[test]
+    fn a_solid_weapon_keeps_its_damage_edge_when_both_beam_dimensions_are_zero() {
+        let binding = bfe_content::json::parse(r#"{"combo":"abcd1234"}"#).unwrap();
+        let spec = |length: f64| {
+            let weapon = bfe_content::json::parse(&format!(
+                r#"{{"saberHilts":[{{"blades":[{{"length":{length},"width":0}}]}}]}}"#
+            )).unwrap();
+            melee_spec(&weapon, &binding).unwrap()
+        };
+        let solid = spec(0.0);
+        assert_eq!(solid.edges[0].default_length, 0.0);
+        assert_eq!(solid.edges[0].default_width, WeaponMeleeSpec::default().edges[0].default_width);
+        assert!(solid.validate().is_ok());
+        assert!(spec(1.0).validate().is_err());
     }
 
     #[test]

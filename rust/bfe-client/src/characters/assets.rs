@@ -72,6 +72,11 @@ fn blade_property<'a>(weapon: &'a Value, key: &str, index: usize) -> Option<&'a 
         values.nth(index - 1)
     }
 }
+// Solid melee weapons can retain the hilt and socket with the beam disabled.
+fn hidden_blade(blade: &Value) -> bool {
+    blade["length"].as_f64() == Some(0.) && blade["width"].as_f64() == Some(0.)
+}
+
 fn dimension(
     blade: &Value,
     key: &str,
@@ -560,6 +565,10 @@ pub fn prepare(c: &mut BattleContent) -> Result<Option<Prepared>, String> {
                     )?;
                     let mut edges = Vec::new();
                     for b in h["blades"].as_array().ok_or("missing hilt edges")? {
+                        if hidden_blade(b) {
+                            blade_number += 1;
+                            continue;
+                        }
                         // The Enhanced glow and trail are drawn from the blade's look: a blade an enabled mod
                         // changed (its class's saber properties or its picture) keeps the mod's.
                         let own = raw["class"].as_str().is_some_and(|weapon| c.mod_changes.class_look("wpnc", weapon, SABER_LOOK))
@@ -768,6 +777,9 @@ mod blade_defaults {
             trail_color(&b, Some("3 5 7 9")).unwrap(),
             Some([3, 5, 7, 9])
         );
+        assert!(hidden_blade(&json!({"length":0,"width":0})));
+        assert!(!hidden_blade(&json!({"length":1,"width":0})));
+        assert!(!hidden_blade(&json!({"width":0})));
         assert!(dimension(&json!({"width":-1}), "width", None, 0.06).is_err());
     }
 

@@ -165,6 +165,44 @@ fn an_entry_lock_and_a_delayed_button_take_effect_on_their_own_ticks() {
 }
 
 #[test]
+fn sync_if_over_time_keeps_the_original_deadline_after_fallthrough() {
+    let machine = |key, modifier| {
+        load(vec![
+            state(
+                "IDLE",
+                vec![
+                    attr("Duration", json!([1, "Frames"])),
+                    edge(
+                        "land",
+                        vec![
+                            attr(key, json!([37, "Frames", modifier])),
+                            attr("Button", json!(["Fire", "Press"])),
+                        ],
+                    ),
+                    edge("fall", vec![]),
+                ],
+            ),
+            wait("fall"),
+            wait("land"),
+        ])
+    };
+    let m = machine("TimeEnd", "SyncIfOverTime").unwrap();
+    let branch = &m.state(m.idle_state).transitions[0].branches[0];
+    assert_eq!(branch.time_end, Some(TimePoint::FromStart(1.23)));
+    for (ticks, expected) in [(6, "land"), (80, "fall")] {
+        let mut s = ComboState::new(&m);
+        for _ in 0..ticks {
+            tick(&m, &mut s, ComboInput::default());
+        }
+        assert_eq!(m.state_name(s.state), "fall");
+        tick(&m, &mut s, ComboInput::default().press(ComboButton::Fire));
+        assert_eq!(m.state_name(s.state), expected);
+    }
+    assert!(machine("TimeStart", "SyncIfOverTime").is_err());
+    assert!(machine("TimeEnd", "UnknownAnchor").is_err());
+}
+
+#[test]
 fn a_closed_window_cannot_supply_input_when_a_break_opens() {
     let m = load(vec![
         state(
@@ -755,6 +793,42 @@ fn paid_entries_use_the_movers_latch_and_retry_atomically() {
 fn contact(window: Value, group: &str) -> Value {
     json!({"key":"Attack","children":[{"key":"AttackId","values":[group]},
         {"key":"DamageTime","values":window},{"key":"Damage","values":[19.25]}]})
+}
+
+#[test]
+fn a_held_frame_can_omit_an_unreachable_expiry_target_only() {
+    let clip = json!({"key":"Animation","values":["fold"],"children":[attr("Loop", json!(["FinalFrame"]))]});
+    let exit = edge("IDLE", vec![attr("TimeStart", json!([0.2]))]);
+    let missing = edge("absent", vec![]);
+    let machine = |children| load(vec![wait("IDLE"), state("held", children)]);
+    let held = machine(vec![clip.clone(), exit.clone(), missing.clone()]).unwrap();
+    let state = held.state(StateId(1));
+    assert_eq!(held.state_end_time(state), None);
+    assert_eq!(state.transitions.len(), 1);
+    assert_eq!(state.transitions[0].target, held.idle_state);
+    assert!(machine(vec![clip.clone(), missing.clone()]).is_err());
+    assert!(machine(vec![clip.clone(), exit.clone(), missing, attr("Duration", json!([0.5]))]).is_err());
+    assert!(machine(vec![clip, exit, edge("absent", vec![attr("TimeStart", json!([0.4]))])]).is_err());
+}
+
+#[test]
+fn a_shared_combo_keeps_usable_attacks_in_order_even_after_an_absent_blade() {
+    let machine = |edges: &[u8]| {
+        let mut children = vec![attr("Duration", json!([0.75]))];
+        for (i, edge) in edges.iter().enumerate() {
+            children.push(json!({"key":"Attack", "children":[
+                attr("Edge", json!([edge])), attr("DamageTime", json!([0, 0.2])), attr("Damage", json!([i + 1]))
+            ]}));
+        }
+        load(vec![state("IDLE", children)])
+    };
+    let m = machine(&[1, 0, 1, 0]).unwrap();
+    let attacks = &m.states[0].attacks;
+    assert_eq!(attacks.len(), 2);
+    assert_eq!([attacks[0].damage, attacks[1].damage], [2., 4.]);
+    assert!(attacks.iter().all(|a| a.edge == 0));
+    assert!(machine(&[1, 1]).unwrap_err().to_string().contains("invalid attack edge"));
+    assert!(machine(&[0, 255]).is_err());
 }
 
 #[test]
