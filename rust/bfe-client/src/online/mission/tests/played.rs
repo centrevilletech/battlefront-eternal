@@ -72,6 +72,8 @@ struct Player {
     lenient: bool,
 }
 
+type PreparedJoin = (info::Server, crate::online::selection::Selection, Box<Endpoint>);
+
 impl Player {
     fn join(server: &LocalDedicatedServer, root: &std::path::Path, key: &std::path::Path, delay: Duration) -> Self {
         Self::join_at(&format!("127.0.0.1:{}", server.port), root, key, delay)
@@ -84,7 +86,11 @@ impl Player {
     /// A 2004 battle's join as the client makes it (the released hello, no
     /// signed match), every refusal as its text.
     fn try_join_2004(address: &str, root: &std::path::Path, key: &std::path::Path) -> Result<Self, String> {
-        let (reply, selection, endpoint) = info::prepare(address, root, key, "Pilot", None, None, bfe_test_gate::OPEN).map_err(|e| e.to_string())?;
+        let join = info::prepare(address, root, key, "Pilot", None, None, bfe_test_gate::OPEN).map_err(|e| e.to_string())?;
+        Self::from_join_2004(join, root)
+    }
+
+    fn from_join_2004((reply, selection, endpoint): PreparedJoin, root: &std::path::Path) -> Result<Self, String> {
         if selection.family != GameFamily::Swbf1 || selection.sits_out() { return Err("not a 2004 battle the client plays".into()); }
         let query = bfe_content::mission::Query::parse(&reply.query);
         let (mut loader, map) = bfe_content_native::loader::Loader::for_map(root, query.get("map"));
@@ -103,7 +109,11 @@ impl Player {
 
     /// A join as the client makes it, every refusal as its text.
     fn try_join_at(address: &str, root: &std::path::Path, key: &std::path::Path, delay: Duration) -> Result<Self, String> {
-        let (reply, mut selection, mut endpoint) = info::prepare(address, root, key, "Pilot", None, None, bfe_test_gate::OPEN).map_err(|e| e.to_string())?;
+        let join = info::prepare(address, root, key, "Pilot", None, None, bfe_test_gate::OPEN).map_err(|e| e.to_string())?;
+        Self::from_join_2005(join, root, delay)
+    }
+
+    fn from_join_2005((reply, mut selection, mut endpoint): PreparedJoin, root: &std::path::Path, delay: Duration) -> Result<Self, String> {
         if selection.sits_out() { return Err("a client with the map sits the battle out".into()); }
         let query = bfe_family::swbf2::content_query(&reply.query, &selection.map).ok_or("no content query")?;
         let textures = crate::scene::TextureOptions { compressed: false, max_size: 4096, capabilities: 0 };
@@ -3370,4 +3380,5 @@ fn a_battle_with_scripted_players_for_the_bot_table() {
 }
 
 mod herospawn;
+mod modded;
 mod spacesnap;

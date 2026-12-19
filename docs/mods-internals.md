@@ -558,6 +558,38 @@ root its own menu catalog listing the mod's maps.
   the record of what the enabled mods changed, which Enhanced reads to step
   aside (below). The library has none.
 
+### Testing an installed mod in battle
+
+Use a dedicated test profile. Install, prepare and enable the mod and its
+dependencies in that profile. Check the preparation report for skipped
+missions, missing assets and any options that require a separate selection.
+Pick a playable ground mission. For the online check, choose one advertised
+for multiplayer. An add-on can supply a different era or script for that mode.
+
+Run the following from the repository root with the paths and identifiers for
+your profile. This example uses the Unofficial 1.3 Patch on Mos Eisley.
+
+```sh
+export BFE_CONTENT_DIR="/path/to/prepared-library"
+export BFE_USER_DATA_DIR="/path/to/test-profile"
+export BFE_MODS_IDS="swbf2-unofficial-v13-patch"
+export BFE_MODS_ENTRY="swbf2/tat2:gcw:con"
+cargo test --manifest-path rust/Cargo.toml --locked -p bfe-client --test mods_singleplayer -- --ignored --nocapture
+cargo test --manifest-path rust/Cargo.toml --locked -p bfe-client --lib a_modded_mission_is_joined_and_played -- --ignored --nocapture
+```
+
+The library path contains the 2004 content at its root and the 2005 content
+under `swbf2/.content`. The profile contains `mods/state.json`. For stacked
+mods, list the IDs in load order, separated by commas. A 2004 mission uses a
+side instead of an era, for example `swbf1/nab2:rep:conquest`.
+
+Both tests reject a fallback to the unmodified library. The local check spawns
+a player, advances the simulation and measures movement. The online check
+starts a dedicated server on loopback, verifies the advertised mods and
+mission, then checks that the server acknowledges input and moves the player.
+These are headless checks. Verify rendering, audio and performance over a
+real network separately.
+
 ## Enhanced with a mod on
 
 The rule: where an enabled mod replaces something an Enhanced look replaces or
