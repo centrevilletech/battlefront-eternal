@@ -153,15 +153,19 @@ impl Spawner {
     }
     /// Effect.kill: gone at once, particles and all.
     pub fn kill(&mut self, handle: u32) {
+        self.try_kill(handle);
+    }
+    /// Keep the handle for a retry if a continuous effect could not be killed this frame.
+    pub(super) fn try_kill(&mut self, handle: u32) -> bool {
         if let Some(id) = self.live(handle) {
             let placed = self.placed[id];
-            if let Some(row) = self.command(k::SYNC, id) {
-                row[c::POSITION..c::POSITION + 3].copy_from_slice(&placed[..3]);
-                row[c::QUATERNION..c::QUATERNION + 4].copy_from_slice(&placed[6..]);
-                row[c::STOPPED] = 1.;
-                row[c::KILLED] = 1.;
-            }
+            let Some(row) = self.command(k::SYNC, id) else { return false };
+            row[c::POSITION..c::POSITION + 3].copy_from_slice(&placed[..3]);
+            row[c::QUATERNION..c::QUATERNION + 4].copy_from_slice(&placed[6..]);
+            row[c::STOPPED] = 1.;
+            row[c::KILLED] = 1.;
         }
+        true
     }
     /// Effects.step(effect, seconds) right after it starts: it is already
     /// that far into its life when first drawn.

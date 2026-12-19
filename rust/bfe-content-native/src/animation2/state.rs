@@ -132,6 +132,8 @@ pub struct State {
     pub pitch: f64,
     /// Direction towards the source of a hit in body space, when published.
     pub impact: Option<Direction>,
+    /// A hit can coincide with a weapon action. It has its own clock.
+    pub hit_elapsed: Option<f64>,
     pub hard_landing: bool,
     pub seat: Option<(u32, u32, usize)>,
     pub seat_clip: Option<usize>,
@@ -551,14 +553,12 @@ pub struct Sample {
     pub(super) gait_clock: bool,
     pub(super) combo_action: bool,
     pub(super) tumble_turn: Option<f64>,
-    /// A hit taken by a melee hero: the hit row, its time and its weight, blended over the combo
-    /// pose or his stance and never in place of it.
+    /// The hit row, its time and its weight over the current pose.
     pub overlay: Option<(Row, f64, f64)>,
 }
-/// A hit reaction on a melee hero starts at half weight and fades out at 8 per
-/// second, so it is gone after 0.125 s.
+/// A hit starts at half weight and fades out over an eighth of a second.
 const HIT_OVERLAY_WEIGHT: f64 = 0.5;
-const HIT_OVERLAY_FADE: f64 = 8.;
+pub const HIT_OVERLAY_SECONDS: f64 = 0.125;
 fn wrapped(angle: f64) -> f64 {
     angle.sin().atan2(angle.cos())
 }
@@ -1515,13 +1515,6 @@ impl Tables {
             }
         };
         let mut combo_action = false;
-        // A soldier who fights with a melee combo (a saber hero) never plays a hit with his whole body: the game
-        // blends it at half weight over what he plays, a swing or, between swings, his stance.
-        let melee = s.combo.is_some();
-        let hit = || {
-            s.impact
-                .map_or_else(|| get(Motion::NeutralHit), |d| directed(Motion::Hit, d))
-        };
         let action = match s.action {
             Action::Death if s.awarded_hero && get(Motion::HeroDefeat).exists() => {
                 Some(get(Motion::HeroDefeat))
@@ -1530,8 +1523,6 @@ impl Tables {
                 || get(Motion::NeutralDeath),
                 |d| directed(Motion::Death, d.opposite()),
             )),
-            // A combo row outranks a hit: the game blends the hit over the swing.
-            Action::Hit if combo.is_none() && !melee => Some(hit()),
             _ if m == Motion::Roll => None,
             Action::Fire | Action::FireSecondary | Action::FireSecondary2 | Action::Throw
                 if m == Motion::Sprint && combo.is_none() => None,
@@ -1550,9 +1541,15 @@ impl Tables {
         }
         .filter(|r| r.exists());
         combo_action &= action.is_some();
-        let overlay = ((combo_action || melee) && s.action == Action::Hit)
-            .then(|| (hit(), s.elapsed, HIT_OVERLAY_WEIGHT * (1. - HIT_OVERLAY_FADE * s.elapsed)))
-            .filter(|(row, _, weight)| row.exists() && *weight > 0.);
+        // An explicit hit sample uses its action clock. Live hits run independently
+        // of the weapon, so a shot or reload can continue through the reaction.
+        let overlay = s.hit_elapsed
+            .or((s.action == Action::Hit).then_some(s.elapsed))
+            .filter(|&time| s.action != Action::Death && (0.0..HIT_OVERLAY_SECONDS).contains(&time))
+            .and_then(|time| {
+                let row = s.impact.map_or_else(|| get(Motion::NeutralHit), |d| directed(Motion::Hit, d));
+                row.exists().then_some((row, time, HIT_OVERLAY_WEIGHT * (1. - time / HIT_OVERLAY_SECONDS)))
+            });
         let stride = motion.lower.or(motion.base).map(|i| &c.clips[i]);
         let rate = stride
             .map(|clip| clip.speed * clip.stride_scale)
@@ -2058,10 +2055,10 @@ pub(super) mod blend_tests {
         let (row, time, weight) = between.overlay.expect("hit overlay over the stance");
         assert_eq!((row.base, time), (hit, 0.05));
         assert!((weight - 0.3).abs() < 1e-12);
-        // A soldier with no melee combo plays the hit as before.
+        // The same reaction rides over a soldier's stance without taking the action slot.
         let rifleman = tables.sample(&character, &State { combo: None, ..idle }, 0.);
-        assert_eq!(rifleman.action.unwrap().base, hit);
-        assert!(!rifleman.combo_action && rifleman.overlay.is_none());
+        assert!(rifleman.action.is_none() && !rifleman.combo_action);
+        assert_eq!(rifleman.overlay, between.overlay);
         // In a swing the swing keeps playing and the hit rides over it.
         let struck = State { combo: Some(1), anim_time: 0.1, ..idle };
         let over = tables.sample(&character, &struck, 0.);

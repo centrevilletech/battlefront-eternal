@@ -343,7 +343,7 @@ impl Hull {
         self.aim_crew(dt);
         debug_assert!(!self.flying, "a flyer's tick is flight's");
         let old_yaw = self.yaw;
-        self.steer(dt, input, self.strafe_speed == 0.0);
+        let turn = self.steer(dt, input, self.strafe_speed == 0.0);
         let response = 1.0 - math::exp(-10.0 * dt);
         self.forward_input += (or_zero(input.forward) - self.forward_input) * response;
         self.right_input += (or_zero(input.right) - self.right_input) * response;
@@ -371,6 +371,14 @@ impl Hull {
             hover::hover_springs(self, dt, &compression);
         } else {
             walker::walk_ground(self, w, dt, input, driving, old_yaw);
+            // A wall can veto the walker's rotation. Do not bank the blocked
+            // key turns: the reverse key would spend seconds unwinding them
+            // before the walker could steer away. Keep the mouse target.
+            if let Some(aim) = turn.filter(|_| self.yaw == old_yaw) {
+                self.yaw_rate = 0.0;
+                self.seats[0].aim_yaw = aim;
+                if self.seats[0].look_yaw.is_some() { self.seats[0].look_yaw = Some(aim); }
+            }
         }
         if self.wheeled {
             let dx = self.position.x - self.previous.x;
@@ -432,12 +440,18 @@ impl Hull {
         }
     }
 
-    /// aimCrew: bot seats turn their aim by their analogs.
+    /// aimCrew: bot seats turn by their analogs. A network gunner can
+    /// also turn a ground gun with the keys between mouse samples.
     pub(crate) fn aim_crew(&mut self, dt: f64) {
         for i in 0..self.seats.len() {
             let seat = &mut self.seats[i];
             let Some(lease) = seat.lease else { continue };
             if lease.human || lease.network_human {
+                if lease.network_human && i > 0 && !self.flying && truthy(lease.turn) {
+                    seat.aim_yaw -= lease.turn * seat.turn_rate * dt;
+                    if seat.look_yaw.is_some() { seat.look_yaw = Some(seat.aim_yaw); }
+                    self.clamp_aim(i);
+                }
                 continue;
             }
             if i > 0 {
@@ -466,21 +480,23 @@ impl Hull {
         }
     }
 
-    /// steer: the hull follows its pilot's aim.
-    fn steer(&mut self, dt: f64, input: &Input, keyboard_steers: bool) {
+    /// The hull follows its pilot's aim. Return the aim before a player's
+    /// key turn on a 2005 walker in case the collision pass rejects it.
+    fn steer(&mut self, dt: f64, input: &Input, keyboard_steers: bool) -> Option<f64> {
         self.aim_player_seat();
-        let bot = self.crewed(0);
-        if self.seat_index != 0 && !bot {
+        let crewed = self.crewed(0);
+        if self.seat_index != 0 && !crewed {
             self.yaw_rate *= math::exp(-10.0 * dt);
-            return;
+            return None;
         }
         let keys = clamp(or_zero(input.turn) + if keyboard_steers { or_zero(input.right) } else { 0.0 }, -1.0, 1.0);
         let rate = self.turn_speed(input, keyboard_steers);
         let delta = -keys * rate * dt;
+        let aim = self.seats[0].aim_yaw;
         self.seats[0].aim_yaw += delta;
         let network = self.seats[0].lease.is_some_and(|l| l.network_human);
         let i = self.seat_index;
-        if !bot || network {
+        if !crewed || network {
             if let Some(look_yaw) = self.seats[i].look_yaw {
                 self.seats[i].look_yaw = Some(look_yaw + delta);
             }
@@ -489,11 +505,15 @@ impl Hull {
         let wanted = clamp(error * 5.0, -rate, rate);
         self.yaw_rate += (wanted - self.yaw_rate) * (1.0 - math::exp(-9.0 * dt));
         let step = self.yaw_rate * dt;
-        self.yaw += if sign(step) == sign(error) && abs(step) > abs(error) { error } else { step };
+        let turned = if sign(step) == sign(error) && abs(step) > abs(error) { error } else { step };
+        self.yaw += turned;
         // A turret's arc turns with the hull under it.
         if self.driver && self.seat_index != 0 {
             self.clamp_aim(self.seat_index);
         }
+        // The predicted driver has no lease. Authority uses a network lease.
+        // Keep a countersteer even if inertia still turns into the wall.
+        (self.turn_speeds.is_some() && (network || (self.driver && i == 0)) && delta * turned > 0.0).then_some(aim)
     }
 
     /// The most a hull turns a second. A 2005 walker turns as that game
@@ -775,24 +795,24 @@ mod boost_tests {
         assert!(hull.boosting && hull.energy == 1.0);
     }
 
-    #[test]
-    fn sleeping_hulls_and_pilotless_craft_still_meet_regions() {
-        use super::Input;
-        use crate::flight::{model::FlightInput, FlightState, FlightWorld, Member, Tuning};
+    mod tick_world {
+        use crate::flight::{FlightWorld, Member, Tuning};
         use crate::gen::OrdnanceOwner;
         use crate::vehicles::{Ground, Hit, Polygon, SpringPolygons, VehicleWorld};
         use three::{Matrix4, Quaternion, Vector3};
 
-        struct RegionWorld {
-            death: bool,
-            script_death: bool,
-            dmg_rate: f64,
-            dmg_queries: usize,
-            env: crate::flight::Environment,
+        #[derive(Default)]
+        pub(super) struct RegionWorld {
+            pub(super) wall: bool,
+            pub(super) death: bool,
+            pub(super) script_death: bool,
+            pub(super) dmg_rate: f64,
+            pub(super) dmg_queries: usize,
+            pub(super) env: crate::flight::Environment,
         }
         impl VehicleWorld for RegionWorld {
             fn cast(&mut self, _: &Vector3, _: &Vector3, _: f64, _: Option<u32>) -> Option<Hit> { None }
-            fn push_walls(&mut self, _: usize, _: &[Vector3], _: f64, _: &Quaternion, _: Option<&Quaternion>, _: &Vector3, _: &mut Vector3, _: &mut Vector3, _: bool) -> bool { false }
+            fn push_walls(&mut self, _: usize, _: &[Vector3], _: f64, _: &Quaternion, _: Option<&Quaternion>, _: &Vector3, _: &mut Vector3, _: &mut Vector3, _: bool) -> bool { self.wall }
             fn ground(&mut self, _: f64, _: f64, _: f64) -> Option<Ground> { None }
             fn spring_polygons<'a>(&'a mut self, _: usize, _: usize, _: &Vector3, _: f64, _: &'a mut Vec<Polygon>) -> SpringPolygons<'a> { SpringPolygons::Native(&[]) }
             fn move_body(&mut self, _: u32, _: &Matrix4) {}
@@ -823,10 +843,39 @@ mod boost_tests {
             fn body_is_hull(&mut self, _: u32) -> bool { false }
             fn system_death_region(&mut self, _: &Vector3) -> bool { self.death }
         }
+    }
+
+    #[test]
+    fn a_blocked_walker_can_turn_away_without_unwinding_the_blocked_input() {
+        use super::{Input, Lease, Seat};
+        for (rate, strafe) in [(0.8, 0.0), (0.13, 3.5)] {
+            for predicted in [false, true] {
+                let mut world = tick_world::RegionWorld { wall: true, ..Default::default() };
+                let seat = Seat { lease: (!predicted).then_some(Lease { network_human: true, ..Default::default() }),
+                    look_yaw: Some(0.0), look_pitch: Some(0.0), ..Default::default() };
+                let mut hull = Hull { alive: true, walking: true, driver: predicted, strafe_speed: strafe,
+                    turn_speeds: Some([rate; 3]), seats: vec![seat], ..Default::default() };
+                let turn = |key| if strafe == 0.0 { Input { right: key, ..Default::default() } }
+                    else { Input { turn: key, ..Default::default() } };
+                for _ in 0..240 { hull.tick(&mut world, 1.0 / 120.0, &turn(1.0)); }
+                assert_eq!(hull.yaw, 0.0);
+                assert_eq!(hull.seats[0].look_yaw, Some(0.0));
+                world.wall = false;
+                hull.tick(&mut world, 1.0 / 120.0, &turn(-1.0));
+                assert!(hull.yaw > 0.0, "the first free step must turn away");
+            }
+        }
+    }
+
+    #[test]
+    fn sleeping_hulls_and_pilotless_craft_still_meet_regions() {
+        use super::Input;
+        use crate::flight::{model::FlightInput, FlightState};
+        use tick_world::RegionWorld;
 
         // Sleeping unoccupied ground hull in a damage region takes damage.
         let mut ground = Hull { alive: true, health: 100.0, max_health: 100.0, sleeping: Some(true), ..Hull::default() };
-        let mut w = RegionWorld { death: false, script_death: false, dmg_rate: 200.0, dmg_queries: 0, env: Default::default() };
+        let mut w = RegionWorld { dmg_rate: 200.0, ..Default::default() };
         ground.tick(&mut w, 0.25, &Input::default());
         assert_eq!(ground.health, 50.0, "sleeping ground hull must take damage-region damage");
 
@@ -840,7 +889,7 @@ mod boost_tests {
         // Sleeping landed flyer in a damage region takes damage; in a script death region dies.
         let mut landed = Hull { alive: true, flying: true, health: 100.0, max_health: 100.0, sleeping: Some(true), ..Hull::default() };
         landed.flight.state = Some(FlightState::Landed);
-        let mut w = RegionWorld { death: false, script_death: false, dmg_rate: 100.0, dmg_queries: 0, env: Default::default() };
+        let mut w = RegionWorld { dmg_rate: 100.0, ..Default::default() };
         landed.flyer_tick(&mut w, 0.25, &FlightInput::default(), None);
         assert_eq!(landed.health, 75.0, "sleeping landed craft must take damage-region damage");
         w.script_death = true;
@@ -850,8 +899,8 @@ mod boost_tests {
         // Pilotless flying craft inside a damage region takes damage.
         let mut pilotless = Hull { alive: true, flying: true, health: 100.0, max_health: 100.0, sleeping: Some(false), ..Hull::default() };
         pilotless.flight.state = Some(FlightState::Flying);
-        pilotless.position = Vector3::new(0.0, 50.0, 0.0);
-        let mut w = RegionWorld { death: false, script_death: false, dmg_rate: 200.0, dmg_queries: 0, env: Default::default() };
+        pilotless.position = three::Vector3::new(0.0, 50.0, 0.0);
+        let mut w = RegionWorld { dmg_rate: 200.0, ..Default::default() };
         pilotless.fly(&mut w, 0.25, &FlightInput::default(), None);
         assert_eq!(pilotless.health, 50.0, "pilotless craft must take damage-region damage");
     }
@@ -860,6 +909,23 @@ mod boost_tests {
 #[cfg(test)]
 mod turn_speed_tests {
     use super::{Hull, Input};
+
+    #[test]
+    fn a_ground_gunners_turn_keys_move_only_the_gun_and_respect_its_arc() {
+        use super::{Lease, Seat};
+        let gun = Seat { turn_rate: 2.0, yaw_limits: Some([-0.2, 0.2]), look_yaw: Some(0.0), look_pitch: Some(0.0),
+            lease: Some(Lease { network_human: true, turn: 1.0, ..Default::default() }), ..Default::default() };
+        let mut hull = Hull { seats: vec![Seat::default(), gun], ..Default::default() };
+        hull.aim_crew(0.05);
+        assert!((hull.seats[1].look_yaw.unwrap() + 0.1).abs() < 1e-12);
+        hull.aim_crew(0.2);
+        assert_eq!(hull.seats[1].aim_yaw, -0.2);
+        assert_eq!(hull.seats[1].look_yaw, Some(-0.2));
+        assert_eq!(hull.seats[0].aim_yaw, 0.0);
+        hull.seats[1].lease.as_mut().unwrap().turn = -1.0;
+        hull.aim_crew(0.05);
+        assert!((hull.seats[1].aim_yaw + 0.1).abs() < 1e-12);
+    }
 
     #[test]
     fn a_2005_walker_turns_at_its_standing_pushed_and_boosting_speeds() {

@@ -1062,7 +1062,7 @@ impl Replicas {
         }
         self.hud.gunner_yaw = self.turrets.gunner_yaw;
         self.buildings.frame(receiver, dt, &mut self.combat.hull_fx);
-        self.items.frame(receiver, tick);
+        self.items.frame_with_recon(receiver, tick, prediction.recon);
         self.items.ride(receiver, &self.hulls, dt);
         self.items.light(&mut self.lights);
         self.items.sync_effects(receiver, &mut self.combat);

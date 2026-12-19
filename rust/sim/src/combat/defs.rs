@@ -514,9 +514,8 @@ pub struct Level {
     pub repair: crate::battle::live::Definition,
     vals: Vec<Js>,
     pub cosmetic_round: bool,
-    // givePowerup excludes dispensers which themselves make power-ups.
-    // Resolve this nested content property once, outside the pickup loop.
-    pub powerup_dispenser: bool,
+    // Resolve item refill exclusions once, outside the pickup loop.
+    pub accepts_ammo_pickups: bool,
     /// A dispenser whose item is a deployable turret (the 2005 auto turret):
     /// the battle has no such item, so its throw places nothing.
     pub turret_dispenser: bool,
@@ -743,6 +742,8 @@ impl Level {
         // PredictedShots.fire admits these classes before choosing a barrel.
         let cosmetic_round = ordnance.truthy() && !matches!(ordnance.get("base").str(), Some("sticky" | "grenade" | "emitterordnance"));
         let powerup_dispenser = obj.get("base").is_str("dispenser") && obj.get("item").get("base").is_str("powerupitem");
+        let accepts_ammo_pickups = !powerup_dispenser
+            && !(family == bfe_family::GameFamily::Swbf2 && obj.get("RefillFromItem").num() == 0.);
         let turret_dispenser = obj.get("base").is_str("dispenser")
             && (obj.get("item").get("base").is_str("portableturret") || ordnance.get("base").is_str("portableturret"));
         let missile = ordnance.get("base").is_str("missile");
@@ -772,7 +773,7 @@ impl Level {
             can_deflect: deflect != 0.0 && !deflect.is_nan(),
             repair,
             cosmetic_round,
-            powerup_dispenser,
+            accepts_ammo_pickups,
             turret_dispenser,
             bubble,
             data_faults,
@@ -898,6 +899,25 @@ mod turret_dispenser_tests {
         let ordnance = Js::Obj(Rc::new(JsObj { fields: droid, def: None }));
         let fields = vec![(Rc::from("base"), Js::Str("remote".into())), (Rc::from("ordnance"), ordnance)];
         Level::new_for_family(family, Rc::new(JsObj { fields, def: None }))
+    }
+
+    #[test]
+    fn a_spent_rally_charge_declines_an_ammo_pickup_but_can_use_a_station() {
+        use crate::combat::weapons::supply;
+        let fields = vec![
+            ("base".into(), Js::Str("cannon".into())),
+            ("ammo".into(), Js::Num(1.)),
+            ("RoundsPerClip".into(), Js::Num(1.)),
+            ("RefillFromItem".into(), Js::Str("0".into())),
+        ];
+        let obj = Rc::new(JsObj { fields, def: None });
+        let level = Level::new_for_family(bfe_family::GameFamily::Swbf2, obj.clone());
+        let mut weapon = crate::gen::Weapon { per_shot: 1., ..Default::default() };
+        assert!(!supply(&mut weapon, &level, 1., true));
+        assert_eq!(weapon.reserve, 0.);
+        assert!(supply(&mut weapon, &level, 1., false));
+        assert_eq!(weapon.reserve, 1.);
+        assert!(Level::new(obj).accepts_ammo_pickups);
     }
 
     #[test]

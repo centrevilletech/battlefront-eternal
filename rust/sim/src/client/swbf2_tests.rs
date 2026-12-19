@@ -552,6 +552,38 @@ mod thrown {
         (if tick >= PRESS { PRIMARY } else { 0 }, press)
     }
 
+    #[test]
+    fn jumping_and_firing_together_predicts_only_a_held_shot_on_landing() {
+        use crate::combat::defs::Js;
+        use crate::gen::{ClientAction, ClientShot, Weapon};
+        fn jump_and_hold(tick: usize) -> (u32, u32) {
+            let (held, press) = held_fire(tick);
+            let jump = if tick == PRESS { 1 << ClientAction::Jump as u8 } else { 0 };
+            (held, press | jump)
+        }
+        fn jump_and_tap(tick: usize) -> (u32, u32) {
+            if tick > PRESS { idle(tick) } else { jump_and_hold(tick) }
+        }
+        let tuning = tuning();
+        let history = authority(&tuning, None, jump_and_hold);
+        assert_eq!(history[PRESS].soldier.air, Some(crate::gen::Air::Jump));
+        let landed = (PRESS + 1..RUN).find(|&t| history[t].soldier.air.is_none()).unwrap();
+        let rifle = [("base", Js::Str("cannon".into())), ("channel", Js::Num(0.0)), ("TriggerSingle", Js::Num(1.0)),
+            ("RoundsPerClip", Js::Num(2.0)), ("ammo", Js::Num(2.0)), ("ShotDelay", Js::Num(0.1))];
+        for (script, to, fires) in [(jump_and_hold as Script, landed - 1, false), (jump_and_tap, landed, false), (jump_and_hold, landed, true)] {
+            let (world, mut collision) = floor();
+            let mut prediction = armed(tuning, &rifle);
+            let gun = Weapon::create(crate::store::DefId(0), &prediction.arsenal.defs, true);
+            let words = arsenal_words(&gun);
+            replay_with(&mut prediction, &mut collision, world, &history, PRESS - 1, to, script, &words);
+            assert_eq!(prediction.arsenal.weapons[0].clip, gun.clip - f64::from(fires) * gun.per_shot);
+            assert_eq!(prediction.notices.is_empty(), !fires);
+            if fires {
+                assert_eq!(ClientShot::take(&prediction.notices, &[]).tick, landed as f64);
+            }
+        }
+    }
+
     // The case the waiting press rides the correction for: the authority throws the
     // soldier (a blast his prediction has not seen) and his press lands in the
     // tumble, so it waits there while he holds the button; his prediction, which had

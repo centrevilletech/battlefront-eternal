@@ -375,14 +375,14 @@ pub fn update_fighter_lock_on(
         }
     };
 
-    // Validate currently tracked target.
+    // Evasion affects acquisition and the seeker of an incoming missile.
+    // It does not invalidate a pilot's track on the same living craft.
     let mut current: Option<&LockCandidate> = if lock.kind != SpaceLockTargetKind::None {
         candidates.iter().find(|c| {
             c.kind == lock.kind
                 && c.index == lock.target_index
                 && c.generation == lock.target_generation
                 && c.alive
-                && !c.evading
                 && c.team != 0
                 && c.team != shooter_team
         })
@@ -402,7 +402,11 @@ pub fn update_fighter_lock_on(
             shooter_fwd
         };
         let cos_ang = dir[0] * shooter_fwd[0] + dir[1] * shooter_fwd[1] + dir[2] * shooter_fwd[2];
-        if in_range && cos_ang >= retain_cos && check_los(target, dir, dist) {
+        // A close roll can travel outside the release cone for longer
+        // than the usual grace. Keep a completed track through the roll
+        // while the target remains visible, in range and ahead.
+        let tracking_roll = lock.locked && target.evading && cos_ang > 0.0;
+        if in_range && (cos_ang >= retain_cos || tracking_roll) && check_los(target, dir, dist) {
             lock.lost_los_time = 0.0;
             lock.progress += dt;
             if lock.progress >= weapon.lock_time {
@@ -1631,7 +1635,7 @@ mod tests {
     }
 
     #[test]
-    fn lock_on_supports_non_missile_lock_weapons_and_breaks_on_barrel_roll() {
+    fn lock_on_supports_non_missile_weapons_and_tracks_through_barrel_roll() {
         let mut coll = CollisionOwner::new();
         let empty_bvh = build_bvh(Positions::F32(&[]), &[]);
         let empty_pos = coll.positions(&[]);
@@ -1709,21 +1713,30 @@ mod tests {
             );
         }
         assert!(lock.locked);
+        let mut track = |lock: &mut SpaceLockState, target: &LockCandidate, request| {
+            update_fighter_lock_on(
+                lock, 1, [0.0; 3], [0.0, 0.0, 1.0], 1, None, &weapon,
+                1.0 / 60.0, request, std::slice::from_ref(target), &mut coll, world_id,
+            );
+        };
         fighter_target[0].evading = true;
-        update_fighter_lock_on(
-            &mut lock,
-            1,
-            [0.0, 0.0, 0.0],
-            [0.0, 0.0, 1.0],
-            1,
-            None,
-            &weapon,
-            1.0 / 60.0,
-            false,
-            &fighter_target,
-            &mut coll,
-            world_id,
-        );
+        fighter_target[0].position = [20.0, 0.0, 60.0];
+        for _ in 0..60 {
+            track(&mut lock, &fighter_target[0], false);
+            assert!(lock.locked);
+            assert_eq!((lock.target_index, lock.target_generation), (3, 1));
+        }
+        let mut departed = lock;
+        fighter_target[0].evading = false;
+        for _ in 0..60 { track(&mut departed, &fighter_target[0], false); }
+        assert!(!departed.locked);
+        fighter_target[0].evading = true;
+        fighter_target[0].position = [0.0, 0.0, 60.0];
+        let mut fresh = SpaceLockState::default();
+        track(&mut fresh, &fighter_target[0], true);
+        assert_eq!(fresh.kind, SpaceLockTargetKind::None);
+        fighter_target[0].generation += 1;
+        track(&mut lock, &fighter_target[0], false);
         assert!(!lock.locked);
         assert_eq!(lock.kind, SpaceLockTargetKind::None);
     }

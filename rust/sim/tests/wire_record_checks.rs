@@ -113,6 +113,31 @@ fn a_2005_match_refuses_invalid_and_unnamed_records_a_2004_battle_reads_them_as_
     assert!(result.is_ok() && complete && records >= 1.);
 }
 
+#[test]
+fn soldier_buffs_are_optional_on_both_sides_and_checked_before_publication() {
+    use bfe_sim::wire::{revisions::{Use, BUFFS, WRITES_SPACE}, store_world::buffs::{REVISION, SCHEMA}};
+    let older: Vec<_> = SUPPORTS.iter().copied().filter(|s| s.kind != BUFFS).collect();
+    let surrounding = |body: &[u8]| vec![
+        field(1., 7, vec![9; 12]), field(0., SCHEMA, record(REVISION, body)), field(3., 7, vec![8; 12]),
+    ];
+    let buffs = [7, 3, 0, 0, 0, 5, 81, 2, 0, 0, 0, 2];
+    for table in [WRITES, WRITES_SPACE] {
+        let old_client = revisions::plan(&Table::of(table), &Supports::of(&older)).unwrap();
+        assert_eq!(old_client.of(BUFFS), Use::Skip(REVISION));
+        assert_eq!(deliver(surrounding(&buffs), Some(checks(old_client.clone())), None), (Ok(()), true, 2.));
+        assert_eq!(deliver_pair(surrounding(&buffs), surrounding(&buffs), surrounding(&[]), checks(old_client)), (true, Ok(()), true));
+        assert_eq!(deliver(surrounding(&buffs), Some(checks(plan_of(table))), None), (Ok(()), true, 3.));
+        let old_server: Vec<_> = table.iter().copied().filter(|e| e.kind != BUFFS).collect();
+        assert_eq!(plan_of(&old_server).of(BUFFS), Use::Unnamed);
+        assert_eq!(deliver(vec![field(1., 7, vec![9; 12])], Some(checks(plan_of(&old_server))), None), (Ok(()), true, 1.));
+    }
+    for bad in [&buffs[..5], &[128, 1, 0, 0, 0, 1], &[0, 1, 0, 0, 0, 0], &[0, 1, 0, 0, 0, 8],
+                &[7, 1, 0, 0, 0, 2, 7, 1, 0, 0, 0, 1]] {
+        let (result, complete, _) = deliver(surrounding(bad), Some(checks(plan_of(WRITES))), None);
+        assert!(result.is_err() && !complete, "{bad:?}");
+    }
+}
+
 // A mission's fields are read whole before anything of their snapshot is
 // acknowledged: one of another revision, one that does not read, and one of a
 // match that does not carry the kind leave it unacknowledged.

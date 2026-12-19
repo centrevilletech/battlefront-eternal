@@ -5,10 +5,10 @@
 //! here; what a press goes to is `units::infantry::press_taker`.
 use crate::gen::{Air, Weapon};
 
-/// Whether an air state holds a soldier's guns: any but the jet, and in a 2005
-/// battle (`allow_jump_fall`) a jump or a fall neither.
-pub(crate) fn air_holds_guns(air: Option<Air>, allow_jump_fall: bool) -> bool {
-    air.is_some_and(|air| if allow_jump_fall { !matches!(air, Air::Jet | Air::Jump | Air::Fall) } else { air != Air::Jet })
+/// A jump or fall puts the gun away. Powered jet flight keeps it aimed.
+/// Melee and powers have their own rules for taking a press in the air.
+pub(crate) fn air_holds_guns(air: Option<Air>) -> bool {
+    air.is_some_and(|air| air != Air::Jet)
 }
 
 /// Whether a soldier's guns are held this tick: an air state that holds them, a

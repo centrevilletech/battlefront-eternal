@@ -157,6 +157,22 @@ impl PowerState {
         self.rounds.get(usize::from(index)).copied().unwrap_or(0)
     }
 
+    /// Live soldiers use the same loaded rounds as the arsenal that the HUD
+    /// and owner corrections read. Reserve ammunition becomes usable only
+    /// when the weapon has finished reloading.
+    pub(super) fn sync_loaded(&mut self, kit: &PowerKit, weapons: &[crate::gen::Weapon]) {
+        for (i, def) in kit.iter() {
+            if !matches!(def.cost.rounds, Some(1..)) { continue; }
+            let Some(slot) = kit.slot(i).and_then(|s| s.checked_sub(1)) else { continue };
+            let Some(weapon) = weapons.get(slot as usize) else { continue };
+            if !weapon.bottomless && weapon.per_shot > 0. {
+                self.rounds[usize::from(i)] = if weapon.reloading() { 0 } else {
+                    ((weapon.clip + 1e-6) / weapon.per_shot) as u16
+                };
+            }
+        }
+    }
+
     fn phase(&self, index: u8) -> Phase {
         self.phases.get(usize::from(index)).copied().unwrap_or_default()
     }

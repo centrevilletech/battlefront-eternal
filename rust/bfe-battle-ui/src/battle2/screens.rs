@@ -51,6 +51,19 @@ impl Screens {
             reticle: Default::default(),
         }
     }
+    /// View action only. Leave movement, aim and the spawn screen alone.
+    pub fn toggle_map(&mut self) {
+        self.playing.large_map = !self.playing.large_map;
+    }
+
+    pub fn map_expanded(&self) -> bool {
+        self.playing.large_map
+    }
+
+    pub fn close_map(&mut self) {
+        self.playing.large_map = false;
+    }
+
     /// Opens, updates or closes the entry line the next draws show.
     pub fn set_chat_entry(&mut self, entry: Option<ChatEntry<'_>>) {
         self.entry = entry.map(|line| (line.team, line.cursor));

@@ -204,6 +204,15 @@ pub(crate) fn ordnance_cast_parts_in(collision_owner: &mut collision::CollisionO
     movement: &mut crate::movement::MovementOwner, fleet: &crate::vehicles::module::Fleet,
     world: usize, origin: [f64; 3], direction: [f64; 3], far: f64,
     ignore: Option<crate::store::Ref<crate::gen::Body>>, static_only: bool, moving: bool) -> Option<crate::ordnance::world::Hit> {
+    cast_parts_masked_in(collision_owner, movement, fleet, world, origin, direction, far, ignore, static_only, moving,
+        bfe_content::collision::mask::ORDNANCE)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn cast_parts_masked_in(collision_owner: &mut collision::CollisionOwner,
+    movement: &mut crate::movement::MovementOwner, fleet: &crate::vehicles::module::Fleet,
+    world: usize, origin: [f64; 3], direction: [f64; 3], far: f64,
+    ignore: Option<crate::store::Ref<crate::gen::Body>>, static_only: bool, moving: bool, mask: u8) -> Option<crate::ordnance::world::Hit> {
     let ignored = match ignore {
         Some(body)=>{
             let collision=fleet.collision.as_ref()?;
@@ -222,8 +231,8 @@ pub(crate) fn ordnance_cast_parts_in(collision_owner: &mut collision::CollisionO
     // CollisionWorld.castMoving excludes terrain and fixed meshes as well as
     // fixed body candidates. Bolts already retained their static impact at
     // launch; treating it as a moving hit would overwrite its terrain surface.
-    let (code, h) = if moving { collision::world_cast_moving_ray_masked(s, world, &ray, far, &candidates[..count], &enabled[..count], bfe_content::collision::mask::ORDNANCE) }
-        else { collision::world_cast_ray_masked(s, world, &ray, far, v8math::hypot(direction[0], direction[2]), &candidates[..count], &enabled[..count], bfe_content::collision::mask::ORDNANCE) };
+    let (code, h) = if moving { collision::world_cast_moving_ray_masked(s, world, &ray, far, &candidates[..count], &enabled[..count], mask) }
+        else { collision::world_cast_ray_masked(s, world, &ray, far, v8math::hypot(direction[0], direction[2]), &candidates[..count], &enabled[..count], mask) };
     if code == MISS {return None;}
     // A stale or unknown body identity is rejected rather than indexed.
     let body=if code >= 0 {Some(fleet.collision.as_ref()?.kernel_reference(code as usize)?)}else{None};

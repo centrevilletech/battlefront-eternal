@@ -365,6 +365,8 @@ fn cursor_has_eight_aim_ticks_four_diamond_edges_and_seat_only_spread_fallback()
     h.input[w + W::LOCK_OFF_ANGLE] = 0.; h.batch.begin(); h.reticle(); h.lock_diamond(); assert_eq!(h.batch.count, 1);
     // No-art reticles are four spread ticks for an occupied vehicle only.
     h.input[w + W::RETICLE] = 0.; h.input[H::VEHICLE] = 1.; h.batch.begin(); h.reticle(); assert_eq!(h.batch.count, 4);
+    h.input[w + W::LOCK_OFF_ANGLE] = 10.;
+    h.batch.begin(); h.reticle(); h.lock_diamond(); assert_eq!(h.batch.count, 4 + 8 + 4);
     h.input[H::VEHICLE] = 0.; h.batch.begin(); h.reticle(); assert_eq!(h.batch.count, 0);
     h.input[w + W::RETICLE] = 20.; h.input[w + W::LOCK_OFF_ANGLE] = 8.; h.input[H::ASPECT] = 16. / 9.; h.input[H::FOV] = 65.;
     h.batch.begin(); h.reticle(); let wide = h.batch.position[12];

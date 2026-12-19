@@ -141,11 +141,26 @@ impl Hull {
         None
     }
 
-    /// updateFlightTarget(v, dt, press): the assist target, then the lock
-    /// (a press locks the best target in the lock cone, or lets the lock
-    /// go), held while the target lives and stays eligible in the wider
-    /// retain cone, with a grace for lost sight; and what it leaves in each
-    /// weapon.
+    /// A pilot can acquire a missile target simply by keeping the nose
+    /// on it. Search independently of easy-mode aim assist and skip crew
+    /// members hidden inside vehicles. Registry order breaks exact ties.
+    fn missile_target<W: FlightWorld>(&self, w: &mut W, t: &Tuning, nose: &Vector3, categories: u32) -> Option<usize> {
+        let mut best = None;
+        let mut score = f64::NEG_INFINITY;
+        for i in 0..w.member_count() {
+            let Some((dot, sight)) = self.in_cone(w, t, nose, i, t.lock_cone) else { continue };
+            if dot <= score || !w.missile_eligible(i, categories) { continue; }
+            let m = w.member(i);
+            if self.clear(w, &m, &sight) {
+                score = dot;
+                best = Some(i);
+            }
+        }
+        best
+    }
+
+    /// Pilot targeting runs after movement and before either trigger.
+    /// Bots and craft without a missile retain explicit acquisition.
     pub fn update_flight_target<W: FlightWorld>(&mut self, w: &mut W, dt: f64, press: bool) {
         let t = w.tuning(self.flight.class);
         let mut nose = Vector3::new(0.0, 0.0, 1.0);
@@ -156,13 +171,27 @@ impl Hull {
                 self.flight.assist_id = w.member(i).id;
             }
         }
+        let piloted = self.driver && self.seat_index == 0
+            || self.seats.first().and_then(|seat| seat.lease).is_some_and(|lease| lease.human || lease.network_human);
+        let auto = self.flight.config.missile.filter(|_| piloted && self.alive && self.flight.state == Some(super::FlightState::Flying));
+        let mut t = t;
+        if let Some(missile) = auto {
+            t.lock_range = missile.range;
+            t.lock_cone = missile.acquire;
+            t.retain_cone = missile.retain;
+            t.lock_dwell = missile.dwell;
+        }
         let mut current = w.member_by_id(self.flight.lock_id);
-        if press {
+        if press || (current.is_none() && auto.is_some()) {
             if current.is_some() {
                 self.flight.lock_id = -1.0;
                 current = None;
             } else {
-                current = self.best_target(w, &t, &nose, t.lock_cone);
+                current = match auto {
+                    Some(missile) => self.missile_target(w, &t, &nose, missile.categories),
+                    None => self.best_target(w, &t, &nose, t.lock_cone),
+                };
+                self.flight.lock_id = -1.0;
                 if let Some(i) = current {
                     let m = w.member(i);
                     self.flight.lock_id = m.id;
@@ -174,7 +203,10 @@ impl Hull {
         }
         if let Some(i) = current {
             let m = w.member(i);
-            if !m.alive || m.generation.unwrap_or(0.0) != self.flight.lock_generation {
+            let invalid = auto.is_some_and(|missile| m.own
+                || w.relation(self.flight.team, m.team) >= 0.0
+                || !w.missile_eligible(i, missile.categories));
+            if !m.alive || invalid || m.generation.unwrap_or(0.0) != self.flight.lock_generation {
                 current = None;
                 self.flight.lock_id = -1.0;
             }
@@ -192,7 +224,8 @@ impl Hull {
             }
         }
         self.flight.lock_state = match current {
-            Some(_) if self.flight.lock_timer >= t.lock_dwell => LockState::Locked,
+            Some(_) if self.flight.lock_timer >= t.lock_dwell
+                || (auto.is_some() && self.flight.lock_timer + 1e-9 >= t.lock_dwell) => LockState::Locked,
             Some(_) => LockState::Locking,
             None => LockState::None,
         };
@@ -229,16 +262,10 @@ impl Hull {
     }
 }
 
-/// `contact.body?.owner !== t.vehicle`: a hit with no body (the terrain, the
-/// map's own collision) names an undefined owner, as a target that is no
-/// hull's has an undefined hull; a body's owner is its hull, a prop, or
-/// null, never undefined.
+/// Static cover and infantry both have no hull ID. A contact belongs to
+/// the intended target only if the query actually identified its body.
 fn owner_differs(contact: Option<BodyId>, target: Option<BodyId>) -> bool {
-    match (contact, target) {
-        (None, None) => false,
-        (Some(b), Some(t)) => b != t,
-        _ => true,
-    }
+    contact.is_none() || contact != target
 }
 
 /// What a flyer missile's seeker reads of its target (the entry the
@@ -302,4 +329,17 @@ pub fn navigate_missile(position: &Vector3, velocity: &mut Vector3, tuning: &Tun
         velocity.apply_quaternion(&q);
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn static_cover_blocks_infantry_locks_and_a_hull_can_see_its_own_surface() {
+        assert!(owner_differs(None, None));
+        assert!(owner_differs(None, Some(7)));
+        assert!(owner_differs(Some(8), Some(7)));
+        assert!(!owner_differs(Some(7), Some(7)));
+    }
 }

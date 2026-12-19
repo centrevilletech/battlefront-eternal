@@ -116,18 +116,14 @@ impl<'a> Reader<'a> {
     }
 }
 
-/// The air word of command 2: where the soldier is as the tick begins. Any
-/// air state takes his zoom away; only the jet, and a 2005 soldier's jump and
-/// fall, leave his guns free (`combat::fire_blocked`).
+/// The air word of command 2. Only powered jet flight keeps the guns free in the air.
 pub(crate) mod air_word {
     /// On the ground.
     pub const GROUND: f64 = -1.0;
-    /// In an air state his guns do not fire in (thrown, and a 2004 soldier's jump and fall).
+    /// Jumping, falling or thrown.
     pub const BLOCKED: f64 = 0.0;
     /// In the jet.
     pub const JET: f64 = 3.0;
-    /// In a 2005 soldier's jump or fall, which he fires in.
-    pub const FREE: f64 = 4.0;
 }
 
 /// Whether a soldier's guns are held this tick, as the battle holds them
@@ -135,7 +131,7 @@ pub(crate) mod air_word {
 /// a roll or a refusal of the movement step, crawling prone, or a gun under water.
 pub(crate) fn fire_blocked(air: f64, dive: bool, lock: f64, rolled: bool, posture: Option<Posture>, stick: f64, underwater: bool) -> bool {
     // The word says whether the air state holds his guns (`shared_rules::air_holds_guns`).
-    let air_held = air >= 0.0 && air != air_word::JET && air != air_word::FREE;
+    let air_held = air >= 0.0 && air != air_word::JET;
     crate::combat::shared_rules::guns_held(air_held, dive, lock, rolled, posture == Some(Posture::Prone), stick, underwater)
 }
 

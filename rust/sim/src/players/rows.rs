@@ -122,3 +122,142 @@ mod tests {
         assert_eq!(crate::units::f3::connection_rows_written_in(&w.units), (1, 0));
     }
 }
+
+#[cfg(test)]
+mod ground_controls {
+    use crate::abi::context::Context;
+    use crate::gen::*;
+    use crate::players::owner::Flight;
+    use crate::world::admit::{mission::{MissionPreferences, MissionSelection}, Options};
+    use bfe_family::GameFamily;
+
+    #[test]
+    #[ignore = "requires prepared Battlefront II content in BFE_SWBF2_PREPARED"]
+    fn drive_ground_hulls_through_the_player_mailbox() {
+        // Give the bots time to crew the walkers. The Hailfire starts empty.
+        drive("uta1", "rep_walk_oneman_atst", 240, 16);
+        drive("geo1", "rep_walk_atte", 600, 32);
+        drive("geo1", "cis_tread_hailfire", 35, 0);
+    }
+
+    fn drive(map: &str, class: &str, board: u32, bots: u32) {
+        let root = std::env::var_os("BFE_SWBF2_PREPARED").unwrap();
+        let files = bfe_content::files::DirFiles::from_resolved_root(root, GameFamily::Swbf2);
+        let selection = MissionSelection { family: GameFamily::Swbf2, map: map.into(), era: "cw".into(), mode: "con".into(), seed: 59 };
+        let options = Options { family: selection.family, map: map.into(), mode: selection.mode.clone(),
+            seed: selection.seed, side: "rep".into(), ..Default::default() };
+        let c = Context::new();
+        let (admission, journal) = c.world_mission_content(&files, &options, &selection, MissionPreferences {
+            direct_spawn: true, bots_per_team: Some(bots), ..Default::default()
+        }).unwrap();
+        let h = admission.handles;
+        let resources = &journal.resources;
+        let definitions = resources.definitions.registry.definitions().cloned().collect::<Vec<_>>();
+        let (explosions, host) = crate::host::mission_content_tables(&c, h.store_source, &resources.registry,
+            &definitions, &resources.building_sources).unwrap();
+        c.world_step_init(admission.setup).unwrap();
+        c.world_host_start(Some(crate::host::Capture {
+            combat: h.combat, presentation: h.presentation, store_source: h.store_source, explosions,
+        }), host).unwrap();
+        c.world_host_client(h.player, h.edges).unwrap();
+        let (unit, life) = c.owned(|w| {
+            let player = w.input.players.pool.get(h.player as usize).unwrap();
+            let view = crate::battle::f4_connections::wire_view_in(&w.battle, &w.sim.store, player.character.as_ref().unwrap()).unwrap();
+            let unit = view.unit.unwrap();
+            (unit, w.sim.store.unit.get(unit).unwrap().generation)
+        }).unwrap();
+        let mut clock = WorldClockState { hz: 60., dt: 1. / 60., max_steps: 8., budget: 0.035, max_debt: 8., ..Default::default() };
+        let mut target = None;
+        for n in 1..=board + 140 {
+            let tick = f64::from(n);
+            let at = tick * 1000. / 60.;
+            let age = n.checked_sub(board);
+            if age == Some(0) {
+                // Only place the soldier in reach. Use, seat changes, steering
+                // and exit all go through the connection and the live world.
+                target = Some(c.owned(|w| {
+                    let name = w.sim.strings.intern_str(class);
+                    let st = &mut w.sim.store;
+                    let hull = st.vehicles.vehicles.iter().copied().find(|&r| {
+                        let v = st.vehicle.get(r).unwrap();
+                        v.alive && v.name == name && v.seats[0].lease.is_some() == (bots > 0)
+                    }).expect(class);
+                    let v = st.vehicle.get(hull).unwrap();
+                    let [x, y, z] = v.item_center;
+                    let UnitBody::Soldier(s) = &mut st.unit.get_mut(unit).unwrap().soldier else { panic!() };
+                    s.air = None;
+                    s.aim_yaw = 0.;
+                    s.aim_pitch = 0.;
+                    s.position = [x, y - 1.7, z - v.radius - 0.5];
+                    s.previous = s.position;
+                    s.settled = s.position;
+                    (hull, v.position, v.seats.len() > 1)
+                }).unwrap());
+            }
+            let gun = target.is_some_and(|(_, _, multiple)| multiple);
+            let codes: &[&str] = match age {
+                Some(0) => &["KeyW", "ShiftLeft"],
+                Some(1..=60) | Some(120..=139) => &["KeyW"],
+                Some(61..=80) => &["KeyD"],
+                Some(81..=99) => &["KeyS"],
+                Some(100..=119) if gun => &["KeyW", "NumpadMultiply"],
+                _ => &[],
+            };
+            let action = match age {
+                Some(0 | 140) => Some("use"),
+                Some(100) if gun => Some("nextPrimary"),
+                Some(120) if gun => Some("previousPrimary"),
+                _ => None,
+            };
+            c.owned(|w| {
+                let entry = ImEntry { identity: tick, sequence: tick, tick, generation: life,
+                    codes: codes.iter().map(|s| w.sim.strings.intern_str(s)).collect(),
+                    look_total: Some([if age >= Some(75) { 400. } else { 0. }, 0.]), ..Default::default() };
+                let result = w.input.mailboxes.get_mut(h.mailbox as usize).unwrap().run(ImInput {
+                    op: ImOperation::Push, epoch_matches: true, entry: Some(entry), tick: tick - 1., ..Default::default()
+                }, &mut w.sim.strings);
+                assert!(result.accepted);
+            }).unwrap();
+            c.players_input(h.player, at, 1., 1).unwrap();
+            if let Some(action) = action {
+                let id = c.owned(|w| w.sim.strings.intern_str(action)).unwrap();
+                let result = c.players_actions(h.player, &PlayerActions { same_epoch: true, payload_valid: true,
+                    human_valid: true, tick: tick - 1., at, entry: IaEntry {
+                        id: tick, tick, generation: life, actions: vec![id], ..Default::default()
+                    }, ..Default::default() }).unwrap().unwrap();
+                assert!(result.accepted);
+            }
+            let result = c.world_tick(WorldTickInput { dt: 1. / 60., tick, clock: clock.clone(), at,
+                units: c.world_prepare_units().unwrap(), live: true, ai: true, mouse_scale: 1., ..Default::default() }).unwrap();
+            assert!(result.accepted, "{class} tick {n}");
+            clock = result.clock;
+            let Some((hull, start, _)) = target else { continue };
+            c.owned(|w| {
+                let st = &w.sim.store;
+                let u = st.unit.get(unit).unwrap();
+                let v = st.vehicle.get(hull).unwrap();
+                if age == Some(140) {
+                    assert!(u.seat.is_none(), "{class} exit");
+                    return;
+                }
+                let index = usize::from(gun && matches!(age, Some(100..=119)));
+                assert_eq!(u.seat, v.seats[index].lease, "{class} tick {n}");
+                let seat = st.seat_lease.get(u.seat.unwrap()).unwrap();
+                assert_eq!((seat.unit, seat.generation), (Some(unit), life));
+                let input = &seat.input;
+                match age {
+                    Some(0) => assert!(matches!(w.input.players.shadows[unit.slot as usize].flight, Flight::Keys(k) if k.boost == 1.)),
+                    Some(60) => assert!(v8math::hypot(v.position[0] - start[0], v.position[2] - start[2]) > 0.5),
+                    Some(65) => assert_eq!(input.right, 1.),
+                    Some(85) => assert_eq!(input.forward, -1.),
+                    Some(100..=119) if gun => {
+                        assert_eq!((input.forward, input.turn), (0., 1.));
+                        assert_eq!(v.seats[0].look_yaw, None);
+                    }
+                    Some(120) => assert_eq!(input.forward, 1.),
+                    _ => {}
+                }
+            }).unwrap();
+        }
+    }
+}

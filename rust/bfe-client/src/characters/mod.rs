@@ -1286,8 +1286,7 @@ impl Characters {
                     state.roll_seconds = Some(local.roll_seconds);
                 }
                 state.combo = local.combo.map(usize::from);
-                // A combo row plays on its own clip clock; `elapsed` stays the clock of the
-                // presenter's action (a hit flinch or a death) and of nothing else.
+                // A combo row plays on its own clip clock. Hits and death keep theirs.
                 if state.combo.is_some() { state.anim_time = local.anim_time; state.blades_off = local.blades_off; state.swing_turn = local.swing_turn; }
                 if let Some((clip,time)) = local.saber.and_then(|s| s.reaction) {
                     state.contact_clip = Some(clip);
@@ -1314,14 +1313,14 @@ impl Characters {
                 use bfe_content_native::animation2::state::{Action,Direction};
                 if let Some(e) = contacts.since(0).filter(|e| e.target.slot == id.0 &&
                     e.target.generation == id.1 && e.tick <= tick && e.outcome == Outcome::Hit).last() {
-                    if matches!(state.action,Action::Hit | Action::Death) {
+                    if state.hit_elapsed.is_some() || state.action == Action::Death {
                         state.impact = Some(match e.direction {
                             D::Left | D::FrontLeft => Direction::Left, D::Right | D::FrontRight => Direction::Right,
                             D::Back => Direction::Backward, D::Forward => Direction::Forward,
                         });
                     }
                 }
-            } else if matches!(state.action, Action::Hit | Action::Death) {
+            } else if state.hit_elapsed.is_some() || state.action == Action::Death {
                 if let Some(dir) = slot.clocks.recent_contact_direction(tick) {
                     state.impact = Some(dir);
                 }
@@ -1515,6 +1514,9 @@ impl Characters {
         let &i = self.leases.get(&id)?;
         let s = &self.slots[i];
         (s.id == Some(id)).then(|| self.models[s.model].registry)
+    }
+    pub(crate) fn body_hidden(&self, id: (u32, u32)) -> bool {
+        self.hidden_own == Some(id) || self.hidden_crew.contains(&id) || self.blown.contains(&id)
     }
     pub(crate) fn weapon_fire_matrix(
         &mut self,

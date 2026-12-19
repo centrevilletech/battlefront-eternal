@@ -4342,10 +4342,8 @@ mod input_tests {
         assert!(step(Controls { sprint: true, melee_held: fire, melee_pressed: fire, ..Controls::default() }, true), "the bot sprints on");
     }
 
-    // A 2005 soldier who falls 25 m lands hard: the battle lets him fire in the fall, holds his
-    // gun for the landing's lock (half a second) and frees it on the tick the lock is over, with
-    // nothing he presses changing that. A press made in the lock waits on this refusal
-    // (`Units::combat_update`), as his own prediction's press waits on the lock it replays.
+    // A 25 m fall ends in a hard landing. The arsenal holds guns in the air and
+    // the movement lock holds them for a further half second on the ground.
     #[test]
     fn swbf2_hard_landing_refuses_fire_for_its_lock_then_frees_it() {
         let (mut infantry, mut movement, mut collision, world, mut body, class_name) = jetpack_rig();
@@ -4373,7 +4371,7 @@ mod input_tests {
         let fell = allowed.iter().position(|(_, air, _)| *air).expect("he falls");
         let landed = fell + allowed[fell..].iter().position(|(_, air, _)| !air).expect("he lands");
         assert!(landed - fell > 90, "a fall of more than a second and a half: {fell} to {landed}");
-        assert!(allowed[..landed].iter().all(|(fire, ..)| *fire), "he may fire as he falls");
+        assert!(allowed[..landed].iter().all(|(free, ..)| *free), "the movement lock starts on landing");
         let held = allowed[landed..].iter().take_while(|(fire, ..)| !fire).count();
         assert!(allowed[landed].2 > 0.0, "a hard landing locks him");
         // The landing tick, then the half second its lock counts down (a tick that starts locked holds).

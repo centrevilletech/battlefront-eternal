@@ -10,7 +10,7 @@ use std::{io::ErrorKind, rc::Rc};
 
 /// The mission effect pack layout this build reads; the preparation tool writes the same
 /// number (`PACK_VERSION` in `tools/zero_fx2.py`).
-const PACK_VERSION: f64 = 10.;
+const PACK_VERSION: f64 = 11.;
 
 /// A pack written for another layout still loads, but a binding or link it lacks or
 /// names differently shows nothing, so the log says so.
@@ -414,9 +414,9 @@ mod tests {
     #[test]
     fn a_pack_of_another_layout_version_is_named_in_the_log() {
         let pack = |text| parse_pack(text).unwrap();
-        assert_eq!(version_note("p/effects.json", &pack(r#"{"version":10,"effects":{}}"#)), None);
-        let older = version_note("p/effects.json", &pack(r#"{"version":9,"effects":{}}"#)).unwrap();
-        assert!(older.starts_with("Mission effect pack p/effects.json has layout version 9,"), "{older}");
+        assert_eq!(version_note("p/effects.json", &pack(r#"{"version":11,"effects":{}}"#)), None);
+        let older = version_note("p/effects.json", &pack(r#"{"version":10,"effects":{}}"#)).unwrap();
+        assert!(older.starts_with("Mission effect pack p/effects.json has layout version 10,"), "{older}");
         let unmarked = version_note("p/effects.json", &pack(r#"{"effects":{}}"#)).unwrap();
         assert!(unmarked.contains("layout version none"), "{unmarked}");
     }

@@ -3,7 +3,7 @@ use bfe_wide::Wide;
 use super::{blade::Root, Hero, Infantry, MeleeWeapon};
 use crate::{
     combat::{
-        self,
+        self, powers,
         combo::{self, DeflectDirection, MeleeHitOutcome, MeleeTarget},
     },
     gen::{OrdnanceOwner, Unit, UnitBody},
@@ -497,7 +497,7 @@ impl Hero {
                         packet,
                         after.position,
                         hit_point,
-                        impulse,
+                        BladePush { impulse, strength: record.push },
                         Strike {
                             target: life,
                             source: Some(frame.life),
@@ -544,6 +544,32 @@ pub(super) fn eligible(w: &World, target: Ref<Unit>, u: &Unit, team: f64, human:
         ) > 0.
 }
 
+/// Keep the authored strength for the strict airborne thresholds. Measuring
+/// the horizontal vector again can round a diagonal push just over the limit.
+#[derive(Default)]
+pub(super) struct BladePush {
+    pub impulse: [f64; 3],
+    pub strength: f64,
+}
+
+impl BladePush {
+    fn apply(self, w: &mut World, target: Ref<Unit>) {
+        if self.strength == 0. || self.impulse == [0.; 3] {
+            return;
+        }
+        let Some(u) = w.sim.store.unit.get(target) else { return };
+        if !can_guard(u) || crate::units::f3::spawn_protected_in(&w.units, target.slot, u) {
+            return;
+        }
+        let UnitBody::Soldier(body) = &u.soldier else { return };
+        let strength = self.strength.abs();
+        let mut velocity = crate::ordnance::math::add(body.velocity, self.impulse);
+        velocity[1] += powers::geometry::PUSH_LIFT * strength;
+        let key = powers::LifeKey::of(target, u);
+        powers::world::apply_push_in(w, &mut super::hero_powers::Host, key, velocity, strength);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn damage_in(
     w: &mut World,
@@ -552,24 +578,10 @@ pub(super) fn damage_in(
     packet: combat::impacts::HitPacket,
     from: [f64; 3],
     point: [f64; 3],
-    impulse: [f64; 3],
+    push: BladePush,
     strike: Strike,
 ) -> f64 {
-    // A blade's knock never moves a player under the host's spawn protection (nor does its hit hurt).
-    let protected = w.sim.store.unit.get(target).is_some_and(|u| crate::units::f3::spawn_protected_in(&w.units, target.slot, u));
-    if let Some(unit) = w
-        .sim
-        .store
-        .unit
-        .get_mut(target)
-        .filter(|u| u.seat.is_none() && !protected)
-    {
-        if let UnitBody::Soldier(body) = &mut unit.soldier {
-            for (v, d) in body.velocity.iter_mut().zip(impulse) {
-                *v += d;
-            }
-        }
-    }
+    push.apply(w, target);
     let mut direction = Vector3::new(point[0] - from[0], point[1] - from[1], point[2] - from[2]);
     direction.normalize();
     let previous = std::mem::replace(&mut w.units.infantry.as_mut().unwrap().strike, Some(strike));
@@ -1396,7 +1408,7 @@ mod tests {
             packet,
             [0.; 3],
             [0., 0., 2.],
-            [0.; 3],
+            BladePush::default(),
             strike,
         );
         let journal = &mut w.units.infantry.as_mut().unwrap().contacts;
@@ -1476,7 +1488,7 @@ mod tests {
                 crate::units::f3::set_tick_in(&mut w.units, at);
                 let before = w.sim.store.unit.get(victim).unwrap().combat.health;
                 let s = strike(w, attacker, victim);
-                before - damage_in(w, attacker, victim, packet, [0.; 3], [0., 0., 2.], [0.; 3], s)
+                before - damage_in(w, attacker, victim, packet, [0.; 3], [0., 0., 2.], BladePush::default(), s)
             };
             let covered = seconds > 0;
             assert_eq!(hit(&mut w, bot, target, start + 60) == 0., covered, "a hit one second in");
@@ -1489,9 +1501,121 @@ mod tests {
                 crate::units::f3::note_spawn_in(&mut w.units, target.slot);
                 let before = w.sim.store.unit.get(target).unwrap().velocity();
                 let s = strike(&w, bot, target);
-                damage_in(&mut w, bot, target, packet, [0.; 3], [0., 0., 2.], [3., 0., 1.], s);
+                damage_in(&mut w, bot, target, packet, [0.; 3], [0., 0., 2.], BladePush { impulse: [6., 0., 0.], strength: 6. }, s);
                 assert_eq!(w.sim.store.unit.get(target).unwrap().velocity(), before, "no knock on a covered player");
             }
+        }
+    }
+
+    #[test]
+    fn only_a_strong_unblocked_saber_strike_starts_a_tumble() {
+        use crate::gen::Air;
+        use crate::movement::soldier::swbf2::TumblePhase;
+        use crate::units::infantry::{blade::BladePose, AttackFrame};
+        use serde_json::json;
+
+        for (push, facing, blocked, thrown) in [
+            (None, 0., false, false),
+            (Some(3.), 0., false, false),
+            (Some(5.), 0., false, false),
+            (Some(6.), 0., false, true),
+            (Some(10.), std::f64::consts::PI, true, false),
+        ] {
+            let mut w = combat_arena();
+            let find = |team| w.sim.store.unit.iter().find(|(r, u)| {
+                u.team == team && u.alive && !u.dead && !u.human
+                    && w.units.infantry.as_ref().unwrap().lives[r.slot as usize].is_some()
+            }).unwrap().0;
+            let (owner, target) = (find(1.), find(2.));
+            let root = Root { position: [0., 0., 0.], yaw: 0. };
+            for (r, z) in [(owner, 0.), (target, 1.)] {
+                let u = w.sim.store.unit.get_mut(r).unwrap();
+                let UnitBody::Soldier(body) = &mut u.soldier else { unreachable!() };
+                body.position = [0., 0., z];
+                body.previous = body.position;
+                body.settled = body.position;
+                body.velocity = [0.; 3];
+                body.normal = [0., 1., 0.];
+                body.grounded = true;
+                body.air = None;
+                body.aim_yaw = facing;
+                u.tick_count += 1.;
+            }
+            let life = unit_life(&w, owner);
+            let before = w.sim.store.unit.get(target).unwrap().combat.health;
+            let infantry = w.units.infantry.as_mut().unwrap();
+            let defender = infantry.lives[target.slot as usize].as_mut().unwrap();
+            defender.guard = Some(combo::DeflectDef {
+                min_angle_deg: -90., max_angle_deg: 90., energy_cost: 3.,
+                deflect_anim_start: 0, deflect_anim_len: 0, reaction_ids: [u16::MAX; 6],
+            });
+            let energy = defender.movement.energy;
+            let attacker = infantry.lives[owner.slot as usize].as_mut().unwrap();
+            let mut props = vec![json!({"key":"DamageTime","values":[0,0.2]}),
+                json!({"key":"Damage","values":[8]}), json!({"key":"DamageLength","values":[1.5]})];
+            if let Some(value) = push {
+                props.push(json!({"key":"Push","values":[value]}));
+            }
+            let doc = json!({"states":[{"name":"IDLE","children":[
+                {"key":"Duration","values":[0.3]}, {"key":"Attack","children":props}]}]});
+            let spec = combo::WeaponMeleeSpec::default();
+            let machine = combo::ComboMachine::from_json_value(&doc, &spec, 30., |_| None).unwrap();
+            let mut hero = Hero::new(attacker.class, &machine, 1);
+            let dt = 1. / 60.;
+            let out = combo::step(bfe_family::GameFamily::Swbf2, &machine, &mut hero.state, &Default::default(),
+                &combo::BodyContext { posture: combo::ComboPosture::Stand, aim_yaw: 0., velocity_y: 0., grounded: true, moving: false },
+                &mut attacker.movement, &infantry.classes[attacker.class].tuning, false, dt);
+            hero.frame = Some(AttackFrame { life, before: root, after: root, entered_tick: 1, outgoing: out.previous_state,
+                entries: out.entries, start: 0., dt, attacks: out.active_attacks });
+            let mut weapon = MeleeWeapon { weapon: 1, spec, machine, pose: BladePose::level_edge(1.),
+                effects: Default::default(), state_hashes: vec![0], offhand: None };
+            observe_lives(&mut w);
+            hero.sweep(&mut w, &mut weapon, 1);
+
+            let u = w.sim.store.unit.get(target).unwrap();
+            let UnitBody::Soldier(body) = &u.soldier else { unreachable!() };
+            let l = w.units.infantry.as_ref().unwrap().lives[target.slot as usize].unwrap();
+            assert_eq!(before - u.combat.health, if blocked { 0. } else { 8. });
+            assert_eq!(energy - l.movement.energy, if blocked { 3. } else { 0. });
+            let applied = if blocked { 0. } else { push.unwrap_or(0.) };
+            assert_eq!(body.velocity, [0., applied * powers::geometry::PUSH_LIFT, applied]);
+            assert_eq!(body.air, thrown.then_some(Air::Thrown));
+            assert_eq!(body.grounded, !thrown);
+            assert_eq!(l.movement.tumble.map(|t| t.phase), thrown.then_some(TumblePhase::Thrown));
+            if thrown {
+                assert!(l.guard.is_none() && !l.allow_fire);
+                let velocity = body.velocity;
+                BladePush { impulse: [10., 0., 0.], strength: 10. }.apply(&mut w, target);
+                let UnitBody::Soldier(b) = &w.sim.store.unit.get(target).unwrap().soldier else { unreachable!() };
+                assert_eq!(b.velocity, velocity, "a second strike cannot relaunch a tumbling soldier");
+            }
+        }
+    }
+
+    #[test]
+    fn saber_push_uses_ground_normal_and_airborne_strength_thresholds() {
+        use crate::gen::Air;
+        use crate::movement::soldier::swbf2::TumblePhase;
+        for (air, strength, phase) in [
+            (None, 10., Some(TumblePhase::Tumble)),
+            (Some(Air::Jump), 5., None),
+            (Some(Air::Fall), 6., Some(TumblePhase::Thrown)),
+            (Some(Air::Jet), 8., None),
+            (Some(Air::Jet), 10., Some(TumblePhase::Thrown)),
+        ] {
+            let mut w = combat_arena();
+            let target = w.sim.store.unit.iter().find(|(r, u)| {
+                u.alive && !u.dead && !u.human && w.units.infantry.as_ref().unwrap().lives[r.slot as usize].is_some()
+            }).unwrap().0;
+            let unit = w.sim.store.unit.get_mut(target).unwrap();
+            let UnitBody::Soldier(body) = &mut unit.soldier else { unreachable!() };
+            body.velocity = [0.; 3];
+            body.air = air;
+            body.grounded = air.is_none();
+            body.normal = [0., 0.8, -0.6];
+            BladePush { impulse: [0., 0., strength], strength }.apply(&mut w, target);
+            let life = w.units.infantry.as_ref().unwrap().lives[target.slot as usize].unwrap();
+            assert_eq!(life.movement.tumble.map(|t| t.phase), phase, "{air:?}, push {strength}");
         }
     }
 
@@ -1546,7 +1670,7 @@ mod tests {
                 packet,
                 [0.; 3],
                 [0., 0., 2.],
-                [0.; 3],
+                BladePush::default(),
                 strike,
             );
             assert_eq!(current, if friendly_fire { hp - 2.5 } else { hp });

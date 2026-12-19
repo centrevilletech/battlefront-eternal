@@ -543,3 +543,27 @@ fn jump_sets_the_shared_hold_until_release_in_each_ground_context() {
         }
     }
 }
+
+#[test]
+fn the_2005_map_binding_toggles_once_per_press_in_every_seat() {
+    use bfe_family::GameFamily;
+    use bfe_interface::hotkeys::ControlContext;
+    for seat in ControlContext::ALL {
+        for key in [KeyCode::KeyM, KeyCode::KeyP] {
+            let mut input = Input::default();
+            let mut settings = Settings::new();
+            if key == KeyCode::KeyP {
+                seat.rebind(&mut settings, "presses.map", Some("KeyP"));
+            }
+            input.set_profile(GameFamily::Swbf2, &settings);
+            input.set_context(seat);
+            for down in [true, false, true] {
+                input.key(key, down);
+                for expected in [down, false] {
+                    let ((_, _, _, view), _) = input.sample_battle(1, 2, true, 1., 1., false);
+                    assert_eq!(view.map, expected, "{seat:?} {key:?}");
+                }
+            }
+        }
+    }
+}

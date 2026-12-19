@@ -1300,6 +1300,34 @@ mod live {
     }
 
     #[test]
+    fn a_rally_cast_spends_its_displayed_round_once_and_waits_for_a_real_reload() {
+        let mut officer = soldier(1., [0.; 3], 0.);
+        officer.combat.weapons.resize_with(4, Default::default);
+        let weapon = &mut officer.combat.weapons[3];
+        weapon.clip = 1.;
+        weapon.per_shot = 1. / 1.0001;
+        weapon.reserve = 0.;
+        let mut a = arena(&hero(&[RALLY]), officer, vec![soldier(1., [0., 0., 2.], 0.)]);
+        let kit = world::powers_in(&a.w).unwrap().kit_of("inv_hero").unwrap();
+        let t = tuning(100.);
+        let mut energy = State::new(&t);
+        let clip = |a: &Arena| a.caster.unit(&a.w.sim.store).unwrap().combat.weapons[3].clip;
+        let count = |a: &Arena| world::powers_in(&a.w).unwrap().log().since(0)
+            .filter(|e| e.kind == PowerEventKind::Cast).count();
+        cast(&mut a, 0, 1, &mut energy, &t);
+        assert_eq!(clip(&a), 1.);
+        cast(&mut a, 0, 60, &mut energy, &t);
+        assert_eq!((clip(&a), count(&a)), (0., 1));
+        idle(&mut a, kit, 120, &mut energy, &t);
+        cast(&mut a, 0, 60, &mut energy, &t);
+        assert_eq!(count(&a), 1);
+        idle(&mut a, kit, 120, &mut energy, &t);
+        a.w.sim.store.unit.get_mut(a.caster.reference()).unwrap().combat.weapons[3].clip = 1.;
+        cast(&mut a, 0, 60, &mut energy, &t);
+        assert_eq!((clip(&a), count(&a)), (0., 2));
+    }
+
+    #[test]
     fn an_aura_buffs_allies_in_range_and_the_caster_and_scales_their_damage() {
         let class = hero(&[RALLY]);
         let mut a = arena(&class, soldier(1.0, [0.0, 0.0, 0.0], 0.0), vec![
@@ -1433,6 +1461,54 @@ mod live {
         for (p, r) in plain.iter().zip(rallied) {
             assert!((r - 1.3 * p).abs() < 1e-9, "offence x1.3 on every power: {plain:?} -> {rallied:?}");
         }
+    }
+
+    #[test]
+    fn commander_rally_halves_damage_and_shows_defense_on_the_caster_and_nearby_friend() {
+        use crate::wire::{stagger::Stagger, store_world::buffs};
+        // The commander's inherited Rally settings. AffectFriends defaults
+        // on, and the owner qualifies only when another soldier benefits.
+        const PROTECT: &str = r#"{"class":"inv_squad_protect","base":"cannon","slot":3,"channel":1,
+            "ammo":1,"RoundsPerClip":"1","InitialSalvoDelay":"0.4","ShotDelay":"1","TriggerSingle":"1",
+            "ordnance":{"base":"emitterordnance","Radius":"10","ConeLength":"0","ApplyOnOwnerIfOnOthers":"1",
+            "AffectEnemies":"0","BuffDefenseTimer":"20","BuffDefenseMult":"0.5","PlayEffectOnOwner":"inv_cast_ring"}}"#;
+        let class = hero(&[STORM, PROTECT]);
+        let t = tuning(100.);
+        let mut a = arena(&class, soldier(1., [0.; 3], 0.), vec![
+            soldier(2., [0., 0., 4.], std::f64::consts::PI),
+            soldier(2., [1., 0., 5.], std::f64::consts::PI),
+            soldier(2., [11., 0., 4.], 0.),
+        ]);
+        let kit = world::powers_in(&a.w).unwrap().kit_of("inv_hero").unwrap();
+        let (officer, ally) = (a.others[0], a.others[1]);
+        press_as(&mut a, officer, kit, 1, 30, &mut State::new(&t), &t);
+        let mut stage = Stagger::new();
+        let mut visible = |a: &Arena, tick| {
+            stage.begin();
+            buffs::take(tick, 1., &a.w.sim.store, world::effects_in(&a.w), &mut stage).unwrap();
+            let mut rows = Vec::new();
+            for field in stage.world() {
+                for (index, life, mask) in buffs::read(field.id as u32, &field.payload).unwrap() {
+                    rows.push(((field.id as usize * buffs::PAGE + index) as u32, life, mask));
+                }
+            }
+            rows
+        };
+        assert_eq!(visible(&a, 30.), [(officer.slot, 1, 2), (ally.slot, 1, 2)]);
+        for defender in [officer, ally] {
+            let protection = world::effects_in(&a.w).get(defender).unwrap().defense;
+            assert!(protection.seconds > 19. && protection.seconds <= 20.);
+            assert_eq!(protection.value, 0.5);
+        }
+        // Both take the same real 40-point hit from a third soldier.
+        cast(&mut a, 0, 19, &mut State::new(&t), &t);
+        assert_eq!([health(&a.w, officer), health(&a.w, ally)], [980., 980.]);
+        world::finish_tick_in(&mut a.w, 20.);
+        assert!(visible(&a, 1250.).is_empty());
+
+        let mut alone = arena(&class, soldier(1., [0.; 3], 0.), vec![soldier(2., [1., 0., 1.], 0.)]);
+        cast(&mut alone, 1, 30, &mut State::new(&t), &t);
+        assert!(world::effects_in(&alone.w).get(alone.caster).is_none());
     }
 
     #[test]

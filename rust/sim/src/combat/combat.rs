@@ -505,9 +505,9 @@ fn aim(c: &mut Combat, b: &Body, eye_height: f64) {
 // A blocked tick may still update timers and kick in the surrounding solver.
 // The retained control edges are consumed at their original observation point.
 // Reordering this check can accidentally make a held trigger fire again.
-fn fire_blocked(b: &Body, gun_underwater: bool, stick: f64, allow_jump_fall: bool) -> bool {
+fn fire_blocked(b: &Body, gun_underwater: bool, stick: f64) -> bool {
     use super::shared_rules::{air_holds_guns, guns_held};
-    guns_held(air_holds_guns(b.air, allow_jump_fall), truthy(b.dive), b.lock, b.rolled, b.posture == Posture::Prone, stick, gun_underwater)
+    guns_held(air_holds_guns(b.air), truthy(b.dive), b.lock, b.rolled, b.posture == Posture::Prone, stick, gun_underwater)
 }
 
 /// What update reads of the unit's controls (IntentControls take/held).
@@ -792,7 +792,7 @@ pub fn update_buffered(c: &mut Combat, id: u32, u: &mut Unit, defs: &CombatDefs,
     let family = world.battle_family();
     let primary = select_weapons(c, u, defs, family, fire_permitted);
     let b = body(u);
-    let blocked = fire_blocked(&b, c.gun_underwater, stick, family == bfe_family::GameFamily::Swbf2) || !fire_permitted;
+    let blocked = fire_blocked(&b, c.gun_underwater, stick) || !fire_permitted;
     // Who answers each press, by the weapon in hand once the switch is made
     // (`press_taker`, the rule the player's own prediction asks too). A press
     // reaches here only while his movement lets him fire (`Units::combat_update`
@@ -1948,36 +1948,18 @@ mod tests {
     }
 
     #[test]
-    fn swbf2_allows_jump_and_fall_fire_but_still_blocks_thrown_and_dive() {
-        for air in [Air::Jump, Air::Fall] {
-            let b = body_with_air(Some(air));
-            assert!(fire_blocked(&b, false, 0.0, false));
-            assert!(!fire_blocked(&b, false, 0.0, true));
+    fn the_battle_and_prediction_hold_airborne_guns_except_in_jet_flight() {
+        for (air, held) in [(None, false), (Some(Air::Jump), true), (Some(Air::Fall), true),
+                            (Some(Air::Thrown), true), (Some(Air::Jet), false)] {
+            let word = crate::client::weapon_air_word(air);
+            let predicted = crate::prediction::weapons::fire_blocked(word, false, 0.0, false, Some(Posture::Stand), 0.0, false);
+            assert_eq!(fire_blocked(&body_with_air(air), false, 0.0), held, "{air:?}");
+            assert_eq!(predicted, held, "{air:?}");
         }
-        let jet = body_with_air(Some(Air::Jet));
-        assert!(!fire_blocked(&jet, false, 0.0, false));
-        assert!(!fire_blocked(&jet, false, 0.0, true));
-
-        let thrown = body_with_air(Some(Air::Thrown));
-        assert!(fire_blocked(&thrown, false, 0.0, false));
-        assert!(fire_blocked(&thrown, false, 0.0, true));
-
         let mut diving = body_with_air(None);
         diving.dive = 1.0;
-        assert!(fire_blocked(&diving, false, 0.0, true));
-        assert!(fire_blocked(&body_with_air(None), true, 0.0, true));
-    }
-
-    // The player's own prediction of a 2005 soldier holds his guns in exactly the air states the
-    // battle holds them in: a shot fired in a jump or a fall leaves his gun at the click on his
-    // screen, not when the world's copy arrives.
-    #[test]
-    fn a_2005_soldiers_own_prediction_fires_in_the_air_states_the_battle_fires_in() {
-        for air in [None, Some(Air::Jump), Some(Air::Fall), Some(Air::Thrown), Some(Air::Jet)] {
-            let word = crate::client::swbf2_air_word(air);
-            let predicted = crate::prediction::weapons::fire_blocked(word, false, 0.0, false, Some(Posture::Stand), 0.0, false);
-            assert_eq!(predicted, fire_blocked(&body_with_air(air), false, 0.0, true), "{air:?}");
-        }
+        assert!(fire_blocked(&diving, false, 0.0));
+        assert!(fire_blocked(&body_with_air(None), true, 0.0));
     }
 
     #[test]
@@ -3025,6 +3007,32 @@ mod rearm_tests {
         };
         unit.controls.pressed = vec![false, false];
         (defs, combat, unit)
+    }
+
+    #[test]
+    fn swbf2_holds_both_gun_triggers_until_landing_or_jet_ignition() {
+        for channel in [0, 1] {
+            for free in [None, Some(Air::Jet)] {
+                let (mut defs, mut combat, mut unit) = zoom_rifle_setup();
+                defs.weapons.set(DefId(1), weapon_obj(vec![("channel", Js::Num(1.0)),
+                    ("RoundsPerClip", Js::Num(2.0)), ("ammo", Js::Num(2.0)), ("ShotDelay", Js::Num(0.1))]));
+                combat.weapons.push(crate::gen::Weapon::create(DefId(1), &defs.weapons, true));
+                combat.seen.push(Seen::default());
+                let mut world = ZoomTestWorld::new(bfe_family::GameFamily::Swbf2);
+                let mut scratch = Scratch::default();
+                unit.controls.pressed[channel] = true;
+                unit.intent.buttons[channel] = 1.0;
+                for air in [Some(Air::Jump), Some(Air::Fall), free] {
+                    let UnitBody::Soldier(body) = &mut unit.soldier else { unreachable!() };
+                    body.air = air;
+                    body.grounded = air.is_none();
+                    update_buffered(&mut combat, 0, &mut unit, &defs, 1.0 / 60.0, 0.0, &Edges::default(), &mut world, &mut scratch);
+                    assert_eq!(scratch.shots.len(), usize::from(air == free), "{channel} {air:?}");
+                    let gun = &combat.weapons[channel];
+                    assert_eq!(gun.clip, 1.0 - f64::from(air == free) * gun.per_shot);
+                }
+            }
+        }
     }
 
     #[test]

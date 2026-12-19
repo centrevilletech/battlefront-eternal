@@ -10,6 +10,8 @@ use bfe_sim::{
     gen::{ClientFrame, ClientResult, ClientShot, Soldier},
 };
 use std::{cell::RefCell, rc::Rc};
+mod recon;
+pub(crate) use recon::{ReconTurn, ReconView};
 pub const COMMANDS: usize = 128;
 /// A correction this far (metres, counting the offset still easing) snaps the drawn body to the prediction.
 pub const SNAP: f64 = 2.5;
@@ -463,6 +465,8 @@ pub struct Replay {
     /// The yaw and pitch of the player's view in this frame, whatever he controls: the minimap's
     /// heading, and the aim his own droideka is drawn with.
     pub view: [f64; 2],
+    /// The pose shared by the 2005 recon droid, its camera and its instruments.
+    pub(crate) recon: Option<ReconView>,
     // The zoom the prediction will divide the next tick's look by, while it predicts the body.
     predicted_zoom: Option<f64>,
     life: [f64; 3],
@@ -694,7 +698,7 @@ impl Replay {
             class: usize::MAX,
             body: None, displayed: None, before: None, alpha: 0., look_yaw: 0., shown_tick: 0., shown_position: [0.; 3],
             smoother: Default::default(), snaps: 0, correction_metres: 0., display: Default::default(),
-            walker_view: Default::default(), walker: None, view: [0.; 2], predicted_zoom: None, life: [0.; 3],
+            walker_view: Default::default(), walker: None, view: [0.; 2], recon: None, predicted_zoom: None, life: [0.; 3],
             ticks: 0,
             weapon_at: 0,
             weapon_count: 0,
@@ -822,6 +826,24 @@ impl Replay {
         } else {
             own.zoom.max(1.)
         }
+    }
+    /// The local world still publishes the parked soldier while his droid is
+    /// out. Keep that pose for drawing him, but let the pilot keep his aim.
+    pub(crate) fn follow(&mut self, receiver: &Receiver, sender: &mut Sender, own: &mut super::receiver::Own, dt: f64) {
+        self.recon = ReconView::sample(self.recon, receiver, sender, dt);
+        if let Some(body) = &self.displayed {
+            own.position = body.position;
+            own.posture = body.posture as usize;
+            own.air = body.air.map_or(0, |a| a as u8 + 1);
+            if own.remote.is_none() {
+                sender.yaw = body.aim_yaw;
+                sender.pitch = body.aim_pitch;
+            }
+        }
+        if let Some(walker) = &self.walker {
+            own.position = walker.position;
+        }
+        self.view = [sender.yaw, sender.pitch];
     }
     /// A local 2005 battle's frame: the own body as the world's ticks have
     /// it (`present_local_infantry`), and his shots from his own weapons
@@ -1353,7 +1375,10 @@ mod history_tests {
 /// sample (`clock.shown`), which double-counts velocity between ticks and snaps
 /// backward whenever a 60 Hz step drains `loose`.
 pub(crate) fn apply_local_infantry_aim(shown: &mut Soldier, r: &Receiver, sender: &Sender) {
-    if r.own.mount.is_none() && r.own.remote.is_none() {
+    if r.own.remote.is_some() {
+        return;
+    }
+    if r.own.mount.is_none() {
         shown.aim_yaw = sender.yaw;
         shown.aim_pitch = sender.pitch;
     } else {

@@ -126,6 +126,13 @@ pub trait FlightWorld: VehicleWorld {
         let n = self.member_count();
         (0..n).find(|&i| sim_same(self.member(i).id, id))
     }
+    /// Snapshot worlds only distinguish infantry, hulls and scenery.
+    /// The live registry also knows seated units and exact target classes.
+    fn missile_eligible(&mut self, i: usize, categories: u32) -> bool {
+        let m = self.member(i);
+        let mask = if m.unit { 1 | 2 | 4 } else if m.body.is_some() { 8 } else { 16 };
+        categories & mask != 0
+    }
     /// Units.relation(a, b): 1 friend, 0 neutral, -1 enemy.
     fn relation(&mut self, a: Team, b: Team) -> f64;
     /// Entry `i`'s aim point (`t.aimPoint(point)`): a unit's hit shapes'

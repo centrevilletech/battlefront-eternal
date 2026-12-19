@@ -113,6 +113,9 @@ pub struct Sender {
     measured: bool,
     last_ack: f64,
     turns: Vec<ClassTurn>,
+    /// 2005 hover droid controls, keyed by combat definition.
+    pub(crate) recon_turns: Vec<(usize, super::replay::ReconTurn)>,
+    pub(super) recon_zoom: Option<f64>,
     swbf2_models: Vec<Option<bfe_sim::units::infantry::TurnModel>>,
     /// What the online replay's restored 2005 state says about the soldier's look rate, as of the replay's
     /// last frame (see [`Sender::note_replayed_state`]). None in 2004 battles and in Instant Action.
@@ -341,6 +344,8 @@ impl Sender {
             last_acked_infantry: HeldInfantry::default(),
             local_next: None,
             turns: Vec::new(),
+            recon_turns: Vec::new(),
+            recon_zoom: None,
             swbf2_models: Vec::new(),
             replayed: None,
             replayed_combo_turn: 1.0,
@@ -420,6 +425,13 @@ impl Sender {
     }
     pub fn new(turns: &[ClassTurn]) -> Self {
         Self { turns: turns.to_vec(), ..Self::default() }
+    }
+    pub(crate) fn for_battle(resources: &super::replicas::Replicas) -> Self {
+        let mut sender = Self::new(&resources.turns);
+        sender.set_swbf2_models(resources.swbf2_turn_models.clone());
+        sender.recon_turns = resources.cameras.recon_turns.clone();
+        sender.aim_scene = Some(resources.shot_aim.clone());
+        sender
     }
     /// Install per-class 2005 movement tuning and combo state machines for
     /// exact per-pending-command look-rate prediction. Empty in 2004 battles.
@@ -1168,6 +1180,21 @@ impl Sender {
     // follows Soldier.lookRaw for each still-unapplied pointer event.
     pub fn preview(&mut self, receiver: &Receiver) {
         let own = &receiver.own;
+        self.recon_zoom = None;
+        // Instant Action uses the released input encoding for both games.
+        // Select by the battle family, independently of that encoding.
+        if receiver.control_family == bfe_family::GameFamily::Swbf2 && own.alive {
+            if let Some((_, _, id)) = own.remote {
+                if let Some(&(_, controls)) = self.recon_turns.iter().find(|(key, _)| *key == id) {
+                    let ([yaw, pitch], zoom) = self.history.recon_aim(own, controls);
+                    self.yaw = yaw;
+                    self.pitch = pitch;
+                    self.recon_zoom = Some(zoom);
+                    self.infantry_predicted_mouse = false;
+                    return;
+                }
+            }
+        }
         let class_turn = if own.remote.is_some() {
             ClassTurn::classic(2., [-50_f64.to_radians(), 50_f64.to_radians()])
         } else {

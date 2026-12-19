@@ -637,7 +637,7 @@ impl Mission {
             let position = shown.filter(|_| own).unwrap_or_else(|| std::array::from_fn(|i| row[r::POSITION + i]));
             let now = Pose {
                 position: [position[0] as f32, position[2] as f32],
-                yaw: if own { replay.view[0] as f32 } else { row[r::YAW] as f32 },
+                yaw: if own && receiver.own.remote.is_none() { replay.view[0] as f32 } else { row[r::YAW] as f32 },
                 health: if own { receiver.own.health as f32 } else { row[r::HEALTH] as f32 },
                 // His own as he predicts it; another's display says his share.
                 energy: if own && walker {

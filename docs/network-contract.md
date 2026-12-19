@@ -19,7 +19,7 @@ world. Its readiness state carries the validated contract to the LAN listener,
 master listing, transport hello and game session. Health checks (`/healthz`)
 inspect the advertised contract as well as process liveness.
 
-The current engine requires `bfe-sim-49`, adapter ABI 4, and own-player
+The current engine requires `bfe-sim-50`, adapter ABI 4, and own-player
 correction schema 11. The server sends the verified entity registry followed by
 a `snapshot-delta-v1` welcome and starts the shared snapshot publisher directly.
 Local and remote worlds use the same records and the same snapshot codec
@@ -328,6 +328,11 @@ approach vehicles and navigate around obstacles, how spawns are checked
 for clearance, how walkers turn out of wall contacts and how a soldier
 reaches a landed craft. Protocol 5 and the record layouts stay the same.
 Update clients and dedicated servers together.
+
+**Aircraft and infantry fixes.** `bfe-sim-50` applies the 2004 aircraft
+collision settings, enables pilot missile acquisition and changes 2005
+combat and control rules. Protocol 5 and the own correction format stay
+the same. Update clients and dedicated servers together.
 
 A 2005 match names itself and its record
 revisions in a `battle` descriptor in the signed server hello, and a joining

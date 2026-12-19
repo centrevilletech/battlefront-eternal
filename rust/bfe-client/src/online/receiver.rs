@@ -12,7 +12,7 @@ use bfe_sim::prediction::{
 };
 use serde::Deserialize;
 use std::{cell::RefCell, rc::Rc};
-use bfe_sim::wire::PositionBounds;
+use bfe_sim::wire::{store_world::buffs, PositionBounds};
 
 #[derive(Default, Clone, Copy)]
 pub struct Own {
@@ -321,6 +321,27 @@ fn install_display(
     }
     Ok(())
 }
+fn install_buffs(rows: &mut Vec<(u32, u8)>, id: u32, payload: &[u8]) -> Result<(), &'static str> {
+    if id as usize >= buffs::PAGES {
+        return Err("invalid Battlefront II buff page");
+    }
+    let start = id as usize * buffs::PAGE;
+    if payload.is_empty() {
+        if let Some(page) = rows.get_mut(start..start + buffs::PAGE) {
+            page.fill((0, 0));
+        }
+        return Ok(());
+    }
+    let active = buffs::read(id, payload)?;
+    rows.resize(buffs::PAGES * buffs::PAGE, (0, 0));
+    let page = &mut rows[start..start + buffs::PAGE];
+    page.fill((0, 0));
+    for (slot, life, mask) in active {
+        page[slot] = (life, mask);
+    }
+    Ok(())
+}
+
 pub struct Receiver {
     pub(crate) recording: Option<super::recording::Recording>,
     pub(crate) space: Option<crate::local::space::History>,
@@ -380,6 +401,9 @@ pub struct Receiver {
     /// to and what the field says. A display of an older life never replaces
     /// a newer one, and a consumer reads it only for the life it draws.
     pub swbf2_displays: Displays,
+    /// (Life, active modifiers) by unit slot, empty until the first buff
+    /// field. Older hosts only send the one-shot power events.
+    swbf2_buffs: Vec<(u32, u8)>,
     /// Latest `0x0205` hero combat display (`MeleePose`, `choked`, `tumble`) by unit slot.
     swbf2_combat_displays: std::collections::HashMap<u32, (u32, bfe_sim::wire::melee::Display)>,
     /// Latest `0x0206` thrown lightsaber state by unit slot.
@@ -501,6 +525,7 @@ impl Receiver {
             mission: None,
             team_select: false,
             swbf2_displays: std::collections::HashMap::with_capacity(64),
+            swbf2_buffs: Vec::new(),
             swbf2_combat_displays: std::collections::HashMap::with_capacity(64),
             swbf2_throws: std::collections::HashMap::with_capacity(64),
             swbf2_summary_tick: 0.,
@@ -982,6 +1007,7 @@ impl Receiver {
         }
         if owner.header[h::EPOCH_CHANGED] != 0. {
             self.swbf2_displays.clear();
+            self.swbf2_buffs.clear();
             self.swbf2_combat_displays.clear();
             self.swbf2_throws.clear();
             self.own.turret_ask = None;
@@ -1041,6 +1067,12 @@ impl Receiver {
                     }
                     if kind == k::SUMMARY && row[r::SCHEMA] == f64::from(swbf2_display_schema()) {
                         if let Err(error) = install_display(&mut self.swbf2_displays, self.swbf2_plan.as_ref(), self.control_family, id, row[r::GENERATION] as u32, bytes) {
+                            self.fault = Some(error);
+                            return;
+                        }
+                    }
+                    if kind == k::SUMMARY && row[r::SCHEMA] == f64::from(buffs::SCHEMA) {
+                        if let Err(error) = install_buffs(&mut self.swbf2_buffs, id, bytes) {
                             self.fault = Some(error);
                             return;
                         }
@@ -1918,6 +1950,16 @@ impl Receiver {
     pub fn swbf2_display(&self, slot: u32, life: u32) -> Option<&bfe_sim::movement::soldier::swbf2::body::Display> {
         self.swbf2_displays.get(&slot).filter(|(known, _)| *known == life).map(|(_, display)| display)
     }
+    /// None before any status field, zero for every life without a buff.
+    pub(crate) fn swbf2_buff_mask(&self, (slot, life): (u32, u32)) -> Option<u8> {
+        let &(known, mask) = self.swbf2_buffs.get(slot as usize)?;
+        Some(if known == life { mask } else { 0 })
+    }
+    pub(crate) fn swbf2_buffed_lives(&self) -> impl Iterator<Item = ((u32, u32), u8)> + '_ {
+        self.swbf2_buffs.iter().enumerate().filter_map(|(slot, &(life, mask))| {
+            (mask != 0).then_some(((slot as u32, life), mask))
+        })
+    }
     /// Latest `0x0205` hero combat display for `(slot, life)`, if present.
     pub fn swbf2_combat_display(&self, slot: u32, life: u32) -> Option<bfe_sim::wire::melee::Display> {
         self.swbf2_combat_displays.get(&slot).filter(|(known, _)| *known == life).map(|(_, display)| *display)
@@ -2510,6 +2552,30 @@ mod tests {
         // A late field of the previous life does not replace it.
         send(&mut receiver, 6., 1., 8);
         assert!(receiver.swbf2_display(5, 2).is_some_and(|d| d.sprint) && receiver.swbf2_display(5, 1).is_none());
+    }
+
+    #[test]
+    fn buffs_replace_whole_pages_without_disturbing_another_page_or_life() {
+        let mut receiver = Receiver::new(serde_json::Value::Null);
+        let last = (buffs::PAGES - 1) as u32;
+        let slot = (buffs::PAGES * buffs::PAGE - 1) as u32;
+        let mut page = buffs::REVISION.to_le_bytes().to_vec();
+        for i in 0..buffs::PAGE {
+            page.extend([i as u8, 2, 0, 1, 0, 7]);
+        }
+        install_buffs(&mut receiver.swbf2_buffs, 0, &page).unwrap();
+        install_buffs(&mut receiver.swbf2_buffs, last, &page).unwrap();
+        assert_eq!(receiver.swbf2_buff_mask((slot, 65538)), Some(7));
+        assert_eq!(receiver.swbf2_buff_mask((slot, 2)), Some(0));
+        page.pop();
+        assert!(install_buffs(&mut receiver.swbf2_buffs, last, &page).is_err());
+        assert!(install_buffs(&mut receiver.swbf2_buffs, last + 1, &[]).is_err());
+        assert_eq!(receiver.swbf2_buff_mask((slot, 65538)), Some(7));
+        install_buffs(&mut receiver.swbf2_buffs, last, &[]).unwrap();
+        assert_eq!(receiver.swbf2_buff_mask((slot, 65538)), Some(0));
+        assert_eq!(receiver.swbf2_buff_mask((0, 65538)), Some(7));
+        install_buffs(&mut receiver.swbf2_buffs, 0, &buffs::REVISION.to_le_bytes()).unwrap();
+        assert_eq!(receiver.swbf2_buffed_lives().count(), 0);
     }
 
     // A departed soldier's display field is removed by the authority: the

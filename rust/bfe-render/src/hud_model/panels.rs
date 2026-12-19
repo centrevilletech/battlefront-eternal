@@ -703,15 +703,15 @@ impl HudModel {
                 self.line(at, -rx, 0., -rx - 5., 0., color);
                 self.line(at, 0., ry, 0., ry + 5., color);
                 self.line(at, 0., -ry, 0., -ry - 5., color);
-                continue;
-            }
-            if let Some((old, pose)) = self.reticle_look.leaving(ch) {
-                if self.asset(old).ready {
-                    self.reticle_quad(at, old, pose, color);
+            } else {
+                if let Some((old, pose)) = self.reticle_look.leaving(ch) {
+                    if self.asset(old).ready {
+                        self.reticle_quad(at, old, pose, color);
+                    }
                 }
+                let pose = self.reticle_look.pose(ch);
+                self.reticle_quad(at, t, pose, color);
             }
-            let pose = self.reticle_look.pose(ch);
-            self.reticle_quad(at, t, pose, color);
             let angle = self.input[o + W::LOCK_OFF_ANGLE];
             if angle <= 0. {
                 continue;
@@ -747,15 +747,15 @@ impl HudModel {
     // the reticles and the hit ring, in its channel's colour.
     // drawLockDiamond belongs to the selected acquiring weapon, after the hit
     // ring. Its size shrinks linearly with progress, but its alpha grows with
-    // progress squared and is floored to a byte before normalization. An authored
-    // reticle and LockOffAngle are both required, just as for the original cursor.
+    // progress squared and is floored to a byte before normalization. A vehicle
+    // such as the LAAT can use the four spread ticks instead of a texture.
     pub(super) fn lock_diamond(&mut self) {
         let ch = self.input[H::LOCK_CHANNEL] as usize;
         let o = WEAPONS + (ch.min(1) + 2) * W::WORDS;
         if self.input[H::RETICLE] == 0.
             || self.input[H::MARKER] == 0.
             || self.input[o + W::LOCK_OFF_ANGLE] <= 0.
-            || !self.asset(self.input[o + W::RETICLE] as u32).ready
+            || (self.input[H::VEHICLE] == 0. && !self.asset(self.input[o + W::RETICLE] as u32).ready)
         {
             return;
         }

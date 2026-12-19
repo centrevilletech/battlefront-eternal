@@ -225,11 +225,55 @@ pub fn flight_class(name: &str) -> FlightClass {
     }
 }
 
+/// The 2004 pilot has a single target shared by the trigger channels.
+/// Identify the seeker by its projectile. The gunship uses a generic
+/// weapon with missile ordnance and specifies only its range.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PilotMissile {
+    pub range: f64,
+    pub acquire: f64,
+    pub retain: f64,
+    pub dwell: f64,
+    pub categories: u32,
+}
+
+impl PilotMissile {
+    pub fn read(weapon: &Value) -> Option<Self> {
+        if weapon.get("ordnance")?.get("base")?.as_str()? != "missile" {
+            return None;
+        }
+        let lock = crate::world::admit::rows::units::lock_rule(weapon);
+        if lock.range <= 0.0 || lock.relation_mask & 1 == 0 {
+            return None;
+        }
+        let positive = |key, fallback| {
+            let n = num(weapon.get(key), fallback);
+            if n > 0.0 { n } else { fallback }
+        };
+        let acquire = positive("LockOnAngle", 6.0);
+        Some(Self {
+            range: lock.range,
+            acquire,
+            retain: positive("LockOffAngle", max(acquire, 10.0)),
+            dwell: positive("LockTime", 1.0),
+            categories: lock.category_mask,
+        })
+    }
+
+    fn pilot_weapon(def: &Value) -> Option<Self> {
+        def.get("seats")?.at(0)?.get("weapons")?.as_array()?.iter()
+            .find_map(|mount| Self::read(mount.get("def")?))
+    }
+}
+
 /// A class definition's own flight keys (src/vehicle-motion.js
 /// flightSpeeds and flightHandling, and the boost speed), in the order
 /// flightConfig assigns them.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Config {
+    pub missile: Option<PilotMissile>,
+    /// Battlefront I hulls carry their own directional collision rule.
+    pub collision: Option<([f64; 3], [f64; 3])>,
     pub min_speed: f64,
     pub cruise_speed: f64,
     pub max_speed: f64,
@@ -255,6 +299,8 @@ impl Config {
     pub fn for_family(def: &Value, family: bfe_family::GameFamily) -> Config {
         let mut config = Self::of(def);
         if family == bfe_family::GameFamily::Swbf2 {
+            config.collision = None;
+            config.missile = None;
             config.boost_speed = num(setting(def.get("settings"), "BoostSpeed"), config.max_speed);
         }
         config
@@ -269,6 +315,11 @@ impl Config {
         let body = |name: &str, fallback: f64| num(setting(def.get("settings"), name), fallback);
         let max_speed = class("MaxSpeed", 30.0);
         Config {
+            missile: PilotMissile::pilot_weapon(def),
+            collision: Some((
+                crate::units::class::triple(setting(def.get("settings"), "CollisionThreshold"), [5.0, 0.0, 0.0]),
+                crate::units::class::triple(setting(def.get("settings"), "CollisionScale"), [1.5, 0.0, 0.0]),
+            )),
             min_speed: class("MinSpeed", 10.0),
             cruise_speed: class("MidSpeed", 20.0),
             max_speed,

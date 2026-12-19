@@ -2120,9 +2120,7 @@ impl BattleController {
             stream.configure(&mut receiver,&replay,replicas.wire_bounds)?;
             if let Some(space)=&replay.space { replicas.reserve_space_fleet(space.meta.counts.fighters); }
         }
-        let mut sender = Box::new(Sender::new(&replicas.turns));
-        sender.set_swbf2_models(replicas.swbf2_turn_models.clone());
-        sender.aim_scene=Some(replicas.shot_aim.clone());
+        let mut sender = Box::new(Sender::for_battle(replicas));
         sender.auto_spawn = false;
 
         // Drain the initial tick-0 publication so `replicas.hud` has the mission's
@@ -3731,6 +3729,10 @@ impl BattleController {
             _ => return None,
         };
         let resources = self.scene.online.as_ref()?;
+        if receiver.control_family == GameFamily::Swbf2 && receiver.own.remote.is_some() {
+            // The soldier's muzzle and aim ray stay with him while he pilots.
+            return None;
+        }
         let (enemy, target) = resources.hud.controller_enemy()?;
         let (origin, facing) = resources.aim_ray(receiver, replay)?;
         receiver.record(enemy.kind, f64::from(enemy.key.0), f64::from(enemy.key.1))?;
@@ -4018,13 +4020,14 @@ impl BattleController {
         }
         for (_, _, _, actions, _) in step_cmds.iter().flatten() {
             if actions.map {
-                self.scene.bridge.hud_model_observe(
-                    bfe_render::hud_model::layout::HudCommand::TOGGLE_MAP,
-                    0.0,
-                    0.0,
-                    0.0,
-                    0.0,
-                );
+                if let Some(screen) = &mut self.mission_screen {
+                    screen.screens.toggle_map();
+                } else {
+                    self.scene.bridge.hud_model_observe(
+                        bfe_render::hud_model::layout::HudCommand::TOGGLE_MAP,
+                        0.0, 0.0, 0.0, 0.0,
+                    );
+                }
             }
             if actions.stats {
                 let next = !settings.interface.get_bool("showStats");
@@ -4188,17 +4191,7 @@ impl BattleController {
                     sender.yaw = replay.fleet.aim[0];
                     sender.pitch = replay.fleet.aim[1];
                 }
-                if let Some(body) = &replay.displayed {
-                    own.position = body.position;
-                    own.posture = body.posture as usize;
-                    own.air = body.air.map_or(0, |a| a as u8 + 1);
-                    sender.yaw = body.aim_yaw;
-                    sender.pitch = body.aim_pitch;
-                }
-                if let Some(walker) = &replay.walker {
-                    own.position = walker.position;
-                }
-                replay.view = [sender.yaw, sender.pitch];
+                replay.follow(receiver, sender, &mut own, dt);
                 if receiver.corrections != 0 {
                     let pos =
                         three::Vector3::new(own.position[0], own.position[1], own.position[2]);
@@ -4488,6 +4481,9 @@ impl BattleController {
             let receiver = self.authority.receiver();
             if screen.end_shown().is_some_and(|end| end.stats_due()) {
                 view = *screen.end_camera.get_or_insert(view);
+            }
+            if !own_alive || self.spawn_ctrl.is_open() {
+                screen.screens.close_map();
             }
             screen.apply_bindings(&settings.interface);
             let held = replicas.animated.held(receiver.own.id as u32, receiver.own.generation as u32).is_some();
@@ -5103,7 +5099,7 @@ impl BattleController {
     ///    (class selection), `ArrowLeft`/`ArrowRight` (post selection), and team switch keys.
     /// 4. **`ScoreboardController` (`Tab` or post-match end screen)**: Opens or navigates
     ///    `Table`, `Details`, `Awards`, and `DONE`.
-    /// 5. **3D Gameplay (`Input`)**: Handles `KeyM` (open spawn screen) and forwards
+    /// 5. **3D Gameplay (`Input`)**: Handles `KeyM` (toggle tactical map) and forwards
     ///    movement/action keys (`WASD`, `Space`, `KeyE`, `KeyR`, `KeyC`, `F1..F4`) to `self.input`.
     pub fn handle_key(
         &mut self,
@@ -5919,7 +5915,7 @@ mod tests {
     // list's first post when that is the enemy's.
     #[test]
     fn a_spawn_naming_no_post_deploys_at_a_post_of_the_players_team() {
-        let meta = |id, name: &str, team| HudPostMeta { id, name: name.into(), display_name: String::new(), position: [0.; 3], team, active: true, switch_radius: 0., spawnable: true };
+        let meta = |id, name: &str, team| HudPostMeta { map_number: None, id, name: name.into(), display_name: String::new(), position: [0.; 3], team, active: true, switch_radius: 0., spawnable: true };
         let metas = [meta(1, "east_yard", 2), meta(2, "west_yard", 1), meta(3, "dock", 2), meta(4, "mill", 1)];
         let mut port = LiveSpawnPort::from_hud_meta(&[], &metas, &std::collections::HashMap::new(), "cw");
         let request = |port: &mut LiveSpawnPort, post: &str| {
@@ -5949,6 +5945,7 @@ mod tests {
             weapon_ids: vec![],
         }];
         let metas = [HudPostMeta {
+            map_number: None,
             id: 2,
             name: "west_yard".into(),
             display_name: "West Yard".into(),
@@ -6042,6 +6039,7 @@ mod tests {
     #[test]
     fn mobile_spawn_choice_follows_live_position_and_authority_eligibility() {
         let mut meta = HudPostMeta {
+            map_number: None,
             id: 22, name: "transport-14".into(), display_name: "AT-AT".into(),
             position: [158., -6., 119.], team: 1, active: false, switch_radius: 0., spawnable: true,
         };
@@ -6580,6 +6578,86 @@ mod invented;
 #[cfg(test)]
 mod local_own_shot_tests {
     use bfe_family::GameFamily;
+
+    #[test]
+    fn recon_aim_survives_the_parked_soldier_and_applied_corrections_on_both_inputs() {
+        use crate::generated_input::{ClientCommand, ClientLook};
+        use crate::input_family::WireInputs;
+        use crate::online::{input::Sender, receiver::{Own, Receiver}, replay::{ReconTurn, Replay}};
+        let dir = std::env::temp_dir().join(format!("bfe-client-recon-{}", std::process::id()));
+        let folder = GameFamily::Swbf2.content_dir(&dir);
+        super::invented::invented_battle(&folder);
+        let textures = crate::scene::TextureOptions { compressed: false, max_size: 4096, capabilities: 0 };
+        let content = crate::scene::Scene::online_content_swbf2(&folder, "yard", "?map=yard&mode=duel&era=cw", textures, None).unwrap();
+        let def = bfe_content::json::parse(r#"{"MaxTurnSpeed":4,"PitchLimits":[-25,30],"weapons":[{"ZoomMax":4}]}"#).unwrap();
+        for local in [true, false] {
+            let mut replay = Replay::new(&content).unwrap();
+            let mut r = Receiver::new(serde_json::Value::Null);
+            r.control_family = GameFamily::Swbf2;
+            r.welcomed = true;
+            r.complete = true;
+            r.corrections = 1;
+            r.latest = 11.;
+            r.own = Own {
+                id: 3., generation: 1., alive: true, tick: 11., yaw: -1., pitch: -0.25, zoom: 8.,
+                remote: Some((7, 2, 5)), remote_position: [4., 1., 8.], remote_yaw: 1., remote_pitch: 0.125,
+                remote_zoom_step: 1, ..Default::default()
+            };
+            // Instant Action carries the second game's commands over the released input format.
+            let mut sender = if local {
+                r.enable_local_infantry_view();
+                for tick in [10., 11.] {
+                    r.infantry_view.as_mut().unwrap().publish(&Own { tick, ..r.own });
+                }
+                r.clock.shown = 10.5;
+                let mut s = Sender::default();
+                s.local_lateness(0);
+                s.local_next_tick(12.);
+                s
+            } else {
+                Sender::for_inputs(WireInputs::new(GameFamily::Swbf2))
+            };
+            sender.recon_turns.push((5, ReconTurn::read(&def, 4.)));
+            sender.feedback(&mut r);
+            let look = ClientLook { x: 128., y: 64. };
+            let command = ClientCommand { has_mouse_scale: true, mouse_scale: 0.5, invert: Some(true), ..Default::default() };
+            sender.set_loose(&look, 0.5, true, 0.5);
+            let draw = |replay: &mut Replay, sender: &mut Sender, r: &Receiver| {
+                sender.preview(r);
+                sender.ease_walker_turn(r, 1. / 120.);
+                if local {
+                    replay.present_local(r, sender);
+                    let body = replay.displayed.as_ref().unwrap();
+                    assert_eq!([body.aim_yaw, body.aim_pitch], [r.own.yaw, r.own.pitch]);
+                } else {
+                    replay.frame(r, sender);
+                    replay.present(0.5, 1. / 120., &sender.history.loose, &r.own);
+                }
+                let mut own = r.own;
+                replay.follow(r, sender, &mut own, 1. / 120.);
+                assert_eq!(replay.view, [sender.yaw, sender.pitch]);
+                replay.recon
+            };
+            let expected = [0.875, 0.140625];
+            assert_eq!(draw(&mut replay, &mut sender, &r).unwrap().aim, expected);
+            sender.tick(&command, &look, &Default::default(), &r, 10., 0.);
+            r.ack = sender.command_sequence();
+            sender.feedback(&mut r);
+            assert_eq!(draw(&mut replay, &mut sender, &r).unwrap().aim, expected, "receipt keeps pending look");
+            r.corrected_sequence = r.ack;
+            r.own.tick = sender.command_tick();
+            [r.own.remote_yaw, r.own.remote_pitch] = expected;
+            r.own.remote_position[0] += 1.;
+            sender.feedback(&mut r);
+            let corrected = draw(&mut replay, &mut sender, &r).unwrap();
+            assert_eq!(corrected.aim, expected, "applied look must not turn the camera twice");
+            assert!(corrected.position[0] > 4. && corrected.position[0] < 5.);
+            r.own.remote = None;
+            assert!(draw(&mut replay, &mut sender, &r).is_none());
+            assert_eq!(replay.view, [r.own.yaw, r.own.pitch]);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     // A local 2005 battle draws the player's body from the world's own ticks:
     // no arsenal of his is replayed in this client, so no shot of his is shown

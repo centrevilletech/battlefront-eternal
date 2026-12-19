@@ -52,6 +52,62 @@ fn a_legendary_career_buffs_its_player_and_never_a_bot() {
 }
 
 #[test]
+fn published_buffs_follow_the_same_life_and_timers_as_damage_and_regeneration() {
+    use crate::combat::powers::{finish_tick_in, Buff};
+    use crate::wire::{stagger::Stagger, store_world::buffs};
+    let mut w = combat_arena();
+    let (player, pc) = member(&mut w, 1., true);
+    let (ally, _) = member(&mut w, 2., false);
+    let life = |r| LifeKey::of(r, w.sim.store.unit.get(r).unwrap());
+    let (holder, recipient) = (life(player), life(ally));
+    let mut stage = Stagger::new();
+    let mut shown = |w: &Root, tick| {
+        stage.begin();
+        buffs::take(tick, 1., &w.sim.store, &w.combat.power_effects, &mut stage).unwrap();
+        let mut rows = Vec::new();
+        for field in stage.world() {
+            assert_eq!(field.schema, f64::from(buffs::SCHEMA));
+            for (index, generation, mask) in buffs::read(field.id as u32, &field.payload).unwrap() {
+                rows.push(((field.id as usize * buffs::PAGE + index) as u32, generation, mask));
+            }
+        }
+        rows
+    };
+    assert!(shown(&w, 1.).is_empty());
+    rules(&mut w).set_medal_career(MedalCareer::Network);
+    rules(&mut w).credit_life_points(pc, 36);
+    tick_world(&mut w, 1. / 60.);
+    tick_world(&mut w, 1. / 60.);
+    assert_eq!(scales(&w, player), (1.5, 0.5));
+    let medals = (holder.slot, holder.life as u32, 3);
+    assert_eq!(shown(&w, 2.), [medals]);
+
+    // Another soldier has a timed damage bonus and a shorter heal.
+    let unit = w.sim.store.unit.get_mut(ally).unwrap();
+    unit.combat.health = unit.combat.max_health - 10.;
+    let health = unit.combat.health;
+    w.combat.power_effects.reserve(ally.slot as usize + 1);
+    assert!(w.combat.power_effects.give(recipient, Some(Buff { seconds: 1., value: 2. }), None,
+        Some(Buff { seconds: 0.5, value: 8. })));
+    finish_tick_in(&mut w, 0.25);
+    assert_eq!(w.sim.store.unit.get(ally).unwrap().combat.health, health + 2.);
+    assert_eq!(scales(&w, ally), (2., 1.));
+    assert!(shown(&w, 3.).contains(&(recipient.slot, recipient.life as u32, 5)));
+    finish_tick_in(&mut w, 0.25);
+    assert!(shown(&w, 4.).contains(&(recipient.slot, recipient.life as u32, 1)));
+    finish_tick_in(&mut w, 0.5);
+    assert_eq!(scales(&w, ally), (1., 1.));
+    assert_eq!(shown(&w, 5.), [medals]);
+    let unit = w.sim.store.unit.get_mut(player).unwrap();
+    unit.combat.dead = true;
+    assert!(shown(&w, 6.).is_empty());
+    let unit = w.sim.store.unit.get_mut(player).unwrap();
+    unit.combat.dead = false;
+    unit.generation += 1.;
+    assert!(shown(&w, 7.).is_empty(), "the old life still has an effect row");
+}
+
+#[test]
 fn a_bonus_lost_at_death_leaves_the_next_life_unbuffed() {
     let mut w = combat_arena();
     let (player, pc) = member(&mut w, 1., true);

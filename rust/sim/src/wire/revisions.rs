@@ -106,6 +106,9 @@ pub const TURRET_AIM: Kind = 37;
 /// bots. A client reconciles its hero's combo against it; without it, against the
 /// shared display (kind 5).
 pub const OWN_MELEE: Kind = 38;
+/// Active offense, defense and health regeneration on soldier lives, from
+/// medals, power-ups and auras. Optional display state (`store_world::buffs`).
+pub const BUFFS: Kind = 39;
 
 /// Which side writes records of a kind this build knows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -118,7 +121,7 @@ pub fn writer(kind: Kind) -> Option<Writer> {
         INPUT | PILOT | HERO_DECLINE | HERO_ACCEPT | POST_CHANGE => Some(Writer::Client),
         SOLDIER | SOLDIER_DISPLAY | COMBAT | COMBAT_DISPLAY | THROWN | ROSTER_POINTS | FIGHTER | SYSTEM | FRIGATES | ORDNANCE
         | SPACE_PROPS | MATCH_STATE | NOTICE | SIT_OUT | BOARD | REGISTRY | FLAG | HERO_OFFER | SPECIALISTS
-        | PLAYER_STATS | WORLD_ANIM | TURRET_AIM | OWN_MELEE => Some(Writer::Server),
+        | PLAYER_STATS | WORLD_ANIM | TURRET_AIM | OWN_MELEE | BUFFS => Some(Writer::Server),
         _ => None,
     }
 }
@@ -175,6 +178,7 @@ pub const WRITES: &[Entry] = &[
     Entry { kind: HERO_ACCEPT, revision: 1, required: false },
     Entry { kind: TURRET_AIM, revision: super::turret_aim::REVISION, required: false },
     Entry { kind: OWN_MELEE, revision: super::own_melee::REVISION, required: false },
+    Entry { kind: BUFFS, revision: super::store_world::buffs::REVISION, required: false },
 ];
 
 /// What this build's server uses in a 2005 Space Assault match.
@@ -207,6 +211,7 @@ pub const WRITES_SPACE: &[Entry] = &[
     Entry { kind: HERO_ACCEPT, revision: 1, required: false },
     Entry { kind: TURRET_AIM, revision: super::turret_aim::REVISION, required: false },
     Entry { kind: OWN_MELEE, revision: super::own_melee::REVISION, required: false },
+    Entry { kind: BUFFS, revision: super::store_world::buffs::REVISION, required: false },
 ];
 
 /// This build's entry for a kind its server writes, in a battle in Space
@@ -243,6 +248,7 @@ pub const SUPPORTS: &[Support] = &[
     Support { kind: HERO_ACCEPT, min: 1, max: 1 },
     Support { kind: TURRET_AIM, min: super::turret_aim::REVISION, max: super::turret_aim::REVISION },
     Support { kind: OWN_MELEE, min: super::own_melee::REVISION, max: super::own_melee::REVISION },
+    Support { kind: BUFFS, min: super::store_world::buffs::REVISION, max: super::store_world::buffs::REVISION },
 ];
 
 const MALFORMED: &str = "invalid Battlefront II record table";
@@ -773,6 +779,7 @@ impl bfe_presentation::network::RecordChecks for Checks {
                 Ok(())
             }
             (WORLD_ANIM, super::world_anim::REVISION) => super::world_anim::validate(id, body),
+            (BUFFS, super::store_world::buffs::REVISION) => super::store_world::buffs::read(id, payload).map(drop),
             (HERO_OFFER, super::mission::REVISION) => {
                 let offer = super::mission::read_hero_offer(body)?;
                 if u32::from(offer.slot) != id { return Err(RECORD); }

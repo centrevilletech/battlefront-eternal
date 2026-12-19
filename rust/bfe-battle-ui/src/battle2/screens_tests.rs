@@ -214,6 +214,7 @@ fn the_radar_samples_its_authored_window_about_the_player() {
         reticle: "",
     });
     let c = Contact {
+        post_number: None,
         subject: Subject::default(),
         team: 7,
         map: [Sample::steady(0.5); 2],
@@ -405,6 +406,7 @@ fn a_full_battle_observation_keeps_the_reticle_and_target_in_the_batch() {
         })
         .collect();
     let contacts = [Contact {
+        post_number: None,
         subject: Subject::default(),
         team: 7,
         map: [Sample::steady(0.5); 2],

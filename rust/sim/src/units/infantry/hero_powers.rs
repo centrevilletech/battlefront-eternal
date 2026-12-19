@@ -11,7 +11,7 @@ use crate::world::owner::World;
 
 /// The soldier phase's answers to the powers: footing, guard, stamina and the
 /// contact journal around each power's damage.
-struct Host;
+pub(super) struct Host;
 
 fn life<'a>(w: &'a World, key: LifeKey) -> Option<&'a super::Life> {
     let l = w.units.infantry.as_ref()?.lives.get(key.slot as usize)?.as_ref()?;

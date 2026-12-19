@@ -106,8 +106,14 @@ pilot lifts off again; a hull it comes down on sends it back up.
 
 World metadata accepts `flight: {space, ceiling, bounds: {min, max},
 landingZones: [{min, max, floorY}]}`. Without explicit bounds the engine derives
-the horizontal extent from map collision geometry. No source-game selector
-participates in the model. Space omits world-up leveling.
+the horizontal extent from map collision geometry. Space omits world-up leveling.
+
+In Battlefront I a craft takes damage from the speed into a surface before
+it slides. The hull's `CollisionThreshold` and `CollisionScale` use the
+same directional quadratic rule as soldiers. A TIE bomber hitting a wall
+squarely at 50 m/s takes 1.5 × (50 − 5)² damage, enough to destroy it.
+Skimming the same wall at 5 m/s along its normal costs no health.
+A normal touchdown uses the landing sequence above.
 
 ## Tuning
 
@@ -134,11 +140,22 @@ drain 25/s, recharge 12/s; tricks cost 30, shared cooldown 1 s, input window
 .3 s. Barrel roll .6 s with 12 m lateral displacement; loop 1.8 s; Immelmann
 1.5 s. The view blends .25 s between chase and cockpit.
 
-Lock range 1600 m, acquisition/retention cones 15°/25°, dwell 1 s,
-LOS grace .3 s. Missiles use proportional navigation gain 3.5, speed 180 m/s,
+In Battlefront I, keeping an enemy in a pilot missile's sights automatically
+starts acquisition. Its weapon defines target categories, range, acquisition
+and release angles, and dwell. The LAAT/i can track infantry and vehicles
+at up to 250 m. Its weapon omits the angles and time, so it uses the fighter
+launchers' 6°/10° and 1 s defaults. The X-wing and TIE bomber track vehicles
+within 150 m. The lock key releases a track and resets its progress.
+The general flight targeting defaults are 1600 m, 15°/25° and 1 s, with
+.3 s grace for lost sight. Missiles use proportional navigation gain 3.5, speed 180 m/s,
 turn cap 1.1 rad/s, lifetime 8 s, seeker half-angle 15°. A powered roll exceeding
 8 rad/s inside 300 m breaks seeker tracking; tracking loss is irreversible.
 This is the port's own counterplay tuning.
+
+In Battlefront II space battles, a rolling fighter can evade an incoming
+missile while the pilot keeps a completed lock. The target still has to
+remain visible, within range and ahead. The weapon's normal release cone
+applies again when the roll ends.
 
 ## Movement
 

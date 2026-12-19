@@ -478,9 +478,7 @@ impl MissionEffects {
     }
     /// Aura particle effect names cleared by `award-effects = off`.
     pub fn is_award_aura_effect(name: &str) -> bool {
-        name.eq_ignore_ascii_case("com_sfx_buffed_regen")
-            || name.eq_ignore_ascii_case("com_sfx_buffed_offense")
-            || name.eq_ignore_ascii_case("com_sfx_buffed_defense")
+        powers::BUFF_DEFAULTS.iter().any(|effect| name.eq_ignore_ascii_case(effect))
     }
     /// Whether this client draws medal buff aura particles.
     pub fn award_effects_enabled(&self) -> bool {

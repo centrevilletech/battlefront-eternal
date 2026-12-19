@@ -12,6 +12,9 @@ use crate::gen::*;
 use crate::store::calls::Calls;
 use crate::store::{same_f64, word_u32, DefId, KindCode, Nullable, Ref, RefSet, StrId, Strings, Vec3};
 
+// A walkway may have a soldier-only surface over a coarser projectile mesh.
+const TURRET_MASK: u8 = bfe_content::collision::mask::SOLDIER | bfe_content::collision::mask::ORDNANCE;
+
 pub(crate) const SWBF2_ORDNANCE_TUNING_EXPORT: &str = "ord_swbf2_tuning";
 
 /// Ordnance and Items retain independent water bits beside their definition
@@ -943,6 +946,18 @@ impl World for JsWorld<'_, '_> {
             return crate::units::native::ordnance_cast_in(self.w, crate::units::f3::collision_world_in(&self.w.units),origin,direction,far,None,false,false);
         }
         hit_of(import_item_cast(&ItemCastArgs { origin, direction, far }))
+    }
+
+    fn turret_cast(&mut self, origin: Vec3, direction: Vec3, far: f64) -> Option<Hit> {
+        let world = crate::units::f3::collision_world_in(&self.w.units);
+        crate::units::native::cast_parts_masked_in(&mut self.w.collision, &mut self.w.movement, &self.w.fleet,
+            world, origin, direction, far, None, false, false, TURRET_MASK)
+    }
+
+    fn turret_surface(&mut self, center: Vec3, radius: f64) -> Option<Vec3> {
+        let world = crate::units::f3::collision_world_in(&self.w.units);
+        crate::collision::spheres::closest_surface_masked(&mut self.w.collision.state, world, center, radius,
+            self.w.movement.flags(), TURRET_MASK)
     }
 
     fn hull_of(&mut self, body: Ref<Body>) -> Option<Ref<Vehicle>> {

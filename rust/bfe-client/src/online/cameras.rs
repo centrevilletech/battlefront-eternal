@@ -25,6 +25,7 @@ pub struct Cameras {
     body: Option<(f64, f64, usize)>,
     definitions: Vec<usize>,
     remote_defs: Vec<Option<(usize, [f64; 3], f64)>>,
+    pub(super) recon_turns: Vec<(usize, super::replay::ReconTurn)>,
     remote_aim: Option<[f64; 3]>,
     first_fovs: Vec<f64>,
     eye_heights: Vec<f64>,
@@ -141,11 +142,17 @@ impl Cameras {
             }
         }
         let mut remote_defs = vec![None; defs.registry.combat.len() + 1];
+        let mut recon_turns = Vec::new();
         for (i, (_, def)) in defs.registry.combat.iter().enumerate() {
             if def.get("base").and_then(bfe_content::Value::as_str) != Some("droid") {
                 continue;
             }
             let (cam_def, eye, zoom_min) = remote_definition(def);
+            if content.content.battle.family == bfe_family::GameFamily::Swbf2
+                && !def.get("GuidedMissile").is_some_and(bfe_content::Value::truthy)
+            {
+                recon_turns.push((i + 1, super::replay::ReconTurn::read(def, zoom_min)));
+            }
             let idx = cameras.definitions.len();
             cameras.definitions.push(cam_def);
             remote_defs[i + 1] = Some((idx, eye, zoom_min));
@@ -176,6 +183,7 @@ impl Cameras {
             body: None,
             definitions,
             remote_defs,
+            recon_turns,
             remote_aim: None,
             first_fovs,
             eye_heights,
@@ -329,7 +337,9 @@ impl Cameras {
         x[f::CAMERA_FAR] = 20000.;
         let def_idx = self.definitions.get(receiver.own.class).copied().unwrap_or(usize::MAX);
         x[f::SOLDIER_DEF] = def_idx as f64;
-        x[f::SOLDIER_RESET] = (self.body != Some(body) || self.life != lease) as u8 as f64;
+        let returning = receiver.control_family == bfe_family::GameFamily::Swbf2
+            && self.remote_life.is_some() && receiver.own.remote.is_none();
+        x[f::SOLDIER_RESET] = (self.body != Some(body) || self.life != lease || returning) as u8 as f64;
         x[f::RESPONSIVE] = 1.;
         x[f::HAS_EYE] = 1.;
         // The displayed view can still be a mounted chase/cockpit pose on
@@ -438,11 +448,10 @@ impl Cameras {
                 .copied()
                 .flatten()
                 .unwrap_or((usize::MAX, [0., 0.5, 0.], 1.));
-            let zoom = if receiver.own.remote_zoom_step != 0 { zoom_min } else { 1. };
+            let zoom = prediction.recon.map_or_else(|| if receiver.own.remote_zoom_step != 0 { zoom_min } else { 1. }, |d| d.zoom);
             let own_eye = first_person || zoom > 1.;
-            let ryaw = camera.aim()[0];
-            let rpitch = camera.aim()[1];
-            let pos = receiver.own.remote_position;
+            let [ryaw, rpitch] = prediction.recon.map_or_else(|| camera.aim(), |d| d.aim);
+            let pos = prediction.recon.map_or(receiver.own.remote_position, |d| d.position);
             let eye = [pos[0] + eye_offset[0], pos[1] + eye_offset[1], pos[2] + eye_offset[2]];
             let dir = [
                 bfe_pose::rig::math::sin(ryaw) * bfe_pose::rig::math::cos(rpitch),
@@ -488,6 +497,7 @@ impl Cameras {
         self.ignored = ignored;
         let swbf2 = receiver.control_family == bfe_family::GameFamily::Swbf2;
         self.owner.set_near_clearance(swbf2);
+        self.owner.set_responsive_remote(prediction.recon.is_some());
         self.owner.set_authored_pilot_chase(true);
         self.owner.set_lens(self.lens);
         self.arms_scale = if self.eye_view && !self.weapon_scales { self.lens.scale(Group::Foot) } else { 1. };
@@ -647,10 +657,7 @@ fn remote_definition(def: &bfe_content::Value) -> (bfe_presentation::cameras::so
     let first = bfe_content::odf::num(def.get("FirstPersonFOV"), 48.) * std::f64::consts::PI / 180.;
     let third = bfe_content::odf::num(def.get("ThirdPersonFOV"), 48.) * std::f64::consts::PI / 180.;
     // A 2005 droid's guns are kept beside the registry (DEPLOYED_KEY).
-    let zoom_min = def
-        .get("weapons")
-        .filter(|v| v.truthy())
-        .or_else(|| def.get(bfe_content::battle::DEPLOYED_KEY).and_then(|d| d.get("weapons")).filter(|v| v.truthy()))
+    let zoom_min = bfe_sim::world::admit::rows::recon::droid_guns(def)
         .and_then(Value::as_array)
         .and_then(|w| w.first())
         .and_then(|w| w.get("ZoomMin"))
@@ -784,6 +791,7 @@ mod mounted_tests {
             body: None,
             definitions: vec![],
             remote_defs: vec![],
+            recon_turns: vec![],
             remote_aim: None,
             first_fovs: vec![],
             eye_heights: vec![],

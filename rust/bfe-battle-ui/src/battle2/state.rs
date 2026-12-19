@@ -286,6 +286,8 @@ pub struct Target<'a> {
 #[derive(serde::Deserialize, Clone, Copy, Debug)]
 #[serde(bound(deserialize = "'de: 'a"))]
 pub struct Contact<'a> {
+    #[serde(default)]
+    pub post_number: Option<u32>,
     pub subject: Subject,
     pub team: u8,
     pub map: Point,

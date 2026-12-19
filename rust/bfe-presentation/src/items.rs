@@ -3,9 +3,10 @@
 //! Ports `EntityItemPresentation` (receive, present, show, seed, step,
 //! reconcile, adopt, draw) and the `Items` helpers it flew with (fly,
 //! contact, settle, place, presentLight). A client online copies the world's
-//! items from their records: each is flown here by the world's own rules one
-//! 60 Hz tick at a time as the playout clock crosses ticks, and drawn between
-//! the last two at the clock's fraction. Nothing here calls the host, so the
+//! items from their records. Mines and power-ups fly here one 60 Hz tick at
+//! a time and are drawn between the last two ticks. Portable turrets interpolate
+//! the world's poses, which account for the elevated gun and the ground below
+//! it. Nothing here calls the host, so the
 //! two queries `fly` makes of the client (the ray against its collision, the
 //! water crossing) leave as request rows. A slot's work is a resumable
 //! state machine: the client answers the round's requests, calls `resume`, and
@@ -68,6 +69,8 @@ struct Def {
     rebound: f64,
     friction: f64,
     mine: bool,
+    /// Portable turrets use the world's support and clearance tests.
+    turret: bool,
     /// The model's bounding sphere, where a stuck mine sits off the surface.
     radius: f64,
     /// Above zero the item asks for a light every time it is drawn.
@@ -543,11 +546,20 @@ impl Items {
             rebound: r[df::REBOUND],
             friction: r[df::FRICTION],
             mine: r[df::MINE] != 0.0,
+            turret: false,
             radius: r[df::RADIUS],
             light_radius: r[df::LIGHT_RADIUS],
             mesh: r[df::MESH] != 0.0,
             set: true,
         };
+    }
+
+    /// A portable turret has a rotating head well above its ground point.
+    pub fn define_turret(&mut self, index: usize) {
+        self.define(index);
+        if let Some(def) = self.defs.get_mut(index) {
+            def.turret = true;
+        }
     }
 
 /// The counts a call reports (releases, ripples, requests, views) belong to that call alone;
@@ -876,6 +888,10 @@ impl Items {
             self.slots[s].task.stage = Stage::Idle;
             return;
         }
+        if self.defs[life.def].turret {
+            self.show_turret(s, phys, tick);
+            return;
+        }
         // The copy is drawn between tick base and base + 1 at the clock's fraction.
         let base = tick.floor();
         let target = base + 1.0;
@@ -913,6 +929,33 @@ impl Items {
         task.target = target;
         task.scan = 0;
         task.stage = Stage::Scan;
+    }
+
+    /// The power-up flight copy only knows a point ray and rests on any
+    /// face it meets. Interpolate the turret's own collision-resolved poses
+    /// and hold the last one when the next record has yet to arrive.
+    fn show_turret(&mut self, s: usize, phys: usize, tick: f64) {
+        let mut pose = self.rec_get(s, phys, 0);
+        for k in 1..self.slots[s].lives[phys].len {
+            let next = self.rec_get(s, phys, k);
+            if next.tick <= tick {
+                pose = next;
+                continue;
+            }
+            if tick > pose.tick {
+                let fraction = (tick - pose.tick) / (next.tick - pose.tick);
+                for axis in 0..3 {
+                    pose.position[axis] += (next.position[axis] - pose.position[axis]) * fraction;
+                    pose.up[axis] += (next.up[axis] - pose.up[axis]) * fraction;
+                }
+                let turn = next.yaw - pose.yaw;
+                pose.yaw += v8math::atan2(v8math::sin(turn), v8math::cos(turn)) * fraction;
+            }
+            break;
+        }
+        self.seed(s, phys, &pose);
+        self.slots[s].task.base = tick;
+        self.slots[s].task.stage = Stage::Final;
     }
 
     /// EntityItemPresentation.seed.
@@ -1266,5 +1309,37 @@ impl Items {
 impl Default for Items {
     fn default() -> Self {
         Items::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn turret_uses_authoritative_landings_and_turns_even_when_its_position_is_fixed() {
+        let mut items = Items::new();
+        items.definitions[df::MESH] = 1.;
+        items.definitions[df::GRAVITY] = 1.;
+        items.define_turret(0);
+        for (i, (tick, y, vy, yaw)) in [(1., 1., -3., 0.), (3., 0.5, 0., 0.), (5., 0.5, 0., 1.)].into_iter().enumerate() {
+            let rec = &mut items.records[i * rc::STRIDE..][..rc::STRIDE];
+            rec[rc::GENERATION] = 1.;
+            rec[rc::ACTIVE] = 1.;
+            rec[rc::TICK] = tick;
+            rec[rc::POSITION + 1] = y;
+            rec[rc::VELOCITY + 1] = vy;
+            rec[rc::UP + 1] = 1.;
+            rec[rc::YAW] = yaw;
+        }
+        items.apply_records(3);
+        for (tick, y, yaw) in [(2., 0.75, 0.), (3., 0.5, 0.), (4., 0.5, 0.5), (8., 0.5, 1.)] {
+            items.frame[fr::TICK] = tick;
+            items.present();
+            assert_eq!(items.header[hd::REQUESTS], 0.);
+            assert_eq!(items.header[hd::VIEWS], 1.);
+            assert_eq!(items.views[vw::POSITION + 1], y);
+            assert!((items.views[vw::QUATERNION + 1] - v8math::sin(0.5 * yaw)).abs() < 1e-10);
+        }
     }
 }

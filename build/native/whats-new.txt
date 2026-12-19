@@ -4,8 +4,8 @@
 # The game shows them once after it updates (What's new), in the update notice, and in Options,
 # UPDATES under separate NEW and BUG FIXES headings. Lines starting with # are comments and are
 # not shown. Write them for each preview in the change that merges it; no dashes between words.
-New: Battlefront II mods use original audio by default. Turn on Upscale BFII Mod Audio to use enhanced sound when available.
-Fixed: The Rebel Smuggler wears the correct skin on Hoth and the Dark Trooper visibly fires the arc caster. Thanks to SaintsOfHeaven for catching both and sharing the clip!
-Fixed: Jawa arc casters show their bolts again. Award weapons and wrist rockets now play their firing animations at the right time.
-Fixed: Battlefront II hit markers show red for enemies and blue for allies as soon as damage lands.
-Fixed: Mod maps no longer copy the entire game audio library. To reclaim space on an existing map, open Mods, choose Installed and select Prepare Again.
+New: Press M in Battlefront II to open the tactical map on the ground or in space. Thanks to Sheogorath for the reports and videos!
+Fixed: Troopers hold fire while jumping and keep moving naturally when hit. Strong saber blows can knock enemies down. Sniper turrets land on solid ground.
+Fixed: Walker controls recover after seat changes and wall contact. The recon droid camera follows your aim. A rolling fighter no longer breaks your target lock.
+Fixed: Battlefront II bonuses show their glow. Rally shows the blue shield on protected troops and spends its displayed charge.
+Fixed: Battlefront I gunships and fighters can lock missiles onto valid targets. Hard crashes now damage your ship much more than glancing hits.

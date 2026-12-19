@@ -1,4 +1,4 @@
-//! The things lying about, in Rust: mines and power-ups,
+//! Mines, power-ups and portable turrets,
 //! thrown by dispensers, dropped by the dead, placed by the world. Each
 //! function transliterates the JavaScript method it names and reaches the
 //! rest of the battle through the ordnance's [`World`] (its items' part,
@@ -44,6 +44,12 @@ pub const TURRET_LIST: &str = "portableturret";
 /// The most 2005 auto turrets a battle holds at once; a throw past it is
 /// refused. The capture's item rows are sized with this same number.
 pub const TURRET_POOL: f64 = 64.0;
+
+/// Without a mesh, put the fallback sphere high enough to clear a walkable
+/// slope when the foot rests on it. Stock heads sit higher than this.
+fn turret_clearance(center: Option<Vec3>, radius: f64) -> f64 {
+    js_max(center.map_or(0., |c| c[1]), radius / crate::movement::soldier::GROUND_NORMAL)
+}
 
 /// The list name a dispenser's items are kept under: its own class, or the
 /// one turret list when its item is a 2005 auto turret.
@@ -300,6 +306,41 @@ impl<'a, W: World + ?Sized> Cx<'a, W> {
         count
     }
 
+    /// Check a turret before replacing the player's previous one. The model
+    /// hangs above its origin. Under a low ceiling lower the origin just enough
+    /// to clear the head, and never put the dispenser through a wall or floor.
+    fn release_position(&mut self, def: DefId, position: Vec3, owner: ItemOwner) -> Option<Vec3> {
+        if self.defs().turret(def).is_none() {
+            return Some(position);
+        }
+        let ItemOwner::Unit(unit) = owner else { return Some(position) };
+        let p = self.w.store().unit.get(unit)?.position();
+        let shoulder = [p.x, position[1], p.z];
+        let model = self.w.item_model(def);
+        let height = turret_clearance(model.center, model.radius);
+        let top = height + model.radius + 0.02;
+        // A muzzle almost touching cover may not have room for the model.
+        // Try the thrower's side of that cover before refusing the throw.
+        for mut at in [position, shoulder] {
+            let span = sub(at, shoulder);
+            let distance = length(span);
+            if distance > 0. && self.w.turret_cast(shoulder, divide(span, distance), distance).is_some() {
+                continue;
+            }
+            if let Some(roof) = self.w.turret_cast(at, UP, top) {
+                let lower = top - roof.distance;
+                if self.w.turret_cast(at, [0., -1., 0.], lower + 0.02).is_some() {
+                    continue;
+                }
+                at[1] -= lower;
+            }
+            if self.w.turret_surface(add_scaled(at, UP, height), model.radius).is_none() {
+                return Some(at);
+            }
+        }
+        None
+    }
+
     /// dispense: a dispenser's throw; an owner already with
     /// `max_items` of this weapon's items about loses the oldest first.
     #[allow(clippy::too_many_arguments)]
@@ -313,6 +354,7 @@ impl<'a, W: World + ?Sized> Cx<'a, W> {
         };
         let replacing = (max_items > 0.0 && list.len() as f64 >= max_items).then(|| list[0]);
         if !self.turret_room(def, replacing) { return None; }
+        let position = self.release_position(def, position, owner)?;
         if replacing.is_some() {
             let oldest = list.remove(0);
             self.destroy(oldest);
@@ -340,6 +382,7 @@ impl<'a, W: World + ?Sized> Cx<'a, W> {
         }
         let replacing = (most > 0.0 && work.len() as f64 >= most).then(|| work[0]);
         if !self.turret_room(def, replacing) { return None; }
+        let position = self.release_position(def, position, owner)?;
         if replacing.is_some() { self.destroy(work.remove(0)); }
         let made = self.spawn(def,position,velocity,yaw,owner,team);
         if let Some(item) = made { work.push(item); }
@@ -629,6 +672,57 @@ impl<'a, W: World + ?Sized> Cx<'a, W> {
         self.place(r);
     }
 
+    /// Cast from the last safe position. The world's faces are two-sided:
+    /// starting 5 cm behind a 2 cm rebound hits the underside on the way out.
+    /// Only the foot can settle, and only on ground a soldier could stand on.
+    fn turret_contact(&mut self, r: Ref<Item>, ray: Vec3, travel: f64) {
+        use crate::movement::soldier::GROUND_NORMAL;
+        let i = self.item(r);
+        let (from, radius, height) = (i.previous, i.radius, turret_clearance(i.center, i.radius));
+        let foot = self.w.turret_cast(from, ray, travel);
+        let head = add_scaled(from, UP, height);
+        let limit = foot.map_or(travel, |hit| hit.distance);
+        // The visible gun and the foot can be on opposite sides of a ledge.
+        // Stop the gun's sphere short of a face even if the foot passes below it.
+        if let Some(hit) = self.w.turret_cast(head, ray, limit + radius) {
+            let into = -dot(ray, hit.normal);
+            if into > 0. {
+                let distance = hit.distance - radius / into;
+                if distance < limit && hit.normal[1] <= GROUND_NORMAL {
+                    self.turret_bounce(r, add_scaled(from, ray, js_max(distance, 0.)), hit.normal);
+                    return;
+                }
+            }
+        }
+        // At a glancing contact the centre ray can miss. Rebound away
+        // from the nearest surface so gravity can slide the gun past it.
+        let end = add_scaled(head, ray, limit);
+        if let Some(closest) = self.w.turret_surface(end, radius) {
+            let away = sub(end, closest);
+            let normal = if length_sq(away) > 1e-12 { normalize(away) } else { scale(ray, -1.) };
+            self.turret_bounce(r, from, normal);
+            return;
+        }
+        let Some(hit) = foot else { return };
+        let hull = hit.body.and_then(|body| self.w.hull_of(body));
+        let i = self.item(r);
+        let speed = -dot(i.velocity, hit.normal);
+        if hull.is_none() && hit.normal[1] > GROUND_NORMAL && (0.0..HARD).contains(&speed) {
+            i.position = hit.point;
+            settle(i, UP);
+        } else {
+            self.turret_bounce(r, hit.point, hit.normal);
+        }
+    }
+
+    fn turret_bounce(&mut self, r: Ref<Item>, point: Vec3, normal: Vec3) {
+        // Near the apex the last half-step of gravity can already have
+        // reversed the velocity. Keep the contact even without a rebound.
+        if !self.bounce_off_body(r, point, normal) {
+            self.item(r).position = point;
+        }
+    }
+
     /// contact: what the item meets between where it was and where
     /// it is.
     fn contact(&mut self, r: Ref<Item>) {
@@ -642,6 +736,10 @@ impl<'a, W: World + ?Sized> Cx<'a, W> {
             return;
         }
         let ray = divide(ray, length);
+        if self.defs().turret(def).is_some() {
+            self.turret_contact(r, ray, length);
+            return;
+        }
         let start = add_scaled(previous, ray, -0.05);
         let hit = self.w.item_cast(start, ray, length + 0.1);
         // A mine meets soldiers and droids too, team mates included, and
@@ -680,13 +778,6 @@ impl<'a, W: World + ?Sized> Cx<'a, W> {
             self.bounce_off_body(r, hit.point, n);
             return;
         }
-        // A 2005 auto turret stands on the ground only: off a hull it
-        // bounces (it would not ride along, and must not hang where the hull was).
-        let turret = self.defs().turret(def).is_some();
-        if turret && hull.is_some() {
-            self.bounce_off_body(r, hit.point, n);
-            return;
-        }
         // And that hull's frame, if it can be undone.
         let hull = hull.and_then(|hull| self.s().vehicle.get(hull).map(|v| (hull, v.target_generation, v.matrix)))
             .filter(|&(_, _, matrix)| three::Matrix4 { elements: matrix }.determinant() != 0.0);
@@ -720,9 +811,7 @@ impl<'a, W: World + ?Sized> Cx<'a, W> {
         }
         if d > -HARD {
             i.position = hit.point;
-            // A turret stands upright whatever the slope: its head turns and
-            // its gun pitches about the world's up, as it aims.
-            settle(i, if turret { UP } else { n });
+            settle(i, n);
             return;
         }
         rebound_off(i, hit.point, n, d, rebound, friction);
@@ -1701,6 +1790,149 @@ mod tests {
             Cx::new(&mut w).items_update(1.0 / 60.0, 1);
         }
         assert_eq!(w.sights, 30, "one sight line a tick with a target");
+    }
+
+    /// Use the same two-sided triangle casts, masks and normals as live items.
+    /// The floor has a separate terrain grid. The object is one thin quad.
+    fn turret_scene(floor_slope: f32, quad: [f32; 12], mask: u8) -> (Box<crate::world::owner::World>, DefId) {
+        use bfe_content::{
+            bvh::{build, Positions},
+            collision::{triangle_bounds, MapCollision, TriangleGrid},
+        };
+        let mut w = crate::battle::script::tests::combat_arena();
+        let y = 20. * floor_slope;
+        let floor = vec![-20., -y, -20., 20., y, -20., 20., y, 20., -20., -y, 20.];
+        let indices = vec![0, 2, 1, 0, 3, 2];
+        let buildings = build(Positions::F32(&quad), &indices);
+        let terrain = build(Positions::F32(&floor), &indices);
+        let map = MapCollision {
+            tri_bounds: triangle_bounds(&quad, &indices),
+            grid: Some(TriangleGrid::new(&floor, &indices).unwrap()),
+            positions: quad.to_vec().into(), indices: indices.clone().into(), polygons: vec![0, 1].into(),
+            masks: vec![mask; 2].into(), has_terrain: true, terrain_positions: floor.into(),
+            terrain_indices: indices.into(), kill_y: -100.,
+        };
+        w.collision = crate::collision::CollisionOwner::new();
+        let installed = w.collision.native_install(&map, &buildings, Some(&terrain)).unwrap();
+        assert_eq!(installed.world as usize, crate::units::f3::collision_world_in(&w.units));
+        let (stand, def) = turret_stand();
+        let defs = crate::ordnance::module::defs_in(&mut w.ordnance);
+        *defs = stand.defs;
+        defs.item[def.0 as usize].rebound = Field::Num(0.3);
+        defs.item[def.0 as usize].friction = Field::Num(0.5);
+        crate::units::f3::items_in(&mut w.units).prepare(defs, F3ItemClass {
+            def, model: ModelAnswer { mesh: true, center: Some([0., 1., 0.]), radius: 0.3 },
+            pool: TURRET_POOL, ..Default::default()
+        });
+        (w, def)
+    }
+
+    fn fly_turret(w: &mut crate::world::owner::World, def: DefId, position: Vec3, velocity: Vec3, check: impl Fn(&Item)) {
+        let r = w.sim.store.item.insert(Item {
+            def, position, previous: position, velocity, center: Some([0., 1., 0.]), radius: 0.3, up: UP, ..Default::default()
+        });
+        let mut world = crate::ordnance::module::JsWorld::with_services(w, None);
+        let mut cx = Cx::new(&mut world);
+        for _ in 0..180 {
+            cx.fly(r, 1. / 60.);
+            let item = cx.item(r);
+            check(item);
+            if item.landed {
+                assert_eq!(item.up, UP);
+                return;
+            }
+        }
+        panic!("turret never landed at {:?}", cx.item(r).position);
+    }
+
+    fn platform(y: f32) -> [f32; 12] {
+        [-4., y, -4., 4., y, -4., 4., y, 4., -4., y, 4.]
+    }
+
+    #[test]
+    fn a_turret_rebounds_on_the_near_side_of_terrain_and_object_floors() {
+        use bfe_content::collision::mask;
+        for (mask, support) in [(mask::SOLDIER, 1.), (mask::ORDNANCE, 1.), (mask::FLYER, 0.)] {
+            let (mut w, def) = turret_scene(0., platform(1.), mask);
+            fly_turret(&mut w, def, [0., 2., 0.], [0., -4., 0.], |i| {
+                assert!(i.position[1] >= support - 1e-8, "entered the floor at {:?}", i.position);
+                if i.landed { assert!((i.position[1] - support).abs() < 1e-8); }
+            });
+        }
+    }
+
+    #[test]
+    fn a_turret_stays_upright_on_a_slope_and_never_stands_on_a_wall() {
+        use bfe_content::collision::mask;
+        let (mut w, def) = turret_scene(0.4, platform(-3.), mask::ALL);
+        fly_turret(&mut w, def, [0., 1., 0.], [0., -2., 0.], |i| {
+            let gap = i.position[1] - 0.4 * i.position[0];
+            assert!(gap >= -1e-7 && (!i.landed || gap.abs() < 1e-7));
+        });
+        // A slow graze and a fast throw, against a complete wall and a
+        // projecting obstacle at gun height that the foot passes under.
+        for (low, speed) in [(0., 0.5), (1., 4.)] {
+            let wall = [1.,low,-3., 1.,low,3., 1.,4.,3., 1.,4.,-3.];
+            let (mut w, def) = turret_scene(0., wall, mask::ALL);
+            fly_turret(&mut w, def, [0.65, 0.6, 0.], [speed, 0., 0.], |i| {
+                assert!(i.position[0] <= 0.70001, "gun clipped into a wall at {:?}", i.position);
+                if i.landed { assert!(i.position[1].abs() < 1e-7); }
+            });
+        }
+        // A steep face under the foot has some upward normal, but cannot
+        // support the turret even when the normal speed is below HARD.
+        let steep = [1., 0., -3., 1., 0., 3., 2., 4., 3., 2., 4., -3.];
+        let (mut w, def) = turret_scene(0., steep, mask::ALL);
+        fly_turret(&mut w, def, [1.1, 0.6, 0.], [0.5, 0., 0.], |i| {
+            if i.landed { assert!(i.position[1].abs() < 1e-7); }
+        });
+    }
+
+    #[test]
+    fn a_turret_cannot_release_through_cover_or_clip_a_ceiling_at_its_apex() {
+        use bfe_content::collision::mask;
+        let wall = [1., 0., -3., 1., 0., 3., 1., 4., 3., 1., 4., -3.];
+        let (mut w, def) = turret_scene(0., wall, mask::SOLDIER);
+        let owner = w.sim.store.unit.iter().find(|(_, u)| u.alive && !u.dead).unwrap().0;
+        let UnitBody::Soldier(body) = &mut w.sim.store.unit.get_mut(owner).unwrap().soldier else { unreachable!() };
+        body.position = [0.6, 0., 0.];
+        let mut world = crate::ordnance::module::JsWorld::with_services(&mut w, None);
+        let mut cx = Cx::new(&mut world);
+        for x in [0.9, 1.4] {
+            let point = cx.release_position(def, [x, 1., 0.], ItemOwner::Unit(owner)).unwrap();
+            assert!(point[0] + 0.3 < 1.);
+        }
+        let (mut w, def) = turret_scene(0., platform(2.), mask::ALL);
+        fly_turret(&mut w, def, [0., 0.6999, 0.], [0., 0.12, 0.], |i| {
+            assert!(i.position[1] + 1.3 <= 2. + 1e-8, "crossed the ceiling at {:?}", i.position);
+            if i.landed { assert!(i.position[1].abs() < 1e-7); }
+        });
+    }
+
+    #[test]
+    fn a_turret_throw_respects_the_ceiling_and_refusal_keeps_the_old_turret() {
+        for (roof, fits) in [(2., true), (1.2, false)] {
+            let (mut w, def) = turret_scene(0., platform(roof), bfe_content::collision::mask::ALL);
+            let owner = w.sim.store.unit.iter().find(|(_, u)| u.alive && !u.dead).unwrap().0;
+            let UnitBody::Soldier(body) = &mut w.sim.store.unit.get_mut(owner).unwrap().soldier else { unreachable!() };
+            body.position = [0.; 3];
+            let mut world = crate::ordnance::module::JsWorld::with_services(&mut w, None);
+            let mut cx = Cx::new(&mut world);
+            let pos = [0., 1., 0.25];
+            let release = cx.release_position(def, pos, ItemOwner::Unit(owner));
+            assert_eq!(release.is_some(), fits);
+            if let Some(p) = release {
+                assert!(p[1] > 0. && p[1] + 1.3 < f64::from(roof));
+                continue;
+            }
+            let key = cx.strings().intern_str("turret:test");
+            let old = cx.s().item.insert(Item { def, ..Default::default() });
+            cx.s().items.owned.set(key, vec![old]);
+            let refused = cx.dispense_prepared(key, &mut Vec::new(), &mut Vec::new(), 1., def, pos, [0.; 3], 0., ItemOwner::Unit(owner), 1.);
+            assert!(refused.is_none());
+            assert_eq!(cx.s().items.owned.get(key).unwrap(), &[old]);
+            assert_ne!(cx.item(old).gone, Some(true));
+        }
     }
 
     /// A turret bounces off a hull rather than settling on it (a

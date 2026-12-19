@@ -1030,7 +1030,7 @@ impl ClientPrediction {
     // The proven arsenal kernel also owns kick decay and selection/zoom edges.
     fn released_step_weapons(&mut self, f: &ClientFrame, actions: u32, forward: f64, right: f64, counts: [u32; 2], ids: [f64; 2]) -> Result<(), &'static str> {
         let (posture, air, dive, lock, rolled) = match &self.actor.unit.soldier {
-            UnitBody::Soldier(s) => (s.posture as u8 as f64, s.air.map_or(-1.0, |a| if a == Air::Jet { 3.0 } else { 0.0 }), s.dive != 0.0, s.lock, false),
+            UnitBody::Soldier(s) => (s.posture as u8 as f64, weapon_air_word(s.air), s.dive != 0.0, s.lock, false),
             UnitBody::Droideka(d) => (if d.rolled() { -1.0 } else { 0.0 }, -1.0, false, 0.0, d.rolled()),
         };
         let b = |x| f64::from(x);
@@ -1045,7 +1045,7 @@ impl ClientPrediction {
     fn swbf2_step_weapons(&mut self, f: &ClientFrame, actions: u32, forward: f64, right: f64, counts: [u32; 2], ids: [f64; 2],
         fire_refused: bool, reload_refused: bool) -> Result<(), &'static str> {
         let (posture, air, dive, lock, rolled) = match &self.actor.unit.soldier {
-            UnitBody::Soldier(s) => (s.posture as u8 as f64, swbf2_air_word(s.air), s.dive != 0.0, s.lock, false),
+            UnitBody::Soldier(s) => (s.posture as u8 as f64, weapon_air_word(s.air), s.dive != 0.0, s.lock, false),
             UnitBody::Droideka(d) => (if d.rolled() { -1.0 } else { 0.0 }, -1.0, false, 0.0, d.rolled()),
         };
         // A 2005 soldier who may not fire has his guns held, as his authority
@@ -1061,17 +1061,13 @@ impl ClientPrediction {
     }
 }
 
-/// The air word a 2005 soldier's weapon step reads: his guns fire in a jump, a
-/// fall and the jet, as the battle lets them (`combat::fire_blocked`); thrown,
-/// they do not. Every air state takes his zoom away.
-pub(crate) fn swbf2_air_word(air: Option<Air>) -> f64 {
+/// Encode the battle's gun rule for the predicted arsenal after movement.
+pub(crate) fn weapon_air_word(air: Option<Air>) -> f64 {
     use weapons::air_word;
     match air {
         None => air_word::GROUND,
-        // The battle's rule says which air states hold his guns.
-        Some(_) if crate::combat::shared_rules::air_holds_guns(air, true) => air_word::BLOCKED,
-        Some(Air::Jet) => air_word::JET,
-        Some(_) => air_word::FREE,
+        Some(_) if crate::combat::shared_rules::air_holds_guns(air) => air_word::BLOCKED,
+        Some(_) => air_word::JET,
     }
 }
 

@@ -71,8 +71,8 @@ pub struct Hulls {
     /// Reused by latchCrews and destroyedCrew; neither search allocates on a tick.
     pub pending_exits: Vec<Ref<SeatLease>>,
     pub pending_deaths: Vec<u32>,
-    /// When true (2005 battles), boarding or returning to seat 0 starts with
-    /// level pitch (0.0) instead of the 2004 -0.12 rad downward bias.
+    /// Set for 2005 battles. Seat 0 starts level and a change of ground
+    /// driver releases the previous driver's steering and throttle.
     pub level_seat_pitch: bool,
 }
 
@@ -163,6 +163,16 @@ pub fn rest_aim_with(v: &mut Vehicle, i: usize, level_pitch: bool) {
     seat.look_yaw = None;
     seat.look_pitch = None;
     clamp_aim(v, i);
+}
+
+/// A 2005 driver's mouse target and smoothed commands belong to that driver.
+/// Keep the hull's velocity and boost energy when the controls change hands.
+fn release_driver(v: &mut Vehicle) {
+    rest_aim_with(v, 0, true);
+    v.forward_input = 0.0;
+    v.right_input = 0.0;
+    v.yaw_rate = 0.0;
+    if let Some(boosting) = &mut v.boosting { *boosting = false; }
 }
 
 /// Vehicle.seatFrameForward: the frame a seat lets its
@@ -357,6 +367,7 @@ impl Hulls {
         let v = st.vehicle.get_mut(vref).unwrap();
         if v.seats.get(index).is_some_and(|s| s.lease == Some(r)) {
             v.seats[index].lease = None;
+            if index == 0 && self.level_seat_pitch && !v.flying { release_driver(v); }
         }
         if let Some(id) = unit {
             let mut combat = self.facts(id).combat;
@@ -466,6 +477,14 @@ impl Hulls {
         foreign!(self, st, w, w.seat_policy(holder, index, human || network, !human));
         if !human && !network {
             let Some(c) = foreign!(self, st, w, w.controllable(r, index, role)) else {
+                // In a swap the player already holds the bot's old seat. Rolling
+                // back into it would leave the player with no working controls
+                // (including exit). The bot leaves as on a full-hull takeover.
+                let v = st.vehicle.get(vref).unwrap();
+                if v.seats[from].lease.is_some_and(|other| other != r) {
+                    self.vacate(st, w, r, Vacate { promote: Some(false), reason: Reason::Displaced, ..Vacate::default() });
+                    return None;
+                }
                 let v = st.vehicle.get_mut(vref).unwrap();
                 v.seats[index].lease = None; v.seats[from].lease = Some(r);
                 let lease = st.seat_lease.get_mut(r).unwrap();
@@ -476,6 +495,10 @@ impl Hulls {
                 return None;
             };
             st.seat_lease.get_mut(r).unwrap().controllable = Some(c);
+        }
+        let v = st.vehicle.get_mut(vref).unwrap();
+        if self.level_seat_pitch && !v.flying && from != index && (from == 0 || index == 0) {
+            release_driver(v);
         }
         lease_views(st, vref);
         let holder = Holder::Hull(self.hulls[hull].index);
@@ -492,10 +515,15 @@ impl Hulls {
         let index = lease.index as usize;
         let v = st.vehicle.get(vref).unwrap();
         let n = v.seats.len();
+        let ground = self.level_seat_pitch && !v.flying;
         for k in 1..n {
             let i = (index + k) % n;
             if seat_free(st.vehicle.get(vref).unwrap(), i) {
-                return self.move_seat(st, w, r, i);
+                let moved = self.move_seat(st, w, r, i);
+                // A free seat with no available AI control cannot take the
+                // bot. Try the next one, then displace it as on a full hull.
+                if moved.is_some() || !ground { return moved; }
+                if st.vehicle.get(vref)?.seats[index].lease != Some(r) { return None; }
             }
         }
         self.vacate(st, w, r, Vacate { placement: true, promote: Some(false), reason: Reason::Displaced, ..Vacate::default() });

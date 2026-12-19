@@ -70,6 +70,7 @@ pub struct Phase {
     pub director: spawn::Director,
     pub skipped: u64,
     near_clearance: bool,
+    responsive_remote: bool,
     authored_pilot_chase: bool,
     lens: lens::Lens,
     /// Each definition's body scale for the own soldier's chase pull-in
@@ -178,6 +179,7 @@ impl Phase {
             director: spawn::Director::default(),
             skipped: skipped as u64,
             near_clearance: false,
+            responsive_remote: false,
             authored_pilot_chase: false,
             lens: lens::Lens::RELEASED,
             chase: Vec::new(),
@@ -222,6 +224,11 @@ impl Phase {
     pub fn set_near_clearance(&mut self, enabled: bool) {
         self.near_clearance = enabled;
         self.soldier.near_clearance = enabled;
+    }
+    /// A 2005 recon droid already interpolates its drawn position. Orbit
+    /// that pivot directly while retaining obstruction and lens easing.
+    pub fn set_responsive_remote(&mut self, enabled: bool) {
+        self.responsive_remote = enabled;
     }
     /// Enable or disable the 2005 game's authored `TrackCenter` / `TrackOffset`
     /// / `TiltValue` chase camera for ground vehicle pilots (hover, tread, and
@@ -510,7 +517,7 @@ impl Phase {
                     posture: 0,
                     zoom: a[f::REMOTE_ZOOM],
                     first: flag(a, f::REMOTE_FIRST),
-                    responsive: false,
+                    responsive: self.responsive_remote,
                     eye: flag(a, f::REMOTE_HAS_EYE).then(|| {
                         let eye = vector(a, f::REMOTE_EYE);
                         if a[f::REMOTE_BACK] != 0.0 {
