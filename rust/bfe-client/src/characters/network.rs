@@ -42,18 +42,13 @@ pub(super) struct Ahead {
     clock: f64,
     /// Where he is shown; none once he is not predicted.
     pub root: Option<Matrix4>,
-    /// Rounds his prediction has fired, and whether it has him reloading.
-    pub rounds: f64,
-    pub reloading: bool,
 }
 /// One frame of the prediction: the tick it stands at, the one it is displayed
-/// at, where it is displayed, its new rounds and whether it reloads.
+/// at, and where it is displayed.
 pub(super) struct Predicted {
     pub tick: f64,
     pub displayed: f64,
     pub root: Matrix4,
-    pub rounds: usize,
-    pub reloading: bool,
 }
 impl Ahead {
     /// The own soldier `id` in `epoch` on a frame whose newest correction is of
@@ -63,8 +58,7 @@ impl Ahead {
         let Some(now) = predicted else {
             return last.map(|last| Self { lead: last.lead + f64::from(u8::from(last.root.is_some())), root: None, ..last });
         };
-        Some(Self { epoch, id, lead: now.tick - own, clock: now.displayed - clock, root: Some(now.root),
-            rounds: last.map_or(0., |last| last.rounds) + now.rounds as f64, reloading: now.reloading })
+        Some(Self { epoch, id, lead: now.tick - own, clock: now.displayed - clock, root: Some(now.root) })
     }
     /// The tick of his newest pose, and the one he is shown at.
     pub fn newest(&self, own: f64) -> u32 { (own + self.lead).max(0.) as u32 }
@@ -73,7 +67,9 @@ impl Ahead {
     /// older tick. What it cannot foresee (his health) stays the server's.
     pub fn record(&self, row: &[f64; r::STRIDE], body: Option<&Soldier>) -> [f64; r::STRIDE] {
         let mut row = *row;
-        row[r::FIRE_COUNTER] = self.rounds;
+        // Keep the world's counter. Predicted rounds arrive separately with
+        // their weapon and channel. An aggregate count cannot distinguish an
+        // offhand round from the gun in hand.
         if let Some(body) = body {
             row[r::POSITION..r::POSITION + 3].copy_from_slice(&body.position);
             row[r::VELOCITY..r::VELOCITY + 3].copy_from_slice(&body.velocity);
@@ -107,6 +103,8 @@ pub(super) struct Clocks {
     seat: Option<(u32, u32, usize)>,
     health: f64,
     fire: f64,
+    /// A detailed shot notice owns this snapshot's counter edge.
+    shot_notified: bool,
     death: Option<u32>,
     action: Option<(Action, u32)>,
     phase: (u8, u32),
@@ -143,10 +141,49 @@ pub(super) struct Event {
     pub action: Action,
     pub weapon_id: usize,
     pub channel: u8,
+    pub shot: bool,
     /// The press of a thrown weapon (a grenade, a mine, a dispenser): its throw
     /// starts here, and the round it lets go of later is the same throw.
     pub prepare: bool,
 }
+
+/// The local player's replay supplies only weapons whose shots are drawn
+/// ahead of the battle. The other weapons still fire from their world events.
+#[derive(Clone, Copy, Default)]
+pub(super) struct ShotReplay<'a> {
+    pub rounds: &'a [crate::online::replay::Shot],
+    pub ids: &'a [usize],
+    pub ahead: &'a [bool],
+}
+impl ShotReplay<'_> {
+    pub fn predicts(self, id: usize) -> bool {
+        self.ahead.get(id) == Some(&true)
+    }
+
+    pub fn apply(
+        self,
+        clocks: &mut Clocks,
+        class: &Class,
+        weapon_index: impl Fn(usize) -> Option<usize>,
+        row: &[f64; r::STRIDE],
+        now: u32,
+        predicted_body: bool,
+    ) {
+        for shot in self.rounds {
+            let Some(&id) = self.ids.get(shot.weapon) else { continue };
+            if self.predicts(id) {
+                // Online the player is on the replay's clock. In a local
+                // battle put the round on the tick the body has reached.
+                let at = if predicted_body { (shot.tick as u32).min(now) } else { now };
+                clocks.round(class, weapon_index(id), shot.button as u8, at);
+            }
+        }
+        if self.predicts(row[r::WEAPON] as usize) {
+            clocks.fire = row[r::FIRE_COUNTER];
+        }
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Message<'a> {
@@ -163,6 +200,8 @@ struct Message<'a> {
     channel: u8,
     #[serde(default)]
     weapon_id: usize,
+    #[serde(default)]
+    melee: bool,
     #[serde(default)]
     prepare: bool,
 }
@@ -193,6 +232,9 @@ pub(super) fn action_event(field: &Field) -> Option<Event> {
                 Action::Fire
             }
         }
+        // Melee has a separate swing or combo. A repair tick, on the other
+        // hand, is the only notice that plays the tool's shoot clip.
+        ("shot", _) if msg.mount_id == 0 && msg.melee => Action::None,
         ("shot", _) if msg.mount_id == 0 => Action::Fire,
         ("endWeaponAction", _) => Action::None,
         _ => return None,
@@ -203,6 +245,7 @@ pub(super) fn action_event(field: &Field) -> Option<Event> {
         action,
         weapon_id: msg.weapon_id,
         channel: msg.channel,
+        shot: msg.kind == "shot",
         prepare: msg.prepare,
     })
 }
@@ -249,11 +292,40 @@ impl Clocks {
             self.shot_from = Some(tick);
         }
     }
-    /// The world's count of this soldier's rounds, taken as already played:
-    /// a soldier whose shots this client draws from his own trigger fires
-    /// from those, and the world's word of each round is not a second shot.
-    pub fn fired_elsewhere(&mut self, counter: f64) {
-        self.fire = counter;
+    /// The same trigger can arrive as a shot, a counter change and (for
+    /// locally replayed guns) a predicted round. Only one starts the clip.
+    pub fn published(&mut self, e: Event, class: &Class, weapon: Option<usize>, predicted: bool) {
+        if e.prepare {
+            self.throw_pressed(e.tick);
+        } else if e.shot {
+            self.shot_notified = true;
+            if e.action == Action::None {
+                self.refresh_shot_alert(e.tick);
+            } else if !predicted {
+                self.round(class, weapon, e.channel, e.tick);
+            }
+        } else {
+            self.event(e.action, e.tick);
+        }
+    }
+    /// The trigger identifies the firing weapon. Its offhand clip is played
+    /// on the stance of the primary still in the soldier's hands.
+    pub fn round(&mut self, class: &Class, weapon: Option<usize>, channel: u8, tick: u32) {
+        let tables = &class.tables;
+        let offhand = weapon.map_or(channel == 1, |w| tables.offhand_weapon(w));
+        let action = if offhand {
+            if self.throwing(tick) || (weapon.is_some_and(|w| tables.instant_anim(w)) && self.cast.is_some()) {
+                return;
+            }
+            if weapon.is_some_and(|w| tables.fire_anim(w) == 1) {
+                Action::FireSecondary2
+            } else {
+                Action::FireSecondary
+            }
+        } else {
+            Action::Fire
+        };
+        self.event(action, tick);
     }
     /// A thrown weapon pressed at `tick`: its throw plays from there.
     pub fn throw_pressed(&mut self, tick: u32) {
@@ -360,7 +432,7 @@ impl Clocks {
                 self.refresh_alert(tick);
             } else if row[r::HEALTH] < self.health - lifetime_fall(tick.saturating_sub(self.last.unwrap_or(tick))) {
                 self.event(Action::Hit, tick);
-            } else if row[r::FIRE_COUNTER] != self.fire && !self.throwing(tick) {
+            } else if row[r::FIRE_COUNTER] != self.fire && !self.shot_notified && !self.throwing(tick) {
                 // The round a throw lets go of is counted too: it is the
                 // throw already playing, not a shot of the gun in hand.
                 self.event(Action::Fire, tick);
@@ -376,6 +448,7 @@ impl Clocks {
         self.last = Some(tick);
         self.health = row[r::HEALTH];
         self.fire = row[r::FIRE_COUNTER];
+        self.shot_notified = false;
         self.vertical_speed = velocity[1];
         let yaw = row[r::YAW];
         let (action, from) = self
@@ -620,11 +693,10 @@ mod tests {
             if frame % 6 == 0 { own = 100. + f64::from(frame / 2); }
             clock += 0.5;
             let displayed = tick - 1. + f64::from(frame % 2) / 2.;
-            let predicted = Predicted { tick, displayed, root: Matrix4::default(), rounds: usize::from(frame == 50 || frame == 51), reloading: frame >= 200 };
+            let predicted = Predicted { tick, displayed, root: Matrix4::default() };
             ahead = Ahead::frame(ahead, 1., id, own, clock, Some(predicted));
             let now = ahead.unwrap();
             assert_eq!((now.newest(own), now.shown(clock)), (tick as u32, displayed));
-            assert_eq!((now.rounds, now.reloading), (f64::from(u8::from(frame >= 50) + u8::from(frame >= 51)), frame >= 200));
             (newest, shown) = (tick as u32, displayed);
         }
         for frame in 240..300 {
@@ -640,8 +712,8 @@ mod tests {
         }
         assert_eq!(Ahead::frame(ahead, 1., (7, 2), own, clock, None), None, "the next life starts over");
         assert_eq!(Ahead::frame(ahead, 2., id, own, clock, None), None, "a new epoch starts over even at the same id and life");
-        let fresh = Ahead::frame(ahead, 2., id, 10., 8., Some(Predicted { tick: 15., displayed: 14.5, root: Matrix4::default(), rounds: 0, reloading: false })).unwrap();
-        assert_eq!((fresh.epoch, fresh.rounds, fresh.reloading), (2., 0., false));
+        let fresh = Ahead::frame(ahead, 2., id, 10., 8., Some(Predicted { tick: 15., displayed: 14.5, root: Matrix4::default() })).unwrap();
+        assert_eq!((fresh.epoch, fresh.id, fresh.newest(10.)), (2., id, 15));
     }
 
     #[test]
@@ -649,14 +721,15 @@ mod tests {
         let mut row = [0.; r::STRIDE];
         (row[r::HEALTH], row[r::FIRE_COUNTER], row[r::DISC], row[r::STATE], row[r::YAW]) = (180., 9., 1., 1., 2.);
         let body = Soldier { position: [4., 5., 6.], velocity: [1., 0., -1.], aim_yaw: 0.5, aim_pitch: -0.1, posture: bfe_sim::gen::Posture::Crouch, ..Default::default() };
-        let now = Predicted { tick: 40., displayed: 39.5, root: Matrix4::default(), rounds: 3, reloading: false };
+        let now = Predicted { tick: 40., displayed: 39.5, root: Matrix4::default() };
         let ahead = Ahead::frame(None, 1., (7, 1), 30., 25., Some(now)).unwrap();
         let shown = ahead.record(&row, Some(&body));
         assert_eq!((shown[r::POSITION], shown[r::POSITION + 2], shown[r::VELOCITY], shown[r::YAW], shown[r::PITCH]), (4., 6., 1., 0.5, -0.1));
-        assert_eq!((shown[r::POSTURE], shown[r::STATE], shown[r::DISC], shown[r::HEALTH], shown[r::FIRE_COUNTER]), (1., 0., 0., 180., 3.));
-        // Once he is not predicted only his rounds stay as he last fired them.
+        assert_eq!((shown[r::POSTURE], shown[r::STATE], shown[r::DISC], shown[r::HEALTH], shown[r::FIRE_COUNTER]), (1., 0., 0., 180., 9.));
+        // A world-only shot (for example an emitter) still has a counter edge.
+        row[r::FIRE_COUNTER] += 1.;
         let after = Ahead::frame(Some(ahead), 1., (7, 1), 31., 25.5, None).unwrap().record(&row, None);
-        assert_eq!((after[r::FIRE_COUNTER], after[r::YAW], after[r::DISC]), (3., 2., 1.));
+        assert_eq!((after[r::FIRE_COUNTER], after[r::YAW], after[r::DISC]), (10., 2., 1.));
     }
 
     fn generated_class() -> Class {
@@ -666,7 +739,13 @@ mod tests {
         let bone = zero_hash::crc_hex("pivot");
         let mut samples = Vec::new();
         let mut clips = Vec::new();
-        for (suffix, heights) in [("stand_idle", [1., 2., 1.]), ("die", [1., -1., -2.])] {
+        for (suffix, heights) in [
+            ("stand_idle", [1., 2., 1.]),
+            ("stand_shoot_full", [1., 7., 1.]),
+            ("stand_shoot_secondary", [1., 4., 1.]),
+            ("stand_shoot_secondary2", [1., 5., 1.]),
+            ("die", [1., -1., -2.]),
+        ] {
             clips.push(serde_json::json!({"crc":zero_hash::crc_hex(&format!("umber_test_{suffix}")),"flags":0,"offset":samples.len(),"frames":3,"tracks":[bone]}));
             for y in heights {
                 samples.extend([0f32, 0., 0., 1., 0., y, 0.]);
@@ -678,7 +757,11 @@ mod tests {
         .unwrap();
         let bytes: Vec<_> = samples.into_iter().flat_map(f32::to_le_bytes).collect();
         let archive = Archive::new(&meta, &bytes).unwrap();
-        let def = json::parse(r#"{"weapons":[{"AnimationBank":"test"}]}"#).unwrap();
+        let def = json::parse(r#"{"weapons":[
+            {"AnimationBank":"test"},
+            {"AnimationBank":"test","OffhandWeapon":1,"FireAnim":1,"InstantPlayFireAnim":1},
+            {"OffhandWeapon":1}
+        ]}"#).unwrap();
         let animation = Character::bind(
             "figure",
             &def,
@@ -1127,6 +1210,102 @@ mod tests {
         clocks.event(Action::Fire, 500);
         assert!(clocks.state(&row, 661, 1, &class).alert);
         assert!(!clocks.state(&row, 662, 1, &class).alert);
+    }
+
+    #[test]
+    fn local_and_online_rounds_survive_duplicate_body_ticks_and_do_not_replay_the_echo() {
+        use crate::online::replay::Shot;
+        use bfe_content_native::animation2::player::{Arena, Player};
+        let class = generated_class();
+        let mut row = [0.; r::STRIDE];
+        row[r::HEALTH] = 100.;
+        row[r::WEAPON] = 2.;
+        let mut shot = Shot {
+            weapon: 0, button: 0, tick: 14., level: 0, spread: [0.; 2], position: [0.; 3],
+            aim: [0.; 2], fire: [0.; 2], posture: 0, air: false, walker: false, gun: 0.,
+        };
+        let index = |id| [2, 1].iter().position(|&weapon| weapon == id);
+        let policy = ShotReplay { ids: &[2, 1, 3], ahead: &[false, true, true, false], rounds: &[] };
+        for online in [false, true] {
+            let mut clocks = Clocks::default();
+            let mut arena = Arena::new(1, 1).unwrap();
+            let mut pose = arena.slot(0, 1);
+            let mut player = Player::default();
+            player.publish(&class, clocks.state(&row, 10, 0, &class), &mut pose);
+            for at in [10, 16, 22, 28] {
+                shot.weapon = 0;
+                shot.button = 0;
+                shot.tick = f64::from(if online { at } else { at + 4 });
+                let replay = ShotReplay { rounds: std::slice::from_ref(&shot), ..policy };
+                replay.apply(&mut clocks, &class, index, &row, at, online);
+                assert_eq!(clocks.sample_tick(&row, at, at), None);
+                for tick in at + 1..=at + 6 {
+                    if tick == at + 3 {
+                        row[r::FIRE_COUNTER] += 1.;
+                        let echo = Event { owner: (4, 1), tick, action: Action::Fire, weapon_id: 2, channel: 0, shot: true, prepare: false };
+                        clocks.published(echo, &class, Some(0), policy.predicts(2));
+                    }
+                    policy.apply(&mut clocks, &class, index, &row, tick, online);
+                    let state = clocks.state(&row, tick, 0, &class);
+                    assert_eq!(state.action, Action::Fire);
+                    assert_eq!(state.elapsed, f64::from(tick - at) / 60.);
+                    player.publish(&class, state, &mut pose);
+                    player.place_at(&class, f64::from(tick), false, &mut pose);
+                }
+                assert_eq!(player.clip_at(&class, f64::from(at + 6)).unwrap().name, "stand_shoot");
+                assert!(pose.world[0].elements[13] > 2., "the shot moves the joint beyond idle");
+            }
+            // A second trigger on the held gun still uses its primary clip.
+            // Switching to an offhand gun on that trigger uses its FireAnim.
+            shot.button = 1;
+            for (weapon, tick, action) in [(0, 40, Action::Fire), (1, 55, Action::FireSecondary2)] {
+                shot.weapon = weapon;
+                shot.tick = f64::from(tick);
+                let replay = ShotReplay { rounds: std::slice::from_ref(&shot), ..policy };
+                replay.apply(&mut clocks, &class, index, &row, tick, online);
+                assert_eq!(clocks.state(&row, tick, 0, &class).action, action);
+            }
+            clocks.cast = Some(CastPose { weapon: 0x1234, fire_anim: 1, origin: 55., holding: false });
+            shot.tick = 61.;
+            let replay = ShotReplay { rounds: std::slice::from_ref(&shot), ..policy };
+            replay.apply(&mut clocks, &class, index, &row, 61, online);
+            assert_eq!(clocks.state(&row, 61, 0, &class).elapsed, 6. / 60., "a salvo continues its windup");
+        }
+    }
+
+    #[test]
+    fn world_only_release_and_offhand_events_keep_their_clip_and_clock_over_a_counter_edge() {
+        let class = generated_class();
+        let mut row = [0.; r::STRIDE];
+        row[r::HEALTH] = 100.;
+        row[r::WEAPON] = 3.;
+        let mut clocks = Clocks::default();
+        clocks.state(&row, 10, 0, &class);
+        let policy = ShotReplay { rounds: &[], ids: &[3], ahead: &[false, true, true, false] };
+        let mut fire = |tick: u32, id, channel, weapon, predicted, flags: &str| {
+            let mut field = Field::default();
+            field.row[r::KIND] = f64::from(k::COMBAT);
+            field.row[r::SCHEMA] = 8.;
+            field.row[r::TICK] = f64::from(tick);
+            let msg = format!(r#"{{"kind":"shot","ownerId":4,"weaponId":{id},"channel":{channel}{flags}}}"#);
+            field.bytes[..msg.len()].copy_from_slice(msg.as_bytes());
+            field.length = msg.len();
+            clocks.published(action_event(&field).unwrap(), &class, weapon, predicted);
+            row[r::FIRE_COUNTER] += 1.;
+            policy.apply(&mut clocks, &class, |_| None, &row, tick + 1, false);
+            clocks.state(&row, tick + 1, 0, &class)
+        };
+        let emitter = fire(30, 3, 0, Some(0), policy.predicts(3), "");
+        assert_eq!((emitter.action, emitter.elapsed), (Action::Fire, 1. / 60.));
+        let wrist = fire(100, 1, 1, Some(1), false, "");
+        assert_eq!((wrist.action, wrist.elapsed), (Action::FireSecondary2, 1. / 60.));
+        let throw = fire(170, 5, 1, Some(2), false, "");
+        assert_eq!((throw.action, throw.elapsed), (Action::FireSecondary, 1. / 60.));
+        let tool = fire(250, 3, 0, Some(0), false, r#","repair":true"#);
+        assert_eq!((tool.action, tool.elapsed), (Action::Fire, 1. / 60.));
+        let melee = fire(330, 3, 0, Some(0), false, r#","melee":true"#);
+        assert_eq!(melee.action, Action::None);
+        assert!(melee.alert);
     }
 
     #[test]

@@ -469,3 +469,62 @@ fn a_deployables_round_is_never_drawn_from_the_gun_of_the_soldier_who_placed_it(
     assert_eq!(guns.drawn_weapon(1, 2), Some(0), "another class firing it: the gun he holds, as before");
     assert_eq!(guns.drawn_weapon(3, 1), None, "the turret's bolt keeps the turret's own launch point");
 }
+
+#[test]
+fn a_caster_release_follows_the_posed_weapon_in_both_looks() {
+    let mut receiver = Receiver::new(serde_json::Value::Null);
+    receiver.epoch = 1.;
+    let mut row = [0.; r::STRIDE];
+    row[r::KIND] = f64::from(k::COMBAT);
+    row[r::SCHEMA] = 8.;
+    row[r::ID] = 1.;
+    receiver.publications.push(&row, br#"{"kind":"lightning","name":"BOLT","from":[0,1,0],"to":[0,1,12],"charge":0.75,"channel":0,"ownerId":42,"ownerGeneration":3}"#);
+    for enhanced in [false, true] {
+        let mut arcs = host();
+        arcs.enhanced = enhanced;
+        let muzzle = [0.3, 1.1, 0.6];
+        let mut shooter = soldier((42, 3), 0.);
+        shooter.origin = Some(muzzle);
+        shooter.muzzle = Some(muzzle);
+        shooter.cone = Some(12.);
+        arcs.begin(0.08, [0.; 3], CAMERA, None);
+        arcs.list(0, &shooter);
+        arcs.receive(&receiver, |id, life| ((id, life) == shooter.identity).then_some(Some(muzzle)), &mut EmptyCollision);
+        assert_eq!(arcs.shown, 1);
+        assert_eq!(arcs.shooters[0], Some(shooter.identity));
+        arcs.prepare(|_| Some(muzzle));
+        arcs.owner.step(&mut || 0.5, &mut EmptyCollision);
+        if enhanced {
+            assert_eq!(&arcs.owner.output[bo::FROM..bo::FROM + 3], &muzzle);
+            assert!(arcs.owner.counts[h::CAPSULES] > 0);
+        } else {
+            assert_eq!(&arcs.owner.held[..3], &muzzle);
+            assert!(arcs.owner.output[bo::CLASSIC_LIFE] > 0.);
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires stock 2005 content in BFE_SWBF2_PREPARED"]
+fn stock_arc_casters_have_a_gun_and_a_drawable_bolt() {
+    use bfe_content_native::{GameFamily, Loader};
+    let root = std::env::var_os("BFE_SWBF2_PREPARED").unwrap();
+    let loader = Loader::from_resolved_root(root, GameFamily::Swbf2);
+    for (map, mission, side, unit, length) in [
+        ("hot1", "hot1g_con", "imp", "imp_inf_dark_trooper", 25.),
+        ("tat2", "tat2g_hunt", "des", "tat_inf_jawa", 20.),
+    ] {
+        let query = format!("?map={map}&mission={mission}&side={side}");
+        let mut content = loader.load_for_family(GameFamily::Swbf2, map, &query).unwrap();
+        let guns = Guns::new(&content).unwrap();
+        let classes = &content.defs().unwrap().registry.classes;
+        let class = classes.iter().position(|n| n.eq_ignore_ascii_case(unit)).expect(unit) + 1;
+        let (gun, cone) = guns.casters[class].expect(unit);
+        assert_eq!(cone, length);
+        assert_eq!(guns.holds[gun], 3.);
+        assert!(!guns.ahead[gun]);
+        assert!(guns.colors[gun].is_some());
+        let particles = crate::online::particles::Prepared::new(&mut content).unwrap();
+        assert!(particles.textures.contains_key("com_sfx_lightning"), "{unit}");
+    }
+}

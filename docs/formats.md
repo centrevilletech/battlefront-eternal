@@ -1697,6 +1697,13 @@ packages. An actor uses the existing 36-byte vertex (position, normal,
 UV, dominant joint index), file-relative indices and bind skeleton.
 Each bone stores its name, parent index (-1 at a root) and local matrix.
 
+The optional `actors/<model>.skin` file stores one byte per actor part in
+mesh order. A segment named `override_texture` in `MNAM` takes the class's
+`OverrideTexture` (1), and `override_texture2` takes `OverrideTexture2` (2).
+All other parts keep their original texture (0). Parts sharing a texture
+can have different settings. The client reads this file only for drawing.
+Older preparations still work without it.
+
 A weapon with visible saber blades has `saberHilts` in its unit's weapon
 record. Each entry names a lowercase `model` in this side's `weapons.json`,
 an actor `attachment`, and its ordered `blades`. Draw the hilt at the

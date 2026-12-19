@@ -4,7 +4,8 @@
 # The game shows them once after it updates (What's new), in the update notice, and in Options,
 # UPDATES under separate NEW and BUG FIXES headings. Lines starting with # are comments and are
 # not shown. Write them for each preview in the change that merges it; no dashes between words.
-New: Choose Server Browser Privacy in Online Options. Standard ping checks can reveal your IP to servers. Choose Private to check through a relay or Disabled to skip automatic checks.
-New: Turn on Always Use Relay in Online Options to route gameplay through a relay. This can add lag and prevents joining servers that require a direct connection. Browser privacy is a separate choice.
-New: Dedicated hosts can offer a UDP tunnel alongside the usual relay. Thanks to MOREAU and SERVEUR-FRANCE for the original patch and tests.
-Fixed: The server browser now shows the round trip to the game server through supported relays and tunnels. Previously, the ping column stayed blank.
+New: Battlefront II mods use original audio by default. Turn on Upscale BFII Mod Audio to use enhanced sound when available.
+Fixed: The Rebel Smuggler wears the correct skin on Hoth and the Dark Trooper visibly fires the arc caster. Thanks to SaintsOfHeaven for catching both and sharing the clip!
+Fixed: Jawa arc casters show their bolts again. Award weapons and wrist rockets now play their firing animations at the right time.
+Fixed: Battlefront II hit markers show red for enemies and blue for allies as soon as damage lands.
+Fixed: Mod maps no longer copy the entire game audio library. To reclaim space on an existing map, open Mods, choose Installed and select Prepare Again.

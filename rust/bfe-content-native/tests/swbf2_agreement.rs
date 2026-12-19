@@ -212,6 +212,9 @@ fn spawn_fallback_uses_order_only_when_no_post_selects_a_path() {
 fn meshes_agree_on_uvs_and_distinguish_gameplay_geometry() {
     let sides = r#""all":[],"rep":[]"#;
     let original = hash(&court(sides));
+    let mut reskinned = court(sides);
+    reskinned.insert("sides/all/actors/sivlet.skin", vec![1]);
+    assert_eq!(original, hash(&reskinned), "material overrides only affect drawing");
     for (path, stride) in [
         ("sides/all/actors/sivlet.bin", 9),
         ("sides/all/weapons.bin", 8),

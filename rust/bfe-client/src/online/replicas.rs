@@ -1431,19 +1431,21 @@ impl Replicas {
         // Every body of this frame is bound: show what the server said of them.
         self.present_states(receiver, prediction, tick);
         self.present_events(receiver, prediction, tick);
-        // A bolt's shooter, if he is drawn: his gun origin as last posed.
-        let (bound, slots, units) = (&self.bound, &self.slots, &self.units);
-        let mut casts = super::lightning::Casts { collision: &self.collision, world: self.world };
-        self.arcs.receive(
-            receiver,
-            |id, generation| {
-                let slot = &slots[*bound.get(&(id, generation))?];
-                let out = &units.output[slot.actor * o::STRIDE..];
-                Some((slot.active && !slot.dead && slot.mount.is_none()).then(|| std::array::from_fn(|axis| out[o::COMBAT_BASIS + axis])))
-            },
-            &mut casts,
-        );
-        self.presented.shown[5] = self.arcs.shown;
+        if self.family != bfe_family::GameFamily::Swbf2 {
+            // A bolt's shooter, if he is drawn: his gun origin as last posed.
+            let (bound, slots, units) = (&self.bound, &self.slots, &self.units);
+            let mut casts = super::lightning::Casts { collision: &self.collision, world: self.world };
+            self.arcs.receive(
+                receiver,
+                |id, generation| {
+                    let slot = &slots[*bound.get(&(id, generation))?];
+                    let out = &units.output[slot.actor * o::STRIDE..];
+                    Some((slot.active && !slot.dead && slot.mount.is_none()).then(|| std::array::from_fn(|axis| out[o::COMBAT_BASIS + axis])))
+                },
+                &mut casts,
+            );
+            self.presented.shown[5] = self.arcs.shown;
+        }
         // Network-linked rows receive motion from Rust. The retained parent
         // matrices describe placement only and do not reapply network motion.
         let identity = Matrix4::default().elements;
@@ -1888,11 +1890,14 @@ impl Replicas {
         let eye = [camera.elements[12], camera.elements[13], camera.elements[14]];
         let arms_visible = arms.is_some_and(|a| a.is_visible());
         self.arcs.begin(dt, eye, [turn.x, turn.y, turn.z, turn.w], arms.and_then(|a| a.arc_pose()));
+        let own = (receiver.own.id as u32, receiver.own.generation as u32);
+        let guns = &self.guns;
         if self.arcs.reads_units() {
-            let own = (receiver.own.id as u32, receiver.own.generation as u32);
             let mission = self.combat.mission_effects.as_deref();
             characters.list_for_arcs(
-                own,
+                receiver,
+                guns,
+                arms,
                 |class| mission.and_then(|m| m.powers.class_lightning_cone(class)),
                 &mut self.arcs,
             );
@@ -1901,16 +1906,26 @@ impl Replicas {
             collision: &self.collision,
             world: self.world,
         };
+        // The 2005 soldier lives in Characters, outside the 2004 replica
+        // slot table. Bind the bolt after the current body and arms are posed.
+        let mut origin = |id| {
+            if !characters.is_alive(id) {
+                return None;
+            }
+            let class = characters.class_registry(id)?;
+            let caster = guns.casters.get(class).copied().flatten();
+            Some(match caster {
+                Some((weapon, _)) if id == own && arms_visible => arms?.fire_point_world(weapon),
+                Some((weapon, _)) => characters.weapon_fire_point_world(id, weapon, guns.muzzles[weapon]),
+                None => characters.hand_world(id),
+            })
+        };
+        self.arcs.receive(receiver, |id, life| origin((id, life)), &mut casts);
         if let Some(mission) = &mut self.combat.mission_effects {
             mission.powers.drain_bolts(&mut self.arcs, &mut casts);
         }
         self.presented.shown[5] = self.arcs.shown;
-        self.arcs.prepare(|shooter| {
-            characters
-                .is_alive(shooter)
-                .then(|| characters.hand_world(shooter))
-                .flatten()
-        });
+        self.arcs.prepare(|id| origin(id).flatten());
         characters.pose_for_arcs(&mut self.arcs);
         self.arcs.finish(&mut casts, projection, height, &mut self.lights, bridge);
         self.combat.present_sniper(camera, projection, height, &mut self.lights, bridge);
@@ -2074,6 +2089,12 @@ impl Replicas {
     /// A class registry id's name ("" when unknown).
     pub fn class_name(&self, id: usize) -> &str {
         self.class_names.get(id).map_or("", String::as_str)
+    }
+
+    /// The definition-to-registry mapping and prediction policy shared with
+    /// the muzzle flashes and shot sounds.
+    pub(crate) fn shot_weapons(&self) -> &super::lightning::Guns {
+        &self.guns
     }
     /// The own body's feet as drawn, for its footsteps (PlayerSounds.updateFeet
     /// and updateDroideka read the same bones): the heights of a soldier's

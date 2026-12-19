@@ -709,6 +709,79 @@ mod tests {
     use bfe_content_native::geometry::{Attribute, Scalar};
 
     #[test]
+    #[ignore = "requires stock 2005 content in BFE_SWBF2_PREPARED"]
+    fn stock_soldier_materials_and_live_and_dead_class_selection() {
+        use crate::{characters::Characters, online::receiver::Receiver};
+        use bfe_content_native::{GameFamily, Loader};
+        use bfe_presentation::network_layout::{net_kind as k, net_record as r};
+        let root = std::env::var_os("BFE_SWBF2_PREPARED").unwrap();
+        let family = GameFamily::Swbf2;
+        let loader = Loader::from_resolved_root(root, family);
+        let load = |map: &str, era: &str, side: &str| {
+            let query = format!("?map={map}&mission={map}{era}_con&side={side}");
+            let mut content = loader.load_for_family(family, map, &query).unwrap();
+            let assets = prepare(&mut content).unwrap().unwrap();
+            (content, assets)
+        };
+        let check = |content: &BattleContent, assets: &Prepared, class: &str, expected: &[&str]| {
+            let model = assets.models.iter().find(|m| m.class.name == class).expect(class);
+            let mut textures: Vec<_> = model.materials.iter().map(|(_, material)| {
+                let image = &content.textures.images[material.texture.expect(class)];
+                std::path::Path::new(&image.path).file_stem().unwrap().to_str().unwrap()
+            }).collect();
+            textures.dedup();
+            assert_eq!(textures, expected, "{class}");
+            model.registry
+        };
+        let (content, assets) = load("hot1", "g", "all");
+        let id = check(&content, &assets, "all_inf_engineer_snow", &["all_inf_engineer"]);
+        check(&content, &assets, "all_inf_rocketeer_snow", &["Rebel_face02", "all_inf_vanguard_hoth"]);
+        check(&content, &assets, "all_inf_rifleman_snow", &["Rebel_face01", "all_inf_soldier_hoth"]);
+        check(&content, &assets, "all_inf_wookiee_snow", &["all_inf_wookie_snow"]);
+        drop(content);
+
+        // Feed the shared presenter first an Instant Action player, then a remote soldier.
+        let mut characters = Characters::headless(assets).unwrap();
+        for local in [true, false] {
+            let mut receiver = Receiver::new(Value::Null);
+            receiver.control_family = family;
+            if local {
+                receiver.enable_local_infantry_view();
+                receiver.own.id = 7.;
+                receiver.own.generation = 1.;
+            }
+            let life = if local { (7, 1) } else { (8, 1) };
+            for (tick, health) in [(1., 100.), (2., 0.)] {
+                receiver.own.tick = tick;
+                let mut row = [0.; r::STRIDE];
+                row[r::KIND] = k::SOLDIER as f64;
+                row[r::ID] = f64::from(life.0);
+                row[r::GENERATION] = f64::from(life.1);
+                row[r::CLASS_ID] = id as f64;
+                row[r::TICK] = tick;
+                row[r::HEALTH] = health;
+                receiver.insert_fact(k::SOLDIER, row);
+                characters.present_records(&receiver, None, None, false);
+                characters.at(tick);
+                assert_eq!(characters.class_registry(life), Some(id));
+                assert_eq!(characters.is_alive(life), health > 0.);
+            }
+            assert!(characters.dead().iter().any(|&(owner, class, _)| owner == life && class == id));
+        }
+        for (map, era, side, classes, expected) in [
+            ("kas2", "g", "all", &["wok_inf_mechanic", "wok_inf_rocketeer"][..], "wok_inf_wookiewarrior"),
+            ("end1", "g", "all", &["ewk_inf_repair", "ewk_inf_scout"], "Ewok"),
+            ("kam1", "g", "all", &["all_inf_rifleman_urban"], "all_inf_soldierurban"),
+            ("geo1", "c", "cis", &["cis_inf_engineer"], "cis_inf_battledroid_orange"),
+        ] {
+            let (content, assets) = load(map, era, side);
+            for class in classes {
+                check(&content, &assets, class, &[expected]);
+            }
+        }
+    }
+
+    #[test]
     fn all_weighted_influences_reach_the_gpu_attributes() {
         let attrs = [("skinIndex", Scalar::U16), ("skinWeight", Scalar::Float)];
         let mut g = Geometry {
