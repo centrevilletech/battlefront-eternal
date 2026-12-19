@@ -537,6 +537,16 @@ fn landing_regions(names: &[String], campaign: bool, mut register: impl FnMut(&s
     Ok(())
 }
 
+// Some add-ons declare extra guards or specialists even on maps that do
+// not load their side package, or only supply a model name. Resolve the
+// script list once so spawning, deployment and the wire roster agree.
+fn retain_infantry(team: &mut crate::battle::script::state::TeamSetup, roster: &bfe_content::battle::RosterReport) {
+    team.classes.retain(|class| {
+        roster.classes.iter().find(|entry| entry.class == class.class_name)
+            .is_some_and(|entry| entry.has_actor && matches!(entry.base.as_str(), "soldier" | "walkerdroid"))
+    });
+}
+
 fn team_rows(
     rules: &ScriptRules,
     battle: &Battle,
@@ -575,27 +585,15 @@ fn team_rows(
         {
             return Err(error("unsupported mission roster size"));
         }
-        let mut valid_classes = Vec::with_capacity(team.classes.len());
         let mut quotas = Vec::with_capacity(team.classes.len());
         let mut limits = Vec::with_capacity(team.classes.len());
         for class in &team.classes {
-            if !roster.classes.iter().any(|entry| entry.class == class.class_name) {
-                continue;
-            }
             if !basename(&class.class_name) {
                 return Err(error("invalid mission class"));
             }
             let (min, max) = class_limits(class.min_units, class.max_units, population)?;
-            valid_classes.push(class);
             quotas.push(min);
             limits.push(max);
-        }
-        if valid_classes.is_empty() {
-            if id > 2 {
-                continue;
-            }
-            let missing = team.classes.first().map_or("unknown", |c| c.class_name.as_str());
-            return Err(error(format!("missing mission class {missing}")));
         }
         let class_places = population.min(limits.iter().sum());
         // When the bot preference shrinks the roster, share the available
@@ -619,7 +617,7 @@ fn team_rows(
                 }
             }
         }
-        let slots: Vec<ContentValue> = valid_classes.iter().zip(quotas).map(|(class, count)| {
+        let slots: Vec<ContentValue> = team.classes.iter().zip(quotas).map(|(class, count)| {
             ContentValue::Array(Rc::new(vec![
                 ContentValue::str(&class.class_name),
                 ContentValue::Number(count.into()),
@@ -648,7 +646,9 @@ fn team_rows(
 /// The team's hero from the script's SetHeroClass, when the battle prepared that class.
 fn mission_hero<'a>(host: &'a crate::battle::script::state::HostState, team: i32, roster: &bfe_content::battle::RosterReport) -> Option<&'a str> {
     let (_, class) = host.post_rules.heroes.iter().find(|(t, _)| *t == team)?;
-    roster.classes.iter().any(|entry| entry.class.eq_ignore_ascii_case(class)).then_some(class.as_ref())
+    roster.classes.iter().find(|entry| entry.class.eq_ignore_ascii_case(class))
+        .filter(|entry| entry.has_actor && matches!(entry.base.as_str(), "soldier" | "walkerdroid"))
+        .map(|_| class.as_ref())
 }
 
 /// A human can earn the team's hero with the AI population turned off.
@@ -892,6 +892,15 @@ pub(super) fn prepare<T>(
         factions: [1, 2].map(|team| setup.teams.get(&team).and_then(|t| t.name.clone())),
     };
     bfe_content::vehicle_swbf2::attach(&mut battle, &vehicle_teams).map_err(error)?;
+    let selected = selected.to_owned();
+    let roster = battle.roster_report().ok_or_else(|| error("missing prepared roster"))?;
+    for team in rules.host_mut().setup.teams.values_mut() {
+        retain_infantry(team, roster);
+    }
+    let setup = &rules.host().setup;
+    if !setup.teams[&own].classes.iter().any(|c| c.class_name == selected) {
+        return Err(error("selected mission soldier could not be loaded"));
+    }
     let building_sources = super::rows::props::live_sources(&battle);
     let mut limit = CONQUEST_MAX_ARMY_UNITS;
     let (mut teams, mut clamped_armies) = team_rows(&rules, &battle, conquest, limit)?;
@@ -906,8 +915,8 @@ pub(super) fn prepare<T>(
         unit_scale: options.bots.unit_scale(),
     });
     let mut opt = options.clone();
-    opt.unit = Some(selected.to_owned());
     opt.side = selected.split('_').next().unwrap().to_owned();
+    opt.unit = Some(selected);
     // Heroes take the field when the player's battle has heroes on (as for the 2004 game) and the mission
     // names a prepared hero for a team.
     opt.heroes = options.heroes
@@ -1192,6 +1201,34 @@ mod tests {
     use serde_json::json;
     use super::*;
     use bfe_content::files::MemFiles;
+
+    #[test]
+    fn admitted_classes_keep_script_order_and_omit_unavailable_specialists() {
+        use crate::battle::script::state::{TeamSetup, UnitClassSetup};
+        use bfe_content::battle::{ClassEntry, RosterReport, SimulationSupport};
+        let mut team = TeamSetup::new(2);
+        for name in ["engineer", "missing", "guard", "turret", "roller", "rifleman"] {
+            team.classes.push(UnitClassSetup {
+                class_name: name.into(), min_units: 0, max_units: Some(1), points_to_unlock: 0,
+            });
+        }
+        let mut roster = RosterReport::default();
+        for (name, base, has_actor) in [
+            ("rifleman", "soldier", true), ("guard", "soldier", false),
+            ("turret", "armedbuilding", true), ("engineer", "soldier", true),
+            ("roller", "walkerdroid", true),
+        ] {
+            roster.classes.push(ClassEntry {
+                side: "blue".into(), class: name.into(), base: base.into(), has_actor,
+                model: None, weapons: 0, anim_banks: vec![], support: SimulationSupport::InfantryBaseline,
+            });
+        }
+        retain_infantry(&mut team, &roster);
+        let names: Vec<_> = team.classes.iter().map(|class| class.class_name.as_str()).collect();
+        assert_eq!(names, ["engineer", "roller", "rifleman"]);
+        retain_infantry(&mut team, &RosterReport::default());
+        assert!(team.classes.is_empty());
+    }
 
     #[test]
     fn mission_roster_uses_faction_lists_and_the_worlds_local_team_label() {
