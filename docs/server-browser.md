@@ -42,18 +42,24 @@ validating an `https:` URL.
 
 When the Internet browser is open, the client checks native relay listings
 in the background. It starts with the selected row and checks up to 12
-servers per batch, at least 26 seconds apart. The client asks the directory
-for signalling and uses STUN to obtain the public IPv4 address needed for
-TURN permissions. The host can see this address and the player's directory
-identity during browsing. No local interface list, game password or
-location accompanies the request.
+servers per batch, at least 26 seconds apart. Each batch uses one short-lived
+client allocation on the directory's TURN service. The browser sends UDP
+only to that service. If the service cannot supply a distinct public relay
+address, the browser leaves the ping blank. It never retries directly.
 
-A latency offer uses the directory's existing signalling channel. It has
-no gameplay `udp` field. A supporting server returns a short-lived query
-and a distinct expected reply. The client starts its clock when it sends
-the query through the offered UDP path, then stops it when the matching
-reply arrives from that endpoint. This includes the trip from the relay to
-the game server and back. Directory and TURN setup time are excluded.
+The version 2 latency offer contains a nonce and the relay's IPv4 address.
+The directory also passes along the player's signed identity. The game
+host and tunnel see the relay address in place of the player's public
+address. The directory and client TURN service still see the player's
+connection. Direct listings and actual joins use separate paths and can
+reveal the player's address.
+
+A supporting game server returns a short-lived query and a distinct
+expected reply. Timing starts when the browser sends the query through
+its TURN allocation. The packet travels through the offered tunnel or
+server relay to the game process. Timing stops when the matching reply
+comes back through the same path. This excludes signalling and allocation
+setup. The extra client relay can make the reading differ from in-game ping.
 
 An external server may offer both its tunnel and TURN. The first valid
 result fills the ping column. Actual gameplay may choose a different path.

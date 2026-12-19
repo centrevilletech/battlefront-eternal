@@ -374,9 +374,11 @@ lists the information to provide when collecting personal data.
 
 The desktop client measures ping on the player's machine. For listed game
 addresses it takes the lowest TCP connect time. For a supporting relayed
-server it times a UDP request to the game server and back through TURN
-or the configured tunnel. The game server can see the player's public IPv4
-address and identity during this check. Unanswered requests show a dash.
+server it times a UDP round trip through a client TURN relay and the
+server's TURN relay or tunnel. The game server sees the player's directory
+identity and the client relay's address. If the client relay is unavailable,
+the browser shows a dash and makes no direct attempt. Joining is separate
+and can expose the player's address. The extra relay can affect the reading.
 See [relay ping](docs/server-browser.md#relay-ping) for limits and timing. Geographic
 estimates may seed sorting later, but they must be labeled estimates and give
 way to measured ping.

@@ -39,7 +39,7 @@ pub(crate) struct Lobby {
 impl Lobby {
     // One fixed-size reply for a challenge delivered over authenticated
     // signalling. Never echo arbitrary data. TURN must match the permitted
-    // public IP, while a local tunnel hides that IP.
+    // browser relay IP, while a local tunnel hides that IP.
     pub fn take(&mut self, request: &[u8], ip: Option<Ipv4Addr>) -> Option<String> {
         if request.len() != 36 || !request.starts_with(b"BFP?") { return None; }
         let index = self.tickets.iter().position(|t|
@@ -57,7 +57,7 @@ impl Lobby {
             until: req.until,
         };
         if master.signal(&req.peer, &serde_json::json!({
-            "type":"answer", "latency":1, "nonce":req.nonce, "endpoint":addr,
+            "type":"answer", "latency":2, "nonce":req.nonce, "endpoint":addr,
             "query":ticket.query, "reply":ticket.reply
         })) {
             self.tickets.push(ticket);
@@ -203,3 +203,7 @@ mod tests {
         assert_eq!(game.relay_count(), 0);
     }
 }
+
+#[cfg(test)]
+#[path = "lobby_route_test.rs"]
+mod routing;

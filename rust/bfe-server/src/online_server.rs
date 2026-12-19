@@ -780,11 +780,12 @@ impl OnlineServer {
         }
         // Browser pings use a separate offer shape. They cannot create a
         // gameplay allocation, punch a hole or consume the player's join quota.
-        if signal.get("latency").and_then(Value::as_u64) == Some(1) {
+        if signal.get("latency").is_some() {
+            if signal["latency"] != 2 || signal.get("ip").is_some() { return; }
             if refusal.is_some() || self.config.relay_policy == "never" { return; }
             let Some(nonce) = signal.get("nonce").and_then(Value::as_str).filter(|n| is_hex_32(n)) else { return };
             let Some(port) = &self.udp else { return };
-            let ip = signal.get("ip").and_then(Value::as_str).and_then(|v| v.parse::<std::net::Ipv4Addr>().ok())
+            let ip = signal.get("relayIp").and_then(Value::as_str).and_then(|v| v.parse::<std::net::Ipv4Addr>().ok())
                 .filter(|ip| bfe_online::relay_ping::public_ipv4(*ip));
             let auto = self.config.relay_policy == "auto";
             // Browsing must never disclose an unlisted host address.
@@ -1398,7 +1399,7 @@ mod reachability_tests {
         };
         // Lobby pings never disclose a direct address or take a join slot.
         let ping = SignalEnvelope { from: peer.clone(), msg_type:"offer".into(),
-            payload:serde_json::json!({"latency":1,"nonce":nonce}).to_string() };
+            payload:serde_json::json!({"latency":2,"nonce":nonce}).to_string() };
         server.set_tunnel_offers(false).unwrap();
         server.handle_signal(&ping);
         assert!(signals.try_recv().is_err());
