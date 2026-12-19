@@ -61,6 +61,8 @@ pub struct MapCamera {
     flight_mode: bool,
     flight_first_person: bool,
     far_plane: f64,
+    // Authored near-scene end and fog end, kept across graphics setting changes.
+    extended_fog: Option<(f64, f64)>,
     /// How far this frame's drawn view stands above where the camera phase placed it (`draw_lifted`).
     lift: f64,
 }
@@ -124,6 +126,7 @@ impl MapCamera {
             flight_mode: false,
             flight_first_person: false,
             far_plane: 20000.0,
+            extended_fog: None,
             lift: 0.0,
         })
     }
@@ -154,6 +157,12 @@ impl MapCamera {
     pub fn set_view_range(&mut self, fade: [f64; 2], far: f64) {
         self.far_plane = far;
         set(&mut self.view, "fade", &fade);
+        if let Some((original, fog_end)) = self.extended_fog {
+            // At Maximum the near scene alone reaches past Hoth's original opaque fog.
+            // Extend the endpoint with the view, keeping the onset and short views intact.
+            let scale = (fade[1] / original).max(1.);
+            self.view.values[bfe_render::cameras::layout::shader_frame::FOG_RANGE + 1] = fog_end * scale;
+        }
         self.view.values[10] = -(far + 0.3) / (far - 0.3);
         self.view.values[14] = -0.6 * far / (far - 0.3);
     }
@@ -2354,7 +2363,7 @@ impl Scene {
                 quaternion: [sin, 0., 0., cos],
             });
         }
-        environment(&mut camera.view, &content.map, is_swbf2);
+        environment(&mut camera, &content.map, is_swbf2);
         let mut light2_data = None;
         let mut light_regions = Vec::new();
         let mut static_locals = Vec::new();
@@ -4660,7 +4669,8 @@ fn inspectable(mesh: &bfe_content_native::loader::Mesh) -> bool {
 
 // materials.js::setLighting/setFog read only authored map content. The inspector
 // uses these values without fabricating point lights, shadow facts or actors.
-fn environment(view: &mut View, map: &serde_json::Value, swbf2: bool) {
+fn environment(camera: &mut MapCamera, map: &serde_json::Value, swbf2: bool) {
+    let view = &mut camera.view;
     let l = &map["lighting"];
     for (uniform, key) in [
         ("ambient", "ambient"),
@@ -4688,6 +4698,12 @@ fn environment(view: &mut View, map: &serde_json::Value, swbf2: bool) {
         set(view, "fogColor", &color);
     }
     set(view, "fogRange", &range);
+    camera.extended_fog = match (swbf2, map["name"].as_str(), color, range) {
+        // Scope the change to the original Hoth distance settings. Preserve custom fog.
+        (false, Some("hot1"), Some(_), [30., 1000.]) => map["distance"]["nearScene"][3]
+            .as_f64().filter(|end| *end > 0.3).map(|end| (end, range[1])),
+        _ => None,
+    };
 }
 
 /// The far scene's fog: its colour (0 to 1) when the map sets one, and its range ([1e9, 2e9]
@@ -5811,6 +5827,28 @@ mod camera_tests {
         let map = serde_json::json!({"distance": {"lowRes": {"fog": [51.0, 102.0, 204.0], "fogRange": [300.0, 1100.0]}}});
         assert_eq!(far_fog(&map, false), (Some([0.2, 0.4, 0.8]), [300.0, 1100.0]));
         assert_eq!(far_fog(&map, true), (None, [1e9, 2e9]));
+    }
+
+    #[test]
+    fn hoth_extended_distance_keeps_snow_visible_and_restores_original_fog() {
+        let mut camera = MapCamera::new([0.; 3], [1280, 720]).unwrap();
+        let mut map = serde_json::json!({"name": "hot1", "distance": {
+            "nearScene": [90., 250., 120., 300.],
+            "lowRes": {"fog": [201., 200., 206.], "fogRange": [30., 1000.]}
+        }});
+        let at = bfe_render::cameras::layout::shader_frame::FOG_RANGE;
+        environment(&mut camera, &map, false);
+        for (end, fog) in [(300., 1000.), (1200., 4000.), (1200., 4000.), (600., 2000.), (120., 1000.), (300., 1000.)] {
+            camera.set_view_range([0., end], end.max(300.));
+            assert_eq!(camera.snapshot().values[at..at + 2], [30., fog]);
+        }
+        environment(&mut camera, &map, true);
+        camera.set_view_distance([1000., 1200.]);
+        assert_eq!(camera.snapshot().values[at..at + 2], [1e9, 2e9]);
+        map["distance"]["lowRes"]["fogRange"][1] = 800.into();
+        environment(&mut camera, &map, false);
+        camera.set_view_distance([1000., 1200.]);
+        assert_eq!(camera.snapshot().values[at..at + 2], [30., 800.]);
     }
 
     #[test]

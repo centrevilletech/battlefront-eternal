@@ -8,5 +8,5 @@ New: Adjust Brightness and Contrast in Video Options in both games. Changes appl
 New: In Battlefront II Space Assault, spawn on a landed allied transport. If it leaves or gets destroyed, you can spawn at another friendly post.
 Fixed: In Battlefront II, pilots and gunners can fire again once the entire ship clears the hangar landing zone. The HUD now shows a team kill as minus one.
 Fixed: Battlefront II multiplayer lists show your player name when you play a hero. Chat keeps the same font during deployment, on the scoreboard and while paused.
-Fixed: In both games, enclosed crew no longer block your cockpit view. In Battlefront I, distant terrain on Hoth stays visible at Maximum view distance with Vulkan.
-Fixed: The previous update showed older highlights. Thanks to Sheogorath and SaintsOfHeaven for the reports and videos!
+Fixed: In both games, enclosed crew no longer block your cockpit view. In Battlefront I, distant terrain on Hoth stays visible with Vulkan.
+Fixed: On Hoth in Battlefront I, distant snow keeps its detail at longer view distances. Thanks to Sheogorath and SaintsOfHeaven for the reports and videos!
