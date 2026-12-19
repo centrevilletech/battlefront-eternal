@@ -1557,7 +1557,12 @@ impl Infantry {
                 continue;
             }
             let key = LifeKey::of(r, u);
-            let cast = powers.and_then(|p| p.cast_pose(key)).map(|(weapon, fire_anim, elapsed, holding)| CastPose {
+            // Instant offhand guns start winding up before the round leaves.
+            // Carry the same start clock as the local power frame to every viewer.
+            let cast = powers.and_then(|p| p.cast_pose(key)).or_else(|| {
+                let (weapon, fire_anim, start) = life.offhand_gun_anim?;
+                Some((weapon, fire_anim.min(2), self.tick.saturating_sub(start), false))
+            }).map(|(weapon, fire_anim, elapsed, holding)| CastPose {
                 weapon,
                 fire_anim,
                 origin: tick - f64::from(elapsed),
@@ -2435,6 +2440,25 @@ mod presentation_tests {
         let field = entry.field.as_ref().expect("due at once");
         assert_eq!((field.id, field.generation), (ID_BASE, 4.));
         assert_eq!(Display::decode(&field.payload), Some(Display { melee: Some(got), ..Display::default() }));
+    }
+
+    #[test]
+    fn a_wrist_rocket_publishes_its_windup_on_the_cast_clock_without_a_power_kit() {
+        use crate::wire::melee::CastPose;
+        let (store, _, mut infantry, _) = hero_world();
+        infantry.heroes[0] = None;
+        infantry.lives[0].as_mut().unwrap().offhand_gun_anim = Some((0x1234, 1, 94));
+        let effects = crate::combat::powers::EffectTable::with_slots(4);
+        for tick in [100, 121] {
+            infantry.tick = tick;
+            let mut seen = None;
+            infantry.hero_displays(&store, tick as f64, None, &effects, |_, _, display| {
+                let mut bytes = Vec::new();
+                display.encode_into(&mut bytes);
+                seen = Display::decode(&bytes).unwrap().cast;
+            });
+            assert_eq!(seen, Some(CastPose { weapon: 0x1234, fire_anim: 1, origin: 94., holding: false }));
+        }
     }
 
     #[test]

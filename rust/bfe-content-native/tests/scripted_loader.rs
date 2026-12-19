@@ -68,6 +68,61 @@ fn yard(name: &str) -> Yard {
 }
 
 #[test]
+fn a_class_reskins_only_the_marked_parts_of_its_body_in_both_loaders() {
+    let yard = yard("skins");
+    let side = yard.0.join("sides/alpha");
+    let actor = side.join("actors/alpha_body");
+    let parts: Vec<_> = ["shared", "shared", "shared", "trim"]
+        .iter()
+        .enumerate()
+        .map(|(i, name)| json!({"texture": name, "vertexOffset": i * 108, "vertexCount": 3,
+            "indexOffset": i * 12, "indexCount": 3}))
+        .collect();
+    fs::write(actor.with_extension("json"), json!({
+        "bones": [{"name": "DummyRoot", "parent": -1, "local": [1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]}],
+        "parts": parts
+    }).to_string()).unwrap();
+    fs::write(actor.with_extension("bin"), vec![0; 12 * 36]).unwrap();
+    fs::write(side.join("actors/alpha_body_index.bin"), (0u32..12).flat_map(u32::to_le_bytes).collect::<Vec<_>>()).unwrap();
+    fs::write(side.join("units.json"), json!({
+        "units": {"alpha_soldier": {"base": "soldier", "model": "alpha_body", "actor": "actors/alpha_body.json",
+            "properties": [["OverrideTexture", "coat"], ["OverrideTexture2", "face"]], "weapons": []}},
+        "textures": {"shared": "shared.png", "trim": "trim.png", "coat": "coat.png", "face": "face.png"}
+    }).to_string()).unwrap();
+    for (i, name) in ["shared", "trim", "coat", "face"].iter().enumerate() {
+        let file = fs::File::create(side.join(format!("{name}.png"))).unwrap();
+        let mut encoder = png::Encoder::new(file, 1, 1);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder.write_header().unwrap().write_image_data(&[i as u8, 0, 0, 255]).unwrap();
+    }
+    let loader = Loader::from_resolved_root(&yard.0, GameFamily::Swbf2);
+    let query = "?mission=yard_duel&side=alpha&unit=alpha_soldier";
+    let mission = json!({"sides": ["alpha", "beta"], "teams": {"1": {"name": "alpha", "classes": [["alpha_soldier", 1]]}}});
+    for (channels, expected) in [
+        (&[2, 0, 1, 1][..], [3, 0, 2, 2]),
+        (&[0; 4], [0, 0, 0, 1]),
+        // An invalid channel or a truncated file falls back as a whole.
+        (&[0, 1, 3, 0], [2, 2, 2, 3]),
+        (&[0, 0], [2, 2, 2, 3]),
+    ] {
+        fs::write(actor.with_extension("skin"), channels).unwrap();
+        let ordinary = loader.load_for_family(GameFamily::Swbf2, "yard", query).unwrap();
+        let scripted = loader.load_scripted_mission("yard", query, &mission.to_string()).unwrap();
+        for content in [ordinary, scripted] {
+            let mesh = &content.actors[0];
+            let textures = content.skins.iter().find(|(name, _)| name == "alpha/alpha_soldier")
+                .map_or(&mesh.textures, |(_, skin)| skin);
+            let pixels = |ids: &[Option<usize>]| mesh.geometry.groups.iter()
+                .map(|group| content.textures.images[ids[group.material].unwrap()].data[0])
+                .collect::<Vec<_>>();
+            assert_eq!(pixels(&mesh.textures), [0, 0, 0, 1]);
+            assert_eq!(pixels(textures), expected);
+        }
+    }
+}
+
+#[test]
 fn a_scripted_mission_keeps_the_placed_colours_of_the_ordinary_load() {
     let yard = yard("colours");
     let loader = Loader::from_resolved_root(&yard.0, GameFamily::Swbf2);

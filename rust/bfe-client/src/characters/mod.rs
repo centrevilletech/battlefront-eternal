@@ -277,6 +277,11 @@ struct Model {
     cloth_rows: Vec<Row>,
     weapons: Vec<Weapon>,
 }
+impl Model {
+    fn weapon_index(&self, registry: usize) -> Option<usize> {
+        self.weapons.iter().position(|w| registry != 0 && w.registry == registry)
+    }
+}
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct WeaponPose {
     pub position: [f64; 3],
@@ -1051,18 +1056,20 @@ impl Characters {
         // soldier from the records at one clock, as released.
         let predicted = replay
             .filter(|_| receiver.control_family == bfe_family::GameFamily::Swbf2 && receiver.infantry_view.is_none())
-            .and_then(|replay| Some((replay.body.as_ref()?, replay.predicted_ticks()?, replay.shots.len(), replay.smoother.offset)));
+            .and_then(|replay| Some((replay.body.as_ref()?, replay.predicted_ticks()?, replay.smoother.offset)));
         let own_life = (receiver.own.id as u32, receiver.own.generation as u32);
         let in_prediction = replay.is_some_and(|_| receiver.control_family == bfe_family::GameFamily::Swbf2 && receiver.infantry_view.is_none());
         self.ahead = in_prediction.then(|| network::Ahead::frame(self.ahead, receiver.epoch, own_life, receiver.own.tick, receiver.clock.shown,
-            predicted.map(|(_, (tick, displayed), rounds, _)| network::Predicted { tick, displayed, root: Matrix4::default(), rounds, reloading: false }))).flatten();
-        // A local 2005 battle draws his body from the world's ticks but his
-        // shots from his own trigger (`Replay::present_local`): his gun fires
-        // at those, on the clock his soldier is drawn at, and the world's word
-        // of the same rounds is not played a second time.
-        let local_shots = replay
-            .filter(|replay| receiver.infantry_view.is_some() && replay.shots_ahead())
-            .map(|replay| replay.shots.iter().map(|shot| shot.button).collect::<Vec<_>>());
+            predicted.map(|(_, (tick, displayed), _)| network::Predicted { tick, displayed, root: Matrix4::default() }))).flatten();
+        // Share the shot policy with muzzle flashes and sounds. In particular,
+        // an arc caster is an emitter: the world supplies its release even
+        // when the client is replaying other weapons on the same soldier.
+        let shots = replay.filter(|r| receiver.control_family == bfe_family::GameFamily::Swbf2 && r.shots_ahead()).zip(resources)
+            .map(|(replay, resources)| {
+                let guns = resources.shot_weapons();
+                network::ShotReplay { rounds: &replay.shots, ids: &guns.ids, ahead: &guns.ahead }
+            })
+            .unwrap_or_default();
         // Where the camera follows him: the prediction and its smoothing offset.
         let (ahead_body, ahead_offset) = (predicted.map(|(body, ..)| body), predicted.map_or([0.; 3], |(.., offset)| offset));
         for s in &mut self.slots {
@@ -1160,56 +1167,17 @@ impl Characters {
                     self.slots[i].clocks.contact_impact(tick, dir);
                 }
             }
-            if let Some(e) = network::action_event(field) {
-                // The own soldier ahead fires from his prediction's rounds. His
-                // prediction counts the round a throw lets go of, not the press
-                // that starts the throw, so the server's word of the press is kept.
-                let fired = matches!(e.action, Action::Fire | Action::FireSecondary | Action::FireSecondary2);
-                if fired && !e.prepare && self.ahead.is_some_and(|ahead| ahead.id == e.owner) {
-                    continue;
+            if let Some(mut e) = network::action_event(field) {
+                let Some(&i) = self.leases.get(&e.owner) else { continue };
+                let slot = &mut self.slots[i];
+                let model = &self.models[slot.model];
+                let weapon = model.weapon_index(e.weapon_id);
+                let predicted = e.owner == own_life && shots.predicts(e.weapon_id);
+                if let Some(ahead) = self.ahead.filter(|a| a.id == e.owner && e.shot) {
+                    // A world-only round must begin on the clock used by the body.
+                    e.tick = ahead.newest(f64::from(e.tick));
                 }
-                if fired && !e.prepare && local_shots.is_some() && e.owner == own_life {
-                    continue;
-                }
-                if let Some(&i) = self.leases.get(&e.owner) {
-                    if e.prepare {
-                        self.slots[i].clocks.throw_pressed(e.tick);
-                        continue;
-                    }
-                    let model = &self.models[self.slots[i].model];
-                    let action = if e.action == Action::Fire && e.weapon_id != 0 {
-                        if let Some(w_idx) = model
-                            .weapons
-                            .iter()
-                            .position(|w| w.registry == e.weapon_id)
-                        {
-                            let tables = &model.class.tables;
-                            if tables.offhand_weapon(w_idx) {
-                                // InstantPlayFireAnim offhand guns already began at trigger press
-                                // through PowerFrame, and a thrown weapon at its press; do not
-                                // restart them on round release.
-                                if tables.instant_anim(w_idx) || self.slots[i].clocks.throwing(e.tick) {
-                                    None
-                                } else if tables.fire_anim(w_idx) == 1 {
-                                    Some(Action::FireSecondary2)
-                                } else {
-                                    Some(Action::FireSecondary)
-                                }
-                            } else {
-                                Some(Action::Fire)
-                            }
-                        } else if e.channel == 1 {
-                            Some(Action::FireSecondary)
-                        } else {
-                            Some(Action::Fire)
-                        }
-                    } else {
-                        Some(e.action)
-                    };
-                    if let Some(action) = action {
-                        self.slots[i].clocks.event(action, e.tick);
-                    }
-                }
+                slot.clocks.published(e, &model.class, weapon, predicted);
             }
         }
         for row in receiver
@@ -1241,24 +1209,24 @@ impl Characters {
                 None => row[r::TICK],
             };
             let record_tick = time as u32;
+            let model = &self.models[slot.model];
+            let held = row[r::WEAPON] as usize;
+            let weapon = model.weapon_index(held).unwrap_or(0);
+            if own {
+                // A render frame can fire between two publications of the same
+                // body tick. Record it before the duplicate pose is skipped.
+                shots.apply(
+                    &mut slot.clocks,
+                    &model.class,
+                    |id| model.weapon_index(id),
+                    row,
+                    record_tick.max(snapshot_tick),
+                    ahead.is_some(),
+                );
+            }
             let Some(tick) = slot.clocks.sample_tick(row, record_tick, snapshot_tick) else {
                 continue;
             };
-            if let Some(buttons) = local_shots.as_ref().filter(|_| own) {
-                slot.clocks.fired_elsewhere(row[r::FIRE_COUNTER]);
-                for &button in buttons {
-                    // A thrown round is the throw already playing from its press.
-                    if !slot.clocks.throwing(tick) {
-                        slot.clocks.event(if button == 1 { Action::FireSecondary } else { Action::Fire }, tick);
-                    }
-                }
-            }
-            let model = &self.models[slot.model];
-            let weapon = model
-                .weapons
-                .iter()
-                .position(|w| w.registry == row[r::WEAPON] as usize)
-                .unwrap_or(0);
             let local = receiver.infantry.filter(|s| s.id == id.0 && s.generation == row[r::GENERATION]);
             let ahead_swbf2 = if local.is_none() && ahead.is_some() {
                 replay.and_then(|r| r.swbf2_state())
@@ -1799,10 +1767,13 @@ impl Characters {
     }
     pub(crate) fn list_for_arcs(
         &mut self,
-        own: (u32, u32),
+        receiver: &Receiver,
+        guns: &crate::online::lightning::Guns,
+        arms: Option<&crate::online::first_person2::Views>,
         cone_of: impl Fn(usize) -> Option<f64>,
         arcs: &mut crate::online::lightning::Arcs,
     ) {
+        let own = (receiver.own.id as u32, receiver.own.generation as u32);
         for i in 0..self.slots.len() {
             let Some(id) = self.slots[i].id else {
                 continue;
@@ -1821,21 +1792,22 @@ impl Characters {
             } else {
                 state.position
             };
-            let cone = cone_of(self.models[m_idx].registry);
-            let hand = (!dead && !mounted && cone.is_some()).then(|| {
-                let joint = self.models[m_idx]
-                    .bone_l_hand
-                    .or(self.models[m_idx].bone_ribcage);
-                if let Some(joint) = joint {
-                    self.place_slot(i);
-                    let joints = self.models[m_idx].class.animation.rig.joints.len();
-                    let pose = self.poses.slot(i, joints);
-                    let e = &pose.world[joint].elements;
-                    [e[12], e[13], e[14]]
-                } else {
-                    [root[0], root[1] + 1.35, root[2]]
+            let class = self.models[m_idx].registry;
+            let caster = guns.casters.get(class).copied().flatten();
+            let cone = caster.map(|(_, length)| length).or_else(|| cone_of(class));
+            let muzzle = match caster {
+                _ if dead || mounted || cone.is_none() => None,
+                Some((weapon, _)) if id == own && arms.is_some_and(|a| a.is_visible()) => {
+                    arms.and_then(|a| a.fire_point_world(weapon))
                 }
-            });
+                Some((weapon, _)) => self.weapon_fire_point_world(id, weapon, guns.muzzles[weapon]),
+                None => self.hand_world(id),
+            };
+            let charge = caster.and_then(|(weapon, _)| {
+                let row = receiver.record(k::SOLDIER, id.0.into(), id.1.into())?;
+                (row[r::WEAPON] as usize == weapon && guns.holds[weapon] > 0.)
+                    .then_some(row[r::CHARGE] / 63.)
+            }).unwrap_or(0.);
             let hidden = self.hidden_own == Some(id) || self.hidden_crew.contains(&id) || self.blown.contains(&id)
                 || (mounted && (state.seat_clip.is_none() || self.slots[i].seat.is_none()));
             let facts = crate::online::lightning::Unit {
@@ -1848,13 +1820,13 @@ impl Characters {
                 own: id == own,
                 shown: !hidden,
                 root,
-                origin: hand,
-                muzzle: hand,
-                current_muzzle: hand,
+                origin: muzzle,
+                muzzle,
+                current_muzzle: muzzle,
                 cone,
-                color: None,
-                charging: false,
-                pressed: 0.,
+                color: caster.and_then(|(weapon, _)| guns.colors[weapon]),
+                charging: charge > 0. && muzzle.is_some(),
+                pressed: charge,
                 max_pressed: 1.,
                 shield: None,
             };

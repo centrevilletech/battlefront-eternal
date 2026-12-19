@@ -55,6 +55,8 @@ pub struct ActorMesh {
     pub name: String,
     pub geometry: Geometry,
     pub textures: Vec<Option<usize>>,
+    /// Material slots targeted by OverrideTexture and OverrideTexture2 respectively.
+    override_slots: [Vec<usize>; 2],
 }
 pub struct BattleContent {
     pub family: crate::GameFamily,
@@ -1203,6 +1205,7 @@ fn load_actors_and_skins(
         actors.push(actor_mesh(
             name,
             body,
+            content.battle.family,
             &|t: &str| side_resolve(side, t),
             textures,
         )?);
@@ -1217,7 +1220,13 @@ fn load_actors_and_skins(
             .find(|c| c.body.as_deref() == Some(body.key.as_str()))
             .and_then(|c| c.unit.split_once('/'))
             .map_or("", |(side, _)| side);
-        actors.push(actor_mesh(&body.key, &body.files, &|t: &str| look_resolve(&body.dir, side, t), textures)?);
+        actors.push(actor_mesh(
+            &body.key,
+            &body.files,
+            content.battle.family,
+            &|t: &str| look_resolve(&body.dir, side, t),
+            textures,
+        )?);
     }
     let mut skins = Vec::new();
     for side in &content.battle.sides {
@@ -1234,24 +1243,26 @@ fn load_actors_and_skins(
             }
             let model = def.get("model").and_then(Authored::as_str).unwrap_or("");
             let key = look.and_then(|l| l.body.clone()).unwrap_or_else(|| format!("{}/{model}", side.name));
-            let body = content
-                .battle
-                .bodies
-                .iter()
-                .find(|(n, _)| *n == key)
-                .map(|(_, body)| body)
-                .or_else(|| looks.body(&key).map(|b| &b.files));
-            let (Some(body), Some(mesh)) = (body, actors.iter().find(|a| a.name == key)) else {
+            let Some(mesh) = actors.iter().find(|a| a.name == key) else {
                 continue;
             };
             let mut skin = mesh.textures.clone();
-            for (slot, name) in override_slots(&body.def, wanted) {
+            for (slots, name) in mesh.override_slots.iter().zip(wanted) {
+                let Some(name) = name else { continue };
+                if slots.is_empty() {
+                    continue;
+                }
                 let found = match look {
                     Some(look) => look_resolve(&look.dir, &side.name, name),
                     None => side_resolve(&side.name, name),
                 };
                 match found {
-                    Some(path) => skin[slot] = Some(textures.load(&path)?),
+                    Some(path) => {
+                        let texture = textures.load(&path)?;
+                        for &slot in slots {
+                            skin[slot] = Some(texture);
+                        }
+                    }
                     None if warn_missing_skin => eprintln!(
                         "native unit admission: class {}/{class} skin {name} has no texture; it keeps its body's",
                         side.name
@@ -1730,27 +1741,74 @@ impl Files for CheckedFiles<'_> {
     }
 }
 
-/// textureOverrides: OverrideTexture takes the place of the texture
-/// most of the body's vertices use, OverrideTexture2 of the next. Gives the
-/// body material slot (textures in first-use order, as actor_mesh numbers
-/// them) and the override's name for each override the class has.
-fn override_slots<'a>(def: &Authored, wanted: [Option<&'a str>; 2]) -> Vec<(usize, &'a str)> {
-    let mut names: Vec<(String, f64)> = Vec::new();
-    for part in def.get("parts").and_then(Authored::as_array).into_iter().flatten() {
-        let texture = part.get("texture").and_then(Authored::as_str).unwrap_or("");
-        let count = part.get("vertexCount").and_then(Authored::as_f64).unwrap_or(0.0);
-        match names.iter_mut().find(|(n, _)| n == texture) {
-            Some((_, n)) => *n += count,
-            None => names.push((texture.to_string(), count)),
+fn part_texture(part: &Authored) -> &str {
+    part.get("texture").and_then(Authored::as_str).unwrap_or("")
+}
+
+/// A 2005 segment's MNAM selects either class override (1 or 2) or neither (0).
+/// All-zero files are meaningful, even when the class supplies both overrides.
+fn read_skin_channels(name: &str, count: usize, library: &Library) -> Option<Vec<u8>> {
+    let (owner, model) = name.rsplit_once('/')?;
+    let prefix = if owner.starts_with("skins/") { "" } else { "sides/" };
+    let path = library.path(&format!("{prefix}{owner}/actors/{model}.skin")).ok()?;
+    let channels = bfe_content::files::read_file(&path, count.try_into().ok()?).ok()?;
+    (channels.len() == count && channels.iter().all(|&n| n <= 2)).then_some(channels)
+}
+
+fn legacy_skin_channels(name: &str, family: GameFamily, parts: &[Authored]) -> Vec<u8> {
+    if family == GameFamily::Swbf2 {
+        // Older preparations discarded MNAM. These stock bodies have no override
+        // materials despite the classes' texture properties. Match the original
+        // sheet too so a replacement body can still supply its own skin.
+        let fixed = match name {
+            "all/all_inf_engineer" => "all_inf_engineer",
+            "wok/wok_inf_wookiewarrior" => "wok_inf_wookiewarrior",
+            "ewk/ewk_inf2" => "Ewok",
+            _ => "",
+        };
+        if !fixed.is_empty() && parts.iter().all(|part| part_texture(part).eq_ignore_ascii_case(fixed)) {
+            return vec![0; parts.len()];
         }
     }
-    let mut by_use: Vec<usize> = (0..names.len()).collect();
-    by_use.sort_by(|a, b| names[*b].1.total_cmp(&names[*a].1));
-    wanted
-        .into_iter()
-        .zip(by_use)
-        .filter_map(|(name, slot)| name.map(|name| (slot, name)))
+    // 2004 and older 2005 bodies rank sheets by total vertex count, ties in first-use order.
+    let mut names: Vec<(&str, f64)> = Vec::new();
+    for part in parts {
+        let texture = part_texture(part);
+        let count = part.get("vertexCount").and_then(Authored::as_f64).unwrap_or(0.0);
+        match names.iter_mut().find(|(n, _)| *n == texture) {
+            Some((_, n)) => *n += count,
+            None => names.push((texture, count)),
+        }
+    }
+    names.sort_by(|a, b| b.1.total_cmp(&a.1));
+    parts
+        .iter()
+        .map(|part| {
+            let texture = part_texture(part);
+            names.iter().take(2).position(|&(n, _)| n == texture).map_or(0, |i| i as u8 + 1)
+        })
         .collect()
+}
+
+#[cfg(test)]
+#[test]
+fn older_bodies_keep_fixed_materials_and_rank_the_other_sheets_by_total_use() {
+    let parts = bfe_content::json::parse(r#"[
+        {"texture":"all_inf_engineer","vertexCount":6},
+        {"texture":"all_inf_engineer","vertexCount":9}
+    ]"#).unwrap();
+    let channels = |name, family| legacy_skin_channels(name, family, parts.as_array().unwrap());
+    assert_eq!(channels("all/all_inf_engineer", GameFamily::Swbf2), [0, 0]);
+    assert_eq!(channels("all/all_inf_engineer", GameFamily::Swbf1), [1, 1]);
+    assert_eq!(channels("skins/pack/all_inf_engineer", GameFamily::Swbf2), [1, 1]);
+    let parts = bfe_content::json::parse(r#"[
+        {"texture":"face","vertexCount":8},
+        {"texture":"coat","vertexCount":5},
+        {"texture":"coat","vertexCount":5}
+    ]"#).unwrap();
+    for family in [GameFamily::Swbf1, GameFamily::Swbf2] {
+        assert_eq!(legacy_skin_channels("all/all_inf_engineer", family, parts.as_array().unwrap()), [2, 1, 1]);
+    }
 }
 
 /// keeps one vertex stream for all material groups, with four skin
@@ -1758,6 +1816,7 @@ fn override_slots<'a>(def: &Authored, wanted: [Option<&'a str>; 2]) -> Vec<(usiz
 fn actor_mesh(
     name: &str,
     body: &bfe_content::battle::BodyFiles,
+    family: GameFamily,
     resolve: &impl Fn(&str) -> Option<String>,
     library: &mut Library,
 ) -> Result<ActorMesh, String> {
@@ -1777,7 +1836,13 @@ fn actor_mesh(
     let mut groups = Vec::new();
     let mut material_names = Vec::new();
     let mut textures = Vec::new();
-    for part in parts {
+    let mut override_slots = [Vec::new(), Vec::new()];
+    let channels = match family {
+        GameFamily::Swbf2 => read_skin_channels(name, parts.len(), library),
+        GameFamily::Swbf1 => None,
+    }
+    .unwrap_or_else(|| legacy_skin_channels(name, family, parts));
+    for (part, channel) in parts.iter().zip(channels) {
         let number = |key: &str| -> Result<usize, String> {
             let n = part
                 .get(key)
@@ -1810,13 +1875,18 @@ fn actor_mesh(
             bones.extend([v[8] as u16, 0, 0, 0]);
             weights.extend([1.0f32, 0.0, 0.0, 0.0]);
         }
-        let texture = part.get("texture").and_then(Authored::as_str).unwrap_or("");
-        let material = match material_names.iter().position(|n| n == texture) {
+        // Two parts can start with the same picture and accept different overrides.
+        let texture = part_texture(part);
+        let material = match material_names.iter().position(|&key| key == (texture, channel)) {
             Some(id) => id,
             None => {
-                material_names.push(texture.to_string());
+                let slot = textures.len();
+                if channel != 0 {
+                    override_slots[usize::from(channel - 1)].push(slot);
+                }
+                material_names.push((texture, channel));
                 textures.push(resolve(texture).map(|p| library.load(&p)).transpose()?);
-                material_names.len() - 1
+                slot
             }
         };
         let at = number("indexOffset")?;
@@ -1872,6 +1942,7 @@ fn actor_mesh(
         name: name.into(),
         geometry,
         textures,
+        override_slots,
     })
 }
 

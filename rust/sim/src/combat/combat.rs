@@ -1473,8 +1473,12 @@ fn swbf2_arc(c: &mut Combat, u: &mut Unit, defs: &CombatDefs, shot: &Shot, def: 
     jsrt::sort::js_sort_buffered(candidates, &mut |x: &ArcCandidate, y: &ArcCandidate| x.a - y.a, &mut scratch.sort);
     let weapon_def = c.weapons[i].def;
     let weapon_level = c.weapons[i].level;
-    let bolt = def.name.as_deref().is_some_and(|name| world.has_lightning_for(weapon_def, weapon_level, name));
-    let lightning_name = def.name.as_deref().unwrap_or("");
+    // The 2005 mission's effects are loaded by the renderer only. Report the
+    // named bolt even on a headless host. Keep the existing collision origins
+    // and random draws independent of that extra visual link.
+    let lightning = def.name.as_deref().filter(|name| !name.is_empty());
+    let physical_chain = lightning.is_some_and(|name| world.has_lightning_for(weapon_def, weapon_level, name));
+    let mut visual_from = p;
     let shared_targets = if def.no_chaining { candidates.len() } else { 0 };
     let mut damage = super::defs::emitter_damage(def.damage, def.max_damage, charge, shared_targets);
     let mut from = p;
@@ -1517,10 +1521,20 @@ fn swbf2_arc(c: &mut Combat, u: &mut Unit, defs: &CombatDefs, shot: &Shot, def: 
         if def.smolder_damage_rate > 0.0 && def.smolder_timer > 0.0 {
             world.apply_burn_arc_target(cand.index, def.smolder_damage_rate, def.smolder_timer, def.smolder_effect.as_deref());
         }
-        if bolt {
-            world.presentation(&Presentation::Lightning { definition: weapon_def, level: weapon_level, name: lightning_name, from: ray_from, to: t, charge, channel: if links == 0.0 { Some(channel) } else { None } });
-            if !def.no_chaining && (links == 0.0 || roll(c, world) > 0.3) {
-                from = t;
+        if let Some(name) = lightning {
+            world.presentation(&Presentation::Lightning {
+                definition: weapon_def, level: weapon_level, name, from: visual_from, to: t, charge,
+                channel: (links == 0.0 || def.no_chaining).then_some(channel),
+            });
+            if !def.no_chaining {
+                if physical_chain {
+                    if links == 0.0 || roll(c, world) > 0.3 {
+                        from = t;
+                    }
+                    visual_from = from;
+                } else {
+                    visual_from = t;
+                }
             }
         }
         links += 1.0;
@@ -1529,11 +1543,11 @@ fn swbf2_arc(c: &mut Combat, u: &mut Unit, defs: &CombatDefs, shot: &Shot, def: 
     if let Some(name) = def.aimer_effect.as_deref() {
         world.emit_swbf2_effect(name, &p, Some(&d), None);
     }
-    if links == 0.0 && bolt {
+    if let Some(name) = lightning.filter(|_| links == 0.0) {
         let hit = world.cast(&p, &d, l, false);
         let mut to = p;
         to.add_scaled_vector(&d, hit.map(|h| h.distance).unwrap_or(l));
-        world.presentation(&Presentation::Lightning { definition: weapon_def, level: weapon_level, name: lightning_name, from: p, to, charge, channel: Some(channel) });
+        world.presentation(&Presentation::Lightning { definition: weapon_def, level: weapon_level, name, from: p, to, charge, channel: Some(channel) });
     }
 }
 
@@ -1977,6 +1991,7 @@ mod tests {
 
         struct FakeArcWorld {
             targets: Vec<ArcTarget>,
+            bolts: Vec<(Vector3, Vector3, Option<f64>)>,
             hurts: Vec<(usize, f64)>,
             burns: Vec<(usize, f64, f64, Option<String>)>,
             effects: Vec<(String, Vector3, Option<Vector3>)>,
@@ -2017,7 +2032,11 @@ mod tests {
             fn died(&mut self, _: &mut Unit, _: &mut Combat) {}
             fn blown_apart(&mut self, _: f64, _: &mut Unit, _: &mut Combat) {}
             fn respawn(&mut self, _: &mut Unit, _: &mut Combat) {}
-            fn presentation(&mut self, _: &Presentation) {}
+            fn presentation(&mut self, event: &Presentation) {
+                if let Presentation::Lightning { from, to, channel, .. } = event {
+                    self.bolts.push((*from, *to, *channel));
+                }
+            }
             fn next_gun(&mut self, _: &mut Unit, _: &mut Combat) -> Option<Vector3> { None }
             fn gun_at(&mut self, _: (f64, f64)) -> Option<Vector3> { None }
             fn shield_hit(&mut self, _: f64, _: f64, _: Option<Vector3>, _: bool) {}
@@ -2070,6 +2089,7 @@ mod tests {
                 ArcTarget { origin: Vector3::new(0.0, 1.0, -0.5), center: Some(Vector3::new(0.0, 1.0, -0.5)), radius: Some(1.0), relation: -1.0 },
             ],
             hurts: Vec::new(),
+            bolts: Vec::new(),
             burns: Vec::new(),
             effects: Vec::new(),
         };
@@ -2095,6 +2115,23 @@ mod tests {
         world.hurts.clear();
         arc(&mut combat, &mut unit, &defs, &partial, &stronger, &Edges::default(), &mut world, &mut scratch);
         assert_eq!(world.hurts, vec![(0, 16.5), (1, 16.5)]);
+
+        // No effect library on this host. Only a named bolt should produce
+        // lightning, with one held origin and any successors joined to it.
+        assert!(world.bolts.is_empty());
+        let caster = ArcDef { name: Some(Rc::from("spark")), no_chaining: false, jump: 10., ..arc_def.clone() };
+        world.targets.truncate(2);
+        world.hurts.clear();
+        arc(&mut combat, &mut unit, &defs, &shot, &caster, &Edges::default(), &mut world, &mut scratch);
+        assert_eq!(world.hurts, vec![(0, 19.), (1, 19.)]);
+        assert_eq!(world.bolts.len(), 2);
+        assert_eq!(world.bolts[0].2, Some(0.));
+        assert_eq!(world.bolts[1].0, world.bolts[0].1);
+        assert_eq!(world.bolts[1].2, None);
+        world.targets.clear();
+        world.bolts.clear();
+        arc(&mut combat, &mut unit, &defs, &shot, &caster, &Edges::default(), &mut world, &mut scratch);
+        assert_eq!(world.bolts, vec![(Vector3::new(0., 1., 0.), Vector3::new(0., 1., 14.), Some(0.))]);
 
         // AffectFriends = false skips friendly targets; AffectEnemies = false skips enemy targets.
         let mut friend_only = arc_def.clone();

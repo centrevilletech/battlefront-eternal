@@ -365,6 +365,7 @@ def _fallback_basis(normal):
 def parse_segment(data, body, end, box, swbf2=False):
     topology = TRI_LIST
     textures = {}
+    texture_override = 0
     vbufs = []
     indices = []
     material = {"flags": LIT, **swbf2_surface(0)} if swbf2 else {"flags": LIT}
@@ -381,6 +382,9 @@ def parse_segment(data, body, end, box, swbf2=False):
             bone = cstr_at(data, b, e)
         elif t == b"MTRL" and e - b >= 4:
             material = parse_material(data, b, e, swbf2)
+        elif swbf2 and t == b"MNAM":
+            # The material name selects a class override independently of its base texture.
+            texture_override = {"override_texture": 1, "override_texture2": 2}.get(cstr_at(data, b, e).lower(), 0)
         elif t == b"RTYP":
             render = cstr_at(data, b, e)
         elif t == b"TNAM":
@@ -460,6 +464,8 @@ def parse_segment(data, body, end, box, swbf2=False):
         # The skeleton node a rigid segment hangs from (BNAM).
         "bone": bone,
     }
+    if texture_override:
+        part["textureOverride"] = texture_override
     if blend is not None and len(blend) == count:
         # The weights the renderer blends by are the vertex buffer's floats;
         # SKIN's bytes are the same weights rounded to 1/255.

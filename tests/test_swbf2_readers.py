@@ -6,6 +6,7 @@ import zlib
 import io
 import struct
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -50,6 +51,30 @@ def lvl(name, *inner):
 
 
 class Swbf2ReaderTests(unittest.TestCase):
+    def test_actor_override_channels_follow_material_names_in_part_order(self):
+        from extract import write_actor
+
+        def segment(name):
+            data = (chunk(b"BNAM", b"root\0") + chunk(b"TNAM", struct.pack("<I", 0) + b"shared\0")
+                    + chunk(b"IBUF", struct.pack("<I3H", 3, 0, 1, 2))
+                    + chunk(b"VBUF", struct.pack("<III", 3, 12, zero_model.POS) + bytes(36)))
+            if name:
+                data += chunk(b"MNAM", name + b"\0")
+            return zero_model.parse_segment(data, 0, len(data), None, swbf2=True)
+
+        skeleton = {"names": ["root"], "parents": [None], "local": [[1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]]}
+        parts = [segment(name) for name in [b"Override_Texture2", None, b"override_texture", b"fixed"]]
+        with tempfile.TemporaryDirectory() as directory:
+            out = Path(directory)
+            write_actor({"crew": parts}, {"crew": skeleton}, "crew", out, swbf2=True)
+            self.assertEqual((out / "crew.skin").read_bytes(), bytes([2, 0, 1, 0]))
+            actor = (out / "crew.json").read_bytes()
+            write_actor({"crew": [segment(None)] * 4}, {"crew": skeleton}, "crew", out, swbf2=True)
+            self.assertEqual((out / "crew.skin").read_bytes(), bytes(4))
+            self.assertEqual((out / "crew.json").read_bytes(), actor)
+            write_actor({"old": parts}, {"old": skeleton}, "old", out)
+            self.assertFalse((out / "old.skin").exists())
+
     def test_swbf2_mtrl_and_72byte_model_bounds(self):
         raw_flags = zero_model.SWBF2_NORMAL | zero_model.SWBF2_SPECULAR | zero_model.SWBF2_DOUBLESIDED | zero_model.SWBF2_ATTACHED_LIGHT
         mtrl_bytes = struct.pack("<6I", raw_flags, 0xFF112233, 0xFF445566, 32, 0, 0) + b"point_01\x00"

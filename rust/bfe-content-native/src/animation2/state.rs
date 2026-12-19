@@ -1,7 +1,7 @@
 //! Numeric movement, weapon and combo choices, resolved at character admission.
 use super::{array, field, Character};
 use bfe_content::{zero_hash, Value};
-use bfe_pose::character::stance::{layers, legs_inherited, stance_chain, RollSlot};
+use bfe_pose::character::stance::{layers, layers_from, legs_inherited, stance_chain, RollSlot};
 use serde::Deserialize;
 use std::collections::HashMap;
 
@@ -308,11 +308,13 @@ fn names(m: Motion, d: Direction, crouch: bool, alert: bool) -> Vec<String> {
             "thrown_landbacksoft".into(),
             "thrown_landfrontsoft".into(),
         ],
+        Motion::Fire if crouch => vec!["crouch_shoot".into(), "stand_shoot".into()],
         Motion::Fire => vec![format!("{stance}_shoot")],
-        // A thrown or dropped offhand weapon (a grenade, a mine, a dispenser: FireAnim unset) plays the bank's
+        // On the shared rig a thrown or dropped offhand weapon (a grenade, a mine, a dispenser) plays the bank's
         // shoot_secondary2, the overhand throw: the free hand goes back and down, then over the head and forward,
         // letting go about half a second in. A weapon with FireAnim 1 (a buff, a wrist rocket) plays
-        // shoot_secondary, the free arm brought forward at chest height.
+        // shoot_secondary, the free arm brought forward at chest height. A character's own
+        // offhand override takes its numbered slot instead (see bind_offhand_slots).
         Motion::FireSecondary => {
             let mut forms = vec![format!("{stance}_shoot_secondary2")];
             if crouch {
@@ -421,6 +423,53 @@ impl Row {
     }
     fn exists(self) -> bool {
         self.base.is_some() || self.lower.is_some() || self.upper.is_some()
+    }
+}
+
+/// A character bank can override just one offhand action. The wrist
+/// launcher is shoot_secondary on one rig (FireAnim 0), shoot_secondary2
+/// on another (FireAnim 1). Keep that authored slot ahead of the shared
+/// throw/cast pair. Numbered partitions of a single bank are one family.
+fn bind_offhand_slots(c: &Character, chain: &[String], motions: &mut [Row], mut record_name: impl FnMut(Option<usize>, &str)) {
+    use bfe_content::clips::bank_stem;
+    let bank = |row: Row| {
+        let id = row.upper.or(row.base)?;
+        let index = c.clips[id].bank;
+        Some((index, bank_stem(&c.banks[index])))
+    };
+    for (block, rows) in motions.as_chunks_mut::<{ MOTIONS.len() * DIRECTIONS.len() }>().0.iter_mut().enumerate() {
+        let first = Motion::FireSecondary as usize * DIRECTIONS.len();
+        let second = Motion::FireSecondary2 as usize * DIRECTIONS.len();
+        let (overhand, cast) = (rows[first], rows[second]);
+        match (bank(overhand), bank(cast)) {
+            (Some((i, a)), Some((j, b))) if a != b => {
+                // A custom secondary2 launcher must not take away a shared
+                // secondary2 throw from the same soldier's grenades.
+                let (custom, other, motion, shared, mut fallback) = if i < j {
+                    (second, first, Motion::FireSecondary, b, overhand)
+                } else {
+                    (first, second, Motion::FireSecondary2, a, cast)
+                };
+                let other_slot = rows[custom];
+                rows[custom..custom + DIRECTIONS.len()].fill(fallback);
+                rows[other..other + DIRECTIONS.len()].fill(other_slot);
+                let start = c.banks.iter().position(|name| bank_stem(name) == shared).unwrap_or(i.max(j));
+                let crouch = block % 2 == 1;
+                for form in names(motion, Direction::Forward, crouch, false) {
+                    let layers = layers_from(c, chain, &form, false, false, start);
+                    if layers == [None; 3] { continue; }
+                    [fallback.base, fallback.lower, fallback.upper] = layers;
+                    fallback.inherited_gait = legs_inherited(c, layers);
+                    fallback.stood = crouch && form.starts_with("stand_");
+                    for id in layers { record_name(id, &form); }
+                    rows[other..other + DIRECTIONS.len()].fill(fallback);
+                    break;
+                }
+            }
+            (None, Some(_)) => rows[first..first + DIRECTIONS.len()].fill(cast),
+            (Some(_), None) => rows[second..second + DIRECTIONS.len()].fill(overhand),
+            _ => {}
+        }
     }
 }
 /// The body part a combo action's clip moves: its own `_upper` or `_lower` suffix, else the part
@@ -597,9 +646,11 @@ impl Tables {
         }
         let empty = Value::Null;
         let mut preview_blades_off = 0;
-        let options = array(def, "weapons");
+        // Character mounts and the battle's registry include the medal replacements
+        // after the starting arsenal. Keep the same indices when a slot is upgraded.
+        let options = array(def, "weapons").iter().chain(array(def, "awardWeapons"));
         // An ability with no stance leaves a saber wielder in the bound saber stance.
-        let saber_weapon = options.iter().find(|w| {
+        let saber_weapon = options.clone().find(|w| {
             !array(w, "saberHilts").is_empty()
                 || weapon_stance(w).is_some_and(|s| s.to_ascii_lowercase().contains("sabr"))
         });
@@ -617,11 +668,8 @@ impl Tables {
                 }
             }
         };
-        for w in if options.is_empty() {
-            std::slice::from_ref(&empty)
-        } else {
-            options
-        } {
+        let fallback = options.clone().next().is_none().then_some(&empty);
+        for w in options.chain(fallback) {
             let equipped = if weapon_stance(w).is_some() {
                 w
             } else {
@@ -739,12 +787,11 @@ impl Tables {
                                 for id in [row.base, row.lower, row.upper] {
                                     record_name(id, form);
                                 }
-                                // A crouched throw borrows the standing clip (the human
-                                // banks have no crouch_shoot_secondary2): it owns the
-                                // upper body only and the legs stay crouched.
+                                // A crouched shot or throw borrowing a standing clip
+                                // owns only the upper body. The legs stay crouched.
                                 row.stood = posture
                                     && form.starts_with("stand_")
-                                    && matches!(m, Motion::FireSecondary | Motion::FireSecondary2);
+                                    && matches!(m, Motion::Fire | Motion::FireSecondary | Motion::FireSecondary2);
                                 if let Some(block) = config.get(form.as_str()) {
                                     tuning(&mut row, block);
                                 } else {
@@ -773,6 +820,7 @@ impl Tables {
                     }
                 }
             }
+            bind_offhand_slots(c, &chain, &mut motions, &mut record_name);
             let mut combo = Vec::new();
             let mut offhand = [Row::default(); 4];
             let mut throw_anim = Row::default();
@@ -2153,6 +2201,87 @@ pub(super) mod blend_tests {
             tables.sample(&character, &sprinting, 0.).motion.base,
             character.named_clip("alder_sabre_stand_runforward")
         );
+    }
+
+    #[test]
+    fn a_character_specific_offhand_override_stays_on_its_authored_fire_slot() {
+        use super::super::Archive;
+        use bfe_content::{actor::build_actor, json};
+        use serde_json::json as j;
+        let actor = build_actor(&json::parse(r#"{"bones":[],"parts":[]}"#).unwrap(), &[]).unwrap();
+        let clip = |name: &str| j!({
+            "crc": zero_hash::crc_hex(name), "frames": 30, "flags": 0, "offset": 0, "tracks": []
+        });
+        let meta = json::parse(&j!({"fps":30,"banks":{
+            "elm_0":{"clips":[clip("elm_rifle_stand_shoot_secondary_full")]},
+            "elm_1":{"clips":[clip("elm_rifle_stand_shoot_secondary2_full")]},
+            "birch":{"clips":[clip("birch_rifle_stand_shoot_secondary_full")]},
+            "cedar":{"clips":[clip("cedar_rifle_stand_shoot_secondary2_full")]}
+        }}).to_string()).unwrap();
+        let archive = Archive::new(&meta, &[]).unwrap();
+        for (bank, action, expected) in [
+            (None, Action::FireSecondary, "elm_rifle_stand_shoot_secondary2_full"),
+            (None, Action::FireSecondary2, "elm_rifle_stand_shoot_secondary_full"),
+            (Some("birch"), Action::FireSecondary, "birch_rifle_stand_shoot_secondary_full"),
+            (Some("birch"), Action::FireSecondary2, "elm_rifle_stand_shoot_secondary_full"),
+            (Some("cedar"), Action::FireSecondary2, "cedar_rifle_stand_shoot_secondary2_full"),
+            (Some("cedar"), Action::FireSecondary, "elm_rifle_stand_shoot_secondary2_full"),
+        ] {
+            let mut banks = vec!["elm_0".into(), "elm_1".into()];
+            banks.extend(bank.map(str::to_owned));
+            let c = Character::bind("guard", &Value::Null, &banks, &actor, &archive, &archive).unwrap();
+            let tables = Tables::new(&c, &Value::Null, &Value::Null, &Value::Null).unwrap();
+            for crouch in [false, true] {
+                let state = State { action, crouch, alert: true, ..Default::default() };
+                let row = tables.sample(&c, &state, 0.).action.unwrap();
+                assert_eq!(row.base, c.named_clip(expected));
+                assert_eq!(row.stood, crouch);
+            }
+        }
+    }
+
+    #[test]
+    fn award_and_starting_guns_keep_their_own_fire_rows_and_crouch_fallback() {
+        use super::super::Archive;
+        use bfe_content::{actor::build_actor, json};
+        use serde_json::json as j;
+        let actor = build_actor(&json::parse(r#"{"bones":[],"parts":[]}"#).unwrap(), &[]).unwrap();
+        let names = [
+            "elm_rifle_stand_shoot_full",
+            "elm_rifle_crouch_shoot_full",
+            "elm_pistol_stand_shoot",
+            "elm_pistol_crouch_shoot",
+            "elm_bazooka_stand_shoot_full",
+            "elm_tool_stand_shoot_upper",
+        ];
+        let clips = names.map(|name| j!({
+            "crc": zero_hash::crc_hex(name), "frames": 16, "flags": 0, "offset": 0, "tracks": []
+        }));
+        let meta = json::parse(&j!({"fps": 30, "banks": {"elm": {"clips": clips}}}).to_string()).unwrap();
+        let archive = Archive::new(&meta, &[]).unwrap();
+        let def = json::parse(r#"{
+            "weapons":[{"AnimationBank":"rifle","MaxPressedTime":3}, {"OffhandWeapon":1}],
+            "awardWeapons":[{"AnimationBank":"pistol","ShotDelay":0.1}, {"AnimationBank":"bazooka"}]
+        }"#).unwrap();
+        let c = Character::bind("figure", &def, &["elm".into()], &actor, &archive, &archive).unwrap();
+        let tables = Tables::new(&c, &def, &Value::Null, &Value::Null).unwrap();
+        for (weapon, crouch, index) in [(0, false, 0), (0, true, 1), (2, false, 2), (2, true, 3), (3, false, 4)] {
+            let state = State { weapon, crouch, action: Action::Fire, alert: true, ..Default::default() };
+            let row = tables.sample(&c, &state, 0.).action.unwrap();
+            assert_eq!(row.base, c.named_clip(names[index]));
+            assert!(!row.stood);
+        }
+        assert_eq!(tables.shot_delay(2), 0.1);
+        // A smaller bank with only a standing upper-body shot and no rifle parent.
+        let def = json::parse(r#"{"weapons":[{"AnimationBank":"tool"}]}"#).unwrap();
+        let meta = json::parse(&j!({"fps": 30, "banks": {"elm": {"clips": [clips[5]]}}}).to_string()).unwrap();
+        let archive = Archive::new(&meta, &[]).unwrap();
+        let c = Character::bind("figure", &def, &["elm".into()], &actor, &archive, &archive).unwrap();
+        let tables = Tables::new(&c, &def, &Value::Null, &Value::Null).unwrap();
+        let state = State { crouch: true, action: Action::Fire, ..Default::default() };
+        let row = tables.sample(&c, &state, 0.).action.unwrap();
+        assert!(row.stood);
+        assert_eq!(row.upper, c.named_clip(names[5]));
     }
 
     #[test]

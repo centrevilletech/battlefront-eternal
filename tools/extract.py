@@ -1771,6 +1771,10 @@ def write_actor(models, skeletons, model_name, out, swbf2=False):
     write_text_lf(out / f"{model_name}.json", json.dumps(actor))
     (out / f"{model_name}.bin").write_bytes(memoryview(verts))
     (out / f"{model_name}_index.bin").write_bytes(memoryview(indices))
+    if swbf2:
+        # Drawing only. Keep the actor files used for online agreement byte-identical.
+        # One byte per part, including zero for a material that keeps its own texture.
+        (out / f"{model_name}.skin").write_bytes(bytes(p.get("textureOverride", 0) for p in body))
     print(f"  body {model_name}: bones={len(bones)} vertices={sum(p['vertexCount'] for p in parts)}", flush=True)
     return actor
 

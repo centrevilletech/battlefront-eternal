@@ -129,7 +129,19 @@ pub fn layers(
     reaction: bool,
     gait: bool,
 ) -> [Option<usize>; 3] {
-    let found = stance_layers(c, chain, form, reaction, gait);
+    layers_from(c, chain, form, reaction, gait, 0)
+}
+
+/// Resolve a form beneath an overlay that uses the same name for a different action.
+pub fn layers_from(
+    c: &Character,
+    chain: &[String],
+    form: &str,
+    reaction: bool,
+    gait: bool,
+    first_bank: usize,
+) -> [Option<usize>; 3] {
+    let found = stance_layers(c, chain, form, reaction, gait, first_bank);
     if let [Some(own), None, None] = found {
         if !gait && !c.clips[own].binds_legs(&c.rig) {
             let legs = bases(c, chain, form, reaction)
@@ -186,11 +198,12 @@ fn stance_layers(
     form: &str,
     reaction: bool,
     gait: bool,
+    first_bank: usize,
 ) -> [Option<usize>; 3] {
     let mut result = [None; 3];
     let mut in_place = None;
     for (depth, stance) in chain.iter().enumerate() {
-        for name in &c.banks {
+        for name in c.banks.iter().skip(first_bank) {
             let prefix = name
                 .rsplit_once('_')
                 .filter(|(_, n)| n.parse::<u16>().is_ok())
