@@ -245,14 +245,17 @@ fn depth_filters_keep_contact_and_crossfade_by_view_depth() {
         (45, 0, 0),
         (59, 0, 128),
         (60, 0, 255),
-        (79, 0, 255),
+        (78, 0, 255),
+        (79, 128, 255),
+        (80, 255, 255),
         (81, 255, 255),
     ] {
         check(splits, x, world, units);
     }
     let one = read([1., 0.5, 1. / 64., 1.]);
     let first = &one[64 * 3 * 4..];
-    check(first, 19, 128, 255);
+    check(first, 18, 128, 255);
+    check(first, 19, 191, 255);
     check(first, 21, 255, 255);
     queue.write_buffer(&frame, 241 * 4, bytemuck::bytes_of(&1f32));
     let distant = read(sun.uniforms.settings);

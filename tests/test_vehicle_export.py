@@ -61,6 +61,11 @@ class VehicleExport(unittest.TestCase):
         self.assertEqual(vehicle_spawns([record],{'1':'rep','2':'cis'}),[])
         self.assertEqual(vehicle_spawns([{**record,'class':'commandpost'}],{'1':'all','2':'imp'}),[])
 
+    def test_unassigned_weapon_slots_are_not_guns(self):
+        seat, = sections([('WeaponSection', '1'), ('WeaponAmmo', '0'),
+                          ('WeaponSection', '2'), ('WeaponName', 'laser'), ('WeaponSection', '3')])
+        self.assertEqual([w['class'] for w in seat['weapons']], ['laser'])
+
     def test_seats_keep_weapon_sections_and_early_turret_aimers(self):
         props = [('WakeEffect', 'water'), ('ControlSection','BODY'), ('GeometryName','tank'),
                  ('WeaponSection','1'), ('WeaponName','cannon'), ('WeaponAmmo','0'),

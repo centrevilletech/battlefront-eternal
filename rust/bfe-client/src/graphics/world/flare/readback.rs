@@ -2,11 +2,12 @@
 use super::{Frame, Pipeline, View, World};
 use crate::graphics::{
     actors::Actors,
+    bloom::HDR_FACTS,
     map::{Blend, Image, Lighting, Map, Mesh, Vertex},
     materials,
     world::{Sample, Target, IDENTITY},
 };
-use bfe_render::{cameras::layout::shader_frame as frame, post_chain::layout::facts};
+use bfe_render::cameras::layout::shader_frame as frame;
 use wgpu::*;
 
 const SIZE: u32 = 64;
@@ -268,7 +269,7 @@ fn sun_flare_follows_the_eye_and_stays_behind_the_horizon_and_world() {
     flare.publish([0.; 3], false);
     flare.params.disc[0] = 1.;
     flare.params.glare = [12., 1., 1., 0.];
-    world.set_post(true, 1., false, 1., &[0.; facts::LEN]);
+    world.set_post(true, 1., false, 1., &HDR_FACTS);
     let hdr = draw(&mut world, &view, [0.; 3], 2);
     assert_eq!(hdr.len(), 64 * 64 * 8);
     let center = hdr.as_chunks::<8>().0[32 * 64 + 32];

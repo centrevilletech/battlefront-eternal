@@ -29,7 +29,8 @@ pub(super) struct BladePose {
     layers: Vec<Layer>,
     edges: Vec<Edge>,
     throw_origin: [f64; 3],
-    pub(super) reactions: Vec<(usize, f64)>,
+    // Keep the machine's reaction indices even where the bank has no clip.
+    pub(super) reactions: Vec<Option<(usize, f64)>>,
     accumulator: Pose,
     local: Vec<Local>,
     matrices: Vec<Matrix4>,
@@ -205,6 +206,15 @@ fn sample_joint_position(
     [m[12], m[13], m[14]]
 }
 
+/// The preparer explicitly marks absent combo clips with a null timing.
+/// Missing keys and malformed records still fail normal bank validation.
+fn weapon_clip(character: &Character, binding: &Value, action: &str) -> Result<Option<usize>, String> {
+    if binding.get("clipTiming").and_then(|v| v.get(action)).is_some_and(Value::is_null) {
+        return Ok(None);
+    }
+    character.weapon_clip(binding, action).map(Some)
+}
+
 impl BladePose {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn bind(
@@ -245,11 +255,7 @@ impl BladePose {
         let joints = character.rig.joints.len();
         let mut layers = Vec::with_capacity(machine.animations.len());
         for animation in &machine.animations {
-            if binding
-                .get("clipTiming")
-                .and_then(|v| v.get(&animation.name))
-                .is_some_and(Value::is_null)
-            {
+            let Some(id) = weapon_clip(&character, binding, &animation.name)? else {
                 layers.push(Layer {
                     clip: Clip {
                         frames: 1,
@@ -261,8 +267,8 @@ impl BladePose {
                     moving: vec![false; joints],
                 });
                 continue;
-            }
-            let clip = &character.clips[character.weapon_clip(binding, &animation.name)?];
+            };
+            let clip = &character.clips[id];
             layers.push(Layer {
                 clip: clip.simulation_clip(),
                 moving: (0..joints)
@@ -274,8 +280,8 @@ impl BladePose {
             .deflect_animations
             .iter()
             .map(|record| {
-                let id = character.weapon_clip(binding, &record.clip_name)?;
-                Ok::<_, String>((id, character.clips[id].duration()))
+                weapon_clip(&character, binding, &record.clip_name)
+                    .map(|clip| clip.map(|id| (id, character.clips[id].duration())))
             })
             .collect::<Result<_, _>>()?;
         let edges = damage_edges(&character.rig, weapon)?;
@@ -292,10 +298,8 @@ impl BladePose {
         let mut matrices = vec![Matrix4::default(); joints];
         let throw_origin = if let Some(primary) = edges.first() {
             let clip = match (throw_release, machine.throw_animation.as_deref()) {
-                (Some(time), Some(anim)) => Some((
-                    character.clips[character.weapon_clip(binding, anim)?].simulation_clip(),
-                    time,
-                )),
+                (Some(time), Some(anim)) => weapon_clip(&character, binding, anim)?
+                    .map(|id| (character.clips[id].simulation_clip(), time)),
                 _ => None,
             };
             sample_joint_position(
@@ -479,6 +483,22 @@ impl BladePose {
 mod tests {
     use super::*;
     use crate::combat::combo::{ClipId, StateId};
+
+    #[test]
+    fn absent_reaction_and_throw_clips_require_explicit_null_timings() {
+        let mesh = bfe_content::json::parse(r#"{"parts":[],"bones":[{"name":"base","parent":-1,"local":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]}]}"#).unwrap();
+        let actor = bfe_content::actor::build_actor(&mesh, &[]).unwrap();
+        let meta = bfe_content::json::parse(r#"{"fps":30,"banks":{"test":{"clips":[{"crc":"12345678","tracks":[],"offset":0,"flags":0,"frames":2}]}}}"#).unwrap();
+        let bank = Archive::new(&meta, &[]).unwrap();
+        let figure = Character::bind("figure", &Value::Null, &["test".into()], &actor, &bank, &bank).unwrap();
+        let binding = bfe_content::json::parse(r#"{"clipTiming":{"left":null,"throw":null,
+            "right":{"bank":"test","crc":"12345678","fps":30,"frames":2},"bad":{"crc":""}}}"#).unwrap();
+        assert_eq!(weapon_clip(&figure, &binding, "left"), Ok(None));
+        assert_eq!(weapon_clip(&figure, &binding, "right"), Ok(Some(0)));
+        assert_eq!(weapon_clip(&figure, &binding, "throw"), Ok(None));
+        assert!(weapon_clip(&figure, &binding, "missing").is_err());
+        assert!(weapon_clip(&figure, &binding, "bad").is_err());
+    }
 
     #[test]
     fn a_blade_end_carries_over_only_to_the_next_tick_even_at_the_tick_bound() {

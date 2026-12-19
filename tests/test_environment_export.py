@@ -7,6 +7,17 @@ from zero_environment import attachments
 
 
 class EnvironmentAttachments(unittest.TestCase):
+    def test_missing_mod_geometry_does_not_discard_sibling_emitters(self):
+        from zero_environment import drawable_emitters
+        absent = {"geometry": {"model": "absent"}}
+        valid = {"geometry": {"model": "debris"}}
+        nested = {"geometry": {"emitters": [absent, valid]}}
+        missing = set()
+        kept = drawable_emitters([absent, valid, nested], {"debris": []}, missing)
+        self.assertEqual(kept, [valid, {"geometry": {"emitters": [valid]}}])
+        self.assertEqual(missing, {"absent"})
+        self.assertEqual(nested["geometry"]["emitters"], [absent, valid])
+
     def test_combined_fountain_attachment(self):
         self.assertEqual(list(attachments([('576b09cd', 'waterfountain hp_water')])),
                          [('waterfountain', 'hp_water')])

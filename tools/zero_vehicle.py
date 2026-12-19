@@ -180,6 +180,9 @@ def sections(props):
                         seat['settings'].setdefault(key, value)
             if 'aimers' in owner:
                 owner['aimers'] = kept
+        # Empty weapon sections are used to clear inherited slots. Only a
+        # section naming a weapon can participate in the firing sequence.
+        seat['weapons'] = [weapon for weapon in seat['weapons'] if weapon.get('class')]
     return seats
 
 
@@ -631,6 +634,37 @@ def vehicle_sources(archive):
     return VEHICLE_SOURCES[key][1:]
 
 
+def vehicle_side_paths(wanted, reads, side_archive):
+    """An add-on can load a vehicle from a different army's archive, or
+    a dedicated vehicle archive. Prefer the mission's explicit sub-level
+    reads to the class prefixes, retaining the usual archives for shared
+    models, weapons and classes the script does not name individually."""
+    prefixes = sorted({name.split('_')[0] for name in wanted})
+    usual = [side_archive(prefix) for prefix in prefixes]
+    extra = [path for path, subs in reads
+             if path not in usual and path.parent.name.lower() == 'side' and path.suffix.lower() == '.lvl'
+             and any(sub.lower() in wanted for sub in subs)]
+    return list(dict.fromkeys(extra)) + [path for path in usual if path.is_file()]
+
+
+def available_spawns(spawns, classes):
+    """An add-on world can also name vehicles from another battle's armies.
+    Drop just the choices with no class, and pads left with no choices."""
+    active = []
+    for pad in spawns:
+        choices = {team: name for team, name in pad['classes'].items() if name in classes}
+        if choices:
+            active.append({**pad, 'classes': choices})
+    return active
+
+
+def valid_vehicle_weapon(resolved, slot, addon):
+    """A secondary shield has strength and recharge properties, no projectile.
+    Keep requiring ordnance on the primary weapon of every armed seat."""
+    return bool(resolved and (resolved.get('ordnance')
+                              or (addon and slot > 0 and resolved.get('base') == 'shield')))
+
+
 def extract_vehicles(map_name, mission, shared=None, setup=None):
     """One battle's vehicle pack (pack_file): its pads' classes for the
     mission's teams, and those classes' rigs, weapons and effects. setup is
@@ -648,15 +682,23 @@ def extract_vehicles(map_name, mission, shared=None, setup=None):
         raise ValueError(f'{map_name} has no mission {mission}')
     teams = setup.get('teams', {})
     factions = {t: info['classes'][0][0].split('_')[0] for t, info in teams.items() if info.get('classes')}
-    from zero_addon import missions
+    from zero_addon import mission_packages, mod_add_ons
     from zero_lua import calls, load
-    historical = any(call == 'SetHistorical' for call, _ in calls(load(missions(GAME)[mission])))
+    from zero_sky import script_reads
+    for scripts, root in mission_packages(GAME):
+        if mission in scripts:
+            chunk = scripts[mission]
+            break
+    else:
+        raise ValueError(f'{map_name} has no mission script {mission}')
+    historical = any(call == 'SetHistorical' for call, _ in calls(load(chunk)))
     spawns = vehicle_spawns((record for b, e in nodes(data, b'wrld')
                             for record in instance_records(data, b, e, property_name)), factions, setup.get('attacker') or 1, historical)
     out = PUBLIC / 'maps' / map_name / Path(pack_file(mission)).parent
     out.mkdir(parents=True, exist_ok=True)
     wanted = {name for s in spawns for name in s['classes'].values()}
-    archives = [vehicle_archive(side_archive(f)) for f in sorted({n.split('_')[0] for n in wanted}) if side_archive(f).exists()]
+    reads = script_reads(chunk, root, GAME) if root and wanted else []
+    archives = [vehicle_archive(path) for path in vehicle_side_paths(wanted, reads, side_archive)]
     archives += [data, *shared]
     classes, models, skeletons, textures = {}, {}, {}, {}
     for archive in archives:
@@ -677,6 +719,14 @@ def extract_vehicles(map_name, mission, shared=None, setup=None):
     animations, animation_floats = {}, array.array('f')
     flyer_banks = {}
     used, wanted_fx, flying = set(), set(), set()
+    problems = []
+    addon = root is not None and any(root == entry.root for entry in mod_add_ons())
+    if addon:
+        missing = wanted.difference(classes)
+        if missing:
+            problems.append(f"{mission}: vehicle spawns omit missing classes: {', '.join(sorted(missing))}")
+            spawns = available_spawns(spawns, classes)
+            wanted -= missing
     for name in sorted(wanted):
         cls = classes.get(name)
         if not cls or cls['base'] not in ('hover', 'commandhover', 'walker', 'commandwalker', 'flyer'):
@@ -704,12 +754,17 @@ def extract_vehicles(map_name, mission, shared=None, setup=None):
             # Only a class that names its bank has one.
             flyer_banks.setdefault(model, (settings['AnimationName'].lower(), names))
         collisions[model] = vehicle_collision(model, cls, meshes, shapes, skeleton)
+        if addon and not collisions[model]['indices'] and (model in meshes or model in shapes):
+            # Add-on classes sometimes retain the original vehicle's primitive
+            # names after replacing its model. Use the new model's own hull.
+            collisions[model] = vehicle_collision(model, {'props': []}, meshes, shapes, skeleton)
+            problems.append(f"{mission}: {name} uses its model's collision because its named shapes were missing.")
         if not collisions[model]['indices']:
             raise ValueError(f'Missing vehicle collision: {model}')
         for seat in seats:
-            for w in seat['weapons']:
+            for slot, w in enumerate(seat['weapons']):
                 resolved = weapon_chain(archives, w['class'])
-                if not resolved or not resolved.get('ordnance'):
+                if not valid_vehicle_weapon(resolved, slot, addon):
                     raise ValueError(f"Missing vehicle weapon: {w['class']}")
                 w['def'] = {**resolved, 'ammo': w.get('ammo', 0)}
                 w['aimers'] = w['aimers'] or seat.get('aimers', [])
@@ -720,7 +775,9 @@ def extract_vehicles(map_name, mission, shared=None, setup=None):
                     if o.get('GeometryName'): flying.add(o['GeometryName'])
                     wanted_fx |= {v for k, v in o.items() if ('Effect' in k) and isinstance(v, str)}
                     for k in ('ExplosionImpact', 'ExplosionExpire'):
-                        wanted_fx |= {v for e, v in o.get(k, {}).items() if e in ('Effect', 'WaterEffect')}
+                        blast = o.get(k)
+                        if isinstance(blast, dict):
+                            wanted_fx.update(blast[e] for e in ('Effect', 'WaterEffect') if blast.get(e))
         # Flyers name their blast after the chunk sections (sections() stops
         # there), most of them as ExplosionDestruct.
         blast = settings.get('ExplosionName') or settings.get('Explosion') or next(
@@ -791,6 +848,8 @@ def extract_vehicles(map_name, mission, shared=None, setup=None):
     (out / 'animations.bin').write_bytes(animation_floats.tobytes())
     manifest = {'version': 1, 'animations': animations, 'classes': defs, 'spawns': spawns, 'models': rigs,
                 'collision': collisions, 'blockers': {k: list(blockers[v]) for k,v in [('positions','pos'),('indices','idx'),('polygons','poly')]}, 'extras': extras, 'effects': fx, 'textures': texture_paths}
+    if problems:
+        manifest['problems'] = problems
     write_text_lf(out / 'vehicles.json', json.dumps(manifest))
     print(f'vehicles {map_name} {mission}: {len(spawns)} spawns, {len(defs)} classes, {len(texture_paths)} textures', flush=True)
     return manifest

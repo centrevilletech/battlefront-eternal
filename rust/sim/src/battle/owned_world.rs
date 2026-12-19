@@ -35,8 +35,7 @@ pub trait Services: Mounts + Targets {
     /// The 2005 game's spawn placement: a spawn point in the open (nothing overhead within 10 m) is set on the
     /// nearest floor under the place 9.9 m above it; any other point stays as authored.
     fn settle_spawn(&mut self, at: [f64; 3]) -> [f64; 3] { at }
-    /// Whether a soldier set down at the settled 2005 spawn point `at` is shut in, with no walk from it to the
-    /// planning graph ([`SpawningWorld::shut_in`]).
+    /// Whether the soldier would intersect scenery or be shut in ([`SpawningWorld::shut_in`]).
     fn spawn_shut_in(&mut self, _at: [f64; 3]) -> bool { false }
     /// Whether a class's body is a droideka's.
     fn droideka_class(&mut self, _class: Option<StrId>) -> bool { false }
@@ -176,7 +175,7 @@ impl<S: Services> SpawningWorld for World<'_, S> {
         if self.services.rule_events().is_some() { self.services.settle_spawn(at) } else { at }
     }
     fn shut_in(&mut self, at: [f64; 3]) -> bool {
-        self.services.rule_events().is_some() && self.services.spawn_shut_in(at)
+        self.services.spawn_shut_in(at)
     }
     fn spawn_goal(&mut self, s: &Store, r: Ref<Character>) -> Option<[f64;3]> {
         if self.prepared.enhanced {spawning::objective_position(s,r,self)}else{None}

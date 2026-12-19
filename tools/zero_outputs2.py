@@ -323,7 +323,9 @@ def relative_name(name):
 # step and the menu's content additions add to a library prepared before it existed (tools/zero_sun.py). A
 # library plays with or without them, so they never decide whether a step is done. The client's own check of a
 # library leaves the same folder out (UNLISTED in rust/bfe-desktop/src/swbf2_tree.rs): one rule on both sides.
-UNLISTED = ("common/sky",)
+STEP_EXTRAS = ("common/sky",)
+# Voice streams are installed once after the maps, outside individual steps.
+UNLISTED = (*STEP_EXTRAS, "audio/voices")
 
 
 def unlisted(rel):
@@ -351,7 +353,7 @@ def listed(rows):
 def install_unlisted(root, work):
     """Move the unlisted files a step wrote in its working folder into the library (the shared step's list
     of suns), so a new preparation has them at once."""
-    for top in UNLISTED:
+    for top in STEP_EXTRAS:
         source = work / top
         if not source.is_dir():
             continue

@@ -205,6 +205,28 @@ fn debris_fire_and_arcs_respect_occlusion_soft_particles_and_release() {
     ];
     data.extend([0, 1, 2, 1, 3, 2].map(f32::from_bits));
     assert_eq!(data.len(), 87);
+    // Isolate a large delayed flash. The green wall should stay untouched
+    // until birth, and outside the circular halo even at peak intensity.
+    rows[fx::IN_DRAWS] = 1.;
+    let mut delayed = data.clone();
+    delayed[3] = 0.21;
+    delayed[8..10].fill(0.5);
+    delayed[14] = 1.6;
+    world.options.soft_particles = false;
+    for clock in [0.2, 0.21] {
+        delayed[16] = clock;
+        world.set_destruction(Some([3, 5, 3]), &rows, &delayed);
+        let resident = world
+            .prepare(&device, &queue, &pipeline, &mut actors)
+            .unwrap();
+        pipeline.draw(&device, &queue, resident, &view, &target);
+        let pixels = read_pixels(&device, &queue, &target.color);
+        let rgba = pixels.as_chunks::<4>().0;
+        assert_eq!(rgba[24 * 64 + 16][0] > 0, clock >= delayed[3]);
+        // Inside the quad but beyond its radius, near the right edge.
+        assert_eq!(rgba[18 * 64 + 31], [0, 255, 0, 255]);
+    }
+    rows[fx::IN_DRAWS] = 3.;
     for (soft, hidden, clear) in [
         (false, false, false),
         (true, false, false),

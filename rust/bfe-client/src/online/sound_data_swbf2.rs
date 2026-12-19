@@ -1,6 +1,7 @@
 //! 2005 (`GameFamily::Swbf2`) sound manifest, bank, stream, combo, and region loader.
-//! Kept beside `sound_data.rs` so the 2004 preparation path stays completely unchanged.
+//! Both games share the stream reader and optional voice packs in `sound_data::streams`.
 
+use super::sound_data::streams::{append_variants, is_voice_stream, parse_stream_manifest, segment_source, VoicePack};
 use super::sound_data::{hash, key_hash, Prepared, SpaceBox, Swbf2HeroAudioClass};
 use audio::output::Output;
 use audio_control::acoustics::Room;
@@ -82,24 +83,6 @@ fn parse_raw_hex_or_hash(s: &str) -> u32 {
         u32::from_str_radix(s, 16).unwrap_or_else(|_| zero_hash(s))
     } else {
         zero_hash(s)
-    }
-}
-
-fn json_nonneg_usize(v: Option<&Value>) -> Option<usize> {
-    let n = v.and_then(Value::as_f64)?;
-    if n.is_finite() && n >= 0.0 && n.fract() == 0.0 && n <= usize::MAX as f64 {
-        Some(n as usize)
-    } else {
-        None
-    }
-}
-
-fn json_nonneg_int_f64(v: Option<&Value>) -> Option<f64> {
-    let n = v.and_then(Value::as_f64)?;
-    if n.is_finite() && n >= 0.0 && n.fract() == 0.0 {
-        Some(n)
-    } else {
-        None
     }
 }
 
@@ -1718,64 +1701,6 @@ fn capture_inputs(content: &BattleContent) -> Result<SoundInputs, String> {
     })
 }
 
-struct ParsedStream {
-    bin_name: String,
-    channels: usize,
-    substreams: usize,
-    interleave: usize,
-    segments: Vec<ParsedStreamSegment>,
-}
-
-struct ParsedStreamSegment {
-    key: String,
-    offset_f: f64,
-    size: usize,
-    frames: f64,
-    rate: f64,
-}
-
-fn parse_stream_manifest(raw: &[u8], fallback_name: &str) -> Result<ParsedStream, String> {
-    let ordered = bfe_content::json::parse_bytes(raw).map_err(|e| e.to_string())?;
-    let channels = json_nonneg_usize(ordered.get("channels")).unwrap_or(1);
-    let substreams = json_nonneg_usize(ordered.get("substreams")).unwrap_or(1);
-    let interleave = json_nonneg_usize(ordered.get("substreamInterleave")).unwrap_or(0);
-    if channels == 0 || substreams == 0 || channels * substreams > 12 || (substreams > 1 && interleave == 0) {
-        return Err("invalid stream channel layout".into());
-    }
-    let bin_name = ordered
-        .get("name")
-        .and_then(Value::as_str)
-        .unwrap_or(fallback_name)
-        .to_string();
-    let mut segments = Vec::new();
-    for (seg_key, entry) in ordered
-        .get("segments")
-        .and_then(Value::as_object)
-        .into_iter()
-        .flat_map(|o| o.entries())
-    {
-        let offset_f = json_nonneg_int_f64(entry.at(0)).ok_or("invalid stream offset")?;
-        let size = json_nonneg_usize(entry.at(1)).ok_or("invalid stream length")?;
-        let frames = entry.at(2).and_then(Value::as_f64).unwrap_or(0.0);
-        let rate = entry.at(3).and_then(Value::as_f64).ok_or("invalid stream rate")?;
-        // Skip zero-length placeholder segments present in some 2005 streams.
-        if size == 0 || !frames.is_finite() || frames <= 0.0 {
-            continue;
-        }
-        if !(8000. ..=192000.).contains(&rate) || size > 256 << 20 {
-            return Err("stream segment exceeds bounds".into());
-        }
-        segments.push(ParsedStreamSegment {
-            key: seg_key.to_string(),
-            offset_f,
-            size,
-            frames,
-            rate,
-        });
-    }
-    Ok(ParsedStream { bin_name, channels, substreams, interleave, segments })
-}
-
 /// A mission's sound record: its sub-level's `sound.json`, with the mission's own parts over it
 /// where the tools wrote them (`<mission>.json`, from tools generation 15). Several maps' missions
 /// share a sub-level (the space battles), and its `sound.json` holds the map parts of whichever
@@ -1798,7 +1723,7 @@ fn sound_record(library: &Library, level: &str, mission: &str) -> Result<Value, 
 }
 
 impl SoundInputs {
-    fn build(mut self) -> Result<Prepared, String> {
+    fn build(mut self, language: &str) -> Result<Prepared, String> {
         let library = Library::new(&self.content_root, false, 1, 0)?;
         let index: serde_json::Value =
             serde_json::from_slice(&library.read("audio/index.json")?).map_err(|e| e.to_string())?;
@@ -1943,11 +1868,12 @@ impl SoundInputs {
         let mut voice_segments = Vec::new();
         let mission_stream_calls = live_streams
             .or_else(|| baked_mission.and_then(|m| m.get("streams")).and_then(Value::as_array));
+        let voices = VoicePack::open(&library, language, GameFamily::Swbf2);
         for name in &stream_list {
             let Ok(raw) = library.read(&format!("audio/streams/{name}.json")) else {
                 continue;
             };
-            let parsed = parse_stream_manifest(&raw, name)?;
+            let parsed = parse_stream_manifest(&raw, name, GameFamily::Swbf2)?;
             let id = stream_ids.len();
             stream_ids.insert(key_u32(name), id);
             let slots = mission_stream_calls
@@ -1965,75 +1891,29 @@ impl SoundInputs {
             )?;
             runtime.phase.swbf2_mut().unwrap().director.bind_stream_group(id, id);
 
-            let is_vo = name.ends_with("_vo") || name.contains("_vo_");
+            if parsed.segments.is_empty() {
+                continue;
+            }
+            let is_vo = is_voice_stream(name);
+            let voice = voices.as_ref().and_then(|pack| pack.stream(&library, name, &parsed));
+            let original = library.path(&format!("audio/streams/{}.bin", parsed.bin_name))?;
             let enh_stream = enhanced_manifest
                 .as_ref()
                 .and_then(|m| m.get("streams"))
                 .and_then(|s| s.get(name.as_str()));
-            let mut stream_file: Option<PathBuf> = None;
-            let chunk = parsed.interleave * parsed.substreams;
-            for seg in parsed.segments {
-                let length = if parsed.substreams > 1 && chunk > 0 {
-                    seg.size.div_ceil(chunk) * chunk
-                } else {
-                    seg.size
-                };
-                let file = match &stream_file {
-                    Some(path) => path.clone(),
-                    None => {
-                        let path = library.path(&format!("audio/streams/{}.bin", parsed.bin_name))?;
-                        stream_file = Some(path.clone());
-                        path
-                    }
-                };
+            for segment in &parsed.segments {
+                let (file, seg, enh_entry) = segment_source(voice.as_ref(), &original, segment, enh_stream);
                 let segment = segments.len();
-                let enh_entry = enh_stream.and_then(|s| s.get(seg.key.as_str()));
-                segment_ids.insert((id, seg.key), segment);
+                segment_ids.insert((id, seg.key.clone()), segment);
                 let mut row = [-1.; segment::STRIDE];
                 row[segment::STREAM] = id as f64;
                 row[segment::SAMPLE] = segment as f64;
                 row[segment::DURATION] = seg.frames / parsed.substreams as f64 / seg.rate;
                 row[segment::CHANNELS] = (parsed.channels * parsed.substreams) as f64;
-                if let Some(enh_entry) = enh_entry.filter(|e| !e["fallback"].as_bool().unwrap_or(true)) {
-                    let gain_db = enh_entry["playback_db"].as_f64().unwrap_or(0.);
-                    let mut first_at = -1.;
-                    for (layout, file) in enh_entry["files"].as_object().into_iter().flatten() {
-                        let Some(file) = file.as_str() else { continue };
-                        let Ok(path) = library.path(&format!("audio/enhanced/{level}/{file}")) else {
-                            continue;
-                        };
-                        let at = variants.len() as f64;
-                        variants.push(super::stream_assets::Variant::new(
-                            path,
-                            gain_db,
-                            layout,
-                            enh_entry["kind"].as_str(),
-                        ));
-                        if first_at < 0. {
-                            first_at = at;
-                        }
-                        match layout.as_str() {
-                            "stereo" => row[segment::STEREO] = at,
-                            "5.1" => row[segment::SURROUND6] = at,
-                            "7.1" => row[segment::SURROUND8] = at,
-                            _ => {}
-                        }
-                    }
-                    super::stream_assets::add_upmixed_layouts(&mut variants, &mut row,
-                        [segment::STEREO, segment::SURROUND6, segment::SURROUND8], enh_entry["kind"].as_str());
-                    row[segment::FIRST] = first_at;
-                }
+                append_variants(&library, level, enh_entry, &mut variants, &mut row);
                 import(&mut runtime, import::SEGMENT, &row)?;
                 voice_segments.push(is_vo);
-                segments.push(super::stream_assets::Segment {
-                    file,
-                    offset: seg.offset_f as _,
-                    length,
-                    rate: seg.rate,
-                    channels: parsed.channels,
-                    substreams: parsed.substreams,
-                    interleave: parsed.interleave,
-                });
+                segments.push(parsed.asset(file, seg));
             }
         }
 
@@ -3321,7 +3201,11 @@ impl SoundInputs {
 
 /// Prepares a 2005 battle's audio runtime, bank samples, streams, classes, combos, and regions.
 pub fn prepare(content: &BattleContent) -> Result<Prepared, String> {
-    capture_inputs(content)?.build()
+    prepare_with_language(content, "")
+}
+
+pub(super) fn prepare_with_language(content: &BattleContent, language: &str) -> Result<Prepared, String> {
+    capture_inputs(content)?.build(language)
 }
 
 /// Captures the in-memory inputs from `content` and runs 2005 audio preparation
@@ -3329,11 +3213,20 @@ pub fn prepare(content: &BattleContent) -> Result<Prepared, String> {
 pub fn spawn_prepare(
     content: &BattleContent,
 ) -> Result<std::thread::JoinHandle<Result<Prepared, String>>, String> {
+    spawn_prepare_with_language(content, "")
+}
+
+/// Like `spawn_prepare`, with a local voice language selected for this battle.
+pub fn spawn_prepare_with_language(
+    content: &BattleContent,
+    language: &str,
+) -> Result<std::thread::JoinHandle<Result<Prepared, String>>, String> {
     let inputs = capture_inputs(content)?;
+    let language = language.to_owned();
     std::thread::Builder::new()
         .name("bfe-battle-sound".into())
         .stack_size(8 << 20)
-        .spawn(move || inputs.build())
+        .spawn(move || inputs.build(&language))
         .map_err(|e| format!("cannot start sound preparation: {e}"))
 }
 
@@ -3467,35 +3360,6 @@ mod tests {
         assert_eq!(data.table("SoundStreamProperties").len(), 2);
         // Kinds the rule was not read for keep the later definition, as before.
         assert_eq!(number(data.object("Music", "0x00000030").unwrap().get("Gain")), 0.9);
-    }
-
-    #[test]
-    fn parse_stream_manifest_single_pass_preserves_order_and_validates() {
-        let raw = br#"{
-            "name": "synth_stream",
-            "channels": 2,
-            "substreams": 1,
-            "substreamInterleave": 0,
-            "segments": {
-                "seg_b": [1024, 4096, 2048, 22050],
-                "seg_empty": [5120, 0, 0, 22050],
-                "seg_a": [5120, 8192, 4096, 44100]
-            }
-        }"#;
-        let parsed = parse_stream_manifest(raw, "fallback").unwrap();
-        assert_eq!(parsed.bin_name, "synth_stream");
-        assert_eq!(parsed.channels, 2);
-        assert_eq!(parsed.segments.len(), 2);
-        assert_eq!(parsed.segments[0].key, "seg_b");
-        assert_eq!(parsed.segments[0].offset_f, 1024.0);
-        assert_eq!(parsed.segments[0].size, 4096);
-        assert_eq!(parsed.segments[1].key, "seg_a");
-        assert_eq!(parsed.segments[1].rate, 44100.0);
-
-        let bad_rate = br#"{"segments":{"x":[0,16,8,1000]}}"#;
-        assert!(parse_stream_manifest(bad_rate, "bad").is_err());
-        let bad_offset = br#"{"segments":{"x":[-1,16,8,22050]}}"#;
-        assert!(parse_stream_manifest(bad_offset, "bad").is_err());
     }
 
     #[test]

@@ -403,6 +403,14 @@ pub struct Aim {
     pub point: [f64; 3],
     pub project_x: bool,
 }
+/// The two health bars can change owners independently of the camera or seat number.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct HealthSubject {
+    soldier: (u32, u32),
+    remote: Option<(u16, u32)>,
+    mount: Option<(u32, u32, u32)>,
+}
+
 pub struct Hud {
     // What a 2005 battle's screens call each weapon, by definition; empty in a
     // 2004 battle.
@@ -415,9 +423,7 @@ pub struct Hud {
     pub quads: usize,
     pub frames: u64,
     pub teams: [[f64; 4]; 8],
-    // What he sat in when the HUD was last told (kind, id, life); the outer
-    // None is a battle whose HUD has not been woken yet.
-    seat: Option<Option<(u32, u32, u32)>>,
+    health_subject: Option<HealthSubject>,
     radar: super::radar::Teams,pub map:Option<[f64;5]>,posts:Vec<Post>,max_health:Vec<f64>,unit_defs:Vec<[f64;U::WORDS]>,
     pub countdown:f64,
     // The host's spawn protection seconds left for the player's own soldier.
@@ -1180,7 +1186,7 @@ impl Prepared {
             quads: 0,
             frames: 0,
             teams: [[0.; 4]; 8],
-            seat: None,radar:self.radar,map:self.map,posts,max_health:self.max_health,unit_defs:self.unit_defs,countdown:f64::NAN,spawn_countdown:SpawnCountdown::default(),losing:false,
+            health_subject: None,radar:self.radar,map:self.map,posts,max_health:self.max_health,unit_defs:self.unit_defs,countdown:f64::NAN,spawn_countdown:SpawnCountdown::default(),losing:false,
             over: false,
             game_over: false,
             finished: false,
@@ -1558,6 +1564,17 @@ impl Hud {
     }
 
     pub fn frame(&mut self, bridge: &mut Bridge, receiver: &Receiver, prediction: &Replay, dt: f64) {
+        // Reset before this frame's events, so a new life, remote or hull starts
+        // with its own health baseline. Changing seats on the same hull keeps it.
+        let subject = HealthSubject {
+            soldier: (receiver.own.id as u32, receiver.own.generation as u32),
+            remote: receiver.own.remote.map(|(id, generation, _)| (id, generation)),
+            mount: receiver.own.mount.map(|(id, generation, _)| (receiver.own.mount_kind, id, generation)),
+        };
+        if self.health_subject != Some(subject) {
+            self.health_subject = Some(subject);
+            bridge.hud_model_observe(C::WAKE, 0., 0., 0., 0.);
+        }
         // Received combat facts raise their HUD events first, as the client
         // applies its packets before the frame's own HUD update.
         self.feed.frame(&mut bridge.hud_model, receiver, &self.radar);
@@ -1772,15 +1789,6 @@ impl Hud {
         if self.score != Some(score) {
             self.score = Some(score);
             self.feed.raise(&mut bridge.hud_model, "stats", C::STATS, score);
-        }
-        // PlayerCombat.updateHud: setVehicle first. Taking or leaving a
-        // vehicle or turret brings every panel back in, as does the first
-        // frame of a battle (BattleHud is woken once when the game is made).
-        // Another seat of the same vehicle is not a change.
-        let seat = receiver.own.mount.map(|lease| (receiver.own.mount_kind, lease.0, lease.1));
-        if self.seat != Some(seat) {
-            self.seat = Some(seat);
-            bridge.hud_model_observe(C::WAKE, 0., 0., 0., 0.);
         }
         // setPlayer runs every frame: HudModel compares against the health
         // it last showed, which a wake has just forgotten.
@@ -3112,7 +3120,7 @@ mod heading_tests {
             quads: 0,
             frames: 0,
             teams: [[0.; 4]; 8],
-            seat: None,
+            health_subject: None,
             radar: super::super::radar::Teams::default(),
             map: None,
             posts: Vec::new(),

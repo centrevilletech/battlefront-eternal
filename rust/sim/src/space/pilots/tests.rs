@@ -2881,6 +2881,22 @@ fn the_seat_keys_pass_a_persons_seat_and_trade_places_with_a_bot() {
 }
 
 #[test]
+fn boarding_a_high_landed_hull_counts_the_soldiers_body() {
+    let raised = SpaceFlightProfile {
+        landed_height: Some(4.),
+        contact_bounds_min: [-2., -1., -2.],
+        contact_bounds_max: [2., 1., 2.],
+        ..fighter_profile()
+    };
+    let (mut w, keys) = scene(vec![raised], &[(0, 1, [0.; 3])], &[(1, [2.5, 0., 0.])], &[], |_, _| Vec::new());
+    let person = &keys[0];
+    w.sim.store.unit.get_mut(person.reference()).unwrap().human = true;
+    let f = &w.space().unwrap().fighters[0];
+    assert!(f.position[1] - 1. > super::super::PROVISIONAL_BOARDING_REACH);
+    assert_eq!(w.space_board_person(person, 0).map(|s| s.seat), Some(0));
+}
+
+#[test]
 fn a_person_beside_a_large_craft_boards_it_not_a_small_one_whose_middle_is_nearer() {
     let large = SpaceFlightProfile { contact_bounds_min: [-12.0, -2.0, -6.0], contact_bounds_max: [12.0, 2.0, 6.0], ..fighter_profile() };
     let (mut w, keys) = scene(vec![fighter_profile(), large], &[(0, 1, [0.0; 3]), (1, 1, [18.0, 0.0, 0.0])], &[(1, [8.0, 0.0, 0.0])], &[], |_, _| Vec::new());

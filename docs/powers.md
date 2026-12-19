@@ -188,6 +188,12 @@ soldier phase which lives a choke holds, and a `PowerHost` supplies what only
 the soldier phase knows (a roll, a guard) and wraps each hit for its journal.
 `Powers::log` keeps the latest power events for presentation and
 measurement, and `powers::effects_in` the modifiers and holds on each life.
+Every viewer receives the casts, hits, throws, blocks, burns and buffs
+(`powers::drain_published_in`); a buff names each body an aura reached, and
+the viewer shows on it the glow its class names for a buffed soldier
+(`BuffOffenseEffect`, `BuffDefenseEffect`, `BuffHealthEffect`, or the aura
+ordnance's own) for as long as each modifier lasts, until the body dies. With
+award effects off those glows are not drawn.
 `powers::reserve_in` grows the per-life storage when the battle's unit slots
 grow; whatever is running keeps running.
 

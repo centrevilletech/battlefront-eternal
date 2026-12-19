@@ -8,6 +8,19 @@ pub struct Field {
     pub bytes: [u8; l::FIELD_PAYLOAD],
     pub length: usize,
 }
+impl Field {
+    /// The hero flag belongs to a unit life, independent of its class.
+    pub(crate) fn awarded_hero(&self) -> Option<((u32, u32), bool)> {
+        use bfe_presentation::network_layout::net_kind as k;
+        if self.row[r::KIND] != f64::from(k::SUMMARY) || self.row[r::SCHEMA] != 6. {
+            return None;
+        }
+        let bytes = self.bytes.get(..self.length)?;
+        let (id, _) = super::hud_feed::unit_slot(&self.row, bytes)?;
+        Some(((id, self.row[r::GENERATION] as u32), bytes[4] & 1 != 0))
+    }
+}
+
 impl Default for Field {
     fn default() -> Self {
         Self { row: [0.; r::STRIDE], bytes: [0; l::FIELD_PAYLOAD], length: 0 }

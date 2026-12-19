@@ -23,6 +23,14 @@ impl Posts {
         let first=self.definitions.iter().position(|d|d.name.as_deref().unwrap_or("undefined")==name).unwrap_or(index);
         self.names.push(first as u32);self.definitions.push(definition);Ok(index)
     }
+    /// Replace both patrol sources when a script moves or disables capture.
+    pub(crate) fn set_capture(&mut self, index: usize, region: Option<&crate::gen::Built>) {
+        let post = &mut self.definitions[index];
+        post.ai.capture = region.map(|r| crate::ai::control::world::CaptureSnap { center: v3(r.center), half: r.half });
+        post.capture = region.map(|r| Rc::new(RawCapture {
+            center: Some(r.center), half: Some(r.half), matrix: None, size: None,
+        }));
+    }
     pub fn name_id(&self,index:usize)->u32 {self.names[index]}
     pub fn read(&self,store:&Store,population:&Population,index:usize,facts:&dyn Facts)->Option<PostSnap> {
         let definition=self.definitions.get(index)?;

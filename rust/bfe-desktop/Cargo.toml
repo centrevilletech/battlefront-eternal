@@ -17,6 +17,7 @@ crate-type = ["rlib"]
 update-test-key = []
 
 [dependencies]
+inno-data = { git = "https://github.com/centrevilletech/inno-data", rev = "328aa1097ec3ec2421f077e3d505fd208fb3e8f8" }
 base64 = "0.22"
 basis-transcode = { path = "../basis-transcode" }
 bfe-family = { path = "../bfe-family" }
@@ -37,7 +38,7 @@ image-webp = "=0.2.4"
 lzma-rust2 = { version = "0.26", default-features = false, features = ["std"] }
 png = "0.18"
 # Tag v0.1.0 (safe Rust, BSD-2-Clause, no dependencies): the mod manager's RAR reader.
-rar-reader = { git = "https://github.com/centrevilletech/rar-reader", rev = "8dcf66ab6b5a94b49bdffef077047595c6d994c6" }
+rar-reader = { git = "https://github.com/centrevilletech/rar-reader", rev = "77cbf5f40e8ecef80437387cd05968524d63806a" }
 same-file = "1"
 tempfile = "3"
 serde = { version = "1", features = ["derive"] }

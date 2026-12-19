@@ -63,7 +63,7 @@ pub(super) fn capture(
         let world = Runtime::new(*setup.engine, *setup.admission, CLOCK_START_MS, CLOCK_UNIX_MS)?;
         let textures = crate::scene::TextureOptions::discover(&load(), compress);
         let prepared = Scene::prepare_scripted(
-            &root, &selection.map, &journal.resources.query, &journal.resources.mission_json, textures, true,
+            &root, &selection.map, &journal.resources.query, &journal.resources.mission_json, textures, true, "",
         )?;
         let (scene, camera) = crate::loading_work::finish(Scene::open_prepared(prepared, opts.size, load))?;
         (world, scene, camera)
@@ -95,7 +95,7 @@ pub(super) fn capture(
         )?;
         let query = format!("?map={map}&side={side}&ai=classic&seed=7&heroes=on");
         let textures = crate::scene::TextureOptions::discover(&load(), compress);
-        let prepared = Scene::prepare_online(root, &query, textures)?;
+        let prepared = Scene::prepare_online(root, &query, textures, "")?;
         let (scene, camera) = crate::loading_work::finish(Scene::open_prepared(prepared, opts.size, load))?;
         (world, scene, camera)
     };

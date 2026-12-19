@@ -7,6 +7,10 @@ from zero_hud_chunks2 import ConfigError, checked_chunks
 from zero_model import model_box, parse_segment
 
 
+class _CoverageLimit(ConfigError):
+    """The projection would visit too many triangle bounding-box samples."""
+
+
 def parts(data, fields, budget):
     bounds = next(((b, e) for tag, b, e in fields if tag == b"INFO"), None)
     if bounds is None:
@@ -92,7 +96,7 @@ def raster(parts, texture, limit=128):
             yy = range(max(0, int(min(ay, by, cy))), min(height, math.ceil(max(ay, by, cy)) + 1))
             remaining -= len(xx) * len(yy)
             if remaining < 0:
-                raise ConfigError("excessive icon coverage")
+                raise _CoverageLimit("excessive icon coverage")
             for j in yy:
                 for i in xx:
                     u = ((by-cy)*(i+.5-cx)+(cx-bx)*(j+.5-cy))/det
@@ -207,7 +211,7 @@ def raster_oriented(parts, texture, rotation, limit=128):
             yy = range(max(0, int(min(ay, by, cy))), min(height, math.ceil(max(ay, by, cy)) + 1))
             remaining -= len(xx) * len(yy)
             if remaining < 0:
-                raise ConfigError("excessive icon coverage")
+                raise _CoverageLimit("excessive icon coverage")
             for j in yy:
                 for i in xx:
                     u = ((by - cy) * (i + .5 - cx) + (cx - bx) * (j + .5 - cy)) / det
@@ -233,3 +237,65 @@ def raster_oriented(parts, texture, rotation, limit=128):
                     out[offset + 2] = min(255, int(rgb[2] * shade))
                     out[offset + 3] = 255
     return width, height, out
+
+
+def _resolve_equipment(width, height, src):
+    """Resolve 2x2 samples in premultiplied alpha, returning the HUD's straight RGBA.
+
+    Both the rasterizer and the HUD use a *one* texel border. Start inside it,
+    pairing an odd last sample with the far transparent border if necessary.
+    """
+    w, h = (width - 1) // 2 + 2, (height - 1) // 2 + 2
+    out = bytearray(4 * w * h)
+    stride = 4 * width
+    for y in range(1, h - 1):
+        for x in range(1, w - 1):
+            i = (2 * y - 1) * stride + 4 * (2 * x - 1)
+            j = i + stride
+            a, b, c, d = src[i + 3], src[i + 7], src[j + 3], src[j + 7]
+            total = a + b + c + d
+            if not total:
+                continue
+            k = 4 * (w * y + x)
+            out[k + 3] = (total + 2) // 4
+            for channel in range(3):
+                value = (src[i + channel] * a + src[i + 4 + channel] * b
+                         + src[j + channel] * c + src[j + 4 + channel] * d)
+                out[k + channel] = (value + total // 2) // total
+    # The HUD filters straight RGBA. Extend edge colour into clear neighbours
+    # so even a perfectly horizontal or vertical edge won't fade to black.
+    row = 4 * w
+    neighbours = (-row - 4, -row + 4, row - 4, row + 4, -row, row, -4, 4)
+    for k in range(0, len(out), 4):
+        if out[k + 3]:
+            for offset in neighbours:
+                p = k + offset
+                if not out[p + 3]:
+                    out[p:p + 3] = out[k:k + 3]
+    return w, h, out
+
+
+def equipment(parts, texture, bounds, rotation=None, *, available=None):
+    """Render a weapon once, in the same plane and pose as its original icon."""
+    def project(limit):
+        if rotation is None:
+            return raster(parts, texture, limit)
+        return raster_oriented(parts, texture, rotation, limit)
+
+    if bounds and (available is None or available > 0):
+        left, bottom, right, top = bounds
+        major, minor = sorted((right - left, top - bottom), reverse=True)
+        if minor > 0:
+            # Spend about the same number of texels on a long rifle and a
+            # round grenade. Cap the longest side even for very thin models.
+            side = min(512, round(192 * math.sqrt(major / minor)))
+            try:
+                samples = project(2 * (side - 2) + 2)
+            except _CoverageLimit:
+                # A dense mod mesh may fit only at the original resolution.
+                samples = None
+            if samples:
+                icon = _resolve_equipment(*samples)
+                if (available is None or icon[0] * icon[1] <= available) and any(icon[2][3::4]):
+                    return icon
+    return project(128)

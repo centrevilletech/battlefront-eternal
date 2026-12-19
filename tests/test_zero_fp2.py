@@ -2,11 +2,13 @@
 
 import array
 import json
+import os
 from pathlib import Path
 import struct
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
@@ -105,6 +107,15 @@ def _make_zaf(bank_name, joints):
 
 
 class ZeroFp2Tests(unittest.TestCase):
+    def test_missing_arms_model_is_third_person_only_for_mods(self):
+        reasons = {}
+        with mock.patch.dict(os.environ, {"BFE_MOD_ADDONS": "", "BFE_MOD_REPLACES": ""}):
+            with self.assertRaisesRegex(ValueError, "missing model"):
+                zero_fp2._missing_arms(reasons, "reed/guard", "reed/arms;mitts", "model")
+            os.environ["BFE_MOD_ADDONS"] = "reed"
+            zero_fp2._missing_arms(reasons, "reed/guard", "reed/arms;mitts", "model")
+        self.assertIn("mitts", reasons["reed/guard"])
+
     def test_requested_roster_distinguishes_geometry_from_an_absent_class(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

@@ -1,8 +1,8 @@
 //! The effects the map's placed objects carry:
 //! torches, campfires, smoke, mist, waterspouts, steam vents and fountains.
 //! Each plays its stock effect while it is in view, out to the near scene's
-//! end, and is killed when it leaves; on entering view it is stepped ahead
-//! by up to its particles' lifetime, so a torch is already burning.
+//! end. Continuous sources stop on leaving view and warm up on return,
+//! so a torch is already burning. Timed bursts finish and rest off screen.
 //! Enhanced vents and fountains publish one volume or jet source in
 //! place of the stock effect, even when both eyes see the same source.
 use super::effects::Spawner;
@@ -249,7 +249,7 @@ impl MapEffects {
         self.camera = Some((std::array::from_fn(|i| camera[i]), eye));
     }
 
-    /// Start the effects that came into view and kill the ones that left.
+    /// Update visible effects and let timed bursts finish outside the view.
     pub fn update(&mut self, effects: &mut Spawner, dt: f64) {
         for attachment in &self.attachments {
             let i = &self.instances[attachment.effect];
@@ -338,20 +338,23 @@ impl MapEffects {
                         self.started += 1;
                     }
                 }
-                (false, Some(handle)) => {
-                    effects.kill(handle);
-                    i.handle = None;
-                    i.rested = 0.;
-                }
-                (true, Some(handle)) if i.repeat > 0. && !effects.playing(handle) => {
-                    i.rested += dt;
-                    if i.rested >= i.repeat {
+                // Turning away from a lava burst must not reset the timer
+                // and immediately replay its flash when the camera returns.
+                // Finish the current burst, but start no new ones off screen.
+                (_, Some(handle)) if i.repeat > 0. && !effects.playing(handle) => {
+                    i.rested = (i.rested + dt).min(i.repeat);
+                    if visible && i.rested >= i.repeat {
                         i.rested = 0.;
                         i.handle = effects.start_turned(i.group, i.position, [0.; 3], i.turn, at as u32 + 1);
                         if i.handle.is_some() {
                             self.started += 1;
                         }
                     }
+                }
+                (false, Some(handle)) if i.repeat <= 0. => {
+                    effects.kill(handle);
+                    i.handle = None;
+                    i.rested = 0.;
                 }
                 _ => {}
             }
@@ -362,6 +365,7 @@ impl MapEffects {
     pub fn reset(&mut self, effects: &mut Spawner) {
         self.tracked = None;
         for i in &mut self.instances {
+            i.rested = 0.;
             if let Some(handle) = i.handle.take() {
                 effects.kill(handle);
             }

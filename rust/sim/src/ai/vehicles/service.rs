@@ -1152,24 +1152,57 @@ pub trait VehicleServices: VehicleStorage {
         false
     }
 
-    /// reachable(entry): soldiers can reach where the vehicle sits (the
-    /// barriers clear at 2 m, then at its own traversal radius).
+    /// The usual check leaves room for the whole vehicle. For an empty 2004 tank or walker
+    /// parked against a planning barrier, what matters is whether its boarder can walk up to it.
     fn reachable<W: World + ?Sized>(&self, w: &mut W, entry: Obj) -> bool {
         let e = w.unit(entry);
-        let r = match e.vehicle {
+        let (r, walk_up) = match e.vehicle {
             Some(h) => {
-                let size = w.hull(h).size;
-                hypot(size.x, size.z) * if e.kind == kind::HOVER { 0.5 } else { 0.25 }
+                let hull = w.hull(h);
+                let radius = hypot(hull.size.x, hull.size.z) * if e.kind == kind::HOVER { 0.5 } else { 0.25 };
+                let empty_ground = (e.kind == kind::HOVER || e.kind == kind::WALKER)
+                    && !hull.occupied && !hull.driver && !w.uses_swbf2();
+                (radius, empty_ground.then_some(hull.bound_radius))
             }
-            None => 0.0,
+            None => (0.0, None),
         };
         let p = crate::ai::nav::math::Vec3::new(e.position.x, e.position.y, e.position.z);
         let Some(nav) = w.nav() else { return true };
-        if !nav.barriers.point_clear(p, 2.0, 1).0 {
-            return false;
-        }
-        r <= 0.0 || nav.barriers.point_clear(p, r, 1).0
+        boarding_clear(&mut nav.barriers, p, r, walk_up)
     }
+}
+
+fn boarding_clear(
+    barriers: &mut crate::ai::nav::barriers::BarrierSet,
+    at: crate::ai::nav::math::Vec3,
+    radius: f64,
+    walk_up: Option<f64>,
+) -> bool {
+    if barriers.point_clear(at, 2.0, 1).0 && (radius <= 0.0 || barriers.point_clear(at, radius, 1).0) {
+        return true;
+    }
+    let Some(reach) = walk_up else { return false };
+    // The 2004 ground helper makes this same correction before it plans. A point pushed
+    // beyond boarding range by the barrier must not attract a crew.
+    let mut goal = at;
+    barriers.correct(&mut goal, crate::ai::nav::units::DEFAULT_RADIUS, 1)
+        && hypot(goal.x - at.x, goal.z - at.z) <= reach
+}
+
+#[test]
+fn a_parked_tank_can_call_a_crew_when_its_side_touches_a_barrier() {
+    use crate::ai::nav::{barriers::{barrier_from_record, BarrierRecord, BarrierSet}, math::Vec3};
+    let wall = BarrierRecord {
+        name: None,
+        xfrm: [1., 0., 0., 0., 1., 0., 0., 0., 1., 0., 0., 0.],
+        size: [6., 2., 8.],
+        flags: 1.,
+    };
+    let mut barriers = BarrierSet::new(vec![barrier_from_record(&wall, 0).unwrap()]);
+    let beside = Vec3::new(8.5, 0., 0.);
+    assert!(!boarding_clear(&mut barriers, beside, 4., None));
+    assert!(boarding_clear(&mut barriers, beside, 4., Some(4.)));
+    assert!(!boarding_clear(&mut barriers, Vec3::default(), 4., Some(4.)));
 }
 
 fn character_of<W: World + ?Sized>(w: &W, u: Obj) -> bool {

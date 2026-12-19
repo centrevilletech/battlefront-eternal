@@ -26,6 +26,7 @@ pub(super) fn view() -> BattleView<'static> {
         map_image: "paper",
         teams: [team(7), team(12)],
         body: None,
+        hurt_at: None,
         vehicle: None,
         aim: Aim::default(),
         target: None,

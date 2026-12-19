@@ -93,6 +93,11 @@ class SharedCopies(unittest.TestCase):
             (folder / "odd.png").write_bytes(png(5, size=3))
             self.run_encoder([folder], None)
             manifest = (folder / "ktx2.json").read_bytes()
+            # Files written in one clock tick can share an mtime. The cache
+            # deliberately rereads equal timestamps. Model settled inputs here.
+            stamp = (folder / "ktx2.json").stat().st_mtime_ns - 2_000_000_000
+            for source in folder.glob("*.png"):
+                os.utime(source, ns=(stamp, stamp))
             encoder = ktx2.Encoder("ktx", "v4.4.2")
             with patch.object(Path, "read_bytes", side_effect=AssertionError("read")):
                 again = ktx2.survey(folder, encoder, False)

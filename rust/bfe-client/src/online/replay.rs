@@ -591,7 +591,7 @@ impl Replay {
             .and_then(|m| m.get("maxFlyHeight"))
             .and_then(bfe_content::Value::as_f64)
             .unwrap_or(200.);
-        for c in &defs.classes {
+        for c in super::checkpoint::player_classes(&defs) {
             let Some(id) = c.registry_id else {
                 continue;
             };
@@ -637,7 +637,7 @@ impl Replay {
         if content.content.battle.family == bfe_family::GameFamily::Swbf2 {
             swbf2_classes = vec![None; defs.registry.classes.len() + 1];
             swbf2_melee_machines = vec![None; defs.registry.classes.len() + 1];
-            for c in &defs.classes {
+            for c in super::checkpoint::player_classes(&defs) {
                 match bfe_sim::movement::soldier::swbf2::classes::of_class(&content.content, &defs, c) {
                     Some(Ok(tuning)) => {
                         if let Some(id) = c.registry_id {

@@ -247,8 +247,8 @@ impl PowerState {
         let i = usize::from(index);
         let Phase::Windup { left: 0 } = self.phases[i] else { return };
         match def.effect {
-            Effect::Area(_) => {
-                if held {
+            Effect::Area(area) => {
+                if held || area.fire_on_press {
                     out.requests[i] = Some(Request::Acquire(index));
                     self.phases[i] = Phase::Hold { recheck: HOLD_RECHECK_TICKS };
                 } else {
@@ -324,7 +324,8 @@ impl PowerState {
             }
             // The selected power starts from the trigger while it is down and
             // unspent: a repeating trigger casts again for as long as it is held.
-            let start = input.selected == Some(index) && (input.pressed || input.held) && !self.spent;
+            let needs_press = matches!(def.effect, Effect::Area(area) if area.fire_on_press);
+            let start = input.selected == Some(index) && (input.pressed || (input.held && !needs_press)) && !self.spent;
             if start && self.phases[i] == Phase::Idle {
                 self.begin(kit, index, energy, tuning, &mut out);
             }

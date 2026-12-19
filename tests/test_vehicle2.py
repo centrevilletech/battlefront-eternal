@@ -13,7 +13,7 @@ from xform import IDENTITY, mul
 from extract_swbf2 import _write_classes
 from zero_hash import fnv1a
 from zero_swbf2 import resolve_class
-from zero_vehicle2 import pack_current, vehicle_pack, write_pack
+from zero_vehicle2 import _meshes, pack_current, vehicle_pack, write_pack
 
 
 def chunk(tag, data):
@@ -49,6 +49,18 @@ def sample_pack():
 
 
 class VehiclePackTests(unittest.TestCase):
+    def test_pinched_collision_loop_keeps_the_next_faces_triangle_range(self):
+        def leaf(*face):
+            return chunk(b"LEAF", bytes([len(face)]) + bytes(6) + struct.pack(f"<{len(face)}H", *face))
+
+        positions = (0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0, -1, 0, 0, -1, -1, 0, 0, -1, 0)
+        tree = leaf(0, 1, 3, 0, 4, 6) + leaf(0, 1, 2, 3)
+        data = chunk(b"coll", chunk(b"NAME", b"loom\0") + chunk(b"INFO", struct.pack("<I", 7)) +
+                     chunk(b"POSI", struct.pack("<21f", *positions)) + chunk(b"TREE", tree))
+        mesh, = _meshes([(data, [(0, len(data))])], {"loom"})["loom"]
+        self.assertEqual(mesh["polygons"], [(0, 1, 3), (0, 4, 6), (0, 1, 2, 3)])
+        self.assertEqual(mesh["indices"], [0, 1, 3, 0, 4, 6, 0, 1, 2, 0, 2, 3])
+
     def test_turret_classes_and_buildings_with_named_controls_get_sections(self):
         def obj(name, base, props):
             return {"name": name, "base": base, "props": props}

@@ -3,10 +3,10 @@
 use super::*;
 use crate::graphics::{
     actors::Actors,
+    bloom::HDR_FACTS,
     map::{Blend, Image, Lighting, Map, Mesh, Vertex},
     world::{Pipeline, Sample, World, IDENTITY},
 };
-use bfe_render::post_chain::layout::facts;
 
 const EDGE: u32 = 64;
 const CLEAR: [u8; 3] = [10, 15, 23];
@@ -264,7 +264,7 @@ fn textured_low_reaches_the_distant_bank_with_motion_and_without_scene_copies() 
     let gpu = Gpu::new();
     let mut world = scene(true, Vec::new());
     for wide in [false, true] {
-        world.set_post(wide, 1., false, 1., &[0.; facts::LEN]);
+        world.set_post(wide, 1., false, 1., &HDR_FACTS);
         for (eye, row) in [([2., 2., 2.], 48), ([2., 24.96875, 90.], 40)] {
             let view = camera_at(eye);
             gpu.draw(&mut world, &view, Quality::Low, true);
@@ -371,7 +371,7 @@ fn underwater_screen_follows_occupancy_and_keeps_desktop_reconstruction_pristine
     assert_eq!(draws, before + 1);
 
     world.water_frame.published.as_mut().unwrap().mode.ocean = false;
-    world.set_post(true, 1., false, 1., &[0.; facts::LEN]);
+    world.set_post(true, 1., false, 1., &HDR_FACTS);
     gpu.draw(&mut world, &wet, Quality::Ultra, true);
     let bloom = gpu.target.bloom.borrow();
     let wide = bloom.as_ref().unwrap().scene.texture();
@@ -393,7 +393,7 @@ fn ultra_samples_the_reflected_panel_in_the_surface_and_keeps_the_eyes_separate(
     }
     let mut world = scene(false, vec![wall]);
     let red = |world: &mut World, wide| {
-        world.set_post(wide, 1., false, 1., &[0.; facts::LEN]);
+        world.set_post(wide, 1., false, 1., &HDR_FACTS);
         gpu.draw(world, &view, Quality::Ultra, true);
         let bloom = gpu.target.bloom.borrow();
         let image = bloom

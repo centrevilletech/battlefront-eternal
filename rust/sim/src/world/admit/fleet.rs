@@ -962,10 +962,8 @@ fn gear_feet(world: &mut World, cx: &mut Cx, calls: &mut Vec<(Stage, &'static st
 
 /// The Poses LiveObjects' constructors make, in instance order (props.js
 /// ObjectivePost and AnimatedProp, traps.js Trap): `new Pose(bones,
-/// max(0, dummy root))` when the model has bones and the clip the kind
-/// plays: an ObjectivePost's idle or death clip, any clip of an
-/// AnimatedProp (its receipt is kept for the F4 birth, rows/battle/
-/// animated.rs), a trap's trigger or build clip.
+/// max(0, dummy root))` for a rigged animated prop, a post with an idle
+/// or death clip, or a trap with a trigger or build clip.
 fn prop_poses(world: &mut World, cx: &mut Cx, calls: &mut Vec<(Stage, &'static str, Call)>) -> Result<(), AdmitError> {
     let Some(props) = cx.battle.props.clone() else { return Ok(()) };
     let models = props.get("models");
@@ -980,7 +978,10 @@ fn prop_poses(world: &mut World, cx: &mut Cx, calls: &mut Vec<(Stage, &'static s
         let posed = match desc.get("base").and_then(Value::as_str).unwrap_or("") {
             "commandpost" => { let anim = desc.get("animation"); has(anim.and_then(|a| a.get("idle"))) || has(anim.and_then(|a| a.get("death"))) }
             "animatedprop" | "door" => {
-                if clips.is_some_and(|c| !c.list.is_empty()) {
+                // The 2004 client and F4 both keep every rigged prop in instance
+                // order. Doors without a clip still run proximity and collision
+                // against the bind pose, with the default opening duration.
+                if cx.battle.family == bfe_content::GameFamily::Swbf1 || clips.is_some_and(|c| !c.list.is_empty()) {
                     let (_, made) = super::rows::battle::animated::pose(world, cx, instance)?;
                     calls.extend(made);
                 }
@@ -1009,4 +1010,45 @@ fn walking_pose(world: &mut World, cx: &mut Cx, calls: &mut Vec<(Stage, &'static
     let root = bones.iter().position(|b| b.name.to_lowercase() == "dummyroot").map_or(-1.0, |i| i as f64);
     sample(world, cx, calls, "pose_new", Call { args: vec![bones.len() as f64, root], ..Default::default() })?;
     Ok(())
+}
+
+#[test]
+fn a_rigged_2004_door_without_a_clip_keeps_its_pose_and_proximity_trigger() {
+    use super::{rows::battle::animated, Options};
+    use bfe_content::{battle::{Battle, FetchLog, SideFiles}, content::Content, defs::Defs, files::MemFiles, mission::{Policy, Query}};
+    use std::rc::Rc;
+    let value = |s: &str| bfe_content::json::parse(s).unwrap();
+    let empty = || value("{}");
+    let props = value(r#"{
+        "models":{"gate":{"bones":[{"name":"hinge","parent":-1,"local":[1,0,0,0,0,1,0,0,0,0,1,0,2,0,0,1]}]}},
+        "instances":[{"base":"door","model":"gate","matrix":[1,0,0,0,0,1,0,0,0,0,1,0,3,0,0,1],
+            "animation":{"clips":["open"],"trigger":{"action":"open","node":"hinge","radius":2}}}]
+    }"#);
+    let side = SideFiles { name: "a".into(), dir: "/sides/a".into(), units_file: empty(), units: value(r#"{"soldier":{}}"#),
+        items: empty(), weapons: empty(), fire_points: empty(), weapon_buf: Rc::from([]), weapon_index_buf: Rc::from([]), fx: None };
+    let battle = Battle {
+        family: bfe_content::GameFamily::Swbf1, map: "test".into(), query_text: String::new(), query: Query::parse(""),
+        map_data: empty(), anim_meta: empty(), common: empty(), effects: empty(), world: value(r#"{"mission":{"sides":["a"]}}"#),
+        policy: Policy { screen: false, side: "a".into(), class_name: "soldier".into(), team: 1., post: None },
+        side: "a".into(), unit: "soldier".into(), soldier_def: empty(), anim_buf: Rc::from([]), coll_buf: Rc::from([]),
+        coll_index_buf: Rc::from([]), coll_poly_buf: Rc::from([]), ground_buf: Rc::from([]), ground_index_buf: Rc::from([]),
+        side_fx: None, props: Some(props), props_buf: None, props_index_buf: None, props_coll_buf: None, props_coll_index_buf: None,
+        props_coll_poly_buf: None, props_anim_buf: None, vehicle_dir: String::new(), vehicle_def: None, vehicle_bufs: None,
+        sides: vec![side], bodies: vec![], walkers: vec![], nav: None, ai_mission: None, class_data: vec![], nav_bin: None,
+        fetched: FetchLog::default(), swbf2: None,
+    };
+    let content = Content::build(battle).unwrap();
+    let defs = Defs::build(&content).unwrap();
+    let (files, options) = (MemFiles::default(), Options::default());
+    let mut world = World::new();
+    let mut cx = Cx::new(&content, &defs, &files, &options, world.sim.strings.clone());
+    prop_poses(&mut world, &mut cx, &mut Vec::new()).unwrap();
+    assert_eq!(animated::instances(&cx), [0]);
+    let (instance, pose) = cx.ids.animated_poses[0];
+    let setup = animated::birth(&mut world, &mut cx, instance, 0, pose, Some(Ref::new(0, 1)), &mut Call::default()).unwrap();
+    assert!(setup.birth.state.pose.is_some());
+    assert_eq!(setup.birth.state.body_enabled, Some(true));
+    assert!(setup.birth.settings.door);
+    assert!(setup.birth.settings.door_clip.is_none());
+    assert_eq!(setup.birth.settings.triggers[0].point, [5., 0., 0.]);
 }

@@ -63,8 +63,7 @@ fn map() -> MapEffects {
     }
 }
 
-#[test]
-fn a_turn_publishes_each_source_once_and_returning_to_mono_kills_the_stock_handle() {
+fn spawner() -> Spawner {
     let content = Content {
         definitions: vec![],
         groups: vec![vec![]],
@@ -77,7 +76,15 @@ fn a_turn_publishes_each_source_once_and_returning_to_mono_kills_the_stock_handl
         commands: 16,
         events: 8,
     };
-    let mut effects = Spawner::new(Presentation::new(content, limits));
+    let mut owner = Presentation::new(content, limits);
+    owner.input[frame::VERSION] = bfe_presentation::layout::VERSION as f64;
+    owner.input[frame::PRESENT] = 1.;
+    Spawner::new(owner)
+}
+
+#[test]
+fn a_turn_publishes_each_source_once_and_returning_to_mono_kills_the_stock_handle() {
+    let mut effects = spawner();
     let mut map = map();
     let base = view([0.; 3], 0., [-1., 1., 1., -1.]);
     map.view(&base.values, [0.; 3]);
@@ -126,4 +133,40 @@ fn even_a_map_without_emitters_clears_the_cached_pose_views() {
     map.tracked = Some(turned());
     map.view(&[0.; 32], [0.; 3]);
     assert!(map.tracked.is_none());
+}
+
+#[test]
+fn looking_away_does_not_replay_a_burst_or_skip_its_rest() {
+    let base = view([0.; 3], 0., [-1., 1., 1., -1.]);
+    let mut map = map();
+    map.instances.truncate(1);
+    map.instances[0].repeat = 5.;
+    map.view(&base.values, [0.; 3]);
+    let mut effects = spawner();
+    map.tracked = Some(turned());
+    map.update(&mut effects, 0.01);
+    let handle = map.instances[0].handle.unwrap();
+    map.view(&base.values, [0.; 3]);
+    map.update(&mut effects, 0.01);
+    assert_eq!(map.visible, 0);
+    assert_eq!(map.instances[0].handle, Some(handle));
+    assert_eq!(effects.owner.input[frame::COMMANDS], 2.);
+    // The empty group finishes immediately. Time out of view counts
+    // toward the next burst, even if the player looks back partway.
+    effects.frame();
+    assert!(!effects.playing(handle));
+    effects.owner.input[frame::COMMANDS] = 0.;
+    map.update(&mut effects, 3.);
+    map.tracked = Some(turned());
+    map.update(&mut effects, 1.);
+    assert_eq!(map.started, 1);
+    map.update(&mut effects, 1.);
+    assert_eq!(map.started, 2);
+    assert_ne!(map.instances[0].handle, Some(handle));
+    effects.frame();
+    map.view(&base.values, [0.; 3]);
+    map.update(&mut effects, 6.);
+    assert_eq!(map.started, 2);
+    map.reset(&mut effects);
+    assert_eq!(map.instances[0].rested, 0.);
 }

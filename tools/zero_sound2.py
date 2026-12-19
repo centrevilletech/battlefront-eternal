@@ -7,6 +7,11 @@ import zero_sound as sound
 from zero_swbf2 import class_catalog, resolve_class
 
 
+def prepare_voices(game, audio):
+    from zero_voices import prepare_voices as prepare
+    prepare(game, audio, swbf2=True)
+
+
 def mission_audio(calls):
     mission = sound.read_mission_audio(calls, low_voice=False)
     opens = []

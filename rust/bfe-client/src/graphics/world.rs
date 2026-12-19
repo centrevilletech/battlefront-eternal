@@ -501,22 +501,29 @@ impl Mesh {
         let Some(range) = self.placements.visible(frustum) else {
             return 0;
         };
-        pass.set_vertex_buffer(0, self.vertices.slice(..));
-        pass.set_vertex_buffer(1, self.instances.slice(..));
         let (indices, count) = self.reduced.as_ref().filter(|_| reduced)
             .map_or((&self.indices, self.count), |(buffer, count)| (buffer, *count));
-        pass.set_index_buffer(indices.slice(..), IndexFormat::Uint32);
-        pass.set_bind_group(1, &self.material.front, &[]);
+        // A large bucket can cross the frustum even when none of its
+        // occupied cells do. Bind once, at the first surviving run.
+        let mut bound = false;
+        let mut draw = |span| {
+            if !bound {
+                pass.set_vertex_buffer(0, self.vertices.slice(..));
+                pass.set_vertex_buffer(1, self.instances.slice(..));
+                pass.set_index_buffer(indices.slice(..), IndexFormat::Uint32);
+                pass.set_bind_group(1, &self.material.front, &[]);
+                bound = true;
+            }
+            pass.draw_indexed(span, 0, range.clone());
+        };
         if let (Some(cells), Some(camera)) = (self.cells.as_ref(), camera) {
             let level = usize::from(reduced && self.reduced.is_some());
             let Some(ranges) = cells.visible(level, frustum, camera) else { return 0 };
             if !ranges.is_empty() {
-                return terrain::runs(ranges, frustum, camera, |indices| {
-                    pass.draw_indexed(indices, 0, range.clone());
-                });
+                return terrain::runs(ranges, frustum, camera, draw);
             }
         }
-        pass.draw_indexed(0..count, 0, range);
+        draw(0..count);
         1
     }
 }

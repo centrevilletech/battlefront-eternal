@@ -432,7 +432,16 @@ impl Powers {
                         kit.blast_weapon = weapon.get("class").and_then(Value::as_str).map_or(0, zero_fnv1a_lower);
                     }
                 }
-                let Some(def) = def::from_weapon(weapon)? else { continue };
+                // Unsupported mod weapons (e.g. chaining emitters) must not
+                // disable the other slots or another class's whole kit.
+                let def = match def::from_weapon(weapon) {
+                    Ok(Some(def)) => def,
+                    Ok(None) => continue,
+                    Err(error) => {
+                        eprintln!("skipping power for {name}: {error}");
+                        continue;
+                    }
+                };
                 if let Some(fx) = weapon
                     .get("ordnance")
                     .and_then(|o| o.get("PlayEffectOnOwner"))
@@ -566,9 +575,11 @@ impl Powers {
         let tick = self.tick;
         let event = PowerEvent { sequence: 0, tick, caster, target, weapon, kind, bot };
         self.log.push(event);
-        // Holds (every tick of a choke) and auras (their own named effect)
-        // show nothing of their own: only the rest travel to the viewers.
-        let shown = matches!(kind, PowerEventKind::Cast | PowerEventKind::Hit | PowerEventKind::Thrown | PowerEventKind::Blocked);
+        // Holds (every tick of a choke) show nothing of their own: the rest
+        // travel to the viewers. A buff names whom an aura reached, so each
+        // viewer can show the glow that body's class gives a buffed soldier
+        // for as long as the aura's modifiers last.
+        let shown = matches!(kind, PowerEventKind::Cast | PowerEventKind::Hit | PowerEventKind::Thrown | PowerEventKind::Blocked | PowerEventKind::Buffed);
         if shown && self.published.len() < self.published.capacity() {
             self.published.push((event, None));
         }
@@ -934,7 +945,7 @@ impl Powers {
                 self.hurt_from(w, host, caster, origin, b, weapon, damage);
             }
             let strength = blast.push * geometry::falloff(distance, blast.push_inner, blast.push_outer);
-            let thrown = strength > 0.0 && !spawn_protected(w, b.reference) && self.shove(w, host, origin, b, strength);
+            let thrown = strength != 0.0 && !spawn_protected(w, b.reference) && self.shove(w, host, origin, b, strength);
             if damage > 0.0 || thrown {
                 self.event(owner, Some(b.key), weapon, if thrown { PowerEventKind::Thrown } else { PowerEventKind::Hit }, bot);
             }
@@ -956,7 +967,9 @@ impl Powers {
         if !(span > 1e-4) {
             return false;
         }
-        let mut dir = om::divide(delta, span);
+        // A negative Push draws bodies inward. Lift and reaction use magnitude.
+        let mut dir = om::divide(delta, if strength < 0.0 { -span } else { span });
+        let strength = strength.abs();
         dir[1] += geometry::PUSH_LIFT;
         let against = om::dot(before, dir);
         let mut velocity = if against < 0.0 { om::add_scaled(before, dir, -0.5 * against) } else { before };

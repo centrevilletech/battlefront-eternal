@@ -208,11 +208,12 @@ pub fn open(
     root: &Path,
     target: Target,
     textures: TextureOptions,
+    audio_language: &str,
     scene_ready: impl FnOnce(Result<Prepared, String>),
 ) -> Result<InstantAdmission, String> {
     let tape = Tape::open(&target.path).map_err(|e| e.to_string())?;
     if tape.header.source != Source::InstantAction {
-        return open_stream(root, target, tape, textures, scene_ready);
+        return open_stream(root, target, tape, textures, audio_language, scene_ready);
     }
     if tape.header.simulation != network_contract::SIMULATION {
         return Err(format!(
@@ -248,9 +249,9 @@ pub fn open(
     }
     let graphics = match admitted.mission_json.as_deref() {
         Some(mission) => {
-            Scene::prepare_scripted(&root, &map_id, &admitted.query, mission, textures, true)
+            Scene::prepare_scripted(&root, &map_id, &admitted.query, mission, textures, true, audio_language)
         }
-        None => Scene::prepare_selected(&root, family, &map_id, &admitted.query, textures, true),
+        None => Scene::prepare_selected(&root, family, &map_id, &admitted.query, textures, true, audio_language),
     };
     scene_ready(graphics);
     let mut playback = Playback::new(&tape, &target);
@@ -279,6 +280,7 @@ fn open_stream(
     target: Target,
     tape: Tape,
     textures: TextureOptions,
+    audio_language: &str,
     scene_ready: impl FnOnce(Result<Prepared, String>),
 ) -> Result<InstantAdmission, String> {
     if tape.header.protocol != network_contract::PROTOCOL as u32 {
@@ -308,9 +310,9 @@ fn open_stream(
         return Err("Prepared game content differs from this recording.".into());
     }
     let scene = match family {
-        GameFamily::Swbf1 => Scene::prepare_online(&root, &query, textures),
+        GameFamily::Swbf1 => Scene::prepare_online(&root, &query, textures, audio_language),
         GameFamily::Swbf2 => Scene::online_content_swbf2(&root, &map, &query, textures, None)
-            .and_then(|c| Scene::prepare_online_content(c, &map)),
+            .and_then(|c| Scene::prepare_online_content(c, &map, audio_language)),
     };
     scene_ready(scene);
     let playback = Playback::new(&tape, &target);

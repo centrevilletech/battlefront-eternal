@@ -899,6 +899,13 @@ def _classify_unit(rec):
     }, None
 
 
+def _missing_arms(third_person_only, class_key, source, part):
+    """A mod can reference absent arms even when the named archive exists."""
+    if not (os.environ.get("BFE_MOD_ADDONS") or os.environ.get("BFE_MOD_REPLACES")):
+        raise ValueError(f"{class_key}: missing {part} for {source}")
+    third_person_only[class_key] = f"first-person arms {source} have no {part} in the game or the add-on"
+
+
 def write_first_person_files(game_dir, public_dir, sides_units=None):
     """Prepare all 2005 first-person rigs, animation banks, textures, and camera motions."""
     game_dir = Path(game_dir)
@@ -975,11 +982,8 @@ def write_first_person_files(game_dir, public_dir, sides_units=None):
 
         archive_path, model_name = resolve_fpm_archive(game_dir, spec["source"])
         if archive_path is None or not archive_path.is_file():
-            if os.environ.get("BFE_MOD_ADDONS") or os.environ.get("BFE_MOD_REPLACES"):
-                # A mod's soldier whose arms neither the game nor the add-on holds is seen from behind.
-                third_person_only[class_key] = f"first-person arms {spec['source']} are not in the game or the add-on"
-                continue
-            raise ValueError(f"{class_key}: missing archive for {spec['source']}")
+            _missing_arms(third_person_only, class_key, spec["source"], "archive")
+            continue
 
         cache_key = str(archive_path)
         if cache_key not in fpm_cache:
@@ -997,7 +1001,8 @@ def write_first_person_files(game_dir, public_dir, sides_units=None):
         # Match model name without regard to case.
         matched_model = next((k for k in models if k.lower() == model_name), None)
         if matched_model is None:
-            raise ValueError(f"{class_key}: missing model for {spec['source']}")
+            _missing_arms(third_person_only, class_key, spec["source"], "model")
+            continue
         matched_skel = next((skeletons[k] for k in skeletons if k.lower() == model_name), None)
         if matched_skel is None:
             raise ValueError(f"{class_key}: missing skeleton for {spec['source']}")

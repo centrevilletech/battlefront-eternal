@@ -6,6 +6,7 @@ mod screens;
 mod space;
 pub use screens::Screens;
 mod paint;
+pub use paint::{plane_unit, CAPTION_SCALE, TEXT_SCALE};
 pub use playing::{ReticleStyle, POST_CONTACT};
 pub use space::{CHANGE_UNIT, ENTER_TURRET, ENTER_VEHICLE, SWITCH_SEATS};
 pub mod tips;

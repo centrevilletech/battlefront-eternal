@@ -32,6 +32,12 @@ def curves():
 
 
 class OriginalSoundTest(unittest.TestCase):
+    def test_repeated_self_alias_preserves_the_real_sample_offset(self):
+        bank = {"items": [{"id": 4, "offset": 12}, {"id": 5, "alias": 4}, {"id": 4, "alias": 4}]}
+        sources = zero_sound._sample_sources(bank, b"bank")
+        self.assertEqual(sources[4][1]["offset"], 12)
+        self.assertEqual(sources[5][1]["alias"], 4)
+
     def test_invalid_archive_retries_only_when_an_input_changes(self):
         import prepare
         import zero_sound_upgrade as upgrade
@@ -373,6 +379,12 @@ class OriginalSoundTest(unittest.TestCase):
                 self.assertEqual(upgrade.refresh(audio, Path(tmp)), 0)
                 decode.assert_called_once()
             self.assertEqual(json.loads(path.read_text())["mission"], zero_sound.voice_setup(rules, "hill"))
+
+    def test_merging_sound_banks_replaces_only_single_name_hashes(self):
+        multi = {"Name": ["abc", "def"]}
+        old = {"Name": "abc", "volume": 1}
+        new = {"Name": "abc", "volume": 2}
+        self.assertEqual(zero_sound._merge_config_objects([multi, old, {}], [new]), [multi, {}, new])
 
     def test_every_curve_in_order_and_released_single_binding(self):
         raw, values = curves()

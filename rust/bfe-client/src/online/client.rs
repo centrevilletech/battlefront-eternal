@@ -478,9 +478,8 @@ impl World for Client {
         crate::app::trace_own_aim(&self.receiver, &self.sender, &self.replay);
         let mut own = self.receiver.own;
         own.zoom = self.replay.display_zoom(&self.receiver.own);
-        if let Some(hull) = &self.replay.fleet.state {
-            let offset = self.replay.fleet.offset();
-            own.position = std::array::from_fn(|i| hull.position[i] + offset[i]);
+        if let Some(position) = self.replay.fleet.shown_position() {
+            own.position = position;
         }
         if self.replay.fleet.identity.is_some() {
             self.sender.yaw = self.replay.fleet.aim[0];

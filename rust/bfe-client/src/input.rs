@@ -338,6 +338,8 @@ impl GroundBindings {
         if own.is_empty() {
             return def;
         }
+        let resolved = bfe_interface::hotkeys::movement_overrides(own);
+        let own = resolved.as_ref();
         Self {
             forward_plus: parse_slot(own, "axes.forward+", def.forward_plus),
             forward_minus: parse_slot(own, "axes.forward-", def.forward_minus),

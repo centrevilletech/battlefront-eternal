@@ -7,7 +7,7 @@
 //! 2004 (`GameFamily::Swbf1`) vehicle loading path.
 
 mod validate;
-pub use validate::{MAX_FILE_BYTES, MAX_SALVO, MAX_SEATS, MAX_WEAPONS};
+pub use validate::{MAX_AUTHORED_SEATS, MAX_FILE_BYTES, MAX_SALVO, MAX_SEATS, MAX_WEAPONS};
 
 use crate::js::to_number;
 use crate::value::Value;
@@ -351,6 +351,7 @@ fn parse_class(name: &str, rec: &Value) -> Swbf2VehicleClass {
         .and_then(Value::as_array)
         .map(|arr| {
             arr.iter()
+                .take(MAX_SEATS)
                 .map(|s| {
                     let seat_name = s.get("name").and_then(Value::as_str).unwrap_or("").to_string();
                     let seat_points = read_u32_list(s.get("points"))
@@ -674,6 +675,18 @@ impl Swbf2VehicleModel {
 mod tests {
     use super::*;
     use crate::json::parse;
+
+    #[test]
+    fn extra_transport_passengers_keep_the_original_gunner_indices() {
+        let raw = r#"{"version":1,"models":{},"classes":{"bus":{"seats":[
+            {},{"name":"turret"}, {}, {}, {}, {}, {}, {"name":"rear"}]}}}"#;
+        let load = |s: &str| Swbf2VehiclePack::from_value(&parse(s).unwrap(), "bus");
+        let pack = load(raw).unwrap();
+        assert_eq!(pack.classes["bus"].seats.len(), MAX_SEATS);
+        assert_eq!(pack.classes["bus"].seats[1].name, "turret");
+        assert!(load(&raw.replace(r#""rear""#, r#""rear","weapons":[{"section":1,"class":"gun"}]"#)).is_err());
+        assert!(load(&raw.replace(r#"{"name":"rear"}"#, "{},{}")).is_err());
+    }
 
     #[test]
     fn rejects_ambiguous_names_and_unusable_mount_geometry() {

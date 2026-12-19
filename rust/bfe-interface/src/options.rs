@@ -543,6 +543,37 @@ const CHOICES_FAR_TERRAIN: [ChoiceItem; 2] = [
     ChoiceItem::s("reduced", "REDUCED"),
 ];
 
+const ORIGINAL: ChoiceItem = ChoiceItem::s("", "ORIGINAL");
+const GERMAN: ChoiceItem = ChoiceItem::s("de", "GERMAN");
+const FRENCH: ChoiceItem = ChoiceItem::s("fr", "FRENCH");
+
+const VOICES_2004: [ChoiceItem; 6] = [
+    ORIGINAL,
+    ChoiceItem::s("en", "ENGLISH"),
+    GERMAN,
+    FRENCH,
+    ChoiceItem::s("it", "ITALIAN"),
+    ChoiceItem::s("es", "SPANISH"),
+];
+
+pub(crate) fn audio_language_choices(prepared: [bool; 5]) -> &'static [ChoiceItem] {
+    use std::sync::OnceLock;
+
+    // Like the upscaler menu, each distinct set of available choices has a
+    // stable slice for the option schema. Both games can use the same lists.
+    static LISTS: [OnceLock<Vec<ChoiceItem>>; 32] = [const { OnceLock::new() }; 32];
+    let mask = prepared.into_iter().fold(0usize, |bits, ready| (bits << 1) | usize::from(ready));
+    LISTS[mask].get_or_init(|| {
+        let mut choices = vec![ORIGINAL];
+        for (ready, choice) in prepared.into_iter().zip(&VOICES_2004[1..]) {
+            if ready {
+                choices.push(*choice);
+            }
+        }
+        choices
+    })
+}
+
 /// Sound stage engine quality choices (`audioQuality`).
 const CHOICES_AUDIO_QUALITY: [ChoiceItem; 2] = [
     // 3D positional sound stage with distance and room acoustics (`"enhanced"`).
@@ -723,7 +754,7 @@ impl OptionSpec {
 }
 
 /// Option specifications in menu order.
-pub const OPTIONS: [OptionSpec; 73] = [
+pub const OPTIONS: [OptionSpec; 75] = [
     // 1..6: Starfighter & key bindings
     // 1. `flightFirstPerson`: starfighter cockpit camera preference (`game` page, live toggle).
     // Default: `false` (3rd-person chase camera); toggles cockpit view in starfighters.
@@ -1464,6 +1495,24 @@ pub const OPTIONS: [OptionSpec; 73] = [
         0.05,
         SliderFormat::Percent,
     ),
+    OptionSpec::choice(
+        "audioLanguage2004",
+        "audio",
+        "BFI AUDIO LANGUAGE",
+        None,
+        ApplyMode::Battle,
+        None,
+        &VOICES_2004,
+    ),
+    OptionSpec::choice(
+        "audioLanguage",
+        "audio",
+        "BFII AUDIO LANGUAGE",
+        None,
+        ApplyMode::Battle,
+        None,
+        &[ORIGINAL, GERMAN, FRENCH],
+    ),
     // 49. `ambienceVolume`: environmental background beds and wind/crowd gain (`0%..100%`).
     // Default: `1.0` (`100%`), range `0.0..1.0` in `0.05` steps (`SliderFormat::Percent`).
     // Controls environmental wind, wildlife, and distant battle ambience.
@@ -1587,7 +1636,7 @@ pub const OPTIONS: [OptionSpec; 73] = [
 ];
 
 /// Keys in [`OPTIONS`] (`OPTION_KEYS`), in exact table order.
-pub const OPTION_KEYS: [&str; 73] = [
+pub const OPTION_KEYS: [&str; 75] = [
     // 1..6: Starfighter camera, key binding maps, and flight controls.
     "flightFirstPerson",
     "keyBindings",
@@ -1657,6 +1706,8 @@ pub const OPTION_KEYS: [&str; 73] = [
     "musicVolume",
     "effectsVolume",
     "voiceVolume",
+    "audioLanguage2004",
+    "audioLanguage",
     "ambienceVolume",
     "interfaceVolume",
     "audioQuality",
@@ -1812,6 +1863,9 @@ pub fn format_option_value(
         OptionKind::Choice => {
             if let Some(choice) = choices_of(spec).iter().find(|c| c.value.matches(&val)) {
                 say(strings, choice.label_key, choice.label)
+            } else if matches!(spec.key, "audioLanguage" | "audioLanguage2004") {
+                // A profile may have come from a different installation.
+                ORIGINAL.label.to_string()
             } else {
                 match val {
                     SettingValue::Text(s) => s.to_ascii_uppercase(),
@@ -1911,7 +1965,7 @@ mod tests {
 
     #[test]
     fn every_settings_key_is_present_with_default_and_page() {
-        assert_eq!(DEFAULTS.len(), 75);
+        assert_eq!(DEFAULTS.len(), 77);
         for def in DEFAULTS {
             assert!(
                 default_for(def.key).is_some(),

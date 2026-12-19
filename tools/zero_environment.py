@@ -52,6 +52,22 @@ def attachments(props):
             yield pending, value.split()[0] if value.split() else value
 
 
+def drawable_emitters(emitters, models, missing):
+    """Keep every independent emitter a mod supplied the geometry for."""
+    kept = []
+    for emitter in emitters:
+        geometry = emitter.get("geometry", {})
+        model = geometry.get("model")
+        if model and model not in models:
+            missing.add(model)
+            continue
+        if geometry.get("emitters"):
+            nested = drawable_emitters(geometry["emitters"], models, missing)
+            emitter = {**emitter, "geometry": {**geometry, "emitters": nested}}
+        kept.append(emitter)
+    return kept
+
+
 def export(name):
     data = read_archive(zero_addon.map_archive(name, GAME))
     common = read_archive(zero_language.common_archive(GAME))
@@ -87,8 +103,11 @@ def export(name):
                 transform = mul(world, skeleton['model'][names.index(hp.lower())])
                 instances.append(dict(effect=fx, hardpoint=hp, owner=record['name'], matrix=transform))
             if kind == FOUNTAIN:
-                water = [p for p in models[model] if p['texture'] == 'nab2_prop_fountain_water']
+                water = [p for p in models.get(model, []) if p['texture'] == 'nab2_prop_fountain_water']
                 points = [p for part in water for p in part['positions']]
+                if not points:
+                    skipped.add(f'{model}: fountain water surface')
+                    continue
                 basins.append(dict(center=[world[12], world[13]+max(p[1] for p in points), world[14]],
                                    radius=max(abs(p[0]) for p in points), texture='nab2_prop_fountain_water'))
     if skipped:
@@ -97,6 +116,11 @@ def export(name):
         print(f'{name}: no attached effects')
         return None
     library = {n: effect(archives, n) for n in sorted({i['effect'] for i in instances})}
+    if zero_addon.is_mod_run():
+        missing = set()
+        library = {key: drawable_emitters(defs, models, missing) for key, defs in library.items()}
+        if missing:
+            print(f'{name}: skipped emitters with missing FX geometry: {sorted(missing)}')
     wanted, geometry = set(), set()
     for defs in library.values():
         t, m = effect_textures(defs)

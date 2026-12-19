@@ -191,6 +191,7 @@ fn next_online_launch(launch: &MultiplayerLaunch, next: Option<&crate::online::r
 /// each medal it holds; none for a fresh one).
 #[derive(Clone, Copy, Debug)]
 pub struct IaPlayer<'a> {
+    pub audio_language: &'a str,
     pub name: &'a str,
     pub career: Option<[u16; 9]>,
 }
@@ -399,13 +400,14 @@ fn online_scene(
     server: &crate::online::info::Server,
     selection: &mut crate::online::selection::Selection,
     textures: crate::scene::TextureOptions,
+    audio_language: &str,
 ) -> Result<Option<crate::scene::Prepared>, String> {
     match selection.family {
         _ if selection.sits_out() => Ok(None),
-        GameFamily::Swbf1 => Scene::prepare_online(root, &server.query, textures).map(Some),
+        GameFamily::Swbf1 => Scene::prepare_online(root, &server.query, textures, audio_language).map(Some),
         GameFamily::Swbf2 => {
             let content = online_content_swbf2(root, server, selection, textures)?;
-            Scene::prepare_online_content(content, &selection.map).map(Some)
+            Scene::prepare_online_content(content, &selection.map, audio_language).map(Some)
         }
     }
 }
@@ -1946,7 +1948,7 @@ impl BattleController {
                     .stack_size(8 << 20)
                     .spawn_scoped(scope, move || {
                         let (query, mission) = announced.recv().ok()?;
-                        scene_ready(Scene::prepare_scripted(content_dir, map_name, &query, &mission, textures, true));
+                        scene_ready(Scene::prepare_scripted(content_dir, map_name, &query, &mission, textures, true, player.audio_language));
                         Some((query, mission))
                     });
                 let admission = WorldThread::admit_scripted(content_dir, options, selection, preferences, move |query: &str, mission: &str| {
@@ -2008,7 +2010,7 @@ impl BattleController {
                 let admission = WorldThread::admit_selected(content_dir, options, spawn_screen, population.friendly_fire);
                 (admission, started.elapsed())
             });
-            let scene = Scene::prepare_selected(content_dir, family, &map_id, &query, textures, true);
+            let scene = Scene::prepare_selected(content_dir, family, &map_id, &query, textures, true, player.audio_language);
             scene_ready(scene);
             eprintln!(
                 "battle loading: scene content prepared in {:.0} ms",
@@ -2262,7 +2264,8 @@ impl BattleController {
             on_map(selection.family, &selection.map);
             let mut selection = selection;
             let played = crate::online::info::session_root_held(content_dir, &server_info, &selection);
-            let graphics = online_scene(&played.root, &server_info, &mut selection, textures)?;
+            let language = settings.audio_language(selection.family);
+            let graphics = online_scene(&played.root, &server_info, &mut selection, textures, &language)?;
             return Ok(OnlineAdmission {
                 launch,
                 target: format!("{}{id}", crate::online::info::LISTED),
@@ -2301,7 +2304,8 @@ impl BattleController {
 
         // A battle on a server's mod map reads the player's copy of that mod.
         let played = crate::online::info::session_root_held(content_dir, &server_info, &selection);
-        let graphics = online_scene(&played.root, &server_info, &mut selection, textures)?;
+        let language = settings.audio_language(selection.family);
+        let graphics = online_scene(&played.root, &server_info, &mut selection, textures, &language)?;
         Ok(OnlineAdmission {
             launch,
             target,
@@ -2689,6 +2693,9 @@ impl BattleController {
         self.height = interface_height(new_size[0] as f64, new_size[1] as f64);
         self.pause_page.blur.resize(&self.scene.bridge.r.core.gl, new_size);
         self.scene.resize(new_size, make_gl)?;
+        if let Some(screen) = &mut self.mission_screen {
+            screen.resize_fonts(&mut self.scene.bridge, new_size);
+        }
         match &mut self.authority {
             BattleAuthority::InstantAction { camera, .. } => camera.resize(new_size),
             BattleAuthority::Online { client, .. } => client.camera.resize(new_size),
@@ -6221,7 +6228,7 @@ mod startup_policy_tests {
         request.mode = "eli".into();
         let textures = crate::scene::TextureOptions { compressed: false, max_size: 512, capabilities: 0 };
         let error = BattleController::prepare_instant_action(folder, request, 0, &BotSettings::default(),
-            IaPlayer { name: "Player", career: None }, textures, |_| panic!("setup draw sent a scene")).err().unwrap();
+            IaPlayer { audio_language: "", name: "Player", career: None }, textures, |_| panic!("setup draw sent a scene")).err().unwrap();
         let common: serde_json::Value = serde_json::from_slice(&std::fs::read(root.join("common/common.json")).unwrap()).unwrap();
         let label = |key| common["strings"][bfe_content::zero_hash::fnv1a_hex(key)].as_str().unwrap();
         let expected = format!("{} ({}) could not start. The battle ended in a draw.",
@@ -6391,7 +6398,7 @@ mod family_tests {
     fn prepare(request: BattleRequest, index: usize) -> String {
         let textures = crate::scene::TextureOptions { compressed: false, max_size: 0, capabilities: 0 };
         let root = std::path::Path::new("/nonexistent/content");
-        BattleController::prepare_instant_action(root, request, index, &BotSettings::default(), super::IaPlayer { name: "Pilot", career: None }, textures, |_| {})
+        BattleController::prepare_instant_action(root, request, index, &BotSettings::default(), super::IaPlayer { audio_language: "", name: "Pilot", career: None }, textures, |_| {})
             .err()
             .unwrap_or_default()
     }

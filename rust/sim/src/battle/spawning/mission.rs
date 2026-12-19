@@ -228,7 +228,14 @@ impl Waves {
             {
                 continue;
             }
-            let post = choose_post_with_scratch(s, r, world, random, scratch);
+            let post = choose_post_with_scratch(s, r, world, random, scratch).or_else(|| {
+                // The human picker ranks spawns by distance to an enemy post.
+                // Some missions open with only friendly and neutral posts until
+                // the player enters a region. Use the first eligible spawn then.
+                if !human { return None; }
+                scratch.views.iter().position(|view| friendly_spawn(&s.spawning, view, t as f64))
+                    .map(|i| scratch.ids[i])
+            });
             change_post(s, r, post);
             if post.is_none() {
                 continue;
@@ -744,6 +751,23 @@ mod tests {
             }
         }
         panic!("he never deployed");
+    }
+
+    #[test]
+    fn a_mission_can_deploy_the_player_before_the_enemy_has_a_post() {
+        let gate = deploys(|_, _, _, _| {});
+        let automatic = deploys(|tick, s, _, human| {
+            if tick == 500 { change_post(s, human, None); }
+        });
+        assert_eq!(automatic, gate);
+        let keep = deploys(|tick, s, _, human| {
+            if tick == 500 {
+                change_post(s, human, None);
+                s.post.get_mut(s.command_posts.posts[0]).unwrap().team = 0.;
+            }
+        });
+        assert_eq!((keep.0, keep.1), (gate.0, gate.1));
+        assert_ne!(keep.2, gate.2);
     }
 
     // What he chooses while he waits changes what he deploys as, never when.

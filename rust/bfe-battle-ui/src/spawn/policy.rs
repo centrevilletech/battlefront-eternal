@@ -269,6 +269,16 @@ pub fn spawn_policy(params: &SpawnParams, mission: Option<&MissionSpec>) -> Spaw
         None
     };
 
+    let variant = |side: &str| {
+        let m = mission?;
+        let faction = bfe_family::swbf1::variant_faction(side)?;
+        if m.family != GameFamily::Swbf1 || !m.sides.iter().any(|s| s == side)
+            || m.sides.iter().any(|s| s == faction) {
+            return None;
+        }
+        first_of_side(faction)
+    };
+
     // Picks the fallback class when neither `unit=` nor a matching `side=` is provided.
     let default_class = || -> String {
         if !screen {
@@ -291,7 +301,7 @@ pub fn spawn_policy(params: &SpawnParams, mission: Option<&MissionSpec>) -> Spaw
     let class_name = if let Some(u) = unit {
         u.to_string()
     } else if let Some(sp) = side_param {
-        if let Some(found) = first_of_side(sp) {
+        if let Some(found) = first_of_side(sp).or_else(|| variant(sp)) {
             found
         } else if !online {
             DEFAULT_UNIT.to_string()
@@ -305,7 +315,7 @@ pub fn spawn_policy(params: &SpawnParams, mission: Option<&MissionSpec>) -> Spaw
     // Resolve the owning team and the faction side whose assets should preload first.
     let team = team_of_class(mission, &class_name);
     let side = if let Some(sp) = side_param {
-        if !online || mission_has_side(mission, sp) {
+        if !online || mission_has_side(mission, sp) || variant(sp).is_some() {
             sp.to_string()
         } else {
             side_of_class(mission, &class_name)
@@ -327,5 +337,21 @@ pub fn spawn_policy(params: &SpawnParams, mission: Option<&MissionSpec>) -> Spaw
         class_name,
         post,
         auto,
+    }
+}
+
+#[test]
+fn variant_army_chooses_its_playable_class_on_and_offline() {
+    let mission = MissionSpec {
+        family: GameFamily::Swbf1,
+        sides: vec!["rep2".into(), "cis_s7".into()],
+        team1: Some(MissionTeamSpec { classes: vec!["cis_inf_droid".into()], ..Default::default() }),
+        team2: Some(MissionTeamSpec { classes: vec!["rep_inf_clone_41".into()], ..Default::default() }),
+    };
+    for query in ["?side=rep2", "?side=rep2&network=1"] {
+        let pick = spawn_policy(&SpawnParams::from_query(query), Some(&mission));
+        assert_eq!(pick.class_name, "rep_inf_clone_41");
+        assert_eq!(pick.side, "rep2");
+        assert_eq!(pick.team, 2);
     }
 }

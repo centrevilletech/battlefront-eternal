@@ -50,6 +50,16 @@ pub(super) fn append(
             }
             ground
         } else {
+            // GL tests the texture alone for cutouts. The fourth channel of
+            // baked light or tint is only opacity on blended surfaces. Keep
+            // both the colour and caster masks independent of it.
+            if Blend::from(material) == Blend::Cutout
+                && geometry.attributes.iter().any(|a| a.name == "color")
+            {
+                for v in &mut vertices {
+                    v.color[3] = 1.;
+                }
+            }
             None
         };
         let texture = match terrain.as_ref() {

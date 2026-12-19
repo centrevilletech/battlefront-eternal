@@ -308,8 +308,9 @@ Character rigs admit up to 64 mesh and animation joints combined. The loader
 checks this before reserving pose histories and visits each parent link once.
 The animation package belongs to the class. Each weapon
 resolves its combo states through its own bank-qualified clip timings.
-Ground travel selects an available sideways cycle or steers a forward or
-backward cycle. A stance that animates only the upper body keeps those channels over the first
+Ground travel selects a sideways cycle with moving legs, running the opposite
+side's cycle in reverse if necessary. Without either cycle the legs steer a
+forward or backward cycle. A stance that animates only the upper body keeps those channels over the first
 parent gait with moving leg channels. Cadence uses ground speed and the lower clip's authored stride.
 When the gait bank and mesh share the body's nonzero bind offset, the stride is already in mesh units.
 For a different or missing reference, the class's skeleton root scale converts the stride.
@@ -327,7 +328,9 @@ the action and its blend. Stationary actions can use the full authored pose.
 Directional deaths select the fall away from the published impact source.
 A hit uses an animated reaction. Missing stance clips follow the equipped
 weapon's declared parent and the standard stance parents within the class's
-bound packages. Standing heroes prefer their defeat posture. An ability with
+bound packages. A standing hero awarded to a player can use the class's
+defeat posture. Ordinary spawns of that class in Hero Assault use the regular
+fall animation. An ability with
 no stance inherits the character's equipped saber stance. If all bound sets lack
 a death, the presenter counts one fallback for that life and tips the last pose
 away from impact over 0.6 seconds, holding the body on the ground.

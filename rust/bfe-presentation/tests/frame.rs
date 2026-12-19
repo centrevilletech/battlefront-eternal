@@ -153,3 +153,62 @@ fn full_stores_refuse_births_and_events_still_pair() {
     assert!(p.header[h::REFUSED_EFFECTS] > 0.0 && p.header[h::REFUSED_PARTICLES] > 0.0);
     assert!(p.header[h::SKIPPED_COMMANDS] > 0.0);
 }
+
+#[test]
+fn culling_an_effect_keeps_live_particles_bound_to_their_own_clock_and_origin() {
+    use bfe_presentation::layout::{command_kind as ck, draw as d, draw_kind, effect as e};
+
+    let mut content: bfe_presentation::Content =
+        serde_json::from_str(include_str!("../../../tests/fixtures/presentation.json")).unwrap();
+    content.definitions[0].gpu = true;
+    content.definitions[0].register_step = false;
+    let mut p = Presentation::new(
+        content,
+        Limits {
+            effects: 4,
+            emitters: 4,
+            particles: 16,
+            commands: 4,
+            events: 64,
+        },
+    );
+    p.input[f::VERSION] = layout::VERSION as f64;
+    p.input[f::PRESENT] = 1.;
+    p.input[f::DT] = 0.125;
+    p.input[f::COMMANDS] = 2.;
+    for id in 1..=2 {
+        let at = f::STRIDE + (id - 1) * c::STRIDE;
+        p.input[at + c::SEQUENCE] = id as f64;
+        p.input[at + c::KIND] = ck::SPAWN as f64;
+        p.input[at + c::ID] = id as f64;
+        p.input[at + c::GENERATION] = 1.;
+        p.input[at + c::CONTENT] = 1.;
+        p.input[at + c::POSITION] = 100. * id as f64;
+        p.input[at + c::QUATERNION + 3] = 1.;
+        p.input[at + c::SCALE] = 1.;
+        p.input[at + c::TINT] = 1.;
+    }
+    p.frame();
+    assert_eq!(p.header[h::DRAWS], 8.);
+
+    // Turning away from source 1 kills it. Its final row lives until
+    // the next frame, when source 2 moves down to slot zero.
+    p.input[f::COMMANDS] = 1.;
+    p.input[f::STRIDE + c::SEQUENCE] = 3.;
+    p.input[f::STRIDE + c::KIND] = ck::SYNC as f64;
+    p.input[f::STRIDE + c::KILLED] = 1.;
+    for (owners, time) in [(2., 0.25), (1., 0.375)] {
+        p.input[f::FRAME] += 1.;
+        p.frame();
+        assert_eq!(p.header[h::EFFECTS], owners);
+        assert_eq!(p.header[h::DRAWS], 4.);
+        for draw in p.draws.as_chunks::<{ d::STRIDE }>().0.iter().take(4) {
+            assert_eq!(draw[d::KIND], draw_kind::ANALYTIC as f64);
+            let owner = &p.effect_output[draw[d::EFFECT] as usize * e::STRIDE..];
+            assert_eq!(owner[e::ID], 2.);
+            assert_eq!(owner[e::POSITION], 200.);
+            assert_eq!(owner[e::TIME], time);
+        }
+        p.input[f::COMMANDS] = 0.;
+    }
+}

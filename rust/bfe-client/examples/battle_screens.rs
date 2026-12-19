@@ -170,9 +170,13 @@ fn main() -> Result<(), String> {
     else {
         unreachable!()
     };
-    let mut budget = 128 << 20;
-    let installed = ScreenArt::bitmap_fonts(&root, |path| upload(&mut host, path, &mut budget))?;
-    let fonts = [installed.tiny, installed.small, installed.medium, installed.large];
+    let mut budget: u32 = 128 << 20;
+    let (fonts, _atlas) = ScreenArt::hud_fonts(&root, size, |w, h, rgba| {
+        budget = budget.checked_sub(w * h).ok_or("font atlas exceeds pixel budget")?;
+        let texture = ShellHost::upload_rgba(&host.core.gl, w as i32, h as i32, rgba)?;
+        host.core.hold_texture(texture);
+        Ok(host.core.add_texture(texture))
+    })?;
     let mut art = ScreenArt::load(&screens.catalog, fonts, host.textures.solid, |path| {
         upload(&mut host, path, &mut budget)
     })?;

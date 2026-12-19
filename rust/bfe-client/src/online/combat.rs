@@ -1417,6 +1417,9 @@ impl Combat {
         // Native Ordnance receives its own reset in the same command batch.
         if self.epoch != receiver.epoch {
             self.epoch = receiver.epoch;
+            if let Some(mission) = &mut self.mission_effects {
+                mission.contacts.clear();
+            }
             self.pending.clear();
             self.orphans.clear();
             self.cosmetics.clear();
@@ -1855,6 +1858,10 @@ impl Combat {
                 struct Event<'a> {
                     kind: &'a str,
                     #[serde(default)]
+                    action: Option<&'a str>,
+                    #[serde(default, rename = "weaponId")]
+                    weapon: Option<f64>,
+                    #[serde(default)]
                     name: Option<&'a str>,
                     #[serde(default)]
                     position: Option<[f64; 3]>,
@@ -1874,7 +1881,12 @@ impl Combat {
                 // its +Z axis along `forward` for 2005 emitter beams/flames).
                 // A record without a name or a point shows nothing.
                 if let Ok(event) = serde_json::from_slice::<Event>(bytes) {
-                    if let ("effect", Some(position)) = (event.kind, event.position) {
+                    if let ("contact", Some(position), Some(action), Some(weapon), Some(mission)) =
+                        (event.kind, event.position, event.action, event.weapon, &mut self.mission_effects)
+                    {
+                        let group = mission.contacts.contact(action, weapon as u32, stamp, position);
+                        self.play(group, position, event.normal, id);
+                    } else if let ("effect", Some(position)) = (event.kind, event.position) {
                         if self.family == bfe_family::GameFamily::Swbf1 {
                             let group = event.name.and_then(|name| lookup_effect_released(&self.effect_names, name));
                             self.play(group, position, event.normal, id);
@@ -1888,6 +1900,11 @@ impl Combat {
                             let group = event
                                 .name
                                 .and_then(|name| self.resolve_effect_group("effect event", name));
+                            if let (Some(group), Some(mission)) = (group, &mut self.mission_effects) {
+                                if !mission.contacts.named(group, stamp, position) {
+                                    continue;
+                                }
+                            }
                             let owner = match (event.owner_id, event.owner_generation) {
                                 (Some(oid), Some(ogen)) => Some((oid as u32, ogen as u32)),
                                 _ => None,

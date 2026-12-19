@@ -1202,12 +1202,12 @@ impl Scene {
         size: [i32; 2],
         mut load: impl FnMut() -> glow::Context,
     ) -> Result<(Self, MapCamera), String> {
-        let prepared = Self::prepare_online(root, query,TextureOptions::discover(&load(),true))?;
+        let prepared = Self::prepare_online(root, query, TextureOptions::discover(&load(), true), "")?;
         crate::loading_work::finish(Self::open_prepared(prepared, size, load))
     }
     /// The scene of a 2005 battle's content a join plays.
-    pub(crate) fn prepare_online_content(content: bfe_content_native::BattleContent, map: &str) -> Result<Prepared, String> {
-        Self::prepare_scene(content, map, None, true)
+    pub(crate) fn prepare_online_content(content: bfe_content_native::BattleContent, map: &str, audio_language: &str) -> Result<Prepared, String> {
+        Self::prepare_scene(content, map, None, true, audio_language)
     }
     /// A 2005 battle's content as a join plays it: the files its offered
     /// digest was computed from as that reading saw them (`pinned`), every
@@ -1250,7 +1250,7 @@ impl Scene {
     /// The scene of a 2004 battle, from its query as written. A `family=` key
     /// in it names nothing: a server copies a rotation entry's side field into
     /// its query verbatim.
-    pub(crate) fn prepare_online(root: &Path, query: &str, textures:TextureOptions) -> Result<Prepared, String> {
+    pub(crate) fn prepare_online(root: &Path, query: &str, textures: TextureOptions, audio_language: &str) -> Result<Prepared, String> {
         let selection = bfe_content::mission::Query::parse(query);
         let map = if selection.get("map").is_empty() {
             "nab2"
@@ -1259,26 +1259,26 @@ impl Scene {
         };
         // A qualified selection names its family; a bare id belongs to the root.
         let (loader, map) = Loader::for_map(root, map);
-        Self::prepare_loaded(loader, map, query, textures, true)
+        Self::prepare_loaded(loader, map, query, textures, true, audio_language)
     }
     pub(crate) fn prepare_characters(root:&Path,query:&str,textures:TextureOptions,live:bool)->Result<Prepared,String>{
         let selection=bfe_content::mission::Query::parse(query);
         let map=selection.get("map").strip_prefix("swbf2/").unwrap_or(selection.get("map"));
-        Self::prepare_selected(root, bfe_content_native::GameFamily::Swbf2, map, query, textures, live)
+        Self::prepare_selected(root, bfe_content_native::GameFamily::Swbf2, map, query, textures, live, "")
     }
     pub(crate) fn prepare_selected(
         root: &Path, family: bfe_content_native::GameFamily, map: &str, query: &str,
-        textures: TextureOptions, live: bool,
+        textures: TextureOptions, live: bool, audio_language: &str,
     ) -> Result<Prepared,String> {
-        Self::prepare_loaded(Loader::from_resolved_root(root, family), map, query, textures, live)
+        Self::prepare_loaded(Loader::from_resolved_root(root, family), map, query, textures, live, audio_language)
     }
-    fn prepare_loaded(mut loader: Loader, map: &str, query: &str, textures: TextureOptions, live: bool)
+    fn prepare_loaded(mut loader: Loader, map: &str, query: &str, textures: TextureOptions, live: bool, audio_language: &str)
         -> Result<Prepared,String> {
         loader.compressed = textures.compressed;
         loader.max_texture_size = textures.max_size;
         loader.texture_capabilities = textures.capabilities;
         let family = loader.family();
-        Self::prepare_scene(loader.load_for_family(family, map, query)?, map, None, live)
+        Self::prepare_scene(loader.load_for_family(family, map, query)?, map, None, live, audio_language)
     }
     /// Open the map and active layers selected by an admitted developer mission.
     pub fn load_developer_mission(
@@ -1297,17 +1297,17 @@ impl Scene {
         resources: &bfe_sim::world::admit::mission::MissionResources,
         textures: TextureOptions,
     ) -> Result<Prepared, String> {
-        Self::prepare_scripted(root, &resources.selection.map, &resources.query, &resources.mission_json, textures, false)
+        Self::prepare_scripted(root, &resources.selection.map, &resources.query, &resources.mission_json, textures, false, "")
     }
 
     pub(crate) fn prepare_scripted(
-        root: &Path, map: &str, query: &str, mission: &str, textures: TextureOptions, live: bool,
+        root: &Path, map: &str, query: &str, mission: &str, textures: TextureOptions, live: bool, audio_language: &str,
     ) -> Result<Prepared, String> {
         let mut loader = Loader::detect(root);
         loader.compressed = textures.compressed;
         loader.max_texture_size = textures.max_size;
         loader.texture_capabilities = textures.capabilities;
-        Self::prepare_scene(loader.load_scripted_mission(map, query, mission)?, map, None, live)
+        Self::prepare_scene(loader.load_scripted_mission(map, query, mission)?, map, None, live, audio_language)
     }
     fn admit(
         content: bfe_content_native::BattleContent,
@@ -1317,7 +1317,7 @@ impl Scene {
         live: bool,
         mut load: impl FnMut() -> glow::Context,
     ) -> Result<(Self, MapCamera), String> {
-        let prepared = Self::prepare_scene(content, map, random_values, live)?;
+        let prepared = Self::prepare_scene(content, map, random_values, live, "")?;
         crate::loading_work::finish(Self::open_prepared(prepared, size, load))
     }
     fn prepare_scene(
@@ -1325,6 +1325,7 @@ impl Scene {
         map: &str,
         random_values: Option<&[f64]>,
         live: bool,
+        audio_language: &str,
     ) -> Result<Prepared, String> {
         let characters=crate::characters::assets::prepare(&mut content)?;
         let spawn_screen = content.content.battle.world.get("spawnScreen");
@@ -1573,11 +1574,11 @@ impl Scene {
         let prepared_sound = if live {
             if is_swbf2 {
                 Some(PreparedSound::Pending(
-                    crate::online::sound_data_swbf2::spawn_prepare(&content)?,
+                    crate::online::sound_data_swbf2::spawn_prepare_with_language(&content, audio_language)?,
                 ))
             } else {
                 Some(PreparedSound::Ready(
-                    crate::online::sound_data::Prepared::new(&content)?,
+                    crate::online::sound_data::Prepared::new_with_language(&content, audio_language)?,
                 ))
             }
         } else {
@@ -5420,7 +5421,7 @@ mod online_scene_tests {
         let root = std::env::temp_dir().join(format!("bfe-online-scene-{}", std::process::id()));
         std::fs::create_dir_all(&root).unwrap();
         let textures = || TextureOptions { compressed: false, max_size: 256, capabilities: 0 };
-        let refused = |query: &str| Scene::prepare_online(&root, query, textures()).err().unwrap();
+        let refused = |query: &str| Scene::prepare_online(&root, query, textures(), "").err().unwrap();
         let released = refused("?map=kam1&side=all&ai=enhanced&seed=1");
         assert!(released.contains("kam1") && !released.contains("swbf2"), "{released}");
         assert_eq!(refused("?map=kam1&side=all&family=swbf2&ai=enhanced&seed=1"), released);

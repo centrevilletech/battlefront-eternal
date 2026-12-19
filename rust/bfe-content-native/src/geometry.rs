@@ -4,6 +4,10 @@
 use bfe_render::{core::MultiDraw, renderer::Renderer};
 use glow::HasContext;
 use serde_json::Value;
+use std::ops::Range;
+
+mod world_files;
+pub(crate) use world_files::WorldFiles;
 
 pub const MODEL_STRIDE: usize = 8;
 pub const ACTOR_STRIDE: usize = 9;
@@ -118,23 +122,25 @@ impl Geometry {
     /// geometryFor slices a bucket's vertices but its stored indices are local.
     /// The sum of attribute widths must fit the declared interleaved stride.
     pub fn world(record: &Value, vertices: &[u8], indices: &[u8]) -> Result<Self, String> {
+        Self::world_from(record, vertices.len(), indices.len(), |v, i| {
+            Ok((vertices[v].to_vec(), words(&indices[i])?))
+        })
+    }
+
+    fn world_from(
+        record: &Value,
+        vertex_bytes: usize,
+        index_bytes: usize,
+        read: impl FnOnce(Range<usize>, Range<usize>) -> Result<(Vec<u8>, Vec<u32>), String>,
+    ) -> Result<Self, String> {
         let count = count(record, "vertexCount")?;
-        let stride = record["stride"]
-            .as_u64()
-            .ok_or("invalid world vertex stride")? as usize;
+        let stride = crate::geometry::count(record, "stride")?;
         if !(3..=64).contains(&stride) {
             return Err("unsupported world vertex stride".into());
         }
-        let data = vertices[span(
-            record,
-            "vertexOffset",
-            count,
-            stride.checked_mul(4).ok_or("stride overflow")?,
-            vertices.len(),
-        )?]
-        .to_vec();
+        let vertices = span(record, "vertexOffset", count, stride * 4, vertex_bytes)?;
         let index_count = crate::geometry::count(record, "indexCount")?;
-        let index = words(&indices[span(record, "indexOffset", index_count, 4, indices.len())?])?;
+        let indices = span(record, "indexOffset", index_count, 4, index_bytes)?;
         let mut attributes = Vec::new();
         let mut offset = 0;
         for name in record["attributes"]
@@ -157,6 +163,7 @@ impl Geometry {
             });
             offset += width as usize;
         }
+        let (data, index) = read(vertices, indices)?;
         let geometry = Self {
             buffers: vec![data],
             attributes,

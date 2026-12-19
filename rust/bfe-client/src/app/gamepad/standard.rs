@@ -1,7 +1,7 @@
 //! The standard path's events (gilrs, every system) turned into the seat's input, with the
 //! same guards as the PlayStation report reader: a trigger is measured from its own rest,
-//! a stick that has rested off centre since the pad arrived counts as centred, and an axis
-//! the layout does not name as a stick is ignored. So a pad whose layout is wrong or
+//! a stick that has rested off centre since the pad arrived counts as centred, and only
+//! the four stick axes and a qualified pair of triggers are used. So a pad whose layout is wrong or
 //! unknown cannot fire, look or open anything by itself.
 use super::sony::TriggerGate;
 use super::{Input, Key};
@@ -49,6 +49,7 @@ impl StickRest {
 #[derive(Default)]
 pub(super) struct Calibration {
     triggers: [TriggerGate; 2],
+    pub(super) paired_triggers: bool,
     sticks: [StickRest; 4],
 }
 
@@ -61,6 +62,10 @@ impl Calibration {
             Raw::Trigger(i, value) => {
                 let down = self.triggers.get_mut(i)?.feed(value)?;
                 Some(Input::Button([Key::Lt, Key::Rt][i], down))
+            }
+            Raw::Axis(axis @ (Axis::LeftZ | Axis::RightZ), value) if self.paired_triggers => {
+                // gilrs normalizes raw axes to -1..1, button values to 0..1.
+                self.input(Raw::Trigger(usize::from(axis == Axis::RightZ), (value + 1.) * 0.5))
             }
             Raw::Axis(axis, value) => {
                 let index = match axis {
@@ -93,6 +98,19 @@ mod tests {
             }
         }
         out
+    }
+
+    #[test]
+    fn paired_z_axes_fire_independently_only_on_a_triggerless_layout() {
+        let mut cal = Calibration::default();
+        let events = [
+            Raw::Axis(Axis::LeftZ, -1.), Raw::Axis(Axis::RightZ, -1.),
+            Raw::Axis(Axis::RightZ, 1.), Raw::Axis(Axis::LeftZ, 1.),
+            Raw::Axis(Axis::LeftZ, -1.), Raw::Axis(Axis::RightZ, -1.),
+        ];
+        assert!(feed(&mut cal, events).is_empty());
+        cal.paired_triggers = true;
+        assert_eq!(feed(&mut cal, events), ["Rt true", "Lt true", "Lt false", "Rt false"]);
     }
 
     // A raw pad whose layout reads a centred stick axis (0.502 on Linux's 0 to 255, 0.500008

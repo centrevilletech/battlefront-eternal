@@ -422,10 +422,12 @@ impl PersistedPlayerSettings {
     }
 
     fn sync_pause_kv(&mut self, interface: &InterfaceSettings) {
-        // Complete profiles omit default video preferences. A reset must
+        // Complete profiles omit some default preferences. A reset must
         // remove their old values from the pause menu's projection too.
         self.pause_kv.remove("renderer");
         self.pause_kv.remove("vrHudScale");
+        self.pause_kv.remove("audioLanguage");
+        self.pause_kv.remove("audioLanguage2004");
         self.pause_kv.extend(Self::interface_to_pause_kv(interface, &self.shell));
     }
 
@@ -634,6 +636,13 @@ pub struct AppSettingsStore {
 const BATTLE_VIEW_KEYS: [&str; 2] = ["spawnScreenView", "scoreboardView"];
 
 impl AppSettingsStore {
+    pub(super) fn audio_language(&self, family: bfe_family::GameFamily) -> String {
+        self.interface.get_string(match family {
+            bfe_family::GameFamily::Swbf1 => "audioLanguage2004",
+            bfe_family::GameFamily::Swbf2 => "audioLanguage",
+        })
+    }
+
     fn snapshot_with_battle_views(&self) -> DesktopSettingsSnapshot {
         let mut snapshot = self.interface.to_desktop_snapshot();
         for key in BATTLE_VIEW_KEYS {
@@ -1350,6 +1359,39 @@ mod tests {
             assert!(reopened.player.ia_playlist.is_empty());
         }
         fs::remove_dir_all(paths.user_data).unwrap();
+    }
+
+    #[test]
+    fn audio_language_survives_upgrading_a_partial_profile_and_resets_in_pause() {
+        let paths = test_paths();
+        let mut app = ShellApp::new(bfe_shell::data::ShellData::default(), None);
+        fs::write(&paths.player_settings_file, br#"{"complete":false,"values":{"shadows":"medium"}}"#).unwrap();
+        let mut store = AppSettingsStore::load(paths.clone());
+        let mut page = store.interface.clone();
+        assert_eq!(page.get_string("audioLanguage"), "");
+        page.set("audioLanguage", "de");
+        page.set("audioLanguage2004", "es");
+        assert!(store.capture_from_interface_settings(&page, &mut app).unwrap());
+        let mut reopened = AppSettingsStore::load(paths.clone());
+        assert_eq!(reopened.player.pause_kv["audioLanguage"], "de");
+        reopened.interface.set("frameLimit", "60");
+        reopened.save_player().unwrap();
+
+        let mut saved = AppSettingsStore::load(paths.clone());
+        assert_eq!(saved.audio_language(bfe_family::GameFamily::Swbf2), "de");
+        assert_eq!(saved.audio_language(bfe_family::GameFamily::Swbf1), "es");
+        assert_eq!(saved.interface.get_string("shadows"), "medium");
+        saved.interface.reset_keys(["audioLanguage"]);
+        saved.save_player().unwrap();
+        assert!(!saved.player.values.contains_key("audioLanguage"));
+        assert!(!saved.player.pause_kv.contains_key("audioLanguage"));
+        let mut reset = AppSettingsStore::load(paths.clone());
+        assert_eq!(reset.audio_language(bfe_family::GameFamily::Swbf2), "");
+        assert_eq!(reset.player.pause_kv["audioLanguage2004"], "es");
+        reset.interface.reset_keys(["audioLanguage2004"]);
+        reset.save_player().unwrap();
+        assert!(!reset.player.pause_kv.contains_key("audioLanguage2004"));
+        fs::remove_dir_all(paths.user_data_dir).unwrap();
     }
 
     #[test]

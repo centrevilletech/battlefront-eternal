@@ -201,6 +201,50 @@ class ExtractSwbf2Tests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, f"{fnv1a('absent'):08x}.*volcanic"):
                 extract_swbf2._load_sky_subarchive("spa9", "absent")
 
+    def test_mod_posts_distinguish_disabled_capture_from_real_regions_and_truncated_names(self):
+        from extract_swbf2 import _mod_capture_regions
+
+        def post(region):
+            return {"name": "gate", "captureRegion": region, "properties": [["CaptureRegion", region]]}
+
+        posts = [post("gate_xxx"), post("xxx"), post("GateCaptur"), post("Missing"), post("wild_xxx")]
+        layer = {"regions": [{"name": "wild_XXX"}, {"name": "hillCapture"}],
+                 "commandPosts": [post("xxxx"), post("hillcaptur"), post("gate_capturxxxxx")]}
+        regions = [{"name": "XXX"}, {"name": "GateCapture"}]
+        with mock.patch("builtins.print") as log:
+            _mod_capture_regions("test", posts, regions, [layer])
+        self.assertEqual([p["captureRegion"] for p in posts], [None, "xxx", "GateCapture", "Missing", "wild_xxx"])
+        self.assertEqual([p["captureRegion"] for p in layer["commandPosts"]], [None, "hillCapture", None])
+        self.assertEqual(posts[0]["properties"], [["CaptureRegion", "gate_xxx"]])
+        self.assertEqual(log.call_count, 5)
+
+    def test_mod_animation_keeps_valid_bindings_and_reports_a_broken_duplicate(self):
+        from extract_swbf2 import _omit_unresolved_duplicate_bindings
+
+        def binding(clip, obj="dish"):
+            return {"clip": clip, "object": obj}
+
+        base = {"clips": {"Turn": {}}, "groups": {
+            "scan": {"bindings": [binding("turn"), binding("trun", "DISH"), binding("raise"),
+                                  binding("absent", "tower")]},
+            "other": {"bindings": [binding("absent")]},
+        }}
+        layer = {"clips": {"Raise": {}}, "groups": {
+            "lift": {"bindings": [binding("turn"), binding("raise")]},
+        }}
+        with mock.patch("builtins.print") as log:
+            _omit_unresolved_duplicate_bindings("test", [base, layer])
+        self.assertEqual(base["groups"]["scan"]["bindings"],
+                         [binding("turn"), binding("raise"), binding("absent", "tower")])
+        self.assertEqual(base["groups"]["other"]["bindings"], [binding("absent")])
+        self.assertEqual(layer["groups"]["lift"]["bindings"], [binding("turn"), binding("raise")])
+        log.assert_called_once()
+        self.assertIn("trun", log.call_args.args[0])
+
+    def test_block_animation_blend_spelling_uses_the_standard_clip_transition(self):
+        self.assertEqual(zero_swbf2.COMBO_KEYS[0x30abef46], "BlendTimeTo")
+        self.assertEqual(zero_swbf2.COMBO_KEYS[fnv1a("BlendTimeTo")], "BlendTimeTo")
+
     def test_combo_state_timing_uses_this_hero_and_lists_missing_animations(self):
         from extract_swbf2 import _combo_bindings
         from zero_hash import crc
@@ -274,6 +318,32 @@ class ExtractSwbf2Tests(unittest.TestCase):
         self.assertEqual([e["transform"] for e in moved["blades"]], [turn])
         with self.assertRaisesRegex(ValueError, "foil: missing hilt socket cup/c"):
             saber_hilts(weapon, hand, animation, rigs, {**rigs, "cup": {"names": [], "model": []}}, images)
+
+    def test_a_saber_can_mount_on_the_rig_named_only_by_the_animation_bank(self):
+        from extract_swbf2 import _attachment_rig
+        from zero_hash import crc
+        from zero_saber import saber_hilts
+        from xform import IDENTITY
+
+        mount = {"boneCrc": f"{crc('hp_weapons'):08x}", "parentCrc": f"{crc('bone_r_hand'):08x}",
+                 "position": [0, 1, 0], "rotation": [0, 0, 0, 1]}
+        rigs = {"duelist": {"name": "duelist", "joints": [mount]}, "other": {"name": "other", "joints": []}}
+        mesh = {"names": ["bone_r_hand"], "parents": ["wrist"], "local": [IDENTITY]}
+        hilts = {"foil": {"names": ["hp_fire"], "model": [IDENTITY]}}
+        weapon = {"class": "blade", "properties": [("GeometryName", "foil"), ("LightSaberTexture", "green")]}
+        images = {"green": (1, 1, bytes([0, 255, 0, 255]))}
+        rig = _attachment_rig({"AnimationName": "Duelist"}, rigs)
+        hilt, = saber_hilts(weapon, mesh, rig, hilts, hilts, images)
+        self.assertEqual(hilt["attachment"], {"name": "hp_weapons", "skeleton": "duelist", **mount})
+        explicit = _attachment_rig({"SkeletonName": "Other", "AnimationName": "Duelist"}, rigs)
+        with self.assertRaisesRegex(ValueError, "missing actor attachment hp_weapons"):
+            saber_hilts(weapon, mesh, explicit, hilts, hilts, images)
+
+    def test_melee_weapon_can_clear_an_inherited_trail_color(self):
+        from zero_saber import _fire_points
+        props = [("LightSaberTrailColor", "0 0 255 80"), ("LightSaberTrailColor", "clear")]
+        (_, _, _, blade), = _fire_points(props)
+        self.assertEqual(blade["trailColor"], [0, 0, 0, 0])
 
     def test_fire_points_without_a_blade_texture_are_damage_edges_of_their_own(self):
         from zero_hash import crc

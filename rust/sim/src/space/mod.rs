@@ -3438,13 +3438,7 @@ impl World {
             crate::combat::owners::resolve(&self.sim.store, p.owner) == Some(unit.reference()))) { return None; }
         let position = self.space_unit_position(unit.reference())?;
         let model = &sp.profiles[f.profile_index];
-        let mut local = three::Vector3::new(position[0], position[1], position[2]);
-        local.apply_matrix4(&three::Matrix4 { elements: f.inverse });
-        if ![local.x, local.y, local.z].iter().enumerate().all(|(axis, value)| {
-            let min = model.contact_bounds_min[axis] - PROVISIONAL_BOARDING_REACH;
-            let max = model.contact_bounds_max[axis] + PROVISIONAL_BOARDING_REACH;
-            (min..=max).contains(value)
-        }) {
+        if !model.boarding_gaps(f, position, u.human).iter().all(|&gap| gap <= PROVISIONAL_BOARDING_REACH) {
             return None;
         }
         let (team, is_human, generation) = (u.team as i32, u.human, f.generation);
@@ -3488,20 +3482,17 @@ impl World {
     /// craft takes it, not a small one whose middle is nearer.
     pub fn space_nearest_boardable(&self, point: [f64; 3], team: i32) -> Option<usize> {
         let space = self.space()?;
-        let mut best: Option<(usize, (f64, f64))> = None;
+        let mut best: Option<(usize, (bool, f64, f64))> = None;
         for f in &space.fighters {
             if !f.alive || f.state != SpaceFlightState::Landed || f.team != team || self.space_person_seat(f.id).is_none() {
                 continue;
             }
             let model = &space.profiles[f.profile_index];
-            let mut local = three::Vector3::new(point[0], point[1], point[2]);
-            local.apply_matrix4(&three::Matrix4 { elements: f.inverse });
-            let outside = |axis: usize, value: f64| {
-                v8math::max(0.0, v8math::max(model.contact_bounds_min[axis] - value, value - model.contact_bounds_max[axis]))
-            };
-            let d = [outside(0, local.x), outside(1, local.y), outside(2, local.z)].iter().map(|v| v * v).sum::<f64>();
-            // Beside two hulls at once, the nearer middle.
-            let d = (d, dist_sq(point, f.position));
+            let gaps = model.boarding_gaps(f, point, true);
+            // A diagonal gap can be in reach on every axis even when a
+            // slightly nearer craft is just too far on one axis.
+            let outside = gaps.iter().any(|&gap| gap > PROVISIONAL_BOARDING_REACH);
+            let d = (outside, gaps.iter().map(|v| v * v).sum::<f64>(), dist_sq(point, f.position));
             if best.is_none_or(|(_, b)| d < b) {
                 best = Some((f.id, d));
             }

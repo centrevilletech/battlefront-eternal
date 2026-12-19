@@ -253,6 +253,18 @@ impl Guns {
         }
         Ok(guns)
     }
+
+    /// The weapon a soldier of registry `class` fires the round of wire class
+    /// `round` from, for the gun its bolt is drawn leaving: 0 (whatever he
+    /// holds) when no weapon of his class is listed for it. None for a round
+    /// past the combat registry: a 2005 deployable's (an auto turret's, a
+    /// recon droid's, numbered after the registry), which no soldier's gun
+    /// fires even though its wire owner is the soldier who placed it. Such a
+    /// bolt keeps the point the battle launched it from.
+    pub fn drawn_weapon(&self, round: usize, class: usize) -> Option<usize> {
+        let listed = self.shooters.get(round)?;
+        Some(listed.iter().find(|(c, _)| *c == class).map_or(0, |(_, w)| *w))
+    }
 }
 // The world's collision as the owner asks for it: the distance to the first
 // surface along a ray, and that surface's normal.

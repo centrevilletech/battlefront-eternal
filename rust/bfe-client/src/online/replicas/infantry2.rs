@@ -133,11 +133,9 @@ impl Replicas {
             }
             if let Some(chars) = characters.as_deref_mut() {
                 if let Some(class) = chars.class_registry(shooter) {
-                    let weapon = guns
-                        .shooters
-                        .get(round)
-                        .and_then(|list| list.iter().find(|(c, _)| *c == class))
-                        .map_or(0, |(_, w)| *w);
+                    // A deployable's round (an auto turret's) leaves its own
+                    // barrel, never the held gun of the soldier who placed it.
+                    let weapon = guns.drawn_weapon(round, class)?;
                     let fallback = guns.muzzles.get(weapon).copied().flatten();
                     return chars.weapon_fire_point_world(shooter, weapon, fallback);
                 }

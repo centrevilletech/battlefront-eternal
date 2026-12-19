@@ -1579,11 +1579,9 @@ fn swbf2_mod_maps_for_record(
                 .iter()
                 .find(|m| m.map == map.id && &m.era == era_code && !m.era_name.trim().is_empty())
             {
-                if era_info
-                    .label
-                    .as_deref()
-                    .is_none_or(|l| l.eq_ignore_ascii_case(era_code))
-                {
+                // An add-on can rename a standard era or mode for just this map.
+                // Keep the shared translation only when the receipt fell back to a code.
+                if !m.era_name.eq_ignore_ascii_case(era_code) {
                     era_info.label = Some(m.era_name.to_ascii_uppercase());
                 }
             }
@@ -1594,7 +1592,7 @@ fn swbf2_mod_maps_for_record(
                         && m.mode == mode.code
                         && !m.mode_name.trim().is_empty()
                 }) {
-                    if mode.label.eq_ignore_ascii_case(&mode.code) {
+                    if !m.mode_name.eq_ignore_ascii_case(&mode.code) {
                         mode.label = m.mode_name.to_ascii_uppercase();
                     }
                 }
@@ -2063,6 +2061,14 @@ mod tests {
             std::fs::write(game.join("maps/qq1/scripts/cw-con.json"), "{}").unwrap();
             std::fs::write(game.join(format!("maps/qq1/scripts/cw-{extra_mode}.json")), "{}").unwrap();
             std::fs::write(game.join(format!("common/shell/{pic}")), b"img").unwrap();
+            // Shared strings are present on prepared add-on roots. A map-specific
+            // name still wins, while a bare mode code keeps its translation.
+            let strings = json!({
+                (bfe_content::zero_hash::fnv1a_hex("modename.name.con")): "Conquest",
+                (bfe_content::zero_hash::fnv1a_hex("modename.name.hunt")): "Hunting",
+                (bfe_content::zero_hash::fnv1a_hex("common.era.cw")): "Standard Era",
+            });
+            std::fs::write(game.join("common/common.json"), json!({"strings": strings}).to_string()).unwrap();
             std::fs::write(
                 game.join("common/shell/load2.json"),
                 json!({"maps": {"qq1": {"pictures": [pic]}}}).to_string(),
@@ -2111,6 +2117,8 @@ mod tests {
         assert!(data.map_pictures.get("swbf2/qq1").is_some_and(|p| p.ends_with("common/shell/load/b.png")));
         let con = qq1.eras["cw"].modes.iter().find(|m| m.code == "con").unwrap();
         assert_eq!(con.label, "SECOND CON");
+        assert_eq!(qq1.eras["cw"].label.as_deref(), Some("CLONE WARS"));
+        assert_eq!(qq1.eras["cw"].modes.iter().find(|m| m.code == "hunt").unwrap().label, "HUNTING");
         let codes: Vec<&str> = qq1.eras["cw"].modes.iter().map(|m| m.code.as_str()).collect();
         assert!(codes.contains(&"hunt") && !codes.contains(&"ctf"), "only the later mod's modes: {codes:?}");
 

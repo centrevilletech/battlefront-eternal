@@ -35,10 +35,9 @@ pub const DEFAULT_CATALOGUE_URL: &str = "https://battlefronteternal.com/mods/cat
 pub const BUNDLED_CATALOGUE_JSON: &str = include_str!("catalog.json");
 
 /// What this client can install, as a catalogue entry's `supported_from_level` counts it:
-/// 1 is every client before the December 2026 preview, 2 reads installer programs as data and
-/// a package published in several downloads. Raise it when a client learns to install a kind of
-/// mod an older one cannot, and give that mod's entry the new level.
-pub const CATALOGUE_LEVEL: u32 = 2;
+/// Level 2 reads supported installers as data and joins packages published in several downloads.
+/// Level 3 handles v1.3 eras and modes, and supported legacy Inno data packages.
+pub const CATALOGUE_LEVEL: u32 = 3;
 
 /// What an entry waits for on a client below its `supported_from_level` (the card: "Coming:
 /// needs <note>"). The catalogue gives the same words in `support_note` for clients that know
@@ -278,6 +277,9 @@ impl CatalogueIdentify {
 pub struct CataloguePart {
     /// What the part is called on the mod's page ("Part 2: sides").
     pub name: String,
+    /// An add-on that can be installed separately and does not gate preparation.
+    #[serde(default)]
+    pub optional: bool,
     /// The names the part's file is published under.
     #[serde(default)]
     pub file_names: Vec<String>,
@@ -486,7 +488,26 @@ pub fn parse_and_sanitize_catalogue(bytes: &[u8]) -> Result<Catalogue, String> {
     Ok(cat)
 }
 
+/// A browser may add a copy number just before the extension when saving a duplicate.
+pub(crate) fn matches_file_name(name: &str, listed: &str) -> bool {
+    if name.eq_ignore_ascii_case(listed) {
+        return true;
+    }
+    let (Some((stem, ext)), Some((expected, suffix))) = (name.rsplit_once('.'), listed.rsplit_once('.')) else {
+        return false;
+    };
+    let Some((base, digits)) = stem.strip_suffix(')').and_then(|s| s.rsplit_once('(')) else { return false };
+    !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
+        && ext.eq_ignore_ascii_case(suffix) && base.trim_end_matches(' ').eq_ignore_ascii_case(expected)
+}
+
 impl CatalogueEntry {
+    /// Required names keep their one-based package positions even across optional slots.
+    pub(crate) fn required_part_names(&self) -> Vec<String> {
+        let count = self.parts.iter().rposition(|p| !p.optional).map_or(0, |i| i + 1);
+        self.parts[..count].iter().map(|p| if p.optional { String::new() } else { p.name.clone() }).collect()
+    }
+
     /// Whether the entry belongs in Featured (`featured` absent or true).
     pub fn is_featured(&self) -> bool {
         self.featured != Some(false)
@@ -504,7 +525,8 @@ impl CatalogueEntry {
     /// Which of the entry's parts (1 for the first) a file named `file_name` is, by the names
     /// the catalogue lists for its parts.
     pub fn part_of(&self, file_name: &str) -> Option<u32> {
-        let index = self.parts.iter().position(|p| p.file_names.iter().any(|n| n.eq_ignore_ascii_case(file_name)))?;
+        let index = self.parts.iter().position(|p| p.file_names.iter().any(|n| n.eq_ignore_ascii_case(file_name)))
+            .or_else(|| self.parts.iter().position(|p| p.file_names.iter().any(|n| matches_file_name(file_name, n))))?;
         u32::try_from(index + 1).ok()
     }
 
@@ -530,7 +552,7 @@ impl CatalogueEntry {
 
     /// Whether `file_name` is one the catalogue lists for the mod or one of its parts.
     fn lists(&self, file_name: &str) -> bool {
-        self.file_names.iter().any(|n| n.eq_ignore_ascii_case(file_name)) || self.part_of(file_name).is_some()
+        self.file_names.iter().any(|n| matches_file_name(file_name, n)) || self.part_of(file_name).is_some()
     }
 
     /// Whether a download named `name` that says `said` of itself is this mod's, and how:
@@ -1200,10 +1222,26 @@ mod tests {
         let raw: serde_json::Value = serde_json::from_str(BUNDLED_CATALOGUE_JSON).unwrap();
         let package = raw["mods"].as_array().unwrap().iter().find(|m| m["id"] == "swbf2-bf2-remaster-harrisonfog").unwrap();
         assert_eq!((&package["support"], &package["support_note"]), (&serde_json::json!("later"), &serde_json::json!(UPDATE_NOTE)));
-        assert!(package["supported_from_level"] == CATALOGUE_LEVEL);
+        assert_eq!(package["supported_from_level"], 2);
         let bundled = bundled_catalogue();
+        for id in ["swbf2-conversion-pack", "swbf2-dark-times-ii", "swbf2-bf3-legacy"] {
+            let entry = bundled.mods.iter().find(|m| m.id == id).unwrap();
+            assert_eq!(entry.supported_from_level, Some(3));
+            assert_eq!(entry.support.as_deref(), Some("now"));
+            assert_eq!(entry.test_status, CatalogueTestStatus::NotYet);
+        }
+        let eras = bundled.mods.iter().find(|m| m.id == "swbf2-ultimate-clone-wars").unwrap();
+        assert_eq!(eras.supported_from_level, Some(3));
+        assert_eq!((eras.support.as_deref(), eras.support_note.as_deref()), (Some("now"), None));
+        // Archive support and a successful play test are separate claims.
+        assert_eq!(eras.test_status, CatalogueTestStatus::NotYet);
         let entry = bundled.mods.iter().find(|m| m.id == "swbf2-bf2-remaster-harrisonfog").unwrap();
         assert_eq!((entry.support.as_deref(), entry.support_note.as_deref(), entry.test_status), (Some("now"), None, CatalogueTestStatus::WorksWithGaps));
+        assert_eq!(entry.required_part_names().len(), 3);
+        assert_eq!(entry.part_of("BF2_Remaster_DLC_Installer_Umbara_Update (1).zip"), Some(4));
+        assert!(entry.parts[3].optional);
+        assert!(entry.lists("BF2_Remaster_Installer_November_Update(1).ZIP"));
+        assert!(!entry.lists("BF2_Remaster_Installer_November_Update(other).zip"));
         for text in entry.gaps.iter().chain([&entry.description]) {
             assert!(!text.contains('\u{2014}') && !text.contains('\u{2013}'), "plain dashes only: {text}");
         }

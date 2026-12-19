@@ -362,6 +362,7 @@ fn left_to_library(rel: &str) -> bool {
         || rel == ".locks"
         || rel.starts_with(".locks/")
         || rel.starts_with("maps/")
+        || rel == "audio/voices"
         || rel == "audio/enhanced"
         || rel.starts_with("audio/enhanced/")
 }
@@ -760,6 +761,7 @@ mod tests {
             put(&library, &format!("audio/enhanced/{bank}/samples/1.flac"), bank);
         }
         put(&library, "audio/enhanced/samples/cache.flac", "cache");
+        put(&library, "audio/voices/fr/ready.json", "{}");
         put(&library, "audio/streams/s1.bin", "s1");
         put(&library, "sides/zz/classes.json", r#"{"ordc":{"zz_bolt":{"speed":1},"zz_rocket":{"speed":1}}}"#);
         // The mod's own sound of bb without an Enhanced version, its own Enhanced version of cc,
@@ -777,6 +779,7 @@ mod tests {
         assert!(!root.join("audio/enhanced/bb").exists(), "the mod's own sound of bb plays as it is");
         assert_eq!(read(&root, "audio/enhanced/cc/manifest.json"), r#"{"streams":{"s1":{"kind":"music"}}}"#);
         assert_eq!(read(&root, "audio/enhanced/cc/samples/1.flac"), "cc", "the library's files the mod left out");
+        assert!(!root.join("audio/voices").exists(), "local language packs stay out of the mod digest");
         assert!(!root.join("audio/enhanced/samples").exists(), "never the tools' caches");
         let changes = bfe_content::mods_changes::ModChanges::read(&root);
         assert!(changes.class("ordc", "zz_bolt") && !changes.class("ordc", "zz_rocket"), "the class the mod changed, and only it");

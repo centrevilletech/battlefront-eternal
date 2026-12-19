@@ -13,6 +13,12 @@ pub type Color = [f64; 4];
 pub const UV: [f64; 4] = [0., 0., 1., 1.];
 pub const IDENTITY: Matrix = [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.];
 
+/// Keep a burst steady for eight ticks after the last hit, then fade to zero
+/// by half a second. Both HUDs refresh one cue instead of adding flashes.
+pub fn damage_strength(age_seconds: f64) -> f64 {
+    ((0.5 - age_seconds) / (0.5 - 8. / 60.)).clamp(0., 1.)
+}
+
 // anchorMatrix: preserve the interface's fixed perspective and its y-down
 // plane rather than rescaling groups with the physical canvas aspect.
 pub fn anchor(ax: f64, ay: f64, safe: bool, height: f64) -> Matrix {
@@ -226,12 +232,36 @@ impl Batch {
     // Batch.quadCorners: the minimap's rotated art retains a fixed mask UV.
     #[allow(clippy::too_many_arguments)]
     pub fn corners(&mut self, m: Matrix, r: [f64; 4], texture: u32, uv: [[f64; 2]; 4], tint: Color, z: f64, mask: u32) {
+        let xy = [[r[0], r[1]], [r[0], r[3]], [r[2], r[1]], [r[2], r[3]]];
+        self.vertices(m, xy, texture, uv, [tint; 4], z, mask);
+    }
+
+    /// A single soft rim behind both games' instruments. Four adjoining strips
+    /// keep the corners at the same opacity as the sides, even under rapid fire.
+    /// The outer and inner rectangles are in full-window HUD coordinates.
+    pub fn damage_edges(&mut self, solid: u32, strength: f64) {
+        if strength <= 0. || self.count + 4 > QUADS {
+            return;
+        }
+        let m = anchor(0.5, 0.5, false, 768.);
+        let outer = [[-512., -384.], [512., -384.], [512., 384.], [-512., 384.]];
+        let inner = outer.map(|p| p.map(|v| v * 0.68));
+        let red = [223. / 255., 32. / 255., 32. / 255., 0.38 * strength.min(1.)];
+        let clear = [red[0], red[1], red[2], 0.];
+        for i in 0..4 {
+            let j = (i + 1) % 4;
+            let xy = [outer[i], inner[i], outer[j], inner[j]];
+            self.vertices(m, xy, solid, [[0.5; 2]; 4], [red, clear, red, clear], 0., 0);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn vertices(&mut self, m: Matrix, xy: [[f64; 2]; 4], texture: u32, uv: [[f64; 2]; 4], tint: [Color; 4], z: f64, mask: u32) {
         if texture == 0 || self.count >= QUADS {
             return;
         }
         let i = self.count;
         self.count += 1;
-        let xy = [[r[0], r[1]], [r[0], r[3]], [r[2], r[1]], [r[2], r[3]]];
         // Batch.corner uses the original strip corner order: left/top, left/bottom,
         // right/top, right/bottom. The two index triangles can therefore remain the
         // same for every frame. Mask coordinates stay unrotated when minimap art UVs
@@ -246,7 +276,7 @@ impl Batch {
             ];
             let u = [uv[k][0] as f32, uv[k][1] as f32];
             let mu = [(k / 2) as f32, (k % 2) as f32];
-            let t = tint.map(|v| v as f32);
+            let t = tint[k].map(|v| v as f32);
             let v = i * 4 + k;
             // Compare the values after their Float32 rounding. Comparing f64 corner
             // results to previous f32 bytes would mark almost every static vertex dirty.
@@ -288,6 +318,11 @@ pub struct Glyph {
     pub advance: f64,
     pub bounds: [f64; 4],
     pub uv: [f64; 4],
+}
+impl Glyph {
+    pub fn scaled_bounds(&self, scale: f64) -> [f64; 4] {
+        self.bounds.map(|v| (v * scale + 0.5).floor())
+    }
 }
 pub struct Font {
     pub height: f64,
@@ -332,6 +367,22 @@ impl Font {
         spacing: f64,
         z: f64,
     ) {
+        self.layout([x, y], text, align, scale, spacing, |g, rect| {
+            batch.quad(m, rect, g.page, g.uv, tint, z, 0);
+        });
+    }
+
+    /// Visit the same glyphs and boxes as draw, allowing a screen to align each
+    /// finished box to its own pixel grid without rounding the running pen.
+    pub fn layout(
+        &self,
+        [x, y]: [f64; 2],
+        text: &[u16],
+        align: u32,
+        scale: f64,
+        spacing: f64,
+        mut emit: impl FnMut(&Glyph, [f64; 4]),
+    ) {
         // Fonts.draw measures before moving the pen. Right/centre alignment includes
         // the final spacing unit, as in the original interface. Glyph bounds and
         // advances each round after scaling; rounding the complete string width or
@@ -344,9 +395,9 @@ impl Font {
         };
         for ch in text {
             if let Some(g) = self.glyphs.get(ch) {
-                let r = g.bounds.map(|v| (v * scale + 0.5).floor());
+                let r = g.scaled_bounds(scale);
                 if g.bounds[0] < g.bounds[2] {
-                    batch.quad(m, [pen + r[0], y + r[1], pen + r[2], y + r[3]], g.page, g.uv, tint, z, 0);
+                    emit(g, [pen + r[0], y + r[1], pen + r[2], y + r[3]]);
                 }
                 pen += (g.advance * scale + 0.5).floor() + spacing;
             }

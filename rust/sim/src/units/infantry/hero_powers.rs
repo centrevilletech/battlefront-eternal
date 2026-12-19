@@ -228,6 +228,26 @@ pub(crate) fn kit_slots(w: &World, class: usize) -> [Option<(usize, u8)>; powers
     out
 }
 
+/// Match blast light lookup: map, active sides, then stock parents.
+pub(crate) fn explosion_tables<'a>(
+    files: &dyn bfe_content::files::Files,
+    map: Option<&bfe_content::Value>,
+    sides: impl IntoIterator<Item = &'a str>,
+) -> Vec<bfe_content::Value> {
+    let mut tables: Vec<_> = map.into_iter().cloned().collect();
+    let mut loaded = Vec::new();
+    for side in sides.into_iter().chain(["all", "cis", "imp", "rep"]) {
+        if loaded.contains(&side) {
+            continue;
+        }
+        loaded.push(side);
+        if let Some(table) = files.read(&format!("sides/{side}/classes.json")).and_then(|raw| bfe_content::json::parse_bytes(&raw).ok()) {
+            tables.push(table);
+        }
+    }
+    tables
+}
+
 /// An explosion record from the prepared classes, its properties flattened
 /// through its parents (the last value of a key wins).
 pub(crate) fn explosion_record(tables: &[bfe_content::Value], name: &str) -> Option<bfe_content::Value> {
@@ -295,6 +315,22 @@ fn charge_power_heat(w: &mut World, caster: Ref<crate::gen::Unit>, kit: u16, pow
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_map_blast_inherits_from_the_active_side_before_stock() {
+        use bfe_content::{files::MemFiles, json, Value};
+        let mut files = MemFiles::default();
+        files.insert("sides/custom/classes.json", br#"{"expc":{"burst":{"base":"pulse","properties":[["Push","-15"]]}}}"#.to_vec());
+        files.insert("sides/all/classes.json", br#"{"expc":{"burst":{"properties":[["Push","8"]]},"pulse":{"properties":[["Damage","42"]]}}}"#.to_vec());
+        let map = json::parse(r#"{"expc":{"slam":{"base":"burst","properties":[["PushRadius","10"]]}}}"#).unwrap();
+        let tables = explosion_tables(&files, Some(&map), ["custom", "all"]);
+        assert_eq!(tables.len(), 3);
+        let blast = explosion_record(&tables, "slam").unwrap();
+        assert_eq!(blast.get("Push").and_then(Value::as_str), Some("-15"));
+        assert_eq!(blast.get("Damage").and_then(Value::as_str), Some("42"));
+        assert_eq!(blast.get("PushRadius").and_then(Value::as_str), Some("10"));
+        assert!(explosion_record(&tables, "absent").is_none());
+    }
 
     #[test]
     fn offhand_power_heat_accumulates_and_latches_overheat() {

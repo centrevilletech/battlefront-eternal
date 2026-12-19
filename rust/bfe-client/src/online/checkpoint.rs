@@ -67,6 +67,13 @@ impl ClassArsenal {
     }
 }
 
+// A wire class name can occur on several sides with different loadouts and
+// movement. Match the first side chosen by the server's bodies::prepare.
+pub(super) fn player_classes(defs: &Defs) -> impl Iterator<Item = &bfe_content::defs::ClassDef> {
+    let mut seen = std::collections::HashSet::new();
+    defs.classes.iter().filter(move |class| seen.insert(class.name))
+}
+
 pub struct Arsenal {
     initial: Vec<Weapon>,
     classes: Vec<ClassArsenal>,
@@ -87,7 +94,7 @@ impl Arsenal {
             initial.push(owner.initial_weapon(DefId((i + 1) as u32)).ok_or("weapon definition not installed")?);
         }
         let mut classes = vec![ClassArsenal::default(); defs.registry.classes.len() + 1];
-        for c in &defs.classes {
+        for c in player_classes(defs) {
             if let Some(id) = c.registry_id {
                 let slots = c.weapons.iter().map(|&at| (defs.weapons[at].registry_id.unwrap_or(0), at)).collect();
                 let by_id = c
@@ -300,6 +307,31 @@ mod mounted_display_tests {
         let (at, _, _, count) = mounted.write(&mut words, true);
         assert_eq!(count, 1);
         assert_eq!(Weapon::take(&words[at as usize + 1..], &[]), weapon);
+    }
+
+    #[test]
+    fn a_shared_class_keeps_the_first_sides_weapon_slots() {
+        use bfe_content::defs::{ClassDef, WeaponDef};
+        let mut defs = Defs::default();
+        defs.registry.classes.push("trooper".into());
+        let name = defs.names.intern("trooper");
+        for (owner, (side, slots)) in [("first", 2), ("second", 1)].into_iter().enumerate() {
+            let start = defs.weapons.len();
+            for slot in 0..slots {
+                defs.weapons.push(WeaponDef {
+                    owner, slot, class: None, base: None, geometry: None, muzzle: None, item: None,
+                    record: bfe_content::json::parse("{}").unwrap(), registry_id: Some((slot + 1) as u16),
+                });
+            }
+            defs.classes.push(ClassDef {
+                name, side: defs.names.intern(side), base: None, record: Value::Null, body: None, clips: None,
+                walker_clips: None, weapons: (start..defs.weapons.len()).collect(), award_weapons: vec![],
+                drops: vec![], getup_time: 0., dive_time: 0., droideka_guns: vec![], registry_id: Some(1),
+            });
+        }
+        let arsenal = Arsenal::new(&defs, &mut ClientPrediction::default()).unwrap();
+        assert_eq!(arsenal.classes[1].resolve(0, 1), Some(0));
+        assert_eq!(arsenal.classes[1].resolve(1, 2), Some(1));
     }
 
     #[test]

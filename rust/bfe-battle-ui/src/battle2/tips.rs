@@ -5,6 +5,8 @@
 //! holds the strip at a time; among the hints that may start, the first in the table wins, and a
 //! hint of higher priority may cut another's pause short.
 
+use super::playing::ease;
+
 /// One hint's definition, in seconds.
 #[derive(Clone, Copy, Debug)]
 pub struct TipDef {
@@ -186,7 +188,8 @@ pub struct Tips {
     clock: f32,
     /// The text on the strip and when it came, or went.
     showing: Option<(usize, f32)>,
-    leaving: Option<(usize, f32)>,
+    /// The outgoing hint, its dismissal time and opacity at dismissal.
+    leaving: Option<(usize, f32, f32)>,
 }
 
 impl Default for Tips {
@@ -302,20 +305,23 @@ impl Tips {
         if was != State::Shown && now == State::Shown && !silent {
             self.showing = Some((i, self.clock));
         }
-        if was == State::Shown && now != State::Shown && self.showing.is_some_and(|(s, _)| s == i) {
-            self.showing = None;
-            self.leaving = Some((i, self.clock));
+        if was == State::Shown && now != State::Shown {
+            if let Some((_, since)) = self.showing.filter(|&(s, _)| s == i) {
+                // Using a control during fade-in must not flash its hint at full brightness.
+                self.leaving = Some((i, self.clock, ease((self.clock - since) / FADE_IN)));
+                self.showing = None;
+            }
         }
     }
 
     /// The hint on the strip (its slot) and its opacity: fading in as it shows, out after it ends.
     pub fn strip(&self) -> Option<(usize, f32)> {
         if let Some((i, since)) = self.showing {
-            return Some((i, ((self.clock - since) / FADE_IN).clamp(0., 1.)));
+            return Some((i, ease((self.clock - since) / FADE_IN)));
         }
-        let (i, since) = self.leaving?;
-        let left = 1. - (self.clock - since) / FADE_OUT;
-        (left > 0.).then_some((i, left.min(1.)))
+        let (i, since, start) = self.leaving?;
+        let opacity = start * ease(1. - (self.clock - since) / FADE_OUT);
+        (opacity > 0.).then_some((i, opacity))
     }
 }
 
@@ -386,6 +392,27 @@ mod tests {
         let mut seen = false;
         run(&mut tips, &[slot::TARGET], 60., |_, text| seen |= text.is_some());
         assert!(!seen, "used before its delay ran out");
+    }
+
+    #[test]
+    fn using_a_control_during_fade_in_dismisses_the_hint_without_a_flash() {
+        let mut tips = Tips::default();
+        let mut hints = Hints::default();
+        hints.want(slot::TAKE_OFF);
+        for _ in 0..6 {
+            tips.step(hints, TICK);
+        }
+        let mut previous = tips.strip().expect("entering").1;
+        assert!(previous > 0. && previous < 1. / 3.);
+        hints.use_(slot::TAKE_OFF);
+        tips.step(hints, TICK);
+        for _ in 0..35 {
+            let current = tips.strip().map_or(0., |(_, a)| a);
+            assert!(current <= previous);
+            previous = current;
+            tips.step(Hints::default(), TICK);
+        }
+        assert!(tips.strip().is_none());
     }
 
     // The strip fades in over a quarter second and out over half a second.

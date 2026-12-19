@@ -37,9 +37,13 @@ impl Files for MemFiles {
     }
 }
 
-/// Read a regular file up to the caller's byte budget, including if the file grows during the read.
-pub fn read_file(path: &Path, limit: u32) -> io::Result<Vec<u8>> {
-    let invalid = || io::Error::new(io::ErrorKind::InvalidData, "expected a regular file within the size limit");
+fn invalid_file() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, "expected a regular file within the size limit")
+}
+
+/// Open a regular file for bounded reads. The returned length belongs to
+/// this handle. Readers must stay within it even if the file grows.
+pub fn open_regular(path: &Path, limit: u32) -> io::Result<(std::fs::File, u32)> {
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -47,13 +51,19 @@ pub fn read_file(path: &Path, limit: u32) -> io::Result<Vec<u8>> {
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags(libc::O_NONBLOCK);
     }
-    if !std::fs::metadata(path)?.is_file() { return Err(invalid()); }
-    let mut file = options.open(path)?;
+    if !std::fs::metadata(path)?.is_file() { return Err(invalid_file()); }
+    let file = options.open(path)?;
     let meta = file.metadata()?;
-    if !meta.is_file() || meta.len() > limit.into() { return Err(invalid()); }
+    if !meta.is_file() || meta.len() > limit.into() { return Err(invalid_file()); }
+    Ok((file, meta.len() as u32))
+}
+
+/// Read a regular file up to the caller's byte budget, including if the file grows during the read.
+pub fn read_file(path: &Path, limit: u32) -> io::Result<Vec<u8>> {
+    let (mut file, _) = open_regular(path, limit)?;
     let mut bytes = Vec::new();
     (&mut file).take(limit.into()).read_to_end(&mut bytes)?;
-    if bytes.len() == limit as usize && file.read(&mut [0])? != 0 { return Err(invalid()); }
+    if bytes.len() == limit as usize && file.read(&mut [0])? != 0 { return Err(invalid_file()); }
     Ok(bytes)
 }
 

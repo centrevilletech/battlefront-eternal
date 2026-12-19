@@ -325,6 +325,8 @@ pub struct Observation {
     pub(crate) leaving: bool,
     pub(crate) locked: Option<Locked>,
     pub(crate) hit_marker: Option<(u32, bool)>,
+    /// Most recent damage to the player's current soldier, even if healed before the next draw.
+    pub(crate) hurt_at: Option<u32>,
     pub(crate) slots: [Option<Slot>; 2],
     pub(crate) personal: Vec<(usize, i32)>,
     /// Flags captured, hero points and medals by roster slot, for the boards.
@@ -394,6 +396,7 @@ impl Observation {
             leaving: false,
             locked: None,
             hit_marker: None,
+            hurt_at: None,
             slots: [None; 2],
             personal: Vec::with_capacity(capacity),
             tallies: Vec::with_capacity(capacity),
@@ -439,6 +442,7 @@ impl Observation {
         out.leaving = self.leaving;
         out.locked = self.locked;
         out.hit_marker = self.hit_marker;
+        out.hurt_at = self.hurt_at;
         out.personal.clone_from(&self.personal);
         out.tallies.clone_from(&self.tallies);
         out.objectives.clone_from(&self.objectives);
@@ -649,6 +653,7 @@ impl History {
                 });
                 if !same_life {
                     out.hit_marker = None;
+                    out.hurt_at = None;
                 }
                 self.local_life = Some(b.life);
             }
@@ -656,12 +661,12 @@ impl History {
         if let (Some(contacts), Some(local)) = (world.infantry_contacts(), self.local_life) {
             use bfe_sim::units::infantry::contact::Outcome;
             for event in contacts.since(self.hit_cursor) {
-                if event.outcome == Outcome::Hit
-                    && event.source == Some(local)
-                    && event.target != local
-                    && event.after < event.before
-                {
-                    out.hit_marker = Some((event.tick, event.critical));
+                if event.outcome == Outcome::Hit && event.after < event.before {
+                    if event.target == local {
+                        out.hurt_at = Some(event.tick);
+                    } else if event.source == Some(local) {
+                        out.hit_marker = Some((event.tick, event.critical));
+                    }
                 }
             }
             self.hit_cursor = contacts.latest;

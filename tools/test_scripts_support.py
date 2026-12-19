@@ -94,7 +94,15 @@ class AddonPathAndManifestTests(unittest.TestCase):
                 {"name": "ReadDataFile", "args": [r"..\..\addon\QQ2\data\_lvl_pc\sound\qq2.lvl;qq2cw"]},
             ]
         }
-        assets = zero_mission2.mission_assets(manifest, "qq2")
+        # Preparation picks the renamed world in the mod's world plan first.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "QQ2").mkdir()
+            (root / "QQ2/base_world.lvl").touch()
+            rows = [({"map": "qq2", "script": "qq2c_con", "addOn": "qq2"}, manifest, root, root / "mission.lvl")]
+            plans, _, _ = zero_mod2.world_plans(rows, root)
+            with mock.patch.object(zero_addon, "mod_worlds", return_value=plans):
+                assets = zero_mission2.mission_assets(manifest, "qq2")
         self.assertEqual(assets["sky"], "sky_orb")
         self.assertEqual(assets["sides"], {"tur": ["tur_a"]})
         self.assertEqual(assets["layers"], ["qq2_conquest"])

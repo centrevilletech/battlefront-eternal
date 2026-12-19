@@ -170,8 +170,10 @@ def _lists(value):
 
 def getn(table=None, *_):
     """Lua 4's getn on a table here: how many of its keys run 1, 2, 3..."""
+    if not isinstance(table, dict):
+        return None  # An unknown list's length is also unknown.
     n = 0
-    while isinstance(table, dict) and float(n + 1) in table:
+    while float(n + 1) in table:
         n += 1
     return float(n)
 
@@ -179,9 +181,9 @@ def getn(table=None, *_):
 def global_tables(function, env=None, builtins=None):
     """The globals a chunk's top-level code sets from literals and table
     constructors, as Python values (tables keyed 1..n as lists). It runs the
-    straight-line code up to the first branch; anything computed some other
-    way comes back as None. env seeds globals the chunk adds to (the shell's
-    lists an add-on's addme script appends its maps to), and builtins are
+    straight-line code up to the first branch, skipping provably empty
+    numeric loops. Other computations return None. env seeds globals the
+    chunk adds to (the shell lists an add-on appends its maps to), and builtins are
     the functions it may call by name ({"getn": getn}), each given the
     arguments as found."""
     env = dict(env or {})
@@ -189,14 +191,31 @@ def global_tables(function, env=None, builtins=None):
     stack = []
     arith = {"ADD": lambda x, y: x + y, "SUB": lambda x, y: x - y, "MULT": lambda x, y: x * y,
              "DIV": lambda x, y: x / y if y else None, "POW": lambda x, y: x ** y}
-    for word in function.code:
+    resume = 0
+    for pc, word in enumerate(function.code):
+        if pc < resume:
+            continue
         op = OPS[word & ((1 << SIZE_OP) - 1)] if (word & 63) < len(OPS) else None
         u = word >> SIZE_OP
         s = u - MAXARG_S
         a = word >> POS_A
         b = (word >> SIZE_OP) & ((1 << SIZE_B) - 1)
         try:
-            if op == "END" or op is None or op.startswith("JMP") or op in ("PUSHNILJMP", "FORPREP", "FORLOOP", "LFORPREP", "LFORLOOP"):
+            if op == "FORPREP":
+                # Add-ons can first scan the game's existing maps with
+                # for i = 1, getn(list) do ... end. Our seeded list is empty.
+                end = pc + s
+                if not (pc < end < len(function.code) and function.code[end] & 63 == OPS.index("FORLOOP")
+                        and (function.code[end] >> SIZE_OP) - MAXARG_S == -s
+                        and len(stack) >= 3 and all(_number(v) for v in stack[-3:])):
+                    break
+                start, limit, step = stack[-3:]
+                if not (step > 0 and start > limit or step < 0 and start < limit):
+                    break
+                del stack[-3:]
+                resume = end + 1
+                continue
+            if op == "END" or op is None or op.startswith("JMP") or op in ("PUSHNILJMP", "FORLOOP", "LFORPREP", "LFORLOOP"):
                 break
             elif op == "PUSHNIL":
                 stack.extend([None] * u)

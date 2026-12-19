@@ -351,6 +351,29 @@ pub fn flat_bindings() -> BTreeMap<String, Vec<String>> {
     map
 }
 
+/// Resolve a 2004 movement override that only names devices this client cannot read.
+/// Keep explicit clears, recognized aliases and the player's original saved data intact.
+/// An unrelated rebind must see the same defaults as the controls page and the battle.
+pub fn movement_overrides(saved: &BindingMap) -> std::borrow::Cow<'_, BindingMap> {
+    let mut resolved = std::borrow::Cow::Borrowed(saved);
+    for (action, defaults) in DEFAULT_FLAT_BINDINGS {
+        if !matches!(action, "axes.forward+" | "axes.forward-" | "axes.right+" | "axes.right-") {
+            continue;
+        }
+        let Some(codes) = saved.get(action) else { continue };
+        if codes.is_empty() || codes.iter().any(|code| INPUT_CODES.contains(&code.as_str())) {
+            continue;
+        }
+        // A default key already assigned elsewhere must not activate two actions.
+        let available = defaults.iter().copied()
+            .filter(|code| !saved.values().flatten().any(|assigned| assigned == *code))
+            .map(str::to_owned)
+            .collect();
+        resolved.to_mut().insert(action.to_owned(), available);
+    }
+    resolved
+}
+
 /// Merges saved player bindings onto `flat_bindings()`, filtering through [`bindable`]
 /// (`playerBindings(saved)`).
 ///
@@ -363,6 +386,7 @@ pub fn player_bindings(
     let Some(saved) = saved else {
         return out;
     };
+    let saved = movement_overrides(saved);
     // Overlay each known action's saved key list after filtering through `bindable(code)`.
     for (action, default_codes) in &mut out {
         if let Some(list) = saved.get(action) {
@@ -432,9 +456,10 @@ pub fn rebind(
     }
 
     // 1. Reconstruct the full current binding table by overlaying `saved` onto `defaults`.
+    let saved = saved.map(movement_overrides);
     let mut full: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for (k, def_list) in defaults {
-        let cur = saved.and_then(|s| s.get(k)).unwrap_or(def_list);
+        let cur = saved.as_deref().and_then(|s| s.get(k)).unwrap_or(def_list);
         let filtered: Vec<String> = cur
             .iter()
             .filter(|c| bindable(c.as_str()))

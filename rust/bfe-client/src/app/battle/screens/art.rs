@@ -11,11 +11,22 @@ use bfe_render::{
 use bfe_shell::render::ShellFonts;
 use std::{collections::HashMap, fs::File, io::Read, path::Path};
 
+pub(super) fn read_image(path: &Path) -> Result<bfe_render::texture_image::Image, String> {
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|f| f.take((64 << 20) + 1).read_to_end(&mut bytes))
+        .map_err(|e| e.to_string())?;
+    if bytes.len() > 64 << 20 {
+        return Err("oversized battle image".into());
+    }
+    bfe_render::texture_image::decode_png(&bytes, 4096)
+}
+
 pub struct ScreenArt {
     textures: HashMap<String, u32>,
     assets: HashMap<u32, Asset>,
     /// The game's own HUD fonts.
-    fonts: [Font; 4],
+    pub(super) fonts: [Font; 4],
     solid: u32,
 }
 

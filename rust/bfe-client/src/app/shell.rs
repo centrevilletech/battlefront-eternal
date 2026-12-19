@@ -73,6 +73,11 @@ fn shell_roots(mods_dir: &Path, content_dir: &Path, profile: Option<&str>) -> (P
     (swbf1.root, swbf2.root, swbf1.hold.into_iter().chain(swbf2.hold).collect())
 }
 
+fn prepared_voice_languages<const N: usize>(family_dir: &Path, codes: [&str; N]) -> [bool; N] {
+    let voices = family_dir.join("audio/voices");
+    codes.map(|code| voices.join(code).join("ready.json").is_file())
+}
+
 /// Named UI chrome, backdrop, faction icon, and loading screen textures uploaded
 /// from `common/common.json` and `shell/shell.json` into both [`ShellTextures`]
 /// and [`bfe_interface::Surface`].
@@ -1283,8 +1288,15 @@ impl ShellHost {
         opt_ctx.has_content = true;
         opt_ctx.can_restart_renderer = self.options_ctrl.context.can_restart_renderer;
         opt_ctx.gpu_renderer = self.gpu_renderer.clone();
+        if data.maps.iter().any(|map| map.family == bfe_family::GameFamily::Swbf1) {
+            opt_ctx.swbf1_voice_languages = Some(prepared_voice_languages(&family_dir, ["en", "de", "fr", "it", "es"]));
+        }
         if bfe_family::GameFamily::Swbf2.is_available() {
             opt_ctx.swbf2_control_strings = super::control_strings::load(&swbf2_root);
+            if data.maps.iter().any(|map| map.family == bfe_family::GameFamily::Swbf2) {
+                let dir = bfe_content::layout::family_dir(&swbf2_root, bfe_family::GameFamily::Swbf2);
+                opt_ctx.swbf2_voice_languages = Some(prepared_voice_languages(&dir, ["de", "fr"]));
+            }
         }
         opt_ctx.strings = data
             .strings
@@ -2617,6 +2629,13 @@ impl ShellHost {
 
     /// A file or folder dropped onto the window in the menus: the mod manager looks at it.
     pub(super) fn drop_mod(&mut self, path: PathBuf, settings: &AppSettingsStore) {
+        // GET AND JOIN waits over the server browser and offers a drop just like Featured.
+        if let Some(mods) = self.mods.as_mut().filter(|m| m.join.is_some()) {
+            if matches!(mods.sheet, Some(super::mods_manager::Sheet::JoinWait)) && mods.waiting.is_some() {
+                mods.inspect_path(path);
+            }
+            return;
+        }
         if !matches!(self.app.current_screen(), ScreenId::Main | ScreenId::Mods) || self.app.popup.is_some() {
             return;
         }
@@ -3494,8 +3513,22 @@ impl ShellHost {
         height: i32,
         rgba: &[u8],
     ) -> Result<glow::Texture, String> {
+        Self::write_rgba(gl, None, width, height, rgba)
+    }
+
+    /// Replace a live HUD atlas in place, or create a new clamped image.
+    pub(super) fn write_rgba(
+        gl: &glow::Context,
+        existing: Option<glow::Texture>,
+        width: i32,
+        height: i32,
+        rgba: &[u8],
+    ) -> Result<glow::Texture, String> {
         unsafe {
-            let tex = gl.create_texture().map_err(|e| e.to_string())?;
+            let tex = match existing {
+                Some(texture) => texture,
+                None => gl.create_texture().map_err(|e| e.to_string())?,
+            };
             gl.bind_texture(glow::TEXTURE_2D, Some(tex));
             gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
             gl.tex_parameter_i32(
@@ -3591,6 +3624,23 @@ impl Drop for ShellHost {
 #[cfg(test)]
 mod multiplayer_form_tests {
     use super::*;
+
+    #[test]
+    fn voice_languages_require_a_marker_for_the_selected_game() {
+        let root = tempfile::tempdir().unwrap();
+        let later = root.path().join("swbf2/.content");
+        let voices = later.join("audio/voices");
+        std::fs::create_dir_all(voices.join("de/ready.json")).unwrap();
+        std::fs::create_dir_all(voices.join("fr")).unwrap();
+        assert_eq!(prepared_voice_languages(&later, ["de", "fr"]), [false, false]);
+        std::fs::write(voices.join("fr/ready.json"), "{}").unwrap();
+        let first = root.path().join("audio/voices/es");
+        std::fs::create_dir_all(&first).unwrap();
+        std::fs::write(first.join("ready.json"), "{}").unwrap();
+        assert_eq!(prepared_voice_languages(&later, ["de", "fr"]), [false, true]);
+        assert_eq!(prepared_voice_languages(root.path(), ["en", "de", "fr", "it", "es"]), [false, false, false, false, true]);
+    }
+
     #[test]
     fn leaving_a_battle_closes_capture_and_restores_the_shell_options() {
         use bfe_interface::{widgets::WidgetAction, MenuInputEvent, Settings};

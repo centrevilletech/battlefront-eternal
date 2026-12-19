@@ -776,7 +776,7 @@ fn zip_entry_reader<'a, R: Read + Seek>(file: &'a mut R, entry: &ZipEntryInfo) -
 }
 
 /// Extracts all validated regular files from `source_path` into `dest_dir`,
-/// except the paths in `skip` (program files the inspection left out).
+/// except the paths in `skip` (programs and optional files the inspection left out).
 ///
 /// Reports `(current_file, done_bytes, total_bytes)` every 64 KiB chunk and
 /// checks `cancel` cooperatively. If cancelled or failed, the caller removes

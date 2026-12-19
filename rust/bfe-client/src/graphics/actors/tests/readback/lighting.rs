@@ -3,6 +3,65 @@ use super::*;
 
 #[test]
 #[ignore = "requires a Vulkan or Metal adapter, including software Vulkan"]
+fn smoothed_wall_corner_keeps_the_roof_shadow_across_the_diagonal() {
+    use crate::graphics::map::Lighting;
+    use bfe_render::shader as s;
+    let (device, queue) = gpu();
+    let pipeline = Pipeline::new(&device);
+    let target = Target::new(&device, [SIZE; 2]);
+    let mut view = View {
+        values: input(&[])[..frame::LEN].try_into().unwrap(),
+    };
+    view.values[frame::SUN_DIRECTION + 2] = 1.;
+    view.values[frame::SUN_COLOR + 1] = 1.;
+    view.values[frame::SHADOW_STRENGTH] = 1.;
+    let mut lights = [0.; s::LIGHT2_FLOATS];
+    lights[s::LIGHT2_META + 1] = 3.;
+    lights[s::LIGHT2_TERRAIN_LIGHT + 1] = 1.;
+    let draw = |round: bool| {
+        // The roof is outside the eye's clip volume and shadows the whole wall.
+        let mut roof = actor_backdrop();
+        roof.double_sided = true;
+        roof.transforms[0][14] = -3.;
+        let mut wall = actor_backdrop();
+        wall.lighting = Lighting::Lit;
+        wall.vertices = [[-1., -1.], [1., -1.], [1., 1.], [-1., 1.]]
+            .map(|[x, y]| Vertex {
+                position: [x, y, 0.],
+                normal: if round || (x < 0. && y > 0.) {
+                    [0.28 * x, 0., -0.96]
+                } else {
+                    [0., 0., -1.]
+                },
+                ..Default::default()
+            })
+            .to_vec();
+        wall.indices = vec![0, 1, 2, 2, 3, 0];
+        let mut world = World::new(Map {
+            meshes: vec![wall, roof],
+            ..Default::default()
+        });
+        world.set_sun(&view, 2, 1024, None, Some(&lights));
+        let mut actors = Actors::default();
+        let scene = world
+            .prepare(&device, &queue, &pipeline, &mut actors)
+            .unwrap();
+        pipeline.draw(&device, &queue, scene, &view, &target);
+        let pixels = read_pixels(&device, &queue, &target.color);
+        [8usize, 16, 29, 34].map(|x| pixels[4 * (32 * 64 + x) + 1])
+    };
+    // Only the upper left corner is smoothed. Its influence fades before
+    // the common edge instead of lighting the entire upper triangle.
+    let [outer, inner, left, right] = draw(false);
+    assert!(outer > inner && inner > left);
+    assert_eq!([left, right], [0, 0]);
+    // A round tower has opposing tilts even where the interpolated normal
+    // points straight out. It takes only the moving casters' shadow.
+    assert!(draw(true).into_iter().all(|green| green > 235));
+}
+
+#[test]
+#[ignore = "requires a Vulkan or Metal adapter, including software Vulkan"]
 fn coarse_floor_interpolates_post_lights_while_dynamic_surfaces_relight_pixels() {
     use crate::graphics::map::{Finish, Lighting};
     use bfe_render::shader::{FRAME_LIGHT_COUNT, FRAME_LIGHTS};

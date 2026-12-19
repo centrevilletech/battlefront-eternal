@@ -37,12 +37,78 @@ class Mod2004(unittest.TestCase):
         calls = [("ReadDataFile", ["dc:SIDE\\qrk.lvl", "qrk_fly_bus"]), ("ReadDataFile", ["SIDE\\rep.lvl", "rep_inf"]),
                  ("ReadDataFile", ["dc:sound\\qq1.lvl;qq1cw"]), ("ReadDataFile", ["dc:QQ1\\qq1.lvl"]), ("SetTeamName", [1, "rep"])]
         with mock.patch.object(zero_mod1, "calls", return_value=calls), mock.patch.object(zero_mod1, "load", return_value=None):
-            self.assertEqual(zero_mod1.own_sides(b"chunk"), {"qrk"})
+            self.assertEqual(zero_mod1.side_reads(b"chunk"), ({"qrk"}, {"rep"}))
+
+    def test_classic_battle_keeps_stock_soldiers_beside_an_addons_own(self):
+        from types import SimpleNamespace
+        game = self.base / "SIDE"
+        custom = self.public / "side"
+        game.mkdir()
+        custom.mkdir(parents=True)
+        for name in ("all.lvl", "rep.lvl"):
+            (game / name).write_bytes(b"ucfb\x04\0\0\0game")
+            (custom / name).write_bytes(b"ucfb\x04\0\0\0mine")
+        joined = self.public / "joined"
+        zero_mod1.join_shared_sides({"all"}, self.base, [SimpleNamespace(root=self.public)], joined)
+        self.assertEqual((joined / "all.lvl").read_bytes(), b"ucfb\x08\0\0\0gamemine")
+        self.assertFalse((joined / "rep.lvl").exists())
 
     def test_the_library_armies_are_those_with_units(self):
         write_json(self.base / "sides/rep/units.json", {"units": {"rep_inf": {}}})
         write_json(self.base / "sides/cor/units.json", {"units": {}})
         self.assertEqual(zero_mod1.library_sides(self.base), {"rep"})
+
+    def test_only_a_doubled_side_archive_folder_is_collapsed(self):
+        targets = {"side/side/all.lvl": "wrapped", "side/side/cis.lvl": "wrapped-cis",
+                   "side/cis.lvl": "direct", "side/side/readme.txt": "text", "sound/sound/a.lvl": "bank"}
+        self.assertEqual(zero_mod1.normalized_replacements(targets), {
+            "side/all.lvl": "wrapped", "side/cis.lvl": "direct",
+            "side/side/readme.txt": "text", "sound/sound/a.lvl": "bank"})
+
+    def test_missing_auxiliary_side_is_reported_but_playable_armies_stay_required(self):
+        entry = {"id": "abc", "eras": {"gcw": {"teams": ["all", "imp"]}}}
+        setup = {"sides": ["all", "imp", "rebels", "local", "ships"],
+                 "teams": {"3": {"classes": [["local_inf_guard", 2]]}}}
+        path = self.public / "ships.lvl"
+        path.parent.mkdir()
+        path.touch()
+        problems = []
+        with mock.patch.object(zero_mod1, "mission_setup", return_value=setup), \
+                mock.patch.object(zero_mod1.zero_addon, "side_archive", side_effect=lambda side, game: game / f"{side}.lvl"):
+            planned = zero_mod1.battle_sides(entry, {"abca": b"script"}, self.public, problems)
+        self.assertEqual(planned, ["all", "imp", "local", "ships"])
+        self.assertEqual(problems, ["abc: skipped missing auxiliary archive SIDE/rebels.lvl"])
+
+    def test_a_choice_of_armies_for_an_addon_does_not_replace_stock_missions(self):
+        from types import SimpleNamespace
+        self.public.mkdir()
+        path = self.public / "mission.lvl"
+        path.write_bytes(b"active")
+        alternative = self.public / "alternate.lvl"
+        alternative.write_bytes(b"variant")
+        addon = SimpleNamespace(root=self.public)
+        scripts = {b"active": {"abc1a": b"a"}, b"variant": {"abc1a": b"b"}}
+        with mock.patch.object(zero_mod1, "mission_scripts", side_effect=scripts.get):
+            self.assertTrue(zero_mod1.addon_mission_variant(alternative, [addon]))
+            scripts[b"variant"]["hot1i"] = b"h"
+            self.assertFalse(zero_mod1.addon_mission_variant(alternative, [addon]))
+
+    def test_separate_infantry_archive_supplies_the_fielded_army(self):
+        stock = self.base / "SIDE"
+        stock.mkdir()
+        (stock / "imp.lvl").write_bytes(b"ucfb\x04\0\0\0game")
+        custom = self.public / "Side"
+        custom.mkdir(parents=True)
+        (custom / "imperials.lvl").write_bytes(b"ucfb\x04\0\0\0mine")
+        folder = self.public / "joined"
+        own = {"imperials"}
+        setup = {"sides": ["imp", "imperials"], "teams": {
+            "1": {"name": "Empire", "classes": [["imp_inf_guard", 3]]}}}
+        with mock.patch.object(zero_mod1, "mission_setup", return_value=setup), \
+                mock.patch("zero_odf.entity_classes", return_value={"imp_inf_guard": {}}):
+            zero_mod1.join_army_parts(self.public, self.base, folder, own, [b"script"])
+        self.assertEqual(own, {"imperials", "imp"})
+        self.assertEqual((folder / "imp.lvl").read_bytes(), b"ucfb\x08\0\0\0gamemine")
 
     def test_the_root_catalog_lists_only_the_mods_maps(self):
         entries = [{"id": "qq1", "name": "QUARRY", "fly": "movies/qq1fly.webm", "eras": {}},

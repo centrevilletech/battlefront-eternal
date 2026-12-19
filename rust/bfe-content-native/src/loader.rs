@@ -2,7 +2,7 @@
 //! definitions and derived collision data; this module adds the visible mesh
 //! streams and texture resources the headless content loader never needed.
 use crate::{
-    geometry::{Attribute, Geometry, Group, Scalar},
+    geometry::{Attribute, Geometry, Group, Scalar, WorldFiles},
     textures::Library,
 };
 use bfe_content::{
@@ -255,7 +255,8 @@ impl Loader {
             crate::inspection::append_layer(&mut metadata, layer, &textures, &dir, &mut vertices, &mut indices)?;
         }
         let battle = crate::inspection::scenery(&textures, map, &metadata, layer.as_ref())?;
-        self.visuals(Content::build(battle)?, metadata, dir, vertices, indices, textures, true)
+        self.visuals(Content::build(battle)?, metadata, dir,
+            |record| Geometry::world(record, &vertices, &indices), textures, true)
     }
 
     pub fn load(&self, map: &str, query: &str) -> Result<BattleContent, String> {
@@ -273,13 +274,13 @@ impl Loader {
         let metadata: Value =
             serde_json::from_slice(&textures.read(&format!("{map_path}/map.json"))?)
                 .map_err(|e| e.to_string())?;
-        let vertices = textures.read(&format!("{map_path}/geom.bin"))?;
-        let indices = textures.read(&format!("{map_path}/index.bin"))?;
-        self.visuals(content, metadata, map_path, vertices, indices, textures, false)
+        let mut files = WorldFiles::open(&textures, &map_path)?;
+        self.visuals(content, metadata, map_path, |record| files.mesh(record), textures, false)
     }
 
-    fn visuals(&self, content: Content, metadata: Value, map_path: String, vertices: Vec<u8>,
-        indices: Vec<u8>, mut textures: Library, static_inspection: bool) -> Result<BattleContent, String> {
+    fn visuals(&self, content: Content, metadata: Value, map_path: String,
+        mut geometry_for: impl FnMut(&Value) -> Result<Geometry, String>,
+        mut textures: Library, static_inspection: bool) -> Result<BattleContent, String> {
         let map_table = table(&map_path, content.battle.world.get("textures"));
         let mut any = Vec::new();
         if let Some(side) = content.battle.sides.first() {
@@ -307,7 +308,7 @@ impl Loader {
             .as_array()
             .ok_or("map has no mesh table")?
         {
-            let geometry = Geometry::world(record, &vertices, &indices)?;
+            let geometry = geometry_for(record)?;
             let texture = image(&mut textures, &map_table, record["texture"].as_str())?;
             let bump = image(&mut textures, &map_table, record["bump"].as_str())?;
             if let Some(layers) = record["layers"].as_array() {

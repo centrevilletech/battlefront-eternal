@@ -38,6 +38,43 @@ fn unit(h: &mut HudModel, index: usize, x: f64, z: f64, team: f64) {
     h.input[H::UNITS] = (index + 1) as f64;
 }
 #[test]
+fn damage_edges_share_one_clock_across_health_hull_and_direction() {
+    let mut h = model();
+    let rim = |h: &mut HudModel| {
+        h.build(0);
+        let Some(d) = h.batch.draws.first().filter(|d| d.texture == SOLID) else { return 0. };
+        assert_eq!(d.count, 4 * 6);
+        h.batch.tint[3]
+    };
+    h.event(C::HEALTH, 1., 0., 0., 0.);
+    assert_eq!(rim(&mut h), 0.);
+    h.event(C::DAMAGE, 0., 1., 0., 0.);
+    assert_eq!(h.damage, [0.; 4], "no invented direction");
+    assert_eq!(rim(&mut h), 0.38);
+    h.event(C::WAKE, 0., 0., 0., 0.);
+    h.event(C::HEALTH, 1., 0., 0., 0.);
+    h.event(C::HEALTH, 0.75, 0., 0., 0.);
+    assert_eq!(rim(&mut h), 0.38);
+    h.input[H::DT] = 0.1;
+    h.update();
+    assert_eq!(rim(&mut h), 0.38);
+    h.event(C::DAMAGE, 1., 0., 0., 0.);
+    h.event(C::HEALTH, 0.5, 0., 0., 0.);
+    assert_eq!(rim(&mut h), 0.38);
+    h.event(C::WAKE, 0., 0., 0., 0.);
+    h.event(C::HULL, 1., 0.6, 0., 0.);
+    assert_eq!(rim(&mut h), 0.);
+    h.event(C::HULL, 1., 0.595, 0., 0.);
+    assert_eq!(rim(&mut h), 0.38);
+    h.input[H::DEAD] = 1.;
+    assert_eq!(rim(&mut h), 0.);
+    h.input[H::DEAD] = 0.;
+    h.input[H::DT] = 0.5;
+    h.update();
+    assert_eq!(rim(&mut h), 0.);
+}
+
+#[test]
 fn health_stats_hits_and_message_expiry_preserve_display_clocks() {
     let mut h = model();
     command(&mut h, 2., [0.8, 0., 0., 0.]);

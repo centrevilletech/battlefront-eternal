@@ -651,9 +651,9 @@ pub fn choose_post_with_scratch<W: SpawningWorld + ?Sized>(s: &mut Store, r: Ref
     let list = &*scratch;
     let c = ch(s, r);
     if let Some(mut goal) = goal {
-        // Enhanced in a 2005 battle (a scripted one): one bot in two (by its slot) spawns where an empty vehicle
-        // waits for a crew.
-        if world.avoids_hulls() && r.slot.is_multiple_of(2) {
+        // Enhanced: one bot in two (by its slot) can deploy where an empty vehicle
+        // waits for a crew. Droidekas cannot board.
+        if r.slot.is_multiple_of(2) && !world.droideka_class(c.class_name) {
             if let Some(at) = idle_vehicle_by_spawn(s, list, c.team) { goal = at; }
         }
         let mut best = None;
@@ -673,20 +673,22 @@ pub fn choose_post_with_scratch<W: SpawningWorld + ?Sized>(s: &mut Store, r: Ref
     }
 }
 
-/// Enhanced 2005: where a living vehicle with nobody aboard stands within 40 m of a post `team` can spawn at and no
-/// living soldier of `team` is within 15 m of it (nobody on the way to it): the one nearest its post, or None.
+/// Enhanced: where a living, boardable vehicle stands empty within 40 m of a post `team` can spawn at and no
+/// unmounted soldier bot of `team` is within 15 m of it: the one nearest its post, or None.
 fn idle_vehicle_by_spawn(s: &Store, list: &Scratch, team: f64) -> Option<[f64; 3]> {
     let mut best: Option<([f64; 3], f64)> = None;
     for (_, v) in s.vehicle.iter() {
-        if !v.alive || v.driver.is_some() || v.seats.iter().any(|seat| seat.lease.is_some()) { continue; }
+        if !v.alive || v.driver.is_some() || v.seats.is_empty() || v.seats.iter().any(|seat| seat.lease.is_some()) { continue; }
+        if v.team.is_some_and(|owner| owner > 0.0 && owner != team) { continue; }
         let at = [v.matrix[12], v.matrix[13], v.matrix[14]];
         let near_spawn = list.views.iter().filter(|p| friendly_spawn(&s.spawning, p, team))
             .map(|p| v8math::hypot(p.position[0] - at[0], p.position[2] - at[2]))
             .fold(f64::INFINITY, v8math::min);
         if near_spawn > 40.0 || best.is_some_and(|(_, d)| d <= near_spawn) { continue; }
-        let claimed = s.unit.iter().any(|(_, u)| u.alive && u.team == team && match &u.soldier {
-            crate::gen::UnitBody::Soldier(b) => v8math::hypot(b.position[0] - at[0], b.position[2] - at[2]) < 15.0,
-            crate::gen::UnitBody::Droideka(b) => v8math::hypot(b.position[0] - at[0], b.position[2] - at[2]) < 15.0,
+        let claimed = s.unit.iter().any(|(_, u)| {
+            let crate::gen::UnitBody::Soldier(b) = &u.soldier else { return false };
+            u.alive && u.team == team && u.seat.is_none() && !crate::seats::boarding::person_unit(u)
+                && v8math::hypot(b.position[0] - at[0], b.position[2] - at[2]) < 15.0
         });
         if !claimed { best = Some((at, near_spawn)); }
     }
@@ -1040,13 +1042,18 @@ fn spawn_point<W: SpawningWorld + ?Sized>(s: &Store, post: SpawnPost, allied: bo
         let path = ai.and_then(|a| if allied { a.ally_path.as_ref() } else { a.spawn_path.as_ref() });
         if let Some(path) = path.filter(|p| p.present && !p.points.is_empty()) {
             let first = (random.next_in(world) % path.points.len() as f64) as usize;
-            return if avoid {
-                first_open_point(s, &path.points, first, world)
-            } else if world.droideka_class(class) {
-                first_clear_of_hulls(s, &path.points, first, |at| at)
-            } else {
-                path.points[first]
-            };
+            if avoid || world.droideka_class(class) {
+                return first_open_point(s, &path.points, first, world);
+            }
+            // A 2004 soldier can walk out from under a parked hull, but not out of a wall.
+            // Preserve the authored height, draw and yaw, trying the rest of this path in order.
+            for k in 0..path.points.len() {
+                let point = path.points[(first + k) % path.points.len()];
+                if !world.shut_in([point[0], point[1], point[2]]) {
+                    return point;
+                }
+            }
+            return path.points[first];
         }
     }
     if !allied && view.class_spawn_points > 0.0 {
@@ -1345,6 +1352,31 @@ mod hull_tests {
         for i in [0, 5, 10, 15] { matrix[i] = 1.0; }
         matrix[12] = x;
         Vehicle { alive, matrix, center: [0.0, 1.0, 0.0], size: [8.0, 3.0, 9.0], ..Default::default() }
+    }
+
+    #[test]
+    fn a_crew_only_deploys_for_an_empty_vehicle_its_team_can_use() {
+        let mut posts = Scratch::default();
+        posts.views.push(SpawnFacts { active: true, owner: 1., spawn_path: true, ..Default::default() });
+        let mut store = Store::default();
+        store.vehicle.insert(hull_at(1., true));
+        let mut enemy = hull_at(4., true);
+        enemy.team = Some(2.);
+        enemy.seats.push(crate::gen::VehicleSeat::default());
+        store.vehicle.insert(enemy);
+        assert_eq!(idle_vehicle_by_spawn(&store, &posts, 1.), None);
+        let mut ours = hull_at(18., true);
+        ours.team = Some(1.);
+        ours.seats.push(crate::gen::VehicleSeat::default());
+        store.vehicle.insert(ours);
+        let nearby = store.unit.insert(Unit {
+            alive: true, human: true, team: 1.,
+            soldier: crate::gen::UnitBody::Soldier(crate::gen::Soldier { position: [17., 0., 0.], ..Default::default() }),
+            ..Default::default()
+        });
+        assert_eq!(idle_vehicle_by_spawn(&store, &posts, 1.), Some([18., 0., 0.]));
+        store.unit.get_mut(nearby).unwrap().human = false;
+        assert_eq!(idle_vehicle_by_spawn(&store, &posts, 1.), None);
     }
 
     #[test]

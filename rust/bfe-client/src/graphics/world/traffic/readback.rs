@@ -3,11 +3,12 @@
 use super::{material, Frame, Pipeline, Pose, Source, View, World};
 use crate::graphics::{
     actors::Actors,
+    bloom::HDR_FACTS,
     map::{Blend, Image, Lighting, Map, Mesh, Vertex},
     materials,
     world::{Sample, Target, IDENTITY},
 };
-use bfe_render::{cameras::layout::shader_frame as camera, post_chain::layout::facts};
+use bfe_render::cameras::layout::shader_frame as camera;
 use wgpu::*;
 
 const SIZE: u32 = 64;
@@ -290,7 +291,7 @@ fn materials_and_depth(gpu: &Gpu) {
     rgb(&gpu.draw(&mut world, &eye, 0.), 32, 32, [16, 32, 64]);
     world.anisotropy = 4;
     place(&mut world, &[(0, false, hull), (5, false, plane(3., 1.))]);
-    world.set_post(true, 1., false, 1., &[0.; facts::LEN]);
+    world.set_post(true, 1., false, 1., &HDR_FACTS);
     let hdr = gpu.draw(&mut world, &eye, 0.);
     assert_eq!(hdr.len(), 64 * 64 * 8);
     let red = hdr.as_chunks::<8>().0[32 * 64 + 32];

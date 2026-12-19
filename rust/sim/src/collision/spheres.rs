@@ -886,7 +886,7 @@ pub struct Pushed {
 
 /// pushOut(tri, oldYaw, hull): a probe at `point` out of a wall
 /// triangle (not a floor: suspension handles those), and the hull with it.
-fn push_out(a: [f64; 3], b: [f64; 3], c: [f64; 3], point: &mut [f64; 3], start: &[f64; 3], hull: bool, radius: f64, h: &mut Pushed) {
+fn push_out(a: [f64; 3], b: [f64; 3], c: [f64; 3], point: &mut [f64; 3], start: &[f64; 3], turn: Option<[f64; 3]>, hull: bool, radius: f64, h: &mut Pushed) {
     let face = triangle_normal(a, b, c);
     if face[1].abs() > 0.65 { return; }
     let nearest = closest_point_to_point(a, b, c, *point);
@@ -906,7 +906,25 @@ fn push_out(a: [f64; 3], b: [f64; 3], c: [f64; 3], point: &mut [f64; 3], start: 
     *point = add_scaled(*point, n, depth);
     let into = dot(h.velocity, n);
     if into < 0.0 { h.velocity = add_scaled(h.velocity, n, -into); }
-    if depth > 0.15 { h.undo_turn = true; }
+    // A long walker can already overlap a wall with several probes.
+    // Resolve the penetration, but only cancel steering if the rotation
+    // itself moved this probe into the wall. Otherwise even a turn away
+    // from it is undone every tick.
+    if depth > 0.15 && turn.is_none_or(|delta| dot(delta, n) < 0.) {
+        h.undo_turn = true;
+    }
+}
+
+#[test]
+fn a_walker_can_steer_out_of_a_wall_contact_but_not_deeper_into_it() {
+    for (dx, blocked) in [(0.1, false), (-0.1, true)] {
+        let mut h = Pushed { position: [0.; 3], velocity: [0.; 3], undo_turn: false };
+        let mut point = [0.5, 0., 0.];
+        push_out([0., -2., -2.], [0., 2., -2.], [0., 0., 2.], &mut point,
+            &[0.5 - dx, 0., 0.], Some([dx, 0., 0.]), false, 1., &mut h);
+        assert!(point[0] >= 1.);
+        assert_eq!(h.undo_turn, blocked);
+    }
 }
 
 /// pushWalls: two passes over the probes, each pushed out of the
@@ -943,22 +961,23 @@ pub fn push_walls_masked(s: &mut State, world: usize, p: &Probes, caches: &mut (
         for (i, probe) in p.points.iter().enumerate() {
             let at = apply_quaternion(*probe, p.q);
             let mut point = [at[0] + h.position[0], at[1] + h.position[1], at[2] + h.position[2]];
-            if let Some(own) = p.own {
+            let turn = p.own.map(|own| {
                 let was = apply_quaternion(*probe, own);
                 start = [was[0] + p.previous[0], was[1] + p.previous[1], was[2] + p.previous[2]];
-            }
+                sub(at, was)
+            });
             gather_masked(s, world, point, p.radius, blockers, caches.cache(i), None, enabled, category, out);
             for polygon in out.list() {
                 // Another hull gives way only as far as this probe came; a
                 // world-animated prop pushes as any building does.
                 let hull = p.own.is_some() && polygon.moving && !polygon.prop;
-                for t in &polygon.tris { push_out(t.a, t.b, t.c, &mut point, &start, hull, p.radius, h); }
+                for t in &polygon.tris { push_out(t.a, t.b, t.c, &mut point, &start, turn, hull, p.radius, h); }
             }
             if let (true, Some(g)) = (p.terrain, grid) {
                 terrain_near(s, g, point, p.radius, near);
                 for &t in near.iter() {
                     let (a, b, c) = terrain_triangle(s, g, t as usize);
-                    push_out(a, b, c, &mut point, &start, false, p.radius, h);
+                    push_out(a, b, c, &mut point, &start, turn, false, p.radius, h);
                 }
             }
         }

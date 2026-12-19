@@ -1370,6 +1370,7 @@ impl Destruction {
     fn refresh_anchors(&mut self) {
         let pieces = &self.pieces;
         let slot_matrices = &self.slot_matrices;
+        let slot_state = &self.slot_state;
         self.fx.arcs.refresh(&mut |anchor| match anchor.kind {
             crate::fx::AnchorKind::Piece => {
                 if let Some(p) = pieces.iter().find(|p| p.uid == anchor.a) {
@@ -1377,8 +1378,14 @@ impl Destruction {
                 }
             }
             crate::fx::AnchorKind::Bone => {
-                let at = (anchor.a as usize % dst::SLOTS * dst::BONES + (anchor.b as usize).min(dst::BONES - 1)) * 16;
-                anchor.matrix.copy_from_slice(&slot_matrices[at..at + 16]);
+                // After the burst the actor can still exist, but its hidden
+                // bones no longer have a live pose. Keep the last valid end
+                // instead of stretching a ribbon to a stale bone transform.
+                let slot = anchor.a as usize % dst::SLOTS;
+                if slot_state[slot * sl::STRIDE + sl::VALID] != 0.0 {
+                    let at = (slot * dst::BONES + (anchor.b as usize).min(dst::BONES - 1)) * 16;
+                    anchor.matrix.copy_from_slice(&slot_matrices[at..at + 16]);
+                }
             }
             crate::fx::AnchorKind::World => {}
         });

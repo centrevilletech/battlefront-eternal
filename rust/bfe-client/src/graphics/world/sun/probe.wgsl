@@ -14,6 +14,7 @@ fn fullscreen(@builtin(vertex_index) index: u32, @builtin(instance_index) cell: 
 fn slope_at(cell: u32) -> vec2f {
     if cell == 0u { return vec2f(.00025, -.00033); }
     if cell == 1u { return vec2f(.000014, .000009); }
+    if cell == 2u { return vec2f(.0025, .0004); }
     return vec2f(0.);
 }
 

@@ -1686,7 +1686,8 @@ impl super::super::route::MapNavigation {
             // casts from rays held for it at the tick's start (`forced`, within the tick's room). While a walk waits
             // for its check, no other walk's check goes ahead of it: they wait behind it, in the order asked. No walk
             // is decided without its check, and none waits for ever.
-            let soldier_short = !prefer_graph && unit.kind == kind::SOLDIER;
+            let on_foot = unit.kind == kind::SOLDIER || unit.kind == kind::DROIDEKA;
+            let soldier_short = !prefer_graph && on_foot;
             let forced = self.swbf2.as_ref().is_some_and(|s| s.drop_holder() == Some(h.control));
             // Only a walk the check can see waits for it (`drop_check_reaches`, the check's own rule).
             let drop = if !soldier_short {
@@ -1762,13 +1763,14 @@ impl super::super::route::MapNavigation {
                 .swbf2
                 .as_ref()
                 .is_some_and(|s| s.wall_normal(h.control).is_some());
-            let walled_short = !prefer_graph
-                && unit.kind == kind::SOLDIER
-                && (v8math::abs(dest.y - start.y) > 2.5
-                    || ((h.replans > 0 || recent_wall)
-                        && straight > 2.5
-                        && straight <= 25.0
-                        && world.wall_between(start, dest, straight)));
+            // A desk or short wall can lie entirely inside one hub or corridor. After contact,
+            // check even a close destination, where a straight retry would hit the same face.
+            let short_obstacle = soldier_short
+                && (h.replans > 0 || recent_wall)
+                && straight > 0.5
+                && straight <= 25.0
+                && world.wall_between(start, dest, straight);
+            let walled_short = short_obstacle || (soldier_short && v8math::abs(dest.y - start.y) > 2.5);
 
             // A straight walk over a drop the check found is never taken: with no usable detour by the hub (or one
             // whose legs could not be seen clear), the walk goes by the route graph.
@@ -1799,8 +1801,8 @@ impl super::super::route::MapNavigation {
                 }
             }
             let clearance = if unit.kind == kind::DROIDEKA { 4.0 } else { 0.0 };
-            let soldier = unit.kind == kind::SOLDIER;
-            // A rule of ours for soldiers: no first point behind a wall (see best_hub_route_2d_unwalled).
+            // A droideka needs the same check for a first point behind a wall as a soldier.
+            // Keep its larger hub clearance when choosing the route.
             let first_reach = if walled_short {
                 v8math::min(straight, 25.0)
             } else {
@@ -1813,7 +1815,7 @@ impl super::super::route::MapNavigation {
             // end, when the way there is clear. A check the tick's rays cannot cover makes the walk wait for its
             // forced check, as a short walk's does; a way past the check's reach is not checked.
             let mut plain = plain;
-            if (soldier || unit.kind == kind::DROIDEKA) && plain.3.kind == 0 && q.hops > 0 {
+            if on_foot && plain.3.kind == 0 && q.hops > 0 {
                 let other = self.swbf2.as_ref().and_then(|s| s.graph.as_ref())
                     .and_then(|g| Some((g.hubs.get(plain.0)?.pos(), g.route_from_other_end(plain, dest, mask, can_jet)?)));
                 if let Some((first, other)) = other.filter(|(first, _)| drop_check_reaches(start, *first)) {
@@ -1847,7 +1849,7 @@ impl super::super::route::MapNavigation {
             let mut first_walled = false;
             let cursor = {
                 let mut walled = |p: Vec3, first: bool| {
-                    let wall = soldier
+                    let wall = on_foot
                         && world.wall_between(
                             start,
                             p,
@@ -1865,8 +1867,14 @@ impl super::super::route::MapNavigation {
             // past him along the arc he stands by), a way to the plain route's first point that clips a wall's corner
             // within its first metres is walked round the corner and the route kept (`corner_step`).
             let corner = match cursor.as_ref() {
-                Some(c) if first_walled && !c.detour && soldier && !walled_short => {
-                    let first = self.swbf2.as_ref().and_then(|s| s.graph.as_ref()).and_then(|g| g.first_point(plain, start, dest));
+                Some(c) if !c.detour && (first_walled || short_obstacle) => {
+                    // Same-corridor routes have no graph entry point to test. Their first
+                    // point is the destination itself, checked above on a retry.
+                    let first = if short_obstacle {
+                        Some(dest)
+                    } else {
+                        self.swbf2.as_ref().and_then(|s| s.graph.as_ref()).and_then(|g| g.first_point(plain, start, dest))
+                    };
                     let waits = self.swbf2.as_ref().is_some_and(|s| s.drop_check_waits(h.control));
                     let barriers = &mut self.common.barriers;
                     let mut blocked = |a: Vec3, b: Vec3| barriers.segment_blocked(a, b, radius, mask, None);

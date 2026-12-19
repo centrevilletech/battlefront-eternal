@@ -415,10 +415,143 @@ impl MissionSelection {
     }
 }
 
+/// A crowded Conquest map can run out of entity slots even at 36 per army.
+/// Budget the placed objects and equipment before assigning class quotas.
+/// Session admission still checks the constructed world's full census and keyframe.
+fn conquest_limit(
+    battle: &Battle, buildings: &[usize], teams: &ContentValue, scale: f64,
+) -> Result<u32, AdmitError> {
+    let hulls = match &battle.vehicle_def {
+        Some(data) => super::rows::fleet::hulls(data, &battle.world)?.len(),
+        None => 0,
+    };
+    let instances = battle.props.as_ref().and_then(|p| p.get("instances"))
+        .and_then(ContentValue::as_array).unwrap_or(&[]);
+    let turrets = buildings.iter().filter(|&&i| {
+        instances[i].get("base").and_then(ContentValue::as_str) == Some("armedbuilding")
+    }).count();
+    let mut remotes = false;
+    let mut portable = false;
+    let mut weapons = 0;
+    for side in &battle.sides {
+        let Some(units) = side.units.as_object() else { continue };
+        for unit in units.values() {
+            let mut count = 0;
+            for key in ["weapons", "awardWeapons"] {
+                let list = unit.get(key).and_then(ContentValue::as_array).unwrap_or(&[]);
+                count += list.len();
+                for weapon in list {
+                    remotes |= super::rows::recon::droid_of(weapon).is_some();
+                    portable |= weapon.get("item").and_then(|item| item.get("base"))
+                        .and_then(ContentValue::as_str) == Some("portableturret");
+                }
+            }
+            if unit.get("base").and_then(ContentValue::as_str) == Some("soldier") {
+                weapons = weapons.max(count.min(12));
+            }
+        }
+    }
+    let pool = if portable { crate::items::TURRET_POOL as usize } else { 0 };
+    let items = super::session::item_capacity(battle, pool) as usize;
+    let seats = battle.vehicle_def.as_ref().and_then(|v| v.get("classes"))
+        .and_then(ContentValue::as_object).into_iter().flat_map(|classes| classes.values())
+        .map(|v| v.get("seats").and_then(ContentValue::as_array).map_or(0, <[ContentValue]>::len))
+        .max().unwrap_or(0);
+    let map = battle.swbf2.as_ref().map(|data| &data.map_admission);
+    let counts = super::session::FieldCounts {
+        weapons,
+        props: buildings.len(),
+        animations: instances.iter().filter(|v| matches!(v.get("base").and_then(ContentValue::as_str),
+            Some("animatedprop" | "door"))).count(),
+        traps: buildings.iter().filter(|&&i| instances[i].get("base").and_then(ContentValue::as_str) == Some("trap")).count(),
+        posts: battle.world.get("commandPosts").and_then(ContentValue::as_array).map_or(0, <[ContentValue]>::len),
+        // Either army can field a specialist once the roster is composed.
+        specialists: Some(2),
+        world_anims: map.is_some_and(|m| !m.world_animations.groups.is_empty()),
+        space: map.is_some_and(|m| !m.has_terrain),
+    };
+    let bounds = crate::wire::bounds::for_battle(battle.family, &battle.map_data).map_err(error)?;
+    let capacity = crate::wire::bounds::Capacity::FULL;
+    Ok(army_limit(teams, scale, |places| {
+        // Each roster place can have a soldier and a corpse, each with a remote.
+        let bodies = 2 * places;
+        let census = crate::wire::bounds::Census {
+            bodies, hulls, items, turrets, remotes: if remotes { bodies } else { 0 },
+            ..Default::default()
+        };
+        // roster::create_with removes the dormant viewpoint from its team,
+        // then fills its place. The original Character remains in the battle
+        // summaries and mission records, without needing another body slot.
+        let players = places + 1;
+        census.check(capacity).is_ok() && census.check_keyframe(
+            &counts.producers(battle, players, bodies, hulls), seats, &bounds, capacity,
+        ).is_ok()
+    }))
+}
+
+/// Keep a common ceiling for the two armies, preserving smaller teams and
+/// local factions. The live bot preference does not reduce roster places.
+fn army_limit(teams: &ContentValue, scale: f64, fits: impl Fn(usize) -> bool) -> u32 {
+    let scaled = |n: u32| {
+        if n == 0 || scale == 0.0 { 0 } else { (jsrt::js_round(f64::from(n) * scale) as usize).max(1) }
+    };
+    let mut armies = [0; 2];
+    let mut locals = 0;
+    for (id, row) in teams.as_object().expect("team rows").entries() {
+        let units = row.get("units").and_then(ContentValue::as_f64).unwrap_or_default() as u32;
+        match id {
+            "1" => armies[0] = units,
+            "2" => armies[1] = units,
+            _ => locals += scaled(units),
+        }
+    }
+    // If no positive roster fits, let normal admission report the full census.
+    (1..=CONQUEST_MAX_ARMY_UNITS).rev().find(|&limit| {
+        fits(locals + scaled(armies[0].min(limit)) + scaled(armies[1].min(limit)))
+    }).unwrap_or(CONQUEST_MAX_ARMY_UNITS)
+}
+
+/// AddUnitClass uses -1 for no guaranteed places. Match the wave allocator,
+/// preserving the explicit maximum (including a specialist's single place).
+fn class_limits(minimum: i32, maximum: Option<i32>, population: u32) -> Result<(u32, u32), AdmitError> {
+    let max = maximum.unwrap_or(population as i32);
+    if minimum < -1 || max < 0 {
+        return Err(error("invalid class limits"));
+    }
+    let limit = (max as u32).min(population);
+    Ok(((minimum.max(0) as u32).min(limit), limit))
+}
+
+/// Shared Space Assault scripts may name hangars absent from this layout.
+/// Register every authored match, retaining the refusal for an unusable list.
+fn landing_regions(names: &[String], campaign: bool, mut register: impl FnMut(&str) -> bool) -> Result<(), AdmitError> {
+    let mut registered = false;
+    for name in names {
+        registered |= register(name);
+    }
+    if !campaign && !registered {
+        if let Some(name) = names.first() {
+            return Err(error(format!("unknown landing region {name}")));
+        }
+    }
+    Ok(())
+}
+
+// Some add-ons declare extra guards or specialists even on maps that do
+// not load their side package, or only supply a model name. Resolve the
+// script list once so spawning, deployment and the wire roster agree.
+fn retain_infantry(team: &mut crate::battle::script::state::TeamSetup, roster: &bfe_content::battle::RosterReport) {
+    team.classes.retain(|class| {
+        roster.classes.iter().find(|entry| entry.class == class.class_name)
+            .is_some_and(|entry| entry.has_actor && matches!(entry.base.as_str(), "soldier" | "walkerdroid"))
+    });
+}
+
 fn team_rows(
     rules: &ScriptRules,
     battle: &Battle,
     conquest: bool,
+    limit: u32,
 ) -> Result<(ContentValue, Vec<(i32, u32)>), AdmitError> {
     let host = rules.host();
     let roster = battle.roster_report()
@@ -434,15 +567,15 @@ fn team_rows(
             continue;
         }
         // In Conquest the two armies keep the mission's character places up to
-        // CONQUEST_MAX_ARMY_UNITS so oversized modded counts stay within the
+        // the map's limit so oversized modded counts stay within the
         // protocol slot and snapshot part budgets. The AI setting limits bodies
         // on the field, so a player or a casualty leaves room.
         let army = conquest && id <= 2;
         let population = if army {
-            if declared > CONQUEST_MAX_ARMY_UNITS {
+            if declared > limit {
                 clamped_armies.push((id, declared));
             }
-            declared.min(CONQUEST_MAX_ARMY_UNITS)
+            declared.min(limit)
         } else {
             declared.min(host.config.effective_assault_num_bots())
         };
@@ -452,28 +585,15 @@ fn team_rows(
         {
             return Err(error("unsupported mission roster size"));
         }
-        let mut valid_classes = Vec::with_capacity(team.classes.len());
         let mut quotas = Vec::with_capacity(team.classes.len());
         let mut limits = Vec::with_capacity(team.classes.len());
         for class in &team.classes {
-            if !roster.classes.iter().any(|entry| entry.class == class.class_name) {
-                continue;
+            if !basename(&class.class_name) {
+                return Err(error("invalid mission class"));
             }
-            let max = class.max_units.unwrap_or(population as i32);
-            if !basename(&class.class_name) || class.min_units < 0 || max < 0 {
-                return Err(error("invalid class limits"));
-            }
-            let min = class.min_units.min(max);
-            valid_classes.push(class);
-            quotas.push((min as u32).min(population));
-            limits.push((max as u32).min(population));
-        }
-        if valid_classes.is_empty() {
-            if id > 2 {
-                continue;
-            }
-            let missing = team.classes.first().map_or("unknown", |c| c.class_name.as_str());
-            return Err(error(format!("missing mission class {missing}")));
+            let (min, max) = class_limits(class.min_units, class.max_units, population)?;
+            quotas.push(min);
+            limits.push(max);
         }
         let class_places = population.min(limits.iter().sum());
         // When the bot preference shrinks the roster, share the available
@@ -497,7 +617,7 @@ fn team_rows(
                 }
             }
         }
-        let slots: Vec<ContentValue> = valid_classes.iter().zip(quotas).map(|(class, count)| {
+        let slots: Vec<ContentValue> = team.classes.iter().zip(quotas).map(|(class, count)| {
             ContentValue::Array(Rc::new(vec![
                 ContentValue::str(&class.class_name),
                 ContentValue::Number(count.into()),
@@ -526,7 +646,9 @@ fn team_rows(
 /// The team's hero from the script's SetHeroClass, when the battle prepared that class.
 fn mission_hero<'a>(host: &'a crate::battle::script::state::HostState, team: i32, roster: &bfe_content::battle::RosterReport) -> Option<&'a str> {
     let (_, class) = host.post_rules.heroes.iter().find(|(t, _)| *t == team)?;
-    roster.classes.iter().any(|entry| entry.class.eq_ignore_ascii_case(class)).then_some(class.as_ref())
+    roster.classes.iter().find(|entry| entry.class.eq_ignore_ascii_case(class))
+        .filter(|entry| entry.has_actor && matches!(entry.base.as_str(), "soldier" | "walkerdroid"))
+        .map(|_| class.as_ref())
 }
 
 /// A human can earn the team's hero with the AI population turned off.
@@ -584,7 +706,7 @@ pub fn scene_setup(files: &dyn Files, selection: &MissionSelection) -> Result<Sc
     .map_err(|e| error(e.to_string()))?;
     rules.run_load().map_err(|e| error(e.to_string()))?;
     let setup = &rules.host().setup;
-    if setup.loaded_scripts != order {
+    if !rules.matches_prepared_load(&order).map_err(|e| error(e.to_string()))? {
         return Err(error("executed mission setup differs from prepared chain"));
     }
     Ok(SceneSetup {
@@ -727,7 +849,7 @@ pub(super) fn prepare<T>(
         }
         return Err(error(e.to_string()));
     }
-    if rules.host().setup.loaded_scripts != order {
+    if !rules.matches_prepared_load(&order).map_err(|e| error(e.to_string()))? {
         return Err(error("executed mission setup differs from prepared chain"));
     }
     let setup = &rules.host().setup;
@@ -770,14 +892,31 @@ pub(super) fn prepare<T>(
         factions: [1, 2].map(|team| setup.teams.get(&team).and_then(|t| t.name.clone())),
     };
     bfe_content::vehicle_swbf2::attach(&mut battle, &vehicle_teams).map_err(error)?;
-    let (teams, clamped_armies) = team_rows(&rules, &battle, conquest)?;
+    let selected = selected.to_owned();
+    let roster = battle.roster_report().ok_or_else(|| error("missing prepared roster"))?;
+    for team in rules.host_mut().setup.teams.values_mut() {
+        retain_infantry(team, roster);
+    }
+    let setup = &rules.host().setup;
+    if !setup.teams[&own].classes.iter().any(|c| c.class_name == selected) {
+        return Err(error("selected mission soldier could not be loaded"));
+    }
+    let building_sources = super::rows::props::live_sources(&battle);
+    let mut limit = CONQUEST_MAX_ARMY_UNITS;
+    let (mut teams, mut clamped_armies) = team_rows(&rules, &battle, conquest, limit)?;
+    if conquest && options.bots.fielded {
+        limit = conquest_limit(&battle, &building_sources, &teams, options.bots.unit_scale())?;
+        if limit < CONQUEST_MAX_ARMY_UNITS {
+            (teams, clamped_armies) = team_rows(&rules, &battle, conquest, limit)?;
+        }
+    }
     let bot_limit = conquest.then(|| crate::battle::spawning::mission::BotLimit {
         per_team: rules.host().match_flags.num_bots.unwrap_or_else(|| rules.host().config.effective_assault_num_bots()),
         unit_scale: options.bots.unit_scale(),
     });
     let mut opt = options.clone();
-    opt.unit = Some(selected.to_owned());
     opt.side = selected.split('_').next().unwrap().to_owned();
+    opt.unit = Some(selected);
     // Heroes take the field when the player's battle has heroes on (as for the 2004 game) and the mission
     // names a prepared hero for a team.
     opt.heroes = options.heroes
@@ -836,7 +975,7 @@ pub(super) fn prepare<T>(
     rules.menu_title = Some(selection.menu_title(&battle.common));
     for (team_id, declared) in clamped_armies {
         rules.host_mut().diagnostics.record_note(format!(
-            "conquest team {team_id} unit count {declared} capped at {CONQUEST_MAX_ARMY_UNITS}"
+            "conquest team {team_id} unit count {declared} capped at {limit}"
         ));
     }
     for (&team, setup) in &rules.host().setup.teams {
@@ -856,7 +995,7 @@ pub(super) fn prepare<T>(
         max_fly_height,
         admission_digest: String::new(),
         mission_json,
-        building_sources: super::rows::props::live_sources(&content.battle),
+        building_sources,
         definitions: bfe_content::defs::Defs::build(&content).map_err(error)?,
         registry: bfe_content::registry::registry_content(&content),
     };
@@ -908,11 +1047,9 @@ pub(super) fn prepare<T>(
         admit_player_heroes(&mut fresh.sim.store.spawning);
     }
     if fresh.space().is_some() {
-        for name in &declared_regions {
-            if fresh.space_add_landing_region(name).is_none() && selection.mode != "c" {
-                return Err(error(format!("unknown landing region {name}")));
-            }
-        }
+        landing_regions(&declared_regions, selection.mode == "c", |name| {
+            fresh.space_add_landing_region(name).is_some()
+        })?;
         if let Some(n) = declared_extents { fresh.space_set_world_extents(n); }
         if let Some(r) = declared_notify { fresh.space_set_pilot_notify_radius(r); }
     }
@@ -1066,6 +1203,34 @@ mod tests {
     use bfe_content::files::MemFiles;
 
     #[test]
+    fn admitted_classes_keep_script_order_and_omit_unavailable_specialists() {
+        use crate::battle::script::state::{TeamSetup, UnitClassSetup};
+        use bfe_content::battle::{ClassEntry, RosterReport, SimulationSupport};
+        let mut team = TeamSetup::new(2);
+        for name in ["engineer", "missing", "guard", "turret", "roller", "rifleman"] {
+            team.classes.push(UnitClassSetup {
+                class_name: name.into(), min_units: 0, max_units: Some(1), points_to_unlock: 0,
+            });
+        }
+        let mut roster = RosterReport::default();
+        for (name, base, has_actor) in [
+            ("rifleman", "soldier", true), ("guard", "soldier", false),
+            ("turret", "armedbuilding", true), ("engineer", "soldier", true),
+            ("roller", "walkerdroid", true),
+        ] {
+            roster.classes.push(ClassEntry {
+                side: "blue".into(), class: name.into(), base: base.into(), has_actor,
+                model: None, weapons: 0, anim_banks: vec![], support: SimulationSupport::InfantryBaseline,
+            });
+        }
+        retain_infantry(&mut team, &roster);
+        let names: Vec<_> = team.classes.iter().map(|class| class.class_name.as_str()).collect();
+        assert_eq!(names, ["engineer", "roller", "rifleman"]);
+        retain_infantry(&mut team, &RosterReport::default());
+        assert!(team.classes.is_empty());
+    }
+
+    #[test]
     fn mission_roster_uses_faction_lists_and_the_worlds_local_team_label() {
         let mut entries = Object::new();
         for (key, value) in [
@@ -1126,6 +1291,41 @@ mod tests {
             .map(|n| n.as_f64().unwrap()).collect::<Vec<_>>();
         assert_eq!(values("position"), [12., -2., 9.]);
         assert_eq!(values("quaternion"), [0., 0.6, 0.8, 0.]);
+    }
+
+    #[test]
+    #[ignore = "requires the prepared stock 2005 library"]
+    fn stock_conquest_keeps_the_declared_armies_at_full_size() {
+        use bfe_content::files::DirFiles;
+        let root = std::path::PathBuf::from(std::env::var_os("BFE_SWBF2_PREPARED").unwrap());
+        let index = DirFiles::from_resolved_root(&root, GameFamily::Swbf2);
+        let menu: Value = serde_json::from_slice(&index.read("missions.json").unwrap()).unwrap();
+        let mut checked = 0;
+        for row in menu["missions"].as_array().unwrap().iter().filter(|m| m["mode"] == "con" && m["plays"] == true) {
+            let selection = MissionSelection {
+                family: GameFamily::Swbf2, map: row["map"].as_str().unwrap().to_owned(),
+                era: row["era"].as_str().unwrap().to_owned(), mode: "con".into(), seed: 59,
+            };
+            let options = Options {
+                family: selection.family, mode: selection.mode.clone(), practice_target: None,
+                map: selection.map.clone(), side: if selection.era == "cw" { "rep" } else { "all" }.into(),
+                seed: selection.seed, unit: None, heroes: false, enhanced: false, name: None, bots: Default::default(),
+            };
+            // A reader's file cache and byte budget belong to one admission.
+            let files = DirFiles::from_resolved_root(&root, GameFamily::Swbf2);
+            let mut world = World::new();
+            let (_, journal, _) = admit_developer_mission(
+                &mut world, &files, &options, &selection, MissionPreferences::default(),
+            ).unwrap_or_else(|e| panic!("{}: {e:?}", row["id"]));
+            let admitted: Value = serde_json::from_str(&journal.resources.mission_json).unwrap();
+            let teams = &world.mission_state().unwrap().0.host().setup.teams;
+            for id in [1, 2] {
+                let declared = teams[&id].unit_count.unwrap();
+                assert_eq!(admitted["teams"][id.to_string()]["units"], declared, "{} team {id}", row["id"]);
+            }
+            checked += 1;
+        }
+        assert!(checked > 0);
     }
 
     #[test]
@@ -1402,19 +1602,61 @@ mod tests {
     }
 
     #[test]
+    fn optional_specialist_has_no_minimum_and_keeps_its_single_place() {
+        assert_eq!(class_limits(-1, Some(1), 24).unwrap(), (0, 1));
+        assert_eq!(class_limits(4, None, 2).unwrap(), (2, 2));
+        assert!(class_limits(-2, Some(1), 24).is_err());
+        assert!(class_limits(0, Some(-1), 24).is_err());
+    }
+
+    #[test]
+    fn shared_landing_list_registers_all_present_hangars() {
+        let names = ["absent", "port", "starboard"].map(str::to_owned);
+        let mut found = Vec::new();
+        landing_regions(&names, false, |name| {
+            if name == "absent" { return false; }
+            found.push(name.to_owned());
+            true
+        }).unwrap();
+        assert_eq!(found, ["port", "starboard"]);
+        assert!(landing_regions(&names, false, |_| false).is_err());
+        assert!(landing_regions(&names, true, |_| false).is_ok());
+        assert!(landing_regions(&[], false, |_| false).is_ok());
+    }
+
+    #[test]
+    fn crowded_conquest_reserves_locals_and_both_lives_before_allocating_armies() {
+        use crate::wire::bounds::{Capacity, Census};
+        let teams = |a, b, locals| bfe_content::json::parse_bytes(json!({
+            "1": {"units": a}, "2": {"units": b}, "3": {"units": locals}
+        }).to_string().as_bytes()).unwrap();
+        let map = Census { hulls: 40, items: 139, turrets: 81, ..Default::default() };
+        let places = (Capacity::FULL.slots - map.hulls - map.items - map.turrets) / 4;
+        for (locals, expected) in [(0, 31), (20, 21)] {
+            let limit = army_limit(&teams(36, 36, locals), 1.0, |n| n <= places);
+            assert_eq!(limit, expected);
+            let bodies = 2 * (2 * limit as usize + locals);
+            assert!(Census { bodies, remotes: bodies, ..map }.check(Capacity::FULL).is_ok());
+            assert!(Census { bodies: bodies + 4, remotes: bodies + 4, ..map }.check(Capacity::FULL).is_err());
+        }
+        assert_eq!(army_limit(&teams(36, 36, 0), 0.75, |n| n <= places), 36);
+        assert_eq!(army_limit(&teams(8, 36, 0), 1.0, |n| n <= places), 36);
+        assert_eq!(army_limit(&teams(36, 36, 0), 1.0, |_| false), 36);
+    }
+
+    #[test]
     fn conquest_army_cap_fits_protocol_budget_at_36_and_exceeds_at_37() {
         use crate::wire::{
             bounds::{json_field_largest, summaries, unit_field_largest, Capacity, Census, Producer},
             PositionBounds,
         };
 
-        let check_for = |army_units: usize| {
+        let check_for = |army_units: usize, props: usize| {
             let places = 2 * army_units;
             let bodies = 2 * places;
             let remotes = bodies;
             let hulls = 8usize;
             let items = 50 + 25;
-            let props = 16usize;
             let posts = 6usize;
             let mut producers = vec![
                 Producer { schema: 6, count: bodies, largest: unit_field_largest(12) },
@@ -1447,11 +1689,19 @@ mod tests {
             (slots, keyframe)
         };
 
-        let (slots_ok, keyframe_ok) = check_for(CONQUEST_MAX_ARMY_UNITS as usize);
+        let (slots_ok, keyframe_ok) = check_for(CONQUEST_MAX_ARMY_UNITS as usize, 16);
         assert!(slots_ok.is_ok(), "36 units per army must fit protocol slots: {slots_ok:?}");
         let kf = keyframe_ok.expect("36 units per army must fit 256-part keyframe budget");
         assert!(kf.parts <= Capacity::FULL.parts, "parts={}", kf.parts);
-        let (_, keyframe_over) = check_for(CONQUEST_MAX_ARMY_UNITS as usize + 1);
+        let (_, keyframe_over) = check_for(CONQUEST_MAX_ARMY_UNITS as usize + 1, 16);
+        // A denser map fits the same entity slots, but its extra prop fields
+        // force the largest admissible armies down before the session starts.
+        let teams = bfe_content::json::parse_bytes(br#"{"1":{"units":36},"2":{"units":36}}"#).unwrap();
+        let limit = army_limit(&teams, 1.0, |places| check_for(places / 2, 128).1.is_ok()) as usize;
+        assert!(limit < 36);
+        assert!(check_for(limit, 128).1.is_ok());
+        let (slots, keyframe) = check_for(limit + 1, 128);
+        assert!(slots.is_ok() && keyframe.is_err());
         assert!(
             keyframe_over.is_err(),
             "37 units per army must exceed 256-part keyframe budget: got {keyframe_over:?} (36 had {kf:?})"

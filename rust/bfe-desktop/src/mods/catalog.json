@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "updated_at": "2026-12-10T00:00:00Z",
+  "updated_at": "2026-12-18T00:00:00Z",
   "mods": [
     {
       "id": "swbf2-bf2-remaster-harrisonfog",
@@ -88,6 +88,7 @@
         },
         {
           "name": "Umbara DLC",
+          "optional": true,
           "file_names": [
             "BF2_Remaster_DLC_Installer_Umbara_Update.zip",
             "BF2 Remaster DLC Installer - Umbara Update.exe"
@@ -129,14 +130,14 @@
         "The Shader Patch program is never loaded: the look from its settings and Harrisonfog's preset is drawn by this engine's own renderer, on by default and switchable in the mod's options",
         "On a server without the mod a player plays the game's own battles, keeping the mod's sound, interface and look where the server allows players' mods, never its maps or sides",
         "A player without the mod sits out the battles of a server that runs it",
-        "The extra modes the bundled Unofficial v1.3 Patch adds to the game's own maps are not offered yet"
+        "Instant Action lists extra missions from the bundled Unofficial v1.3 Patch when their scripts are present and preparation succeeds"
       ]
     },
     {
       "id": "swbf2-conversion-pack",
       "game": "swbf2",
       "name": "Star Wars Battlefront Conversion Pack",
-      "version": "2.0 with the 2.2 patch",
+      "version": "2.0",
       "authors": [
         "Gametoast Conversion Pack Team"
       ],
@@ -159,7 +160,8 @@
         "swbf2-unofficial-v13-patch"
       ],
       "support": "later",
-      "support_note": "the folder its installers make and v1.3 eras",
+      "support_note": "the latest Battlefront Eternal update",
+      "supported_from_level": 3,
       "licence": "Terms are silent on the mod's page and file pages (ModDB copies of Jan and Feb 2026).",
       "picture_url": "https://media.moddb.com/images/mods/1/12/11430/cpack1.jpg",
       "description": "Twenty-five new maps that bring every map of the 2004 game to Battlefront II, plus new modes, an Old Republic era and more than 40 heroes. Two Windows installers: 2.0 (755 MB) and the 2.2 patch (58 MB).",
@@ -174,8 +176,8 @@
       "test_status": "not-yet",
       "gaps": [
         "Get it from its page: ModDB mirror page with a short lived token",
-        "Published only as Windows installers (.exe); can be added once the player gives the installed addon folder",
-        "Needs the Unofficial v1.3 Patch's era and mode scripts (the 2.0 installer ships it)",
+        "Add ConvoPackInstaller.exe directly for 2.0. The separate 2.2 update and gameplay have not been verified.",
+        "Enable the Unofficial v1.3 Patch ZIP before this mod. The old patch utility in the 2.0 installer is skipped.",
         "Large together with other map packs: the 2005 game's 500 mission limit is a stock limit, not ours, but mission lists get long"
       ]
     },
@@ -212,7 +214,8 @@
       ],
       "archive_format": "rar",
       "support": "later",
-      "support_note": "the folder its installer makes",
+      "support_note": "the latest Battlefront Eternal update",
+      "supported_from_level": 3,
       "licence": "Terms are silent on the mod's page (ModDB copy of 15 Jul 2026). The file page says the mod \"makes usage of personal and unreleased assets\" of a cancelled game.",
       "picture_url": "https://media.moddb.com/images/mods/1/31/30909/legacy_logo.png",
       "description": "A fan project built on recovered material from a cancelled Star Wars game, with ground to space maps. Published as a 4.91 GB RAR holding an addon folder and [GT]Anakin's interface installer.",
@@ -225,7 +228,7 @@
       "test_status": "not-yet",
       "gaps": [
         "Get it from its page: ModDB mirror page with a short lived token",
-        "Depends on scripts from [GT]Anakin's interface mod, shipped as an installer program inside the archive",
+        "Add the RAR directly to install its seven add-ons. The separate interface installer is skipped. Missions that need its scripts may be unavailable. Gameplay is unverified.",
         "The team says crashes are frequent and hosting is not possible in the current version"
       ]
     },
@@ -255,7 +258,8 @@
         "swbf2-unofficial-v13-patch"
       ],
       "support": "later",
-      "support_note": "the folder its installer makes and v1.3 eras",
+      "support_note": "the latest Battlefront Eternal update",
+      "supported_from_level": 3,
       "licence": "Terms are silent on the mod's page and file page (ModDB copies of Jan and Mar 2026); the readme inside the zip was not read.",
       "picture_url": "https://media.moddb.com/images/mods/1/13/12543/moddbdtlogo.jpg",
       "description": "A story campaign set after the Clone Wars: 16 new maps, most loading in random environments, a 16 mission single player campaign and new modes. Published as a 361 MB zip that holds an installer and documentation.",
@@ -269,7 +273,7 @@
       "test_status": "not-yet",
       "gaps": [
         "Get it from its page: ModDB mirror page with a short lived token",
-        "The zip holds an installer program; can be added once the player gives the installed addon folder",
+        "Add the ZIP directly. The bundled r129 installer is skipped. Enable the Unofficial v1.3 Patch ZIP from Featured first. Gameplay is unverified.",
         "Needs the Unofficial v1.3 Patch's era and mode scripts"
       ]
     },
@@ -299,7 +303,8 @@
         "swbf2-unofficial-v13-patch"
       ],
       "support": "later",
-      "support_note": "the v1.3 patch's extra eras and modes",
+      "support_note": "the latest Battlefront Eternal update",
+      "supported_from_level": 3,
       "licence": "Terms are silent on the mod's page (ModDB copy of 14 Nov 2025).",
       "picture_url": "https://media.moddb.com/images/mods/1/14/13004/screenshot_0816.1.jpg",
       "description": "A Clone Wars era for most stock maps with random legions and heroes, plus five new maps and new modes. Published as a 271 MB zip with an addon folder (UCW).",
@@ -313,7 +318,7 @@
       "test_status": "not-yet",
       "gaps": [
         "Get it from its page: ModDB mirror page with a short lived token",
-        "Needs the Unofficial v1.3 Patch (\"You need the unofficial v1.3 patch installed to play this mod\")",
+        "Enable the Unofficial v1.3 Patch before this mod in load order. The ZIP layout and mission declarations have been checked. Gameplay is unverified.",
         "Random legions are single player only, per the author"
       ]
     },
@@ -468,8 +473,8 @@
       "tested_with": "Nov 2026 preview",
       "test_status": "works-with-gaps",
       "gaps": [
-        "HUD art, weapon meshes, common data and v1.3patch_strings.lvl prepare and overlay beside the library; shell.lvl menu files are not used because this game draws its own menus",
-        "Custom eras and extra game modes for dependent mods are not yet wired into the mission list",
+        "Battlefront Eternal reads the patch's mission list and draws its own menus, so replacement menu screens and controls have no effect",
+        "Enable the patch before dependent add-ons in load order. Some custom modes and campaign missions still need scripting functions that the engine does not implement.",
         "Use the zip, never the installer program offered in the same release"
       ]
     },
@@ -512,41 +517,47 @@
       "id": "swbf1-anniversary-edition",
       "game": "swbf1",
       "name": "Star Wars: Battlefront - Anniversary Edition",
-      "version": "1.1 full release with the 2.0 update (9 Mar 2025)",
+      "version": "2.0 Update",
       "authors": [
         "Giftheck"
       ],
       "kinds": [
         "total-conversion",
         "map",
-        "side"
+        "side",
+        "sound"
       ],
       "page_url": "https://www.moddb.com/mods/star-wars-battlefront-anniversary",
       "download_urls": [],
       "sha256": null,
       "size_bytes": 0,
-      "listed_size_bytes": 2179868221,
+      "listed_size_bytes": 2210348874,
       "file_names": [
+        "Star_Wars_Battlefront_Anniversary_Edition_2.0_Update.zip",
         "SWBFAE-ReleaseV1.1.zip"
       ],
+      "identify": {
+        "file_names": [
+          "AnniDLC.mvs"
+        ]
+      },
       "archive_format": "zip",
       "support": "now",
       "support_note": null,
       "licence": "No licence. The readme says the mod is made for fun, not for profit, and reserves the right to have the mod removed from any download service. Redistribution: silent.",
       "picture_url": "https://media.moddb.com/images/mods/1/31/30391/Legacy_Edition_Poster.1.jpg",
-      "description": "Giftheck's full overhaul of the 2004 game: all 17 stock maps plus most maps brought over from Battlefront II, new classes and weapons. A 2.03 GB zip, then patch files up to the 2.0 update.",
+      "description": "Giftheck's overhaul of the 2004 game reworks all 17 stock maps and brings over maps from Battlefront II. The 2.0 update changes weapon damage, gives snipers new pistols and makes the Heavy class faster.",
       "adds": [
         "All 17 stock maps reworked",
         "Most Battlefront II maps brought over",
         "New classes and weapons, rescripted Jabba's Palace",
-        "Replaces the stock Data/_LVL_PC files and its own addon/Tat3"
+        "Stock map, side and sound replacements alongside the AnniDLC add-on"
       ],
       "tested_with": null,
       "test_status": "not-yet",
       "gaps": [
-        "Get it from its page: ModDB mirror page with a short lived token",
+        "Download the 2.0 Update ZIP from the mod's page and add the ZIP directly in Mods.",
         "Replaces stock files, so it is a replacement pack that must stay off for Classic and for unmodded servers",
-        "Three downloads in order (1.1 full, then patches up to 2.0); the 2.0 file name and size are not yet known",
         "The project has been on hiatus since 31 Mar 2025"
       ]
     },

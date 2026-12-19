@@ -20,7 +20,7 @@ or a folder and nothing more.
 | Add-on map, 2005 game | A folder holding `addme.script` with a `data/_lvl_pc` tree beside it (its `mission.lvl`, world folder, own sides and sounds), at any depth of the archive or folder |
 | Add-on map, 2004 game | The same layout with `Data/_LVL_PC`; told apart by its compiled scripts |
 | Replacement | Files laid out like the game's own `data/_lvl_pc`: `side/`, `fpm/`, `sound/`, `movies/`, `load/`, `shell/`, a map's own folder (`tat/tat2.lvl`), or a shared archive such as `common.lvl` or `ingame.lvl`, under a `_lvl_pc` folder, in a bare tree, or loose (a loose world of a stock planet, such as `spa_sky.lvl` or `tat2_prop.lvl`, goes to its planet's folder) |
-| Add-on adding missions to the game's own maps | A folder holding `addme.script` and no game files of its own: kept as an add-on, with a note that its missions cannot be prepared yet |
+| Companion add-on script | A folder holding `addme.script` with no game data of its own. The script stays with the mod. A replacement `shell.lvl` can supply the mission list. A script alone has no maps to prepare. |
 | Shader Patch, or its effects presets | Its `shader patch.yml`, its `data/shaderpatch/` folder or `.spfx` presets, alone or with a mod: kept for the look they give (the renderer carries it); its programs are left out |
 
 Names are matched without regard to case, as the games' own loader does.
@@ -45,10 +45,22 @@ files a kept one already gives, unless both are numbered parts of one
 package. The record's `dataRoots` name the folders used, preparation reads
 only those, and the mod's notes name the others.
 
+When a main add-on or replacement is present, folders marked with the
+word `Optional` (such as `z-OPTIONAL FILES-`) are skipped before looking for
+scripts, add-ons or replacements. This keeps a substitute add-on script or
+an overlay for a particular map from changing the whole game. The install
+sheet names the skipped choices. Files needed by an explicit options
+manifest remain available. A standalone mod still works inside a folder
+marked `Optional`.
+
 An add-on's own sides, sounds and loading pictures belong to its own
-missions and replace nothing. A replacement of the menus (`shell.lvl`) is
-installed but has no effect, because Battlefront Eternal draws its own menus;
-the mod says so.
+missions and replace nothing. Battlefront Eternal draws its own menus.
+For the 2005 game it reads `shell.lvl` for the mission list, including the
+Unofficial v1.3 Patch era and mode tables. A replacement shell can expose
+missions from the game's own `mission.lvl` without adding a map folder.
+Preparation writes those missions to both the mod receipt and the
+`missions.json` overlay after recording their setup. An add-on can supply
+its own era and mode names through its mission list's `change` table.
 
 ### Refused, with the reason
 
@@ -63,7 +75,7 @@ the mod says so.
   mod, a `GameData` folder, or the folder holding a `data/_lvl_pc` tree or an
   `addon` folder. The Shader Patch's own library, in the folder holding its
   `shader patch.yml`, is left out instead: it is never loaded.
-- An installer program of a kind not read here (Inno Setup, NSIS,
+- An installer program of a kind not read here (other Inno Setup packages, NSIS,
   InstallShield, WiX, a Windows Installer `.msi`), named when the program
   says what it is: the player is asked for the `.zip` or `.7z`, or to run the
   installer into an empty folder (not the game's) and add that folder; for an
@@ -77,6 +89,14 @@ the mod says so.
 - A mod for a game the player has not prepared yet (prepare the game first).
 - An archive or folder holding no file either game reads. When it holds
   another archive, the player is asked to unpack that first.
+
+The [inno-data reader](https://github.com/centrevilletech/inno-data) handles
+legacy Inno packages with a single unconditional application tree. The
+desktop checks the full file list, rejects alternative destinations, and
+checks the extracted tree against the inventory in a private staging folder.
+Cancelling during extraction removes partial output. A Dark Times II ZIP
+uses `RisingSon.exe` alone. Its separate r129 installer is skipped with a
+notice so it cannot overwrite the current patch.
 
 Any other program file in a mod (a separate tool's own folder with its
 program and libraries, a launcher, a batch file) is left out of the install,
@@ -538,6 +558,54 @@ root its own menu catalog listing the mod's maps.
   the record of what the enabled mods changed, which Enhanced reads to step
   aside (below). The library has none.
 
+### Mission setup in multiplayer
+
+The server keeps a custom era in its rotation query even if it shares a
+starting side with another era. Some add-ons use `ScriptCB_InMultiplayer`
+to skip a local helper. When the network load omits chunks, the engine
+replays the prepared chunks in a separate local VM. The local trace must
+match the entire recorded chain. The network trace must start at the same
+entry and preserve the order of the chunks it uses. Additional or reordered
+network chunks fail admission.
+
+Conquest budgets both the placed objects and the largest network update
+before assigning roster slots. A common ceiling applies to the two main
+armies. Smaller teams keep their authored counts. Admission checks the
+constructed world again. Changing the bot preference does not change
+this limit.
+
+### Testing an installed mod in battle
+
+Use a dedicated test profile. Install, prepare and enable the mod and its
+dependencies in that profile. Check the preparation report for skipped
+missions, missing assets and any options that require a separate selection.
+Pick a playable ground mission. For the online check, choose one advertised
+for multiplayer. An add-on can supply a different era or script for that mode.
+
+Run the following from the repository root with the paths and identifiers for
+your profile. This example uses the Unofficial 1.3 Patch on Mos Eisley.
+
+```sh
+export BFE_CONTENT_DIR="/path/to/prepared-library"
+export BFE_USER_DATA_DIR="/path/to/test-profile"
+export BFE_MODS_IDS="swbf2-unofficial-v13-patch"
+export BFE_MODS_ENTRY="swbf2/tat2:gcw:con"
+cargo test --manifest-path rust/Cargo.toml --locked -p bfe-client --test mods_singleplayer -- --ignored --nocapture
+cargo test --manifest-path rust/Cargo.toml --locked -p bfe-client --lib a_modded_mission_is_joined_and_played -- --ignored --nocapture
+```
+
+The library path contains the 2004 content at its root and the 2005 content
+under `swbf2/.content`. The profile contains `mods/state.json`. For stacked
+mods, list the IDs in load order, separated by commas. A 2004 mission uses a
+side instead of an era, for example `swbf1/nab2:rep:conquest`.
+
+Both tests reject a fallback to the unmodified library. The local check spawns
+a player, advances the simulation and measures movement. The online check
+starts a dedicated server on loopback, verifies the advertised mods and
+mission, then checks that the server acknowledges input and moves the player.
+These are headless checks. Verify rendering, audio and performance over a
+real network separately.
+
 ## Enhanced with a mod on
 
 The rule: where an enabled mod replaces something an Enhanced look replaces or
@@ -782,7 +850,8 @@ published as several downloads (above).
   gives way to the bundled one. The cache always keeps the bytes as served,
   so another client version sharing the folder reads it as published.
 - Catalogue levels: a client has a level (`CATALOGUE_LEVEL`: 1 for every
-  client before the December 2026 preview, 2 from it). An entry's optional
+  client before the December 2026 preview, 2 for installer and multipart
+  support, 3 for v1.3 custom eras and modes on existing maps). An entry's optional
   `supported_from_level` (a whole number) is the lowest level that installs
   and plays it: at or above it the entry reads as `"support": "now"`, below
   it as `"later"` with the note "the latest Battlefront Eternal update". The

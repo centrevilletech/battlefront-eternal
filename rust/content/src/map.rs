@@ -277,6 +277,16 @@ pub fn read_property_pairs(value: Option<&Value>) -> Vec<(String, String)> {
     out
 }
 
+/// Space maps can place hidden control zones for auxiliary teams with no
+/// capture area or spawn points. Their named path may be absent on this map.
+fn auxiliary_control_zone(post: &Value) -> bool {
+    post.get("class").and_then(Value::as_str)
+        .is_some_and(|name| name.eq_ignore_ascii_case("com_bldg_invisible_controlzone"))
+        && post.get("team").and_then(Value::as_f64).is_some_and(|t| t == 3.0 || t == 4.0)
+        && ["capture", "captureRegion", "controlRegion", "spawnPoints"].iter()
+            .all(|key| post.get(key).is_none_or(Value::is_null))
+}
+
 /// A 2005 post has two independent timers. Its class gives the defaults
 /// and a placed instance may override either one.
 fn post_times(post: &mut Object, tables: [Option<&Object>; 2]) {
@@ -652,26 +662,40 @@ pub fn pick_swbf2_mission(map_data: &Value, requested: Option<&str>, query: Opti
     pick_swbf2_mission_strict(map_data, "map.json", requested, query).ok().flatten()
 }
 
+// The preparer writes <era>-<mode>.json for a playable mission. This
+// disambiguates extended modes such as team_con from a different era's con.
+fn manifest_fields(rec: &Value) -> Option<(&str, &str)> {
+    let path = rec.get("scriptManifest")?.as_str()?;
+    let (era, mode) = path.rsplit('/').next()?.strip_suffix(".json")?.split_once('-')?;
+    (!era.is_empty() && bfe_family::swbf2::valid_era(era) && bfe_family::swbf2::valid_field(mode))
+        .then_some((era, mode))
+}
+
 fn mission_matches_mode(name: &str, rec: &Value, mode: &str) -> bool {
-    if let Some(m) = rec.get("mode").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+    if let Some(m) = rec.get("mode").and_then(Value::as_str).filter(|s| !s.is_empty())
+        .or_else(|| manifest_fields(rec).map(|(_, mode)| mode))
+    {
         return m.eq_ignore_ascii_case(mode);
     }
     let suffix = format!("_{mode}");
     name.to_ascii_lowercase().ends_with(&suffix)
 }
 
-fn mission_matches_era(name: &str, rec: &Value, era: &str) -> bool {
-    if let Some(e) = rec.get("era").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+fn mission_matches_era(name: &str, rec: &Value, era: &str, mode: &str) -> bool {
+    if let Some(e) = rec.get("era").and_then(Value::as_str).filter(|s| !s.is_empty())
+        .or_else(|| manifest_fields(rec).map(|(era, _)| era))
+    {
         return e.eq_ignore_ascii_case(era);
     }
     let lower = name.to_ascii_lowercase();
-    let Some((head, _)) = lower.rsplit_once('_') else {
-        return false;
-    };
+    // Add-ons use <map><era>_<mode>. An extended mode can itself contain underscores.
+    let head = lower.strip_suffix(mode).and_then(|s| s.strip_suffix('_'))
+        .or_else(|| lower.rsplit_once('_').map(|(head, _)| head));
+    let Some(head) = head else { return false };
     match era {
         "gcw" => head.ends_with('g'),
         "cw" => head.ends_with('c'),
-        _ => false,
+        _ => bfe_family::swbf2::valid_era(era) && head.ends_with(era),
     }
 }
 
@@ -728,7 +752,7 @@ pub fn pick_swbf2_mission_strict(
             if let Some(hit) = names.iter().find(|n| {
                 let rec = missions.get(n).unwrap_or(&Value::Null);
                 let ok_mode = mode.is_empty() || mission_matches_mode(n, rec, &mode);
-                let ok_era = era.is_empty() || mission_matches_era(n, rec, &era);
+                let ok_era = era.is_empty() || mission_matches_era(n, rec, &era, &mode);
                 ok_mode && ok_era
             }) {
                 return Ok(Some(hit.clone()));
@@ -1825,13 +1849,16 @@ impl MapAdmission {
         for g in &world_animations.groups {
             let mut has_placement = false;
             for binding in &g.bindings {
-                if !world_animations.clips.iter().any(|c| c.name.eq_ignore_ascii_case(&binding.clip)) {
+                let active = placed.iter().any(|p| p.name.eq_ignore_ascii_case(&binding.object));
+                let known = active || layers_obj.is_some_and(|layers| layers.entries().any(|(_, layer)| {
+                    layer.get("placedObjects").and_then(Value::as_array).is_some_and(|objects| objects.iter().any(|p|
+                        p.get("name").and_then(Value::as_str).is_some_and(|n| n.eq_ignore_ascii_case(&binding.object))))
+                }));
+                // A base group may bind a ship placed only by another mission
+                // layer. Require its clip when that layer joins the map.
+                if (active || !known) && world_animations.clip(&binding.clip).is_none() {
                     return Err(format!("{map_json_path}: unknown animation clip {}", binding.clip));
                 }
-                let known = placed.iter().any(|p| p.name.eq_ignore_ascii_case(&binding.object)) ||
-                    layers_obj.is_some_and(|layers| layers.entries().any(|(_,layer)|
-                        layer.get("placedObjects").and_then(Value::as_array).is_some_and(|objects| objects.iter().any(|p|
-                            p.get("name").and_then(Value::as_str).is_some_and(|n| n.eq_ignore_ascii_case(&binding.object))))));
                 has_placement |= known;
             }
             // A group may list alternative placements across mission layers. A
@@ -1888,19 +1915,22 @@ impl MapAdmission {
                 )?;
             }
             if let Some(sp) = cp.get("spawnPath").and_then(Value::as_str).filter(|s| !s.is_empty()) {
-                let Some(canon) = canonicalize_key(
+                if let Some(canon) = canonicalize_key(
                     sp,
                     |k| spawns_obj.has(k),
                     &spawn_lower,
                     &mut canonicalized_refs,
-                ) else {
+                ) {
+                    cp_obj.set(Rc::from("spawnPath"), Value::str(&canon));
+                    if !cp_spawn_keys.iter().any(|k| k == &canon) {
+                        cp_spawn_keys.push(canon);
+                    }
+                } else if auxiliary_control_zone(&cp) {
+                    cp_obj.set(Rc::from("spawnPath"), Value::Null);
+                } else {
                     return Err(format!(
                         "{map_json_path}: command post '{cp_name}' references missing spawnPath '{sp}'"
                     ));
-                };
-                cp_obj.set(Rc::from("spawnPath"), Value::str(&canon));
-                if !cp_spawn_keys.iter().any(|k| k == &canon) {
-                    cp_spawn_keys.push(canon);
                 }
             }
             // The path a friend's locals spawn on while a friend holds the post (Kashyyyk's Wookiees at
@@ -2900,6 +2930,54 @@ mod tests {
             assert!(err.contains("33 animation groups"), "expected a refusal of 33 groups: {err}");
         }
 
+        // 20c. A base animation can reference ships exclusive to a mission layer.
+        // The group keeps its clock slot, but only those ships need the clip.
+        let mut f = base_files();
+        let map = r#"{
+            "family":"swbf2","bounds":{"min":[-50,-50,-50],"max":[50,50,50]},
+            "worldAnimations":{"groups":{"launch":{"bindings":[{"clip":"lift","object":"Ferry"}]}}},
+            "missions":{"ground":{"layers":[]},"space":{"layers":["ships"]}},
+            "layers":{"ships":{"placedObjects":[{"name":"ferry","class":"boat","base":"building",
+                "matrix":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]}]}}
+        }"#;
+        f.insert("maps/m1/map.json", map.as_bytes().to_vec());
+        let ground = MapAdmission::load(&f, GameFamily::Swbf2, "m1", Some("ground"), &[]).unwrap();
+        assert_eq!(ground.world_animations.groups[0].name, "launch");
+        let err = MapAdmission::load(&f, GameFamily::Swbf2, "m1", Some("space"), &[]).err().unwrap();
+        assert!(err.contains("unknown animation clip lift"), "{err}");
+        f.insert("maps/m1/map.json", map.replace("Ferry", "absent").into_bytes());
+        let err = MapAdmission::load(&f, GameFamily::Swbf2, "m1", Some("ground"), &[]).err().unwrap();
+        assert!(err.contains("unknown animation clip lift"), "{err}");
+
+        // A hidden auxiliary zone without its own path remains a post. Keep
+        // both playable spawns and a sibling zone's existing path in order.
+        let mut f = base_files();
+        let map = r#"{
+            "family":"swbf2","bounds":{"min":[-50,-50,-50],"max":[50,50,50]},
+            "missions":{"space":{"layers":[]}},
+            "spawns":{"red":[[1,0,0,0]],"blue":[[2,0,0,0]],"dock":[[3,0,0,0]],"camera":[[4,0,0,0]]},
+            "commandPosts":[
+                {"class":"com_bldg_invisible_controlzone","team":3,"spawnPath":"absent"},
+                {"team":1,"spawnPath":"red"},{"team":2,"spawnPath":"blue"},
+                {"class":"com_bldg_invisible_controlzone","team":4,"spawnPath":"DOCK"}
+            ]
+        }"#;
+        f.insert("maps/m1/map.json", map.as_bytes().to_vec());
+        let battle = MapAdmission::load(&f, GameFamily::Swbf2, "m1", Some("space"), &[]).unwrap();
+        assert_eq!(battle.command_posts.len(), 4);
+        assert!(battle.command_posts[0].get("spawnPath").unwrap().is_null());
+        assert_eq!(battle.command_posts[3].get("spawnPath").and_then(Value::as_str), Some("dock"));
+        assert_eq!(battle.spawns.as_object().unwrap().keys().collect::<Vec<_>>(), ["red", "blue", "dock"]);
+        for invalid in [
+            map.replace(r#""team":3"#, r#""team":1"#),
+            map.replace("com_bldg_invisible_controlzone", "com_bldg_controlzone"),
+            map.replace(r#""team":3"#, r#""team":3,"controlRegion":"hangar""#),
+        ] {
+            f.insert("maps/m1/map.json", invalid.into_bytes());
+            let err = MapAdmission::load(&f, GameFamily::Swbf2, "m1", Some("space"), &[]).err().unwrap();
+            assert!(err.contains("missing spawnPath 'absent'"), "{err}");
+        }
+
         // 21. Void map (no terrain) missing bounds must error, while a terrain map missing bounds succeeds.
         let no_bounds_map = br#"{"family":"swbf2","meshes":[],"lights":[],"regions":[],"deathRegions":[],"paths":[],"spawns":{},"commandPosts":[],"missions":{"m1_a":{"layers":[],"sides":{}}},"layers":{}}"#;
         let mut f = base_files();
@@ -2969,6 +3047,20 @@ mod tests {
         assert!(pick_swbf2_mission_strict(&map_data, "map.json", None, Some(&q_miss_mode)).is_err());
         let q_miss_era = Query::parse("?mode=eli&era=cw");
         assert!(pick_swbf2_mission_strict(&map_data, "map.json", None, Some(&q_miss_era)).is_err());
+    }
+
+    #[test]
+    fn swbf2_queries_distinguish_addon_eras_and_keep_explicit_metadata() {
+        let map = json::parse(r#"{"missions":{
+            "arenac_con":{}, "arenaM_con":{}, "arenaj_con":{"era":"b"},
+            "arena3_team_con":{"scriptManifest":"maps/arena/scripts/3-team_con.json"}
+        }}"#).unwrap();
+        let pick = |query| pick_swbf2_mission(&map, None, Some(&Query::parse(query)));
+        assert_eq!(pick("?mode=con&era=m").as_deref(), Some("arenaM_con"));
+        assert_eq!(pick("?mode=team_con&era=3").as_deref(), Some("arena3_team_con"));
+        assert_eq!(pick("?mode=con&era=b").as_deref(), Some("arenaj_con"));
+        assert_eq!(pick("?mode=con&era=j"), None);
+        assert_eq!(pick("?mode=con&era=am"), None);
     }
 
     #[test]

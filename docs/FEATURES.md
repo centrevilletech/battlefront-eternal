@@ -23,7 +23,7 @@ Amazon, or retail PC install/disc).
 | **Bots** | Yes (fill empty slots offline and online; Classic AI and Enhanced AI) | Yes (fill empty slots offline and online; goal-driven bots for Conquest, CTF, Hunt, XL, Hero Assault and Space Assault) |
 | **Mods: add-on maps** | Yes (built-in MODS manager, `addme.script` + `Data/_LVL_PC`, folders, ZIP, 7z and RAR, one-switch Classic Only, online Get and join) | Yes (built-in MODS manager, `addme.script` + `data/_lvl_pc`, folders, ZIP, 7z and RAR, one-switch Classic Only, online Get and join) |
 | **Mods: replacement mods** | Yes (sides, sounds, HUD/interface art, loading screens, worlds, scripts; explicit load order and conflict reporting; `modsDir` and `allowClientMods` on servers) | Yes (sides, `fpm/`, sounds, HUD/interface art, loading screens, worlds, scripts; explicit load order and conflict reporting; `modsDir` and `allowClientMods` on servers) |
-| **Mods: Lua mission scripts** | Yes (compiled Lua 4.0 `addme.script` and `mission.lvl` read at preparation; battles run on engine Conquest rules) | Yes (compiled Lua 5.0 mission scripts run at runtime in `rust/bfe-script`, a pure-Rust, sandboxed, deterministic Lua 5.0.3 VM; Unofficial v1.3 Patch custom eras/modes and `shell.lvl` menu scripts not wired yet) |
+| **Mods: Lua mission scripts** | Yes (compiled Lua 4.0 `addme.script` and `mission.lvl` read at preparation; battles run on engine Conquest rules) | Yes (compiled Lua 5.0 mission scripts run at runtime in `rust/bfe-script`, a pure-Rust, sandboxed, deterministic Lua 5.0.3 VM. Instant Action reads the Unofficial v1.3 Patch mission lists, including custom eras and modes.) |
 | **Replays** | Yes (record Instant Action and online matches, `.bfereplay` library, pause, 0.25x to 8x speed, keyframe seek) | Yes (record Instant Action and online matches, `.bfereplay` library, pause, 0.25x to 8x speed, keyframe seek) |
 | **Spectating** | Yes (chase camera, free flight, battlefield map; up to 8 dedicated server spectator slots with operator camera policy) | Yes (chase camera, free flight, battlefield map; up to 8 dedicated server spectator slots with operator camera policy) |
 | **Controllers** | Yes (Xbox, PlayStation, Switch Pro and most pads; 2004 console default layout, per-seat rebinding, prompts, aim assist) | Yes (Xbox, PlayStation, Switch Pro and most pads; 2005 console default layout, per-seat rebinding, prompts, aim assist) |
@@ -45,10 +45,10 @@ Amazon, or retail PC install/disc).
   end it, and in Space 1-flag CTF bot battles the bots never captured the flag;
   human players can capture flags on every CTF map. Some 2005 mission sounds
   are still unresolved.
-- **Mods:** executables (`.exe`, `.msi`) and injected libraries (`.dll`,
-  `.asi`) are refused by design. Replacement `shell.lvl` menus have no effect
-  because Battlefront Eternal draws its own menus, and custom eras and modes
-  from the Unofficial v1.3 Patch are not yet wired into the mission list.
+- **Mods:** Battlefront Eternal never runs installers or loads injected
+  libraries. It draws its own menus, so replacement menu screens and
+  controls have no effect. Some v1.3 missions need scripting functions
+  that the engine has yet to implement.
 - **Platforms:** Intel Macs are not supported yet (Apple silicon macOS 12.3+
   is signed, notarized and self-updating).
 

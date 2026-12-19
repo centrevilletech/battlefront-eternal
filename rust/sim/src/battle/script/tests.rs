@@ -4123,3 +4123,36 @@ fn script_rules_mid_tick_toggles_update_map_rules_and_report_limit() {
     });
     assert_eq!(rules.host.diagnostics.errors.last().unwrap().kind, DiagnosticKind::RefusedWrite);
 }
+
+#[test]
+fn set_property_passes_capture_region_names_to_the_named_post() {
+    use crate::battle::rules::events::{RuleActions, RuleError, RuleResult};
+    struct Actions { changed: bool }
+    impl RuleActions for Actions {
+        fn score(&self, _: f64) -> Option<u32> { None }
+        fn start_timer(&mut self, _: StrId, _: f64) -> bool { false }
+        fn find_object(&mut self, name: &str) -> RuleResult<ObjectHandle> {
+            assert_eq!(name, "outpost");
+            Ok(ObjectHandle::Post(SpawnPost::Post(Ref::new(4, 1))))
+        }
+        fn set_capture_region(&mut self, object: &ObjectHandle, name: &str) -> RuleResult<()> {
+            assert_eq!(*object, ObjectHandle::Post(SpawnPost::Post(Ref::new(4, 1))));
+            if name != "courtyard" { return Err(RuleError::UnknownName); }
+            self.changed = true;
+            Ok(())
+        }
+    }
+    let mut actions = Actions { changed: false };
+    let mut rules = ScriptRules::new(probe_chain("post", FIXTURE_RNG_DET), ScriptRulesConfig::strict(11)).unwrap();
+    rules.host.phase = ScriptPhase::Tick;
+    let set = rules.vm.get_global("SetProperty").unwrap();
+    for (region, accepted) in [("missing", false), ("courtyard", true)] {
+        let args = ["outpost", "CaptureRegion", region].map(|s| ScriptValue::String(rules.vm.intern_str(s).unwrap()));
+        let mut out = Vec::new();
+        super::adapter::enter_actions_scope(&mut actions, || {
+            rules.vm.call_into(&mut rules.host, set, &args, &mut out).unwrap();
+        });
+        assert!(matches!(out.as_slice(), [ScriptValue::Bool(value)] if *value == accepted));
+        assert_eq!(actions.changed, accepted);
+    }
+}

@@ -70,6 +70,10 @@ COMBO_KEYS = {fnv1a(name): name for name in (
     "VelocityFromThrust", "VelocityX", "VelocityY", "VelocityZ",
 )}
 
+# The Xbox bonus heroes spell BlendTimeTo without the first L for two
+# reciprocal block animations. They use the usual clip and seconds arguments.
+COMBO_KEYS[fnv1a("BendTimeTo")] = "BlendTimeTo"
+
 # ODF property names shared with the native class reader. Includes names from
 # swbf-unmunge (MIT) and LibSWBF2 (GPL-3.0), as listed in the notices.
 SWBF2_ODF_KEYS = Path(__file__).with_name("swbf2-property-names.txt").read_text(encoding="utf-8").split()

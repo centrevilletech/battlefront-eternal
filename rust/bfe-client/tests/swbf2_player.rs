@@ -66,6 +66,17 @@ type Counts = BTreeMap<(usize, usize), (u32, f64, f64)>;
 #[ignore = "requires prepared 2005 content (BFE_SWBF2_PREPARED) and a case (BFE_PLAYER_CASE)"]
 fn a_scripted_player_boards_drives_fires_and_leaves() {
     let (Some(root), Ok(case)) = (std::env::var_os("BFE_SWBF2_PREPARED"), std::env::var("BFE_PLAYER_CASE")) else { return };
+    play(root, case, false);
+}
+
+#[test]
+#[ignore = "requires prepared 2005 content with ground vehicles (BFE_SWBF2_PREPARED)"]
+fn atte_driver_can_reverse_steering_across_a_camera_cycle() {
+    let root = std::env::var_os("BFE_SWBF2_PREPARED").expect("set BFE_SWBF2_PREPARED");
+    play(root, "geo1:cw:xl|1|rep_inf_ep2_sniper|rep_walk_atte".into(), true);
+}
+
+fn play(root: std::ffi::OsString, case: String, camera_cycle: bool) {
     let parts: Vec<&str> = case.split('|').collect();
     let [mission, team, soldier, class] = parts[..] else { panic!("case is mission|team|soldier|class") };
     let team: u8 = team.parse().unwrap();
@@ -73,6 +84,7 @@ fn a_scripted_player_boards_drives_fires_and_leaves() {
     let (map, era, mode) = (m.next().unwrap(), m.next().unwrap(), m.next().unwrap());
     let seed: u32 = std::env::var("BFE_MISSION_SEED").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
     let bots: u32 = std::env::var("BFE_PLAYER_BOTS").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+    let (seed, bots) = if camera_cycle { (1, 0) } else { (seed, bots) };
     let options = Options {
         family: bfe_content::GameFamily::Swbf2, map: map.into(), mode: mode.into(),
         side: std::env::var("BFE_PLAYER_SIDE").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| soldier.split('_').next().unwrap_or("all").into()), unit: None, seed,
@@ -86,7 +98,7 @@ fn a_scripted_player_boards_drives_fires_and_leaves() {
     let mut slot = PublicationSlot::new_preallocated();
     // BFE_PLAYER_RECEIVER: run as the window does, through the display receiver, which says by itself whether the player
     // is in flight controls (the seat he sits in) and what context his keys are in.
-    let through_receiver = std::env::var_os("BFE_PLAYER_RECEIVER").is_some();
+    let through_receiver = camera_cycle || std::env::var_os("BFE_PLAYER_RECEIVER").is_some();
     let mut runtime = if through_receiver {
         Runtime::new(*prepared.engine, *prepared.admission, CLOCK_START_MS, CLOCK_UNIX_MS).unwrap()
     } else {
@@ -97,6 +109,7 @@ fn a_scripted_player_boards_drives_fires_and_leaves() {
     let mut log: Vec<String> = Vec::new();
     // A pilot of a craft in flight sends flight controls: `flying` says so, `takeoff` is pressed once.
     let (mut flying, mut takeoff) = (false, false);
+    let mut first_person = None;
     // One tick: the held keys, the action presses and the mouse counts.
     macro_rules! tick {
         ($held:expr, $actions:expr, $look:expr) => {{
@@ -104,7 +117,7 @@ fn a_scripted_player_boards_drives_fires_and_leaves() {
             let look: [f64; 2] = $look;
             let command = ClientCommand { tick: next, sequence: next, generation: if through_receiver { runtime.receiver().own.generation } else { slot.infantry.map_or(0., |s| s.generation) },
                 held: $held, actions: $actions, look_count: 1, has_aspect: true, aspect: 16. / 9., has_mouse_scale: true,
-                mouse_scale: 1., ..Default::default() };
+                mouse_scale: 1., first_person, ..Default::default() };
             let flight = ClientFlightCommand { scale: 1., curve: 1.,
                 actions: u32::from(takeoff) << ClientFlightAction::Takeoff as u32, ..Default::default() };
             takeoff = false;
@@ -139,6 +152,7 @@ fn a_scripted_player_boards_drives_fires_and_leaves() {
         }).unwrap_or_default()
     };
     let fail = |stage: &str, log: &[String], extra: &str| {
+        assert!(!camera_cycle, "AT-TE setup failed at {stage}: {log:?} {extra} hulls: {}", hulls());
         println!("PLAYER {{\"case\":{},\"stage\":{},{extra}\"hulls\":{},\"log\":{}}}", quoted(&case), quoted(stage), quoted(&hulls()), quoted(&log.join("; ")));
     };
 
@@ -226,6 +240,35 @@ fn a_scripted_player_boards_drives_fires_and_leaves() {
     if through_receiver {
         let r = runtime.receiver();
         println!("RECEIVER after boarding: mount {:?} kind {} uses_flight_controls {} in_aircraft {}", r.own.mount, r.own.mount_kind, r.uses_flight_controls(), r.in_aircraft());
+    }
+    if camera_cycle {
+        assert_eq!(first_seat, 0);
+        let mut camera = bfe_client::scene::MapCamera::new([0.; 3], [1280, 720]).unwrap();
+        let heading = || context.owned(|w| w.vehicle_heading(hull_slot)).unwrap().unwrap().0;
+        // The AT-TE turns slowly. Swing the view far off its nose, then reverse the
+        // mouse while the hull is still catching up, both entering and leaving first person.
+        for (phase, dx) in [250.0_f64, -500.0, 500.0].into_iter().enumerate() {
+            let receiver = runtime.receiver();
+            assert!(!receiver.uses_flight_controls());
+            camera.set_flight_mode(receiver.uses_flight_controls());
+            if phase != 0 { assert!(camera.toggle_perspective()); }
+            first_person = Some(camera.effective_first_person());
+            assert_eq!(first_person, Some(phase == 1));
+            let before = heading();
+            for i in 0..90 { tick!(FORWARD, 0, [if i < 10 { dx } else { 0.0 }, 0.0]); }
+            let after = heading();
+            let mut aim = None;
+            context.owned(|w| {
+                assert_eq!(w.human_body().unwrap().seat, Some((hull_slot, 0)));
+                w.vehicle_seats(hull_slot, |i, _, yaw, _, _, _, _, _| if i == 0 { aim = Some(yaw); });
+            }).unwrap();
+            let offset = turn(aim.unwrap() - after);
+            let change = turn(after - before);
+            assert!(offset * -dx.signum() > 0.5, "phase {phase}: driver aim offset {offset}");
+            assert!(change * -dx.signum() > 0.08, "phase {phase}: hull turned {change}");
+        }
+        runtime.close();
+        return;
     }
     if std::env::var_os("BFE_PLAYER_LEAVE_FIRST").is_some() {
         let mut left_at = None;

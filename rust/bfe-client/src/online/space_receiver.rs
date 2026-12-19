@@ -1559,9 +1559,17 @@ impl SpacePredictor {
         let mut taps = own.taps;
         let mut gunner_angles = own.gunner_angles;
         let mut prev_pose = pose_of_fighter(&fighter);
-        let mut at_old_tick = (same_craft && compare_tick != 0 && ack_tick == compare_tick).then(|| {
+        // An acknowledgement can overtake the last prediction. Compare
+        // at the same tick even then: counting ordinary forward travel as
+        // error repeatedly drags a fast craft back toward its old position.
+        let mut at_old_tick = (same_craft && compare_tick != 0 && ack_tick >= compare_tick).then(|| {
+            let elapsed = if fighter.state == SpaceFlightState::Flying {
+                f64::from((ack_tick - compare_tick).min(9)) * STEP_DT
+            } else {
+                0.
+            };
             (
-                fighter.position,
+                std::array::from_fn(|i| fighter.position[i] - fighter.velocity[i] * elapsed),
                 quat_from_arr(fighter.quaternion),
                 fighter.state,
             )
@@ -1681,7 +1689,7 @@ impl SpacePredictor {
                     self.worst_error = self.worst_error.max(err);
                 }
                 let snap_m = if ref_state == SpaceFlightState::Flying {
-                    (fighter.airspeed * 0.15).clamp(8.0, 30.0)
+                    super::hull_replay::flight_snap_distance(fighter.airspeed)
                 } else {
                     8.0
                 };
@@ -2212,10 +2220,18 @@ mod tests {
         predictor.reconcile_pilot(&own1, 1, 1, 1, 1, PilotControls::default(), true, &[]);
         predictor.present(1.0, STEP_DT);
 
+        // The acknowledgement overtakes the prediction by two ticks
+        // during steady flight. That travel is not a correction.
+        f.velocity = [0., 0., 120.];
+        f.position[2] += 4.;
+        predictor.reconcile_pilot(&encode_own(&f), 1, 1, 3, 3, PilotControls::default(), true, &[]);
+        assert_eq!(predictor.pos_offset, [0.; 3]);
+        f.velocity = [0.; 3];
+
         // 4 m discrepancy at 170 m/s (< 25.5 m dynamic threshold) smooths without snapping.
         f.position[0] += 4.0;
         let own2 = encode_own(&f);
-        predictor.reconcile_pilot(&own2, 1, 1, 2, 2, PilotControls::default(), true, &[]);
+        predictor.reconcile_pilot(&own2, 1, 1, 4, 4, PilotControls::default(), true, &[]);
         assert_eq!(predictor.snaps, 0);
         assert!((predictor.pos_offset[0] + 4.0).abs() < 1e-6);
         for _ in 0..18 {
@@ -2226,7 +2242,7 @@ mod tests {
         // 40 m teleport (> 30 m ceiling) triggers an immediate hard snap.
         f.position[0] += 40.0;
         let own3 = encode_own(&f);
-        predictor.reconcile_pilot(&own3, 1, 1, 3, 3, PilotControls::default(), true, &[]);
+        predictor.reconcile_pilot(&own3, 1, 1, 5, 5, PilotControls::default(), true, &[]);
         assert_eq!(predictor.snaps, 1);
         assert_eq!(predictor.pos_offset, [0.0; 3]);
     }

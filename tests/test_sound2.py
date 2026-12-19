@@ -22,6 +22,13 @@ def field(name, *args):
 
 
 class Sound2Tests(unittest.TestCase):
+    def test_mission_reads_banks_in_a_levels_sound_folder(self):
+        banks = ["../../addon/Wood/data/_lvl_pc/Levels/Grove/Sound/trees.lvl;wind",
+                 "dc:Levels/Grove/Sound/trees.lvl;rain", "dc:/Sound/water.lvl;brook", "dc:sound2/day.lvl"]
+        other = ["dc:Levels/Grove/World/trees.lvl", "dc:Levels/Soundscape/day.lvl", "SIDE/tree.lvl"]
+        mission = zero_sound2.mission_audio([("ReadDataFile", [path]) for path in banks + other])
+        self.assertEqual(mission["banks"], banks)
+
     def test_append_targets_follow_the_recorder_handles(self):
         calls = [("OpenAudioStream", ["a.lvl", "spindle"]), ("OpenAudioStream", ["b.lvl", "loom"]),
                  ("AudioStreamAppendSegments", ["b.lvl", "reed", 2]), ("AudioStreamAppendSegments", ["a.lvl", "draft", 1]),

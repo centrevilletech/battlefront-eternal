@@ -1129,6 +1129,11 @@ impl Characters {
             self.lease((row[r::ID] as u32, row[r::GENERATION] as u32), model);
         }
         for field in receiver.publications.iter() {
+            if let Some((life, awarded)) = field.awarded_hero() {
+                if let Some(&i) = self.leases.get(&life) {
+                    self.slots[i].clocks.awarded_hero = awarded;
+                }
+            }
             if let Some((life, display)) = network::hero_display(field) {
                 if let Some(&i) = self.leases.get(&life) {
                     let clocks = &mut self.slots[i].clocks;

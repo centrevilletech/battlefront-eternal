@@ -856,6 +856,7 @@ pub(crate) fn redirect(
         if let Some(&(clip, duration)) = infantry.weapons[hero.class]
             .as_ref()
             .and_then(|weapon| weapon.pose.reactions.get(id as usize))
+            .and_then(Option::as_ref)
         {
             hero.reaction = Some((infantry.tick, clip, duration));
         }

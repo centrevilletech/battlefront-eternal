@@ -318,6 +318,27 @@ class RunTests(unittest.TestCase):
     def statuses(self):
         return {event["key"]: event["status"] for event in self.events if event["event"] == "step" and event["status"] != "start"}
 
+    def test_optional_era_voices_refresh_on_a_cached_prepare(self):
+        from test_voice_streams2 import archive, stream
+
+        sound = self.install.game / "Sound"
+        archive(sound / "cw.lvl", stream("cw_vo", [(1, 36, 22050)]))
+        write(self.out / "audio/streams/cw_vo.json", b"{}")
+        write(self.out / "audio/streams/cw_vo.bin", b"original")
+        marker = self.out / "audio/voices/fr/ready.json"
+        self.assertEqual(self.run_main("--no-enhanced-sound")[0], 0)
+        self.assertFalse(marker.exists())
+        local = sound / "FR/CW.LVL"
+        archive(local, stream("cw_vo", [(1, 72, 16000)]))
+        self.assertEqual(self.run_main("--no-enhanced-sound")[0], 0)
+        self.assertNotIn("map:geo1", self.ran)
+        self.assertTrue(marker.is_file())
+        local.write_bytes(local.read_bytes()[:-8])
+        self.assertEqual(self.run_main("--no-enhanced-sound")[0], 0)
+        self.assertFalse(marker.exists())
+        write(sound / "cw.lvl", local.read_bytes())
+        self.assertEqual(prepare_check.cut_archives(self.install.game), ["GameData/Data/_LVL_PC/Sound/cw.lvl"])
+
     def test_an_add_on_map_whose_army_fails_is_left_out_and_the_game_completes(self):
         self.failing = {"side:bad"}
         code, state = self.run_main()

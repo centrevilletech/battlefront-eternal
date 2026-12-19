@@ -288,6 +288,7 @@ across the shipped native targets (`x86_64-unknown-linux-gnu`,
 | `imagesize` | `0.15.0` | MIT | Maid Dog &lt;maiddogsrl@gmail.com&gt; | <https://github.com/Roughsketch/imagesize> |
 | `imgref` | `1.12.3` | CC0-1.0 OR Apache-2.0 | Kornel Lesiński &lt;kornel@geekhood.net&gt; | <https://github.com/kornelski/imgref> |
 | `indexmap` | `2.14.2` | Apache-2.0 OR MIT | The crate authors | <https://github.com/indexmap-rs/indexmap> |
+| `inno-data` | `0.1.0` | GPL-3.0-only | Josh Lambert | <https://github.com/centrevilletech/inno-data> |
 | `inotify` | `0.11.5` | ISC | The crate authors | <https://github.com/hannobraun/inotify-rs> |
 | `inotify-sys` | `0.1.8` | ISC | Hanno Braun &lt;hb@hannobraun.de&gt; | <https://github.com/hannobraun/inotify-sys> |
 | `inout` | `0.1.4` | MIT OR Apache-2.0 | RustCrypto Developers | <https://github.com/RustCrypto/utils> |
@@ -319,6 +320,7 @@ across the shipped native targets (`x86_64-unknown-linux-gnu`,
 | `lyon_path` | `1.0.19` | MIT OR Apache-2.0 | Nicolas Silva &lt;nical@fastmail.com&gt; | <https://github.com/nical/lyon> |
 | `lzma-rust2` | `0.26.0` | Apache-2.0 | The crate authors | <https://github.com/hasenbanck/lzma-rust2/> |
 | `mach2` | `0.4.3` | BSD-2-Clause OR MIT OR Apache-2.0 | The crate authors | <https://github.com/JohnTitor/mach2> |
+| `md-5` | `0.10.6` | MIT OR Apache-2.0 | RustCrypto Developers | <https://github.com/RustCrypto/hashes> |
 | `memchr` | `2.8.3` | Unlicense OR MIT | Andrew Gallant &lt;jamslam@gmail.com&gt;, bluss | <https://github.com/BurntSushi/memchr> |
 | `memmap2` | `0.9.12` | MIT OR Apache-2.0 | Dan Burkert &lt;dan@danburkert.com&gt;, Yevhenii Reizner &lt;razrfalcon@gmail.com&gt;, The Contributors | <https://github.com/RazrFalcon/memmap2-rs> |
 | `memoffset` | `0.9.1` | MIT | Gilad Naaman &lt;gilad.naaman@gmail.com&gt; | <https://github.com/Gilnaa/memoffset> |
