@@ -354,7 +354,7 @@ impl Images {
                     pass.set_pipeline(&pipes.pipelines[0][0][phase]);
                     for mesh in meshes {
                         if mesh.near {
-                            draws += mesh.draw_level(&mut pass, &frustum, false, Some(&values));
+                            draws += mesh.draw_level(&mut pass, &frustum, None, Some(&values));
                         }
                     }
                 }
@@ -371,7 +371,7 @@ impl Images {
                             draws += mesh.draw_level(
                                 &mut pass,
                                 &frustum,
-                                world.options.reduced_far,
+                                Some(world.far_terrain),
                                 Some(&values),
                             );
                         }

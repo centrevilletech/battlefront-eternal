@@ -7,7 +7,7 @@
     return dot( color, vec3( 0.299, 0.587, 0.114 ) );
   }
 
-  void main() {
+  vec4 sceneColor() {
     vec2 texel = resolution;
     vec4 centre = texture( tDiffuse, vUv );
     // Each read between four texels: their bilinear average.
@@ -20,8 +20,7 @@
     float lumaMin = min( min( lumaNw, lumaSw ), min( lumaNe, lumaSe ) );
     // Edge threshold 1/8, at least 0.05: FXAA 3.11's console defaults.
     if ( max( lumaMax, lumaM ) - min( lumaMin, lumaM ) < max( 0.05, lumaMax * 0.125 ) ) {
-      pc_fragColor = centre;
-      return;
+      return centre;
     }
     float swMinusNe = lumaSw - lumaNe;
     float seMinusNw = lumaSe - lumaNw;
@@ -37,5 +36,5 @@
     vec3 fourTap = ( n2 + p2 ) * 0.25 + twoTap * 0.5;
     float lumaFour = fxaaLuma( fourTap );
     // The wider blur crossed another edge: keep the narrow one.
-    pc_fragColor = vec4( lumaFour < lumaMin || lumaFour > lumaMax ? twoTap : fourTap, centre.a );
+    return vec4( lumaFour < lumaMin || lumaFour > lumaMax ? twoTap : fourTap, centre.a );
   }

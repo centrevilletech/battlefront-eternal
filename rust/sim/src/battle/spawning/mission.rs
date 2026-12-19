@@ -646,8 +646,13 @@ mod tests {
 
     use crate::gen::{Building, MobilePost, Post, PostAi, SpawnPath};
 
-    struct Yard;
+    #[derive(Default)]
+    struct Yard {
+        transports: Vec<(usize, Ref<Post>)>,
+        spawned: Option<(SpawnPost, [f64; 3], Option<f64>)>,
+    }
     impl crate::battle::world::PostsWorld for Yard {
+        fn space_posts(&self) -> &[(usize, Ref<Post>)] { &self.transports }
         fn capture_team(&mut self, team: f64) -> f64 { team }
         fn building_alive(&mut self, _: Ref<Building>) -> bool { true }
         fn pad(&mut self, _: &Store, _: f64) -> crate::battle::mobile::Pad { unreachable!("no hull") }
@@ -660,13 +665,55 @@ mod tests {
         fn request_objective(&mut self, _: &mut Store, _: Ref<Character>) {}
         fn republish(&mut self, _: &mut Store, _: Ref<Character>) {}
         fn hero_name(&mut self, _: StrId) -> Option<StrId> { None }
-        fn spawn_unit(&mut self, s: &mut Store, r: Ref<Character>, class: Option<StrId>, _: SpawnPost, _: [f64; 3], _: Option<f64>) -> Option<Ref<Unit>> {
+        fn spawn_unit(&mut self, s: &mut Store, r: Ref<Character>, class: Option<StrId>, post: SpawnPost, at: [f64; 3], yaw: Option<f64>) -> Option<Ref<Unit>> {
+            self.spawned = Some((post, at, yaw));
             let team = ch(s, r).team;
             Some(s.unit.insert(Unit { alive: true, team, class_name: class.unwrap(), ..Default::default() }))
         }
     }
     struct Zero;
     impl Draws for Zero { fn next(&mut self) -> f64 { 0.0 } }
+
+    #[test]
+    fn space_transport_wave_uses_the_landed_point_or_falls_back_if_the_ship_left() {
+        for network in [false, true] {
+            for left in [false, true] {
+                let (mut s, mut strings) = (Store::default(), Strings::default());
+                let class = strings.intern_str("pilot");
+                s.spawning.teams = make_teams(8.);
+                s.spawning.teams[1].classes.push(SpawnClass { name: class, target: 1., hero: false });
+                let mut post = |name, point: [f64; 4]| s.post.insert(Post {
+                    name: strings.intern_str(name), active: true, team: 1.,
+                    ai: Some(PostAi { class_spawn_points: 1., class_spawn_world: vec![point], ..Default::default() }),
+                    ..Default::default()
+                });
+                let hangar = post("hangar", [0.; 4]);
+                let ship = post("space-transport-7", [11., 2., 900., 0.7]);
+                s.command_posts.posts.push(hangar);
+                let mut yard = Yard { transports: vec![(7, ship)], ..Default::default() };
+                let human = s.character.insert(Character { team: 1., human: true,
+                    spawn: Some(Spawn { timer: 0., ordinal: Some(-1.), wave: Some(1.), ..Default::default() }),
+                    ..Default::default() });
+                s.spawning.characters.push(human);
+                s.spawning.teams[1].characters.push(human);
+                prepare_runtime(&mut s, 2, 1);
+                let mut waves = Waves::new(10., 0.5, network, &Default::default());
+                on_human_ready_named(&mut s, human, HumanChoice { class_name: Some(class),
+                    post: Some(Some(SpawnPost::Post(ship))), ..Default::default() }, &strings, |_| None);
+                s.post.get_mut(ship).unwrap().active = !left;
+                let mut scratch = Scratch::default();
+                let due = waves.opens_in(&s, ch(&s, human)).unwrap().max(1);
+                for tick in 1..=due {
+                    waves.advance(&mut s);
+                    waves.update(&mut s, &strings, &mut yard, &mut Zero, &mut scratch, &[]);
+                    assert_eq!(yard.spawned.is_some(), tick == due);
+                }
+                let expected = if left { (SpawnPost::Post(hangar), [0.; 3], Some(0.)) }
+                    else { (SpawnPost::Post(ship), [11., 2., 900.], Some(0.7)) };
+                assert_eq!(yard.spawned, Some(expected), "network {network}, left {left}");
+            }
+        }
+    }
 
     #[test]
     fn battle_size_scales_the_ai_allowance_and_zero_disables_ordinary_bots() {
@@ -689,7 +736,7 @@ mod tests {
             let [fielded, reserve] = ["first", "second"].map(|name| {
                 let name = strings.intern_str(name);
                 let r = insert(&mut s, 1., false, -1., name, &mut strings).unwrap();
-                set_class(&mut s, r, 0., &strings, &mut Yard);
+                set_class(&mut s, r, 0., &strings, &mut Yard::default());
                 r
             });
             prepare_runtime(&mut s, 1, 2);
@@ -699,12 +746,12 @@ mod tests {
             let mut retry = None;
             for tick in 1..=330 {
                 waves.advance(&mut s);
-                waves.update(&mut s, &strings, &mut Yard, &mut Zero, &mut scratch, &[]);
+                waves.update(&mut s, &strings, &mut Yard::default(), &mut Zero, &mut scratch, &[]);
                 if retry.is_none() && sp(ch(&s, reserve)).timer == 5. {
                     assert!(ch(&s, fielded).unit.is_some());
                     assert_eq!(waves.opens_in(&s, ch(&s, reserve)), Some(300));
                     retry = Some(tick + 300);
-                    on_death(&mut s, fielded, &mut Yard);
+                    on_death(&mut s, fielded, &mut Yard::default());
                 }
                 if let Some(due) = retry {
                     assert_eq!(ch(&s, reserve).unit.is_some(), tick >= due, "tick {tick}, network {network}");
@@ -745,7 +792,7 @@ mod tests {
                 on_human_ready_named(&mut s, human, HumanChoice { class_name: Some(scout), post: Some(Some(SpawnPost::Post(gate))), ..Default::default() }, &strings, |_| None);
             }
             meanwhile(tick, &mut s, &strings, human);
-            waves.update(&mut s, &strings, &mut Yard, &mut Zero, &mut scratch, &[]);
+            waves.update(&mut s, &strings, &mut Yard::default(), &mut Zero, &mut scratch, &[]);
             if let Some(unit) = ch(&s, human).unit {
                 return (tick, s.unit.get(unit).unwrap().class_name, sp(ch(&s, human)).post);
             }
@@ -851,7 +898,7 @@ mod tests {
         let mut scratch = Scratch::default();
         for _ in 0..90 {
             waves.advance(&mut s);
-            waves.update(&mut s, &strings, &mut Yard, &mut Zero, &mut scratch, &scores);
+            waves.update(&mut s, &strings, &mut Yard::default(), &mut Zero, &mut scratch, &scores);
             if let Some(unit) = ch(&s, human).unit {
                 assert_eq!(waves.earlier(human), None, "forgotten once he has a body");
                 return (Some(s.unit.get(unit).unwrap().class_name), sp(ch(&s, human)).ready);

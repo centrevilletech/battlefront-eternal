@@ -509,6 +509,19 @@ pub struct Replay {
     flight_ceiling: Option<f64>,
 }
 impl Replay {
+    /// The mission fixes these settings for the epoch. Install them once,
+    /// after its welcome and before the first predicted tick.
+    pub(super) fn apply_flight_welcome(&mut self, receiver: &Receiver) -> Result<(), &'static str> {
+        let Some(ceiling) = receiver.flight_ceiling else { return Ok(()); };
+        if self.flight_ceiling == Some(ceiling) { return Ok(()); }
+        if !receiver.landing_regions.is_empty() {
+            let space = self.space.as_mut().ok_or("landing regions outside a Space battle")?;
+            space.set_landing_regions(&receiver.landing_regions)?;
+        }
+        self.set_flight_ceiling(ceiling);
+        Ok(())
+    }
+
     /// A 2005 match's flight ceiling, as its welcome names it, in place of the
     /// one this client's files give: every class's soldier constants and
     /// every hull's flight environment take it, before any predicted tick.

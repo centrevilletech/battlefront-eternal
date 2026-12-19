@@ -421,6 +421,36 @@ fn gpu() -> (Device, Queue) {
 
 #[test]
 #[ignore = "requires a Vulkan or Metal adapter, including software Vulkan"]
+fn picture_controls_adjust_only_the_world_on_desktop_and_in_each_eye() {
+    let (device, queue) = gpu();
+    let mut composite = Composite::new(&device);
+    composite.upload(&device, [32, 32]);
+    let hud = composite.view.clone();
+    let mut chain = bfe_render::post_chain::PostChain::default();
+    for (brightness, contrast, expected) in [
+        (1., 1., 32_u8),
+        (0.5, 1., 16),
+        (1., 1.5, 0),
+        (1.5, 0.5, 120),
+        (1., 1., 32),
+    ] {
+        chain.set_picture(brightness, contrast);
+        composite.set_grade(&queue, chain.scene_grade());
+        for tracked in [false, true] {
+            for overlay in [[0; 4], [8, 24, 64, 128], [31, 79, 214, 255]] {
+                materials::write(&queue, &composite.overlay, &overlay.repeat(32 * 32));
+                let pixels = read_over(&device, &queue, &mut composite, &hud, 32, tracked);
+                let background = (f32::from(expected) * (1. - f32::from(overlay[3]) / 255.)).round() as u8;
+                let [r, g, b, _] = overlay;
+                let want = [r + background, g + background, b + background, 255];
+                assert_eq!(pixels[..4], want, "{brightness} {contrast} {tracked} {overlay:?}");
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires a Vulkan or Metal adapter, including software Vulkan"]
 fn only_a_headset_adds_contrast_around_translucent_instruments_over_snow() {
     let (device, queue) = gpu();
     let mut composite = Composite::new(&device);

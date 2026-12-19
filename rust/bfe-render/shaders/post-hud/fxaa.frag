@@ -25,7 +25,7 @@
     return sampleLuminance( uv );
   }
 
-  void main() {
+  vec4 sceneColor() {
     vec2 uv = vUv;
     vec2 texSize = resolution.xy;
     vec4 centre = texture( tDiffuse, uv );
@@ -38,8 +38,7 @@
     float lowest = min( min( min( min( n, e ), s ), w ), m );
     float contrast = highest - lowest;
     if ( contrast < max( contrastThreshold, relativeThreshold * highest ) ) {
-      pc_fragColor = centre;
-      return;
+      return centre;
     }
     float ne = sampleLuminance( texSize, uv, 1.0, 1.0 );
     float nw = sampleLuminance( texSize, uv, -1.0, 1.0 );
@@ -135,5 +134,5 @@
     float finalBlend = max( pixelBlend, edgeBlend );
     if ( isHorizontal ) uv.y += pixelStep * finalBlend;
     else uv.x += pixelStep * finalBlend;
-    pc_fragColor = texture( tDiffuse, uv );
+    return texture( tDiffuse, uv );
   }

@@ -82,10 +82,6 @@ pub const EXIT_DECK_BELOW: f64 = 2.0;
 /// Over the top of the hull, for a person who must leave where no side is clear.
 pub const EXIT_HULL_TOP_PAD: f64 = 0.05;
 
-/// Provisional radial spread for fallback mobile spawn points when no explicit
-/// `SpawnPointLocation` offsets are authored (metres).
-pub const PROVISIONAL_MOBILE_SPAWN_SPREAD: f64 = 2.5;
-
 /// Provisional minimum forward hull sweep probe pad (metres).
 pub const PROVISIONAL_MIN_SWEEP_PROBE: f64 = 0.5;
 
@@ -536,8 +532,8 @@ pub struct SpaceFlightProfile {
     /// as `c0 + c1 * dot(up, normal) + c2 * dot(forward, normal)`.
     pub collision_threshold: [f64; 3],
     pub spawn_point_count: u32,
-    /// All authored `SpawnPointLocation` local offsets on a mobile transport.
-    pub spawn_point_offsets: Vec<[f64; 3]>,
+    /// Authored `SpawnPointLocation` offsets and facing in degrees, in hull space.
+    pub spawn_point_offsets: Vec<[f64; 4]>,
     pub seat_count: u8,
     /// Whether each seat exposes its seated soldier outside the hull
     /// (`PilotAnimation` authored and `IsPilotExposed != 0`).
@@ -857,6 +853,8 @@ pub struct FighterStepNotice {
     pub landed_zone: Option<usize>,
     pub destroyed: bool,
     pub dismounted_pilot: Option<SpacePilotId>,
+    /// All seats share this decision, made at the pose that launches a shot.
+    pub weapons_enabled: bool,
     pub fire_primary: bool,
     pub fire_secondary: bool,
     pub lock_request: bool,
@@ -1220,15 +1218,9 @@ pub fn placed_prop_ci<'a>(pairs: &'a [(String, String)], plain: &str, fnv_hex: &
     None
 }
 
-fn parse_vec3_str(text: &str, fallback: [f64; 3]) -> [f64; 3] {
-    let mut parts = text.split_whitespace();
-    let x = parts.next().and_then(|s| s.parse::<f64>().ok()).filter(|v| v.is_finite());
-    let y = parts.next().and_then(|s| s.parse::<f64>().ok()).filter(|v| v.is_finite());
-    let z = parts.next().and_then(|s| s.parse::<f64>().ok()).filter(|v| v.is_finite());
-    match (x, y, z) {
-        (Some(x), Some(y), Some(z)) => [x, y, z],
-        _ => fallback,
-    }
+fn spawn_point_location(text: &str) -> Option<[f64; 4]> {
+    let mut parts = text.split_whitespace().map(|s| s.parse::<f64>().ok().filter(|v| v.is_finite()));
+    Some([parts.next()??, parts.next()??, parts.next()??, parts.next().flatten().unwrap_or(0.0)])
 }
 
 /// Parses a single starfighter weapon record from a 2005 unit's `weapons` list.
@@ -1658,9 +1650,7 @@ pub fn parse_flight_profile(side: &str, class_name: &str, def: &Value) -> Option
     p.collision_scale = chassis_prop_triple(def, "CollisionScale", p.collision_scale);
     p.collision_threshold = chassis_prop_triple(def, "CollisionThreshold", p.collision_threshold);
     p.spawn_point_count = v8math::max(0.0, chassis_prop_f64(def, "SpawnPointCount", 0.0)) as u32;
-    for loc in chassis_prop_all_strs(def, "SpawnPointLocation") {
-        p.spawn_point_offsets.push(parse_vec3_str(loc, [0.0; 3]));
-    }
+    p.spawn_point_offsets.extend(chassis_prop_all_strs(def, "SpawnPointLocation").into_iter().filter_map(spawn_point_location));
     if let Some(bounds) = def.get("bounds").and_then(Value::as_array) {
         if bounds.len() >= 2 {
             if let (Some(lo), Some(hi)) = (bounds[0].as_array(), bounds[1].as_array()) {
@@ -2419,6 +2409,17 @@ impl SpaceFighter {
         self.landing_permission(bounds, zone)
     }
 
+    /// The 2005 flyer releases both triggers on the chassis and every attached
+    /// turret until it is flying clear of all AddLandingRegion boxes. The
+    /// region can belong to either side and need not have a usable deck.
+    pub(super) fn weapons_enabled(&self, profile: &SpaceFlightProfile, bounds: &SpaceBounds) -> bool {
+        if !self.alive || self.state != SpaceFlightState::Flying || !self.occupied() {
+            return false;
+        }
+        let (center, radius) = self.sphere(profile);
+        !bounds.landing_zones.iter().any(|zone| zone.overlaps_sphere(center, radius))
+    }
+
     pub fn occupied(&self) -> bool {
         self.pilot.is_some() || self.gunners.iter().any(Option::is_some)
     }
@@ -2500,27 +2501,22 @@ impl SpaceFighter {
     /// Returns world-space mobile spawn coordinates when this `commandflyer`
     /// is landed inside a hangar landing zone, cycling across all authored
     /// `SpawnPointLocation` offsets.
-    pub fn mobile_spawn_point(&self, profile: &SpaceFlightProfile, slot: u32) -> Option<[f64; 3]> {
+    pub fn mobile_spawn_point(&self, profile: &SpaceFlightProfile, slot: u32) -> Option<[f64; 4]> {
         if !self.alive || !self.mobile_spawn_active || profile.spawn_point_count == 0 {
             return None;
         }
-        let local = if !profile.spawn_point_offsets.is_empty() {
-            profile.spawn_point_offsets[(slot as usize) % profile.spawn_point_offsets.len()]
+        let nose = self.level_axes()[0];
+        let yaw = v8math::atan2(nose[0], nose[2]);
+        if profile.spawn_point_offsets.is_empty() {
+            // Count only. Keep the spawn beside the hull at deck height.
+            let [x, y, z] = self.dismount_position(profile);
+            Some([x, y, z, yaw])
         } else {
-            let angle = (slot % profile.spawn_point_count) as f64
-                * (TAU / profile.spawn_point_count as f64);
-            [
-                v8math::cos(angle) * PROVISIONAL_MOBILE_SPAWN_SPREAD,
-                0.0,
-                v8math::sin(angle) * PROVISIONAL_MOBILE_SPAWN_SPREAD,
-            ]
-        };
-        let off = rotate_vec(self.quaternion, local);
-        Some([
-            self.position[0] + off[0],
-            self.position[1] + off[1],
-            self.position[2] + off[2],
-        ])
+            let [x, y, z, facing] = profile.spawn_point_offsets[(slot as usize) % profile.spawn_point_offsets.len()];
+            let off = rotate_vec(self.quaternion, [x, y, z]);
+            Some([self.position[0] + off[0], self.position[1] + off[1], self.position[2] + off[2],
+                yaw + facing.to_radians()])
+        }
     }
 
     /// Applies direct or splash damage to this starfighter hull. Returns true
@@ -2596,6 +2592,39 @@ impl SpaceFighter {
         }
     }
 
+    /// Keep reloading and cooling when the triggers are disabled. A released
+    /// trigger alone would still finish a burst or delayed first salvo.
+    fn step_weapon_timers(&mut self, profile: &SpaceFlightProfile, enabled: bool, dt: f64) {
+        for (i, spec) in profile.weapons.iter().take(MAX_FIGHTER_WEAPONS).enumerate() {
+            let held = enabled && self.weapon_trigger(&profile.weapons, i).1;
+            let player = self.occupant(spec.seat).is_some_and(|p| p.is_human);
+            let rt = &mut self.weapons[i];
+            if rt.barrage_timer > 0.0 {
+                rt.barrage_timer = v8math::max(0.0, rt.barrage_timer - dt);
+            }
+            if rt.reload_timer > 0.0 {
+                rt.reload_timer = v8math::max(0.0, rt.reload_timer - dt);
+                if rt.reload_timer <= 0.0 && spec.rounds_per_clip > 0 {
+                    rt.ammo_in_clip = spec.rounds_per_clip;
+                }
+            }
+            if rt.heat > 0.0 {
+                rt.heat = v8math::max(0.0, rt.heat - spec.heat_recover_rate * dt);
+                if rt.overheated && rt.heat <= spec.heat_threshold {
+                    rt.overheated = false;
+                }
+            }
+            let stopped = rt.reload_timer > 0.0 || rt.overheated;
+            rt.kick.tick(spec, held, rt.warm_up, rt.clock.done(), stopped, player, dt);
+            if !enabled {
+                rt.trigger_was_held = false;
+                rt.warm_up = 0.0;
+                rt.barrage_remaining = 0;
+                rt.clock.idle(dt);
+            }
+        }
+    }
+
     /// Advances this starfighter by one fixed 60 Hz tick. Zero allocations.
     #[allow(clippy::too_many_arguments)]
     pub fn step_tick(
@@ -2618,30 +2647,6 @@ impl SpaceFighter {
         self.prev_gear = self.gear;
         self.state_time += dt;
         self.trick_cooldown = v8math::max(0.0, self.trick_cooldown - dt);
-
-        // Update weapon timers (barrage, reload, heat).
-        for (i, spec) in profile.weapons.iter().take(5).enumerate() {
-            let held = self.weapon_trigger(&profile.weapons, i).1;
-            let player = self.occupant(spec.seat).is_some_and(|p| p.is_human);
-            let rt = &mut self.weapons[i];
-            if rt.barrage_timer > 0.0 {
-                rt.barrage_timer = v8math::max(0.0, rt.barrage_timer - dt);
-            }
-            if rt.reload_timer > 0.0 {
-                rt.reload_timer = v8math::max(0.0, rt.reload_timer - dt);
-                if rt.reload_timer <= 0.0 && spec.rounds_per_clip > 0 {
-                    rt.ammo_in_clip = spec.rounds_per_clip;
-                }
-            }
-            if rt.heat > 0.0 {
-                rt.heat = v8math::max(0.0, rt.heat - spec.heat_recover_rate * dt);
-                if rt.overheated && rt.heat <= spec.heat_threshold {
-                    rt.overheated = false;
-                }
-            }
-            let stopped = rt.reload_timer > 0.0 || rt.overheated;
-            rt.kick.tick(spec, held, rt.warm_up, rt.clock.done(), stopped, player, dt);
-        }
 
         let input = if self.pilot.is_some() {
             self.pending_input
@@ -3184,13 +3189,6 @@ impl SpaceFighter {
                 } else {
                     self.oob_timer = -1.0;
                 }
-
-                // Weapon fire & lock-on requests while flying with pilot.
-                if self.alive && self.pilot.is_some() {
-                    notice.fire_primary = input.fire_primary;
-                    notice.fire_secondary = input.fire_secondary;
-                    notice.lock_request = input.lock_target;
-                }
             }
         }
 
@@ -3233,6 +3231,16 @@ impl SpaceFighter {
             self.empty_timer = 0.0;
         }
 
+        // The ship may have crossed a hangar threshold during this step.
+        notice.weapons_enabled = self.weapons_enabled(profile, bounds);
+        self.step_weapon_timers(profile, notice.weapons_enabled, dt);
+        if notice.weapons_enabled && self.pilot.is_some() {
+            notice.fire_primary = input.fire_primary;
+            notice.fire_secondary = input.fire_secondary;
+            notice.lock_request = input.lock_target;
+        } else {
+            self.lock = SpaceLockState::default();
+        }
         self.recompute_matrix();
         self.sync_collision_body(profile, collision, collision_world, flags);
         notice
@@ -3690,7 +3698,7 @@ mod tests {
         }"#).unwrap();
         let p = parse_flight_profile("violet", "shuttle", &raw).unwrap();
         assert_eq!((p.turn_rate, p.pitch_rate), (0.83,1.17));
-        assert_eq!(p.spawn_point_offsets, [[2.0,4.0,1.0]]);
+        assert_eq!(p.spawn_point_offsets, [[2.0,4.0,1.0,0.0]]);
     }
 
     #[test]
@@ -4140,7 +4148,7 @@ mod tests {
         (ship, profile, reticle)
     }
 
-    /// A crewed craft on a pad with one invented gun, run tick by tick as the
+    /// A crewed craft in open space with one invented gun, run tick by tick as the
     /// battle runs it: the flight step, then the trigger.
     struct KickRig {
         ship: SpaceFighter,
@@ -4148,6 +4156,30 @@ mod tests {
         pad: SpaceVehiclePad,
         world: (CollisionOwner, usize, SpaceBounds, Vec<u8>),
         rng: crate::space::combat::SpaceRng,
+    }
+
+    #[test]
+    fn flight_gates_held_triggers_at_the_hull_crossing_on_the_current_tick() {
+        let rig = &mut *KickRig::new("{}", true);
+        rig.profile.sphere = [0.0, 0.0, 3.0, 4.0];
+        rig.ship.pending_input = SpacePilotInput {
+            fire_primary: true, fire_secondary: true, lock_target: true, ..Default::default()
+        };
+        // The forward offset puts the sphere's front 7 m ahead of the origin
+        // and its rear 1 m behind. Each tick covers about a metre.
+        for (start, before, after) in [(-87.5, true, false), (80.5, false, true)] {
+            rig.ship.position = [0.0, 10.0, start];
+            rig.ship.velocity = [0.0, 0.0, 60.0];
+            rig.ship.airspeed = 60.0;
+            let (coll, world, bounds, flags) = &mut rig.world;
+            assert_eq!(rig.ship.weapons_enabled(&rig.profile, bounds), before);
+            let notice = rig.ship.step_tick(1.0 / 60.0, &rig.profile, &rig.pad, bounds, coll, *world, flags);
+            assert!(bounds.landing_zone_at(rig.ship.position).is_none());
+            assert_eq!(notice.weapons_enabled, after);
+            assert_eq!(notice.fire_primary, after);
+            assert_eq!(notice.fire_secondary, after);
+            assert_eq!(notice.lock_request, after);
+        }
     }
 
     impl KickRig {
@@ -4170,7 +4202,9 @@ mod tests {
                 respawn_timer: 5.0,
                 floor_y: 0.0,
             };
-            let mut ship = SpaceFighter::spawned_on_pad(3, 7, 0, &pad, 0, &profile, 0., Some(0), None);
+            let mut ship = SpaceFighter::spawned_on_pad(3, 7, 0, &pad, 0, &profile, 0., None, None);
+            ship.state = SpaceFlightState::Flying;
+            ship.position = [0.0, 100.0, -1000.0];
             ship.pilot = Some(SpacePilotId { owner: crate::store::Ref::new(7, 3), team: 1, is_human: human, repair_capable: false });
             Box::new(KickRig { ship, profile, pad, world: synthetic_world(), rng: crate::space::combat::SpaceRng::new(Wide::from_u32(43)) })
         }
@@ -4183,7 +4217,8 @@ mod tests {
             for _ in 0..ticks {
                 self.ship.pending_input.fire_primary = held;
                 let (coll, world, bounds, flags) = &mut self.world;
-                self.ship.step_tick(dt, &self.profile, &self.pad, bounds, coll, *world, flags);
+                let notice = self.ship.step_tick(dt, &self.profile, &self.pad, bounds, coll, *world, flags);
+                assert!(notice.weapons_enabled);
                 let rt = &self.ship.weapons[0];
                 if !held && rt.clock.salvos == 0 && !rt.trigger_was_held {
                     self.ship.weapons[0].clock.idle(dt);
@@ -4736,12 +4771,12 @@ mod tests {
         transport.trick_flip_speed = 0.0;
         transport.spawn_point_count = 6;
         transport.spawn_point_offsets = vec![
-            [-6.0, -3.0, 8.0],
-            [6.0, -3.0, 8.0],
-            [-7.0, -3.0, 0.0],
-            [7.0, -3.0, 0.0],
-            [-6.0, -3.0, -8.0],
-            [6.0, -3.0, -8.0],
+            [-6.0, -3.0, 8.0, -90.0],
+            [6.0, -3.0, 8.0, 90.0],
+            [-7.0, -3.0, 0.0, -90.0],
+            [7.0, -3.0, 0.0, 90.0],
+            [-6.0, -3.0, -8.0, -90.0],
+            [6.0, -3.0, -8.0, 90.0],
         ];
 
         let pad = SpaceVehiclePad {
@@ -4770,6 +4805,7 @@ mod tests {
         assert!((p0[0] - (-6.0)).abs() < 1e-6);
         assert!((p1[0] - 6.0).abs() < 1e-6);
         assert!((p5[2] - 892.0).abs() < 1e-6);
+        assert!((p5[3] - std::f64::consts::FRAC_PI_2).abs() < 1e-6);
 
         ship.state = SpaceFlightState::Flying;
         ship.pending_input = SpacePilotInput { trick_roll: 1, trick_flip: 1, ..Default::default() };

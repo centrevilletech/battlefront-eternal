@@ -510,7 +510,8 @@ impl<C: HasContext,Md: MultiDraw> Renderer<C,Md> {
                         // A mod's look always draws its own passes.
                         let plain=fits&&f[pf::MODE]<=mode::BILINEAR as f64&&f[pf::AA]==aa::OFF as f64&&f[pf::BLOOM]==0.&&f[pf::LOOK]==0.&&!(f[pf::SOFT_FOCUS]!=0.&&f[pf::BLUR_ENABLED]!=0.)&&!(f[pf::SPEED_ENABLED]!=0.&&f[pf::SPEED_AMOUNT]>0.0001/0.085);
                         let source=self.frames.bindings[R::NEAR*B::LEN+B::TARGET] as i32;
-                        if plain&&source>=0{
+                        // A blit bypasses the final shader's picture controls.
+                        if plain && source >= 0 && self.post_chain.scene_grade() == [0.; 2] {
                             let timer=self.core.profile.begin(&self.core.gl);
                             let presented=targets.present(source,f[pf::CANVAS_WIDTH] as i32,f[pf::CANVAS_HEIGHT] as i32)?;
                             self.core.profile.end(&self.core.gl,"present blit",timer);

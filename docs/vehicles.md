@@ -444,6 +444,12 @@ the player included: `VehicleDriver.presentRider` hides his body there every
 frame, since each correction from the world shows it again (otherwise it
 stands on top of the droid starfighter on Bespin: Platforms).
 
+In both games, an enclosed first-person camera hides the exterior hull and
+the protected riders aboard that particular vehicle. This keeps the rear
+gunner out of the snowspeeder pilot's view. Open seats such as a roof gun
+stay visible. Switching to chase view shows the crew again immediately,
+even between network snapshots. Seat poses and hit detection keep running.
+
 - What is struck (`Vehicle.exposedSeat`, `SeatLease.exposed`,
   `Unit.updateSpheres`): his body as his seat poses it, from the same clip
   and point in it that his seat draws (`riderSample`), carried down his
@@ -1438,6 +1444,14 @@ MidSpeed to at most 20 and MaxSpeed to at most 60, and the craft slows three
 times faster than it speeds up; with the throttle at rest it flies at MidSpeed
 there too, so it never stops in the air. A landing may start anywhere inside a
 landing region, at any speed; outside every region the key does nothing.
+
+Both triggers on a 2005 craft, including those in its gunner seats, work
+only in flight with the craft's model sphere clear of every box the mission
+registered with `AddLandingRegion`. This applies in either side's hangar,
+even if the deck ray missed. Entering cancels pending salvos and stops
+mounted beams. Rounds already launched keep flying. Reloads and cooling
+continue. A held trigger can fire again once the sphere clears the box.
+Capital-ship turrets and soldiers on foot keep their own fire rules.
 
 ### Seats in a craft
 

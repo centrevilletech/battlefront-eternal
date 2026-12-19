@@ -2847,6 +2847,11 @@ impl Scene {
             for (program,key) in [(pp::COPY,"post-hud/copy"),(pp::EXTRACT,"post-hud/bloom-extract"),(pp::BLUR,"post-hud/bloom-blur"),(pp::BILINEAR,"post-hud/bilinear"),(pp::SPATIAL,"post-hud/spatial"),(pp::COMPOSITE,"post-hud/composite"),(pp::FXAA,"post-hud/fxaa"),(pp::FXAA_FAST,"post-hud/fxaa-fast"),(pp::MOTION,"post-hud/motion"),(pp::RESOLVE,"post-hud/resolve"),(pp::SHARPEN,"post-hud/sharpen"),(pp::HDR_EXTRACT,"post-hud/hdr-extract"),(pp::HDR_BLUR,"post-hud/hdr-blur")]{
                 self.bridge.r.post_chain.input[pf::PROGRAMS+program]=self.bridge.add_owned_program(key)? as f64;
             }
+        } else if self.bridge.r.post_chain.scene_grade() != [0.; 2] {
+            // The plain scene usually blits. Only its final shader is needed
+            // for brightness and contrast, with no intermediate targets.
+            self.bridge.r.post_chain.input[pf::PROGRAMS + pp::COMPOSITE] =
+                self.bridge.add_owned_program("post-hud/composite")? as f64;
         }
         if look{
             for (program,key) in [(pp::LOOK_DOWN0,"post-hud/look-down0"),(pp::LOOK_DOWN,"post-hud/look-down"),(pp::LOOK_UP,"post-hud/look-up"),(pp::LOOK_COMBINE,"post-hud/look-combine"),(pp::LOOK_FINISH,"post-hud/look-finish")]{
@@ -3390,7 +3395,6 @@ impl Scene {
             let mut piloting = false;
             resources.hidden_crew.clear();
             if let Some(characters) = &mut self.characters {
-                characters.set_hidden_crew(&[]);
                 characters.set_chair_riders(&[]);
             }
             // A ground battlefield's animated props (fans, spinners, swaying
@@ -3431,7 +3435,6 @@ impl Scene {
                         }
                     }
                     if let Some(characters) = &mut self.characters {
-                        characters.set_hidden_crew(&resources.hidden_crew);
                         characters.set_chair_riders(&frame.chair_riders);
                     }
                     let mount_class = match own_override {
@@ -3452,6 +3455,9 @@ impl Scene {
             } else {
                 crate::app::bench::apply_camera(camera)
             };
+            if fixed || piloting {
+                resources.hulls.hidden = None;
+            }
             world.elements.copy_from_slice(&camera.snapshot().values[16..32]);world.invert();
             resources.first_person.enabled = resources.cameras.eye_view && !piloting && self.spectator.is_none();
             if let Some(characters) = &mut self.characters {
@@ -4434,10 +4440,11 @@ impl Scene {
     // list, when the eye is under the surface.
     fn water_screens(&mut self, component: Component) {
         use bfe_render::frame_plan::layout::{binding as b, kind as k, meta as m, role as r};
-        let Some(host) = self.water.as_ref().filter(|_| matches!(component, Component::All | Component::Water)) else {
-            return;
-        };
-        let (underwater, fog, time) = (host.plan.underwater, host.plan.fog, host.time());
+        let host = self.water.as_ref().filter(|_| matches!(component, Component::All | Component::Water));
+        let tint = host.filter(|h| h.plan.underwater).map(|h| h.surface_source().4);
+        let folded = self.bridge.r.post_chain.fold_underwater_tint(tint);
+        let Some(host) = host else { return };
+        let (underwater, fog, time) = (host.plan.underwater && !folded, host.plan.fog, host.time());
         for (role, active, with_fog) in [(r::UNDERWATER, underwater, false), (r::FOG, fog, true)] {
             if !active {
                 continue;

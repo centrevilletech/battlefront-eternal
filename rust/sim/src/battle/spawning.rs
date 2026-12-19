@@ -367,6 +367,9 @@ fn listed<W: SpawningWorld + ?Sized>(s: &mut Store, world: &mut W, into: &mut Sc
     into.ids.clear(); into.views.clear();
     into.ids.extend(s.command_posts.posts.iter().copied().map(SpawnPost::Post));
     into.ids.extend(s.mobile_posts.posts.iter().copied().map(SpawnPost::MobilePost));
+    // Keep inactive slots here too. A wave can still hold a reservation
+    // on a ship that has taken off or been destroyed since the choice.
+    into.ids.extend(world.space_posts().iter().map(|&(_, r)| SpawnPost::Post(r)));
     for &p in &into.ids { into.views.push(posts::spawn_facts(s, p, world)); }
 }
 

@@ -174,7 +174,7 @@ pub struct CharacterStatsEntry {
     pub team: i32,
     /// Display name shown on the scoreboard, `DETAILS` heading, and `AWARDS` winner strings.
     pub name: String,
-    /// Raw enemy kills before subtracting the friendly-fire penalty (`2 * team_kills`).
+    /// All credited kills, including team kills.
     pub kills: i32,
     /// Friendly-fire kills and suicides (`shown_kills = kills - 2 * team_kills`).
     pub team_kills: i32,
@@ -210,11 +210,17 @@ pub struct BoardTally {
     pub medals: [u8; 9],
 }
 
+/// The HUD and the boards show +1 per enemy and -1 per friendly kill.
+/// A friendly kill already added one to the raw total, so it costs two here.
+pub fn net_kills(kills: i32, team_kills: i32) -> i32 {
+    kills - 2 * team_kills
+}
+
 impl CharacterStatsEntry {
     /// Net kills shown on the scoreboard (`kills - 2 * teamKills`, `shownStats`).
     #[inline]
     pub fn shown_kills(&self) -> i32 {
-        self.kills - 2 * self.team_kills
+        net_kills(self.kills, self.team_kills)
     }
 
     /// Converts this character into a `ScoreRow` for the scoreboard table (`roster`).

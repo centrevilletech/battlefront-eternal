@@ -83,6 +83,14 @@ impl Sun {
         self.uniforms.ground_reach = reach.unwrap_or_default().map(|v| v as f32);
     }
 
+    pub(super) fn far_terrain(&self, reduced: bool) -> super::terrain::Far {
+        super::terrain::Far {
+            reduced,
+            ground_end: self.uniforms.ground_reach[3],
+            authored_start: self.lights.as_ref().map_or(0., |data| data[shader::LIGHT2_LOCAL_META + 2]),
+        }
+    }
+
     pub(super) fn counts(&self) -> [usize; 3] {
         self.lights.as_ref().map_or([0; 3], |data| [
             data[shader::LIGHT2_META] as usize,

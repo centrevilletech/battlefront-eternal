@@ -18,7 +18,8 @@ pub(in crate::app::battle) struct Live {
     binding_revision: Option<u64>,
     pub screens: Screens,
     pub art: ScreenArt,
-    font_atlas: super::lettering::FontAtlas,
+    pub(super) font_atlas: super::lettering::FontAtlas,
+    pub(super) page_chat: super::chat::PageChat,
     /// The Enhanced reticle's sharp pictures, made at the sizes the HUD asks for.
     pub(super) sharp: super::SharpArt,
     /// The developer switch `BFE_RETICLE_DEMO` (the reticle's states for stills and films).
@@ -236,6 +237,7 @@ impl Live {
             names,
             art,
             font_atlas,
+            page_chat: Default::default(),
             sharp,
             demo: super::sharp::Demo::from_env(),
             mode,

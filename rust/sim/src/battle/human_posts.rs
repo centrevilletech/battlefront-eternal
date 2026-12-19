@@ -48,6 +48,12 @@ impl Choices {
             self.rows.push(Candidate{key:Key::Post(SpawnPost::MobilePost(r)),name:p.name,
                 facts:posts::spawn_facts(s,SpawnPost::MobilePost(r),world),point:None});
         }
+        for &(_, r) in world.space_posts() {
+            let p = s.post.get(r).expect("space transport post");
+            if !p.active { continue; }
+            let post = SpawnPost::Post(r);
+            self.rows.push(Candidate { key: Key::Post(post), name: p.name, facts: posts::standing_facts(s, post), point: None });
+        }
         for &r in &s.vehicles.vehicles {
             let v=s.vehicle.get(r).expect("human transport hull");
             let team=v.team.unwrap_or(0.0);

@@ -2193,12 +2193,17 @@ impl NativeWorldHost {
         self.notices.send(self.tick, send);
     }
 
-    /// The welcome a player admitted to this battle is sent: the released
-    /// welcome, and for a 2005 battle its flight ceiling (`flightCeiling`).
+    /// A 2005 battle also tells prediction its flight ceiling and which of
+    /// the map's boxes the mission registered as landing regions.
     pub fn welcome_message(&self, info: &Value, server_id: &str, player: &PlayerWelcome) -> Value {
         let mut welcome = build_welcome_message(info, server_id, player);
         if let (Some(ceiling), Some(fields)) = (self.flight_ceiling, welcome.as_object_mut()) {
             fields.insert("flightCeiling".to_string(), json!(ceiling));
+            if let Ok(Some(indices)) = self.context.owned(|w| {
+                w.space().map(|space| space.bounds.landing_region_indices())
+            }) {
+                fields.insert("landingRegions".to_string(), json!(indices));
+            }
         }
         welcome
     }

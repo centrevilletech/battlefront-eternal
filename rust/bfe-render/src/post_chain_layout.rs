@@ -37,9 +37,11 @@ pub mod facts {
     pub const LOOK_TABLE: usize = 92;
     pub const LOOK_VIGNETTE: usize = 93;
     pub const LOOK_SHARPEN: usize = 95;
-    pub const LEN: usize = 198;
-    pub const RESOURCES: usize = 96;
-    pub const PROGRAMS: usize = 180;
+    pub const SCENE_GRADE: usize = 96;
+    pub const UNDERWATER_TINT: usize = 98;
+    pub const LEN: usize = 204;
+    pub const RESOURCES: usize = 102;
+    pub const PROGRAMS: usize = 186;
 }
 pub mod state {
     pub const READ: usize = 0;
@@ -124,7 +126,7 @@ pub mod aa {
     pub const FXAA: usize = 1;
     pub const FAST: usize = 2;
 }
-pub const TYPES: [&[u32]; 18] = [&[32], &[32, 2], &[32, 2], &[32, 32, 32, 1, 1, 1, 1, 1], &[16, 16, 32, 2], &[16, 16, 32, 2], &[32], &[32, 2, 2], &[32, 32, 16, 16, 1], &[32, 32, 32, 2, 1, 9, 9, 32, 32, 16, 16, 1], &[32, 1], &[32, 1], &[32, 2, 1], &[32, 1, 2], &[32], &[32, 32, 3], &[32, 32, 32, 33, 1, 1, 1, 1, 1, 3, 1], &[32, 1, 1, 2, 1]];
+pub const TYPES: [&[u32]; 18] = [&[32], &[32, 2], &[32, 2], &[32, 32, 32, 1, 1, 1, 1, 1, 4, 2], &[16, 16, 32, 2, 4, 2], &[16, 16, 32, 2, 4, 2], &[32, 4, 2], &[32, 2, 2, 4, 2], &[32, 32, 16, 16, 1], &[32, 32, 32, 2, 1, 9, 9, 32, 32, 16, 16, 1], &[32, 1, 4, 2], &[32, 1], &[32, 2, 1], &[32, 1, 2], &[32], &[32, 32, 3], &[32, 32, 32, 33, 1, 1, 1, 1, 1, 3, 1], &[32, 1, 1, 2, 1, 4, 2]];
 pub mod uniform {
 pub mod copy {
     pub const MAP: usize = 0;
@@ -146,26 +148,36 @@ pub mod composite {
     pub const SPEED_BLUR: usize = 5;
     pub const SPEED_TURN: usize = 6;
     pub const GLOW_ADD: usize = 7;
+    pub const UNDERWATER_TINT: usize = 8;
+    pub const SCENE_GRADE: usize = 9;
 }
 pub mod fxaa {
     pub const PROJECTION_MATRIX: usize = 0;
     pub const MODEL_VIEW_MATRIX: usize = 1;
     pub const T_DIFFUSE: usize = 2;
     pub const RESOLUTION: usize = 3;
+    pub const UNDERWATER_TINT: usize = 4;
+    pub const SCENE_GRADE: usize = 5;
 }
 pub mod fxaa_fast {
     pub const PROJECTION_MATRIX: usize = 0;
     pub const MODEL_VIEW_MATRIX: usize = 1;
     pub const T_DIFFUSE: usize = 2;
     pub const RESOLUTION: usize = 3;
+    pub const UNDERWATER_TINT: usize = 4;
+    pub const SCENE_GRADE: usize = 5;
 }
 pub mod bilinear {
     pub const MAP: usize = 0;
+    pub const UNDERWATER_TINT: usize = 1;
+    pub const SCENE_GRADE: usize = 2;
 }
 pub mod spatial {
     pub const MAP: usize = 0;
     pub const INPUT_SIZE: usize = 1;
     pub const OUTPUT_SIZE: usize = 2;
+    pub const UNDERWATER_TINT: usize = 3;
+    pub const SCENE_GRADE: usize = 4;
 }
 pub mod motion {
     pub const DEPTH_MAP: usize = 0;
@@ -191,6 +203,8 @@ pub mod resolve {
 pub mod sharpen {
     pub const MAP: usize = 0;
     pub const SHARPNESS: usize = 1;
+    pub const UNDERWATER_TINT: usize = 2;
+    pub const SCENE_GRADE: usize = 3;
 }
 pub mod hdr_extract {
     pub const MAP: usize = 0;
@@ -233,5 +247,7 @@ pub mod look_finish {
     pub const UPSCALER_SHARPNESS: usize = 2;
     pub const VIGNETTE: usize = 3;
     pub const VIGNETTE_ON: usize = 4;
+    pub const UNDERWATER_TINT: usize = 5;
+    pub const SCENE_GRADE: usize = 6;
 }
 }

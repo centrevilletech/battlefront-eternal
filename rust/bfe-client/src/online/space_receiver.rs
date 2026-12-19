@@ -20,6 +20,7 @@ use bfe_content::defs::Defs;
 use bfe_sim::{
     collision::CollisionOwner,
     space::{
+        bounds::SpaceBounds,
         flight::{
             SpaceFlightProfile, SpaceFlightState, SpaceFighter, SpaceLockTargetKind,
             SpaceVehiclePad,
@@ -181,6 +182,7 @@ struct FighterWireState {
     profile: usize,
     team: u8,
     state: SpaceFlightState,
+    mobile_spawn: bool,
     thrusting: bool,
     pose: Pose,
     velocity: [f64; 3],
@@ -546,6 +548,7 @@ impl OnlineSpace {
                                 profile: prof_idx,
                                 team: snap.team,
                                 state,
+                                mobile_spawn: snap.mobile_spawn,
                                 thrusting: snap.thrusting || snap.boosting,
                                 pose: Pose {
                                     position: pos,
@@ -1049,6 +1052,7 @@ impl OnlineSpace {
                 thrusting: f.thrusting,
                 velocity: f.velocity,
                 state: f.state,
+                mobile_spawn: f.mobile_spawn,
                 // Boost speed, trick, bank, gear and the pilot flag are not on the wire.
                 ..Default::default()
             });
@@ -1309,6 +1313,7 @@ impl OnlineSpace {
 /// `advance_pilot_stick`, `advance_gunner_aim`, and `advance_chair_aim` as the server.
 pub struct SpacePredictor {
     pub meta: Arc<SpaceClientMeta>,
+    flight_bounds: Option<SpaceBounds>,
     collision: Collision,
     world: usize,
     flags: Vec<u8>,
@@ -1396,6 +1401,7 @@ impl SpacePredictor {
             .map_or(64, |w| w.order.len().max(64));
         Self {
             meta,
+            flight_bounds: None,
             collision,
             world,
             flags: vec![0u8; flags_len],
@@ -1456,6 +1462,25 @@ impl SpacePredictor {
             let Some(object) = self.anims.objects.iter().position(|o| o.prop_instance == *instance) else { continue };
             self.anim_bodies.extend(looks.iter().flatten().map(|&(body, lo, hi)| (object, body, lo, hi)));
         }
+    }
+
+    /// Only the mission can designate landing regions. Reuse the map's own
+    /// oriented boxes and the same static deck probe as the authority.
+    pub(super) fn set_landing_regions(&mut self, indices: &[usize]) -> Result<(), &'static str> {
+        let mut bounds = self.meta.data.bounds.clone();
+        bounds.landing_zones.clear();
+        for (slot, &index) in indices.iter().enumerate() {
+            let region = bounds.authored_regions.get(index).ok_or("unknown Space landing region")?.clone();
+            if bounds.add_landing_region(region) != slot {
+                return Err("duplicate Space landing region");
+            }
+        }
+        let mut collision = self.collision.borrow_mut();
+        for slot in 0..indices.len() {
+            bounds.sample_landing_zone_floor(slot, &mut collision, self.world);
+        }
+        self.flight_bounds = Some(bounds);
+        Ok(())
     }
 
     pub fn frame(&mut self, receiver: &Receiver, sender: &Sender) {
@@ -1643,7 +1668,7 @@ impl SpacePredictor {
                     STEP_DT,
                     profile,
                     pad,
-                    &self.meta.data.bounds,
+                    self.flight_bounds.as_ref().unwrap_or(&self.meta.data.bounds),
                     &mut collision,
                     self.world,
                     &mut self.flags,
@@ -1913,7 +1938,6 @@ mod tests {
     use super::*;
     use bfe_sim::space::local::DoubleTapDetector;
     use bfe_sim::space::{
-        bounds::SpaceBounds,
         combat::{SpaceDamageCategory, SpaceKick, SpaceShotClock},
         flight::{SpaceFlightProfile, SpacePilotInput, SpaceWeaponSpec},
         objects::{
@@ -2082,10 +2106,48 @@ mod tests {
     }
 
     #[test]
+    fn space_transport_spawn_flag_survives_the_fighter_snapshot_until_takeoff_or_loss() {
+        let (meta, _) = test_meta();
+        let bounds = PositionBounds::default();
+        let mut online = OnlineSpace::new(meta.clone(), bounds);
+        let mut history = History::new(meta.counts);
+        let mut craft = SpaceFighter::spawned_on_pad(0, 1, 0, &meta.data.pads[0], 0, &meta.data.profiles[0], 0., Some(0), None);
+        for (tick, active, alive) in [(1, true, true), (2, false, true), (3, true, true), (4, false, false)] {
+            craft.mobile_spawn_active = active;
+            craft.alive = alive;
+            craft.state = if active { SpaceFlightState::Landed } else { SpaceFlightState::TakingOff };
+            let mut payload = REVISION.to_le_bytes().to_vec();
+            bfe_sim::wire::space::write_fighter_chunk(0, std::slice::from_ref(&craft), &bounds, &mut payload).unwrap();
+            online.receive_field(FIGHTER_SCHEMA, 0, &payload).unwrap();
+            online.publish_snapshot_headless(tick, 1, &mut history);
+            let hulls = &history.latest().unwrap().hulls;
+            assert_eq!(hulls.len(), usize::from(alive));
+            assert_eq!(hulls.first().map(|h| (h.id, h.team, h.state, h.mobile_spawn)),
+                alive.then_some((0, 1, craft.state, active)));
+        }
+    }
+
+    #[test]
     fn clean_rtt_flight_prediction_matches_server_to_zero_error() {
-        for (rtt_ticks, boost) in [(6usize, false), (12usize, true)] {
-            let (meta, collision) = test_meta();
+        for (rtt_ticks, boost, hangar) in [(6usize, false, false), (12, true, false), (8, false, true)] {
+            let (mut meta, collision) = test_meta();
+            if hangar {
+                Arc::get_mut(&mut meta).unwrap().data.bounds = SpaceBounds::from_world_json(
+                    &bfe_content::json::parse(r#"{"regions":[
+                        {"name":"other","type":"box","size":[100,100,100],"position":[0,0,100]},
+                        {"name":"bay","type":"box","size":[40,20,30],"position":[0,0,0]}
+                    ]}"#).unwrap()
+                );
+            }
+            let mut server_bounds = meta.data.bounds.clone();
             let mut predictor = SpacePredictor::new(meta.clone(), collision.clone(), 0);
+            if hangar {
+                assert!(predictor.set_landing_regions(&[1, 1]).is_err());
+                assert!(predictor.set_landing_regions(&[2]).is_err());
+                assert!(predictor.flight_bounds.is_none());
+                assert_eq!(server_bounds.register_landing_region("BAY"), Some(0));
+                predictor.set_landing_regions(&server_bounds.landing_region_indices()).unwrap();
+            }
             let profile = &meta.data.profiles[0];
             let pad = &meta.data.pads[0];
 
@@ -2117,6 +2179,7 @@ mod tests {
                         throttle: 1.0,
                         roll: 0.4,
                         boost,
+                        fire_primary: true,
                         ..Default::default()
                     },
                     ..Default::default()
@@ -2134,15 +2197,18 @@ mod tests {
                     STEP_DT,
                 );
                 server_f.pending_input = fl;
-                server_f.step_tick(
+                let notice = server_f.step_tick(
                     STEP_DT,
                     profile,
                     pad,
-                    &meta.data.bounds,
+                    &server_bounds,
                     &mut srv_col,
                     0,
                     &mut srv_flags,
                 );
+                if tick == 1 || tick == 90 {
+                    assert_eq!(notice.fire_primary, !hangar || tick == 90);
+                }
                 let mut buf = Vec::new();
                 write_own_pilot(
                     &server_f,
@@ -2606,6 +2672,7 @@ mod tests {
             profile: 0,
             team: 2,
             state: SpaceFlightState::Flying,
+            mobile_spawn: false,
             thrusting: true,
             pose: Pose::default(),
             velocity: [0.; 3],

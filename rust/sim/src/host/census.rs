@@ -456,7 +456,7 @@ impl Census {
             for (_, c) in store.character.iter() {
                 if (0.0..TEAMS as f64).contains(&c.team) {
                     let t = &mut teams[c.team as usize];
-                    t.kills += c.kills;
+                    t.kills += c.enemy_kills();
                     t.deaths += c.deaths;
                     t.team_kills += c.team_kills;
                 }
@@ -514,7 +514,7 @@ impl Census {
                 if v.alive { *cl.vehicle_seconds.entry(v.name.0).or_default() += 1; }
                 if was == Some(true) && !v.alive { *cl.vehicle_deaths.entry(v.name.0).or_default() += 1; }
             }
-            behaviour.negative = store.character.iter().filter(|(_, c)| c.kills - 2.0 * c.team_kills < 0.0)
+            behaviour.negative = store.character.iter().filter(|(_, c)| c.net_kills() < 0.0)
                 .map(|(_, c)| format!("{}:{}/{}", c.team, c.kills, c.team_kills)).collect();
             (teams, reinforcements, humans, classes)
         })?;

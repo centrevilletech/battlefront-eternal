@@ -69,8 +69,6 @@ pub struct Client {
     /// A 2005 join: the match asked for, the match joined once its signed
     /// answer checked out, and the messages that arrived before that check.
     swbf2: Option<Swbf2Join>,
-    /// Whether prediction took the 2005 match's flight ceiling from its welcome.
-    ceiling_applied: bool,
     /// Whether the server's signed answer gave this 2005 join the sit-out
     /// role: nothing more is read here, and the map-free session takes the
     /// connection (`hand_over`).
@@ -152,7 +150,6 @@ impl Client {
             connecting_at,
             frames: 0,
             swbf2: None,
-            ceiling_applied: false,
             sat_out: false,
             needs: Vec::new(),
         })
@@ -324,12 +321,7 @@ impl Client {
             }
             receiver.pong_sent();
         }
-        // A 2005 match's welcome names the epoch's flight ceiling: prediction
-        // takes it before any predicted tick.
-        if let Some(ceiling) = receiver.flight_ceiling.filter(|_| !self.ceiling_applied) {
-            self.replay.set_flight_ceiling(ceiling);
-            self.ceiling_applied = true;
-        }
+        self.replay.apply_flight_welcome(receiver)?;
         // NetworkSession calls start after welcome; authentication alone does
         // not subscribe a client to the server's snapshot publication owner.
         if self.watch_expected && receiver.welcomed && !receiver.spectator {

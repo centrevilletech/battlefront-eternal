@@ -62,7 +62,7 @@ fn table_of(w: &World, tick: u32, controlled: impl Fn(crate::store::Ref<crate::g
         if c.human && !controlled(reference) { continue; }
         let team = if (0.0..=7.0).contains(&c.team) { c.team as u8 } else { 0 };
         fielded[usize::from(team)] = true;
-        rows.push(LobbyRow { slot: slot as u16, team, name: text(w, c.name, 32), kills: clamp_i32(c.kills - 2.0 * c.team_kills),
+        rows.push(LobbyRow { slot: slot as u16, team, name: text(w, c.name, 32), kills: clamp_i32(c.net_kills()),
             deaths: if c.deaths.is_finite() { c.deaths.clamp(0.0, u32::MAX as f64) as u32 } else { 0 }, points: clamp_i32(c.captures), human: c.human });
     }
     let mut teams = Vec::with_capacity(4);
@@ -101,7 +101,7 @@ pub fn player_net_kills(w: &World, player: u32) -> Option<(u16, i32)> {
     let slot = player_slot(w, player)?;
     let reference = *w.sim.store.battle.characters.get(usize::from(slot))?;
     let c = w.sim.store.character.get(reference)?;
-    c.human.then(|| (slot, clamp_i32(c.kills - 2.0 * c.team_kills)))
+    c.human.then(|| (slot, clamp_i32(c.net_kills())))
 }
 
 /// The roster slot of a network player's character, which the table's rows

@@ -15,6 +15,7 @@ pub(super) struct Capture {
     hud: Option<TextureView>,
     mirror: Option<Mirror>,
     antialias: Filter,
+    grade: [f32; 2],
 }
 
 impl Capture {
@@ -26,7 +27,7 @@ impl Capture {
         device: &Device,
         queue: &Queue,
         color: &TextureView,
-        antialias: Filter,
+        composite: &Composite,
         hud: Option<TextureView>,
         mirror: Option<Mirror>,
     ) -> Self {
@@ -36,7 +37,8 @@ impl Capture {
             color: color.clone(),
             hud,
             mirror,
-            antialias,
+            antialias: composite.antialias,
+            grade: composite.grade(),
         }
     }
 
@@ -52,6 +54,7 @@ impl Capture {
             hud,
             mirror,
             antialias,
+            grade,
         } = self;
         let output = materials::texture(
             device,
@@ -63,6 +66,7 @@ impl Capture {
         );
         let mut composite = Composite::new(device);
         composite.antialias = *antialias;
+        composite.set_grade(queue, *grade);
         if let Some(view) = hud {
             composite.view = view.clone();
         } else {

@@ -32,6 +32,12 @@ fn state(battle: &mut BattleOwner) -> &mut State {
 pub(crate) fn human_choices(battle: &BattleOwner) -> &Choices {
     &battle.tail.as_ref().expect("native battle tail initialized").human.human.choices
 }
+pub(crate) fn bind_space_posts(battle: &mut BattleOwner, posts: Vec<(usize, crate::store::Ref<Post>)>) {
+    state(battle).owner.prepared.space_posts = posts;
+}
+pub(crate) fn space_posts(battle: &BattleOwner) -> &[(usize, crate::store::Ref<Post>)] {
+    battle.tail.as_ref().map_or(&[], |tail| &tail.owner.prepared.space_posts)
+}
 pub(crate) fn reset(battle: &mut BattleOwner) {
     // This reset cannot reach the bots: the dropped rules' goal bots wait for
     // the next tail or rules installation to hand their bots back.
@@ -302,7 +308,7 @@ impl Root {
     }
 
     /// The battle's characters by team (index 0 to 3; a higher team counts as 3): how many the
-    /// roster holds, how many have a living body, and their kills and deaths. An observation for
+    /// roster holds, how many have a living body, and their enemy kills and deaths. An observation for
     /// tests and tools; nothing in a battle reads it.
     pub fn team_census(&self) -> [TeamCensus; 4] {
         let s = &self.sim.store;
@@ -317,7 +323,7 @@ impl Root {
                 let hero_class = class.is_some_and(|n| String::from_utf16_lossy(n).contains("_hero_"));
                 row.heroes += u32::from(c.hero == Some(true) || hero_class);
             }
-            row.kills = row.kills.saturating_add(c.kills.max(0.) as u32);
+            row.kills = row.kills.saturating_add(c.enemy_kills().max(0.) as u32);
             row.deaths = row.deaths.saturating_add(c.deaths.max(0.) as u32);
         }
         for r in &s.command_posts.posts {
@@ -330,7 +336,7 @@ impl Root {
     }
 
     /// Each character of the battle's list, in its order: its name, team, whether it is a person
-    /// and plays a hero now, its kills and deaths, and its 2005 tallies (flags captured, hero
+    /// and plays a hero now, its displayed kills and deaths, and its 2005 tallies (flags captured, hero
     /// points, medals) if it has any. An observation for tests and tools.
     pub fn roster_sight(&self, mut visit: impl FnMut(RosterSight<'_>)) {
         let s = &self.sim.store;
@@ -340,7 +346,7 @@ impl Root {
             let name = c.name.map(|id| String::from_utf16_lossy(self.sim.strings.units(id))).unwrap_or_default();
             visit(RosterSight {
                 name: &name, team: c.team as i32, human: c.human, hero: c.hero == Some(true),
-                kills: c.kills as i32, deaths: c.deaths as i32,
+                kills: c.net_kills() as i32, deaths: c.deaths as i32,
                 tally: tallies.iter().find(|t| t.character == *r).copied(),
             });
         }
@@ -443,7 +449,7 @@ impl Root {
     }
 
     /// Each character that sits in a vehicle's seat: the vehicle's place in the store, the character's
-    /// place, its kills so far and the vehicle's class name. An observation for tests and tools; nothing
+    /// place, its enemy kills so far and the vehicle's class name. An observation for tests and tools; nothing
     /// in a battle reads it.
     pub fn crew_kills(&self, mut visit: impl FnMut(u32, u32, f64, &[u16])) {
         let s = &self.sim.store;
@@ -452,7 +458,7 @@ impl Root {
                 let Some(lease) = seat.lease.and_then(|l| s.seat_lease.get(l)) else { continue };
                 let Some(character) = lease.unit.and_then(|u| s.unit.get(u)).and_then(|u| u.character) else { continue };
                 let Some(c) = s.character.get(character) else { continue };
-                visit(hull.slot, character.slot, c.kills, self.sim.strings.units(v.name));
+                visit(hull.slot, character.slot, c.enemy_kills(), self.sim.strings.units(v.name));
             }
         }
     }
@@ -670,7 +676,7 @@ pub fn f4_tail_init_in(w: &mut Root) -> Option<&[f64]> {
     owner.prepared.enhanced = cfg.enhanced;
     owner.prepared.local_character = cfg.character;
     owner.tail.reserve_spawn_points(cfg.point_capacity as usize);
-    let posts = w.sim.store.command_posts.posts.len() + w.sim.store.mobile_posts.posts.len();
+    let posts = w.sim.store.post.len() + w.sim.store.mobile_posts.posts.len();
     let choices = Choices::new(
         posts,
         cfg.victim_capacity as usize,

@@ -146,3 +146,100 @@ impl Scene {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{frame_image, frame_target};
+    use crate::{
+        canvas::Canvas,
+        graphics::diagnostics::{read_rgba8, Target},
+        headless,
+        resources::{Ranges, Resources},
+    };
+    use bfe_render::{
+        frame_plan::layout as frame,
+        post,
+        post_chain::layout::{aa, facts as f, program as p, resource as r, state},
+        renderer::Renderer,
+    };
+
+    #[test]
+    #[ignore = "requires a headless OpenGL or GLES context"]
+    fn picture_controls_switch_between_the_plain_blit_and_graded_scene() -> Result<(), String> {
+        check_picture_controls(headless::headless()?)
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    #[ignore = "requires a headless desktop OpenGL context"]
+    fn picture_controls_on_desktop_gl() -> Result<(), String> {
+        check_picture_controls(headless::headless_of(true)?)
+    }
+
+    fn check_picture_controls(ctx: headless::Headless) -> Result<(), String> {
+        let size = [4, 4];
+        let canvas = Canvas::new(ctx.gl(), size)?;
+        let mut targets = Resources::new(ctx.gl());
+        targets.canvas = Some(canvas.framebuffer);
+        let mut renderer = Renderer::new(ctx.gl(), Ranges::new(ctx.gl()));
+        renderer.core.canvas_framebuffer = targets.canvas;
+        // A uniform scene stands in for the near draw. Leave the normal
+        // presentation decision and post chain in charge of the canvas.
+        let source = targets.source(&frame_image(size))?;
+        let sample = targets.sample(source, r#"{"wrapS":1001,"wrapT":1001,"wrapR":1001,"min":1006,"mag":1006,"anisotropy":1,"flip":false,"premultiply":false,"alignment":1,"mipmaps":false,"compare":null}"#)?;
+        let target = targets.target(&frame_target(size, sample, true, 0))?;
+        targets.bind(target as i32, 0, 0, 0, 0, 4, 4, 0, 0, 4, 4, false)?;
+        post::clear(&mut renderer.core, &[32. / 255., 128. / 255., 224. / 255., 1.]);
+        renderer.frames.plan.facts[frame::facts::MAIN] = 1.;
+        renderer.frames.bindings[frame::role::NEAR * frame::binding::LEN + frame::binding::TARGET] = f64::from(target);
+        let input = &mut renderer.post_chain.input;
+        input[f::RESOURCES + r::SCENE * r::STRIDE + r::TEXTURE] =
+            f64::from(renderer.core.add_texture(targets.texture(sample)?));
+        for at in [f::INPUT_WIDTH, f::OUTPUT_WIDTH, f::CANVAS_WIDTH] {
+            input[at..at + 2].fill(4.);
+        }
+        for (index, key) in [
+            (p::COMPOSITE, "post-hud/composite"),
+            (p::FXAA, "post-hud/fxaa"),
+            (p::FXAA_FAST, "post-hud/fxaa-fast"),
+            (p::BILINEAR, "post-hud/bilinear"),
+            (p::SPATIAL, "post-hud/spatial"),
+            (p::SHARPEN, "post-hud/sharpen"),
+            (p::LOOK_FINISH, "post-hud/look-finish"),
+        ] {
+            input[f::PROGRAMS + index] = f64::from(renderer.core.add_owned_program(key)?);
+        }
+
+        for aa in [aa::OFF, aa::FXAA, aa::FAST] {
+            renderer.post_chain.input[f::AA] = aa as f64;
+            for (brightness, contrast, expected) in [
+                (1., 1., [32, 128, 224, 255]),
+                (0.5, 1., [16, 64, 112, 255]),
+                (1., 1.5, [0, 128, 255, 255]),
+                (1.5, 0.5, [120, 192, 255, 255]),
+                (1., 1., [32, 128, 224, 255]),
+            ] {
+                renderer.post_chain.set_picture(brightness, contrast);
+                renderer.post_chain.begin();
+                renderer.battle_frame(&mut targets)?;
+                let blit = aa == aa::OFF && brightness == 1. && contrast == 1.;
+                assert_eq!(renderer.post_chain.state[state::STEPS], f64::from(!blit));
+                let pixels = read_rgba8(&renderer.core.gl, canvas.framebuffer, size, Target::Scene)?;
+                assert_eq!(pixels, expected.repeat(16), "{aa} {brightness} {contrast}");
+            }
+        }
+        // The Low underwater overlay normally follows the post chain.
+        // It has to darken along with the scene when brightness is halved.
+        let tint = Some([1., 0., 0., 0.5]);
+        assert!(!renderer.post_chain.fold_underwater_tint(tint));
+        renderer.post_chain.set_picture(0.5, 1.);
+        for (water, expected) in [(tint, [72, 32, 56, 255]), (None, [16, 64, 112, 255])] {
+            renderer.post_chain.begin();
+            assert_eq!(renderer.post_chain.fold_underwater_tint(water), water.is_some());
+            renderer.battle_frame(&mut targets)?;
+            let pixels = read_rgba8(&renderer.core.gl, canvas.framebuffer, size, Target::Scene)?;
+            assert_eq!(pixels, expected.repeat(16));
+        }
+        Ok(())
+    }
+}

@@ -13,6 +13,15 @@ resources and resumes the same battle. Tow cables and flight/navigation helpers
 also draw through `bfe-render`, preserving line strips, segments, loops, vertex
 colours and dynamic buffer updates.
 
+## Brightness and contrast
+
+In **Options → Video Options**, adjust **Brightness** to lighten or darken
+the game world and **Contrast** to change the separation between dark and
+light areas. Both sliders work during play in either game. They range from
+50% to 150% in steps of 1%. Return both to 100% for the original picture.
+The HUD and menus keep their own colors. Changing the performance preset
+preserves these adjustments.
+
 ## Texture and target ownership
 
 `rust/bfe-assets` and `rust/bfe-render` decode PNG rows, lossless WebP HUD

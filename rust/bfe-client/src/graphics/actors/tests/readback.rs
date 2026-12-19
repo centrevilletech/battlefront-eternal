@@ -1042,6 +1042,63 @@ fn empty_paint_uses_the_overview_and_painted_ground_fades_to_it() {
 
 #[test]
 #[ignore = "requires a Vulkan or Metal adapter, including software Vulkan"]
+fn extended_view_keeps_the_fogged_terrain_outside_the_battlefield() {
+    use bfe_render::static_world::{Level, Terrain};
+    use three::{CoordinateSystem, Matrix4};
+
+    let (device, queue) = gpu();
+    let pipeline = Pipeline::new(&device);
+    let target = Target::new(&device, [SIZE; 2]);
+    let mut view = View {
+        values: input(&[])[..frame::LEN].try_into().unwrap(),
+    };
+    Matrix4::default()
+        .make_perspective(-0.1, 0.1, 0.1, -0.1, 0.3, 1200., CoordinateSystem::WebGL)
+        .to_array(&mut view.values, frame::PROJECTION);
+    // Hoth on Maximum. At 800 m the near ground outside the battlefield has
+    // faded completely. The blue overview should still show through the fog.
+    view.values[frame::FADE..][..2].copy_from_slice(&[1000., 1200.]);
+    view.values[frame::FOG_RANGE..][..2].copy_from_slice(&[30., 1000.]);
+    let fog = [201., 200., 206.];
+    view.values[frame::FOG_COLOR..][..3].copy_from_slice(&fog.map(|v| v / 255.));
+    let mut ground = test_ground(Some(1), 255, 1.);
+    for v in &mut ground.vertices {
+        let [x, y, _] = v.position;
+        v.position = [x * 8., y * 8., -800.];
+    }
+    let level = || Level {
+        index: vec![0, 1, 2],
+        cells: vec![[0., 3., -48., -48., -800., 80., 80., -800.]],
+    };
+    let terrain = Terrain {
+        full: level(),
+        reduced: level(),
+        sphere: [0.; 4],
+    };
+    let mut world = World::new(Map {
+        meshes: vec![ground],
+        textures: vec![
+            Image::rgba(1, 1, vec![255, 0, 0, 255]),
+            Image::rgba(1, 1, vec![0, 0, 255, 255]),
+        ],
+        ..Default::default()
+    });
+    world.terrain_levels(0, &terrain.full.index, &terrain);
+    world.set_ground_reach(Some([0., 0., 412., 300.]));
+    let mut actors = Actors::default();
+    let resident = world.prepare(&device, &queue, &pipeline, &mut actors).unwrap();
+    pipeline.draw(&device, &queue, resident, &view, &target);
+    let pixels = read_pixels(&device, &queue, &target.color);
+    let pixel = pixels.as_chunks::<4>().0[32 * SIZE as usize + 32];
+    let haze = (800. - 30.) / (1000. - 30.);
+    for ((channel, tint), base) in pixel.into_iter().zip(fog).zip([0., 0., 255.]) {
+        let expected = base + (tint - base) * haze;
+        assert!((f64::from(channel) - expected).abs() <= 1., "{pixel:?}");
+    }
+}
+
+#[test]
+#[ignore = "requires a Vulkan or Metal adapter, including software Vulkan"]
 fn enhanced_ground_breaks_the_tile_period_and_stays_put_as_the_eye_moves() {
     let (device, queue) = gpu();
     let pipeline = Pipeline::new(&device);

@@ -505,7 +505,7 @@ impl Cameras {
         self.owner.frame::<V8, _>(&mut queries);
         if self.owner.output[o::STATUS] == 0. {
             camera.accept_camera(&self.owner.output);
-            if first_person && self.owner.output[o::ENCLOSED] != 0. {
+            if self.in_cockpit() {
                 hulls.hidden = hull;
             }
             if first_person && self.owner.output[o::TURRET_ENCLOSED] != 0. {
@@ -514,6 +514,14 @@ impl Cameras {
         }
         if self.owner.output[o::STATUS] == 0. { self.owner.output[o::CUE] } else { 0. }
     }
+    // The vehicle camera retains its enclosure when a death or remote
+    // camera takes over, even if the last seat lease is still present.
+    fn in_cockpit(&self) -> bool {
+        self.owner.output[o::MODE] == f64::from(bfe_presentation::layout::camera_mode::VEHICLE)
+            && self.owner.input[f::FIRST_PERSON] != 0.
+            && self.owner.output[o::ENCLOSED] != 0.
+    }
+
     /// The 2005 chase solver stops the near plane at an obstruction and keeps
     /// the eye at least the near distance from TrackCenter. Hide the local
     /// third-person silhouette only when the soldier's torso target point is
@@ -858,6 +866,48 @@ mod mounted_tests {
         assert_eq!(queries.cast(from, ahead, 30., false), Some(20.));
         queries.ignored = -1;
         assert_eq!(queries.cast(from, ahead, 30., false), Some(2.));
+    }
+
+    #[test]
+    fn cockpit_visibility_tracks_the_active_view_across_seats_and_camera_changes() {
+        let mut c = cameras();
+        let mut world = Queries { collision: c.collision.clone(), world: c.world, ignored: -1 };
+        let x = &mut c.owner.input;
+        x[f::VERSION] = VERSION as f64;
+        x[f::DT] = 1. / 60.;
+        x[f::CAMERA_ASPECT] = 16. / 9.;
+        x[f::CAMERA_FAR] = 2000.;
+        x[f::CAMERA_NEAR] = 0.3;
+        x[f::VEHICLE_ACTIVE] = 1.;
+        x[f::VEHICLE_FLYING] = 1.;
+        x[f::VEHICLE_HULL..f::VEHICLE_HULL + 16].copy_from_slice(&Matrix4::default().elements);
+        x[f::VEHICLE_BOUNDS..f::VEHICLE_BOUNDS + 6].copy_from_slice(&[-2., -1., -3., 2., 1., 3.]);
+        x[f::VEHICLE_HAS_EYE] = 1.;
+        x[f::VEHICLE_DRAWN + 3] = 1.;
+        x[f::VEHICLE_FLIGHT_FRAME + 3] = 1.;
+        x[f::SEAT_UP + 1] = 1.;
+        x[f::SEAT_FIRST] = 60_f64.to_radians();
+        x[f::SEAT_THIRD] = 48_f64.to_radians();
+        x[f::FIRST_PERSON] = 1.;
+        c.owner.frame::<V8, _>(&mut world);
+        assert!(c.in_cockpit(), "pilot");
+        c.owner.input[f::FIRST_PERSON] = 0.;
+        c.owner.frame::<V8, _>(&mut world);
+        assert!(!c.in_cockpit(), "chase");
+        c.owner.input[f::FIRST_PERSON] = 1.;
+        c.owner.input[f::VEHICLE_SEAT] = 1.;
+        c.owner.input[f::SEAT_YAW] = std::f64::consts::PI;
+        c.owner.frame::<V8, _>(&mut world);
+        assert!(c.in_cockpit(), "rear gunner");
+        c.owner.input[f::DEATH_ACTIVE] = 1.;
+        c.owner.input[f::DEATH_HFOV] = 48_f64.to_radians();
+        c.owner.frame::<V8, _>(&mut world);
+        assert!(!c.in_cockpit(), "death camera with the old seat lease");
+        c.owner.input[f::DEATH_ACTIVE] = 0.;
+        c.owner.input[f::VEHICLE_FLYING] = 0.;
+        c.owner.input[f::VEHICLE_EYE + 1] = 2.;
+        c.owner.frame::<V8, _>(&mut world);
+        assert!(!c.in_cockpit(), "open seat above the hull");
     }
 
     #[test]

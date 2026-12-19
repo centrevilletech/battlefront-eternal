@@ -2,7 +2,6 @@
 //! projection, non-square eye texture, top-down world and bottom-up HUD.
 use super::*;
 use crate::graphics::{
-    antialias::Filter,
     capture::{rgba, Capture},
     composite,
     eye_hud::panel,
@@ -50,11 +49,16 @@ fn mirrored_instruments_are_round_and_screenshots_match_the_window() {
     materials::write(&queue, &composite.overlay, &hud);
     let image = scene.create_view(&Default::default());
     let overlay = composite.view.clone();
+    // The mirror transform must not overwrite the grade, and the capture
+    // needs the same grade even though it owns a separate compositor.
+    let mut chain = bfe_render::post_chain::PostChain::default();
+    chain.set_picture(0.75, 1.);
+    composite.set_grade(&queue, chain.scene_grade());
     let capture = Capture::new(
         &device,
         &queue,
         &image,
-        Filter::Off,
+        &composite,
         Some(overlay.clone()),
         Some(mirror),
     );
@@ -82,6 +86,8 @@ fn mirrored_instruments_are_round_and_screenshots_match_the_window() {
             .unwrap();
         assert_eq!(pixels.len(), shot.len());
         assert!(pixels == shot);
+        assert_eq!(pixels.as_chunks::<4>().0.iter().map(|p| p[0]).max(), Some(191));
+        assert_eq!(pixels.as_chunks::<4>().0.iter().map(|p| p[2]).max(), Some(255));
         for channel in [0, 2] {
             let mut lo = size;
             let mut hi = [0; 2];

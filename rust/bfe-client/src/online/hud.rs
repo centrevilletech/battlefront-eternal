@@ -156,6 +156,16 @@ pub struct HudPostMeta {
     pub spawnable: bool,
 }
 
+/// A space transport has a permanent registry identity, but only appears on
+/// the launcher's map when its live fighter record offers a spawn point.
+pub(crate) struct SpacePost {
+    pub slot: usize,
+    pub id: usize,
+    pub name: String,
+    pub label_key: String,
+    pub label: String,
+}
+
 /// Decoded `Summaries::own` (`SCHEMA == 3.`) record for the local player's spawn screen state.
 ///
 /// Uses fixed-size arrays so decoding in `Hud::frame` performs zero heap allocations.
@@ -173,7 +183,8 @@ pub struct HudOwnSummary {
     pub ended: bool,
     pub dead_time: f64,
     pub post_count: usize,
-    pub posts: [u16; 32],
+    /// The full wire eligibility list, including transports after the fixed posts.
+    pub posts: [u16; 64],
     pub class_count: usize,
     pub classes: [u16; 32],
     pub slot: u8,
@@ -194,7 +205,7 @@ impl Default for HudOwnSummary {
             ended: false,
             dead_time: 0.0,
             post_count: 0,
-            posts: [0; 32],
+            posts: [0; 64],
             class_count: 0,
             classes: [0; 32],
             slot: 0,
@@ -391,6 +402,7 @@ pub struct Prepared {
     class_meta: Vec<HudClassMeta>,
     jet_threshold: Vec<f32>,
     post_meta: Vec<HudPostMeta>,
+    space_posts: Vec<SpacePost>,
     record_names: RecordNames,
     feed: super::hud_feed::Tables,
     team_names: [String; 8],
@@ -458,6 +470,7 @@ pub struct Hud {
     /// the HUD shows; NaN for every other class.
     pub jet_threshold: Vec<f32>,
     pub post_meta: Vec<HudPostMeta>,
+    pub(crate) space_posts: Vec<SpacePost>,
     pub record_names: RecordNames,
     pub own_summary: HudOwnSummary,
     pub auto_build: bool,
@@ -539,6 +552,7 @@ impl Prepared {
             class_meta: vec![],
             jet_threshold: vec![],
             post_meta: vec![],
+            space_posts: vec![],
             record_names: RecordNames::default(),
             feed: super::hud_feed::Tables::new(&defs, &bfe_sim::world::admit::rows::props::live_sources(&content.content.battle)),
             reticles: vec![],
@@ -967,6 +981,15 @@ impl Prepared {
             result.posts.push(Post { id, row, map: label.clone(), label, region: None, counts: [[0.; PC::WORDS]; 8], count: 0,
                 building: false, seen: None, mobile: Some((slot, classes)) });
         }
+        for craft in bfe_content::vehicle_swbf2::space_transports(&content.content.battle) {
+            let Some(id) = defs.registry.posts.iter().position(|n| *n == craft.name).map(|i| i + 1) else { continue };
+            let label = craft.unit.get("displayName").and_then(bfe_content::Value::as_str)
+                .map(str::trim).filter(|s| !s.is_empty()).unwrap_or("Transport");
+            result.space_posts.push(SpacePost {
+                slot: craft.slot, id, name: craft.name,
+                label_key: format!("entity.{}", craft.class.replacen('_', ".", 1)), label: label.to_owned(),
+            });
+        }
         let definitions = defs
             .weapons
             .iter()
@@ -1225,6 +1248,7 @@ impl Prepared {
             class_meta: self.class_meta,
             jet_threshold: self.jet_threshold,
             post_meta: self.post_meta,
+            space_posts: self.space_posts,
             record_names: self.record_names,
             own_summary: HudOwnSummary::default(),
             auto_build: true,
@@ -1747,7 +1771,7 @@ impl Hud {
                 }
                 if let Some(&pcount) = bytes.get(at) {
                     at += 1;
-                    let n = (pcount as usize).min(32).min(bytes.len().saturating_sub(at) / 2);
+                    let n = (pcount as usize).min(self.own_summary.posts.len()).min(bytes.len().saturating_sub(at) / 2);
                     self.own_summary.post_count = n;
                     for i in 0..n {
                         self.own_summary.posts[i] =
@@ -3209,6 +3233,7 @@ mod heading_tests {
             class_meta: Vec::new(),
             jet_threshold: Vec::new(),
             post_meta: Vec::new(),
+            space_posts: Vec::new(),
             record_names: super::RecordNames::default(),
             own_summary: super::HudOwnSummary::default(),
             auto_build: false,

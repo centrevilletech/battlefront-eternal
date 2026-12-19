@@ -176,8 +176,10 @@ is not part of the content fingerprint.
 
 **Columns:**
 
-- KILLS is kills − 2 × team kills: a suicide counts as a team kill, so a
-  lone suicide shows −1.
+- KILLS is total kills − 2 × team kills. A friendly kill or suicide adds
+  one to both counters and lowers KILLS by one. In the 2005 game the HUD,
+  Team Stats and Personal Stats all show that signed total. The HUD also
+  shows the change in kills separately from the change in mission points.
 - DEATHS counts every death.
 - CP POINTS counts command post points.
 - PING, Tab's table in a network game only: the server's last round trip

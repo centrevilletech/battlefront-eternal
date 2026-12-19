@@ -376,6 +376,22 @@ the screen (through the spawn port), the world's spawns for every human
 a server's battle the posts come from the hulls it shows, and whether they
 serve from the server's eligibility.
 
+## Space Assault transports (2005)
+
+The [2005 PC manual](https://steamcdn-a.akamaihd.net/steam/apps/6060/manuals/BF2_Manual-English.pdf#page=11)
+describes grounded transports as team spawn points. In Space Assault, a live
+`commandflyer` with `SpawnPointCount` offers its team a spawn while landed
+in a registered landing zone. The pilot can leave. Parking in the opposite
+hangar still serves the ship's team.
+
+The registry reserves `space-transport-<slot>` for each command flyer slot,
+including separate craft from a pad with `SpawnCount` above one. The launcher
+uses the live fighter's position and mobile spawn flag. The server checks
+eligibility at selection and again at deployment. The wave uses the ship's
+current `SpawnPointLocation` offsets and facing. If the ship has taken off
+or been destroyed, the normal choice of another friendly post applies.
+These posts take no part in capturing territory or counting reinforcements.
+
 ## Checks
 
 `cargo test --locked -p sim -p bfe-battle-ui -p bfe-client` (in `rust/`)

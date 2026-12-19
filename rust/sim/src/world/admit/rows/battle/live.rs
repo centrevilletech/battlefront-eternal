@@ -359,9 +359,17 @@ pub fn run(world: &mut World, cx: &mut Cx, calls: &mut Calls) -> Result<(), Admi
     facts.gameplay = cx.streams.register(streams::GAMEPLAY);
     cx.ids.battle = Some(facts.clone());
     let mut call = Call::default();
+    // The spawn manager needs stable references even while a craft is in
+    // flight. These posts never join the placed capture, script or bleed list.
+    let transports = bfe_content::vehicle_swbf2::space_transports(cx.battle).map(|craft| {
+        let name = cx.intern(&mut call, &craft.name);
+        let post = world.sim.store.post.insert(Post { name, ai: Some(PostAi::default()), ..Default::default() });
+        (craft.slot, post)
+    }).collect();
     let tail = super::tail(cx.battle, cx.options, &facts, &mut |t| cx.intern(&mut call, t))?;
     call.row.resize(F4TailSetup::WORDS, 0.0); tail.put(&mut call.row, &mut call.heap);
     dispatch(world, cx, calls, "f4_tail_init", call)?;
+    crate::battle::f4_tail::bind_space_posts(&mut world.battle, transports);
     admit_rules(world, cx, calls, &births)?;
     dispatch(world, cx, calls, "f4_tail_commands", scalar(&[]))?;
     let mut tail_sent = Sent::default();

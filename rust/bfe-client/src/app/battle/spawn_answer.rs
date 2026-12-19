@@ -459,7 +459,7 @@ mod tests {
         PendingSpawnChoice {
             team: 2,
             class_idx: 2,
-            post_idx: 5,
+            post_position: [0.; 3],
             class_reg_id: 31,
             post_reg_id: 7,
             class_name: "scout".into(),

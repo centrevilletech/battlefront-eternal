@@ -42,7 +42,10 @@
     {
       "key": "post-hud/composite",
       "vertex": "composite.vert",
-      "fragment": "composite.frag",
+      "fragment": [
+        "composite.frag",
+        "display.frag"
+      ],
       "attributes": {
         "position": 0,
         "uv": 1
@@ -55,7 +58,9 @@
         "bloomStrength": 1,
         "speedBlur": 1,
         "speedTurn": 1,
-        "glowAdd": 1
+        "glowAdd": 1,
+        "underwaterTint": 4,
+        "sceneGrade": 2
       }
     },
     {
@@ -106,32 +111,45 @@
     {
       "key": "post-hud/sharpen",
       "vertex": "sharpen.vert",
-      "fragment": "sharpen.frag",
+      "fragment": [
+        "sharpen.frag",
+        "display.frag"
+      ],
       "attributes": {
         "position": 0,
         "uv": 1
       },
       "uniforms": {
         "map": 32,
-        "sharpness": 1
+        "sharpness": 1,
+        "underwaterTint": 4,
+        "sceneGrade": 2
       }
     },
     {
       "key": "post-hud/bilinear",
       "vertex": "bilinear.vert",
-      "fragment": "bilinear.frag",
+      "fragment": [
+        "bilinear.frag",
+        "display.frag"
+      ],
       "attributes": {
         "position": 0,
         "uv": 1
       },
       "uniforms": {
-        "map": 32
+        "map": 32,
+        "underwaterTint": 4,
+        "sceneGrade": 2
       }
     },
     {
       "key": "post-hud/spatial",
       "vertex": "spatial.vert",
-      "fragment": "spatial.frag",
+      "fragment": [
+        "spatial.frag",
+        "display.frag"
+      ],
       "attributes": {
         "position": 0,
         "uv": 1
@@ -139,13 +157,18 @@
       "uniforms": {
         "map": 32,
         "inputSize": 2,
-        "outputSize": 2
+        "outputSize": 2,
+        "underwaterTint": 4,
+        "sceneGrade": 2
       }
     },
     {
       "key": "post-hud/fxaa",
       "vertex": "fxaa.vert",
-      "fragment": "fxaa.frag",
+      "fragment": [
+        "fxaa.frag",
+        "display.frag"
+      ],
       "attributes": {
         "position": 0,
         "uv": 1
@@ -154,13 +177,18 @@
         "projectionMatrix": 16,
         "modelViewMatrix": 16,
         "tDiffuse": 32,
-        "resolution": 2
+        "resolution": 2,
+        "underwaterTint": 4,
+        "sceneGrade": 2
       }
     },
     {
       "key": "post-hud/fxaa-fast",
       "vertex": "fxaa-fast.vert",
-      "fragment": "fxaa-fast.frag",
+      "fragment": [
+        "fxaa-fast.frag",
+        "display.frag"
+      ],
       "attributes": {
         "position": 0,
         "uv": 1
@@ -169,7 +197,9 @@
         "projectionMatrix": 16,
         "modelViewMatrix": 16,
         "tDiffuse": 32,
-        "resolution": 2
+        "resolution": 2,
+        "underwaterTint": 4,
+        "sceneGrade": 2
       }
     },
     {
@@ -296,7 +326,8 @@
       "vertex": "copy.vert",
       "fragment": [
         "look-common.frag",
-        "look-finish.frag"
+        "look-finish.frag",
+        "display.frag"
       ],
       "attributes": {
         "position": 0,
@@ -307,7 +338,9 @@
         "casPeak": 1,
         "upscalerSharpness": 1,
         "vignette": 2,
-        "vignetteOn": 1
+        "vignetteOn": 1,
+        "underwaterTint": 4,
+        "sceneGrade": 2
       }
     }
   ]

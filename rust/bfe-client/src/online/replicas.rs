@@ -1159,11 +1159,7 @@ impl Replicas {
                 self.slots[slot].shield = (row[r::SHIELD], row[r::SHIELD_ON] != 0., row[r::MODE] >= 11.);
                 self.slots[slot].roll = (row[r::MODE], std::array::from_fn(|i| row[r::VELOCITY + i]));
             }
-            let lease = (row[r::SEAT_PRESENT] != 0.).then_some((
-                row[r::SEAT_VEHICLE_ID] as u32,
-                row[r::SEAT_VEHICLE_GENERATION] as u32,
-                row[r::SEAT_INDEX] as usize,
-            ));
+            let lease = super::receiver::seat_lease(row);
             let mut changed = self.slots[slot].mount != lease;
             let turret = lease.and_then(|(id, generation, _)| self.turrets.source(id as f64, generation as f64));
             let rig = lease.and_then(|(id, generation, _)| self.hulls.rig(id as f64, generation as f64));
@@ -1725,6 +1721,7 @@ impl Replicas {
         }
         self.units.aim_frame(aims);
         if self.arcs.reads_units() {
+            let cockpit = self.hulls.cockpit();
             let own = (receiver.own.id as u32, receiver.own.generation as u32);
             // The local player's charge is his predicted weapon's; everyone
             // else's is their record's charge step (applyChargeStep: 63
@@ -1763,7 +1760,7 @@ impl Replicas {
                     Some([point.x, point.y, point.z])
                 };
                 let seated = slot.mount.is_some();
-                let hidden = out[o::SEAT_VISIBLE] == 0. || out[o::GONE] == -1. || eyes;
+                let hidden = out[o::SEAT_VISIBLE] == 0. || out[o::GONE] == -1. || eyes || cockpit.hides(slot.mount);
                 let bubble = slot.bubble.and_then(|bubble| self.shields.shell(bubble));
                 let Some(identity) = slot.identity else { continue };
                 let facts = super::lightning::Unit {
@@ -2702,6 +2699,7 @@ impl Replicas {
         let camera = near::Sight::new(&bridge.r.core.input, eyes).with_reflections(bridge.actors.reflected);
         // The 2005 characters apply the same near rule in their own pass.
         let near_rule = self.family == bfe_family::GameFamily::Swbf1 && !self.cameras.eye_view;
+        let cockpit = self.hulls.cockpit();
         for (unit, slot) in self.slots.iter().enumerate() {
             if !slot.active {
                 continue;
@@ -2714,7 +2712,7 @@ impl Replicas {
             let output = &self.units.output[slot.actor * o::STRIDE..];
             // Enclosed seats hide their occupants, including their held gear.
             // A body gone up is undrawn for the rest of its life.
-            if output[o::SEAT_VISIBLE] == 0. || output[o::GONE] == -1. {
+            if output[o::SEAT_VISIBLE] == 0. || output[o::GONE] == -1. || cockpit.hides(slot.mount) {
                 continue;
             }
             // An off-camera actor retains stale bone matrices. Cull from

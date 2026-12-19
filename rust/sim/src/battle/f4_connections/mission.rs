@@ -218,7 +218,10 @@ pub(super) fn request(
                         .map(|(r, _)| SpawnPost::MobilePost(r))
                 });
             let Some(found) = found else { return false };
-            if again && !spawning::may_spawn_at(store, found, team) {
+            // A first choice can name a scripted post before its handover.
+            // A dropship always requires a live landing for the player's team.
+            let transport = crate::battle::f4_tail::space_posts(&w.battle).iter().any(|&(_, r)| found == SpawnPost::Post(r));
+            if (again || transport) && !spawning::may_spawn_at(store, found, team) {
                 return false;
             }
             Some(Some(found))
@@ -372,6 +375,40 @@ mod tests {
         assert_eq!(w.local_spawn_due(100), Some(220));
         w.sim.store.character.get_mut(local_human).unwrap().spawn.as_mut().unwrap().timer = 0.0;
         assert_eq!(w.local_spawn_due(100), None);
+    }
+
+    #[test]
+    fn space_transport_requests_require_a_landing_for_the_players_team_even_on_the_first_pick() {
+        let mut w = crate::battle::script::tests::synthetic_world();
+        crate::battle::script::tests::prepare_mission_tail(&mut w);
+        let pilot = w.sim.strings.intern_str("pilot");
+        let name = w.sim.strings.intern_str("space-transport-7");
+        let r = w.sim.store.post.insert(Post {
+            name, team: 1., active: false,
+            ai: Some(PostAi { class_spawn_points: 1., class_spawn_world: vec![[1., 0., 3., 0.]], ..Default::default() }),
+            ..Default::default()
+        });
+        f4_tail::bind_space_posts(&mut w.battle, vec![(7, r)]);
+        w.sim.store.spawning.teams = make_teams(8.);
+        w.sim.store.spawning.teams[1].classes.push(SpawnClass { name: pilot, target: 1., hero: false });
+        let human = w.sim.store.character.insert(Character {
+            team: 1., human: true, spawn: Some(Spawn { timer: 0., ordinal: Some(-1.), ..Default::default() }),
+            ..Default::default()
+        });
+        w.sim.store.spawning.teams[1].characters.push(human);
+        let mut player = Entry { handle: F4Handle::default(), ordinal: 1., view: Default::default(), mission: Some(1) };
+        let mut choose = |w: &mut Root| request(w, &mut player, human, Some(pilot), Some(name));
+        assert!(!choose(&mut w));
+        let post = w.sim.store.post.get_mut(r).unwrap();
+        post.active = true;
+        post.team = 2.;
+        assert!(!choose(&mut w));
+        w.sim.store.post.get_mut(r).unwrap().team = 1.;
+        assert!(choose(&mut w));
+        w.sim.store.post.get_mut(r).unwrap().active = false;
+        assert!(!choose(&mut w));
+        let spawn = w.sim.store.character.get(human).unwrap().spawn.as_ref().unwrap();
+        assert_eq!(spawn.post, crate::battle::posts::post_ref(Some(SpawnPost::Post(r))));
     }
 
     /// A player who has chosen and waits for his wave may choose again, as

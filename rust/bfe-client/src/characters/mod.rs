@@ -828,10 +828,6 @@ impl Characters {
         self.ribbons.enhanced = enhanced;
         self.preview.saber_enhanced = enhanced;
     }
-    pub fn set_hidden_crew(&mut self, crew: &[(u32, u32)]) {
-        self.hidden_crew.clear();
-        self.hidden_crew.extend_from_slice(crew);
-    }
     /// The soldiers working an exposed remote turret chair this frame.
     pub(crate) fn set_chair_riders(&mut self, riders: &[crate::local::space::ChairRider]) {
         self.chair_riders.clear();
@@ -1480,8 +1476,19 @@ impl Characters {
         }
         self.shown = receiver.clock.shown;
         let chairs = &self.chair_riders;
-        for slot in self.slots.iter_mut().filter(|s| s.id.is_some()) {
+        // Visibility follows the displayed seat on every camera change. Keep
+        // sampling its pose so chase view can show it again on the same tick.
+        self.hidden_crew.clear();
+        if let Some(resources) = resources {
+            self.hidden_crew.extend_from_slice(&resources.hidden_crew);
+        }
+        let cockpit = resources.map(|r| r.hulls.cockpit()).unwrap_or_default();
+        for slot in &mut self.slots {
+            let Some(id) = slot.id else { continue };
             let displayed = slot.actor.state_at(clock_of(self.ahead, self.shown, slot.id));
+            if cockpit.hides(displayed.seat) {
+                self.hidden_crew.push(id);
+            }
             slot.seat = displayed
                 .seat
                 .and_then(|id| rider::seat(resources?, id))

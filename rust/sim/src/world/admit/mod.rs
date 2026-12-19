@@ -550,6 +550,102 @@ mod bot_settings {
     }
 
     #[test]
+    fn space_transport_admission_and_landing_follow_the_fighter_slot() {
+        use crate::{battle::{f4_tail::space_posts, spawning::may_spawn_at}, gen::SpawnPost,
+            space::{bounds::OrientedRegion, flight::SpaceFlightState, SPACE_FIXED_DT}};
+        use serde_json::json;
+        let mut files = bay_files();
+        let mut units: serde_json::Value = serde_json::from_slice(&files.read("sides/rep/units.json").unwrap()).unwrap();
+        units["units"]["rep_fighter"] = json!({"class":"rep_fighter","base":"flyer"});
+        units["units"]["rep_transport"] = json!({"class":"rep_transport","base":"commandflyer",
+            "vehicleSections":[{"kind":"chassis","properties":[["SpawnPointCount","2"],
+                ["SpawnPointLocation","5 -1 2 90"], ["SpawnPointLocation","-5 -1 2 -90"]]}]});
+        files.insert("sides/rep/units.json", serde_json::to_vec(&units).unwrap());
+        let mut map: serde_json::Value = serde_json::from_slice(&files.read("maps/bay1/map.json").unwrap()).unwrap();
+        map["missions"]["bay1c_ass"]["sides"]["rep"] = json!(["bay_demo", "rep_fighter", "rep_transport"]);
+        files.insert("maps/bay1/map.json", serde_json::to_vec(&map).unwrap());
+        let mut props: serde_json::Value = serde_json::from_slice(&files.read("maps/bay1/props.json").unwrap()).unwrap();
+        for (x, class) in [(-40, "unknown"), (-20, "rep_fighter"), (20, "rep_transport")] {
+            props["instances"].as_array_mut().unwrap().push(json!({
+                "name":class,"class":"pad","base":"vehiclespawn","matrix":[1,0,0,0,0,1,0,0,0,0,1,0,x,0,0,1],
+                "properties":[["Team","0"],["ControlZone","cp1"],[bfe_content::odf::fnv("ClassRepATK"),class],["SpawnCount","2"]]
+            }));
+        }
+        files.insert("maps/bay1/props.json", serde_json::to_vec(&props).unwrap());
+        let options = Options { enhanced: true, ..bay_options() };
+        let query = format!("{}&mission=bay1c_ass&spawnscreen=1", options.query());
+        let battle = bfe_content::battle::Battle::load_for_family(&bfe_content::battle::Loader::new(&files),
+            options.family, &options.map, &query).unwrap();
+        let content = bfe_content::content::Content::build(battle).unwrap();
+        let client = bfe_content::registry::entity_registry(&content).unwrap();
+        let mut w = World::new();
+        let admitted = sequence::run_into(&mut w, &content, &files, &options, &mut Rows::default()).unwrap();
+        for (i, name) in client.posts.iter().enumerate() {
+            assert_eq!(admitted.registry["posts"][i], json!([i + 1, name]));
+        }
+        let slots = space_posts(&w.battle);
+        assert_eq!(slots.iter().map(|&(slot, _)| slot).collect::<Vec<_>>(), [2, 3]);
+        let (first, spare) = (slots[0].1, slots[1].1);
+        assert_eq!(w.sim.store.command_posts.posts.len(), 1);
+        let id = (client.posts.iter().position(|name| name == "space-transport-2").unwrap() + 1) as f64;
+        let listed = |w: &mut World, tick, team| crate::wire::store_source::eligible_post_ids(
+            w, admitted.handles.store_source, tick, team).contains(&id);
+        assert_eq!(w.sim.store.post.get(first).unwrap().name, w.sim.strings.intern_str("space-transport-2"));
+        let open = |w: &World, team| may_spawn_at(&w.sim.store, SpawnPost::Post(first), team);
+        let space = w.space_mut().unwrap();
+        space.bounds.landing_zones.push(OrientedRegion::from_matrix("enemy".into(), 2,
+            three::Matrix4::default().elements, [12., 10., 12.], 0.));
+        assert!(w.space_step_tick(SPACE_FIXED_DT));
+        assert!(!open(&w, 1.0), "outside the landing zone");
+        assert!(!listed(&mut w, 1., 1.));
+        // An empty ship parked in the enemy hangar, facing along +X.
+        let craft = &mut w.space_mut().unwrap().fighters[2];
+        craft.position = [1., 1., 3.];
+        let half = std::f64::consts::FRAC_1_SQRT_2;
+        craft.quaternion = [0., half, 0., half];
+        assert!(w.space_step_tick(SPACE_FIXED_DT));
+        assert!(open(&w, 1.0));
+        assert!(!open(&w, 2.0));
+        assert!(listed(&mut w, 2., 1.));
+        assert!(!listed(&mut w, 2., 2.));
+        assert!(!w.sim.store.post.get(spare).unwrap().active);
+        let post = w.sim.store.post.get(first).unwrap();
+        assert_eq!(post.position, [1., 1., 3.]);
+        let points = &post.ai.as_ref().unwrap().class_spawn_world;
+        assert_eq!(points.len(), 2);
+        for (actual, expected) in points.iter().zip([[3., 0., -2., std::f64::consts::PI], [3., 0., 8., 0.]]) {
+            assert!(actual.iter().zip(expected).all(|(&a, b)| (a - b).abs() < 1e-6), "{actual:?}");
+        }
+        w.space_mut().unwrap().fighters[2].state = SpaceFlightState::TakingOff;
+        assert!(w.space_step_tick(SPACE_FIXED_DT));
+        assert!(!open(&w, 1.0));
+        assert!(!listed(&mut w, 3., 1.));
+        let craft = &mut w.space_mut().unwrap().fighters[2];
+        craft.state = SpaceFlightState::Landed;
+        craft.position = [5., 1., 0.];
+        assert!(w.space_step_tick(SPACE_FIXED_DT));
+        assert!(open(&w, 1.0));
+        assert_eq!(w.sim.store.post.get(first).unwrap().position, [5., 1., 0.]);
+        assert!(w.space_mut().unwrap().fighters[2].apply_damage(1e9));
+        assert!(w.space_step_tick(SPACE_FIXED_DT));
+        assert!(!open(&w, 1.0));
+        assert!(!listed(&mut w, 5., 1.));
+        assert!(w.sim.store.post.get(first).unwrap().ai.as_ref().unwrap().class_spawn_world.is_empty());
+        // A replacement at the home pad must not keep the previous landing.
+        let space = w.space_mut().unwrap();
+        let generation = space.fighters[2].generation;
+        space.pads[space.fighters[2].pad_index].respawn_timer = 0.;
+        assert!(w.space_step_tick(SPACE_FIXED_DT));
+        let craft = &mut w.space_mut().unwrap().fighters[2];
+        assert!(craft.alive && craft.generation != generation);
+        assert!(!open(&w, 1.));
+        w.space_mut().unwrap().fighters[2].position = [6., 1., 1.];
+        assert!(w.space_step_tick(SPACE_FIXED_DT));
+        assert!(listed(&mut w, 7., 1.));
+        assert_eq!(w.sim.store.post.get(first).unwrap().position, [6., 1., 1.]);
+    }
+
+    #[test]
     fn swbf2_family_admission_wires_explosions_moving_props_and_network_entry() {
         use crate::abi::context::Context;
         use bfe_content::GameFamily;

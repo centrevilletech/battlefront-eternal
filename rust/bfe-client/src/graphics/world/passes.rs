@@ -346,7 +346,7 @@ impl Pipeline {
                                     });
                                     current = Some(choice);
                                 }
-                                draws += mesh.draw_level(&mut pass, &frustum, false, Some(&camera));
+                                draws += mesh.draw_level(&mut pass, &frustum, None, Some(&camera));
                             }
                         }
                     }
@@ -368,7 +368,7 @@ impl Pipeline {
                             // The same height field can draw in both without z-fighting.
                             for mesh in distant_ground() {
                                 pass.set_pipeline(&pipelines[0][SOLID]);
-                                draws += mesh.draw_level(&mut pass, &frustum, world.options.reduced_far, Some(&camera));
+                                draws += mesh.draw_level(&mut pass, &frustum, Some(world.far_terrain), Some(&camera));
                             }
                             if let Some(water) = world.water.as_ref().filter(|_| wet.far) {
                                 draws += water.draw_far(&mut pass, &self.water, target, wide, camera[frame::TIME]);

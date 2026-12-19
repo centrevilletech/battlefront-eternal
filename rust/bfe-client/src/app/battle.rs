@@ -473,8 +473,8 @@ pub struct PendingSpawnChoice {
     pub team: u8,
     /// Zero-based class index within the team's spawn roster.
     pub class_idx: usize,
-    /// Zero-based command post index within the mission's post list.
-    pub post_idx: usize,
+    /// The picked position for finding the nearest alternative if this post disappears.
+    pub post_position: [f64; 3],
     /// Network registry ID of the selected unit class (`OnlineClient` spawn request).
     pub class_reg_id: u16,
     /// Network registry ID of the selected command post (`OnlineClient` spawn request).
@@ -1273,7 +1273,7 @@ impl SpawnPort for LiveSpawnPort {
         self.pending_spawn = Some(PendingSpawnChoice {
             team,
             class_idx,
-            post_idx,
+            post_position: self.posts.get(post_idx).map_or([0.; 3], |p| p.position),
             class_reg_id,
             post_reg_id,
             class_name: choice.class_name.clone(),
@@ -2628,6 +2628,13 @@ impl BattleController {
         Ok(())
     }
 
+    pub(super) fn menu_chat(&mut self, band: Option<f64>) -> Option<slint::Image> {
+        let screen = self.mission_screen.as_mut()?;
+        let tick = self.authority.receiver().mission_view.as_deref()?.tick;
+        let fraction = (self.input_accumulator / STEP).clamp(0., 1.) as f32;
+        screen.menu_chat(&mut self.chat, self.elapsed_s * 1000., tick, fraction, self.size, band)
+    }
+
     /// A 2005 mission's team icons stand on the launcher's stage as its emblems.
     fn launcher_emblems(&mut self) -> Result<(), String> {
         let Some(screen) = &self.mission_screen else {
@@ -2662,7 +2669,8 @@ impl BattleController {
         let Some(observed) = receiver.mission_view.as_deref() else {
             return false;
         };
-        let hero = screen.feed_launcher(&mut self.spawn_port, observed, &replicas.hud, (receiver.own.team, receiver.own.alive), receiver.declined_offer.as_ref());
+        let selected_team = (observed.choose_team && self.spawn_ctrl.is_open()).then_some(self.spawn_ctrl.model.team);
+        let hero = screen.feed_launcher(&mut self.spawn_port, observed, &replicas.hud, receiver, selected_team);
         // The awarded hero is the picked class when its row appears (the game's deployment
         // screen shows it picked); when the offer ends the picked class falls back to his last ordinary one.
         match hero {
@@ -3087,8 +3095,8 @@ impl BattleController {
         self.modifiers_chat = chat_modifiers;
     }
 
-    /// Synchronizes the battle family's bindings and starfighter response settings into
-    /// `self.input` whenever `settings.interface.revision` advances (zero steady-frame allocations).
+    /// Synchronizes live battle settings, including graphics and input, when
+    /// `settings.interface.revision` advances (zero steady-frame allocations).
     fn sync_input_settings(&mut self, settings: &AppSettingsStore) {
         // Runs every frame: nothing to do unless a setting changed.
         if self.settings_revision == settings.interface.revision {
@@ -3107,6 +3115,10 @@ impl BattleController {
         }
         self.settings_revision = rev;
         // Graphics settings the client applies as they change.
+        self.scene.bridge.r.post_chain.set_picture(
+            settings.interface.get_f64("brightness"),
+            settings.interface.get_f64("contrast"),
+        );
         let target=settings.interface.get_string("dynamicResolution").parse().unwrap_or(0.);
         let limit=settings.interface.get_string("frameLimit").parse().unwrap_or(0.);
         if let Err(err)=self.scene.set_resolution(settings.interface.get_f64("renderScale"),target,limit){eprintln!("battle settings: resolution not applied: {err}");}
@@ -3576,7 +3588,9 @@ impl BattleController {
             facts.team_ours = own == 0 || own == pick.team;
             // A battle that hides its posts (Capture the Flag) places him itself.
             if !o.posts_hidden && !self.spawn_port.posts.is_empty() {
-                facts.post_ours = self.post_open(pick.team, pick.post_idx);
+                // A different transport can occupy the old row after takeoff.
+                facts.post_ours = self.spawn_port.post_ids.iter().position(|&id| id == usize::from(pick.post_reg_id))
+                    .is_some_and(|index| self.post_open(pick.team, index));
                 facts.any_post = (0..self.spawn_port.posts.len()).any(|i| self.post_open(pick.team, i));
             }
         }
@@ -3623,7 +3637,7 @@ impl BattleController {
             }
             spawn_answer::Act::Repost(lost) => {
                 // The post he picked was lost: his team's nearest post to it.
-                let from = self.spawn_port.posts.get(lost.post_idx).map_or([0.0; 3], |p| p.position);
+                let from = lost.post_position;
                 let distance = |p: [f64; 3]| (p[0] - from[0]).powi(2) + (p[2] - from[2]).powi(2);
                 let Some(index) = (0..self.spawn_port.posts.len())
                     .filter(|&i| self.post_open(lost.team, i))
@@ -3635,7 +3649,7 @@ impl BattleController {
                 let name = post.name.clone();
                 let shown = Some(post.display_name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| "the nearest command post".into());
                 let pick = PendingSpawnChoice {
-                    post_idx: index,
+                    post_position: post.position,
                     post_reg_id: self.spawn_port.post_ids.get(index).and_then(|&id| u16::try_from(id).ok()).unwrap_or(lost.post_reg_id),
                     post_name: name.clone(),
                     ..lost
@@ -3696,7 +3710,6 @@ impl BattleController {
         active_gameplay: bool,
         settings: &AppSettingsStore,
     ) -> (ClientCommand, ClientLook, ClientFlightCommand, ViewActions, crate::input::Swbf2Actions) {
-        self.sync_input_settings(settings);
         self.sync_swbf2_context();
         #[cfg(feature = "host-stills")]
         stills_aim::step(self, settings);
@@ -3807,6 +3820,9 @@ impl BattleController {
         let dt = dt.clamp(0.0, 0.1);
         self.record_career(settings);
         self.pause_page.save(settings);
+        // A paused frame can cache its backdrop before the next input tick.
+        // Apply the revision that will key the cache before drawing it.
+        self.sync_input_settings(settings);
         self.elapsed_s += elapsed_dt;
 
         if std::mem::take(&mut self.switch_role) {

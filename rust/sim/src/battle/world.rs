@@ -30,6 +30,8 @@ pub struct Body {
 /// can use its own store without taking ownership of the battle's rules,
 /// Characters or spawn manager during a nested query.
 pub trait PostsWorld {
+    /// The 2005 space fleet's fighter slots and their spawn-only posts.
+    fn space_posts(&self) -> &[(usize, Ref<crate::gen::Post>)] { &[] }
     fn capture_team(&mut self, team: f64) -> f64;
     fn building_alive(&mut self, building: Ref<Building>) -> bool;
     fn pad(&mut self, s: &Store, slot: f64) -> Pad;

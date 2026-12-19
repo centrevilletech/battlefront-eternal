@@ -199,7 +199,6 @@ impl Scene {
             let mut piloting = false;
             resources.hidden_crew.clear();
             if let Some(characters) = &mut self.characters {
-                characters.set_hidden_crew(&[]);
                 characters.set_chair_riders(&[]);
             }
             // A ground battlefield's animated props stand where the battle's
@@ -242,7 +241,6 @@ impl Scene {
                         }
                     }
                     if let Some(characters) = &mut self.characters {
-                        characters.set_hidden_crew(&resources.hidden_crew);
                         characters.set_chair_riders(&frame.chair_riders);
                     }
                     let mount_class = match own_override {
@@ -267,6 +265,9 @@ impl Scene {
             } else {
                 crate::app::bench::apply_camera(camera)
             };
+            if fixed || piloting {
+                resources.hulls.hidden = None;
+            }
             world
                 .elements
                 .copy_from_slice(&camera.snapshot().values[16..32]);

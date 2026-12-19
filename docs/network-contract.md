@@ -19,7 +19,7 @@ world. Its readiness state carries the validated contract to the LAN listener,
 master listing, transport hello and game session. Health checks (`/healthz`)
 inspect the advertised contract as well as process liveness.
 
-The current engine requires `bfe-sim-50`, adapter ABI 4, and own-player
+The current engine requires `bfe-sim-51`, adapter ABI 4, and own-player
 correction schema 11. The server sends the verified entity registry followed by
 a `snapshot-delta-v1` welcome and starts the shared snapshot publisher directly.
 Local and remote worlds use the same records and the same snapshot codec
@@ -333,6 +333,11 @@ Update clients and dedicated servers together.
 collision settings, enables pilot missile acquisition and changes 2005
 combat and control rules. Protocol 5 and the own correction format stay
 the same. Update clients and dedicated servers together.
+
+**Space battles.** With `bfe-sim-51`, the Battlefront II server suppresses ship
+weapons in landing regions and offers eligible landed transports as spawn
+points. It sends the mission's landing regions to clients for flight
+prediction. Update clients and dedicated servers together.
 
 A 2005 match names itself and its record
 revisions in a `battle` descriptor in the signed server hello, and a joining

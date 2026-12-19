@@ -55,7 +55,7 @@ vec3 lookUpscalerSharpen(ivec2 p, ivec2 size) {
   vec3 w = -amount / mix(8.0, 5.0, upscalerSharpness);
   return clamp((e + (b + d + f + h) * w) / (1.0 + 4.0 * w), 0.0, 1.0);
 }
-void main() {
+vec4 sceneColor() {
   ivec2 p = ivec2(gl_FragCoord.xy);
   ivec2 size = textureSize(map, 0);
   vec3 color;
@@ -75,5 +75,5 @@ void main() {
   // About one step of shaped noise against banding (a fixed pattern a pixel).
   float n = fract(52.9829189 * fract(dot(vec2(p), vec2(0.06711056, 0.00583715)))) * 2.0 - 1.0;
   color += sign(n) * (1.0 - sqrt(1.0 - abs(n))) / 255.0;
-  pc_fragColor = vec4(color, 1.0);
+  return vec4(color, 1.0);
 }

@@ -999,10 +999,11 @@ impl<C: HasContext> FarPass<C> {
     }
 }
 
-// Match the earliest farStart in the terrain shaders. Beyond the battlefield the
-// near ground still ends at its authored distance even on Far and Max. Culling
-// cells against the extended fade alone leaves sky showing through that band.
-fn terrain_limit([start, end]: [f64; 2], ground_end: f64, extended_start: f64) -> f64 {
+/// Squared distance to the earliest far ground the terrain shaders may draw.
+/// Beyond the battlefield the near ground still ends at its authored distance
+/// even on Far and Max. Culling cells against the extended fade alone leaves
+/// sky showing through that band. A 2005 map can also cap the start directly.
+pub fn terrain_limit([start, end]: [f64; 2], ground_end: f64, extended_start: f64) -> f64 {
     let mut first = start;
     if ground_end > 0. && end > ground_end {
         first = first.min(ground_end * start / end);
