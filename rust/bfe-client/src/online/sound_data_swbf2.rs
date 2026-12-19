@@ -1829,7 +1829,9 @@ impl VoicePack {
         let lines = parsed.segments.into_iter().filter(|seg| {
             // A mono Xbox ADPCM block holds 64 frames in 36 bytes.
             seg.size.is_multiple_of(36) && seg.frames <= (seg.size / 36 * 64) as f64
-                && (seg.offset_f as u64).checked_add(seg.size as u64).is_some_and(|end| end <= u64::from(bytes))
+                // Offsets and lengths are nonnegative integers. Every in-file
+                // byte position fits in a u32 and is exact in the parsed f64.
+                && seg.offset_f + seg.size as f64 <= f64::from(bytes)
         }).map(|seg| (seg.key.clone(), seg)).collect();
         Some(VoiceStream { file, lines })
     }
@@ -3595,7 +3597,7 @@ mod tests {
         let enhanced = serde_json::json!({"one":"first","two":"second","three":"third"});
         let index = folder.join("synth_vo_slow.json");
         let bin = folder.join("synth_vo_slow.bin");
-        fs::write(&index, br#"{"format":5,"segments":{"three":[0,36,64,8000],"one":[36,72,128,16000]}}"#).unwrap();
+        fs::write(&index, br#"{"format":5,"segments":{"three":[0,36,64,8000],"one":[36,72,128,16000],"past":[4294967295,36,64,8000]}}"#).unwrap();
         assert!(VoicePack::open(&library, "de").is_none());
         fs::write(folder.join("ready.json"), br#"{"version":1,"streams":["synth_vo_slow","music"]}"#).unwrap();
         assert!(VoicePack::open(&library, "").is_none());
@@ -3606,6 +3608,7 @@ mod tests {
         assert!(pack.stream(&library, "music", &original).is_none());
         assert!(pack.stream(&library, "other_vo", &original).is_none());
         let voice = pack.stream(&library, name, &original).unwrap();
+        assert!(!voice.lines.contains_key("past"));
         let source = |i: usize| segment_source(Some(&voice), &original_file, &original.segments[i], Some(&enhanced));
         let (path, first, variant) = source(0);
         assert!(path.ends_with("audio/voices/de/synth_vo_slow.bin"));
