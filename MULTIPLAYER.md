@@ -655,8 +655,8 @@ those players cannot join until it is.
 
 ## Connectivity
 
-At startup, and every few minutes after that, the server checks how it can be
-reached:
+When direct connections are enabled, the server checks how it can be reached
+at startup and periodically afterwards.
 
 - **IPv4**: its public address, by STUN against the relay. It's behind NAT if
   that differs from its own address.
@@ -669,11 +669,11 @@ reached:
 - **Home routers**: automatic port mapping (PCP, then NAT-PMP, then UPnP) is
   planned. Today an operator opens the game port (UDP and TCP 18451 by default,
   see [docs/native-udp-transport.md](docs/native-udp-transport.md)) or sets the
-  relay policy to always. Such mappings cannot be assumed to traverse an
-  upstream carrier NAT; relay fallback remains required.
+  relay policy to always or external. Such mappings cannot be assumed to
+  traverse an upstream carrier NAT. Relay fallback remains required.
 
-Then the native transport's connect tries, at once (the initial authentic
-handshake reply wins):
+The native transport tries the paths allowed by the server's policy. The
+first authenticated handshake reply wins.
 
 1. **Direct**, over whichever address family both sides have. IPv6 often works
    where IPv4 sits behind carrier-grade NAT.
@@ -691,6 +691,13 @@ Relay policy, per server: **auto** (the default: relay only where direct
 fails), **never**, or **always**. Always must suppress direct addresses in listings, signaling and probes as
 well as relay game traffic. It limits exposure of a home host's address; it
 cannot hide an address already known or eliminate denial-of-service risk.
+
+A dedicated server can also choose **external**. It binds the game port to
+IPv4 loopback, disables LAN discovery and lists as **always** with no direct
+addresses. It offers the operator's UDP tunnel first and TURN when available.
+Either path can win. Only the host needs a forwarding agent. The server
+treats tunnel players as one network for session limits and moderation.
+See [external UDP tunnel setup](docs/native-server.md#external-udp-tunnel).
 
 ### Relay
 
@@ -1052,7 +1059,7 @@ reference](docs/native-server.md) for current `config.json` settings and
 | Votes | Optional vote to kick with a fixed roster, threshold and cooldown. Map votes remain planned |
 | Idle kick, ping limit, reserved admin slots | Optional in `localModeration` |
 | Master servers | Official by default; more can be added |
-| Relay | Auto, never or always |
+| Relay | Auto, never, always or external (dedicated servers only) |
 | Updates | Follow the release channel; applied once nobody is playing, or held by the operator |
 
 The block list is server-wide rather than per map, so a ban doesn't lapse at a

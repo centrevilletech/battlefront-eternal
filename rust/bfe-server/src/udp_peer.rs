@@ -38,7 +38,7 @@ const STATE_STALE_MS: u64 = 100;
 /// Selected transport path metadata for a connected peer (`UdpPeer.path()`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PeerPath {
-    /// Path kind (`"direct"` or `"relay"`).
+    /// Path kind (`"direct"`, `"relay"` or `"tunnel"`).
     pub kind: &'static str,
     /// Address family (`"IPv4"` or `"IPv6"`).
     pub family: &'static str,
@@ -47,6 +47,15 @@ pub struct PeerPath {
 }
 
 impl PeerPath {
+    /// Tunnel agents may issue a different 127/8 alias to each player. These
+    /// aliases are a single network for local moderation, including votes.
+    pub(crate) fn network_prefix(&self) -> String {
+        if self.kind == "tunnel" {
+            return address_prefix(std::net::Ipv4Addr::LOCALHOST.into());
+        }
+        address_prefix(self.address.ip())
+    }
+
     /// Constructs a direct UDP path descriptor for `address` (`UdpPeer.path()`).
     pub fn direct(address: SocketAddr) -> Self {
         let family = if address.is_ipv6() { "IPv6" } else { "IPv4" };
@@ -145,7 +154,7 @@ pub struct UdpPeerState {
     pub address: String,
     /// Network prefix key (IPv4 `/32` or IPv6 `/64`) for `maxPlayersPerAddress` accounting.
     pub prefix: String,
-    /// Active network path (`direct` or `relay`, `IPv4` or `IPv6`).
+    /// Active network path (`direct`, `relay` or `tunnel`, `IPv4` or `IPv6`).
     pub path: PeerPath,
     /// Outgoing `state` lane bandwidth token bucket.
     pub state_budget: StateBudget,
@@ -189,7 +198,7 @@ impl UdpPeerState {
         state_bytes_per_second: usize,
         now_ms: f64,
     ) -> Self {
-        let prefix = address_prefix(path.address.ip());
+        let prefix = path.network_prefix();
         Self {
             id,
             name,

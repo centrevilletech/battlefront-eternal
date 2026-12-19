@@ -9,7 +9,7 @@ use bfe_transport::connection::{Closed, Lane};
 use bfe_transport::crypto::{Identity, RetryTokens};
 use bfe_transport::layout::{close_code, network_contract};
 use bfe_transport::server::{
-    address_prefix, normalize_socket_addr, valid_peer_ip, AdmitDecision, ClientInfo,
+    normalize_socket_addr, valid_peer_ip, AdmitDecision, ClientInfo,
     ServerEndpoint, ServerSink,
 };
 use bfe_transport::stun;
@@ -182,6 +182,7 @@ struct RelayAllocation {
 /// path changes).
 #[derive(Default)]
 struct Relays {
+    local_tunnel: bool,
     allocations: HashMap<u32, RelayAllocation>,
     next_id: u32,
     routes: HashMap<SocketAddr, u32>,
@@ -190,6 +191,10 @@ struct Relays {
 }
 
 impl Relays {
+    fn via_tunnel(&self, address: SocketAddr) -> bool {
+        self.local_tunnel && matches!(normalize_socket_addr(address).ip(), IpAddr::V4(ip) if ip.is_loopback())
+    }
+
     /// Sends a game datagram to `to`: through its relay when it is routed through one.
     fn send(&mut self, socket: &UdpSocket, bytes: &[u8], to: SocketAddr, now_ms: f64) {
         if !self.routes.is_empty() {
@@ -202,7 +207,9 @@ impl Relays {
                 }
             }
         }
-        crate::sockets::send_to(socket, bytes, to);
+        if !self.local_tunnel || self.via_tunnel(to) {
+            crate::sockets::send_to(socket, bytes, to);
+        }
     }
 
     /// Routes `peer` through allocation `id`. A player's packets arrive from a few addresses at
@@ -540,9 +547,11 @@ impl<F: FnMut(&str) -> bool> ServerSink for PollSink<'_, F> {
         // A server with a password admits only a player who gives it (the hello's `password`, sealed in
         // the handshake). A game that sends none, a released one included, is told what is needed.
         if let Some(password) = self.password {
+            // All loopback aliases share the same hold. Never trust a forwarded client IP.
+            let network = if self.relays.via_tunnel(remote) { IpAddr::V4(Ipv4Addr::LOCALHOST) } else { remote.ip() };
             match hello.get("password").and_then(Value::as_str) {
                 None => return refused(NEEDS_PASSWORD),
-                Some(given) if !self.room.password(remote.ip(), self.now_ms, || password.matches(given)) => return refused(WRONG_PASSWORD),
+                Some(given) if !self.room.password(network, self.now_ms, || password.matches(given)) => return refused(WRONG_PASSWORD),
                 Some(_) => {}
             }
         }
@@ -812,8 +821,17 @@ impl UdpGameServer {
         self.peers.keys().cloned().collect()
     }
 
+    // A client commits to its first successful handshake. Don't invite it to a
+    // full tunnel when TURN may still work. Admission rechecks the actual identity.
+    pub(crate) fn tunnel_available(&self, peer: &str) -> bool {
+        self.relays.local_tunnel && self.peers.iter()
+            .filter(|(id, p)| id.as_str() != peer && p.peer.path.kind == "tunnel")
+            .count() < self.max_players_per_address
+    }
+
     /// Returns direct host candidates for this socket (`export function hostCandidates`).
     pub fn candidates(&self) -> Vec<CandidateEntry> {
+        if self.relays.local_tunnel { return Vec::new(); }
         let mut out = Vec::new();
         if let Ok(local) = self.socket.local_addr() {
             let ip = local.ip();
@@ -831,6 +849,7 @@ impl UdpGameServer {
     /// Sends a STUN Binding request to `server` from the game socket; its answer arrives through
     /// [`Self::poll`] and is read with [`Self::binding_answer`]. At most four are in flight.
     pub fn send_binding(&mut self, server: SocketAddr) -> Option<[u8; 12]> {
+        if self.relays.local_tunnel { return None; }
         let tx = stun::new_transaction().ok()?;
         if self.bindings.pending.len() >= 4 {
             self.bindings.pending.remove(0);
@@ -856,6 +875,7 @@ impl UdpGameServer {
     /// public reflexive address (`endpoint.reflexive`), reading the socket itself: only for a
     /// server whose game socket nobody polls (it drops anything else that arrives).
     pub fn reflexive(&self, server: SocketAddr, timeout: Duration) -> Result<ReflexiveMap, String> {
+        if self.relays.local_tunnel { return Err("STUN disabled for relayed game port".into()); }
         let tx = stun::new_transaction().map_err(|e| e.to_string())?;
         let req = stun::encode_binding_request(&tx);
         crate::sockets::send_to(&self.socket, &req, server);
@@ -928,8 +948,25 @@ impl UdpGameServer {
         self.descriptor = descriptor;
     }
 
+    // Only the dedicated external policy changes game-socket routing. In particular,
+    // ordinary "always" servers keep their existing LAN and local-host behavior.
+    pub(crate) fn configure_routing(&mut self, config: &crate::config::ServerConfig) -> Result<(), String> {
+        config.check_external()?;
+        let external = config.relay_policy == "external";
+        if self.relays.local_tunnel && !external {
+            return Err("Changing tunnel mode requires a fresh game port".into());
+        }
+        if external && !self.socket.local_addr().is_ok_and(|a| a.ip() == IpAddr::V4(Ipv4Addr::LOCALHOST)) {
+            return Err("The tunnel requires a game socket bound to 127.0.0.1".into());
+        }
+        self.relays.local_tunnel = external;
+        self.endpoint.loopback_proxy = external;
+        Ok(())
+    }
+
     /// Schedules UDP hole-punch datagrams (`0xb8`, `endpoint.punch`).
     pub fn punch(&mut self, candidates: &[CandidateEntry]) {
+        if self.relays.local_tunnel { return; }
         let mut addrs = Vec::with_capacity(candidates.len());
         for candidate in candidates {
             let Ok(ip) = candidate.address.parse::<IpAddr>() else {
@@ -946,6 +983,7 @@ impl UdpGameServer {
 
     /// Schedules a single UDP hole-punch datagram to `host:port`.
     pub fn punch_one(&mut self, host: &str, port: u16) -> bool {
+        if self.relays.local_tunnel { return false; }
         let Ok(ip) = host.parse::<IpAddr>() else {
             return false;
         };
@@ -1023,6 +1061,10 @@ impl UdpGameServer {
             for _ in 0..GAME_PACKETS_PER_TICK {
                 match crate::sockets::recv_from(&self.socket, &mut self.recv_buf) {
                     Ok((len, rinfo)) => {
+                        // Drop before accounting, route changes, or any transport reply.
+                        if sink.relays.local_tunnel && !sink.relays.via_tunnel(rinfo) {
+                            continue;
+                        }
                         // `BFE-UDP/1` datagrams are capped at 1200 bytes (`PACKET_MAX_BYTES`).
                         // Oversize or zero-length datagrams are dropped before touching the crypto or session tables.
                         if len == 0 || len > 1200 {
@@ -1070,6 +1112,11 @@ impl UdpGameServer {
                     let Some((peer, data)) = relay.turn.handle(&self.recv_buf[..len], now_ms) else {
                         continue;
                     };
+                    // In external mode the loopback namespace belongs exclusively to the
+                    // local forwarder. A TURN path cannot be allowed to alias it.
+                    if sink.relays.local_tunnel && peer.ip().to_canonical().is_loopback() {
+                        continue;
+                    }
                     if data.is_empty() || data.len() > 1200 {
                         self.endpoint.counters.malformed = self.endpoint.counters.malformed.saturating_add(1);
                         continue;
@@ -1119,7 +1166,7 @@ impl UdpGameServer {
             let peer_id = client.id_hex.clone();
             let path = self.path_to(remote);
             let address = remote.ip().to_string();
-            let prefix = address_prefix(remote.ip());
+            let prefix = path.network_prefix();
 
             // A reconnect replaces a stale session of the same identity at once (`peers.get(session.id)?.close("replaced")`).
             if let Some(old) = self.peers.remove(&peer_id) {
@@ -1208,11 +1255,31 @@ impl UdpGameServer {
                 continue;
             }
             let path = self.path_to(new_addr);
-            if let Some(peer_id) = self.by_session.get(&sid) {
-                if let Some(connected) = self.peers.get_mut(peer_id) {
-                    connected.peer.path = path;
-                    connected.peer.address = new_addr.ip().to_string();
+            if let Some(peer) = self.by_session.get(&sid).and_then(|id| self.peers.get_mut(id)) {
+                peer.peer.path = path;
+                peer.peer.address = new_addr.ip().to_string();
+                let prefix = path.network_prefix();
+                if prefix != peer.peer.prefix {
+                    let old = std::mem::replace(&mut peer.peer.prefix, prefix.clone());
+                    self.dec_prefix(&old);
+                    *self.by_prefix.entry(prefix).or_default() += 1;
                 }
+            }
+        }
+
+        // A failed, released or evicted route invalidates only sessions using it.
+        // Check the actual path after processing admissions and NAT rebinding.
+        if self.relays.local_tunnel {
+            let lost: Vec<_> = self.peers.iter().filter_map(|(id, connected)| {
+                let addr = normalize_socket_addr(connected.peer.path.address);
+                if self.relays.via_tunnel(addr) { return None; }
+                let route = self.relays.routes.get(&addr);
+                (!route.is_some_and(|key| self.relays.allocations.contains_key(key)))
+                    .then(|| id.clone())
+            }).collect();
+            for id in lost {
+                self.close_peer(&id, close_code::SHUTDOWN as u16, "relay unavailable", now_ms);
+                events.push(WorldPeerEvent::Left { id });
             }
         }
 
@@ -1637,7 +1704,9 @@ impl UdpGameServer {
     /// The path descriptor for a peer address: relayed when it currently arrives through a relay.
     fn path_to(&self, address: SocketAddr) -> PeerPath {
         let mut path = PeerPath::direct(address);
-        if self.relays.routes.contains_key(&normalize_socket_addr(address)) {
+        if self.relays.via_tunnel(address) {
+            path.kind = "tunnel";
+        } else if self.relays.routes.contains_key(&normalize_socket_addr(address)) {
             path.kind = "relay";
         }
         path
@@ -2274,3 +2343,7 @@ mod tests {
         assert!(older.len() < 200 && newer.len() < 200);
     }
 }
+
+#[cfg(test)]
+#[path = "external_routing_tests.rs"]
+mod external_routing_tests;

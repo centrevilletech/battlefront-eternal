@@ -293,6 +293,46 @@ fn admin_menu(stdin: &mut io::StdinLock<'_>, directory: &Path, port: u16) -> io:
     Ok(())
 }
 
+/// Treat policy, tunnel endpoint and listeners as one edit. A cancelled prompt
+/// or invalid endpoint must leave the previous routing settings intact.
+fn edit_relay(config: &mut ServerConfig, mut ask: impl FnMut(&str) -> Option<String>) -> Result<(), String> {
+    let choice = ask("Relay policy (auto, never, always, external): ").ok_or("Cancelled")?;
+    let policy = choice.trim();
+    let mut next = config.clone();
+    next.relay_policy = policy.into();
+    match policy {
+        "external" => {
+            let endpoint = ask(
+                "External mode binds the game and /info to 127.0.0.1 and disables LAN discovery.\n\
+                 Players receive the tunnel address. Never enter your home address.\n\
+                 Tunnel provider's public UDP address (IPv4:port): ",
+            ).ok_or("Cancelled")?;
+            next.external_endpoint = Some(bfe_server::config::parse_external_endpoint(endpoint.trim())?);
+            next.bind = Some("127.0.0.1".into());
+            next.discovery = false;
+        }
+        "auto" | "never" | "always" => {
+            if config.relay_policy == "external" || config.external_endpoint.is_some() {
+                let warning = if policy == "always" {
+                    "Stop the tunnel agent first. Remove the tunnel and keep loopback-only listeners with LAN discovery off? Type yes: "
+                } else {
+                    "Stop the tunnel agent first. This can reveal your host address to players. Remove the tunnel and listen on all interfaces with LAN discovery off? Type yes: "
+                };
+                if ask(warning).as_deref() != Some("yes") {
+                    return Err("Cancelled".into());
+                }
+                next.external_endpoint = None;
+                next.bind = (policy == "always").then(|| "127.0.0.1".into());
+                next.discovery = false;
+            }
+        }
+        _ => return Err("Unknown relay policy".into()),
+    }
+    next.check_external()?;
+    *config = next;
+    Ok(())
+}
+
 /// Interactive dedicated server configuration and control menu (`async function menu()`).
 /// Interactive top-level TUI menu porting `menu(dir, port)`.
 ///
@@ -305,7 +345,7 @@ fn menu(directory: &Path, operator_port: u16) -> Result<(), String> {
     let mut config = ServerConfig::load_checked(directory)
         .map_err(|e| format!("{e}\nFix or move the file; the menu does not overwrite it."))?;
     if !bfe_server::config::config_exists_in(directory) {
-        let _ = config.save_to_dir(directory);
+        config.save_to_dir(directory)?;
     }
     let stdin = io::stdin();
     let mut handle = stdin.lock();
@@ -335,7 +375,7 @@ fn menu(directory: &Path, operator_port: u16) -> Result<(), String> {
             break;
         }
         if choice == "0" {
-            let _ = config.save_to_dir(directory);
+            config.save_to_dir(directory)?;
             if let Err(err) = serve(directory, operator_port, &cli::RuleFlags::default()) {
                 eprintln!("{err}");
             }
@@ -398,12 +438,14 @@ fn menu(directory: &Path, operator_port: u16) -> Result<(), String> {
                 }
             }
             "5" => {
-                if let Ok(p) = prompt(&mut handle, "auto, never, or always: ") {
-                    if matches!(p.as_str(), "auto" | "never" | "always") {
-                        config.relay_policy = p;
-                    } else {
-                        println!("Unknown relay policy {p:?}: unchanged.");
-                    }
+                if let Err(err) = edit_relay(&mut config, |label| prompt(&mut handle, label).ok()) {
+                    eprintln!("{err}. Relay settings unchanged.");
+                    continue;
+                }
+                if config.relay_policy == "external" {
+                    println!("Forward UDP only to 127.0.0.1:{} (BFE_GAME_PORT overrides this port).", config.game_port.unwrap_or(18451));
+                    println!("Tunnel players share the maxPlayersPerAddress limit of {} sessions.", config.max_players_per_address.unwrap_or(8));
+                    println!("Use option 4 for online listing. TURN may also carry game traffic.");
                 }
             }
             "6" => {
@@ -418,6 +460,8 @@ fn menu(directory: &Path, operator_port: u16) -> Result<(), String> {
             }
             "9" => {
                 let _ = admin_menu(&mut handle, directory, operator_port);
+                config = ServerConfig::load_checked(directory)?;
+                continue;
             }
             "a" => {
                 if let Ok(mode) = prompt(&mut handle, "Bots: enhanced, classic, or off: ") {
@@ -430,7 +474,7 @@ fn menu(directory: &Path, operator_port: u16) -> Result<(), String> {
             }
             _ => {}
         }
-        let _ = config.save_to_dir(directory);
+        config.save_to_dir(directory)?;
     }
     Ok(())
 }
@@ -552,6 +596,29 @@ fn launch_match(
     Ok(())
 }
 
+/// Use the effective listener settings for preflight, launch and fault recovery alike.
+fn apply_environment(config: &mut ServerConfig) -> Result<(), String> {
+    // Preserve the distinction between absent and unreadable overrides. In
+    // particular, a non-Unicode password must never open a public tunnel game.
+    let unreadable = std::cell::Cell::new(None);
+    for bad in config.apply_env(|name| match std::env::var(name) {
+        Ok(value) => Some(value),
+        Err(std::env::VarError::NotPresent) => None,
+        Err(std::env::VarError::NotUnicode(_)) => {
+            unreadable.set(Some(name.to_owned()));
+            None
+        }
+    }) {
+        eprintln!("bfeserver: unusable environment value {bad}");
+    }
+    if config.relay_policy == "external" {
+        if let Some(name) = unreadable.take() {
+            return Err(format!("Invalid {name} for external routing"));
+        }
+    }
+    config.check_external()
+}
+
 /// Runs the headless dedicated server (`bfeserver --serve` or the menu's Start server).
 fn serve(directory: &Path, operator_port: u16, rules: &cli::RuleFlags) -> Result<(), String> {
     // SAFETY: `handle_signal` is an `extern "C"` function that only performs an atomic store to
@@ -583,11 +650,10 @@ fn serve(directory: &Path, operator_port: u16, rules: &cli::RuleFlags) -> Result
         }
     };
     config.replay_directory=Some(directory.join("replays"));
-    for bad in config.apply_env(|name| std::env::var(name).ok()) {
-        eprintln!("bfeserver: ignoring unusable environment value {bad}");
-    }
     if not_started.is_none() {
-        if let Err(error) = config.moderation.check_online(config.online_notice_accepted) {
+        if let Err(error) = apply_environment(&mut config)
+            .and_then(|()| config.moderation.check_online(config.online_notice_accepted))
+        {
             not_started = Some(("fault", error));
         }
     }
@@ -702,9 +768,7 @@ fn serve(directory: &Path, operator_port: u16, rules: &cli::RuleFlags) -> Result
                 for line in saved.unknown_settings() {
                     eprintln!("bfeserver: {}: {line}", bfe_server::config::config_path_in(directory).display());
                 }
-                for bad in saved.apply_env(|name| std::env::var(name).ok()) {
-                    eprintln!("bfeserver: ignoring unusable environment value {bad}");
-                }
+                apply_environment(&mut saved)?;
                 saved.moderation.check_online(saved.online_notice_accepted)?;
                 rules.apply(&mut saved);
                 saved.gate = bfe_family::Gate::BUILT;
@@ -857,6 +921,7 @@ fn check_saved_content(directory: &Path) -> Result<(), String> {
         return Err(format!("No config.json under {}", directory.display()));
     }
     let mut config = ServerConfig::load_for_data(directory, std::env::var("BFE_DATA_DIR").ok())?;
+    apply_environment(&mut config)?;
     rotation::skip_missing_first(&mut config);
     let checked = config.check()?;
     let mods = config.mods_path();
@@ -1039,6 +1104,44 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn edit(config: &mut ServerConfig, answers: &[&str]) -> Result<(), String> {
+        let mut answers = answers.iter();
+        edit_relay(config, |_| answers.next().map(|answer| answer.to_string()))
+    }
+
+    #[test]
+    fn tunnel_menu_updates_listener_and_policy_together_without_enabling_listing() {
+        let mut config = ServerConfig::default();
+        let before = config.to_json_value();
+        for answers in [&["external"][..], &["external", "127.0.0.1:12"], &["unknown"]] {
+            assert!(edit(&mut config, answers).is_err());
+            assert_eq!(config.to_json_value(), before);
+        }
+        edit(&mut config, &["external", " 8.8.8.8:31143 "]).unwrap();
+        assert_eq!(config.relay_policy, "external");
+        assert_eq!(config.external_endpoint, Some("8.8.8.8:31143".parse().unwrap()));
+        assert_eq!(config.bind.as_deref(), Some("127.0.0.1"));
+        assert!(!config.discovery && !config.online_notice_accepted);
+    }
+
+    #[test]
+    fn leaving_a_tunnel_needs_confirmation_and_removes_the_endpoint() {
+        for policy in ["auto", "never", "always"] {
+            let mut config = ServerConfig::default();
+            edit(&mut config, &["external", "8.8.8.8:31143"]).unwrap();
+            let before = config.to_json_value();
+            assert!(edit(&mut config, &[policy, "no"]).is_err());
+            assert_eq!(config.to_json_value(), before);
+            edit(&mut config, &[policy, "yes"]).unwrap();
+            assert_eq!(config.relay_policy, policy);
+            assert_eq!(config.bind.as_deref(), (policy == "always").then_some("127.0.0.1"));
+            assert!(!config.discovery);
+            let saved = config.to_json_value();
+            assert!(saved.get("externalEndpoint").is_none());
+            ServerConfig::from_json_value(&saved).unwrap().check_external().unwrap();
+        }
+    }
 
     #[test]
     fn the_arena_limit_joins_other_allocator_settings_once() {

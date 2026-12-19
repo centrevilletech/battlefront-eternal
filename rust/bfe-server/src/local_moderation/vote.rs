@@ -2,7 +2,6 @@
 //! sanction, affect a different connection or change the directory.
 use super::{active, audit, code, target};
 use crate::{review::private, udp_server::UdpGameServer};
-use bfe_transport::server::address_prefix;
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
 
@@ -25,14 +24,14 @@ impl Ballot {
         if !active(target) {
             return None;
         }
-        let excluded = address_prefix(target.peer.path.address.ip());
+        let excluded = target.peer.path.network_prefix();
         let electorate: HashMap<_, _> = u
             .peers
             .values()
             .filter(|p| {
                 active(p) && !p.controls.silenced && now - p.session.review.joined >= TENURE
             })
-            .map(|p| (code(p), address_prefix(p.peer.path.address.ip())))
+            .map(|p| (code(p), p.peer.path.network_prefix()))
             .filter(|(_, prefix)| prefix != &excluded)
             .collect();
         let voters = electorate.values().collect::<HashSet<_>>().len();
@@ -103,7 +102,7 @@ pub(super) fn command(u: &mut UdpGameServer, id: &str, now: f64, args: &[&str]) 
         return;
     }
     let voter = code(sender);
-    let network = address_prefix(sender.peer.path.address.ip());
+    let network = sender.peer.path.network_prefix();
     match args {
         ["kick", number] => {
             if u.room.ballot.is_some() || now < u.room.next_vote {

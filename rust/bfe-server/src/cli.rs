@@ -42,8 +42,12 @@ Environment:
   BFE_DISCOVERY_PORT   LAN discovery port (overrides \"discoveryPort\")
   BFE_MASTER_URL       online directory URL (overrides \"master\")
   BFE_ACCEPT_ONLINE=1  accept the online processing notice
-  BFE_RELAY_POLICY     auto, never or always (overrides \"relayPolicy\")
+  BFE_RELAY_POLICY     auto, never, always or external (overrides \"relayPolicy\")
   PORT                 loopback port of /admin and /healthz (default 18450)
+
+External routing: set \"externalEndpoint\" to the tunnel provider's public IPv4:port,
+\"bind\" to \"127.0.0.1\" and \"discovery\" to false. Forward UDP to the game port.
+Leave BFE_SERVER_PASSWORD unset for a public game without a configured password.
 
 Bots: config.json \"ai\" is enhanced (the default for a new config), classic or
 off; the setup menu sets it. A config.json without \"ai\" keeps Classic bots.

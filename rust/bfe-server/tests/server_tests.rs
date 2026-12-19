@@ -4124,6 +4124,8 @@ fn unit_rows(context: &bfe_sim::abi::context::Context) -> Result<Vec<(u32, u32, 
 struct MiniTurn {
     control: std::net::UdpSocket,
     relayed: std::net::UdpSocket,
+    // The address TURN reports for the player. All real sockets stay on loopback.
+    peer_ip: IpAddr,
     key: [u8; 16],
     client: Option<SocketAddr>,
     permitted: Vec<IpAddr>,
@@ -4141,6 +4143,7 @@ impl MiniTurn {
         Self {
             control: bind(),
             relayed: bind(),
+            peer_ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
             key: bfe_transport::turn::long_term_key("player", b"mini", "secret"),
             client: None,
             permitted: Vec::new(),
@@ -4160,7 +4163,7 @@ impl MiniTurn {
                 let number = u16::from_be_bytes([packet[0], packet[1]]);
                 let length = u16::from_be_bytes([packet[2], packet[3]]) as usize;
                 if let Some((_, peer)) = self.channels.iter().find(|(c, _)| *c == number) {
-                    let _ = self.relayed.send_to(&packet[4..4 + length], peer);
+                    let _ = self.relayed.send_to(&packet[4..4 + length], (Ipv4Addr::LOCALHOST, peer.port()));
                 }
                 continue;
             }
@@ -4168,7 +4171,7 @@ impl MiniTurn {
             if m.method == method::SEND && m.klass == class::INDICATION {
                 if let (Some(peer), Some(data)) = (m.address(attr::XOR_PEER_ADDRESS), m.attr(attr::DATA)) {
                     if self.permitted.contains(&peer.ip()) {
-                        let _ = self.relayed.send_to(data, peer);
+                        let _ = self.relayed.send_to(data, (Ipv4Addr::LOCALHOST, peer.port()));
                     }
                 }
                 continue;
@@ -4208,6 +4211,7 @@ impl MiniTurn {
             let _ = self.control.send_to(&reply, from);
         }
         while let Ok((n, peer)) = self.relayed.recv_from(&mut buf) {
+            let peer = SocketAddr::new(self.peer_ip, peer.port());
             let (Some(client), true) = (self.client, self.permitted.contains(&peer.ip())) else { continue };
             let data = &buf[..n];
             if let Some((number, _)) = self.channels.iter().find(|(_, p)| *p == peer) {
@@ -4236,27 +4240,49 @@ impl MiniTurn {
 /// server drops it.
 #[test]
 fn a_player_joins_through_the_servers_relay_allocation() {
+    relay_join_and_handover("auto");
+}
+
+#[test]
+fn always_keeps_turn_across_battles() {
+    relay_join_and_handover("always");
+}
+
+#[test]
+fn external_uses_turn_when_the_tunnel_is_silent_and_retires_only_the_lost_route() {
+    relay_join_and_handover("external");
+}
+
+fn relay_join_and_handover(policy: &str) {
     use bfe_server::udp_server::RelayEvent;
     let dir = temp_dir("relay");
     let content_root = minimal_content_dir(&dir);
+    let external = policy == "external";
     let cfg = ServerConfig {
         data: content_root.to_string_lossy().into_owned(),
         rotation: vec!["swbf1/nab2:rep:conquest".to_string()],
         game_port: Some(0),
         bind: Some("127.0.0.1".to_string()),
         discovery: false,
+        relay_policy: policy.into(),
+        // No directory or public network. The candidate below is a local stand-in.
+        external_endpoint: external.then(|| "1.1.1.1:31143".parse().unwrap()),
         ..Default::default()
     };
     let srv_id = ServerIdentity::load(&dir).expect("server identity");
     let server = LocalDedicatedServer::start(&cfg, &srv_id, |_peer| false, |_m, _id, _n, _k, _d, _p| {}).expect("start local server");
 
+    // A real TURN peer is distinct from the local tunnel, including when its
+    // allocation disappears. Model its address inside TURN messages only.
+    let peer_ip = if external { Ipv4Addr::new(192, 0, 2, 88) } else { Ipv4Addr::LOCALHOST };
     let mut turn = MiniTurn::new();
+    turn.peer_ip = peer_ip.into();
     let turn_address = turn.control.local_addr().expect("turn address");
     server
         .udp
         .lock()
         .unwrap()
-        .open_relay("player-1", turn_address, "player", "secret", &[IpAddr::V4(Ipv4Addr::LOCALHOST)])
+        .open_relay("player-1", turn_address, "player", "secret", &[turn.peer_ip])
         .expect("open relay");
     let mut relayed = None;
     let start = Instant::now();
@@ -4285,7 +4311,16 @@ fn a_player_joins_through_the_servers_relay_allocation() {
         "content": server.fingerprint,
     }))
     .unwrap();
-    let mut client = Endpoint::connect(&relayed.to_string(), Identity::generate().unwrap(), srv_id.inner.id, &hello).expect("connect");
+    let player = Identity::generate().unwrap();
+    let silent = external.then(|| std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap());
+    let first = silent.as_ref().map_or(relayed, |s| s.local_addr().unwrap());
+    let mut client = Endpoint::connect(&first.to_string(), player.clone(), srv_id.inner.id, &hello).expect("connect");
+    if let Some(socket) = &silent {
+        client.pump(&mut |_, _, _, _| {}).unwrap();
+        socket.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        socket.recv_from(&mut [0; 1500]).expect("the tunnel was tried first");
+        assert!(client.add_candidate(relayed));
+    }
     let mut events: Vec<String> = Vec::new();
     let start = Instant::now();
     while start.elapsed() < Duration::from_secs(8) && !events.iter().any(|t| t == "reply") {
@@ -4309,6 +4344,9 @@ fn a_player_joins_through_the_servers_relay_allocation() {
     assert!(events.iter().any(|t| t == "reply"), "the start call answered through the relay: {events:?}");
     let stats = server.stats();
     assert_eq!(stats.len(), 1, "one player, relayed");
+    assert_eq!(client.path(), Some(relayed));
+    assert_eq!(stats[0]["net"]["path"]["kind"], "relay");
+    assert_eq!(stats[0]["net"]["path"]["address"], peer_ip.to_string());
     assert!(!turn.channels.is_empty(), "the server bound a channel for the player");
 
     // A battle change keeps the allocation: the player joins the next battle through it.
@@ -4319,7 +4357,7 @@ fn a_player_joins_through_the_servers_relay_allocation() {
     turn.step();
     assert!(!turn.released, "a battle change released the relay allocation");
     assert_eq!(server.udp.lock().unwrap().relay_count(), 1);
-    let mut client = Endpoint::connect(&relayed.to_string(), Identity::generate().unwrap(), srv_id.inner.id, &hello).expect("connect again");
+    let mut client = Endpoint::connect(&relayed.to_string(), player, srv_id.inner.id, &hello).expect("connect again");
     let mut welcomed = false;
     let start = Instant::now();
     while !welcomed && start.elapsed() < Duration::from_secs(8) {
@@ -4330,6 +4368,20 @@ fn a_player_joins_through_the_servers_relay_allocation() {
         std::thread::sleep(Duration::from_millis(2));
     }
     assert!(welcomed, "welcome in the next battle through the same relay allocation");
+    assert_eq!(server.stats()[0]["net"]["path"]["kind"], "relay");
+
+    // A second player arrives on the local game socket as a tunnel agent would.
+    // Closing the first player's TURN allocation must leave this player alone.
+    let mut tunnel = None;
+    if external {
+        let local = SocketAddr::from((Ipv4Addr::LOCALHOST, server.port));
+        let mut peer = Endpoint::connect(&local.to_string(), Identity::generate().unwrap(), srv_id.inner.id, &hello).unwrap();
+        peer.establish(Duration::from_secs(5), &mut |_, _, _, _| {}).unwrap();
+        let stats = server.stats();
+        assert_eq!(stats.len(), 2);
+        assert!(stats.iter().any(|s| s["net"]["path"]["kind"] == "tunnel"));
+        tunnel = Some(peer);
+    }
 
     server.udp.lock().unwrap().close_relay("player-1");
     // The release is a datagram: on macOS it can arrive a moment after the call returns.
@@ -4340,6 +4392,16 @@ fn a_player_joins_through_the_servers_relay_allocation() {
     }
     assert!(turn.released, "the allocation was released with a zero lifetime");
     assert_eq!(server.udp.lock().unwrap().relay_count(), 0);
+    if let Some(peer) = tunnel {
+        let start = Instant::now();
+        while server.udp.lock().unwrap().player_count() > 1 && start.elapsed() < Duration::from_secs(2) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let stats = server.stats();
+        assert_eq!(stats.len(), 1, "TURN loss retired just the relayed session");
+        assert_eq!(stats[0]["net"]["path"]["kind"], "tunnel");
+        assert_eq!(stats[0]["net"]["path"]["port"], peer.local_addr().unwrap().port());
+    }
     let _ = fs::remove_dir_all(&dir);
 }
 
