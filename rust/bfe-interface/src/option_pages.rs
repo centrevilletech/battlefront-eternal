@@ -6,6 +6,7 @@
 //! navigation, live setting updates, key-capture popup rebinding, and per-frame
 //! screen state synchronization.
 
+mod audio_language;
 mod battle_controls;
 mod controller;
 mod renderer;
@@ -134,6 +135,8 @@ pub struct OptionsContext {
     pub viewpoint: Option<bool>,
     /// When true, appends the `SPEAKER TEST` / `AUDIO DETAILS` action row on `AUDIO OPTIONS`.
     pub has_audio_panel: bool,
+    /// Prepared German and French voice packs, or None without Battlefront II.
+    pub swbf2_voice_languages: Option<[bool; 2]>,
     /// When true, shows the `ONLINE OPTIONS` row on the top `OPTIONS` screen.
     pub has_online: bool,
     /// When true, shows the desktop `STEAM & DISCORD` integrations row on the top `OPTIONS` screen.
@@ -178,6 +181,7 @@ impl Default for OptionsContext {
             viewpoint: None,
             // Speaker test panel row is omitted unless explicitly enabled.
             has_audio_panel: false,
+            swbf2_voice_languages: None,
             // Front-end shell shows `ONLINE OPTIONS` and `CREDITS`.
             has_online: true,
             has_integrations: false,
@@ -355,7 +359,7 @@ fn build_option_items(page: &str, settings: &Settings, ctx: &OptionsContext) -> 
     }
 
     // Convert every schema entry belonging to `page` into a formatted `OptionsItem` row.
-    for spec in options_for(page) {
+    for spec in options_for(page).into_iter().filter_map(|spec| ctx.visible_option(spec)) {
         if spec.key == "displayMode" {
             // Keep the VR sizing control beside its renderer, even before restarting.
             items.extend(renderer::restart_row(settings, ctx));
@@ -378,7 +382,7 @@ fn build_option_items(page: &str, settings: &Settings, ctx: &OptionsContext) -> 
             continue;
         }
         let label = say(&ctx.strings, spec.label_key, spec.label);
-        let value_text = format_option_value(spec, settings, &ctx.strings);
+        let value_text = format_option_value(&spec, settings, &ctx.strings);
         // Compute normalized `[0.0, 1.0]` fill ratio for slider bars.
         let ratio = if spec.kind == OptionKind::Slider {
             let v = settings.get_f64(spec.key);
@@ -388,7 +392,10 @@ fn build_option_items(page: &str, settings: &Settings, ctx: &OptionsContext) -> 
             0.0
         };
         let dim = spec.key == "enhancedSound" && settings.get_string("soundEngine") != "rebuilt";
-        let note = if spec.key == "performancePreset" {
+        let no_voices = spec.key == "audioLanguage" && spec.choices.len() == 1;
+        let note = if spec.key == "audioLanguage" {
+            ctx.audio_language_note().into()
+        } else if spec.key == "performancePreset" {
             // `note: () => gpuNote(pageGpu())`: the GPU, never the generic timing note.
             crate::gpu_note::gpu_note(&ctx.gpu_renderer).unwrap_or_default()
         } else {
@@ -404,7 +411,7 @@ fn build_option_items(page: &str, settings: &Settings, ctx: &OptionsContext) -> 
             id: spec.key.to_string(),
             label,
             value_text,
-            kind: spec.kind,
+            kind: if no_voices { OptionKind::Action } else { spec.kind },
             ratio,
             min: spec.min,
             max: spec.max,
@@ -413,7 +420,7 @@ fn build_option_items(page: &str, settings: &Settings, ctx: &OptionsContext) -> 
             dim,
             hidden: false,
             note,
-            action: None,
+            action: no_voices.then(|| WidgetAction::Named("voiceHelp".into())),
         });
         // The field of view rows end with their own reset, apart from the page's.
         if spec.key == "weaponFieldOfView" {
@@ -1027,9 +1034,9 @@ impl OptionsController {
             }
             // Left/Right arrow or click on a choice, toggle, or slider row.
             MenuInputEvent::StepOption { key, dir } => {
-                if let Some(spec) = option_entry(&key) {
+                if let Some(spec) = option_entry(&key).and_then(|spec| self.context.visible_option(spec)) {
                     let before = self.settings.get(spec.key);
-                    if step_option(spec, &mut self.settings, dir) {
+                    if step_option(&spec, &mut self.settings, dir) {
                         self.refresh_active_screen();
                         if spec.key == "displayMode" && self.display_trial.is_none() {
                             self.display_trial = Some((before, DISPLAY_TRIAL_SECONDS));
@@ -1075,6 +1082,10 @@ impl OptionsController {
                             "keyBindings"
                         };
                         self.settings.reset_keys([key]);
+                    } else if page == "audio" {
+                        let keys = options_for("audio").into_iter()
+                            .filter_map(|spec| self.context.visible_option(spec).map(|s| s.key));
+                        self.settings.reset_keys(keys);
                     } else {
                         reset_page(&page, &mut self.settings);
                     }
@@ -1109,6 +1120,10 @@ impl OptionsController {
                             *vp = !*vp;
                         }
                         self.refresh_active_screen();
+                    } else if name == "voiceHelp" {
+                        let mut popup = ok_popup(audio_language::HELP, &self.context.strings);
+                        popup.modal = true;
+                        self.stack.push(popup);
                     } else if name == "audioPanel" {
                         let panel = audio_panel_page(&self.context);
                         self.stack.push(panel);

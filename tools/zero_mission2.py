@@ -1288,6 +1288,9 @@ def prepare_opening(args, *, initializing=False):
             except (OSError, ValueError) as error:
                 errors.append({"id": "*", "label": "Shared sound and scripts", "error": str(error),
                                "cause": cause(Ran(False, [str(error)]))})
+            if not errors:
+                from zero_sound2 import prepare_voices
+                prepare_voices(GAME, PUBLIC / "audio")
         run_steps([s for s in pending if s[1] == "extra"], args.jobs, finish, workers=2)
     if keep:
         # Optional steps whose tools this computer lacks leave the sound Classic, not the game unprepared.

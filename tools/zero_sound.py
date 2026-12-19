@@ -697,6 +697,28 @@ WRITTEN_STREAMS = {}
 STREAM_FILES = {}
 
 
+def write_stream(data, stream, out_dir, name):
+    """Publish a stream's original encoded bytes and its own segment offsets."""
+    head = stream["head"]
+    start, end = stream["data"]
+    temporary = out_dir / f"{name}.bin.{os.getpid()}.part"
+    with memoryview(data)[start:end] as payload:
+        temporary.write_bytes(payload)
+    replace_durably(temporary, out_dir / f"{name}.bin")
+    index = {
+        "name": name,
+        "format": head.get("Format"),
+        "channels": head.get("NumChannels", 1),
+        "substreams": head.get("NumSubstreams", 1),
+        "substreamInterleave": head.get("SubstreamInterleave", 0),
+        "segments": {hexname(s["id"]): [s["offset"], s["size"], s["frames"], s["rate"]] for s in stream["items"] if "offset" in s},
+    }
+    temporary = out_dir / f"{name}.json.{os.getpid()}.part"
+    write_text_lf(temporary, json.dumps(index))
+    replace_durably(temporary, out_dir / f"{name}.json")
+    return len(index["segments"])
+
+
 def write_streams(stream_calls, out_dir, root=None):
     """Each opened stream's data as stored, and its segment index. root is
     the add-on folder a mission's "dc:" streams are in. A stream this run wrote
@@ -734,22 +756,7 @@ def write_streams(stream_calls, out_dir, root=None):
             head = stream["head"]
             if head.get("Name") != want or not stream["data"]:
                 continue
-            start, end = stream["data"]
-            temporary = out_dir / f"{name}.bin.{os.getpid()}.part"
-            temporary.write_bytes(memoryview(data)[start:end])
-            replace_durably(temporary, out_dir / f"{name}.bin")
-            index = {
-                "name": name,
-                "format": head.get("Format"),
-                "channels": head.get("NumChannels", 1),
-                "substreams": head.get("NumSubstreams", 1),
-                "substreamInterleave": head.get("SubstreamInterleave", 0),
-                "segments": {hexname(s["id"]): [s["offset"], s["size"], s["frames"], s["rate"]] for s in stream["items"] if "offset" in s},
-            }
-            temporary = out_dir / f"{name}.json.{os.getpid()}.part"
-            write_text_lf(temporary, json.dumps(index))
-            replace_durably(temporary, out_dir / f"{name}.json")
-            written[name] = len(index["segments"])
+            written[name] = write_stream(data, stream, out_dir, name)
             WRITTEN_STREAMS[(Path(out_dir), name)] = (Path(path), written[name])
     return written
 

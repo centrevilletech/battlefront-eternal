@@ -275,6 +275,7 @@ impl Work {
                                 playlist_index,
                                 &super::battle::BotSettings::read(&snapshot.interface),
                                 super::battle::IaPlayer {
+                                    audio_language: &snapshot.interface.get_string("audioLanguage"),
                                     name: &snapshot.player.profile_name,
                                     career: snapshot.player.swbf2_career.map(|career| career.medals),
                                 },
@@ -292,7 +293,7 @@ impl Work {
                         }
                         BattleLoadTarget::Replay(target) => {
                             let scene = tx.clone();
-                            Message::Instant(super::replays::open(&content_root,target,textures,move |prepared| {
+                            Message::Instant(super::replays::open(&content_root, target, textures, &snapshot.interface.get_string("audioLanguage"), move |prepared| {
                                 let _=scene.send(Message::Scene(prepared));
                             }))
                         }

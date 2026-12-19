@@ -73,6 +73,11 @@ fn shell_roots(mods_dir: &Path, content_dir: &Path, profile: Option<&str>) -> (P
     (swbf1.root, swbf2.root, swbf1.hold.into_iter().chain(swbf2.hold).collect())
 }
 
+fn prepared_voice_languages(root: &Path) -> [bool; 2] {
+    let voices = bfe_content::layout::family_dir(root, bfe_family::GameFamily::Swbf2).join("audio/voices");
+    ["de", "fr"].map(|code| voices.join(code).join("ready.json").is_file())
+}
+
 /// Named UI chrome, backdrop, faction icon, and loading screen textures uploaded
 /// from `common/common.json` and `shell/shell.json` into both [`ShellTextures`]
 /// and [`bfe_interface::Surface`].
@@ -1285,6 +1290,9 @@ impl ShellHost {
         opt_ctx.gpu_renderer = self.gpu_renderer.clone();
         if bfe_family::GameFamily::Swbf2.is_available() {
             opt_ctx.swbf2_control_strings = super::control_strings::load(&swbf2_root);
+            if data.maps.iter().any(|map| map.family == bfe_family::GameFamily::Swbf2) {
+                opt_ctx.swbf2_voice_languages = Some(prepared_voice_languages(&swbf2_root));
+            }
         }
         opt_ctx.strings = data
             .strings
@@ -3612,6 +3620,18 @@ impl Drop for ShellHost {
 #[cfg(test)]
 mod multiplayer_form_tests {
     use super::*;
+
+    #[test]
+    fn voice_languages_require_a_prepared_battlefront_ii_marker_file() {
+        let root = tempfile::tempdir().unwrap();
+        let voices = root.path().join("swbf2/.content/audio/voices");
+        std::fs::create_dir_all(voices.join("de/ready.json")).unwrap();
+        std::fs::create_dir_all(voices.join("fr")).unwrap();
+        assert_eq!(prepared_voice_languages(root.path()), [false, false]);
+        std::fs::write(voices.join("fr/ready.json"), "{}").unwrap();
+        assert_eq!(prepared_voice_languages(root.path()), [false, true]);
+    }
+
     #[test]
     fn leaving_a_battle_closes_capture_and_restores_the_shell_options() {
         use bfe_interface::{widgets::WidgetAction, MenuInputEvent, Settings};

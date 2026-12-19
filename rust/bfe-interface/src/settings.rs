@@ -513,7 +513,7 @@ pub fn vr_hud_scale(value: f64) -> f64 {
 
 /// Settings a complete record writes only when changed, so an untouched
 /// profile keeps the released build's bytes.
-pub const UNWRITTEN_AT_DEFAULT: [&str; 13] = [
+pub const UNWRITTEN_AT_DEFAULT: [&str; 14] = [
     "bloomSwbf2",
     "reticleEffects",
     "spawnCountEffects",
@@ -527,6 +527,7 @@ pub const UNWRITTEN_AT_DEFAULT: [&str; 13] = [
     "renderer",
     "vrHudScale",
     "ambientOcclusion",
+    "audioLanguage",
 ];
 
 /// Resolves the effective logical UI scale factor from physical window dimensions,
@@ -567,7 +568,7 @@ pub const PRESET_FOLLOWERS: [&str; 2] = ["exhaustEffects", "rocketEffects"];
 /// The field of view settings, which a profile writes only once the player changes them.
 pub const FIELD_OF_VIEW_KEYS: [&str; 4] = ["fieldOfView", "vehicleFieldOfView", "flightFieldOfView", "weaponFieldOfView"];
 
-pub const DEFAULTS: [SettingDefault; 75] = [
+pub const DEFAULTS: [SettingDefault; 76] = [
     // Simulation rate (`"60"` Hz fixed tick) and video preset / pacing / upscaling.
     // 1. Fixed 60 Hz gameplay simulation tick rate.
     SettingDefault::s("physicsRate", "60"),
@@ -724,6 +725,8 @@ pub const DEFAULTS: [SettingDefault; 75] = [
     SettingDefault::n("musicVolume", 1.0),
     // 57. Voice and announcer speech bus gain (`0.0..1.0`).
     SettingDefault::n("voiceVolume", 1.0),
+    // Battlefront II uses the original speech when no language is selected.
+    SettingDefault::s("audioLanguage", ""),
     // 58. Environmental ambience bus gain (`0.0..1.0`).
     SettingDefault::n("ambienceVolume", 1.0),
     // 59. Menu and HUD interface sound bus gain (`0.0..1.0`).
@@ -1141,6 +1144,11 @@ impl Settings {
         if let Some(SettingValue::Number(value)) = settings.values.get_mut("vrHudScale") {
             *value = vr_hud_scale(*value);
         }
+        if let Some(value) = settings.values.get_mut("audioLanguage") {
+            if !matches!(value.as_str(), Some("" | "de" | "fr")) {
+                *value = SettingValue::from("");
+            }
+        }
         // `physicsRate` is fixed at 60 Hz.
         settings
             .values
@@ -1206,7 +1214,7 @@ impl Settings {
     /// `Settings.persist()` and the desktop host.
     pub fn to_desktop_snapshot(&self) -> DesktopSettingsSnapshot {
         let mut values = Map::new();
-        // Complete records write all 59 keys in `DEFAULTS` order.
+        // Complete records write the saved keys in `DEFAULTS` order.
         if self.complete {
             for entry in DEFAULTS {
                 if let Some(v) = self.values.get(entry.key) {
@@ -1374,8 +1382,8 @@ impl Settings {
         self.fresh = false;
 
         // An older partial profile only saves this session's changes.
-        // Keep renderer preferences across later edits.
-        if matches!(key, "renderer" | "vrHudScale" | "ambientOcclusion") {
+        // Keep these preferences across later edits.
+        if matches!(key, "renderer" | "vrHudScale" | "ambientOcclusion" | "audioLanguage") {
             self.complete = true;
         }
 
@@ -1756,7 +1764,7 @@ mod tests {
     // Verifies all 59 DEFAULTS keys, preset cascading, `physicsRate` lock, `mouseScale`, and `adoptHardwareDefaults`.
     #[test]
     fn settings_defaults_presets_and_hardware_rules_match_js() {
-        assert_eq!(DEFAULTS.len(), 75);
+        assert_eq!(DEFAULTS.len(), 76);
         let mut s = Settings::new();
         assert!(s.fresh);
         assert_eq!(s.get_string("physicsRate"), "60");

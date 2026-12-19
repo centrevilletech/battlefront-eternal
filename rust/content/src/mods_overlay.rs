@@ -757,7 +757,7 @@ fn build_overlay(
         })
         .cloned()
         .collect();
-    link_base(base_family, &work_family, family, map, &library_enhanced)?;
+    link_base(base_family, &work_family, family, map, &library_enhanced, &stream_owner)?;
 
     // On a map of the library the last layer making the map over plays its world: its manifests of
     // the map as they are, and the layers adding missions add theirs over them, before or after it.
@@ -905,7 +905,7 @@ impl ApplyFiles<'_> {
             }
             let lower = rel.to_ascii_lowercase();
             // Each battle bank's Enhanced sound is put together item by item afterwards.
-            if lower.starts_with("audio/enhanced/") {
+            if lower.starts_with("audio/enhanced/") || lower.starts_with("audio/voices/") {
                 continue;
             }
             let src = source_root.join(rel);
@@ -1735,7 +1735,9 @@ fn cache_key(
         GameFamily::Swbf2 => ".prepare-swbf2.json",
     };
     let base_stamp = format!(
-        "{}|{}|{}",
+        "{}|{}|{}|{}|{}",
+        file_stamp(&base_family.join("audio/voices/de/ready.json")),
+        file_stamp(&base_family.join("audio/voices/fr/ready.json")),
         file_stamp(&base_family.join(receipt_name)),
         file_stamp(&base_family.join(MOD_RECEIPT)),
         if map.is_empty() { "-".to_string() } else { file_stamp(&base_family.join("maps").join(map).join("map.json")) }
@@ -2072,6 +2074,7 @@ fn link_base(
     family: GameFamily,
     map: &str,
     enhanced_banks: &BTreeSet<String>,
+    stream_owner: &BTreeMap<String, usize>,
 ) -> Result<(), String> {
     let top_filter: &[&str] = match family {
         GameFamily::Swbf1 => SWBF1_LIBRARY_DIRS,
@@ -2085,6 +2088,7 @@ fn link_base(
         top_filter,
         map,
         enhanced_banks,
+        stream_owner,
         &mut enhanced_hardlink_ok,
     )
 }
@@ -2097,6 +2101,7 @@ fn link_base_dir(
     top_filter: &[&str],
     map: &str,
     enhanced_banks: &BTreeSet<String>,
+    stream_owner: &BTreeMap<String, usize>,
     enhanced_hardlink_ok: &mut bool,
 ) -> Result<(), String> {
     let from = if rel.is_empty() { base.to_path_buf() } else { base.join(rel) };
@@ -2142,15 +2147,26 @@ fn link_base_dir(
                 top_filter,
                 map,
                 enhanced_banks,
+                stream_owner,
                 enhanced_hardlink_ok,
             )?;
         } else if kind.is_file() {
+            // The translated lines match the library's stream, never a mod's
+            // replacement index or payload. Keep other streams selectable.
+            let voice = child.starts_with("audio/voices/");
+            if voice && name.rsplit_once('.').is_some_and(|(stem, _)| stream_owner.contains_key(&stem.to_ascii_lowercase())) {
+                continue;
+            }
             let target = dest_root.join(&child);
             if let Some(parent) = target.parent() {
                 fs::create_dir_all(parent).map_err(|e| format!("Failed creating {}: {e}", parent.display()))?;
             }
             let in_enhanced = child.starts_with("audio/enhanced/");
             if fs::hard_link(entry.path(), &target).is_err() {
+                if voice {
+                    // Never duplicate whole optional voice archives across drives.
+                    continue;
+                }
                 if in_enhanced {
                     // Never copy thousands of Enhanced sound files across drives:
                     // Classic sound plays from the bank instead.

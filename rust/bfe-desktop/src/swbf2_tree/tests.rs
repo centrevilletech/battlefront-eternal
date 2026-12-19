@@ -683,7 +683,9 @@ fn the_client_and_the_tools_leave_the_same_files_out_of_a_record() {
         fields["outputs"]["common"].as_array_mut().unwrap().push(json!(["common/sky/suns.json", suns.len()]));
     };
     type Case<'a> = (&'a str, &'a dyn Fn(&Path), bool, bool);
-    let cases: [Case; 7] = [
+    let cases: [Case; 9] = [
+        ("optional voices", &|dir| put(dir, "audio/voices/de/ready.json", b"{}"), false, true),
+        ("a different audio directory", &|dir| put(dir, "audio/voices2/fr/ready.json", b"{}"), false, false),
         ("as prepared before the suns existed", &|_| {}, false, true),
         ("the menu added the suns, unlisted", &|dir| put(dir, "common/sky/suns.json", suns), false, true),
         ("an addition stopped half way left its part file", &|dir| put(dir, "common/sky/.bfe-suns-0123456789abcdef0123456789abcdef.part", b"{"), false, true),

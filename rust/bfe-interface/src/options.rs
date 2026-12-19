@@ -543,6 +543,19 @@ const CHOICES_FAR_TERRAIN: [ChoiceItem; 2] = [
     ChoiceItem::s("reduced", "REDUCED"),
 ];
 
+const ORIGINAL: ChoiceItem = ChoiceItem::s("", "ORIGINAL");
+const GERMAN: ChoiceItem = ChoiceItem::s("de", "GERMAN");
+const FRENCH: ChoiceItem = ChoiceItem::s("fr", "FRENCH");
+
+pub(crate) const fn audio_language_choices(prepared: [bool; 2]) -> &'static [ChoiceItem] {
+    match prepared {
+        [true, true] => &[ORIGINAL, GERMAN, FRENCH],
+        [true, false] => &[ORIGINAL, GERMAN],
+        [false, true] => &[ORIGINAL, FRENCH],
+        [false, false] => &[ORIGINAL],
+    }
+}
+
 /// Sound stage engine quality choices (`audioQuality`).
 const CHOICES_AUDIO_QUALITY: [ChoiceItem; 2] = [
     // 3D positional sound stage with distance and room acoustics (`"enhanced"`).
@@ -723,7 +736,7 @@ impl OptionSpec {
 }
 
 /// Option specifications in menu order.
-pub const OPTIONS: [OptionSpec; 73] = [
+pub const OPTIONS: [OptionSpec; 74] = [
     // 1..6: Starfighter & key bindings
     // 1. `flightFirstPerson`: starfighter cockpit camera preference (`game` page, live toggle).
     // Default: `false` (3rd-person chase camera); toggles cockpit view in starfighters.
@@ -1464,6 +1477,15 @@ pub const OPTIONS: [OptionSpec; 73] = [
         0.05,
         SliderFormat::Percent,
     ),
+    OptionSpec::choice(
+        "audioLanguage",
+        "audio",
+        "BFII AUDIO LANGUAGE",
+        None,
+        ApplyMode::Battle,
+        None,
+        audio_language_choices([true, true]),
+    ),
     // 49. `ambienceVolume`: environmental background beds and wind/crowd gain (`0%..100%`).
     // Default: `1.0` (`100%`), range `0.0..1.0` in `0.05` steps (`SliderFormat::Percent`).
     // Controls environmental wind, wildlife, and distant battle ambience.
@@ -1587,7 +1609,7 @@ pub const OPTIONS: [OptionSpec; 73] = [
 ];
 
 /// Keys in [`OPTIONS`] (`OPTION_KEYS`), in exact table order.
-pub const OPTION_KEYS: [&str; 73] = [
+pub const OPTION_KEYS: [&str; 74] = [
     // 1..6: Starfighter camera, key binding maps, and flight controls.
     "flightFirstPerson",
     "keyBindings",
@@ -1657,6 +1679,7 @@ pub const OPTION_KEYS: [&str; 73] = [
     "musicVolume",
     "effectsVolume",
     "voiceVolume",
+    "audioLanguage",
     "ambienceVolume",
     "interfaceVolume",
     "audioQuality",
@@ -1812,6 +1835,9 @@ pub fn format_option_value(
         OptionKind::Choice => {
             if let Some(choice) = choices_of(spec).iter().find(|c| c.value.matches(&val)) {
                 say(strings, choice.label_key, choice.label)
+            } else if spec.key == "audioLanguage" {
+                // A profile may have come from a different installation.
+                ORIGINAL.label.to_string()
             } else {
                 match val {
                     SettingValue::Text(s) => s.to_ascii_uppercase(),
@@ -1911,7 +1937,7 @@ mod tests {
 
     #[test]
     fn every_settings_key_is_present_with_default_and_page() {
-        assert_eq!(DEFAULTS.len(), 75);
+        assert_eq!(DEFAULTS.len(), 76);
         for def in DEFAULTS {
             assert!(
                 default_for(def.key).is_some(),

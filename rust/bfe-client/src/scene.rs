@@ -1206,8 +1206,8 @@ impl Scene {
         crate::loading_work::finish(Self::open_prepared(prepared, size, load))
     }
     /// The scene of a 2005 battle's content a join plays.
-    pub(crate) fn prepare_online_content(content: bfe_content_native::BattleContent, map: &str) -> Result<Prepared, String> {
-        Self::prepare_scene(content, map, None, true)
+    pub(crate) fn prepare_online_content(content: bfe_content_native::BattleContent, map: &str, audio_language: &str) -> Result<Prepared, String> {
+        Self::prepare_scene(content, map, None, true, audio_language)
     }
     /// A 2005 battle's content as a join plays it: the files its offered
     /// digest was computed from as that reading saw them (`pinned`), every
@@ -1278,7 +1278,7 @@ impl Scene {
         loader.max_texture_size = textures.max_size;
         loader.texture_capabilities = textures.capabilities;
         let family = loader.family();
-        Self::prepare_scene(loader.load_for_family(family, map, query)?, map, None, live)
+        Self::prepare_scene(loader.load_for_family(family, map, query)?, map, None, live, "")
     }
     /// Open the map and active layers selected by an admitted developer mission.
     pub fn load_developer_mission(
@@ -1297,17 +1297,17 @@ impl Scene {
         resources: &bfe_sim::world::admit::mission::MissionResources,
         textures: TextureOptions,
     ) -> Result<Prepared, String> {
-        Self::prepare_scripted(root, &resources.selection.map, &resources.query, &resources.mission_json, textures, false)
+        Self::prepare_scripted(root, &resources.selection.map, &resources.query, &resources.mission_json, textures, false, "")
     }
 
     pub(crate) fn prepare_scripted(
-        root: &Path, map: &str, query: &str, mission: &str, textures: TextureOptions, live: bool,
+        root: &Path, map: &str, query: &str, mission: &str, textures: TextureOptions, live: bool, audio_language: &str,
     ) -> Result<Prepared, String> {
         let mut loader = Loader::detect(root);
         loader.compressed = textures.compressed;
         loader.max_texture_size = textures.max_size;
         loader.texture_capabilities = textures.capabilities;
-        Self::prepare_scene(loader.load_scripted_mission(map, query, mission)?, map, None, live)
+        Self::prepare_scene(loader.load_scripted_mission(map, query, mission)?, map, None, live, audio_language)
     }
     fn admit(
         content: bfe_content_native::BattleContent,
@@ -1317,7 +1317,7 @@ impl Scene {
         live: bool,
         mut load: impl FnMut() -> glow::Context,
     ) -> Result<(Self, MapCamera), String> {
-        let prepared = Self::prepare_scene(content, map, random_values, live)?;
+        let prepared = Self::prepare_scene(content, map, random_values, live, "")?;
         crate::loading_work::finish(Self::open_prepared(prepared, size, load))
     }
     fn prepare_scene(
@@ -1325,6 +1325,7 @@ impl Scene {
         map: &str,
         random_values: Option<&[f64]>,
         live: bool,
+        audio_language: &str,
     ) -> Result<Prepared, String> {
         let characters=crate::characters::assets::prepare(&mut content)?;
         let spawn_screen = content.content.battle.world.get("spawnScreen");
@@ -1573,7 +1574,7 @@ impl Scene {
         let prepared_sound = if live {
             if is_swbf2 {
                 Some(PreparedSound::Pending(
-                    crate::online::sound_data_swbf2::spawn_prepare(&content)?,
+                    crate::online::sound_data_swbf2::spawn_prepare_with_language(&content, audio_language)?,
                 ))
             } else {
                 Some(PreparedSound::Ready(

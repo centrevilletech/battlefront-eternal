@@ -2144,6 +2144,10 @@ mod tests {
             ("audio/index.json", r#"{"maps":{"qq1":"qq1cw"},"missions":{"qq1c_con":"qq1cw"}}"#),
             ("audio/qq1cw/sound.json", r#"{"source":"base"}"#),
             ("audio/streams/vo.bin", "BASE_VO"),
+            ("audio/voices/fr/ready.json", "{}"),
+            ("audio/voices/fr/vo.json", "{}"),
+            ("audio/voices/fr/vo.bin", "TRANSLATED"),
+            ("audio/voices/fr/other.bin", "OTHER"),
             ("audio/streams/music.bin", "BASE_MUSIC"),
             ("audio/enhanced/qq1cw/manifest.json", r#"{"source":"library","samples":{"a":{"file":"samples/a.flac"},"b":{"file":"samples/b.flac"}},"streams":{"vo":{},"music":{}}}"#),
             ("audio/enhanced/qq1cw/samples/a.flac", "LIB_A"),
@@ -2179,6 +2183,7 @@ mod tests {
         };
 
         let c = compose(&["own"]);
+        assert_eq!(fs::read(c.join("audio/voices/fr/vo.bin")).unwrap(), b"TRANSLATED");
         assert_eq!(manifest(&c)["source"], "own", "the mod's own Enhanced sound plays");
         assert_eq!(fs::read_to_string(c.join("audio/enhanced/qq1cw/samples/a.flac")).unwrap(), "LIB_A", "what it left as is comes from the library");
         assert_eq!(fs::read_to_string(c.join("audio/enhanced/qq1cw/samples/b.flac")).unwrap(), "OWN_B");
@@ -2201,6 +2206,10 @@ mod tests {
         assert!(manifest(&c)["streams"].get("vo").is_none(), "a stream an earlier mod replaced plays as that mod has it: the later bank's Enhanced version was made with the library's");
         assert_eq!(manifest(&c)["source"], "own");
         let c = compose(&["voice"]);
+        assert!(!c.join("audio/voices/fr/vo.bin").exists());
+        assert!(!c.join("audio/voices/fr/vo.json").exists());
+        assert!(c.join("audio/voices/fr/other.bin").exists());
+        assert!(c.join("audio/voices/fr/ready.json").exists());
         assert_eq!(manifest(&c)["source"], "library");
         assert!(manifest(&c)["streams"].get("vo").is_none() && manifest(&c)["streams"].get("music").is_some());
         assert!(!c.join(CHANGES_FILE).exists(), "a sound-only mod changes nothing the looks read");

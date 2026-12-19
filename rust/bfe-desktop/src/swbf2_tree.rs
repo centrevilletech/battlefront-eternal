@@ -1088,14 +1088,14 @@ fn read_outputs(value: &Value) -> Option<Vec<(String, Vec<Listed>)>> {
     Some(out)
 }
 
-/// Drawing-only extras outside the record: the list of suns, which a preparation writes with
-/// the shared step and the menu's content additions add to a tree prepared before it existed.
+/// Optional presentation data outside the record includes the list of suns and
+/// translated battle voices. The original sound streams remain required.
 /// A tree plays with or without them, so they never decide whether it is complete: a file
 /// there needs no row, and a row there (records written before this rule list the suns) needs
 /// no file. The tools' inventory leaves the same folders out (`UNLISTED` in
 /// tools/zero_outputs2.py): one rule on both sides, or the client opens a library the tools
 /// then take for unfinished.
-pub(crate) const UNLISTED: &[&str] = &["common/sky"];
+pub(crate) const UNLISTED: &[&str] = &["common/sky", "audio/voices"];
 
 /// Whether `path` (relative, `/` separated) is one of [`UNLISTED`] or inside one.
 pub(crate) fn unlisted(path: &str) -> bool {
