@@ -1003,6 +1003,9 @@ def extract_map_swbf2(name, shared, sides=(), sky_sub=None, manifest=None, manif
     sources.extend((x["data"], list(iter_all_archives(x["data"]))) for x in extra_worlds)
     if sky_bytes and sky_range:
         sources.append((sky_bytes, [sky_range]))
+    for path in (zero_addon.mod_world(name) or {}).get("shared", []):
+        archive = read_archive(Path(path))
+        sources.append((archive, list(iter_all_archives(archive))))
     sources.extend((d, list(iter_all_archives(d))) for d in shared)
     defined = {k.lower() for d, spans in sources for k in zero_swbf2.read_all_classes(d, spans)["entc"]}
     for side in dict.fromkeys([*sides, "tur"]):

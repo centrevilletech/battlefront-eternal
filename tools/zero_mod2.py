@@ -289,7 +289,7 @@ def world_plans(missions, game_lvl_pc):
     (its plan's "nameOf" is the map its missions are named for). A map whose worlds are not found keeps only
     its mission.lvl ("worlds" empty).
     Returns ({map: plan}, {script: map}, problems): the map each mission is prepared on where that changes."""
-    from zero_mission2 import plain_spelling as plain, sky_read, world_reads
+    from zero_mission2 import plain_spelling as plain, read_spelling, sky_read, world_reads
     plans, moved, problems = {}, {}, []
     by_map = {}
     for row, manifest, root, archive in missions:
@@ -351,6 +351,24 @@ def world_plans(missions, game_lvl_pc):
                     sky = {"read": found[0], "path": path.as_posix()}
                     break
             plans[key] = {"worlds": worlds, "sky": sky, "mission": Path(members[0][0][3]).as_posix()}
+            # Nested add-ons load their own shared models and class definitions alongside
+            # the game archives. In particular, their starting command posts can live here.
+            shared = []
+            for (row, manifest, root, _), _ in members:
+                for call in manifest.get("calls", []):
+                    if call.get("name", call.get("function")) != "ReadDataFile":
+                        continue
+                    args = call.get("args") or []
+                    if not args or not isinstance(args[0], str):
+                        continue
+                    source = read_spelling(args[0], row.get("addOn"))
+                    if plain(source) not in ("core/ingame.lvl", "core/common.lvl"):
+                        continue
+                    path = read_path(source, root, game_lvl_pc)
+                    if path and path.as_posix() not in shared:
+                        shared.append(path.as_posix())
+            if shared:
+                plans[key]["shared"] = shared
             if members[0][0][0].get("addOn"):
                 # The add-on whose "../../addon/<id>/" reads are its own (zero_mission2.read_spelling).
                 plans[key]["addOn"] = members[0][0][0]["addOn"]

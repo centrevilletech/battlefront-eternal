@@ -317,10 +317,13 @@ class Worlds(unittest.TestCase):
         entry = self.entry("hall", "hallg_con", ["dc:Core/ingame.lvl"], ["dc:Core/mapmask.lvl", "mapmask"],
                            ["dc:Levels/Grove/Sound/hall.lvl"], ["dc:Levels/Grove/World/hall.lvl"],
                            ["dc:Levels/Grove/World/extra.lvl", "hall_conquest"])
+        ingame = touch(self.own / "Core/Ingame.lvl")
+        touch(self.own / "Core/mapmask.lvl")
         for name in ["hall", "extra"]:
             touch(self.own / "Levels/Grove/World" / f"{name}.lvl")
         plans, _, problems = zero_mod2.world_plans([entry], self.game)
         self.assertEqual(problems, [])
+        self.assertEqual(plans["hall"]["shared"], [ingame.as_posix()])
         worlds = plans["hall"]["worlds"]
         self.assertEqual([w["read"] for w in worlds],
                          ["dc:levels/grove/world/hall.lvl", "dc:levels/grove/world/extra.lvl"])
