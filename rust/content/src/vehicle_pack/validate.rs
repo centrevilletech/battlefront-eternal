@@ -6,6 +6,8 @@ const MAX_VERTICES: usize = 1_000_000;
 const MAX_INDICES: usize = 3_000_000;
 pub const MAX_FILE_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_SEATS: usize = 6;
+/// Mod transports can have two more passenger positions than the flight protocol.
+pub const MAX_AUTHORED_SEATS: usize = 8;
 pub const MAX_WEAPONS: usize = 8;
 pub const MAX_SALVO: usize = 128;
 
@@ -143,10 +145,13 @@ fn class(r: &Value, models: &Object) -> Result<(), String> {
         }
     }
     let mut count = 0;
-    for seat in list(r, "seats", MAX_SEATS)? {
+    for (index, seat) in list(r, "seats", MAX_AUTHORED_SEATS)?.iter().enumerate() {
         object(seat, "seat")?;
         indices(seat, "points", points.len(), MAX_RECORDS)?;
         let weapons = list(seat, "weapons", MAX_WEAPONS)?;
+        if index >= MAX_SEATS && !weapons.is_empty() {
+            return Err("armed seat exceeds vehicle capacity".into());
+        }
         count += weapons.len();
         if count > MAX_WEAPONS { return Err("vehicle exceeds weapon capacity".into()); }
         for w in weapons {

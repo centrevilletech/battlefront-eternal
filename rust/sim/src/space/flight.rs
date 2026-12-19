@@ -1374,7 +1374,7 @@ pub fn parse_space_weapon(w: &Value, index: usize) -> SpaceWeaponSpec {
 /// turret seat rates never overwrite gunship hull rates.
 /// Validate bounded simulation loops before constructing unit, fleet or collision owners.
 pub(crate) fn validate_combat_content(content: &bfe_content::content::Content) -> Result<(), String> {
-    use bfe_content::vehicle_pack::{MAX_SEATS, MAX_WEAPONS};
+    use bfe_content::vehicle_pack::{MAX_AUTHORED_SEATS, MAX_SEATS, MAX_WEAPONS};
     if let Some(data) = &content.battle.swbf2 {
         super::passages::validate(&data.map_admission)?;
         super::openings::validate(&data.map_admission.map_data)?;
@@ -1413,8 +1413,13 @@ pub(crate) fn validate_combat_content(content: &bfe_content::content::Content) -
             }
             if let Some(value) = def.get("vehicleSections") {
                 let sections = value.as_array().ok_or_else(|| format!("{name}: invalid section list"))?;
-                if sections.len() > 4096 || sections.iter().filter(|s| s.get("kind").and_then(Value::as_str)
-                    .is_some_and(|k| k.eq_ignore_ascii_case("seat"))).count() >= MAX_SEATS { return Err(format!("{name}: too many seats")); }
+                if sections.len() > 4096 { return Err(format!("{name}: too many sections")); }
+                let seats = 1 + sections.iter().filter(|s| s.get("kind").and_then(Value::as_str)
+                    .is_some_and(|k| k.eq_ignore_ascii_case("seat"))).count();
+                if seats > MAX_AUTHORED_SEATS || (seats > MAX_SEATS && section_weapon_seats(def)
+                    .iter().any(|&(_, seat, _)| usize::from(seat) >= MAX_SEATS)) {
+                    return Err(format!("{name}: too many seats"));
+                }
             }
         }
     }
@@ -1714,7 +1719,11 @@ pub fn parse_flight_profile(side: &str, class_name: &str, def: &Value) -> Option
                             .is_some_and(|k| k.eq_ignore_ascii_case("seat"))
                     })
                     .count();
-                u8::try_from(1 + seat_secs).ok()
+                // Keep the pilot and gunners in their authored slots. Extra
+                // unarmed passenger positions have no flight snapshot slots.
+                let count = 1 + seat_secs;
+                (count <= bfe_content::vehicle_pack::MAX_AUTHORED_SEATS)
+                    .then_some(count.min(bfe_content::vehicle_pack::MAX_SEATS) as u8)
             })
             .unwrap_or(Some(1))?;
         p.seat_count = if p.is_command_flyer {
@@ -5312,6 +5321,19 @@ mod tests {
             "a command flyer's boost turn rate should scale to 0.5, got {}",
             ship.yaw_rate
         );
+    }
+
+    #[test]
+    fn transport_passengers_are_bounded_by_the_flight_snapshot() {
+        let raw = r#"{"base":"commandflyer","weapons":[{"class":"gun"}],
+            "vehicleSections":[{"kind":"chassis"},{"kind":"seat","properties":[["WeaponName","gun"]]},
+            {"kind":"seat"},{"kind":"seat"},{"kind":"seat"},{"kind":"seat"},{"kind":"seat"},{"kind":"seat"}]}"#;
+        let load = |s: &str| parse_flight_profile("amber", "carrier", &parse(s).unwrap());
+        let p = load(raw).unwrap();
+        assert_eq!(p.seat_count, 6);
+        assert_eq!(p.weapons[0].seat, 1);
+        let too_many = raw.replace(r#"{"kind":"chassis"}"#, r#"{"kind":"chassis"},{"kind":"seat"}"#);
+        assert!(load(&too_many).is_none());
     }
 
     #[test]
