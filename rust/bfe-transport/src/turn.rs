@@ -209,6 +209,15 @@ impl TurnClient {
         }
     }
 
+    /// Whether the relay has acknowledged this permission. A browser has
+    /// only one measurement packet, so it waits for CreatePermission.
+    pub fn permission_ready(&self, ip: IpAddr) -> bool {
+        let ip = normalize_ip(ip);
+        self.state == TurnState::Ready && self.permissions.contains(&ip)
+            && !self.transactions.iter().any(|t| matches!(&t.purpose,
+                Purpose::Permission { peers, .. } if peers.contains(&ip)))
+    }
+
     /// Wraps `data` for `peer` into `out` (ChannelData once a channel is bound, a Send indication
     /// before; the first send also starts binding a channel). Returns false when the allocation
     /// is not ready, and `out` must then not be sent.

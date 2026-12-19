@@ -555,6 +555,11 @@ fn operator_sqlite_and_http_admin_and_healthz_round_trip() {
         Some(1)
     );
 
+    for (value, expected) in [(json!("false"), "enabled must be a boolean"), (json!(false), "No online tunnel configured")] {
+        let err = operator_request(&dir, &json!({"action":"tunnel-offers","enabled":value}), port).unwrap_err();
+        assert_eq!(err, expected);
+    }
+
     let target_id = "ee".repeat(32);
     let ban_res = operator_request(
         &dir,
@@ -4118,121 +4123,7 @@ fn unit_rows(context: &bfe_sim::abi::context::Context) -> Result<Vec<(u32, u32, 
 // Relay: a player reaches the server through a TURN allocation the server holds
 // ============================================================================
 
-/// A TURN server just big enough for one allocation: long-term auth (401 first), permissions,
-/// channels, Send indications and ChannelData out, Data indications and ChannelData in. `control`
-/// is its TURN port, `relayed` the relayed address players send to.
-struct MiniTurn {
-    control: std::net::UdpSocket,
-    relayed: std::net::UdpSocket,
-    // The address TURN reports for the player. All real sockets stay on loopback.
-    peer_ip: IpAddr,
-    key: [u8; 16],
-    client: Option<SocketAddr>,
-    permitted: Vec<IpAddr>,
-    channels: Vec<(u16, SocketAddr)>,
-    released: bool,
-}
-
-impl MiniTurn {
-    fn new() -> Self {
-        let bind = || {
-            let socket = std::net::UdpSocket::bind("127.0.0.1:0").expect("bind");
-            socket.set_nonblocking(true).expect("nonblocking");
-            socket
-        };
-        Self {
-            control: bind(),
-            relayed: bind(),
-            peer_ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
-            key: bfe_transport::turn::long_term_key("player", b"mini", "secret"),
-            client: None,
-            permitted: Vec::new(),
-            channels: Vec::new(),
-            released: false,
-        }
-    }
-
-    fn step(&mut self) {
-        use bfe_transport::stun::{self, attr, class, method};
-        use bfe_transport::turn::{check_integrity, encode};
-        let mut buf = [0u8; 1600];
-        while let Ok((n, from)) = self.control.recv_from(&mut buf) {
-            let packet = &buf[..n];
-            self.client = Some(from);
-            if stun::is_channel_data(packet) {
-                let number = u16::from_be_bytes([packet[0], packet[1]]);
-                let length = u16::from_be_bytes([packet[2], packet[3]]) as usize;
-                if let Some((_, peer)) = self.channels.iter().find(|(c, _)| *c == number) {
-                    let _ = self.relayed.send_to(&packet[4..4 + length], (Ipv4Addr::LOCALHOST, peer.port()));
-                }
-                continue;
-            }
-            let Some(m) = stun::decode_message(packet) else { continue };
-            if m.method == method::SEND && m.klass == class::INDICATION {
-                if let (Some(peer), Some(data)) = (m.address(attr::XOR_PEER_ADDRESS), m.attr(attr::DATA)) {
-                    if self.permitted.contains(&peer.ip()) {
-                        let _ = self.relayed.send_to(data, (Ipv4Addr::LOCALHOST, peer.port()));
-                    }
-                }
-                continue;
-            }
-            if m.klass != class::REQUEST {
-                continue;
-            }
-            if !check_integrity(&m, &self.key) {
-                let error = [0u8, 0, 4, 1];
-                let reply = encode(m.method, class::ERROR, &m.transaction, &[(attr::ERROR_CODE, &error), (attr::REALM, b"mini"), (attr::NONCE, b"n1")], None);
-                let _ = self.control.send_to(&reply, from);
-                continue;
-            }
-            let mut fields: Vec<(u16, Vec<u8>)> = Vec::new();
-            match m.method {
-                method::ALLOCATE => {
-                    let relayed = self.relayed.local_addr().expect("relayed address");
-                    fields.push((attr::XOR_RELAYED_ADDRESS, stun::encode_address(relayed, &m.transaction, true)));
-                    fields.push((attr::LIFETIME, 600u32.to_be_bytes().to_vec()));
-                }
-                method::CREATE_PERMISSION => {
-                    if let Some(peer) = m.address(attr::XOR_PEER_ADDRESS) {
-                        self.permitted.push(peer.ip());
-                    }
-                }
-                method::CHANNEL_BIND => {
-                    if let (Some(number), Some(peer)) = (m.attr(attr::CHANNEL_NUMBER), m.address(attr::XOR_PEER_ADDRESS)) {
-                        self.channels.push((u16::from_be_bytes([number[0], number[1]]), peer));
-                        self.permitted.push(peer.ip());
-                    }
-                }
-                method::REFRESH if m.attr(attr::LIFETIME) == Some(&[0u8, 0, 0, 0][..]) => self.released = true,
-                _ => {}
-            }
-            let list: Vec<(u16, &[u8])> = fields.iter().map(|(t, v)| (*t, v.as_slice())).collect();
-            let reply = encode(m.method, class::SUCCESS, &m.transaction, &list, Some(&self.key));
-            let _ = self.control.send_to(&reply, from);
-        }
-        while let Ok((n, peer)) = self.relayed.recv_from(&mut buf) {
-            let peer = SocketAddr::new(self.peer_ip, peer.port());
-            let (Some(client), true) = (self.client, self.permitted.contains(&peer.ip())) else { continue };
-            let data = &buf[..n];
-            if let Some((number, _)) = self.channels.iter().find(|(_, p)| *p == peer) {
-                let mut out = number.to_be_bytes().to_vec();
-                out.extend_from_slice(&(data.len() as u16).to_be_bytes());
-                out.extend_from_slice(data);
-                let _ = self.control.send_to(&out, client);
-            } else {
-                let tx = [9u8; 12];
-                let indication = bfe_transport::turn::encode(
-                    bfe_transport::stun::method::DATA,
-                    bfe_transport::stun::class::INDICATION,
-                    &tx,
-                    &[(bfe_transport::stun::attr::XOR_PEER_ADDRESS, &bfe_transport::stun::encode_address(peer, &tx, true)), (bfe_transport::stun::attr::DATA, data)],
-                    None,
-                );
-                let _ = self.control.send_to(&indication, client);
-            }
-        }
-    }
-}
+include!("support/mini_turn.rs");
 
 /// The server opens a relay allocation for a player, and a client that can only send to the
 /// relayed address joins, gets its welcome and an answer to its start call, joins the next battle
@@ -4312,6 +4203,15 @@ fn relay_join_and_handover(policy: &str) {
     }))
     .unwrap();
     let player = Identity::generate().unwrap();
+    // Model a tunnel outage with the old player still occupying the last slot.
+    let stalled = external.then(|| {
+        let local = SocketAddr::from((Ipv4Addr::LOCALHOST, server.port));
+        let mut old = Endpoint::connect(&local.to_string(), player.clone(), srv_id.inner.id, &hello).unwrap();
+        old.establish(Duration::from_secs(5), &mut |_, _, _, _| {}).unwrap();
+        assert_eq!(server.stats()[0]["net"]["path"]["kind"], "tunnel");
+        server.udp.lock().unwrap().max_players = 1;
+        old
+    });
     let silent = external.then(|| std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap());
     let first = silent.as_ref().map_or(relayed, |s| s.local_addr().unwrap());
     let mut client = Endpoint::connect(&first.to_string(), player.clone(), srv_id.inner.id, &hello).expect("connect");
@@ -4349,6 +4249,9 @@ fn relay_join_and_handover(policy: &str) {
     assert_eq!(stats[0]["net"]["path"]["address"], peer_ip.to_string());
     assert!(!turn.channels.is_empty(), "the server bound a channel for the player");
 
+    if stalled.is_some() {
+        server.udp.lock().unwrap().max_players = 64;
+    }
     // A battle change keeps the allocation: the player joins the next battle through it.
     let server = LocalDedicatedServer::start_with_match_token(
         &cfg, &srv_id, |_peer| false, |_m, _id, _n, _k, _d, _p| {}, None, Some(server.hand_over()),

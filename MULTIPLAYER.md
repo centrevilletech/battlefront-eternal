@@ -372,11 +372,12 @@ lists the information to provide when collecting personal data.
 
 ### Ping and missing content
 
-The desktop client measures each listed server's ping on the player's own machine:
-how long a TCP connection to the server's game port takes to open, the lowest over
-the server's addresses, with no answer within a second shown as no ping
-([docs/server-browser.md](docs/server-browser.md)). Only addresses from master
-listings, LAN discovery or an address the player typed are probed. Geographic
+The desktop client measures ping on the player's machine. For listed game
+addresses it takes the lowest TCP connect time. For a supporting relayed
+server it times a UDP request to the game server and back through TURN
+or the configured tunnel. The game server can see the player's public IPv4
+address and identity during this check. Unanswered requests show a dash.
+See [relay ping](docs/server-browser.md#relay-ping) for limits and timing. Geographic
 estimates may seed sorting later, but they must be labeled estimates and give
 way to measured ping.
 
@@ -390,12 +391,10 @@ transport confirms a usable path; cache results briefly and invalidate them
 when either endpoint or the local network changes. A listed endpoint (the master
 does not check it) or relay policy is only a hint.
 
-GAME INFO would show Direct (IPv4/IPv6) or Relay (relay location, when
-available), and the measured round trip over that path. Hole-punched
-peer-to-peer paths count as Direct. Relay ping must measure the complete
-player-to-game-server round trip through the relay, not just latency to the
-relay itself. Optional location-based estimates remain labeled estimates while
-checks run.
+GAME INFO could also show Direct (IPv4/IPv6) or Relay and the selected
+path's location when available. Hole-punched peer-to-peer paths count as
+Direct. A browser ping describes the first path that answered the check.
+The path selected at join time may differ.
 
 Joining confirms the actual selected path and replaces the preflight result.
 Keep Direct/Relay visible in the connected session/player list and connection

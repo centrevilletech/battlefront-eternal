@@ -27,6 +27,7 @@ pub mod master;
 pub mod mods;
 pub mod ping;
 pub mod rendezvous;
+pub mod relay_ping;
 
 pub use mods::{ModsFilter, ServerModInfo};
 

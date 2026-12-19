@@ -230,18 +230,43 @@ pub fn local_address(toward: SocketAddr) -> Option<IpAddr> {
     (!ip.is_unspecified()).then_some(ip)
 }
 
+// The directory permits only one connection per identity. An active join
+// always takes precedence over a background browser measurement.
+use std::sync::{Mutex, atomic::{AtomicUsize, Ordering}};
+static JOINING: AtomicUsize = AtomicUsize::new(0);
+static OPENING: Mutex<()> = Mutex::new(());
+struct Join;
+impl Drop for Join {
+    fn drop(&mut self) { JOINING.fetch_sub(1, Ordering::SeqCst); }
+}
+
 /// The master's signalling socket for one join.
 pub struct Signalling {
     socket: SignalSocket,
+    _join: Option<Join>,
 }
 
 impl Signalling {
     /// Takes a one-time ticket from the master and opens `/v1/signal`.
     pub fn open(master: &MasterClient) -> Result<Self, String> {
+        JOINING.fetch_add(1, Ordering::SeqCst);
+        let join = Join;
         let ticket = master.signal_ticket()?;
         let url = signal_url(master.base_url(), &ticket.ticket)?;
+        // Wait only for an already-started browser upgrade, never its UDP work.
+        drop(OPENING.lock().unwrap_or_else(|e| e.into_inner()));
         let socket = SignalSocket::open(&url)?;
-        Ok(Self { socket })
+        Ok(Self { socket, _join: Some(join) })
+    }
+
+    pub(crate) fn for_browser(master: &MasterClient) -> Option<Self> {
+        if JOINING.load(Ordering::SeqCst) != 0 { return None; }
+        let ticket = master.signal_ticket().ok()?;
+        let url = signal_url(master.base_url(), &ticket.ticket).ok()?;
+        let _guard = OPENING.try_lock().ok()?;
+        if JOINING.load(Ordering::SeqCst) != 0 { return None; }
+        let socket = SignalSocket::open_for(&url, Duration::from_secs(1)).ok()?;
+        Some(Self { socket, _join: None })
     }
 
     /// Sends one message to `to` (a server id).

@@ -48,7 +48,9 @@ fn bind(host: &str, limit: usize) -> UdpGameServer {
 
 fn tunnel(limit: usize) -> UdpGameServer {
     let mut game = bind("127.0.0.1", limit);
-    game.configure_routing(&tunnel_config()).unwrap();
+    game.configure_routing(&ServerConfig {
+        max_players_per_address: Some(limit), ..tunnel_config()
+    }).unwrap();
     game
 }
 
@@ -172,4 +174,41 @@ fn ordinary_loopback_players_still_share_a_host_without_the_tunnel_cap() {
         assert_eq!(game.player_count(), 2);
         assert!(game.stats().iter().all(|p| p["net"]["path"]["kind"] == "direct"));
     }
+}
+
+#[test]
+fn a_larger_tunnel_does_not_raise_the_turn_network_limit() {
+    let mut cfg = tunnel_config();
+    cfg.max_players_per_address = Some(1);
+    assert_eq!(cfg.tunnel_limit(), 1);
+    let mut saved = cfg.to_json_value();
+    for bad in [json!(0), json!(65), json!("2")] {
+        saved["tunnelSessionLimit"] = bad;
+        assert!(ServerConfig::from_json_value(&saved).is_err());
+    }
+    saved["tunnelSessionLimit"] = json!(2);
+    let cfg = ServerConfig::from_json_value(&saved).unwrap();
+    assert_eq!(cfg.to_json_value()["tunnelSessionLimit"], 2);
+    let mut game = bind("127.0.0.1", 1);
+    game.configure_routing(&cfg).unwrap();
+    assert_eq!(game.endpoint.max_sessions_per_prefix, Some(1));
+    let _first = join(&mut game, 1, 1, None, false).unwrap();
+    assert!(game.tunnel_available("new"));
+    let _second = join(&mut game, 2, 2, None, false).unwrap();
+    assert!(!game.tunnel_available("new"));
+    assert!(join(&mut game, 3, 3, None, false).is_err());
+    assert_eq!(game.tunnel_sessions(), 2);
+}
+
+#[test]
+fn a_full_game_rechecks_the_returning_identity_before_replacing_its_slot() {
+    let mut game = tunnel(4);
+    game.max_players = 1;
+    game.password = crate::config::Password::new("local-test");
+    let _first = join(&mut game, 1, 1, Some("local-test"), false).unwrap();
+    assert_eq!(join(&mut game, 2, 2, Some("local-test"), false).err(), Some(rejected("The server is full.")));
+    assert_eq!(join(&mut game, 1, 2, Some("wrong"), false).err(), Some(rejected(WRONG_PASSWORD)));
+    assert_eq!(join(&mut game, 1, 2, Some("local-test"), true).err(), Some(rejected("You are banned from this server.")));
+    let _replacement = join(&mut game, 1, 3, Some("local-test"), false).unwrap();
+    assert_eq!(game.player_count(), 1);
 }

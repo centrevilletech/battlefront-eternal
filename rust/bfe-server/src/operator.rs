@@ -447,6 +447,10 @@ pub trait OperatorControl: Send + Sync {
     fn network(&self) -> Value {
         Value::Null
     }
+    /// Change future tunnel offers only on a running external server.
+    fn set_tunnel_offers(&self, _enabled: bool) -> Result<(), String> {
+        Err("No online tunnel configured".into())
+    }
     /// Kicks a connected player by 64-character hex identity with a reason string.
     fn kick(&self, id: &str, reason: &str);
     /// Broadcasts a server-wide administrative chat message (`admin: true`).
@@ -654,7 +658,7 @@ fn handle_operator_connection(
 
 /// Dispatches a parsed `/admin` JSON command (`handleOperator`).
 ///
-/// Supported actions: `status`, `stop`, `restart`, `stats`, `metrics`,
+/// Supported actions: `status`, `tunnel-offers`, `stop`, `restart`, `stats`, `metrics`,
 /// `reset-metrics`, `unban`, `ban`, `kick`, and `message`.
 pub fn execute_admin_command(
     cmd: &Value,
@@ -682,6 +686,12 @@ pub fn execute_admin_command(
             "transport": control.transport_metrics(false),
             "network": control.network(),
         })),
+        "tunnel-offers" => {
+            let enabled = cmd.get("enabled").and_then(Value::as_bool).ok_or("enabled must be a boolean")?;
+            control.set_tunnel_offers(enabled)?;
+            store.audit("tunnel-offers", None, if enabled { "resumed" } else { "paused" });
+            Ok(json!({"ok": true, "tunnelOffersEnabled": enabled}))
+        }
         "stop" => {
             control.stop();
             Ok(json!({"ok": true}))

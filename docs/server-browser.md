@@ -27,7 +27,7 @@ seconds after the last one.
 | `mods`, `allowClientMods` | Active mods required by the server's rotation (omitted on unmodded servers), and whether client cosmetic mods are permitted ([MODS.md](MODS.md)) | `config.json` `modsDir` and `allowClientMods` |
 | `simulation`, `protocol`, `content` | The release it runs and its game data fingerprint | The engine |
 | `relayPolicy`, `endpoints` | `never` lists the game port at each address it heartbeats from (IPv4, IPv6); others list none | The master |
-| `latencyMs` | The player's ping: a TCP handshake with the game port, the lowest over its addresses, null for a server that lists none or does not answer within a second | `rust/bfe-online` |
+| `latencyMs` | Local TCP connect time for listed addresses or a measured UDP round trip through a relay or tunnel. Missing readings show a dash | `rust/bfe-online` |
 
 Fields a server leaves out, or that fail the master's checks, are null; a
 listing from an older server has none of the newer ones. A server's text is
@@ -37,6 +37,37 @@ The front end's server browser (`rust/bfe-shell` and `rust/bfe-client`,
 [shell.md](shell.md)) displays the server list, filters, sort order and
 connection details. Sponsor links open in the system browser only after
 validating an `https:` URL.
+
+### Relay ping
+
+When the Internet browser is open, the client checks native relay listings
+in the background. It starts with the selected row and checks up to 12
+servers per batch, at least 26 seconds apart. The client asks the directory
+for signalling and uses STUN to obtain the public IPv4 address needed for
+TURN permissions. The host can see this address and the player's directory
+identity during browsing. No local interface list, game password or
+location accompanies the request.
+
+A latency offer uses the directory's existing signalling channel. It has
+no gameplay `udp` field. A supporting server returns a short-lived query
+and a distinct expected reply. The client starts its clock when it sends
+the query through the offered UDP path, then stops it when the matching
+reply arrives from that endpoint. This includes the trip from the relay to
+the game server and back. Directory and TURN setup time are excluded.
+
+An external server may offer both its tunnel and TURN. The first valid
+result fills the ping column. Actual gameplay may choose a different path.
+An automatic server offers a TURN check when it would also allocate TURN
+for a join. The browser check never requests the host's hidden game address.
+Only public IPv4 destinations are eligible. Direct, LAN and Classic listings
+keep their own measurements.
+
+The game server shares at most one separate TURN allocation among 16
+browser requests per 25-second window. Each query is valid once for up to
+five seconds, with an equal-size reply. No player slot or game route is
+created. A nonresponsive path, an older server, a busy service or a reply
+taking over a second leaves the reading blank. Ping results from an older
+refresh cannot update the current list.
 
 ### Sponsor logos
 

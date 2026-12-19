@@ -305,7 +305,7 @@ pub struct ServerEndpoint {
     pub max_sessions_per_prefix: Option<usize>,
     /// Treat a local UDP forwarder as one network, including all its IPv4 loopback aliases.
     /// Normally local clients are exempt from the per-network session cap.
-    pub loopback_proxy: bool,
+    pub loopback_proxy_limit: Option<usize>,
     pub handshake_rate: f64,
     pub handshakes: ServerHandshakes,
     pub counters: EndpointCounters,
@@ -334,7 +334,7 @@ impl ServerEndpoint {
             local_port,
             max_sessions,
             max_sessions_per_prefix,
-            loopback_proxy: false,
+            loopback_proxy_limit: None,
             handshake_rate,
             handshakes: ServerHandshakes::new(identity, retry),
             counters: EndpointCounters::default(),
@@ -380,7 +380,7 @@ impl ServerEndpoint {
     // burst capacity `2 * handshake_rate`, maintaining at most `MAX_BUCKETS` (4096)
     // prefixes in LRU order (`allowHandshake`).
     fn allow_handshake(&mut self, addr: SocketAddr, now: f64) -> bool {
-        let key = Self::network_prefix(self.loopback_proxy, addr.ip());
+        let key = Self::network_prefix(self.loopback_proxy_limit.is_some(), addr.ip());
         let rate = self.handshake_rate;
         let burst = rate * 2.0;
         // Move an existing prefix bucket to the back of the VecDeque (most-recently-used),
@@ -436,13 +436,13 @@ impl ServerEndpoint {
     // `max_sessions_per_prefix`. Local clients (except proxy traffic) are exempt. A session
     // with the same `client_id` is not counted against its own reconnect.
     fn crowded(&self, addr: SocketAddr, client_id: &[u8; 32]) -> bool {
-        let Some(limit) = self.max_sessions_per_prefix else {
-            return false;
+        let limit = if loopback_ip(addr.ip()) {
+            self.loopback_proxy_limit
+        } else {
+            self.max_sessions_per_prefix
         };
-        if !self.loopback_proxy && loopback_ip(addr.ip()) {
-            return false;
-        }
-        let prefix = Self::network_prefix(self.loopback_proxy, addr.ip());
+        let Some(limit) = limit else { return false };
+        let prefix = Self::network_prefix(self.loopback_proxy_limit.is_some(), addr.ip());
         let mut count = 0usize;
         for session in self.sessions.values() {
             if session.connection.closed.is_none()
@@ -501,7 +501,7 @@ impl ServerEndpoint {
             let session_id = u32::from_le_bytes(recv_bytes);
             // A path change must respect the destination network's cap too.
             // Leave the old path usable if the new network is already full.
-            if self.loopback_proxy && self.sessions.get(&session_id).is_some_and(|session| {
+            if self.loopback_proxy_limit.is_some() && self.sessions.get(&session_id).is_some_and(|session| {
                 session.connection.path != from && self.crowded(from, &session.client.id)
             }) {
                 self.counters.rate_limited = self.counters.rate_limited.saturating_add(1);
@@ -527,7 +527,7 @@ impl ServerEndpoint {
             // address, update the cached prefix and notify the host via `on_path`.
             let new_path = session.connection.path;
             if new_path != prev_path {
-                session.prefix = Self::network_prefix(self.loopback_proxy, new_path.ip());
+                session.prefix = Self::network_prefix(self.loopback_proxy_limit.is_some(), new_path.ip());
                 sink.on_path(session_id, new_path, prev_path);
             }
             // If processing the packet closed the connection (e.g., peer `CLOSE` frame or
@@ -580,7 +580,7 @@ impl ServerEndpoint {
         self.counters.initiations = self.counters.initiations.saturating_add(1);
         let require_retry = self.under_load(now);
         let source = direct_source_key(self.local_port, from);
-        let prefix = Self::network_prefix(self.loopback_proxy, from.ip());
+        let prefix = Self::network_prefix(self.loopback_proxy_limit.is_some(), from.ip());
         // Stamp `transport: { probing: 1 }` onto the server hello object so clients
         // know this endpoint supports BFE-UDP/1 path probing and migration.
         let mut hello = sink.on_hello();
@@ -691,7 +691,7 @@ impl ServerEndpoint {
                         local_session: session_id,
                         remote_session,
                         client,
-                        prefix: Self::network_prefix(self.loopback_proxy, from.ip()),
+                        prefix: Self::network_prefix(self.loopback_proxy_limit.is_some(), from.ip()),
                         connection,
                         confirm_bytes: completed.confirm,
                         draining_until: Some(now + DRAIN_MS),
@@ -717,7 +717,7 @@ impl ServerEndpoint {
             local_session: session_id,
             remote_session,
             client: client.clone(),
-            prefix: Self::network_prefix(self.loopback_proxy, from.ip()),
+            prefix: Self::network_prefix(self.loopback_proxy_limit.is_some(), from.ip()),
             connection,
             confirm_bytes: completed.confirm,
             draining_until: None,
@@ -1062,7 +1062,7 @@ mod tests {
         let identity = Identity::from_seed([11; 32]);
         let mut server = ServerEndpoint::new(identity.clone(), RetryTokens::from_secret([12; 32], 10_000.),
             18451, 8, Some(1), 8.);
-        server.loopback_proxy = true;
+        server.loopback_proxy_limit = Some(1);
         let mut sink = TestServerSink::new();
         let host = SocketAddr::from(([127, 0, 0, 1], 18451));
         let proxy = SocketAddr::from(([127, 0, 0, 2], 9000));

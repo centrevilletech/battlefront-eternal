@@ -722,7 +722,7 @@ pub struct ServerEntry {
     // Base64-encoded 44-byte SPKI DER Ed25519 public key of the server.
     #[serde(rename = "publicKey", default)]
     pub public_key: Option<String>,
-    // Lowest measured TCP connect latency in milliseconds (`None` if unreachable).
+    // Local TCP connect or end-to-end UDP path measurement in milliseconds.
     #[serde(rename = "latencyMs", default)]
     pub latency_ms: Option<u32>,
     /// The server asks joining players for a password (`password: true`; any
@@ -1023,6 +1023,17 @@ impl ServerBrowser {
     // True while an async master or LAN discovery request is in flight (`this.busy`).
     pub fn is_busy(&self) -> bool {
         self.busy
+    }
+
+    pub(crate) fn apply_ping(&mut self, token: u64, id: &str, ms: u32) -> bool {
+        if self.loads != token || self.source != Source::Internet || self.busy || !self.stale.is_empty() {
+            return false;
+        }
+        let Some(row) = self.servers.iter_mut().find(|s| s.id == id && crate::relay_ping::eligible(s))
+            else { return false };
+        row.latency_ms = Some(ms);
+        self.keep_selection();
+        true
     }
 
     // Monotonic token of the latest `begin_refresh` call.

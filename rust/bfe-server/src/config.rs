@@ -238,6 +238,8 @@ pub struct ServerConfig {
     pub relay_policy: String,
     /// Public UDP address of a tunnel terminating on IPv4 loopback.
     pub external_endpoint: Option<SocketAddrV4>,
+    /// Optional shared session limit for forwarded players, independent of TURN.
+    pub tunnel_session_limit: Option<usize>,
     /// Runtime-only error. A bad override must not open a tunnel with unintended settings.
     pub external_env_error: Option<&'static str>,
     /// Whether to enforce the signed master ban list (`defaults.honorGlobalBans`).
@@ -369,6 +371,7 @@ impl Default for ServerConfig {
             online_notice_accepted: false,
             relay_policy: "auto".to_string(),
             external_endpoint: None,
+            tunnel_session_limit: None,
             external_env_error: None,
             honor_global_bans: true,
             moderation: Default::default(),
@@ -424,20 +427,7 @@ const ENDPOINT_ERROR: &str = "externalEndpoint must be a public IPv4 address and
 /// special-purpose ranges here without changing ordinary ICE candidate handling.
 /// This checks the address class only. Ownership and reachability need a real join.
 fn valid_external_endpoint(addr: &SocketAddrV4) -> bool {
-    let ip = addr.ip();
-    addr.port() != 0
-        && !ip.is_private()
-        && !ip.is_loopback()
-        && !ip.is_link_local()
-        && !ip.is_documentation()
-        && !matches!(
-            ip.octets(),
-            [0 | 224..=255, ..] // this network, multicast and reserved
-                | [100, 64..=127, ..] // shared address space
-                | [192, 0, 0, _] // protocol assignments
-                | [192, 88, 99, _] // deprecated 6to4 relay
-                | [198, 18..=19, ..] // benchmarking
-        )
+    addr.port() != 0 && bfe_online::relay_ping::public_ipv4(*addr.ip())
 }
 
 /// Parse a tunnel provider's fixed UDP endpoint without resolving hostnames.
@@ -449,6 +439,11 @@ pub fn parse_external_endpoint(text: &str) -> Result<SocketAddrV4, String> {
 }
 
 impl ServerConfig {
+    /// Preserve a stricter per-address default unless the host opts into a separate cap.
+    pub fn tunnel_limit(&self) -> usize {
+        self.tunnel_session_limit.unwrap_or(self.max_players_per_address.unwrap_or(8).min(8))
+    }
+
     /// Check the effective policy after all overrides, including on restart.
     pub fn check_external(&self) -> Result<(), String> {
         if let Some(error) = self.external_env_error {
@@ -458,7 +453,13 @@ impl ServerConfig {
             if self.external_endpoint.is_some() {
                 return Err("externalEndpoint requires relayPolicy external".into());
             }
+            if self.tunnel_session_limit.is_some() {
+                return Err("tunnelSessionLimit requires relayPolicy external".into());
+            }
             return Ok(());
+        }
+        if !(1..=64).contains(&self.tunnel_limit()) {
+            return Err("tunnelSessionLimit must be between 1 and 64".into());
         }
         let addr = self.external_endpoint.ok_or("external requires externalEndpoint")?;
         if !valid_external_endpoint(&addr) {
@@ -575,6 +576,9 @@ impl ServerConfig {
         }
         if let Some(n) = number("maxPlayers", 1..=64, &mut bad) {
             cfg.max_players = Some(n as usize);
+        }
+        if let Some(n) = number("tunnelSessionLimit", 1..=64, &mut bad) {
+            cfg.tunnel_session_limit = Some(n as usize);
         }
         if let Some(n) = number("maxPlayersPerAddress", 1..=u32::MAX as u64, &mut bad) {
             cfg.max_players_per_address = Some(n as usize);
@@ -700,6 +704,7 @@ impl ServerConfig {
             "onlineNoticeAccepted",
             "relayPolicy",
             "externalEndpoint",
+            "tunnelSessionLimit",
             "honorGlobalBans",
             "maxPlayers",
             "maxPlayersPerAddress",
@@ -827,6 +832,9 @@ impl ServerConfig {
         }
         if let Some(max_players) = self.max_players {
             map.insert("maxPlayers".to_string(), json!(max_players));
+        }
+        if let Some(limit) = self.tunnel_session_limit {
+            map.insert("tunnelSessionLimit".into(), json!(limit));
         }
         if let Some(max_per_addr) = self.max_players_per_address {
             map.insert("maxPlayersPerAddress".to_string(), json!(max_per_addr));

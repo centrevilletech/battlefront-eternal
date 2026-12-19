@@ -42,7 +42,8 @@ configured, `fault` when `config.json` cannot be read or admission fails.
 | `minimumStandingDays` | `0` | Minimum whole days in good standing, 0 to 3650. Positive values require `verifiedOnly` |
 | `banOutagePolicy` | `"continue"` | `"continue"` enforces valid lists. `"requireFresh"` pauses new admissions when any enabled list is unavailable. The latter requires online use and at least one feed |
 | `maxPlayers` | `64` | Maximum concurrent connected players (`1..=64`) |
-| `maxPlayersPerAddress` | `8` | Maximum concurrent sessions per IPv4 address or IPv6 `/64` prefix. All tunnel sessions share one limit |
+| `maxPlayersPerAddress` | `8` | Maximum concurrent sessions per IPv4 address or IPv6 `/64` prefix. |
+| `tunnelSessionLimit` | smaller of `8` and `maxPlayersPerAddress` | External mode only. Sets the shared tunnel capacity (1 to 64) without changing the per-network limit on TURN |
 | `stateBytesPerSecond` | `100000` | Per-peer outgoing state budget in bytes/s (`16384..=1048576`) |
 | `autoSpawn` | `false` | Spawns newly joined players immediately |
 | `padAimAssist` | `false` | Allows controller reticle slowdown on a visible enemy for players who enable it. Online shots always use ordinary server hit rules. |
@@ -177,7 +178,9 @@ Classic or GameSpy connections.
    tunnel alone.
 2. Run `bfeserver`, choose **5  Relay policy**, enter `external` and give
    the provider's public `IPv4:port`. **Never enter your home IP.** The
-   server gives this value to joining clients. The menu sets loopback
+   server gives this value to browsers and joining clients. Check the
+   displayed address against your provider dashboard before typing `yes`.
+   The menu sets loopback
    binding and turns off LAN discovery. Alternatively, merge these keys
    into your existing `config.json`, replacing the placeholder with the
    provider's numeric address and port. Hostnames and documentation
@@ -211,11 +214,30 @@ Classic or GameSpy connections.
    If the provider goes offline, affected players may need to rejoin.
    Update `externalEndpoint` and restart if the provider changes the address.
 
+**Provider downtime.** In live administration (menu **9**), choose **t**
+and type `pause`. This stops sending the tunnel address in new browser
+and join responses. The command line equivalent is
+
+```sh
+bfeserver --admin '{"action":"tunnel-offers","enabled":false}'
+```
+
+Use `resume` or set `enabled` to `true` to offer the tunnel again.
+Check `network.tunnelOffersEnabled`, `network.tunnelSessions` and
+`network.turnSessions` in admin status. Pausing preserves active sessions
+and previously issued addresses. It does not shut down the agent.
+Existing players on a failed route may have to rejoin through TURN.
+If TURN is unavailable too, new joins cannot connect. A process restart
+restores the configured policy. For a permanent change, switch back as
+described below.
+
 **Moderation.** The forwarder hides original addresses. All tunnel players
-share one `maxPlayersPerAddress` limit (8 by default), one password retry
-cooldown and one network for kick votes. Operator status shows the shared
-limit in `network.tunnelSessionLimit`. Raising the limit also raises it
-for each TURN network. Active `localModeration.blockedNetworks` entries
+share one password retry cooldown and one network for kick votes.
+Operator status shows their shared cap in `network.tunnelSessionLimit`.
+For example, set `tunnelSessionLimit` to 24 to allow up to 24 tunnel
+sessions while keeping `maxPlayersPerAddress` at 8 for TURN networks.
+The server's player and spectator limits still apply.
+Active `localModeration.blockedNetworks` entries
 prevent external startup. Use another policy if you need those blocks.
 Identity bans, passwords and the overall player limit still apply.
 
@@ -223,7 +245,7 @@ Identity bans, passwords and the overall player limit still apply.
 overrides and select another policy in option **5**. Confirm the change.
 `always` keeps loopback binding. `auto` and `never` listen on all interfaces
 and may expose your host address. Discovery stays off. If editing by hand,
-remove `externalEndpoint` and review `bind` and `discovery` before restarting.
+remove `externalEndpoint` and `tunnelSessionLimit` and review `bind` and `discovery` before restarting.
 
 Thanks to Moreau / SERVEUR-FRANCE for the original tunnel patch and tests.
 
@@ -255,5 +277,5 @@ heap allocations on the transport packet path.
   host waits for the endpoint to close either way.)
 - `POST /admin`: bearer-authenticated (`operator-token`, mode `0600`) JSON
   actions (`status`, `kick`, `ban`, `unban`, `stats`, `metrics`, `message`, `restart`,
-  `stop`, `reports`, `resolve-report`) backed by `operator.sqlite` (`bans`, `scores`, `reports` and `audit` tables in
+  `stop`, `reports`, `resolve-report`, `tunnel-offers`) backed by `operator.sqlite` (`bans`, `scores`, `reports` and `audit` tables in
   WAL mode).

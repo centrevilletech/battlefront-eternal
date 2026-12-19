@@ -119,6 +119,11 @@ impl OperatorControl for ServiceControl {
         online.map_or(Value::Null, |online| online.reachability())
     }
 
+    fn set_tunnel_offers(&self, enabled: bool) -> Result<(), String> {
+        let online = self.online.lock().map_err(|_| "Online service unavailable")?;
+        online.as_ref().ok_or("No online server running")?.set_tunnel_offers(enabled)
+    }
+
     /// Kicks a player from the active UDP game server (`network?.kick(cmd.id, cmd.reason)`).
     fn kick(&self, id: &str, reason: &str) {
         if let Some(l) = self.local.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
@@ -232,7 +237,7 @@ fn plain_admission(err: &str, config: &ServerConfig) -> String {
 /// Interactive live server administration submenu (`async function adminMenu(io)`).
 fn admin_menu(stdin: &mut io::StdinLock<'_>, directory: &Path, port: u16) -> io::Result<()> {
     println!(
-        "1  Status and players\n2  Kick player\n3  Ban identity\n4  Unban identity\n5  Player statistics\n6  Server message\n7  Restart match\n8  Player reports\n9  Resolve report"
+        "1  Status and players\n2  Kick player\n3  Ban identity\n4  Unban identity\n5  Player statistics\n6  Server message\n7  Restart match\n8  Player reports\n9  Resolve report\nt  Pause or resume tunnel offers"
     );
     let choice = prompt(stdin, "Admin choice: ")?;
     let request = match choice.as_str() {
@@ -275,6 +280,11 @@ fn admin_menu(stdin: &mut io::StdinLock<'_>, directory: &Path, port: u16) -> io:
             let decision = prompt(stdin, "Decision (reviewed, dismissed, inconclusive) ")?;
             Some(json!({"action":"resolve-report","number":number,"decision":decision}))
         }
+        "t" => match prompt(stdin, "New joins only. Type pause for TURN only, or resume for tunnel and TURN: ")?.as_str() {
+            "pause" => Some(json!({"action":"tunnel-offers","enabled":false})),
+            "resume" => Some(json!({"action":"tunnel-offers","enabled":true})),
+            _ => None,
+        },
         _ => None,
     };
     if let Some(req) = request {
@@ -307,7 +317,12 @@ fn edit_relay(config: &mut ServerConfig, mut ask: impl FnMut(&str) -> Option<Str
                  Players receive the tunnel address. Never enter your home address.\n\
                  Tunnel provider's public UDP address (IPv4:port): ",
             ).ok_or("Cancelled")?;
-            next.external_endpoint = Some(bfe_server::config::parse_external_endpoint(endpoint.trim())?);
+            let endpoint = bfe_server::config::parse_external_endpoint(endpoint.trim())?;
+            let confirm = format!("Joining players will receive {endpoint}. Check it against the provider dashboard. Type yes to save: ");
+            if ask(&confirm).as_deref() != Some("yes") {
+                return Err("Cancelled".into());
+            }
+            next.external_endpoint = Some(endpoint);
             next.bind = Some("127.0.0.1".into());
             next.discovery = false;
         }
@@ -322,6 +337,7 @@ fn edit_relay(config: &mut ServerConfig, mut ask: impl FnMut(&str) -> Option<Str
                     return Err("Cancelled".into());
                 }
                 next.external_endpoint = None;
+                next.tunnel_session_limit = None;
                 next.bind = (policy == "always").then(|| "127.0.0.1".into());
                 next.discovery = false;
             }
@@ -444,7 +460,7 @@ fn menu(directory: &Path, operator_port: u16) -> Result<(), String> {
                 }
                 if config.relay_policy == "external" {
                     println!("Forward UDP only to 127.0.0.1:{} (BFE_GAME_PORT overrides this port).", config.game_port.unwrap_or(18451));
-                    println!("Tunnel players share the maxPlayersPerAddress limit of {} sessions.", config.max_players_per_address.unwrap_or(8));
+                    println!("Tunnel players share a limit of {} sessions (tunnelSessionLimit).", config.tunnel_limit());
                     println!("Use option 4 for online listing. TURN may also carry game traffic.");
                 }
             }
@@ -1114,11 +1130,11 @@ mod tests {
     fn tunnel_menu_updates_listener_and_policy_together_without_enabling_listing() {
         let mut config = ServerConfig::default();
         let before = config.to_json_value();
-        for answers in [&["external"][..], &["external", "127.0.0.1:12"], &["unknown"]] {
+        for answers in [&["external"][..], &["external", "127.0.0.1:12"], &["external", "8.8.8.8:31143", "no"], &["unknown"]] {
             assert!(edit(&mut config, answers).is_err());
             assert_eq!(config.to_json_value(), before);
         }
-        edit(&mut config, &["external", " 8.8.8.8:31143 "]).unwrap();
+        edit(&mut config, &["external", " 8.8.8.8:31143 ", "yes"]).unwrap();
         assert_eq!(config.relay_policy, "external");
         assert_eq!(config.external_endpoint, Some("8.8.8.8:31143".parse().unwrap()));
         assert_eq!(config.bind.as_deref(), Some("127.0.0.1"));
@@ -1129,7 +1145,8 @@ mod tests {
     fn leaving_a_tunnel_needs_confirmation_and_removes_the_endpoint() {
         for policy in ["auto", "never", "always"] {
             let mut config = ServerConfig::default();
-            edit(&mut config, &["external", "8.8.8.8:31143"]).unwrap();
+            edit(&mut config, &["external", "8.8.8.8:31143", "yes"]).unwrap();
+            config.tunnel_session_limit = Some(16);
             let before = config.to_json_value();
             assert!(edit(&mut config, &[policy, "no"]).is_err());
             assert_eq!(config.to_json_value(), before);
