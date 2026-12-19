@@ -5,6 +5,7 @@
 # UPDATES under separate NEW and BUG FIXES headings. Lines starting with # are comments and are
 # not shown. Write them for each preview in the change that merges it; no dashes between words.
 New: Mods can read the Conversion Pack 2.0 installer and Dark Times II ZIP directly. Use the Unofficial v1.3 Patch ZIP in Featured for extra eras and modes.
+New: Dedicated servers can run custom Battlefront II eras. More community maps and armies work in both games. Choose Prepare again for older mods if prompted.
 New: Battlefront II has clearer control hints, counters and weapon icons with subtle fades. A red glow at the edges of the screen helps you spot incoming hits in both games.
 New: Update your dedicated server along with the game. This preview uses bfe-sim-49.
 Fixed: Easier ship boarding, smoother online flight, better vehicle use by bots and more room for walkers to turn away from walls.
