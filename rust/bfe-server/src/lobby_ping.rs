@@ -14,7 +14,31 @@ const WINDOW: Duration = Duration::from_secs(25);
 const VALID: Duration = Duration::from_secs(5);
 const LIMIT: usize = bfe_transport::turn::MAX_PERMISSIONS;
 
+#[derive(Clone, Copy)]
+pub(crate) enum BrowserSource {
+    Standard(Option<Ipv4Addr>),
+    Private(Ipv4Addr),
+}
+
+impl BrowserSource {
+    pub(crate) fn parse(signal: &serde_json::Value) -> Option<Self> {
+        let address = |name: &str| signal.get(name)?.as_str()?.parse::<Ipv4Addr>().ok()
+            .filter(|ip| bfe_online::relay_ping::public_ipv4(*ip));
+        match signal.get("latency")?.as_u64()? {
+            1 if signal.get("relayIp").is_none() => Some(Self::Standard(
+                if signal["ip"].is_null() { None } else { Some(address("ip")?) }
+            )),
+            2 if signal.get("ip").is_none() => Some(Self::Private(address("relayIp")?)),
+            _ => None,
+        }
+    }
+    pub(crate) fn ip(self) -> Option<Ipv4Addr> {
+        match self { Self::Standard(ip) => ip, Self::Private(ip) => Some(ip) }
+    }
+}
+
 struct Request {
+    version: u8,
     peer: String,
     nonce: String,
     ip: Option<Ipv4Addr>,
@@ -39,7 +63,7 @@ pub(crate) struct Lobby {
 impl Lobby {
     // One fixed-size reply for a challenge delivered over authenticated
     // signalling. Never echo arbitrary data. TURN must match the permitted
-    // browser relay IP, while a local tunnel hides that IP.
+    // browser source IP, while a local tunnel hides that IP.
     pub fn take(&mut self, request: &[u8], ip: Option<Ipv4Addr>) -> Option<String> {
         if request.len() != 36 || !request.starts_with(b"BFP?") { return None; }
         let index = self.tickets.iter().position(|t|
@@ -57,7 +81,7 @@ impl Lobby {
             until: req.until,
         };
         if master.signal(&req.peer, &serde_json::json!({
-            "type":"answer", "latency":2, "nonce":req.nonce, "endpoint":addr,
+            "type":"answer", "latency":req.version, "nonce":req.nonce, "endpoint":addr,
             "query":ticket.query, "reply":ticket.reply
         })) {
             self.tickets.push(ticket);
@@ -67,9 +91,11 @@ impl Lobby {
 
 impl UdpGameServer {
     pub(crate) fn browser_request(
-        &mut self, master: &MasterClient, peer: &str, nonce: &str, ip: Option<Ipv4Addr>,
+        &mut self, master: &MasterClient, peer: &str, nonce: &str, source: BrowserSource,
         endpoint: Option<SocketAddr>, now: Instant,
     ) -> bool {
+        let ip = source.ip();
+        let version = match source { BrowserSource::Standard(_) => 1, BrowserSource::Private(_) => 2 };
         let lobby = &mut self.lobby;
         if lobby.requests.len() >= LIMIT || lobby.requests.iter().any(|r| r.peer == peer) {
             return false;
@@ -78,7 +104,7 @@ impl UdpGameServer {
         if now.duration_since(first) >= WINDOW { return false; }
         let i = lobby.requests.len();
         lobby.requests.push(Request {
-            peer: peer.into(), nonce: nonce.into(), ip, until: now + VALID, waiting: ip.is_some(),
+            peer: peer.into(), nonce: nonce.into(), version, ip, until: now + VALID, waiting: ip.is_some(),
         });
         if let Some(addr) = endpoint {
             lobby.answer(master, i, addr, false);
@@ -124,6 +150,20 @@ pub(crate) fn allocate(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn browser_signals_cannot_mix_direct_and_private_fields() {
+        use serde_json::json;
+        for invalid in [
+            json!({"latency":1,"relayIp":"1.1.1.1"}),
+            json!({"latency":2,"ip":"1.1.1.1","relayIp":"1.1.1.1"}),
+            json!({"latency":2}), json!({"latency":3}),
+            json!({"latency":1,"ip":"10.0.0.1"}),
+            json!({"latency":2,"relayIp":"127.0.0.1"}),
+        ] { assert!(BrowserSource::parse(&invalid).is_none()); }
+        assert!(matches!(BrowserSource::parse(&json!({"latency":1,"ip":null})),
+            Some(BrowserSource::Standard(None))));
+    }
     use crate::identity::ServerIdentity;
     use std::net::{IpAddr, UdpSocket};
 
@@ -142,8 +182,8 @@ mod tests {
         let now = Instant::now();
         let peer = "1".repeat(64);
         let nonce = "2".repeat(32);
-        assert!(game.browser_request(&master, &peer, &nonce, Some(Ipv4Addr::LOCALHOST), None, now));
-        assert!(!game.browser_request(&master, &peer, &nonce, Some(Ipv4Addr::LOCALHOST), None, now));
+        assert!(game.browser_request(&master, &peer, &nonce, BrowserSource::Private(Ipv4Addr::LOCALHOST), None, now));
+        assert!(!game.browser_request(&master, &peer, &nonce, BrowserSource::Private(Ipv4Addr::LOCALHOST), None, now));
         game.open_relay(LOBBY, turn.control.local_addr().unwrap(), "player", "secret", &[turn.peer_ip]).unwrap();
         let ticket = loop {
             assert!(now.elapsed() < Duration::from_secs(3));
@@ -160,6 +200,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(1));
         };
         let route = turn.relayed.local_addr().unwrap();
+        assert_eq!(ticket["latency"], 2);
         assert_eq!(ticket["endpoint"], route.to_string());
         let query = ticket["query"].as_str().unwrap().as_bytes();
         client.send_to(query, route).unwrap();
@@ -184,7 +225,7 @@ mod tests {
         assert!(answers.try_recv().is_err());
         // A later browser needs its own permission on the existing relay.
         let second = Ipv4Addr::new(192, 0, 2, 88);
-        assert!(!game.browser_request(&master, &"3".repeat(64), &nonce, Some(second), None, Instant::now()));
+        assert!(!game.browser_request(&master, &"3".repeat(64), &nonce, BrowserSource::Standard(Some(second)), None, Instant::now()));
         game.browser_ready(&master, Instant::now());
         assert!(answers.try_recv().is_err());
         loop {

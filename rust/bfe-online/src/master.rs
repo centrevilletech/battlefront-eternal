@@ -14,7 +14,7 @@ use ureq::Agent;
 
 use crate::browser::ServerEntry;
 use crate::identity::{is_lower_hex_64, PlayerIdentity};
-use crate::ping::{with_latency, PING_TIMEOUT};
+use crate::ping::{directory_latency, PING_TIMEOUT};
 
 // Production master server URL (`DEFAULT_MASTER` in the online master client).
 pub const DEFAULT_MASTER_URL: &str = "https://online.battlefronteternal.com";
@@ -278,7 +278,7 @@ impl MasterClient {
                 row.port = None;
             }
         }
-        Ok(with_latency(servers, self.ping_timeout))
+        Ok(directory_latency(servers, self.ping_timeout))
     }
 
     // Fetches `GET /v1/servers/:id` (`serverInfo` in the online master client).

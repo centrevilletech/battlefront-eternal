@@ -2227,7 +2227,10 @@ impl BattleController {
         // Targets in order: the listing's endpoints (or the LAN/direct address),
         // then an explicit override, then a `HOST:PORT` server id or `BFE_SERVER_TARGET`.
         let mut targets = launch.direct_targets();
-        if targets.is_empty() {
+        // Explicit fallback addresses must not bypass a relay-only listing.
+        let relay_only = launch.kind == bfe_shell::screens::MultiplayerKind::Online
+            && bfe_online::relay_ping::always_relay();
+        if targets.is_empty() && !relay_only {
             targets.extend(server_address.or_else(|| {
                 if launch.server_id.contains(':') && launch.server_id != "host:local" {
                     Some(launch.server_id.clone())

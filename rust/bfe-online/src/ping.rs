@@ -117,7 +117,18 @@ pub fn measure_server_latency(server: &ServerEntry, timeout: Duration) -> Option
 // `with_latency`).
 // Preserves the input `servers` ordering while avoiding spawning unbounded OS
 // threads when the master listing contains many servers.
-pub fn with_latency(mut servers: Vec<ServerEntry>, timeout: Duration) -> Vec<ServerEntry> {
+pub fn with_latency(servers: Vec<ServerEntry>, timeout: Duration) -> Vec<ServerEntry> {
+    measure_rows(servers, timeout, None)
+}
+
+// Only the directory follows the online browser privacy preference. Check
+// it again before each queued connection in case Options changed mid-refresh.
+pub(crate) fn directory_latency(servers: Vec<ServerEntry>, timeout: Duration) -> Vec<ServerEntry> {
+    measure_rows(servers, timeout, Some(crate::relay_ping::Policy::current()))
+}
+
+fn measure_rows(mut servers: Vec<ServerEntry>, timeout: Duration,
+    policy: Option<crate::relay_ping::Policy>) -> Vec<ServerEntry> {
     if servers.is_empty() {
         return servers;
     }
@@ -135,6 +146,7 @@ pub fn with_latency(mut servers: Vec<ServerEntry>, timeout: Duration) -> Vec<Ser
                     if i >= servers_ref.len() {
                         break;
                     }
+                    if policy.is_some_and(|p| !p.direct()) { break; }
                     let ms = measure_server_latency(&servers_ref[i], timeout);
                     local.push((i, ms));
                 }

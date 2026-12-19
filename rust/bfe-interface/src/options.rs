@@ -18,8 +18,8 @@ pub struct PageDef {
     pub title_key: &'static str,
 }
 
-/// The four option sub-pages (`PAGES`).
-pub const PAGES: [PageDef; 4] = [
+/// The option sub-pages (`PAGES`).
+pub const PAGES: [PageDef; 5] = [
     // Gameplay rules, bot difficulty/mode/size, HUD stats line, and 60 Hz simulation rate.
     PageDef {
         id: "game",
@@ -43,6 +43,11 @@ pub const PAGES: [PageDef; 4] = [
         id: "controls",
         title: "CONTROL OPTIONS",
         title_key: "ifs.GameOpt.pc_optionstitle",
+    },
+    PageDef {
+        id: "online",
+        title: "ONLINE OPTIONS",
+        title_key: "ifs.onlineopt.title",
     },
 ];
 
@@ -754,7 +759,7 @@ impl OptionSpec {
 }
 
 /// Option specifications in menu order.
-pub const OPTIONS: [OptionSpec; 75] = [
+pub const OPTIONS: [OptionSpec; 77] = [
     // 1..6: Starfighter & key bindings
     // 1. `flightFirstPerson`: starfighter cockpit camera preference (`game` page, live toggle).
     // Default: `false` (3rd-person chase camera); toggles cockpit view in starfighters.
@@ -1633,10 +1638,19 @@ pub const OPTIONS: [OptionSpec; 75] = [
         ApplyMode::Live,
         None,
     ),
+    OptionSpec::choice(
+        "serverBrowserPrivacy", "online", "SERVER BROWSER PRIVACY", None, ApplyMode::Live, None,
+        &[
+            ChoiceItem::s("standard", "STANDARD"),
+            ChoiceItem::s("private", "PRIVATE"),
+            ChoiceItem::s("disabled", "DISABLED"),
+        ],
+    ),
+    OptionSpec::toggle("alwaysUseRelay", "online", "ALWAYS USE RELAY", None, ApplyMode::Live, None),
 ];
 
 /// Keys in [`OPTIONS`] (`OPTION_KEYS`), in exact table order.
-pub const OPTION_KEYS: [&str; 75] = [
+pub const OPTION_KEYS: [&str; 77] = [
     // 1..6: Starfighter camera, key binding maps, and flight controls.
     "flightFirstPerson",
     "keyBindings",
@@ -1719,6 +1733,8 @@ pub const OPTION_KEYS: [&str; 75] = [
     "mouseSensitivity",
     "invertMouse",
     "turretTurnAssist",
+    "serverBrowserPrivacy",
+    "alwaysUseRelay",
 ];
 
 /// Settings keys edited by the profile screen (`PROFILE_KEYS`).
@@ -1791,6 +1807,15 @@ pub fn option_note(
     };
     // The notes of rows with their own (`note`).
     let custom = match key {
+        "serverBrowserPrivacy" => match settings.get_string(key).as_str() {
+            "standard" => "PING CHECKS CAN REVEAL YOUR IP TO SERVERS EVEN IF YOU RELAY GAMEPLAY",
+            "private" => "PING THROUGH A RELAY TO HIDE YOUR IP FROM HOSTS. DIRECT-ONLY PINGS STAY BLANK",
+            _ => "SKIP AUTOMATIC PING CHECKS IN THE ONLINE SERVER LIST",
+        }.to_string(),
+        "alwaysUseRelay" if settings.get_bool(key) =>
+            "RELAY ONLINE JOINS. DIRECT-ONLY SERVERS ARE UNAVAILABLE. PINGS ARE SEPARATE".to_string(),
+        "alwaysUseRelay" =>
+            "ALLOW DIRECT OR RELAYED ONLINE JOINS. A RELAY CAN ADD LAG".to_string(),
         "vrHudScale" => "LARGER PANELS MOVE TOWARD THE EDGES. AIM AND WORLD MARKERS STAY IN PLACE".to_string(),
         "ambientOcclusion" => "SOFT CONTACT SHADOWS ON WGPU. MAP DEFAULT FOLLOWS MOD SETTINGS AND IS OFF ON STOCK MAPS".to_string(),
         "renderScale" if active_renderer_id() == "openxr" =>
@@ -1965,7 +1990,7 @@ mod tests {
 
     #[test]
     fn every_settings_key_is_present_with_default_and_page() {
-        assert_eq!(DEFAULTS.len(), 77);
+        assert_eq!(DEFAULTS.len(), 79);
         for def in DEFAULTS {
             assert!(
                 default_for(def.key).is_some(),

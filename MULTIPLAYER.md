@@ -372,13 +372,15 @@ lists the information to provide when collecting personal data.
 
 ### Ping and missing content
 
-The desktop client measures ping on the player's machine. For listed game
-addresses it takes the lowest TCP connect time. For a supporting relayed
-server it times a UDP round trip through a client TURN relay and the
-server's TURN relay or tunnel. The game server sees the player's directory
-identity and the client relay's address. If the client relay is unavailable,
-the browser shows a dash and makes no direct attempt. Joining is separate
-and can expose the player's address. The extra relay can affect the reading.
+Online Options separates browser privacy from gameplay routing. Standard
+measures a TCP connection to a listed address or a UDP round trip through
+the server's relay or tunnel. This can reveal the player's IP address.
+Private sends relay checks through an extra client TURN allocation, which
+can increase ping. Direct-only listings stay blank. Disabled skips native
+online ping checks. Both UDP modes share the player's directory identity.
+Always Use Relay is off by default. When enabled, native online joins use
+a client relay and fail if a relayed connection is unavailable. This does
+not change the browser preference, LAN or manual Direct Connect.
 See [relay ping](docs/server-browser.md#relay-ping) for limits and timing. Geographic
 estimates may seed sorting later, but they must be labeled estimates and give
 way to measured ping.

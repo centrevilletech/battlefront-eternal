@@ -6,7 +6,7 @@ use crate::master_client::SignalEnvelope;
 use crate::network_contract::NetworkContract;
 use crate::online_server::OnlineServer;
 use crate::udp_server::UdpGameServer;
-use bfe_online::relay_ping::BrowserPings;
+use bfe_online::relay_ping::{set_preferences, BrowserPings, PingMode};
 use bfe_online::{ServerBrowser, ServerEntry};
 use serde_json::{json, Value};
 use std::io::{Read, Write};
@@ -16,11 +16,26 @@ use std::time::{Duration, Instant};
 
 #[test]
 #[ignore = "requires isolated coturn lab and disposable profile"]
-fn private_lobby_round_trip() {
+fn lobby_round_trip() {
     let var = |k| std::env::var(k).unwrap();
     let mode = var("BFE_TEST_ROUTE");
     let turn: SocketAddr = var("BFE_TEST_TURN").parse().unwrap();
     let tunnel: SocketAddr = var("BFE_TEST_TUNNEL").parse().unwrap();
+    let privacy = var("BFE_TEST_PRIVACY");
+    let policy = match privacy.as_str() {
+        "standard" => PingMode::Standard,
+        "private" => PingMode::Private,
+        "disabled" => PingMode::Disabled,
+        _ => panic!("unknown browser mode"),
+    };
+    set_preferences(policy, false);
+    let disabled = matches!(policy, PingMode::Disabled);
+    let private = matches!(policy, PingMode::Private);
+    let sender = if private {
+        turn.ip()
+    } else {
+        var("BFE_TEST_PLAYER_IP").parse().unwrap()
+    };
     let master = var("BFE_MASTER_URL");
     let listener = TcpListener::bind(
         master
@@ -109,10 +124,12 @@ fn private_lobby_round_trip() {
     let mut tickets = 0;
     let mut turn_answer = false;
     let mut tunnel_answer = false;
-    let blank = matches!(mode.as_str(), "no-client-relay" | "both-down" | "echo");
+    let expect_offer = !disabled && (!private || mode != "no-client-relay");
+    let blank = !expect_offer || matches!(mode.as_str(), "both-down" | "echo");
     while start.elapsed() < Duration::from_secs(5) {
         pings.poll(&mut browser);
         if let Ok((mut stream, _)) = listener.accept() {
+            assert!(!disabled, "disabled browser contacted the directory");
             stream.set_nonblocking(false).unwrap();
             stream
                 .set_read_timeout(Some(Duration::from_secs(1)))
@@ -125,9 +142,20 @@ fn private_lobby_round_trip() {
                     serde_json::from_str(ws.read().unwrap().to_text().unwrap()).unwrap();
                 let payload = msg["payload"].as_str().unwrap();
                 let body: Value = serde_json::from_str(payload).unwrap();
-                assert_eq!(body["relayIp"], turn.ip().to_string());
-                assert_eq!(body["latency"], 2);
-                assert_eq!(body.as_object().unwrap().len(), 3);
+                if private {
+                    assert_eq!(body["relayIp"], sender.to_string());
+                    assert_eq!(body["latency"], 2);
+                    assert!(body.get("ip").is_none());
+                } else {
+                    assert_eq!(body["latency"], 1);
+                    assert!(body.get("relayIp").is_none());
+                    if mode == "no-client-relay" {
+                        assert!(body["ip"].is_null());
+                    } else {
+                        assert_eq!(body["ip"], sender.to_string());
+                    }
+                }
+                assert!(body.as_object().unwrap().len() <= 3);
                 assert_eq!(msg["to"], server.id);
                 offers += 1;
                 server.handle_signal(&SignalEnvelope {
@@ -180,7 +208,7 @@ fn private_lobby_round_trip() {
                 .unwrap();
         }
         if let Ok((n, from)) = front.recv_from(&mut buf) {
-            assert_eq!(from.ip(), turn.ip(), "a direct packet reached the tunnel");
+            assert_eq!(from.ip(), sender, "unexpected source at the tunnel");
             origin = Some(from);
             match mode.as_str() {
                 "silent" | "both-down" => {}
@@ -202,20 +230,18 @@ fn private_lobby_round_trip() {
         std::thread::sleep(Duration::from_millis(1));
     }
     let measured = browser.servers()[0].latency_ms;
-    eprintln!("ROUTE {mode} offers={offers} tickets={tickets} credentials={credentials} tunnel_ticket={tunnel_answer} TURN_ticket={turn_answer} rtt_ms={measured:?}");
+    eprintln!("ROUTE {mode} privacy={privacy} offers={offers} tickets={tickets} credentials={credentials} tunnel_ticket={tunnel_answer} TURN_ticket={turn_answer} rtt_ms={measured:?}");
     assert_eq!(measured.is_none(), blank);
-    assert_eq!(offers, usize::from(mode != "no-client-relay"));
-    assert_eq!(
-        tunnel_answer,
-        external && !matches!(mode.as_str(), "paused" | "no-client-relay")
-    );
+    assert_eq!(offers, usize::from(expect_offer));
+    assert_eq!(tunnel_answer, expect_offer && external && mode != "paused");
     assert_eq!(origin.is_some(), tunnel_answer && !proxy);
     assert_eq!(
         turn_answer,
-        matches!(
-            mode.as_str(),
-            "auto" | "always" | "paused" | "silent" | "external"
-        )
+        expect_offer
+            && matches!(
+                mode.as_str(),
+                "auto" | "always" | "paused" | "silent" | "external"
+            )
     );
     let mut game = game.lock().unwrap();
     assert_eq!(game.endpoint.total_sessions(), 0);
@@ -232,11 +258,18 @@ fn private_lobby_round_trip() {
 #[ignore = "requires isolated coturn and an independent local UDP proxy"]
 fn tunnel_join_then_turn_reconnect() {
     use crate::udp_server::{RelayEvent, WRONG_PASSWORD};
+    use bfe_transport::connection::Lane;
     use bfe_transport::crypto::Identity;
-    use bfe_transport::endpoint::Endpoint;
+    use bfe_transport::endpoint::{ClientRelay, Endpoint, Rendezvous};
     let var = |k| std::env::var(k).unwrap();
     let turn: SocketAddr = var("BFE_TEST_TURN").parse().unwrap();
     let tunnel = var("BFE_TEST_TUNNEL");
+    let private = var("BFE_TEST_PRIVACY") == "private";
+    let peer = if private {
+        turn.ip()
+    } else {
+        var("BFE_TEST_PLAYER_IP").parse().unwrap()
+    };
     let identity = Identity::generate().unwrap();
     let server_id = identity.id;
     let mut game = UdpGameServer::bind(
@@ -264,13 +297,27 @@ fn tunnel_join_then_turn_reconnect() {
     let connect = |password: &str| {
         let hello = json!({"protocol":wire.protocol,"profile":wire.profile,
             "simulation":wire.simulation,"content":"fingerprint","password":password});
-        Endpoint::connect(
-            &tunnel,
-            player.clone(),
-            server_id,
-            hello.to_string().as_bytes(),
-        )
-        .unwrap()
+        let hello = hello.to_string();
+        if private {
+            let relay = ClientRelay::open(turn, "lab", &var("BFE_TEST_PASSWORD")).unwrap();
+            assert_eq!(relay.address().ip(), peer);
+            let (paths, candidates) = std::sync::mpsc::channel();
+            paths.send(tunnel.parse().unwrap()).unwrap();
+            Endpoint::relayed(
+                relay,
+                player.clone(),
+                server_id,
+                hello.as_bytes(),
+                Rendezvous {
+                    candidates,
+                    start: None,
+                    alive: Arc::new(()),
+                },
+            )
+            .unwrap()
+        } else {
+            Endpoint::connect(&tunnel, player.clone(), server_id, hello.as_bytes()).unwrap()
+        }
     };
     let pump = |game: &mut UdpGameServer, client: &mut Endpoint| -> Result<(), String> {
         let start = Instant::now();
@@ -287,12 +334,32 @@ fn tunnel_join_then_turn_reconnect() {
         }
         Ok(())
     };
+    let verify_traffic = |game: &mut UdpGameServer, client: &mut Endpoint| {
+        // A handshake alone does not prove that the selected route carries
+        // the application's event lane after TURN has bound its channel.
+        let event = br#"{"type":"routing-test"}"#;
+        assert!(game.send_events_bytes(&player.id_hex(), event));
+        game.flush();
+        let start = Instant::now();
+        let mut arrived = false;
+        while !arrived {
+            assert!(start.elapsed() < Duration::from_secs(2), "no game event");
+            client
+                .pump(&mut |lane, text, body, _| {
+                    arrived |= lane == Lane::Events && text && body == event;
+                })
+                .unwrap();
+            game.poll(|_| false);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    };
     assert!(pump(&mut game, &mut connect("wrong"))
         .unwrap_err()
         .contains(WRONG_PASSWORD));
     assert_eq!(game.player_count(), 0);
     let mut first = connect("local-test");
     pump(&mut game, &mut first).unwrap();
+    verify_traffic(&mut game, &mut first);
     assert_eq!(game.stats()[0]["net"]["path"]["kind"], "tunnel");
     assert_eq!(game.player_count(), 1);
     let profile = std::path::PathBuf::from(var("XDG_DATA_HOME"));
@@ -307,7 +374,7 @@ fn tunnel_join_then_turn_reconnect() {
         turn,
         "lab",
         &var("BFE_TEST_PASSWORD"),
-        &[var("BFE_TEST_PLAYER_IP").parse().unwrap()],
+        &[peer],
     )
     .unwrap();
     let start = Instant::now();
@@ -326,7 +393,9 @@ fn tunnel_join_then_turn_reconnect() {
     reconnect.pump(&mut |_, _, _, _| {}).unwrap();
     assert!(reconnect.add_candidate(relayed));
     pump(&mut game, &mut reconnect).unwrap();
+    verify_traffic(&mut game, &mut reconnect);
     assert_eq!(reconnect.path(), Some(relayed));
+    assert_eq!(game.stats()[0]["net"]["path"]["address"], peer.to_string());
     assert_eq!(game.stats()[0]["net"]["path"]["kind"], "relay");
     assert_eq!(game.player_count(), 1);
     assert_eq!(game.players(), vec![player.id_hex()]);

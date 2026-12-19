@@ -40,26 +40,38 @@ validating an `https:` URL.
 
 ### Relay ping
 
-When the Internet browser is open, the client checks native relay listings
-in the background. It starts with the selected row and checks up to 12
-servers per batch, at least 26 seconds apart. Each batch uses one short-lived
-client allocation on the directory's TURN service. The browser sends UDP
-only to that service. If the service cannot supply a distinct public relay
-address, the browser leaves the ping blank. It never retries directly.
+In **Options → Online Options**, set **Server Browser Privacy** to choose
+how the native Internet list measures ping. LAN and manual Direct Connect
+are separate.
 
-The version 2 latency offer contains a nonce and the relay's IPv4 address.
-The directory also passes along the player's signed identity. The game
-host and tunnel see the relay address in place of the player's public
-address. The directory and client TURN service still see the player's
-connection. Direct listings and actual joins use separate paths and can
-reveal the player's address.
+| Mode | What the browser sends | What a listed host can see |
+| --- | --- | --- |
+| Standard (default) | A TCP connection to a public listing or a UDP probe through the offered tunnel or server relay | Your IP address can be visible to the host and tunnel provider |
+| Private | A UDP probe through a separate client TURN allocation. Direct-only listings stay blank | The client relay address in place of your IP address |
+| Disabled | No automatic checks. The directory still supplies the list | No ping request |
 
-A supporting game server returns a short-lived query and a distinct
-expected reply. Timing starts when the browser sends the query through
-its TURN allocation. The packet travels through the offered tunnel or
-server relay to the game process. Timing stops when the matching reply
-comes back through the same path. This excludes signalling and allocation
-setup. The extra client relay can make the reading differ from in-game ping.
+Both UDP modes use signed directory signalling. Hosts receive the player's
+directory ID. The directory and connectivity services still see the player's
+connection. Standard uses a version 1 offer with the public IPv4 address
+obtained through STUN for TURN permissions. A tunnel can answer even without
+a STUN result. Private uses a version 2 offer with the client relay's
+address. If a distinct public relay address is unavailable, it skips the
+check. It never retries directly.
+
+The selected row goes first. Up to 12 relay listings are checked per batch,
+at least 26 seconds apart. Private shares one short-lived client allocation
+across that batch. Timing starts when the client sends the UDP query and
+ends on the expected reply from the same endpoint. The measurement includes
+the trip to the game process and back, excluding signalling and setup.
+The extra hop in Private can raise the reading.
+
+**Always Use Relay** is a separate option, off by default. When enabled,
+a native online join offers only the player's relay address and sends the
+game through TURN. Joining, spectating and reconnecting require a working
+IPv4 relay and a compatible server. Direct-only listings cannot be joined.
+A failed relay never triggers a direct retry. Choose Private or Disabled
+as well to keep Standard browser checks from exposing your address before
+you join.
 
 An external server may offer both its tunnel and TURN. The first valid
 result fills the ping column. Actual gameplay may choose a different path.

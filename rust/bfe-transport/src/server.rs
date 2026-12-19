@@ -1091,7 +1091,7 @@ mod tests {
         assert_eq!(server.session(sink.sessions[1]).unwrap().connection.path, turn);
         server.receive(&packet, turn, 36., &mut sink);
         assert_eq!(sink.messages.len(), 1);
-        server.close_session(sink.sessions[0], close::SHUTDOWN as u64, b"left", 40., &mut sink);
+        server.close_session(sink.sessions[0], close::SHUTDOWN.try_into().unwrap(), b"left", 40., &mut sink);
         other.queue(Lane::State, false, &[4, 5, 6])?;
         other.flush(80., &mut client)?;
         server.receive(&client.outbox.pop().unwrap().0, alias, 85., &mut sink);

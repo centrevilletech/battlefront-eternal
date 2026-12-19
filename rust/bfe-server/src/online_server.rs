@@ -781,12 +781,10 @@ impl OnlineServer {
         // Browser pings use a separate offer shape. They cannot create a
         // gameplay allocation, punch a hole or consume the player's join quota.
         if signal.get("latency").is_some() {
-            if signal["latency"] != 2 || signal.get("ip").is_some() { return; }
+            let Some(source) = crate::lobby_ping::BrowserSource::parse(&signal) else { return };
             if refusal.is_some() || self.config.relay_policy == "never" { return; }
             let Some(nonce) = signal.get("nonce").and_then(Value::as_str).filter(|n| is_hex_32(n)) else { return };
             let Some(port) = &self.udp else { return };
-            let ip = signal.get("relayIp").and_then(Value::as_str).and_then(|v| v.parse::<std::net::Ipv4Addr>().ok())
-                .filter(|ip| bfe_online::relay_ping::public_ipv4(*ip));
             let auto = self.config.relay_policy == "auto";
             // Browsing must never disclose an unlisted host address.
             if auto && !self.natted() { return; }
@@ -796,8 +794,8 @@ impl OnlineServer {
                 self.tunnel_offers.load(Ordering::Acquire) && udp.tunnel_available(&m.from)
             });
             let endpoint = tunnel.map(SocketAddr::V4);
-            if endpoint.is_none() && ip.is_none() { return; }
-            if udp.browser_request(&self.master, &m.from, nonce, ip, endpoint, now) {
+            if endpoint.is_none() && source.ip().is_none() { return; }
+            if udp.browser_request(&self.master, &m.from, nonce, source, endpoint, now) {
                 crate::lobby_ping::allocate(self.master.clone(), self.id.clone(), port.clone(), now);
             }
             return;
@@ -1399,7 +1397,7 @@ mod reachability_tests {
         };
         // Lobby pings never disclose a direct address or take a join slot.
         let ping = SignalEnvelope { from: peer.clone(), msg_type:"offer".into(),
-            payload:serde_json::json!({"latency":2,"nonce":nonce}).to_string() };
+            payload:serde_json::json!({"latency":1,"nonce":nonce,"ip":null}).to_string() };
         server.set_tunnel_offers(false).unwrap();
         server.handle_signal(&ping);
         assert!(signals.try_recv().is_err());

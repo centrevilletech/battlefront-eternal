@@ -931,6 +931,9 @@ pub trait ServerBrowserService {
 mod info;
 pub use info::*;
 
+/// Identifies one directory refresh, including its asynchronous measurements.
+pub type RefreshToken = u64;
+
 // Stateful server browser model porting `class ServerList`.
 //
 // Owns:
@@ -955,7 +958,7 @@ pub struct ServerBrowser {
     stale: String,
     refreshed_at: u64,
     failed_at: u64,
-    loads: u64,
+    loads: RefreshToken,
     busy: bool,
     contract: ServerContract,
 }
@@ -1025,7 +1028,14 @@ impl ServerBrowser {
         self.busy
     }
 
-    pub(crate) fn apply_ping(&mut self, token: u64, id: &str, ms: u32) -> bool {
+    pub(crate) fn clear_internet_pings(&mut self) {
+        for row in &mut self.servers {
+            row.latency_ms = None;
+        }
+        self.keep_selection();
+    }
+
+    pub(crate) fn apply_ping(&mut self, token: RefreshToken, id: &str, ms: u32) -> bool {
         if self.loads != token || self.source != Source::Internet || self.busy || !self.stale.is_empty() {
             return false;
         }
@@ -1037,7 +1047,7 @@ impl ServerBrowser {
     }
 
     // Monotonic token of the latest `begin_refresh` call.
-    pub fn active_load_token(&self) -> u64 {
+    pub fn active_load_token(&self) -> RefreshToken {
         self.loads
     }
 

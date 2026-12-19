@@ -7,22 +7,50 @@ use crate::rendezvous::{self, Signalling};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-/// Only numeric public unicast addresses may be offered for a tunnel or a browser ping.
-pub fn public_ipv4(ip: Ipv4Addr) -> bool {
-    !ip.is_private()
-        && !ip.is_loopback()
-        && !ip.is_link_local()
-        && !ip.is_documentation()
-        && !matches!(
-            ip.octets(),
-            [0 | 224..=255, ..] // this network, multicast and reserved
-                | [100, 64..=127, ..] // shared address space
-                | [192, 0, 0, _] // protocol assignments
-                | [192, 88, 99, _] // deprecated 6to4 relay
-                | [198, 18..=19, ..] // benchmarking
-        )
+/// Automatic measurements in the native Internet directory. LAN discovery,
+/// explicit connections and the game transport have separate policies.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+#[repr(usize)]
+pub enum PingMode {
+    #[default]
+    Standard,
+    Private,
+    Disabled,
 }
+
+// Upper bits distinguish old workers even after switching back to the same mode.
+static POLICY: AtomicUsize = AtomicUsize::new(0);
+static RELAY_GAME: AtomicBool = AtomicBool::new(false);
+
+pub fn set_preferences(mode: PingMode, always_relay: bool) {
+    RELAY_GAME.store(always_relay, Ordering::Release);
+    let _ = POLICY.try_update(Ordering::AcqRel, Ordering::Acquire, |old| {
+        (old & 3 != mode as usize).then(|| (old & !3).wrapping_add(4) | mode as usize)
+    });
+}
+
+pub fn always_relay() -> bool { RELAY_GAME.load(Ordering::Acquire) }
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Policy(usize);
+
+impl Policy {
+    pub(crate) fn current() -> Self { Self(POLICY.load(Ordering::Acquire)) }
+    fn mode(self) -> PingMode {
+        match self.0 & 3 {
+            0 => PingMode::Standard,
+            1 => PingMode::Private,
+            _ => PingMode::Disabled,
+        }
+    }
+    pub(crate) fn direct(self) -> bool { self.mode() == PingMode::Standard && self == Self::current() }
+}
+
+
+pub use bfe_transport::endpoint::public_ipv4;
 
 const BATCH: usize = 12;
 const INTERVAL: Duration = Duration::from_secs(26);
@@ -36,7 +64,8 @@ pub(crate) fn eligible(s: &ServerEntry) -> bool {
 
 #[derive(Default)]
 pub struct BrowserPings {
-    token: u64,
+    policy: Policy,
+    token: crate::browser::RefreshToken,
     attempted: std::collections::HashSet<String>,
     more: bool,
     cursor: usize,
@@ -51,6 +80,18 @@ impl BrowserPings {
             || browser.is_busy() || !browser.stale().is_empty() {
             return false;
         }
+        let policy = Policy::current();
+        let changed_mode = policy != self.policy;
+        if changed_mode {
+            self.policy = policy;
+            self.rx = None;
+            self.attempted.clear();
+            self.more = true;
+            if browser.active_load_token() == self.token || !policy.direct() {
+                browser.clear_internet_pings();
+            }
+        }
+        if policy.mode() == PingMode::Disabled { return changed_mode; }
         let token = browser.active_load_token();
         if token != self.token {
             self.token = token;
@@ -65,11 +106,11 @@ impl BrowserPings {
                 let (tx, rx) = mpsc::channel();
                 self.rx = Some(rx);
                 let _ = std::thread::Builder::new().name("bfe-lobby-ping".into()).spawn(move || {
-                    let _ = measure(ids, tx);
+                    let _ = measure(policy, ids, tx);
                 });
             }
         }
-        let mut changed = false;
+        let mut changed = changed_mode;
         if let Some(rx) = &self.rx {
             for (id, ms) in rx.try_iter() {
                 changed |= browser.apply_ping(self.token, &id, ms);
@@ -131,14 +172,14 @@ struct Pending {
     paths: Vec<SocketAddrV4>,
 }
 
-fn ticket(text: &str, pending: &mut [Pending]) -> Option<(String, Answer)> {
+fn ticket(text: &str, pending: &mut [Pending], version: u8) -> Option<(String, Answer)> {
     let envelope: Envelope = serde_json::from_str(text).ok()?;
     if envelope.kind != "answer" { return None; }
     let item = pending.iter_mut().find(|p| p.id == envelope.from)?;
     let answer: Answer = serde_json::from_str(&envelope.payload).ok()?;
     let valid = |s: &str, prefix: &str| s.len() == 36 && s.strip_prefix(prefix)
         .is_some_and(|rest| rest.bytes().all(|b| b.is_ascii_hexdigit()));
-    if answer.latency != 2 || answer.nonce != item.nonce
+    if answer.latency != version || answer.nonce != item.nonce
         || answer.endpoint.port() == 0 || !public_ipv4(*answer.endpoint.ip())
         || !valid(&answer.query, "BFP?") || !valid(&answer.reply, "BFP!")
         || item.paths.len() >= 2 || item.paths.contains(&answer.endpoint) {
@@ -210,15 +251,58 @@ impl PrivateRoute {
         Some(())
     }
 
-    fn run(&mut self, rx: Receiver<(String, Answer)>, tx: Sender<Measurement>) -> Option<()> {
+}
+
+enum Route {
+    Standard(UdpSocket),
+    Private(Box<PrivateRoute>),
+}
+
+impl Route {
+    fn step(&mut self, probes: &mut [Probe]) -> Option<()> {
+        match self {
+            Self::Private(route) => route.step(probes),
+            Self::Standard(udp) => {
+                let mut buf = [0; 37];
+                if let Ok((n, from)) = udp.recv_from(&mut buf) {
+                    let at = Instant::now();
+                    for probe in probes { probe.receive(from, &buf[..n], at); }
+                }
+                Some(())
+            }
+        }
+    }
+
+    fn send(&mut self, p: &mut Probe, policy: Policy) {
+        let peer = SocketAddr::V4(p.answer.endpoint);
+        let query = p.answer.query.as_bytes();
+        match self {
+            Self::Standard(udp) if policy.direct() => {
+                p.sent = Some(Instant::now());
+                let _ = udp.send_to(query, peer);
+            }
+            Self::Private(route) if route.turn.permission_ready(peer.ip()) => {
+                let mut bytes = Vec::new();
+                if route.turn.send_to(peer, query, &mut bytes, route.now()) {
+                    p.sent = Some(Instant::now());
+                    let _ = route.udp.send(&bytes);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn run(&mut self, policy: Policy, rx: Receiver<(String, Answer)>, tx: Sender<Measurement>) -> Option<()> {
         let mut probes = Vec::new();
         let deadline = Instant::now() + Duration::from_secs(4);
         let mut receiving = true;
-        while Instant::now() < deadline && (receiving || !probes.is_empty()) {
+        while policy == Policy::current() && Instant::now() < deadline && (receiving || !probes.is_empty()) {
             loop {
                 match rx.try_recv() {
                     Ok((id, answer)) => {
-                        self.turn.permit(&[(*answer.endpoint.ip()).into()], self.now());
+                        if let Self::Private(route) = self {
+                            route.turn.permit(&[(*answer.endpoint.ip()).into()], route.now());
+                        }
                         probes.push(Probe { id, answer, sent: None, result: None });
                     }
                     Err(mpsc::TryRecvError::Empty) => break,
@@ -226,21 +310,14 @@ impl PrivateRoute {
                 }
             }
             for p in &mut probes {
-                let peer = SocketAddr::V4(p.answer.endpoint);
-                if p.sent.is_none() && self.turn.permission_ready(peer.ip()) {
-                    let mut bytes = Vec::new();
-                    if self.turn.send_to(peer, p.answer.query.as_bytes(), &mut bytes, self.now()) {
-                        p.sent = Some(Instant::now());
-                        self.udp.send(&bytes).ok()?;
-                    }
-                }
+                if p.sent.is_none() { self.send(p, policy); }
             }
             self.step(&mut probes)?;
             for p in &probes {
                 if let Some(ms) = p.result { tx.send((p.id.clone(), ms)).ok()?; }
             }
             probes.retain(|p| p.result.is_none() && p.sent.is_none_or(|t| t.elapsed() < Duration::from_secs(1)));
-            if self.turn.state() != TurnState::Ready { break; }
+            if matches!(self, Self::Private(route) if route.turn.state() != TurnState::Ready) { break; }
         }
         Some(())
     }
@@ -279,38 +356,73 @@ impl Probe {
     }
 }
 
-fn offer(nonce: &str, relay: Ipv4Addr) -> String {
-    serde_json::json!({"latency":2, "nonce":nonce, "relayIp":relay}).to_string()
+enum Offer {
+    Standard(Option<Ipv4Addr>),
+    Private(Ipv4Addr),
 }
 
-fn measure(ids: Vec<String>, tx: Sender<Measurement>) -> Option<()> {
+impl Offer {
+    fn version(&self) -> u8 {
+        match self { Self::Standard(_) => 1, Self::Private(_) => 2 }
+    }
+    fn payload(&self, nonce: &str) -> String {
+        match self {
+            Self::Standard(ip) => serde_json::json!({"latency":1, "nonce":nonce, "ip":ip}),
+            Self::Private(ip) => serde_json::json!({"latency":2, "nonce":nonce, "relayIp":ip}),
+        }.to_string()
+    }
+}
+
+fn measure(policy: Policy, ids: Vec<String>, tx: Sender<Measurement>) -> Option<()> {
+    if policy.mode() == PingMode::Disabled || policy != Policy::current() { return None; }
     let identity = PlayerIdentity::load_or_create(&default_identity_path()?).ok()?;
     let master = MasterClient::with_options(resolve_master_url(), identity,
         Duration::from_secs(2), Duration::ZERO, MasterIpFamily::Any);
-    let credentials = master.relay_credentials(Some(ids.first()?)).ok()?;
-    let host = rendezvous::stun_from_turn_urls(&credentials.urls)?;
-    let server = bfe_transport::resolve::address(&host, Instant::now() + Duration::from_secs(1))
-        .ok()?.find(SocketAddr::is_ipv4)?;
-    let (mut route, relay) = PrivateRoute::open(server, &credentials.username, &credentials.credential)?;
+    let credentials = master.relay_credentials(Some(ids.first()?)).ok();
+    let server = credentials.as_ref().and_then(|c| rendezvous::stun_from_turn_urls(&c.urls))
+        .and_then(|host| bfe_transport::resolve::address(&host, Instant::now() + Duration::from_secs(1))
+            .ok()?.find(SocketAddr::is_ipv4));
+    if policy != Policy::current() { return None; }
+    let (mut route, offer) = match policy.mode() {
+        PingMode::Standard => {
+            let udp = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
+            // TURN on the host needs this permission. A tunnel can still answer without STUN.
+            let ip = server.and_then(|s| rendezvous::reflexive(&udp, s, Duration::from_secs(1)))
+                .and_then(|addr| match addr {
+                    SocketAddr::V4(v4) if public_ipv4(*v4.ip()) => Some(*v4.ip()),
+                    _ => None,
+                });
+            udp.set_read_timeout(Some(Duration::from_millis(3))).ok()?;
+            (Route::Standard(udp), Offer::Standard(ip))
+        }
+        PingMode::Private => {
+            let credentials = credentials?;
+            let (route, relay) = PrivateRoute::open(server?, &credentials.username, &credentials.credential)?;
+            (Route::Private(Box::new(route)), Offer::Private(relay))
+        }
+        PingMode::Disabled => return None,
+    };
+    if policy != Policy::current() { return None; }
     let mut socket = Signalling::for_browser(&master)?;
     let mut pending = Vec::new();
     for id in ids {
         let nonce = rendezvous::new_nonce().ok()?;
-        socket.send(&id, "offer", &offer(&nonce, relay)).ok()?;
+        if policy != Policy::current() { return None; }
+        socket.send(&id, "offer", &offer.payload(&nonce)).ok()?;
         pending.push(Pending { id, nonce, paths: Vec::new() });
     }
     // Signalling reads can wait tens of milliseconds. Keep them off the RTT clock.
     let (paths, rx) = mpsc::sync_channel(BATCH * 2);
-    let worker = std::thread::Builder::new().name("bfe-private-rtt".into())
-        .spawn(move || route.run(rx, tx)).ok()?;
+    let worker = std::thread::Builder::new().name("bfe-browser-rtt".into())
+        .spawn(move || route.run(policy, rx, tx)).ok()?;
     let start = Instant::now();
-    while start.elapsed() < Duration::from_secs(3) {
+    while policy == Policy::current() && start.elapsed() < Duration::from_secs(3) {
         let text = match socket.receive(Duration::from_millis(100)) {
             Ok(Some(text)) => text,
             Ok(None) => continue,
             Err(_) => break,
         };
-        if let Some(path) = ticket(&text, &mut pending) {
+        if let Some(path) = ticket(&text, &mut pending, offer.version()) {
             if paths.try_send(path).is_err() { break; }
         }
     }
@@ -370,12 +482,32 @@ mod tests {
         }).to_string();
         for (n, value, addr) in [(2,"a","1.1.1.1:42"),(1,"b","1.1.1.1:42"),(1,"a","127.0.0.1:42"),
             (1,"a","10.0.0.1:42"),(1,"a","1.1.1.1:0"),(1,"a","[::1]:42")] {
-            assert!(ticket(&msg(n,value,addr), &mut pending).is_none());
+            assert!(ticket(&msg(n,value,addr), &mut pending, 2).is_none());
         }
-        assert!(ticket(&msg(1,"a","1.1.1.1:42"), &mut pending).is_some());
-        assert!(ticket(&msg(1,"a","1.1.1.1:42"), &mut pending).is_none());
-        assert!(ticket(&msg(1,"a","1.1.1.1:43"), &mut pending).is_some());
-        assert!(ticket(&msg(1,"a","1.1.1.1:44"), &mut pending).is_none());
+        assert!(ticket(&msg(1,"a","1.1.1.1:42"), &mut pending, 2).is_some());
+        assert!(ticket(&msg(1,"a","1.1.1.1:42"), &mut pending, 2).is_none());
+        assert!(ticket(&msg(1,"a","1.1.1.1:43"), &mut pending, 2).is_some());
+        assert!(ticket(&msg(1,"a","1.1.1.1:44"), &mut pending, 2).is_none());
+    }
+
+    #[test]
+    fn standard_and_private_offers_are_distinct_and_version_pinned() {
+        assert_eq!(PingMode::default(), PingMode::Standard);
+        for mode in [PingMode::Standard, PingMode::Private, PingMode::Disabled] {
+            let value = serde_json::to_string(&mode).unwrap();
+            assert_eq!(serde_json::from_str::<PingMode>(&value).unwrap(), mode);
+        }
+        let nonce = "b".repeat(32);
+        let payload = Offer::Standard(Some("8.8.8.8".parse().unwrap())).payload(&nonce);
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&payload).unwrap(),
+            json!({"latency":1,"nonce":nonce,"ip":"8.8.8.8"}));
+        let mut pending = [Pending { id:entry(1).id, nonce:nonce.clone(), paths:vec![] }];
+        let response = json!({"from":entry(1).id,"type":"answer","payload":json!({
+            "latency":1,"nonce":nonce,"endpoint":"1.1.1.1:31000",
+            "query":format!("BFP?{nonce}"),"reply":format!("BFP!{nonce}")
+        }).to_string()}).to_string();
+        assert!(ticket(&response, &mut pending, 2).is_none());
+        assert!(ticket(&response, &mut pending, 1).is_some());
     }
 
     #[test]
@@ -383,7 +515,7 @@ mod tests {
         let mapped: SocketAddr = "8.8.4.4:1234".parse().unwrap();
         let relay = "1.1.1.1:49161".parse().unwrap();
         let ip = relay_address(relay, Some(mapped)).unwrap();
-        let payload = offer(&"a".repeat(32), ip);
+        let payload = Offer::Private(ip).payload(&"a".repeat(32));
         assert!(!payload.contains("8.8.4.4"));
         assert_eq!(serde_json::from_str::<serde_json::Value>(&payload).unwrap(),
             json!({"latency":2,"nonce":"a".repeat(32),"relayIp":"1.1.1.1"}));

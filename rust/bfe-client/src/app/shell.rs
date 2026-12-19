@@ -44,7 +44,7 @@ use bfe_shell::{
         draw_loading, draw_loading_screen, ShellFonts, ShellTextures, StageTexture,
     },
     screens::{
-        HostConfig, MultiplayerKind, MultiplayerLaunch, OptionsPageId, PopupState,
+        HostConfig, MultiplayerLaunch, OptionsPageId, PopupState,
         ScreenId, ShellAction, ShellApp,
     },
     version::{AboutInfo, DEFAULT_SIMULATION},
@@ -1488,11 +1488,6 @@ impl ShellHost {
                 self.open_steam_offer(None, false, false);
             } else if let Some(kind) = action.strip_prefix("speaker:") {
                 self.speaker_request = Some(kind.to_string());
-            } else if action == "online" {
-                self.app
-                    .refresh_multiplayer_list(MultiplayerKind::Online, &mut self.browser);
-                self.app
-                    .push_screen(ScreenId::MultiplayerList(MultiplayerKind::Online));
             }
         }
 

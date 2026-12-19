@@ -360,6 +360,7 @@ pub fn run_standalone_game(opts: StandaloneOptions, with_audio: bool) -> Result<
     //    and `PersistedPlayerSettings`.
     let paths = current_desktop_paths();
     let mut settings = AppSettingsStore::load(paths);
+    settings.apply_online_preferences();
     settings.enable_async_player_save();
     bfe_desktop::linux_integration::integrate_in_background();
     // An import the last session did not finish (the window closed, the computer stopped) left
