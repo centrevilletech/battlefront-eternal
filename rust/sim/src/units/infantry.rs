@@ -442,6 +442,33 @@ fn melee_spec(weapon: &Value, binding: &Value) -> Result<WeaponMeleeSpec, String
     Ok(spec)
 }
 
+/// Prediction and authoritative melee use the same prepared animation timings.
+fn load_melee_combo(
+    binding: &Value,
+    spec: &WeaponMeleeSpec,
+    bytes: &[u8],
+) -> Result<ComboMachine, String> {
+    let timing = binding
+        .get("clipTiming")
+        .ok_or("missing melee animation timings")?;
+    ComboMachine::load_combo_by_hash(
+        std::str::from_utf8(bytes).map_err(|_| "invalid melee data")?,
+        spec,
+        combo::COMBO_ANIM_FPS,
+        |action| {
+            let clip = timing.get(action)?;
+            // Explicit nulls mark absent clips in a mod's animation bank.
+            if clip.is_null() {
+                return Some(1.0);
+            }
+            let frames = clip.get("frames")?.as_f64()?;
+            let fps = clip.get("fps")?.as_f64()?;
+            Some(combo::data::clip_duration_secs(frames, fps))
+        },
+    )
+    .map_err(|e| e.to_string())
+}
+
 pub fn melee_machine(
     record: &Value,
     side: &str,
@@ -463,26 +490,7 @@ pub fn melee_machine(
     };
     let spec = melee_spec(weapon, binding)?;
     let bytes = read_file(&format!("sides/{side}/combos.json")).ok_or("missing melee machines")?;
-    let timing = binding
-        .get("clipTiming")
-        .ok_or("missing melee animation timings")?;
-    let machine = ComboMachine::load_combo_by_hash(
-        std::str::from_utf8(&bytes).map_err(|_| "invalid melee data")?,
-        &spec,
-        combo::COMBO_ANIM_FPS,
-        |action| {
-            let clip = timing.get(action)?;
-            // Prepared clipTiming writes `null` when a mod's animation bank
-            // lacks a referenced combo clip; use a positive fallback duration.
-            if clip.is_null() {
-                return Some(1.0);
-            }
-            let fps = clip.get("fps")?.as_f64()?;
-            Some((clip.get("frames")?.as_f64()? - 1.) / fps)
-        },
-    )
-    .map_err(|e| e.to_string())?;
-    Ok(Some(machine))
+    load_melee_combo(binding, &spec, &bytes).map(Some)
 }
 
 /// The one look-rate rule for 2005 soldiers, used by the simulation's mouse look, by the
@@ -1053,25 +1061,7 @@ fn melee(
     let bytes = files
         .read(&format!("sides/{side}/combos.json"))
         .ok_or("missing melee machines")?;
-    let timing = binding
-        .get("clipTiming")
-        .ok_or("missing melee animation timings")?;
-    let machine = ComboMachine::load_combo_by_hash(
-        std::str::from_utf8(&bytes).map_err(|_| "invalid melee data")?,
-        &spec,
-        combo::COMBO_ANIM_FPS,
-        |action| {
-            let clip = timing.get(action)?;
-            // Prepared clipTiming writes `null` when a mod's animation bank
-            // lacks a referenced combo clip; use a positive fallback duration.
-            if clip.is_null() {
-                return Some(1.0);
-            }
-            let fps = clip.get("fps")?.as_f64()?;
-            Some((clip.get("frames")?.as_f64()? - 1.) / fps)
-        },
-    )
-    .map_err(|e| e.to_string())?;
+    let machine = load_melee_combo(binding, &spec, &bytes)?;
     let offhand = throw::bind(record, &spec)?;
     let pose = BladePose::bind(
         content,
@@ -1193,9 +1183,11 @@ pub(crate) fn admit(
     let power_classes: Vec<(String, Value)> = defs.classes.iter()
         .filter(|c| c.record.get("base").and_then(Value::as_str) == Some("soldier"))
         .map(|c| (defs.names.text(c.name).to_owned(), c.record.clone())).collect();
-    let explosions: Vec<Value> = ["all", "cis", "imp", "rep"].iter()
-        .filter_map(|side| files.read(&format!("sides/{side}/classes.json")))
-        .filter_map(|bytes| bfe_content::json::parse(std::str::from_utf8(&bytes).ok()?).ok()).collect();
+    let explosions = hero_powers::explosion_tables(
+        files,
+        content.battle.swbf2.as_ref().and_then(|b| b.map_admission.map_classes.as_ref()),
+        content.battle.sides.iter().map(|side| side.name.as_str()),
+    );
     if let Err(e) = crate::combat::powers::install_in(world, capacity + 1, power_classes.iter().map(|(n, r)| (n.as_str(), r)),
         |name| hero_powers::explosion_record(&explosions, name)) {
         eprintln!("hero powers refused for this battle: {e}");
@@ -4148,6 +4140,29 @@ mod input_tests {
         assert_eq!(solid.edges[0].default_width, WeaponMeleeSpec::default().edges[0].default_width);
         assert!(solid.validate().is_ok());
         assert!(spec(1.0).validate().is_err());
+    }
+
+    #[test]
+    fn a_single_frame_melee_pose_keeps_the_authored_state_duration() {
+        let combos = br#"{"abcd1234":{"states":[{"name":"IDLE","children":[
+            {"key":"Animation","values":["pose"]},
+            {"key":"Duration","values":[5,"Frames"]}
+        ]}]}}"#;
+        let load = |timing: &str| {
+            let record = bfe_content::json::parse(&format!(
+                r#"{{"weapons":[{{"comboBindings":[{{"mode":"melee","combo":"abcd1234","clipTiming":{{"pose":{timing}}}}}]}}]}}"#
+            )).unwrap();
+            melee_machine(&record, "zed", |_| Some(combos.to_vec()))
+        };
+        let pose = load(r#"{"frames":1,"fps":24}"#).unwrap().unwrap();
+        assert_eq!(pose.animations[0].duration_secs, 1.0 / 24.0);
+        // State durations use the 30 Hz combo clock, truncated to centiseconds.
+        assert_eq!(pose.state_end_time(&pose.states[0]), Some(0.16));
+        let moving = load(r#"{"frames":7,"fps":24}"#).unwrap().unwrap();
+        assert_eq!(moving.animations[0].duration_secs, 0.25);
+        assert_eq!(load("null").unwrap().unwrap().animations[0].duration_secs, 1.0);
+        assert!(load(r#"{"frames":0,"fps":24}"#).is_err());
+        assert!(load(r#"{"frames":1,"fps":0}"#).is_err());
     }
 
     #[test]

@@ -936,7 +936,7 @@ impl Powers {
                 self.hurt_from(w, host, caster, origin, b, weapon, damage);
             }
             let strength = blast.push * geometry::falloff(distance, blast.push_inner, blast.push_outer);
-            let thrown = strength > 0.0 && !spawn_protected(w, b.reference) && self.shove(w, host, origin, b, strength);
+            let thrown = strength != 0.0 && !spawn_protected(w, b.reference) && self.shove(w, host, origin, b, strength);
             if damage > 0.0 || thrown {
                 self.event(owner, Some(b.key), weapon, if thrown { PowerEventKind::Thrown } else { PowerEventKind::Hit }, bot);
             }
@@ -958,7 +958,9 @@ impl Powers {
         if !(span > 1e-4) {
             return false;
         }
-        let mut dir = om::divide(delta, span);
+        // A negative Push draws bodies inward. Lift and reaction use magnitude.
+        let mut dir = om::divide(delta, if strength < 0.0 { -span } else { span });
+        let strength = strength.abs();
         dir[1] += geometry::PUSH_LIFT;
         let against = om::dot(before, dir);
         let mut velocity = if against < 0.0 { om::add_scaled(before, dir, -0.5 * against) } else { before };

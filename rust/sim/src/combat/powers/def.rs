@@ -140,6 +140,8 @@ pub enum AreaEffect {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Area {
     pub effect: AreaEffect,
+    /// A Press acquires after wind-up even if the trigger has been released.
+    pub fire_on_press: bool,
     /// `AreaRange`: reach along the aim.
     pub range: f64,
     /// `AreaRadius` is a half angle, in degrees, for an aimed ray.
@@ -182,7 +184,7 @@ impl Blast {
             damage: reader.nonnegative(reader.number(record, "Damage", Some(0.0))?)?,
             inner: reader.nonnegative(reader.number(record, "DamageRadiusInner", Some(radius))?)?,
             outer: reader.nonnegative(reader.number(record, "DamageRadiusOuter", Some(radius))?)?,
-            push: reader.nonnegative(reader.number(record, "Push", Some(0.0))?)?,
+            push: reader.number(record, "Push", Some(0.0))?,
             push_inner: reader.nonnegative(reader.number(record, "PushRadiusInner", Some(push_radius))?)?,
             push_outer: reader.nonnegative(reader.number(record, "PushRadiusOuter", Some(push_radius))?)?,
             hurt_owner: reader.flag(record, "HurtOwner", true)?,
@@ -358,10 +360,11 @@ fn area(reader: &Reader<'_>, weapon: &Value) -> Result<Effect, PowerDefError> {
         Some(t) if t.eq_ignore_ascii_case("Ray") => {}
         _ => return Err(reader.error("an area shape other than an aimed ray")),
     }
-    match reader.word(weapon, "FireType") {
-        Some(t) if t.eq_ignore_ascii_case("Hold") => {}
-        _ => return Err(reader.error("an area weapon that is not held")),
-    }
+    let fire_on_press = match reader.word(weapon, "FireType") {
+        Some(t) if t.eq_ignore_ascii_case("Hold") => false,
+        Some(t) if t.eq_ignore_ascii_case("Press") => true,
+        _ => return Err(reader.error("an unknown area weapon fire type")),
+    };
     let degrees = reader.number(weapon, "AreaRadius", Some(0.0))?;
     if !(0.0..90.0).contains(&degrees) {
         return Err(reader.error("an aimed ray half angle outside 0 to 90 degrees"));
@@ -373,6 +376,7 @@ fn area(reader: &Reader<'_>, weapon: &Value) -> Result<Effect, PowerDefError> {
     }
     Ok(Effect::Area(Area {
         effect: AreaEffect::Choke,
+        fire_on_press,
         range: reader.nonnegative(reader.number(weapon, "AreaRange", None)?)?,
         cos_half,
         sin_half,

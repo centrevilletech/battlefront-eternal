@@ -258,6 +258,25 @@ fn the_stamina_latch_refuses_a_cast_and_rounds_run_out() {
 }
 
 #[test]
+fn a_press_area_can_acquire_after_a_tap_but_needs_a_fresh_press() {
+    let tap = GRIP.replace("Hold", "Press");
+    for (weapon, expected) in [(GRIP, 0), (tap.as_str(), 1)] {
+        let kit = kit(&[(weapon, 3)]);
+        let t = tuning(100.0);
+        let mut energy = State::new(&t);
+        let mut s = PowerState::new(&kit);
+        s.step(&kit, press(0), true, &mut energy, &t);
+        let calls = (0..20).filter(|_| s.step(&kit, let_go(0), true, &mut energy, &t).request() == Some(Request::Acquire(0))).count();
+        assert_eq!(calls, expected);
+        assert!(s.holding().is_none());
+        if expected == 1 {
+            assert!((0..20).all(|_| s.step(&kit, hold(0), true, &mut energy, &t).request().is_none()));
+        }
+    }
+    assert!(from_weapon(&record(&GRIP.replace("Hold", "Invalid"))).is_err());
+}
+
+#[test]
 fn a_held_area_pays_on_the_press_acquires_after_its_windup_and_drains_while_held() {
     let kit = kit(&[(GRIP, 3)]);
     let t = tuning(100.0);
@@ -1201,6 +1220,18 @@ mod live {
         let first = scripted_fight();
         assert_eq!(first, scripted_fight());
         println!("POWERS_REPLAY {first:016x}");
+    }
+
+    #[test]
+    fn a_negative_blade_push_pulls_the_target_toward_the_caster() {
+        let class = hero(&[SLAM_BLADE]);
+        let mut a = arena(&class, soldier(1.0, [0.0; 3], 0.0), vec![soldier(2.0, [2.0, 0.0, 0.0], 0.0)]);
+        let unit = record(&class);
+        let pull = SLAM.replace(r#""Push":"9""#, r#""Push":"-9""#);
+        world::install_in(&mut a.w, 8, [("inv_hero", &unit)], |_| Some(record(&pull))).unwrap();
+        let kit = world::powers_in(&a.w).unwrap().kit_of("inv_hero").unwrap();
+        world::play_explosion_in(&mut a.w, &mut NoHost, a.caster.reference(), kit);
+        assert!(velocity(&a.w, a.others[0]).0[0] < 0.0);
     }
 
     #[test]

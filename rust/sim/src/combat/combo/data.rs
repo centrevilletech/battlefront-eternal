@@ -670,10 +670,17 @@ pub struct ClipBindingCandidate<'a> {
     pub fps: f64,
 }
 
+/// A single-frame pose has no interpolation interval. Give it one frame
+/// on the combo clock. An explicit state duration still controls its hold.
+pub(crate) fn clip_duration_secs(frames: f64, fps: f64) -> f64 {
+    let intervals = if frames == 1.0 { 1.0 } else { frames - 1.0 };
+    intervals / fps
+}
+
 /// Resolve an action's duration in seconds from prepared bank candidates
 /// scoped strictly to the character's animation package.
 ///
-/// A clip of `N` frames (`N >= 1`) lasts `(N - 1) / fps` seconds. Priority:
+/// A moving clip spans its frame intervals, a static pose one frame. Priority:
 /// 1. `hero_bank` (when present and non-empty), matching `bank` case-insensitively.
 /// 2. `package_banks`, checked in package order (typically character `AnimationName`
 ///    first and shared prefix bank last).
@@ -693,7 +700,7 @@ pub fn resolve_binding_clip_duration(
             .iter()
             .find(|c| c.bank.eq_ignore_ascii_case(hb) && valid(c))
         {
-            return Some((c.frames - 1) as f64 / c.fps);
+            return Some(clip_duration_secs(f64::from(c.frames), c.fps));
         }
     }
     for &bank in package_banks {
@@ -704,7 +711,7 @@ pub fn resolve_binding_clip_duration(
             .iter()
             .find(|c| c.bank.eq_ignore_ascii_case(bank) && valid(c))
         {
-            return Some((c.frames - 1) as f64 / c.fps);
+            return Some(clip_duration_secs(f64::from(c.frames), c.fps));
         }
     }
     None
