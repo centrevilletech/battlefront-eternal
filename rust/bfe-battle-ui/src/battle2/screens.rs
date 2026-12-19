@@ -73,6 +73,32 @@ impl Screens {
         }
     }
 
+    /// A menu replaces the world HUD. Paint just the received chat and draft, using
+    /// the same font, wrapping, fade and cursor as the live message list.
+    pub fn draw_page_chat(
+        &self,
+        surface: &mut dyn BattleUiSurface,
+        viewport: [f64; 2],
+        events: &[super::Event<'_>],
+        tick: u32,
+        fraction: f32,
+        band: Option<f64>,
+    ) {
+        let mut p = Painter::new(surface, &self.catalog, viewport);
+        // Chat has already been addressed to this client. There are no combat notices here.
+        let list = super::playing::MessageList { tick, player: 0, team: 0, mode: super::Mode::Other, events };
+        super::playing::messages(&mut p, list, fraction, band);
+        self.draw_entry(&mut p);
+    }
+
+    fn draw_entry(&self, p: &mut Painter<'_>) {
+        if let Some((team, cursor)) = self.entry {
+            p.instrument(bfe_render::interface::Instrument::Chat, |p| {
+                super::playing::chat_entry(p, &ChatEntry { team, draft: &self.draft, cursor });
+            });
+        }
+    }
+
     pub fn draw(
         &mut self,
         surface: &mut dyn BattleUiSurface,
@@ -105,11 +131,7 @@ impl Screens {
                     &mut self.playing,
                     &mut self.reticle,
                 );
-                if let Some((team, cursor)) = self.entry {
-                    p.instrument(bfe_render::interface::Instrument::Chat, |p| {
-                        super::playing::chat_entry(p, &ChatEntry { team, draft: &self.draft, cursor });
-                    });
-                }
+                self.draw_entry(&mut p);
                 self.messages_drawn = true;
             }
         }

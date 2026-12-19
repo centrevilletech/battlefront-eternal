@@ -1,5 +1,6 @@
 //! Read the existing published motion and action journal without retaining packet memory.
 use crate::online::publications::Field;
+use crate::online::receiver::seat_lease;
 use bfe_content_native::animation2::{
     state::{Action, Air, Direction, State, HIT_OVERLAY_SECONDS},
     Class,
@@ -250,15 +251,6 @@ pub(super) fn action_event(field: &Field) -> Option<Event> {
         prepare: msg.prepare,
     })
 }
-fn seat(row: &[f64; r::STRIDE]) -> Option<(u32, u32, usize)> {
-    (row[r::SEAT_PRESENT] != 0.).then(|| {
-        (
-            row[r::SEAT_VEHICLE_ID] as u32,
-            row[r::SEAT_VEHICLE_GENERATION] as u32,
-            row[r::SEAT_INDEX] as usize,
-        )
-    })
-}
 fn dead(row: &[f64; r::STRIDE]) -> bool {
     row[r::DEAD] != 0. || matches!(row[r::STATE] as u8, 7 | 8) || row[r::HEALTH] <= 0.
 }
@@ -378,7 +370,7 @@ impl Clocks {
                 tick > last
                     || (tick == last
                         && (self.fresh_cut(row)
-                            || self.seat != seat(row)
+                            || self.seat != seat_lease(row)
                             || (self.death.is_some() && !dead(row))))
             })
             .then_some(tick)
@@ -467,7 +459,7 @@ impl Clocks {
             .map(|t| (Action::Death, t))
             .or(self.action)
             .unwrap_or((Action::None, tick));
-        self.seat = seat(row);
+        self.seat = seat_lease(row);
         let shot_alert_ticks = ALERT_TICKS.saturating_add(
             (class.tables.shot_delay(weapon).max(0.) * 60.).round() as u32,
         );
@@ -970,7 +962,7 @@ mod tests {
         row[r::SEAT_PRESENT] = 1.;
         row[r::SEAT_VEHICLE_ID] = 8.;
         assert_eq!(clocks.sample_tick(&row, 36, 36), Some(36));
-        clocks.seat = seat(&row);
+        clocks.seat = seat_lease(&row);
         assert_eq!(clocks.sample_tick(&row, 36, 36), None);
         clocks.death = Some(33);
         assert_eq!(clocks.sample_tick(&row, 36, 36), Some(36));
@@ -1068,7 +1060,7 @@ mod tests {
                 receiver.message(false, &own, t * 1000. / 60.);
                 assert_eq!(receiver.network.borrow().header[h::ACK_TICK], t);
                 let row = receiver.record(k::SOLDIER, 7., 2.).unwrap();
-                assert_eq!(seat(row).is_some(), mounted && tick < 30);
+                assert_eq!(seat_lease(row).is_some(), mounted && tick < 30);
                 retained += usize::from(tick > 30 && row[r::DISC] != 0.);
                 let at = clocks.sample_tick(row, row[r::TICK] as u32, tick).unwrap();
                 let state = clocks.state(row, at, 0, &class);

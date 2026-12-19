@@ -489,18 +489,19 @@ struct Mesh {
 }
 impl Mesh {
     fn draw(&self, pass: &mut RenderPass<'_>, frustum: &bfe_render::math::Frustum) -> bool {
-        self.draw_level(pass, frustum, false, None) != 0
+        self.draw_level(pass, frustum, None, None) != 0
     }
     fn draw_level(
         &self,
         pass: &mut RenderPass<'_>,
         frustum: &bfe_render::math::Frustum,
-        reduced: bool,
+        far: Option<terrain::Far>,
         camera: Option<&[f32; 244]>,
     ) -> usize {
         let Some(range) = self.placements.visible(frustum) else {
             return 0;
         };
+        let reduced = far.is_some_and(|ground| ground.reduced);
         let (indices, count) = self.reduced.as_ref().filter(|_| reduced)
             .map_or((&self.indices, self.count), |(buffer, count)| (buffer, *count));
         // A large bucket can cross the frustum even when none of its
@@ -520,7 +521,7 @@ impl Mesh {
             let level = usize::from(reduced && self.reduced.is_some());
             let Some(ranges) = cells.visible(level, frustum, camera) else { return 0 };
             if !ranges.is_empty() {
-                return terrain::runs(ranges, frustum, camera, draw);
+                return terrain::runs(ranges, frustum, camera, far, draw);
             }
         }
         draw(0..count);
@@ -569,6 +570,7 @@ pub(super) struct Resident {
     options: Options,
     meshes: [[Vec<Mesh>; 4]; 2],
     far_projection: Option<[f32; 2]>,
+    far_terrain: terrain::Far,
     shadows: sun::Maps,
     pub(super) materials: Materials,
     pub(super) hud: super::hud::Resident,
@@ -749,6 +751,7 @@ impl Resident {
             options: Default::default(),
             shadows,
             far_projection: None,
+            far_terrain: Default::default(),
             materials,
             hud: Default::default(),
             native_hud: None,
@@ -1074,6 +1077,7 @@ impl World {
         }
         self.placements.upload(queue, resident);
         resident.far_projection = self.far_projection;
+        resident.far_terrain = self.sun.far_terrain(self.options.reduced_far);
         resident.post = self.post;
         resident.view_lights = self.view_lights;
         resident.skip_flat_water = std::mem::take(&mut self.skip_flat_water);

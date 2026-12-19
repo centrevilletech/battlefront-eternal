@@ -12,7 +12,7 @@
         // targets have one each) keep them there on Direct3D, whose compiler
         // otherwise hoists or flattens implicit-gradient reads: a plain frame
         // would pay for the blur, the glow and five motion-blur taps.
-        void main() {
+        vec4 sceneColor() {
           // Above the window's size (a supersampled scene drawn straight to
           // the window) each window pixel covers several scene pixels: average
           // them, four bilinear reads a quarter of the covered footprint from
@@ -48,6 +48,6 @@
           if (bloomStrength > 0.0) color += textureLod(glow, vUv, 0.0).rgb * bloomStrength * (1.0 - color);
           // The 2005 game adds its bloom to the finished frame.
           if (glowAdd > 0.0) color = min(color, vec3(1.0)) + textureLod(glow, vUv, 0.0).rgb * glowAdd;
-          pc_fragColor = vec4(color, 1.0);
+          return vec4(color, 1.0);
         }
       

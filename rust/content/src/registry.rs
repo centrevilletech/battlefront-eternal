@@ -338,6 +338,7 @@ pub fn post_names(c: &Content) -> Vec<Option<Value>> {
     for i in 0..slots {
         out.push(Some(Value::str(&format!("transport-{i}"))));
     }
+    out.extend(crate::vehicle_swbf2::space_transports(b).map(|craft| Some(Value::str(&craft.name))));
     out
 }
 

@@ -1,7 +1,7 @@
 
   uniform sampler2D map;
   uniform float sharpness;
-  void main() {
+  vec4 sceneColor() {
     ivec2 p = ivec2(gl_FragCoord.xy);
     ivec2 last = textureSize(map, 0) - 1;
     vec3 e = texelFetch(map, p, 0).rgb;
@@ -14,5 +14,5 @@
     vec3 amount = sqrt(clamp(min(lo, 2.0 - hi) / max(hi, vec3(1e-4)), 0.0, 1.0));
     vec3 w = -amount / mix(8.0, 5.0, sharpness);
     vec3 color = (e + (b + d + f + h) * w) / (1.0 + 4.0 * w);
-    pc_fragColor = vec4(clamp(color, 0.0, 1.0), 1.0);
+    return vec4(clamp(color, 0.0, 1.0), 1.0);
   }

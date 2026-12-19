@@ -29,7 +29,8 @@ struct Letter {
 
 pub struct FontAtlas {
     letters: Vec<Letter>,
-    handle: u32,
+    pub(super) handle: u32,
+    pub(super) coverage: GrayImage,
     unit: f64,
 }
 
@@ -189,7 +190,12 @@ impl FontAtlas {
         Some((Image { width, height, rgba }, uv))
     }
 
-    fn bind(&self, fonts: &mut [Font; 4], uv: Vec<[f64; 4]>) {
+    fn bind(&mut self, fonts: &mut [Font; 4], uv: Vec<[f64; 4]>, image: &Image) {
+        // Retain just the alpha plane for menu chat, also on OpenGL where the HUD
+        // texture itself lives only on the GPU.
+        self.coverage = GrayImage::from_fn(image.width, image.height, |x, y| {
+            image::Luma([image.rgba[((y * image.width + x) * 4 + 3) as usize]])
+        });
         for (letter, rect) in self.letters.iter().zip(uv) {
             let glyph = fonts[letter.role].glyphs.get_mut(&letter.code).unwrap();
             glyph.uv = rect;
@@ -204,7 +210,7 @@ impl FontAtlas {
         }
         if let Some((image, uv)) = self.raster(fonts, unit) {
             replace(self.handle, &image);
-            self.bind(fonts, uv);
+            self.bind(fonts, uv, &image);
             self.unit = unit;
         }
     }
@@ -233,12 +239,13 @@ impl ScreenArt {
         let mut fonts = [bitmap.tiny, bitmap.small, bitmap.medium, bitmap.large];
         let mut atlas = FontAtlas {
             letters: FontAtlas::collect(&fonts, &pages).unwrap_or_default(),
+            coverage: GrayImage::default(),
             handle: 0,
             unit: FontAtlas::scale(size),
         };
         if let Some((image, uv)) = atlas.raster(&fonts, atlas.unit) {
             atlas.handle = upload(image.width, image.height, &image.rgba)?;
-            atlas.bind(&mut fonts, uv);
+            atlas.bind(&mut fonts, uv, &image);
         } else {
             // Unusual or oversized mod pages keep their own bitmap and UVs.
             atlas.letters.clear();
@@ -315,6 +322,7 @@ mod tests {
         let atlas = FontAtlas {
             letters: FontAtlas::collect(&fonts, &[page]).unwrap(),
             unit: FontAtlas::scale([i32::MAX; 2]),
+            coverage: GrayImage::default(),
             handle: 2,
         };
         assert_eq!(atlas.unit, 6.);
@@ -361,6 +369,7 @@ mod tests {
                 },
             ],
             unit: 4.,
+            coverage: GrayImage::default(),
             handle: 42,
         };
         let (image, uv) = atlas.raster(&fonts, atlas.unit).unwrap();

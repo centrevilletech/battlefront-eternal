@@ -229,7 +229,7 @@ impl Pipeline {
                 pass.set_pipeline(&variant.solid[0]);
                 for mesh in &world.meshes[bank][SOLID] {
                     if mesh.near {
-                        draws += mesh.draw_level(&mut pass, frustum, false, Some(camera));
+                        draws += mesh.draw_level(&mut pass, frustum, None, Some(camera));
                     }
                 }
             }

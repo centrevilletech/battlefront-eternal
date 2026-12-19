@@ -359,7 +359,7 @@ fn a_full_battle_observation_keeps_the_reticle_and_target_in_the_batch() {
             team: if i % 2 == 0 { 7 } else { 12 },
             name,
             score: i32::MAX,
-            kills: u32::MAX,
+            kills: i32::MIN,
             deaths: u32::MAX,
             assists: 0,
             ping: None,
@@ -1351,4 +1351,29 @@ fn a_draw_says_how_dark_the_end_fade_was() {
     screens.end = Some(super::EndShow { won: Some(true), age: 9. });
     draws(&mut screens, &v, 0.);
     assert!(!screens.messages_drawn && screens.end_darkness == 0.);
+}
+
+#[test]
+fn menu_chat_uses_the_same_glyphs_positions_tints_and_expiry_as_live_play() {
+    let (mut screens, mut surface) = chat_hud();
+    let events = [
+        said(0, 100, Message::Chat { sender: Some("Cedar"), text: "hold" }),
+        said(1, 105, Message::Chat { sender: None, text: "soon" }),
+    ];
+    let mut v = view();
+    v.events = &events;
+    let size = [1920., 1080.];
+    for tick in [108, 400, 1007, 1200] {
+        v.tick = tick;
+        surface.batch.begin();
+        screens.set_chat_entry(Some(ChatEntry { team: true, draft: "Cedar", cursor: true }));
+        screens.draw(&mut surface, &v, size, 0.5);
+        let letters = |s: &OwnedUiSurface| [962, 963, 964].map(|page| lettered(s, page));
+        let live = letters(&surface);
+        assert_eq!(live[2].is_some(), tick != 1200);
+        assert!(live[1].is_some());
+        surface.batch.begin();
+        screens.draw_page_chat(&mut surface, size, &events, tick, 0.5, None);
+        assert_eq!(letters(&surface), live);
+    }
 }

@@ -122,7 +122,8 @@ pub(crate) fn prepare_tail_publications(w: &mut Root){
     row.resize(HumanSpawn::EXPORT_STRIDE,0.0);heap.clear();s.human_spawn.put_export(&mut row,&mut heap);
     register_tail(&mut w.battle, Source::Human,HumanSpawn::EXPORT_STRIDE,heap.len());
     row.resize(Spawning::EXPORT_STRIDE,0.0);heap.clear();s.spawning.put_export(&mut row,&mut heap);
-    let posts=s.command_posts.posts.len()+s.mobile_posts.posts.len();
+    // Spawn queues also serve the space transports outside the capture list.
+    let posts=s.post.len()+s.mobile_posts.posts.len();
     // Cold native roster setup can fill both the manager and each team's
     // Character lists after this reservation, plus all eight class tables.
     let cold_teams=super::spawning::TEAM_COUNT*(SpawnTeam::WORDS+super::spawning::CLASS_CAPACITY*SpawnClass::WORDS);

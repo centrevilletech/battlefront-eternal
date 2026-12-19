@@ -495,6 +495,7 @@ impl Desktop {
         #[cfg(not(any(windows, target_os = "linux")))]
         let resolve = &self.resolve;
         self.composite.antialias = world.antialias.screen(resolve.temporal());
+        self.composite.set_grade(&self.queue, scene.bridge.r.post_chain.scene_grade());
         let current = &self.targets[0].color;
         let presentation = super::stats::Applied {
             backend: self.adapter.backend,
@@ -530,7 +531,7 @@ impl Desktop {
                 &self.device,
                 &self.queue,
                 color,
-                self.composite.antialias,
+                &self.composite,
                 self.native_hud.then(|| self.stereo_hud.view(0).unwrap_or(&self.composite.view).clone()),
                 self.stereo_hud.mirror().copied(),
             ));

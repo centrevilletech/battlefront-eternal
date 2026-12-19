@@ -1309,6 +1309,28 @@ mod tests {
         }
     }
 
+    #[test]
+    fn picture_sliders_work_in_the_menu_and_both_battles() {
+        for family in [None, Some(GameFamily::Swbf1), Some(GameFamily::Swbf2)] {
+            let ctx = OptionsContext { in_battle: family.is_some(), battle_family: family, ..Default::default() };
+            let rows = build_option_items("video", &Settings::new(), &ctx);
+            let mut ctrl = OptionsController::new(Settings::new(), ctx);
+            ctrl.open_page("video");
+            for key in ["brightness", "contrast"] {
+                let row = rows.iter().find(|row| row.id == key).unwrap();
+                assert_eq!(row.kind, OptionKind::Slider);
+                assert_eq!(row.value_text, "100%");
+                assert_eq!(row.ratio, 0.5);
+                ctrl.apply_event(MenuInputEvent::StepOption { key: key.into(), dir: 1 });
+                assert_eq!(ctrl.settings.get_f64(key), 1.01);
+                for (ratio, value) in [(0., 0.5), (1., 1.5), (0.5, 1.)] {
+                    ctrl.apply_event(MenuInputEvent::SetOptionRatio { key: key.into(), ratio });
+                    assert_eq!(ctrl.settings.get_f64(key), value);
+                }
+            }
+        }
+    }
+
     // The video page's field of view rows: in order, stepped by the keyboard or a
     // pad one degree (5%) at a time inside their range, set by the pointer along
     // the bar, live, with their own reset row.
@@ -1586,17 +1608,19 @@ mod tests {
         let top = ctrl.stack.top().ok_or("missing options-video top")?;
         assert_eq!(top.id, "options-video");
         if let Some(Widget::Options(opts)) = top.widget("rows") {
-            assert_eq!(opts.items.len(), 42);
+            assert_eq!(opts.items.len(), 44);
             assert_eq!(opts.items[0].id, "performancePreset");
             assert_eq!(opts.items[1].id, "renderer");
             assert_eq!(opts.items[2].id, "displayMode");
             assert_eq!(opts.items[3].id, "interfaceScale");
-            assert_eq!(opts.items[4].id, "fieldOfView");
-            assert_eq!(opts.items[8].id, FIELD_OF_VIEW_RESET);
+            assert_eq!(opts.items[4].id, "brightness");
+            assert_eq!(opts.items[5].id, "contrast");
+            assert_eq!(opts.items[6].id, "fieldOfView");
+            assert_eq!(opts.items[10].id, FIELD_OF_VIEW_RESET);
             assert!(opts.items.windows(2).any(|w| w[0].id == "bloom" && w[1].id == "bloomSwbf2"));
             assert!(!opts.items.iter().any(|row| matches!(&*row.id, "exhaustEffects" | "rocketEffects" | "saberEffects")));
-            assert_eq!(opts.items[39].id, "deathCamera");
-            assert_eq!(opts.items[40].id, "reticleEffects");
+            assert_eq!(opts.items[41].id, "deathCamera");
+            assert_eq!(opts.items[42].id, "reticleEffects");
         } else {
             return Err("expected Options widget on videoPage".into());
         }

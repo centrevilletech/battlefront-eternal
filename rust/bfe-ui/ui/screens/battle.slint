@@ -59,6 +59,10 @@ export global BattleModel {
     in-out property <string> replay-status;
     callback spectate();
     in-out property <[BattleChatLine]> chat-lines: [];
+    // Battlefront II reuses its own HUD lettering above the filtered menu backdrop.
+    in-out property <image> chat-ink;
+    in-out property <length> chat-ink-width;
+    in-out property <length> chat-ink-height;
     in-out property <bool> chat-open: false;
     in-out property <string> chat-prompt;
     in-out property <string> chat-draft;
@@ -1189,7 +1193,17 @@ export component BattleScreen inherits Rectangle {
 
     background: transparent;
 
-    if (BattleModel.chat-open || BattleModel.chat-lines.length > 0) && !BattleModel.chat-in-band: BattleChat {
+    if BattleModel.chat-ink-width > 0px && !BattleModel.chat-in-band: Image {
+        x: parent.width * 0.03;
+        y: parent.height * 0.2;
+        width: BattleModel.chat-ink-width;
+        height: BattleModel.chat-ink-height;
+        source: BattleModel.chat-ink;
+        image-fit: fill;
+        opacity: BattleModel.chat-opacity;
+    }
+
+    if (BattleModel.chat-open || BattleModel.chat-lines.length > 0) && !BattleModel.chat-in-band && BattleModel.chat-ink-width == 0px: BattleChat {
         x: parent.width * 0.03;
         y: parent.height * 0.2;
         opacity: BattleModel.chat-opacity;
@@ -1262,14 +1276,22 @@ export component BattleScreen inherits Rectangle {
     // Over a 2005 board, drawn after it: the strip above the page tabs, left of the title, the
     // newest line and the entry at its foot, older lines cut off at its top, so the box covers
     // none of the board.
-    if (BattleModel.chat-open || BattleModel.chat-lines.length > 0) && BattleModel.chat-in-band: Rectangle {
+    if (BattleModel.chat-open || BattleModel.chat-lines.length > 0 || BattleModel.chat-ink-width > 0px) && BattleModel.chat-in-band: Rectangle {
         x: BattleModel.chat-band-x;
         y: BattleModel.chat-band-y;
         width: BattleModel.chat-band-width;
         height: BattleModel.chat-band-height;
         clip: true;
         opacity: BattleModel.chat-opacity;
-        BattleChat {
+        if BattleModel.chat-ink-width > 0px: Image {
+            x: 0px;
+            y: BattleModel.chat-open ? 0px : parent.height - self.height;
+            width: BattleModel.chat-ink-width;
+            height: BattleModel.chat-ink-height;
+            source: BattleModel.chat-ink;
+            image-fit: fill;
+        }
+        if BattleModel.chat-ink-width == 0px: BattleChat {
             x: 0px;
             y: parent.height - self.height;
             width: parent.width;

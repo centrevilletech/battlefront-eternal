@@ -54,7 +54,6 @@ struct Player {
     receiver: Box<Receiver>,
     sender: Box<Sender>,
     replay: Replay,
-    ceiling_applied: bool,
     started: bool,
     next: Instant,
     /// What the server sent and when it is let in: `delay` after it came, and
@@ -104,7 +103,7 @@ impl Player {
         receiver.clock = crate::online::clock::Clock::online();
         receiver.control_family = GameFamily::Swbf1;
         let sender = Box::new(Sender::new(&[]));
-        Ok(Self { endpoint, receiver, sender, replay, ceiling_applied: false, started: false, next: Instant::now(), delay: Duration::ZERO, rough: false, states: 0, due: VecDeque::new(), received: 0, results: [0; 2], lenient: false })
+        Ok(Self { endpoint, receiver, sender, replay, started: false, next: Instant::now(), delay: Duration::ZERO, rough: false, states: 0, due: VecDeque::new(), received: 0, results: [0; 2], lenient: false })
     }
 
     /// A join as the client makes it, every refusal as its text.
@@ -152,7 +151,7 @@ impl Player {
         receiver.network.borrow_mut().check_records(Box::new(Checks::new(joined.plan.clone(), replay.swbf2_classes.clone())));
         receiver.swbf2_plan = Some(joined.plan.clone());
         for (text, bytes, now) in held.drain() { receiver.message(text, &bytes, now); }
-        Ok(Self { endpoint, receiver, sender, replay, ceiling_applied: false, started: false, next: Instant::now(), delay, rough: false, states: 0, due: VecDeque::new(), received: 0, results: [0; 2], lenient: false })
+        Ok(Self { endpoint, receiver, sender, replay, started: false, next: Instant::now(), delay, rough: false, states: 0, due: VecDeque::new(), received: 0, results: [0; 2], lenient: false })
     }
 
     /// Takes what has arrived and, every sixtieth of a second, sends the
@@ -168,7 +167,7 @@ impl Player {
         &mut self,
         command: impl FnOnce(&Receiver) -> (ClientCommand, ClientLook, ClientFlightCommand),
     ) -> bool {
-        let Self { endpoint, receiver, sender, replay, ceiling_applied, due, delay, rough, states, received, results, lenient, .. } = self;
+        let Self { endpoint, receiver, sender, replay, due, delay, rough, states, received, results, lenient, .. } = self;
         if *lenient && receiver.error().is_some() { return false; }
         endpoint.pump(&mut |lane, text, bytes, now| if text || lane == Lane::State {
             *received += bytes.len();
@@ -197,10 +196,7 @@ impl Player {
             if !endpoint.send(Lane::Events, true, bytes).unwrap() { break; }
             receiver.pong_sent();
         }
-        if let Some(ceiling) = receiver.flight_ceiling.filter(|_| !*ceiling_applied) {
-            replay.set_flight_ceiling(ceiling);
-            *ceiling_applied = true;
-        }
+        replay.apply_flight_welcome(receiver).unwrap();
         if receiver.welcomed && !self.started {
             self.started = endpoint.send(Lane::Events, true, br#"{"type":"call","id":1,"method":"start","args":{}}"#).unwrap();
         }

@@ -35,6 +35,67 @@ fn tally(w: &Root, who: Ref<Character>) -> Option<crate::battle::rules::awards::
 }
 
 #[test]
+fn a_pilots_friendly_kill_costs_one_kill_and_two_points_without_advancing_awards() {
+    use crate::battle::{rules::hero_award, spawning::mission::Waves, stats};
+    use crate::players::owner::Player;
+    use crate::world::lobby;
+
+    let mut w = synthetic_world();
+    let (pilot, pc) = spawn_soldier(&mut w, 2., true);
+    let (ally, ac) = spawn_soldier(&mut w, 2., false);
+    let (enemy, ec) = spawn_soldier(&mut w, 1., false);
+    w.sim.store.unit.get_mut(pilot).unwrap().human = true;
+    let hull = f4_tail::rule_tests::crewed_hull(&mut w, pilot);
+    w.sim.store.vehicle.get_mut(hull).unwrap().flying = true;
+    let seat = w.sim.store.unit.get(pilot).unwrap().seat.unwrap();
+    w.sim.store.seat_lease.get_mut(seat).unwrap().team = 2.;
+    f3::set_friendly_fire_for_test_in(&mut w.units, true);
+    admit_test_script(&mut w, probe_chain("pilot", FIXTURE_RNG_DET), ScriptRulesConfig::strict(31), "con", None, Vec::new());
+    w.sim.store.spawning.characters.extend([pc, ac, ec]);
+    let mut waves = Waves::new(10., 0.5, false, &Default::default());
+    waves.tracks_match_points = true;
+    rules(&mut w).waves = Some(waves);
+    hero_award::advance(&mut w);
+
+    let mut player = Player::new(0, 0., 1);
+    player.character = f4_core::character_handle_in(&mut w.battle, pc);
+    let id = w.input.players.admit(player).unwrap() as u32;
+    let key = F3UnitKey::of(pilot, w.sim.store.unit.get(pilot).unwrap());
+    let owner = crate::combat::owners::capture(&mut w.sim.store, &key).unwrap();
+    let points = |w: &Root| w.event_rules().unwrap().personal_points().iter().find(|p| p.character == pc).unwrap().points;
+    let crew_kills = |w: &Root| {
+        let mut seen = None;
+        w.crew_kills(|_, slot, kills, _| if slot == pc.slot { seen = Some(kills) });
+        seen.unwrap()
+    };
+
+    damage_kill_soldier(&mut w, ally, Attacker::OwnerSnapshot(owner));
+    hero_award::advance(&mut w);
+    assert_eq!(w.sim.store.character.get(ac).unwrap().deaths, 1.);
+    let c = w.sim.store.character.get_mut(pc).unwrap();
+    assert_eq!((c.kills, c.team_kills, c.net_kills()), (1., 1., -1.));
+    let slot = &stats::record_of(c).slots[1];
+    assert_eq!((slot.team_kills, slot.life_kills_best, slot.spree), (1., 0., 0.));
+    assert_eq!((crew_kills(&w), w.team_census()[2].kills), (0., 0));
+    assert_eq!(points(&w), -2);
+    assert_eq!(tally(&w, pc).unwrap().progress, [0; MEDALS]);
+    let mut displayed = None;
+    w.roster_sight(|row| if row.human { displayed = Some(row.kills) });
+    assert_eq!(displayed, Some(-1));
+    assert_eq!(lobby::player_net_kills(&w, id), Some((0, -1)));
+    let board = lobby::board_body("match", &lobby::table(&w, 1), |_| None);
+    assert_eq!(board["rows"][0][3], -1);
+
+    damage_kill_soldier(&mut w, enemy, Attacker::OwnerSnapshot(owner));
+    hero_award::advance(&mut w);
+    assert_eq!(lobby::player_net_kills(&w, id), Some((0, 0)));
+    assert_eq!((crew_kills(&w), w.team_census()[2].kills), (1., 1));
+    assert_eq!((points(&w), tally(&w, pc).unwrap().progress[6]), (-1, 1));
+    let slot = &stats::record_of(w.sim.store.character.get_mut(pc).unwrap()).slots[1];
+    assert_eq!((slot.team_kills, slot.life_kills_best), (1., 1.));
+}
+
+#[test]
 fn a_legendary_career_buffs_its_player_and_never_a_bot() {
     let mut w = combat_arena();
     let (player, pc) = member(&mut w, 1., true);
@@ -134,21 +195,23 @@ fn a_bonus_lost_at_death_leaves_the_next_life_unbuffed() {
 }
 
 #[test]
-fn every_medal_stops_counting_when_the_boards_freeze() {
+fn a_weapon_medal_counts_only_enemy_kills_before_the_boards_freeze() {
     let mut w = combat_arena();
     let (_, pc) = member(&mut w, 1., true);
     let pistol = crate::combat::module::test_weapon(&mut w.combat, &[("ScoreForMedalsType", 0.)]);
-    let kill = |w: &mut Root| {
+    let kill = |w: &mut Root, victim_team| {
         let credit = Credit { character: Some(pc), team: 1, human: true };
-        credit_soldier_medal(w, credit, 2, Some((Some(Weapon::RangedClass(pistol)), false)));
+        credit_soldier_medal(w, credit, victim_team, Some((Some(Weapon::RangedClass(pistol)), false)));
     };
+    kill(&mut w, 1);
+    assert_eq!(tally(&w, pc).map_or(0, |t| t.progress[0]), 0);
     // Decided but not yet shown: kills count as points do.
     w.sim.store.battle.over = true;
-    kill(&mut w);
+    kill(&mut w, 2);
     assert_eq!(tally(&w, pc).map(|t| t.progress[0]), Some(1));
     // From the frozen boards on nothing counts.
     w.sim.store.battle.game_over = true;
-    kill(&mut w);
+    kill(&mut w, 2);
     assert_eq!(tally(&w, pc).map(|t| t.progress[0]), Some(1));
 }
 

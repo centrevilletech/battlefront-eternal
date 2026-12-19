@@ -230,8 +230,8 @@ impl Roster {
                 return None;
             }
             c.human = human == 1;
-            // Raw kills retain team kills separately; scoreboardPort applies
-            // shownStats only when constructing the visible scoreboard row.
+            // The raw count includes team kills. Both the board and the HUD
+            // need the pair to compute the signed total.
             c.kills = r.short()?;
             c.team_kills = r.short()?;
             c.deaths = r.short()?;

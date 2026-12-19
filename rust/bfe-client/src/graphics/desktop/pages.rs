@@ -47,11 +47,12 @@ impl Blur {
 }
 
 impl Desktop {
-    fn use_page(&mut self, scene: &mut Scene, view: TextureView, filter: Filter) {
+    fn use_page(&mut self, scene: &mut Scene, view: TextureView, filter: Filter, grade: [f32; 2]) {
         self.native_hud = false;
         self.composite.antialias = filter;
+        self.composite.set_grade(&self.queue, grade);
         if let Some(world) = scene.modern.as_mut() {
-            world.capture = Some(Capture::new(&self.device, &self.queue, &view, filter, None, None));
+            world.capture = Some(Capture::new(&self.device, &self.queue, &view, &self.composite, None, None));
         }
         self.result = Some(view);
     }
@@ -82,7 +83,10 @@ impl Context {
         };
         let mut desktop = desktop.borrow_mut();
         desktop.frame = Frame::Kept;
-        desktop.use_page(scene, view, filter);
+        // Deployment retains raw world color. Pause and dialog backdrops
+        // below already include the adjusted scene and any UI over it.
+        let grade = scene.bridge.r.post_chain.scene_grade();
+        desktop.use_page(scene, view, filter, grade);
         true
     }
 
@@ -102,7 +106,7 @@ impl Context {
         };
         let mut desktop = desktop.borrow_mut();
         desktop.frame = Frame::Kept;
-        desktop.use_page(scene, view, Filter::Off);
+        desktop.use_page(scene, view, Filter::Off, [0.; 2]);
         scene.modern_canvas(false)?;
         Ok(true)
     }
@@ -157,7 +161,7 @@ impl Context {
             &result,
             sigma as f32,
         );
-        desktop.use_page(scene, result, Filter::Off);
+        desktop.use_page(scene, result, Filter::Off, [0.; 2]);
         scene.modern_canvas(false)?;
         Ok(true)
     }

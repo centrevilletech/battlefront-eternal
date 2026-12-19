@@ -2,15 +2,14 @@
   uniform sampler2D map;
   uniform vec2 inputSize;
   uniform vec2 outputSize;
-  void main() {
+  vec4 sceneColor() {
     vec2 position = gl_FragCoord.xy * inputSize / outputSize;
     if (inputSize.x > outputSize.x) {
       // Supersampled: average the input pixels this one covers.
       vec2 bfeStep = 0.25 * inputSize / outputSize / inputSize;
       vec2 uv = position / inputSize;
-      pc_fragColor = vec4(0.25 * (texture(map, uv + vec2(-bfeStep.x, -bfeStep.y)).rgb + texture(map, uv + vec2(bfeStep.x, -bfeStep.y)).rgb
+      return vec4(0.25 * (texture(map, uv + vec2(-bfeStep.x, -bfeStep.y)).rgb + texture(map, uv + vec2(bfeStep.x, -bfeStep.y)).rgb
         + texture(map, uv + vec2(-bfeStep.x, bfeStep.y)).rgb + texture(map, uv + bfeStep).rgb), 1.0);
-      return;
     }
     vec2 center = floor(position - 0.5) + 0.5;
     vec2 f = position - center;
@@ -31,5 +30,5 @@
     vec3 c = texelFetch(map, clamp(n + ivec2(0, 1), ivec2(0), last), 0).rgb;
     vec3 d = texelFetch(map, clamp(n + ivec2(1, 1), ivec2(0), last), 0).rgb;
     color = clamp(color, min(min(a, b), min(c, d)), max(max(a, b), max(c, d)));
-    pc_fragColor = vec4(color, 1.0);
+    return vec4(color, 1.0);
   }

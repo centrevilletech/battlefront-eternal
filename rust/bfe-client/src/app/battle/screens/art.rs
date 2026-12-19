@@ -24,10 +24,10 @@ pub(super) fn read_image(path: &Path) -> Result<bfe_render::texture_image::Image
 
 pub struct ScreenArt {
     textures: HashMap<String, u32>,
-    assets: HashMap<u32, Asset>,
+    pub(super) assets: HashMap<u32, Asset>,
     /// The game's own HUD fonts.
     pub(super) fonts: [Font; 4],
-    solid: u32,
+    pub(super) solid: u32,
 }
 
 impl ScreenArt {

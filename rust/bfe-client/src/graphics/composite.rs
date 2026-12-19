@@ -4,6 +4,9 @@ use super::{antialias::Filter, materials};
 use std::collections::HashMap;
 use wgpu::*;
 
+// Keep the grade beyond the three padded columns written by the XR mirror.
+const GRADE_OFFSET: BufferAddress = size_of::<[[f32; 4]; 3]>() as BufferAddress;
+
 pub(super) enum Stereo<'a> {
     Eye(&'a TextureView),
     Mirror(&'a TextureView, &'a super::eye_hud::Mirror),
@@ -37,6 +40,7 @@ pub(super) struct Composite {
     sampler: Sampler,
     pipelines: HashMap<(TextureFormat, Layer), RenderPipeline>,
     parameters: Buffer,
+    grade: [f32; 2],
     pub antialias: Filter,
     pub(super) overlay: Texture,
     pub(super) view: TextureView,
@@ -83,15 +87,27 @@ impl Composite {
             sampler,
             pipelines: HashMap::new(),
             antialias: Filter::Off,
+            grade: [0.; 2],
             parameters: device.create_buffer(&BufferDescriptor {
                 label: Some("composition parameters"),
-                size: 48,
+                size: GRADE_OFFSET + 16,
                 usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             }),
             overlay,
             view,
             pixels: Vec::new(),
+        }
+    }
+
+    pub fn grade(&self) -> [f32; 2] {
+        self.grade
+    }
+
+    pub fn set_grade(&mut self, queue: &Queue, grade: [f32; 2]) {
+        if self.grade != grade {
+            queue.write_buffer(&self.parameters, GRADE_OFFSET, bytemuck::bytes_of(&grade));
+            self.grade = grade;
         }
     }
 

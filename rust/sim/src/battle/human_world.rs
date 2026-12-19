@@ -94,9 +94,12 @@ struct Context<'a,S:PlayerServices> {
 impl<S:PlayerServices> Context<'_,S> {
     fn character(&self,s:&Store)->Option<Ref<Character>> {self.prepared.character.filter(|r|s.character.contains(*r))}
     fn begin(&mut self,s:&mut Store) {self.choices.begin_with(s,self.services,S::floor);}
-    fn named_post(s:&Store,name:Option<StrId>)->Option<SpawnPost> {
+    fn named_post(&self,s:&Store,name:Option<StrId>)->Option<SpawnPost> {
         for &r in &s.command_posts.posts {if Some(s.post.get(r).unwrap().name)==name {return Some(SpawnPost::Post(r));}}
         for &r in &s.mobile_posts.posts {if Some(s.mobile_post.get(r).unwrap().name)==name {return Some(SpawnPost::MobilePost(r));}}
+        for &(_, r) in self.services.space_posts() {
+            if Some(s.post.get(r)?.name) == name { return Some(SpawnPost::Post(r)); }
+        }
         None
     }
 }
@@ -153,7 +156,7 @@ impl<S:PlayerServices> human_owned::Services for Context<'_,S> {
             self.spawn(s,events,choice);return s.character.get(r).unwrap().unit.is_some();
         }
         s.character.get_mut(r).unwrap().spawn.as_mut().unwrap().ready=false;
-        let post=Self::named_post(s,choice.post);
+        let post=self.named_post(s,choice.post);
         if spawning::awaiting_human(s.character.get(r).unwrap()) {
             spawning::on_human_ready(s,r,spawning::HumanChoice{class_name:Some(choice.class_name),post:post.map(Some),..spawning::HumanChoice::default()},self.strings,self.services);
         }

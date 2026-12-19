@@ -62,6 +62,7 @@ pub trait Services: Mounts + Targets {
 }
 #[derive(Default)]
 pub struct Prepared {
+    pub space_posts: Vec<(usize, Ref<crate::gen::Post>)>,
     pub enhanced: bool,
     pub local_character:Option<Ref<Character>>,
     pub registry: Registry,
@@ -93,6 +94,7 @@ impl<S: Services> World<'_, S> {
     }
 }
 impl<S: Services> PostsWorld for World<'_, S> {
+    fn space_posts(&self) -> &[(usize, Ref<crate::gen::Post>)] { &self.prepared.space_posts }
     fn capture_team(&mut self, team: f64) -> f64 {
         if team >= 0.0 && team.is_finite() && team.fract() == 0.0 {
             self.prepared.captures.get(team as usize).copied().flatten().unwrap_or(team)
@@ -252,7 +254,7 @@ pub struct Owner {
 impl Owner {
     pub fn new(s: &mut Store, battlefield: super::battlefield::Battlefield, local: Option<Ref<Unit>>, classic: bool,
         members: usize, victims: usize) -> Self {
-        let posts = s.command_posts.posts.len(); let mobile = s.mobile_posts.posts.len();
+        let posts = s.post.len(); let mobile = s.mobile_posts.posts.len();
         if classic { spawning::prepare_runtime(s,posts+mobile,s.battle.characters.len()); }
         s.command_posts.events.reserve(posts.saturating_sub(s.command_posts.events.len()));
         for &r in &s.command_posts.posts { s.post.get_mut(r).expect("prepared post").counts.reserve(s.battle.team_ids.len()); }

@@ -143,7 +143,11 @@ pub(super) fn draw(
     p.instrument(Instrument::Stats, |p| stats(p, v, f, &mut memory.stats));
     p.instrument(Instrument::Flags, |p| flags(p, v, f, &mut memory.flag_marks));
     p.instrument(Instrument::Offer, |p| hero_offer(p, v, hero_keys));
-    p.instrument(Instrument::Messages, |p| messages(p, v, f));
+    p.instrument(Instrument::Messages, |p| {
+        messages(p, MessageList {
+            tick: v.tick, player: v.player, team: v.team, mode: v.mode, events: v.events,
+        }, f, None);
+    });
     leaving(p, v, f, &mut memory.leaving);
 }
 
@@ -565,7 +569,7 @@ pub(super) struct Memory {
 /// time of that change in seconds.
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Stats {
-    seen: Option<(i32, u32)>,
+    seen: Option<(i32, i32)>,
     delta: (i32, i32),
     changed: f64,
 }
@@ -593,12 +597,11 @@ fn stats(p: &mut Painter<'_>, v: &BattleView<'_>, f: f32, memory: &mut Stats) {
     let frac = if f.is_finite() { f.clamp(0., 1.) } else { 0. };
     let seconds = (v.tick as f64 + f64::from(frac)) / 60.;
     let now = (row.score, row.kills);
-    let count = |n: u32| i32::try_from(n).unwrap_or(i32::MAX);
     match memory.seen {
         Some(old) if old != now => {
             memory.delta = (
                 now.0.saturating_sub(old.0),
-                count(now.1).saturating_sub(count(old.1)),
+                now.1.saturating_sub(old.1),
             );
             memory.changed = (v.tick as f64) / 60.;
         }
@@ -634,7 +637,7 @@ fn stats(p: &mut Painter<'_>, v: &BattleView<'_>, f: f32, memory: &mut Stats) {
         (
             "player1.statistic.kills",
             "player1.statistic.killsDelta",
-            count(now.1),
+            now.1,
             memory.delta.1,
         ),
     ] {
@@ -1914,11 +1917,19 @@ const ADMIN: &str = "10e2f4e1";
 const CHAT_TOP: f64 = 3.;
 const STRIP_ALPHA: f64 = 160. / 255.;
 
+pub(super) struct MessageList<'a> {
+    pub tick: u32,
+    pub player: u32,
+    pub team: u8,
+    pub mode: Mode,
+    pub events: &'a [Event<'a>],
+}
+
 /// The message list at the top left, the one list for kill messages, notices and chat: the
 /// newest messages that fit its `NumLines` rows, oldest at the top, each in its own colour.
 /// A new line fades in; a line past its time fades out and the lines under it then move up at
 /// the definition's `ScrollSpeed`.
-fn messages(p: &mut Painter<'_>, v: &BattleView<'_>, f: f32) {
+pub(super) fn messages(p: &mut Painter<'_>, v: MessageList<'_>, f: f32, band: Option<f64>) {
     let layout = &p.catalog.layout;
     let Some(list) = layout.binding("MultilineText", "player1.message") else {
         return;
@@ -1935,6 +1946,8 @@ fn messages(p: &mut Painter<'_>, v: &BattleView<'_>, f: f32) {
     };
     // A message longer than the format's box breaks at spaces onto the next row (TextBreak Word).
     let width = if format.text_box[0] > 0. { format.text_box[0] } else { list.rect[2] };
+    // On the statistics page wrap inside the strip left of its title, at the same glyph size.
+    let width = band.map_or(width, |pixels| width.min((pixels / p.unit - 2.).max(1.)));
     let panel = p.surface.batch_mut().track_anchors.then(|| MessagePanel::new(step, width));
     let width = panel.as_ref().map_or(width, |s| s.width);
     let rows = if panel.is_some() { rows.min(MessagePanel::ROWS) } else { rows };

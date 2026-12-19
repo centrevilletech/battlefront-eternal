@@ -15,11 +15,10 @@ pub(super) struct Names {
     profile: String,
     classes: std::collections::BTreeMap<u16, String>,
     buildings: Vec<String>,
-    /// The localized names of the hero classes. The battle's roster gives a character its hero's
-    /// name with the class and leaves the name on it once the character is no longer that hero.
+    /// Localized class captions for bots playing heroes.
     heroes: Vec<String>,
-    /// Each roster place's last name that was no hero's, and whether a person held the place.
-    own: std::collections::BTreeMap<usize, (bool, String)>,
+    /// Restore a bot's ordinary name if its published hero caption lingers.
+    bots: std::collections::BTreeMap<usize, String>,
 }
 
 impl Names {
@@ -41,17 +40,20 @@ impl Names {
             let key = format!("entity.{}", class.replacen('_', ".", 1));
             catalog.localized(&key).unwrap_or_default().to_owned()
         }).collect();
-        Self { profile: profile.to_owned(), classes, buildings, heroes, own: Default::default() }
+        Self { profile: profile.to_owned(), classes, buildings, heroes, bots: Default::default() }
     }
 
-    /// Notes the name a roster place carries while it is not a hero's.
     pub(super) fn remember(&mut self, slot: usize, human: bool, wire: &str) {
+        if human {
+            self.bots.remove(&slot);
+            return;
+        }
         let wire = wire.trim();
         if wire.is_empty() || wire == "LOCAL" || self.heroes.iter().any(|hero| hero == wire) {
             return;
         }
-        if self.own.get(&slot).is_none_or(|(held, name)| *held != human || name != wire) {
-            self.own.insert(slot, (human, wire.to_owned()));
+        if self.bots.get(&slot).is_none_or(|name| name != wire) {
+            self.bots.insert(slot, wire.to_owned());
         }
     }
 
@@ -62,30 +64,25 @@ impl Names {
 
     fn name<'a>(&'a self, local: u32, actor: mission::Participant, wire: &'a str) -> &'a str {
         if Some(local) == u32::try_from(actor.slot).ok() && !self.profile.is_empty() {
-            &self.profile
-        } else {
-            let wire = wire.trim();
-            let class = actor.class.and_then(|id| self.class(id));
-            // A hero's name belongs to whoever plays him now. The battle keeps each character's own
-            // name and the class says who is the hero; a server that still renames its heroes gets
-            // the same: a character of another class shows its own name again, or, for a bot never
-            // seen under it, its class as an unnamed bot does.
-            if let Some(hero) = class.filter(|class| self.heroes.iter().any(|hero| hero == class)) {
-                return hero;
-            }
-            let stale = class.is_some_and(|class| class != wire) && self.heroes.iter().any(|hero| hero == wire);
-            if stale {
-                match self.own.get(&actor.slot) {
-                    Some((held, own)) if *held == actor.human => own,
-                    _ if actor.human => wire,
-                    _ => class.unwrap_or(wire),
-                }
-            } else if !wire.is_empty() && (actor.human || wire != "LOCAL") {
-                wire
-            } else {
-                class.unwrap_or("")
-            }
+            return &self.profile;
         }
+        let wire = wire.trim();
+        // Keep the name the connected player supplied, even when it
+        // also happens to be a localized hero name. Never use a prior occupant.
+        if actor.human && !wire.is_empty() {
+            return wire;
+        }
+        let class = actor.class.and_then(|id| self.class(id));
+        if let Some(hero) = class.filter(|class| self.heroes.iter().any(|hero| hero == class)) {
+            return hero;
+        }
+        if wire.is_empty() || wire == "LOCAL" {
+            return class.unwrap_or("");
+        }
+        if let Some(class) = class.filter(|_| self.heroes.iter().any(|hero| hero == wire)) {
+            return self.bots.get(&actor.slot).map_or(class, String::as_str);
+        }
+        wire
     }
 }
 
@@ -189,6 +186,36 @@ fn roster_team(slot: usize, published: u8, local: Option<(usize, u8)>) -> Option
     matches!(team, 1 | 2).then_some(team)
 }
 
+/// The 2005 popup uses the same signed kill count as Team Stats. Mission
+/// points are a separate award and can change by a different amount.
+fn score_row<'a>(
+    slot: usize,
+    row: &crate::online::roster::Character,
+    name: &'a str,
+    local: Option<(usize, u8)>,
+    personal: &[(usize, i32)],
+) -> Option<ScoreRow<'a>> {
+    Some(ScoreRow {
+        player: slot as u32,
+        team: roster_team(slot, row.team, local)?,
+        name,
+        score: personal.iter().find(|(id, _)| *id == slot).map_or(0, |(_, p)| *p),
+        kills: bfe_battle_ui::scoreboard::net_kills(row.kills.into(), row.team_kills.into()),
+        deaths: row.deaths.into(),
+        assists: 0,
+        ping: row.ping,
+    })
+}
+
+pub(super) fn apply_scores(port: &mut bfe_battle_ui::scoreboard::WorldScoreboardPort, scores: &[ScoreRow<'_>]) {
+    for character in &mut port.characters {
+        if let Some(row) = scores.iter().find(|r| r.player as usize == character.slot) {
+            row.name.clone_into(&mut character.name);
+            character.points = row.score;
+        }
+    }
+}
+
 /// Choose each slot's icon key from the observed weapon (`HUDTag`/`HUDModel`/class),
 /// falling back to its 3D `GeometryName`/`IconTexture` when the primary key does not
 /// resolve to an admitted HUD icon texture.
@@ -223,7 +250,7 @@ const LISTED: usize = 32 + 8;
 
 /// Adds the chat lines to the message list with the kill messages and notices, in the order
 /// they joined it: the 2005 game keeps one list for all of them.
-fn list_chat<'a>(events: &mut SmallVec<[Event<'a>; LISTED]>, chat: &'a [ChatMessage]) {
+pub(super) fn list_chat<'a>(events: &mut SmallVec<[Event<'a>; LISTED]>, chat: &'a [ChatMessage]) {
     events.extend(chat.iter().zip(0u32..).filter_map(|(line, sequence)| {
         Some(Event {
             sequence,
@@ -461,21 +488,11 @@ pub(super) fn observed<R>(
         .collect();
     let mut scores: SmallVec<[_; 64]> = rows
         .iter()
-        .filter_map(|(i, r, name)| Some(ScoreRow {
-            player: *i as u32,
-            team: roster_team(*i, r.team, local)?,
-            name: names.name(player, observed.roster.get(*i).copied().flatten()
-                .unwrap_or(mission::Participant { slot: *i, human: r.human, class: None }), name),
-            score: observed
-                .personal
-                .iter()
-                .find(|(id, _)| id == i)
-                .map_or(0, |(_, p)| *p),
-            kills: r.kills.into(),
-            deaths: r.deaths.into(),
-            assists: 0,
-            ping: r.ping,
-        }))
+        .filter_map(|(i, r, name)| {
+            let actor = observed.roster.get(*i).copied().flatten()
+                .unwrap_or(mission::Participant { slot: *i, human: r.human, class: None });
+            score_row(*i, r, names.name(player, actor, name), local, &observed.personal)
+        })
         .collect();
     scores.sort_unstable_by(|a, b| compare_score_rows(a, b, player));
     let name = |actor: mission::Participant| {
@@ -893,13 +910,76 @@ mod tests {
     }
 
     #[test]
+    fn a_published_team_kill_costs_one_on_the_hud_and_boards_offline_and_online() {
+        use crate::app::battle::LiveScoreboardPort;
+        use bfe_battle_ui::scoreboard::ScoreboardPort;
+        use bfe_sim::{
+            battle::rules,
+            gen::{Character, Store},
+            store::{Ref, Strings},
+            wire::{
+                stagger::Stagger,
+                store_capture::Capture,
+                store_summaries::{Link, Links, Summaries},
+            },
+        };
+
+        struct Connection(Option<Ref<Character>>);
+        impl Links for Connection {
+            fn get(&self, who: Ref<Character>) -> Option<Link> {
+                (self.0 == Some(who)).then_some(Link {
+                    rtt: 42., has_kind: true, relay: false, has_family: true, family_six: false,
+                })
+            }
+        }
+        let mut store = Store { battle: rules::new_battle(Default::default(), 2., 1.), ..Default::default() };
+        let pilot = store.character.insert(Character { team: 2., human: true, ..Default::default() });
+        let ally = store.character.insert(Character { team: 2., ..Default::default() });
+        store.battle.characters.extend([pilot, ally]);
+        rules::credit(&mut store, Some(ally), Some(pilot), 1.);
+        store.battle.game_over = true;
+        let strings = Strings::default();
+        let maps = Capture::new(&Default::default(), &strings).unwrap();
+        for online in [false, true] {
+            let mut receiver = Receiver::new(serde_json::Value::Null);
+            let mut stage = Stagger::new();
+            let link = Connection(online.then_some(pilot));
+            let mut summaries = Summaries::default();
+            // The first offer staggers the roster and awards over 60 and 300 ticks.
+            for tick in [0., 300.] {
+                stage.begin();
+                summaries.take(tick, 1., &store, &strings, &maps, &link, &mut stage).unwrap();
+            }
+            for field in stage.world() {
+                receiver.roster.receive(field.schema as u32, field.id as u32, &field.payload).unwrap();
+            }
+            receiver.roster.local = Some(0);
+            receiver.own.team = 2;
+            let (_, pilot) = receiver.roster.rows().next().expect("published pilot");
+            assert_eq!((pilot.kills, pilot.team_kills), (1, 1));
+            let hud = score_row(0, pilot, "Pilot", Some((0, 2)), &[(0, -2)]).unwrap();
+            assert_eq!((hud.team, hud.kills, hud.score, hud.ping), (2, -1, -2, online.then_some(42)));
+
+            let mut board = LiveScoreboardPort::new(online, "gcw");
+            board.inner.family = bfe_family::GameFamily::Swbf2;
+            board.sync_published_roster(&receiver, true, &Default::default(), "Pilot");
+            let rows = board.roster();
+            assert_eq!((rows[0].kills, rows[1].deaths), (-1, 1));
+            assert_eq!(board.personal(0).iter().find(|r| r.key == "ifs.stats.kills").unwrap().value, "-1");
+            let awards = board.awards();
+            assert_eq!((awards[4].winner_slot, awards[4].value), (Some(0), 1)); // Traitor
+            assert_eq!(awards[5].winner_slot, None); // Public Enemy
+        }
+    }
+
+    #[test]
     fn feed_and_board_use_bot_roster_names_and_fall_back_for_locals() {
         let names = Names {
             profile: "Juniper".into(),
             buildings: Vec::new(),
             classes: [(3, "Birch".into()), (9, "Elm".into())].into(),
             heroes: Vec::new(),
-            own: Default::default(),
+            bots: Default::default(),
         };
         let bot = mission::Participant { slot: 4, human: false, class: Some(3) };
         let unspawned_bot = mission::Participant { slot: 5, human: false, class: None };
@@ -917,13 +997,47 @@ mod tests {
     }
 
     #[test]
-    fn a_hero_name_shows_only_on_the_character_playing_him() {
+    fn a_remote_hero_keeps_the_published_player_name_through_death_and_class_changes() {
+        use crate::app::battle::LiveScoreboardPort;
+        use bfe_battle_ui::scoreboard::ScoreboardPort;
+        let mut names = Names {
+            profile: "Juniper".into(),
+            buildings: Vec::new(),
+            classes: [(3, "Birch".into()), (9, "Warden".into()), (10, "Knight".into())].into(),
+            heroes: vec!["Warden".into(), "Knight".into()],
+            bots: Default::default(),
+        };
+        // Join mid-round. A connected player is already a hero, with no name history.
+        let mut receiver = Receiver::new(serde_json::Value::Null);
+        let bytes = [1, 0, 0, 0, 1, 2, 1, 7, 0, 0, 0, 3, 0, 4, 0, 42, 0, 1, 5, b'G', b'u', b'e', b's', b't'];
+        receiver.roster.receive(4, 70000, &bytes).unwrap();
+        let (slot, row) = receiver.roster.rows().next().unwrap();
+        let wire = row.name();
+        let mut board = LiveScoreboardPort::new(true, "gcw");
+        board.inner.family = bfe_family::GameFamily::Swbf2;
+        board.sync_published_roster(&receiver, false, &Default::default(), "Juniper");
+        for class in [Some(9), None, Some(10), Some(3)] {
+            names.remember(slot, row.human, &wire);
+            let actor = mission::Participant { slot, human: row.human, class };
+            let label = names.name(7, actor, &wire);
+            let score = score_row(slot, row, label, None, &[]).unwrap();
+            apply_scores(&mut board.inner, &[score]);
+            let players = board.players().unwrap();
+            assert_eq!((players[0].name.as_str(), players[0].ping), ("Guest", Some(42)));
+            assert_eq!(board.roster()[0].name, "Guest");
+            assert_eq!(label, "Guest");
+        }
+        assert_eq!(names.class(9), Some("Warden"));
+    }
+
+    #[test]
+    fn only_bots_take_their_hero_name_and_reused_slots_forget_the_previous_bot() {
         let mut names = Names {
             profile: "Juniper".into(),
             buildings: Vec::new(),
             classes: [(3, "Birch".into()), (9, "Warden".into())].into(),
             heroes: vec!["Warden".into()],
-            own: Default::default(),
+            bots: Default::default(),
         };
         let bot = |slot, class| mission::Participant { slot, human: false, class: Some(class) };
         names.remember(4, false, "DX 178");
@@ -934,11 +1048,11 @@ mod tests {
         assert_eq!(names.name(7, bot(4, 3), "Warden"), "DX 178");
         // A bot never seen under its own name shows its class, so the hero is listed once.
         assert_eq!(names.name(7, bot(5, 3), "Warden"), "Birch");
-        // A person keeps their name; one never seen keeps what the roster says.
+        // Reusing the slot must not resurrect the old bot or another player's name.
+        names.remember(4, true, "Guest");
         let guest = mission::Participant { human: true, ..bot(4, 3) };
         assert_eq!(names.name(7, guest, "Warden"), "Warden");
-        names.remember(4, true, "Guest");
-        assert_eq!(names.name(7, guest, "Warden"), "Guest");
+        assert_eq!(names.name(7, bot(4, 3), "Warden"), "Birch");
         // A battle that keeps the bot's own name: the hero's shows while its class is the hero's,
         // its own before and after.
         assert_eq!(names.name(7, bot(6, 9), "DX 211"), "Warden");

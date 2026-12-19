@@ -263,6 +263,12 @@ impl Source {
                     append(&mut entry.posts, self.capture.transport_post_id(v.slot_index).ok_or("summary registry prerequisite missing")?)?;
                 }
             }
+            for &(_, r) in crate::battle::f4_tail::space_posts(w.battle) {
+                if crate::battle::spawning::may_spawn_at(store, crate::gen::SpawnPost::Post(r), team) {
+                    let post = store.post.get(r).expect("space transport post");
+                    append(&mut entry.posts, self.capture.post_id(post.name).ok_or("space transport registry prerequisite missing")?)?;
+                }
+            }
             // A 2005 mission's limits on how many of a class may live are what
             // its players choose by.
             for &name in crate::battle::f4_tail::wire_roster_in(w.battle,index) {
@@ -898,6 +904,17 @@ pub(crate) fn publish_space(w: &mut crate::world::owner::World, source: u32, bou
         source.capture.enable_space_freeze();
         source.space = Some(bank);
     }
+}
+
+#[cfg(test)]
+pub(crate) fn eligible_post_ids(w: &mut crate::world::owner::World, source: u32, tick: f64, team: f64) -> &[f64] {
+    let source = w.wire.as_deref_mut().unwrap().sources.get_mut(source as usize).unwrap();
+    let mut read = Read {
+        sim: &w.sim, input: &w.input, units: &w.units, fleet: &w.fleet, battle: &w.battle,
+        combat: &w.combat, collision: &mut w.collision, movement: &mut w.movement, space: w.space.as_deref(),
+    };
+    let index = source.eligibility(&mut read, tick, 1., team).unwrap();
+    &source.eligibility[index].posts
 }
 
 // SnapshotHost.addClient updates only connection bindings; immutable protocol

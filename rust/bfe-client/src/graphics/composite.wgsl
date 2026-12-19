@@ -3,8 +3,12 @@
 @group(0) @binding(0) var world: texture_2d<f32>;
 @group(0) @binding(1) var overlay: texture_2d<f32>;
 @group(0) @binding(2) var linear: sampler;
-// Mirror projection or blur width in the first component, per submission.
-@group(0) @binding(3) var<uniform> parameters: mat3x3f;
+struct Parameters {
+    // Mirror projection or blur width in the first component, per submission.
+    projection: mat3x3f,
+    scene_grade: vec2f,
+}
+@group(0) @binding(3) var<uniform> parameters: Parameters;
 override encode_srgb: bool = false;
 override antialias: u32 = 0u;
 
@@ -135,10 +139,19 @@ fn filter_world(uv: vec2f, footprint: vec2f) -> vec3f {
     return sample_world(uv);
 }
 
+// Match post-hud/display.frag. Grade after reconstruction and edge
+// filtering, before the premultiplied HUD or the headset's glyph rim.
+fn scene_color(uv: vec2f) -> vec3f {
+    let rgb = filter_world(uv, fwidth(uv));
+    let grade = parameters.scene_grade;
+    if grade.x == 0. { return rgb; }
+    return saturate(saturate(rgb) * grade.x + grade.y);
+}
+
 @fragment
 fn battle(v: Vertex) -> @location(0) vec4f {
     let ui = textureSample(overlay, linear, vec2f(v.uv.x, 1. - v.uv.y));
-    let c = filter_world(v.uv, fwidth(v.uv));
+    let c = scene_color(v.uv);
     return display(ui.rgb + c * (1. - ui.a));
 }
 
@@ -154,7 +167,7 @@ fn eye_color(at: vec2f) -> vec4f {
     let a = max(textureSample(overlay, linear, uv + d).a, textureSample(overlay, linear, uv - d).a);
     let b = max(textureSample(overlay, linear, uv + other).a, textureSample(overlay, linear, uv - other).a);
     let rim = .85 * max(max(a, b) - ui.a, 0.);
-    let c = filter_world(at, fwidth(at));
+    let c = scene_color(at);
     return display(ui.rgb + c * (1. - ui.a - rim));
 }
 
@@ -166,14 +179,14 @@ fn headset(v: Vertex) -> @location(0) vec4f {
 @fragment
 fn mirror(v: Vertex) -> @location(0) vec4f {
     let ndc = v.uv * vec2f(2., -2.) + vec2f(-1., 1.);
-    let eye = parameters * vec3f(ndc, 1.);
+    let eye = parameters.projection * vec3f(ndc, 1.);
     return eye_color(eye.xy / eye.z * vec2f(.5, -.5) + vec2f(.5));
 }
 
 // Match the page theme's two 13-tap passes. The world and any HUD below
 // the page have already been composited at the output size.
 fn page_blur(uv: vec2f, direction: vec2f) -> vec4f {
-    let step = direction * parameters[0].x / vec2f(textureDimensions(world));
+    let step = direction * parameters.projection[0].x / vec2f(textureDimensions(world));
     var rgb = vec3f(0.);
     var weights = 0.;
     for (var i = -6; i <= 6; i++) {

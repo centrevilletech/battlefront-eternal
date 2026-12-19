@@ -428,6 +428,8 @@ impl PersistedPlayerSettings {
         // remove their old values from the pause menu's projection too.
         self.pause_kv.remove("renderer");
         self.pause_kv.remove("vrHudScale");
+        self.pause_kv.remove("brightness");
+        self.pause_kv.remove("contrast");
         self.pause_kv.remove("audioLanguage");
         self.pause_kv.remove("audioLanguage2004");
         self.pause_kv.remove("enhanceModAudio");
@@ -1456,6 +1458,29 @@ mod tests {
         reset.interface.reset_keys(["audioLanguage2004"]);
         reset.save_player().unwrap();
         assert!(!reset.player.pause_kv.contains_key("audioLanguage2004"));
+        fs::remove_dir_all(paths.user_data_dir).unwrap();
+    }
+
+    #[test]
+    fn picture_controls_round_trip_and_reset_in_saved_and_pause_settings() {
+        let paths = test_paths();
+        let mut app = ShellApp::new(bfe_shell::data::ShellData::default(), None);
+        let mut store = AppSettingsStore::load(paths.clone());
+        let mut page = store.interface.clone();
+        page.set("brightness", 1.09);
+        page.set("contrast", 0.86);
+        assert!(store.capture_from_interface_settings(&page, &mut app).unwrap());
+        let mut reopened = AppSettingsStore::load(paths.clone());
+        assert_eq!(reopened.interface.get_f64("brightness"), 1.09);
+        assert_eq!(reopened.interface.get_f64("contrast"), 0.86);
+        reopened.interface.reset_keys(["brightness", "contrast"]);
+        reopened.save_player().unwrap();
+        let saved = AppSettingsStore::load(paths.clone());
+        for key in ["brightness", "contrast"] {
+            assert_eq!(saved.interface.get_f64(key), 1.);
+            assert!(!saved.player.values.contains_key(key));
+            assert!(!saved.player.pause_kv.contains_key(key));
+        }
         fs::remove_dir_all(paths.user_data_dir).unwrap();
     }
 

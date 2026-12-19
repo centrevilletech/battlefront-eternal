@@ -1,6 +1,6 @@
 //! Option pages, schema, notes, and row builders.
 
-use crate::settings::{SettingValue, Settings, PERFORMANCE_PRESETS, VR_HUD_RANGE};
+use crate::settings::{SettingValue, Settings, PERFORMANCE_PRESETS, PICTURE_RANGE, VR_HUD_RANGE};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -759,7 +759,7 @@ impl OptionSpec {
 }
 
 /// Option specifications in menu order.
-pub const OPTIONS: [OptionSpec; 78] = [
+pub static OPTIONS: [OptionSpec; 80] = [
     // 1..6: Starfighter & key bindings
     // 1. `flightFirstPerson`: starfighter cockpit camera preference (`game` page, live toggle).
     // Default: `false` (3rd-person chase camera); toggles cockpit view in starfighters.
@@ -955,6 +955,14 @@ pub const OPTIONS: [OptionSpec; 78] = [
         ApplyMode::Live,
         None,
         &CHOICES_INTERFACE_SCALE,
+    ),
+    OptionSpec::slider(
+        "brightness", "video", "BRIGHTNESS", None, ApplyMode::Live, None,
+        PICTURE_RANGE[0], PICTURE_RANGE[1], 0.01, SliderFormat::Percent,
+    ),
+    OptionSpec::slider(
+        "contrast", "video", "CONTRAST", None, ApplyMode::Live, None,
+        PICTURE_RANGE[0], PICTURE_RANGE[1], 0.01, SliderFormat::Percent,
     ),
     // 14c. `fieldOfView`: the degrees a 16:9 window shows across a soldier's chase view (`65..120`).
     // Default: `81`, both games' 4:3 view keeping its height on a wider window; 65 is the
@@ -1651,7 +1659,7 @@ pub const OPTIONS: [OptionSpec; 78] = [
 ];
 
 /// Keys in [`OPTIONS`] (`OPTION_KEYS`), in exact table order.
-pub const OPTION_KEYS: [&str; 78] = [
+pub const OPTION_KEYS: [&str; 80] = [
     // 1..6: Starfighter camera, key binding maps, and flight controls.
     "flightFirstPerson",
     "keyBindings",
@@ -1673,6 +1681,8 @@ pub const OPTION_KEYS: [&str; 78] = [
     "vrHudScale",
     "displayMode",
     "interfaceScale",
+    "brightness",
+    "contrast",
     "fieldOfView",
     "vehicleFieldOfView",
     "flightFieldOfView",
@@ -1841,6 +1851,8 @@ pub fn option_note(
             id => DeviceUpscaler::from_id(id).map_or("", |kind| kind.note(settings.get_f64("renderScale"))),
         }
         .to_string(),
+        "brightness" => "LIGHTEN OR DARKEN THE GAME WORLD. 100% RESTORES THE ORIGINAL BRIGHTNESS".to_string(),
+        "contrast" => "ADJUST THE DIFFERENCE BETWEEN LIGHT AND DARK. 100% RESTORES THE ORIGINAL CONTRAST".to_string(),
         "fieldOfView" => "DEGREES ACROSS A 16:9 SCREEN. 81 IS THE GAME VIEW, WIDER ON WIDE SCREENS".to_string(),
         "interfaceScale" => "AUTOMATIC FOLLOWS DISPLAY SCALE AND KEEPS HIGH-DENSITY SCREENS READABLE".to_string(),
         "vehicleFieldOfView" => "100%: EACH VEHICLE AND TURRET AS THE GAME HAS IT".to_string(),
@@ -1993,7 +2005,7 @@ mod tests {
 
     #[test]
     fn every_settings_key_is_present_with_default_and_page() {
-        assert_eq!(DEFAULTS.len(), 80);
+        assert_eq!(DEFAULTS.len(), 82);
         for def in DEFAULTS {
             assert!(
                 default_for(def.key).is_some(),
@@ -2009,8 +2021,8 @@ mod tests {
                 def.key
             );
         }
-        assert!(!OPTIONS.is_empty());
-        for opt in OPTIONS {
+        assert_eq!(OPTION_KEYS, OPTIONS.each_ref().map(|spec| spec.key));
+        for opt in &OPTIONS {
             assert!(
                 default_for(opt.key).is_some(),
                 "option {} missing in DEFAULTS",

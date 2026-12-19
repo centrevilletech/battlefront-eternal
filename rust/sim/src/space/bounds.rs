@@ -95,15 +95,34 @@ impl OrientedRegion {
         }
     }
 
-    /// Tests whether a world-space point lies inside this oriented box.
     #[inline]
-    pub fn contains(&self, point: [f64; 3]) -> bool {
+    fn local_point(&self, point: [f64; 3]) -> Vector3 {
         let mut local = Vector3::new(point[0], point[1], point[2]);
         let inv = Matrix4 { elements: self.inverse };
         local.apply_matrix4(&inv);
+        local
+    }
+
+    /// Tests whether a world-space point lies inside this oriented box.
+    #[inline]
+    pub fn contains(&self, point: [f64; 3]) -> bool {
+        let local = self.local_point(point);
         local.x.abs() <= self.half_extents[0]
             && local.y.abs() <= self.half_extents[1]
             && local.z.abs() <= self.half_extents[2]
+    }
+
+    /// Positive overlap with a flyer's model sphere. At a corner the distance
+    /// is to the corner itself. A sphere just tangent to a face is clear.
+    pub(super) fn overlaps_sphere(&self, center: [f64; 3], radius: f64) -> bool {
+        if radius == 0.0 {
+            return self.contains(center);
+        }
+        let p = self.local_point(center);
+        let dx = v8math::max(0.0, p.x.abs() - self.half_extents[0]);
+        let dy = v8math::max(0.0, p.y.abs() - self.half_extents[1]);
+        let dz = v8math::max(0.0, p.z.abs() - self.half_extents[2]);
+        dx * dx + dy * dy + dz * dz < radius * radius
     }
 }
 
@@ -639,6 +658,14 @@ impl SpaceBounds {
         Some(self.add_landing_region(region))
     }
 
+    /// The mission's registrations in script order, as indices into the
+    /// authored boxes both peers loaded. Online prediction runs no Lua.
+    pub fn landing_region_indices(&self) -> Vec<usize> {
+        self.landing_zones.iter().filter_map(|zone| {
+            self.authored_regions.iter().position(|r| r.name.eq_ignore_ascii_case(&zone.name))
+        }).collect()
+    }
+
     /// Registers an explicit landing zone directly and returns its index.
     pub fn add_landing_region(&mut self, region: OrientedRegion) -> usize {
         if let Some(idx) = self
@@ -813,6 +840,13 @@ mod tests {
         assert!(rgn.contains([100.0 + 40.0 * c, -140.0, 200.0 - 40.0 * s]));
         // Along rotated local +Z (35 m > 20 m): outside, even though an AABB would accept it.
         assert!(!rgn.contains([100.0 + 35.0 * s, -140.0, 200.0 + 35.0 * c]));
+        // A sphere reaches past the edge of the rotated box. At the corner
+        // its center is 3 m past one face and 4 m past the other.
+        let corner = [100.0 + 53.0 * c + 24.0 * s, -140.0, 200.0 - 53.0 * s + 24.0 * c];
+        assert!(!rgn.overlaps_sphere(corner, 4.9));
+        assert!(rgn.overlaps_sphere(corner, 5.1));
+        assert!(!rgn.overlaps_sphere([100.0, -120.0, 200.0], 5.0));
+        assert!(rgn.overlaps_sphere([100.0, -120.0, 200.0], 5.1));
     }
 
     #[test]
@@ -851,9 +885,11 @@ mod tests {
         // Re-registering is idempotent.
         assert_eq!(bounds.register_landing_region("bay_north_rgn"), Some(0));
         assert_eq!(bounds.landing_zones.len(), 2);
+        assert_eq!(bounds.landing_region_indices(), [0, 1]);
         assert!(bounds.landing_zone_at([0.0, 0.0, -500.0]).is_some());
         assert!(bounds.remove_landing_region("bay_north_rgn"));
         assert_eq!(bounds.landing_zones.len(), 1);
+        assert_eq!(bounds.landing_region_indices(), [1]);
     }
 
     #[test]

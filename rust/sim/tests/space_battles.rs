@@ -541,6 +541,7 @@ fn run_synthetic_sortie(extra_speed: f64) -> Wide {
         .any(|e| matches!(e, SpaceEvent::FighterTakeoff { fighter: 0, .. })));
     rolling = mix_word(rolling, world.space_state_digest().unwrap());
 
+    let mut flew_inside = false;
     for _ in 0..160 {
         world.space_mut().unwrap().fighters[0].pending_input = SpacePilotInput {
             throttle: 1.0,
@@ -549,8 +550,16 @@ fn run_synthetic_sortie(extra_speed: f64) -> Wide {
             ..Default::default()
         };
         assert!(world.space_step_tick(SPACE_FIXED_DT));
+        let space = world.space().unwrap();
+        let ship = &space.fighters[0];
+        if ship.state == SpaceFlightState::Flying && space.bounds.landing_zone_at(ship.position).is_some() {
+            flew_inside = true;
+            assert_eq!(ship.weapons[0].shots_fired, 0);
+        }
         rolling = mix_word(rolling, world.space_state_digest().unwrap());
     }
+    assert!(flew_inside);
+    assert!(world.space().unwrap().fighters[0].weapons[0].shots_fired > 0, "held fire resumes after leaving");
     assert!(
         world.space().unwrap().fighters[0].position[2] > -420.0,
         "starfighter must pass cleanly through hangar forcefield into open space"

@@ -1,5 +1,6 @@
 //! Battlefront II presentation entry for either an observed world or a recorded battle.
 mod art;
+mod chat;
 mod flight;
 mod ground;
 mod launcher;
@@ -313,7 +314,7 @@ impl Live {
             .is_some_and(|s| view::phase(s, receiver, hud, self.stats_due()) != Phase::Playing)
     }
 
-    /// Notes each roster place's own name before a hero's can take its place.
+    /// Remember bot names across hero changes and forget them on player takeover.
     fn remember_names(&mut self, receiver: &crate::online::receiver::Receiver) {
         for (slot, row) in receiver.roster.rows() {
             self.names.remember(slot, row.human, &row.name());
@@ -378,12 +379,7 @@ impl Live {
                     header.reinforcements = team.headline();
                     header.logo = Some(team.icon.to_owned());
                 }
-                for character in &mut port.characters {
-                    if let Some(row) = v.scores.iter().find(|r| r.player as usize == character.slot) {
-                        character.name = row.name.to_owned();
-                        character.points = row.score;
-                    }
-                }
+                view::apply_scores(port, v.scores);
             },
         );
         // Flags captured, hero points and medals, by roster place.

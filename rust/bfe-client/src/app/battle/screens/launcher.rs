@@ -7,11 +7,13 @@
 use super::Live;
 use crate::{
     app::battle::LiveSpawnPort,
-    local::mission_view::Observation,
-    online::hud::{Hud, HudOwnSummary},
+    local::{mission_view::Observation, space::Hull},
+    online::{hud::{Hud, HudOwnSummary, SpacePost}, receiver::Receiver},
 };
 use bfe_battle_ui::spawn::{SpawnClassEntry, SpawnPostEntry};
+use bfe_render::hud_model2::catalog::Catalog;
 use bfe_shell::page::MAX_CLASSES;
+use bfe_sim::space::flight::SpaceFlightState;
 
 /// The 2005 game's own line for a class that has reached its limit.
 const FULL_LINE: &str = "d3cd201e";
@@ -111,21 +113,52 @@ fn open_classes(roster: &mut [SpawnClassEntry], ids: &[usize], own_team: bool, l
     }
 }
 
+/// Append only the player's landed transports after the permanent posts.
+/// A dead slot has no hull in the latest snapshot. A flying one has no pin.
+fn transport_posts(port: &mut LiveSpawnPort, fixed: usize, team: u8, posts: &[SpacePost], hulls: &[Hull], catalog: &Catalog) {
+    let mut index = fixed;
+    for post in posts {
+        let Some(hull) = hulls.iter().find(|h| h.id == post.slot && h.team == team
+            && h.mobile_spawn && h.state == SpaceFlightState::Landed) else { continue };
+        if port.post_ids.get(index) == Some(&post.id) {
+            port.posts[index].position = hull.current.position;
+            port.posts[index].owner = hull.team;
+        } else {
+            port.posts.truncate(index);
+            port.post_ids.truncate(index);
+            port.posts.push(SpawnPostEntry {
+                name: post.name.clone(),
+                display_name: catalog.localized(&post.label_key).unwrap_or(&post.label).to_owned(),
+                position: hull.current.position,
+                owner: hull.team,
+                eligible: true,
+                vehicles: Vec::new(),
+            });
+            port.post_ids.push(post.id);
+        }
+        index += 1;
+    }
+    port.posts.truncate(index);
+    port.post_ids.truncate(index);
+}
+
 impl Live {
-    /// Fills the launcher's port for this frame. `own` is the receiver's team
-    /// and whether the player's body is alive.
+    /// A player choosing sides can look at the other team's map before the
+    /// authority receives the team change with the deployment request.
     pub(in crate::app::battle) fn feed_launcher(
         &mut self,
         port: &mut LiveSpawnPort,
         observed: &Observation,
         hud: &Hud,
-        (own_team, own_alive): (u8, bool),
-        declined: Option<&(usize, String)>,
+        receiver: &Receiver,
+        selected_team: Option<u8>,
     ) -> HeroRow {
         if !self.feed.admitted {
             self.admit_launcher(port, observed, hud);
         }
         let summary = &hud.own_summary;
+        let (own_team, own_alive) = (receiver.own.team, receiver.own.alive);
+        let declined = receiver.declined_offer.as_ref();
         let team = if own_team != 0 { own_team } else { summary.team };
         if (1..=2).contains(&team) {
             port.human.team = team;
@@ -200,6 +233,10 @@ impl Live {
             post.owner = hud.post_capture(&meta.name).map_or(meta.team, |row| row.0 as u8);
             post.eligible = meta.active && !observed.posts_hidden;
         }
+        let hulls = receiver.space.as_ref().and_then(|s| s.latest())
+            .filter(|_| !observed.posts_hidden).map_or(&[][..], |frame| frame.hulls.as_slice());
+        let shown = selected_team.unwrap_or(port.human.team);
+        transport_posts(port, hud.post_meta.len(), shown, &hud.space_posts, hulls, &self.screens.catalog);
         port.mission.deploy_wait = observed
             .wave
             .filter(|_| !observed.deploy_ready)
@@ -294,6 +331,49 @@ impl Live {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn space_transport_pins_follow_live_allied_hulls_and_keep_their_registry_ids() {
+        use bfe_battle_ui::spawn::{SpawnPort, SpawnRequest};
+        let mut port = LiveSpawnPort::from_hud_meta(&[], &[], &Default::default(), "cw");
+        let fixed = port.posts.len();
+        port.human.team = 1;
+        let catalog = Catalog::default();
+        let posts = [3, 5, 6].map(|slot| SpacePost {
+            slot, id: slot + 10, name: format!("space-transport-{slot}"),
+            label_key: "entity.rep.gunship".into(), label: "Gunship".into(),
+        });
+        let mut hulls = [3, 5, 6].map(|id| Hull {
+            id, team: if id == 5 { 2 } else { 1 }, state: SpaceFlightState::Landed,
+            mobile_spawn: true, ..Default::default()
+        });
+        hulls[2].current.position = [2., 4., 800.];
+        transport_posts(&mut port, fixed, 2, &posts, &hulls, &catalog);
+        assert_eq!(&port.post_ids[fixed..], &[15]);
+        transport_posts(&mut port, fixed, 1, &posts, &hulls, &catalog);
+        assert_eq!(&port.post_ids[fixed..], &[13, 16]);
+        port.spawn_eligibility.valid = true;
+        port.spawn_eligibility.team = 1;
+        port.spawn_eligibility.post_count = 1;
+        port.spawn_eligibility.posts[0] = 16;
+        assert!(!port.posts(1)[fixed].eligible);
+        assert!(port.posts(1)[fixed + 1].eligible);
+        assert!(!port.posts(2)[fixed + 1].eligible);
+        port.request(&SpawnRequest { team: 1, class_name: "pilot".into(), post: posts[2].name.clone() });
+        let pick = port.pending_spawn.take().unwrap();
+        assert_eq!((pick.post_reg_id, pick.post_position), (16, hulls[2].current.position));
+        hulls[0].state = SpaceFlightState::TakingOff;
+        hulls[0].mobile_spawn = false;
+        transport_posts(&mut port, fixed, 1, &posts, &hulls, &catalog);
+        assert_eq!(&port.post_ids[fixed..], &[16]);
+        assert_eq!(port.posts[fixed].name, pick.post_name);
+        hulls[2].current.position[0] += 20.;
+        transport_posts(&mut port, fixed, 1, &posts, &hulls, &catalog);
+        assert_eq!(port.posts[fixed].position, hulls[2].current.position);
+        transport_posts(&mut port, fixed, 1, &posts, &hulls[..2], &catalog);
+        assert_eq!(port.posts.len(), fixed);
+        assert_eq!(port.post_ids.len(), fixed);
+    }
 
     #[test]
     fn a_specialist_shows_the_remaining_points_then_the_mission_capacity() {

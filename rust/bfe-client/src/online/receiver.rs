@@ -271,14 +271,19 @@ fn welcome_opening_spawn(bytes: &[u8]) -> Option<((f64, f64), f64)> {
     (id.is_finite() && gen.is_finite() && tick.is_finite()).then_some(((id, gen), tick))
 }
 
-fn welcome_ceiling(bytes: &[u8]) -> Option<f64> {
+fn welcome_flight(bytes: &[u8]) -> Option<(f64, Vec<usize>)> {
     #[derive(Deserialize)]
     struct Welcome {
         #[serde(rename = "flightCeiling")]
         flight_ceiling: Option<serde_json::Value>,
+        #[serde(rename = "landingRegions", default)]
+        landing_regions: Vec<usize>,
     }
-    let ceiling = serde_json::from_slice::<Welcome>(bytes).ok()?.flight_ceiling?.as_f64()?;
-    (ceiling.is_finite() && f64::from(ceiling as f32) == ceiling).then_some(ceiling)
+    let welcome = serde_json::from_slice::<Welcome>(bytes).ok()?;
+    let ceiling = welcome.flight_ceiling?.as_f64()?;
+    (ceiling.is_finite() && f64::from(ceiling as f32) == ceiling
+        && welcome.landing_regions.len() <= bfe_content::regions::MAX_REGIONS)
+        .then_some((ceiling, welcome.landing_regions))
 }
 #[derive(Clone, Copy)]
 struct Early {
@@ -374,6 +379,8 @@ pub struct Receiver {
     /// A 2005 match's flight ceiling in metres, from its welcome: what
     /// prediction uses for the whole epoch in place of the client's files.
     pub flight_ceiling: Option<f64>,
+    /// Indices into the Space map's authored boxes in registration order.
+    pub(super) landing_regions: Vec<usize>,
     /// The session's Show Player Names (the host's, from the welcome): the names over other
     /// players are drawn only while it is on.
     pub show_names: bool,
@@ -483,6 +490,15 @@ fn note_building_look(looks: &mut Vec<Option<u8>>, id: u32, bytes: &[u8]) {
     looks[index] = Some(look as u8);
 }
 
+/// The seat this soldier record occupies, qualified by the mount's life.
+pub(crate) fn seat_lease(row: &[f64; r::STRIDE]) -> Option<(u32, u32, usize)> {
+    (row[r::SEAT_PRESENT] != 0.).then(|| (
+        row[r::SEAT_VEHICLE_ID] as u32,
+        row[r::SEAT_VEHICLE_GENERATION] as u32,
+        row[r::SEAT_INDEX] as usize,
+    ))
+}
+
 impl Receiver {
     pub(crate) fn replay_bounds(&self)->PositionBounds { self.bounds }
     pub(crate) fn enable_local_infantry_view(&mut self) {
@@ -516,6 +532,7 @@ impl Receiver {
             next_match: None,
             swbf2_plan: None,
             flight_ceiling: None,
+            landing_regions: Vec::new(),
             show_names: true,
             spawn_protection: 0,
             opening_spawn: None,
@@ -1727,12 +1744,14 @@ impl Receiver {
                     self.fault = Some("unexpected battle welcome");
                     return;
                 }
-                // A 2005 match's welcome carries the epoch's flight ceiling, which
-                // prediction needs before its first tick.
-                match welcome_ceiling(bytes) {
-                    Some(ceiling) => self.flight_ceiling = Some(ceiling),
+                // Prediction needs the mission's flight settings before its first tick.
+                match welcome_flight(bytes) {
+                    Some((ceiling, regions)) => {
+                        self.flight_ceiling = Some(ceiling);
+                        self.landing_regions = regions;
+                    }
                     None => {
-                        self.fault = Some("a Battlefront II welcome without a usable flight ceiling");
+                        self.fault = Some("invalid flight settings in the Battlefront II welcome");
                         return;
                     }
                 }
@@ -2507,6 +2526,19 @@ mod tests {
     // binary32 widened exactly; one without a usable ceiling is refused. A
     // 2004 welcome is read as released, whatever such a key holds.
     #[test]
+    fn space_welcome_carries_the_registered_map_boxes_in_script_order() {
+        let flight = |regions: &str| welcome_flight(
+            format!(r#"{{"flightCeiling":1800,"landingRegions":{regions}}}"#).as_bytes()
+        );
+        assert_eq!(flight("[7,2]"), Some((1800., vec![7, 2])));
+        for malformed in ["null", "[1.5]", "[-1]", r#"["bay"]"#] {
+            assert_eq!(flight(malformed), None);
+        }
+        let over = vec![0; bfe_content::regions::MAX_REGIONS + 1];
+        assert_eq!(flight(&serde_json::to_string(&over).unwrap()), None);
+    }
+
+    #[test]
     fn a_2005_welcome_names_its_flight_ceiling() {
         use bfe_sim::wire::revisions::{Plan, Use, INPUT, SIT_OUT, SOLDIER};
         let welcome = |plan: Option<Plan>, extra: &str| {
@@ -2519,7 +2551,7 @@ mod tests {
         for ceiling in [40., 1800., 200., -12.5, 3.4028234663852886e38] {
             assert_eq!(welcome(plan(), &format!(r#","flightCeiling":{ceiling:?}"#)), (true, None, Some(ceiling)), "{ceiling}");
         }
-        let refused = (false, Some("a Battlefront II welcome without a usable flight ceiling"), None);
+        let refused = (false, Some("invalid flight settings in the Battlefront II welcome"), None);
         for extra in ["", r#","flightCeiling":null"#, r#","flightCeiling":"40""#, r#","flightCeiling":200.1"#,
             r#","flightCeiling":3.5e38"#, r#","flightCeiling":1e400"#, r#","flightCeiling":40,"flightCeiling":40"#] {
             assert_eq!(welcome(plan(), extra), refused, "{extra}");

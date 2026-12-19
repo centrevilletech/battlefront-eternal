@@ -148,6 +148,14 @@
     [
       "lookSharpen",
       1
+    ],
+    [
+      "sceneGrade",
+      2
+    ],
+    [
+      "underwaterTint",
+      4
     ]
   ],
   "state": [

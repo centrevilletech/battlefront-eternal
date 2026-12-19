@@ -78,7 +78,7 @@ struct Page {
 }
 
 fn pick(team: u8, class: u16, class_name: &str, post: u16, post_name: &str) -> PendingSpawnChoice {
-    PendingSpawnChoice { team, class_idx: 0, post_idx: 0, class_reg_id: class, post_reg_id: post,
+    PendingSpawnChoice { team, class_idx: 0, post_position: [0.; 3], class_reg_id: class, post_reg_id: post,
         class_name: class_name.to_owned(), post_name: post_name.to_owned() }
 }
 

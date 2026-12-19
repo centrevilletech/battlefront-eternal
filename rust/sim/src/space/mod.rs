@@ -93,7 +93,7 @@ pub const PROVISIONAL_PAD_FLOOR_PROBE_UP: f64 = 2.0;
 pub const PROVISIONAL_PAD_FLOOR_PROBE_DOWN: f64 = 40.0;
 
 /// Provisional per-pad pre-allocated fighter slot cap (`SpawnCount` upper bound).
-pub const PROVISIONAL_PAD_MAX_SPAWN_COUNT: u32 = 16;
+pub const PROVISIONAL_PAD_MAX_SPAWN_COUNT: u32 = bfe_content::vehicle_swbf2::MAX_SPACE_SPAWN_COUNT;
 
 /// Admission ceiling across all vehicle pads, including optional layers.
 pub const MAX_PREPARED_FIGHTERS: usize = 1024;
@@ -882,35 +882,13 @@ fn parse_vehicle_pads(
     let mut pads = Vec::new();
     let mut fighter_pad_indices = Vec::new();
     for obj in placed {
-        if !obj.base.eq_ignore_ascii_case("vehiclespawn") {
-            continue;
-        }
-        let class_name = [
-            ("ClassRepATK", "24f75004"),
-            ("ClassRepDEF", "61c30279"),
-            ("ClassCISATK", "a2c909c6"),
-            ("ClassCISDEF", "9e973303"),
-            ("ClassAllATK", "dd29eddc"),
-            ("ClassAllDEF", "2a456b61"),
-            ("ClassImpATK", "54d2fc8b"),
-            ("ClassImpDEF", "07b77f06"),
-            ("ClassNeutral", "8cdb433e"),
-        ]
-        .iter()
-        .find_map(|&(plain, hex)| placed_prop_ci(&obj.properties, plain, hex))
-        .filter(|s| !s.is_empty());
-        let Some(cls) = class_name else { continue };
+        let Some((cls, spawn_count)) = bfe_content::vehicle_swbf2::space_pad(obj) else { continue };
         let Some(profile_index) = profiles
             .iter()
             .position(|p| p.class_name.eq_ignore_ascii_case(cls))
         else {
             continue;
         };
-        let spawn_count = placed_prop_ci(&obj.properties, "SpawnCount", "88923ff7")
-            .and_then(|s| s.trim().parse::<f64>().ok())
-            .filter(|v| v.is_finite() && *v >= 1.0)
-            .map(|v| v as u32)
-            .unwrap_or(1);
         let spawn_time = placed_prop_ci(&obj.properties, "SpawnTime", "4e99b371")
             .and_then(|s| s.trim().parse::<f64>().ok())
             .filter(|v| v.is_finite() && *v >= 0.0)
@@ -1194,6 +1172,11 @@ impl SpaceBattlefield {
                 }
                 fighters.push(f);
             }
+        }
+        for &(slot, r) in crate::battle::f4_tail::space_posts(&world.battle) {
+            let profile = &profiles[fighters[slot].profile_index];
+            let post = world.sim.store.post.get_mut(r).expect("a transport post");
+            post.ai.as_mut().unwrap().class_spawn_world.reserve(transport_point_count(profile));
         }
         if !added_bodies.is_empty() {
             if let Some(w) = world.collision.state.worlds.get_mut(collision_world) {
@@ -2329,10 +2312,7 @@ impl SpaceBattlefield {
                 continue;
             }
 
-            if self.fighters[idx].alive
-                && self.fighters[idx].state == SpaceFlightState::Flying
-                && self.fighters[idx].occupied()
-            {
+            if self.fighters[idx].alive && self.fighters[idx].occupied() {
                 let pos = self.fighters[idx].position;
                 let team = self.fighters[idx].team;
                 let body = self.fighters[idx].kernel_body;
@@ -2350,7 +2330,7 @@ impl SpaceBattlefield {
                     let fwd = if seat == 0 { self.fighters[idx].forward() }
                         else { input.aim.unwrap_or_else(|| self.fighters[idx].forward()) };
                     let prev = self.fighters[idx].weapon_locks[widx];
-                    if spec.lock_on_range > 0.0 && selected {
+                    if notice.weapons_enabled && spec.lock_on_range > 0.0 && selected {
                         update_fighter_lock_on(&mut self.fighters[idx].weapon_locks[widx], widx as u8,
                             pos, fwd, team, body, spec, dt, held || input.lock_target, &self.lock_candidates,
                             &mut world.collision, self.collision_world);
@@ -2362,6 +2342,11 @@ impl SpaceBattlefield {
                     if current.locked != prev.locked || current.kind != prev.kind || current.target_index != prev.target_index || current.target_generation != prev.target_generation {
                         self.push_event(SpaceEvent::LockChanged {fighter: idx, generation: self.fighters[idx].generation, target_generation: current.target_generation, weapon_index: widx as u8, kind: current.kind,
                             target_index: current.target_index, locked: current.locked});
+                    }
+                    // Flight has already idled every gun in a hangar, including
+                    // a gunner's delayed salvos. Publish lost locks, then stop.
+                    if !notice.weapons_enabled {
+                        continue;
                     }
                     let unmanned = self.fighters[idx].occupant(seat).is_none();
                     let gun = &mut self.fighters[idx].weapons[widx];
@@ -2400,10 +2385,6 @@ impl SpaceBattlefield {
                             count: emitted,
                         });
                     }
-                }
-            } else {
-                for gun in &mut self.fighters[idx].weapons {
-                    gun.clock.idle(dt);
                 }
             }
         }
@@ -2786,8 +2767,8 @@ impl SpaceBattlefield {
             proj.age += dt;
 
             // Live beams stay anchored to their emitting turret or craft across
-            // `life_span` and retire immediately if their emitter dies, lands,
-            // or loses its operator.
+            // `life_span` and retire immediately if their emitter dies, loses
+            // its operator, or enters a region that disables its weapons.
             if proj.kind == SpaceOrdnanceKind::Beam && proj.beam_reanchor {
                 let mut alive_emitter = false;
                 let range = v8math::hypot3(proj.velocity[0], proj.velocity[1], proj.velocity[2]);
@@ -2820,9 +2801,8 @@ impl SpaceBattlefield {
                         if let Some(f) = self.fighters.get(index) {
                             let profile = &self.profiles[f.profile_index];
                             let spec = profile.weapons.get(usize::from(proj.weapon_index));
-                            if f.alive
-                                && f.generation == generation
-                                && f.state == SpaceFlightState::Flying
+                            if f.generation == generation
+                                && f.weapons_enabled(profile, &self.bounds)
                                 && spec.is_some_and(|s| f.occupant(s.seat).is_some())
                             {
                                 alive_emitter = true;
@@ -3399,8 +3379,44 @@ pub(crate) fn step_world_in(world: &mut World, dt: f64) {
         });
     }
     space.step_in_world(world, dt);
+    refresh_transport_posts(world, &space);
     space.publish_passages(world);
     world.space = Some(space);
+}
+
+fn transport_point_count(profile: &SpaceFlightProfile) -> usize {
+    (profile.spawn_point_count as usize).min(profile.spawn_point_offsets.len().max(1))
+}
+
+/// The wave that runs later this tick must see the result of the whole flight
+/// step, including takeoff, destruction and replacement in the same pad slot.
+fn refresh_transport_posts(world: &mut World, space: &SpaceBattlefield) {
+    for &(slot, r) in crate::battle::f4_tail::space_posts(&world.battle) {
+        let craft = &space.fighters[slot];
+        let post = world.sim.store.post.get_mut(r).expect("a transport post");
+        let ai = post.ai.as_mut().unwrap();
+        post.team = f64::from(craft.team);
+        if !craft.alive || !craft.mobile_spawn_active || craft.team <= 0 || craft.state != SpaceFlightState::Landed {
+            post.active = false;
+            ai.class_spawn_world.clear();
+            ai.class_spawn_points = 0.0;
+            continue;
+        }
+        let nose = craft.level_axes()[0];
+        let yaw = v8math::atan2(nose[0], nose[2]);
+        if post.active && post.position == craft.position && ai.yaw == yaw { continue; }
+        let profile = &space.profiles[craft.profile_index];
+        post.position = craft.position;
+        ai.yaw = yaw;
+        ai.class_spawn_world.clear();
+        for point in 0..transport_point_count(profile) {
+            if let Some(at) = craft.mobile_spawn_point(profile, point as u32) {
+                ai.class_spawn_world.push(at);
+            }
+        }
+        ai.class_spawn_points = ai.class_spawn_world.len() as f64;
+        post.active = !ai.class_spawn_world.is_empty();
+    }
 }
 
 impl World {
@@ -5891,6 +5907,79 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn landing_regions_inhibit_every_seat_and_cancel_pending_salvos() {
+        let gun = SpaceWeaponSpec {
+            rounds_per_clip: 8, heat_per_shot: 0.1, salvo_count: 3,
+            salvo_delay: 0.1, salvo_delay_max: 0.1, shot_delay: 0.2,
+            ..Default::default()
+        };
+        let profile = SpaceFlightProfile {
+            seat_count: 2,
+            weapons: vec![
+                gun.clone(),
+                SpaceWeaponSpec { channel: 1, initial_salvo_delay: 0.1, lock_on_range: 500.0, ..gun.clone() },
+                SpaceWeaponSpec { seat: 1, ordnance_kind: SpaceOrdnanceKind::Beam, ..gun },
+            ],
+            ..Default::default()
+        };
+        let mut w = round_scene(profile, &[(1, [0.0, 10.0, 0.0]), (2, [0.0, 10.0, 300.0])], false, |_| vec![]);
+        let controls = crate::wire::space::quantize_pilot_controls(local::PilotControls {
+            flight: SpacePilotInput { fire_primary: true, fire_secondary: true, lock_target: true, ..Default::default() },
+            ..Default::default()
+        });
+        for seat in 0..=1 {
+            let u = add_synthetic_soldier(&mut w, 1.0, [0.0, 900.0, 0.0]);
+            let owner = w.space_launch_owner(&w.space_unit_key(u).unwrap()).unwrap();
+            let id = SpacePilotId { owner, team: 1, is_human: seat == 0, repair_capable: false };
+            let f = &mut w.space_mut().unwrap().fighters[0];
+            if seat == 0 { f.pilot = Some(id); } else { f.gunners[0] = Some(id); }
+            let input = SpacePilotInput { weapon_index: (seat == 1).then_some(2), ..controls.flight };
+            assert!(w.space_control_seat(SpaceSeat { fighter: 0, generation: 1, seat, owner }, input));
+        }
+
+        // A map volume only becomes a hangar when the mission registers it.
+        // This enemy bay has no collision deck to sample for landing.
+        w.space_mut().unwrap().bounds.authored_regions.push(bounds::OrientedRegion::from_matrix(
+            "bay".into(), 2, Matrix4::default().elements, [60.0; 3], None,
+        ));
+        assert!(w.space_step_tick(SPACE_FIXED_DT));
+        let f = &w.space().unwrap().fighters[0];
+        assert_eq!(f.weapons[0].shots_fired, 1);
+        assert_eq!(f.weapons[2].shots_fired, 1);
+        assert!(f.weapons[1].clock.salvos > 0);
+        assert!(f.weapon_locks[1].progress > 0.0);
+        assert_eq!(w.space().unwrap().ordnance.active_count(), 2);
+        assert_eq!(w.space_add_landing_region("Bay"), Some(0));
+        assert!(w.space().unwrap().bounds.landing_zones[0].floor_y.is_none());
+        for tick in 0..30 {
+            assert!(w.space_step_tick(SPACE_FIXED_DT));
+            let sp = w.space().unwrap();
+            assert!(sp.events.iter().all(|e| !matches!(e, SpaceEvent::WeaponFired { .. })));
+            // Only the attached beam stops on entry. The bolt can fly on
+            // and hit the target during the rest of the cooldown.
+            if tick == 0 {
+                assert_eq!(sp.ordnance.active_count(), 1);
+                assert!(sp.ordnance.slots.iter().any(|p| p.active && p.kind == SpaceOrdnanceKind::Bolt));
+            }
+            let f = &sp.fighters[0];
+            assert_eq!(f.lock, Default::default());
+            for (i, fired) in [1, 0, 1].into_iter().enumerate() {
+                let rt = &f.weapons[i];
+                assert_eq!((rt.shots_fired, rt.ammo_in_clip), (fired, 8 - fired));
+                assert!(!rt.trigger_was_held && rt.clock.salvos == 0 && rt.warm_up == 0.0);
+                assert_eq!(f.weapon_locks[i], Default::default());
+            }
+        }
+        assert_eq!(w.space().unwrap().fighters[0].weapons[0].heat, 0.0);
+        assert!(w.space_remove_landing_region("bay"));
+        assert!(w.space_step_tick(SPACE_FIXED_DT));
+        let f = &w.space().unwrap().fighters[0];
+        assert_eq!(f.weapons[0].shots_fired, 2);
+        assert_eq!(f.weapons[1].shots_fired, 0, "the delayed shot starts afresh");
+        assert_eq!(f.weapons[2].shots_fired, 2);
+    }
+
+    #[test]
     fn a_deselected_craft_weapon_drops_the_rest_of_its_shot() {
         // Two pilot weapons: weapon 0 fires four salvos 0.25 s apart; weapon 1
         // is a second gun on the same seat. Pulling weapon 0 for one tick then
@@ -6668,7 +6757,13 @@ pub(crate) mod tests {
         assert!(w.space_step_tick(SPACE_FIXED_DT));
         assert!(protected(&w, human), "flying and boosting without firing keeps protection");
 
+        let bay = bounds::OrientedRegion::from_matrix("bay".into(), 1, Matrix4::default().elements, [80.0; 3], None);
+        w.space_mut().unwrap().bounds.add_landing_region(bay.clone());
         w.space_mut().unwrap().fighters[0].pending_input.fire_primary = true;
+        assert!(w.space_step_tick(SPACE_FIXED_DT));
+        assert!(protected(&w, human), "an inhibited trigger keeps protection");
+        assert_eq!(w.space().unwrap().ordnance.active_count(), 0);
+        assert!(w.space_remove_landing_region("bay"));
         assert!(w.space_step_tick(SPACE_FIXED_DT));
         assert!(!protected(&w, human), "firing from a Space fighter ends protection on that tick");
 
@@ -6685,9 +6780,12 @@ pub(crate) mod tests {
         assert!(w.space_step_tick(SPACE_FIXED_DT));
         assert!(protected(&w, human), "aiming a Space remote turret without firing keeps protection");
 
+        // An independent capital-ship turret in the same region can still fire.
+        w.space_mut().unwrap().bounds.add_landing_region(bay);
         w.space_mut().unwrap().buildings[0].turret.as_mut().unwrap().pending_remote_fire = true;
         assert!(w.space_step_tick(SPACE_FIXED_DT));
         assert!(!protected(&w, human), "firing a Space remote turret ends protection on that tick");
+        assert!(w.space_remove_landing_region("bay"));
 
         // 3. Bots firing a fighter and a remote turret leave a protected human untouched.
         arm(&mut w, human);

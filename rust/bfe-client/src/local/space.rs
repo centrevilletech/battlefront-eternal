@@ -193,6 +193,7 @@ pub(crate) struct Hull {
     pub boost_speed: f64,
     pub thrusting: bool,
     pub piloted: bool,
+    pub mobile_spawn: bool,
     pub trick: bfe_sim::space::flight::SpaceTrick,
     pub velocity: [f64; 3],
     pub state: SpaceFlightState,
@@ -702,6 +703,7 @@ impl Frame {
             self.hulls.push(Hull {
                 id: f.id,
                 generation: f.generation,
+                mobile_spawn: f.mobile_spawn_active,
                 class: audio.fighters[f.profile_index],
                 team: f.team as u8,
                 previous: Pose {

@@ -465,6 +465,8 @@ fn space_assault_scripted_client_boards_flies_fires_lands_and_operates_chair_gun
 
     let space_plan = plan(&Table::of(WRITES_SPACE), &Supports::of(SUPPORTS)).unwrap();
     let welcome = host.add_player("pilot", "Pilot", false, false, false).unwrap();
+    let message = host.welcome_message(&serde_json::Value::Null, "server", &welcome);
+    assert!(message["landingRegions"].as_array().is_some_and(|ids| !ids.is_empty()));
     let _watcher = host.add_player("watcher", "Watcher", false, false, false).unwrap();
     host.set_plan("pilot", Some(space_plan.clone()));
     host.set_plan("watcher", Some(space_plan.clone()));
@@ -567,7 +569,7 @@ fn space_assault_scripted_client_boards_flies_fires_lands_and_operates_chair_gun
     let forward_code = SWBF2_INPUT_CODES.iter().position(|c| *c == "KeyW").unwrap();
     let sprint_code = SWBF2_INPUT_CODES.iter().position(|c| *c == "ShiftLeft").unwrap();
 
-    let (fighter_id, fighter_pos, landing_zone_center, chair_info) = host
+    let (fighter_id, fighter_pos, landing_deck, chair_info) = host
         .context
         .owned(|w| {
             let space = w.space().unwrap();
@@ -593,9 +595,10 @@ fn space_assault_scripted_client_boards_flies_fires_lands_and_operates_chair_gun
                 .landing_zones
                 .iter()
                 .find(|z| z.contains(f.position))
-                .or_else(|| space.bounds.landing_zones.first())
-                .map(|z| z.center)
-                .unwrap_or(f.position);
+                .expect("parked fighter in a registered hangar");
+            // The landing volume extends above the overhead structure. Return
+            // five metres over the actual deck so the wings clear the ceiling.
+            let deck = [lz.center[0], lz.floor_y.expect("hangar deck"), lz.center[2]];
             let chair = space
                 .buildings
                 .iter()
@@ -610,7 +613,7 @@ fn space_assault_scripted_client_boards_flies_fires_lands_and_operates_chair_gun
                     let db = (b.1[0] - spawn_pos[0]).powi(2) + (b.1[2] - spawn_pos[2]).powi(2);
                     da.total_cmp(&db)
                 });
-            (f.id, f.position, lz, chair)
+            (f.id, f.position, deck, chair)
         })
         .unwrap();
     let (_chair_bidx, chair_pos) =
@@ -739,18 +742,30 @@ fn space_assault_scripted_client_boards_flies_fires_lands_and_operates_chair_gun
             let space = w.space_mut().unwrap();
             if let Some(f) = space.fighters.get_mut(active_fighter_id) {
                 f.position = [
-                    landing_zone_center[0],
-                    landing_zone_center[1] + 5.0,
-                    landing_zone_center[2],
+                    landing_deck[0],
+                    landing_deck[1] + 5.0,
+                    landing_deck[2],
                 ];
                 f.velocity = [0.0, 0.0, 0.0];
                 f.airspeed = 5.0;
             }
         })
         .unwrap();
+    // Keep both triggers down through the return. Compare this craft's shot
+    // counts, since other craft and independent turrets can still launch.
+    let shots = |host: &NativeWorldHost| host.context.owned(|w| {
+        w.space().unwrap().fighters[active_fighter_id].weapons.iter().map(|gun| gun.shots_fired).sum::<u32>()
+    }).unwrap();
+    let outside = shots(&host);
+    assert!(outside > 0);
     for _ in 0..6 {
-        probe.step_with(&mut host, &[], 0.0, Some(PilotControls::default()));
+        probe.step_with(&mut host, &[], 0.0, Some(PilotControls {
+            flight: SpacePilotInput { fire_primary: true, fire_secondary: true, ..Default::default() },
+            ..Default::default()
+        }));
     }
+    assert_eq!(shots(&host), outside);
+    assert!(probe.last_pilot_body.as_ref().unwrap().weapons().iter().all(|gun| !gun.trigger_was_held));
     assert!(
         probe.last_pilot_body.as_ref().unwrap().can_land,
         "0x91 must advertise can_land=true inside friendly hangar landing zone"

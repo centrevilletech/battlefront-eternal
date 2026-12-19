@@ -1,7 +1,7 @@
 # Network contract for both games
 
 The client and dedicated server in this release use application protocol 5
-and simulation revision `bfe-sim-50`. Preview 475 used `bfe-sim-49`. The preceding revision was `bfe-sim-48`. Preview 468 used `bfe-sim-47`. Preview 464 used protocol 5 and
+and simulation revision `bfe-sim-51`. Preview 476 used `bfe-sim-50`. Preview 475 used `bfe-sim-49`. The preceding revision was `bfe-sim-48`. Preview 468 used `bfe-sim-47`. Preview 464 used protocol 5 and
 `bfe-sim-46`, the one before that (Preview 462) protocol 5 and `bfe-sim-45`, the one before that (Preview 460) protocol 5 and `bfe-sim-44`, the one before that (Preview 458) protocol 5 and `bfe-sim-43`, the one before that (Preview 457) protocol 5 and `bfe-sim-42`, the one before that (Preview 453) protocol 5 and `bfe-sim-41`, the one before that (Preview 445) protocol 5 and `bfe-sim-40`, the one before that (Preview 443) protocol 5 and `bfe-sim-39`, the one before that protocol 5 and `bfe-sim-38`, the one before that protocol 5 and `bfe-sim-37`, the one before that protocol 5 and `bfe-sim-36`, Preview 398 protocol 5 and `bfe-sim-35`, Preview 396 protocol 5 and `bfe-sim-34`, Preview 394 protocol 5 and `bfe-sim-33`, Preview 393 protocol 5 and `bfe-sim-31`; Preview 391 used protocol 4 and `bfe-sim-30`. Both programs must be from a compatible release to play
 online. Both games play online.
 
@@ -33,7 +33,7 @@ features will fill in without another protocol change.
 ## A 2004 battle
 
 A 2004 battle keeps its input and snapshot formats with protocol 5 and
-`bfe-sim-50`. This applies to
+`bfe-sim-51`. This applies to
 every rotation, including one that also plays 2005 maps.
 
 - The hellos, the admission and its refusal texts, `/info`, the LAN reply,
@@ -851,6 +851,14 @@ Implemented for Space Assault battles (`rust/sim/src/wire/space.rs`,
 `rust/bfe-client/src/online/space_receiver.rs`). All fixed-width numbers are
 little endian, ticks wrap at 60 Hz, unused flag bits are zero, and every reader
 checks finiteness, ranges, counts and trailing bytes before storing state.
+
+The Space welcome includes `landingRegions`, a list of zero-based indices
+into the map's eligible box regions in mission registration order. The
+client uses those boxes and samples their decks before replaying flight
+commands. It rejects duplicate or out-of-range registrations. An absent
+list means no registered regions. The server checks its live registrations
+on every firing tick, including for gunners. Clients continue to send held
+triggers and display launches from the server.
 
 **Pilot and gunner controls** (kind 16, revision 1, required in Space matches).
 Carried in the 2005 input packet's records section (`flags & 2`), aligned by

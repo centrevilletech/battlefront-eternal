@@ -386,19 +386,26 @@ fn projected_reticle_moves_with_aim_colors_by_relation_and_shows_hit_and_scope()
     view.aim.relation = AimRelation::Friendly;
     for enhanced in [false, true] {
         screens.reticle.enhanced = enhanced;
-        for (relation, expected) in [
-            (AimRelation::Enemy, super::playing::team_color(false)),
-            (AimRelation::Neutral, [1.; 4]),
-            (AimRelation::Friendly, super::playing::team_color(true)),
-        ] {
-            view.aim.hit.as_mut().unwrap().relation = relation;
-            surface.batch.begin();
-            screens.draw(&mut surface, &view, [1024., 768.], 0.);
-            let start = quad(&surface, 904) * 16;
-            assert_eq!(&surface.batch.tint[start..start + 3], &expected.map(|x| x as f32)[..3]);
-            assert!((surface.batch.tint[start + 3] - 0.82).abs() < 1e-4);
+        // Both imported widgets default to blue. Check the actual vertices for
+        // each kind of damage independently of the aim and team palette helpers.
+        for (critical, texture, alpha) in [(false, 904, 0.82), (true, 905, 0.88)] {
+            for (relation, rgb) in [
+                (AimRelation::Enemy, [223., 32., 32.]),
+                (AimRelation::Neutral, [255.; 3]),
+                (AimRelation::Friendly, [1., 86., 213.]),
+            ] {
+                view.aim.hit = Some(HitMarker { relation, tick: 95, critical });
+                surface.batch.begin();
+                screens.draw(&mut surface, &view, [1024., 768.], 0.);
+                let start = quad(&surface, texture) * 16;
+                for vertex in surface.batch.tint[start..start + 16].as_chunks::<4>().0 {
+                    assert_eq!(&vertex[..3], &rgb.map(|c| c / 255.0_f32));
+                    assert!((vertex[3] - alpha).abs() < 1e-4);
+                }
+            }
         }
     }
+    view.aim.hit = Some(HitMarker { relation: AimRelation::Enemy, tick: 95, critical: false });
     screens.reticle.enhanced = false;
     view.aim.relation = AimRelation::Enemy;
     // Past the authored hit FadeHoldTime (0.25 s = 15 ticks), the hit marker disappears.
@@ -1288,8 +1295,9 @@ fn own_points_and_kills_show_when_they_change_and_fade_after_the_hold() {
     let mut screens = Screens::new(catalog);
     let mut surface = OwnedUiSurface::default();
     surface.textures.insert("tally".into(), 961);
-    for (ch, page) in [(b'3', 962), (b'+', 963), (b'4', 964)] {
-        surface.fonts[1].glyphs.get_mut(&u16::from(ch)).unwrap().page = page;
+    // Give each glyph its own texture so we can read both signed numbers back.
+    for ch in *b"01+-" {
+        surface.fonts[1].glyphs.get_mut(&u16::from(ch)).unwrap().page = 1000 + u32::from(ch);
     }
     let mut view = super::screens_tests::view();
     view.aim.visible = false;
@@ -1298,7 +1306,7 @@ fn own_points_and_kills_show_when_they_change_and_fade_after_the_hold() {
         team: view.team,
         name: "Wren",
         score: 0,
-        kills: 3,
+        kills: 0,
         deaths: 0,
         assists: 0,
         ping: None,
@@ -1306,20 +1314,28 @@ fn own_points_and_kills_show_when_they_change_and_fade_after_the_hold() {
     let mut seen = |screens: &mut Screens, view: &BattleView<'_>| {
         surface.batch.begin();
         screens.draw(&mut surface, view, [1024., 768.], 0.);
-        [961, 962, 963, 964].map(|t| surface.batch.draws.iter().any(|d| d.texture == t))
+        let draws = &surface.batch.draws;
+        let text: String = draws.iter().filter_map(|d| char::from_u32(d.texture.checked_sub(1000)?)).collect();
+        (draws.iter().any(|d| d.texture == 961), text)
     };
     let rows = [row];
     view.scores = &rows;
     view.tick = 100;
-    assert_eq!(seen(&mut screens, &view), [true, true, false, false]);
+    assert_eq!(seen(&mut screens, &view), (true, "0".into()));
     // Past the hold and the fade the group is gone.
     view.tick = 100 + 151;
-    assert_eq!(seen(&mut screens, &view), [false, false, false, false]);
-    // A kill brings it back with the change.
-    row.kills = 4;
+    assert_eq!(seen(&mut screens, &view), (false, String::new()));
+    // The first kill is friendly. Both the total and its change go negative.
+    row.kills = -1;
     let rows = [row];
     view.scores = &rows;
-    assert_eq!(seen(&mut screens, &view), [true, false, true, true]);
+    assert_eq!(seen(&mut screens, &view), (true, "-1-1".into()));
+    // An enemy kill takes the total back to zero.
+    view.tick += 1;
+    row.kills = 0;
+    let rows = [row];
+    view.scores = &rows;
+    assert_eq!(seen(&mut screens, &view), (true, "0+1".into()));
 }
 
 #[test]

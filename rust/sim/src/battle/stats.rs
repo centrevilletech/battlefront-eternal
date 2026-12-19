@@ -20,6 +20,18 @@ pub(super) const CLASSES: usize = 5;
 pub(super) const WEAPONS: usize = 10;
 pub(super) const VEHICLES: usize = 5;
 
+impl Character {
+    /// The stored total includes friendly kills. Each earns minus one on the boards.
+    pub(crate) fn net_kills(&self) -> f64 {
+        self.kills - 2.0 * self.team_kills
+    }
+
+    /// Count opponents defeated, excluding friendly kills and suicides.
+    pub(crate) fn enemy_kills(&self) -> f64 {
+        self.kills - self.team_kills
+    }
+}
+
 /// slotOf(team): team 2's slot 1, every other team's slot 0.
 pub fn slot_of(team: f64) -> usize {
     if team == 2.0 {

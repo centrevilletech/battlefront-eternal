@@ -6,6 +6,15 @@ use std::ops::Range;
 
 pub(super) type Sources = std::collections::HashMap<usize, Box<Levels>>;
 
+/// The two map limits that can bring the overview closer than the current
+/// view distance. Both come from the same uniforms as the fragment shader.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Far {
+    pub reduced: bool,
+    pub ground_end: f32,
+    pub authored_start: f32,
+}
+
 pub(super) enum Levels {
     Ground([Vec<[f64; 8]>; 2]),
     Scenery {
@@ -84,11 +93,17 @@ pub(super) fn runs(
     cells: &[[f64; 8]],
     frustum: &Frustum,
     camera: &[f32; 244],
+    far: Option<Far>,
     mut draw: impl FnMut(Range<u32>),
 ) -> usize {
-    let far = camera[241] > 0.5;
-    let start = (f64::from(camera[frame::FADE]) - 1.).max(0.);
     let end = f64::from(camera[frame::FADE + 1]);
+    let limit = far.map(|ground| {
+        bfe_render::far::terrain_limit(
+            [f64::from(camera[frame::FADE]), end],
+            f64::from(ground.ground_end),
+            f64::from(ground.authored_start),
+        )
+    });
     let eye = &camera[frame::EYE..][..3];
     let view = &camera[frame::VIEW..][..16];
     let mut run = 0..0;
@@ -99,16 +114,15 @@ pub(super) fn runs(
         if !frustum.aabb(&lo, &hi) {
             continue;
         }
-        if far {
-            // The distant pass uses the farthest corner's radial distance
-            // before the per-fragment authored and ground-reach start caps.
+        if let Some(limit) = limit {
+            // Keep the whole cell if any corner can reach the far pass.
             let mut squared = 0.;
             for i in 0..3 {
                 let p = f64::from(eye[i]);
                 let d = (p - lo[i]).abs().max((p - hi[i]).abs());
                 squared += d * d;
             }
-            if squared < start * start {
+            if squared < limit {
                 continue;
             }
         } else if end > 0. && end.is_finite() {
@@ -147,10 +161,10 @@ mod tests {
         assert_eq!(ranges[0], expected);
     }
 
-    fn visible(cells: &[[f64; 8]], camera: &[f32; 244]) -> Vec<Range<u32>> {
+    fn visible(cells: &[[f64; 8]], camera: &[f32; 244], far: Option<Far>) -> Vec<Range<u32>> {
         let frustum = Frustum::default();
         let mut out = Vec::new();
-        let draws = runs(cells, &frustum, camera, |r| out.push(r));
+        let draws = runs(cells, &frustum, camera, far, |r| out.push(r));
         assert_eq!(draws, out.len());
         out
     }
@@ -168,8 +182,9 @@ mod tests {
             ],
         };
         let frustum = Frustum::default();
-        let shown =
-            |camera: &[f32; 244]| visible(pier.visible(0, &frustum, camera).unwrap(), camera);
+        let shown = |camera: &[f32; 244]| {
+            visible(pier.visible(0, &frustum, camera).unwrap(), camera, None)
+        };
         assert_single(shown(&camera), 0..6);
         camera[frame::FADE + 1] = 200.;
         assert_single(shown(&camera), 0..18);
@@ -190,26 +205,62 @@ mod tests {
             [9., 24., 0., 0., -256., 128., 2., -128.],
             [24., 30., 0., 0., -128., 128., 2., -1.],
         ];
-        assert_eq!(visible(&cells, &camera), [0..9, 24..30]);
+        assert_eq!(visible(&cells, &camera, None), [0..9, 24..30]);
         camera[frame::VIEW + 14] = -2.;
-        assert_single(visible(&cells, &camera), 24..30);
+        assert_single(visible(&cells, &camera, None), 24..30);
         camera[frame::FADE + 1] = 0.;
-        assert_single(visible(&cells, &camera), 0..30);
+        assert_single(visible(&cells, &camera, None), 0..30);
+    }
+
+    #[test]
+    fn distant_cells_follow_the_earliest_ground_fade_on_both_games() {
+        // Hoth from Echo Base. The middle cell is beyond the battlefield,
+        // but even its farthest corner is inside Maximum's 1000 m fade.
+        let cells = [
+            [0., 6., -384., 0., 8., -256., 32., 136.],
+            [6., 12., 256., -9., 136., 384., 20., 264.],
+            [12., 18., 640., -7., 8., 768., 0., 136.],
+        ];
+        let mut camera = [0.; 244];
+        camera[frame::EYE..][..3].copy_from_slice(&[-394., 30., 10.]);
+        let mut sun = super::super::sun::Sun::default();
+        sun.set_ground_reach(Some([-136., 32., 412., 300.]));
+        for (start, end, first) in [
+            (90., 120., 0),
+            (250., 300., 6),
+            (500., 600., 6),
+            (1000., 1200., 6),
+        ] {
+            camera[frame::FADE..][..2].copy_from_slice(&[start, end]);
+            let far = Some(sun.far_terrain(false));
+            assert_single(visible(&cells, &camera, far), first..18);
+        }
+        // A map without ground reach keeps the full cutoff, unless its
+        // 2005 lighting block supplies an earlier far scene start.
+        sun.set_ground_reach(None);
+        assert_single(visible(&cells, &camera, Some(sun.far_terrain(false))), 12..18);
+        let mut lights = [0.; bfe_render::shader::LIGHT2_FLOATS];
+        lights[bfe_render::shader::LIGHT2_LOCAL_META + 2] = 250.;
+        let view = crate::scene::View {
+            values: [0.; frame::LEN],
+        };
+        sun.update(&view, 0, 0, None, Some(&lights));
+        assert_single(visible(&cells, &camera, Some(sun.far_terrain(false))), 6..18);
     }
 
     #[test]
     fn far_accepts_a_corner_at_start_minus_one_and_tracks_the_reflected_eye() {
         let mut camera = [0.; 244];
-        camera[241] = 1.;
         camera[frame::FADE] = 6.;
         let cells = [
             [0., 3., -3., 0., -4., 0., 0., -1.],
             [3., 6., 0., 0., -4., 2., 1., -2.],
         ];
-        assert_single(visible(&cells, &camera), 0..3);
+        let far = Some(Far::default());
+        assert_single(visible(&cells, &camera, far), 0..3);
         camera[frame::EYE + 1] = 2.;
-        assert_single(visible(&cells, &camera), 0..3);
+        assert_single(visible(&cells, &camera, far), 0..3);
         camera[frame::EYE + 1] = -2.;
-        assert_single(visible(&cells, &camera), 0..6);
+        assert_single(visible(&cells, &camera, far), 0..6);
     }
 }

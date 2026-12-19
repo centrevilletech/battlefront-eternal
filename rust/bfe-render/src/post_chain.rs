@@ -41,6 +41,32 @@ fn halton(mut i: usize, base: usize) -> f64 {
     value
 }
 impl PostChain {
+    /// Both renderers apply contrast around mid-gray, then brightness, in
+    /// display space. A zero gain bypasses the arithmetic entirely.
+    pub fn set_picture(&mut self, brightness: f64, contrast: f64) {
+        let [brightness, contrast] = [brightness, contrast].map(|v| {
+            if v.is_finite() { v.clamp(0.5, 1.5) } else { 1. }
+        });
+        let grade = if brightness == 1. && contrast == 1. {
+            [0.; 2]
+        } else {
+            [brightness * contrast, brightness * (1. - contrast) * 0.5]
+        };
+        self.input[F::SCENE_GRADE..][..2].copy_from_slice(&grade);
+    }
+
+    pub fn scene_grade(&self) -> [f32; 2] {
+        [self.input[F::SCENE_GRADE] as f32, self.input[F::SCENE_GRADE + 1] as f32]
+    }
+
+    /// When grading, combine the low-quality water overlay with the last
+    /// scene pass. Otherwise retain the original blended draw over the blit.
+    pub fn fold_underwater_tint(&mut self, tint: Option<[f64; 4]>) -> bool {
+        let tint = tint.filter(|_| self.scene_grade() != [0.; 2]);
+        self.input[F::UNDERWATER_TINT..][..4].copy_from_slice(&tint.unwrap_or_default());
+        tint.is_some()
+    }
+
     pub fn invalidate(&mut self) { self.state[S::VALID] = 0.; self.state[S::PENDING] = 0.; }
 
     // Upscaler.resize/begin: output resizing and a cut discard history; input
@@ -145,7 +171,10 @@ impl PostChain {
         let fxaa_source = if fxaa && plain { R::SCENE } else { R::POST };
         if !(fxaa && plain) {
             p.step(P::COMPOSITE,if (fxaa || upscale) && !direct {Some(R::POST)} else {None});
-            p.sampler(U::composite::MAP,R::SCENE); p.sampler(U::composite::BLURRED,R::QUARTER); p.sampler(U::composite::GLOW,glow);
+            p.sampler(U::composite::MAP,R::SCENE);
+            // A plain, adjusted frame owns no blur or bloom images.
+            p.sampler(U::composite::BLURRED, if blur { R::QUARTER } else { R::SCENE });
+            p.sampler(U::composite::GLOW, if bloom { glow } else { R::SCENE });
             p.value(U::composite::BLEND,&[if blur { f[F::BLUR_BLEND] } else { 0. }]);
             p.value(U::composite::BLOOM_STRENGTH,&[if bloom && !hdr {0.65} else {0.}]);
             p.value(U::composite::GLOW_ADD,&[if hdr {f[F::HDR_FACTOR].max(0.)} else {0.}]);
@@ -548,6 +577,70 @@ mod tests {
     fn uniform(row: &[f64], slot: usize, n: usize) -> Vec<f64> { row[post::STEP_FIRST + slot * post::UNIFORM + 2..][..n].to_vec() }
     fn programs(rows: &[Vec<f64>]) -> Vec<usize> { rows.iter().map(|r| (r[post::STEP_PROGRAM] - 100.) as usize).collect() }
     #[test]
+    fn picture_controls_only_reach_the_last_scene_pass() {
+        let output = [800., 400.];
+        let mut seen = std::collections::BTreeSet::new();
+        for mode in [M::OFF, M::BILINEAR, M::SPATIAL, M::TEMPORAL] {
+            for aa in [A::OFF, A::FAST, A::FXAA] {
+                for input in [[400., 200.], output, [1600., 800.]] {
+                    for (look, bloom) in [(0., 0.), (0., 1.), (1., 1.)] {
+                        let mut chain = look_chain(mode, input, output);
+                        chain.input[F::LOOK] = look;
+                        chain.input[F::BLOOM] = bloom;
+                        chain.input[F::AA] = aa as f64;
+                        let mut expected = planned(&mut chain);
+                        chain.set_picture(1.5, 0.5);
+                        let tint = [0.2, 0.5, 0.8, 0.7];
+                        assert!(chain.fold_underwater_tint(Some(tint)));
+                        let rows = planned(&mut chain);
+                        let last = expected.last_mut().unwrap();
+                        assert_eq!(last[post::STEP_TARGET], post::TARGET_CANVAS);
+                        let kind = (last[post::STEP_PROGRAM] - 100.) as usize;
+                        seen.insert(kind);
+                        // No extra pass, no change to any input to the final
+                        // pass, including the mod's look and temporal banks.
+                        let slot = last[post::STEP_UNIFORMS] as usize - 1;
+                        let at = post::STEP_FIRST + slot * post::UNIFORM;
+                        let water = at - post::UNIFORM;
+                        assert_eq!(last[water..water + 6], [(slot - 1) as f64, 4., 0., 0., 0., 0.]);
+                        last[water + 2..water + 6].copy_from_slice(&tint);
+                        assert_eq!(last[at..at + 4], [slot as f64, 2., 0., 0.]);
+                        last[at + 2..at + 4].copy_from_slice(&[0.75, 0.375]);
+                        assert_eq!(rows, expected);
+                    }
+                }
+            }
+        }
+        assert_eq!(seen, [P::COMPOSITE, P::FXAA, P::FXAA_FAST, P::BILINEAR, P::SPATIAL,
+            P::SHARPEN, P::LOOK_FINISH].into_iter().collect());
+    }
+
+    #[test]
+    fn picture_changes_leave_valid_history_in_place_and_reset_exactly() {
+        let mut chain = look_chain(M::TEMPORAL, [400., 200.], [800., 400.]);
+        for at in [F::WORLD, F::PROJECTION, F::VIEW] {
+            chain.input[at..at + 16].copy_from_slice(&IDENTITY);
+        }
+        assert_eq!(chain.scene_grade(), [0.; 2]);
+        let count = planned(&mut chain).len();
+        chain.complete(count, false);
+        for (brightness, contrast, grade) in [
+            (0., 3., [0.75, -0.125]),
+            (1., 1., [0.; 2]),
+            (f64::NAN, f64::INFINITY, [0.; 2]),
+        ] {
+            let state = chain.state;
+            chain.set_picture(brightness, contrast);
+            assert_eq!(chain.scene_grade(), grade);
+            assert_eq!(chain.state, state);
+            let rows = planned(&mut chain);
+            let resolve = &rows[rows.len() - 2];
+            assert_eq!(uniform(resolve, U::resolve::RESET, 1), [0.]);
+            chain.complete(rows.len(), false);
+        }
+    }
+
+    #[test]
     fn a_mods_look_plans_its_bloom_combine_and_last_pass_in_place_of_the_games() {
         let mut chain = look_chain(M::OFF, [800., 400.], [800., 400.]);
         let rows = planned(&mut chain);
@@ -673,6 +766,25 @@ impl Planner<'_> {
         // Keep the small program kind outside the step record's GPU id. Its
         // declared uniform types come from the same generated shader layout.
         self.program = program;
+        // A program can present directly or feed another pass. Explicitly
+        // clear its cached grade whenever it switches to an intermediate.
+        let (tint, grade) = match program {
+            P::COMPOSITE => (U::composite::UNDERWATER_TINT, U::composite::SCENE_GRADE),
+            P::FXAA => (U::fxaa::UNDERWATER_TINT, U::fxaa::SCENE_GRADE),
+            P::FXAA_FAST => (U::fxaa_fast::UNDERWATER_TINT, U::fxaa_fast::SCENE_GRADE),
+            P::BILINEAR => (U::bilinear::UNDERWATER_TINT, U::bilinear::SCENE_GRADE),
+            P::SPATIAL => (U::spatial::UNDERWATER_TINT, U::spatial::SCENE_GRADE),
+            P::SHARPEN => (U::sharpen::UNDERWATER_TINT, U::sharpen::SCENE_GRADE),
+            P::LOOK_FINISH => (U::look_finish::UNDERWATER_TINT, U::look_finish::SCENE_GRADE),
+            _ => return,
+        };
+        if target.is_none() {
+            self.value(tint, &self.f[F::UNDERWATER_TINT..][..4]);
+            self.value(grade, &self.f[F::SCENE_GRADE..][..2]);
+        } else {
+            self.value(tint, &[0.; 4]);
+            self.value(grade, &[0.; 2]);
+        }
     }
     fn value(&mut self,slot: usize,values: &[f64]) {
         if !self.complete { return; }

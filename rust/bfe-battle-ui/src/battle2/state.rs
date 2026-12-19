@@ -387,7 +387,8 @@ pub struct ScoreRow<'a> {
     pub team: u8,
     pub name: &'a str,
     pub score: i32,
-    pub kills: u32,
+    /// Net kills as shown on the boards, including the penalty for friendly fire.
+    pub kills: i32,
     pub deaths: u32,
     pub assists: u32,
     pub ping: Option<u16>,
@@ -684,9 +685,11 @@ mod tests {
             row(4, 10, 5, 8),
             row(5, 14, 1, 9),
             row(0, 10, 4, 2),
+            row(6, 10, -1, 0),
+            row(7, 10, 0, 1),
         ];
         rows.sort_unstable_by(|a, b| compare_score_rows(a, b, 2));
         let slots: Vec<u32> = rows.iter().map(|r| r.player).collect();
-        assert_eq!(slots, [5, 4, 3, 2, 0, 1]);
+        assert_eq!(slots, [5, 4, 3, 2, 0, 1, 7, 6]);
     }
 }

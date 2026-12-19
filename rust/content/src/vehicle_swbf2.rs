@@ -71,6 +71,47 @@ pub fn pad_class(properties: &[(String, String)], faction: &str, attacking: bool
     property(properties, &key).filter(|class| !class.is_empty()).map(str::to_ascii_lowercase)
 }
 
+/// A space fighter's slot is its index in the expanded pad list. The registry,
+/// the spawn screen and flight admission must skip the same non-flying pads
+/// and count every slot on a pad that can produce several craft.
+pub const MAX_SPACE_SPAWN_COUNT: u32 = 16;
+
+pub fn space_pad(obj: &crate::map::PlacedObject) -> Option<(&str, u32)> {
+    if !obj.base.eq_ignore_ascii_case("vehiclespawn") { return None; }
+    let class = ["ClassRepATK", "ClassRepDEF", "ClassCISATK", "ClassCISDEF", "ClassAllATK",
+        "ClassAllDEF", "ClassImpATK", "ClassImpDEF", "ClassNeutral"]
+        .into_iter().find_map(|key| property(&obj.properties, key)).filter(|s| !s.is_empty())?;
+    let count = property(&obj.properties, "SpawnCount")
+        .and_then(|s| s.trim().parse::<f64>().ok())
+        .filter(|n| (1.0..=f64::from(MAX_SPACE_SPAWN_COUNT)).contains(n))
+        .map_or(1, |n| n as u32);
+    Some((class, count))
+}
+
+/// One spawn identity per command flyer, including its replacement after
+/// destruction. A space map can also have an independent ground fleet.
+pub struct SpaceTransport<'a> {
+    pub slot: usize,
+    pub name: String,
+    pub class: &'a str,
+    pub unit: &'a Value,
+}
+
+pub fn space_transports(battle: &Battle) -> impl Iterator<Item = SpaceTransport<'_>> {
+    let map = battle.swbf2.as_ref().map(|b| &b.map_admission).filter(|m| !m.has_terrain);
+    map.into_iter().flat_map(|m| &m.placed).filter_map(space_pad)
+        .filter_map(|(wanted, count)| {
+            let (class, unit) = battle.sides.iter().filter_map(|s| s.units.as_object())
+                .flat_map(|units| units.entries())
+                .find(|(name, def)| name.eq_ignore_ascii_case(wanted)
+                    && matches!(def.get("base").and_then(Value::as_str), Some("flyer" | "commandflyer")))?;
+            Some(std::iter::repeat_n((class, unit), count as usize))
+        })
+        .flatten().enumerate()
+        .filter(|(_, (_, unit))| unit.get("base").and_then(Value::as_str) == Some("commandflyer"))
+        .map(|(slot, (class, unit))| SpaceTransport { slot, name: format!("space-transport-{slot}"), class, unit })
+}
+
 /// The names the seat reader recognises, whether the file kept them as names or as hashes.
 const KNOWN: &[&str] = &[
     "ControlSection", "WeaponSection", "WeaponName", "WeaponAmmo", "NextAimer", "NextBarrel", "AimerNodeName",

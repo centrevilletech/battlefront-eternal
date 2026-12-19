@@ -500,6 +500,13 @@ impl SettingDefault {
     }
 }
 
+/// Shared scene controls. A value of 1 preserves the original picture.
+pub const PICTURE_RANGE: [f64; 2] = [0.5, 1.5];
+
+fn picture_value(value: f64) -> f64 {
+    if value.is_finite() { value.clamp(PICTURE_RANGE[0], PICTURE_RANGE[1]) } else { 1. }
+}
+
 /// Scale of the instruments relative to the headset's usable field of view.
 pub const VR_HUD_RANGE: [f64; 2] = [0.8, 1.2];
 
@@ -513,7 +520,7 @@ pub fn vr_hud_scale(value: f64) -> f64 {
 
 /// Settings a complete record writes only when changed, so an untouched
 /// profile keeps the released build's bytes.
-pub const UNWRITTEN_AT_DEFAULT: [&str; 18] = [
+pub const UNWRITTEN_AT_DEFAULT: [&str; 20] = [
     "enhanceModAudio",
     "serverBrowserPrivacy",
     "alwaysUseRelay",
@@ -526,6 +533,8 @@ pub const UNWRITTEN_AT_DEFAULT: [&str; 18] = [
     "flightFieldOfView",
     "weaponFieldOfView",
     "interfaceScale",
+    "brightness",
+    "contrast",
     "turretTurnAssist",
     "renderer",
     "vrHudScale",
@@ -572,7 +581,7 @@ pub const PRESET_FOLLOWERS: [&str; 2] = ["exhaustEffects", "rocketEffects"];
 /// The field of view settings, which a profile writes only once the player changes them.
 pub const FIELD_OF_VIEW_KEYS: [&str; 4] = ["fieldOfView", "vehicleFieldOfView", "flightFieldOfView", "weaponFieldOfView"];
 
-pub const DEFAULTS: [SettingDefault; 80] = [
+pub const DEFAULTS: [SettingDefault; 82] = [
     SettingDefault::b("enhanceModAudio", false),
     SettingDefault::s("serverBrowserPrivacy", "standard"),
     SettingDefault::b("alwaysUseRelay", false),
@@ -686,6 +695,8 @@ pub const DEFAULTS: [SettingDefault; 80] = [
     SettingDefault::s("displayMode", "desktop"),
     // 37c. Interface scale (`"auto"` follows display scale and high-resolution panels, or a manual step).
     SettingDefault::s("interfaceScale", "auto"),
+    SettingDefault::n("brightness", 1.0),
+    SettingDefault::n("contrast", 1.0),
     // 38. Distant terrain mesh density (`"full"` or `"reduced"`).
     SettingDefault::s("farTerrain", "full"),
     // 39. Ground/vehicle mouse sensitivity slider (`0.5..10.0`, neutral `5.0`).
@@ -1156,6 +1167,11 @@ impl Settings {
         if let Some(SettingValue::Number(value)) = settings.values.get_mut("vrHudScale") {
             *value = vr_hud_scale(*value);
         }
+        for key in ["brightness", "contrast"] {
+            if let Some(SettingValue::Number(value)) = settings.values.get_mut(key) {
+                *value = picture_value(*value);
+            }
+        }
         // Validate against the game's full list so a profile keeps its
         // preferred language even on a machine without those recordings.
         for key in ["audioLanguage2004", "audioLanguage"] {
@@ -1395,6 +1411,8 @@ impl Settings {
         let mut val = value.into();
         if key == "vrHudScale" {
             val = SettingValue::Number(vr_hud_scale(val.as_f64().unwrap_or(1.)));
+        } else if matches!(key, "brightness" | "contrast") {
+            val = SettingValue::Number(picture_value(val.as_f64().unwrap_or(1.)));
         }
         self.revision = self.revision.wrapping_add(1);
         self.overrides.remove(key);
@@ -1405,7 +1423,7 @@ impl Settings {
 
         // An older partial profile only saves this session's changes.
         // Keep these preferences across later edits.
-        if matches!(key, "renderer" | "vrHudScale" | "ambientOcclusion" | "audioLanguage" | "audioLanguage2004"
+        if matches!(key, "renderer" | "vrHudScale" | "brightness" | "contrast" | "ambientOcclusion" | "audioLanguage" | "audioLanguage2004"
             | "serverBrowserPrivacy" | "alwaysUseRelay" | "enhanceModAudio") {
             self.complete = true;
         }
@@ -1732,6 +1750,27 @@ mod tests {
     }
 
     #[test]
+    fn picture_controls_survive_presets_and_omit_neutral_values() {
+        let mut s = Settings::from_json_str(r#"{"complete":false,"values":{"brightness":9,"contrast":-1}}"#);
+        assert_eq!(s.get_f64("brightness"), 1.5);
+        assert_eq!(s.get_f64("contrast"), 0.5);
+        s.set("brightness", 1.13);
+        s.set("performancePreset", "quality");
+        s.set("contrast", 0.92);
+        let saved = serde_json::to_string(&s.to_desktop_snapshot()).unwrap();
+        let mut s = Settings::from_json_str(&saved);
+        assert_eq!(s.get_string("performancePreset"), "quality");
+        assert_eq!(s.get_f64("brightness"), 1.13);
+        assert_eq!(s.get_f64("contrast"), 0.92);
+        s.set("brightness", f64::NAN);
+        s.reset_keys(["contrast"]);
+        for key in ["brightness", "contrast"] {
+            assert_eq!(s.get_f64(key), 1.);
+            assert!(!s.to_desktop_snapshot().values.contains_key(key));
+        }
+    }
+
+    #[test]
     fn vr_size_is_bounded_and_absent_until_changed() {
         let mut s = Settings::new();
         assert_eq!(s.get_f64("vrHudScale"), 1.);
@@ -1787,7 +1826,7 @@ mod tests {
     // Verifies all 59 DEFAULTS keys, preset cascading, `physicsRate` lock, `mouseScale`, and `adoptHardwareDefaults`.
     #[test]
     fn settings_defaults_presets_and_hardware_rules_match_js() {
-        assert_eq!(DEFAULTS.len(), 80);
+        assert_eq!(DEFAULTS.len(), 82);
         let mut s = Settings::new();
         assert!(s.fresh);
         assert_eq!(s.get_string("physicsRate"), "60");
