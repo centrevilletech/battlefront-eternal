@@ -1415,6 +1415,7 @@ impl ComboMachine {
 
         // First pass: assign compact StateIds in authored order.
         let mut state_names: Vec<Box<str>> = Vec::with_capacity(raw_states.len());
+        let mut entry_costs = Vec::with_capacity(raw_states.len());
         for raw in raw_states {
             let name = raw
                 .get("name")
@@ -1429,6 +1430,19 @@ impl ComboMachine {
                     "duplicate state name '{name}'"
                 )));
             }
+            // An attack may declare its default cost on the destination
+            // state, including when the incoming edge is a forward reference.
+            let mut cost = None;
+            for node in opt_array(raw, "children", name)? {
+                if node.get("key").and_then(Value::as_str) == Some("EnergyCost") {
+                    let vals = opt_array(node, "values", "EnergyCost")?;
+                    if cost.is_some() || vals.len() != 1 || !opt_array(node, "children", "EnergyCost")?.is_empty() {
+                        return Err(ComboLoadError::new("state EnergyCost requires one numeric value"));
+                    }
+                    cost = Some(req_nonneg_f64(vals, 0, "State EnergyCost")?);
+                }
+            }
+            entry_costs.push(cost.unwrap_or(0.0));
             state_names.push(name.into());
         }
 
@@ -1454,6 +1468,9 @@ impl ComboMachine {
                     .ok_or_else(|| ComboLoadError::new("state child missing key"))?;
                 let vals = opt_array(node, "values", key)?;
                 let kids = opt_array(node, "children", key)?;
+                if key == "EnergyCost" {
+                    continue; // Validated and recorded in the first pass.
+                }
                 declared_attack |= key == "Attack";
                 parse_state_child(
                     &mut st,
@@ -1465,6 +1482,7 @@ impl ComboMachine {
                     weapon,
                     anim_fps,
                     &state_names,
+                    &entry_costs,
                     &mut missing_expiry,
                     &mut animations,
                     &mut deflect_animations,
@@ -1849,6 +1867,7 @@ fn parse_state_child(
     weapon: &WeaponMeleeSpec,
     anim_fps: f64,
     state_names: &[Box<str>],
+    entry_costs: &[f64],
     missing_expiry: &mut Option<String>,
     animations: &mut Vec<AnimationMeta>,
     deflect_animations: &mut Vec<DeflectAnimDef>,
@@ -2281,7 +2300,9 @@ fn parse_state_child(
                 .iter()
                 .position(|s| s.as_ref() == target_name || s.eq_ignore_ascii_case(target_name))
                 .map(|i| StateId(i as u16));
-            let mut energy_cost = 0.0;
+            // A transition can override its target's cost (including with zero).
+            // Use the normal affordability check and charge once on entry.
+            let mut energy_cost = target.map_or(0.0, |id| entry_costs[usize::from(id.0)]);
             let mut branches = Vec::new();
             for node in kids {
                 let k = node
@@ -2312,6 +2333,27 @@ fn parse_state_child(
             let Some(target) = target else {
                 if branches.is_empty() {
                     *missing_expiry = Some(target_name.to_owned());
+                    return Ok(());
+                }
+                // A ground-only guard can retain the optional falling strike's
+                // input in IDLE without supplying the move. Leave airborne
+                // fire idle, and require a real standing strike to remain.
+                let press = ButtonCondition { button: ComboButton::Fire, mode: ButtonMode::Press };
+                if state_name.eq_ignore_ascii_case("IDLE")
+                    && target_name.eq_ignore_ascii_case("JUMPATTACK_FALL")
+                    && energy_cost == 0.0
+                    && branches == [ConditionGroup {
+                        break_rule: Some(BreakRule::Immediate),
+                        posture: Some(PostureCondition::any_of(PostureMask(
+                            ComboPosture::Jump.bit() | ComboPosture::Jet.bit(),
+                        ))),
+                        buttons: vec![press],
+                        ..Default::default()
+                    }]
+                    && st.transitions.iter().any(|tr| tr.target != st.id && tr.branches.iter().any(|c| {
+                        c.buttons.contains(&press) && c.posture.is_some_and(|p| p.matches(ComboPosture::Stand))
+                    }))
+                {
                     return Ok(());
                 }
                 return Err(ComboLoadError::new(format!("Transition references unknown state '{target_name}'")));

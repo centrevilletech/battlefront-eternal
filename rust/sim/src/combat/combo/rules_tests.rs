@@ -497,6 +497,27 @@ fn life_tick(
 }
 
 #[test]
+fn attack_cost_defaults_to_the_target_and_an_explicit_edge_overrides_it() {
+    for (cost, expected) in [(None, 15.0), (Some(0.0), 0.0), (Some(8.0), 8.0)] {
+        let mut attack = edge("strike", vec![attr("Button", json!(["Reload", "Press"]))]);
+        if let Some(cost) = cost {
+            attack["children"].as_array_mut().unwrap().push(attr("EnergyCost", json!([cost])));
+        }
+        let machine = load(vec![
+            state("IDLE", vec![attr("Duration", json!([0])), attack]),
+            state("strike", vec![attr("Duration", json!([0])), attr("EnergyCost", json!([15]))]),
+        ]).unwrap();
+        let mut combo = ComboState::new(&machine);
+        let step = tick(&machine, &mut combo, ComboInput::default().press(ComboButton::Reload));
+        assert_eq!(step.entered_state, Some(StateId(1)));
+        assert_eq!(step.transition_energy_spent, expected);
+    }
+    for values in [json!([]), json!([-3]), json!([1, 2]), json!(["bad"])] {
+        assert!(load(vec![state("IDLE", vec![attr("EnergyCost", values)])]).is_err());
+    }
+}
+
+#[test]
 fn matched_cost_uses_the_same_overdraw_and_rearm_as_locomotion() {
     let mut cut = edge("notch", vec![attr("Button", json!(["Reload", "Press"]))]);
     cut["children"]
@@ -793,6 +814,30 @@ fn paid_entries_use_the_movers_latch_and_retry_atomically() {
 fn contact(window: Value, group: &str) -> Value {
     json!({"key":"Attack","children":[{"key":"AttackId","values":[group]},
         {"key":"DamageTime","values":window},{"key":"Damage","values":[19.25]}]})
+}
+
+#[test]
+fn a_ground_only_guard_keeps_its_strike_without_a_falling_attack() {
+    let strike = |target, postures| edge(target, vec![
+        attr("Break", json!([])),
+        attr("Posture", postures),
+        attr("Button", json!(["Fire", "Press"])),
+    ]);
+    let ground = strike("slash", json!(["Stand", "Crouch"]));
+    let air = strike("JUMPATTACK_FALL", json!(["Jump", "Jet"]));
+    let machine = |edges: Vec<Value>| {
+        let mut idle = wait("IDLE");
+        idle["children"].as_array_mut().unwrap().extend(edges);
+        load(vec![idle, wait("slash")])
+    };
+    let m = machine(vec![ground.clone(), air.clone()]).unwrap();
+    assert_eq!(m.state(m.idle_state).transitions.len(), 1);
+    let mut s = ComboState::new(&m);
+    tick(&m, &mut s, ComboInput::default().press(ComboButton::Fire));
+    assert_eq!(m.state_name(s.state), "slash");
+    assert!(machine(vec![air]).is_err());
+    assert!(machine(vec![ground.clone(), strike("missing", json!(["Jump", "Jet"]))]).is_err());
+    assert!(machine(vec![ground, strike("JUMPATTACK_FALL", json!(["Stand"]))]).is_err());
 }
 
 #[test]
