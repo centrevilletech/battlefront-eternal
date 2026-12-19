@@ -154,6 +154,19 @@ fn an_emitter_on_the_primary_trigger_stays_a_gun() {
     assert_eq!((kit.index_of_slot(1), kit.index_of_slot(3)), (None, Some(0)));
 }
 
+#[test]
+fn an_unsupported_emitter_leaves_other_slots_and_classes_intact() {
+    let chain = STORM.replace(r#""NoChaining":"1""#, r#""NoChaining":"0""#);
+    assert!(from_weapon(&record(&chain)).is_err());
+    let mixed = record(&format!(r#"{{"weapons":[{chain},{TUG}]}}"#));
+    let other = record(&format!(r#"{{"weapons":[{SHOVE}]}}"#));
+    let powers = super::world::Powers::new(4, [("mixed", &mixed), ("other", &other)], |_| None).unwrap();
+    let kit = powers.kit(powers.kit_of("mixed").unwrap()).unwrap();
+    assert_eq!(kit.iter().count(), 1);
+    assert_eq!(kit.index_of_slot(3), Some(0));
+    assert!(powers.kit_of("other").is_some());
+}
+
 fn press(index: u8) -> PowerInput {
     PowerInput { selected: Some(index), pressed: true, held: true }
 }

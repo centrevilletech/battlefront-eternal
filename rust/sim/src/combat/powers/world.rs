@@ -432,7 +432,16 @@ impl Powers {
                         kit.blast_weapon = weapon.get("class").and_then(Value::as_str).map_or(0, zero_fnv1a_lower);
                     }
                 }
-                let Some(def) = def::from_weapon(weapon)? else { continue };
+                // Unsupported mod weapons (e.g. chaining emitters) must not
+                // disable the other slots or another class's whole kit.
+                let def = match def::from_weapon(weapon) {
+                    Ok(Some(def)) => def,
+                    Ok(None) => continue,
+                    Err(error) => {
+                        eprintln!("skipping power for {name}: {error}");
+                        continue;
+                    }
+                };
                 if let Some(fx) = weapon
                     .get("ordnance")
                     .and_then(|o| o.get("PlayEffectOnOwner"))
