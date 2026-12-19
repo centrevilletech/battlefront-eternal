@@ -66,6 +66,17 @@ pub fn build_region(region: &RegionDesc) -> Built {
     Built { r#type: region.r#type, half, radius, center: [center.x, center.y, center.z], inverse: unit.elements }
 }
 
+/// The same capture shape for a post's initial region and a later scripted assignment.
+pub(crate) fn from_content(b: &bfe_content::regions::BuiltRegion) -> Built {
+    let kind = match b.kind.as_ref().and_then(bfe_content::Value::as_str) {
+        Some("box") => RegionType::Box,
+        Some("cylinder") => RegionType::Cylinder,
+        _ => RegionType::Sphere,
+    };
+    let half = std::array::from_fn(|i| b.half.get(i).copied().unwrap_or(0.0));
+    Built { r#type: kind, half, radius: b.radius, center: [b.center.x, b.center.y, b.center.z], inverse: b.inverse.elements }
+}
+
 /// inRegion(built, point): whether a built region holds a
 /// world point.
 pub fn in_region(built: &Built, point: &Vector3) -> bool {

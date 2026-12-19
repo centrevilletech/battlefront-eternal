@@ -558,6 +558,22 @@ root its own menu catalog listing the mod's maps.
   the record of what the enabled mods changed, which Enhanced reads to step
   aside (below). The library has none.
 
+### Mission setup in multiplayer
+
+The server keeps a custom era in its rotation query even if it shares a
+starting side with another era. Some add-ons use `ScriptCB_InMultiplayer`
+to skip a local helper. When the network load omits chunks, the engine
+replays the prepared chunks in a separate local VM. The local trace must
+match the entire recorded chain. The network trace must start at the same
+entry and preserve the order of the chunks it uses. Additional or reordered
+network chunks fail admission.
+
+Conquest budgets both the placed objects and the largest network update
+before assigning roster slots. A common ceiling applies to the two main
+armies. Smaller teams keep their authored counts. Admission checks the
+constructed world again. Changing the bot preference does not change
+this limit.
+
 ### Testing an installed mod in battle
 
 Use a dedicated test profile. Install, prepare and enable the mod and its

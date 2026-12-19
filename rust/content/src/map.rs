@@ -652,26 +652,40 @@ pub fn pick_swbf2_mission(map_data: &Value, requested: Option<&str>, query: Opti
     pick_swbf2_mission_strict(map_data, "map.json", requested, query).ok().flatten()
 }
 
+// The preparer writes <era>-<mode>.json for a playable mission. This
+// disambiguates extended modes such as team_con from a different era's con.
+fn manifest_fields(rec: &Value) -> Option<(&str, &str)> {
+    let path = rec.get("scriptManifest")?.as_str()?;
+    let (era, mode) = path.rsplit('/').next()?.strip_suffix(".json")?.split_once('-')?;
+    (!era.is_empty() && bfe_family::swbf2::valid_era(era) && bfe_family::swbf2::valid_field(mode))
+        .then_some((era, mode))
+}
+
 fn mission_matches_mode(name: &str, rec: &Value, mode: &str) -> bool {
-    if let Some(m) = rec.get("mode").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+    if let Some(m) = rec.get("mode").and_then(Value::as_str).filter(|s| !s.is_empty())
+        .or_else(|| manifest_fields(rec).map(|(_, mode)| mode))
+    {
         return m.eq_ignore_ascii_case(mode);
     }
     let suffix = format!("_{mode}");
     name.to_ascii_lowercase().ends_with(&suffix)
 }
 
-fn mission_matches_era(name: &str, rec: &Value, era: &str) -> bool {
-    if let Some(e) = rec.get("era").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+fn mission_matches_era(name: &str, rec: &Value, era: &str, mode: &str) -> bool {
+    if let Some(e) = rec.get("era").and_then(Value::as_str).filter(|s| !s.is_empty())
+        .or_else(|| manifest_fields(rec).map(|(era, _)| era))
+    {
         return e.eq_ignore_ascii_case(era);
     }
     let lower = name.to_ascii_lowercase();
-    let Some((head, _)) = lower.rsplit_once('_') else {
-        return false;
-    };
+    // Add-ons use <map><era>_<mode>. An extended mode can itself contain underscores.
+    let head = lower.strip_suffix(mode).and_then(|s| s.strip_suffix('_'))
+        .or_else(|| lower.rsplit_once('_').map(|(head, _)| head));
+    let Some(head) = head else { return false };
     match era {
         "gcw" => head.ends_with('g'),
         "cw" => head.ends_with('c'),
-        _ => false,
+        _ => bfe_family::swbf2::valid_era(era) && head.ends_with(era),
     }
 }
 
@@ -728,7 +742,7 @@ pub fn pick_swbf2_mission_strict(
             if let Some(hit) = names.iter().find(|n| {
                 let rec = missions.get(n).unwrap_or(&Value::Null);
                 let ok_mode = mode.is_empty() || mission_matches_mode(n, rec, &mode);
-                let ok_era = era.is_empty() || mission_matches_era(n, rec, &era);
+                let ok_era = era.is_empty() || mission_matches_era(n, rec, &era, &mode);
                 ok_mode && ok_era
             }) {
                 return Ok(Some(hit.clone()));
@@ -2969,6 +2983,20 @@ mod tests {
         assert!(pick_swbf2_mission_strict(&map_data, "map.json", None, Some(&q_miss_mode)).is_err());
         let q_miss_era = Query::parse("?mode=eli&era=cw");
         assert!(pick_swbf2_mission_strict(&map_data, "map.json", None, Some(&q_miss_era)).is_err());
+    }
+
+    #[test]
+    fn swbf2_queries_distinguish_addon_eras_and_keep_explicit_metadata() {
+        let map = json::parse(r#"{"missions":{
+            "arenac_con":{}, "arenaM_con":{}, "arenaj_con":{"era":"b"},
+            "arena3_team_con":{"scriptManifest":"maps/arena/scripts/3-team_con.json"}
+        }}"#).unwrap();
+        let pick = |query| pick_swbf2_mission(&map, None, Some(&Query::parse(query)));
+        assert_eq!(pick("?mode=con&era=m").as_deref(), Some("arenaM_con"));
+        assert_eq!(pick("?mode=team_con&era=3").as_deref(), Some("arena3_team_con"));
+        assert_eq!(pick("?mode=con&era=b").as_deref(), Some("arenaj_con"));
+        assert_eq!(pick("?mode=con&era=j"), None);
+        assert_eq!(pick("?mode=con&era=am"), None);
     }
 
     #[test]

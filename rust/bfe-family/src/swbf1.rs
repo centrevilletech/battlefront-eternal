@@ -1,5 +1,4 @@
-//! The 2004 game's own map titles, for a player who has not prepared that
-//! game (the browser names a server's 2004 battles by them) and for presence.
+//! Map titles and side archive names for the 2004 game.
 
 /// The title of a stock 2004 map by its id (`kas2` -> `Kashyyyk: Docks`).
 pub fn map_title(map: &str) -> Option<&'static str> {
@@ -22,6 +21,18 @@ pub fn map_title(map: &str) -> Option<&'static str> {
         "yav1" => "Yavin 4: Temple",
         "yav2" => "Yavin 4: Arena",
         _ => return None,
+    })
+}
+
+/// Some add-ons name a variant army archive `rep2` or `cis_s7`, but the
+/// classes inside it still start with `rep_` or `cis_`. Always try the full
+/// archive name first and only fall back for a variant the mission loads.
+pub fn variant_faction(side: &str) -> Option<&'static str> {
+    ["rep", "cis", "imp", "all"].into_iter().find(|&name| {
+        side.strip_prefix(name).is_some_and(|suffix| {
+            !suffix.is_empty() && (suffix.bytes().all(|b| b.is_ascii_digit())
+                || (suffix.starts_with('_') && suffix.len() > 1))
+        })
     })
 }
 

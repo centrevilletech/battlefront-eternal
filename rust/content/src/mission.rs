@@ -276,13 +276,18 @@ pub fn spawn_policy(query: &Query, mission: Option<&Value>) -> Policy {
     };
     let mut class_name = unit.to_string();
     if class_name.is_empty() && !side.is_empty() {
-        let prefix = format!("{side}_");
-        for (_, team) in team_list(mission) {
-            class_name = playable_classes(Some(&team)).into_iter().find(|n| n.to_lowercase().starts_with(&prefix)).unwrap_or_default();
-            if !class_name.is_empty() {
-                break;
-            }
-        }
+        let first = |name: &str| {
+            let prefix = format!("{name}_");
+            team_list(mission).into_iter().find_map(|(_, team)| {
+                playable_classes(Some(&team)).into_iter().find(|n| n.to_lowercase().starts_with(&prefix))
+            })
+        };
+        class_name = first(&side).or_else(|| {
+            let faction = bfe_family::swbf1::variant_faction(&side)?;
+            let sides = mission?.get("sides")?;
+            if !includes_str(sides, &side) || includes_str(sides, faction) { return None; }
+            first(faction)
+        }).unwrap_or_default();
     }
     if class_name.is_empty() && screen {
         let number = team_of_class(mission, DEFAULT_UNIT);
@@ -307,4 +312,22 @@ pub fn spawn_policy(query: &Query, mission: Option<&Value>) -> Policy {
         }
     };
     Policy { screen, side: side_name, class_name, team, post }
+}
+
+#[test]
+fn a_variant_archive_uses_its_roster_before_the_stock_default() {
+    let battle = crate::json::parse(r#"{"sides":["rep2","cis_s7"],"teams":{
+        "1":{"classes":[["cis_inf_droid",10]]},
+        "2":{"classes":[["rep_hero",1],["rep_inf_clone_41",12]],"hero":"rep_hero"}
+    }}"#).unwrap();
+    for suffix in ["", "&network=1"] {
+        let choice = spawn_policy(&Query::parse(&format!("?side=rep2{suffix}")), Some(&battle));
+        assert_eq!(choice.team, 2.);
+        assert_eq!(choice.class_name, "rep_inf_clone_41");
+        assert_eq!(choice.side, "rep2");
+    }
+    let choice = spawn_policy(&Query::parse("?side=cis_s7"), Some(&battle));
+    assert_eq!(choice.class_name, "cis_inf_droid");
+    assert_eq!(choice.side, "cis_s7");
+    assert_eq!(spawn_policy(&Query::parse("?side=rep9"), Some(&battle)).class_name, DEFAULT_UNIT);
 }

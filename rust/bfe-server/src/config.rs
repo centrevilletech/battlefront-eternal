@@ -1179,6 +1179,12 @@ pub fn query_for_rotation_family(family: GameFamily, entry: &str, ai: &str) -> R
     if family == GameFamily::Swbf2 {
         let parsed = swbf2::Entry::parse_complete(entry).ok_or_else(|| format!("invalid rotation entry: {entry}"))?;
         let mut query = format!("?map={}&side={}&ai={}&seed=1", parsed.qualified_map(), parsed.side(), ai_mode(ai));
+        // Stock eras are implied by the starting side. A custom era can
+        // share that side while loading a completely different script.
+        if let Some(era) = parsed.era.as_deref().filter(|era| !matches!(*era, "cw" | "gcw")) {
+            query.push_str("&era=");
+            query.push_str(era);
+        }
         if parsed.mode != bfe_family::DEFAULT_MODE {
             query.push_str("&mode=");
             query.push_str(&parsed.mode);
@@ -2074,6 +2080,19 @@ mod tests {
             let query = query_for_rotation("swbf1/nab2:rep:conquest", mode).unwrap();
             assert!(query.contains(&format!("&ai={mode}&")), "{query}");
         }
+    }
+
+    #[test]
+    fn a_mods_multiplayer_era_survives_the_server_rotation() {
+        let query = query_for_rotation("swbf2/loom:m:con", "classic").unwrap();
+        assert_eq!(
+            swbf2::content_query(&query, "loom").as_deref(),
+            Some("?map=loom&side=rep&ai=classic&seed=1&era=m&mode=con")
+        );
+        assert_eq!(
+            query_for_rotation("swbf2/loom:cw:con", "classic").unwrap(),
+            "?map=swbf2/loom&side=rep&ai=classic&seed=1&mode=con"
+        );
     }
 
     // Released outputs of the rotation query builder and the menu check for

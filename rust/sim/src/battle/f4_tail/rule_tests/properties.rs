@@ -78,3 +78,44 @@ fn check_post_assignment(use_building: bool) {
     let p = w.sim.store.post.get(post).unwrap();
     assert_eq!((p.team, p.progress, p.toward, p.neutralize), (2., 0., 0., 0.));
 }
+
+#[test]
+fn scripts_move_suspend_and_restore_capture_through_a_post_or_its_building() {
+    let mut w = world();
+    let (building, handle) = prop(&mut w, false);
+    let post = w.sim.store.post.insert(Post {
+        active: true, team: 1., building: Some(building),
+        neutralize_time: 10., capture_time: 10., ..Default::default()
+    });
+    w.sim.store.command_posts.posts.push(post);
+    let map = bfe_content::json::parse(r#"{"scriptRegions":[
+        {"name":"gate","type":"box","size":[4,5,6],"center":[30,0,0]},
+        {"name":"xxx","type":"sphere","size":[2,0,0],"center":[70,0,0]}]}"#).unwrap();
+    w.fleet.map = Some(crate::vehicles::native::MapRules::from_json(&map, -110.0));
+    prepare_tail(&mut w);
+    let prop = ObjectHandle::Prop(handle);
+    let placed = ObjectHandle::Post(SpawnPost::Post(post));
+    let mut stage = 0;
+    callback(&mut w, 1, move |_, a| {
+        let (target, name) = match stage {
+            0 => (&prop, "Gate"),
+            1 => (&placed, "gate_xxx"),
+            2 => (&placed, "xxx"),
+            _ => (&prop, "gate"),
+        };
+        assert_eq!(a.set_capture_region(target, "missing"), Err(UnknownName));
+        assert_eq!(a.set_capture_region(target, name), Ok(()));
+        assert_eq!(a.set_capture_region(target, "gate"), Err(LimitReached));
+        stage += 1;
+    });
+    for expected in [Some(30.), None, Some(70.), Some(30.)] {
+        tick(&mut w, 1. / 60.);
+        let p = w.sim.store.post.get(post).unwrap();
+        assert_eq!(p.team, 1.);
+        assert_eq!(p.capture.as_ref().map(|region| region.center[0]), expected);
+        for x in [30., 70.] {
+            let point = three::Vector3::new(x, 0., 0.);
+            assert_eq!(crate::battle::posts::contains(p, &point), expected == Some(x));
+        }
+    }
+}

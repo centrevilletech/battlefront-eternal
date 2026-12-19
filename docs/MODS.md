@@ -40,6 +40,11 @@ mod automatically:
   Action lists missions whose scripts are present and whose preparation
   succeeds. Some missions still need [additional scripting functions](scripts.md#what-is-planned-not-yet-implemented)
   to play correctly. After updating, choose **PREPARE** for older mods if prompted.
+- **Large Battlefront II maps.** A crowded Conquest map can leave less room
+  for soldiers. The engine limits the larger armies only when needed to fit
+  the map and its units in a battle. Flight supports six occupied positions
+  per craft. On eight-seat transports such as those in Battlefront III
+  Legacy, the last two passenger positions are unavailable.
 - **Classic is never touched:** mods prepare beside your prepared library,
   never inside it and never inside your Steam or GOG folder. Flipping
   **CLASSIC ONLY** at the top of Installed or in the Instant Action footer

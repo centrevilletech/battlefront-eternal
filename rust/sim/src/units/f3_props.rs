@@ -591,10 +591,12 @@ fn mutate_swbf2(world_ctx: &mut crate::world::owner::World, index: usize, mut am
         (entry.frame(&world_ctx.battle), entry.settings)
     };
     settings.has_crew = occupied;
-    // Building.damage rejects a dead target before replacing lastAttacker.
-    // A repair has no attacker write, so an old repair lock or credit survives.
+    // A building with no wreck model can still look built during its
+    // destruction callbacks. Its health is already zero. Reject damage
+    // from its own blast before replacing the attacker or exploding again.
+    // Repairs set health without an attacker and can still rebuild it.
     if let Some(attacker) = attacker {
-        if !frame.alive() { return; }
+        if !frame.alive() || frame.health <= 0.0 { return; }
         let (shield_damage, floor_ratio) = impact.unwrap_or_else(|| {
             let threshold = crate::space::building_ai_floor(world_ctx, index, attacker);
             (hit.map_or(amount, |h| h.amount * h.generic), threshold)

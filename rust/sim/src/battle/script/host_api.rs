@@ -992,6 +992,19 @@ fn host_set_property(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), Scrip
     let num_val = ctx.vm().to_number(val).and_then(lua_to_finite_f64);
     let flag_val = arg_flag(ctx, 2, false);
 
+    if ctx.vm().string_bytes(prop_sid).is_some_and(|key| key.eq_ignore_ascii_case(b"captureregion")) {
+        let result = match val {
+            ScriptValue::String(sid) => ctx.vm().string_str(sid).ok_or(RuleError::InvalidValue).and_then(|name| {
+                with_actions(|a| a.set_capture_region(&handle, name)).unwrap_or(Err(RuleError::NotAvailable))
+            }),
+            _ => Err(RuleError::InvalidValue),
+        };
+        if let Err(error) = result {
+            record_rule_error(ctx.host_mut(), error, "SetProperty");
+        }
+        return ctx.push_return(ScriptValue::Bool(result.is_ok()));
+    }
+
     // A flag's own keys: the region that sends it home, whether its own team
     // may take it, and its models lying and carried.
     if let ObjectHandle::Flag(flag) = handle {

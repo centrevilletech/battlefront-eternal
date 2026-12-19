@@ -196,6 +196,43 @@ impl<F: Lifecycle, H: HumanDriver> ObjectServices for Actions<'_, '_, F, H> {
     fn add_landing_region(&mut self, name: &str) -> RuleResult<()> {
         self.w.space_add_landing_region(name).map(|_| ()).ok_or(RuleError::NotAvailable)
     }
+    fn set_capture_region(&mut self, s: &mut Store, object: &ObjectHandle, name: &str) -> RuleResult<()> {
+        if self.current(s, object)? != *object { return Err(RuleError::StaleHandle); }
+        // A destructible post's name resolves to its building. Check its current life above
+        // before following the placement back to the post.
+        let reference = match object {
+            ObjectHandle::Post(SpawnPost::Post(r)) => *r,
+            ObjectHandle::Prop(handle) => s.command_posts.posts.iter().copied().find(|&r| {
+                s.post.get(r).and_then(|p| p.building)
+                    .and_then(|b| crate::units::f3_props::building_owner(&self.w.units, s, b))
+                    .is_some_and(|owner| owner.kind == handle.kind && owner.slot == handle.slot && owner.generation == handle.generation)
+            }).ok_or(RuleError::NotAvailable)?,
+            _ => return Err(RuleError::NotAvailable),
+        };
+        let map = self.w.fleet.map.as_ref().ok_or(RuleError::NotAvailable)?;
+        let capture = match map.named.iter().find(|(key, _)| key.eq_ignore_ascii_case(name)) {
+            Some((_, built)) => Some(super::regions::from_content(built)),
+            // Add-ons use an unplaced xxx name to suspend capture until the next objective.
+            None if name.is_empty() || name.as_bytes().first_chunk::<3>().is_some_and(|s| s.eq_ignore_ascii_case(b"xxx"))
+                || name.as_bytes().last_chunk::<3>().is_some_and(|s| s.eq_ignore_ascii_case(b"xxx")) => None,
+            None => return Err(RuleError::UnknownName),
+        };
+        let post = s.post.get_mut(reference).ok_or(RuleError::StaleHandle)?;
+        if post.capture != capture {
+            post.capture = capture;
+            post.counts.clear();
+            post.contested = false;
+            post.neutralize = 0.0;
+            post.progress = 0.0;
+            post.toward = 0.0;
+            if let Some(battle) = self.w.ai.battle_mut() {
+                if let Some(index) = battle.state.population.index(PostRef::Post(reference)) {
+                    battle.state.posts.set_capture(index, post.capture.as_ref());
+                }
+            }
+        }
+        Ok(())
+    }
     fn script_death_region(&mut self, name: &str, add: bool) -> RuleResult<()> {
         if !add {
             // In the 2005 game, RemoveRegion removes matching entries whether added as a death or landing region.

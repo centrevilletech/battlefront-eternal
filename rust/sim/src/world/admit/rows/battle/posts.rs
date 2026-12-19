@@ -52,10 +52,7 @@ fn row_of(slot: u32, generation: u32, stride: usize, heap: &mut Vec<f64>, put: i
 
 /// buildRegion as the gen Built record.
 fn built(region: &Value) -> Result<Built, AdmitError> {
-    let b = bfe_content::regions::build_region(region);
-    let kind = match b.kind.as_ref().and_then(Value::as_str) { Some("box") => RegionType::Box, Some("cylinder") => RegionType::Cylinder, _ => RegionType::Sphere };
-    let half: [f64; 3] = std::array::from_fn(|i| b.half.get(i).copied().unwrap_or(0.0));
-    Ok(Built { r#type: kind, half, radius: b.radius, center: [b.center.x, b.center.y, b.center.z], inverse: b.inverse.elements })
+    Ok(crate::battle::regions::from_content(&bfe_content::regions::build_region(region)))
 }
 
 /// postAI / attachPostAI: a post's AI record from the

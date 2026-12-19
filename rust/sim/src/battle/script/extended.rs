@@ -597,6 +597,39 @@ mod tests {
     }
 
     #[test]
+    fn a_network_mission_can_skip_only_verified_offline_helpers() {
+        // if not ScriptCB_InMultiplayer() then ScriptCB_DoFile("local") end
+        // ScriptCB_DoFile("shared")
+        let code = [
+            abx(5, 0, 0), abc(25, 0, 1, 2),
+            abc(24, 0, 0, 1), asbx(20, 0, 3),
+            abx(5, 0, 1), abx(1, 1, 2), abc(25, 0, 2, 1),
+            abx(5, 0, 1), abx(1, 1, 3), abc(25, 0, 2, 1),
+            abc(27, 0, 1, 0),
+        ];
+        let strings = ["ScriptCB_InMultiplayer", "ScriptCB_DoFile", "local", "shared"];
+        let helper = synthetic_chunk(&[abc(27, 0, 1, 0)], &[], &[]);
+        let chain = ScriptChain::new("entry", vec![
+            ScriptChunk { name: "entry".into(), bytes: synthetic_chunk(&code, &strings, &[]).into() },
+            ScriptChunk { name: "local".into(), bytes: helper.clone().into() },
+            ScriptChunk { name: "shared".into(), bytes: helper.into() },
+        ]);
+        let mut offline = ScriptRules::new(chain.clone(), ScriptRulesConfig::default()).unwrap();
+        let expected = offline.run_load().unwrap().loaded_scripts.clone();
+        assert_eq!(expected, ["entry", "local", "shared"]);
+        let config = ScriptRulesConfig { network: true, ..Default::default() };
+        let mut online = ScriptRules::new(chain, config).unwrap();
+        online.run_load().unwrap();
+        assert!(online.matches_prepared_load(&expected).unwrap());
+        let loaded = &online.host().setup.loaded_scripts;
+        assert_eq!(loaded, &["entry", "shared"]);
+        assert!(!offline.matches_prepared_load(loaded).unwrap());
+        for stale in [["entry", "shared", "local"], ["entry", "extra", "shared"], ["entry", "local", "local"]] {
+            assert!(!online.matches_prepared_load(&stale.map(String::from)).unwrap());
+        }
+    }
+
+    #[test]
     fn entity_class_id_is_case_insensitive_nonzero_and_exact_lua_f32() {
         let a = entity_class_id("imp_fly_trooptrans");
         let b = entity_class_id("IMP_FLY_TROOPTRANS");
