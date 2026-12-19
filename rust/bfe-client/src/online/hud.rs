@@ -1496,6 +1496,9 @@ impl Hud {
     pub fn team_count_words() -> (usize, usize) {
         (PC::TEAM, PC::COUNT)
     }
+    pub(super) fn damage_relation(&self, attacker: i32, target: i32) -> f64 {
+        self.radar.relation(attacker as u8, target as usize)
+    }
     pub fn team_look(&self, viewer: u8, team: usize) -> usize {
         self.radar.color_relation(viewer, team) as usize
     }

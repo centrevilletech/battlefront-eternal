@@ -1604,15 +1604,16 @@ mod tests {
         ctrl.on_key_down("Escape", false);
         assert_eq!(ctrl.stack.top().ok_or("missing options top")?.id, "options");
 
-        // Open AUDIO OPTIONS and verify all 11 audio rows (`masterVolume`..`audioClarity`).
+        // Open AUDIO OPTIONS and verify all 12 audio rows (`masterVolume`..`enhanceModAudio`).
         ctrl.open_page("audio");
         let top = ctrl.stack.top().ok_or("missing options-audio top")?;
         assert_eq!(top.id, "options-audio");
         if let Some(Widget::Options(opts)) = top.widget("rows") {
-            // 11 audio options when `has_audio_panel` is false.
-            assert_eq!(opts.items.len(), 11);
+            // 12 audio options when `has_audio_panel` is false.
+            assert_eq!(opts.items.len(), 12);
             assert_eq!(opts.items[0].id, "masterVolume");
             assert_eq!(opts.items[10].id, "audioClarity");
+            assert_eq!(opts.items[11].id, "enhanceModAudio");
         } else {
             return Err("expected Options widget on audioPage".into());
         }

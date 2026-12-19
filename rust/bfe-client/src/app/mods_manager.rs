@@ -628,7 +628,7 @@ pub(super) fn context_for(settings: &super::settings::AppSettingsStore, content_
     // The 2005 preparation reads mission scripts through this program, as the first run does.
     let options = super::first_run::options_for(GameFamily::Swbf2, Path::new(""), &content, settings, false);
     ctx.tool_env = options.env;
-    ctx.enhanced_sound = settings.desktop.enhanced_sound.unwrap_or(true);
+    ctx.enhanced_sound = settings.desktop.enhanced_sound != Some(false) && settings.interface.get_bool("enhanceModAudio");
     // A prepared mod is measured against the library: where it plays a mission as the game
     // does, it keeps its looks on servers that do not play it.
     ctx.play_check = Some(bfe_content_native::mod_play::play_check);
@@ -1769,7 +1769,7 @@ impl ModsManager {
         self.job = Some(Job { rx, cancel, catalogue_id: Some(id) });
     }
 
-    /// Prepares an installed mod that is not prepared yet.
+    /// Prepares or rebuilds an installed mod from the retained source.
     pub(super) fn prepare_selected(&mut self) {
         let Some(m) = self.shown_rows().get(self.row).map(|m| (m.record.id.clone(), m.record.name.clone())) else { return };
         if self.job.is_some() {
@@ -2221,6 +2221,9 @@ impl ModsManager {
             "STOP WAITING"
         } else if self.selected_needs_prepare() {
             "PREPARE"
+        } else if self.tab == Tab::Installed && self.shown_rows().get(self.row)
+            .is_some_and(|m| m.prepared_ready && m.dir.join("source").is_dir()) {
+            "PREPARE AGAIN"
         } else {
             ""
         };
@@ -3215,6 +3218,10 @@ mod tests {
 
         manager.row = row_of(&manager, "ready-sides");
         assert!(!manager.selected_needs_prepare());
+        let source = manager.ctx.mods_dir.join("ready-sides/source");
+        std::fs::create_dir_all(&source).unwrap();
+        assert_eq!(manager.footer_labels().1, "PREPARE AGAIN");
+        std::fs::remove_dir_all(source).unwrap();
         assert_eq!(manager.footer_labels().1, "");
 
         let _ = std::fs::remove_dir_all(&dir);

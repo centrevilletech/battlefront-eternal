@@ -434,13 +434,17 @@ fn an_online_player_marks_his_hits_from_the_authoritys_damage_records() {
     let mut mission = mission();
     let mut see = |receiver: &mut Receiver, records: &[([f64; r::STRIDE], Vec<u8>)], tick: u32| {
         for (row, bytes) in records { receiver.publications.push(row, bytes); }
-        mission.mark_hits(receiver, tick);
+        mission.mark_hits(receiver, tick, |a, b| if a == b { 1. } else { -1. });
         receiver.publications.clear();
-        (mission.hit, mission.hurt_at)
+        if let Some(hit) = mission.hit {
+            assert_eq!(hit.relation, bfe_battle_ui::battle2::AimRelation::Enemy);
+        }
+        (mission.hit.map(|hit| (hit.tick, hit.critical)), mission.hurt_at)
     };
     let incoming = record(100., (7, 2), (9, 1));
     assert_eq!(see(&mut receiver, &[record(100., (9, 1), (4, 1)), incoming.clone()], 100), (None, Some(101)));
     assert_eq!(see(&mut receiver, &[record(103., (9, 1), (7, 2))], 103), (Some((104, false)), Some(101)));
+    assert_eq!(see(&mut receiver, &[record(99., (9, 1), (7, 2))], 104).0, Some((104, false)));
     // A second hit between draws, a late packet, and a repeat of the first hit.
     let burst = [record(108., (7, 2), (3, 1)), record(106., (7, 2), (4, 1)), incoming];
     assert_eq!(see(&mut receiver, &burst, 110), (Some((104, false)), Some(109)));

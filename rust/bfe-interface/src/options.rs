@@ -759,7 +759,7 @@ impl OptionSpec {
 }
 
 /// Option specifications in menu order.
-pub const OPTIONS: [OptionSpec; 77] = [
+pub const OPTIONS: [OptionSpec; 78] = [
     // 1..6: Starfighter & key bindings
     // 1. `flightFirstPerson`: starfighter cockpit camera preference (`game` page, live toggle).
     // Default: `false` (3rd-person chase camera); toggles cockpit view in starfighters.
@@ -1599,6 +1599,7 @@ pub const OPTIONS: [OptionSpec; 77] = [
     // Default: `true` (`ON`); enables high-frequency clarity processing in enhanced audio.
     // Footer note warns when `audioQuality` is set to `"original"` (`enhanced_sound_note`).
     OptionSpec::toggle("audioClarity", "audio", "CLARITY", None, ApplyMode::Live, None),
+    OptionSpec::toggle("enhanceModAudio", "audio", "UPSCALE BFII MOD AUDIO", None, ApplyMode::Live, None),
     // 56..57: Controls options
     // 56. `mouseSensitivity`: ground/vehicle mouse turn sensitivity (`0.5..10.0` in tenths, `?sens=`).
     // Default: `5.0`, range `0.5..10.0` in `0.1` steps (`Settings::mouse_scale`, `?sens=`).
@@ -1650,7 +1651,7 @@ pub const OPTIONS: [OptionSpec; 77] = [
 ];
 
 /// Keys in [`OPTIONS`] (`OPTION_KEYS`), in exact table order.
-pub const OPTION_KEYS: [&str; 77] = [
+pub const OPTION_KEYS: [&str; 78] = [
     // 1..6: Starfighter camera, key binding maps, and flight controls.
     "flightFirstPerson",
     "keyBindings",
@@ -1729,6 +1730,7 @@ pub const OPTION_KEYS: [&str; 77] = [
     "audioDynamics",
     "audioMono",
     "audioClarity",
+    "enhanceModAudio",
     // 56..57: Ground/vehicle mouse sensitivity and Y-axis inversion.
     "mouseSensitivity",
     "invertMouse",
@@ -1807,6 +1809,7 @@ pub fn option_note(
     };
     // The notes of rows with their own (`note`).
     let custom = match key {
+        "enhanceModAudio" => "USE EXTRA DISK SPACE FOR MOD SOUND WHEN INSTALLING OR PREPARING AGAIN. REQUIRES ENHANCED SOUND".to_string(),
         "serverBrowserPrivacy" => match settings.get_string(key).as_str() {
             "standard" => "PING CHECKS CAN REVEAL YOUR IP TO SERVERS EVEN IF YOU RELAY GAMEPLAY",
             "private" => "PING THROUGH A RELAY TO HIDE YOUR IP FROM HOSTS. DIRECT-ONLY PINGS STAY BLANK",
@@ -1990,7 +1993,7 @@ mod tests {
 
     #[test]
     fn every_settings_key_is_present_with_default_and_page() {
-        assert_eq!(DEFAULTS.len(), 79);
+        assert_eq!(DEFAULTS.len(), 80);
         for def in DEFAULTS {
             assert!(
                 default_for(def.key).is_some(),

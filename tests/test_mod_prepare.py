@@ -212,6 +212,7 @@ class Missions(unittest.TestCase):
             patch = touch(root / "mod/shell.lvl", b"patch")
             addon = touch(root / "mod/patch/addme.script").parent  # no add-on data directory
             touch(out / "missions.json", b'{"missions":[{"id":"stale"}]}')
+            stale = touch(out / "audio/enhanced/old/manifest.json", b"{}")
             env = {"BFE_FAMILY": "swbf2", "BFE_BASE_CONTENT": str(root / "base"), zero_addon.MOD_ADDONS: str(addon)}
             with mock.patch.dict(os.environ, env), mock.patch.object(zero_mod2, "GAME", game), \
                     mock.patch.object(zero_mod2, "PUBLIC", out), mock.patch("prepare.emit"), mock.patch("prepare.say"), \
@@ -221,8 +222,14 @@ class Missions(unittest.TestCase):
                     mock.patch("zero_mod2.read_mission_manifest", side_effect=record), \
                     mock.patch("prepare.run_tool", return_value=Ran(True, [])):
                 self.assertEqual(zero_mod2.prepare_mod(SimpleNamespace(jobs=1, no_enhanced_sound=True)), 0)
+                self.assertFalse(stale.exists())
+                with mock.patch.object(zero_mod2, "enhanced_sound_wanted", return_value=True), \
+                        mock.patch.object(zero_mod2.zero_mod_sound, "make", return_value=Ran(False, ["encoder failed"])):
+                    self.assertEqual(zero_mod2.prepare_mod(SimpleNamespace(jobs=1)), 0)
+                self.assertFalse((out / "audio/enhanced").exists())
             receipt = json.loads((out / zero_mod2.RECEIPT).read_bytes())
             self.assertTrue(receipt["complete"])
+            self.assertTrue(any("encoder failed" in problem for problem in receipt["problems"]))
             self.assertTrue(any("bayc_c" in problem for problem in receipt["problems"]))
             for data in (receipt, json.loads((out / "missions.json").read_bytes())):
                 mission, = data["missions"]

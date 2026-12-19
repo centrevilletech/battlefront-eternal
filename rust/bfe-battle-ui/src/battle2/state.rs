@@ -417,6 +417,9 @@ pub enum AimRelation {
 
 #[derive(serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HitMarker {
+    /// Relation at impact, independent of what the crosshair is over now.
+    #[serde(default)]
+    pub relation: AimRelation,
     pub tick: u32,
     pub critical: bool,
 }

@@ -444,11 +444,12 @@ dither is a fixed pattern where the patch's moves every frame.
 
 A finished prepared folder is a complete content root in the library's own
 shape (`prepared/<generation>/swbf2/.content` for the 2005 game, the folder
-itself for the 2004 game): the mod's own files and hard links to the library's
-other files its missions read (everything but the other maps; of the library's
-Enhanced sound, each bank the mod left as the library has it, less the streams
-the mod replaced, and each bank the mod has its own Enhanced version of; copies
-where the mod's folder and the library are on different drives).
+itself for the 2004 game). Preparation keeps the mod's own sound banks and
+looks up each mission by script and then by map in `audio/index.json`.
+It links the selected banks, their streams and the other library files the
+missions need. Shared Enhanced audio is linked only for compatible banks,
+excluding replaced streams. Where hard links fail, required files are copied
+and the library's optional Enhanced files stay in the library.
 A 2005 root carries its own `missions.json` listing the mod's missions, a 2004
 root its own menu catalog listing the mod's maps.
 
@@ -521,9 +522,7 @@ root its own menu catalog listing the mod's maps.
 - Enhanced sound is put together item by item. Each sample of a bank comes
   from the last mod that has the bank's sound (its `sound.json` or
   `bank.bin`; a mission's sound settings beside them leave the samples as
-  they were), as that mod's own Enhanced
-  version has it (none, so it plays as the mod has it, when the mod has no
-  Enhanced version: one prepared before mods got one). Each stream comes from
+  they were). If that mod has no Enhanced version, its original sample plays. Each stream comes from
   the last mod that has that stream, the same way. What no mod replaced keeps
   the library's, and a mod's Enhanced version made with the library's sound
   never brings back a sample or stream another mod replaced. The files are
@@ -672,7 +671,7 @@ the frame or the sound better from whatever content the battle has.
 | Steam vents and fountains (`environmentEffects`) | replacement | the steam volumes and fountains | an effect the mod changed plays as the mod has it |
 | 2005 reticles (`reticleEffects`) | replacement | outlines traced from the library's reticle pictures | a picture the mod changed is drawn as the mod has it |
 | Bloom (`bloom`, 2005 Light Bloom) | post effect | the glow around bright parts of the frame | steps aside when the battle's mod brings its own bloom (the one switch: `Scene::set_mod_post`) |
-| Enhanced sound (`audioQuality`) | processing, measured first | the sample rate and band of each sample and stream | the mod's own sound gets its own Enhanced version unless it already has the band the chain would give (below) |
+| Enhanced sound (`audioQuality`) | processing, measured first | the sample rate and band of each sample and stream | the mod's sound plays as supplied unless the player opts into upscaling during preparation (below) |
 | 2004 reticles (`reticleEffects`) | processing | outlines traced from the pictures the battle's HUD loaded | traced from the mod's pictures when it replaces them |
 | Tree detail (`treeDetail`) | processing | canopies made from the map's own trees | made from the mod's trees |
 | Texture compression (`textureCompression`) | processing | compressed copies of the pictures | a picture the mod replaced never uses the library's copy |
@@ -685,6 +684,12 @@ map's own effects file. The wgpu ambient occlusion control can override
 the active look as described above.
 
 ### Enhanced sound of a mod's sound
+
+The desktop option `enhanceModAudio` defaults to off. Change it before
+installing or preparing a Battlefront II mod again. The option requires a
+library with Enhanced sound. A resumed preparation discards stale enhancements
+when disabled. If the optional encoder fails, the receipt records a warning
+and the mod keeps its original sound.
 
 The preparation step `sound:enhanced` (`tools/zero_mod_sound.py`) makes the
 Enhanced version of a mod's own sound as the library's sound has one: for each

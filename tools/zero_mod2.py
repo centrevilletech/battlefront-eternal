@@ -753,6 +753,8 @@ def prepare_mod(args):
     from zero_load2 import write_loading_screen
 
     base = base_library()
+    if PUBLIC.resolve() == base.resolve():
+        raise ValueError("A mod needs its own output folder outside the game library.")
     PUBLIC.mkdir(parents=True, exist_ok=True)
     receipt_path = PUBLIC / RECEIPT
     try:
@@ -1216,7 +1218,13 @@ def prepare_mod(args):
             (PUBLIC / POST_EFFECTS).unlink(missing_ok=True)
         # The Enhanced sound of the mod's own banks and streams (tools/zero_mod_sound.py), once they are
         # all written; none when the library has none (the player's choice) or the run leaves it out.
-        if enhanced_sound_wanted(args, base):
+        enhance = enhanced_sound_wanted(args, base)
+        if not enhance or "sound:enhanced" not in done:
+            # A resumed preparation may have used a different audio setting.
+            staged = PUBLIC / "audio/enhanced"
+            if staged.exists():
+                rmtree(staged)
+        if enhance:
             def run_enhanced_sound(work):
                 result = zero_mod_sound.make(PUBLIC, base, work, args.jobs, run_tool, os.environ)
                 return Ran(True, []) if result is None else result
@@ -1264,6 +1272,11 @@ def prepare_mod(args):
 
         def finish(item, result, started):
             key, phase, label, weight = item[:4]
+            if key == "sound:enhanced" and not result:
+                rmtree(PUBLIC / "audio/enhanced", ignore_errors=True)
+                problems.append(f"Could not enhance the mod's audio. Using original sound. {why(result)}")
+                say(problems[-1])
+                result = Ran(True, [])
             error = "" if result else why(result)
             if result:
                 state["done"] = sorted(set(state["done"]) | {key})

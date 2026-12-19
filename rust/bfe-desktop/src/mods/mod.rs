@@ -431,7 +431,7 @@ impl ModContext {
             game_dirs: BTreeMap::new(),
             toolchain: None,
             timings_file: Some(user_data_dir.join("prepare-timings.json")),
-            enhanced_sound: true,
+            enhanced_sound: false,
             profile: None,
             prepared: None,
             tool_env: BTreeMap::new(),
@@ -1311,6 +1311,10 @@ impl ModContext {
         let mut cmd = std::process::Command::new(&paths.python);
         cmd.arg("-u").arg(&paths.script).arg("--mod").arg("--jobs").arg(jobs.to_string()).env_clear().envs(&env);
 
+        if !self.enhanced_sound {
+            cmd.arg("--no-enhanced-sound");
+        }
+
         let mut progress = prepare::RunProgress::default();
         on_progress(&prepare::report(mod_id, &progress, Instant::now()));
         let ran = prepare::run_tools(cmd, cancel, |line| {
@@ -1370,7 +1374,7 @@ impl ModContext {
             let mut linking = ModInstallProgress::new(mod_id, ModInstallPhase::Finishing, "Linking the game's files", "");
             linking.fraction = 1.0;
             on_progress(&linking);
-            prepare::fill_from_library(&output, &base, family)?;
+            prepare::fill_from_library(&output, &base, family, &record.missions)?;
             if family == GameFamily::Swbf2 {
                 // A 2004 root's menu catalog and sound index are written by its tools.
                 prepare::write_root_missions(&output, &record.missions)?;
@@ -3862,6 +3866,10 @@ mod tests {
     #[cfg(unix)]
     const STAND_IN_TOOLS: &[u8] = br#"#!/bin/sh
 out="$BFE_CONTENT_DIR"
+case " $* " in
+  *" --no-enhanced-sound "*) ;;
+  *) mkdir -p "$out/audio/enhanced/qq1"; printf '{}' > "$out/audio/enhanced/qq1/manifest.json";;
+esac
 case "$BFE_MOD_ADDONS" in *FAIL*) echo '@@{"event":"error","message":"invented failure"}'; exit 1;; esac
 echo '@@{"event":"plan","steps":[{"key":"map:qq1","weight":8},{"key":"side:zz","weight":2}]}'
 echo '@@{"event":"step","key":"map:qq1","status":"start","label":"qq1"}'
@@ -3926,13 +3934,22 @@ echo '@@{"event":"finished"}'
         assert_eq!(fs::read(root.join("common/common.json")).unwrap(), b"library", "the library's files are linked in");
         assert_eq!(fs::read(root.join("sides/zz/units.json")).unwrap(), b"library side");
         assert!(!root.join("maps/stock").exists(), "other maps stay out");
-        assert!(root.join("audio/enhanced/x/manifest.json").is_file(), "the Enhanced sound of a bank the mod left as it is comes along");
+        assert!(!root.join("audio/enhanced").exists(), "unrelated library banks stay out");
         let listed: serde_json::Value = serde_json::from_slice(&fs::read(root.join("missions.json")).unwrap()).unwrap();
         assert_eq!(listed["missions"][0]["id"], "swbf2/qq1:cw:con");
         assert!(!prepared.join(format!("{generation}.work")).exists());
         assert!(seen.contains(&(ModInstallPhase::Preparing, 0.2)), "{seen:?}");
         assert_eq!(seen.last(), Some(&(ModInstallPhase::Done, 1.0)));
         assert_eq!(fs::read(library.join("missions.json")).unwrap(), b"{}", "nothing is written into the library");
+
+        ctx.enhanced_sound = true;
+        ctx.prepare_mod(&installed.record.id, &CancelToken::new(), |_| {}).unwrap();
+        assert!(root.join("audio/enhanced/qq1/manifest.json").is_file());
+        ctx.enhanced_sound = false;
+        let rebuilt = ctx.prepare_mod(&installed.record.id, &CancelToken::new(), |_| {}).unwrap();
+        assert_eq!(rebuilt.record.prepared_hash, installed.record.prepared_hash);
+        assert!(!root.join("audio/enhanced").exists());
+        assert!(root.join("maps/qq1/map.json").is_file());
 
         let broken = root.join("broken.zip");
         zip(&broken, &[("FAILQ/addme.script", LUA50), ("FAILQ/data/_lvl_pc/fq1/fq1.lvl", b"ucfb")]);
@@ -4015,7 +4032,7 @@ echo '@@{"event":"finished"}'
         assert_eq!(fs::read(mod_root.join("common/common.json")).unwrap(), b"library", "the library's files are linked in");
         assert_eq!(fs::read(mod_root.join("sides/rep/units.json")).unwrap(), b"library side");
         assert!(!mod_root.join("maps/stock").exists(), "other maps stay out");
-        assert!(mod_root.join("audio/enhanced/x/manifest.json").is_file(), "the Enhanced sound of a bank the mod left as it is comes along");
+        assert!(!mod_root.join("audio/enhanced").exists(), "unrelated library banks stay out");
         assert!(!mod_root.join("missions.json").exists(), "a 2004 root lists its maps in its menu catalog");
         assert!(!mod_root.join("swbf2").exists(), "the 2005 game's tree beside the 2004 library stays out");
         assert!(mod_root.join(".prepare.json").is_file());

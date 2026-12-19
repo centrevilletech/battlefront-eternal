@@ -58,10 +58,13 @@ mod automatically:
   Enhanced drawing quality (water quality, shadows, antialiasing, the upscaler
   and the rest) keeps working on the mod's content. The battle's log names
   each look it left to the mod.
-- **Audio and menus:** a mod's own sound gets its own Enhanced version when
-  the mod is prepared, unless a sound already has the full band, which then
-  plays as the mod made it. Battlefront Eternal reads the 2005 mission
-  list from `shell.lvl` and draws its own menus. Replacement menu screens
+- **Audio** plays as the mod author supplied it by default. To upscale a
+  Battlefront II mod's sound, turn on **Audio Options → Upscale BFII Mod Audio**
+  before installing it. This needs Enhanced sound in the game library and
+  can take extra disk space. Sounds that already have the full frequency
+  range play unchanged. If upscaling fails, the original audio still plays.
+- **Menus** use the 2005 mission
+  list from `shell.lvl`. Battlefront Eternal draws its own menus. Replacement menu screens
   and controls have no effect.
 - **Shader Patch look (2005):** a mod that ships settings for the Shader
   Patch (an open-source replacement renderer for the 2005 game, such as
@@ -200,7 +203,11 @@ On the **INSTALLED** tab you can:
   mark the row **PROBLEM**), notes on how the mod was read (programs never
   run, menus this engine draws itself, files no battle reads), sizes, added
   missions, version, licence notes and a link to the mod's page;
-- run **PREPARE** if a mod needs preparation or re-preparation.
+- run **PREPARE** if a mod needs preparation. To reclaim space from an older
+  installation, repair missing audio or apply a new audio setting, choose
+  **Mods → Installed → Prepare Again**. This rebuilds the selected mod from
+  its saved source without downloading it again. Keep the audio folder
+  intact because it also contains the original sounds.
 
 Options that only affect audio, interface or visual unit appearances remain
 each player's own choice even when playing online. Options that affect scripts,
@@ -245,9 +252,10 @@ Inside `mods/`:
   problems).
 - `mods/<id>/prepared/<generation>/`: prepared mod content kept beside your
   base library (`swbf2/.content/` for Battlefront II; the folder itself for
-  Battlefront 2004). Map mods hard-link unchanged library files (or copy
-  across drives) and drop byte-identical duplicates, so a typical add-on map
-  takes about 50 to 100 MB on disk. Pure replacement mods keep only changed
+  Battlefront 2004). Map mods share unchanged files with the library
+  through hard links. A folder size can count each link even though the data
+  occupies space only once. Across drives, required files are copied and
+  optional library audio enhancements are skipped. Pure replacement mods keep only changed
   files and pruned manifest deltas. Rebuilt automatically when the
   preparation tools' generation changes.
 - `mods/.overlay/<family>-<map>-<hash>/`: cached composed content roots built

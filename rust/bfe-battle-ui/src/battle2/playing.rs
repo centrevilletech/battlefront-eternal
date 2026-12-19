@@ -1412,13 +1412,17 @@ pub(super) fn reticle(
     if let Some(w) = layout.named("player1reticule_bullseye") {
         p.model(&w.mesh, at, w.scale, tinted(w));
     }
+    hit_flash(p, aim, at, tick, f, false);
+}
+
+fn hit_flash(p: &mut Painter<'_>, aim: &Aim<'_>, at: [f64; 2], tick: u32, f: f32, enhanced: bool) {
     if let Some(hit) = aim.hit.filter(|h| tick >= h.tick) {
         let name = if hit.critical {
             "player1reticule_criticalhit"
         } else {
             "player1reticule_hit"
         };
-        let Some(w) = layout.named(name) else {
+        let Some(w) = p.catalog.layout.named(name) else {
             return;
         };
         let frac = if f.is_finite() { f.clamp(0., 1.) } else { 0. };
@@ -1435,9 +1439,18 @@ pub(super) fn reticle(
             0.
         };
         if factor > 0. {
-            let mut col = w.color;
-            col[3] *= factor;
-            p.model(&w.mesh, at, w.scale, col);
+            let mut col = match hit.relation {
+                AimRelation::Friendly => team_color(true),
+                AimRelation::Enemy => team_color(false),
+                AimRelation::Neutral => [1.; 4],
+                AimRelation::None => w.color,
+            };
+            col[3] = w.color[3] * factor;
+            if enhanced {
+                p.model_posed(&w.mesh, at, w.scale, col, 1., 0.);
+            } else {
+                p.model(&w.mesh, at, w.scale, col);
+            }
         }
     }
 }
@@ -1501,29 +1514,7 @@ fn enhanced_reticle(
     if let Some(w) = layout.named("player1reticule_bullseye") {
         p.model_posed(&w.mesh, at, w.scale, tinted(w, pose.alpha), pose.scale, pose.turn);
     }
-    if let Some(hit) = aim.hit.filter(|h| tick >= h.tick) {
-        let name = if hit.critical { "player1reticule_criticalhit" } else { "player1reticule_hit" };
-        let Some(w) = layout.named(name) else {
-            return;
-        };
-        let age = ((tick - hit.tick) as f64 + f64::from(frac)) / 60.;
-        let [fade_in, hold, fade_out] = w.fade;
-        let shown_for = fade_in + hold + w.sustain;
-        let factor = if fade_in > 0. && age < fade_in {
-            age / fade_in
-        } else if age < shown_for {
-            1.
-        } else if fade_out > 0. {
-            (1. - (age - shown_for) / fade_out).clamp(0., 1.)
-        } else {
-            0.
-        };
-        if factor > 0. {
-            let mut col = w.color;
-            col[3] *= factor;
-            p.model_posed(&w.mesh, at, w.scale, col, 1., 0.);
-        }
-    }
+    hit_flash(p, aim, at, tick, f, true);
 }
 
 /// The small map's backdrop under its picture: black, as the 2005 game builds it, at its own

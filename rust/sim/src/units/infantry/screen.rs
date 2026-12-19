@@ -134,6 +134,28 @@ fn weapon_icons(obj: &JsObj) -> (&str, &str) {
 }
 
 impl World {
+    /// Team relations for the mission HUD at the damage step. Check the life as well
+    /// as the slot so a replacement cannot supply the previous target's team.
+    pub fn screen_hit_relation(&self, source: LifeId, target: LifeId) -> f64 {
+        self.screen_relation(source, self.screen_team(target))
+    }
+
+    pub fn screen_hull_relation(&self, source: LifeId, hull: crate::store::Ref<crate::gen::Vehicle>) -> f64 {
+        self.screen_relation(source, self.sim.store.vehicle.get(hull).and_then(|v| v.team))
+    }
+
+    fn screen_team(&self, life: LifeId) -> Option<f64> {
+        let r = crate::store::Ref::new(life.slot, life.slab);
+        self.sim.store.unit.get(r).filter(|unit| identity(r, unit) == life).map(|unit| unit.team)
+    }
+
+    fn screen_relation(&self, source: LifeId, target: Option<f64>) -> f64 {
+        match (self.screen_team(source), target) {
+            (Some(a), Some(b)) => crate::units::f3::relation_in(&self.units, a, b),
+            _ => 0.,
+        }
+    }
+
     /// Whether this life of the unit holds a seat of a Space craft (its pilot or a gunner).
     pub(crate) fn in_space_craft(&self, unit: crate::store::Ref<crate::gen::Unit>) -> bool {
         self.space().is_some_and(|space| {
