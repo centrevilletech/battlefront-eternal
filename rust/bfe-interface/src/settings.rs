@@ -513,7 +513,9 @@ pub fn vr_hud_scale(value: f64) -> f64 {
 
 /// Settings a complete record writes only when changed, so an untouched
 /// profile keeps the released build's bytes.
-pub const UNWRITTEN_AT_DEFAULT: [&str; 15] = [
+pub const UNWRITTEN_AT_DEFAULT: [&str; 17] = [
+    "serverBrowserPrivacy",
+    "alwaysUseRelay",
     "bloomSwbf2",
     "reticleEffects",
     "spawnCountEffects",
@@ -569,7 +571,9 @@ pub const PRESET_FOLLOWERS: [&str; 2] = ["exhaustEffects", "rocketEffects"];
 /// The field of view settings, which a profile writes only once the player changes them.
 pub const FIELD_OF_VIEW_KEYS: [&str; 4] = ["fieldOfView", "vehicleFieldOfView", "flightFieldOfView", "weaponFieldOfView"];
 
-pub const DEFAULTS: [SettingDefault; 77] = [
+pub const DEFAULTS: [SettingDefault; 79] = [
+    SettingDefault::s("serverBrowserPrivacy", "standard"),
+    SettingDefault::b("alwaysUseRelay", false),
     // Simulation rate (`"60"` Hz fixed tick) and video preset / pacing / upscaling.
     // 1. Fixed 60 Hz gameplay simulation tick rate.
     SettingDefault::s("physicsRate", "60"),
@@ -1113,6 +1117,10 @@ impl Settings {
                 settings.fresh = false;
             }
 
+            // Don't fall back to direct probes if a saved mode is malformed.
+            if key == "serverBrowserPrivacy" && (from_desktop.is_some() || raw_storage.is_some()) {
+                settings.values.insert(key.into(), SettingValue::from("disabled"));
+            }
             // Desktop snapshot values take priority over browser `localStorage` entries.
             if let Some(dv) = from_desktop {
                 if let Some(parsed) = SettingValue::from_json_typed(dv, entry.value) {
@@ -1153,6 +1161,12 @@ impl Settings {
                 if !spec.choices.iter().any(|choice| choice.value.matches(value)) {
                     *value = SettingValue::from("");
                 }
+            }
+        }
+        // An unfamiliar saved privacy mode must never trigger direct probes.
+        if let Some(mode) = settings.values.get_mut("serverBrowserPrivacy") {
+            if !matches!(mode.as_str(), Some("standard" | "private" | "disabled")) {
+                *mode = SettingValue::from("disabled");
             }
         }
         // `physicsRate` is fixed at 60 Hz.
@@ -1389,7 +1403,8 @@ impl Settings {
 
         // An older partial profile only saves this session's changes.
         // Keep these preferences across later edits.
-        if matches!(key, "renderer" | "vrHudScale" | "ambientOcclusion" | "audioLanguage" | "audioLanguage2004") {
+        if matches!(key, "renderer" | "vrHudScale" | "ambientOcclusion" | "audioLanguage" | "audioLanguage2004"
+            | "serverBrowserPrivacy" | "alwaysUseRelay") {
             self.complete = true;
         }
 
@@ -1770,7 +1785,7 @@ mod tests {
     // Verifies all 59 DEFAULTS keys, preset cascading, `physicsRate` lock, `mouseScale`, and `adoptHardwareDefaults`.
     #[test]
     fn settings_defaults_presets_and_hardware_rules_match_js() {
-        assert_eq!(DEFAULTS.len(), 77);
+        assert_eq!(DEFAULTS.len(), 79);
         let mut s = Settings::new();
         assert!(s.fresh);
         assert_eq!(s.get_string("physicsRate"), "60");

@@ -44,7 +44,7 @@ use bfe_shell::{
         draw_loading, draw_loading_screen, ShellFonts, ShellTextures, StageTexture,
     },
     screens::{
-        HostConfig, MultiplayerKind, MultiplayerLaunch, OptionsPageId, PopupState,
+        HostConfig, MultiplayerLaunch, OptionsPageId, PopupState,
         ScreenId, ShellAction, ShellApp,
     },
     version::{AboutInfo, DEFAULT_SIMULATION},
@@ -252,6 +252,7 @@ type BrowserRefreshMessage = (u64, Result<Vec<ServerEntry>, String>);
 pub struct LiveServerBrowser {
     /// Underlying stateful server list model (`bfe-online`).
     pub inner: ServerBrowser,
+    relay_pings: bfe_online::relay_ping::BrowserPings,
     /// Receiver for the currently in-flight background discovery/list task.
     rx: Option<mpsc::Receiver<BrowserRefreshMessage>>,
     /// Optional explicit `HOST:PORT` target injected from `--server` or `BFE_SERVER_TARGET`.
@@ -271,6 +272,7 @@ impl LiveServerBrowser {
         }
         Self {
             inner,
+            relay_pings: Default::default(),
             rx: None,
             server_target,
             privacy_accepted,
@@ -1486,11 +1488,6 @@ impl ShellHost {
                 self.open_steam_offer(None, false, false);
             } else if let Some(kind) = action.strip_prefix("speaker:") {
                 self.speaker_request = Some(kind.to_string());
-            } else if action == "online" {
-                self.app
-                    .refresh_multiplayer_list(MultiplayerKind::Online, &mut self.browser);
-                self.app
-                    .push_screen(ScreenId::MultiplayerList(MultiplayerKind::Online));
             }
         }
 
@@ -2021,7 +2018,11 @@ impl ShellHost {
     pub fn prepare_frame(&mut self, dt: f64, settings: &AppSettingsStore) {
         self.release_map_load();
         self.loading_overlay = None;
-        if self.browser.poll() || (self.browser_page() && self.page.browser.source.is_none()) {
+        let refreshed = self.browser.poll();
+        let ping_changed = self.browser_page() && self.browser.privacy_accepted
+            && !self.browser.is_refresh_in_flight()
+            && self.browser.relay_pings.poll(&mut self.browser.inner);
+        if refreshed || ping_changed || (self.browser_page() && self.page.browser.source.is_none()) {
             self.sync_page_browser();
         }
         // The menus' clocks and their music's: the silence after a track counts down to the next

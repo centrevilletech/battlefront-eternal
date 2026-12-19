@@ -378,7 +378,7 @@ pub(super) fn sync(root: &GameUi, shell: &mut ShellHost, models: &OptionsModels)
     // CONTROLLER BUTTONS as the controls page.
     let laid_out = match base.id.as_str() {
         "options-audio-panel" => "options-audio",
-        bfe_interface::option_pages::PAD_SETTINGS_PAGE => "options-game",
+        "options-online" | bfe_interface::option_pages::PAD_SETTINGS_PAGE => "options-game",
         bfe_interface::option_pages::PAD_BUTTONS_PAGE => "options-controls",
         // UPDATES is a page of rows like STEAM & DISCORD.
         super::page_updates::PAGE => "options-integrations",

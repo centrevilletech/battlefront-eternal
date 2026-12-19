@@ -281,9 +281,9 @@ pub fn options_menu(ctx: &OptionsContext) -> MenuScreen {
     let mut online_row = RowItem::enabled(
         "online",
         say(strings, Some("ifs.onlineopt.title"), "ONLINE OPTIONS"),
-        Some(WidgetAction::Named("online".to_string())),
+        Some(WidgetAction::OpenPage("online".to_string())),
     );
-    online_row.hidden = !ctx.has_online;
+    online_row.hidden = !ctx.has_online || ctx.in_battle;
     row_items.push(online_row);
 
     // Row 6: desktop `STEAM & DISCORD` integrations.
@@ -449,8 +449,8 @@ fn build_option_items(page: &str, settings: &Settings, ctx: &OptionsContext) -> 
         }
     }
 
-    // `GAME OPTIONS` places `RESET TO DEFAULTS` as its final list row rather than a bottom button.
-    if page == "game" {
+    // A reset row on the short pages keeps the same controls as the other rows.
+    if matches!(page, "game" | "online") {
         items.push(OptionsItem {
             id: "reset".to_string(),
             label: String::new(),
@@ -464,7 +464,7 @@ fn build_option_items(page: &str, settings: &Settings, ctx: &OptionsContext) -> 
             dim: false,
             hidden: false,
             note: String::new(),
-            action: Some(WidgetAction::ResetPage("game".to_string())),
+            action: Some(WidgetAction::ResetPage(page.to_string())),
         });
     } else if page == "audio" && ctx.has_audio_panel {
         // When an audio test panel is available, append `SPEAKER TEST` / `AUDIO DETAILS`.
@@ -492,13 +492,17 @@ fn build_option_items(page: &str, settings: &Settings, ctx: &OptionsContext) -> 
 /// Dims the background behind the screen, places the title at `y = 10.0`, and includes
 /// the `GAME` option rows (with `RESET TO DEFAULTS` as the last row) and `BACK`.
 pub fn game_page(settings: &Settings, ctx: &OptionsContext) -> MenuScreen {
-    let items = build_option_items("game", settings, ctx);
+    short_page("game", settings, ctx)
+}
+
+fn short_page(page: &str, settings: &Settings, ctx: &OptionsContext) -> MenuScreen {
+    let items = build_option_items(page, settings, ctx);
     let options =
         OptionsWidget::with_layout("rows", OptionsLayoutKind::Game, items, ctx.surface_height);
     let mut screen = MenuScreen::new(
-        "options-game",
+        format!("options-{page}"),
         vec![
-            Widget::Text(page_title("game", &ctx.strings, 10.0)),
+            Widget::Text(page_title(page, &ctx.strings, 10.0)),
             Widget::Options(options),
             Widget::Button(back_button(&ctx.strings)),
         ],
@@ -879,7 +883,7 @@ pub struct OptionsController {
     pub controls_tab: String,
     controls_family: GameFamily,
     game_selector: bool,
-    /// Most recent host-handled named action (`"online"`, `"integrations"`, `"audioPanel"`).
+    /// Most recent host-handled named action (`"integrations"`, `"audioPanel"`).
     pub last_named_action: Option<String>,
     /// A display resolution being tried: the value to go back to and the seconds left to keep it. The host
     /// switches the display when the setting changes; unless the player answers YES in time, the controller
@@ -923,6 +927,8 @@ impl OptionsController {
         let screen = match page {
             // `GAME OPTIONS` (`options-game`).
             "game" => game_page(&self.settings, &self.context),
+            "online" if self.context.has_online && !self.context.in_battle =>
+                short_page(page, &self.settings, &self.context),
             // `VIDEO OPTIONS` (`options-video`).
             "video" => video_page(&self.settings, &self.context),
             // `AUDIO OPTIONS` (`options-audio`).
@@ -943,6 +949,7 @@ impl OptionsController {
         let screen_id = top.id.clone();
         let page = match screen_id.as_str() {
             "options-game" => Some("game"),
+            "options-online" => Some("online"),
             "options-video" => Some("video"),
             "options-audio" => Some("audio"),
             _ => None,
@@ -1505,6 +1512,49 @@ mod tests {
         assert!(state(&ctrl).1, "Up from the first row goes to RESET");
         ctrl.on_key_down("ArrowUp", false);
         assert_eq!(state(&ctrl), (count - 1, false), "and Up again to the last row");
+    }
+
+    #[test]
+    fn online_options_change_independently_and_reset_without_opening_the_browser() {
+        let mut ctrl = OptionsController::new(Settings::new(), OptionsContext::default());
+        let Some(Widget::Rows(hub)) = ctrl.stack.top().unwrap().widget("options") else {
+            panic!("options hub missing");
+        };
+        let action = hub.visible_rows().find(|r| r.id == "online").unwrap().action.clone().unwrap();
+        ctrl.apply_event(MenuInputEvent::Action(action));
+        assert!(ctrl.last_named_action.is_none());
+        assert_eq!(ctrl.stack.top().unwrap().id, "options-online");
+        let rows = |controller: &OptionsController| {
+            let Some(Widget::Options(list)) = controller.stack.top().unwrap().widget("rows") else {
+                panic!("options rows missing");
+            };
+            list.items.clone()
+        };
+        let initial = rows(&ctrl);
+        assert_eq!(initial[0].value_text, "STANDARD");
+        assert!(initial[0].note.contains("REVEAL YOUR IP"));
+        assert_eq!(initial[1].value_text, "OFF");
+        ctrl.on_key_down("ArrowRight", false);
+        assert_eq!(rows(&ctrl)[0].value_text, "PRIVATE");
+        ctrl.on_key_down("Enter", false);
+        assert_eq!(rows(&ctrl)[0].value_text, "DISABLED");
+        ctrl.on_key_down("ArrowLeft", false);
+        ctrl.on_key_down("ArrowDown", false);
+        ctrl.on_key_down("Enter", false);
+        let changed = rows(&ctrl);
+        assert_eq!(changed[0].value_text, "PRIVATE");
+        assert_eq!(changed[1].value_text, "ON");
+        assert!(changed[1].note.contains("DIRECT-ONLY"));
+        ctrl.apply_event(MenuInputEvent::Action(changed[2].action.clone().unwrap()));
+        assert_eq!(rows(&ctrl)[0].value_text, "STANDARD");
+        assert_eq!(rows(&ctrl)[1].value_text, "OFF");
+        ctrl.on_key_down("Escape", false);
+        assert_eq!(ctrl.stack.top().unwrap().id, "options");
+
+        let paused = OptionsContext { in_battle: true, ..OptionsContext::default() };
+        let mut ctrl = OptionsController::new(Settings::new(), paused);
+        ctrl.open_page("online");
+        assert_eq!(ctrl.stack.top().unwrap().id, "options");
     }
 
     // Verifies that all four option sub-pages build with expected row counts and navigate back with Escape.

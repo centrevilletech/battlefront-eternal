@@ -256,6 +256,15 @@ impl MultiplayerLaunch {
     /// Every `HOST:PORT` to try for this join, in order: `address` first, then
     /// the listing's other endpoints.
     pub fn direct_targets(&self) -> Vec<String> {
+        self.targets_with_policy(bfe_online::relay_ping::always_relay())
+    }
+
+    fn targets_with_policy(&self, always_relay: bool) -> Vec<String> {
+        // Both the mod preflight and admission use this list. Explicit
+        // Direct Connect and LAN launches have kind Lan.
+        if self.kind == MultiplayerKind::Online && always_relay {
+            return Vec::new();
+        }
         let mut targets: Vec<String> = self.direct_target().into_iter().collect();
         for target in &self.fallbacks {
             if !targets.contains(target) {
@@ -833,7 +842,7 @@ impl ShellApp {
     pub fn online_notice_for(master_url: &str) -> PopupState {
         PopupState::OnlineNotice {
             message: format!(
-                "Before you play online\n\nOnline services are operated by {ONLINE_NOTICE_OPERATOR}.\n\nThe service sees your IP address and public player ID. Relays forward encrypted traffic. Servers marked REPORT CLIPS can share short movement recordings with moderators. Reports are kept for 30 days.\n\nAccept to contact {master_url}. Your choice is saved on this computer."
+                "Before you play online\n\nOnline services are operated by {ONLINE_NOTICE_OPERATOR}.\n\nThe service sees your IP address and public player ID. Standard browser pings also share your IP with servers. Change this in Online Options. Relays forward encrypted game traffic. Servers marked REPORT CLIPS can share short movement recordings with moderators. Reports are kept for 30 days.\n\nAccept to contact {master_url}. Your choice is saved on this computer."
             ),
             selected_accept: false,
         }
@@ -1581,6 +1590,10 @@ mod endpoint_tests {
             ["203.0.113.44:18452", "[2001:db8::44]:18452"]
         );
         assert_eq!(launch.listed_identity(), Some(id.as_str()));
+        assert!(launch.targets_with_policy(true).is_empty());
+        let mut manual = launch.clone();
+        manual.kind = MultiplayerKind::Lan;
+        assert_eq!(manual.targets_with_policy(true), launch.targets_with_policy(false));
         // A relay-only server lists nothing this client can join directly.
         server.relay_policy = Some("always".into());
         let launch = resolve_server_join(&server, MultiplayerKind::Online, "PLAYER TWO");

@@ -455,7 +455,7 @@ fn released_world_loop(w: &mut NativeWorldHost, state: WorldLoop) {
                         discarded_actions: 0.,
                         rtt: peer.session.rtt.or(peer.peer.last_rtt).unwrap_or(f64::NAN),
                         has_kind: true,
-                        relay: peer.peer.path.kind == "relay",
+                        relay: matches!(peer.peer.path.kind, "relay" | "tunnel"),
                         has_family: true,
                         family_six: peer.peer.path.address.is_ipv6(),
                     });
@@ -734,7 +734,7 @@ fn swbf2_world_loop(w: &mut NativeWorldHost, state: WorldLoop) {
                         discarded_actions: 0.,
                         rtt: peer.session.rtt.or(peer.peer.last_rtt).unwrap_or(f64::NAN),
                         has_kind: true,
-                        relay: peer.peer.path.kind == "relay",
+                        relay: matches!(peer.peer.path.kind, "relay" | "tunnel"),
                         has_family: true,
                         family_six: peer.peer.path.address.is_ipv6(),
                     });
@@ -923,6 +923,7 @@ impl LocalDedicatedServer {
         B: Fn(&str) -> bool + Send + Sync + 'static,
         S: Fn(&str, &str, &str, i64, i64, i64) + Send + Sync + 'static,
     {
+        config.check_external()?;
         let _ = on_score;
         // Validate outbound per-peer state budget (`checkStateBudget`).
         let state_bytes_per_second = check_state_budget(Some(config.state_bytes_per_second))?;
@@ -998,14 +999,15 @@ impl LocalDedicatedServer {
                 content_id.clone(),
                 fp.clone(),
             )
-            .map(|mut udp| {
+            .and_then(|mut udp| {
+                udp.configure_routing(config)?;
                 udp.password = config.password.clone();
                 udp.world_spectators = config.world_spectators;
                 udp.room.configure(&config.local_moderation);
                 udp.access = crate::trust::Access::starting(config);
                 udp.battle_mod = battle_mod.clone();
                 udp.play = play.clone();
-                udp
+                Ok(udp)
             })
         };
         let (udp, info_start) = if let Some(port) = port {
@@ -1014,6 +1016,7 @@ impl LocalDedicatedServer {
                 u.content = content_id.clone();
                 u.fingerprint = fp.clone();
                 u.play = play.clone();
+                u.configure_routing(config)?;
                 u.password = config.password.clone();
                 u.world_spectators = config.world_spectators;
                 u.room.configure(&config.local_moderation);
@@ -1219,13 +1222,14 @@ impl LocalDedicatedServer {
                 content_id.clone(),
                 fp.clone(),
             )
-            .map(|mut udp| {
+            .and_then(|mut udp| {
+                udp.configure_routing(config)?;
                 udp.password = config.password.clone();
                 udp.world_spectators = config.world_spectators;
                 udp.room.configure(&config.local_moderation);
                 udp.access = crate::trust::Access::starting(config);
                 udp.battle_mod = battle_mod.clone();
-                udp
+                Ok(udp)
             })
         };
         let (udp, info_start) = if let Some(port) = port {
@@ -1234,6 +1238,7 @@ impl LocalDedicatedServer {
                 u.content = content_id.clone();
                 u.fingerprint = fp.clone();
                 u.play = None;
+                u.configure_routing(config)?;
                 u.password = config.password.clone();
                 u.world_spectators = config.world_spectators;
                 u.room.configure(&config.local_moderation);

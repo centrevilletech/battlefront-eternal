@@ -382,6 +382,8 @@ impl PersistedPlayerSettings {
         let mut map = BTreeMap::new();
         let snap = interface.to_desktop_snapshot();
         for (k, v) in snap.values {
+            // Online options only apply in the front end.
+            if matches!(k.as_str(), "serverBrowserPrivacy" | "alwaysUseRelay") { continue; }
             let text = match v {
                 Value::String(s) => s,
                 Value::Bool(b) => if b { "true" } else { "false" }.to_string(),
@@ -636,6 +638,16 @@ pub struct AppSettingsStore {
 const BATTLE_VIEW_KEYS: [&str; 2] = ["spawnScreenView", "scoreboardView"];
 
 impl AppSettingsStore {
+    pub(super) fn apply_online_preferences(&self) {
+        use bfe_online::relay_ping::{set_preferences, PingMode};
+        let mode = match self.interface.get_string("serverBrowserPrivacy").as_str() {
+            "standard" => PingMode::Standard,
+            "private" => PingMode::Private,
+            _ => PingMode::Disabled,
+        };
+        set_preferences(mode, self.interface.get_bool("alwaysUseRelay"));
+    }
+
     pub(super) fn audio_language(&self, family: bfe_family::GameFamily) -> String {
         self.interface.get_string(match family {
             bfe_family::GameFamily::Swbf1 => "audioLanguage2004",
@@ -891,6 +903,7 @@ impl AppSettingsStore {
             return Ok(false);
         }
         self.interface = interface.clone();
+        self.apply_online_preferences();
         let snap = self.snapshot_with_battle_views();
         self.player.complete = snap.complete;
         self.player.values = snap.values;
@@ -1359,6 +1372,42 @@ mod tests {
             assert!(reopened.player.ia_playlist.is_empty());
         }
         fs::remove_dir_all(paths.user_data).unwrap();
+    }
+
+    #[test]
+    fn online_preferences_survive_restarts_and_reset_without_touching_old_profiles() {
+        let paths = test_paths();
+        let old = br#"{"complete":false,"values":{"shadows":"medium"}}"#;
+        fs::write(&paths.player_settings_file, old).unwrap();
+        let mut store = AppSettingsStore::load(paths.clone());
+        assert_eq!(store.interface.get_string("serverBrowserPrivacy"), "standard");
+        assert!(!store.interface.get_bool("alwaysUseRelay"));
+        assert_eq!(fs::read(&paths.player_settings_file).unwrap(), old);
+
+        store.interface.set("serverBrowserPrivacy", "private");
+        store.interface.set("alwaysUseRelay", true);
+        store.save_player().unwrap();
+        let mut reopened = AppSettingsStore::load(paths.clone());
+        assert_eq!(reopened.interface.get_string("serverBrowserPrivacy"), "private");
+        assert!(reopened.interface.get_bool("alwaysUseRelay"));
+        assert_eq!(reopened.interface.get_string("shadows"), "medium");
+        reopened.interface.set("frameLimit", "60");
+        reopened.save_player().unwrap();
+        let mut edited = AppSettingsStore::load(paths.clone());
+        assert_eq!(edited.interface.get_string("serverBrowserPrivacy"), "private");
+        assert!(edited.interface.get_bool("alwaysUseRelay"));
+        edited.interface.reset_keys(["serverBrowserPrivacy", "alwaysUseRelay"]);
+        edited.save_player().unwrap();
+        for key in ["serverBrowserPrivacy", "alwaysUseRelay"] {
+            assert!(!edited.player.values.contains_key(key));
+            assert!(!edited.player.pause_kv.contains_key(key));
+        }
+        for bad in [serde_json::json!("unknown"), Value::Null] {
+            let profile = serde_json::json!({"values":{"serverBrowserPrivacy":bad}});
+            let interface = InterfaceSettings::from_json_str(&profile.to_string());
+            assert_eq!(interface.get_string("serverBrowserPrivacy"), "disabled");
+        }
+        fs::remove_dir_all(paths.user_data_dir).unwrap();
     }
 
     #[test]

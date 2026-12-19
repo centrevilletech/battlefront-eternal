@@ -32,7 +32,8 @@ configured, `fault` when `config.json` cannot be read or admission fails.
 | `rotation` | `["swbf1/nab2:rep:conquest"]` | Map rotation entries (`swbf1/<map>:<side>:<mode>`). An entry starting with `swbf2/` names a Battlefront II (2005) battle (`swbf2/<map>:<era>:<mode>`), played from the 2005 data under `data/swbf2/.content/`. Its mode is the 2005 game's own short name, as the prepared library lists its missions: `con` for Conquest, `ctf`, `1flag`, `eli`, `ass`, `hunt`, `xl`. An entry that spells Conquest `conquest`, as a Battlefront entry does, plays the map's `con` mission. An entry may leave the era empty (`swbf2/tat2::eli`): it plays the first era, `cw` then `gcw`, with a mission of that mode, and `/info` and the online directory list it with that era; a playlist may mix entries of both games. The installer can prepare either game or both. You can also copy the app's prepared `swbf2/.content` folder there. A new server with only Battlefront II data starts with the first playable mission in its library |
 | `master` | `"https://online.battlefronteternal.com"` | Online directory master URL (`BFE_MASTER_URL` overrides) |
 | `onlineNoticeAccepted` | `false` | Enables master registration and global ban fetches (`BFE_ACCEPT_ONLINE=1` overrides) |
-| `relayPolicy` | `"auto"` | `"auto"`, `"never"`, or `"always"` (`BFE_RELAY_POLICY` overrides) |
+| `relayPolicy` | `"auto"` | `"auto"`, `"never"`, `"always"` or [`"external"`](#external-udp-tunnel). `BFE_RELAY_POLICY` cannot switch a saved external server to another policy |
+| `externalEndpoint` | omitted | Required only with `"external"`. The tunnel provider's public IPv4 address and UDP port |
 | `honorGlobalBans` | `true` | Enforces the directory's signed official list when online |
 | `moderationNetwork` | `""` | Name of the network that enrolled this server's public ID. Requires the online notice |
 | `shareReports` | `false` | Allows players to share signed clips using `/report NUMBER REASON share`. Requires `moderationNetwork` and `recordPlayers` |
@@ -41,7 +42,8 @@ configured, `fault` when `config.json` cannot be read or admission fails.
 | `minimumStandingDays` | `0` | Minimum whole days in good standing, 0 to 3650. Positive values require `verifiedOnly` |
 | `banOutagePolicy` | `"continue"` | `"continue"` enforces valid lists. `"requireFresh"` pauses new admissions when any enabled list is unavailable. The latter requires online use and at least one feed |
 | `maxPlayers` | `64` | Maximum concurrent connected players (`1..=64`) |
-| `maxPlayersPerAddress` | `8` | Maximum concurrent sessions per IPv4 address or IPv6 `/64` prefix |
+| `maxPlayersPerAddress` | `8` | Maximum concurrent sessions per IPv4 address or IPv6 `/64` prefix. |
+| `tunnelSessionLimit` | smaller of `8` and `maxPlayersPerAddress` | External mode only. Sets the shared tunnel capacity (1 to 64) without changing the per-network limit on TURN |
 | `stateBytesPerSecond` | `100000` | Per-peer outgoing state budget in bytes/s (`16384..=1048576`) |
 | `autoSpawn` | `false` | Spawns newly joined players immediately |
 | `padAimAssist` | `false` | Allows controller reticle slowdown on a visible enemy for players who enable it. Online shots always use ordinary server hit rules. |
@@ -53,7 +55,7 @@ configured, `fault` when `config.json` cannot be read or admission fails.
 | `recordPlayers` | `true` | Records who plays: a journal line for each join and leave (the player's name cleaned of control characters and cut to 32 characters, 8 leading characters of the key id, the battle, how long he stayed; never an address) and for each battle end (the human player count), and a row per player per battle in `operator.sqlite`'s `scores` table (`match`, `id`, `name`, `kills`, `deaths`, `points`, `updated`, plus `battle`, `game`, `map`, `joined`, `left` in seconds and `kind`: `player`, `spectator` or `sitout`; bots are never recorded). Written by a thread of its own that starts after the server has opened `operator.sqlite` (owner-only), so a slow disk never holds a battle; a file that cannot be written, is locked or is damaged costs a log line only, and the server runs on without local bans, scores or player rows. A config file with an error never records, whatever this says. Rows older than a year and beyond the newest 200000 are dropped. `bfeserver --players [--since YYYY-MM-DD]` lists the distinct players with first and last seen and their battles (read only). `false` records nothing |
 | `ai` | `"enhanced"` | Bots: `"enhanced"` (the Enhanced AI), `"classic"` (the original game's AI) or `"off"` (no bots). A new config gets `"enhanced"`; a `config.json` written by an older server has no `ai` key and keeps the Classic bots it had. The setup menu sets it (`a  Bots`) |
 | `gamePort` | `18451` | UDP game port and TCP `/info` port (`BFE_GAME_PORT` overrides) |
-| `bind` | `null` | Optional bind address for the UDP game sockets (`BFE_BIND` overrides) |
+| `bind` | `null` | Optional bind address for the UDP game socket and TCP `/info` listener (`BFE_BIND` overrides) |
 | `discovery` | `true` | Enables the `BFE-LAN/1` UDP discovery responder |
 | `discoveryPort` | `18452` | UDP port for `BFE-LAN/1` discovery (`BFE_DISCOVERY_PORT` overrides) |
 | `stun` | `["stun.cloudflare.com:3478"]` | STUN servers for reflexive address discovery |
@@ -107,9 +109,9 @@ outage guide](dedicated-fair-play.md) for examples.
 
 ## Game port, LAN discovery, and online directory
 
-The game port (default `18451`) runs both the dual-stack `BFE-UDP/1` listener
-(`bfe_transport::server::ServerEndpoint`) and the public HTTP `GET /info`
-listener.
+The game port (default `18451`) serves both `BFE-UDP/1` and HTTP `GET /info`.
+By default the server listens on all interfaces. External mode binds both
+listeners to IPv4 loopback and disables LAN discovery.
 
 - **Battle changes**: at a rotation the port goes from one battle to the next
   (`GamePort`): a join arriving in between waits in the UDP queue, and `GET
@@ -144,15 +146,108 @@ listener.
   (default `18452`) over IPv4 broadcast and IPv6 link-local multicast
   (`ff02::bf:1`), rate-limits per-address probes to one every `250` ms, and
   replies with sanitized server metadata (`description` and `sponsor` stripped).
-- **Online master and signaling**: `OnlineServer` probes reflexive UDP endpoints
-  via STUN (`rfc8489`), registers `/v1/servers` (`POST`/`PUT`/`DELETE`) with
-  requests signed by the server identity (an Ed25519 signature over the method,
+- **Online master and signaling**: `OnlineServer` registers `/v1/servers`
+  (`POST`/`PUT`/`DELETE`) with requests signed by the server identity
+  (an Ed25519 signature over the method,
   path, time, nonce and body hash, sent as `x-bfe-key`, `x-bfe-time`,
   `x-bfe-nonce` and `x-bfe-signature`), refreshes heartbeats every `20`
   seconds across IPv4 and IPv6 address families, and connects to `/v1/signal`
   over WebSocket (`tungstenite` + `rustls`) to answer `offer`, `candidate`, and
-  `matchProbe` messages and schedule UDP hole-punch bursts (`0, 40, 100, 200,
-  400, 800, 1500` ms).
+  `matchProbe` messages. Policies that allow direct connections also probe
+  reflexive addresses via STUN and schedule UDP hole-punch bursts
+  (`0, 40, 100, 200, 400, 800, 1500` ms).
+
+### External UDP tunnel
+
+Use `external` to offer a third-party tunnel through the Battlefront Eternal
+server browser. Players use the standard client. The directory sees
+`relayPolicy: "always"` with no direct endpoints. During a join the server
+offers the tunnel first, then a TURN address if available. The first
+successful handshake wins, regardless of latency. When the tunnel is
+already at its session limit, new players receive only TURN if available.
+Concurrent joins still compete for the remaining slots.
+This setting applies only to dedicated BFE servers. It does not change
+Classic or GameSpy connections.
+
+1. Arrange a fixed public IPv4 address and UDP port with a tunnel provider.
+   Configure its agent on the server machine to forward **UDP only** to
+   `127.0.0.1:18451` or the effective `gamePort` (`BFE_GAME_PORT` overrides).
+   The agent must give each player a distinct loopback source address or
+   port and route replies to that player. Keep TCP `/info` and the operator
+   port local. Manual address joins need `/info` and cannot use this UDP
+   tunnel alone.
+2. Run `bfeserver`, choose **5  Relay policy**, enter `external` and give
+   the provider's public `IPv4:port`. **Never enter your home IP.** The
+   server gives this value to browsers and joining clients. Check the
+   displayed address against your provider dashboard before typing `yes`.
+   The menu sets loopback
+   binding and turns off LAN discovery. Alternatively, merge these keys
+   into your existing `config.json`, replacing the placeholder with the
+   provider's numeric address and port. Hostnames and documentation
+   addresses are rejected.
+
+   ```json
+   {
+     "relayPolicy": "external",
+     "externalEndpoint": "<provider IPv4>:<provider UDP port>",
+     "bind": "127.0.0.1",
+     "gamePort": 18451,
+     "discovery": false
+   }
+   ```
+
+3. Review the online processing notice in option **4** before enabling
+   listing there or setting `BFE_ACCEPT_ONLINE=1`. The directory, TURN
+   service and tunnel provider can see connection metadata. Other local
+   processes can also reach the loopback listener. To require a password,
+   set `BFE_SERVER_PASSWORD` to 1–64 characters in the service environment.
+   For an open game, unset it and omit `password` from the file.
+4. Run `bfeserver --check-content` with the same environment as the
+   service. It checks settings and prepared content. It cannot verify
+   ownership or reachability of the endpoint. Start the agent and
+   `bfeserver --serve`, then join from another network through the browser.
+   Run `bfeserver --admin '{"action":"status"}'` in the same state directory.
+   In the authenticated `/admin` response, check `network.listed` and
+   `network.relayPolicy` (`external`). The field `players[].net.path.kind`
+   shows `tunnel` for local forwarding or `relay` for TURN. A TURN join
+   alone leaves the tunnel unverified. Check again after a battle change.
+   If the provider goes offline, affected players may need to rejoin.
+   Update `externalEndpoint` and restart if the provider changes the address.
+
+**Provider downtime.** In live administration (menu **9**), choose **t**
+and type `pause`. This stops sending the tunnel address in new browser
+and join responses. The command line equivalent is
+
+```sh
+bfeserver --admin '{"action":"tunnel-offers","enabled":false}'
+```
+
+Use `resume` or set `enabled` to `true` to offer the tunnel again.
+Check `network.tunnelOffersEnabled`, `network.tunnelSessions` and
+`network.turnSessions` in admin status. Pausing preserves active sessions
+and previously issued addresses. It does not shut down the agent.
+Existing players on a failed route may have to rejoin through TURN.
+If TURN is unavailable too, new joins cannot connect. A process restart
+restores the configured policy. For a permanent change, switch back as
+described below.
+
+**Moderation.** The forwarder hides original addresses. All tunnel players
+share one password retry cooldown and one network for kick votes.
+Operator status shows their shared cap in `network.tunnelSessionLimit`.
+For example, set `tunnelSessionLimit` to 24 to allow up to 24 tunnel
+sessions while keeping `maxPlayersPerAddress` at 8 for TURN networks.
+The server's player and spectator limits still apply.
+Active `localModeration.blockedNetworks` entries
+prevent external startup. Use another policy if you need those blocks.
+Identity bans, passwords and the overall player limit still apply.
+
+**Switching back.** Stop the server and agent, clear conflicting environment
+overrides and select another policy in option **5**. Confirm the change.
+`always` keeps loopback binding. `auto` and `never` listen on all interfaces
+and may expose your host address. Discovery stays off. If editing by hand,
+remove `externalEndpoint` and `tunnelSessionLimit` and review `bind` and `discovery` before restarting.
+
+Thanks to Moreau / SERVEUR-FRANCE for the original tunnel patch and tests.
 
 ## Authoritative world host
 
@@ -182,5 +277,5 @@ heap allocations on the transport packet path.
   host waits for the endpoint to close either way.)
 - `POST /admin`: bearer-authenticated (`operator-token`, mode `0600`) JSON
   actions (`status`, `kick`, `ban`, `unban`, `stats`, `metrics`, `message`, `restart`,
-  `stop`, `reports`, `resolve-report`) backed by `operator.sqlite` (`bans`, `scores`, `reports` and `audit` tables in
+  `stop`, `reports`, `resolve-report`, `tunnel-offers`) backed by `operator.sqlite` (`bans`, `scores`, `reports` and `audit` tables in
   WAL mode).

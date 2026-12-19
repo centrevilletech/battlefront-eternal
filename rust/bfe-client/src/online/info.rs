@@ -190,6 +190,16 @@ pub fn identity(path:&Path)->Result<Identity,String>{
     },Err(e)=>Err(format!("cannot save identity: {e}"))}
 }
 #[cfg(test)]mod tests{
+    #[test]
+    fn a_relay_only_join_fails_without_udp_credentials() {
+        let unsupported = serde_json::from_value(serde_json::json!({
+            "username":"test", "credential":"test",
+            "urls":["turns:example.invalid:443","turn:example.invalid:3478?transport=tcp"]
+        })).unwrap();
+        for credentials in [Err("unavailable".into()), Ok(unsupported)] {
+            assert!(super::open_player_relay(credentials).err().unwrap().contains("Always Use Relay"));
+        }
+    }
     // The password rides in the hello as `password` only when the player gave one;
     // otherwise the hello is the one a released server always read.
     #[test]
@@ -958,6 +968,27 @@ fn listed_match_wait(stop:&std::sync::atomic::AtomicBool,version:&mut dyn FnMut(
 }
 // `on_battle` hears the battle the server names (the next one while it is announced), for the
 // loading screen to show.
+fn open_player_relay(credentials: Result<bfe_online::master::RelayCredentials, String>)
+    -> Result<bfe_transport::endpoint::ClientRelay, String>
+{
+    const UNAVAILABLE: &str = "Always Use Relay is on, but no UDP relay is available.";
+    let credentials = credentials.map_err(|_| UNAVAILABLE)?;
+    let host = credentials.urls.iter().find_map(|url| {
+        let host = url.strip_prefix("turn:")?;
+        let host = match host.split_once('?') {
+            Some((host, "transport=udp")) => host,
+            Some(_) => return None,
+            None => host,
+        };
+        host.rsplit_once(':')?.1.parse::<u16>().ok().filter(|p| *p != 0)?;
+        Some(host)
+    }).ok_or(UNAVAILABLE)?;
+    let server = bfe_transport::resolve::address(host, Instant::now()+Duration::from_secs(3))
+        .map_err(|_| UNAVAILABLE)?.find(std::net::SocketAddr::is_ipv4).ok_or(UNAVAILABLE)?;
+    bfe_transport::endpoint::ClientRelay::open(server, &credentials.username, &credentials.credential)
+        .map_err(|e| e.to_string())
+}
+
 pub fn prepare_listed(server_id:&str,root:&Path,path:&Path,name:&str,password:Option<&str>,gate:bfe_family::Gate,on_battle:&mut dyn FnMut(&str))->Result<(Server,super::selection::Selection,Box<bfe_transport::endpoint::Endpoint>),String>{
     prepare_listed_for_role(server_id,root,path,name,password,false,gate,on_battle)
 }
@@ -973,33 +1004,50 @@ pub fn prepare_listed_for_role(server_id:&str,root:&Path,path:&Path,name:&str,pa
     if let Some(words)=asks_first(&server,password){return Err(words.to_string());}
     let id=listing.id.to_ascii_lowercase();
     if id.len()!=64||!id.bytes().all(|b|b.is_ascii_hexdigit()){return Err("invalid server identity".into());}
-    if listing.relay_policy.as_deref()==Some("never"){return Err("This server is listed without an address. Refresh the list.".into());}
+    let relay_only=bfe_online::relay_ping::always_relay();
+    if listing.relay_policy.as_deref()==Some("never"){
+        return Err(if relay_only {
+            "This server only accepts direct connections. Always Use Relay is on."
+        } else {
+            "This server is listed without an address. Refresh the list."
+        }.into());
+    }
     // A rotation or query in the directory can predate the current battle. Only a game this
     // build does not know, or two games, end the join here: a 2005 battle is played or sat
     // out once the server names it, as the gate decides.
     if !matches!(listing.family_reading(),bfe_online::browser::FamilyReading::Known(_)){listing.declared_family()?;}
-    // The relay the master names also answers STUN: this player's public address.
     let credentials=master.relay_credentials(Some(&id));
-    if let Err(error)=&credentials{eprintln!("online join: no relay credentials ({error}); trying without them");}
-    let stun_host=credentials.as_ref().ok().and_then(|c|rv::stun_from_turn_urls(&c.urls)).unwrap_or_else(||rv::DEFAULT_STUN.to_string());
-    let stun=bfe_transport::resolve::address(&stun_host,Instant::now()+Duration::from_secs(3)).ok().and_then(|mut a|a.find(SocketAddr::is_ipv4));
-    let v4=UdpSocket::bind("0.0.0.0:0").map_err(|e|format!("cannot open UDP socket: {e}"))?;
-    let mut offered=Vec::with_capacity(4);
-    let port=v4.local_addr().map_err(|e|e.to_string())?.port();
-    if let Some(stun)=stun{
-        if let Some(ip)=rv::local_address(stun){offered.push(Candidate{address:SocketAddr::new(ip,port),kind:"host"});}
-        match rv::reflexive(&v4,stun,Duration::from_secs(3)){
-            Some(mapped)=>{if !offered.iter().any(|c|c.address==mapped){offered.push(Candidate{address:mapped,kind:"srflx"});}},
-            None=>eprintln!("online join: no STUN answer from {stun_host}"),
+    let (sockets, offered, relay) = if relay_only {
+        // A relay-only join never discovers or advertises a local or
+        // reflexive address. Failure is final and cannot enter the direct arm.
+        let relay = open_player_relay(credentials)?;
+        let offered = vec![Candidate { address: relay.address(), kind: "relay" }];
+        (Vec::new(), offered, Some(relay))
+    } else {
+        if let Err(error)=&credentials{eprintln!("online join: no relay credentials ({error}); trying without them");}
+        let stun_host=credentials.as_ref().ok().and_then(|c|rv::stun_from_turn_urls(&c.urls)).unwrap_or_else(||rv::DEFAULT_STUN.to_string());
+        let stun=bfe_transport::resolve::address(&stun_host,Instant::now()+Duration::from_secs(3)).ok().and_then(|mut a|a.find(SocketAddr::is_ipv4));
+        let v4=UdpSocket::bind("0.0.0.0:0").map_err(|e|format!("cannot open UDP socket: {e}"))?;
+        let mut offered=Vec::with_capacity(4);
+        let port=v4.local_addr().map_err(|e|e.to_string())?.port();
+        if let Some(stun)=stun{
+            if let Some(ip)=rv::local_address(stun){offered.push(Candidate{address:SocketAddr::new(ip,port),kind:"host"});}
+            match rv::reflexive(&v4,stun,Duration::from_secs(3)){
+                Some(mapped)=>{if !offered.iter().any(|c|c.address==mapped){offered.push(Candidate{address:mapped,kind:"srflx"});}},
+                None=>eprintln!("online join: no STUN answer from {stun_host}"),
+            }
+        }else{eprintln!("online join: cannot resolve STUN server {stun_host}");}
+        let mut sockets=vec![v4];
+        // IPv6 when this machine has a global address (no NAT to open there).
+        if let Ok(v6)=UdpSocket::bind("[::]:0"){
+            let global=rv::local_address("[2001:4860:4860::8888]:53".parse().map_err(|_|"bad address")?).filter(|ip|matches!(ip,std::net::IpAddr::V6(v)if v.segments()[0]&0xe000==0x2000));
+            if let (Some(ip),Ok(local))=(global,v6.local_addr()){offered.push(Candidate{address:SocketAddr::new(ip,local.port()),kind:"host"});}
+            sockets.push(v6);
         }
-    }else{eprintln!("online join: cannot resolve STUN server {stun_host}");}
-    let mut sockets=vec![v4];
-    // IPv6 when this machine has a global address (no NAT to open there).
-    if let Ok(v6)=UdpSocket::bind("[::]:0"){
-        let global=rv::local_address("[2001:4860:4860::8888]:53".parse().map_err(|_|"bad address")?).filter(|ip|matches!(ip,std::net::IpAddr::V6(v)if v.segments()[0]&0xe000==0x2000));
-        if let (Some(ip),Ok(local))=(global,v6.local_addr()){offered.push(Candidate{address:SocketAddr::new(ip,local.port()),kind:"host"});}
-        sockets.push(v6);
-    }
+        (sockets, offered, None)
+    };
+    let relay_keep = relay.as_ref().map(|r| r.keepalive()).transpose().map_err(|e| e.to_string())?;
+    let mut last_refresh = Instant::now();
     eprintln!("online join: offering {} candidates to {}",offered.len(),&id[..12]);
     let mut signalling=Signalling::open(&master).map_err(|e|format!("Cannot reach the online service to contact this server: {e}"))?;
     let nonce=rv::new_nonce()?;
@@ -1014,6 +1062,12 @@ pub fn prepare_listed_for_role(server_id:&str,root:&Path,path:&Path,name:&str,pa
     let mut deadline=Instant::now()+Duration::from_secs(10);let mut first=None;let mut resend=Instant::now()+Duration::from_millis(2500);
     let mut between:Option<Instant>=None;
     while first.is_none()&&Instant::now()<deadline{
+        if let Some(refresh) = &relay_keep {
+            if last_refresh.elapsed() >= Duration::from_secs(10) {
+                refresh();
+                last_refresh = Instant::now();
+            }
+        }
         let mut lost=false;
         if Instant::now()>=resend{
             resend=Instant::now()+Duration::from_millis(2500);
@@ -1063,7 +1117,7 @@ pub fn prepare_listed_for_role(server_id:&str,root:&Path,path:&Path,name:&str,pa
     let (found,candidates)=std::sync::mpsc::channel();let (start,started)=std::sync::mpsc::channel();
     for path in &first{let _=found.send(*path);}
     let alive=std::sync::Arc::new(());let watch=std::sync::Arc::downgrade(&alive);
-    let keep=sockets[0].try_clone().map_err(|e|e.to_string())?;
+    let keep=sockets.first().map(UdpSocket::try_clone).transpose().map_err(|e|e.to_string())?;
     let hello_offered=offered.clone();
     std::thread::Builder::new().name("bfe-rendezvous".into()).spawn(move||{
         // Until the handshake starts (after the battle loads), keep this
@@ -1077,7 +1131,14 @@ pub fn prepare_listed_for_role(server_id:&str,root:&Path,path:&Path,name:&str,pa
             }
             if !renewed&&Instant::now()>=next_keep{
                 next_keep=Instant::now()+Duration::from_secs(2);
-                for path in known.iter().filter(|p|p.is_ipv4()){let _=keep.send_to(&[bfe_transport::layout::packet::PUNCH as u8,0,0,0,0,0,0,0,0],path);}
+                if let Some(refresh) = &relay_keep {
+                    if last_refresh.elapsed() >= Duration::from_secs(10) {
+                        refresh();
+                        last_refresh = Instant::now();
+                    }
+                } else if let Some(keep) = &keep {
+                    for path in known.iter().filter(|p|p.is_ipv4()){let _=keep.send_to(&[bfe_transport::layout::packet::PUNCH as u8,0,0,0,0,0,0,0,0],path);}
+                }
             }
             match signalling.receive(Duration::from_millis(200)){
                 Ok(Some(text))=>if let Some(paths)=rv::parse_answer(&text,&id,&nonces){
@@ -1097,7 +1158,11 @@ pub fn prepare_listed_for_role(server_id:&str,root:&Path,path:&Path,name:&str,pa
     let held=session_root_held(root,&server,&selection);
     let root=&held.root;
     let hello=with_password(role_hello(root,&server,&mut selection,name,gate,spectate)?,password);
-    let endpoint=bfe_transport::endpoint::Endpoint::rendezvous(sockets,transport,server.identity()?,&hello,
-        bfe_transport::endpoint::Rendezvous{candidates,start:Some(start),alive}).map_err(|e|e.to_string())?;
+    use bfe_transport::endpoint::{Endpoint, Rendezvous};
+    let routes = Rendezvous { candidates, start: Some(start), alive };
+    let endpoint = match relay {
+        Some(relay) => Endpoint::relayed(relay, transport, server.identity()?, &hello, routes),
+        None => Endpoint::rendezvous(sockets, transport, server.identity()?, &hello, routes),
+    }.map_err(|e| e.to_string())?;
     Ok((server,selection,Box::new(endpoint)))
 }

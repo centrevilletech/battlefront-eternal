@@ -14,7 +14,7 @@ use ureq::Agent;
 
 use crate::browser::ServerEntry;
 use crate::identity::{is_lower_hex_64, PlayerIdentity};
-use crate::ping::{with_latency, PING_TIMEOUT};
+use crate::ping::{directory_latency, PING_TIMEOUT};
 
 // Production master server URL (`DEFAULT_MASTER` in the online master client).
 pub const DEFAULT_MASTER_URL: &str = "https://online.battlefronteternal.com";
@@ -268,8 +268,17 @@ impl MasterClient {
     // Fetches `GET /v1/servers` and measures TCP handshake latency to each
     // listed server (`listServers` in the online master client).
     pub fn list_servers(&self) -> Result<Vec<ServerEntry>, String> {
-        let servers = self.list_servers_raw()?;
-        Ok(with_latency(servers, self.ping_timeout))
+        let mut servers = self.list_servers_raw()?;
+        // A malformed relay listing must not turn a private measurement into
+        // a direct TCP connection. LAN discovery and explicit targets are separate.
+        for row in &mut servers {
+            if matches!(row.relay_policy.as_deref(), Some("auto" | "always" | "external")) {
+                row.endpoints.clear();
+                row.address = None;
+                row.port = None;
+            }
+        }
+        Ok(directory_latency(servers, self.ping_timeout))
     }
 
     // Fetches `GET /v1/servers/:id` (`serverInfo` in the online master client).
@@ -641,7 +650,8 @@ mod tests {
                         "location": "US-East",
                         "country": "US",
                         "relayPolicy": "auto",
-                        "endpoints": [],
+                        "address": "127.0.0.1", "port": addr.port(),
+                        "endpoints": [{"address":"127.0.0.1", "port":addr.port()}],
                         "battle": {
                             "map": "bes2",
                             "mapName": "Bespin: Cloud City",
@@ -725,11 +735,13 @@ mod tests {
         );
 
         // 1. Verify `list_servers` returns the mock server and leaves `latency_ms`
-        // as `None` because `endpoints` is empty (relay-capable server).
+        // as `None` even if an unexpected endpoint accompanies a relay policy.
         let servers = client.list_servers()?;
         assert_eq!(servers.len(), 1);
         assert_eq!(servers[0].id, server_id);
         assert_eq!(servers[0].name, "Official Cloud City");
+        assert!(servers[0].endpoints.is_empty());
+        assert!(servers[0].address.is_none() && servers[0].port.is_none());
         assert_eq!(servers[0].latency_ms, None);
 
         // 2. Verify `relay_credentials` posts `{"serverId": ...}` and parses the

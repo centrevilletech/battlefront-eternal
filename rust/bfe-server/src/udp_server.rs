@@ -9,7 +9,7 @@ use bfe_transport::connection::{Closed, Lane};
 use bfe_transport::crypto::{Identity, RetryTokens};
 use bfe_transport::layout::{close_code, network_contract};
 use bfe_transport::server::{
-    address_prefix, normalize_socket_addr, valid_peer_ip, AdmitDecision, ClientInfo,
+    normalize_socket_addr, valid_peer_ip, AdmitDecision, ClientInfo,
     ServerEndpoint, ServerSink,
 };
 use bfe_transport::stun;
@@ -182,6 +182,7 @@ struct RelayAllocation {
 /// path changes).
 #[derive(Default)]
 struct Relays {
+    local_tunnel: bool,
     allocations: HashMap<u32, RelayAllocation>,
     next_id: u32,
     routes: HashMap<SocketAddr, u32>,
@@ -190,6 +191,10 @@ struct Relays {
 }
 
 impl Relays {
+    fn via_tunnel(&self, address: SocketAddr) -> bool {
+        self.local_tunnel && matches!(normalize_socket_addr(address).ip(), IpAddr::V4(ip) if ip.is_loopback())
+    }
+
     /// Sends a game datagram to `to`: through its relay when it is routed through one.
     fn send(&mut self, socket: &UdpSocket, bytes: &[u8], to: SocketAddr, now_ms: f64) {
         if !self.routes.is_empty() {
@@ -202,7 +207,9 @@ impl Relays {
                 }
             }
         }
-        crate::sockets::send_to(socket, bytes, to);
+        if !self.local_tunnel || self.via_tunnel(to) {
+            crate::sockets::send_to(socket, bytes, to);
+        }
     }
 
     /// Routes `peer` through allocation `id`. A player's packets arrive from a few addresses at
@@ -317,6 +324,8 @@ struct PollSink<'a, F: FnMut(&str) -> bool> {
     descriptor: Option<&'a Descriptor>,
     max_players: usize,
     active_players: usize,
+    // On external servers an authenticated rejoin can replace a stalled route.
+    existing: Option<&'a HashMap<String, ConnectedPeer>>,
     active_spectators: usize,
     world_spectators: bool,
     /// The password a joining player must give, when the server has one.
@@ -457,6 +466,14 @@ pub fn sit_out(hello: &Value, fingerprint: &str, swbf2: bool) -> Option<&'static
     }
 }
 
+impl<F: FnMut(&str) -> bool> PollSink<'_, F> {
+    // Only reclaim a slot of the same role. All admission checks still run.
+    fn replaces_slot(&self, client: &ClientInfo) -> bool {
+        self.existing.and_then(|peers| peers.get(&client.id_hex))
+            .is_some_and(|p| p.watching == client.hello.get("spectate").is_some())
+    }
+}
+
 impl<F: FnMut(&str) -> bool> ServerSink for PollSink<'_, F> {
     fn send_packet(&mut self, bytes: &[u8], to: SocketAddr) {
         self.relays.send(self.socket, bytes, to, self.now_ms);
@@ -540,9 +557,11 @@ impl<F: FnMut(&str) -> bool> ServerSink for PollSink<'_, F> {
         // A server with a password admits only a player who gives it (the hello's `password`, sealed in
         // the handshake). A game that sends none, a released one included, is told what is needed.
         if let Some(password) = self.password {
+            // All loopback aliases share the same hold. Never trust a forwarded client IP.
+            let network = if self.relays.via_tunnel(remote) { IpAddr::V4(Ipv4Addr::LOCALHOST) } else { remote.ip() };
             match hello.get("password").and_then(Value::as_str) {
                 None => return refused(NEEDS_PASSWORD),
-                Some(given) if !self.room.password(remote.ip(), self.now_ms, || password.matches(given)) => return refused(WRONG_PASSWORD),
+                Some(given) if !self.room.password(network, self.now_ms, || password.matches(given)) => return refused(WRONG_PASSWORD),
                 Some(_) => {}
             }
         }
@@ -570,10 +589,10 @@ impl<F: FnMut(&str) -> bool> ServerSink for PollSink<'_, F> {
                 Some("world" | "scores") => {}
                 _ => return refused("Unknown spectator view."),
             }
-            if self.active_spectators >= 8 { return refused("The spectator slots are full."); }
-        } else if self.active_players >= self.max_players {
+            if self.active_spectators >= 8 && !self.replaces_slot(client) { return refused("The spectator slots are full."); }
+        } else if self.active_players >= self.max_players && !self.replaces_slot(client) {
             return AdmitDecision::reject(close_code::REJECTED as u64, "The server is full.");
-        } else if self.room.rules.slot_reserved(&client.id_hex, self.ordinary_players, self.max_players) {
+        } else if self.room.rules.slot_reserved(&client.id_hex, self.ordinary_players, self.max_players) && !self.replaces_slot(client) {
             return refused("Remaining slots are reserved for local moderators.");
         }
         // A 2005 client names the match discovery described and the record
@@ -599,9 +618,9 @@ impl<F: FnMut(&str) -> bool> ServerSink for PollSink<'_, F> {
     fn on_session(&mut self, session_id: u32, client: &ClientInfo, remote: SocketAddr, rtt: f64) {
         let mut reason = sit_out(&client.hello, self.fingerprint, self.descriptor.is_some());
         if let Some(view) = client.hello.get("spectate") {
-            self.active_spectators += 1;
+            if !self.replaces_slot(client) { self.active_spectators += 1; }
             if view == "scores" || reason.is_some() { reason = Some("spectator"); }
-        } else {
+        } else if !self.replaces_slot(client) {
             self.active_players += 1;
             if !self.room.rules.admin(&client.id_hex) { self.ordinary_players += 1; }
         }
@@ -668,6 +687,7 @@ pub struct UdpGameServer {
     pub endpoint: ServerEndpoint,
     /// Connected players keyed by 64-hex Ed25519 identity (`peers` map).
     pub peers: HashMap<String, ConnectedPeer>,
+    pub(crate) lobby: crate::lobby_ping::Lobby,
     pub(crate) recent: crate::review::Recent,
     pub(crate) access: crate::trust::Access,
     removed_by_policy: Vec<String>,
@@ -765,6 +785,7 @@ impl UdpGameServer {
             family,
             endpoint,
             peers: HashMap::new(),
+            lobby: Default::default(),
             recent: Default::default(),
             access: Default::default(),
             removed_by_policy: Vec::new(),
@@ -812,8 +833,22 @@ impl UdpGameServer {
         self.peers.keys().cloned().collect()
     }
 
+    // A client commits to its first successful handshake. Don't invite it to a
+    // full tunnel when TURN may still work. Admission rechecks the actual identity.
+    pub(crate) fn tunnel_available(&self, peer: &str) -> bool {
+        let Some(limit) = self.endpoint.loopback_proxy_limit else { return false };
+        self.peers.iter()
+            .filter(|(id, p)| id.as_str() != peer && p.peer.path.kind == "tunnel")
+            .count() < limit
+    }
+
+    pub(crate) fn tunnel_sessions(&self) -> usize {
+        self.peers.values().filter(|p| p.peer.path.kind == "tunnel").count()
+    }
+
     /// Returns direct host candidates for this socket (`export function hostCandidates`).
     pub fn candidates(&self) -> Vec<CandidateEntry> {
+        if self.relays.local_tunnel { return Vec::new(); }
         let mut out = Vec::new();
         if let Ok(local) = self.socket.local_addr() {
             let ip = local.ip();
@@ -831,6 +866,7 @@ impl UdpGameServer {
     /// Sends a STUN Binding request to `server` from the game socket; its answer arrives through
     /// [`Self::poll`] and is read with [`Self::binding_answer`]. At most four are in flight.
     pub fn send_binding(&mut self, server: SocketAddr) -> Option<[u8; 12]> {
+        if self.relays.local_tunnel { return None; }
         let tx = stun::new_transaction().ok()?;
         if self.bindings.pending.len() >= 4 {
             self.bindings.pending.remove(0);
@@ -856,6 +892,7 @@ impl UdpGameServer {
     /// public reflexive address (`endpoint.reflexive`), reading the socket itself: only for a
     /// server whose game socket nobody polls (it drops anything else that arrives).
     pub fn reflexive(&self, server: SocketAddr, timeout: Duration) -> Result<ReflexiveMap, String> {
+        if self.relays.local_tunnel { return Err("STUN disabled for relayed game port".into()); }
         let tx = stun::new_transaction().map_err(|e| e.to_string())?;
         let req = stun::encode_binding_request(&tx);
         crate::sockets::send_to(&self.socket, &req, server);
@@ -928,8 +965,25 @@ impl UdpGameServer {
         self.descriptor = descriptor;
     }
 
+    // Only the dedicated external policy changes game-socket routing. In particular,
+    // ordinary "always" servers keep their existing LAN and local-host behavior.
+    pub(crate) fn configure_routing(&mut self, config: &crate::config::ServerConfig) -> Result<(), String> {
+        config.check_external()?;
+        let external = config.relay_policy == "external";
+        if self.relays.local_tunnel && !external {
+            return Err("Changing tunnel mode requires a fresh game port".into());
+        }
+        if external && !self.socket.local_addr().is_ok_and(|a| a.ip() == IpAddr::V4(Ipv4Addr::LOCALHOST)) {
+            return Err("The tunnel requires a game socket bound to 127.0.0.1".into());
+        }
+        self.relays.local_tunnel = external;
+        self.endpoint.loopback_proxy_limit = external.then(|| config.tunnel_limit());
+        Ok(())
+    }
+
     /// Schedules UDP hole-punch datagrams (`0xb8`, `endpoint.punch`).
     pub fn punch(&mut self, candidates: &[CandidateEntry]) {
+        if self.relays.local_tunnel { return; }
         let mut addrs = Vec::with_capacity(candidates.len());
         for candidate in candidates {
             let Ok(ip) = candidate.address.parse::<IpAddr>() else {
@@ -946,6 +1000,7 @@ impl UdpGameServer {
 
     /// Schedules a single UDP hole-punch datagram to `host:port`.
     pub fn punch_one(&mut self, host: &str, port: u16) -> bool {
+        if self.relays.local_tunnel { return false; }
         let Ok(ip) = host.parse::<IpAddr>() else {
             return false;
         };
@@ -1004,6 +1059,7 @@ impl UdpGameServer {
                 descriptor: self.descriptor.as_ref(),
                 max_players: self.max_players,
                 active_players,
+                existing: self.endpoint.loopback_proxy_limit.is_some().then_some(&self.peers),
                 active_spectators: self.peers.len() - active_players,
                 world_spectators: self.world_spectators,
                 password: self.password.as_ref(),
@@ -1023,6 +1079,10 @@ impl UdpGameServer {
             for _ in 0..GAME_PACKETS_PER_TICK {
                 match crate::sockets::recv_from(&self.socket, &mut self.recv_buf) {
                     Ok((len, rinfo)) => {
+                        // Drop before accounting, route changes, or any transport reply.
+                        if sink.relays.local_tunnel && !sink.relays.via_tunnel(rinfo) {
+                            continue;
+                        }
                         // `BFE-UDP/1` datagrams are capped at 1200 bytes (`PACKET_MAX_BYTES`).
                         // Oversize or zero-length datagrams are dropped before touching the crypto or session tables.
                         if len == 0 || len > 1200 {
@@ -1039,6 +1099,12 @@ impl UdpGameServer {
                             }
                         }
                         let packet = &self.recv_buf[..len];
+                        if packet.starts_with(b"BFP?") {
+                            if let Some(reply) = self.lobby.take(packet, None) {
+                                crate::sockets::send_to(&self.socket, reply.as_bytes(), rinfo);
+                            }
+                            continue;
+                        }
                         // A packet straight from a relayed peer's address moves it back to the direct path.
                         if !sink.relays.routes.is_empty() {
                             sink.relays.routes.remove(&normalize_socket_addr(rinfo));
@@ -1070,6 +1136,21 @@ impl UdpGameServer {
                     let Some((peer, data)) = relay.turn.handle(&self.recv_buf[..len], now_ms) else {
                         continue;
                     };
+                    if relay.peer_id == crate::lobby_ping::LOBBY {
+                        if let IpAddr::V4(ip) = peer.ip() {
+                            if let Some(reply) = self.lobby.take(data, Some(ip)) {
+                                if relay.turn.send_to(peer, reply.as_bytes(), &mut sink.relays.buf, now_ms) {
+                                    crate::sockets::send_to(&relay.socket, &sink.relays.buf, relay.turn.server());
+                                }
+                            }
+                        }
+                        continue;
+                    }
+                    // In external mode the loopback namespace belongs exclusively to the
+                    // local forwarder. A TURN path cannot be allowed to alias it.
+                    if sink.relays.local_tunnel && peer.ip().to_canonical().is_loopback() {
+                        continue;
+                    }
                     if data.is_empty() || data.len() > 1200 {
                         self.endpoint.counters.malformed = self.endpoint.counters.malformed.saturating_add(1);
                         continue;
@@ -1119,7 +1200,7 @@ impl UdpGameServer {
             let peer_id = client.id_hex.clone();
             let path = self.path_to(remote);
             let address = remote.ip().to_string();
-            let prefix = address_prefix(remote.ip());
+            let prefix = path.network_prefix();
 
             // A reconnect replaces a stale session of the same identity at once (`peers.get(session.id)?.close("replaced")`).
             if let Some(old) = self.peers.remove(&peer_id) {
@@ -1208,11 +1289,31 @@ impl UdpGameServer {
                 continue;
             }
             let path = self.path_to(new_addr);
-            if let Some(peer_id) = self.by_session.get(&sid) {
-                if let Some(connected) = self.peers.get_mut(peer_id) {
-                    connected.peer.path = path;
-                    connected.peer.address = new_addr.ip().to_string();
+            if let Some(peer) = self.by_session.get(&sid).and_then(|id| self.peers.get_mut(id)) {
+                peer.peer.path = path;
+                peer.peer.address = new_addr.ip().to_string();
+                let prefix = path.network_prefix();
+                if prefix != peer.peer.prefix {
+                    let old = std::mem::replace(&mut peer.peer.prefix, prefix.clone());
+                    self.dec_prefix(&old);
+                    *self.by_prefix.entry(prefix).or_default() += 1;
                 }
+            }
+        }
+
+        // A failed, released or evicted route invalidates only sessions using it.
+        // Check the actual path after processing admissions and NAT rebinding.
+        if self.relays.local_tunnel {
+            let lost: Vec<_> = self.peers.iter().filter_map(|(id, connected)| {
+                let addr = normalize_socket_addr(connected.peer.path.address);
+                if self.relays.via_tunnel(addr) { return None; }
+                let route = self.relays.routes.get(&addr);
+                (!route.is_some_and(|key| self.relays.allocations.contains_key(key)))
+                    .then(|| id.clone())
+            }).collect();
+            for id in lost {
+                self.close_peer(&id, close_code::SHUTDOWN as u16, "relay unavailable", now_ms);
+                events.push(WorldPeerEvent::Left { id });
             }
         }
 
@@ -1637,7 +1738,9 @@ impl UdpGameServer {
     /// The path descriptor for a peer address: relayed when it currently arrives through a relay.
     fn path_to(&self, address: SocketAddr) -> PeerPath {
         let mut path = PeerPath::direct(address);
-        if self.relays.routes.contains_key(&normalize_socket_addr(address)) {
+        if self.relays.via_tunnel(address) {
+            path.kind = "tunnel";
+        } else if self.relays.routes.contains_key(&normalize_socket_addr(address)) {
             path.kind = "relay";
         }
         path
@@ -1685,6 +1788,15 @@ impl UdpGameServer {
             },
         );
         Ok(())
+    }
+
+    pub(crate) fn lobby_relay(&mut self, ip: Ipv4Addr) -> Option<SocketAddr> {
+        let id = self.relays.find(crate::lobby_ping::LOBBY)?;
+        let now = self.now_ms();
+        let turn = &mut self.relays.allocations.get_mut(&id)?.turn;
+        if turn.state() != TurnState::Ready { return None; }
+        turn.permit(&[ip.into()], now);
+        if turn.permission_ready(ip.into()) { turn.relayed() } else { None }
     }
 
     /// Permits more of a player's addresses on its relay (ports do not matter).
@@ -1860,7 +1972,7 @@ mod admission_tests {
         let (mut relays, mut bindings) = (Relays::default(), Bindings::default());
         let banned = case.banned;
         let mut is_banned = |_: &str| banned;
-        let mut sink = PollSink { room: &mut Default::default(), ordinary_players: 0, access: &Default::default(), socket: &socket, relays: &mut relays, bindings: &mut bindings, now_ms: 0., content: CONTENT,
+        let mut sink = PollSink { existing: None, room: &mut Default::default(), ordinary_players: 0, access: &Default::default(), socket: &socket, relays: &mut relays, bindings: &mut bindings, now_ms: 0., content: CONTENT,
             fingerprint: FINGERPRINT, play, descriptor, max_players: 8, active_spectators: 0, world_spectators: false, active_players: case.active, password, battle_mod, is_banned: &mut is_banned,
             admitted: Vec::new(), messages: Vec::new(), message_budget: HashMap::new(), paths: Vec::new(), closed: Vec::new() };
         let client = ClientInfo { id: [7; 32], id_hex: "07".repeat(32), public_key: String::new(), hello: case.hello.clone() };
@@ -1953,7 +2065,7 @@ mod admission_tests {
     fn hello_slot_claims_cannot_replace_the_authenticated_peer() {
         let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
         let (mut relays, mut bindings) = (Relays::default(), Bindings::default());
-        let mut sink = PollSink { room: &mut Default::default(), ordinary_players: 0, access: &Default::default(), socket: &socket, relays: &mut relays, bindings: &mut bindings, now_ms: 0.,
+        let mut sink = PollSink { existing: None, room: &mut Default::default(), ordinary_players: 0, access: &Default::default(), socket: &socket, relays: &mut relays, bindings: &mut bindings, now_ms: 0.,
             content: CONTENT, fingerprint: FINGERPRINT, play: None, descriptor: None, max_players: 8, active_players: 0,
             active_spectators: 0, world_spectators: false,
             password: None, battle_mod: None, is_banned: &mut |_| false, admitted: Vec::new(), messages: Vec::new(),
@@ -1982,7 +2094,7 @@ mod admission_tests {
         let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
         let (mut relays, mut bindings) = (Relays::default(), Bindings::default());
         let mut no = |_: &str| false;
-        let mut sink = PollSink { room: &mut Default::default(), ordinary_players: 0, access: &Default::default(),
+        let mut sink = PollSink { existing: None, room: &mut Default::default(), ordinary_players: 0, access: &Default::default(),
             socket: &socket, relays: &mut relays, bindings: &mut bindings, now_ms: 0., content: CONTENT,
             fingerprint: FINGERPRINT, play: None, descriptor: None, max_players: 1, active_players: 1,
             active_spectators: 0, world_spectators: false, password: None, battle_mod: None, is_banned: &mut no,
@@ -2212,7 +2324,7 @@ mod admission_tests {
         let mut no = |_: &str| false;
         let match_ = eli(WRITES);
         for (descriptor, keys) in [(None, 5), (Some(&match_), 6)] {
-            let mut sink = PollSink { room: &mut Default::default(), ordinary_players: 0, access: &Default::default(), socket: &socket, relays: &mut relays, bindings: &mut bindings, now_ms: 0., content: CONTENT,
+            let mut sink = PollSink { existing: None, room: &mut Default::default(), ordinary_players: 0, access: &Default::default(), socket: &socket, relays: &mut relays, bindings: &mut bindings, now_ms: 0., content: CONTENT,
                 fingerprint: FINGERPRINT, play: None, descriptor, max_players: 8, active_spectators: 0, world_spectators: false, active_players: 0, password: None, battle_mod: None, is_banned: &mut no,
                 admitted: Vec::new(), messages: Vec::new(), message_budget: HashMap::new(), paths: Vec::new(), closed: Vec::new() };
             let hello = sink.on_hello();
@@ -2236,7 +2348,7 @@ mod admission_tests {
         let longest = Descriptor { mode: "m".repeat(32), map: format!("swbf2/{}", "k".repeat(32)), token: "f".repeat(32),
             records: Table::of(&table) };
         let label = "l".repeat(4_000);
-        let mut sink = PollSink { room: &mut Default::default(), ordinary_players: 0, access: &Default::default(), socket: &socket, relays: &mut relays, bindings: &mut bindings, now_ms: 0., content: &label,
+        let mut sink = PollSink { existing: None, room: &mut Default::default(), ordinary_players: 0, access: &Default::default(), socket: &socket, relays: &mut relays, bindings: &mut bindings, now_ms: 0., content: &label,
             fingerprint: FINGERPRINT, play: None, descriptor: Some(&longest), max_players: 8, active_spectators: 0, world_spectators: false, active_players: 0, password: None, battle_mod: None, is_banned: &mut no,
             admitted: Vec::new(), messages: Vec::new(), message_budget: HashMap::new(), paths: Vec::new(), closed: Vec::new() };
         let answer = sink.on_hello();
@@ -2274,3 +2386,7 @@ mod tests {
         assert!(older.len() < 200 && newer.len() < 200);
     }
 }
+
+#[cfg(test)]
+#[path = "external_routing_tests.rs"]
+mod external_routing_tests;

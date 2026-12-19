@@ -42,7 +42,11 @@ pub struct SignalSocket(WebSocket<MaybeTlsStream<TimedTcp>>);
 
 impl SignalSocket {
     pub fn open(url: &str) -> Result<Self, String> {
-        let deadline = Instant::now() + Duration::from_secs(10);
+        Self::open_for(url, Duration::from_secs(10))
+    }
+
+    pub(crate) fn open_for(url: &str, timeout: Duration) -> Result<Self, String> {
+        let deadline = Instant::now() + timeout;
         let mut url = url.to_owned();
         for _ in 0..=3 {
             let request = url.as_str().into_client_request().map_err(|e| e.to_string())?;

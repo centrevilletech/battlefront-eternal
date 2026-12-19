@@ -162,6 +162,8 @@ pub struct OnlineServer {
     route_addresses: Mutex<Vec<String>>,
     /// Whether the directory accepted the latest registration or heartbeat (see [`Self::reachability`]).
     listed: AtomicBool,
+    /// A live, reversible switch for new offers. Established paths keep running.
+    tunnel_offers: AtomicBool,
     udp: Option<Arc<Mutex<UdpGameServer>>>,
     browser: Arc<dyn Fn() -> BrowserInfo + Send + Sync>,
     is_banned: Arc<dyn Fn(&str) -> bool + Send + Sync>,
@@ -201,7 +203,11 @@ impl OnlineServer {
         browser: Arc<dyn Fn() -> BrowserInfo + Send + Sync>,
         is_banned: Arc<dyn Fn(&str) -> bool + Send + Sync>,
     ) -> Result<Self, String> {
+        config.check_external()?;
         let contract = validate_network_contract(network_contract)?;
+        if let Some(port) = &udp {
+            port.lock().map_err(|_| "game port unavailable")?.configure_routing(&config)?;
+        }
         let wire = wire_compatibility(&contract);
         let identity = load_identity(&directory.join("identity.json"))?;
         let id = identity.id.clone();
@@ -248,6 +254,7 @@ impl OnlineServer {
             master_stun: Mutex::new(None),
             route_addresses: Mutex::new(Vec::new()),
             listed: AtomicBool::new(false),
+            tunnel_offers: AtomicBool::new(true),
             udp,
             browser,
             is_banned,
@@ -300,7 +307,7 @@ impl OnlineServer {
             "rotation": rotation,
             "players": players,
             "maxPlayers": max_players,
-            "relayPolicy": self.config.relay_policy,
+            "relayPolicy": self.config.listed_policy(),
             "endpoints": endpoints,
             "fingerprint": self.identity.fingerprint,
         });
@@ -480,7 +487,7 @@ impl OnlineServer {
     /// loop's poll, so no game packet is lost to the query and the game loop is never held up.
     /// A server whose game socket nobody polls yet reads the answers itself.
     pub fn discover(&self) {
-        if self.config.relay_policy == "always" {
+        if self.config.listed_policy() == "always" {
             return;
         }
         let Some(udp_arc) = self.udp.as_ref() else {
@@ -614,6 +621,15 @@ impl OnlineServer {
         hosts
     }
 
+    /// Pause or resume advertising the configured tunnel without changing the listing.
+    pub fn set_tunnel_offers(&self, enabled: bool) -> Result<(), String> {
+        if self.config.relay_policy != "external" {
+            return Err("Tunnel offers require external relay policy".into());
+        }
+        self.tunnel_offers.store(enabled, Ordering::Release);
+        Ok(())
+    }
+
     /// What this server knows about how players reach it, for the operator's status: see
     /// [`reachability_json`].
     pub fn reachability(&self) -> Value {
@@ -624,6 +640,14 @@ impl OnlineServer {
             &reflexive,
             &self.host_addresses(),
         );
+        if self.config.relay_policy == "external" {
+            status["tunnelSessionLimit"] = self.config.tunnel_limit().into();
+            status["tunnelOffersEnabled"] = self.tunnel_offers.load(Ordering::Acquire).into();
+            if let Some(udp) = self.udp.as_ref().and_then(|port| port.lock().ok()) {
+                status["tunnelSessions"] = udp.tunnel_sessions().into();
+                status["turnSessions"] = udp.peers.values().filter(|p| p.peer.path.kind == "relay").count().into();
+            }
+        }
         status["globalBans"] = if self.config.honor_global_bans {
             self.bans.lock().map(|cache| cache.health()).unwrap_or_else(|_| serde_json::json!({"valid":false,"error":"cache"}))
         } else { serde_json::json!({"enabled":false}) };
@@ -639,7 +663,7 @@ impl OnlineServer {
     /// Assembles up to 8 direct (`host` + `srflx`) UDP candidates to answer a client's offer
     /// (`OnlineServer.candidates(clientCandidates)`).
     pub fn candidates(&self, client_candidates: &[CandidateEntry]) -> Vec<CandidateEntry> {
-        if self.config.relay_policy == "always" {
+        if self.config.listed_policy() == "always" {
             return Vec::new();
         }
         let Some(udp_arc) = self.udp.as_ref() else {
@@ -754,6 +778,28 @@ impl OnlineServer {
         if m.msg_type != "offer" {
             return;
         }
+        // Browser pings use a separate offer shape. They cannot create a
+        // gameplay allocation, punch a hole or consume the player's join quota.
+        if signal.get("latency").is_some() {
+            let Some(source) = crate::lobby_ping::BrowserSource::parse(&signal) else { return };
+            if refusal.is_some() || self.config.relay_policy == "never" { return; }
+            let Some(nonce) = signal.get("nonce").and_then(Value::as_str).filter(|n| is_hex_32(n)) else { return };
+            let Some(port) = &self.udp else { return };
+            let auto = self.config.relay_policy == "auto";
+            // Browsing must never disclose an unlisted host address.
+            if auto && !self.natted() { return; }
+            let now = Instant::now();
+            let Ok(mut udp) = port.lock() else { return };
+            let tunnel = self.config.external_endpoint.filter(|_| {
+                self.tunnel_offers.load(Ordering::Acquire) && udp.tunnel_available(&m.from)
+            });
+            let endpoint = tunnel.map(SocketAddr::V4);
+            if endpoint.is_none() && source.ip().is_none() { return; }
+            if udp.browser_request(&self.master, &m.from, nonce, source, endpoint, now) {
+                crate::lobby_ping::allocate(self.master.clone(), self.id.clone(), port.clone(), now);
+            }
+            return;
+        }
         if signal.get("udp").and_then(|v| v.as_u64()) != Some(1) {
             return;
         }
@@ -794,10 +840,23 @@ impl OnlineServer {
             return;
         };
 
-        // Send `answer` with direct candidates and punch only `public_address` client candidates.
-        let policy = self.config.relay_policy.as_str();
-        if policy != "always" {
-            let answer_candidates = self.candidates(&client_candidates);
+        let policy = self.config.listed_policy();
+        let external = self.config.relay_policy == "external";
+        if policy != "always" || external {
+            // A full or paused tunnel still answers with the match and an empty candidate
+            // list. The stock client can load while it waits for TURN.
+            let answer_candidates = if external {
+                self.config.external_endpoint.filter(|_| {
+                    self.tunnel_offers.load(Ordering::Acquire)
+                        && self.udp.as_ref().and_then(|u| u.lock().ok()).is_some_and(|u| u.tunnel_available(&m.from))
+                }).into_iter().map(|endpoint| CandidateEntry {
+                    address: endpoint.ip().to_string(),
+                    port: endpoint.port(),
+                    kind: Some("relay".into()),
+                }).collect()
+            } else {
+                self.candidates(&client_candidates)
+            };
             let _ = self.master.signal(
                 &m.from,
                 &self.with_battle(serde_json::json!({
@@ -807,6 +866,8 @@ impl OnlineServer {
                     "candidates": answer_candidates,
                 })),
             );
+        }
+        if policy != "always" {
             if let Some(udp_arc) = self.udp.as_ref() {
                 let public_only: Vec<CandidateEntry> = client_candidates
                     .iter()
@@ -894,7 +955,10 @@ impl OnlineServer {
             return;
         };
         let events = match udp_arc.lock() {
-            Ok(mut udp) => udp.relay_events(),
+            Ok(mut udp) => {
+                udp.browser_ready(&self.master, Instant::now());
+                udp.relay_events()
+            }
             Err(_) => return,
         };
         for event in events {
@@ -923,19 +987,13 @@ impl OnlineServer {
     /// The relayed candidate: an answer of its own under "always", a later candidate otherwise.
     fn signal_relay(&self, peer: &str, nonce: &str, relayed: SocketAddr) {
         let kind = if self.config.relay_policy == "always" { "answer" } else { "candidate" };
-        let _ = self.master.signal(
-            peer,
-            &self.with_battle(serde_json::json!({
-                "type": kind,
-                "udp": 1,
-                "nonce": nonce,
-                "candidates": [{
-                    "address": relayed.ip().to_string(),
-                    "port": relayed.port(),
-                    "kind": "relay",
-                }],
-            })),
-        );
+        let answer = self.with_battle(serde_json::json!({
+            "type": kind, "udp": 1, "nonce": nonce,
+            "candidates": [{
+                "address": relayed.ip().to_string(), "port": relayed.port(), "kind": "relay",
+            }],
+        }));
+        let _ = self.master.signal(peer, &answer);
     }
 
     /// Adds to an answer the battle this server runs ("battle") and, while the next one is
@@ -998,6 +1056,7 @@ impl OnlineServer {
             return;
         };
         if let Some(Ok(mut udp)) = self.udp.as_ref().map(|u| u.lock()) {
+            udp.close_relay(crate::lobby_ping::LOBBY);
             for id in relays.keys() {
                 udp.close_relay(id);
             }
@@ -1081,7 +1140,7 @@ impl OnlineServer {
                         server.sweep(RELAY_UNUSED);
                     } else if retry <= Duration::from_secs(40)
                         && now.duration_since(last_maint) >= retry
-                        && server.config.relay_policy != "always"
+                        && server.config.listed_policy() != "always"
                         && !server.discovered()
                     {
                         retry *= 2;
@@ -1209,7 +1268,7 @@ fn route_address(target: SocketAddr) -> Option<String> {
 }
 
 /// The relay server's address, IPv4 first.
-fn resolve_relay(host: &str, port: u16) -> Result<SocketAddr, String> {
+pub(crate) fn resolve_relay(host: &str, port: u16) -> Result<SocketAddr, String> {
     let addresses: Vec<SocketAddr> = bfe_transport::resolve::host(host, port, Instant::now() + Duration::from_secs(3))
         .map_err(|e| format!("relay address {host}: {e}"))?
         .collect();
@@ -1294,6 +1353,136 @@ mod reachability_tests {
 
     fn entry(address: &str, port: u16) -> Option<CandidateEntry> {
         Some(CandidateEntry { address: address.into(), port, kind: Some("srflx".into()) })
+    }
+
+    #[test]
+    fn external_offers_only_tunnel_then_turn_and_never_server_addresses() {
+        let config = ServerConfig::from_json_value(&serde_json::json!({
+            "relayPolicy":"external","externalEndpoint":"1.1.1.1:31143",
+            "bind":"127.0.0.1","password":"local-test","discovery":false,
+            "master":"http://127.0.0.1:1","onlineNoticeAccepted":true,"maxPlayersPerAddress":1
+        })).unwrap();
+        let dir = std::env::temp_dir().join(format!("bfe-external-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let udp = UdpGameServer::bind(
+            0, Some("127.0.0.1"), bfe_transport::crypto::Identity::from_seed([42;32]),
+            12, 1, 100_000, "content".into(), "fingerprint".into(),
+        ).unwrap();
+        let addr = format!("127.0.0.1:{}", udp.port());
+        let id = bfe_transport::crypto::Identity::from_seed([42;32]).id;
+        let server = OnlineServer::new(
+            config, &dir, &crate::network_contract::NetworkContract::current().to_json(),
+            "?map=nab2".into(), Some(Arc::new(Mutex::new(udp))),
+            Arc::new(BrowserInfo::default), Arc::new(|_| false),
+        ).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+        server.reflexive.lock().unwrap().ipv4 = entry("192.0.2.1",18451);
+        assert_eq!(server.listing()["endpoints"], serde_json::json!([]));
+        assert_eq!(server.listing()["relayPolicy"], "always");
+        assert!(!server.listing().to_string().contains("1.1.1.1"));
+        assert_eq!(server.reachability()["relayPolicy"], "external");
+        assert_eq!(server.reachability()["tunnelSessionLimit"], 1);
+        assert!(server.candidates(&[]).is_empty());
+        let signals = server.master.capture_signals();
+        let peer = "d".repeat(64);
+        let nonce = "1".repeat(32);
+        server.relays.lock().unwrap().insert(peer.clone(), RelayEntry {
+            used:Instant::now(), nonce:String::new(), relayed:Some("192.0.2.2:40000".parse().unwrap()),
+        });
+        let offer = SignalEnvelope {
+            from:peer.clone(), msg_type:"offer".into(),
+            payload:serde_json::json!({"udp":1,"nonce":nonce,"candidates":[
+                {"address":"192.0.2.55","port":9999,"kind":"host"}
+            ]}).to_string(),
+        };
+        // Lobby pings never disclose a direct address or take a join slot.
+        let ping = SignalEnvelope { from: peer.clone(), msg_type:"offer".into(),
+            payload:serde_json::json!({"latency":1,"nonce":nonce,"ip":null}).to_string() };
+        server.set_tunnel_offers(false).unwrap();
+        server.handle_signal(&ping);
+        assert!(signals.try_recv().is_err());
+        server.set_tunnel_offers(true).unwrap();
+        server.handle_signal(&ping);
+        let wire: Value = serde_json::from_str(&signals.try_recv().unwrap()).unwrap();
+        let ticket: Value = serde_json::from_str(wire["payload"].as_str().unwrap()).unwrap();
+        assert_eq!(ticket["endpoint"], "1.1.1.1:31143");
+        assert_eq!(ticket["nonce"], nonce);
+        let probe = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        probe.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        probe.send_to(ticket["query"].as_str().unwrap().as_bytes(), &addr).unwrap();
+        server.udp.as_ref().unwrap().lock().unwrap().poll(|_| false);
+        let mut buf = [0;64];
+        let (len, _) = probe.recv_from(&mut buf).unwrap();
+        assert_eq!(&buf[..len], ticket["reply"].as_str().unwrap().as_bytes());
+        assert!(server.offers.lock().unwrap().is_empty());
+        assert_eq!(server.reachability()["tunnelSessions"], 0);
+        server.handle_signal(&offer);
+        for (kind, addr) in [("answer","1.1.1.1:31143"),("candidate","192.0.2.2:40000")] {
+            let wire: Value = serde_json::from_str(&signals.try_recv().unwrap()).unwrap();
+            assert_eq!(wire["to"], peer);
+            assert_eq!(wire["type"], kind);
+            let payload: Value = serde_json::from_str(wire["payload"].as_str().unwrap()).unwrap();
+            let endpoint: SocketAddr = addr.parse().unwrap();
+            assert_eq!(payload,serde_json::json!({"type":kind,"udp":1,"battle":"?map=nab2",
+                "nonce":nonce,"candidates":[{"address":endpoint.ip().to_string(),
+                "port":endpoint.port(),"kind":"relay"}]}));
+            let envelope = serde_json::json!({"from":server.id,"type":kind,"payload":wire["payload"]});
+            let paths = bfe_online::rendezvous::parse_answer(
+                &envelope.to_string(), &server.id, std::slice::from_ref(&nonce)
+            ).unwrap();
+            assert_eq!(paths, [endpoint]);
+        }
+        assert!(signals.try_recv().is_err());
+
+        // Pausing directs new offers to TURN even with an empty tunnel.
+        // Resuming restores the exact provider endpoint without a relist.
+        for enabled in [false, true] {
+            server.set_tunnel_offers(enabled).unwrap();
+            assert_eq!(server.reachability()["tunnelOffersEnabled"], enabled);
+            assert_eq!(server.reachability()["tunnelSessions"], 0);
+            server.offers.lock().unwrap().clear();
+            server.handle_signal(&offer);
+            for (kind, expected) in [("answer", enabled.then_some("1.1.1.1")), ("candidate", Some("192.0.2.2"))] {
+                let wire: Value = serde_json::from_str(&signals.try_recv().unwrap()).unwrap();
+                assert_eq!(wire["type"], kind);
+                let payload: Value = serde_json::from_str(wire["payload"].as_str().unwrap()).unwrap();
+                let candidates = payload["candidates"].as_array().unwrap();
+                assert_eq!(candidates.len(), usize::from(expected.is_some()));
+                assert_eq!(candidates.first().and_then(|c| c["address"].as_str()), expected);
+            }
+            assert!(signals.try_recv().is_err());
+        }
+
+        // An existing player fills the tunnel. Another identity should get
+        // battle metadata followed by just the already allocated TURN path.
+        use bfe_transport::layout::network_contract as net;
+        let hello = serde_json::json!({"protocol":net::PROTOCOL, "profile":net::PROFILE,
+            "simulation":net::SIMULATION, "content":"fingerprint"}).to_string();
+        let mut client = bfe_transport::endpoint::Endpoint::connect(
+            &addr, bfe_transport::crypto::Identity::from_seed([5;32]), id, hello.as_bytes(),
+        ).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !client.ready() {
+            assert!(Instant::now() < deadline);
+            client.pump(&mut |_, _, _, _| {}).unwrap();
+            server.udp.as_ref().unwrap().lock().unwrap().poll(|_| false);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        server.set_tunnel_offers(false).unwrap();
+        assert_eq!(server.reachability()["tunnelSessions"], 1);
+        assert_eq!(server.reachability()["turnSessions"], 0);
+        server.set_tunnel_offers(true).unwrap();
+        server.offers.lock().unwrap().clear();
+        server.handle_signal(&offer);
+        for expected in [vec![], vec!["192.0.2.2:40000".parse::<SocketAddr>().unwrap()]] {
+            let wire: Value = serde_json::from_str(&signals.try_recv().unwrap()).unwrap();
+            let envelope = serde_json::json!({"from":server.id,"type":wire["type"],"payload":wire["payload"]});
+            let paths = bfe_online::rendezvous::parse_answer(
+                &envelope.to_string(), &server.id, std::slice::from_ref(&nonce)
+            ).unwrap();
+            assert_eq!(paths, expected);
+        }
+        assert!(signals.try_recv().is_err());
     }
 
     #[test]

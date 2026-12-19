@@ -27,6 +27,7 @@ pub mod identity;
 pub mod inbound;
 pub mod lan;
 pub mod lobby;
+mod lobby_ping;
 pub mod mods_cli;
 pub mod local_server;
 pub mod local_moderation;

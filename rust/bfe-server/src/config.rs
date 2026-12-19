@@ -9,6 +9,7 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use std::collections::HashSet;
 use std::fs;
+use std::net::SocketAddrV4;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -233,8 +234,14 @@ pub struct ServerConfig {
     pub master: String,
     /// Whether the operator has accepted the online processing notice (`defaults.onlineNoticeAccepted`).
     pub online_notice_accepted: bool,
-    /// TURN relay policy: `"auto"`, `"never"`, or `"always"` (`defaults.relayPolicy`).
+    /// Relay policy: auto, never, always, or external.
     pub relay_policy: String,
+    /// Public UDP address of a tunnel terminating on IPv4 loopback.
+    pub external_endpoint: Option<SocketAddrV4>,
+    /// Optional shared session limit for forwarded players, independent of TURN.
+    pub tunnel_session_limit: Option<usize>,
+    /// Runtime-only error. A bad override must not open a tunnel with unintended settings.
+    pub external_env_error: Option<&'static str>,
     /// Whether to enforce the signed master ban list (`defaults.honorGlobalBans`).
     pub honor_global_bans: bool,
     pub moderation: crate::trust::Moderation,
@@ -363,6 +370,9 @@ impl Default for ServerConfig {
             master: DEFAULT_MASTER_URL.to_string(),
             online_notice_accepted: false,
             relay_policy: "auto".to_string(),
+            external_endpoint: None,
+            tunnel_session_limit: None,
+            external_env_error: None,
             honor_global_bans: true,
             moderation: Default::default(),
             local_moderation: Default::default(),
@@ -411,7 +421,71 @@ impl Default for ServerConfig {
     }
 }
 
+const ENDPOINT_ERROR: &str = "externalEndpoint must be a public IPv4 address and nonzero UDP port (IPv4:port)";
+
+/// The configured tunnel is published verbatim to each joining player. Refuse
+/// special-purpose ranges here without changing ordinary ICE candidate handling.
+/// This checks the address class only. Ownership and reachability need a real join.
+fn valid_external_endpoint(addr: &SocketAddrV4) -> bool {
+    addr.port() != 0 && bfe_online::relay_ping::public_ipv4(*addr.ip())
+}
+
+/// Parse a tunnel provider's fixed UDP endpoint without resolving hostnames.
+pub fn parse_external_endpoint(text: &str) -> Result<SocketAddrV4, String> {
+    text.parse::<SocketAddrV4>()
+        .ok()
+        .filter(valid_external_endpoint)
+        .ok_or_else(|| ENDPOINT_ERROR.to_string())
+}
+
 impl ServerConfig {
+    /// Preserve a stricter per-address default unless the host opts into a separate cap.
+    pub fn tunnel_limit(&self) -> usize {
+        self.tunnel_session_limit.unwrap_or(self.max_players_per_address.unwrap_or(8).min(8))
+    }
+
+    /// Check the effective policy after all overrides, including on restart.
+    pub fn check_external(&self) -> Result<(), String> {
+        if let Some(error) = self.external_env_error {
+            return Err(error.into());
+        }
+        if self.relay_policy != "external" {
+            if self.external_endpoint.is_some() {
+                return Err("externalEndpoint requires relayPolicy external".into());
+            }
+            if self.tunnel_session_limit.is_some() {
+                return Err("tunnelSessionLimit requires relayPolicy external".into());
+            }
+            return Ok(());
+        }
+        if !(1..=64).contains(&self.tunnel_limit()) {
+            return Err("tunnelSessionLimit must be between 1 and 64".into());
+        }
+        let addr = self.external_endpoint.ok_or("external requires externalEndpoint")?;
+        if !valid_external_endpoint(&addr) {
+            return Err(ENDPOINT_ERROR.into());
+        }
+        if self.bind.as_deref() != Some("127.0.0.1") || self.discovery {
+            return Err("external requires bind 127.0.0.1 and discovery false".into());
+        }
+        // The forwarder hides the originating network, so a network block
+        // cannot be enforced for everyone who might join.
+        let now = crate::players::now_seconds();
+        if self.local_moderation.blocked_networks.iter().any(|block| block.expires > now) {
+            return Err("external cannot enforce active localModeration.blockedNetworks".into());
+        }
+        Ok(())
+    }
+
+    /// The existing directory contract understands relay-only listings.
+    pub(crate) fn listed_policy(&self) -> &str {
+        match self.relay_policy.as_str() {
+            "auto" => "auto",
+            "never" => "never",
+            _ => "always",
+        }
+    }
+
     /// Merges a parsed `config.json` value over `ServerConfig::default()`
     /// (`{ ...defaults, ...JSON.parse(readFileSync(file, "utf8")) }`).
     /// A known key with a value of the wrong type or out of range is an error naming the key,
@@ -426,6 +500,10 @@ impl ServerConfig {
         let text = |key: &str, bad: &mut Vec<String>| match get(key) {
             None => None,
             Some(Value::String(s)) => Some(s.clone()),
+            Some(_) if matches!(key, "externalEndpoint" | "password" | "relayPolicy" | "bind") => {
+                bad.push(format!("\"{key}\" must be a string"));
+                None
+            }
             Some(v) => {
                 bad.push(format!("\"{key}\" must be a string, not {v}"));
                 None
@@ -481,10 +559,16 @@ impl ServerConfig {
             cfg.online_notice_accepted = b;
         }
         if let Some(s) = text("relayPolicy", &mut bad) {
-            if matches!(s.as_str(), "auto" | "never" | "always") {
+            if matches!(s.as_str(), "auto" | "never" | "always" | "external") {
                 cfg.relay_policy = s;
             } else {
-                bad.push(format!("\"relayPolicy\" must be auto, never or always, not \"{s}\""));
+                bad.push("\"relayPolicy\" must be auto, never, always or external".into());
+            }
+        }
+        if let Some(endpoint) = text("externalEndpoint", &mut bad) {
+            match parse_external_endpoint(&endpoint) {
+                Ok(addr) => cfg.external_endpoint = Some(addr),
+                Err(error) => bad.push(error),
             }
         }
         if let Some(b) = flag("honorGlobalBans", &mut bad) {
@@ -492,6 +576,9 @@ impl ServerConfig {
         }
         if let Some(n) = number("maxPlayers", 1..=64, &mut bad) {
             cfg.max_players = Some(n as usize);
+        }
+        if let Some(n) = number("tunnelSessionLimit", 1..=64, &mut bad) {
+            cfg.tunnel_session_limit = Some(n as usize);
         }
         if let Some(n) = number("maxPlayersPerAddress", 1..=u32::MAX as u64, &mut bad) {
             cfg.max_players_per_address = Some(n as usize);
@@ -616,6 +703,8 @@ impl ServerConfig {
             "master",
             "onlineNoticeAccepted",
             "relayPolicy",
+            "externalEndpoint",
+            "tunnelSessionLimit",
             "honorGlobalBans",
             "maxPlayers",
             "maxPlayersPerAddress",
@@ -726,6 +815,9 @@ impl ServerConfig {
             "relayPolicy".to_string(),
             Value::String(self.relay_policy.clone()),
         );
+        if let Some(endpoint) = self.external_endpoint {
+            map.insert("externalEndpoint".into(), Value::String(endpoint.to_string()));
+        }
         map.insert(
             "honorGlobalBans".to_string(),
             Value::Bool(self.honor_global_bans),
@@ -740,6 +832,9 @@ impl ServerConfig {
         }
         if let Some(max_players) = self.max_players {
             map.insert("maxPlayers".to_string(), json!(max_players));
+        }
+        if let Some(limit) = self.tunnel_session_limit {
+            map.insert("tunnelSessionLimit".into(), json!(limit));
         }
         if let Some(max_per_addr) = self.max_players_per_address {
             map.insert("maxPlayersPerAddress".to_string(), json!(max_per_addr));
@@ -898,11 +993,31 @@ impl ServerConfig {
     /// `get`. Returns the variables that were set but not usable.
     pub fn apply_env(&mut self, get: impl Fn(&str) -> Option<String>) -> Vec<String> {
         let mut bad = Vec::new();
+        self.external_env_error = None;
         let var = |name: &str| get(name).filter(|v| !v.trim().is_empty());
-        let port = |name: &str, bad: &mut Vec<String>| {
+        if let Some(v) = var("BFE_RELAY_POLICY") {
+            let policy = v.trim();
+            if self.relay_policy == "external" && policy != "external" {
+                self.external_env_error = Some("BFE_RELAY_POLICY conflicts with external routing");
+                bad.push("BFE_RELAY_POLICY".into());
+            } else if matches!(policy, "auto" | "never" | "always" | "external") {
+                self.relay_policy = policy.to_string();
+            } else {
+                bad.push("BFE_RELAY_POLICY".into());
+            }
+        }
+        let external = self.relay_policy == "external";
+        let mut port = |name: &str, bad: &mut Vec<String>| {
             let raw = var(name)?;
             match raw.trim().parse::<u16>() {
                 Ok(p) if p > 0 => Some(p),
+                _ if external => {
+                    if name == "BFE_GAME_PORT" {
+                        self.external_env_error = Some("invalid BFE_GAME_PORT for external routing");
+                    }
+                    bad.push(name.to_string());
+                    None
+                }
                 _ => {
                     bad.push(format!("{name}={raw}"));
                     None
@@ -928,26 +1043,27 @@ impl ServerConfig {
             match v.trim() {
                 "1" => self.online_notice_accepted = true,
                 "0" => self.online_notice_accepted = false,
+                _ if external => {
+                    self.external_env_error = Some("invalid BFE_ACCEPT_ONLINE for external routing");
+                    bad.push("BFE_ACCEPT_ONLINE".into());
+                }
                 _ => bad.push(format!("BFE_ACCEPT_ONLINE={v}")),
             }
         }
         // A hosting client hands its server the password here, never in a file; a bad one is
         // named, never printed.
-        if let Some(text) = get(PASSWORD_ENV).filter(|text| !text.is_empty()) {
+        if let Some(text) = get(PASSWORD_ENV).filter(|text| external || !text.is_empty()) {
             match Password::new(&text) {
                 Some(password) => {
                     self.password = Some(password);
                     self.password_from_env = true;
                 }
-                None => bad.push(format!("{PASSWORD_ENV} (it must be 1 to 64 characters)")),
-            }
-        }
-        if let Some(v) = var("BFE_RELAY_POLICY") {
-            let policy = v.trim();
-            if matches!(policy, "auto" | "never" | "always") {
-                self.relay_policy = policy.to_string();
-            } else {
-                bad.push(format!("BFE_RELAY_POLICY={v}"));
+                None => {
+                    if external {
+                        self.external_env_error = Some("invalid BFE_SERVER_PASSWORD for external routing");
+                    }
+                    bad.push(format!("{PASSWORD_ENV} (it must be 1 to 64 characters)"));
+                }
             }
         }
         bad
@@ -1451,6 +1567,7 @@ impl ServerConfig {
     /// [`Self::check`], with the hold on the root the first battle is played from, taken as it is
     /// composed ([`check_content_held`]).
     pub fn check_held(&self) -> Result<(CheckedContent, Option<bfe_content::mods::OverlayHold>), String> {
+        self.check_external()?;
         if let Some(stale) = self.unprepared_update() {
             return Err(format!(
                 "mod '{}' was updated and is not prepared yet: prepare it again (bfeserver mods prepare {}) before hosting",
@@ -1869,6 +1986,56 @@ mod tests {
         // The browser's row reader has no `games` field: it takes the entry as it always did.
         let row: bfe_online::browser::ServerEntry = serde_json::from_value(info).unwrap();
         assert_eq!((row.name.as_str(), row.max_players), ("Both games", 8));
+    }
+
+    #[test]
+    fn external_endpoint_accepts_only_a_public_ipv4_literal_and_nonzero_port() {
+        for text in [
+            "localhost:31143", "[::1]:31143", "[::ffff:1.1.1.1]:80", "1.1.1.1:0", "1.1.1.1:65536",
+            "0.1.2.3:1", "10.0.0.1:1", "100.64.0.1:1", "100.127.255.255:1", "127.23.0.1:1",
+            "169.254.10.2:1", "172.31.1.1:1", "192.0.0.1:1", "192.0.2.9:1", "192.88.99.1:1",
+            "192.168.1.1:1", "198.18.0.1:1", "198.19.0.1:1", "198.51.100.1:1", "203.0.113.1:1",
+            "224.0.0.1:1", "240.0.0.1:1", "255.255.255.255:1",
+        ] {
+            assert_eq!(parse_external_endpoint(text).unwrap_err(), ENDPOINT_ERROR, "{text}");
+        }
+        assert_eq!(parse_external_endpoint("1.1.1.1:65535").unwrap().port(), u16::MAX);
+        for key in ["externalEndpoint", "password", "bind", "relayPolicy"] {
+            let error = ServerConfig::from_json_value(&json!({(key): ["private-value"]})).unwrap_err();
+            assert!(error.contains(key) && !error.contains("private-value"));
+        }
+    }
+
+    #[test]
+    fn external_rejects_stale_settings_and_bad_overrides_before_content_loading() {
+        let config = ServerConfig::from_json_value(&json!({
+            "relayPolicy":"external", "externalEndpoint":"1.1.1.1:31143",
+            "bind":"127.0.0.1", "discovery":false
+        })).unwrap();
+        config.check_external().unwrap();
+        for policy in ["auto", "never", "always"] {
+            let mut stale = config.clone();
+            stale.relay_policy = policy.into();
+            assert!(stale.check_external().unwrap_err().contains("externalEndpoint"));
+        }
+        for (name, value) in [
+            ("BFE_RELAY_POLICY", "auto"), ("BFE_RELAY_POLICY", "always"),
+            ("BFE_RELAY_POLICY", "private-value"), ("BFE_GAME_PORT", "private-value"),
+            ("BFE_ACCEPT_ONLINE", "private-value"), ("BFE_BIND", "0.0.0.0"), (PASSWORD_ENV, ""),
+        ] {
+            let mut cfg = config.clone();
+            let warnings = cfg.apply_env(|k| (k == name).then(|| value.into()));
+            let error = cfg.check_external().unwrap_err();
+            assert!(!warnings.join(" ").contains("private-value") && !error.contains("private-value"));
+            assert_eq!(cfg.check().unwrap_err(), error);
+        }
+        let mut cfg = config;
+        cfg.local_moderation.blocked_networks.push(crate::local_moderation::Block {
+            address: "10.0.0.0".parse().unwrap(), prefix: 8, expires: u32::MAX,
+        });
+        assert!(cfg.check_external().unwrap_err().contains("blockedNetworks"));
+        cfg.local_moderation.blocked_networks[0].expires = 1;
+        cfg.check_external().unwrap();
     }
 
     #[test]

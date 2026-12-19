@@ -309,6 +309,13 @@ impl MasterClient {
         Ok(())
     }
 
+    #[cfg(test)]
+    pub(crate) fn capture_signals(&self) -> std::sync::mpsc::Receiver<String> {
+        let (tx, rx) = std::sync::mpsc::sync_channel(16);
+        *self.ws_tx.lock().unwrap() = Some(tx);
+        rx
+    }
+
     /// Sends a signaling message to `to` over the open `/v1/signal` WebSocket
     /// (`signal(to, message)`).
     ///

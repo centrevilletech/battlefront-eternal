@@ -372,11 +372,16 @@ lists the information to provide when collecting personal data.
 
 ### Ping and missing content
 
-The desktop client measures each listed server's ping on the player's own machine:
-how long a TCP connection to the server's game port takes to open, the lowest over
-the server's addresses, with no answer within a second shown as no ping
-([docs/server-browser.md](docs/server-browser.md)). Only addresses from master
-listings, LAN discovery or an address the player typed are probed. Geographic
+Online Options separates browser privacy from gameplay routing. Standard
+measures a TCP connection to a listed address or a UDP round trip through
+the server's relay or tunnel. This can reveal the player's IP address.
+Private sends relay checks through an extra client TURN allocation, which
+can increase ping. Direct-only listings stay blank. Disabled skips native
+online ping checks. Both UDP modes share the player's directory identity.
+Always Use Relay is off by default. When enabled, native online joins use
+a client relay and fail if a relayed connection is unavailable. This does
+not change the browser preference, LAN or manual Direct Connect.
+See [relay ping](docs/server-browser.md#relay-ping) for limits and timing. Geographic
 estimates may seed sorting later, but they must be labeled estimates and give
 way to measured ping.
 
@@ -390,12 +395,10 @@ transport confirms a usable path; cache results briefly and invalidate them
 when either endpoint or the local network changes. A listed endpoint (the master
 does not check it) or relay policy is only a hint.
 
-GAME INFO would show Direct (IPv4/IPv6) or Relay (relay location, when
-available), and the measured round trip over that path. Hole-punched
-peer-to-peer paths count as Direct. Relay ping must measure the complete
-player-to-game-server round trip through the relay, not just latency to the
-relay itself. Optional location-based estimates remain labeled estimates while
-checks run.
+GAME INFO could also show Direct (IPv4/IPv6) or Relay and the selected
+path's location when available. Hole-punched peer-to-peer paths count as
+Direct. A browser ping describes the first path that answered the check.
+The path selected at join time may differ.
 
 Joining confirms the actual selected path and replaces the preflight result.
 Keep Direct/Relay visible in the connected session/player list and connection
@@ -655,8 +658,8 @@ those players cannot join until it is.
 
 ## Connectivity
 
-At startup, and every few minutes after that, the server checks how it can be
-reached:
+When direct connections are enabled, the server checks how it can be reached
+at startup and periodically afterwards.
 
 - **IPv4**: its public address, by STUN against the relay. It's behind NAT if
   that differs from its own address.
@@ -669,11 +672,11 @@ reached:
 - **Home routers**: automatic port mapping (PCP, then NAT-PMP, then UPnP) is
   planned. Today an operator opens the game port (UDP and TCP 18451 by default,
   see [docs/native-udp-transport.md](docs/native-udp-transport.md)) or sets the
-  relay policy to always. Such mappings cannot be assumed to traverse an
-  upstream carrier NAT; relay fallback remains required.
+  relay policy to always or external. Such mappings cannot be assumed to
+  traverse an upstream carrier NAT. Relay fallback remains required.
 
-Then the native transport's connect tries, at once (the initial authentic
-handshake reply wins):
+The native transport tries the paths allowed by the server's policy. The
+first authenticated handshake reply wins.
 
 1. **Direct**, over whichever address family both sides have. IPv6 often works
    where IPv4 sits behind carrier-grade NAT.
@@ -691,6 +694,13 @@ Relay policy, per server: **auto** (the default: relay only where direct
 fails), **never**, or **always**. Always must suppress direct addresses in listings, signaling and probes as
 well as relay game traffic. It limits exposure of a home host's address; it
 cannot hide an address already known or eliminate denial-of-service risk.
+
+A dedicated server can also choose **external**. It binds the game port to
+IPv4 loopback, disables LAN discovery and lists as **always** with no direct
+addresses. It offers the operator's UDP tunnel first and TURN when available.
+Either path can win. Only the host needs a forwarding agent. The server
+treats tunnel players as one network for session limits and moderation.
+See [external UDP tunnel setup](docs/native-server.md#external-udp-tunnel).
 
 ### Relay
 
@@ -1052,7 +1062,7 @@ reference](docs/native-server.md) for current `config.json` settings and
 | Votes | Optional vote to kick with a fixed roster, threshold and cooldown. Map votes remain planned |
 | Idle kick, ping limit, reserved admin slots | Optional in `localModeration` |
 | Master servers | Official by default; more can be added |
-| Relay | Auto, never or always |
+| Relay | Auto, never, always or external (dedicated servers only) |
 | Updates | Follow the release channel; applied once nobody is playing, or held by the operator |
 
 The block list is server-wide rather than per map, so a ban doesn't lapse at a

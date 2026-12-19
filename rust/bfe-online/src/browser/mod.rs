@@ -722,7 +722,7 @@ pub struct ServerEntry {
     // Base64-encoded 44-byte SPKI DER Ed25519 public key of the server.
     #[serde(rename = "publicKey", default)]
     pub public_key: Option<String>,
-    // Lowest measured TCP connect latency in milliseconds (`None` if unreachable).
+    // Local TCP connect or end-to-end UDP path measurement in milliseconds.
     #[serde(rename = "latencyMs", default)]
     pub latency_ms: Option<u32>,
     /// The server asks joining players for a password (`password: true`; any
@@ -931,6 +931,9 @@ pub trait ServerBrowserService {
 mod info;
 pub use info::*;
 
+/// Identifies one directory refresh, including its asynchronous measurements.
+pub type RefreshToken = u64;
+
 // Stateful server browser model porting `class ServerList`.
 //
 // Owns:
@@ -955,7 +958,7 @@ pub struct ServerBrowser {
     stale: String,
     refreshed_at: u64,
     failed_at: u64,
-    loads: u64,
+    loads: RefreshToken,
     busy: bool,
     contract: ServerContract,
 }
@@ -1025,8 +1028,26 @@ impl ServerBrowser {
         self.busy
     }
 
+    pub(crate) fn clear_internet_pings(&mut self) {
+        for row in &mut self.servers {
+            row.latency_ms = None;
+        }
+        self.keep_selection();
+    }
+
+    pub(crate) fn apply_ping(&mut self, token: RefreshToken, id: &str, ms: u32) -> bool {
+        if self.loads != token || self.source != Source::Internet || self.busy || !self.stale.is_empty() {
+            return false;
+        }
+        let Some(row) = self.servers.iter_mut().find(|s| s.id == id && crate::relay_ping::eligible(s))
+            else { return false };
+        row.latency_ms = Some(ms);
+        self.keep_selection();
+        true
+    }
+
     // Monotonic token of the latest `begin_refresh` call.
-    pub fn active_load_token(&self) -> u64 {
+    pub fn active_load_token(&self) -> RefreshToken {
         self.loads
     }
 

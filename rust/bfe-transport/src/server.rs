@@ -303,6 +303,9 @@ pub struct ServerEndpoint {
     pub local_port: u16,
     pub max_sessions: usize,
     pub max_sessions_per_prefix: Option<usize>,
+    /// Treat a local UDP forwarder as one network, including all its IPv4 loopback aliases.
+    /// Normally local clients are exempt from the per-network session cap.
+    pub loopback_proxy_limit: Option<usize>,
     pub handshake_rate: f64,
     pub handshakes: ServerHandshakes,
     pub counters: EndpointCounters,
@@ -331,6 +334,7 @@ impl ServerEndpoint {
             local_port,
             max_sessions,
             max_sessions_per_prefix,
+            loopback_proxy_limit: None,
             handshake_rate,
             handshakes: ServerHandshakes::new(identity, retry),
             counters: EndpointCounters::default(),
@@ -376,7 +380,7 @@ impl ServerEndpoint {
     // burst capacity `2 * handshake_rate`, maintaining at most `MAX_BUCKETS` (4096)
     // prefixes in LRU order (`allowHandshake`).
     fn allow_handshake(&mut self, addr: SocketAddr, now: f64) -> bool {
-        let key = address_prefix(addr.ip());
+        let key = Self::network_prefix(self.loopback_proxy_limit.is_some(), addr.ip());
         let rate = self.handshake_rate;
         let burst = rate * 2.0;
         // Move an existing prefix bucket to the back of the VecDeque (most-recently-used),
@@ -421,17 +425,24 @@ impl ServerEndpoint {
         self.initiation_window_count > 200 || self.handshakes.pending_count() > 64
     }
 
+    fn network_prefix(proxy: bool, ip: IpAddr) -> String {
+        if proxy && loopback_ip(ip) {
+            return address_prefix(std::net::Ipv4Addr::LOCALHOST.into());
+        }
+        address_prefix(ip)
+    }
+
     // Checks whether `addr`'s network prefix (`IPv4 /32` or `IPv6 /64`) has reached
-    // `max_sessions_per_prefix`. Loopback addresses are exempt, and an existing session
+    // `max_sessions_per_prefix`. Local clients (except proxy traffic) are exempt. A session
     // with the same `client_id` is not counted against its own reconnect.
     fn crowded(&self, addr: SocketAddr, client_id: &[u8; 32]) -> bool {
-        let Some(limit) = self.max_sessions_per_prefix else {
-            return false;
+        let limit = if loopback_ip(addr.ip()) {
+            self.loopback_proxy_limit
+        } else {
+            self.max_sessions_per_prefix
         };
-        if loopback_ip(addr.ip()) {
-            return false;
-        }
-        let prefix = address_prefix(addr.ip());
+        let Some(limit) = limit else { return false };
+        let prefix = Self::network_prefix(self.loopback_proxy_limit.is_some(), addr.ip());
         let mut count = 0usize;
         for session in self.sessions.values() {
             if session.connection.closed.is_none()
@@ -488,6 +499,14 @@ impl ServerEndpoint {
                 return;
             };
             let session_id = u32::from_le_bytes(recv_bytes);
+            // A path change must respect the destination network's cap too.
+            // Leave the old path usable if the new network is already full.
+            if self.loopback_proxy_limit.is_some() && self.sessions.get(&session_id).is_some_and(|session| {
+                session.connection.path != from && self.crowded(from, &session.client.id)
+            }) {
+                self.counters.rate_limited = self.counters.rate_limited.saturating_add(1);
+                return;
+            }
             let Some(session) = self.sessions.get_mut(&session_id) else {
                 self.counters.unknown_session = self.counters.unknown_session.saturating_add(1);
                 return;
@@ -508,7 +527,7 @@ impl ServerEndpoint {
             // address, update the cached prefix and notify the host via `on_path`.
             let new_path = session.connection.path;
             if new_path != prev_path {
-                session.prefix = address_prefix(new_path.ip());
+                session.prefix = Self::network_prefix(self.loopback_proxy_limit.is_some(), new_path.ip());
                 sink.on_path(session_id, new_path, prev_path);
             }
             // If processing the packet closed the connection (e.g., peer `CLOSE` frame or
@@ -561,7 +580,7 @@ impl ServerEndpoint {
         self.counters.initiations = self.counters.initiations.saturating_add(1);
         let require_retry = self.under_load(now);
         let source = direct_source_key(self.local_port, from);
-        let prefix = address_prefix(from.ip());
+        let prefix = Self::network_prefix(self.loopback_proxy_limit.is_some(), from.ip());
         // Stamp `transport: { probing: 1 }` onto the server hello object so clients
         // know this endpoint supports BFE-UDP/1 path probing and migration.
         let mut hello = sink.on_hello();
@@ -672,7 +691,7 @@ impl ServerEndpoint {
                         local_session: session_id,
                         remote_session,
                         client,
-                        prefix: address_prefix(from.ip()),
+                        prefix: Self::network_prefix(self.loopback_proxy_limit.is_some(), from.ip()),
                         connection,
                         confirm_bytes: completed.confirm,
                         draining_until: Some(now + DRAIN_MS),
@@ -698,7 +717,7 @@ impl ServerEndpoint {
             local_session: session_id,
             remote_session,
             client: client.clone(),
-            prefix: address_prefix(from.ip()),
+            prefix: Self::network_prefix(self.loopback_proxy_limit.is_some(), from.ip()),
             connection,
             confirm_bytes: completed.confirm,
             draining_until: None,
@@ -1036,6 +1055,56 @@ mod tests {
         assert!(!server.under_load(1001.));
         assert_eq!(server.handshakes.pending_count(), 0);
         assert_eq!(server.live_sessions(), 0);
+    }
+
+    #[test]
+    fn a_full_proxy_keeps_another_session_on_its_existing_path() -> Result<()> {
+        let identity = Identity::from_seed([11; 32]);
+        let mut server = ServerEndpoint::new(identity.clone(), RetryTokens::from_secret([12; 32], 10_000.),
+            18451, 8, Some(1), 8.);
+        server.loopback_proxy_limit = Some(1);
+        let mut sink = TestServerSink::new();
+        let host = SocketAddr::from(([127, 0, 0, 1], 18451));
+        let proxy = SocketAddr::from(([127, 0, 0, 2], 9000));
+        let turn = SocketAddr::from(([192, 0, 2, 4], 9001));
+        let alias = SocketAddr::from(([127, 0, 0, 3], 9002));
+        let mut connect = |seed, source| -> Result<Connection> {
+            let mut hello = ClientHandshake::new(Identity::from_seed([seed; 32]), identity.id, b"{}")?;
+            let mut packet = [0; lim::INITIATION_BYTES];
+            hello.initiation(&[], &mut packet)?;
+            server.receive(&packet, source, 5., &mut sink);
+            assert_eq!(hello.receive(&sink.outbox.pop().unwrap().0), Event::Established);
+            let mut conn = Connection::new(hello.take_keys().unwrap(), host, 10., 10.);
+            server.receive(hello.confirm(), source, 15., &mut sink);
+            let mut client = ClientTestSink { outbox: Vec::new(), messages: Vec::new() };
+            assert!(conn.receive(&sink.outbox.pop().unwrap().0, host, 16., &mut client));
+            Ok(conn)
+        };
+        let _first = connect(9, proxy)?;
+        let mut other = connect(10, turn)?;
+        let mut client = ClientTestSink { outbox: Vec::new(), messages: Vec::new() };
+        other.queue(Lane::State, false, &[1, 2, 3])?;
+        other.flush(30., &mut client)?;
+        let packet = client.outbox.pop().unwrap().0;
+        server.receive(&packet, alias, 35., &mut sink);
+        assert!(sink.messages.is_empty());
+        assert_eq!(server.session(sink.sessions[1]).unwrap().connection.path, turn);
+        server.receive(&packet, turn, 36., &mut sink);
+        assert_eq!(sink.messages.len(), 1);
+        server.close_session(sink.sessions[0], close::SHUTDOWN.try_into().unwrap(), b"left", 40., &mut sink);
+        other.queue(Lane::State, false, &[4, 5, 6])?;
+        other.flush(80., &mut client)?;
+        server.receive(&client.outbox.pop().unwrap().0, alias, 85., &mut sink);
+        // Migration completes only after the new path answers the challenge.
+        let challenge = sink.outbox.drain(..).find(|(_, dst)| *dst == alias).unwrap().0;
+        assert!(other.receive(&challenge, host, 90., &mut client));
+        for (response, _) in client.outbox.drain(..) {
+            server.receive(&response, alias, 95., &mut sink);
+        }
+        let migrated = server.session(sink.sessions[1]).unwrap();
+        assert_eq!(migrated.connection.path, alias);
+        assert_eq!(migrated.prefix, "127.0.0.1");
+        Ok(())
     }
 
     #[test]

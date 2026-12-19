@@ -4,11 +4,7 @@
 # The game shows them once after it updates (What's new), in the update notice, and in Options,
 # UPDATES under separate NEW and BUG FIXES headings. Lines starting with # are comments and are
 # not shown. Write them for each preview in the change that merges it; no dashes between words.
-New: Mods can read the Conversion Pack 2.0 installer and Dark Times II ZIP directly. Use the Unofficial v1.3 Patch ZIP in Featured for extra eras and modes.
-New: Dedicated servers can run custom Battlefront II eras. More community maps and armies work in both games. Choose Prepare again for older mods if prompted.
-New: Battlefront II has clearer control hints, counters and weapon icons with subtle fades. A red glow at the edges of the screen helps you spot incoming hits in both games.
-New: Choose battle voices separately for each game in Audio Options. Select the language row for setup help when only Original is available. Update your dedicated server with the game for bfe-sim-49.
-Fixed: Easier ship boarding, smoother online flight, better vehicle use by bots and more room for walkers to turn away from walls.
-Fixed: Troopers avoid more blocked spawn points. Restored missing combat effects and corrected first person arms and death animations.
-Fixed: Distant terrain, tower cutouts, shadows and explosions render more consistently. Damaged movement bindings recover without undoing keys you cleared.
-Fixed: Thanks to MOREAU for the Conquest report fixed last preview, Sheogorath for mod preparation details, Ayto for requesting audio language options and everyone who sent reports.
+New: Choose Server Browser Privacy in Online Options. Standard ping checks can reveal your IP to servers. Choose Private to check through a relay or Disabled to skip automatic checks.
+New: Turn on Always Use Relay in Online Options to route gameplay through a relay. This can add lag and prevents joining servers that require a direct connection. Browser privacy is a separate choice.
+New: Dedicated hosts can offer a UDP tunnel alongside the usual relay. Thanks to MOREAU and SERVEUR-FRANCE for the original patch and tests.
+Fixed: The server browser now shows the round trip to the game server through supported relays and tunnels. Previously, the ping column stayed blank.
