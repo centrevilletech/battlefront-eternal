@@ -107,12 +107,22 @@ def _meshes(sources, wanted):
                 if not records:
                     raise ValueError(f"Invalid collision mesh for vehicle model {name}")
                 positions, polygons = records[0]
+                faces, indices = [], []
+                for polygon in polygons:
+                    triangles = triangulate_polygon(positions, polygon)
+                    # The vehicle loader assigns n - 2 triangles to each face.
+                    # A pinched loop can lose corners during triangulation.
+                    # In that case record only the recovered triangles as faces.
+                    if len(triangles) == len(polygon) - 2:
+                        faces.append(polygon)
+                    else:
+                        faces.extend(triangles)
+                    indices.extend(i for tri in triangles for i in tri)
                 node = child(data, b, e, b"NODE")
                 mask = child(data, b, e, b"MASK")
                 own[key].append({"node": cstr_at(data, *node) if node else None,
                                  **_mask(data[mask[0]] if mask and mask[0] < mask[1] else None),
-                                 "positions": positions, "polygons": polygons,
-                                 "indices": [i for p in polygons for tri in triangulate_polygon(positions, p) for i in tri]})
+                                 "positions": positions, "polygons": faces, "indices": indices})
         found.update(own)
     return found
 

@@ -319,7 +319,7 @@ def _motion_radius(clip):
     return radius, True
 
 
-def _update_motion_bounds(bounds, worlds, objects, models, collisions, polys):
+def _update_motion_bounds(bounds, worlds, objects, models, collisions, polys, render_only=None):
     by_name = {obj["name"].lower(): obj for obj in objects}
     radius = {}
     for model, parts in models.items():
@@ -348,6 +348,19 @@ def _update_motion_bounds(bounds, worlds, objects, models, collisions, polys):
                         size = radius.get((attached.get("model") or attached["class"]).lower(), 0)
                         body = max(body, math.dist(center, attached["matrix"][12:15]) + size)
                 travel, planar = _motion_radius(clip)
+                # A ship can warp out and back along one axis. If the sphere of
+                # total travel is too wide for the wire, bound linear segments
+                # by their actual endpoints in the object's base frame instead.
+                if (render_only is not None and 2 * (body + travel) > _BATTLE_SPAN_METRES
+                        and not clip["localTranslation"] and all(k["type"] == 1 for k in clip["positions"])):
+                    for key in clip["positions"]:
+                        point = transform_point(matrix, key["value"])
+                        # Some clips park a hidden object 100 km away. A pose
+                        # that cannot share a battle with its placement is visual only.
+                        distant = any(abs(p - c) > _BATTLE_SPAN_METRES for p, c in zip(point, center))
+                        for sign in (-1, 1):
+                            _update_bounds(render_only if distant else bounds, [p + sign * body for p in point])
+                    travel = 0.0  # Still enclose the body at its placed position.
                 ext = [body + travel * (math.hypot(matrix[i], matrix[8+i]) if planar else 1) for i in range(3)]
                 for sign in (-1, 1):
                     _update_bounds(bounds, [v + sign * r for v, r in zip(center, ext)])
@@ -884,6 +897,55 @@ def planning(data, root_b, root_e):
     return plan_data, supplement
 
 
+def _mod_capture_regions(name, posts, regions, layers):
+    """Some add-ons turn off capture with an unplaced name ending in xxx.
+    Keep real regions even with that spelling, including ones placed by a mission layer.
+    The raw instance properties keep the source names."""
+    base = {r["name"].lower(): r["name"] for r in regions}
+    known = set(base) | {r["name"].lower() for layer in layers for r in layer["regions"]}
+
+    def resolve(rows, available):
+        for post in rows:
+            raw = post.get("captureRegion")
+            if not raw or raw.lower() in known:
+                continue
+            key = raw.lower()
+            if key.endswith("xxx"):
+                post["captureRegion"] = None
+            elif key.endswith("captur") and key + "e" in available:
+                # An abbreviated suffix on a post whose region spells out "capture".
+                post["captureRegion"] = available[key + "e"]
+            else:
+                continue
+            target = post["captureRegion"] or "no capture"
+            print(f"  {name}: command post {post['name']} capture region {raw} -> {target}", flush=True)
+
+    resolve(posts, base)
+    for layer in layers:
+        resolve(layer["commandPosts"], {**base, **{r["name"].lower(): r["name"] for r in layer["regions"]}})
+
+
+def _omit_unresolved_duplicate_bindings(name, motions):
+    """Some add-ons bind an object twice in one group, once to a clip the map never defines.
+    Keep every playable binding, including clips other layers supply. A missing clip with no
+    working binding on that object in the group still fails mission validation."""
+    clips = {clip.lower() for motion in motions for clip in motion["clips"]}
+    base = {clip.lower() for clip in motions[0]["clips"]}
+    for motion in motions:
+        available = base | {clip.lower() for clip in motion["clips"]}
+        for group, row in motion["groups"].items():
+            bound = {b["object"].lower() for b in row["bindings"] if b["clip"].lower() in available}
+            kept = []
+            for binding in row["bindings"]:
+                clip, obj = binding["clip"], binding["object"]
+                if clip and clip.lower() not in clips and obj.lower() in bound:
+                    print(f"  {name}: animation group {group} already binds {obj}, omitting missing clip {clip}",
+                          flush=True)
+                else:
+                    kept.append(binding)
+            row["bindings"] = kept
+
+
 def extract_map_swbf2(name, shared, sides=(), sky_sub=None, manifest=None, manifests=None):
     """Extract a 2005 map (base world + every named mode layer) into
     PUBLIC/maps/<name>/, with the record of each mission (`manifest`, or
@@ -1244,6 +1306,9 @@ def extract_map_swbf2(name, shared, sides=(), sky_sub=None, manifest=None, manif
                            and not any(b["object"].lower() in placed_names for b in v["bindings"])]:
             print(f"  {name}: animation group {group_name} has no placed object; left out", flush=True)
             del groups[group_name]
+    if zero_addon.is_mod_run():
+        _omit_unresolved_duplicate_bindings(name, [sec["motion"] for _, sec in world_sections])
+        _mod_capture_regions(name, base_posts, base_regions, layers_out.values())
     # Variant and detachable meshes are already placed relative to the live object's model.
     variant_keys = {"DestroyedGeometryName", "UnbuiltGeometryName", "ChunkGeometryName",
                     "CarriedGeometryName", "DroppedInLandingZoneGeometryName", "HoloImageGeometry"}
@@ -1332,7 +1397,8 @@ def extract_map_swbf2(name, shared, sides=(), sky_sub=None, manifest=None, manif
     texture_paths = _write_textures_once(write_textures, textures, wanted_tex, out / "textures")
 
     _update_motion_bounds(bounds, [sec["motion"] for _, sec in world_sections],
-                          all_placed, live_models, prop_coll, prop_polys)
+                          all_placed, live_models, prop_coll, prop_polys,
+                          render_only=sky_bounds if zero_addon.is_mod_run() else None)
     for manifest in manifests:
         _update_manifest_flight_bounds(bounds, manifest)
     world_bounds = _finalize_bounds(bounds)
@@ -1708,6 +1774,16 @@ def borrowed_banks(data, sections, selected, all_classes):
     return extra
 
 
+def _attachment_rig(props, animation_rigs):
+    """A soldier can name its full animation rig through AnimationName alone.
+    The actor mesh may omit hard points which this rig carries."""
+    for field in ("SkeletonName", "AnimationName"):
+        name = (props.get(field) or "").lower()
+        if name and name in animation_rigs:
+            return animation_rigs[name]
+    return None
+
+
 def extract_side_swbf2(side, units, shared, manifest=None):
     """Extract 2005 side classes (soldiers, heroes, starfighters, turrets,
     ship systems), models, skeletons, weapons, cloth, combos, and animation
@@ -1831,17 +1907,18 @@ def extract_side_swbf2(side, units, shared, manifest=None):
 
         package = animations["packages"].get(f"{fnv1a(req_name):08x}", {})
         character_banks = {n: anim_banks[n] for n in package.get("banks", [])}
+        attachment_rig = _attachment_rig(props, animation_rigs)
         weapons = []
         for slot in _loadout_swbf2(cls.get("props", ()), soldier=(base == "soldier")):
             chain = _weapon_chain_swbf2(slot["weapon"], all_classes, unresolved)
             if chain:
                 w = {**slot, **chain}
                 w["displayName"] = weapon_name(locl, w["class"])
-                hilts = saber_hilts(w, skel, animation_rigs.get(props.get("SkeletonName", "").lower()),
+                hilts = saber_hilts(w, skel, attachment_rig,
                                     folded_models, folded_skeletons, folded_textures)
                 if hilts:
                     w["saberHilts"] = hilts
-                edges = bladeless_edges(w, skel, animation_rigs.get(props.get("SkeletonName", "").lower()),
+                edges = bladeless_edges(w, skel, attachment_rig,
                                         folded_skeletons, folded_textures)
                 if edges:
                     w["bladelessEdges"] = edges
@@ -2446,7 +2523,10 @@ def write_mission_audio(map_id, manifest, sides):
     for path in zero_family.profile("swbf2").shared_archive_paths(GAME):
         if path != ingame_path:
             sources.append((read_archive(path), ()))
-    addon_root = next((a.root for a in zero_addon.mod_add_ons() if a.name == map_id.lower()), None)
+    # A pack can supply several maps whose names differ from their add-on.
+    # Resolve dc: sound banks against the mission's owner before any other pack.
+    owner = (zero_addon.mod_world(map_id) or {}).get("addOn") or map_id
+    addon_root = next((a.root for a in zero_addon.mod_add_ons() if a.name == owner.lower()), None)
     result = write_audio(map_id, manifest["script"], calls, sides, data, armies, ingame,
                          root=addon_root,
                          class_sections=sources, world_spans=world_spans, mission_reader=zero_sound2.mission_audio,

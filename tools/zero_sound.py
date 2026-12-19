@@ -53,7 +53,7 @@ import sys
 from pathlib import Path
 
 from ucfb import chunks, cstr_at, iter_archives
-from zero_addon import data_file, normalize_addon_path
+from zero_addon import data_file, is_sound_request, normalize_addon_path
 from zero_hash import fnv1a
 from zero_lua import data_path
 
@@ -475,12 +475,6 @@ def low_voice_rule(args):
     return [watched, threshold, voice, len(args) > 4 and bool(args[4]), listener]
 
 
-def _is_sound_request(raw_path):
-    norm, _ = normalize_addon_path(raw_path)
-    stripped = norm[3:] if norm[:3].lower() == "dc:" else norm
-    return stripped.lower().startswith("sound/")
-
-
 def read_mission_audio(calls, *, low_voice=True):
     """The audio calls a mission script makes, as the runtime needs them."""
     mission = {"banks": [], "streams": [], "music": {}, "victory": {}, "defeat": {}, "bleeding": [], "outOfBounds": {},
@@ -488,7 +482,7 @@ def read_mission_audio(calls, *, low_voice=True):
     if low_voice:
         mission["lowReinforcementsVo"] = []
     for name, args in calls:
-        if name == "ReadDataFile" and args and isinstance(args[0], str) and _is_sound_request(args[0]):
+        if name == "ReadDataFile" and args and isinstance(args[0], str) and is_sound_request(args[0]):
             mission["banks"].append(args[0])
         elif name == "OpenAudioStream" and len(args) >= 2:
             mission["streams"].append([args[0], args[1]])
@@ -791,7 +785,13 @@ def _merge_config_objects(base_objects, extra_objects):
     if not extra_objects:
         return base_objects
     replaced = {o.get("Name") for o in extra_objects if isinstance(o.get("Name"), str)}
-    return [o for o in base_objects if o.get("Name") not in replaced] + list(extra_objects)
+    return [o for o in base_objects if not isinstance(o.get("Name"), str) or o["Name"] not in replaced] + list(extra_objects)
+
+
+def _sample_sources(bank, data):
+    """A repeated sample can alias its own ID. Only the original record
+    points at bytes, so a self-alias must not replace it in the index."""
+    return {item["id"]: (bank, item, data) for item in bank["items"] if item.get("alias") != item["id"]}
 
 
 def write_audio(map_name, mission_name, mission_calls, sides, map_data, side_archives, common_data, out_root=PUBLIC, root=None,
@@ -866,14 +866,13 @@ def write_audio(map_name, mission_name, mission_calls, sides, map_data, side_arc
     common_bank = archive_contents(bnk_data)
     by_id = {}
     for bank in common_bank["banks"]:
-        for item in bank["items"]:
-            by_id[item["id"]] = (bank, item, bnk_data)
+        by_id.update(_sample_sources(bank, bnk_data))
     # A sub-level bank with data of its own: an add-on's sounds, which
     # common.bnk can't hold (Jabba's Palace's 18 in each era).
     for _, bdata, blevel, _ in resolved_levels:
         for bank in blevel["banks"]:
-            for item in bank["items"] if bank["data"] else []:
-                by_id[item["id"]] = (bank, item, bdata)
+            if bank["data"]:
+                by_id.update(_sample_sources(bank, bdata))
     for bank in core_banks:
         for item in bank["items"]:
             by_id.setdefault(item["id"], (bank, item, core_data))
@@ -892,7 +891,7 @@ def write_audio(map_name, mission_name, mission_calls, sides, map_data, side_arc
         bank, item, source = found
         if "alias" in item:
             target = by_id.get(item["alias"])
-            if not target:
+            if not target or "offset" not in target[1]:
                 missing += 1
                 continue
             bank, item_data, source = target

@@ -30,29 +30,44 @@ import zero_addon
 from zero_family import SWBF1, profile as zero_family_profile
 from zero_locl import languages as locl_languages
 from zero_lua import calls, data_path, load, mission_scripts, mission_setup
-from zero_mod2 import RECEIPT, base_library, drop_library_copies, save
+from zero_mod2 import RECEIPT, base_library, drop_library_copies, joined_archive, save
 from zero_mod_replace import (build_virtual_game, extra_string_archives, extract_replaced_streams,
                               load_replaces, merge_extra_strings, no_effect_notes, overlay_inventory,
                               prune_manifest_deltas, sound_affected_maps)
 from zero_paths import GAME, PUBLIC, child, resolve
 from zero_retry import replace, rmtree
 
-RECEIPT_VERSION = 2
+RECEIPT_VERSION = 3
 SHELL = ("common", "shell", "shell.json")
 SOUND_INDEX = ("audio", "index.json")
 NON_WORLD_DIRS = frozenset({"side", "sound", "load", "movies", "fpm", "common", "shell"})
 
 
-def own_sides(chunk):
-    """The armies a mission reads from its own add-on ("dc:SIDE\\<army>.lvl"), lower case."""
-    found = set()
+def side_reads(chunk):
+    """The armies a mission reads from its add-on (dc:SIDE) and the game (SIDE)."""
+    own, stock = set(), set()
     for name, args in calls(load(chunk)):
-        if name != "ReadDataFile" or not args or not isinstance(args[0], str) or args[0][:3].lower() != "dc:":
+        if name != "ReadDataFile" or not args or not isinstance(args[0], str):
             continue
         parts = data_path(args[0]).replace("\\", "/").lower().split(";", 1)[0].split("/")
         if len(parts) == 2 and parts[0] == "side" and parts[1].endswith(".lvl"):
-            found.add(parts[1][:-4])
-    return found
+            target = own if args[0][:3].lower() == "dc:" else stock
+            target.add(parts[1][:-4])
+    return own, stock
+
+
+def join_shared_sides(shared, game, add_ons, folder):
+    """A mod's classic and custom battles can use different archives for the
+    same army. Keep the game's extra units and let the add-on override shared
+    definitions, as the prepared library has one roster per army."""
+    for side in sorted(shared):
+        filename = f"{side}.lvl"
+        stock = child(game, "SIDE", filename)
+        sources = (child(addon.root, "SIDE", filename) for addon in add_ons)
+        own = next((p for p in sources if p and p.is_file()), None)
+        if own and stock and stock.is_file():
+            folder.mkdir(exist_ok=True)
+            (folder / filename).write_bytes(joined_archive(stock.read_bytes(), own.read_bytes()))
 
 
 def library_sides(base):
@@ -65,6 +80,70 @@ def library_sides(base):
         except (OSError, ValueError, AttributeError):
             continue
     return found
+
+
+def addon_mission_variant(path, add_ons):
+    """An alternate mission.lvl shipped next to an add-on may be a choice
+    of armies for that map alone. The active archive sits under its Data
+    folder, with the correct root for dc: reads."""
+    if not path or not add_ons:
+        return None
+    names = set(mission_scripts(path.read_bytes()))
+    for addon in add_ons:
+        active = child(addon.root, "mission.lvl")
+        if active and names and names.issubset(mission_scripts(active.read_bytes())):
+            return addon
+    return None
+
+
+def join_army_parts(root, game, folder, own, scripts):
+    """A map with alternate armies can store the active team's soldiers
+    separately from its vehicles. The 2004 loader looks up the team's first
+    soldier under the faction name before reading the other archives."""
+    from zero_odf import entity_classes
+    from zero_shell import FACTION_SIDES, faction_of
+
+    archives = {}
+    for side in sorted(own):
+        source = child(root, "SIDE", f"{side}.lvl")
+        if source and source.is_file():
+            archives[side] = (source, set(entity_classes(source.read_bytes())))
+    parts = {}
+    for chunk in scripts:
+        setup = mission_setup(chunk)
+        for key, team in setup["teams"].items():
+            if key not in ("1", "2") or not team.get("name"):
+                continue
+            side = FACTION_SIDES.get(faction_of(team["name"]))
+            if not side:
+                continue
+            units = {unit for unit, _ in team.get("classes", [])}
+            for name in setup["sides"]:
+                if name != side and name in archives and units.intersection(archives[name][1]):
+                    parts.setdefault(side, set()).add(archives[name][0])
+    for side, sources in parts.items():
+        dest = folder / f"{side}.lvl"
+        existing = dest if dest.is_file() else child(root, "SIDE", dest.name) or child(game, "SIDE", dest.name)
+        if not existing:
+            continue
+        data = existing.read_bytes()
+        for source in sorted(sources):
+            data = joined_archive(data, source.read_bytes())
+        folder.mkdir(exist_ok=True)
+        dest.write_bytes(data)
+        own.add(side)
+
+
+def normalized_replacements(replaces):
+    """Some distributions wrap the SIDE directory in another SIDE folder.
+    Prefer explicit destinations when both versions are present."""
+    normalized = {}
+    for target, source in replaces.items():
+        parts = target.split("/")
+        if len(parts) == 3 and parts[:2] == ["side", "side"] and parts[2].endswith(".lvl"):
+            target = "side/" + parts[2]
+        normalized[target] = replaces.get(target, source)
+    return normalized
 
 
 def classify_replaces(replaces):
@@ -84,7 +163,11 @@ def classify_replaces(replaces):
         if len(parts) == 2 and parts[0] == "side" and parts[1].endswith(".lvl"):
             sides.add(parts[1][:-4])
         elif parts[0] == "fpm" and len(parts) >= 3:
-            sides.add(parts[1])
+            # FPM/COM holds shared view models, not a SIDE/COM army.
+            if parts[1] == "com":
+                sides.update(("all", "imp", "cis", "rep"))
+            else:
+                sides.add(parts[1])
         elif target in ("common.lvl", "core.lvl") or (parts[0] == "common" and target.endswith(".lvl")):
             common = True
             shell_common = True
@@ -172,18 +255,30 @@ def map_entries(public, wanted):
     return [entry for entry in listed if isinstance(entry, dict) and entry.get("id") in wanted]
 
 
-def battle_sides(entry, scripts):
+def battle_sides(entry, scripts, game=None, problems=None):
     """The armies a map's battles read: its teams in era order, then every army its missions read."""
     from prepare_check import battles_of
     sides = []
+    required = set()
     for era in (entry.get("eras") or {}).values():
-        sides += [team for team in era.get("teams") or [] if team and team not in sides]
+        sides += [team for team in era.get("teams") or [] if team]
+    required.update(sides)
     for chunk in battles_of(entry["id"], scripts).values():
         try:
-            sides += [side for side in mission_setup(chunk)["sides"] if side not in sides]
+            setup = mission_setup(chunk)
+            sides += setup["sides"]
+            for team in setup["teams"].values():
+                required.update(unit.split("_", 1)[0].lower() for unit, _ in team.get("classes", []))
         except Exception:  # noqa: BLE001 - one odd script must not stop the plan
             continue
-    return sides
+    result = []
+    for side in dict.fromkeys(sides):
+        if game is not None and side not in required and not zero_addon.side_archive(side, game).is_file():
+            if problems is not None:
+                problems.append(f"{entry['id']}: skipped missing auxiliary archive SIDE/{side}.lvl")
+            continue
+        result.append(side)
+    return result
 
 
 def write_root_catalog(public, base, entries):
@@ -281,9 +376,16 @@ def _extra_string_targets_with_locl(replaces):
     return found
 
 
+def replacement_audio_maps(candidates, game, maps, replace_worlds):
+    # The prepared sound index can include separately installed add-ons
+    # (e.g. Jabba's Palace). Those worlds are absent from this mod's game.
+    return [m for m in candidates if m not in maps and m not in replace_worlds
+            and zero_addon.map_archive(m, game).is_file()]
+
+
 def prepare_mod(args):
     from prepare import Ran, emit, run_steps, run_tool, say, step, unusable, why
-    from prepare_check import mission_roots
+    from prepare_check import battles_of, mission_roots
     from zero_shell import archives, ia_maps
 
     base = base_library()
@@ -291,7 +393,10 @@ def prepare_mod(args):
         emit("error", message="Battlefront (2004) is not prepared.")
         return 2
     add_ons = zero_addon.mod_add_ons()
-    replaces = load_replaces()
+    replaces = normalized_replacements(load_replaces())
+    variant = addon_mission_variant(replaces.get("mission.lvl"), add_ons)
+    if variant:
+        del replaces["mission.lvl"]
     if not add_ons and not replaces:
         emit("error", message="The mod has no add-on folder or replacement files to prepare.")
         return 2
@@ -334,13 +439,26 @@ def prepare_mod(args):
                                 "family": SWBF1})
             return 1
 
-        own = set()
-        for name, chunk in scripts.items():
-            if roots.get(name) is not None and any(name.lower().startswith(map_id) for map_id in maps):
+        own, stock_reads = set(), set()
+        for map_id in maps:
+            for name, chunk in battles_of(map_id, scripts).items():
+                if roots.get(name) is None:
+                    continue
                 try:
-                    own |= own_sides(chunk)
+                    addon_sides, game_sides = side_reads(chunk)
+                    own.update(addon_sides)
+                    stock_reads.update(game_sides)
                 except Exception:  # noqa: BLE001 - its map step says what is wrong with it
                     continue
+        shared = own & stock_reads
+        if shared or variant:
+            folder = scratch / "sides"
+            join_shared_sides(shared, active_lvl_pc, add_ons, folder)
+            if variant:
+                chunks = [c for m in maps for n, c in battles_of(m, scripts).items() if roots.get(n) == variant.root]
+                join_army_parts(variant.root, active_lvl_pc, folder, own, chunks)
+            tool_env = dict(tool_env or os.environ)
+            tool_env[zero_addon.MOD_SIDE_DIR] = folder.as_posix()
         os.environ[zero_addon.MOD_SIDES] = ",".join(sorted(own))
         if tool_env is not None:
             tool_env[zero_addon.MOD_SIDES] = os.environ[zero_addon.MOD_SIDES]
@@ -359,10 +477,8 @@ def prepare_mod(args):
                         sublevel_hashes.update(zero_sound.archive_contents(path.read_bytes()).get("sublevels", {}).keys())
                     except (OSError, ValueError, KeyError):
                         pass
-        audio_maps = [
-            m for m in (sound_affected_maps(replaces, base, sublevel_hashes) if plan and plan["sound"] else [])
-            if m not in maps and m not in replace_worlds
-        ]
+        affected = sound_affected_maps(replaces, base, sublevel_hashes) if plan and plan["sound"] else []
+        audio_maps = replacement_audio_maps(affected, active_lvl_pc, maps, replace_worlds)
 
         inputs = hashlib.sha256(json.dumps([
             RECEIPT_VERSION,
@@ -370,6 +486,7 @@ def prepare_mod(args):
             _replaces_stamp(replaces),
             sorted(maps),
             sorted(own),
+            *([sorted(shared)] if shared else []),
             sorted(replace_worlds),
             audio_maps,
         ], sort_keys=True).encode()).hexdigest()
@@ -382,13 +499,14 @@ def prepare_mod(args):
             key, phase, label, weight = item[:4]
             if result and key.startswith(("map:", "side:")) and unusable(key) and not (key.startswith("side:") and key[5:] not in teams):
                 result = Ran(False, [unusable(key)])
+            error = "" if result else why(result)
             if result:
                 state["done"] = sorted(set(state["done"]) | {key})
                 save(receipt_path, {**state, "missions": [], "problems": problems})
             else:
-                failures.append({"id": key, "label": label, "error": why(result)})
+                failures.append({"id": key, "label": label, "error": error})
             emit("step", key=key, status="done" if result else "failed", phase=phase, label=label, weight=weight,
-                 seconds=round(time.time() - started, 1))
+                 seconds=round(time.time() - started, 1), error=error)
 
         def run(steps_to_run):
             pending = []
@@ -420,10 +538,12 @@ def prepare_mod(args):
 
         sides = {}
         for entry in entries:
-            sides[entry["id"]] = battle_sides(entry, scripts)
+            sides[entry["id"]] = battle_sides(entry, scripts, active_lvl_pc, problems)
             teams.update(team for era in (entry.get("eras") or {}).values() for team in era.get("teams") or [] if team)
         replaced_sides = list(plan["sides"]) if plan else []
-        teams.update(replaced_sides)
+        # Non-playable side archives also contain props, turrets and
+        # vehicles. Require soldiers for armies that actually field them.
+        teams.update(have.intersection(replaced_sides))
 
         wanted = []
         for map_sides in sides.values():
@@ -502,6 +622,16 @@ def prepare_mod(args):
     finished = set(state["done"])
     addon_entries = map_entries(PUBLIC, maps) if maps else []
     missions = mission_rows(addon_entries, maps, finished)
+    # Include roster and vehicle diagnostics on a resumed preparation too.
+    for row in missions:
+        if not row["plays"]:
+            continue
+        folder = PUBLIC / "maps" / row["map"]
+        entry = json.loads((folder / "map.json").read_bytes())["missions"][row["script"]]
+        problems.extend(entry["mission"].get("problems", []))
+        pack = folder / "vehicles" / row["script"] / "vehicles.json"
+        if pack.is_file():
+            problems.extend(json.loads(pack.read_bytes()).get("problems", []))
     complete = not failures and all(s[0] in finished for s in steps)
     overlay_files, replaced_banks = [], []
     if complete:

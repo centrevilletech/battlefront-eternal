@@ -548,12 +548,12 @@ def catalog_table(table, added):
     return out
 
 
-def era_entry(map_id, letter, era, attacker_side, scripts):
+def era_entry(map_id, letter, era, attacker_side, scripts, mission=None):
     """One era of a map: its two teams' sides (team 1, team 2), the team that
     attacks, and the mission. From the mission script's SetTeamName and
     SetAttackingTeam; where those don't say, the playlist's rule (team 1 is
     the side the letter names)."""
-    mission = map_id + letter
+    mission = mission or map_id + letter
     setup = mission_setup(scripts[mission]) if mission in scripts else {"teams": {}, "attacker": None}
     teams = []
     for team in ("1", "2"):
@@ -584,18 +584,23 @@ def map_catalog(table, scripts, locl, extracted, catalog, load):
     out = []
     for item in table:
         map_id = item["mapluafile"].lower()
+        variant = zero_family.profile().numbered_mission(map_id) if item.get("variant") else None
         eras = {}
         for letter, era, side in SIDE_LETTERS:
             if not item.get(f"side_{letter}") or era in eras:
                 continue
-            entry = era_entry(map_id, letter, era, side, scripts)
+            mission = variant[0] if variant and variant[1] == letter else None
+            entry = era_entry(map_id, letter, era, side, scripts, mission)
             held = extracted.get(map_id) or ()
             entry["extracted"] = entry["mission"] in ([held] if isinstance(held, str) else held)
             eras[era] = entry
+        title = display_text(locl, item["showstr"]) or item["showstr"]
+        if variant:
+            title += f' ({map_id.rsplit("_", 1)[1].upper()})'
         fly = catalog.get(f"{map_id}fly")
         out.append({
             "id": map_id,
-            "name": display_text(locl, item["showstr"]) or item["showstr"],
+            "name": title,
             "extracted": map_id in extracted,
             "eras": eras,
             "fly": f"movies/{fly['file']}" if fly else None,

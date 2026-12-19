@@ -206,6 +206,25 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(zero_lua.calls(zero_lua.load(zero_lua.mission_scripts(self.install.addon.joinpath("addme.script").read_bytes())["addme"]))[-1],
                          ("AddDownloadableContent", ["ABC1", "ABC1i", 4.0]))
 
+    def test_numbered_battles_have_separate_worlds_but_keep_their_script_names(self):
+        import extract
+        write(self.install.addon / "addme.script", addme("ABC1", "QUARRY", ["c2", "c3"]))
+        first = write(self.install.root / "New" / "day.lvl")
+        second = write(self.install.root / "New" / "night.lvl")
+        write(self.install.root / "mission.lvl", scripts(
+            abc1c2=calls_chunk(("ReadDataFile", "dc:New/day.lvl")),
+            abc1c3=calls_chunk(("ReadDataFile", "dc:New/night.lvl"))))
+        table = zero_addon.listed_maps(self.game)
+        maps = map_catalog(table, zero_addon.missions(self.game), {}, {"abc1_c2": ["abc1c2"]}, {}, {})
+        self.assertEqual([m["id"] for m in maps], ["abc1_c2", "abc1_c3"])
+        self.assertEqual([m["name"] for m in maps], ["QUARRY (C2)", "QUARRY (C3)"])
+        self.assertEqual([m["eras"]["cw"]["mission"] for m in maps], ["abc1c2", "abc1c3"])
+        self.assertEqual([m["eras"]["cw"]["extracted"] for m in maps], [True, False])
+        self.assertEqual([zero_addon.map_archive(m["id"], self.game) for m in maps], [first, second])
+        with mock.patch.object(extract, "GAME", self.game):
+            self.assertEqual(extract.map_missions("abc1_c2")["abc1c2"]["era"], "cw")
+            self.assertEqual(list(extract.map_missions("abc1_c3")), ["abc1c3"])
+
     def test_the_catalog_lists_the_add_on_after_the_game_with_its_name_as_written(self):
         table = [{"mapluafile": "GEO1", "showstr": "planets.geonosis.mapname1", "side_r": 1.0}]
         table = catalog_table(table, zero_addon.listed_maps(self.game) + [{"mapluafile": "geo1", "showstr": "again"}])
@@ -275,6 +294,14 @@ class WorldNamedOtherwiseTests(unittest.TestCase):
 
 
 class MissionAudioTests(unittest.TestCase):
+    def test_numbered_addon_sound_folder_is_audio_and_not_a_world(self):
+        bank = "dc:Sound2\\jul.lvl;jul1cw"
+        world = "dc:ABC\\abc1.lvl"
+        chunk = calls_chunk(("ReadDataFile", world), ("ReadDataFile", bank))
+        audio = zero_sound.read_mission_audio(zero_lua.calls(zero_lua.load(chunk)))
+        self.assertEqual(audio["banks"], [bank])
+        self.assertEqual(zero_addon.world_read(chunk), world)
+
     def test_an_add_ons_sound_bank_and_streams(self):
         m = zero_sound.read_mission_audio([("ReadDataFile", ["dc:sound\\tat.lvl;tat3gcw"]), ("ReadDataFile", ["dc:SIDE\\gam.lvl"]),
                                            ("OpenAudioStream", ["dc:sound\\tat.lvl", "tat3"]), ("OpenAudioStream", ["sound\\gcw.lvl", "gcw_vo"])])
@@ -283,6 +310,17 @@ class MissionAudioTests(unittest.TestCase):
 
 
 class GlobalTablesTests(unittest.TestCase):
+    def test_skip_only_an_empty_numeric_loop_before_an_append(self):
+        code = [op("PUSHINT", s=1), op("GETGLOBAL", u=0), op("GETGLOBAL", u=1), op("CALL", a=1, b=1),
+                op("PUSHINT", s=1), op("FORPREP", s=3), op("PUSHINT", s=42), op("SETGLOBAL", u=2),
+                op("FORLOOP", s=-3), op("PUSHINT", s=7), op("SETGLOBAL", u=3), op("END")]
+        chunk = zero_lua.load(lua_chunk(["getn", "maps", "inside", "after"], code))
+        builtins = {"getn": zero_lua.getn}
+        self.assertEqual(zero_lua.global_tables(chunk, {"maps": {}}, builtins), {"maps": {}, "after": 7})
+        self.assertEqual(zero_lua.global_tables(chunk, {"maps": {1.0: "a"}}, builtins), {"maps": ["a"]})
+        self.assertEqual(zero_lua.global_tables(chunk, {}, builtins), {})
+        self.assertEqual(zero_lua.global_tables(chunk), {})
+
     def test_getn_only_when_given(self):
         chunk = zero_lua.load(zero_lua.mission_scripts(addme("ABC1", "ABC", "r"))["addme"])
         self.assertEqual(zero_lua.global_tables(chunk), {}, "no lists to append to, no getn: nothing")

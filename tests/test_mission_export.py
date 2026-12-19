@@ -45,6 +45,37 @@ def scripts(*tables):
 
 
 class MissionTests(unittest.TestCase):
+    def test_only_dummy_melee_lock_and_reload_delays_are_bounded(self):
+        dummy = {'class': 'staff', 'base': 'melee', 'RoundsPerClip': 0, 'ammo': 0,
+                 'LockTime': 9990.4, 'ReloadTime': 99992.0,
+                 'swings': [{'duration': 1000.9, 'hit': 1000.4}, {'duration': 1.0, 'hit': .5}]}
+        for change in ({'base': 'rifle'}, {'ammo': 1}, {'RoundsPerClip': -1}, {'LockTime': 1.0}):
+            weapon = {**dummy, **change}
+            extract.bound_melee_delays(weapon)
+            self.assertEqual(weapon, {**dummy, **change})
+        extract.bound_melee_delays(dummy)
+        self.assertEqual((dummy['LockTime'], dummy['ReloadTime']), (3600, 3600))
+        self.assertEqual(dummy['swings'], [{'duration': 60, 'hit': 60}, {'duration': 1, 'hit': .5}])
+
+    def test_addon_heroes_and_mixed_case_soldiers_in_a_dedicated_archive(self):
+        team = {'classes': [['rep_inf_Cadet', 4]], 'hero': 'rep_inf_jedi'}
+        with mock.patch.object(extract.zero_addon, 'missions', return_value={'x': b'x'}), \
+                mock.patch.object(extract.zero_addon, 'is_mod_run', return_value=True), \
+                mock.patch.object(extract, 'mission_setup', return_value={'teams': {'1': team}}), \
+                mock.patch.object(extract, 'archive_classes', return_value={'rep_inf_cadet', 'rep_inf_jedi'}):
+            self.assertEqual(extract.playable_units('custom'), ['rep_inf_Cadet', 'rep_inf_jedi'])
+
+    def test_only_omit_a_missing_addon_class_when_its_army_has_another(self):
+        roster = [['x_old', 2], ['x_new', 3], ['x_extra', 2], ['x_Cadet', 1], ['stock_other', 1]]
+        battle = {'sides': ['x', 'extra', 'y'], 'teams': {
+            '1': {'classes': roster}, '2': {'classes': [['y_last', 3]]}}}
+        classes = {'x': {'x_new', 'x_cadet'}, 'extra': {'x_extra'}, 'y': set()}
+        with mock.patch.object(extract, 'archive_classes', side_effect=classes.get):
+            extract.check_addon_roster('testc2', battle, {'x', 'y'})
+        self.assertEqual(battle['teams']['1']['classes'], roster[1:])
+        self.assertEqual(battle['teams']['2']['classes'], [['y_last', 3]])
+        self.assertEqual(battle['problems'], ['testc2: roster omits missing classes: x_old'])
+
     def missions(self, name, *tables, same=lambda world, name: False):
         patches = scripts(*tables)
         with patches[0], patches[1], patches[2], mock.patch.object(extract, 'same_world', lambda world, map_name: world == map_name or same(world, map_name)):
@@ -123,6 +154,45 @@ class VehicleTests(unittest.TestCase):
         spawns = zero_vehicle.vehicle_spawns([self.PAD], {'1': 'cis', '2': 'gar', '3': 'gun'}, 1, historical=True)
         self.assertEqual(spawns[0]['classes'], {'1': 'cis_hover_aat', '2': 'nab_hover_gianspeeder', '3': 'gun_walk_kaadu'},
                          'teams 1 and 2 read ClassHis*; a local team its own')
+
+    def test_addon_vehicle_reads_take_priority_over_class_prefixes(self):
+        with tempfile.TemporaryDirectory() as root:
+            side = Path(root) / 'Side'
+            side.mkdir()
+            vehicle, army = side / 'vehicles.lvl', side / 'all.lvl'
+            vehicle.touch()
+            army.touch()
+            wanted = {'all_fly_transport', 'all_fly_fighter'}
+            reads = [(side / 'infantry.lvl', ['all_inf_soldier']),
+                     (Path(root) / 'sound' / 'all.lvl', ['all_fly_transport']),
+                     (vehicle, ['ALL_FLY_TRANSPORT']), (vehicle, ['all_fly_fighter'])]
+
+            def archive(prefix):
+                return side / f'{prefix}.lvl'
+
+            self.assertEqual(zero_vehicle.vehicle_side_paths(wanted, reads, archive), [vehicle, army])
+            self.assertEqual(zero_vehicle.vehicle_side_paths(wanted, [], archive), [army])
+
+            other = side / 'imp.lvl'
+            other.touch()
+            usual = [(other, ['imp_walk_tank']), (army, ['all_fly_transport'])]
+            self.assertEqual(zero_vehicle.vehicle_side_paths(wanted | {'imp_walk_tank'}, usual, archive), [army, other])
+
+    def test_addon_shield_needs_no_projectile_only_as_a_secondary(self):
+        shield = {'base': 'shield'}
+        cannon = {'base': 'cannon', 'ordnance': {'base': 'shell'}}
+        self.assertTrue(zero_vehicle.valid_vehicle_weapon(cannon, 0, True))
+        self.assertTrue(zero_vehicle.valid_vehicle_weapon(shield, 1, True))
+        self.assertFalse(zero_vehicle.valid_vehicle_weapon(shield, 0, True))
+        self.assertFalse(zero_vehicle.valid_vehicle_weapon(shield, 1, False))
+        self.assertFalse(zero_vehicle.valid_vehicle_weapon({'base': 'cannon'}, 1, True))
+        self.assertFalse(zero_vehicle.valid_vehicle_weapon(None, 1, True))
+
+    def test_a_missing_vehicle_keeps_the_other_teams_choice_on_the_pad(self):
+        pads = [{"name": "base", "classes": {"1": "old", "2": "fighter"}},
+                {"name": "other", "classes": {"1": "old"}}]
+        self.assertEqual(zero_vehicle.available_spawns(pads, {"fighter": {}}),
+                         [{"name": "base", "classes": {"2": "fighter"}}])
 
     def test_each_battle_has_a_pack_of_its_own(self):
         self.assertEqual(zero_vehicle.pack_file('nab2a'), 'vehicles/nab2a/vehicles.json')

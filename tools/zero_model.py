@@ -424,6 +424,13 @@ def parse_segment(data, body, end, box, swbf2=False):
     vertices = [read_vertex(data, vert_at + i * stride, flags, box) for i in range(count)]
     if any(v["pos"] is None for v in vertices):
         return None
+    if swbf2 and flags & UV and not flags & UV_C:
+        # Some 2005 debris meshes mark unmapped vertices with NaN UVs.
+        # Use the missing-coordinate default without altering the geometry.
+        for vertex in vertices:
+            u, v = vertex["uv"]
+            if not math.isfinite(u) or not math.isfinite(v):
+                vertex["uv"] = (u if math.isfinite(u) else 0.0, v if math.isfinite(v) else 0.0)
     tris = triangles(topology, indices)
     if len(tris) < 3:
         return None

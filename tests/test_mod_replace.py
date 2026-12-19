@@ -300,6 +300,8 @@ class ClassificationAndInventory(unittest.TestCase):
             "bay/bay1.lvl": Path("bay1.lvl"),
         })
         self.assertEqual(plan1["sides"], ["qrk"])
+        shared = zero_mod1.classify_replaces({"fpm/com/scope.lvl": Path("scope.lvl")})
+        self.assertEqual(shared["sides"], ["all", "cis", "imp", "rep"])
         self.assertEqual(plan1["worlds"], ["bay1"])
         self.assertTrue(plan1["common"] and plan1["shell_common"] and plan1["shell_catalog"] and plan1["shell_audio"])
 
@@ -329,6 +331,12 @@ class ClassificationAndInventory(unittest.TestCase):
                 zero_mod_replace.sound_affected_maps({"sound/common.bnk": Path("x")}, base, set()),
                 ["bay1", "bay2"],
             )
+
+            # Only one of the indexed maps belongs to the virtual game.
+            with mock.patch.object(zero_mod1.zero_addon, "map_archive", side_effect=lambda m, game: game / m):
+                touch(root / "bay1")
+                self.assertEqual(zero_mod1.replacement_audio_maps(["bay1", "bay2"], root, {}, set()), ["bay1"])
+                self.assertEqual(zero_mod1.replacement_audio_maps(["bay1"], root, {}, {"bay1"}), [])
 
             touch(pub / ".prepare-mod.json", b"{}")
             touch(pub / "sides/qrk/units.json", b"{}")

@@ -71,6 +71,34 @@ class Swbf2ReaderTests(unittest.TestCase):
         bounds = zero_model.model_bounds(modl, 8, len(modl), swbf2=True)
         self.assertEqual(bounds["box"], [[-5.0, -6.0, -7.0], [5.0, 6.0, 7.0]])
 
+    def test_nonfinite_uvs_use_the_missing_coordinate_default(self):
+        flags = zero_model.POS | zero_model.NORMAL | zero_model.UV
+        uvs = [(float("nan"), float("nan")), (0.25, float("inf")), (-1.0, 2.0)]
+        vertices = b"".join(struct.pack("<8f", i, 2, 3, 0, 1, 0, *uv) for i, uv in enumerate(uvs))
+        data = (chunk(b"IBUF", struct.pack("<I3H", 3, 0, 1, 2))
+                + chunk(b"VBUF", struct.pack("<III", 3, 32, flags) + vertices))
+        part = zero_model.parse_segment(data, 0, len(data), None, swbf2=True)
+        self.assertEqual(part["uvs"], [(0.0, 0.0), (0.25, 0.0), (-1.0, 2.0)])
+        self.assertEqual(part["positions"], [(0, 2, 3), (1, 2, 3), (2, 2, 3)])
+        self.assertEqual(part["indices"], [0, 1, 2])
+
+    def test_long_linear_motion_uses_world_endpoints_and_keeps_offstage_poses_for_rendering(self):
+        from extract_swbf2 import _empty_bounds, _update_motion_bounds
+
+        # Local Z points along world X. A round trip fits despite travelling
+        # 100 km; the separate hiding pose cannot share the wire with the ship.
+        matrix = [0, 0, -1, 0, 0, 1, 0, 0, 1, 0, 0, 0, 10, 20, 30, 1]
+        objects = [{"name": "ship", "class": "carrier", "matrix": matrix}]
+        models = {"carrier": [{"positions": [(3, 4, 0)]}]}
+        clip = {"localTranslation": False, "rotations": [],
+                "positions": [{"type": 1, "value": [0, 0, z]} for z in [0, 50000, 0, -99999]]}
+        motion = {"clips": {"fly": clip}, "hierarchies": [],
+                  "groups": {"intro": {"bindings": [{"object": "ship", "clip": "fly"}]}}}
+        bounds, render = _empty_bounds(), _empty_bounds()
+        _update_motion_bounds(bounds, [motion], objects, models, {}, {}, render_only=render)
+        self.assertEqual(bounds, [[5, 15, 25], [50015, 25, 35]])
+        self.assertEqual(render, [[-99994, 15, 25], [-99984, 25, 35]])
+
     def test_surface_intent_from_native_materials(self):
         z = zero_model
         for raw, double, blend, clip in [

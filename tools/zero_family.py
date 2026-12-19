@@ -73,10 +73,20 @@ class FamilyProfile:
                 return found
         return base / self.program_name
 
+    def numbered_mission(self, map_id):
+        """A numbered 2004 battle has its own map: abc_c2 plays the abcc2 script."""
+        if self.id == SWBF1:
+            match = re.fullmatch(r"(.+)_([rcai])([0-9]+)", map_id)
+            if match:
+                return "".join(match.groups()), match[2]
+        return None
+
     def mission_pattern(self, map_id):
         if self.id == SWBF2:
             return re.escape(map_id) + r"[a-z0-9]_[a-z0-9_]+"
-        return re.escape(map_id) + r"[a-z](_h)?"
+        variant = self.numbered_mission(map_id)
+        usual = re.escape(map_id) + r"[a-z](_h)?"
+        return f"(?:{usual}|{re.escape(variant[0])})" if variant else usual
 
     def archives(self, game):
         """The archives the front end and preparation read under game."""

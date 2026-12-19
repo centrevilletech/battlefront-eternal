@@ -59,6 +59,10 @@ def _fire_points(props):
         elif key == "LightSaberTexture":
             blade["texture"] = value
         elif key == "LightSaberTrailColor":
+            # Vibroblades can explicitly disable an inherited light trail.
+            if value.strip().lower() == "clear":
+                blade["trailColor"] = [0, 0, 0, 0]
+                continue
             # A colour byte each: a mod's "0 0 256 18" means full blue.
             blade["trailColor"] = [min(max(int(c), 0), 255) for c in value.split()]
     yield model, hand, socket, blade

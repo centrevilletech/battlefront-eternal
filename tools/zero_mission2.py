@@ -446,7 +446,14 @@ def world_reads(manifest, own=None):
             continue
         spelling = read_spelling(args[0], own)
         parts = plain_spelling(spelling).split("/")
-        if len(parts) != 2 or parts[0] in NOT_WORLD_FOLDERS or not parts[1].endswith(".lvl") or parts[1] == SKY_ARCHIVE:
+        # Some packs put a level's world, sound and loading screen in
+        # sibling directories. Their Core files supply shared resources.
+        if len(parts) == 4 and parts[0] == "levels" and parts[2] == "world":
+            if not parts[3].endswith(".lvl"):
+                continue
+        elif (len(parts) != 2 or parts[0] in NOT_WORLD_FOLDERS or not parts[1].endswith(".lvl")
+              or parts[1] == SKY_ARCHIVE or (parts[0] == "core" and parts[1] in
+                  {"ingame.lvl", "common.lvl", "fpanimset.lvl", "mapmask.lvl"})):
             continue
         names = found.setdefault(spelling, [])
         names.extend(n for n in (s.lower() for s in args[1:] if isinstance(s, str)) if n not in names)

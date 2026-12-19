@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-from extract import animated_prop_animation, placed_attachments, rig_parts, upright_xfrm
+from extract import animated_prop_animation, placed_attachments, prop_animation_bank, rig_parts, upright_xfrm
 from xform import IDENTITY, mat4, mul
 
 
@@ -134,6 +134,13 @@ class PlacedAttachments(unittest.TestCase):
         # A yaw-only hardpoint (Jabba's bed) passes through unchanged.
         yaw = mat4([0, 0, -1, 0, 1, 0, 1, 0, 0, 5, 6, 7])
         self.assertEqual(upright_xfrm(yaw), [0, 0, -1, 0, 1, 0, 1, 0, 0, 5, 6, 7])
+
+    def test_door_prefers_its_named_animation_bank_with_model_as_fallback(self):
+        own = chunk(b"ucfb", chunk(b"zaa_", chunk(b"NAME", b"door_b\0")))
+        shared = chunk(b"ucfb", chunk(b"zaa_", chunk(b"NAME", b"Door\0")))
+        self.assertEqual(prop_animation_bank([own, shared], "door_b", "door"), (shared, ["Door"]))
+        self.assertEqual(prop_animation_bank([own], "door_b", "door"), (own, ["door_b"]))
+        self.assertEqual(prop_animation_bank([own], "other"), (None, []))
 
     def test_animated_prop_animation_parsing(self):
         jabba = {"base": "animatedprop", "props": [("Animation", "idle"), ("Animation", "grab"), ("AnimationTrigger", "grab hp_hotspot 3.0")]}

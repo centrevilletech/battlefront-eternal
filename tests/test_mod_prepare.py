@@ -6,6 +6,7 @@ library already holds left to it. Nothing retail: folders, listings, manifests
 and text are made here."""
 import json
 import os
+import struct
 import sys
 import tempfile
 import unittest
@@ -116,6 +117,32 @@ class Missions(unittest.TestCase):
         self.assertEqual(assets["sound"], ["gld1cw"])
         self.assertEqual(zero_mod2.dc_sides(manifest), {"qrk"})
 
+    def test_a_random_setup_loads_alternative_units_from_only_its_own_army(self):
+        from test_addon_import import chunk, ucfb
+
+        def script(name, *values):
+            constants = b"".join(b"\x04" + (len(n) + 1).to_bytes(4, "little") + n + b"\0" for n in values)
+            body = b"\x1bLua\x50\x01\x04\x04" + constants
+            return chunk(b"scr_", chunk(b"NAME", name + b"\0") + chunk(b"BODY", body))
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            archive = touch(root / "mission.lvl", ucfb(
+                script(b"Choose", b"random", b"red", b"Blue", b"absent", b"blue"),
+                script(b"Unused", b"random", b"red", b"green"),
+                script(b"Fixed", b"red", b"green")))
+            army = ucfb(*(chunk(b"entc", chunk(b"TYPE", name + b"\0")) for name in (b"red", b"blue", b"green")))
+            touch(root / "army.lvl", army)
+            touch(root / "other.lvl", army)
+            manifest = self.manifest(["dc:SIDE/army.lvl", "RED"], ["dc:SIDE/other.lvl", "green"],
+                                     ["SIDE/stock.lvl", "red"])
+            manifest["loaded_scripts"] = ["x", "choose", "Fixed"]
+            names = zero_mod2._random_script_names(archive)
+            expanded = zero_mod2._include_random_units(manifest, names, root, {})
+            self.assertEqual(zero_mission2.mission_assets(expanded, "gld")["sides"],
+                             {"army": ["red", "blue"], "other": ["green"], "stock": ["red"]})
+            self.assertEqual(manifest["calls"][0]["args"], ["dc:SIDE/army.lvl", "RED"])
+
     def test_an_army_read_from_the_game_and_the_add_on_is_one_archive_of_both(self):
         manifest = self.manifest(["SIDE\\qrk.lvl", "qrk_one"], ["dc:SIDE\\qrk.lvl", "qrk_two"], ["SIDE\\bnd.lvl"])
         self.assertEqual(zero_mod2.game_sides(manifest), {"qrk", "bnd"})
@@ -204,6 +231,23 @@ class Missions(unittest.TestCase):
                 self.assertNotIn("addOn", mission)
             self.assertEqual((game / "shell.lvl").read_bytes(), b"stock")
 
+    def test_addon_multiplayer_can_use_its_own_script_on_the_same_map(self):
+        common = {"mapluafile": "GLD%s_%s", "era_g": 1, "mode_con_g": 1}
+        solo = {**common, "era_b": 1, "mode_con_b": 1}
+        online = {**common, "era_m": 1, "mode_con_m": 1}
+        listing = {"lists": {"sp_missionselect_listbox_contents": [solo],
+                             "mp_missionselect_listbox_contents": [online, online]}}
+        addon = zero_addon.AddOn("gld", Path("GLD"), Path("."), Path("addme.script"))
+        held = {f"gld{letter}_con": b"" for letter in "gbm"}
+        with mock.patch.object(zero_mod2, "read_addon_listing", return_value=listing), \
+                mock.patch.object(zero_mod2, "child", return_value=Path("mission.lvl")), \
+                mock.patch.object(Path, "read_bytes", return_value=b""), \
+                mock.patch("zero_scripts2.script_index", return_value=held):
+            rows, problems = zero_mod2.addon_missions(addon, zero_mission2.with_extended_tables(self.TABLES))
+        self.assertEqual(problems, [])
+        self.assertEqual([(r["script"], r["online"]) for r in rows],
+                         [("gldg_con", True), ("gldb_con", False), ("gldm_con", True)])
+
     def test_the_missions_offered_are_those_listed_held_and_declared(self):
         entry = {"mapluafile": "GLD%s_%s", "era_c": 1, "era_g": 1, "mode_con_c": 1, "mode_ctf_c": 1, "mode_con_g": 1}
         stock = {"mapluafile": "BAY%s_%s", "era_c": 1, "era_g": 1, "mode_con_c": 1, "mode_con_g": 1}
@@ -268,6 +312,52 @@ class Worlds(unittest.TestCase):
     def entry(self, map_id, script, *paths):
         return ({"map": map_id, "script": script, "addOn": "qq9"}, self.manifest(script, *paths), self.own,
                 self.own / "mission.lvl")
+
+    def test_nested_world_reads_exclude_shared_resources_and_keep_the_overlay(self):
+        entry = self.entry("hall", "hallg_con", ["dc:Core/ingame.lvl"], ["dc:Core/mapmask.lvl", "mapmask"],
+                           ["dc:Levels/Grove/Sound/hall.lvl"], ["dc:Levels/Grove/World/hall.lvl"],
+                           ["dc:Levels/Grove/World/extra.lvl", "hall_conquest"])
+        for name in ["hall", "extra"]:
+            touch(self.own / "Levels/Grove/World" / f"{name}.lvl")
+        plans, _, problems = zero_mod2.world_plans([entry], self.game)
+        self.assertEqual(problems, [])
+        worlds = plans["hall"]["worlds"]
+        self.assertEqual([w["read"] for w in worlds],
+                         ["dc:levels/grove/world/hall.lvl", "dc:levels/grove/world/extra.lvl"])
+        self.assertEqual(worlds[1]["key"], "world.levels.grove.world.extra")
+
+    def test_nested_armies_can_be_shared_across_addons_without_colliding(self):
+        addon = zero_addon.mod_add_ons()[0]
+        joined = Path(self.tmp.name) / "joined"
+        joined.mkdir()
+        one = touch(self.own / "Entity/Guard/Reed.lvl", b"first")
+        two = touch(self.own / "Entity/Locals/Reed.lvl", b"second")
+        own = self.manifest("hallg_con", ["dc:entity/guard/reed.lvl", "sentry"],
+                            ["dc:entity/locals/reed.lvl", "scout"])
+        shared = self.manifest("groveg_con", ["../../addon/QQ9/data/_LVL_PC/Entity/Guard/Reed.lvl", "sentry"])
+        own = zero_mod2._entity_sides(own, addon, {"qq9": addon}, joined)
+        shared = zero_mod2._entity_sides(shared, None, {"qq9": addon}, joined)
+        sides = zero_mission2.mission_assets(own, "hall")["sides"]
+        self.assertEqual(list(sides.values()), [["sentry"], ["scout"]])
+        self.assertEqual([(joined / f"{name}.lvl").read_bytes() for name in sides], [one.read_bytes(), two.read_bytes()])
+        self.assertEqual(zero_mod2.dc_sides(shared), {next(iter(sides))})
+
+    def test_a_missing_mode_package_is_reported_for_its_mission_alone(self):
+        body = struct.pack("<4sIII", b"lvl_", 8, fnv1a("hall_flag"), 0)
+        world = touch(self.own / "QQ9/hall.lvl", struct.pack("<4sI", b"ucfb", len(body)) + body)
+        plan = {"worlds": [{"path": str(world)}]}
+        cache = {}
+        self.assertEqual(zero_mod2._missing_world_layers(plan, ["hall_flag"], cache), [])
+        self.assertEqual(zero_mod2._missing_world_layers(plan, ["hall_flag", "hall_duel"], cache), ["hall_duel"])
+        self.assertEqual(zero_mod2._missing_world_layers(plan, [], cache), [])
+
+    def test_addon_read_of_missing_game_side_does_not_schedule_a_phantom_army(self):
+        manifest = self.manifest("qq9g_con", ["SIDE/absent.lvl"], ["SIDE/qrk.lvl", "qrk_soldier"])
+        touch(self.game / "SIDE/qrk.lvl")
+        problems = []
+        result = zero_mod2._sanitize_addon_manifest(manifest, zero_addon.mod_add_ons()[0], self.game, {}, problems)
+        self.assertEqual(zero_mod2.game_sides(result), {"qrk"})
+        self.assertIn("absent.lvl", problems[0])
 
     def test_a_mission_reads_its_worlds_in_order_and_its_sky_apart(self):
         manifest = self.manifest("qq12g_ass", ["ingame.lvl"], ["SIDE\\qrk.lvl", "qrk_fly"], ["sound\\qqq.lvl;qq1gcw"],

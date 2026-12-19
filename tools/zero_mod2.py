@@ -29,7 +29,9 @@ never run.
 
 import hashlib
 import json
+import mmap
 import os
+import re
 import tempfile
 import threading
 import time
@@ -69,7 +71,7 @@ RECEIPT = ".prepare-mod.json"
 # (world_plans), and a replaced space sky prepares the space maps again; and v1.3 extra eras/modes/missions,
 # scoped per-addon sides, companion interface HUD/audio config.
 # 7 includes missions offered by a replacement shell and the add-on's era and mode labels.
-RECEIPT_VERSION = 7
+RECEIPT_VERSION = 8
 # The Shader Patch settings a mod ships, and the post effects prepared from them.
 SHADER_PATCH = "BFE_MOD_SHADER_PATCH"
 MOD_NAME = "BFE_MOD_NAME"
@@ -239,7 +241,17 @@ def addon_missions(add_on, tables, stock_maps=(), stock_scripts=()):
     archive = child(add_on.root, "mission.lvl")
     held = script_index(archive.read_bytes()) if archive else {}
     rows, problems = [], []
-    for row in list_missions({**tables, **{name: lists.get(name) or [] for name in ADDON_LISTS}}):
+    # Some add-ons use dedicated scripts for smaller multiplayer battles.
+    # Preserve the single-player list's order and labels for shared scripts.
+    single, multi = ADDON_LISTS
+    online = lists.get(multi) or []
+    missions = list_missions({**tables, single: lists.get(single) or [], multi: online})
+    seen = {row["script"] for row in missions}
+    for row in list_missions({**tables, single: online, multi: online}):
+        if row["script"] not in seen:
+            missions.append(row)
+            seen.add(row["script"])
+    for row in missions:
         if row["script"] not in held:
             if row["script"] in stock_scripts:
                 continue
@@ -320,7 +332,8 @@ def world_plans(missions, game_lvl_pc):
                 if path is None:
                     problems.append(f"{map_id}: {spelling} is read by its missions but is not there")
                     continue
-                folder, _, file = plain(spelling).partition("/")
+                folder, _, file = plain(spelling).rpartition("/")
+                folder = folder.replace("/", ".")
                 world_key = None
                 if worlds:
                     world_key, n = f"world.{folder}.{file[:-4]}", 2
@@ -405,6 +418,93 @@ def game_sides(manifest):
     return found
 
 
+def _random_script_names(archive):
+    """Identifier constants in compiled setup scripts that choose between alternatives at random."""
+    from zero_scripts2 import script_index
+    choices = {}
+    for script, body in script_index(archive.read_bytes()).items():
+        if not body or not body.startswith(b"\x1bLua\x50\x01\x04\x04"):
+            continue
+        # PC Lua 5.0 string constants, as in zero_mission2.layer_name_parts.
+        names = dict.fromkeys(value.decode("ascii").lower() for size, value in
+                              re.findall(rb"\x04(.{4})([A-Za-z0-9_]+)\x00", body, re.DOTALL)
+                              if int.from_bytes(size, "little") == len(value) + 1)
+        if "random" in names:
+            choices[script] = tuple(names)
+    return choices
+
+
+def _include_random_units(manifest, scripts, side_dir, side_classes):
+    """The recorder sees one roll. A different seed can choose another class in the same script.
+    Append only alternatives that the add-on army itself defines, after its recorded requests."""
+    from zero_mission2 import read_spelling
+    from zero_swbf2 import read_all_classes
+    choices = [scripts[name.lower()] for name in manifest.get("loaded_scripts", []) if name.lower() in scripts]
+    if not choices:
+        return manifest
+    calls = []
+    for call in manifest["calls"]:
+        args = call["args"]
+        if call["name"] == "ReadDataFile" and args:
+            path = read_spelling(args[0])
+            if path.startswith("dc:side/") and path.endswith(".lvl") and path.count("/") == 1:
+                requested = {name.lower() for name in args[1:] if isinstance(name, str)}
+                candidates = dict.fromkeys(name for group in choices if requested.intersection(group)
+                                           for name in group if name not in requested)
+                side = side_dir / path.split("/")[1]
+                if candidates and side.is_file():
+                    if side not in side_classes:
+                        side_classes[side] = {name.lower() for name in read_all_classes(side.read_bytes())["entc"]}
+                    extra = [name for name in candidates if name in side_classes[side]]
+                    if extra:
+                        call = {**call, "args": [*args, *extra]}
+        calls.append(call)
+    return {**manifest, "calls": calls}
+
+
+def _entity_sides(manifest, add_on, owners, joined):
+    """Give nested Entity/<group>/<army>.lvl reads ordinary scoped side names.
+    Missions of another add-on can request exactly the same archive."""
+    calls = []
+    for call in manifest.get("calls", []):
+        args = call.get("args") or []
+        if call.get("name", call.get("function")) == "ReadDataFile" and args and isinstance(args[0], str):
+            raw, sep, suffix = args[0].partition(";")
+            path, explicit = zero_addon.normalize_addon_path(raw)
+            match = re.fullmatch(r"dc:entity/([a-z0-9_]+)/([a-z0-9_]+)\.lvl", path.lower())
+            owner = owners.get(explicit) if explicit else add_on
+            if match and owner:
+                group, side = match.groups()
+                source = child(owner.root, "entity", group, f"{side}.lvl")
+                if source and source.is_file():
+                    key = hashlib.sha256(f"{owner.name}/{group}".encode()).hexdigest()[:16]
+                    target = f"entity_{key}__{side}.lvl"
+                    destination = joined / target
+                    if not destination.exists():
+                        destination.write_bytes(source.read_bytes())
+                    call = {**call, "args": [f"dc:SIDE/{target}{sep}{suffix}", *args[1:]]}
+        calls.append(call)
+    return {**manifest, "calls": calls}
+
+
+def _missing_world_layers(plan, requested, cache):
+    """Check named packages once per primary world. Leave malformed archives to the map reader."""
+    from ucfb import named_subarchives, root_section
+    from zero_hash import fnv1a
+
+    if not requested or not plan or not plan.get("worlds"):
+        return []
+    path = Path(plan["worlds"][0]["path"])
+    if path not in cache:
+        cache[path] = None
+        if path.stat().st_size:
+            with path.open("rb") as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
+                if root_section(data):
+                    cache[path] = {key for key, _, _ in named_subarchives(data)}
+    available = cache[path]
+    return [name for name in requested if available is not None and fnv1a(name) not in available]
+
+
 def _sanitize_addon_manifest(manifest, add_on, active_lvl_pc, scoped_sides, problems):
     """Rewrite an add-on mission manifest's ReadDataFile requests so relative add-on paths
     use `dc:`, colliding per-addon sides resolve to their isolated `<addon>__<side>` archives,
@@ -433,7 +533,7 @@ def _sanitize_addon_manifest(manifest, add_on, active_lvl_pc, scoped_sides, prob
                 target_side = scoped_sides[side]
                 new_calls.append({**call, "args": [f"dc:SIDE/{target_side}.lvl{tail}", *args[1:]]})
                 continue
-            if is_dc:
+            if is_dc or not child(active_lvl_pc, "side", f"{side}.lvl"):
                 if child(add_on.root, "side", f"{side}.lvl"):
                     new_calls.append({**call, "args": [f"dc:SIDE/{side}.lvl{tail}", *args[1:]]})
                 elif child(active_lvl_pc, "side", f"{side}.lvl"):
@@ -786,19 +886,32 @@ def prepare_mod(args):
         # Second pass: each add-on mission's manifest reads its scoped sides and drops missing optional
         # archives; a mission world_plans moved is prepared on its own map, keeping the name it was written for.
         manifests, stock, sides, recorded = {}, set(), {}, []
-        for row, manifest, _, _ in read:
+        script_choices, side_classes, layer_cache = {}, {}, {}
+        for row, manifest, _, archive in read:
             add_on = add_on_by_name.get(row.get("addOn"))
             if add_on is not None:
                 manifest = _sanitize_addon_manifest(manifest, add_on, active_lvl_pc,
                                                     scoped_by_addon.get(add_on.name, {}), problems)
+                manifest = _entity_sides(manifest, add_on, add_on_by_name, joined)
+                if dc_sides(manifest):
+                    if archive not in script_choices:
+                        script_choices[archive] = _random_script_names(archive)
+                    manifest = _include_random_units(manifest, script_choices[archive], joined, side_classes)
             if row["script"] in moved:
                 row = {**row, "map": moved[row["script"]], "nameOf": row["map"]}
             map_id = row["map"]
+            # One advertised mode can request a package that the add-on never shipped.
+            # Keep the other modes on the map and report the exact missing layers.
+            assets = mission_assets(manifest, map_id)
+            missing = _missing_world_layers(plans.get(map_id), assets["layers"], layer_cache)
+            if missing:
+                problems.append(f"{row['script']}: skipped mission with missing world layers {', '.join(missing)}")
+                continue
             manifests.setdefault(map_id, []).append(manifest)
             recorded.append(row)
             own |= dc_sides(manifest)
             stock |= game_sides(manifest)
-            for side, names in mission_assets(manifest, map_id)["sides"].items():
+            for side, names in assets["sides"].items():
                 units = sides.setdefault(side, [])
                 units.extend(name for name in names if name not in units)
 
@@ -1133,13 +1246,14 @@ def prepare_mod(args):
 
         def finish(item, result, started):
             key, phase, label, weight = item[:4]
+            error = "" if result else why(result)
             if result:
                 state["done"] = sorted(set(state["done"]) | {key})
                 save(receipt_path, {**state, "missions": [], "problems": problems, "family": SWBF2})
             else:
-                failures.append({"id": key, "label": label, "error": why(result)})
+                failures.append({"id": key, "label": label, "error": error})
             emit("step", key=key, status="done" if result else "failed", phase=phase, label=label, weight=weight,
-                 seconds=round(time.time() - started, 1))
+                 seconds=round(time.time() - started, 1), error=error)
 
         pending = []
         for item in steps:

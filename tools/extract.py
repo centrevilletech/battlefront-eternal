@@ -462,7 +462,9 @@ def map_missions(name):
             setup = mission_setup(chunk)
         except Exception:  # noqa: BLE001 - one odd script must not stop the rest
             continue
-        setup["era"] = MISSION_ERAS.get(mission[len(name)])
+        variant = zero_family.profile().numbered_mission(name)
+        letter = variant[1] if variant and variant[0] == mission else mission[len(name)]
+        setup["era"] = MISSION_ERAS.get(letter)
         setup["historical"] = mission.endswith("_h")
         world = mission_world(chunk)
         if world and not same_world(world, name):
@@ -1070,6 +1072,19 @@ def objective_post(entry, cls, record, add_anims, animations):
         entry["fx"] = fx
 
 
+def prop_animation_bank(archives, model, requested=None):
+    """Several doors can use one animation bank with different models.
+    Resolve AnimationName first, then the model's own bank."""
+    from ucfb import node_name, nodes
+    for target in dict.fromkeys(((requested or model).lower(), model.lower())):
+        for archive in archives:
+            names = [node_name(archive, b, e) for b, e in nodes(archive, b"zaa_")]
+            matches = [name for name in names if name and name.lower() == target]
+            if matches:
+                return archive, matches
+    return None, []
+
+
 def write_props(records, classes, live, models, skeletons, archives, out, locl=None, soldier_shapes=None):
     """props.json and props.bin: each live object's rig (bones and parts) and
     each placed instance with its class settings (and a turret's weapons).
@@ -1099,14 +1114,13 @@ def write_props(records, classes, live, models, skeletons, archives, out, locl=N
     animations = {}
     anim_floats = array.array("f")
 
-    def add_anims(model, anim):
+    def add_anims(model, anim, requested=None):
         if model in animations:
             return
         animations[model] = None
         skeleton = skeletons.get(model)
         if not skeleton:
             return
-        from ucfb import node_name, nodes
         actions = {anim["idle"], "idle", "grab", "grab1", "grab2", "open", "close", "activate"}
         actions |= set(anim.get("clips") or [])
         actions |= {t["action"] for t in anim.get("triggers") or ([anim["trigger"]] if anim.get("trigger") else [])}
@@ -1114,10 +1128,9 @@ def write_props(records, classes, live, models, skeletons, archives, out, locl=N
         for action in actions:
             names[crc(action.capitalize())] = action
             names[crc(action)] = action
-        source = next((a for a in archives if any(node_name(a, b, e).lower() == model.lower() for b, e in nodes(a, b"zaa_"))), None)
-        if not source:
+        source, banks = prop_animation_bank(archives, model, requested)
+        if source is None:
             return
-        banks = [node_name(source, b, e) for b, e in nodes(source, b"zaa_") if node_name(source, b, e).lower() == model.lower()]
         import tempfile
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
@@ -1247,7 +1260,7 @@ def write_props(records, classes, live, models, skeletons, archives, out, locl=N
             anim = animated_prop_animation(cls)
             if anim:
                 entry["animation"] = anim
-                add_anims(model, anim)
+                add_anims(model, anim, class_prop(cls, "AnimationName"))
         if destructible_post(cls):
             objective_post(entry, cls, record, add_anims, animations)
         if base == "trap":
@@ -1313,6 +1326,28 @@ def write_props(records, classes, live, models, skeletons, archives, out, locl=N
         print(f"  placed items {len(items)}: {sorted({i['class'] for i in items})}", flush=True)
     return ({part["texture"] for parts in records_out.values() for part in parts} | hud | fx_textures
             | {part["texture"] for parts in extras.values() for part in parts})
+
+
+def check_addon_roster(mission, setup, own):
+    """Some add-on scripts still list a unit removed from their army.
+    Keep the army's defined choices, including classes in a separate archive.
+    Never make an army disappear to accommodate an incomplete roster."""
+    sides = set(setup.get("sides", []))
+    for team in setup["teams"].values():
+        roster = team.get("classes", [])
+        missing = set()
+        for unit, _ in roster:
+            prefix = unit.split("_", 1)[0].lower()
+            if prefix not in own or prefix not in sides:
+                continue
+            if any(unit in archive_classes(side) or unit.lower() in archive_classes(side) for side in sides):
+                continue
+            if any(sibling in archive_classes(prefix) for sibling, _ in roster):
+                missing.add(unit)
+        if missing:
+            team["classes"] = [row for row in roster if row[0] not in missing]
+            setup.setdefault("problems", []).append(
+                f"{mission}: roster omits missing classes: {', '.join(sorted(missing))}")
 
 
 def extract_map(name, shared, sides):
@@ -1578,6 +1613,9 @@ def extract_map(name, shared, sides):
     holo_class = classes.get(class_prop(post_class, "HoloOdf", "")) if post_class else None
     battles = {}
     for mission, setup in map_missions(name).items():
+        own = zero_addon.mod_sides()
+        if own:
+            check_addon_roster(mission, setup, own)
         # Each team's display name, from its side (the prefix of its classes).
         for team in setup["teams"].values():
             prefix = (team.get("classes") or [[""]])[0][0].split("_")[0]
@@ -1823,14 +1861,17 @@ def playable_units(side):
     """
     found = []
     scripts = zero_addon.missions(GAME)
+    # Add-ons can load soldiers and heroes from a dedicated archive whose
+    # name differs from their class prefix.
+    addon_classes = archive_classes(side) if zero_addon.is_mod_run() else ()
     if scripts:
         for name in sorted(scripts):
             for team in mission_setup(scripts[name])["teams"].values():
                 for cls, _ in team.get("classes", []):
-                    if (cls.startswith(side + "_") or cls in archive_classes(side)) and cls not in found:
+                    if (cls.startswith(side + "_") or cls in archive_classes(side) or cls.lower() in addon_classes) and cls not in found:
                         found.append(cls)
                 hero = team.get("hero")
-                if hero and hero.startswith(side + "_") and hero not in found:
+                if hero and (hero.startswith(side + "_") or hero in addon_classes or hero.lower() in addon_classes) and hero not in found:
                     found.append(hero)
     # Missions may rely on the engine's faction fallback instead of
     # SetHeroClass. Snow Luke is a separate stock content variant.
@@ -1856,6 +1897,23 @@ def archive_classes(side):
     return ARCHIVE_CLASSES[side]
 
 
+def bound_melee_delays(weapon):
+    """Some add-ons disable melee attacks with sentinel delays on the
+    lock, reload and swing. Use the longest times the simulation accepts."""
+    if weapon.get("base") != "melee" or weapon.get("RoundsPerClip") != 0 or weapon.get("ammo"):
+        return
+    keys = ("LockTime", "ReloadTime")
+    limit = 3600.0  # MAX_WEAPON_DELAY in sim/src/combat/defs.rs
+    if all(isinstance(weapon.get(k), (float, int)) and math.isfinite(weapon[k]) and weapon[k] > limit for k in keys):
+        print(f"  {weapon['class']}: limiting dummy melee delays to 3600s and swings to 60s", flush=True)
+        for key in keys:
+            weapon[key] = limit
+        for swing in weapon.get("swings", []):
+            for key in ("duration", "hit"):
+                if math.isfinite(swing[key]) and swing[key] > 60:
+                    swing[key] = 60.0
+
+
 def extract_side(side, units, shared):
     """A side's playable units from its archive: each one's class, body,
     first-person arms, and weapons. Bodies go to actors/<model>, arms rigs to
@@ -1874,6 +1932,7 @@ def extract_side(side, units, shared):
     for archive in shared:
         collect_models(archive, models, skeletons)
     entities = weapon_classes(data, b"entc")
+    addon = zero_addon.is_mod_run()
     locl = zero_addon.localization(GAME)
 
     defs = {}
@@ -1884,11 +1943,16 @@ def extract_side(side, units, shared):
     fp_done = set()
     skeleton = fp_skeleton = None
     for unit in units:
-        unit_class = soldier_class(data, unit)
+        # The game's archive names are case-insensitive. Mod scripts and
+        # ODFs often retain capitals where the compiled keys are lower case.
+        source = unit.lower() if addon and unit not in entities else unit
+        unit_class = soldier_class(data, source)
         if not unit_class:
             print(f"  {unit}: no such class", flush=True)
             continue
         model_name = unit_class.get("GeometryName") or ""
+        if addon and model_name not in models and model_name.lower() in models:
+            model_name = model_name.lower()
         actor = write_actor(models, skeletons, model_name, out / "actors")
         if not actor:
             continue
@@ -1916,7 +1980,7 @@ def extract_side(side, units, shared):
         # first two underscores as dots (rep_weap_inf_rifle is
         # weapons.rep.weap.inf_rifle).
         weapons = []
-        for slot in loadout((entities.get(unit) or {"props": []})["props"]):
+        for slot in loadout((entities.get(source) or {"props": []})["props"]):
             chain = weapon_chain([data, *shared], slot["weapon"])
             if chain:
                 weapons.append({**slot, **chain})
@@ -1929,6 +1993,8 @@ def extract_side(side, units, shared):
                 weapons.append({"slot": n + 1, "weapon": section["WeaponName"], "ammo": int(float(section.get("WeaponAmmo", 0))),
                                 "channel": int(float(section.get("WeaponChannel", n))), "aimers": section["aimers"], **chain})
         for w in weapons:
+            if addon:
+                bound_melee_delays(w)
             w["label"] = localize(locl, "weapons." + w["class"].replace("_", ".", 2)) or w["class"]
             # The spawn screen's name for it, without the line break some end in.
             w["displayName"] = weapon_name(locl, w["class"])
@@ -2037,9 +2103,10 @@ def extract_side(side, units, shared):
                 if ordnance.get(key):
                     wanted.add(ordnance[key])
             for key in ("ExplosionExpire", "ExplosionImpact"):
-                for effect_key in ("Effect", "WaterEffect"):
-                    if ordnance.get(key, {}).get(effect_key):
-                        wanted.add(ordnance[key][effect_key])
+                # A named explosion absent from the archives stays a string.
+                blast = ordnance.get(key)
+                if isinstance(blast, dict):
+                    wanted.update(blast[k] for k in ("Effect", "WaterEffect") if blast.get(k))
         if w.get("MuzzleFlashEffect"):
             wanted.add(w["MuzzleFlashEffect"])
         # The arc caster's glow while charging, and its lightning; the
