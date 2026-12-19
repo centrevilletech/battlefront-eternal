@@ -66,7 +66,6 @@
   "bfe-content-native": {
     "clippy::needless_update": 3,
     "clippy::some_filter": 1,
-    "clippy::too_many_arguments": 1,
     "unused_mut": 1
   },
   "bfe-presentation": {
