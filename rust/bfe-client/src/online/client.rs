@@ -136,7 +136,7 @@ impl Client {
             watch_expected: false,
             receiver,
             replay,
-            sender: Box::new({let mut sender=Sender::new(&resources.turns);sender.set_swbf2_models(resources.swbf2_turn_models.clone());sender.aim_scene=Some(resources.shot_aim.clone());sender}),
+            sender: Box::new(Sender::for_battle(resources)),
             endpoint,
             camera: Box::new(camera),
             rotation_probe: None,
@@ -485,17 +485,7 @@ impl World for Client {
             self.sender.yaw = self.replay.fleet.aim[0];
             self.sender.pitch = self.replay.fleet.aim[1];
         }
-        if let Some(body) = &self.replay.displayed {
-            own.position = body.position;
-            own.posture = body.posture as usize;
-            own.air = body.air.map_or(0, |a| a as u8 + 1);
-            self.sender.yaw = body.aim_yaw;
-            self.sender.pitch = body.aim_pitch;
-        }
-        if let Some(walker) = &self.replay.walker {
-            own.position = walker.position;
-        }
-        self.replay.view = [self.sender.yaw, self.sender.pitch];
+        self.replay.follow(&self.receiver, &mut self.sender, &mut own, self.dt);
         // AimView supplies the canonical first-person eye for posture/air.
         // Preview replays only uncorrected pointer deltas on the checkpoint.
         if self.receiver.corrections != 0 {

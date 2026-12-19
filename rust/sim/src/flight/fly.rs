@@ -89,7 +89,7 @@ impl Hull {
         };
         self.step_flight(w, dt, &step);
         self.step_flyer_regions(w, dt);
-        // A bot presses the lock whenever he holds none; a person by his key.
+        // Bots request a lock when free. A pilot can also toggle by key.
         // (Read after the step: a crash lets the crew go.)
         let request = if self.crewed(0) && network.is_none() { self.flight.lock_id < 0.0 } else { truthy(step.target_lock) };
         self.update_flight_target(w, dt, request);

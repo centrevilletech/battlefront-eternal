@@ -693,6 +693,7 @@ impl Source {
             for offer in source.space.iter().flat_map(|bank| bank.offers()) {
                 source.stage.offer_record(tick, f64::from(offer.schema), f64::from(offer.id), epoch, &offer.payload, offer.state, offer.cadence)?;
             }
+            super::store_world::buffs::take(tick, epoch, store, &w.combat.power_effects, &mut source.stage)?;
             // A 2005 battle's unit and display fields leave with their bodies
             // too, and its mission's and space's with what they describe.
             let complete: &[f64] = &[6., 7., 8., 9., 10., f64::from(crate::movement::soldier::swbf2::body::DISPLAY_SCHEMA),
@@ -701,7 +702,7 @@ impl Source {
                 f64::from(super::mission::TALLY_SCHEMA), f64::from(super::world_anim::SCHEMA),
                 f64::from(super::space::FIGHTER_SCHEMA), f64::from(super::space::FRIGATES_SCHEMA),
                 f64::from(super::space::ORDNANCE_SCHEMA), f64::from(super::space::PROPS_SCHEMA),
-                super::melee::SCHEMA, super::thrown::SCHEMA];
+                super::melee::SCHEMA, super::thrown::SCHEMA, f64::from(super::store_world::buffs::SCHEMA)];
             source.stage.finish(complete); std::mem::swap(stagger, &mut source.stage); Ok(())
         })();
         if result.is_err() { source.summaries.restore_roster_clock(roster_clock); } result

@@ -115,6 +115,7 @@ impl FlightMap {
                 });
             } else {
                 contacts.push(Contact {
+                    post_number: None,
                     subject: id,
                     team: hull.team,
                     map,

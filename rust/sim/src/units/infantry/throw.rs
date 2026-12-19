@@ -456,7 +456,7 @@ impl Hero {
                     packet,
                     origin,
                     hit_point,
-                    push_impulse,
+                    contact::BladePush { impulse: push_impulse, strength: spec.push },
                     Strike {
                         target: life,
                         source: Some(source),

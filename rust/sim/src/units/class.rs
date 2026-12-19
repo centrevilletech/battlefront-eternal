@@ -31,7 +31,7 @@ fn js_string(v: &Value) -> String {
 /// their defaults. An array's numbers count as they are (anything else in it
 /// is no number); a string is split at white space and each part read as
 /// Number reads it.
-fn triple(value: Option<&Value>, defaults: [f64; 3]) -> [f64; 3] {
+pub(crate) fn triple(value: Option<&Value>, defaults: [f64; 3]) -> [f64; 3] {
     let values: Vec<f64> = match value {
         None | Some(Value::Null) => Vec::new(),
         Some(Value::Array(items)) => items.iter().map(|v| if let Value::Number(n) = v { *n } else { f64::NAN }).collect(),

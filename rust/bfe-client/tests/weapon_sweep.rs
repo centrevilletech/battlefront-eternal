@@ -994,17 +994,7 @@ fn check_arc_caster(name: &str, mission: &str) {
     let mut names = Vec::new();
     for t in 0u32..360 {
         let (held, actions) = t.checked_sub(60).map_or((0, 0), |t| input("charge", 0, t, class.game));
-        let tick = battle.runtime.tick() + 1.;
-        let command = ClientCommand {
-            tick,
-            sequence: tick,
-            generation: battle.slot.infantry.map_or(1., |s| s.generation),
-            held, actions, look_count: 1, has_aspect: true, aspect: 16. / 9.,
-            has_mouse_scale: true, mouse_scale: 1., ..Default::default()
-        };
-        let flight = ClientFlightCommand { scale: 1., curve: 1., ..Default::default() };
-        battle.runtime.submit(&command, &ClientLook::default(), &flight, tick - 1., None, false).unwrap();
-        battle.runtime.step_into_slot(&mut battle.slot).unwrap();
+        step_command(&mut battle, held, actions);
         battle.context.world_host_journal(|journal| {
             for record in journal.since(seen) {
                 match record.event {
@@ -1026,5 +1016,92 @@ fn check_arc_caster(name: &str, mission: &str) {
     for effect in names {
         assert_eq!(String::from_utf16(&battle.context.string(effect).unwrap()).unwrap(), "com_sfx_lightning");
     }
+    assert_eq!(battle.runtime.publication_faults().0, 0);
+}
+
+/// The commander carries one Rally charge. The screen and the power must spend
+/// the same round on release, after the initial salvo delay.
+#[test]
+#[ignore = "requires prepared Battlefront II content"]
+fn commander_rally_consumes_the_visible_charge() {
+    let root = PathBuf::from(std::env::var_os("BFE_SWBF2_PREPARED").expect("BFE_SWBF2_PREPARED"));
+    let class = classes(GameFamily::Swbf2, &root).unwrap().into_iter()
+        .find(|c| c.name == "rep_inf_ep3_officer").unwrap();
+    let mut battle = admit(&class, &root, "kam1:cw:con direct").unwrap();
+    let mut changes = Vec::new();
+    for t in 0u32..180 {
+        let (held, actions) = if t == 60 { input("tap", 1, 0, class.game) } else { (0, 0) };
+        step_command(&mut battle, held, actions);
+        battle.context.owned(|world| world.visit_screen_soldiers(|s| {
+            if s.human && s.alive {
+                let weapon = s.slots[1].unwrap();
+                if changes.last().is_none_or(|&(_, rounds)| rounds != weapon.rounds) {
+                    eprintln!("Tick {t} {} {:?} reserve {:?}", weapon.name, weapon.rounds, weapon.reserve);
+                    changes.push((t, weapon.rounds));
+                }
+            }
+        })).unwrap();
+    }
+    assert!(matches!(changes.as_slice(), [(0..=59, Some(1)), (83..=85, Some(0))]), "{changes:?}");
+    assert_eq!(battle.runtime.publication_faults().0, 0);
+}
+
+fn step_command(battle: &mut Battle, held: u32, actions: u32) {
+    let tick = battle.runtime.tick() + 1.;
+    let command = ClientCommand {
+        tick,
+        sequence: tick,
+        generation: battle.slot.infantry.map_or(1., |s| s.generation),
+        held, actions, look_count: 1, has_aspect: true, aspect: 16. / 9.,
+        has_mouse_scale: true, mouse_scale: 1., ..Default::default()
+    };
+    let flight = ClientFlightCommand { scale: 1., curve: 1., ..Default::default() };
+    battle.runtime.submit(&command, &ClientLook::default(), &flight, tick - 1., None, false).unwrap();
+    battle.runtime.step_into_slot(&mut battle.slot).unwrap();
+}
+
+/// PC Kamino Conquest, Clone Trooper. The rifle stopped consuming rounds
+/// during a jump even with fire already held. An airborne tap was discarded,
+/// and a held burst continued after landing without a second press.
+#[test]
+#[ignore = "requires prepared Battlefront II content"]
+fn kamino_clone_rifle_pauses_a_burst_and_discards_an_airborne_tap() {
+    let root = PathBuf::from(std::env::var_os("BFE_SWBF2_PREPARED").expect("BFE_SWBF2_PREPARED"));
+    let class = classes(GameFamily::Swbf2, &root).unwrap().into_iter()
+        .find(|c| c.name == "rep_inf_ep3_rifleman").unwrap();
+    let mut battle = admit(&class, &root, "kam1:cw:con direct").unwrap();
+    let mut last = None;
+    let mut floor = 0.;
+    let mut jumps = 0;
+    let mut above = false;
+    let mut before = false;
+    let mut after = false;
+    for t in 0..300 {
+        let mut actions = 0;
+        if t == 60 || t == 210 { actions |= 1 << ClientAction::Jump as u32; }
+        if t == 30 || t == 217 { actions |= 1 << ClientAction::FirePrimary as u32; }
+        let held = if (30..145).contains(&t) || (217..225).contains(&t) { 1 << ClientHeld::Primary as u32 } else { 0 };
+        step_command(&mut battle, held, actions);
+        let mut sample = None;
+        battle.context.owned(|world| world.visit_screen_soldiers(|s| {
+            if s.human && s.alive {
+                sample = Some((s.position[1], s.slots[0].unwrap().rounds.unwrap()));
+            }
+        })).unwrap();
+        let (height, rounds) = sample.unwrap();
+        if t < 60 { floor = height; }
+        let in_air = height > floor + 0.01;
+        if in_air && !above { jumps += 1; }
+        if t == 217 || t == 224 { assert!(in_air, "tap must be airborne"); }
+        if last.is_some_and(|r| rounds < r) {
+            assert!(!in_air && t < 210, "shot at tick {t}, height {height}, rounds {rounds}");
+            before |= t < 60;
+            after |= jumps == 1;
+        }
+        last = Some(rounds);
+        above = in_air;
+    }
+    assert_eq!(jumps, 2);
+    assert!(before && after && !above);
     assert_eq!(battle.runtime.publication_faults().0, 0);
 }

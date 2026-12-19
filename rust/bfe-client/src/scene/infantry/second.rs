@@ -155,8 +155,9 @@ impl Scene {
                 .elements
                 .copy_from_slice(&camera.snapshot().values[16..32]);
             world.invert();
-            resources.items.hide_piloted_remote = receiver.own.remote.is_some()
-                && (camera.first_person || receiver.own.remote_zoom_step != 0);
+            let droid_eye = receiver.own.remote.is_some()
+                && (camera.first_person || replay.recon.map_or(receiver.own.remote_zoom_step != 0, |d| d.zoom > 1.));
+            resources.items.hide_piloted_remote = droid_eye;
             resources.animation_view(camera);
             let replica_timer = self.bridge.r.core.profile.clock();
             resources.frame(
@@ -292,7 +293,7 @@ impl Scene {
                 );
             }
             let scope_view = if receiver.own.remote.is_some() {
-                camera.first_person
+                droid_eye
             } else {
                 resources.cameras.eye_view
             };
@@ -327,7 +328,7 @@ impl Scene {
                 piloting,
             );
             resources.capture_shot_scene(receiver, replay, camera);
-            if let (false, Some(characters)) = (fixed, &self.characters) {
+            if let (false, Some(characters)) = (fixed || replay.recon.is_some(), &self.characters) {
                 camera.draw_lifted(
                     characters.take_off_lift((receiver.own.id as u32, receiver.own.generation as u32)),
                 );

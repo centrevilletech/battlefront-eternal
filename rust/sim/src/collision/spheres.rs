@@ -677,20 +677,66 @@ fn overlaps_triangle(a: [f64; 3], b: [f64; 3], c: [f64; 3], center: [f64; 3], ra
 /// bvh.shapecast(overlapQuery): whether a triangle of the tree whose node
 /// bounds meet `bounds` comes within the radius of the center.
 fn tree_overlaps(s: &State, tree: usize, bounds: &Bounds, center: [f64; 3], radius_sq: f64, category: u8) -> bool {
+    visit_tree(s, tree, bounds, category, |a, b, c| overlaps_triangle(a, b, c, center, radius_sq))
+}
+
+fn visit_tree(s: &State, tree: usize, bounds: &Bounds, category: u8,
+    mut visit: impl FnMut([f64; 3], [f64; 3], [f64; 3]) -> bool) -> bool {
     let t = &s.trees[tree];
     let mut node = |n: &Bounds| box_intersects(n, bounds);
     match &s.positions[t.positions] {
         Corners::F32(p) => shapecast(t, &mut node, &mut |i| {
             if !tree_mask_matches(t, i, category) { return false; }
             let (a, b, c) = corners(t, p.as_slice(), i);
-            overlaps_triangle(a, b, c, center, radius_sq)
+            visit(a, b, c)
         }),
         Corners::F64(p) => shapecast(t, &mut node, &mut |i| {
             if !tree_mask_matches(t, i, category) { return false; }
             let (a, b, c) = corners(t, p.as_slice(), i);
-            overlaps_triangle(a, b, c, center, radius_sq)
+            visit(a, b, c)
         }),
     }
+}
+
+/// The closest point on a surface inside the sphere. A grazing item needs
+/// the direction away from the edge or face even when its centre ray misses.
+pub(crate) fn closest_surface_masked(s: &mut State, world: usize, center: [f64; 3], radius: f64,
+    enabled: &[u8], category: u8) -> Option<[f64; 3]> {
+    let bounds = sphere_bounds(center, radius);
+    let mut nearest = None;
+    let mut best = radius * radius;
+    let mut consider = |a, b, c| {
+        let point = closest_point_to_point(a, b, c, center);
+        let distance = distance_sq(point, center);
+        if distance < best {
+            best = distance;
+            nearest = Some(point);
+        }
+        false
+    };
+    let w = &s.worlds[world];
+    visit_tree(s, w.tree, &bounds, category, &mut consider);
+    if let Some(grid) = w.grid {
+        let g = &mut s.grids[grid];
+        let p = &s.positions[g.positions];
+        grid_each(g, center, radius, |index, t| {
+            let (a, b, c) = grid_corners(index, p, t);
+            consider(a, b, c)
+        });
+    }
+    for (place, &slot) in w.order.iter().enumerate() {
+        let body = &s.bodies[slot as usize];
+        if enabled[place] == 0 || !box_intersects(&body.bounds, &bounds) { continue; }
+        if body.moving {
+            let local = box_apply_matrix4(&bounds, &body.inverse);
+            visit_tree(s, body.tree, &local, category, |a, b, c| {
+                consider(apply_matrix4(&body.matrix, a), apply_matrix4(&body.matrix, b), apply_matrix4(&body.matrix, c))
+            });
+        } else {
+            visit_tree(s, body.tree, &bounds, category, &mut consider);
+        }
+    }
+    nearest
 }
 
 /// The ground cells (x then z ranges) a sphere's bounds cover, as

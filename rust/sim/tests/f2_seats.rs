@@ -267,6 +267,89 @@ fn network_cycle_swaps_identities_and_look_is_immediate() {
 }
 
 #[test]
+fn a_ground_driver_taking_over_or_leaving_releases_the_previous_controls() {
+    let (mut st, mut p, mut w, h) = setup(2);
+    p.hulls.level_seat_pitch = true;
+    let player = unit(&mut st, 1, true);
+    let bot = unit(&mut st, 2, false);
+    assert!(p.board(&mut st, &mut w, bot, h, 0));
+    let v = st.vehicle.get_mut(h.vehicle).unwrap();
+    v.yaw = 1.0;
+    v.forward_input = -1.0;
+    v.right_input = 0.75;
+    v.yaw_rate = 0.5;
+    v.velocity = [1.0, 0.0, 2.0];
+    assert!(p.board(&mut st, &mut w, player, h, -1));
+    let v = st.vehicle.get(h.vehicle).unwrap();
+    assert_eq!((v.forward_input, v.right_input, v.yaw_rate), (0.0, 0.0, 0.0));
+    assert_eq!(v.velocity, [1.0, 0.0, 2.0]);
+    let driver = seat(&st, player);
+    let gunner = seat(&st, bot);
+    let look = SeatCommand { look: vec![(512.0, 256.0)], mouse_scale: Some(1.0), ..Default::default() };
+    p.network_input(&mut st, driver, &SeatKeys::default(), &look).unwrap();
+    assert!(p.cycle(&mut st, &mut w, player, 1));
+    let v = st.vehicle.get(h.vehicle).unwrap();
+    assert_eq!((v.seats[1].lease, v.seats[1].look_yaw), (Some(driver), Some(0.75)));
+    assert_eq!((v.seats[0].lease, v.seats[0].look_yaw, v.seats[0].look_pitch), (Some(gunner), None, None));
+    assert_eq!(v.seats[0].aim_yaw, v.yaw);
+    assert!(p.cycle(&mut st, &mut w, player, -1));
+    p.network_input(&mut st, driver, &SeatKeys::default(), &look).unwrap();
+    st.unit.get_mut(player.unit).unwrap().intent.r#use = true;
+    p.latch(&mut st, &mut w, 1.0);
+    let v = st.vehicle.get(h.vehicle).unwrap();
+    assert_eq!((v.seats[0].lease, v.seats[0].look_yaw, v.seats[0].aim_yaw), (Some(gunner), None, v.yaw));
+    assert!(st.unit.get(player.unit).unwrap().seat.is_none());
+}
+
+#[test]
+fn a_ground_driver_can_board_when_the_bot_cannot_move_and_reboard_after_respawn() {
+    let (mut st, mut p, mut w, h) = setup(2);
+    p.hulls.level_seat_pitch = true;
+    let mut player = unit(&mut st, 1, true);
+    let bot = unit(&mut st, 2, false);
+    assert!(p.board(&mut st, &mut w, bot, h, 0));
+    w.reject_control = true;
+    assert!(p.board(&mut st, &mut w, player, h, -1));
+    assert!(st.unit.get(bot.unit).unwrap().seat.is_none());
+    let old = seat(&st, player);
+    st.unit.get_mut(player.unit).unwrap().generation += 1.0;
+    p.latch(&mut st, &mut w, 1.0);
+    p.published(&mut st);
+    player.life += 1.0;
+    assert!(p.board(&mut st, &mut w, player, h, -1));
+    let new = seat(&st, player);
+    assert_ne!(old, new);
+    assert!(p.network_input(&mut st, old, &SeatKeys::default(), &SeatCommand::default()).is_none());
+    st.unit.get_mut(player.unit).unwrap().intent.forward = -1.0;
+    p.latch(&mut st, &mut w, 2.0);
+    assert_eq!(st.seat_lease.get(new).unwrap().input.forward, -1.0);
+    assert_eq!(st.vehicle.get(h.vehicle).unwrap().seats[0].lease, Some(new));
+}
+
+#[test]
+fn a_rejected_bot_swap_cannot_orphan_the_players_controls_or_exit() {
+    for start in [0, 1] {
+        let (mut st, mut p, mut w, h) = setup(2);
+        p.hulls.level_seat_pitch = true;
+        let player = unit(&mut st, 1, true);
+        let bot = unit(&mut st, 2, false);
+        assert!(p.board(&mut st, &mut w, player, h, start));
+        assert!(p.board(&mut st, &mut w, bot, h, 1 - start));
+        let rider = seat(&st, player);
+        w.reject_control = true;
+        assert!(p.cycle(&mut st, &mut w, player, 1));
+        assert_eq!(st.vehicle.get(h.vehicle).unwrap().seats[(1 - start) as usize].lease, Some(rider));
+        assert!(st.unit.get(bot.unit).unwrap().seat.is_none());
+        st.unit.get_mut(player.unit).unwrap().intent.buttons[0] = 1.0;
+        p.latch(&mut st, &mut w, 1.0);
+        assert!(st.seat_lease.get(rider).unwrap().input.pressed[0]);
+        st.unit.get_mut(player.unit).unwrap().intent.r#use = true;
+        p.latch(&mut st, &mut w, 2.0);
+        assert!(st.unit.get(player.unit).unwrap().seat.is_none());
+    }
+}
+
+#[test]
 fn a_command_marks_only_its_hull_for_publication() {
     let (mut st, mut p, mut w, h) = setup(2);
     let other = hull(&mut st, &mut p, 2);

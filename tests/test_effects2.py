@@ -21,6 +21,26 @@ def odf(name, base, *pairs):
 
 
 class EffectBindings(unittest.TestCase):
+    def test_soldier_buff_glows_come_from_the_shared_archive_and_respect_overrides(self):
+        catalog = {"entc": {
+            "soldier_a": odf("soldier_a", "soldier"),
+            "parent": odf("parent", "soldier", ("BuffHealthEffect", "mend"), ("BuffDefenseEffect", "ward")),
+            "child": odf("child", "parent", (f"{fnv1a('BuffDefenseEffect'):08x}", "wall"),
+                         ("BuffOffenseEffect", "")),
+            "lamp": odf("lamp", "prop"),
+        }}
+        seeds = [("entc", name) for name in ("soldier_a", "child", "lamp")]
+        nodes = {fnv1a(n): True for n in ("com_sfx_buffed_offense", "com_sfx_buffed_defense",
+                                         "com_sfx_buffed_regen", "wall", "mend")}
+        bound, _, _ = fx.bindings(catalog, seeds, nodes)
+        self.assertEqual(bound, {
+            "entc/soldier_a": {"BuffOffenseEffect": ["com_sfx_buffed_offense"],
+                               "BuffDefenseEffect": ["com_sfx_buffed_defense"],
+                               "BuffHealthEffect": ["com_sfx_buffed_regen"]},
+            "entc/child": {"BuffOffenseEffect": [], "BuffDefenseEffect": ["wall"], "BuffHealthEffect": ["mend"]},
+        })
+        self.assertEqual(fx.bindings(catalog, seeds[:1], {})[0], {}, "no replacement art for an absent archive")
+
     def test_only_reachable_slots_inherit_and_keep_repeated_bindings(self):
         catalog = {
             "entc": {"vane": odf("vane", "prop", ("WeaponName1", "Coil"))},

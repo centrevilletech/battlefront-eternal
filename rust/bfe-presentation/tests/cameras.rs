@@ -134,6 +134,55 @@ fn camera_priority_is_exclusive_and_spawn_overrides_after_the_pre_shake_record()
 }
 
 #[test]
+fn recon_chase_turns_about_the_drawn_droid_even_across_sideways_corrections() {
+    use bfe_presentation::cameras::soldier::{Def, Section};
+    let mut p = fixture();
+    let mut world = World { casts: 0, random: 0, wall: false };
+    let section = Section { center: [0., 0.5, 0.], offset: [0., -0.25, 1.5], tilt: 0., ..Default::default() };
+    let id = p.add_definition(Def { sections: [section; 6], ..Default::default() }).unwrap();
+    p.set_responsive_remote(true);
+    p.input[f::REMOTE_ACTIVE] = 1.;
+    p.input[f::REMOTE_DEF] = id as f64;
+    p.input[f::REMOTE_RESET] = 1.;
+    p.frame::<V8, _>(&mut world);
+    p.input[f::REMOTE_RESET] = 0.;
+    // The previous picture feeds the next camera. A second filter on the
+    // boom or on yaw would leave the pivot to one side after these turns.
+    for (x, yaw, pitch, wall) in [(1., 1.5, 0.35, false), (-1., -3.1, -0.25, true), (0.5, 3.1, 0., false)] {
+        p.input[f::CAMERA_POSITION..f::CAMERA_POSITION + 3].copy_from_slice(&p.output[o::POSITION..o::POSITION + 3]);
+        p.input[f::CAMERA_QUATERNION..f::CAMERA_QUATERNION + 4].copy_from_slice(&p.output[o::QUATERNION..o::QUATERNION + 4]);
+        p.input[f::REMOTE_FEET] = x;
+        p.input[f::REMOTE_YAW] = yaw;
+        p.input[f::REMOTE_PITCH] = pitch;
+        world.wall = wall;
+        ALLOCS.with(|n| n.set(0));
+        TRACK.with(|b| b.set(true));
+        p.frame::<V8, _>(&mut world);
+        TRACK.with(|b| b.set(false));
+        assert_eq!(ALLOCS.with(Cell::get), 0);
+        let view = &p.output[o::INVERSE..o::INVERSE + 16];
+        let side = view[0] * x + view[4] * 0.5 + view[12];
+        let depth = -(view[2] * x + view[6] * 0.5 + view[14]);
+        assert!(side.abs() < 1e-10, "droid drifted sideways by {side}");
+        assert!(depth > 0. && depth <= 1.500001);
+        assert!((view[2] + yaw.sin() * pitch.cos()).abs() < 1e-10);
+        assert!((view[6] + pitch.sin()).abs() < 1e-10);
+        if wall { assert!(depth < 1.); }
+    }
+    p.input[f::REMOTE_FIRST] = 1.;
+    p.input[f::REMOTE_HAS_EYE] = 1.;
+    p.input[f::REMOTE_EYE..f::REMOTE_EYE + 3].copy_from_slice(&[0.5, 1., 0.]);
+    p.input[f::REMOTE_ZOOM] = 3.;
+    p.frame::<V8, _>(&mut world);
+    assert_eq!(&p.output[o::POSITION..o::POSITION + 3], &[0.5, 1., 0.]);
+    assert_eq!(p.output[o::REMOTE_FRESH], 1.);
+    p.input[f::REMOTE_ACTIVE] = 0.;
+    p.input[f::SOLDIER_RESET] = 1.;
+    p.frame::<V8, _>(&mut world);
+    assert_ne!(p.output[o::MODE], 2.);
+}
+
+#[test]
 fn excessive_cold_tables_preserve_admitted_ids_and_a_usable_frame() {
     use bfe_presentation::cameras::{soldier, spawn};
     let content = Content {

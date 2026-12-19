@@ -550,6 +550,19 @@ impl Hull {
         }
     }
 
+    /// Measure the speed into the surface before sliding. A wing scrape
+    /// can have a high airspeed but little speed along the contact normal.
+    fn classic_impact(&self, normal: &Vector3, velocity: &Vector3) -> Option<f64> {
+        let (threshold, scale) = self.flight.config.collision?;
+        let mut up = Y;
+        let mut forward = Z;
+        up.apply_quaternion(&self.quaternion);
+        forward.apply_quaternion(&self.quaternion);
+        Some(crate::movement::soldier::contact_damage(
+            &threshold, &scale, velocity.dot(normal), up.dot(normal), forward.dot(normal),
+        ))
+    }
+
     /// stepFlight's landing: the lift run back, coming to rest on the
     /// ground under its middle (or on the water), its whole hull meeting
     /// what it runs into on its way, its fuselage what it comes down on.
@@ -579,7 +592,10 @@ impl Hull {
             // Run into on its way, it stops there, hurt as it would be in
             // flight.
             let impact = max(0.0, -(along.x - self.position.x) * wall.normal.x - (along.z - self.position.z) * wall.normal.z) / dt;
-            if impact > t.lethal_impact_speed {
+            let motion = Vector3::new(self.velocity.x, 0.0, self.velocity.z);
+            if let Some(amount) = self.classic_impact(&wall.normal, &motion) {
+                self.damage(w, amount, crate::gen::OrdnanceOwner::Null);
+            } else if impact > t.lethal_impact_speed {
                 self.damage(w, f64::INFINITY, crate::gen::OrdnanceOwner::Null);
             } else {
                 let amount = self.max_health * min(t.scrape_damage_limit, pow(impact / t.impact_damage_speed, 2.0));
@@ -766,11 +782,15 @@ impl Hull {
             self.flight.trick_cooldown = t.trick_cooldown;
             let velocity = self.velocity;
             self.position.add_scaled_vector(&velocity, max(0.0, contact.distance - 0.2) / max(speed, 1.0));
-            if impact > t.lethal_impact_speed && impact / speed > t.lethal_impact_cosine {
-                self.damage(w, f64::INFINITY, crate::gen::OrdnanceOwner::Null);
-            } else {
-                let amount = self.max_health * min(t.scrape_damage_limit, pow(impact / t.impact_damage_speed, 2.0));
-                self.damage(w, amount, crate::gen::OrdnanceOwner::Null);
+            let amount = self.classic_impact(&contact.normal, &velocity).unwrap_or_else(|| {
+                if impact > t.lethal_impact_speed && impact / speed > t.lethal_impact_cosine {
+                    f64::INFINITY
+                } else {
+                    self.max_health * min(t.scrape_damage_limit, pow(impact / t.impact_damage_speed, 2.0))
+                }
+            });
+            self.damage(w, amount, crate::gen::OrdnanceOwner::Null);
+            if self.alive && amount.is_finite() {
                 self.velocity.add_scaled_vector(&contact.normal, impact + 2.0);
                 if self.velocity.length_sq() > 1.0 {
                     forward = Z;
@@ -792,5 +812,31 @@ impl Hull {
         let ahead = abs(self.flight.airspeed) * t.terrain_lookahead;
         let position = self.position;
         self.flight.terrain_warning = ahead > 0.0 && self.flight_cast(w, &position, &forward, ahead).is_some();
+    }
+}
+
+#[cfg(test)]
+mod impact_tests {
+    use super::*;
+    use bfe_family::GameFamily;
+
+    #[test]
+    fn bespin_bomber_and_gunship_use_their_own_impact_rules() {
+        let bomber = bfe_content::json::parse(r#"{"settings":{"CollisionThreshold":"5","1a87bacf":"1.5","MaxSpeed":"50"}}"#).unwrap();
+        let gunship = bfe_content::json::parse(r#"{"settings":{"CollisionThreshold":"5","CollisionScale":"2.5","MaxSpeed":"45"}}"#).unwrap();
+        let mut hull = Hull::default();
+        let wall = Vector3::new(0., 0., -1.);
+        hull.flight.config = Config::for_family(&bomber, GameFamily::Swbf1);
+        let damage = |speed| hull.classic_impact(&wall, &Vector3::new(0., 0., speed)).unwrap();
+        assert_eq!(damage(5.), 0.);
+        assert_eq!(damage(30.), 937.5);
+        assert!(damage(hull.flight.config.max_speed) > 2160.);
+        assert_eq!(hull.classic_impact(&Y, &Vector3::new(0., -3., 0.)), Some(0.));
+        assert_eq!(hull.classic_impact(&Y, &Vector3::new(0., -10., 49.)), Some(37.5));
+        assert_eq!(hull.classic_impact(&Y, &Vector3::new(0., -50., 0.)), Some(3037.5));
+        hull.flight.config = Config::for_family(&gunship, GameFamily::Swbf1);
+        assert_eq!(hull.classic_impact(&wall, &Vector3::new(0., 0., 45.)), Some(4000.));
+        hull.flight.config = Config::for_family(&bomber, GameFamily::Swbf2);
+        assert_eq!(hull.classic_impact(&wall, &Z), None);
     }
 }

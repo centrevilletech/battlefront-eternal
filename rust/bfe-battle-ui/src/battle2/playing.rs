@@ -20,6 +20,19 @@ pub(super) fn draw(
 ) {
     // Bound labels attached to instruments before admitting optional lists into the frame.
     p.glyph_limit = 32;
+    if memory.large_map {
+        // The PC chart replaces combat instruments. Damage and the active
+        // control hint still reach the player while the chart is open.
+        hurt(p, v, f, &mut memory.hurt);
+        p.instrument(Instrument::TacticalMap, |p| tactical_map(p, v, f));
+        if let Some(prompt) = v.enter_prompt {
+            p.instrument(Instrument::Prompt, |p| super::space::tooltip(p, prompt));
+        } else if let Some((slot, opacity)) = v.tooltip {
+            p.instrument(Instrument::Prompt, |p| super::space::hint(p, slot, opacity, takeoff_key, pad_hints));
+        }
+        leaving(p, v, f, &mut memory.leaving);
+        return;
+    }
     let body = v.body.as_ref();
     let first = p.surface.batch_mut().count;
     let scoped = v.vehicle.is_none() && v.aim.scope.is_some_and(|name| scope_overlay(p, name));
@@ -118,7 +131,7 @@ pub(super) fn draw(
     if v.mode == super::Mode::SpaceAssault {
         p.instrument(Instrument::Systems, |p| super::space::assault(p, v, f, &mut memory.flashes));
     } else {
-        p.instrument(Instrument::Radar, |p| { radar(p, v, f); });
+        p.instrument(Instrument::Radar, |p| { radar(p, v, f, false); });
     }
     p.instrument(Instrument::Clock, |p| timer(p, v));
     p.instrument(Instrument::Capture, |p| capture(p, v, f));
@@ -532,6 +545,7 @@ fn weapon_mark(slot: Option<&Slot<'_>>) -> u32 {
 /// What the playing screen remembers from one frame to the next.
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Memory {
+    pub(super) large_map: bool,
     pub(super) stats: Stats,
     pub(super) flashes: super::space::Flashes,
     pub(super) leaving: Leaving,
@@ -1522,32 +1536,72 @@ fn enhanced_reticle(
 /// 0.43 as the game's frames show.
 const BACKDROP: Color = [0., 0., 0., 63. / 255.];
 
-fn radar(p: &mut Painter<'_>, v: &BattleView<'_>, f: f32) -> Option<[f64; 4]> {
+fn tactical_map(p: &mut Painter<'_>, v: &BattleView<'_>, f: f32) {
+    super::end::black(p, 0.4);
+    radar(p, v, f, true);
+    let catalog = p.catalog;
+    let limit = p.glyph_limit;
+    p.glyph_limit = 192;
+    if let Some(w) = catalog.layout.named("player1PressSelectToReturn") {
+        p.place(w.pin);
+        let label = catalog.localized(&w.text).unwrap_or("Press Map to return");
+        p.game_text(w, w.at, w.color, format_args!("{label}"));
+    }
+    // Use only objectives visible to this team and player. Bound both the
+    // number of messages and their wrapped lines to the original panel.
+    let panel = catalog.layout.named("player1objectives");
+    let [right, mut top] = panel.map_or([994., 63.], |w| w.at);
+    let width = panel.map_or(357., |w| w.rect[2]).max(1.);
+    p.place([1., 0.]);
+    let setting = Setting { font: "gamefont_small", align: 0, valign: 0, shadow: true, scale: 1., spacing: super::paint::TEXT_SPACING };
+    let step = p.line_height(setting.font);
+    let mut count = 12;
+    for objective in v.objectives.iter().filter(|o| !o.complete && o.audience.includes(v.player, v.team)).take(12) {
+        let text = objective.text.resolve(catalog).trim();
+        if text.is_empty() { continue; }
+        let rows = Rows { at: [right - width, top], width, step, count };
+        let used = p.set_wrapped(setting, rows, [1., 0.9, 0., 1.], format_args!("{text}"));
+        if used >= count { break; }
+        count -= used;
+        top += step * used as f64;
+    }
+    p.glyph_limit = limit;
+}
+
+fn radar(p: &mut Painter<'_>, v: &BattleView<'_>, f: f32, large: bool) -> Option<[f64; 4]> {
     let layout = &p.catalog.layout;
     let w = layout.named("player1map")?;
-    p.place(w.pin);
     let pose = v.vehicle.and_then(|seat| seat.map_pose).or_else(|| {
         v.body.map(|b| super::MapPose {
             map: b.map,
             yaw: b.yaw,
         })
-    })?;
-    let [x, y] = w.at;
-    let r = 0.5 * MAP_ACROSS * w.scale[0].abs();
+    });
+    // A fixed gun may have no heading. It still gets the full chart.
+    if !large && pose.is_none() { return None; }
+    let [x, y] = if large { layout.large_map.unwrap_or([512., 384.]) } else { w.at };
+    p.place(if large { bfe_render::hud_model2::pin([x, y]) } else { w.pin });
+    let r = if large {
+        // The north marker is authored at the rim, relative to the map group.
+        let radius = layout.named("NorthLarge").map_or(0., |n| (n.at[1] - w.at[1]).abs());
+        if radius > 1. { radius.min(PLANE[1] - y).min(y).min(x).min(PLANE[0] - x) } else { 240. }
+    } else { 0.5 * MAP_ACROSS * w.scale[0].abs() };
     let rect = [x - r, y - r, 2. * r, 2. * r];
-    let backdrop = layout.named("BackdropSmall");
+    let backdrop = layout.named(if large { "BackdropLarge" } else { "BackdropSmall" });
     let mask = p.art(backdrop.map_or("map_mask", |art| &art.mask));
     let solid = p.surface.solid_texture();
     p.image(rect, solid, UV, BACKDROP, mask);
-    let center = point(pose.map, f);
+    let player = pose.map(|pose| point(pose.map, f));
+    let center = if large { [0.5; 2] } else { player? };
     // Battlefield facing is (sin yaw, cos yaw) with +Z south and -Z north; rotating
     // the north-up map by (yaw - PI) puts the viewer's facing straight up and turns
     // the map counter-clockwise when the viewer turns right.
-    let heading = f64::from(pose.yaw.angle_at(f)) - std::f64::consts::PI;
+    let bearing = pose.map_or(0., |pose| f64::from(pose.yaw.angle_at(f)) - std::f64::consts::PI);
+    let heading = if large { 0. } else { bearing };
     let (sin, cos) = heading.sin_cos();
     let rotate = |dx: f64, dy: f64| [cos * dx - sin * dy, sin * dx + cos * dy];
     let local = rotate_z(translate(p.matrix, x, y, 0.), heading);
-    let uv = backdrop.map_or(UV, |art| art.uv);
+    let uv = if large { UV } else { backdrop.map_or(UV, |art| art.uv) };
     let span = [[uv[0], uv[2]], [uv[1], uv[3]]].map(|[a, b]| (b - a).abs().clamp(1e-5, 1.));
     let start = [center[0] - span[0] / 2., center[1] - span[1] / 2.];
     let end = [start[0] + span[0], start[1] + span[1]];
@@ -1584,16 +1638,18 @@ fn radar(p: &mut Painter<'_>, v: &BattleView<'_>, f: f32) -> Option<[f64; 4]> {
             }
         }
     }
-    // Both authored meshes point up. Their centre is the player's location in the texture.
-    let mut has_pointer = false;
-    for key in ["PlayerDirectionSmall", "PlayerFOVSmall"] {
-        if let Some(art) = layout.named(key).filter(|w| p.mesh_art(&w.mesh) != 0) {
-            p.image(rect, p.mesh_art(&art.mesh), UV, art.color, mask);
-            has_pointer = true;
+    if !large {
+        // Both authored meshes point up. Their centre is the player's location in the texture.
+        let mut has_pointer = false;
+        for key in ["PlayerDirectionSmall", "PlayerFOVSmall"] {
+            if let Some(art) = layout.named(key).filter(|w| p.mesh_art(&w.mesh) != 0) {
+                p.image(rect, p.mesh_art(&art.mesh), UV, art.color, mask);
+                has_pointer = true;
+            }
         }
-    }
-    if !has_pointer {
-        p.solid([x - 2., y - 7., 4., 11.], WHITE);
+        if !has_pointer {
+            p.solid([x - 2., y - 7., 4., 11.], WHITE);
+        }
     }
     let visible = v.contacts.iter().filter(|c| c.icon != POST_CONTACT).filter_map(|c| {
         let uv = point(c.map, f);
@@ -1635,6 +1691,10 @@ fn radar(p: &mut Painter<'_>, v: &BattleView<'_>, f: f32) -> Option<[f64; 4]> {
             team_color(post.team == v.team)
         };
         p.icon([x + dx - half, y + dy - half, 2. * half, 2. * half], post_art, color);
+        if let Some(number) = post.post_number.filter(|_| large) {
+            let setting = Setting { font: "gamefont_small", align: 2, valign: 1, shadow: true, scale: 0.8, spacing: 0. };
+            p.set_line(setting, [x + dx, y + dy - half], [0.; 2], WHITE, format_args!("{number}"));
+        }
     }
     // The mission script's markers, sized as the script set them (the plane's 10 units at
     // size 1, INFERRED), in their own colour. Out of range they are not shown.
@@ -1663,7 +1723,25 @@ fn radar(p: &mut Painter<'_>, v: &BattleView<'_>, f: f32) -> Option<[f64; 4]> {
         let color = if flag.team == 0 { WHITE } else { team_color(flag.team == v.team) };
         p.icon([x + dx - half, y + dy - half, 2. * half, 2. * half], flag.icon, color);
     }
-    if let Some(north) = layout.named("NorthSmall") {
+    if large {
+        if let Some([u, v]) = player {
+            let [a, b] = [2. * u - 1., 2. * v - 1.];
+            let shrink = r.min((r - 13.) / a.hypot(b).max(1e-6));
+            let [dx, dy] = [a * shrink, b * shrink];
+            let local = rotate_z(translate(local, dx, dy, 0.), -bearing);
+            let pointer = layout.named("PlayerFOVLarge").map_or(0, |w| p.mesh_art(&w.mesh));
+            let yellow = [1., 0.9, 0.1, 1.];
+            if pointer != 0 {
+                p.projected_image(local, [-24., -24., 24., 24.], pointer, UV, yellow, 0);
+            }
+            let solid = p.surface.solid_texture();
+            p.projected_image(local, [-2., -11., 2., 0.], solid, UV, yellow, 0);
+            p.projected_image(local, [-4., -4., 4., 4.], solid, UV, yellow, 0);
+        }
+        if let Some(north) = layout.named("NorthLarge") {
+            p.icon([x - 9., y - r - 8., 18., 16.], &north.bitmap, north.color);
+        }
+    } else if let Some(north) = layout.named("NorthSmall") {
         let [dx, dy] = [north.at[0] - x, north.at[1] - y];
         p.projected_image(
             local,

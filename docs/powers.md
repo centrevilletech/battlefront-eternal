@@ -57,7 +57,9 @@ read the one trigger:
   clear, and a latched soldier cannot cast. An emitter that also authors
   `HeatPerShot` accumulates weapon heat on each cast and cannot fire while
   overheated until its weapon cools below `HeatThreshold`. A weapon that
-  spends rounds instead of energy has the record's allowance for the life.
+  spends rounds instead of energy consumes one loaded round when the cast
+  fires. The HUD and the trigger read the same clip. A cancelled windup
+  costs no ammunition. Ammo pickups respect `RefillFromItem` in Battlefront II.
 - A held area weapon acquires its targets when the wind-up ends, if the
   trigger is still held, and keeps them while it stays held. While it holds
   and is the selected power, its `EnergyDrainRate` replaces the soldier's
@@ -189,11 +191,21 @@ the soldier phase knows (a roll, a guard) and wraps each hit for its journal.
 `Powers::log` keeps the latest power events for presentation and
 measurement, and `powers::effects_in` the modifiers and holds on each life.
 Every viewer receives the casts, hits, throws, blocks, burns and buffs
-(`powers::drain_published_in`); a buff names each body an aura reached, and
-the viewer shows on it the glow its class names for a buffed soldier
-(`BuffOffenseEffect`, `BuffDefenseEffect`, `BuffHealthEffect`, or the aura
-ordnance's own) for as long as each modifier lasts, until the body dies. With
-award effects off those glows are not drawn.
+(`powers::drain_published_in`). Each soldier's active offense, defense and
+health regeneration also travel in optional record 39. Medals, pickups
+and auras share these modifiers. A late joiner sees them for the rest of
+their lifetime. Older servers still supply the timed aura events.
+
+The soldier's `BuffOffenseEffect`, `BuffDefenseEffect` and `BuffHealthEffect`
+select the glows. Preparation reads their defaults from the shared game
+effects and preserves class overrides. The stock effects include their
+own height above the soldier's feet. The client hides the glows when the
+body is hidden, dead or seated, and while award effects are off.
+Generation 20 refreshes older mission effects packs when the game install
+is available. An existing playable library works without that install.
+To restore missing glows, make the game available for preparation again
+or import a library prepared with the updated tools.
+
 `powers::reserve_in` grows the per-life storage when the battle's unit slots
 grow; whatever is running keeps running.
 

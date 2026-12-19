@@ -167,7 +167,11 @@ impl Views {
                     .flatten(),
             );
             row[d::MESH] = model.is_some() as u8 as f64;
-            owner.define(index);
+            if swbf2 && base == "portableturret" {
+                owner.define_turret(index);
+            } else {
+                owner.define(index);
+            }
             models.push(model);
         }
         // WaterState is the existing shared crossing policy and tick bob. Its
@@ -212,6 +216,9 @@ impl Views {
     // resume without returning through an item object or allocating a result.
     // A long packet burst clips to the owner's existing record capacity.
     pub fn frame(&mut self, receiver: &Receiver, tick: f64) {
+        self.frame_with_recon(receiver, tick, None);
+    }
+    pub(super) fn frame_with_recon(&mut self, receiver: &Receiver, tick: f64, recon: Option<super::replay::ReconView>) {
         // EntityItemPresentation.reset belongs to a new connection epoch. It
         // forgets every life, and a life made again from this frame's row
         // would start ahead of the shown clock and never be drawn.
@@ -326,6 +333,14 @@ impl Views {
             self.owner.resume(false);
         }
         self.remotes.clear();
+        // The pilot can receive his correction before the public spawn row.
+        // Draw from that correction immediately, skipping the matching copy below.
+        if let Some(d) = recon.filter(|_| !self.hide_piloted_remote) {
+            let (id, generation, def) = d.remote;
+            if self.remote_models.get(def).and_then(Option::as_ref).is_some() {
+                self.remotes.push((def, u32::from(id), generation, d.position, d.aim[0], 0.));
+            }
+        }
         for row in receiver
             .active()
             .filter(|r| r[net::KIND] == kind::REMOTE as f64 && r[net::ACTIVE] != 0. && r[net::HEALTH] > 0.)
@@ -340,7 +355,7 @@ impl Views {
             let pitch = if guided { row[net::PITCH] } else { 0. };
             if let Some((rid, rgen, _)) = receiver.own.remote {
                 if row[net::ID] == rid as f64 && row[net::GENERATION] == rgen as f64 {
-                    if !self.hide_piloted_remote {
+                    if !self.hide_piloted_remote && recon.is_none() {
                         let own_pitch = if guided { receiver.own.remote_pitch } else { 0. };
                         self.remotes.push((def_id, id, gen, receiver.own.remote_position, receiver.own.remote_yaw, own_pitch));
                     }

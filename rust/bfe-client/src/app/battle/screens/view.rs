@@ -2,7 +2,7 @@
 use crate::{
     local::mission_view::{self as mission, Observation},
     online::{
-        hud::{Holder, Hud, SeatWeapon, MAX_SEATS},
+        hud::{Holder, Hud, ReconHud, SeatWeapon, MAX_SEATS},
         mission::Loadout,
         receiver::Receiver,
     },
@@ -249,6 +249,7 @@ pub(super) fn observed<R>(
     mode: Mode,
     map_name: &str,
     map_image: &str,
+    expanded: bool,
     team_labels: &[String; 2],
     names: &Names,
     slot_icons: [&str; 2],
@@ -284,11 +285,23 @@ pub(super) fn observed<R>(
             bleed: hud.teams.get(i + 1).map_or(0., |t| t[3]).max(0.) as f32,
         }
     });
+    let recon = hud.recon.as_ref().filter(|d| receiver.own.remote == Some(d.remote));
+    let recon_loadouts = recon.map(|d| d.weapons.map(|w| w.and_then(|w| hud.seat_loadout(w.definition))));
     let body = observed
         .bodies
         .iter()
         .find(|b| b.human && b.alive)
         .map(|b| {
+            let role = if b.awarded {
+                Role::AwardedHero
+            } else if mode == Mode::HeroAssault {
+                Role::RosterHero
+            } else {
+                Role::Trooper
+            };
+            if let (Some(droid), Some(guns)) = (recon, &recon_loadouts) {
+                return recon_body(droid, guns, role, projection);
+            }
             let slots = std::array::from_fn(|i| {
                 observed.slots[i].as_ref().map(|s| {
                     let kind = match s.base.as_str() {
@@ -312,13 +325,6 @@ pub(super) fn observed<R>(
                     }
                 })
             });
-            let role = if b.awarded {
-                Role::AwardedHero
-            } else if mode == Mode::HeroAssault {
-                Role::RosterHero
-            } else {
-                Role::Trooper
-            };
             Body {
                 subject: subject(b),
                 role,
@@ -334,11 +340,15 @@ pub(super) fn observed<R>(
                 slots,
             }
         });
+    // DisableSmallMapMiniMap frees the corner for Space Assault systems.
+    // The separately requested large chart still uses the mission picture.
+    let hide_map = observed.map_hidden && !expanded;
     let contacts: SmallVec<[_; 64]> = observed
         .bodies
         .iter()
-        .filter(|b| !observed.map_hidden && b.alive && !b.human && b.team == team)
+        .filter(|b| !hide_map && b.alive && !b.human && b.team == team)
         .map(|b| Contact {
+            post_number: None,
             subject: subject(b),
             team: b.team,
             map: point(projection, b.before.position, b.now.position),
@@ -348,10 +358,11 @@ pub(super) fn observed<R>(
         .chain(
             hud.post_meta
                 .iter()
-                .filter(|m| m.active && !observed.map_hidden)
+                .filter(|m| m.active && !hide_map && !observed.posts_hidden)
                 .map(|m| {
                     let at = [m.position[0] as f32, m.position[2] as f32];
                     Contact {
+                        post_number: m.map_number,
                         subject: Subject { id: m.id as u32, generation: 0 },
                         team: m.team,
                         map: point(projection, at, at),
@@ -382,7 +393,7 @@ pub(super) fn observed<R>(
                 carrier_team: g.carrier.map(|(_, team)| team),
                 carried_by_player: g.carrier.is_some_and(|(slot, _)| local.is_some_and(|(own, _)| own == slot)),
                 dropped: g.dropped,
-                icon: if observed.map_hidden { "" } else { g.map_icon.as_deref().unwrap_or("") },
+                icon: if hide_map { "" } else { g.map_icon.as_deref().unwrap_or("") },
                 icon_scale: g.map_scale.unwrap_or(1.) as f32,
                 screen: projected.map(|(xy, _)| xy),
                 screen_distance: projected.map_or(0.0, |(_, dist)| dist as f32),
@@ -394,7 +405,7 @@ pub(super) fn observed<R>(
     let markers: SmallVec<[_; 8]> = observed
         .markers()
         .iter()
-        .filter(|m| !observed.map_hidden && (m.team == 0 || m.team == i32::from(team)))
+        .filter(|m| !hide_map && (m.team == 0 || m.team == i32::from(team)))
         .map(|m| {
             let at = [m.position[0] as f32, m.position[2] as f32];
             Marker { map: point(projection, at, at), icon: &m.icon, size: m.size as f32, color: named_color(&m.color) }
@@ -533,7 +544,7 @@ pub(super) fn observed<R>(
         .then(|| hud.ground_seat(receiver))
         .flatten();
     let in_hull = ground.is_some();
-    let target = (phase == Phase::Playing && body.is_some())
+    let target = (phase == Phase::Playing && body.is_some() && recon.is_none())
         .then_some(observed.locked)
         .flatten()
         .map(|l| {
@@ -711,7 +722,8 @@ pub(super) fn observed<R>(
             }),
         }
     });
-    let enter_prompt = (phase == Phase::Playing && body.is_some() && vehicle.is_none())
+    let on_foot = body.is_some() && vehicle.is_none() && receiver.own.mount.is_none() && recon.is_none();
+    let enter_prompt = (phase == Phase::Playing && on_foot)
         .then(|| observed.enterable_mount.or_else(|| hud.enterable_mount()))
         .flatten()
         .map(|mount| match mount {
@@ -730,7 +742,7 @@ pub(super) fn observed<R>(
             (phase == Phase::Playing
                 && server_changes
                 && trooper
-                && vehicle.is_none()
+                && on_foot
                 && receiver.own_steady_for_change(held_by_creature)
                 && !observed.carries_flag())
                 .then(|| hud.change_unit_post(own.team, own.position, own.yaw, own.pitch))
@@ -738,7 +750,7 @@ pub(super) fn observed<R>(
                 .map(|_| Caption::Key(CHANGE_UNIT))
         });
     // The capture icon: on foot and in play, the post whose region holds him while his team does not hold it.
-    let capture = (phase == Phase::Playing && body.is_some() && vehicle.is_none() && receiver.own.mount.is_none())
+    let capture = (phase == Phase::Playing && on_foot)
         .then(|| hud.capture_gauge(team, receiver.own.position))
         .flatten()
         .map(|(share, team, contested)| Capture { share: share as f32, team, contested });
@@ -748,7 +760,7 @@ pub(super) fn observed<R>(
         .jet_threshold
         .get(class)
         .copied()
-        .filter(|threshold| threshold.is_finite() && body.is_some() && vehicle.is_none() && receiver.own.mount.is_none())
+        .filter(|threshold| threshold.is_finite() && on_foot)
         .map(|threshold| JetFuel { fuel: receiver.own.fuel.clamp(0., 1.) as f32, threshold });
     let view = BattleView {
         tick: observed.tick,
@@ -757,11 +769,11 @@ pub(super) fn observed<R>(
         player,
         team,
         map_name: Caption::Key(map_name),
-        map_image: if observed.map_hidden { "" } else { map_image },
+        map_image: if hide_map { "" } else { map_image },
         teams,
         // The seated soldier's own instruments give way to the hull's.
         body: if vehicle.is_some() { None } else { body },
-        hurt_at: observed.hurt_at,
+        hurt_at: observed.hurt_at.filter(|_| recon.is_none()),
         vehicle,
         aim,
         target,
@@ -795,6 +807,30 @@ pub(super) fn observed<R>(
         }
     }
     consume(&shown)
+}
+
+/// Both charts follow the chase camera's pivot. The soldier's observation stays
+/// intact for return, including his weapons, stamina and position.
+fn recon_body<'a>(droid: &ReconHud, guns: &'a [Option<Loadout>; 2], role: Role, projection: MapProjection) -> Body<'a> {
+    let (id, generation, _) = droid.remote;
+    Body {
+        // A remote and its owner can share a slot and generation. Distinguish
+        // them so switching health bars cannot trigger a damage flash.
+        subject: Subject { id: (1 << 31) | u32::from(id), generation },
+        role,
+        health: gauge(droid.health, droid.health, droid.max_health),
+        stamina: Gauge::default(),
+        exhausted: false,
+        blocking: false,
+        map: point(projection, droid.position, droid.position),
+        yaw: Sample::steady(droid.yaw),
+        reticle: guns[0].as_ref().map_or("", |l| l.reticle.as_str()),
+        slots: std::array::from_fn(|i| {
+            let mut slot = seat_slot(guns[i].as_ref()?, droid.weapons[i]?, 0);
+            slot.changed_at = None;
+            Some(slot)
+        }),
+    }
 }
 
 /// A weapon of the player's hull seat as the screens draw it: its 2005 name, picture and
@@ -952,9 +988,8 @@ mod tests {
         assert!(art.has_mesh_art(&catalog, "hud_thermaldetonator"));
     }
 
-    #[test]
-    fn seat_slot_respects_infinite_reserve_clip_ring_and_display_refire() {
-        let loadout = |rounds: f64, display_refire: bool| Loadout {
+    fn loadout(rounds: f64, display_refire: bool) -> Loadout {
+        Loadout {
             name: crate::local::mission_view::label("Particle Cannon"),
             base: crate::local::mission_view::label("cannon"),
             icon: crate::local::mission_view::label("dial_icon"),
@@ -969,7 +1004,29 @@ mod tests {
                 reload_time: f64::NAN,
                 shot_delay: f64::NAN,
             },
+        }
+    }
+
+    #[test]
+    fn recon_charts_and_reticle_use_the_piloted_body_with_no_infantry_interpolation() {
+        let droid = ReconHud {
+            remote: (3, 1, 5), position: [128., -64.], yaw: 1.25,
+            health: 20., max_health: 40., weapons: [None; 2],
         };
+        let guns = [Some(Loadout { reticle: mission::label("probe"), ..loadout(0., false) }), None];
+        let body = recon_body(&droid, &guns, Role::Trooper, MapProjection::default());
+        for fraction in [0., 0.5, 1.] {
+            assert_eq!(body.map.map(|s| s.at(fraction)), [0.75, 0.375]);
+            assert_eq!(body.yaw.at(fraction), 1.25);
+            assert_eq!(body.health.fill(fraction), 0.5);
+        }
+        assert_eq!(body.reticle, "probe");
+        assert_ne!(body.subject, Subject { id: 3, generation: 1 });
+        assert!(body.slots.iter().all(Option::is_none));
+    }
+
+    #[test]
+    fn seat_slot_respects_infinite_reserve_clip_ring_and_display_refire() {
         let base_weapon = SeatWeapon {
             definition: 10,
             clip: 1.0,

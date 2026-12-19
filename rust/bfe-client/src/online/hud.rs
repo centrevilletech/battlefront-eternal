@@ -140,6 +140,9 @@ pub fn post_change_line(strings: &HashMap<String, String>, change: &PostChange, 
 
 #[derive(Clone, Debug)]
 pub struct HudPostMeta {
+    /// The large chart prints the authored HUD index, or the zero-based
+    /// mission order when the post opts in without assigning a number.
+    pub map_number: Option<u32>,
     pub id: usize,
     pub name: String,
     pub display_name: String,
@@ -319,6 +322,16 @@ pub(crate) struct SeatWeapon {
     pub charge: f64,
 }
 
+/// The 2005 droid's instruments take over while the soldier stays in the world.
+pub(crate) struct ReconHud {
+    pub remote: (u16, u32, usize),
+    pub position: [f32; 2],
+    pub yaw: f32,
+    pub health: f32,
+    pub max_health: f32,
+    pub weapons: [Option<SeatWeapon>; 2],
+}
+
 /// The seat of a ground hull the player holds (see [`Hud::ground_seat`]).
 pub(crate) struct GroundSeat<'a> {
     /// The hull's id and life.
@@ -476,6 +489,7 @@ pub struct Hud {
     // The world heading of the manned turret's aim as this frame shows it (online/turrets.rs),
     // for the 2005 seat's small map; none out of a turret.
     pub(crate) gunner_yaw: Option<f64>,
+    pub(crate) recon: Option<ReconHud>,
     infantry_weapons: usize,
     no_enter: Vec<bool>,
     enterable_mount: Option<bfe_sim::units::infantry::screen::EnterableMount>,
@@ -865,7 +879,8 @@ impl Prepared {
             .unwrap_or("Command Post")
             .to_string();
         let map_name = content.content.battle.world.get("name").and_then(bfe_content::Value::as_str).unwrap_or("");
-        let post_names = super::post_names::post_names(family, map_name, &descs.iter().map(super::post_names::facts).collect::<Vec<_>>(), &word);
+        let facts = descs.iter().map(super::post_names::facts).collect::<Vec<_>>();
+        let post_names = super::post_names::post_names(family, map_name, &facts, &word);
         let ai_mission = bfe_content::mission::select_ai_mission(
             content.content.battle.ai_mission.as_ref(),
             content.content.battle.world.get("mission"),
@@ -919,7 +934,8 @@ impl Prepared {
             }
         };
         let is_swbf2 = content.content.battle.family == bfe_family::GameFamily::Swbf2;
-        for (index,desc) in descs.iter().enumerate().take(hud_model::MAX_POSTS){let name=desc.get("name").and_then(bfe_content::Value::as_str).map(str::to_string).unwrap_or_else(||format!("#{index}"));let Some(id)=defs.registry.posts.iter().position(|n|*n==name).map(|i|i+1)else{continue;};let d=authored_json(desc);let mut row=[0.;P::WORDS];row[P::X]=d["matrix"][12].as_f64().unwrap_or(0.);row[P::Z]=d["matrix"][14].as_f64().unwrap_or(0.);row[P::MAPPED]=(d.get("mapTexture").is_none()||(d["mapTexture"].as_str().is_some_and(|s|!s.is_empty())&&d["mapScale"].as_f64().unwrap_or(1.)>0.))as u8 as f64;row[P::ACTIVE]=1.;row[P::TEAM]=d["team"].as_f64().unwrap_or(0.);row[P::TEXTURE]=asset(d["mapTexture"].as_str().unwrap_or(""),&mut result)?as f64;row[P::SCALE]=d["mapScale"].as_f64().unwrap_or(2.5);let region=desc.get("capture").filter(|v|v.truthy()).map(bfe_content::regions::build_region);let named=post_names[index].clone();let label=named.title;let y=d["matrix"][13].as_f64().unwrap_or(0.);let position=[row[P::X],y,row[P::Z]];result.post_meta.push(HudPostMeta{id,name:name.clone(),display_name:label.clone(),position,team:row[P::TEAM]as u8,active:true,switch_radius:if is_swbf2{d["switchClassRadius"].as_f64().unwrap_or(0.)}else{0.},spawnable:post_spawnable(desc,index,position)});let building=!name.starts_with('#')&&objectives.contains(&name.as_str());result.posts.push(Post{id,row,label,map:named.map,region,counts:[[0.;PC::WORDS];8],count:0,building,seen:None,mobile:None});}
+        for (index,desc) in descs.iter().enumerate().take(hud_model::MAX_POSTS){let name=desc.get("name").and_then(bfe_content::Value::as_str).map(str::to_string).unwrap_or_else(||format!("#{index}"));let Some(id)=defs.registry.posts.iter().position(|n|*n==name).map(|i|i+1)else{continue;};let d=authored_json(desc);let mut row=[0.;P::WORDS];row[P::X]=d["matrix"][12].as_f64().unwrap_or(0.);row[P::Z]=d["matrix"][14].as_f64().unwrap_or(0.);row[P::MAPPED]=(d.get("mapTexture").is_none()||(d["mapTexture"].as_str().is_some_and(|s|!s.is_empty())&&d["mapScale"].as_f64().unwrap_or(1.)>0.))as u8 as f64;row[P::ACTIVE]=1.;row[P::TEAM]=d["team"].as_f64().unwrap_or(0.);row[P::TEXTURE]=asset(d["mapTexture"].as_str().unwrap_or(""),&mut result)?as f64;row[P::SCALE]=d["mapScale"].as_f64().unwrap_or(2.5);let region=desc.get("capture").filter(|v|v.truthy()).map(bfe_content::regions::build_region);let named=post_names[index].clone();let label=named.title;let y=d["matrix"][13].as_f64().unwrap_or(0.);let position=[row[P::X],y,row[P::Z]];let map_number = facts[index].show_index.then_some(facts[index].index.unwrap_or(index as u32));
+            result.post_meta.push(HudPostMeta{map_number,id,name:name.clone(),display_name:label.clone(),position,team:row[P::TEAM]as u8,active:true,switch_radius:if is_swbf2{d["switchClassRadius"].as_f64().unwrap_or(0.)}else{0.},spawnable:post_spawnable(desc,index,position)});let building=!name.starts_with('#')&&objectives.contains(&name.as_str());result.posts.push(Post{id,row,label,map:named.map,region,counts:[[0.;PC::WORDS];8],count:0,building,seen:None,mobile:None});}
         // Vehicle pads reserve transport-N identities in the same registry as
         // placed posts. Their live position and owner come from hull records;
         // capture summaries only describe placed posts.
@@ -947,31 +963,34 @@ impl Prepared {
             // Mobile posts are additional spawn choices, not a second icon.
             row[P::MAPPED] = 0.;
             row[P::SCALE] = 2.5;
-            result.post_meta.push(HudPostMeta { id, name, display_name: label.clone(), position: [0.; 3], team: 0, active: false, switch_radius: 0., spawnable: true });
+            result.post_meta.push(HudPostMeta { map_number: None, id, name, display_name: label.clone(), position: [0.; 3], team: 0, active: false, switch_radius: 0., spawnable: true });
             result.posts.push(Post { id, row, map: label.clone(), label, region: None, counts: [[0.; PC::WORDS]; 8], count: 0,
                 building: false, seen: None, mobile: Some((slot, classes)) });
         }
         let definitions = defs
             .weapons
             .iter()
-            .map(|w| (&w.record, None))
+            .map(|w| (&w.record, None, false))
             .chain(
                 defs.vehicles
                     .iter()
-                    .flat_map(|v| v.seats.iter())
-                    .flat_map(|s| s.weapons.iter().enumerate())
-                    .filter_map(|(channel, w)| w.get("def").map(|def| (def, Some(channel)))),
+                    .flat_map(|v| v.seats.iter().enumerate().flat_map(move |(seat, s)| {
+                        let pilot = seat == 0 && v.record.get("base").and_then(bfe_content::Value::as_str) == Some("flyer");
+                        s.weapons.iter().enumerate().filter_map(move |(channel, w)| {
+                            w.get("def").map(|def| (def, Some(channel), pilot))
+                        })
+                    })),
             )
             .chain(
                 defs.props
                     .iter()
                     .filter(|p| p.base.map(|n| defs.names.text(n)) == Some("armedbuilding"))
-                    .filter_map(|p| p.record.get("weapon").map(|def| (def, Some(0)))),
+                    .filter_map(|p| p.record.get("weapon").map(|def| (def, Some(0), false))),
             );
         let family = content.content.battle.family;
         // Vehicle.current indexes its seat weapons by trigger channel; the
         // nested weapon definition only supplies the common firing constants.
-        for (index, (weapon, mounted_channel)) in definitions.enumerate() {
+        for (index, (weapon, mounted_channel, pilot)) in definitions.enumerate() {
             if family == bfe_family::GameFamily::Swbf2 {
                 result.loadouts.push(super::mission::Loadout::of(weapon));
             }
@@ -989,6 +1008,13 @@ impl Prepared {
             result.labels.push(d["label"].as_str().unwrap_or("").into());
             for (at, value) in fields.stats {
                 row[at] = value;
+            }
+            if pilot && family == bfe_family::GameFamily::Swbf1 {
+                if let Some(seeker) = bfe_sim::flight::config::PilotMissile::read(weapon) {
+                    row[W::LOCK] = 1.;
+                    row[W::LOCK_TIME] = seeker.dwell;
+                    row[W::LOCK_OFF_ANGLE] = seeker.retain;
+                }
             }
             result.reticles.push(super::hud_target::Reticle::new_for_family(family, weapon));
             result.weapons.push(Weapon {
@@ -1012,11 +1038,13 @@ impl Prepared {
             )?;
             let mut rem_weapons = [None, None];
             // A 2005 droid's guns are kept beside the registry (DEPLOYED_KEY).
-            let guns = def.get("weapons").filter(|v| v.truthy()).or_else(|| {
-                def.get(bfe_content::battle::DEPLOYED_KEY).and_then(|d| d.get("weapons")).filter(|v| v.truthy())
-            });
+            let guns = bfe_sim::world::admit::rows::recon::droid_guns(def);
             if let Some(w_list) = guns.and_then(bfe_content::Value::as_array) {
                 for (slot, weapon) in w_list.iter().enumerate().take(2) {
+                    if family == bfe_family::GameFamily::Swbf2 {
+                        result.loadouts.push(super::mission::Loadout::of(weapon));
+                        result.reticles.push(super::hud_target::Reticle::new_for_family(family, weapon));
+                    }
                     let d = authored_json(weapon);
                     let index = result.weapons.len();
                     let mut row = [0.; W::WORDS];
@@ -1222,6 +1250,7 @@ impl Prepared {
             locks: [None; 2],
             seat_weapons: [None; 2],
             gunner_yaw: None,
+            recon: None,
             infantry_weapons: self.infantry_weapons,
             no_enter: self.no_enter,
             enterable_mount: None,
@@ -1248,10 +1277,8 @@ impl Prepared {
 }
 /// The minimap's heading before the vehicles and turrets are placed (a seat's or a manned
 /// turret's shown aim replaces it then). On foot, as a droideka and at a predicted hull's
-/// controls it is the yaw of the view this frame shows. A recon droid keeps the yaw the server
-/// last gave it: the look preview turns like a soldier, a droid turns at its own rate and
-/// ignores the soldier's scope, so between corrections the preview would run at another speed
-/// and snap back. A seat that has no shown aim keeps the body's own yaw.
+/// controls it is the yaw of the view this frame shows. A remote without a predicted
+/// droid pose keeps its last corrected heading. A seat without a shown aim keeps the body's yaw.
 fn heading(own: &super::receiver::Own, piloting: bool, view_yaw: f64) -> f64 {
     if own.remote.is_some() {
         own.remote_yaw
@@ -1779,6 +1806,14 @@ impl Hud {
             .own
             .remote
             .and_then(|(_, _, rdef)| self.remotes.iter().find(|r| r.def_id == rdef));
+        self.recon = prediction.recon.map(|view| ReconHud {
+            remote: view.remote,
+            position: [view.position[0] as f32, view.position[2] as f32],
+            yaw: view.aim[0] as f32,
+            health: receiver.own.remote_health as f32,
+            max_health: remote_hud.map_or(40., |d| d.health) as f32,
+            weapons: [None; 2],
+        });
         let health = if let Some(rem) = remote_hud {
             receiver.own.remote_health / rem.health
         } else {
@@ -1912,7 +1947,7 @@ impl Hud {
         // The minimap's player is the body as this frame draws it (between
         // its ticks, turned by the newest mouse motion), as the camera is.
         let position = if receiver.own.remote.is_some() {
-            receiver.own.remote_position
+            prediction.recon.map_or(receiver.own.remote_position, |d| d.position)
         } else {
             prediction.displayed.as_ref().map_or_else(
                 || prediction.walker.map(|walker| walker.position).or_else(|| prediction.fleet.shown_position()).unwrap_or(receiver.own.position),
@@ -1920,7 +1955,10 @@ impl Hud {
             )
         };
         x[H::PLAYER_X] = position[0];x[H::PLAYER_Z] = position[2];
-        x[H::PLAYER_YAW] = heading(&receiver.own, prediction.fleet.identity.is_some(), prediction.view[0]);
+        x[H::PLAYER_YAW] = prediction.recon.map_or_else(
+            || heading(&receiver.own, prediction.fleet.identity.is_some(), prediction.view[0]),
+            |d| d.aim[0],
+        );
         x[H::PLAYER_TEAM] = receiver.own.team as f64;
         self.radar.publish(x, receiver, &self.teams);
         // Radar sensors originate at the controlled body or mounted hull.
@@ -2011,6 +2049,28 @@ impl Hud {
                     row[W::SPARE] = f64::INFINITY;
                     row[W::RESERVE] = f64::INFINITY;
                 }
+                if let Some(recon) = &mut self.recon {
+                    let state = receiver.own.remote_weapons[slot].as_ref().map(|(numbers, _, _)| numbers);
+                    self.aimed[slot] = self.reticles.get(idx).copied().map(|reticle| super::hud_target::Aimed {
+                        reticle,
+                        lock: state.map_or((-1., 0.), |n| (n[16], n[17])),
+                    });
+                    recon.weapons[slot] = Some(SeatWeapon {
+                        definition: (idx + 1) as u32,
+                        clip: state.map_or(1., |n| n[1]),
+                        reserve: row[W::RESERVE],
+                        bottomless,
+                        heats: row[W::HEAT_PER_SHOT] > 0.,
+                        heat: row[W::HEAT],
+                        overheated: row[W::OVERHEATED] != 0.,
+                        wait: row[W::WAIT],
+                        shot_delay: row[W::SHOT_DELAY],
+                        reload_left: row[W::RELOAD_LEFT],
+                        reload_time: row[W::RELOAD_TIME],
+                        charging: row[W::CHARGING] != 0.,
+                        charge: state.map_or(0., |n| n[12]),
+                    });
+                }
                 for panel in [slot, slot + 2] {
                     let at = hud_model::WEAPONS + panel * W::WORDS;
                     x[at..at + W::WORDS].copy_from_slice(&row);
@@ -2089,7 +2149,7 @@ impl Hud {
         self.scoped = receiver.own.alive
             && !turret
             && if receiver.own.remote.is_some() {
-                receiver.own.remote_zoom_step != 0
+                prediction.recon.map_or(receiver.own.remote_zoom_step != 0, |d| d.zoom > 1.)
             } else {
                 prediction.display_zoom(&receiver.own) > 1.
             };
@@ -2121,6 +2181,7 @@ impl Hud {
         let weapons = [self.aimed[0], self.aimed[1].filter(|_| seat)];
         let can_board = receiver.own.alive
             && receiver.own.mount.is_none()
+            && prediction.recon.is_none()
             && !receiver.own.walker
             && receiver.own.air == 0
             && !self.no_enter.get(receiver.own.class).copied().unwrap_or(false);
@@ -2186,7 +2247,13 @@ impl Hud {
         // presentWeaponLock follows the target's drawn pose and this frame's
         // camera. Acquisition remains the weapon simulation's clock.
         x[H::MARKER] = 0.;
-        let channel = if x[hud_model::WEAPONS + 2 * W::WORDS + W::LOCK] != 0. { 0 } else { 1 };
+        // Flight copies a shared target to both trigger rows. Prefer the
+        // actual seeker over a primary cannon carrying the same target ID.
+        let channel = if self.locks[1].is_some() && self.locks[0].is_none() {
+            1
+        } else {
+            usize::from(x[hud_model::WEAPONS + 2 * W::WORDS + W::LOCK] == 0.)
+        };
         x[H::LOCK_CHANNEL] = channel as f64;
         // The authority's lock arrives a round trip after the aim it was
         // taken from. The 2004 game keeps a lock only inside the weapon's
@@ -3168,6 +3235,7 @@ mod heading_tests {
             locks: [None, None],
             seat_weapons: [None, None],
             gunner_yaw: None,
+            recon: None,
             infantry_weapons: 0,
             no_enter: Vec::new(),
             enterable_mount: None,

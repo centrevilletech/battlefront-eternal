@@ -46,6 +46,7 @@ CYLINDERS_VERSION = 17
 # Mod roots use the same generation as the library. Only mods need new mission receipts.
 MOD_MISSIONS_VERSION = 18
 HUD_ART_VERSION = 19
+BUFF_EFFECTS_VERSION = 20
 # Every generation since the first prepared files that still play (OLDEST_RULED), each with the rule
 # still_done applies for it. A generation step (content-version.json "swbf2") with no rule here stops the
 # preparation instead of keeping every step of an older tree and calling it the new generation.
@@ -58,6 +59,7 @@ GENERATION_RULES = {
     CYLINDERS_VERSION: "every map (large cylinders)",
     MOD_MISSIONS_VERSION: "mod missions only (keep every stock step)",
     HUD_ART_VERSION: "shared HUD and map overrides with stale equipment art (checked by catalog)",
+    BUFF_EFFECTS_VERSION: "mission effects with soldier buff glows (checked by zero_fx2.pack_current)",
 }
 
 

@@ -144,6 +144,9 @@ fn seat_keys(w: &World, p: &mut Player, names: &super::owner::Names, hull: Ref<V
         Some(SeatControl::Drive) => FlightInput { forward: p.controls.axis(&names.forward[0], &names.forward[1]),
             right: p.controls.axis(&names.right[0], &names.right[1]), turn: p.controls.axis(&names.turn[0], &names.turn[1]),
             boost: match names.swbf2.as_ref() { Some(extra) => f64::from(p.controls.has(extra.sprint)), None => nan }, ..blank },
+        // In a 2005 gunner's bindings A/D are turn keys. Only the gun takes them.
+        Some(SeatControl::Turret) if names.swbf2.is_some() && !v.flying =>
+            FlightInput { turn: p.controls.axis(&names.turn[0], &names.turn[1]), ..blank },
         _ => blank,
     }
 }
@@ -433,7 +436,8 @@ fn swbf2_apply(w: &mut World, players: &mut Players, key: usize, unit: Ref<Unit>
         policy.resolve(&mut facts, tick, body);
     }
     shadow.network = Some(facts);
-    if let Some((lease, hull, _, _)) = seat_of(w, unit) {
+    let previous = seat_of(w, unit);
+    if let Some((lease, hull, _, _)) = previous {
         if let Some(hull) = hull {
             if intent.next_primary { seat_command(w, unit, F2SeatOp::Cycle, Some(hull), Some(lease), 0.0, hull_life(w, hull), 1.0); }
             if intent.previous_primary { seat_command(w, unit, F2SeatOp::Cycle, Some(hull), Some(lease), 0.0, hull_life(w, hull), -1.0); }
@@ -444,12 +448,6 @@ fn swbf2_apply(w: &mut World, players: &mut Players, key: usize, unit: Ref<Unit>
                     flight_scale: v8math::max(0.05, v8math::min(10.0, command.sensitivity.unwrap_or(1.0))), flight_invert: command.flight_invert };
                 seats::seat_samples_in(w, &scales, looks);
                 seat_command(w, unit, F2SeatOp::Network, Some(hull), Some(lease), index as f64, hull_life(w, hull), 1.0);
-                let keys = seat_keys(w, p, &names, hull, index, command);
-                intent.forward = or_zero(keys.forward);
-                intent.right = or_zero(keys.right);
-                intent.turn = or_zero(keys.turn);
-                intent.brake = Some(seat_brake(w, p, &names, hull, index));
-                shadow.flight = Flight::Keys(keys);
             }
         } else {
             let horizontal: f64 = looks.iter().fold(0.0, |n, v| n + v[0]);
@@ -482,6 +480,20 @@ fn swbf2_apply(w: &mut World, players: &mut Players, key: usize, unit: Ref<Unit>
             None => {}
         }
         if seat_of(w, unit).is_some() { intent.r#use = false; }
+    }
+    // Read the seat held *after* boarding or cycling. A fresh ground
+    // driver gets this command's boost, and a gunner gets no foot axes.
+    // Neither can reuse a previous seat's (or a previous life's) keys.
+    shadow.flight = Flight::Absent;
+    if let Some((_, Some(hull), _, index)) = seat_of(w, unit) {
+        if previous.is_some() || w.sim.store.vehicle.get(hull).is_some_and(|v| !v.flying) {
+            let keys = seat_keys(w, p, &names, hull, index, command);
+            intent.forward = or_zero(keys.forward);
+            intent.right = or_zero(keys.right);
+            intent.turn = or_zero(keys.turn);
+            intent.brake = Some(seat_brake(w, p, &names, hull, index));
+            shadow.flight = Flight::Keys(keys);
+        }
     }
     shadow.intent = Some(intent);
     shadow.fresh = true;

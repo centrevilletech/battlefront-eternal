@@ -7,6 +7,9 @@ fn radar() -> (Screens, OwnedUiSurface, BattleView<'static>) {
     catalog.layout = Layout::read(
         br#"{"file":"1playerhud","entries":[{"name":"map","values":["player1map"],"children":[
           {"name":"position","values":[230,170]},
+          {"name":"PositionLarge","values":[0.3125,0.5,0,"Viewport"]},
+          {"name":"BackdropLarge","values":["BackdropLarge"],"children":[{"name":"MASK","values":["disc"]}]},
+          {"name":"NorthLarge","values":["NorthLarge"],"children":[{"name":"position","values":[0,-240]},{"name":"Bitmap","values":["north"]}]},
           {"name":"BackdropSmall","values":["BackdropSmall"],"children":[{"name":"MASK","values":["disc"]},{"name":"texcoords","values":[0.12,0.14,0.62,0.64]}]},
           {"name":"PlayerFOVSmall","values":["PlayerFOVSmall"],"children":[{"name":"Mesh","values":["beam"]}]},
           {"name":"PlayerDirectionSmall","values":["PlayerDirectionSmall"],"children":[{"name":"Mesh","values":["pointer"]},{"name":"alpha","values":[0.23]}]},
@@ -82,6 +85,7 @@ fn incoming_hits_hold_one_fading_rim_above_the_scope_and_below_instruments() {
 fn the_contact_limit_applies_inside_the_visible_circle() {
     let (mut screens, mut surface, base) = radar();
     let near = Contact {
+        post_number: None,
         subject: Subject::default(),
         team: 12,
         map: [Sample::steady(0.51); 2],
@@ -134,6 +138,7 @@ fn the_map_contacts_and_north_turn_under_the_upright_cone() {
     use std::f32::consts::{FRAC_PI_2, PI};
     let (mut screens, mut surface, mut view) = radar();
     let contact = Contact {
+        post_number: None,
         subject: Subject::default(),
         team: 12,
         map: [0.625, 0.5].map(Sample::steady),
@@ -218,6 +223,7 @@ fn the_map_contacts_and_north_turn_under_the_upright_cone() {
 fn the_cone_stays_inside_the_radar_and_contacts_keep_their_color() {
     let (mut screens, mut surface, base) = radar();
     let contacts = [Contact {
+        post_number: None,
         subject: Subject::default(),
         team: 12,
         map: [Sample::steady(0.51); 2],
@@ -1333,6 +1339,7 @@ fn command_posts_show_on_the_small_map_and_far_ones_rest_on_its_rim() {
     let mut screens = Screens::new(catalog);
     surface.textures.insert("ring".into(), 971);
     let post = |team, x| Contact {
+        post_number: None,
         subject: Subject::default(),
         team,
         map: [Sample::steady(x), Sample::steady(0.5)],
@@ -2811,6 +2818,7 @@ fn headset_radar_marks_the_disc_and_contacts_without_changing_the_mission_batch(
         let (mut screens, mut surface, mut view) = radar();
         surface.batch.track_anchors = tracked;
         let contact = Contact {
+            post_number: None,
             subject: Subject::default(),
             team: 12,
             map: [0.625, 0.5].map(Sample::steady),
@@ -2834,4 +2842,47 @@ fn headset_radar_marks_the_disc_and_contacts_without_changing_the_mission_batch(
     let contact = tracked.draws.iter().find(|d| d.texture == 805).unwrap();
     assert!(range.contains(&(contact.first / 6)));
     assert!(tracked.anchors.windows(2).all(|a| a[0].0.end <= a[1].0.start));
+}
+
+#[test]
+fn tactical_map_toggles_in_ground_and_space_battles_without_rotating_or_zooming_the_chart() {
+    use bfe_render::interface::{Anchor, Instrument};
+    for mode in [Mode::Other, Mode::SpaceAssault] {
+        let (mut screens, mut surface, base) = radar();
+        surface.batch.track_anchors = true;
+        let contact = Contact {
+            post_number: None,
+            subject: Subject::default(), team: base.team,
+            map: [0.9, 0.5].map(Sample::steady), icon: "contact",
+        };
+        let mut view = BattleView { mode, contacts: std::slice::from_ref(&contact), ..base };
+        let size = [1920., 1080.];
+        for expanded in [false, true, false, true] {
+            surface.batch.begin();
+            screens.draw(&mut surface, &view, size, 0.);
+            let marked = |kind| surface.batch.anchors.iter().any(|(_, tag)| {
+                matches!(tag, Anchor::Instrument(role, _) if *role == kind)
+            });
+            assert_eq!(marked(Instrument::Radar), !expanded && mode != Mode::SpaceAssault);
+            assert_eq!(marked(Instrument::TacticalMap), expanded);
+            assert_eq!(surface.batch.draws.iter().any(|d| d.texture == 805), expanded);
+            if expanded {
+                let quads = window_quads(&surface, size);
+                let [left, top, right, bottom] = quads[quad(&surface, 800)];
+                assert!(((right - left) - (bottom - top)).abs() < 0.01);
+                assert!(((left + right) / 2. - 450.).abs() < 0.01);
+                let [x, _, x2, _] = quads[quad(&surface, 805)];
+                assert!(((x + x2) / 2. - (left + 0.9 * (right - left))).abs() < 0.01);
+                let body = view.body.as_mut().unwrap();
+                body.map = [0.4, 0.6].map(Sample::steady);
+                body.yaw = Sample::steady(1.);
+            }
+            screens.toggle_map();
+        }
+        screens.toggle_map();
+        screens.close_map();
+        surface.batch.begin();
+        screens.draw(&mut surface, &view, size, 0.);
+        assert!(!surface.batch.draws.iter().any(|d| d.texture == 805));
+    }
 }

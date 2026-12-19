@@ -243,6 +243,7 @@ pub struct Layout {
     output_ramps: Vec<(String, Vec<[f64; 4]>)>,
     mesh_maps: HashMap<String, HashMap<String, String>>,
     pub spawn_map: Option<[f64; 2]>,
+    pub large_map: Option<[f64; 2]>,
 }
 
 impl Layout {
@@ -430,6 +431,13 @@ impl Layout {
         let name = node.values.first().and_then(Value::as_str).unwrap_or("");
         let index = self.widgets.len();
         let vertical = node.property("TextAlignment").get(1).and_then(Value::as_str);
+        if node.name == "map" && !node.property("PositionLarge").is_empty() {
+            self.large_map = Some(measure(
+                node.property("PositionLarge"),
+                3,
+                node.numbers("PositionLarge", [0.; 2])?,
+            ));
+        }
         if node.name == "map" && !node.property("PositionSpawn").is_empty() {
             self.spawn_map = Some(measure(
                 node.property("PositionSpawn"),

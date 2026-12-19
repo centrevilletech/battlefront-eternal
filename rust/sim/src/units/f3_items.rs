@@ -569,6 +569,38 @@ mod tests {
     }
 
     #[test]
+    fn a_power_up_gives_the_same_timed_offense_and_defense_seen_by_viewers() {
+        use crate::combat::powers::{finish_tick_in, LifeKey};
+        use crate::ordnance::defs::{Field, ItemDef};
+        use crate::wire::{stagger::Stagger, store_world::buffs};
+        let mut w = crate::battle::script::tests::combat_arena();
+        let (r, unit) = w.sim.store.unit.iter().find(|(_, u)| u.alive && !u.dead && !u.removed).unwrap();
+        let life = LifeKey::of(r, unit);
+        let items = &mut crate::ordnance::module::defs_in(&mut w.ordnance).item;
+        let pickup = DefId(items.len() as u32);
+        items.push(ItemDef::read(|name| match name {
+            "BuffOffenseTimer" => Field::Num(1.),
+            "BuffOffenseMult" => Field::Num(1.5),
+            "BuffDefenseTimer" => Field::Num(2.),
+            "BuffDefenseMult" => Field::Num(0.5),
+            _ => Field::Undefined,
+        }));
+        assert!(gifts_in(&mut w, r, life.life, life, pickup));
+        let mut stage = Stagger::new();
+        for (tick, mask, scales) in [(1., 3, (1.5, 0.5)), (2., 2, (1., 0.5)), (3., 0, (1., 1.))] {
+            let effects = &w.combat.power_effects;
+            assert_eq!((effects.damage_scale(Some(life), None), effects.damage_scale(None, Some(life))), scales);
+            stage.begin();
+            buffs::take(tick, 1., &w.sim.store, effects, &mut stage).unwrap();
+            let page = stage.world().into_iter().find(|f| f.id as usize == r.slot as usize / buffs::PAGE).unwrap();
+            let shown = buffs::read(page.id as u32, &page.payload).unwrap()
+                .find(|&(slot, generation, _)| slot == r.slot as usize % buffs::PAGE && generation == life.life as u32);
+            assert_eq!(shown.map_or(0, |(_, _, bits)| bits), mask);
+            finish_tick_in(&mut w, 1.);
+        }
+    }
+
+    #[test]
     fn a_health_power_up_heals_a_class_without_add_health_and_refuses_only_a_negative_one() {
         // Admission reads the class's AddHealth as the content's Number(value): absent is not a number.
         let read = |v: Option<&bfe_content::Value>| Supply { add_health: bfe_content::js::to_number(v), ..Default::default() };

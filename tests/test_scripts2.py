@@ -448,6 +448,15 @@ class ScriptChainTests(unittest.TestCase):
                 self.assertIn("maps/loom/map.json", [entry[0] for entry in outputs["map:loom"]])
                 pack = root / "maps/loom/effects/loomc_spin/effects.json"
                 self.assertEqual(outputs["effects:loom"], [[pack.relative_to(root).as_posix(), pack.stat().st_size]])
+                # A complete generation 19 library lacks the soldier glows. The
+                # stale effect pack alone is refreshed, even at the same size.
+                old = json.loads(pack.read_bytes())
+                old["version"] = 10
+                pack.write_text(json.dumps(old))
+                receipt.write_text(json.dumps({**data, "swbf2Version": 19}))
+                self.assertEqual(run(), [])
+                self.assertGreater(json.loads(pack.read_bytes())["version"], 10)
+                self.assertEqual(json.loads(receipt.read_bytes())["swbf2Version"], PREPARED_VERSION)
                 pack.unlink()
                 self.assertEqual(run(), [])
                 self.assertTrue(pack.is_file())

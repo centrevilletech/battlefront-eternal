@@ -92,6 +92,78 @@ pub fn take_swbf2(tick: f64, store: &Store, lives: &crate::movement::Swbf2Lives,
     Ok(())
 }
 
+/// The buffs a viewer can see, including on joining a battle in progress.
+/// One sparse list per 128 unit slots keeps all 512 lives within four world
+/// fields. Only the active bits travel, so the clocks ticking down or a
+/// medal refreshing every tick cost no deltas.
+pub mod buffs {
+    use super::{Result, Stagger, Store};
+    use crate::combat::powers::{EffectTable, LifeKey};
+    use crate::wire::{records::SLOT_COUNT, revisions};
+
+    pub const SCHEMA: u16 = revisions::field_schema(revisions::BUFFS);
+    pub const REVISION: u16 = 1;
+    pub const PAGE: usize = 128;
+    pub const PAGES: usize = SLOT_COUNT.div_ceil(PAGE);
+    // Slot within the page, life (little-endian u32), then bits 0..2 for
+    // offense, defense and health. No timers or multipliers are predicted.
+    const ENTRY: usize = 6;
+    const _: () = assert!(2 + PAGE * ENTRY <= 900);
+    const INVALID: &str = "invalid Battlefront II soldier buffs";
+
+    pub(crate) fn take(tick: f64, epoch: f64, store: &Store, effects: &EffectTable, stagger: &mut Stagger) -> Result<()> {
+        let schema = f64::from(SCHEMA);
+        let mut bytes = [0; 2 + PAGE * ENTRY];
+        bytes[..2].copy_from_slice(&REVISION.to_le_bytes());
+        for page in 0..PAGES {
+            let mut len = 2;
+            let start = page * PAGE;
+            for slot in start..(start + PAGE).min(effects.slots()).min(SLOT_COUNT) {
+                let Some((r, u)) = store.unit.at(slot as u32) else { continue };
+                let Some(rx) = effects.get(LifeKey::of(r, u)) else { continue };
+                if !u.alive || u.dead || u.combat.dead || u.removed || u.seat.is_some() {
+                    continue;
+                }
+                let mask = u8::from(rx.offense.active()) | u8::from(rx.defense.active()) << 1 | u8::from(rx.regen.active()) << 2;
+                if mask == 0 {
+                    continue;
+                }
+                bytes[len] = (slot - start) as u8;
+                bytes[len + 1..len + 5].copy_from_slice(&(u.generation as u32).to_le_bytes());
+                bytes[len + 5] = mask;
+                len += ENTRY;
+            }
+            // Once a page has had a buff, publish even the empty list so the
+            // last glow ends on a fresh keyframe as well as on a delta.
+            let id = page as f64;
+            if len == 2 && !stagger.entries.iter().any(|e| e.schema == schema && e.id == id) {
+                continue;
+            }
+            if stagger.has_room(schema, id, crate::wire::melee::RESERVE) {
+                stagger.offer_record(tick, schema, id, epoch, &bytes[..len], 0, 1.)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Check the whole page before a receiver replaces any of its lives.
+    pub fn read(id: u32, payload: &[u8]) -> Result<impl Iterator<Item = (usize, u32, u8)> + '_> {
+        let (revision, body) = revisions::split_revision(payload)?;
+        let (rows, tail) = body.as_chunks::<ENTRY>();
+        if revision != REVISION || id as usize >= PAGES || !tail.is_empty() || rows.len() > PAGE {
+            return Err(INVALID);
+        }
+        let mut next = 0;
+        for &[slot, _, _, _, _, mask] in rows {
+            if usize::from(slot) < next || usize::from(slot) >= PAGE || !(1..=7).contains(&mask) {
+                return Err(INVALID);
+            }
+            next = usize::from(slot) + 1;
+        }
+        Ok(rows.iter().map(|&[slot, a, b, c, d, mask]| (usize::from(slot), u32::from_le_bytes([a, b, c, d]), mask)))
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct Building { pub turret: bool, pub state: u8, pub health: f64, pub team: f64, pub facing: f64, pub yaw: f64, pub station: Option<Station> }
 #[derive(Clone, Copy)]

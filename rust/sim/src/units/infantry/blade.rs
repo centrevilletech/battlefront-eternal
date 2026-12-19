@@ -38,6 +38,14 @@ pub(super) struct BladePose {
 
 #[cfg(test)]
 impl BladePose {
+    pub(super) fn level_edge(height: f64) -> Self {
+        let mut pose = Self::empty();
+        let mut offset = Matrix4::default();
+        offset.elements[13] = height;
+        pose.edges.push(Edge { joint: 0, offset });
+        pose
+    }
+
     pub(super) fn empty() -> Self {
         let root = Matrix4::default().elements;
         let json = serde_json::json!({"parts":[],"bones":[{"name":"base","parent":-1,"local":root}]});

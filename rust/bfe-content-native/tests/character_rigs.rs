@@ -150,7 +150,8 @@ fn prepared_character_bindings() {
                         impact: Some(d),
                         ..Default::default()
                     })
-                    .action,
+                    .overlay
+                    .map(|(row, ..)| row),
                 )
             });
             let fall = describe(
@@ -389,6 +390,8 @@ fn prepared_character_bindings() {
                 let sample = c.tables.sample(&c.animation, &state, 0.);
                 let row = if state.action == Action::None {
                     Some(sample.motion)
+                } else if state.action == Action::Hit {
+                    sample.overlay.map(|(row, ..)| row)
                 } else {
                     sample.action
                 };
@@ -728,10 +731,10 @@ fn impact_and_evasion_use_the_equipped_stance() {
         );
     }
     assert!(sample(0, Action::Hit, Some(Direction::Forward), None)
-        .action
+        .overlay
         .is_some());
     assert!(sample(0, Action::Hit, Some(Direction::Left), None)
-        .action
+        .overlay
         .is_none());
     for slot in [1, 2] {
         assert_eq!(
@@ -746,8 +749,9 @@ fn impact_and_evasion_use_the_equipped_stance() {
         );
         assert_eq!(
             sample(slot, Action::Hit, Some(Direction::Right), None)
-                .action
+                .overlay
                 .unwrap()
+                .0
                 .base,
             c.named_clip("woven_rifle_stand_hitright")
         );

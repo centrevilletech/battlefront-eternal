@@ -1775,7 +1775,7 @@ impl Controller {
             let dur = bank.clips[self.clip].duration;
             let done = if self.action == SLOT_HANDS_DOWN {
                 self.blend <= 0.0 && self.action_elapsed >= 0.28
-            } else if self.action == SLOT_SHOOT && obs.sprint {
+            } else if self.action == SLOT_SHOOT && (obs.sprint || matches!(obs.air, 1 | 2)) {
                 true
             } else if self.action == SLOT_CHARGE {
                 !obs.preparing_throw && self.time >= dur
@@ -3072,6 +3072,22 @@ mod tests {
             if ctrl.slot == SLOT_HANDS_DOWN { break; }
         }
         assert_eq!((ctrl.slot, ctrl.holding), (SLOT_HANDS_DOWN, 1));
+    }
+
+    #[test]
+    fn jump_and_fall_end_gun_recoil_but_jet_flight_keeps_it() {
+        let (bank, anims, bones) = synthetic_bank_and_anims();
+        let mut pos = [Vector3::default(); MAX_BONES];
+        let mut rot = [Quaternion::default(); MAX_BONES];
+        for (air, slot) in [(1, SLOT_JUMP), (2, SLOT_JUMP), (4, SLOT_SHOOT)] {
+            let mut ctrl = Controller::new();
+            let mut obs = Observation { life: (1, 1, 1), active: true, weapon: 0, weapon_set: SET_RIFLE, ..Default::default() };
+            ctrl.step(&obs, 1. / 60., &bones, Some(0), &bank, &anims, &mut pos, &mut rot);
+            ctrl.apply_event(ActionEvent::Shoot { weapon: 0, set: SET_RIFLE, no_fire_anim: false }, &bank);
+            obs.air = air;
+            ctrl.step(&obs, 1. / 60., &bones, Some(0), &bank, &anims, &mut pos, &mut rot);
+            assert_eq!(ctrl.slot, slot);
+        }
     }
 
     #[test]

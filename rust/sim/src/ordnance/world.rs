@@ -250,6 +250,11 @@ pub trait World {
     // The items (ItemsWorld).
 
     fn item_cast(&mut self, origin: Vec3, direction: Vec3, far: f64) -> Option<Hit>;
+    /// Auto turrets also meet the surfaces that support soldiers.
+    fn turret_cast(&mut self, origin: Vec3, direction: Vec3, far: f64) -> Option<Hit> {
+        self.item_cast(origin, direction, far)
+    }
+    fn turret_surface(&mut self, _center: Vec3, _radius: f64) -> Option<Vec3> { None }
     /// The hull a collision body belongs to, for a mine that sticks to it.
     fn hull_of(&mut self, _body: Ref<Body>) -> Option<Ref<Vehicle>> { None }
     /// The state of the building a collision body belongs to (none: the body

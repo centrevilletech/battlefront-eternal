@@ -337,6 +337,35 @@ fn footing_of(u: &Unit) -> Footing {
     }
 }
 
+/// Commit the resulting velocity and the soldier's reaction together. A blade,
+/// a blast and a cone can give different velocities for the same strength.
+pub(crate) fn apply_push_in(w: &mut World, host: &mut dyn PowerHost, key: LifeKey, velocity: V3, strength: f64) -> bool {
+    let Some(unit) = key.unit(&w.sim.store).filter(|u| alive(u)) else { return false };
+    let footing = host.footing(w, key).unwrap_or_else(|| footing_of(unit));
+    let Some(UnitBody::Soldier(s)) = key.unit_mut(&mut w.sim.store).map(|u| &mut u.soldier) else { return false };
+    let Some(reaction) = geometry::reaction(footing, velocity, strength, s.normal) else { return false };
+    s.velocity = velocity;
+    if reaction == Reaction::Thrown {
+        s.air = Some(Air::Thrown);
+        s.state_time = 0.0;
+        s.grounded = false;
+        s.lock = 0.0;
+    } else if reaction == Reaction::Tumble {
+        s.air = None;
+        s.posture = Posture::Crouch;
+        s.state_time = 0.0;
+        s.grounded = true;
+        s.lock = 0.0;
+    }
+    crate::units::f3::changed_in(w, key.reference());
+    match reaction {
+        Reaction::Thrown => host.thrown(w, key),
+        Reaction::Tumble => host.tumbled(w, key),
+        _ => return false,
+    }
+    true
+}
+
 /// Whether static geometry blocks the line from `from` to `to`.
 fn blocked(w: &mut World, from: V3, to: V3) -> bool {
     let delta = om::sub(to, from);
@@ -609,6 +638,7 @@ impl Powers {
             });
         }
         let mut row = slot.unwrap();
+        row.state.sync_loaded(&kit_def, &u.combat.weapons);
         self.update_lock(w, &mut row, &kit_def, input);
         let power_input = if input.bot { self.bot_input(w, &mut row, &kit_def, input.power, energy, tuning) } else { input.power };
         let before = row.state;
@@ -624,6 +654,16 @@ impl Powers {
             match request {
                 Request::Fire(i) => {
                     if let Some(def) = kit_def.get(i).copied() {
+                        // This trigger bypasses the gun salvo path. Spend the
+                        // round on release, not during a cancellable windup.
+                        if def.cost.rounds.is_some() {
+                            if let Some(weapon) = kit_def.slot(i).and_then(|s| s.checked_sub(1))
+                                .and_then(|s| w.sim.store.unit.get_mut(caster)?.combat.weapons.get_mut(s as usize))
+                            {
+                                weapon.clip = v8math::max(0., weapon.clip - weapon.per_shot);
+                                if !weapon.can_shoot() { weapon.clip = 0.; }
+                            }
+                        }
                         let human = w.sim.store.unit.get(caster).is_some_and(|u| u.human);
                         crate::units::f3::end_spawn_on_attack_in(&mut w.units, life.slot, human);
                         self.event(life, None, def.weapon, PowerEventKind::Cast, input.bot);
@@ -875,39 +915,9 @@ impl Powers {
 
     /// Replace a soldier's velocity with a cone's push. Returns whether it was thrown.
     fn push(&mut self, w: &mut World, host: &mut dyn PowerHost, cone: &Cone, origin: V3, target: Body) -> bool {
-        let Some(t) = target.key.unit(&w.sim.store) else { return false };
-        if !alive(t) {
-            return false;
-        }
-        let footing = host.footing(w, target.key).unwrap_or_else(|| footing_of(t));
-        let UnitBody::Soldier(s) = &t.soldier else { return false };
-        let normal = s.normal;
         let Some(source) = geometry::cone_push(cone, origin, target.center) else { return false };
         let Some((velocity, strength)) = geometry::push_velocity(&source, target.center, target.radius) else { return false };
-        let Some(reaction) = geometry::reaction(footing, velocity, strength, normal) else { return false };
-        let thrown = matches!(reaction, Reaction::Thrown | Reaction::Tumble);
-        if let Some(UnitBody::Soldier(s)) = target.key.unit_mut(&mut w.sim.store).map(|u| &mut u.soldier) {
-            s.velocity = velocity;
-            if reaction == Reaction::Thrown {
-                s.air = Some(Air::Thrown);
-                s.state_time = 0.0;
-                s.grounded = false;
-                s.lock = 0.0;
-            } else if reaction == Reaction::Tumble {
-                s.air = None;
-                s.posture = Posture::Crouch;
-                s.state_time = 0.0;
-                s.grounded = true;
-                s.lock = 0.0;
-            }
-        }
-        crate::units::f3::changed_in(w, target.reference);
-        if reaction == Reaction::Thrown {
-            host.thrown(w, target.key);
-        } else if reaction == Reaction::Tumble {
-            host.tumbled(w, target.key);
-        }
-        thrown
+        apply_push_in(w, host, target.key, velocity, strength)
     }
 
     /// A blast from where `caster` stands: damage and push fall off from
@@ -959,9 +969,8 @@ impl Powers {
         if !alive(t) {
             return false;
         }
-        let footing = host.footing(w, target.key).unwrap_or_else(|| footing_of(t));
         let UnitBody::Soldier(s) = &t.soldier else { return false };
-        let (normal, before) = (s.normal, s.velocity);
+        let before = s.velocity;
         let delta = om::sub(target.center, origin);
         let span = om::length(delta);
         if !(span > 1e-4) {
@@ -974,30 +983,7 @@ impl Powers {
         let against = om::dot(before, dir);
         let mut velocity = if against < 0.0 { om::add_scaled(before, dir, -0.5 * against) } else { before };
         velocity = om::add_scaled(velocity, dir, strength);
-        let Some(reaction) = geometry::reaction(footing, velocity, strength, normal) else { return false };
-        let thrown = matches!(reaction, Reaction::Thrown | Reaction::Tumble);
-        if let Some(UnitBody::Soldier(s)) = target.key.unit_mut(&mut w.sim.store).map(|u| &mut u.soldier) {
-            s.velocity = velocity;
-            if reaction == Reaction::Thrown {
-                s.air = Some(Air::Thrown);
-                s.state_time = 0.0;
-                s.grounded = false;
-                s.lock = 0.0;
-            } else if reaction == Reaction::Tumble {
-                s.air = None;
-                s.posture = Posture::Crouch;
-                s.state_time = 0.0;
-                s.grounded = true;
-                s.lock = 0.0;
-            }
-        }
-        crate::units::f3::changed_in(w, target.reference);
-        if reaction == Reaction::Thrown {
-            host.thrown(w, target.key);
-        } else if reaction == Reaction::Tumble {
-            host.tumbled(w, target.key);
-        }
-        thrown
+        apply_push_in(w, host, target.key, velocity, strength)
     }
 
     /// Give an aura's modifiers to everyone it accepts within its radius.

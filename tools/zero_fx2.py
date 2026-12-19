@@ -40,7 +40,7 @@ ParticleLengthMinSpeed ParticleLengthMaxSpeed""".split()
 HDR_FIELDS = {"DownSizeFactor": 0.25, "NumBloomPasses": 5, "MaxTotalWeight": 1.2, "GlowThreshold": 0.5, "GlowFactor": 1.0}
 SHADOW_DEFAULT_INTENSITY = 0.5
 CONFIG_NAMES.update({fnv1a(key): key for key in ["Effect", "Enable", "Intensity", *DUST_FIELDS, *HDR_FIELDS]})
-PACK_VERSION = 10
+PACK_VERSION = 11
 # The first joint repair wrote True. Only missions reporting a potentially
 # recoverable socket need to run this part of preparation again.
 MOUNT_JOINTS_VERSION = 2
@@ -53,8 +53,14 @@ MAX_EFFECT_DEPTH = 32
 PARTICLE_LIMIT = 4096
 FLASH_FIELDS = ("MuzzleFlash", "FlashRadius", "FlashLength", "FlashColor",
                 "FlashLightColor", "FlashLightRadius", "FlashLightDuration")
+# The soldier's default glows live in the shared effects archive. Stock
+# soldiers inherit them from the engine and never name them in their ODFs.
+# The officer's PlayEffectOnOwner is a separate, one-shot effect.
+BUFF_EFFECTS = {"BuffOffenseEffect": "com_sfx_buffed_offense",
+                "BuffDefenseEffect": "com_sfx_buffed_defense",
+                "BuffHealthEffect": "com_sfx_buffed_regen"}
 ODF_NAMES = {f"{fnv1a(key):08x}": key
-             for key in (*FX_KEYS, *FLASH_FIELDS, "Discharge", "AddParticleEffect", "ExplosionCritical")}
+             for key in (*FX_KEYS, *FLASH_FIELDS, *BUFF_EFFECTS, "Discharge", "AddParticleEffect", "ExplosionCritical")}
 # MuzzleFlash selects a shared mesh preset (handled by FLASH_FIELDS) and
 # Discharge is an unused legacy field; keeping both in ODF_NAMES stops them
 # from falling through to the raw-hash fallback in bindings().
@@ -358,8 +364,17 @@ def bindings(catalog, seeds, definitions, links=None, rounds=None, flashes=None,
                 with resource(skipped, f"wpnc/{name} flash"):
                     flashes[f"wpnc/{name}"] = checked_fields(settings, ("MuzzleFlash",), ("FlashColor", "FlashLightColor"))
         refs = defaultdict(list)
+        if tag == "entc" and cls["engineBase"].lower() == "soldier":
+            for key, effect in BUFF_EFFECTS.items():
+                if fnv1a(effect) in definitions:
+                    refs[key] = [effect]
         for key, value in props:
             words = value.split()
+            # A buff effect is a single inherited slot. A child can replace
+            # or clear its parent's glow, including the stock default.
+            if key in BUFF_EFFECTS:
+                refs[key] = words[:1]
+                continue
             if not words:
                 continue
             target = words[0].lower()
