@@ -629,7 +629,7 @@ pub(super) fn observed<R>(
             0 => AimRelation::Neutral,
             _ => AimRelation::None,
         },
-        hit: observed.hit_marker.map(|(tick, critical)| HitMarker { tick, critical }),
+        hit: observed.hit_marker,
         scope: hud.active_scope(),
     };
     // Show Player Names, the 2005 game's rule (online only, while the host has it on): every other

@@ -350,7 +350,7 @@ fn projected_reticle_moves_with_aim_colors_by_relation_and_shows_hit_and_scope()
         position: Some([0.5, 0.30]),
         visible: true,
         relation: AimRelation::Enemy,
-        hit: Some(HitMarker { tick: 95, critical: false }),
+        hit: Some(HitMarker { relation: AimRelation::Enemy, tick: 95, critical: false }),
         scope: None,
     };
     screens.draw(&mut surface, &view, [1024., 768.], 0.);
@@ -376,6 +376,25 @@ fn projected_reticle_moves_with_aim_colors_by_relation_and_shows_hit_and_scope()
     assert!(surface.batch.draws.iter().any(|d| d.texture == 904));
     assert!(!surface.batch.draws.iter().any(|d| d.texture == 903));
 
+    // Moving off the enemy, even onto a friend, cannot recolor the previous hit.
+    view.aim.relation = AimRelation::Friendly;
+    for enhanced in [false, true] {
+        screens.reticle.enhanced = enhanced;
+        for (relation, expected) in [
+            (AimRelation::Enemy, super::playing::team_color(false)),
+            (AimRelation::Neutral, [1.; 4]),
+            (AimRelation::Friendly, super::playing::team_color(true)),
+        ] {
+            view.aim.hit.as_mut().unwrap().relation = relation;
+            surface.batch.begin();
+            screens.draw(&mut surface, &view, [1024., 768.], 0.);
+            let start = quad(&surface, 904) * 16;
+            assert_eq!(&surface.batch.tint[start..start + 3], &expected.map(|x| x as f32)[..3]);
+            assert!((surface.batch.tint[start + 3] - 0.82).abs() < 1e-4);
+        }
+    }
+    screens.reticle.enhanced = false;
+    view.aim.relation = AimRelation::Enemy;
     // Past the authored hit FadeHoldTime (0.25 s = 15 ticks), the hit marker disappears.
     view.tick = 115;
     surface.batch.begin();
@@ -385,7 +404,7 @@ fn projected_reticle_moves_with_aim_colors_by_relation_and_shows_hit_and_scope()
     // Sniper scope renders four 4:3 mirrored quadrants plus widescreen side strips and critical hit flash.
     view.tick = 100;
     view.aim.scope = Some("optic_quad");
-    view.aim.hit = Some(HitMarker { tick: 60, critical: true }); // age = 40/60 = 0.667 s (inside 0.45 + 0.35 sustain)
+    view.aim.hit = Some(HitMarker { relation: AimRelation::Friendly, tick: 60, critical: true }); // age = 40/60 = 0.667 s (inside 0.45 + 0.35 sustain)
     surface.batch.begin();
     screens.draw(&mut surface, &view, [1280., 720.], 0.);
     let scope_quads: usize = surface
@@ -414,7 +433,8 @@ fn projected_reticle_moves_with_aim_colors_by_relation_and_shows_hit_and_scope()
         ((screen_w / screen_h) - (4. / 3.)).abs() < 1e-3,
         "scope quadrant screen aspect {screen_w}x{screen_h}"
     );
-    assert!(surface.batch.draws.iter().any(|d| d.texture == 905));
+    let start = quad(&surface, 905) * 16;
+    assert_eq!(&surface.batch.tint[start..start + 3], &super::playing::team_color(true).map(|x| x as f32)[..3]);
     assert!(!surface.batch.draws.iter().any(|d| d.texture == 901));
     assert!(!surface.batch.draws.iter().any(|d| d.texture == 903));
 }

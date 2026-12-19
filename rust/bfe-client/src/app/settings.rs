@@ -430,6 +430,7 @@ impl PersistedPlayerSettings {
         self.pause_kv.remove("vrHudScale");
         self.pause_kv.remove("audioLanguage");
         self.pause_kv.remove("audioLanguage2004");
+        self.pause_kv.remove("enhanceModAudio");
         self.pause_kv.extend(Self::interface_to_pause_kv(interface, &self.shell));
     }
 
@@ -1407,6 +1408,21 @@ mod tests {
             let interface = InterfaceSettings::from_json_str(&profile.to_string());
             assert_eq!(interface.get_string("serverBrowserPrivacy"), "disabled");
         }
+        fs::remove_dir_all(paths.user_data_dir).unwrap();
+    }
+
+    #[test]
+    fn mod_sound_is_opt_in_and_independent_of_the_library_mix() {
+        let paths = test_paths();
+        let mut store = AppSettingsStore::load(paths.clone());
+        let context = |store: &AppSettingsStore| crate::app::mods_manager::context_for(store, None, [true, true]);
+        assert!(!context(&store).enhanced_sound);
+        store.interface.set("enhanceModAudio", true);
+        store.save_player().unwrap();
+        let mut saved = AppSettingsStore::load(paths.clone());
+        assert!(context(&saved).enhanced_sound);
+        saved.desktop.enhanced_sound = Some(false);
+        assert!(!context(&saved).enhanced_sound);
         fs::remove_dir_all(paths.user_data_dir).unwrap();
     }
 

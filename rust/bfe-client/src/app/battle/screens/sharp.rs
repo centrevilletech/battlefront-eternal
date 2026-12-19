@@ -87,7 +87,7 @@ impl Demo {
                 let relation = [AimRelation::None, AimRelation::Enemy, AimRelation::Friendly, AimRelation::Enemy, AimRelation::None][(step % 5) as usize];
                 let cycle = step / 5;
                 let start = (f64::from(cycle) * 5. * seconds * 60.) as u32;
-                let hit = Some(HitMarker { tick: start, critical: cycle % 2 == 1 });
+                let hit = Some(HitMarker { relation: AimRelation::Enemy, tick: start, critical: cycle % 2 == 1 });
                 bfe_battle_ui::battle2::Aim { relation, hit, ..aim }
             }
         }

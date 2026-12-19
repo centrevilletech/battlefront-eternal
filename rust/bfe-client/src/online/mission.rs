@@ -5,6 +5,7 @@
 //! The records are checked before they reach here (`revisions::Checks` for the
 //! world fields, the receiver for the reliable ones); what is stored is the
 //! newest of each, and a new epoch starts with nothing but the roster.
+use bfe_battle_ui::battle2::HitMarker;
 use super::{hud::{Hud, HudOwnSummary}, receiver::Receiver, replay::Replay};
 use crate::local::mission_view::{hud_timer, label, Admission, Body, Label, NamePoint, Notice, NoticeAt, Objective, Observation, Participant, Pose, Slot, System, TeamInfo};
 use bfe_presentation::network_layout::{net_kind as k, net_limits as l, net_record as r};
@@ -56,6 +57,9 @@ pub struct Loadout {
 /// the trigger it answers to by definition.
 pub trait Panel {
     fn summary(&self) -> &HudOwnSummary;
+    fn hit_relation(&self, attacker: i32, target: i32) -> f64 {
+        if attacker == 0 || target == 0 { 0. } else if attacker == target { 1. } else { -1. }
+    }
     fn health(&self, class: usize) -> f64;
     fn shield(&self, _class: usize) -> f64 { 0. }
     fn loadout(&self, definition: u32) -> Option<(Loadout, usize)>;
@@ -66,6 +70,7 @@ pub trait Panel {
 }
 
 impl Panel for Hud {
+    fn hit_relation(&self, attacker: i32, target: i32) -> f64 { self.damage_relation(attacker, target) }
     fn summary(&self) -> &HudOwnSummary { &self.own_summary }
     fn health(&self, class: usize) -> f64 { self.class_health(class) }
     fn shield(&self, class: usize) -> f64 { self.class_shield(class) }
@@ -131,7 +136,7 @@ pub struct Mission {
     /// his leaving countdown, as the authority says it (see [`Mission::set_own_leaving`]).
     own_leaving: Option<f32>,
     /// The player's newest hit (its tick, whether critical) and the life that made it.
-    hit: Option<(u32, bool)>,
+    hit: Option<HitMarker>,
     /// Incoming hits are distinct from the outgoing reticle mark.
     hurt_at: Option<u32>,
     hit_life: Option<(u32, u32)>,
@@ -587,7 +592,7 @@ impl Mission {
         self.bodies(receiver, hud, replay, tick, out);
         self.name_points(receiver, hud, out);
         self.slots(receiver, hud, replay, tick, out);
-        self.mark_hits(receiver, tick);
+        self.mark_hits(receiver, tick, |a, b| hud.hit_relation(a, b));
         out.hit_marker = self.hit;
         out.hurt_at = self.hurt_at;
         self.lock(receiver, hud, tick, out);
@@ -686,7 +691,7 @@ impl Mission {
     // view marks the same hits from the world's contacts. A new life starts
     // unmarked, and a mark goes after half a second, a critical one's after a
     // second and a half.
-    fn mark_hits(&mut self, receiver: &Receiver, tick: u32) {
+    fn mark_hits(&mut self, receiver: &Receiver, tick: u32, relation: impl Fn(i32, i32) -> f64) {
         let life = (receiver.own.id as u32, receiver.own.generation as u32);
         if self.hit_life != Some(life) {
             (self.hit_life, self.hit, self.hurt_at) = (Some(life), None, None);
@@ -702,10 +707,10 @@ impl Mission {
                 // Delayed records must not rewind a newer hit or restart its fade.
                 self.hurt_at = self.hurt_at.max(Some(step));
             } else if receiver.own.alive && event.attacker == life {
-                self.hit = Some((step, critical));
+                crate::local::mission_view::record_hit(&mut self.hit, step, critical, relation(event.attacker_team, event.team));
             }
         }
-        if self.hit.is_some_and(|(at, critical)| tick.saturating_sub(at) > if critical { 90 } else { 30 }) {
+        if self.hit.is_some_and(|hit| tick.saturating_sub(hit.tick) > if hit.critical { 90 } else { 30 }) {
             self.hit = None;
         }
     }

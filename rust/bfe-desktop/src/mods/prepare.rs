@@ -371,19 +371,19 @@ fn left_to_library(rel: &str) -> bool {
 /// folder itself, which also holds the 2005 game's tree and anything else beside it.
 const SWBF1_LIBRARY_DIRS: &[&str] = &["audio", "common", "sides"];
 
-/// Links every file of `family`'s library at `base` that the mod's folder `dir` lacks into it
-/// (a copy where the two folders are on different volumes), except what `left_to_library`
-/// names. The library's Enhanced sound comes along for each bank whose sound the mod left as the
+/// Links the library files needed by the add-on missions, copying required files where a
+/// hard link fails. Optional Enhanced audio is never copied across drives. It comes along
+/// for each selected bank whose sound the mod left as the
 /// library has it (less the streams the mod replaced) and for each bank the mod has its own
 /// Enhanced version of (whose files the same as the library's its preparation left out). Writes
 /// the record of what the mod changed (bfe_content::mods_changes). Returns how many files were
 /// linked and how many copied.
-pub(crate) fn fill_from_library(dir: &Path, base: &Path, family: GameFamily) -> Result<(u32, u32), String> {
+pub(crate) fn fill_from_library(dir: &Path, base: &Path, family: GameFamily, missions: &[ModMission]) -> Result<(u32, u32), String> {
     fn walk(
         base: &Path,
         dir: &Path,
         rel: &str,
-        (top, enhanced): (&[&str], &BTreeSet<String>),
+        (top, sound): (&[&str], &OwnSound),
         counts: &mut (u32, u32),
     ) -> Result<(), String> {
         let from = if rel.is_empty() { base.to_path_buf() } else { base.join(rel) };
@@ -399,11 +399,11 @@ pub(crate) fn fill_from_library(dir: &Path, base: &Path, family: GameFamily) -> 
                 continue;
             }
             let child = if rel.is_empty() { name } else { format!("{rel}/{name}") };
-            if left_to_library(&child) && !library_enhanced(&child, enhanced) {
+            if !sound.needs(&child) || (left_to_library(&child) && !library_enhanced(&child, &sound.enhanced)) {
                 continue;
             }
             if kind.is_dir() {
-                walk(base, dir, &child, (top, enhanced), counts)?;
+                walk(base, dir, &child, (top, sound), counts)?;
             } else if kind.is_file() {
                 let target = dir.join(&child);
                 if target.exists() {
@@ -414,7 +414,7 @@ pub(crate) fn fill_from_library(dir: &Path, base: &Path, family: GameFamily) -> 
                 }
                 if fs::hard_link(entry.path(), &target).is_ok() {
                     counts.0 += 1;
-                } else {
+                } else if !child.starts_with("audio/enhanced/") {
                     fs::copy(entry.path(), &target).map_err(|e| format!("Failed copying {}: {e}", entry.path().display()))?;
                     counts.1 += 1;
                 }
@@ -431,8 +431,9 @@ pub(crate) fn fill_from_library(dir: &Path, base: &Path, family: GameFamily) -> 
     }
     // The mod's own files, before the library's come in.
     let own = own_files(dir)?;
-    let sound = OwnSound::of(&own);
-    let enhanced: BTreeSet<String> = fs::read_dir(base.join("audio/enhanced"))
+    let mut sound = OwnSound::of(&own);
+    sound.select(dir, base, missions);
+    sound.enhanced = fs::read_dir(base.join("audio/enhanced"))
         .into_iter()
         .flatten()
         .flatten()
@@ -441,9 +442,9 @@ pub(crate) fn fill_from_library(dir: &Path, base: &Path, family: GameFamily) -> 
         .filter(|bank| sound.enhanced_from_library(bank))
         .collect();
     let mut counts = (0, 0);
-    walk(base, dir, "", (top, &enhanced), &mut counts)?;
+    walk(base, dir, "", (top, &sound), &mut counts)?;
     if !sound.streams.is_empty() {
-        for bank in enhanced.iter().filter(|bank| !sound.manifests.contains(&bank.to_ascii_lowercase())) {
+        for bank in sound.enhanced.iter().filter(|bank| !sound.manifests.contains(&bank.to_ascii_lowercase())) {
             strip_streams(&dir.join("audio/enhanced").join(bank).join("manifest.json"), &sound.streams)?;
         }
     }
@@ -454,6 +455,9 @@ pub(crate) fn fill_from_library(dir: &Path, base: &Path, family: GameFamily) -> 
 /// What of the sound a mod's own files hold (names in lower case).
 #[derive(Default)]
 struct OwnSound {
+    selected: BTreeSet<String>,
+    required_streams: BTreeSet<String>,
+    enhanced: BTreeSet<String>,
     /// Banks with any file of the mod's own under `audio/<bank>/` or `audio/enhanced/<bank>/`.
     banks: BTreeSet<String>,
     /// Banks the mod has its own Enhanced version of.
@@ -487,11 +491,71 @@ impl OwnSound {
         sound
     }
 
+    /// An add-on root plays only its listed missions. The 2004 index can include the
+    /// entire stock catalogue. Follow the same script then map lookup as the player.
+    fn select(&mut self, dir: &Path, base: &Path, missions: &[ModMission]) {
+        let read = |path: &Path| -> Option<Value> {
+            let bytes = bfe_content::files::read_file(path, 64 * 1024 * 1024).ok()?;
+            serde_json::from_slice(&bytes).ok()
+        };
+        let index = read(&dir.join("audio/index.json"))
+            .or_else(|| read(&base.join("audio/index.json")))
+            .unwrap_or_default();
+        self.selected.clone_from(&self.banks);
+        for mission in missions {
+            if let Some(bank) = index["missions"][&mission.script].as_str().or_else(|| index["maps"][&mission.map].as_str()) {
+                self.selected.insert(bank.to_ascii_lowercase());
+            }
+        }
+        // Read only actual bank directories. Never use an index entry as a path.
+        for root in [dir, base] {
+            for entry in fs::read_dir(root.join("audio")).into_iter().flatten().flatten() {
+                let Some(name) = entry.file_name().to_str().map(str::to_owned) else { continue };
+                if !self.selected.contains(&name.to_ascii_lowercase()) || !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                    continue;
+                }
+                for file in fs::read_dir(entry.path()).into_iter().flatten().flatten() {
+                    let path = file.path();
+                    if path.extension().is_none_or(|ext| ext != "json") {
+                        continue;
+                    }
+                    let Some(data) = read(&path) else { continue };
+                    let mut add = |v: &Value| {
+                        if let Some(name) = v.as_str() {
+                            self.required_streams.insert(name.to_ascii_lowercase());
+                        }
+                    };
+                    for stream in data["streams"].as_array().into_iter().flatten() {
+                        add(stream);
+                    }
+                    for call in data["mission"]["streams"].as_array().into_iter().flatten() {
+                        add(&call[1]);
+                    }
+                    for pair in data["mission"]["appendedStreams"].as_array().into_iter().flatten() {
+                        add(&pair[0]);
+                        add(&pair[1]);
+                    }
+                }
+            }
+        }
+        self.required_streams.extend(self.streams.iter().cloned());
+    }
+
+    fn needs(&self, rel: &str) -> bool {
+        let Some(path) = rel.strip_prefix("audio/") else { return true };
+        let (bank, file) = path.split_once('/').unwrap_or((path, ""));
+        match bank {
+            "streams" if !file.is_empty() => file.rsplit_once('.').is_some_and(|(name, _)| self.required_streams.contains(&name.to_ascii_lowercase())),
+            "streams" | "enhanced" | "voices" | "hrtf" | "index.json" => true,
+            _ => self.selected.contains(&bank.to_ascii_lowercase()),
+        }
+    }
+
     /// Whether the library's Enhanced sound of `bank` fits the mod's: the mod left the bank as the
     /// library has it, or made its own Enhanced version over the library's.
     fn enhanced_from_library(&self, bank: &str) -> bool {
         let bank = bank.to_ascii_lowercase();
-        bank != "samples" && bank != "streams" && (self.manifests.contains(&bank) || !self.banks.contains(&bank))
+        self.selected.contains(&bank) && bank != "samples" && bank != "streams" && (self.manifests.contains(&bank) || !self.banks.contains(&bank))
     }
 }
 
@@ -731,7 +795,7 @@ mod tests {
         fs::write(library.join("common/shell/load2.json"), catalog.to_string()).unwrap();
         fs::write(library.join(".prepare-swbf2.json"), b"{}").unwrap();
         fs::create_dir_all(&root).unwrap();
-        fill_from_library(&root, &library, GameFamily::Swbf2).unwrap();
+        fill_from_library(&root, &library, GameFamily::Swbf2, &[]).unwrap();
         let mission = ModMission { id: "swbf2/qq1:cw:con".into(), map: "qq1".into(), map_name: "Quarry".into(),
             era: "cw".into(), era_name: String::new(), mode: "con".into(), mode_name: String::new(),
             script: "qq1c_con".into(), online: true };
@@ -766,12 +830,29 @@ mod tests {
         put(&library, "sides/zz/classes.json", r#"{"ordc":{"zz_bolt":{"speed":1},"zz_rocket":{"speed":1}}}"#);
         // The mod's own sound of bb without an Enhanced version, its own Enhanced version of cc,
         // its own s1 stream and a changed class.
+        put(&root, "audio/index.json", r#"{"missions":{"qq1c_con":"aa","other":"unused"}}"#);
+        put(&library, "audio/aa/sound.json", r#"{"streams":["s1","s2"]}"#);
+        put(&library, "audio/aa/bank.bin", "original");
+        put(&root, "audio/bb/qq1c_con.json", r#"{"mission":{"streams":[["x","live"]],"appendedStreams":[["live","extra"]]}}"#);
+        put(&library, "audio/streams/live.json", "{}");
+        put(&library, "audio/streams/extra.bin", "appended");
+        put(&library, "audio/streams/s2.bin", "required");
+        put(&library, "audio/streams/s3.bin", "unrelated");
+        put(&library, "audio/unused/bank.bin", "unrelated");
+        put(&library, "audio/enhanced/unused/manifest.json", "{}");
         put(&root, "audio/bb/sound.json", "mine");
         put(&root, "audio/cc/sound.json", "mine");
         put(&root, "audio/enhanced/cc/manifest.json", r#"{"streams":{"s1":{"kind":"music"}}}"#);
         put(&root, "audio/streams/s1.bin", "mine");
         put(&root, "sides/zz/classes.json", r#"{"ordc":{"zz_bolt":{"speed":2},"zz_rocket":{"speed":1}}}"#);
-        fill_from_library(&root, &library, GameFamily::Swbf2).unwrap();
+        let mission = ModMission { id: "swbf2/qq1:cw:con".into(), map: "qq1".into(), map_name: "Quarry".into(),
+            era: "cw".into(), era_name: String::new(), mode: "con".into(), mode_name: String::new(),
+            script: "qq1c_con".into(), online: true };
+        fill_from_library(&root, &library, GameFamily::Swbf2, &[mission]).unwrap();
+        assert!(!root.join("audio/unused").exists());
+        assert!(!root.join("audio/enhanced/unused").exists());
+        assert!(!root.join("audio/streams/s3.bin").exists());
+        assert!(root.join("audio/streams/s2.bin").is_file());
         let read = |at: &Path, rel: &str| fs::read_to_string(at.join(rel)).unwrap_or_default();
         assert_eq!(read(&root, "audio/enhanced/aa/manifest.json"), r#"{"streams":{"s2":{"kind":"music"}}}"#, "less the mod's stream");
         assert_eq!(read(&library, "audio/enhanced/aa/manifest.json"), streams, "the library's is never written");
@@ -784,6 +865,11 @@ mod tests {
         let changes = bfe_content::mods_changes::ModChanges::read(&root);
         assert!(changes.class("ordc", "zz_bolt") && !changes.class("ordc", "zz_rocket"), "the class the mod changed, and only it");
         assert!(!changes.file("audio/streams/s1.bin"), "sound is not a look the Enhanced effects step aside for");
+        fs::remove_dir_all(root.join("audio/enhanced")).unwrap();
+        assert_eq!(read(&root, "audio/aa/bank.bin"), "original");
+        assert_eq!(read(&root, "audio/streams/live.json"), "{}");
+        assert_eq!(read(&root, "audio/streams/extra.bin"), "appended");
+        assert_eq!(read(&library, "audio/enhanced/aa/samples/1.flac"), "aa");
         let _ = fs::remove_dir_all(&base);
     }
 

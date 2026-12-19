@@ -442,7 +442,7 @@ impl Judge {
     /// for the 2005 HUD: ticks with a hit marker, with a critical one, with a
     /// power lock, the lock values, and kills by an unmanned ship gun.
     fn shown(&self) -> [usize; 5] {
-        let marked = |critical: bool| self.local.values().filter(|l| l.fields.get("hit_marker").is_some_and(|m| m.ends_with(&format!(", {critical}))")))).count();
+        let marked = |critical: bool| self.local.values().filter(|l| l.fields.get("hit_marker").is_some_and(|m| m.contains(&format!("critical: {critical}")))).count();
         let locked = self.local.values().filter(|l| l.lock.is_some()).count();
         let targets = self.local.values().filter_map(|l| l.fields.get("locked")).filter(|l| *l != "None").collect::<std::collections::BTreeSet<_>>().len();
         let guns = self.local.values().flat_map(|l| &l.notices)
@@ -661,6 +661,35 @@ fn an_online_client_observes_what_the_local_world_shows_in_the_launcher_alive_an
 fn prepared_root() -> std::path::PathBuf {
     let prepared = std::path::PathBuf::from(std::env::var_os("BFE_SWBF2_PREPARED").expect("BFE_SWBF2_PREPARED"));
     prepared.parent().and_then(std::path::Path::parent).expect("BFE_SWBF2_PREPARED names <root>/swbf2/.content").to_path_buf()
+}
+
+#[test]
+#[ignore = "requires BFE_SWBF2_PREPARED"]
+fn coruscant_rifle_hits_mark_enemies_in_both_views() {
+    let query = "?map=swbf2/cor1&side=rep&era=cw&mode=con&seed=1&unit=rep_inf_ep3_rifleman";
+    let mut pair = Pair::start(&prepared_root(), query, "cor1");
+    for _ in 0..120 {
+        pair.turn(&[], vec![]);
+    }
+    let classes = pair.host.registry_descriptor["classes"].as_array().unwrap();
+    let class = classes.iter().find(|entry| entry[1].as_str() == Some(pair.class.as_str())).unwrap()[0].as_u64().unwrap() as u16;
+    pair.turn(&[], vec![(3, [class.to_le_bytes(), 0u16.to_le_bytes()].concat())]);
+    let mut fighter = Fighter::default();
+    let mut seen = std::collections::BTreeMap::new();
+    for tick in 0..3600 {
+        pair.act(&fight(&pair, &mut fighter, tick));
+        if let Some(hit) = pair.history.as_ref().unwrap().current.hit_marker {
+            seen.insert(hit.tick, hit);
+        }
+        if let Some(hit) = pair.receiver.mission_view.as_deref().and_then(|v| v.hit_marker) {
+            if hit.relation == bfe_battle_ui::battle2::AimRelation::Enemy && seen.contains_key(&hit.tick) {
+                assert_eq!(seen[&hit.tick], hit);
+                eprintln!("Coruscant confirmed {hit:?}");
+                return;
+            }
+        }
+    }
+    panic!("no matching enemy hit for {}: {seen:?}", pair.class);
 }
 
 // Mos Eisley's hero battle with its bots: a hero in the launcher, alive and
