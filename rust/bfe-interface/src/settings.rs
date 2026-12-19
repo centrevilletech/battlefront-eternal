@@ -513,7 +513,7 @@ pub fn vr_hud_scale(value: f64) -> f64 {
 
 /// Settings a complete record writes only when changed, so an untouched
 /// profile keeps the released build's bytes.
-pub const UNWRITTEN_AT_DEFAULT: [&str; 14] = [
+pub const UNWRITTEN_AT_DEFAULT: [&str; 15] = [
     "bloomSwbf2",
     "reticleEffects",
     "spawnCountEffects",
@@ -527,6 +527,7 @@ pub const UNWRITTEN_AT_DEFAULT: [&str; 14] = [
     "renderer",
     "vrHudScale",
     "ambientOcclusion",
+    "audioLanguage2004",
     "audioLanguage",
 ];
 
@@ -568,7 +569,7 @@ pub const PRESET_FOLLOWERS: [&str; 2] = ["exhaustEffects", "rocketEffects"];
 /// The field of view settings, which a profile writes only once the player changes them.
 pub const FIELD_OF_VIEW_KEYS: [&str; 4] = ["fieldOfView", "vehicleFieldOfView", "flightFieldOfView", "weaponFieldOfView"];
 
-pub const DEFAULTS: [SettingDefault; 76] = [
+pub const DEFAULTS: [SettingDefault; 77] = [
     // Simulation rate (`"60"` Hz fixed tick) and video preset / pacing / upscaling.
     // 1. Fixed 60 Hz gameplay simulation tick rate.
     SettingDefault::s("physicsRate", "60"),
@@ -725,7 +726,8 @@ pub const DEFAULTS: [SettingDefault; 76] = [
     SettingDefault::n("musicVolume", 1.0),
     // 57. Voice and announcer speech bus gain (`0.0..1.0`).
     SettingDefault::n("voiceVolume", 1.0),
-    // Battlefront II uses the original speech when no language is selected.
+    // Each game uses its own original speech until a voice pack is selected.
+    SettingDefault::s("audioLanguage2004", ""),
     SettingDefault::s("audioLanguage", ""),
     // 58. Environmental ambience bus gain (`0.0..1.0`).
     SettingDefault::n("ambienceVolume", 1.0),
@@ -1144,9 +1146,13 @@ impl Settings {
         if let Some(SettingValue::Number(value)) = settings.values.get_mut("vrHudScale") {
             *value = vr_hud_scale(*value);
         }
-        if let Some(value) = settings.values.get_mut("audioLanguage") {
-            if !matches!(value.as_str(), Some("" | "de" | "fr")) {
-                *value = SettingValue::from("");
+        // Validate against the game's full list so a profile keeps its
+        // preferred language even on a machine without those recordings.
+        for key in ["audioLanguage2004", "audioLanguage"] {
+            if let (Some(value), Some(spec)) = (settings.values.get_mut(key), crate::options::option_entry(key)) {
+                if !spec.choices.iter().any(|choice| choice.value.matches(value)) {
+                    *value = SettingValue::from("");
+                }
             }
         }
         // `physicsRate` is fixed at 60 Hz.
@@ -1383,7 +1389,7 @@ impl Settings {
 
         // An older partial profile only saves this session's changes.
         // Keep these preferences across later edits.
-        if matches!(key, "renderer" | "vrHudScale" | "ambientOcclusion" | "audioLanguage") {
+        if matches!(key, "renderer" | "vrHudScale" | "ambientOcclusion" | "audioLanguage" | "audioLanguage2004") {
             self.complete = true;
         }
 
@@ -1764,7 +1770,7 @@ mod tests {
     // Verifies all 59 DEFAULTS keys, preset cascading, `physicsRate` lock, `mouseScale`, and `adoptHardwareDefaults`.
     #[test]
     fn settings_defaults_presets_and_hardware_rules_match_js() {
-        assert_eq!(DEFAULTS.len(), 76);
+        assert_eq!(DEFAULTS.len(), 77);
         let mut s = Settings::new();
         assert!(s.fresh);
         assert_eq!(s.get_string("physicsRate"), "60");

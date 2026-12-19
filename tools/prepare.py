@@ -1828,6 +1828,9 @@ def prepare_all(args, *, stream_session=None):
             announce_playable(state)
 
     core_failed = [key for key in failed if key in ("catalog", "shell", "common")]
+    if not core_failed:
+        from zero_voices import prepare_voices
+        prepare_voices(GAME, PUBLIC / "audio", swbf2=False)
     # Complete only after the full plan: nothing failed, nothing skipped for a
     # missing tool, and not stopped at --core-only. The app re-runs otherwise,
     # where finished steps are skipped. The Enhanced sound left out by choice

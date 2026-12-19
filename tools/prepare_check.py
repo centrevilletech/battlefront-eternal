@@ -113,19 +113,21 @@ def cut_archives(game):
     """The game archives under `game` (its archive folder) that are shorter than their headers
     declare, as paths from GameData on: a run that read one would prepare what it holds and
     leave the rest out without a word (the archive readers stop at the cut). The 2005 game's movies
-    are never read while preparing, so a cut one doesn't count (the check notes it)."""
+    are never read while preparing. Optional voice archives are checked separately."""
     found = []
-    skip_movies = zero_family.is_swbf2()
+    swbf2 = zero_family.is_swbf2()
     for folder, _, names in os.walk(game):
         for name in sorted(names):
-            if skip_movies and name.lower().endswith(".mvs"):
+            if swbf2 and name.lower().endswith(".mvs"):
                 continue
             path = Path(folder) / name
             try:
                 with open(path, "rb") as handle:
                     head = handle.read(8)
                 if len(head) == 8 and head[:4] == ARCHIVE and path.stat().st_size < 8 + struct.unpack("<I", head[4:8])[0]:
-                    found.append(shown(path, game))
+                    from zero_voices import optional_archive
+                    if not optional_archive(path.relative_to(game), swbf2):
+                        found.append(shown(path, game))
             except OSError:
                 continue
     return sorted(found)

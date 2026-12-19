@@ -135,6 +135,8 @@ pub struct OptionsContext {
     pub viewpoint: Option<bool>,
     /// When true, appends the `SPEAKER TEST` / `AUDIO DETAILS` action row on `AUDIO OPTIONS`.
     pub has_audio_panel: bool,
+    /// Prepared English, German, French, Italian and Spanish voice packs, or None without Battlefront.
+    pub swbf1_voice_languages: Option<[bool; 5]>,
     /// Prepared German and French voice packs, or None without Battlefront II.
     pub swbf2_voice_languages: Option<[bool; 2]>,
     /// When true, shows the `ONLINE OPTIONS` row on the top `OPTIONS` screen.
@@ -181,6 +183,7 @@ impl Default for OptionsContext {
             viewpoint: None,
             // Speaker test panel row is omitted unless explicitly enabled.
             has_audio_panel: false,
+            swbf1_voice_languages: None,
             swbf2_voice_languages: None,
             // Front-end shell shows `ONLINE OPTIONS` and `CREDITS`.
             has_online: true,
@@ -392,9 +395,10 @@ fn build_option_items(page: &str, settings: &Settings, ctx: &OptionsContext) -> 
             0.0
         };
         let dim = spec.key == "enhancedSound" && settings.get_string("soundEngine") != "rebuilt";
-        let no_voices = spec.key == "audioLanguage" && spec.choices.len() == 1;
-        let note = if spec.key == "audioLanguage" {
-            ctx.audio_language_note().into()
+        let voice_note = ctx.audio_language_note(spec.key);
+        let no_voices = voice_note.is_some() && spec.choices.len() == 1;
+        let note = if let Some(note) = voice_note {
+            note.into()
         } else if spec.key == "performancePreset" {
             // `note: () => gpuNote(pageGpu())`: the GPU, never the generic timing note.
             crate::gpu_note::gpu_note(&ctx.gpu_renderer).unwrap_or_default()
@@ -420,7 +424,7 @@ fn build_option_items(page: &str, settings: &Settings, ctx: &OptionsContext) -> 
             dim,
             hidden: false,
             note,
-            action: no_voices.then(|| WidgetAction::Named("voiceHelp".into())),
+            action: no_voices.then(|| WidgetAction::Named(spec.key.into())),
         });
         // The field of view rows end with their own reset, apart from the page's.
         if spec.key == "weaponFieldOfView" {
@@ -1120,8 +1124,8 @@ impl OptionsController {
                             *vp = !*vp;
                         }
                         self.refresh_active_screen();
-                    } else if name == "voiceHelp" {
-                        let mut popup = ok_popup(audio_language::HELP, &self.context.strings);
+                    } else if let Some(help) = audio_language::help(&name) {
+                        let mut popup = ok_popup(help, &self.context.strings);
                         popup.modal = true;
                         self.stack.push(popup);
                     } else if name == "audioPanel" {

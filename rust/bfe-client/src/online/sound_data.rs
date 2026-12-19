@@ -1,5 +1,7 @@
 //! SoundData.load and ControlResources.prepare resolve authored resource names
 //! before a join opens its socket. Runtime owns every mutable audio decision.
+pub(super) mod streams;
+use self::streams::{append_variants, parse_stream_manifest, segment_source, VoicePack};
 use audio::output::Output;
 use audio_control::{layout::*, runtime::Runtime};
 use bfe_content::{Object, Value};
@@ -418,13 +420,18 @@ fn read_manifest(read: impl Fn(&str) -> Result<Vec<u8>, String>, mission: &str, 
 
 impl Prepared {
     pub fn new(content: &BattleContent) -> Result<Self, String> {
-        if content.content.battle.family == bfe_family::GameFamily::Swbf2 {
-            return super::sound_data_swbf2::prepare(content)?.with_water(content);
-        }
-        Self::new_2004(content)?.with_water(content)
+        Self::new_with_language(content, "")
     }
 
-    fn new_2004(content: &BattleContent) -> Result<Self, String> {
+    /// Select local voice recordings before publishing the battle's audio resources.
+    pub fn new_with_language(content: &BattleContent, language: &str) -> Result<Self, String> {
+        if content.content.battle.family == bfe_family::GameFamily::Swbf2 {
+            return super::sound_data_swbf2::prepare_with_language(content, language)?.with_water(content);
+        }
+        Self::new_2004(content, language)?.with_water(content)
+    }
+
+    fn new_2004(content: &BattleContent, language: &str) -> Result<Self, String> {
         // Select the mission bank through the prepared audio index, just as
         // SoundData.load does. A server supplies a mission query, never an
         // audio path or code. Every byte below comes from installed content.
@@ -497,21 +504,16 @@ impl Prepared {
         let mut segment_ids = BTreeMap::new();
         let mut segments = Vec::new();
         let mut voice_segments = Vec::new();
+        let voices = VoicePack::open(&content.textures, language, bfe_family::GameFamily::Swbf1);
         for stream_name in data.manifest.get("streams").and_then(Value::as_array).unwrap_or(&[]) {
             let name = text(Some(stream_name));
             let Ok(raw) = content.textures.read(&format!("audio/streams/{name}.json")) else {
                 continue;
             };
-            let ordered = bfe_content::json::parse_bytes(&raw).map_err(|e| e.to_string())?;
-            let index: serde_json::Value = serde_json::from_slice(&raw).map_err(|e| e.to_string())?;
+            let parsed = parse_stream_manifest(&raw, name, bfe_family::GameFamily::Swbf1)?;
             let id = stream_ids.len();
             stream_ids.insert(key(name), id);
-            let channels = index["channels"].as_u64().unwrap_or(1) as usize;
-            let substreams = index["substreams"].as_u64().unwrap_or(1) as usize;
-            let interleave = index["substreamInterleave"].as_u64().unwrap_or(0) as usize;
-            if channels == 0 || substreams == 0 || channels * substreams > 12 || substreams > 1 && interleave == 0 {
-                return Err("invalid stream channel layout".into());
-            }
+            let channels = parsed.channels * parsed.substreams;
             let slots = data
                 .manifest
                 .get("mission")
@@ -519,53 +521,26 @@ impl Prepared {
                 .and_then(Value::as_array)
                 .map_or(0, |calls| calls.iter().filter(|call| text(call.at(1)) == name).count())
                 .max(1);
-            import(&mut runtime, import::STREAM, &[slots as f64, (channels * substreams) as f64])?;
-            for (key, _) in ordered.get("segments").and_then(Value::as_object).into_iter().flat_map(|o| o.entries()) {
-                let entry = &index["segments"][key];
-                let offset = entry[0].as_u64().ok_or("invalid stream offset")?;
-                let size = entry[1].as_u64().ok_or("invalid stream length")? as usize;
-                let rate = entry[3].as_f64().ok_or("invalid stream rate")?;
-                if !(8000. ..=192000.).contains(&rate) || size > 256 << 20 {
-                    return Err("stream segment exceeds bounds".into());
-                }
-                let chunk = interleave * substreams;
-                let length = if substreams > 1 && chunk > 0 { size.div_ceil(chunk) * chunk } else { size };
-                let file = content.textures.path(&format!("audio/streams/{}.bin", index["name"].as_str().unwrap_or(name)))?;
+            import(&mut runtime, import::STREAM, &[slots as f64, channels as f64])?;
+            if parsed.segments.is_empty() {
+                continue;
+            }
+            let voice = voices.as_ref().and_then(|pack| pack.stream(&content.textures, name, &parsed));
+            let original = content.textures.path(&format!("audio/streams/{}.bin", parsed.bin_name))?;
+            let enhanced = enhanced_manifest.as_ref().map(|m| &m["streams"][name]);
+            for line in &parsed.segments {
+                let (file, seg, entry) = segment_source(voice.as_ref(), &original, line, enhanced);
                 let segment = segments.len();
-                segment_ids.insert((id, key.to_string()), segment);
+                segment_ids.insert((id, line.key.clone()), segment);
                 let mut row = [-1.; segment::STRIDE];
                 row[segment::STREAM] = id as f64;
                 row[segment::SAMPLE] = segment as f64;
-                row[segment::DURATION] = entry[2].as_f64().unwrap_or(0.) / substreams as f64 / rate;
-                row[segment::CHANNELS] = (channels * substreams) as f64;
-                // Its upscaled files, by layout: Enhanced plays the stereo, 5.1 or
-                // 7.1 one for the output (a mono or quad bed has just one).
-                let entry = enhanced_manifest.as_ref().map(|m| &m["streams"][name][key]);
-                if let Some(entry) = entry.filter(|e| !e["fallback"].as_bool().unwrap_or(true)) {
-                    let gain_db = entry["playback_db"].as_f64().unwrap_or(0.);
-                    let mut first = -1.;
-                    for (layout, file) in entry["files"].as_object().into_iter().flatten() {
-                        let Some(file) = file.as_str() else { continue };
-                        let Ok(path) = content.textures.path(&format!("audio/enhanced/{level}/{file}")) else { continue };
-                        let at = variants.len() as f64;
-                        variants.push(super::stream_assets::Variant::new(path, gain_db, layout, entry["kind"].as_str()));
-                        if first < 0. {
-                            first = at;
-                        }
-                        match layout.as_str() {
-                            "stereo" => row[segment::STEREO] = at,
-                            "5.1" => row[segment::SURROUND6] = at,
-                            "7.1" => row[segment::SURROUND8] = at,
-                            _ => {}
-                        }
-                    }
-                    super::stream_assets::add_upmixed_layouts(&mut variants, &mut row,
-                        [segment::STEREO, segment::SURROUND6, segment::SURROUND8], entry["kind"].as_str());
-                    row[segment::FIRST] = first;
-                }
+                row[segment::DURATION] = seg.frames / parsed.substreams as f64 / seg.rate;
+                row[segment::CHANNELS] = channels as f64;
+                append_variants(&content.textures, &level, entry, &mut variants, &mut row);
                 import(&mut runtime, import::SEGMENT, &row)?;
                 voice_segments.push(name.ends_with("_vo"));
-                segments.push(super::stream_assets::Segment { file, offset, length, rate, channels, substreams, interleave });
+                segments.push(parsed.asset(file, seg));
             }
         }
         // Stream segments take the 96 render ids after the bank; the upscaled

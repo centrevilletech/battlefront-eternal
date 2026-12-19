@@ -251,7 +251,7 @@ pub fn open(
         Some(mission) => {
             Scene::prepare_scripted(&root, &map_id, &admitted.query, mission, textures, true, audio_language)
         }
-        None => Scene::prepare_selected(&root, family, &map_id, &admitted.query, textures, true),
+        None => Scene::prepare_selected(&root, family, &map_id, &admitted.query, textures, true, audio_language),
     };
     scene_ready(graphics);
     let mut playback = Playback::new(&tape, &target);
@@ -310,7 +310,7 @@ fn open_stream(
         return Err("Prepared game content differs from this recording.".into());
     }
     let scene = match family {
-        GameFamily::Swbf1 => Scene::prepare_online(&root, &query, textures),
+        GameFamily::Swbf1 => Scene::prepare_online(&root, &query, textures, audio_language),
         GameFamily::Swbf2 => Scene::online_content_swbf2(&root, &map, &query, textures, None)
             .and_then(|c| Scene::prepare_online_content(c, &map, audio_language)),
     };

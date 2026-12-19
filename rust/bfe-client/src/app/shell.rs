@@ -73,9 +73,9 @@ fn shell_roots(mods_dir: &Path, content_dir: &Path, profile: Option<&str>) -> (P
     (swbf1.root, swbf2.root, swbf1.hold.into_iter().chain(swbf2.hold).collect())
 }
 
-fn prepared_voice_languages(root: &Path) -> [bool; 2] {
-    let voices = bfe_content::layout::family_dir(root, bfe_family::GameFamily::Swbf2).join("audio/voices");
-    ["de", "fr"].map(|code| voices.join(code).join("ready.json").is_file())
+fn prepared_voice_languages<const N: usize>(family_dir: &Path, codes: [&str; N]) -> [bool; N] {
+    let voices = family_dir.join("audio/voices");
+    codes.map(|code| voices.join(code).join("ready.json").is_file())
 }
 
 /// Named UI chrome, backdrop, faction icon, and loading screen textures uploaded
@@ -1288,10 +1288,14 @@ impl ShellHost {
         opt_ctx.has_content = true;
         opt_ctx.can_restart_renderer = self.options_ctrl.context.can_restart_renderer;
         opt_ctx.gpu_renderer = self.gpu_renderer.clone();
+        if data.maps.iter().any(|map| map.family == bfe_family::GameFamily::Swbf1) {
+            opt_ctx.swbf1_voice_languages = Some(prepared_voice_languages(&family_dir, ["en", "de", "fr", "it", "es"]));
+        }
         if bfe_family::GameFamily::Swbf2.is_available() {
             opt_ctx.swbf2_control_strings = super::control_strings::load(&swbf2_root);
             if data.maps.iter().any(|map| map.family == bfe_family::GameFamily::Swbf2) {
-                opt_ctx.swbf2_voice_languages = Some(prepared_voice_languages(&swbf2_root));
+                let dir = bfe_content::layout::family_dir(&swbf2_root, bfe_family::GameFamily::Swbf2);
+                opt_ctx.swbf2_voice_languages = Some(prepared_voice_languages(&dir, ["de", "fr"]));
             }
         }
         opt_ctx.strings = data
@@ -3622,14 +3626,19 @@ mod multiplayer_form_tests {
     use super::*;
 
     #[test]
-    fn voice_languages_require_a_prepared_battlefront_ii_marker_file() {
+    fn voice_languages_require_a_marker_for_the_selected_game() {
         let root = tempfile::tempdir().unwrap();
-        let voices = root.path().join("swbf2/.content/audio/voices");
+        let later = root.path().join("swbf2/.content");
+        let voices = later.join("audio/voices");
         std::fs::create_dir_all(voices.join("de/ready.json")).unwrap();
         std::fs::create_dir_all(voices.join("fr")).unwrap();
-        assert_eq!(prepared_voice_languages(root.path()), [false, false]);
+        assert_eq!(prepared_voice_languages(&later, ["de", "fr"]), [false, false]);
         std::fs::write(voices.join("fr/ready.json"), "{}").unwrap();
-        assert_eq!(prepared_voice_languages(root.path()), [false, true]);
+        let first = root.path().join("audio/voices/es");
+        std::fs::create_dir_all(&first).unwrap();
+        std::fs::write(first.join("ready.json"), "{}").unwrap();
+        assert_eq!(prepared_voice_languages(&later, ["de", "fr"]), [false, true]);
+        assert_eq!(prepared_voice_languages(root.path(), ["en", "de", "fr", "it", "es"]), [false, false, false, false, true]);
     }
 
     #[test]

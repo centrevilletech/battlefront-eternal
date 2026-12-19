@@ -103,6 +103,33 @@ and `logs/sound-maintenance.log` records the outcome. Closing the game stops
 maintenance. The next launch picks up unfinished work. Read-only content
 remains playable.
 
+## Battle voice languages
+
+Open **Options → Audio Options** in the main menu or while paused. The
+main menu has a separate setting for each prepared game. The pause menu
+shows the current game. **Original** plays the recordings in the
+installation you prepared. Changes take effect next battle and also apply
+to replays. They leave menus, subtitles, movies and other players' audio
+alone.
+
+- **BFI Audio Language** uses the Clone Wars and Galactic Civil War voice
+  archives. If you own another localized PC edition of Battlefront (2004),
+  copy its `cw.lvl` and `gcw.lvl` from `GameData/Data/_LVL_PC/Sound` into
+  a language subfolder of the same directory in your active installation.
+  For example, use `Sound/fr/cw.lvl` and `Sound/fr/gcw.lvl` for French.
+  Keep the two original files in `Sound` in place. The folder names are
+  `en` (English), `de` (German), `fr` (French), `it` (Italian) and `es`
+  (Spanish). The folder name supplies the label. The language folders
+  under `Common` and `Shell` contain no alternate voice recordings.
+- **BFII Audio Language** uses the German and French voice streams in
+  `sound/de` and `sound/fr` when supplied with Battlefront II (2005).
+
+Run **Prepare** for that game after adding or removing recordings. Only
+packs with matching battle lines appear as choices. If there are no extra
+voices, select the row for setup help. Each missing line uses the original
+recording, including its Enhanced version when available. A mod's replacement
+stream takes precedence over a language pack.
+
 ## Settings, the panel, and debugging
 
 Settings → Audio (`rust/audio-control`; the defaults are in

@@ -1734,10 +1734,12 @@ fn cache_key(
         GameFamily::Swbf1 => ".prepare.json",
         GameFamily::Swbf2 => ".prepare-swbf2.json",
     };
+    let voice_stamps = ["en", "de", "fr", "it", "es"].map(|code| {
+        file_stamp(&base_family.join("audio/voices").join(code).join("ready.json"))
+    });
     let base_stamp = format!(
-        "{}|{}|{}|{}|{}",
-        file_stamp(&base_family.join("audio/voices/de/ready.json")),
-        file_stamp(&base_family.join("audio/voices/fr/ready.json")),
+        "{}|{}|{}|{}",
+        voice_stamps.join("|"),
         file_stamp(&base_family.join(receipt_name)),
         file_stamp(&base_family.join(MOD_RECEIPT)),
         if map.is_empty() { "-".to_string() } else { file_stamp(&base_family.join("maps").join(map).join("map.json")) }

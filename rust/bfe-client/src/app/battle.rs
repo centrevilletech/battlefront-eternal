@@ -404,7 +404,7 @@ fn online_scene(
 ) -> Result<Option<crate::scene::Prepared>, String> {
     match selection.family {
         _ if selection.sits_out() => Ok(None),
-        GameFamily::Swbf1 => Scene::prepare_online(root, &server.query, textures).map(Some),
+        GameFamily::Swbf1 => Scene::prepare_online(root, &server.query, textures, audio_language).map(Some),
         GameFamily::Swbf2 => {
             let content = online_content_swbf2(root, server, selection, textures)?;
             Scene::prepare_online_content(content, &selection.map, audio_language).map(Some)
@@ -2010,7 +2010,7 @@ impl BattleController {
                 let admission = WorldThread::admit_selected(content_dir, options, spawn_screen, population.friendly_fire);
                 (admission, started.elapsed())
             });
-            let scene = Scene::prepare_selected(content_dir, family, &map_id, &query, textures, true);
+            let scene = Scene::prepare_selected(content_dir, family, &map_id, &query, textures, true, player.audio_language);
             scene_ready(scene);
             eprintln!(
                 "battle loading: scene content prepared in {:.0} ms",
@@ -2264,7 +2264,8 @@ impl BattleController {
             on_map(selection.family, &selection.map);
             let mut selection = selection;
             let played = crate::online::info::session_root_held(content_dir, &server_info, &selection);
-            let graphics = online_scene(&played.root, &server_info, &mut selection, textures, &settings.interface.get_string("audioLanguage"))?;
+            let language = settings.audio_language(selection.family);
+            let graphics = online_scene(&played.root, &server_info, &mut selection, textures, &language)?;
             return Ok(OnlineAdmission {
                 launch,
                 target: format!("{}{id}", crate::online::info::LISTED),
@@ -2303,7 +2304,8 @@ impl BattleController {
 
         // A battle on a server's mod map reads the player's copy of that mod.
         let played = crate::online::info::session_root_held(content_dir, &server_info, &selection);
-        let graphics = online_scene(&played.root, &server_info, &mut selection, textures, &settings.interface.get_string("audioLanguage"))?;
+        let language = settings.audio_language(selection.family);
+        let graphics = online_scene(&played.root, &server_info, &mut selection, textures, &language)?;
         Ok(OnlineAdmission {
             launch,
             target,

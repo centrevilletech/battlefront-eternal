@@ -1,4 +1,4 @@
-"""Alternate 2005 voice banks from the installed game's sound folder."""
+"""Alternate 2004 and 2005 voice banks from the installed game's sound folder."""
 import json
 import os
 from pathlib import Path
@@ -13,6 +13,7 @@ from zero_hash import fnv1a
 import zero_outputs2
 import zero_sound
 import zero_sound2
+import zero_voices
 
 
 def chunk(tag, data):
@@ -124,3 +125,54 @@ class InstalledVoices(unittest.TestCase):
         self.source.unlink()
         self.prepare()
         self.assertFalse(self.de.exists())
+
+
+class EraVoices(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.game = Path(tmp.name) / "game"
+        self.sound = self.game / "Sound"
+        self.audio = Path(tmp.name) / "content/audio"
+        self.voices = self.audio / "voices"
+        for era in ("cw", "gcw"):
+            records = [stream(era + suffix, [(1, 36, 44100), (2, 36, 22050)])
+                       for suffix in ("_vo", "_tac_vo", "_music", "_extra_vo")]
+            archive(self.sound / f"{era}.lvl", *records)
+            data = (self.sound / f"{era}.lvl").read_bytes()
+            streams = self.audio / "streams"
+            streams.mkdir(parents=True, exist_ok=True)
+            for name, record in zip(("_vo", "_tac_vo", "_music", "_extra_vo"), zero_sound.archive_contents(data)["streams"]):
+                zero_sound.write_stream(data, record, streams, era + name)
+
+    def prepare(self):
+        zero_voices.prepare_voices(self.game, self.audio, swbf2=False)
+
+    def test_both_eras_match_only_stock_voice_lines_and_keep_their_own_offsets(self):
+        original = {p.name: p.read_bytes() for p in (self.audio / "streams").iterdir()}
+        for era in ("cw", "gcw"):
+            archive(self.sound / "FR" / f"{era}.LVL",
+                    *(stream(era + suffix, [(9, 36, 22050), (2, 72, 16000), (1, 36, 0)])
+                      for suffix in ("_vo", "_tac_vo", "_music", "_extra_vo")))
+        self.prepare()
+        folder = self.voices / "fr"
+        marker = json.loads((folder / "ready.json").read_bytes())
+        self.assertEqual(marker["streams"], ["cw_tac_vo", "cw_vo", "gcw_tac_vo", "gcw_vo"])
+        for name in marker["streams"]:
+            index = json.loads((folder / f"{name}.json").read_bytes())
+            self.assertEqual(index["segments"], {"0x00000002": [36, 72, 128, 16000]})
+        self.assertEqual(original, {p.name: p.read_bytes() for p in (self.audio / "streams").iterdir()})
+
+    def test_labels_require_an_installed_voice_with_a_shared_line_and_no_mod(self):
+        for code in ("en", "fr", "es", "it", "de", "unknown"):
+            archive(self.sound / code / "cw.lvl", stream("cw_vo", [(1, 36, 11025)]))
+        with patch.dict(os.environ, BFE_MOD_REPLACES="replacements.json"):
+            self.prepare()
+        self.assertFalse(self.voices.exists())
+        self.prepare()
+        self.assertEqual(sorted(p.name for p in self.voices.iterdir()), ["de", "en", "es", "fr", "it"])
+        archive(self.sound / "en/cw.lvl", stream("cw_vo", [(9, 72, 11025)]))
+        archive(self.sound / "es/cw.lvl", stream("gcw_vo", [(1, 72, 11025)]))
+        (self.sound / "it/cw.lvl").unlink()
+        self.prepare()
+        self.assertEqual(sorted(p.parent.name for p in self.voices.glob("*/ready.json")), ["de", "fr"])
