@@ -210,6 +210,14 @@ impl SitOut {
 /// the loading screen's line.
 fn mod_message(name: &str, announced: bool) -> String {
     const ROOM: usize = 20;
+    // A full game title alone can fill the line. Keep the part that identifies
+    // the mod visible here. The panel still shows the full name from the server.
+    let short = ["STAR WARS Battlefront 2 ", "STAR WARS Battlefront II "].iter().find_map(|prefix| {
+        let (title, suffix) = name.split_at_checked(prefix.len())?;
+        let suffix = suffix.trim();
+        (title.eq_ignore_ascii_case(prefix) && !suffix.is_empty()).then(|| format!("SWBF2 {suffix}"))
+    });
+    let name = short.as_deref().unwrap_or(name);
     let shown: String = if name.chars().count() > ROOM {
         format!("{}...", name.chars().take(ROOM - 3).collect::<String>().trim_end())
     } else {
@@ -336,6 +344,10 @@ mod tests {
     #[test]
     fn a_sit_out_for_a_missing_mod_names_it_within_the_line() {
         assert_eq!(mod_message("Coruscant: City", false), "SITTING OUT: needs mod Coruscant: City. Joining next.");
+        assert_eq!(mod_message("STAR WARS Battlefront 2 Remaster", false), "SITTING OUT: needs mod SWBF2 Remaster. Joining next.");
+        assert_eq!(mod_message("Star Wars Battlefront II Remaster", true), "SITTING OUT: needs mod SWBF2 Remaster. Next soon.");
+        let other = mod_message("Star Wars Battlefront II Républiques lointaines", false);
+        assert!(other.starts_with("SITTING OUT: needs mod SWBF2 Rép") && other.chars().count() <= 58);
         for announced in [false, true] {
             let line = mod_message("Ultimate Battlefront: The Clone Wars Edition", announced);
             assert!(line.starts_with("SITTING OUT: needs mod Ultimate Battlefr..."), "{line}");
