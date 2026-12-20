@@ -146,6 +146,11 @@ impl InstalledMod {
     pub fn needs_prepare(&self) -> bool {
         is_preparable(&self.record) && !self.prepared_ready
     }
+
+    /// The main parts need replacing before preparation can safely resume.
+    pub fn release_conflict(&self) -> Option<&str> {
+        self.record.problems.iter().find(|p| p.starts_with(PARTS_FROM_RELEASES)).map(String::as_str)
+    }
 }
 
 /// Whether `record` has anything to prepare: add-on maps, preparable replacements or a Shader
@@ -313,6 +318,16 @@ pub struct ModInstallProgress {
 }
 
 impl ModInstallProgress {
+    /// Report the measured part of the final check without treating missions as bytes.
+    pub fn online_check(mod_id: &str, completed: usize, total: usize) -> Self {
+        let mut report = Self::new(mod_id, ModInstallPhase::Finishing, "Checking how it plays online", "");
+        if total > 0 {
+            report.fraction = completed as f32 / total as f32;
+            report.detail = format!("{completed} of {total} missions");
+        }
+        report
+    }
+
     fn new(mod_id: &str, phase: ModInstallPhase, label: &str, detail: &str) -> Self {
         Self {
             mod_id: Some(mod_id.to_string()),
@@ -395,8 +410,8 @@ pub fn size_text(bytes: f64) -> String {
 }
 
 /// The play check [`ModContext::play_check`] runs on a prepared mod: `(mods_dir, content_root,
-/// record)`, writing what it measured beside the mod's prepared files.
-pub type PlayCheck = fn(&Path, &Path, &ModRecord) -> Result<(), String>;
+/// record, progress)`. Progress receives the completed and total mission counts.
+pub type PlayCheck = fn(&Path, &Path, &ModRecord, &mut dyn FnMut(usize, usize)) -> Result<(), String>;
 
 /// The mods of one user data folder (or one server's data folder).
 #[derive(Debug, Clone)]
@@ -584,6 +599,11 @@ impl ModContext {
                 record.problems.retain(|note| !note.starts_with(PARTS_STILL_TO_ADD));
                 record.problems.extend(parts_note(&missing_parts));
             }
+        }
+        // Older installers could leave a mixed set without recording a warning.
+        if let Some(conflict) = releases_note(&record.parts, &record.package_parts) {
+            record.problems.retain(|note| !note.starts_with(PARTS_STILL_TO_ADD) && !note.starts_with(PARTS_FROM_RELEASES));
+            record.problems.insert(0, conflict);
         }
         let (missing_requires, waiting_requires) = self.requirements(&record, all, enabled);
         InstalledMod {
@@ -1219,10 +1239,9 @@ impl ModContext {
                 parts,
                 package_parts: package_parts.clone(),
             };
-            let notes = parts_note(&record.missing_parts())
+            let notes = mixed.or_else(|| parts_note(&record.missing_parts()))
                 .into_iter()
-                .chain(kept_from_installed.clone())
-                .chain(mixed);
+                .chain(kept_from_installed.clone());
             for note in inspection.warnings.iter().chain(&unpacked.warnings).cloned().chain(notes) {
                 if !record.problems.contains(&note) {
                     record.problems.push(note);
@@ -1262,6 +1281,11 @@ impl ModContext {
         validate_mod_id(mod_id)?;
         let mod_dir = self.mods_dir.join(mod_id);
         let mut record = read_mod_record(&mod_dir)?;
+        // Manual retries and server preparation must enforce the same rule
+        // as automatic preparation, even for records made before the warning.
+        if let Some(conflict) = releases_note(&record.parts, &record.package_parts) {
+            return Err(conflict);
+        }
         let family = record.game;
         let source_dir = mod_dir.join("source");
         let missing_source = |record: &mut ModRecord, path: &str| -> Result<InstalledMod, String> {
@@ -1438,17 +1462,13 @@ impl ModContext {
         // installed it: from an archive or a folder, wrapped or not, under any id.
         record.content_sha256 = None;
         if mod_dir.join("source").is_dir() {
-            let mut hashing = ModInstallProgress::new(mod_id, ModInstallPhase::Finishing, "Checking the mod's files", "");
-            hashing.fraction = 1.0;
-            on_progress(&hashing);
+            on_progress(&ModInstallProgress::new(mod_id, ModInstallPhase::Finishing, "Checking the mod's files", ""));
             record.content_sha256 =
                 Some(prepare::source_digest(&mod_dir.join("source"), &record.addon_dirs, &record.data_roots)?);
         }
         let record = prepare::prepared_record(record, &output, generation)?;
         if has_addons {
-            let mut linking = ModInstallProgress::new(mod_id, ModInstallPhase::Finishing, "Linking the game's files", "");
-            linking.fraction = 1.0;
-            on_progress(&linking);
+            on_progress(&ModInstallProgress::new(mod_id, ModInstallPhase::Finishing, "Linking the game's files", ""));
             prepare::fill_from_library(&output, &base, family, &record.missions)?;
             if family == GameFamily::Swbf2 {
                 // A 2004 root's menu catalog and sound index are written by its tools.
@@ -1482,11 +1502,9 @@ impl ModContext {
         }
         prune_overlay_cache(&self.mods_dir, std::time::SystemTime::now());
         if let Some(check) = self.play_check.filter(|_| !record.replaces.is_empty()) {
-            let mut checking = ModInstallProgress::new(mod_id, ModInstallPhase::Finishing, "Checking how it plays online", "");
-            checking.fraction = 1.0;
-            on_progress(&checking);
+            let mut report = |done, total| on_progress(&ModInstallProgress::online_check(mod_id, done, total));
             // A mod never measured is simply not a looks-only layer online; the install stands.
-            if let Err(err) = check(&self.mods_dir, &self.content_root, &record) {
+            if let Err(err) = check(&self.mods_dir, &self.content_root, &record, &mut report) {
                 eprintln!("Mod {mod_id}: play check failed: {err}");
             }
         }
@@ -1827,8 +1845,8 @@ impl ModContext {
         inspection.suggested_name = entry.name.clone();
         let names = entry.required_part_names();
         let missing = bfe_content::mods::missing_parts_of(&names, &inspection.parts);
-        inspection.warnings.extend(parts_note(&missing).into_iter().chain(note));
-        inspection.warnings.extend(releases_note(&inspection.parts, &names));
+        let issue = releases_note(&inspection.parts, &names).or_else(|| parts_note(&missing));
+        inspection.warnings.extend(issue.into_iter().chain(note));
         Ok(inspection)
     }
 
@@ -3383,10 +3401,30 @@ mod tests {
         assert_eq!(fs::read(full.dir.join("source/data/_lvl_pc/side/sides.lvl")).unwrap(), b"new");
         assert!(full.record.parts.iter().all(|p| p.sha256.is_some() && p.download_sha256.is_some()));
         assert!(!full.record.provides.is_empty());
+        assert!(full.release_conflict().is_none(), "optional DLC can have no version");
+        let generation = ctx.current_generation(GameFamily::Swbf2);
+        let prior = full.dir.join("prepared").join(generation.to_string());
+        fs::create_dir_all(&prior).unwrap();
+        fs::write(prior.join("keep"), b"prepared").unwrap();
+        let mut active = full.record.clone();
+        active.prepared_generation = Some(generation);
+        write_mod_record(&full.dir, &active).unwrap();
         let mixed = ctx.install_catalogue_file(&entry, &older, &CancelToken::new(), |_| {}).unwrap();
         assert!(mixed.record.problems.iter().any(|s| s.starts_with(PARTS_FROM_RELEASES) && s.contains("unversioned")));
         assert_eq!(mixed.record.package_version, None);
         assert_eq!(mixed.record.version, "Mixed releases");
+        assert!(mixed.record.prepared_stale);
+        let mut legacy = mixed.record.clone();
+        legacy.problems.clear();
+        write_mod_record(&mixed.dir, &legacy).unwrap();
+        let problem = ctx.prepare_mod(&legacy.id, &CancelToken::new(), |_| panic!("must not start")).unwrap_err();
+        assert_eq!(mixed.release_conflict(), Some(problem.as_str()));
+        assert_eq!(ctx.list_installed().unwrap()[0].release_conflict(), Some(problem.as_str()));
+        assert_eq!(fs::read(prior.join("keep")).unwrap(), b"prepared");
+        assert!(!prior.with_extension("work").exists());
+        let restored = ctx.install_catalogue_file(&entry, &bundle, &CancelToken::new(), |_| {}).unwrap();
+        assert!(restored.release_conflict().is_none());
+        assert_eq!(fs::read(prior.join("keep")).unwrap(), b"prepared");
         fs::remove_dir_all(mixed.dir.join("parts/4-1")).unwrap();
         fs::remove_file(&dlc).unwrap();
         assert!(ctx.inspect_catalogue_file(&entry, &bundle).unwrap_err().contains("Missing installed part"));

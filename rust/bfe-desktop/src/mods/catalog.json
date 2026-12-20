@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "updated_at": "2026-12-18T00:00:00Z",
+  "updated_at": "2026-12-20T00:00:00Z",
   "mods": [
     {
       "id": "swbf2-bf2-remaster-harrisonfog",
@@ -112,7 +112,7 @@
       "supported_from_level": 2,
       "licence": "Terms are silent on the mod's page (ModDB copy of 4 Nov 2026).",
       "picture_url": "https://media.moddb.com/images/mods/1/33/32011/Star_Wars_Battlefront_II_2005.14.png",
-      "description": "Harrisonfog's high detail overhaul of the stock ground and space maps, with Improved Sides Mod 3.0 and a sound pack. Published as a 3.44 GB zip holding a Windows installer and its three parts; the Umbara DLC is a separate download.",
+      "description": "Harrisonfog's overhaul of the ground and space maps includes Improved Sides Mod 3.0 and the BF2 Sound Remaster. The main ZIP contains all three parts. Umbara is a separate download.",
       "adds": [
         "Replaces every stock ground map with a high detail version",
         "Replaces the Clone Wars and Galactic Civil War space maps",
@@ -123,11 +123,10 @@
       "tested_with": "Dec 2026 preview",
       "test_status": "works-with-gaps",
       "gaps": [
-        "Get it from its page: ModDB serves files only through a mirror page with a short lived token behind a browser check; once downloaded it is found in Downloads and installs in one click",
-        "The Umbara DLC comes from its own page; added the same way it joins this mod, as do the May 2026 installers (Parts 1 to 3) for players who have those",
-        "Its installer programs are never run: the parts are read as data, so its shortcuts and screen size setting are not made (none are needed here)",
-        "Battlefront Eternal draws its own menus, so the mod's menu screens, its menu movie and the installer's switch to the live action menu movie are not used",
-        "The Shader Patch program is never loaded: the look from its settings and Harrisonfog's preset is drawn by this engine's own renderer, on by default and switchable in the mod's options",
+        "Download the main ZIP from ModDB and select it in Add a Mod. Keep all three main parts on the same release. You can add the Umbara download separately.",
+        "If you already have this mod, let the game data refresh, then choose Prepare or Prepare Again under Installed.",
+        "Battlefront Eternal reads the installer as data and uses its own menus. The built-in renderer applies Harrisonfog's Shader Patch preset by default. You can turn it off in the mod's options.",
+        "Some campaign events, scripted asteroid fields and standalone vehicle texture switches have limited support. The AT-XT uses the fallback cockpit view.",
         "On a server without the mod a player plays the game's own battles, keeping the mod's sound, interface and look where the server allows players' mods, never its maps or sides",
         "A player without the mod sits out the battles of a server that runs it",
         "Instant Action lists extra missions from the bundled Unofficial v1.3 Patch when their scripts are present and preparation succeeds"
@@ -509,7 +508,7 @@
       "tested_with": "Nov 2026 preview",
       "test_status": "works-with-gaps",
       "gaps": [
-        "All four missions prepare and play; SetUberMode is still unbound in co2:cw:con",
+        "All four missions prepared and played in the November test. That build ignored the XL setting in Clone Wars Conquest.",
         "Uploaded to GameBanana by Weeboo521, who is credited as layout and concept designer"
       ]
     },

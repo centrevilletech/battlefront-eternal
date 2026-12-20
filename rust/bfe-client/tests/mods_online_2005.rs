@@ -148,6 +148,11 @@ fn modded_server(content: &Path, dir: &Path, user: &Path, entry: &str, seconds: 
     std::env::set_var("BFE_USER_DATA_DIR", user);
     let (_, selection, mut endpoint) = info::prepare(&address, content, &dir.join("holder.key"), "Holder", None, None, Gate::BUILT).unwrap();
     assert!(!selection.sits_out(), "a player with the mod plays its battle");
+    let advertised = [reply.fingerprint.as_str(), reply.content.as_str()].into_iter()
+        .find(|text| text.starts_with("bfe-content-sha256-")).expect("server advertises its gameplay fingerprint");
+    assert_eq!(selection.join.as_ref().and_then(|join| join.content.as_deref()), Some(advertised),
+        "client and server prepared different gameplay for {entry}");
+    println!("MATCH {entry} {advertised}");
     assert!(play(&mut endpoint, "HOLDER on the modded server", seconds) > 20);
     drop(endpoint);
 

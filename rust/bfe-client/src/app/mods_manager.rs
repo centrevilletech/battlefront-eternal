@@ -1436,7 +1436,9 @@ impl ModsManager {
                             p.indeterminate = false;
                             p.eta = None;
                             p.title = "INSTALLED".to_string();
-                            p.detail = if needs_prep {
+                            p.detail = if current.release_conflict().is_some() {
+                                format!("{name} has parts from different releases. Use ADD A MOD to add the matching main package.")
+                            } else if needs_prep {
                                 format!("{name} is installed. It still needs preparing before it can be played: choose PREPARE on the Installed tab.")
                             } else if !enabled {
                                 format!("{name} is installed and off. Turn it on in the Installed tab when you want to play it.")
@@ -1781,10 +1783,16 @@ impl ModsManager {
 
     /// Prepares or rebuilds an installed mod from the retained source.
     pub(super) fn prepare_selected(&mut self) {
-        let Some(m) = self.shown_rows().get(self.row).map(|m| (m.record.id.clone(), m.record.name.clone())) else { return };
         if self.job.is_some() {
             return;
         }
+        let rows = self.shown_rows();
+        let Some(selected) = rows.get(self.row) else { return };
+        if let Some(problem) = selected.release_conflict() {
+            self.status = Some((problem.to_owned(), true));
+            return;
+        }
+        let m = (selected.record.id.clone(), selected.record.name.clone());
         let mut progress = Progress::new(format!("PREPARING {}", m.1.to_uppercase()), m.1.clone(), false);
         progress.current = 2;
         self.sheet = Some(Sheet::Progress(progress));
@@ -1887,13 +1895,13 @@ impl ModsManager {
                 });
                 if let Ok(installed) = &last {
                     if installed.needs_prepare() {
-                        let problem = installed
+                        let problem = installed.release_conflict().map(str::to_owned).or_else(|| installed
                             .record
                             .problems
                             .iter()
                             .rev()
                             .find(|p| p.starts_with("Preparation: "))
-                            .cloned()
+                            .cloned())
                             .unwrap_or_else(|| format!("{} could not be prepared for this game.", installed.record.name));
                         last = Err(problem);
                     }
@@ -2229,6 +2237,8 @@ impl ModsManager {
         let middle = if self.tab == Tab::Add { "" } else { "ADD A MOD" };
         let right = if self.waiting.is_some() {
             "STOP WAITING"
+        } else if self.tab == Tab::Installed && self.shown_rows().get(self.row).is_some_and(|m| m.release_conflict().is_some()) {
+            ""
         } else if self.selected_needs_prepare() {
             "PREPARE"
         } else if self.tab == Tab::Installed && self.shown_rows().get(self.row)
@@ -3235,6 +3245,41 @@ mod tests {
         assert_eq!(manager.footer_labels().1, "");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn checking_missions_shows_progress_after_the_tool_has_finished() {
+        let mut progress = Progress::new("PREPARE".into(), "Example".into(), false);
+        progress.apply(&ModInstallProgress::online_check("example", 0, 4));
+        assert!(progress.indeterminate);
+        progress.apply(&ModInstallProgress::online_check("example", 1, 4));
+        assert!(!progress.indeterminate);
+        assert_eq!(progress.fraction, 0.25);
+        assert!(progress.detail.contains("1 of 4 missions"));
+        assert_eq!(progress.steps[progress.current], "PREPARE");
+    }
+
+    #[test]
+    fn mixed_main_parts_require_matching_files_but_partial_downloads_can_prepare() {
+        let dir = temp_profile("mixed-releases");
+        let ctx = ModContext::new(&dir, &dir.join("content"));
+        let mut pack = record("mixed", "Mixed", GameFamily::Swbf2, &["side/rep.lvl"]);
+        pack.package_parts = vec!["Maps".into(), "Sides".into(), "Space".into()];
+        pack.parts = serde_json::from_value(serde_json::json!([
+            {"part":1,"order":1,"fileName":"maps.bin","kind":"7z","title":"Maps","version":"123"},
+            {"part":2,"order":1,"fileName":"sides.bin","kind":"7z","title":"Sides","version":"456"}
+        ])).unwrap();
+        install_record(&ctx, &pack);
+        let mut manager = ModsManager::new(ctx, [true, true]);
+        assert_eq!(manager.footer_labels(), ("ADD A MOD", ""));
+        manager.prepare_selected();
+        assert!(manager.job.is_none());
+        assert!(manager.status.as_ref().is_some_and(|(message, _)| message.contains("different releases")));
+        pack.parts[1].version = Some("123".into());
+        install_record(&manager.ctx, &pack);
+        manager.reload();
+        assert_eq!(manager.footer_labels().1, "PREPARE");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

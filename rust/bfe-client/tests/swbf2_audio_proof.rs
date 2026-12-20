@@ -7,6 +7,7 @@
 //! When `BFE_SWBF2_CLIPS_DIR` is set, renders six 48 kHz stereo PCM WAV clips
 //! through the live `audio-control` and `audio::output::Output` pipeline.
 
+use audio::streaming::{Feed, Producer};
 use audio::{meter::Meter, output::Output, voices::Sample, Block, FRAMES};
 use audio_control::engine::{NONE, VOICE};
 use audio_control::layout::*;
@@ -22,6 +23,8 @@ use std::collections::BTreeSet;
 use std::fs::File;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const FRAMES_PER_TICK: usize = 800; // 48000 Hz / 60 Hz
@@ -284,12 +287,86 @@ fn measure_bs1770(pcm_stereo: &[f32]) -> LoudnessStats {
     }
 }
 
+// The offline mixer can consume a whole song faster than the worker decodes
+// it. A zero-frame window means the next block is pending. Let the worker
+// catch up before advancing the proof's clock so gaps cannot bias LUFS.
+struct OfflineProducer {
+    source: Box<dyn Producer>,
+    window: Vec<f32>,
+    waits: Arc<AtomicUsize>,
+}
+
+impl Producer for OfflineProducer {
+    fn produce(&mut self, frames: usize) -> Option<(&[f32], usize)> {
+        let mut started = None;
+        loop {
+            let (samples, count) = self.source.produce(frames)?;
+            if count > 0 {
+                self.window.clear();
+                self.window.extend_from_slice(samples);
+                return Some((&self.window, count));
+            }
+            let start = started.get_or_insert_with(|| {
+                self.waits.fetch_add(1, Ordering::Relaxed);
+                Instant::now()
+            });
+            assert!(start.elapsed() < Duration::from_secs(20), "stream decode timed out waiting for PCM");
+            std::thread::sleep(Duration::from_micros(200));
+        }
+    }
+
+    fn skip(&mut self, frame: usize) -> bool {
+        self.source.skip(frame)
+    }
+}
+
+fn offline_sample(mut sample: Sample, waits: &Arc<AtomicUsize>) -> Sample {
+    if let Some(feed) = sample.feed.take() {
+        sample.feed = Some(match *feed {
+            Feed::Codec(source) => Box::new(Feed::Codec(Box::new(OfflineProducer {
+                source,
+                window: Vec::new(),
+                waits: Arc::clone(waits),
+            }))),
+            Feed::Adpcm(_) => feed,
+        });
+    }
+    sample
+}
+
+#[test]
+fn offline_render_waits_for_pending_pcm_and_preserves_stereo_and_eof() {
+    struct DelayedStereo(usize);
+    impl Producer for DelayedStereo {
+        fn produce(&mut self, _frames: usize) -> Option<(&[f32], usize)> {
+            self.0 += 1;
+            match self.0 {
+                1..=3 => Some((&[], 0)),
+                4 => Some((&[0.125, 0.25, -0.125, -0.25], 2)),
+                _ => None,
+            }
+        }
+    }
+
+    // The codec constructor tries to prime its ring before handing it over.
+    let sample = Sample::codec(48000.0, 2, 2, Box::new(DelayedStereo(0))).unwrap();
+    assert!(!sample.available(0));
+    let waits = Arc::default();
+    let mut sample = offline_sample(sample, &waits);
+    sample.feed();
+    assert_eq!(waits.load(Ordering::Relaxed), 1);
+    assert!(sample.ring.as_ref().unwrap().eof);
+    assert_eq!(sample.frames, 2);
+    assert_eq!([sample.value(0, 0), sample.value(0, 1)], [0.125, 0.25]);
+    assert_eq!([sample.value(1, 0), sample.value(1, 1)], [-0.125, -0.25]);
+}
+
 struct Renderer {
     sp: SoundPrepared,
     output: Output,
     cursor: usize,
     wall: f64,
-    ticks: usize,
+    decode_waits: Arc<AtomicUsize>,
     pcm: Vec<f32>,
     enhanced: bool,
     use_upscaled: bool,
@@ -343,7 +420,7 @@ impl Renderer {
             output,
             cursor: FRAMES,
             wall: 0.0,
-            ticks: 0,
+            decode_waits: Arc::default(),
             pcm: Vec::new(),
             enhanced,
             use_upscaled,
@@ -471,7 +548,8 @@ impl Renderer {
                     self.sp.runtime.ready();
                     if self.sp.runtime.info[info::ACCEPTED] != 0.0 {
                         if let Some(pcm) = resp.pcm {
-                            self.output.voices.set_sample(resp.request.sample, Some(pcm.sample));
+                            let sample = offline_sample(pcm.sample, &self.decode_waits);
+                            self.output.voices.set_sample(resp.request.sample, Some(sample));
                         }
                         let cmds = &self.sp.runtime.phase.engine.commands;
                         self.output.commands[..cmds.len()].copy_from_slice(cmds);
@@ -489,12 +567,6 @@ impl Renderer {
                 }
             }
             reqs = next;
-        }
-
-        // Give the background decode-ahead thread time to refill its ring when Opus streams play.
-        self.ticks += 1;
-        if self.upscaled_stream_loads > 0 && self.ticks.is_multiple_of(8) {
-            std::thread::sleep(Duration::from_millis(3));
         }
 
         for _ in 0..FRAMES_PER_TICK {
@@ -1728,7 +1800,7 @@ fn swbf2_enhanced_upscaled_proof() {
         let l_orig = measure_bs1770(&m_orig.pcm);
         let l_cls = measure_bs1770(&m_cls.pcm);
         println!(
-            "r3_music {label} enh_up={:.2}LUFS(tp={:.2},st_up={}) enh_orig={:.2}LUFS(tp={:.2}) classic={:.2}LUFS(tp={:.2}) delta_up_vs_orig={:+.2}LU delta_up_vs_cls={:+.2}LU",
+            "r3_music {label} enh_up={:.2}LUFS(tp={:.2},st_up={}) enh_orig={:.2}LUFS(tp={:.2}) classic={:.2}LUFS(tp={:.2}) delta_up_vs_orig={:+.2}LU delta_up_vs_cls={:+.2}LU decode_waits={}",
             l_enh.integrated_lufs,
             l_enh.true_peak_dbtp,
             m_enh.upscaled_stream_loads,
@@ -1738,6 +1810,7 @@ fn swbf2_enhanced_upscaled_proof() {
             l_cls.true_peak_dbtp,
             l_enh.integrated_lufs - l_orig.integrated_lufs,
             l_enh.integrated_lufs - l_cls.integrated_lufs,
+            m_enh.decode_waits.load(Ordering::Relaxed),
         );
         assert!(m_enh.upscaled_stream_loads >= 1, "{label}: must load upscaled music Opus variant");
         assert!(

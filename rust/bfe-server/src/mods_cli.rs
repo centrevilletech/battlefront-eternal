@@ -117,9 +117,14 @@ pub fn library_root(data: &str) -> PathBuf {
     }
 }
 
-/// Where the preparation tools are: `$BFE_TOOLS_ROOT`, else beside this program (a release's
-/// `tools/` and `toolchain/`), else the checkout it was built in.
+/// Prefer `$BFE_TOOLS_ROOT`, then the desktop bundle or standalone server, then a checkout.
 fn toolchain() -> Option<bfe_desktop::prepare::ToolchainOptions> {
+    let override_dir = std::env::var_os("BFE_TOOLS_ROOT").map(PathBuf::from);
+    let exe = std::env::current_exe().ok();
+    find_toolchain(override_dir.as_deref(), exe.as_deref().and_then(Path::parent))
+}
+
+fn find_toolchain(override_dir: Option<&Path>, exe_dir: Option<&Path>) -> Option<bfe_desktop::prepare::ToolchainOptions> {
     let platform = if cfg!(target_os = "macos") { "darwin" } else if cfg!(windows) { "win32" } else { "linux" };
     let arch = if cfg!(target_arch = "aarch64") { "arm64" } else { "x64" };
     let options = |packaged: bool, dir: &Path| bfe_desktop::prepare::ToolchainOptions {
@@ -129,17 +134,21 @@ fn toolchain() -> Option<bfe_desktop::prepare::ToolchainOptions> {
         platform: platform.to_string(),
         arch: arch.to_string(),
     };
-    let has_tools = |dir: &Path| dir.join("tools").join("prepare.py").is_file();
-    let mut starts: Vec<PathBuf> = std::env::var_os("BFE_TOOLS_ROOT").map(PathBuf::from).into_iter().collect();
-    starts.extend(std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf)));
-    for start in starts {
-        for dir in start.ancestors().take(6) {
-            if has_tools(dir) && dir.join("toolchain").join("python").is_dir() {
-                return Some(options(true, dir));
-            }
-            if has_tools(dir) && dir.join("toolchain").join(format!("{}-{arch}", if platform == "darwin" { "mac" } else if platform == "win32" { "win" } else { "linux" })).is_dir() {
-                return Some(options(false, dir));
-            }
+    // The desktop's resources folder (a link on macOS) is always next to the executable.
+    let resources = exe_dir.map(|dir| dir.join("resources"));
+    let roots = override_dir.into_iter().flat_map(|dir| dir.ancestors().take(6))
+        .chain(resources.as_deref())
+        .chain(exe_dir.into_iter().flat_map(|dir| dir.ancestors().take(6)));
+    for dir in roots {
+        if !dir.join("tools/prepare.py").is_file() {
+            continue;
+        }
+        if dir.join("toolchain/python").is_dir() {
+            return Some(options(true, dir));
+        }
+        let checkout = options(false, dir);
+        if bfe_desktop::prepare::toolchain_paths(&checkout).toolchain.is_dir() {
+            return Some(checkout);
         }
     }
     None
@@ -183,11 +192,16 @@ struct Progress<'a> {
 impl Progress<'_> {
     fn report(&mut self, progress: &ModInstallProgress) {
         let changed = progress.phase_label != self.label;
-        if !changed && self.shown.is_some_and(|at| at.elapsed() < Duration::from_secs(2)) {
+        let finished = progress.phase == ModInstallPhase::Finishing && progress.fraction == 1.0;
+        if !changed && !finished && self.shown.is_some_and(|at| at.elapsed() < Duration::from_secs(2)) {
             return;
         }
         self.label.clone_from(&progress.phase_label);
         self.shown = Some(Instant::now());
+        if progress.phase == ModInstallPhase::Finishing && progress.detail.is_empty() && progress.fraction == 0.0 {
+            let _ = writeln!(self.out, "  {}", progress.phase_label);
+            return;
+        }
         let percent = (progress.fraction.clamp(0.0, 1.0) * 100.0).round();
         let left = progress.eta_seconds.filter(|s| s.is_finite() && *s >= 1.0).map(|s| format!(", about {} left", minutes(s))).unwrap_or_default();
         let detail = if progress.detail.is_empty() || matches!(progress.phase, ModInstallPhase::Extracting) { String::new() } else { format!(": {}", progress.detail) };
@@ -252,6 +266,9 @@ pub fn run(state_dir: &Path, args: ModsArgs, out: &mut dyn Write) -> Result<(), 
                 w(out, describe(&ctx, &find(&ctx, &item.record.id)?));
             }
             if let Some((id, name)) = waiting.first() {
+                if let Some(problem) = find(&ctx, id)?.release_conflict() {
+                    return Err(format!("{name} needs matching parts. {problem}"));
+                }
                 return Err(format!(
                     "{name} is installed but not prepared yet, so it is not turned on: add the rest of its parts, or bfeserver mods prepare {id}"
                 ));
@@ -265,10 +282,16 @@ pub fn run(state_dir: &Path, args: ModsArgs, out: &mut dyn Write) -> Result<(), 
         }
         ModsCommand::Check(id) => {
             let item = find(&ctx, &id)?;
+            if let Some(problem) = item.release_conflict() {
+                return Err(problem.to_owned());
+            }
             if item.record.prepared_stale {
                 return Err(format!("{} was updated and is not prepared yet: bfeserver mods prepare {id}", item.record.name));
             }
-            let play = bfe_content_native::mod_play::measure_mod(&ctx.mods_dir, &ctx.content_root, &item.record)?
+            let mut progress = Progress { out: &mut *out, label: String::new(), shown: None };
+            let play = bfe_content_native::mod_play::measure_mod(&ctx.mods_dir, &ctx.content_root, &item.record, &mut |done, total| {
+                progress.report(&ModInstallProgress::online_check(&id, done, total));
+            })?
                 .ok_or_else(|| format!("{} replaces none of the game's Battlefront II files: its own maps need it.", item.record.name))?;
             for (mission, measured) in &play.missions {
                 if measured.same() {
@@ -284,6 +307,9 @@ pub fn run(state_dir: &Path, args: ModsArgs, out: &mut dyn Write) -> Result<(), 
         }
         ModsCommand::Enable(id) => {
             let item = find(&ctx, &id)?;
+            if let Some(problem) = item.release_conflict() {
+                return Err(problem.to_owned());
+            }
             if !item.prepared_ready && item.needs_prepare() {
                 return Err(format!("{} is not prepared: bfeserver mods prepare {id}", item.record.name));
             }
@@ -344,7 +370,9 @@ pub fn describe(ctx: &ModContext, item: &InstalledMod) -> String {
         (true, None) => "on".to_string(),
         _ => "off".to_string(),
     };
-    let prepared = if record.prepared_stale {
+    let prepared = if item.release_conflict().is_some() {
+        "needs matching parts"
+    } else if record.prepared_stale {
         "updated, needs preparing"
     } else if item.prepared_ready {
         "prepared"
@@ -360,7 +388,7 @@ pub fn describe(ctx: &ModContext, item: &InstalledMod) -> String {
     if !record.missions.is_empty() {
         lines.push(format!("    adds {} missions", record.missions.len()));
     }
-    if !record.replaces.is_empty() {
+    if !record.replaces.is_empty() && item.release_conflict().is_none() {
         lines.push(format!("    replaces {} of the game's files; {}", record.replaces.len(), online_line(ctx, record)));
     }
     for problem in record.problems.iter().take(4) {
@@ -393,6 +421,66 @@ mod tests {
 
     fn p(args: &[&str]) -> Result<ModsArgs, String> {
         parse(&args.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn a_fast_final_check_still_reports_the_last_mission() {
+        let mut output = Vec::new();
+        let mut progress = Progress { out: &mut output, label: String::new(), shown: None };
+        progress.report(&ModInstallProgress::online_check("example", 0, 2));
+        progress.report(&ModInstallProgress::online_check("example", 2, 2));
+        let text = String::from_utf8(output).unwrap();
+        assert!(text.contains("0%: 0 of 2 missions"), "{text}");
+        assert!(text.contains("100%: 2 of 2 missions"), "{text}");
+    }
+
+    fn stage_tools(dir: &Path) -> PathBuf {
+        let python = dir.join(if cfg!(windows) { "toolchain/python/python.exe" } else { "toolchain/python/bin/python3" });
+        std::fs::create_dir_all(python.parent().unwrap()).unwrap();
+        std::fs::write(&python, b"").unwrap();
+        std::fs::create_dir_all(dir.join("tools")).unwrap();
+        std::fs::write(dir.join("tools/prepare.py"), b"").unwrap();
+        python
+    }
+
+    #[test]
+    fn mods_find_desktop_and_standalone_tools_and_respect_an_override() {
+        let root = std::env::temp_dir().join(format!("bfe-mods-tools-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let desktop = root.join("Battlefront Eternal");
+        let resources = desktop.join("resources");
+        let standalone = root.join("server");
+        let desktop_python = stage_tools(&resources);
+        let standalone_python = stage_tools(&standalone);
+        for (explicit, exe_dir, expected, python) in [
+            (None, &desktop, &resources, &desktop_python),
+            (None, &standalone, &standalone, &standalone_python),
+            (Some(standalone.as_path()), &desktop, &standalone, &standalone_python),
+        ] {
+            let options = find_toolchain(explicit, Some(exe_dir)).unwrap();
+            assert!(options.packaged);
+            let paths = bfe_desktop::prepare::toolchain_paths(&options);
+            assert_eq!(paths.script, expected.join("tools/prepare.py"));
+            assert_eq!(&paths.python, python);
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn mods_find_checkout_tools_without_searching_parent_resources() {
+        let root = std::env::temp_dir().join(format!("bfe-mods-checkout-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let target = root.join("rust/target");
+        stage_tools(&target.join("resources"));
+        std::fs::create_dir_all(root.join("tools")).unwrap();
+        std::fs::write(root.join("tools/prepare.py"), b"").unwrap();
+        let os = if cfg!(windows) { "win" } else if cfg!(target_os = "macos") { "mac" } else { "linux" };
+        let arch = if cfg!(target_arch = "aarch64") { "arm64" } else { "x64" };
+        std::fs::create_dir_all(root.join("toolchain").join(format!("{os}-{arch}"))).unwrap();
+        let options = find_toolchain(None, Some(&target.join("release"))).unwrap();
+        assert!(!options.packaged);
+        assert_eq!(options.project_root, root);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

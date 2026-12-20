@@ -222,9 +222,16 @@ also rebuilds it from the saved files. Keep the main ZIP and the optional
 Umbara download from the same release together when installing from scratch.
 The main ZIP includes all three required parts.
 
+If the manager reports parts from different releases, use **Add a Mod** to
+select the complete main ZIP again. Preparation waits until the main parts
+match, keeping any previously prepared copy intact. The optional Umbara
+installer can have its own version.
+
 The new preparation rebuilds terrain, character equipment, cockpit views
 and sound choices. For multiplayer, update both the host and the players
-and prepare the same parts on each. On a dedicated server, refresh the
+and prepare the same parts on each. Use the same downloads or the same
+expanded folder layout on both ends so the installed file lists match.
+On a dedicated server, refresh the
 Battlefront II library first, then run
 `bfeserver mods prepare swbf2-bf2-remaster-harrisonfog --game /path/to/BattlefrontII`.
 Use the folder containing `GameData`. You can omit `--game` if

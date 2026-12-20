@@ -711,7 +711,7 @@ fn sync_detail(
         for p in failures {
             list.push(warn("PROBLEM", p.clone()));
         }
-        if m.needs_prepare() {
+        if m.needs_prepare() && m.release_conflict().is_none() {
             let note = if r.addon_dirs.is_empty() {
                 "Its replacement files need preparing before they can be played: choose PREPARE below."
             } else {

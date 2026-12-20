@@ -146,11 +146,14 @@ pub fn compare_library(
     stock_root: &Path,
     missions: &[LibraryMission],
     mut modded_root: impl FnMut(&str) -> Result<std::path::PathBuf, String>,
+    progress: &mut dyn FnMut(usize, usize),
 ) -> Result<ModPlay, String> {
     let mut play = ModPlay { schema: MOD_PLAY_SCHEMA, missions: BTreeMap::new() };
     let mut maps: Vec<&str> = missions.iter().map(|m| m.map.as_str()).collect();
     maps.sort_unstable();
     maps.dedup();
+    let mut completed = 0;
+    progress(completed, missions.len());
     for map in maps {
         // Files are read afresh for each map: a reader keeps what it read.
         let stock = DirFiles::from_resolved_root(swbf2_folder(stock_root), GameFamily::Swbf2);
@@ -159,6 +162,8 @@ pub fn compare_library(
             let measured = compare_mission(&stock, &modded, &mission.query)
                 .map_err(|e| format!("{} on the library: {e}", mission.id))?;
             play.missions.insert(mission.id.clone(), measured);
+            completed += 1;
+            progress(completed, missions.len());
         }
         stock.check_budget()?;
     }
@@ -169,7 +174,12 @@ pub fn compare_library(
 /// mission, and writes what it found in the mod's prepared folder. Only a 2005 mod that
 /// replaces the game's files is measured; any other is left as it is (`None`). Its roots are
 /// composed apart from the battle cache, one map at a time ([`MeasureOverlays`]).
-pub fn measure_mod(mods_dir: &Path, content_root: &Path, record: &ModRecord) -> Result<Option<ModPlay>, String> {
+pub fn measure_mod(
+    mods_dir: &Path,
+    content_root: &Path,
+    record: &ModRecord,
+    progress: &mut dyn FnMut(usize, usize),
+) -> Result<Option<ModPlay>, String> {
     if record.game != GameFamily::Swbf2 || record.replaces.is_empty() {
         return Ok(None);
     }
@@ -181,7 +191,7 @@ pub fn measure_mod(mods_dir: &Path, content_root: &Path, record: &ModRecord) -> 
     let play = compare_library(content_root, &missions, |map| {
         measure.clear();
         measure_single_mod_root(&measure, mods_dir, content_root, GameFamily::Swbf2, map, record)
-    })?;
+    }, progress)?;
     write_mod_play(&prepared, &play)?;
     Ok(Some(play))
 }
@@ -291,8 +301,13 @@ pub fn server_same_play(
 }
 
 /// [`measure_mod`] as the mod manager's play check (`bfe_desktop::mods::PlayCheck`).
-pub fn play_check(mods_dir: &Path, content_root: &Path, record: &ModRecord) -> Result<(), String> {
-    measure_mod(mods_dir, content_root, record).map(|_| ())
+pub fn play_check(
+    mods_dir: &Path,
+    content_root: &Path,
+    record: &ModRecord,
+    progress: &mut dyn FnMut(usize, usize),
+) -> Result<(), String> {
+    measure_mod(mods_dir, content_root, record, progress).map(|_| ())
 }
 
 #[cfg(test)]
@@ -404,6 +419,25 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("bfe-mod-play-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         dir
+    }
+
+    #[test]
+    fn the_online_check_reports_finished_missions_even_when_they_share_a_map() {
+        let dir = scratch("check-progress");
+        invented_library(&dir);
+        let mut missions = library_missions(&dir).unwrap();
+        let mut second = missions[0].clone();
+        second.id = "swbf2/qq1:gcw:con".into();
+        missions.push(second);
+        let mut reports = Vec::new();
+        let result = compare_library(&dir, &missions, |_| Ok(dir.clone()), &mut |done, total| reports.push((done, total))).unwrap();
+        assert_eq!(reports, [(0, 2), (1, 2), (2, 2)]);
+        assert_eq!(result.missions.len(), 2);
+        assert!(result.missions.values().all(|m| m.same()));
+        reports.clear();
+        assert!(compare_library(&dir, &missions, |_| Err("bad map".into()), &mut |done, total| reports.push((done, total))).is_err());
+        assert_eq!(reports, [(0, 2)]);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

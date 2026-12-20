@@ -207,8 +207,9 @@ download), and optionally an `identify` block (below). The entry's own
 - A package's parts say their release (`Version` in a part's description).
   The record keeps each part's release and archive name, and as
   `package_version` the release the given parts say (the chosen download's
-  first, else the one the kept parts say); parts from different releases get
-  a note.
+  first, else the one the kept parts say). When main parts disagree, the
+  manager and server wait for matching parts before preparing the update.
+  Optional add-ons can carry their own versions.
 - Parts installed before stay unless a new part replaces them (an identity
   in common): their `parts/` folders are linked into the new install and the
   whole is laid out again, whatever order the parts arrived in. So a new
