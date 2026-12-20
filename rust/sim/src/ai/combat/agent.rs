@@ -33,6 +33,19 @@ pub const TARGET_JET: f64 = 20.0;
 const TARGET_JET_MIN_DISTANCE: f64 = 20.0;
 const TARGET_JET_LIFT: f64 = 0.707_106_77;
 
+// Only these attack patterns own vehicle steering. DONE is also a
+// possible state when an interrupted pattern has no saved predecessor.
+fn mounted_pattern(state: f64) -> bool {
+    matches!(state, 7.0 | 13.0 | 14.0 | 15.0 | 16.0)
+}
+
+// A target on a different floor can be far enough away to launch but
+// already inside the horizontal stopping radius. Entry and flight must
+// agree, or the bot takes off and lands repeatedly in the same tick.
+fn target_jet_can_fly(horizontal_sq: f64, fuel: f64) -> bool {
+    horizontal_sq >= 9.0 && fuel > 0.0
+}
+
 /// `COS_ALIGN`.
 fn cos_align() -> f64 {
     f(0.939)
@@ -1255,7 +1268,7 @@ impl CombatAgent {
             self.patterns.searched = false;
         } else if s == TARGET_JET {
             self.target_jet_enter(w);
-        } else if s >= 7.0 {
+        } else if mounted_pattern(s) {
             self.sync_out(w, |w, agent| w.enter_pattern(agent, s));
         }
     }
@@ -1265,8 +1278,10 @@ impl CombatAgent {
         let t = now(w);
         w.set_stance(self.controller,0.0);
         let s = self.patterns.state;
-        if s == 7.0 {
-            self.tracker.default_delay(t);
+        if mounted_pattern(s) {
+            if s == 7.0 {
+                self.tracker.default_delay(t);
+            }
             self.sync_out(w, |w, agent| w.exit_pattern(agent, s));
         } else if s == 12.0 {
             self.tracker.default_delay(t);
@@ -1286,8 +1301,6 @@ impl CombatAgent {
             // doing: a jet still burning ends into a fall on the controller's next update.
             w.end_jet(self.controller);
             w.steer_jet(self.controller, None);
-        } else if s >= 13.0 {
-            self.sync_out(w, |w, agent| w.exit_pattern(agent, s));
         }
     }
 
@@ -1317,7 +1330,7 @@ impl CombatAgent {
             self.lost_target(w)
         } else if s == TARGET_JET {
             self.target_jet_tick(w)
-        } else {
+        } else if mounted_pattern(s) {
             self.sync_out(w, |w, agent| w.tick_pattern(agent, s, dt));
         }
     }
@@ -1422,9 +1435,9 @@ impl CombatAgent {
     }
 
     /// The 2005 game's jet at the target, which every attack pattern checks before its own
-    /// move: a soldier whose jetpack hovers, with JetJump, 20 m or more from its target,
-    /// whose fuel lasts the flight at its top speed and whose straight line to the target
-    /// crosses no barrier.
+    /// move. A soldier with JetJump and a hover jetpack needs a clear line,
+    /// fuel for the trip at top speed and a target at least 20 m away overall
+    /// and 3 m away horizontally.
     pub(crate) fn try_target_jet<W: World + ?Sized>(&mut self, w: &mut W, from: f64) -> bool {
         if !w.uses_swbf2() {
             return false;
@@ -1442,7 +1455,11 @@ impl CombatAgent {
         }
         let p = w.unit_scalars(unit).position;
         let tp = w.unit_scalars(target).position;
-        let distance = v8math::sqrt(f(f(f(f(tp.x - p.x) * f(tp.x - p.x)) + f(f(tp.y - p.y) * f(tp.y - p.y))) + f(f(tp.z - p.z) * f(tp.z - p.z))));
+        let (dx, dz) = (f(tp.x - p.x), f(tp.z - p.z));
+        if !target_jet_can_fly(length_sq_xz32(dx, dz), fuel) {
+            return false;
+        }
+        let distance = v8math::sqrt(length_sq32(dx, f(tp.y - p.y), dz));
         if distance < TARGET_JET_MIN_DISTANCE || f(distance / speed) > f(f(fuel - initial) / cost) {
             return false;
         }
@@ -1474,7 +1491,7 @@ impl CombatAgent {
         w.steer_jet(self.controller, Some(&tp));
     }
 
-    /// The jet in flight: while the target is 3 m or more away and fuel is left, look at a
+    /// While the horizontal gap is at least 3 m and fuel is left, look at a
     /// point 10 m above the target beyond 10 m, stand upright inside 10 m; then back to the
     /// pattern it came from.
     fn target_jet_tick<W: World + ?Sized>(&mut self, w: &mut W) {
@@ -1484,9 +1501,9 @@ impl CombatAgent {
         };
         let p = w.unit_scalars(unit).position;
         let tp = w.unit_scalars(target).position;
-        let d2 = f(f(f(p.x - tp.x) * f(p.x - tp.x)) + f(f(p.z - tp.z) * f(p.z - tp.z)));
+        let d2 = length_sq_xz32(f(p.x - tp.x), f(p.z - tp.z));
         let fuel = w.unit(unit).soldier.as_ref().map_or(0.0, |s| if s.fuel.is_nullish() { 0.0 } else { s.fuel.num() });
-        if !(d2 >= 9.0) || !(fuel > 0.0) {
+        if !target_jet_can_fly(d2, fuel) {
             self.restore();
             return;
         }

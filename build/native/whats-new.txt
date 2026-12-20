@@ -4,10 +4,6 @@
 # The game shows them once after it updates (What's new), in the update notice, and in Options,
 # UPDATES under separate NEW and BUG FIXES headings. Lines starting with # are comments and are
 # not shown. Write them for each preview in the change that merges it; no dashes between words.
-New: Battlefront II now follows mission scripts for asteroid fields, drifting wreckage, flight paths, character skins and bird flocks across 17 Harrisonfog Remaster missions.
-New: The two TJW XL battles can send bot heroes into the fight when heroes and AI heroes are enabled. Their health bars follow the mission rules.
-New: Battlefront II shows progress while preparing character skins. After this update, open Mods → Installed and choose Prepare Again for mods marked Out of Date.
-Fixed: The AT-TE main gun now aims up and down in both games. Thanks to Sheogorath for spotting the problem on Geonosis.
-Fixed: Starfighters no longer pick up extreme sideways speed when scraping a hangar wall. Bot pilots can fly out through friendly hangar shields.
-Fixed: Kamino uses the spawn paths its mission selects at the start of battle.
-Fixed: Adding missions to a stock world could replace another mod’s scenery or change textures on Hoth.
+New: Battlefront II bots now check how far across they need to fly before using a jetpack to chase a target on another floor.
+New: Mods prepared for Preview 481 are ready to play. If you skipped 481, let the game refresh, then open Mods → Installed and choose Prepare Again for each mod marked Out of Date.
+Fixed: Hero Assault could crash mid-battle on Space Bespin and Bespin: Platforms in Harrisonfog’s November Remaster.
