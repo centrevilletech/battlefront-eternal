@@ -218,9 +218,14 @@ online so every player shares the exact same simulation.
 
 Let Battlefront II refresh its game data first. Open **Mods → Installed**,
 select the Remaster, and choose **Prepare** if prompted. **Prepare Again**
-also rebuilds it from the saved files. Keep the main ZIP and the optional
-Umbara download from the same release together when installing from scratch.
-The main ZIP includes all three required parts.
+also rebuilds it from the saved files. Keep the original Battlefront II
+installation available while the game data refreshes.
+
+For a new installation, the main ZIP includes all three required parts.
+The installer also picks up the optional Umbara ZIP when it recognizes
+its name in the same folder. Keep only the main ZIP there if you want the
+base Remaster. To install both, put the matching downloads together and
+select the main ZIP.
 
 If the manager reports parts from different releases, use **Add a Mod** to
 select the complete main ZIP again. Preparation waits until the main parts
