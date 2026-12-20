@@ -109,6 +109,18 @@ Battlefront II data by copying its `swbf2/.content` folder to
 BFE_DATA_DIR=<data> BFE_STATE_DIR=<state> <bfe>/bfeserver --serve
 ```
 
+If an existing Battlefront II server has `.prepare-swbf2.json` directly in
+`<data>`, use that same folder for `--data` and the Battlefront II installation
+for `--game`. The tool updates the standalone library in place and leaves
+`<data>/mods` alone. To prepare both games, choose a separate library folder.
+
+After a change to the Battlefront II preparation tools, finish preparing
+the library before rebuilding each installed mod. Run
+`bfeserver mods prepare <id> --game <path-to-Battlefront-II>` with the
+server's usual data and state settings. For mod preparation, `--game`
+must point to an installation that includes the original
+`GameData/BattlefrontII.exe`. Rebuilding keeps the load order and saved choices.
+
 The updater identifies prepared data by its tools and toolchain. For
 Battlefront II it also checks the games selected and the executable that
 records its mission scripts. Existing server identity, ports, playlist and

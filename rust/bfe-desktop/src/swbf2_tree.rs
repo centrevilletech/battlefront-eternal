@@ -154,10 +154,12 @@ pub(crate) type Hook<'a> = &'a (dyn Fn(Op, &Path) -> io::Result<()> + Sync);
 #[derive(Clone, Copy)]
 pub(crate) struct Ops<'a> {
     hook: Option<Hook<'a>>,
+    /// Only set by the read-only check of a dedicated server's standalone library.
+    standalone: Option<&'a Path>,
 }
 
 impl Ops<'static> {
-    pub(crate) const REAL: Self = Self { hook: None };
+    pub(crate) const REAL: Self = Self { hook: None, standalone: None };
 }
 
 fn absent(error: &io::Error) -> bool {
@@ -167,7 +169,7 @@ fn absent(error: &io::Error) -> bool {
 impl<'a> Ops<'a> {
     #[cfg(test)]
     pub(crate) fn with_hook(hook: Hook<'a>) -> Self {
-        Self { hook: Some(hook) }
+        Self { hook: Some(hook), standalone: None }
     }
 
     fn check(&self, op: Op, path: &Path) -> io::Result<()> {
@@ -234,6 +236,10 @@ impl<'a> Ops<'a> {
     /// The entries of a folder with their kinds, sorted by name.
     fn list(&self, path: &Path) -> io::Result<Vec<(OsString, Kind)>> {
         let mut entries = self.list_raw(path)?;
+        if self.standalone == Some(path) {
+            // A server keeps its mods in <data>/mods unless configured otherwise.
+            entries.retain(|(name, kind)| name != "mods" || *kind != Kind::Dir);
+        }
         entries.sort_by(|a, b| a.0.cmp(&b.0));
         Ok(entries)
     }
@@ -1026,6 +1032,19 @@ pub fn inspect(
     inspect_with(&Ops::REAL, dir, tools, install).map_err(Problem::message)
 }
 
+/// A standalone server reads a prepared 2005 library directly. Only stock
+/// products participate in this check. Never use it to authorize writes.
+pub(crate) fn standalone_mod_library(dir: &Path, tools: &Swbf2Tools) -> Result<PathBuf, String> {
+    let ops = Ops { hook: None, standalone: Some(dir) };
+    if dir.join(MENU_MISSIONS).is_file()
+        && !dir.join(OLD_RECORD).try_exists().map_err(|error| error.to_string())?
+        && inspect_with(&ops, dir, tools, None).map_err(Problem::message)? == Swbf2Record::Complete
+    {
+        return Ok(dir.to_path_buf());
+    }
+    Err(format!("Prepare the standalone Battlefront II library in {} with this release first.", dir.display()))
+}
+
 fn inspect_with(
     ops: &Ops,
     dir: &Path,
@@ -1238,6 +1257,9 @@ fn classify(
             return Ok(Swbf2Record::Resumable);
         }
         for file in listed.iter() {
+            if ops.standalone.is_some() && file.path.starts_with("mods/") {
+                return stale("the stock inventory includes installed mods");
+            }
             // An optional pack's listed file need not be there as listed: a step building its
             // pack again replaces and removes files before the record says so, and a pack that
             // is gone or damaged is built again by the menu's background run, not a preparation.

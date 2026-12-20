@@ -82,6 +82,7 @@ class SceneryTests(unittest.TestCase):
         with (mock.patch.dict(os.environ, {"BFE_FAMILY": "swbf2", "BFE_MOD_PARENTS": ""}),
               mock.patch.object(extract, "map_archive", return_value=path),
               mock.patch.object(extract, "shared_archives", return_value=list(shared)),
+              mock.patch.object(exporter, "read_archive", Path.read_bytes),
               mock.patch.object(exporter, "GAME", self.game),
               mock.patch.object(exporter, "PUBLIC", self.out),
               mock.patch("ktx2.encode_optional"),

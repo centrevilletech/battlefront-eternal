@@ -127,6 +127,8 @@ class ZeroFp2Tests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "missing requested first-person side"):
                 zero_fp2._collect_classes_from_archives(root, {"lost": ["spindle"]})
 
+    # Read these small fixtures into memory so Windows can rewrite and remove them.
+    @mock.patch.object(zero_fp2, "read_archive", Path.read_bytes)
     def test_vehicle_and_turret_first_person_requests_survive_archive_selection(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -159,6 +161,7 @@ class ZeroFp2Tests(unittest.TestCase):
         self.assertEqual(set(models), {"nested", "panel"})
         self.assertEqual(set(images), set(models))
 
+    @mock.patch.object(zero_fp2, "read_archive", Path.read_bytes)
     def test_cockpit_lookup_keeps_root_models_and_uses_only_an_exact_side_fallback(self):
         def model(name):
             return _chunk(b"modl", _chunk(b"NAME", _cstr(name)))

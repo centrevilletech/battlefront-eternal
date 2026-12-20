@@ -11,7 +11,7 @@ pub use validate::{MAX_AUTHORED_SEATS, MAX_FILE_BYTES, MAX_SALVO, MAX_SEATS, MAX
 
 use crate::js::to_number;
 use crate::value::Value;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 /// Collision mask bit for soldier hits (`1 << 0`).
 pub const COLLISION_MASK_SOLDIER: u32 = 1 << 0;
@@ -117,7 +117,7 @@ pub struct Swbf2VehicleClass {
     pub base: String,
     pub model: Option<String>,
     pub collision_model: Option<String>,
-    pub collision_cleared: HashMap<String, u32>,
+    pub collision_cleared: BTreeMap<String, u32>,
     pub points: Vec<Swbf2VehiclePoint>,
     pub seats: Vec<Swbf2VehicleSeat>,
 }
@@ -550,15 +550,16 @@ impl Swbf2VehicleModel {
     /// mesh and primitive regardless of mask). When a non-zero `mask_filter`
     /// selects zero triangles, falls back to all meshes and primitives.
     pub fn build_collision_geometry(&self, mask_filter: u32) -> Swbf2CollisionGeometry {
-        let geom = self.collect_geometry(mask_filter, &HashMap::new());
+        let cleared = BTreeMap::new();
+        let geom = self.collect_geometry(mask_filter, &cleared);
         if geom.indices.is_empty() && mask_filter != 0 {
-            self.collect_geometry(0, &HashMap::new())
+            self.collect_geometry(0, &cleared)
         } else {
             geom
         }
     }
 
-    fn collect_geometry(&self, mask_filter: u32, cleared: &HashMap<String, u32>) -> Swbf2CollisionGeometry {
+    fn collect_geometry(&self, mask_filter: u32, cleared: &BTreeMap<String, u32>) -> Swbf2CollisionGeometry {
         let selected = |mask: u32, name: &str| {
             let bits = if mask == 0 { u32::MAX } else { mask };
             let removed = if cleared.is_empty() { 0 } else {

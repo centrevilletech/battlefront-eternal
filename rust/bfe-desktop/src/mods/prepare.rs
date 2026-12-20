@@ -415,7 +415,10 @@ pub(crate) fn fill_from_library(dir: &Path, base: &Path, family: GameFamily, mis
         for entry in entries {
             let Some(name) = entry.file_name().to_str().map(str::to_string) else { continue };
             let kind = entry.file_type().map_err(|e| format!("Failed reading {}: {e}", entry.path().display()))?;
-            if rel.is_empty() && kind.is_dir() && !top.is_empty() && !top.contains(&name.as_str()) {
+            // Standalone servers can keep this very work folder below the
+            // library. Never link installed mods back into an add-on.
+            if rel.is_empty() && kind.is_dir() && (name.eq_ignore_ascii_case("mods") || dir.starts_with(entry.path())
+                || (!top.is_empty() && !top.contains(&name.as_str()))) {
                 continue;
             }
             let child = if rel.is_empty() { name } else { format!("{rel}/{name}") };
@@ -811,6 +814,25 @@ mod tests {
         fs::create_dir_all(base.join("none/data/_lvl_pc")).unwrap();
         assert_eq!(shader_patch_settings(&base.join("none")), None);
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn standalone_server_addons_exclude_the_mods_tree_and_their_own_work_folder() {
+        let library = tempfile::tempdir().unwrap();
+        let base = library.path();
+        fs::create_dir_all(base.join("mods")).unwrap();
+        fs::create_dir_all(base.join("common")).unwrap();
+        fs::write(base.join("mods/state.json"), b"settings").unwrap();
+        fs::write(base.join("common/common.json"), b"library").unwrap();
+        fs::write(base.join(".prepare-swbf2.json"), b"{}").unwrap();
+        for folder in ["mods", "custom"] {
+            let root = base.join(folder).join("pack/prepared/21.work/swbf2/.content");
+            fs::create_dir_all(&root).unwrap();
+            fs::write(root.join("own"), b"addon").unwrap();
+            fill_from_library(&root, base, GameFamily::Swbf2, &[]).unwrap();
+            assert_eq!(fs::read(root.join("common/common.json")).unwrap(), b"library");
+            assert!(!root.join("mods").exists() && !root.join(folder).exists());
+        }
     }
 
     #[test]

@@ -325,6 +325,29 @@ class ScriptChainTests(unittest.TestCase):
                     self.assertEqual(json.loads(receipt.read_bytes())["extras"], {"enhancedSound": False, "soundSteps": 1})
                     self.assertEqual(run(core_only=True), [])
                     self.assertFalse(json.loads(receipt.read_bytes())["complete"])
+                    # The dedicated server uses prepare.py's deferred-extras mode. Exercise the
+                    # real parser and receipt writer with this invented map and its sound bank.
+                    import prepare
+                    import prepare_server
+                    self.assertFalse(prepare_server.current(root))
+                    state = root / "mods" / "state.json"
+                    state.parent.mkdir()
+                    state.write_bytes(b"saved choices")
+                    prepare_server.check_standalone(root, {prepare_server.SWBF2: game})
+                    (game / "side").mkdir()
+                    ran.clear()
+                    with (mock.patch.dict(os.environ, BFE_FAMILY="swbf2", BFE_DEFER_EXTRAS="1",
+                                         BFE_STANDALONE_SERVER_DIR=str(root)),
+                          mock.patch.object(sys, "argv", ["prepare.py", "--jobs", "1"]),
+                          mock.patch("prepare.GAME", game), mock.patch("prepare.PUBLIC", root),
+                          mock.patch("prepare.describe_computer"), mock.patch("prepare.say")):
+                        self.assertEqual(prepare.main(), 0)
+                    self.assertEqual(ran, [])
+                    self.assertTrue(prepare_server.current(root))
+                    self.assertFalse(json.loads(receipt.read_bytes())["extras"]["enhancedSound"])
+                    self.assertEqual(state.read_bytes(), b"saved choices")
+                    state.unlink()
+                    state.parent.rmdir()
                     self.assertEqual(run(), [("audio", "fabric")])
                     self.assertEqual(json.loads(receipt.read_bytes())["extras"], {"enhancedSound": True, "soundSteps": 0})
                     self.assertEqual(run(), [])

@@ -5,10 +5,10 @@ This script exercises the native Rust renderer, shader catalog, content loader,
 and window host on Linux without prepared retail game files:
 
 1. Cross-checks the shader manifest catalog (`rust/bfe-render/shaders/*/manifest.json`)
-   across all 6 families (`world`: 1,169, `actors`: 554, `effects`: 153,
-   `interface`: 15, `post-hud`: 19, `utility`: 24; total 1,934).
+   across all 6 families (1,169 world, 554 actors, 154 effects, 15 interface,
+   19 post-HUD and 24 utility programs, for a total of 1,935).
 2. Runs `render-smoke` under software GL (`LIBGL_ALWAYS_SOFTWARE=1`) to compile
-   and link all 1,934 shader variants through `bfe-render`'s own program builder
+   and link all 1,935 shader variants through `bfe-render`'s own program builder
    and draw one representative scene for each family with RGBA8 framebuffer
    readback verification, written to a contact sheet PNG.
 
@@ -41,10 +41,9 @@ import tempfile
 import time
 import zlib
 
-# Expected shader family order, variant counts, and sub-family breakdown shared
-# with `tools/renderer-smoke-manifests.mjs`.
+# Expected shader family order and variant counts match the native render-smoke binary.
 EXPECTED_FAMILY_ORDER = ("world", "actors", "effects", "interface", "post-hud", "utility")
-EXPECTED_TOTAL_VARIANTS = 1934
+EXPECTED_TOTAL_VARIANTS = 1935
 # The stages of the programs outside the catalog that `render-smoke --dump-shaders` writes too
 # (`other__*`): the five a Battlefront II battle makes from the particle programs and the depth
 # prepass, in GLSL ES and both desktop forms (6 x 3 x 2), and the six the window and the movie
@@ -53,7 +52,7 @@ EXPECTED_OTHER_STAGES = 60
 EXPECTED_FAMILY_COUNTS = {
     "world": 1169,
     "actors": 554,
-    "effects": 153,
+    "effects": 154,
     "interface": 15,
     "post-hud": 19,
     "utility": 24,
@@ -79,7 +78,7 @@ EXPECTED_SUB_FAMILIES = {
         "rain": 6,
         "shield": 4,
         "shock": 2,
-        "sky": 17,
+        "sky": 18,
         "sniper": 4,
         "snow": 2,
         "spray": 2,
@@ -785,7 +784,7 @@ def run_render_smoke(
     stream_lines: list[str],
     records: list[dict],
 ) -> dict[str, str]:
-    """Run `render-smoke` to compile/link all 1,934 variants and draw all 6 families. Returns
+    """Run `render-smoke` to compile/link all 1,935 variants and draw all 6 families. Returns
     each family's picture digest, for the runs under the developer switch to be held to."""
     t0 = time.monotonic()
     shader_manifests = load_shader_manifests(repo_root)
@@ -877,11 +876,10 @@ def run_render_smoke(
     if rejected:
         raise RuntimeError(f"render-smoke had rejected or cached variants: {rejected[:5]}")
 
-    # Cross-check family and sub-family counts between `tools/renderer-smoke-manifests.mjs`
-    # and the native `render-smoke` execution, and print the comparison.
+    # Compare the shader manifests with the native counts for each family and subfamily.
     native_by_family = {f["family"]: f for f in family_results}
     comparison_summary: dict[str, dict] = {}
-    print("=== Shader Manifest Cross-Check (tools/renderer-smoke-manifests.mjs vs native render-smoke) ===")
+    print("=== Shader Manifest Cross-Check (manifest.json vs native render-smoke) ===")
     for family in EXPECTED_FAMILY_ORDER:
         if family not in shader_manifests or family not in native_by_family:
             raise RuntimeError(f"missing shader family '{family}' in cross-check")

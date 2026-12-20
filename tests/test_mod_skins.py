@@ -139,6 +139,8 @@ class SelectedArchives(unittest.TestCase):
         body = skeleton + model + texture
         return chunk(b"lvl_", struct.pack("<II", fnv1a(name), len(body)) + body)
 
+    # SkinSources keeps archives in its cache. Windows cannot delete a mapped fixture.
+    @mock.patch("zero_skin_sources.read_archive", Path.read_bytes)
     def test_one_replays_body_skeleton_and_sheets_never_leak_into_another(self):
         with tempfile.TemporaryDirectory() as temp:
             game = Path(temp)
@@ -170,6 +172,7 @@ class SelectedArchives(unittest.TestCase):
                 self.assertEqual(sources.images[sheet].rgba, bytes([expected] * 4))
                 self.assertTrue((game / "out" / paths[sheet]).is_file())
 
+    @mock.patch("zero_skin_sources.read_archive", Path.read_bytes)
     def test_blank_accessory_and_channel_masks_allow_body_changes(self):
         with tempfile.TemporaryDirectory() as temp:
             game = Path(temp)

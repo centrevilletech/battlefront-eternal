@@ -403,6 +403,8 @@ pub type PlayCheck = fn(&Path, &Path, &ModRecord) -> Result<(), String>;
 pub struct ModContext {
     pub mods_dir: PathBuf,
     pub content_root: PathBuf,
+    /// A dedicated server may point directly at a standalone 2005 library.
+    pub standalone_swbf2: bool,
     pub game_dirs: BTreeMap<GameFamily, PathBuf>,
     pub toolchain: Option<ToolchainOptions>,
     pub timings_file: Option<PathBuf>,
@@ -429,6 +431,7 @@ impl ModContext {
         Self {
             mods_dir: user_data_dir.join("mods"),
             content_root: content_root.to_path_buf(),
+            standalone_swbf2: false,
             game_dirs: BTreeMap::new(),
             toolchain: None,
             timings_file: Some(user_data_dir.join("prepare-timings.json")),
@@ -444,6 +447,14 @@ impl ModContext {
 
     fn tools_dir(&self) -> Option<PathBuf> {
         self.toolchain.as_ref().map(|t| crate::prepare::toolchain_paths(t).tools)
+    }
+
+    fn swbf2_library(&self) -> Result<PathBuf, String> {
+        if self.standalone_swbf2 {
+            let tools = swbf2_tree::swbf2_tools(self.tools_dir().as_deref())?;
+            return swbf2_tree::standalone_mod_library(&self.content_root, &tools);
+        }
+        Ok(swbf2_tree::locate(&self.content_root)?.dir)
     }
 
     /// The generation of prepared content the tools write for `family`: a mod's
@@ -464,6 +475,9 @@ impl ModContext {
     pub fn prepared_games(&self) -> [bool; 2] {
         if let Some(known) = self.prepared {
             return known;
+        }
+        if self.standalone_swbf2 {
+            return [false, self.swbf2_library().is_ok()];
         }
         let tools = self.tools_dir();
         let swbf1 = inspect_content(&self.content_root).is_some()
@@ -737,7 +751,11 @@ impl ModContext {
                 ids.push(id.to_string());
             }
         }
-        let library = bfe_content::layout::family_dir(&self.content_root, family);
+        let library = if self.standalone_swbf2 {
+            self.content_root.clone()
+        } else {
+            bfe_content::layout::family_dir(&self.content_root, family)
+        };
         let mut found = Found::new();
         for item in self.list_installed()? {
             if !item.enabled || item.record.game != family {
@@ -1291,7 +1309,7 @@ impl ModContext {
                 }
                 (game.clone(), self.content_root.clone())
             }
-            GameFamily::Swbf2 => (swbf2_tree::identify_install(game)?.root, swbf2_tree::locate(&self.content_root)?.dir),
+            GameFamily::Swbf2 => (swbf2_tree::identify_install(game)?.root, self.swbf2_library()?),
         };
         let generation = self.current_generation(family);
         let prepared_root = mod_dir.join("prepared");
@@ -1307,12 +1325,18 @@ impl ModContext {
             .iter()
             .map(|dir| mod_dir.join("source").join(dir).to_string_lossy().into_owned())
             .collect();
-        let mut requested_options = options::detect_mod_options(&source_dir, family)?;
+        let mut candidate = record.clone();
+        candidate.options = options::detect_mod_options(&source_dir, family)?;
         let replaces_file = if has_replaces {
-            let sources = detect::resolve_replacement_sources(&source_dir, &record.addon_dirs, &record.data_roots)?;
+            let mut sources = detect::resolve_replacement_sources(&source_dir, &record.addon_dirs, &record.data_roots)?;
             if let Some(missing) = record.replaces.iter().find(|r| !sources.contains_key(&r.target)) {
                 let target = missing.target.clone();
                 return missing_source(&mut record, &target);
+            }
+            // Check the recorded sources first. A later part may replace a
+            // missing target, but the original install still needs repairing.
+            if detect::recover_expanded_parts(&source_dir, &mut candidate)? {
+                sources = detect::resolve_replacement_sources(&source_dir, &candidate.addon_dirs, &candidate.data_roots)?;
             }
             let file = work.join(".replaces.json");
             prepare::write_replaces_map(&file, &sources)?;
@@ -1320,9 +1344,9 @@ impl ModContext {
         } else {
             None
         };
-        let options_file = if !requested_options.is_empty() {
+        let options_file = if !candidate.options.is_empty() {
             let file = work.join(".options-spec.json");
-            options::write_options_spec(&file, &source_dir, &record.id, &requested_options)?;
+            options::write_options_spec(&file, &source_dir, &record.id, &candidate.options)?;
             Some(file)
         } else {
             None
@@ -1383,9 +1407,7 @@ impl ModContext {
             if !prepare::read_receipt(&output)?.0 {
                 return Err(reported_error().unwrap_or_else(|| "The preparation record is incomplete.".into()));
             }
-            let mut candidate = record.clone();
-            options::apply_prepared_options(&mut requested_options, &output)?;
-            candidate.options.clone_from(&requested_options);
+            options::apply_prepared_options(&mut candidate.options, &output)?;
             validate_prepared(&candidate, &work)
         });
         if let Err(err) = outcome {
@@ -1406,7 +1428,7 @@ impl ModContext {
         if let Some(file) = &options_file {
             let _ = fs::remove_file(file);
         }
-        record.options = requested_options;
+        let mut record = candidate;
 
         // The mod's own files make its record; an add-on map root then links the library's
         // other files in so its missions play directly from it, while a pure replacement mod
@@ -3409,6 +3431,31 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    #[test]
+    fn an_expanded_upgrade_respects_a_chosen_root_and_separate_packages() {
+        let root = temp("expanded-choice");
+        let sides = "A/Sides/data/_lvl_pc";
+        for folder in [sides, "B/SpaceMaps/data/_lvl_pc"] {
+            let dir = root.join(folder).join("side");
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("rep.lvl"), folder).unwrap();
+        }
+        let mut chosen: ModRecord = serde_json::from_value(serde_json::json!({
+            "id": "chosen", "name": "Chosen", "game": "swbf2", "preparedGeneration": 20,
+            "dataRoots": [sides], "replaces": [{"kind": "side", "target": "side/rep.lvl"}],
+            "problems": ["Used the files in \"A/Sides\". Not used: \"B/SpaceMaps\", another copy of the same files."]
+        })).unwrap();
+        assert!(!detect::recover_expanded_parts(&root, &mut chosen).unwrap(), "unrelated folders");
+        fs::rename(root.join("B/SpaceMaps"), root.join("A/SpaceMaps")).unwrap();
+        assert!(!detect::recover_expanded_parts(&root, &mut chosen).unwrap(), "a new sibling was never set aside");
+        chosen.problems = vec!["Used the files in \"A/SpaceMaps\". Not used: \"A/Sides\", another copy of the same files.".into()];
+        assert!(!detect::recover_expanded_parts(&root, &mut chosen).unwrap(), "the user changed the original choice");
+        chosen.problems.clear();
+        assert!(!detect::recover_expanded_parts(&root, &mut chosen).unwrap(), "an explicit root selection");
+        assert_eq!(chosen.data_roots, [sides]);
+        let _ = fs::remove_dir_all(root);
+    }
+
     // An update keeps the installed parts it does not bring: a new release of the main package
     // given alone keeps the installed add-on and says so, and a later package that numbers its
     // own part 4 adds it beside the add-on the catalogue lists fourth instead of replacing it.
@@ -4059,9 +4106,7 @@ echo '@@{"event":"finished"}'
 "#;
 
     #[cfg(unix)]
-    #[test]
-    fn an_addon_is_prepared_beside_the_library_kept_on_failure_and_stopped_on_cancel() {
-        let root = temp("prepare");
+    fn preparation_context(root: &Path) -> ModContext {
         let res = root.join("res");
         fs::create_dir_all(res.join("toolchain/python/bin")).unwrap();
         fs::create_dir_all(res.join("tools")).unwrap();
@@ -4075,7 +4120,7 @@ echo '@@{"event":"finished"}'
         for name in ["common.lvl", "core.lvl", "mission.lvl", "ingame.lvl", "shell.lvl"] {
             fs::write(lvl.join(name), b"invented").unwrap();
         }
-        let mut ctx = context(&root, [true, true]);
+        let mut ctx = context(root, [true, true]);
         let library = bfe_content::layout::family_dir(&ctx.content_root, GameFamily::Swbf2);
         for (rel, data) in [(".prepare-swbf2.json", &b"{}"[..]), ("common/common.json", b"library"), ("sides/zz/units.json", b"library side"),
                             ("maps/stock/map.json", b"{}"), ("audio/enhanced/x/manifest.json", b"{}"), ("missions.json", b"{}")] {
@@ -4090,6 +4135,81 @@ echo '@@{"event":"finished"}'
             arch: "x64".into(),
         });
         ctx.game_dirs.insert(GameFamily::Swbf2, game);
+        ctx
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn preparing_an_expanded_generation_20_install_recovers_only_its_sibling_parts() {
+        let root = temp("expanded-upgrade");
+        let ctx = preparation_context(&root);
+        let dir = ctx.mods_dir.join("expanded");
+        let source = dir.join("source");
+        let sides = "Pack/Sides/data/_LVL_PC";
+        let space = "Pack/SpaceMaps/data/_LVL_PC";
+        let shared = "fpm/all/allfalcon.lvl";
+        for (part, unique) in [(sides, "user_script_9.lvl"), (space, "spa/spa1.lvl"),
+                                ("Pack/Backup/SpaceMaps/data/_LVL_PC", "side/backup.lvl")] {
+            for name in [shared, unique] {
+                let file = source.join(part).join(name);
+                fs::create_dir_all(file.parent().unwrap()).unwrap();
+                fs::write(file, part).unwrap();
+            }
+        }
+        let previous = dir.join("prepared/20/swbf2/.content");
+        fs::create_dir_all(&previous).unwrap();
+        fs::write(previous.join(".prepare-mod.json"),
+                  br#"{"complete":true,"family":"swbf2","swbf2Version":20,"overlayFiles":[]}"#).unwrap();
+        put_record(&ctx, "expanded", serde_json::json!({
+            "installedAt": "2026-01-01", "preparedGeneration": 20, "dataRoots": [sides],
+            "kinds": ["side", "other"], "replaces": [{"kind": "side", "target": shared},
+                                                       {"kind": "other", "target": "user_script_9.lvl"}],
+            "options": options::detect_mod_options(&source, GameFamily::Swbf2).unwrap(),
+            "problems": ["Used the files in \"Pack/Sides\". Not used: \"Pack/SpaceMaps\", \"Pack/Backup/SpaceMaps\", another copy of the same files (an optional, alternative or backup set). To use one of those instead, unpack the archive and add that folder on its own."]
+        }));
+        ctx.set_enabled("expanded", true).unwrap();
+        ctx.set_mod_option("expanded", "user-script-9", "off").unwrap();
+        let state = fs::read(ctx.mods_dir.join(MOD_STATE_FILE)).unwrap();
+        let fresh = ctx.inspect_source(&source).unwrap();
+        assert_eq!(fresh.data_roots, [sides, space]);
+        let generation = ctx.current_generation(GameFamily::Swbf2);
+        let prepare = || ctx.prepare_mod("expanded", &CancelToken::new(), |_| {});
+
+        let original = source.join(sides).join(shared);
+        fs::remove_file(&original).unwrap();
+        assert!(prepare().unwrap_err().contains(shared), "the later part cannot hide a missing original");
+        fs::write(original, sides).unwrap();
+        let tool = root.join("res/toolchain/python/bin/python3");
+        crate::test_programs::write(&tool, b"#!/bin/sh\nexit 1\n");
+        assert!(prepare().is_err());
+        let kept = read_mod_record(&dir).unwrap();
+        assert_eq!(kept.data_roots, [sides]);
+        assert_eq!(kept.active_prepared_dir(&ctx.mods_dir), Some(dir.join("prepared/20")));
+        let inputs = dir.join(format!("prepared/{generation}.work/.replaces.json"));
+        let resolved: BTreeMap<String, PathBuf> = serde_json::from_slice(&fs::read(inputs).unwrap()).unwrap();
+        assert_eq!(resolved[shared], source.join(space).join(shared));
+        assert_eq!(resolved.len(), 3);
+
+        crate::test_programs::write(&tool, STAND_IN_TOOLS);
+        let upgraded = prepare().unwrap();
+        assert!(upgraded.prepared_ready && upgraded.enabled);
+        let saved = read_mod_record(&dir).unwrap();
+        assert_eq!(saved.data_roots, fresh.data_roots);
+        assert_eq!(saved.replaces, fresh.replaces);
+        assert_eq!(saved.kinds, fresh.kinds);
+        assert_eq!(saved.content_sha256, Some(prepare::source_digest(&source, &[], &fresh.data_roots).unwrap()));
+        assert_eq!(saved.problems, fresh.warnings);
+        assert_eq!(fs::read(ctx.mods_dir.join(MOD_STATE_FILE)).unwrap(), state);
+        assert_eq!(ctx.mod_options("expanded").unwrap()["user-script-9"], "off");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_addon_is_prepared_beside_the_library_kept_on_failure_and_stopped_on_cancel() {
+        let root = temp("prepare");
+        let mut ctx = preparation_context(&root);
+        let library = bfe_content::layout::family_dir(&ctx.content_root, GameFamily::Swbf2);
         let generation = ctx.current_generation(GameFamily::Swbf2).to_string();
 
         let archive = root.join("quarry.zip");

@@ -2050,6 +2050,28 @@ mod tests {
     }
 
     #[test]
+    fn standalone_battles_do_not_link_the_servers_mod_store_into_itself() {
+        let root = temp_dir("standalone-mod-store");
+        for store in ["mods", "custom-store"] {
+            let library = root.join(store);
+            let mods = library.join(store);
+            invented_library(&library);
+            let mut record = invented_record("only", GameFamily::Swbf2, vec![ModKind::Side]);
+            record.replaces.push(ModReplacement { kind: ModKind::Side, target: "side/aaa.lvl".into() });
+            add_delta_mod(&mods, &record, &[("sides/aaa/actors/test.bin", "replacement")]);
+            put(&mods, &[("only/source/unprepared", "never link this")]);
+            enable(&mods, &["only"], &[]);
+            let battle = battle_content_root(&mods, &library, GameFamily::Swbf2, "qq1", None);
+            assert_ne!(battle, library);
+            let stage = family(battle);
+            assert_eq!(text_of(&stage, "sides/aaa/actors/test.bin"), "replacement");
+            assert_eq!(text_of(&stage, "maps/qq1/map.json"), r#"{"world":"base"}"#);
+            assert!(!stage.join(store).exists());
+        }
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn a_missing_promised_file_rejects_the_whole_layer_even_when_cached() {
         let root = temp_dir("missing-overlay");
         let mods = root.join("mods");
@@ -2077,9 +2099,20 @@ mod tests {
         let warm = battle();
         assert_eq!(text_of(&family(warm), actor), "custom");
         assert!(crate::mods_overlay::overlay_error(&prepared).is_none());
+        // Replacing a file between clock ticks can leave the directory stamp
+        // unchanged. Reproduce that reliably even on high-resolution disks.
+        #[cfg(unix)]
+        let directory = fs::File::open(base.join(other).parent().unwrap()).unwrap();
+        #[cfg(unix)]
+        let original_stamp = directory.metadata().unwrap().modified().unwrap();
         fs::write(base.join("new-body"), b"new").unwrap();
+        #[cfg(not(unix))]
+        fs::File::options().write(true).open(base.join("new-body")).unwrap()
+            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000)).unwrap();
         fs::remove_file(base.join(other)).unwrap();
         fs::rename(base.join("new-body"), base.join(other)).unwrap();
+        #[cfg(unix)]
+        directory.set_modified(original_stamp).unwrap();
         assert_eq!(text_of(&family(battle()), other), "new");
         let dir = family(prepared.clone());
         fs::remove_file(dir.join(actor)).unwrap();

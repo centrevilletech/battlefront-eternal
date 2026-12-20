@@ -6,7 +6,9 @@
 //! (docs/mods-internals.md "Online"). Ignored; it needs a prepared library and installed mods:
 //! `BFE_MODS2_CONTENT` (the library); `BFE_MODS2_USER` (a user data folder whose `mods/` holds
 //! the first mod, prepared and enabled) with `BFE_MODS2_ENTRY` (a rotation entry whose play
-//! it changes); `BFE_MODS2_LOOKS_USER` (the same for the second mod) with
+//! it changes) or `BFE_MODS2_ADDED` (a rotation entry it adds). To check a separately
+//! prepared dedicated server, set `BFE_MODS2_SERVER_DATA` to its library with the mod
+//! installed under `mods/`. `BFE_MODS2_LOOKS_USER` (the same for the second mod) with
 //! `BFE_MODS2_LOOKS_ENTRY`. Each part is skipped without its folders. One test: the player's
 //! data folder is chosen through the environment.
 use bfe_client::online::{info, lobby_client::LobbyClient, sitout::{SitOut, Why}};
@@ -130,10 +132,13 @@ fn sits_out_naming_mod(address: &str, content: &Path, dir: &Path, who: &str) -> 
     sitting.message()
 }
 
-/// A server playing a mod that changes the battle's play, and a server without it.
-fn changes_play(content: &Path, dir: &Path, user: &Path, entry: &str, seconds: f64) {
+/// Test the server against both clients, including on maps only the mod supplies.
+fn modded_server(content: &Path, dir: &Path, user: &Path, entry: &str, seconds: f64) {
     std::fs::create_dir_all(dir.join("modded")).unwrap();
-    let (server, address) = start(&dir.join("modded"), content, Some(&user.join("mods")), entry);
+    let dedicated = std::env::var_os("BFE_MODS2_SERVER_DATA").map(PathBuf::from);
+    let server_data = dedicated.as_deref().unwrap_or(content);
+    let server_mods = dedicated.as_deref().unwrap_or(user).join("mods");
+    let (server, address) = start(&dir.join("modded"), server_data, Some(&server_mods), entry);
     let reply = info::Server::read(&address).unwrap();
     println!("MODDED SERVER {} mods {:?}", reply.query, reply.mods.iter()
         .map(|m| (&m.id, &m.name, m.replaces, &m.same_play, &m.page_url, m.size_bytes, &m.content_hash)).collect::<Vec<_>>());
@@ -151,6 +156,11 @@ fn changes_play(content: &Path, dir: &Path, user: &Path, entry: &str, seconds: f
     println!("LACKER on the modded server: {message}");
     assert!(message.starts_with("SITTING OUT: needs mod "), "{message}");
     drop(server);
+}
+
+/// A server playing a mod that changes the battle's play, and a server without it.
+fn changes_play(content: &Path, dir: &Path, user: &Path, entry: &str, seconds: f64) {
+    modded_server(content, dir, user, entry, seconds);
 
     // A server without mods: the battle plays as the game does, with the mod's sound and looks.
     std::fs::create_dir_all(dir.join("stock")).unwrap();
@@ -212,6 +222,11 @@ fn a_2005_server_playing_a_mod_and_players_with_and_without_it() {
     std::fs::create_dir_all(dir.join("empty-user")).unwrap();
     if let (Some(user), Ok(entry)) = (var("BFE_MODS2_USER"), std::env::var("BFE_MODS2_ENTRY")) {
         changes_play(&content, &dir, &user, &entry, 8.0);
+    }
+    if let (Some(user), Ok(entry)) = (var("BFE_MODS2_USER"), std::env::var("BFE_MODS2_ADDED")) {
+        let added = dir.join("added");
+        std::fs::create_dir_all(added.join("empty-user")).unwrap();
+        modded_server(&content, &added, &user, &entry, 8.0);
     }
     if let (Some(looks_user), Ok(looks_entry)) = (var("BFE_MODS2_LOOKS_USER"), std::env::var("BFE_MODS2_LOOKS_ENTRY")) {
         same_play(&content, &dir, &looks_user, &looks_entry, 8.0);

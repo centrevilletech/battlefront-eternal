@@ -1867,26 +1867,42 @@ fn file_stamp(path: &Path) -> String {
     format!("{len}:{nanos}")
 }
 
-/// An atomic replacement leaves an existing hard link on the old file. It
-/// also changes the containing directory, even if the receipt was untouched.
-/// Read directory metadata only, leaving other maps and optional audio alone.
+/// A rename leaves existing hard links on the old file. Two changes can
+/// share a directory timestamp, so include file identities from the directory
+/// listing. No file contents or other maps are read to check a cache hit.
 fn asset_directories(root: &Path, map: &str) -> String {
-    let mut pending = ["sides", "common", "firstperson", "audio", ".options"].map(|name| root.join(name)).to_vec();
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut pending = [
+        "sides", "common", "firstperson", "audio", ".options", "skins",
+        "scripts", "attached", "energy", "haze", "pieces", "reticles", "water",
+    ].map(|name| root.join(name)).to_vec();
     if !map.is_empty() {
         pending.push(root.join("maps").join(map));
     }
-    let mut stamps = Vec::new();
+    let mut stamps = vec![file_stamp(&root.join("missions.json"))];
+    let mut files = Vec::new();
     while let Some(dir) = pending.pop() {
         let Ok(entries) = fs::read_dir(&dir) else { continue };
-        stamps.push(format!("{}={}", dir.display(), file_stamp(&dir)));
+        files.clear();
         for entry in entries.flatten() {
             if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
                 let path = entry.path();
                 if !path.ends_with("audio/enhanced") && !path.ends_with("audio/voices") {
                     pending.push(path);
                 }
+            } else {
+                #[cfg(unix)]
+                let identity = std::os::unix::fs::DirEntryExt::ino(&entry);
+                // Windows returns these fields with the directory listing.
+                #[cfg(not(unix))]
+                let identity = entry.metadata().ok().map(|m| (m.len(), m.created().ok(), m.modified().ok()));
+                files.push((entry.file_name(), identity));
             }
         }
+        files.sort_unstable();
+        let mut hasher = DefaultHasher::new();
+        files.hash(&mut hasher);
+        stamps.push(format!("{}={}:{:x}", dir.display(), file_stamp(&dir), hasher.finish()));
     }
     stamps.sort_unstable();
     digest(&stamps.join("|"))
@@ -1961,7 +1977,7 @@ fn cache_key(
         }
     }
     format!(
-        "v6|family={}|map={}|base={}|stamp={}|layers={}",
+        "v7|family={}|map={}|base={}|stamp={}|layers={}",
         family.as_str(),
         map,
         base_canon.display(),
@@ -2246,10 +2262,15 @@ fn link_base(
         GameFamily::Swbf1 => SWBF1_LIBRARY_DIRS,
         GameFamily::Swbf2 => &[],
     };
+    // A dedicated server can store its mods inside a standalone library.
+    // Resolve both names once so the destination is recognizable below a
+    // relative library path or a symlink to the same directory.
+    let base = base_family.canonicalize().unwrap_or_else(|_| base_family.to_owned());
+    let dest = work_family.canonicalize().unwrap_or_else(|_| work_family.to_owned());
     let mut enhanced_hardlink_ok = true;
     link_base_dir(
-        base_family,
-        work_family,
+        &base,
+        &dest,
         "",
         top_filter,
         map,
@@ -2283,8 +2304,14 @@ fn link_base_dir(
         let Ok(kind) = entry.file_type() else {
             continue;
         };
-        if rel.is_empty() && kind.is_dir() && !top_filter.is_empty() && name != "maps" && !top_filter.contains(&name.as_str()) {
-            continue;
+        if rel.is_empty() && kind.is_dir() {
+            // Never link mod sources or recurse into the overlay being built.
+            if name.eq_ignore_ascii_case("mods") || dest_root.starts_with(entry.path()) {
+                continue;
+            }
+            if !top_filter.is_empty() && name != "maps" && !top_filter.contains(&name.as_str()) {
+                continue;
+            }
         }
         let child = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
         if child == LOCK_FILE || child == ".locks" || child.starts_with(".locks/") || child == READY_MARKER || child == HOLD_FILE || child == BUILD_LOCK {

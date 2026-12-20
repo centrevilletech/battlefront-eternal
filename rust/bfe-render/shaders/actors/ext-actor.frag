@@ -482,8 +482,8 @@ void main() {
       vec3 T = dp2perp * bumpDx.x + dp1perp * bumpDy.x;
       vec3 B = dp2perp * bumpDx.y + dp1perp * bumpDy.y;
       float maxLen2 = max(dot(T, T), dot(B, B));
-      float determinant = bumpDx.x * bumpDy.y - bumpDx.y * bumpDy.x;
-      if (maxLen2 > 1e-10 && abs(determinant) > 1e-12) {
+      float uvDeterminant = bumpDx.x * bumpDy.y - bumpDx.y * bumpDy.x;
+      if (maxLen2 > 1e-10 && abs(uvDeterminant) > 1e-12) {
         float invmax = inversesqrt(maxLen2);
         vec3 mapped = mat3(T * invmax, B * invmax, normal) * bn;
         if (dot(mapped, mapped) > 1e-8) normal = normalize(mapped);

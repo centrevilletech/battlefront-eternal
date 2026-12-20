@@ -109,7 +109,7 @@ pub fn library_root(data: &str) -> PathBuf {
         return found.root;
     }
     match resolve_content_root_for(data, GameFamily::Swbf2) {
-        Ok(found) if found.root.ends_with(Path::new("swbf2").join(".content")) => {
+        Ok(found) if found.root != Path::new(data) && found.root.ends_with(Path::new("swbf2").join(".content")) => {
             found.root.parent().and_then(Path::parent).map_or(found.root.clone(), Path::to_path_buf)
         }
         Ok(found) => found.root,
@@ -150,6 +150,7 @@ fn toolchain() -> Option<bfe_desktop::prepare::ToolchainOptions> {
 pub fn context(config: &ServerConfig, game: Option<&Path>) -> ModContext {
     let library = library_root(&config.data);
     let mut ctx = ModContext::new(Path::new(&config.data), &library);
+    ctx.standalone_swbf2 = bfe_content::layout::is_swbf2_marked_dir(&library);
     ctx.mods_dir = config.mods_path();
     ctx.timings_file = None;
     ctx.enhanced_sound = false;
@@ -408,6 +409,37 @@ mod tests {
             &["add", "a.zip", "--game"], &["add", "a.zip", "--game="], &["add", "a.zip", "--fast"]] {
             assert!(p(bad).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn standalone_server_data_is_the_mods_base_without_nesting_again() {
+        let dir = std::env::temp_dir().join(format!("bfe-standalone-mods-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("maps/tat2")).unwrap();
+        std::fs::write(dir.join("maps/tat2/map.json"), b"{}").unwrap();
+        std::fs::write(dir.join(".prepare-swbf2.json"), b"{}").unwrap();
+        let mut config = ServerConfig { data: dir.to_string_lossy().into_owned(), ..Default::default() };
+        let standalone = context(&config, None);
+        assert_eq!(standalone.content_root, dir);
+        assert!(standalone.standalone_swbf2);
+        assert_eq!(standalone.prepared_games(), [false, false], "a marker alone is not complete");
+        let nested = dir.with_extension("nested");
+        let _ = std::fs::remove_dir_all(&nested);
+        std::fs::create_dir_all(nested.join("swbf2")).unwrap();
+        std::fs::rename(dir, nested.join("swbf2/.content")).unwrap();
+        config.data = nested.to_string_lossy().into_owned();
+        let normal = context(&config, None);
+        assert!(!normal.standalone_swbf2);
+        assert_eq!(normal.content_root, nested);
+        // A server may be given the marked .content folder directly. Its
+        // default mods folder is inside .content in that configuration.
+        let direct = nested.join("swbf2/.content");
+        config.data = direct.to_string_lossy().into_owned();
+        let standalone = context(&config, None);
+        assert!(standalone.standalone_swbf2);
+        assert_eq!(standalone.content_root, direct);
+        assert_eq!(standalone.mods_dir, direct.join("mods"));
+        let _ = std::fs::remove_dir_all(nested);
     }
 
     #[test]

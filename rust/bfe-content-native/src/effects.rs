@@ -232,8 +232,9 @@ fn tracks(defs: &[Value]) -> Vec<f32> {
                 0.0,
             ],
         );
-        let columns = number(g.get("frameColumns").or_else(|| g.get("frameSize")), 1.).round().max(1.);
-        let rows = number(g.get("frameRows"), 0.).round().max(0.);
+        let frame_count = |value, minimum| v8math::max(minimum, v8math::round(number(value, minimum)));
+        let columns = frame_count(g.get("frameColumns").or_else(|| g.get("frameSize")), 1.);
+        let rows = frame_count(g.get("frameRows"), 0.);
         // Old tracks have zero here (square grid). Negative rows request looping.
         let rows = match (g.get("looping").is_some_and(Value::truthy), rows) {
             (true, 0.) => -columns,
@@ -249,7 +250,7 @@ fn tracks(defs: &[Value]) -> Vec<f32> {
                     0.0
                 },
                 columns,
-                number(g.get("totalFrames"), 1.0).round().max(1.0),
+                frame_count(g.get("totalFrames"), 1.),
                 rows,
             ],
         );

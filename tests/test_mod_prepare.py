@@ -565,7 +565,8 @@ class Worlds(unittest.TestCase):
         ], self.game)
         self.assertEqual(problems, [])
         self.assertEqual(moved, {"qq8c_con": "qq8c", "qq8g_ass": "qq8g", "qq8g_ctf": "qq8g2"})
-        self.assertEqual([p["mission"] for p in plans.values()], [main.as_posix()] + [str(self.own / "mission.lvl")] * 3)
+        self.assertEqual([p["mission"] for p in plans.values()],
+                         [main.as_posix()] + [(self.own / "mission.lvl").as_posix()] * 3)
 
     def test_a_plan_names_the_maps_world_mission_archive_and_layers(self):
         missions = [self.entry("qq12", "qq12g_ass", ["QQQ\\spa_sky.lvl", "end"], ["QQQ\\qq8.lvl", "qq8_ass"],

@@ -35,7 +35,7 @@ class ActorDrawTests(unittest.TestCase):
             write(game / "side/crew.lvl", ucfb(lvl("runner", cls, skel, _make_tex("brass"),
                                                     _make_modl_swbf2("gear", "brass", attachment="node"))))
             with mock.patch.dict(os.environ, {"BFE_FAMILY": "swbf2"}), \
-                    mock.patch.multiple(extract_swbf2, GAME=game, PUBLIC=out), \
+                    mock.patch.multiple(extract_swbf2, GAME=game, PUBLIC=out, read_archive=Path.read_bytes), \
                     mock.patch.multiple(extract, GAME=game, PUBLIC=out):
                 extract_swbf2.extract_side_swbf2("crew", ["runner"], [])
             side = out / "sides/crew"

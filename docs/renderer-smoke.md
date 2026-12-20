@@ -9,9 +9,9 @@ on Linux over Mesa software OpenGL (`LIBGL_ALWAYS_SOFTWARE=1`,
 `ubuntu-24.04` and uploads `renderer-smoke-native.png` and
 `renderer-smoke-native.jsonl`.
 
-It cross-checks `rust/bfe-render/shaders/*/manifest.json` across all 6 families
-(`world`: 1,169, `actors`: 554, `effects`: 153, `interface`: 15, `post-hud`: 19,
-`utility`: 24; total 1,934), then runs `render-smoke` over surfaceless EGL
+It cross-checks all 1,935 programs in `rust/bfe-render/shaders/*/manifest.json`
+across six families (1,169 world, 554 actors, 154 effects, 15 interface,
+19 post-HUD and 24 utility programs), then runs `render-smoke` over surfaceless EGL
 software OpenGL. `render-smoke` compiles and links every variant uncached through
 `bfe-render`'s own program builder and draws one representative scene per family
 into an offscreen framebuffer, checking for non-clear pixels, at least two
@@ -35,8 +35,9 @@ python3 tools/renderer-smoke-native.py --hardware-gl --backend apple-opengl \
 
 At startup the renderer smoke check reads every
 `rust/bfe-render/shaders/*/manifest.json` and registers every declared shader
-variant through `bfe-render` before drawing the synthetic fixtures. No family or
-variant list is hardcoded. Reports include each variant's compile/link result,
+variant through `bfe-render` before drawing the synthetic fixtures. The check
+compares the family counts and shader keys with the native catalog and verifies
+the expected counts for each subfamily. Reports include each variant's compile/link result,
 shader/link call counts, cache status and elapsed milliseconds, plus compile
 milliseconds per family. Rejected variants are reported by key.
 
