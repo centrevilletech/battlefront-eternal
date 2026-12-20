@@ -958,7 +958,7 @@ impl LiveSpawnPort {
     /// move in the list before the click is handled, so retain its pad name.
     pub(super) fn post_target(&self, team: u8, index: usize) -> Option<SpawnHitTarget> {
         let post = self.posts.get(index)?;
-        if post.owner != team || !self.post_open(team, index) {
+        if !self.post_open(team, index) {
             return None;
         }
         Some(if self.mission.places && index >= self.mission.placed_posts {
@@ -6078,9 +6078,16 @@ mod tests {
         port.sync_from_hud(&[[0.; 4]; 8], &[meta.clone()], &summary, false, 1);
         assert!(!port.posts(1)[0].eligible);
         summary.post_count = 1;
+        // Server eligibility also covers allied or captured posts. The
+        // pointer should accept exactly the posts available to the keyboard.
+        summary.team = 2;
+        port.sync_from_hud(&[[0.; 4]; 8], &[meta.clone()], &summary, false, 2);
+        assert!(port.posts(2)[0].eligible);
+        assert_eq!(port.post_target(2, 0), Some(SpawnHitTarget::PostIndex(0)));
         meta.active = false;
-        port.sync_from_hud(&[[0.; 4]; 8], &[meta], &summary, false, 1);
-        assert!(!port.posts(1)[0].eligible);
+        port.sync_from_hud(&[[0.; 4]; 8], &[meta], &summary, false, 2);
+        assert!(!port.posts(2)[0].eligible);
+        assert!(port.post_target(2, 0).is_none());
     }
 
     #[test]

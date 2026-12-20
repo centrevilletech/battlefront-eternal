@@ -175,7 +175,10 @@ fn mission_posts(
     };
     // A script may give a previously pathless post a spawn path during play.
     let scripted = placed.iter().filter(|p| !p.spawnable && listed.is_some_and(|ids| ids.contains(&(p.id as u16))));
-    for post in scripted.chain(vehicles).filter(|p| p.active && p.team == team) {
+    // A captured walker keeps its original hull team. The server's list
+    // tracks the controlling team, even while the hull snapshot is unchanged.
+    let walkers = vehicles.iter().filter(|p| listed.map_or(p.team == team, |ids| ids.contains(&(p.id as u16))));
+    for post in scripted.chain(walkers).filter(|p| p.active) {
         pin(post.id, &post.name, &post.display_name, post.position);
     }
     for post in posts {
@@ -452,8 +455,20 @@ mod tests {
         screen.uncommit();
         screen.update(1. / 60., &mut port, 768., 16., false, 0.);
         assert_eq!(screen.model.post.as_deref(), Some("camp"));
-        walkers[1].active = false;
         refresh(&mut port, 1, &walkers);
+        assert_eq!(port.post_ids, [3]);
+
+        // On capture the hull retains its original team, but the server
+        // authorizes the new team to use the mobile spawn.
+        port.spawn_eligibility.team = 2;
+        port.spawn_eligibility.posts[0] = 29;
+        refresh(&mut port, 2, &walkers);
+        assert_eq!(port.post_ids, [3, 29]);
+        assert_eq!(port.posts(2)[1].owner, 2);
+        assert_eq!(port.post_target(2, 1), Some(SpawnHitTarget::Post("transport-21".into())));
+        assert!(port.post_target(2, 0).is_none());
+        walkers[1].active = false;
+        refresh(&mut port, 2, &walkers);
         assert_eq!(port.post_ids, [3]);
     }
 
