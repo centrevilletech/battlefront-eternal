@@ -56,6 +56,10 @@ pub enum DropCheck {
 const BARRIER_LOOKAHEAD: f64 = 5.0;
 const BARRIER_LOOKAHEAD_SQ: f64 = BARRIER_LOOKAHEAD * BARRIER_LOOKAHEAD;
 
+fn lookahead_radius(radius: f64) -> f64 {
+    v8math::min(0.15, radius * 0.5)
+}
+
 /// Cosine threshold (~10.3 deg) below which `smooth_path` rounds a sharp corner.
 const SMOOTH_CORNER_DOT: f64 = 0.984;
 
@@ -645,9 +649,11 @@ fn smooth_path(
 }
 
 /// On overlapping margins the first panel's only clear exit can be on the
-/// far side of its neighbour. A long ejection replaces the leg's start, so
-/// the search never tests the approach from the soldier to that first point.
-fn blocked_exit(barriers: &mut BarrierSet, from: Vec3, mut first: Vec3, mask: u32) -> bool {
+/// far side of its neighbour. The search starts at the ejection point. A
+/// short ejection keeps the original position as a prefix, a long one
+/// replaces it. Check the actual approach in both cases.
+fn blocked_exit(barriers: &mut BarrierSet, from: Vec3, pts: &[Vec3], mask: u32) -> bool {
+    let mut first = if pts.len() > 2 && pts[0] == from { pts[1] } else { pts[0] };
     first != from && barriers.obstruct_solid_body_outside_start(from, &mut first, mask)
 }
 
@@ -866,7 +872,7 @@ impl super::super::route::MapNavigation {
                 let wp = executor.waypoint;
                 let (dx, dz) = (wp.x - p.x, wp.z - p.z);
                 let dist_sq = dx * dx + dz * dz;
-                let look_r = v8math::min(0.15, l.radius * 0.5);
+                let look_r = lookahead_radius(l.radius);
                 if dist_sq > 0.04
                     && self.common.barriers.point_clear(p, look_r, l.mask).0
                 {
@@ -1798,8 +1804,8 @@ impl super::super::route::MapNavigation {
                         &mut flags,
                     )
                 };
-                if let Some(n) = built.filter(|_| {
-                    !on_foot || !blocked_exit(&mut self.common.barriers, start, pts[0], mask)
+                if let Some(n) = built.filter(|&n| {
+                    !on_foot || !blocked_exit(&mut self.common.barriers, start, &pts[..n], mask)
                 }) {
                     h.cursor = Some(Swbf2Cursor::direct(dest, rev));
                     // No room left in the node pool: the walk fails now instead of holding a cursor with no path.
@@ -2018,7 +2024,8 @@ impl super::super::route::MapNavigation {
         unit: &NavUnit,
         world: &mut dyn Swbf2GotoWorld,
         destination: Vec3,
-    ) -> Option<(Swbf2Cursor, Vec3)> {
+        approach: &mut [Vec3; 4],
+    ) -> Option<(Swbf2Cursor, usize)> {
         if unit.kind != kind::SOLDIER && unit.kind != kind::DROIDEKA {
             return None;
         }
@@ -2030,32 +2037,70 @@ impl super::super::route::MapNavigation {
         if arc.jump() || arc.jet_jump() || arc.one_way() {
             return None;
         }
-        // Check a single short approach. At most fifteen floor samples and one
-        // wall ray, all charged against the same tick allowance as a corner step.
+        // A short approach shares the corner step's tick allowance. Count
+        // each wall ray as well as its floor samples, including any bends.
         const MAX_SAMPLES: u32 = 15;
         const REACH: f64 = MAX_SAMPLES as f64 * CORNER_SAMPLE;
         let barriers = &mut self.common.barriers;
         let clear = barriers.point_clear(start, radius, mask).0;
-        let hub = graph.nearest_hub(start, mask, None, |a, mut b| {
+        let nearby = |a: Vec3, b: Vec3| {
             let distance_sq = h2(a.x, a.z, b.x, b.z);
             distance_sq > 1. && distance_sq <= REACH * REACH
-                && barriers.point_clear(b, radius, mask).0
+        };
+        let direct = graph.nearest_hub(start, mask, None, |a, mut b| {
+            nearby(a, b) && barriers.point_clear(b, radius, mask).0
                 && if clear {
                     !barriers.segment_blocked(a, b, radius, mask, None)
                 } else {
                     !barriers.obstruct_solid_body_outside_start(a, &mut b, mask)
                 }
-        })?;
+        });
+        // Between overlapping margins both sides can be blocked. Try one
+        // bounded detour to the closest hub before giving up on the route.
+        let hub = match direct {
+            Some(hub) => hub,
+            None if !clear && barriers.point_clear(start, 0., mask).0 => {
+                graph.nearest_hub(start, mask, None, |a, b| {
+                    nearby(a, b) && barriers.point_clear(b, radius, mask).0
+                })?
+            }
+            None => return None,
+        };
         let centre = graph.hubs[hub].pos();
         let clearance = if unit.kind == kind::DROIDEKA { 4.0 } else { 0.0 };
         let cursor = Swbf2Cursor::init_graph(
             graph, None, centre, destination, mask, can_jet, clearance, state.revision, &mut |_, _| false,
         )?;
-        if cursor.current != Some(hub) || cursor.need_entry || !world.corner_room(MAX_SAMPLES + 1) {
+        if cursor.current != Some(hub) || cursor.need_entry {
             return None;
         }
-        let entry = floor_run(world, start, centre, REACH, false)?;
-        (!world.corner_wall(start, entry, f64::INFINITY)).then_some((cursor, entry))
+        // A spawn inside a planning margin can clear a panel's solid body
+        // and still clip a corner with the live controller's lookahead.
+        // Plan that bend now so a replan won't just pick the same line.
+        let look = lookahead_radius(radius);
+        let margin = if barriers.point_clear(start, look, mask).0 { look } else { 0. };
+        let bends = if direct.is_none() || (!clear && margin > 0.
+            && barriers.segment_blocked(start, centre, margin, mask, None)) {
+            super::walk::barrier_detour(barriers, start, centre, margin, mask)?
+        } else {
+            super::walk::Waypoints::NONE
+        };
+        let mut rays = MAX_SAMPLES + 1 + 4 * bends.points().len() as u32;
+        if !world.corner_room(rays) { return None; }
+        approach[0] = start;
+        let mut n = 1;
+        for point in bends.points().iter().copied().chain(std::iter::once(centre)) {
+            let prev = approach[n - 1];
+            let length = v8math::hypot(point.x - prev.x, point.z - prev.z);
+            let samples = v8math::ceil(length / CORNER_SAMPLE) as u32;
+            if samples > MAX_SAMPLES { return None; }
+            rays = rays.checked_sub(samples + 1)?;
+            let next = floor_run(world, prev, point, REACH, false)?;
+            if world.corner_wall(prev, next, f64::INFINITY) { return None; }
+            *approach.get_mut(n)? = next;
+            n += 1;
+        }
+        Some((cursor, n))
     }
 
     /// Advance the graph cursor by one leg and install it into `PathExecutor`.
@@ -2105,10 +2150,18 @@ impl super::super::route::MapNavigation {
                 &mut flags,
             )
         };
-        if entering && (built.is_none() || blocked_exit(&mut self.common.barriers, from, pts[0], mask)) {
-            if let Some((cursor, entry)) = self.alternate_entry(unit, world, h.destination) {
+        if entering && arc_flags == 0
+            && built.is_none_or(|n| blocked_exit(&mut self.common.barriers, from, &pts[..n], mask))
+        {
+            let mut approach = [from; 4];
+            if let Some((cursor, n)) = self.alternate_entry(unit, world, h.destination, &mut approach) {
                 h.cursor = Some(cursor);
-                return self.install_leg_nodes(h, unit, &[from, entry], &[0, 0], None, 0, false, false);
+                return self.install_leg_nodes(h, unit, &approach[..n], &[0; 4][..n], None, 0, false, false);
+            }
+            // An explicit ejection through a solid panel is never a safe
+            // fallback for infantry, even when no nearby hub was reachable.
+            if built.is_some() && matches!(unit.kind, kind::SOLDIER | kind::DROIDEKA) {
+                return false;
             }
         }
         let n = built.unwrap_or_else(|| {

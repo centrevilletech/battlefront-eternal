@@ -626,7 +626,7 @@ fn dynamic_barriers_2005_hints_and_boundary_paths() {
     assert_eq!(edges[0].len(), 4);
 }
 
-fn bunker_navigation() -> MapNavigation {
+fn bunker_navigation(grazing_corner: bool) -> MapNavigation {
     // An indoor hub and a door to the north. The broad corridor from the door to
     // the yard also covers a spawn inside the room. The joined panels between
     // the spawn and yard exceed the local search's allowance.
@@ -640,6 +640,18 @@ fn bunker_navigation() -> MapNavigation {
         "sourceIndex": i + 13, "enabled": true, "flags": 1,
         "xfrm": [1,0,0,0,1,0,0,0,-1,9,0,-(2*i + 1)], "size": [0.5,2,1.1]
     })));
+    if grazing_corner {
+        // The straight approach clears the solid corner at (3.5, 1.18)
+        // by 8.7 cm, less than the controller's 15 cm lookahead margin.
+        panels.push(serde_json::json!({
+            "sourceIndex": 17, "enabled": true, "flags": 1,
+            "xfrm": [1,0,0,0,1,0,0,0,-1,4,0,-0.68], "size": [0.5,2,0.5]
+        }));
+    }
+    panel_navigation(panels)
+}
+
+fn panel_navigation(panels: Vec<serde_json::Value>) -> MapNavigation {
     let data = serde_json::json!({"schema":2,"plan":{
         "hubs":[{"position":[0,0,0],"radius":1}, {"position":[0,0,18],"radius":1},
                 {"position":[24,0,0],"radius":14}, {"position":[50,0,0],"radius":2}],
@@ -693,11 +705,44 @@ fn a_bunker_spawn_in_an_outdoor_corridor_routes_through_the_door() {
         (Vec3::new(8.25, 0., 3.), 2, 50.),
     ] {
         let goal = Vec3::new(goal_x, 0., 0.);
-        let mut nav = bunker_navigation();
+        let mut nav = bunker_navigation(false);
         let graph = nav.swbf2.as_ref().unwrap().graph.as_ref().unwrap();
         let plain = graph.best_hub_route_2d(start, goal, 1, false).unwrap();
         assert_eq!((plain.0, plain.3.kind, plain.3.arc), (2, kind, Some(1)));
         check_bunker_route(&mut nav, start, goal, 5, |_| false);
+    }
+}
+
+#[test]
+fn bunker_entry_keeps_clearance_at_an_interior_corner() {
+    let mut nav = bunker_navigation(true);
+    let start = Vec3::new(8.25, 0., 3.);
+    let goal = Vec3::new(50., 0., 0.);
+    let mut unit = make_soldier(1, start, false);
+    let mut h = Swbf2GroundGoto::new(nav.new_control());
+    let mut world = TestWorld::new(5);
+    let hub = Vec3::default();
+    assert!(!nav.barriers.segment_blocked(start, hub, 0., 1, None));
+    assert!(nav.barriers.segment_blocked(start, hub, 0.15, 1, None));
+    nav.swbf2_ground_goto(&mut h, &mut unit, &mut world, goal, GotoMode::Route);
+    let first = nav.controls[h.control].executor.as_ref().unwrap().waypoint;
+    assert!(!nav.barriers.segment_blocked(start, first, 0.15, 1, None));
+    check_bunker_route(&mut bunker_navigation(true), start, goal, 5, |_| false);
+}
+
+#[test]
+fn a_short_bunker_exit_cannot_cut_through_a_thin_panel() {
+    // The neighbour's margin blocks the near ejection point. In the first
+    // layout the indoor hub is straight ahead. In the second, the soldier
+    // must go around the neighbour before turning toward that same hub.
+    for z in [-4.3, 0.] {
+        let mut nav = panel_navigation(vec![
+            serde_json::json!({"sourceIndex": 0, "enabled": true, "flags": 1,
+                "xfrm": [1,0,0,0,1,0,0,0,-1,9,0,0], "size": [0.15,2,10]}),
+            serde_json::json!({"sourceIndex": 1, "enabled": true, "flags": 1,
+                "xfrm": [1,0,0,0,1,0,0,0,-1,8.4,0,z], "size": [0.2,2,4]}),
+        ]);
+        check_bunker_route(&mut nav, Vec3::new(8.8, 0., 0.), Vec3::new(24., 0., 0.), 5, |_| false);
     }
 }
 
@@ -738,7 +783,7 @@ fn a_bunker_detour_cannot_cross_a_pit_or_an_unmarked_wall() {
     pit.deck = Some([-30., -30., 80., 50.]);
     pit.pits.push([2., 0., 4., 3.]);
     for mut world in [pit, TestWorld::new(5).with_wall(3., 0., 3., 3.)] {
-        let mut nav = bunker_navigation();
+        let mut nav = bunker_navigation(false);
         let mut unit = make_soldier(1, start, false);
         let mut h = Swbf2GroundGoto::new(nav.new_control());
         nav.swbf2_ground_goto(&mut h, &mut unit, &mut world, goal, GotoMode::Route);
