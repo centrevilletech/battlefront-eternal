@@ -13,6 +13,26 @@ use crate::layout::{class as c, emitter as e, turret as t};
 #[derive(Clone, Copy)]
 struct Axis { q: Option<f64>, rest: f64, rate: f64, gain: f64, voice: u64, was_turning: bool, retry: crate::swbf2::LoopRetry }
 impl Default for Axis { fn default() -> Self { Self { q: None, rest: 0.0, rate: 0.0, gain: 0.0, voice: SILENT, was_turning: false, retry: crate::swbf2::LoopRetry::default() } } }
+impl Axis {
+    fn turning(&mut self, angle: f64, dt: f64, wrap_yaw: bool) -> bool {
+        let q = v8math::round(angle * 1000.);
+        let Some(before) = self.q.replace(q) else { return false };
+        let mut travel = (q - before).abs();
+        // Battlefront II publishes yaw on either side of the same seam.
+        // Measure the short turn in milliradians before deriving motor pitch.
+        let turn = std::f64::consts::TAU * 1000.;
+        if wrap_yaw && travel > turn / 2. {
+            travel = v8math::round((travel - turn * v8math::round(travel / turn)).abs());
+        }
+        if travel == 0. {
+            self.rest += dt;
+            return self.rest <= 0.1 && self.rate > 0.;
+        }
+        self.rate = travel / 1000. / (self.rest + dt);
+        self.rest = 0.;
+        true
+    }
+}
 #[derive(Clone, Copy, Default)]
 pub struct Turret { initialized: bool, held: bool, axes: [Axis; 2], generation: f64 }
 impl Phase {
@@ -102,10 +122,10 @@ impl Phase {
         if owner == NONE { let p = self.engine.listener.position; let x = row[t::X] - p[0]; let y = row[t::Y] - p[1]; let z = row[t::Z] - p[2]; near = x * x + y * y + z * z < 170.0 * 170.0; }
         if !held || !near { self.quiet_turret(&mut s); self.turret_state[id] = s; return; }
         for axis in 0..2 {
-            let mut a = s.axes[axis]; let angle = row[if axis == 0 { t::YAW } else { t::PITCH }]; let angle = if angle.is_nan() { 0.0 } else { angle }; let q = v8math::round(angle * 1000.0);
-            let turning;
-            if let Some(before) = a.q { if q != before { a.rate = (q - before).abs() / 1000.0 / (a.rest + dt); a.q = Some(q); a.rest = 0.0; turning = true; } else { a.rest += dt; turning = a.rest <= 0.1 && a.rate > 0.0; } }
-            else { a.q = Some(q); turning = false; }
+            let mut a = s.axes[axis];
+            let angle = row[if axis == 0 { t::YAW } else { t::PITCH }];
+            let turning = a.turning(if angle.is_finite() { angle } else { 0. }, dt,
+                axis == 0 && self.family() == bfe_family::GameFamily::Swbf2);
             let key = if axis == 0 { c::YAW } else { c::PITCH }; let sound_id = self.sound(class, key);
             if let Some(sound) = self.engine.sounds.get(sound_id) {
                 let base = sound.gain.max(0.000001); let pitch = sound.pitch; let low = self.number(class, if axis == 0 { c::YAW_PITCH } else { c::PITCH_PITCH }, 0.8);
@@ -154,5 +174,24 @@ impl Phase {
     pub fn stop_vehicles(&mut self) {
         for id in 0..self.entity_count { if self.emitters[id][e::KIND] == 3.0 { self.stop(self.entity_state[id].primary, 0.05); self.entity_state[id].primary = SILENT; } }
         for id in 0..self.turret_count { let mut s = self.turret_state[id]; self.quiet_turret(&mut s); self.turret_state[id] = s; }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn turret_audio_keeps_the_turn_rate_across_the_yaw_seam() {
+        for sign in [-1., 1.] {
+            let mut axis = super::Axis::default();
+            let dt = 1. / 60.;
+            let angle = sign * (std::f64::consts::PI - 0.01);
+            assert!(!axis.turning(angle, dt, true));
+            assert!(!axis.turning(angle, dt, true));
+            assert!(axis.turning(-angle, dt, true));
+            assert!((axis.rate - 0.6).abs() < 0.04);
+            // A non-wrapping pitch axis still takes the full difference.
+            assert!(axis.turning(angle, dt, false));
+            assert!(axis.rate > 370.);
+        }
     }
 }
