@@ -8,7 +8,7 @@ use bfe_presentation::{
         vehicle_flight_state as fs, vehicle_frame as vf, vehicle_header as vh, vehicle_mode as mode, vehicle_node as vn, vehicle_root as vr,
         vehicle_seat_input as si,
     },
-    vehicles::Vehicles,
+    vehicles::{RiderSeat, RigInput, Vehicles},
 };
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
@@ -151,6 +151,88 @@ fn a_ground_hull_is_placed_and_its_held_seat_turned() {
     let skin = n + 6 * vn::STRIDE;
     let w = &v.stream_out[n + vn::WORLD..n + vn::WORLD + 16];
     assert!((v.stream_out[skin + 12] + (w[0] * w[12] + w[1] * w[13] + w[2] * w[14])).abs() < 1e-9);
+}
+
+// Both games' AT-TE mount the gun and rider separately under a yaw-only
+// turret. The child gun has zero limits on both axes and the seat sets pitch.
+fn walker_gunner(v: &mut Vehicles, depression: f64) -> RigInput {
+    let mut d: RigInput = serde_json::from_value(rig(true, clip(v))).unwrap();
+    d.wheels.clear();
+    d.legs = None;
+    d.seats[0].muzzles.clear();
+    let mut gun = d.seats[0].weapons.pop().unwrap();
+    gun[0].bone = 2;
+    gun[0].yaw_limits = [-0., 0.];
+    gun[0].pitch_limits = [-0., 0.];
+    d.seats[1].weapons.push(gun);
+    d.seats[1].pitch_factor = 0.;
+    d.nodes[0].position = [0., 0., 8.5]; // muzzle on the gun
+    d.nodes[1].parent = 2; // rider on the turret
+    d.nodes[1].skinned = false;
+    d.nodes[1].position = [0., 0., -1.];
+    d.seats[1].rider = Some(RiderSeat {
+        node: 5, turn_rate: 2., pitch_limits: [-depression.to_radians(), 15_f64.to_radians()], ..Default::default()
+    });
+    d
+}
+
+fn pose_gunner(v: &mut Vehicles, r: usize, yaw: f64, pitch: f64, network: bool) {
+    // A fresh replicated angle can arrive without any time for independent aim.
+    entry(v, 0, r, mode::ALIVE, if network { 0. } else { 0.1 });
+    v.input[vf::STRIDE + ve::NETWORK] = f64::from(network);
+    let at = v.slot_seats(r, 0) + si::STRIDE;
+    v.stream_in[at + si::HELD] = 1.;
+    v.stream_in[at + si::POSE] = 1.;
+    v.stream_in[at + si::AIM_YAW] = yaw;
+    v.stream_in[at + si::PITCH] = pitch;
+    frame(v, 1);
+    assert_eq!(v.header[vh::STATUS], 0.);
+}
+
+#[test]
+fn walker_main_gun_tracks_the_seat_while_the_rider_stays_level() {
+    for depression in [10_f64, 15.] {
+        let mut v = Vehicles::new();
+        let d = walker_gunner(&mut v, depression);
+        let r = v.add_rig(d);
+        for network in [false, true] {
+            for (yaw, pitch) in [(-0.8, -depression.to_radians()), (1.2, 15_f64.to_radians())] {
+                pose_gunner(&mut v, r, yaw, pitch, network);
+                let nodes = v.slot_nodes(r, 0).unwrap();
+                let gun = &nodes[3 * vn::STRIDE + vn::WORLD..];
+                let muzzle = &nodes[4 * vn::STRIDE + vn::WORLD..];
+                let aim = [yaw.sin() * pitch.cos(), pitch.sin(), yaw.cos() * pitch.cos()];
+                for (i, dir) in aim.into_iter().enumerate() {
+                    assert!((muzzle[12 + i] - gun[12 + i] - 8.5 * dir).abs() < 1e-8, "axis {i}, aim {aim:?}");
+                    assert!((muzzle[8 + i] - dir).abs() < 1e-8);
+                }
+                let sources = v.sources.borrow();
+                let rider = sources.get(r as f64, 1., sources.epoch).unwrap();
+                assert_eq!((rider.yaw, rider.pitch), (yaw, pitch));
+                assert!((rider.position.y - 2.).abs() < 1e-8 && rider.frame.elements[9].abs() < 1e-8);
+                assert!((rider.frame.elements[8] - yaw.sin()).abs() < 1e-8);
+            }
+        }
+    }
+}
+
+#[test]
+fn independent_and_single_axis_guns_keep_their_authored_pitch_limits() {
+    for (parent, yaw, pitch, expected) in [
+        (0, [0., 0.], [0., 0.], 0.), // fixed to the hull
+        (1, [-0.5, 0.5], [0., 0.], 0.), // yaw only
+        (1, [0., 0.], [-0.05, 0.05], 0.05), // independent elevation
+    ] {
+        let mut v = Vehicles::new();
+        let mut d = walker_gunner(&mut v, 10.);
+        d.bones[2].parent = parent;
+        let gun = &mut d.seats[1].weapons[0][0];
+        gun.yaw_limits = yaw;
+        gun.pitch_limits = pitch;
+        let r = v.add_rig(d);
+        pose_gunner(&mut v, r, 0.8, 0.2, false);
+        assert_eq!(v.aimer_angles(r).next().unwrap()[4], expected);
+    }
 }
 
 #[test]

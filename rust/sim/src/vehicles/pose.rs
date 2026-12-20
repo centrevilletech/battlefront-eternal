@@ -9,7 +9,7 @@
 use super::hull::{angle, approach, Hull, UP};
 use super::VehicleWorld;
 use crate::pose::{Clip, Pose};
-use crate::rig::hull::HullRig;
+use crate::rig::hull::{follows_seat_pitch, HullRig};
 use crate::rig::math;
 use three::{clamp, lerp, EulerOrder, Matrix4, NodeId, Quaternion, Vector3};
 use v8math::hypot;
@@ -475,8 +475,13 @@ impl Hull {
                 p.rig.tree.update_world_matrix(parent, true, false);
                 let parent_world = p.rig.tree.node(parent).matrix_world;
                 let bone_position = p.rig.tree.node(bone).position;
-                let a = &mut p.seats[i].weapons[wi].aimers[ai];
-                if dt > 0.0 {
+                let sp = &mut p.seats[i];
+                let a = &mut sp.weapons[wi].aimers[ai];
+                if follows_seat_pitch(turret, parent, sp.yaw_factor, sp.pitch_factor, a.owner, a.yaw_limits, a.pitch_limits) {
+                    a.yaw = 0.0;
+                    a.pitch = pitch;
+                    a.in_limits = Some(true);
+                } else if dt > 0.0 {
                     let mut v;
                     let mut q = Quaternion::default();
                     if let Some(target) = target {
@@ -782,4 +787,63 @@ pub fn nine_pose(pitch_limits: [f64; 2], yaw_limits: Option<[f64; 2]>, wrap_yaw:
         _ => clamp(yaw_rate / v8math::max(turn_rate, 1e-3), -1.0, 1.0),
     };
     (p, t)
+}
+
+#[cfg(test)]
+mod gunner_tests {
+    use super::{aim_vector, Matrix4, Vector3};
+    use crate::vehicles::build::{build, HullSource};
+    use crate::vehicles::firing::WeaponGeometry;
+    use bfe_content::{content::VehicleTemplate, json::parse};
+
+    #[test]
+    fn a_split_turret_fires_from_the_elevated_tip_even_off_target() {
+        // Build through the ordinary seat and muzzle bindings. No vehicle,
+        // weapon or node names from a particular game's library are needed.
+        let rig = parse(r#"{"bones":[
+            {"name":"ring","parent":-1,"local":[1,0,0,0,0,1,0,0,0,0,1,0,0,3,0,1]},
+            {"name":"tube","parent":0,"local":[1,0,0,0,0,1,0,0,0,0,1,0,0,1,0,1]},
+            {"name":"tip","parent":1,"local":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,8.5,1]}
+        ]}"#).unwrap();
+        let shape = parse(r#"{"positions":[-1,0,0,1,0,1,0,2,2],"indices":[]}"#).unwrap();
+        let template = VehicleTemplate {
+            name: "walker".into(), rig, parts: Default::default(), shape: bfe_content::collision::json_shape(&shape),
+            clips: None, wheel_radii: vec![], muzzle_tips: vec![], gear_foot: None,
+        };
+        for (swbf2, down) in [(false, 10), (true, 15)] {
+            let def = parse(&r#"{"base":"commandwalker","model":"walker","seats":[{},{
+                "settings":{"TurretNodeName":"ring","PitchLimits":"-15 DOWN","PitchTurnFactor":"0"},
+                "weapons":[{"aimers":[{"node":"tube","AimerPitchLimits":"-0 0","AimerYawLimits":"-0 0",
+                     "FirePointName":"tip"}]}]}]}"#.replace("DOWN", &down.to_string())).unwrap();
+            let src = HullSource { name: "walker", def: &def, template: &template, slot: 0,
+                slot_matrix: &Matrix4::default().elements, swbf2 };
+            let (mut h, _) = build(&src, 0, Default::default(), 0);
+            h.yaw = 0.62;
+            h.seat_index = 1;
+            let tip = h.pose.as_ref().unwrap().rig.named(Some("tip")).unwrap();
+            let keys = WeaponGeometry { direction_nodes: vec![Some(tip)], outside_limits: vec![0.], ..Default::default() };
+            let [lo, hi] = h.seats[1].pitch_limits;
+            assert!((lo.to_degrees() + f64::from(down)).abs() < 1e-8 && (hi.to_degrees() - 15.).abs() < 1e-8);
+            for (yaw, pitch) in [(0.7, hi), (-0.8, lo), (3.4, 0.), (-3.5, hi)] {
+                h.seats[1].aim_yaw = yaw;
+                h.seats[1].pitch = pitch;
+                let expected = aim_vector(yaw, pitch);
+                // A target well off-axis exercises the firing node's +Z,
+                // without the small on-target convergence correction.
+                let target = Vector3::new(0., 100., 0.);
+                h.pose.as_mut().unwrap().seats[1].target = Some(target);
+                h.seed(0.);
+                h.pose_seat(1, 1. / 60.);
+                let mut from = Vector3::default();
+                let m = h.muzzle_of_seat(1, 0, &keys, |_| 0., &mut from);
+                assert_eq!((m.aimer, m.node), (Some(0), Some(tip)));
+                assert!(!h.held_by_limits(1, 0, m.aimer, &keys));
+                let direction = h.shot_direction(1, 0, m.aimer, &keys, &from, Some(&target), None);
+                assert!(direction.dot(&expected) > 1. - 1e-10, "{direction:?} vs {expected:?}");
+                let mut muzzle = Vector3::new(0., 4., 0.);
+                muzzle.add_scaled_vector(&expected, 8.5);
+                assert!(from.sub(&muzzle).length_sq() < 1e-10, "tip error {from:?}");
+            }
+        }
+    }
 }

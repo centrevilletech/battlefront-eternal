@@ -668,8 +668,13 @@ AT-ST's `cube5`, the spider walker's `turret_y_*`).
 - `FireOutsideLimits` is per aimer (0 unless set): an aimer whose step had
   to be held back at its `AimerYawLimits` or `AimerPitchLimits` fires no
   round (the shot's turn still passes) unless it says 1. An axis
-  whose limits are equal is pinned and never counts (the AT-TE main cannon's
-  -0 0). The AT-AT chin guns and the spider's laser set it.
+  whose limits are equal has no independent travel and never counts against
+  this check. The AT-AT chin guns and the spider's laser set it.
+- The AT-TE main gun splits the gunner's aim across a yaw-only turret and
+  its direct child, the barrel pivot. Both independent aimer limits are
+  zero. The barrel takes the seat's pitch (10° down and 15° up in 2004,
+  15° each way in 2005). The muzzle moves with the barrel while the
+  gunner stays level on the turret.
 - Unchanged and confirmed: the aim point is the camera ray's first hit up to
   512 m (a bot's target's aim point); the reticle sits on the screen's
   centre line at the height of the point 1024 m along the view aim; bolts
