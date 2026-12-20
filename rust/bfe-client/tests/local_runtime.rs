@@ -399,8 +399,16 @@ struct Boundary {
     events: std::rc::Rc<std::cell::RefCell<Vec<&'static str>>>,
     block: bfe_sim::store::block::Block,
     reject: bool,
+    with_space: bool,
 }
 impl runtime::Engine for Boundary {
+    fn space_counts(&self) -> local::space::Counts {
+        local::space::Counts { props: usize::from(self.with_space), ..Default::default() }
+    }
+    fn space_sample(&mut self, _: &mut local::space::Frame) -> Result<(), String> {
+        self.events.borrow_mut().push("space");
+        Ok(())
+    }
     fn initialize(&mut self, _: bfe_sim::gen::WorldTickSetup) -> Result<(), String> {
         self.events.borrow_mut().push("initialize");
         Ok(())
@@ -450,15 +458,16 @@ impl runtime::Engine for Boundary {
 /// - Each step submits `Input`, calls `Engine::step`, publishes only after clock completion,
 ///   acknowledges received outcomes, and ensures `close` disposes the engine at most once.
 fn local_tick_publishes_only_after_completion_and_close_is_once() {
-    for reject in [false, true] {
+    for (reject, with_space) in [(false, false), (true, false), (false, true), (true, true)] {
         let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         let engine = Boundary {
             events: events.clone(),
             block: published(&bfe_sim::gen::WirePublicationOutput::default()),
             reject,
+            with_space,
         };
         let admission = setup::Admitted {
-            family: bfe_family::GameFamily::Swbf1,
+            family: if with_space { bfe_family::GameFamily::Swbf2 } else { bfe_family::GameFamily::Swbf1 },
             setup: Default::default(),
             tick: WorldTickInput {
                 clock: WorldClockState {
@@ -496,30 +505,15 @@ fn local_tick_publishes_only_after_completion_and_close_is_once() {
         local.close();
         assert!(local.step(&command, &look, &flight).is_err());
         drop(local);
-        assert_eq!(
-            *events.borrow(),
-            if reject {
-                vec![
-                    "initialize",
-                    "publish",
-                    "acknowledge",
-                    "input",
-                    "step",
-                    "close",
-                ]
-            } else {
-                vec![
-                    "initialize",
-                    "publish",
-                    "acknowledge",
-                    "input",
-                    "step",
-                    "publish",
-                    "acknowledge",
-                    "close",
-                ]
-            }
-        );
+        let mut expected = vec!["initialize"];
+        if with_space { expected.push("space"); }
+        expected.extend(["publish", "acknowledge", "input", "step"]);
+        if !reject {
+            if with_space { expected.push("space"); }
+            expected.extend(["publish", "acknowledge"]);
+        }
+        expected.push("close");
+        assert_eq!(*events.borrow(), expected);
     }
 }
 

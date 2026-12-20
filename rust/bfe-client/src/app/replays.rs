@@ -62,6 +62,38 @@ pub struct Playback {
     pub(super) seek: Option<super::replay_seek::Seek>,
     pub(super) error: Option<String>,
 }
+/// Elapsed recording time and interpolation time. They move together until
+/// the final record, when the display still has a few buffered ticks to show.
+pub(super) fn playback_deltas(dt: f64, quarters: u32, stopped: bool, at_end: bool) -> (f64, f64) {
+    let elapsed = if stopped { 0. } else { dt * f64::from(quarters) / 4. };
+    (if at_end { 0. } else { elapsed }, elapsed)
+}
+
+#[test]
+fn playback_pause_freezes_the_display_and_eof_drains_the_last_snapshot() {
+    use crate::online::clock::Clock;
+    let mut clock = Clock::online();
+    clock.arrive(90., 0., 3.).unwrap();
+    let shown = clock.advance(0.).unwrap();
+    assert!(shown < 90.);
+    for quarters in [1, 4, 8, 32] {
+        let dt = 1. / 60.;
+        let scaled = dt * f64::from(quarters) / 4.;
+        assert_eq!(playback_deltas(dt, quarters, false, false), (scaled, scaled));
+        for at_end in [false, true] {
+            let (read, draw) = playback_deltas(dt, quarters, true, at_end);
+            assert_eq!(read, 0.);
+            assert_eq!(clock.advance(draw).unwrap(), shown);
+        }
+    }
+    for _ in 0..10 {
+        let (read, draw) = playback_deltas(1. / 60., 4, false, true);
+        assert_eq!(read, 0.);
+        clock.advance(draw).unwrap();
+    }
+    assert_eq!(clock.shown, 90.);
+}
+
 impl Playback {
     fn new(tape: &Tape, target: &Target) -> Self {
         Self {

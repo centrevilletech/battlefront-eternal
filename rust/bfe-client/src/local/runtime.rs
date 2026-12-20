@@ -131,6 +131,7 @@ pub trait Engine {
     fn mission_score(&self) -> Option<bfe_sim::battle::script::MissionScore> { None }
     fn infantry_input(&mut self, _sequence: f64, _input: bfe_sim::units::infantry::Controls) -> Result<(), String> { Ok(()) }
     fn pilot_input(&mut self, _sequence: f64, _input: bfe_sim::space::local::PilotControls) -> Result<(), String> { Ok(()) }
+    fn space_counts(&self) -> super::space::Counts { Default::default() }
     fn space_sample(&mut self, _frame: &mut super::space::Frame) -> Result<(), String> { Ok(()) }
     fn infantry_contacts(&self, _dest: &mut Option<Box<bfe_sim::units::infantry::contact::Contacts>>) {}
     fn infantry_powers(&self, _dest: &mut Option<Box<bfe_sim::combat::powers::PowerFrame>>) {}
@@ -243,6 +244,9 @@ pub struct Runtime<E: Engine> {
     /// thread's runtime (`new_into_slot`) has none: it reads `own` from the
     /// world instead of decoding its own publications.
     receiver: Option<Receiver>,
+    /// The direct (single-thread) runtime uses the same Space frames as
+    /// the world thread. Threaded samples already have a slot of their own.
+    space_frame: Option<Box<super::space::Frame>>,
     /// The world thread's view of its client (`new_into_slot`).
     pub own: Own,
     outcomes: Ids,
@@ -276,12 +280,18 @@ impl<E: Engine> Runtime<E> {
         receiver.deployed_local = true;
         receiver.welcomed = true;
         receiver.own.id = admission.player_id;
+        let counts = engine.space_counts();
+        let space_frame = counts.any().then(|| {
+            receiver.space = Some(super::space::History::new(counts));
+            Box::new(super::space::Frame::reserved(counts))
+        });
         let welcome_bytes = admission.publication;
         let welcome_output = admission.publication_output;
         let mut runtime = Self {
             engine,
             clock: Clock::new(admission.tick),
             receiver: Some(receiver),
+            space_frame,
             own: Own::default(),
             outcomes: Ids::default(),
             facts: [0.; WireWorldFacts::WORDS],
@@ -298,6 +308,7 @@ impl<E: Engine> Runtime<E> {
         // present so we do not run a second tick-zero wire_publish call.
         if !welcome_bytes.is_empty() {
             runtime.deliver_welcome(&welcome_output, &welcome_bytes)?;
+            runtime.sample_space()?;
         } else {
             runtime.publish()?;
         }
@@ -324,6 +335,7 @@ impl<E: Engine> Runtime<E> {
             engine,
             clock: Clock::new(admission.tick),
             receiver: None,
+            space_frame: None,
             own: Own::default(),
             outcomes: Ids::default(),
             facts: [0.; WireWorldFacts::WORDS],
@@ -508,10 +520,21 @@ impl<E: Engine> Runtime<E> {
         self.engine.accept_hero_offer(place).map(|_| ())
     }
 
+    fn sample_space(&mut self) -> Result<(), String> {
+        if let Some(frame) = &mut self.space_frame {
+            let history = self.receiver.as_mut().and_then(|r| r.space.as_mut())
+                .ok_or("missing local Space history")?;
+            self.engine.space_sample(frame)?;
+            history.publish(frame);
+        }
+        Ok(())
+    }
+
     // Native admission publishes tick zero to establish the controlled
     // generation before desktop input is sampled. Later publications preserve
     // every tick's event order until the display phase clears its journal.
     pub fn publish(&mut self) -> Result<(), String> {
+        self.sample_space()?;
         self.facts[WireWorldFacts::TICK] = self.tick();
         self.facts[WireWorldFacts::AT] = self.now_ms;
         self.facts[WireWorldFacts::UNIX_MS] = self.unix_ms + self.now_ms.floor();

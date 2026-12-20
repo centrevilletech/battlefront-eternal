@@ -4082,11 +4082,13 @@ impl BattleController {
                 // must keep getting commands (empty ones: input is shut).
                 // A decided 2005 battle goes on under its end display; it stops once the statistics show.
                 let result_shown = self.playback.is_none() && self.mission_screen.as_ref().and_then(|s| s.end_shown()).is_some_and(|end| end.stats_due());
-                let battle_dt = self.playback.as_ref().map_or(dt, |p| {
-                    if p.paused || world.latest_tick() >= f64::from(p.duration) { 0. }
-                    else { dt * f64::from(p.quarters) / 4. }
-                });
                 let halted = self.pause_menu.is_open || hidden || result_shown;
+                let (battle_dt, playout_dt) = self.playback.as_ref().map_or((dt, dt), |p| {
+                    super::replays::playback_deltas(
+                        dt, p.quarters, halted || p.paused || p.seek.is_some(),
+                        world.latest_tick() >= f64::from(p.duration),
+                    )
+                });
                 if !halted {
                     *now_ms += battle_dt * 1000.0;
                 }
@@ -4116,7 +4118,7 @@ impl BattleController {
                 }
                 sender.feedback(receiver);
                 sender.local_lateness(world.command_counts()[2]);
-                receiver.clock.advance(dt).map_err(str::to_string)?;
+                receiver.clock.advance(playout_dt).map_err(str::to_string)?;
 
                 camera.set_flight_mode(receiver.uses_flight_controls());
                 let mut held_now = 0;
