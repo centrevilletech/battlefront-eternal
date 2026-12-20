@@ -9,8 +9,8 @@ on Linux over Mesa software OpenGL (`LIBGL_ALWAYS_SOFTWARE=1`,
 `ubuntu-24.04` and uploads `renderer-smoke-native.png` and
 `renderer-smoke-native.jsonl`.
 
-It cross-checks all 1,935 programs in `rust/bfe-render/shaders/*/manifest.json`
-across six families (1,169 world, 554 actors, 154 effects, 15 interface,
+It cross-checks all 1,945 programs in `rust/bfe-render/shaders/*/manifest.json`
+across six families (1,169 world, 554 actors, 164 effects, 15 interface,
 19 post-HUD and 24 utility programs), then runs `render-smoke` over surfaceless EGL
 software OpenGL. `render-smoke` compiles and links every variant uncached through
 `bfe-render`'s own program builder and draws one representative scene per family

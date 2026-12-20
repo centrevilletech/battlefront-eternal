@@ -32,6 +32,7 @@ impl SkyHost {
         let Some(data) = &content.sky_flyers else { return Ok(None); };
         let mut parts: BTreeMap<String, Vec<Part>> = BTreeMap::new();
         let mut bounds = serde_json::Map::new();
+        let mut white = bridge.untextured_texture;
         for (index, mesh) in Self::models(content).enumerate() {
             let name = mesh.name.strip_prefix("sky/").unwrap().rsplit_once('/').ok_or("sky model part name")?.0;
             let vertices: Vec<f32> = mesh.geometry.buffers[0].chunks_exact(4)
@@ -42,8 +43,22 @@ impl SkyHost {
                 &vertices, &mesh.geometry.indices)?.ok_or("sky source capacity")?;
             let facts: Value = serde_json::from_str(&bridge.actor_source_facts(source)?).map_err(|e| e.to_string())?;
             bounds.entry(name.to_owned()).or_insert_with(|| json!([])).as_array_mut().unwrap().push(facts["bounds"].clone());
+            // The far pass indexes a fixed sampler directly. Match wgpu's
+            // white diffuse image for a part without a texture.
+            let texture = match mesh.material.texture {
+                Some(id) => textures[id],
+                None => match white {
+                    Some(id) => id,
+                    None => {
+                        let sample = resources.white_fallback()?;
+                        let id = bridge.r.core.add_texture(resources.texture(sample)?);
+                        white = Some(id);
+                        id
+                    }
+                },
+            };
             parts.entry(name.to_owned()).or_default().push(Part { mesh: index, source, flags: mesh.material.flags,
-                texture: mesh.material.texture.map_or(-1, |id| textures[id] as i32) });
+                texture: texture as i32 });
         }
         let mission = content.content.battle.mission().and_then(|v| v.get("name")).and_then(bfe_content::Value::as_str).unwrap_or("");
         let seed = content.content.battle.query.get("seed").parse::<u32>().unwrap_or(1);
@@ -128,5 +143,99 @@ impl SkyHost {
                 for (to, &from) in input[target..target+source.len()].iter_mut().zip(source) { *to = from as f64; }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        canvas::Canvas,
+        graphics::diagnostics::{read_rgba8, Target},
+        headless,
+        resources::Ranges,
+    };
+    use bfe_render::{cameras::layout::shader_frame as frame, core::VIEW_FAR, far};
+
+    #[test]
+    #[ignore = "requires a headless OpenGL or GLES context"]
+    fn sky_flyer_materials_survive_shadow_changes() -> Result<(), String> {
+        check_materials(headless::headless()?)
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    #[ignore = "requires a headless desktop OpenGL context"]
+    fn sky_flyer_materials_on_desktop_gl() -> Result<(), String> {
+        check_materials(headless::headless_of(true)?)
+    }
+
+    fn check_materials(context: headless::Headless) -> Result<(), String> {
+        let size = [8, 8];
+        let canvas = Canvas::new(context.gl(), size)?;
+        let mut gpu = Resources::new(context.gl());
+        gpu.canvas = Some(canvas.framebuffer);
+        let mut bridge = Bridge::new_boxed(context.gl(), Ranges::new(context.gl()));
+        let source = gpu.source(&json!({"width":2,"height":1,"depth":1,"target":glow::TEXTURE_2D,
+            "format":1023,"dataType":1009,"srgb":false}).to_string())?;
+        gpu.source_pixels(source, &[192, 0, 0, 127, 192, 0, 0, 128])?;
+        let sample = gpu.sample(source, r#"{"wrapS":1001,"wrapT":1001,"wrapR":1001,"min":1003,"mag":1003,"anisotropy":1,"flip":false,"premultiply":false,"alignment":1,"mipmaps":false,"compare":null}"#)?;
+        gpu.upload(sample)?;
+        let image = bridge.r.core.add_texture(gpu.texture(sample)?) as i32;
+        let plane = bridge.actor_source(r#"{"kind":"plane","width":2,"height":2}"#, &[], &[])?.unwrap();
+        let identity = three::Matrix4::default().elements;
+        let mut draws = Vec::new();
+        let mut slot = far::FAR_SLOTS;
+        for flags in [0, 1, 2, 3, 4, 5, 128, 129] {
+            for fading in [false, true] {
+                let item = bridge.actor_flyer(plane, flags, fading, 1, image, slot as u32, slot as u32, false)?.unwrap();
+                let input = &mut bridge.r.far.input;
+                input[slot + 1..slot + 17].copy_from_slice(&identity);
+                let at = slot + 17;
+                input[at + f::PROBE] = -1.;
+                input[at + f::COUNT] = 1.;
+                let matrix = at + f::LEN;
+                input[matrix..matrix + 16].copy_from_slice(&identity);
+                let fade = if fading { 0.5 } else { 1. };
+                input[matrix + 16..matrix + 20].copy_from_slice(&[fade, 0., 0., 1.]);
+                draws.push((item, slot, flags, fade));
+                slot = matrix + 20;
+            }
+        }
+        gpu.bind(-1, 0, 0, 0, 0, 8, 8, 0, 0, 8, 8, false)?;
+        for at in [frame::PROJECTION, frame::VIEW] {
+            bridge.r.core.input[at..at + 16].copy_from_slice(&identity);
+        }
+        bridge.r.core.input[frame::AMBIENT..frame::AMBIENT + 3].fill(0.5);
+        bridge.r.far.input[far::FAR_DRAW] = 1.;
+        bridge.r.far.input[far::FAR_CLEAR + 1] = 1.;
+        for shadows in [false, true, false] {
+            bridge.effect_settings(shadows)?;
+            let r = &mut bridge.r;
+            for &(item, slot, flags, fade) in &draws {
+                let program = r.far.program_id(item).unwrap();
+                let key = r.core.program_key(program as usize).unwrap().to_string();
+                assert_eq!(key.ends_with("-shadow"), shadows, "{key}");
+                r.far.input[slot] = 1.;
+                r.far.draw(&mut r.core, VIEW_FAR);
+                r.far.input[slot] = 0.;
+                let pixels = read_rgba8(&r.core.gl, canvas.framebuffer, size, Target::Scene)?;
+                for (x, mask) in [(2, 127.), (6, 128.)] {
+                    let opacity = fade * match flags & 0x86 {
+                        2 if mask < 128. => 0.,
+                        4 => mask / 255.,
+                        _ => 1.,
+                    };
+                    let red = if flags & 1 != 0 { 96. } else { 192. };
+                    let green = if flags & 128 != 0 { 255. } else { 255. * (1. - opacity) };
+                    let expected = [(red * opacity).round() as u8, green.round() as u8, 0];
+                    let actual = &pixels[(4 * 8 + x) * 4..][..3];
+                    assert!(actual.iter().zip(expected).all(|(&a, b)| a.abs_diff(b) <= 1),
+                        "{key} fade {fade} alpha {mask}, got {actual:?}, expected {expected:?}");
+                }
+                assert_eq!(headless::gl_error(&r.core.gl), glow::NO_ERROR, "{key}");
+            }
+        }
+        Ok(())
     }
 }

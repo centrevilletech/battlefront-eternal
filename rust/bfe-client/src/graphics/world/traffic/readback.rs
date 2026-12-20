@@ -84,7 +84,10 @@ fn scene(meshes: Vec<Mesh>) -> World {
     let vertices = [(-1., -1.), (1., -1.), (1., 1.), (-1., 1.)]
         .map(|(x, y)| [x, y, 0f32, 0., 0., 1., 0.5, 0.5]);
     let mut traffic = Frame::default();
-    for (i, (image, flags)) in [(1, 0), (1, 1), (2, 4), (3, 2), (4, 2), (5, 128)]
+    for (i, (image, flags)) in [
+        (1, 0), (1, 1), (2, 4), (3, 2), (4, 2), (5, 128),
+        (3, 3), (4, 3), (2, 5), (5, 129),
+    ]
         .into_iter()
         .enumerate()
     {
@@ -263,6 +266,11 @@ fn materials_and_depth(gpu: &Gpu) {
         (3, [16, 32, 64]),
         (4, [96, 80, 32]),
         (5, [208, 32, 64]),
+        // Lit cutouts straddle the cutoff, glass blends and glow adds.
+        (6, [16, 32, 64]),
+        (7, [72, 40, 32]),
+        (8, [38, 60, 56]),
+        (9, [160, 32, 64]),
     ] {
         place(&mut world, &[(part, false, hull)]);
         rgb(&gpu.draw(&mut world, &eye, 0.), 32, 32, expected);

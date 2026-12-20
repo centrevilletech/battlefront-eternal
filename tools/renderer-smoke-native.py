@@ -5,10 +5,10 @@ This script exercises the native Rust renderer, shader catalog, content loader,
 and window host on Linux without prepared retail game files:
 
 1. Cross-checks the shader manifest catalog (`rust/bfe-render/shaders/*/manifest.json`)
-   across all 6 families (1,169 world, 554 actors, 154 effects, 15 interface,
-   19 post-HUD and 24 utility programs, for a total of 1,935).
+   across all 6 families (1,169 world, 554 actors, 164 effects, 15 interface,
+   19 post-HUD and 24 utility programs, for a total of 1,945).
 2. Runs `render-smoke` under software GL (`LIBGL_ALWAYS_SOFTWARE=1`) to compile
-   and link all 1,935 shader variants through `bfe-render`'s own program builder
+   and link all 1,945 shader variants through `bfe-render`'s own program builder
    and draw one representative scene for each family with RGBA8 framebuffer
    readback verification, written to a contact sheet PNG.
 
@@ -43,7 +43,7 @@ import zlib
 
 # Expected shader family order and variant counts match the native render-smoke binary.
 EXPECTED_FAMILY_ORDER = ("world", "actors", "effects", "interface", "post-hud", "utility")
-EXPECTED_TOTAL_VARIANTS = 1935
+EXPECTED_TOTAL_VARIANTS = 1945
 # The stages of the programs outside the catalog that `render-smoke --dump-shaders` writes too
 # (`other__*`): the five a Battlefront II battle makes from the particle programs and the depth
 # prepass, in GLSL ES and both desktop forms (6 x 3 x 2), and the six the window and the movie
@@ -52,7 +52,7 @@ EXPECTED_OTHER_STAGES = 60
 EXPECTED_FAMILY_COUNTS = {
     "world": 1169,
     "actors": 554,
-    "effects": 154,
+    "effects": 164,
     "interface": 15,
     "post-hud": 19,
     "utility": 24,
@@ -78,7 +78,7 @@ EXPECTED_SUB_FAMILIES = {
         "rain": 6,
         "shield": 4,
         "shock": 2,
-        "sky": 18,
+        "sky": 28,
         "sniper": 4,
         "snow": 2,
         "spray": 2,
@@ -784,7 +784,7 @@ def run_render_smoke(
     stream_lines: list[str],
     records: list[dict],
 ) -> dict[str, str]:
-    """Run `render-smoke` to compile/link all 1,935 variants and draw all 6 families. Returns
+    """Run `render-smoke` to compile/link all 1,945 variants and draw all 6 families. Returns
     each family's picture digest, for the runs under the developer switch to be held to."""
     t0 = time.monotonic()
     shader_manifests = load_shader_manifests(repo_root)
