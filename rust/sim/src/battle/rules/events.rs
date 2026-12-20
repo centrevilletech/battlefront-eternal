@@ -682,7 +682,7 @@ impl EventDriven {
                     waves.configure_teams(s.spawning.wave, &host.campaign.team_delay, host.campaign.ai_spawn_disabled);
                 }
                 host.bind_capture_rules(&self.objects);
-                if let Some(limit) = script.host().match_flags.num_bots {
+                if let Some(limit) = script.host().wave_bot_limit() {
                     if let Some(active) = self.waves.as_mut().and_then(|w| w.live_bot_limit.as_mut()) {
                         active.per_team = limit;
                     }

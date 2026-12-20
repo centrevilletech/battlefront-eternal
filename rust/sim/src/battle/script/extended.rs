@@ -116,6 +116,7 @@ pub(super) fn dispatch(
 
         // Scoring, heroes, rules & environment queries
         "AddAssaultDestroyPoints" => add_assault_destroy_points(ctx),
+        "SetUberMode" => set_uber_mode(ctx),
         "EnableSPScriptedHeroes" => enable_sp_scripted_heroes(ctx),
         "ScriptCB_SetGameRules" => set_game_rules(ctx),
         "ScriptCB_InNetGame" | "ScriptCB_InMultiplayer" => in_net_game(ctx),
@@ -167,7 +168,6 @@ pub(super) fn dispatch(
 
         // Gameplay operations accepted without error but not yet implemented
         "AcceptHero"
-        | "SetUberMode"
         | "SetHeroUnlockRule"
         | "SetHeroRespawnRule"
         | "SelectCharacterClass"
@@ -183,6 +183,15 @@ pub(super) fn dispatch(
 
         _ => return None,
     })
+}
+
+fn set_uber_mode(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
+    charge(ctx)?;
+    match ctx.arg(0) {
+        ScriptValue::Number(n) if n == 0.0 || n == 1.0 => ctx.host_mut().uber_mode = Some(n == 1.0),
+        _ => record_rule_error(ctx.host_mut(), RuleError::InvalidValue, "SetUberMode"),
+    }
+    Ok(())
 }
 
 fn ignored_hint(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
@@ -644,6 +653,25 @@ pub(super) mod tests {
         assert!(!offline.matches_prepared_load(loaded).unwrap());
         for stale in [["entry", "shared", "local"], ["entry", "extra", "shared"], ["entry", "local", "local"]] {
             assert!(!online.matches_prepared_load(&stale.map(String::from)).unwrap());
+        }
+    }
+
+    #[test]
+    fn uber_mode_respects_scripted_counts_and_rejects_invalid_switches() {
+        // ScriptCB_SetNumBots(count), SetUberMode(enabled)
+        let code = [
+            abx(5, 0, 0), abx(1, 1, 2), abc(25, 0, 2, 1),
+            abx(5, 0, 1), abx(1, 1, 3), abc(25, 0, 2, 1), abc(27, 0, 1, 0),
+        ];
+        for (count, switch, expected) in [(48., 1., 48), (48., 0., 32), (7., 1., 7), (7., 2., 7)] {
+            let bytes = synthetic_chunk(&code, &["ScriptCB_SetNumBots", "SetUberMode"], &[count, switch]);
+            let chain = ScriptChain::new("armies", vec![ScriptChunk { name: "armies".into(), bytes: bytes.into() }]);
+            let mut rules = ScriptRules::new(chain, ScriptRulesConfig::strict(7)).unwrap();
+            rules.run_load().unwrap();
+            let host = rules.host();
+            assert_eq!(host.wave_bot_limit(), Some(expected));
+            assert_eq!(host.diagnostics.refused_writes, u32::from(switch == 2.));
+            assert_eq!(host.diagnostics.not_implemented_total, 0);
         }
     }
 

@@ -1089,6 +1089,8 @@ pub struct HostState {
     pub tick: u32,
     pub setup: LoadSetup,
     pub match_flags: MatchFlags,
+    /// SetUberMode can be set during setup or by an objective in ScriptPostLoad.
+    pub(crate) uber_mode: Option<bool>,
     pub ai_goals: Vec<AiGoalRecord>,
     pub timers: Vec<ScriptTimer>,
     pub hud_timer: Option<u32>,
@@ -1222,6 +1224,7 @@ impl HostState {
             deaths: Vec::with_capacity(MAX_PENDING_EVENTS),
             setup,
             match_flags: MatchFlags::default(),
+            uber_mode: None,
             ai_goals: Vec::with_capacity(GOAL_SLOTS),
             timers: Vec::with_capacity(MAX_TIMERS),
             hud_timer: None,
@@ -1765,6 +1768,16 @@ impl HostState {
     }
 
     pub fn scores(&self) -> &[u32; TEAM_COUNT] { &self.cached_scores }
+
+    /// The switch permits the primary armies to use their admitted roster
+    /// beyond the usual 32 units. A player's explicit bot setting still wins.
+    pub(crate) fn wave_bot_limit(&self) -> Option<u32> {
+        let Some(enabled) = self.uber_mode else { return self.match_flags.num_bots };
+        let requested = self.config.assault_num_bots.or(self.match_flags.num_bots);
+        Some(if enabled { requested.unwrap_or(64).min(64) }
+            else { requested.unwrap_or(PROVISIONAL_ASSAULT_NUM_BOTS).min(32) })
+    }
+
     /// How many listeners each command post family has (capture, neutralize, post killed, post back).
     pub fn post_listeners(&self) -> [usize; 4] { self.listeners_posts.each_ref().map(Vec::len) }
     pub fn reinforcements(&self) -> &[i32; TEAM_COUNT] { &self.cached_reinforcements }
@@ -1791,6 +1804,9 @@ impl HostState {
         // A battle's own Conquest values only when it has any, so one without them keeps its digest.
         if self.mode_limits != ModeLimits::default() {
             h.field(&self.mode_limits);
+        }
+        if let Some(enabled) = self.uber_mode {
+            h.field(&("SetUberMode", enabled));
         }
         if let Some(limit) = self.ctf_capture_limit {
             h.field(&limit);

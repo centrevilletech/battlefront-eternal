@@ -125,8 +125,12 @@ Each call to `AddUnitClass` appends a slot to that team's roster in script order
 Slot zero supplies the default player class. Spare bot places go to slots
 in the same order, within the script's limits and the admission bot preference.
 `ScriptCB_GetASSNumBots` reads that preference. `ScriptCB_SetNumBots`
-records the requested value for inspection. Admission sets the fielded
-population. A roster, score or ticket write for a team outside the playable
+requests a limit on living bots for armies with reserves. `SetUberMode(1)`
+lets the two main armies field more than 32 soldiers from the admitted roster.
+It can run in setup or in `ScriptPostLoad`, including in Conquest. Explicit
+bot settings, class limits, battle size and the map's capacity still apply.
+The switch leaves score targets and local factions unchanged.
+A roster, score or ticket write for a team outside the playable
 range of 1 through 7 returns false and records the operation. Spawns use
 integer 60 Hz ticks, a four-second personal delay after death and separate
 team release times. A ready solo human skips the team wave. Network

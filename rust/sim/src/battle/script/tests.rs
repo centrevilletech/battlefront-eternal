@@ -1397,6 +1397,114 @@ fn conquest_counts_living_bots_apart_from_the_player_and_reserves() {
     }
 }
 
+// A Conquest mission with 36 places on each side. Team two arrives in one
+// wave, before combat can change the count. The objective enables larger teams in
+// ScriptPostLoad, after admission has already chosen the roster.
+fn large_armies_fixture() -> Vec<u8> {
+    use super::extended::tests::{abc, abx, chunk_with_functions as chunk};
+    let get = |k| abx(5, 0, k);
+    let load = |r, k| abx(1, r, k);
+    let call = |n: u32| abc(25, 0, n + 1, 1);
+    let ret = abc(27, 0, 1, 0);
+    let post = chunk(&[get(0), load(1, 1), call(1), ret], &["SetUberMode"], &[1.], 0, &[]);
+    let mut code = vec![get(0), load(1, 1), call(1)];
+    for (team, class) in [(10, 5), (11, 6)] {
+        code.extend([
+            get(2), load(1, team), load(2, 12), call(2),
+            get(3), load(1, team), load(2, 13), call(2),
+            get(4), load(1, team), load(2, class), call(2),
+        ]);
+    }
+    code.extend([
+        get(7), load(1, 10), load(2, 14), load(3, 11), call(3),
+        get(8), load(1, 14), call(1),
+        abx(34, 0, 0), abx(7, 0, 9), ret,
+    ]);
+    chunk(&code, &["ScriptCB_DoFile", "01_arena_roster", "SetUnitCount",
+        "SetReinforcementCount", "AddUnitClass", "rep_soldier", "cis_soldier",
+        "SetSpawnDelayTeam", "SetUberMode", "ScriptPostLoad"],
+        &[1., 2., 36., -1., 0.], 0, &[post])
+}
+
+fn peak_deployed_bots(world: &mut Root, ticks: u32) -> [usize; 2] {
+    let mut clock = WorldClockState { hz: 60., max_steps: 4., max_debt: 8., budget: f64::INFINITY, ..Default::default() };
+    let mut peaks = [0; 2];
+    let mut player_deployed = false;
+    for tick in 1..=ticks {
+        // A vehicle or a death can change which bodies the host must drive.
+        // Admitted.units describes only the first tick.
+        let units = world.prepare_foreign_unit_rows().expect("mission unit inputs");
+        flat_step(world, units, &mut clock, tick);
+        let store = &world.sim.store;
+        for (peak, team) in peaks.iter_mut().zip(&store.spawning.teams[1..=2]) {
+            let mut living = 0;
+            for c in team.characters.iter().filter_map(|&r| store.character.get(r)) {
+                if c.unit.and_then(|r| store.unit.get(r)).is_some_and(|u| u.alive && !u.combat.dead) {
+                    if c.human { player_deployed = true; } else { living += 1; }
+                }
+            }
+            *peak = (*peak).max(living);
+        }
+    }
+    assert!(player_deployed);
+    peaks
+}
+
+#[test]
+fn uber_mode_releases_admitted_armies_without_overriding_the_bot_setting() {
+    use crate::world::admit::mission::{admit_developer_mission, MissionPreferences};
+    let mission = FlatMission { mode: "con", entry: "large_armies", ..FlatMission::invented() };
+    let (files, mut options, selection) = flat_files(mission, 83, false);
+    for (requested, scale, places, peak) in [(None, 100, 36, 36), (None, 50, 18, 18),
+        (Some(3), 100, 36, 3), (Some(0), 100, 36, 0)] {
+        options.bots.scale_percent = scale;
+        let mut world = Root::new();
+        let preferences = MissionPreferences { bots_per_team: requested, direct_spawn: true, ..Default::default() };
+        let (admitted, _, _) = admit_developer_mission(&mut world, &files, &options, &selection, preferences).unwrap();
+        world.step_init(&admitted.setup);
+        let host = world.mission_state().unwrap().0.host();
+        assert_eq!(host.uber_mode, Some(false));
+        assert_eq!(host.wave_bot_limit(), Some(requested.unwrap_or(PROVISIONAL_ASSAULT_NUM_BOTS)));
+        let [_, most] = peak_deployed_bots(&mut world, 8);
+        assert_eq!(world.sim.store.spawning.teams[2].characters.len(), places);
+        let host = world.mission_state().unwrap().0.host();
+        assert_eq!(host.uber_mode, Some(true));
+        assert_eq!(host.diagnostics.not_implemented_total, 0);
+        assert!(host.diagnostics.errors.is_empty(), "{:?}", host.diagnostics);
+        assert_eq!(most, peak, "requested {requested:?}");
+    }
+}
+
+#[test]
+#[ignore = "requires prepared 2005 Hoth XL content in BFE_SWBF2_PREPARED"]
+fn prepared_hoth_xl_deploys_large_armies_and_honors_an_explicit_limit() {
+    use crate::world::admit::{mission::*, Options};
+    let options = Options { family: GameFamily::Swbf2, map: "hot1".into(), mode: "xl".into(),
+        side: "all".into(), seed: 777, ..Default::default() };
+    let selection = MissionSelection { family: options.family, map: options.map.clone(),
+        era: "gcw".into(), mode: options.mode.clone(), seed: options.seed };
+    for bots_per_team in [None, Some(16)] {
+        let files = bfe_content::files::DirFiles::from_resolved_root(prepared_root(), options.family);
+        let mut world = Root::new();
+        let preferences = MissionPreferences { bots_per_team, direct_spawn: true, ..Default::default() };
+        let (admitted, _, _) = admit_developer_mission(&mut world, &files, &options, &selection, preferences).unwrap();
+        world.step_init(&admitted.setup);
+        let peaks = peak_deployed_bots(&mut world, 900);
+        let host = world.mission_state().unwrap().0.host();
+        assert_eq!(host.uber_mode, Some(true));
+        assert!(!host.diagnostics.faulted && host.diagnostics.errors.is_empty(), "{:?}", host.diagnostics);
+        assert_eq!(host.diagnostics.callback_errors, 0);
+        let roster = [1, 2].map(|i| world.sim.store.spawning.teams[i].characters.len());
+        if bots_per_team.is_some() {
+            assert_eq!(roster, [16, 16]);
+            assert_eq!(peaks.iter().sum::<usize>(), 31, "one player and {peaks:?} bots");
+        } else {
+            assert!(peaks.into_iter().zip(roster).all(|(n, places)| n > 32 && n <= places && places <= 64),
+                "{peaks:?} bots in {roster:?} places");
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 struct FlatMission<'a> {
     map: &'a str, era: &'a str, mode: &'a str, entry: &'a str, prepared: bool,
@@ -1474,8 +1582,12 @@ fn flat_files(mission: FlatMission, seed: u32, wall: bool)
     } else {
         let mut rows = Vec::new();
         let mut names = Vec::new();
-        let campaign = (mission.mode == "c").then(campaign::fixture);
-        let entry = campaign.as_deref().unwrap_or(FIXTURE_ARENA_MATCH);
+        let fixture = match (mission.mode, mission.entry) {
+            ("c", _) => Some(campaign::fixture()),
+            (_, "large_armies") => Some(large_armies_fixture()),
+            _ => None,
+        };
+        let entry = fixture.as_deref().unwrap_or(FIXTURE_ARENA_MATCH);
         for (name, bytes) in [(mission.entry, entry),("01_arena_roster",FIXTURE_ARENA_ROSTER)] {
             let sha = format!("{:x}", Sha256::digest(bytes));
             let file = format!("scripts/{sha}.luac");
